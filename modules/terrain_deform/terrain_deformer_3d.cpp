@@ -2,33 +2,23 @@
 /*  terrain_deformer_3d.cpp                                               */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "terrain_deformer_3d.h"
+
+#include "landscape_3d.h"
 
 #include "core/config/engine.h"
 #include "core/io/image.h"
@@ -193,6 +183,17 @@ bool TerrainDeformer3D::open_grid(Node *node, Grid &r_grid) {
 		r_grid.origin = Vector2();
 		return r_grid.region_size > 0 && r_grid.spacing > 0.0;
 	}
+	if (Landscape3D *land = Object::cast_to<Landscape3D>(node)) {
+		// Its grid's points, in world x z (a landscape is moved, not rotated or scaled).
+		const Transform3D xf = land->get_global_transform();
+		ERR_FAIL_COND_V_MSG(!_is_unrotated(xf.basis) || !xf.basis.get_scale().is_equal_approx(Vector3(1, 1, 1)), false, "TerrainDeformer3D: the Landscape3D must not be rotated or scaled.");
+		r_grid.backend = BACKEND_LANDSCAPE;
+		r_grid.landscape = land;
+		r_grid.spacing = land->get_spacing();
+		r_grid.origin = land->get_origin() + Vector2(xf.origin.x, xf.origin.z);
+		r_grid.height_offset = xf.origin.y;
+		return land->get_chunk_grid().x > 0;
+	}
 	CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(node);
 	if (cs) {
 		Ref<HeightMapShape3D> shape = cs->get_shape();
@@ -238,6 +239,20 @@ bool TerrainDeformer3D::grid_get(Grid &r_grid, const Vector2i &p_cell, float &r_
 		r_height = map->get_pixel(px.x, px.y).r;
 		return !Math::is_nan(r_height);
 	}
+	if (r_grid.backend == BACKEND_LANDSCAPE) {
+		if (const float *w = r_grid.writes.getptr(p_cell)) {
+			r_height = *w;
+			return true;
+		}
+		const Landscape3D *land = static_cast<Landscape3D *>(r_grid.landscape);
+		const Vector3 p(r_grid.origin.x + p_cell.x * r_grid.spacing, 0.0, r_grid.origin.y + p_cell.y * r_grid.spacing);
+		const Vector2i size = land->get_grid_size(); // the valid points
+		if (p_cell.x < 0 || p_cell.y < 0 || p_cell.x >= size.x || p_cell.y >= size.y) {
+			return false;
+		}
+		r_height = float(land->get_height(p));
+		return !Math::is_nan(r_height);
+	}
 	if (r_grid.backend == BACKEND_HEIGHT_MAP) {
 		if (p_cell.x < 0 || p_cell.y < 0 || p_cell.x >= r_grid.width || p_cell.y >= r_grid.depth) {
 			return false;
@@ -259,6 +274,8 @@ void TerrainDeformer3D::grid_set(Grid &r_grid, const Vector2i &p_cell, float p_h
 		const Vector2i px(Math::posmod(p_cell.x, r_grid.region_size), Math::posmod(p_cell.y, r_grid.region_size));
 		(*map)->set_pixel(px.x, px.y, Color(p_height, 0.0, 0.0, 1.0));
 		r_grid.touched_regions.insert(region);
+	} else if (r_grid.backend == BACKEND_LANDSCAPE) {
+		r_grid.writes[p_cell] = p_height;
 	} else if (r_grid.backend == BACKEND_HEIGHT_MAP) {
 		if (p_cell.x < 0 || p_cell.y < 0 || p_cell.x >= r_grid.width || p_cell.y >= r_grid.depth) {
 			return;
@@ -298,6 +315,25 @@ void TerrainDeformer3D::commit_grid(Grid &r_grid, MeshInstance3D *p_ground_mesh)
 	} else if (r_grid.backend == BACKEND_HEIGHT_MAP && r_grid.map_changed) {
 		r_grid.shape->set_map_data(r_grid.map);
 		rebuild_ground_mesh(r_grid, p_ground_mesh);
+	} else if (r_grid.backend == BACKEND_LANDSCAPE && !r_grid.writes.is_empty()) {
+		// One edit over the written points' rectangle: a pixel centred on each grid point, NaN where nothing was
+		// written, the heights in the landscape's own y.
+		Vector2i lo(INT32_MAX, INT32_MAX), hi(INT32_MIN, INT32_MIN);
+		for (const KeyValue<Vector2i, float> &kv : r_grid.writes) {
+			lo = lo.min(kv.key);
+			hi = hi.max(kv.key);
+		}
+		const Vector2i n = hi - lo + Vector2i(1, 1);
+		Ref<Image> img = Image::create_empty(n.x, n.y, false, Image::FORMAT_RF);
+		img->fill(Color(Math::NaN, 0, 0, 1));
+		for (const KeyValue<Vector2i, float> &kv : r_grid.writes) {
+			img->set_pixel(kv.key.x - lo.x, kv.key.y - lo.y, Color(kv.value - float(r_grid.height_offset), 0, 0, 1));
+		}
+		const Rect2 rect(r_grid.origin + (Vector2(lo) - Vector2(0.5, 0.5)) * r_grid.spacing, Vector2(n) * r_grid.spacing);
+		Landscape3D *land = static_cast<Landscape3D *>(r_grid.landscape);
+		land->edit_heights(rect, img, Landscape3D::EDIT_SET, 1.0, Ref<Image>(), 0);
+		land->flush_edits();
+		r_grid.writes.clear();
 	}
 }
 
@@ -735,11 +771,11 @@ PackedStringArray TerrainDeformer3D::get_configuration_warnings() const {
 	}
 	Node *node = get_node_or_null(terrain_path);
 	if (!node) {
-		warnings.push_back(RTR("Set \"terrain\" to a Terrain3D node or to a CollisionShape3D with a HeightMapShape3D."));
-	} else if (!node->is_class("Terrain3D")) {
+		warnings.push_back(RTR("Set \"terrain\" to a Terrain3D node, a Landscape3D or a CollisionShape3D with a HeightMapShape3D."));
+	} else if (!node->is_class("Terrain3D") && !Object::cast_to<Landscape3D>(node)) {
 		CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(node);
 		if (!cs || Ref<HeightMapShape3D>(cs->get_shape()).is_null()) {
-			warnings.push_back(RTR("\"terrain\" must be a Terrain3D node or a CollisionShape3D with a HeightMapShape3D."));
+			warnings.push_back(RTR("\"terrain\" must be a Terrain3D node, a Landscape3D or a CollisionShape3D with a HeightMapShape3D."));
 		}
 	}
 	return warnings;
@@ -812,4 +848,5 @@ void TerrainDeformer3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(BACKEND_NONE);
 	BIND_ENUM_CONSTANT(BACKEND_TERRAIN3D);
 	BIND_ENUM_CONSTANT(BACKEND_HEIGHT_MAP);
+	BIND_ENUM_CONSTANT(BACKEND_LANDSCAPE);
 }

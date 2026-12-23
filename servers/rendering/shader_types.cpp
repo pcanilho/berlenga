@@ -62,6 +62,8 @@ void ShaderTypes::add_raster_ray_renames(HashMap<StringName, String> &r_renames)
 	r_renames["RAY_IS_SINGULAR"] = "true";
 	r_renames["RAY_BOUNCES"] = "0";
 	r_renames["RAY_DIFFUSE_BOUNCES"] = "0";
+	r_renames["RAY_FOOTPRINT"] = "0.0";
+	r_renames["RAY_PATH_FOOTPRINT"] = "0.0";
 }
 
 ShaderTypes *ShaderTypes::singleton = nullptr;
@@ -92,9 +94,35 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["PREV_TIME"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["EXPOSURE"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_SHADOW_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	// World size (m) of one texel of the directional shadow cascade being drawn; 0 outside directional shadow passes
+	// (docs/ideas/grass-shadow-lod.md: thin casters smaller than a texel stochastically, Cook et al. 2007).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["SHADOW_TEXEL"] = constt(ShaderLanguage::TYPE_FLOAT);
 	// True while the vertex function runs a second time for last frame's position (motion vectors).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["PREVIOUS_FRAME"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_PATH_TRACER"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in render_material()'s bake pass (RenderingServer.scenario_bake_material), where the fragment's BAKE_OUTPUT0..3
+	// go to the attachments instead of its albedo, normal, ORM and emission (runtime virtual texture pages).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_BAKE_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in the path tracer's hit shaders, false in every raster pass: a compile-time constant, so a material can
+	// leave raster-only or ray-only code out of the other's shader.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RAY_TRACING"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in passes that keep only depth (shadow maps, a depth pre-pass without normals): a material can skip its colour work.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_DEPTH_ONLY_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	// False when the camera cut-out cannot reach this draw (a constant for the pipeline: its discard compiles out).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["CAMERA_CUTOUT_REACH"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in the path tracer's any-hit pass, which reads only the coverage and the light let through.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_ANY_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Stochastic texture filtering (docs/ideas/stochastic-texture-filtering.md): true where a weighted sum of texture
+	// reads may be estimated by one read chosen with probability equal to its weight, because something averages the
+	// result afterwards (TAA, FSR2 or DLSS in raster; the path tracer's own samples and denoiser). False in shadow
+	// passes, bakes, mobile and compatibility.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["STOCHASTIC_FILTERING"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True only while the path tracer captures a material's rest variant shapes (render mode rt_vertex_rest_variants):
+	// vertex() builds the variant its instance data names, with no wind, contact or view-dependent shaping.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_REST"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Drawn by the cluster page fetch (geometry streaming step 4): the clusters are a paged, coverage-bound cut, so effects
+	// that thin the mesh themselves (the plant shader's card reduction) stay off. False wherever no page fetch draws.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_CLUSTER_PAGES"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["PI"] = constvt(ShaderLanguage::TYPE_FLOAT, { pi_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["TAU"] = constvt(ShaderLanguage::TYPE_FLOAT, { tau_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["E"] = constvt(ShaderLanguage::TYPE_FLOAT, { e_scalar });
@@ -112,8 +140,15 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["COLOR"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["POINT_SIZE"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["Z_CLIP_SCALE"] = ShaderLanguage::TYPE_FLOAT;
+	// Written under IN_RT_REST (render mode rt_vertex_rest_variants): the shared rest variant this copy is traced as
+	// (negative: none) and the transform, in the copy's own frame, from that variant's blade onto this copy's rest pose.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_VARIANT"] = ShaderLanguage::TYPE_INT;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_TRANSFORM"] = ShaderLanguage::TYPE_MAT4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
+	// The plant (assembly) a vertex belongs to: a mesh part's owner (RenderingServer.mesh_set_parts), else the instance.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["VERTEX_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ROUGHNESS"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["BONE_INDICES"] = constt(ShaderLanguage::TYPE_UVEC4);
@@ -123,6 +158,46 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["CUSTOM2"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["CUSTOM3"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].can_discard = false;
+
+	// Instance state (docs/ideas/gpu-driven-plants.md): what the shader's instance_state() wrote for this MultiMesh record
+	// this frame (or, in the previous-frame call, for the previous frame). VALID is false where nothing wrote it: work
+	// the values out in vertex() instead.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_0"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_1"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_2"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_3"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_VALID"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Last frame's position in one call (docs/ideas/gpu-driven-plants.md, step 3g; Unity URP's Custom motion vectors): when
+	// PREVIOUS_VERTEX_WANTED, the motion pass does not run vertex() a second time for last frame. vertex() writes
+	// PREVIOUS_VERTEX, where VERTEX was last frame in the same space, worked out with PREV_TIME,
+	// INSTANCE_STATE_PREVIOUS_0 to _3 and PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX; last frame's transforms and camera take it
+	// to the screen. Only sharing the work that does not change between frames saves anything.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["PREVIOUS_VERTEX"] = ShaderLanguage::TYPE_VEC3;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["PREVIOUS_VERTEX_WANTED"] = constt(ShaderLanguage::TYPE_BOOL);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_0"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_1"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_2"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_3"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_VALID"] = constt(ShaderLanguage::TYPE_BOOL);
+
+	// instance_state(): run in compute once per MultiMesh record per frame, before any pass draws it. Writes STATE_0 to
+	// STATE_3, which vertex() reads as INSTANCE_STATE_0 to INSTANCE_STATE_3. Per-plant work (a wind sample at the
+	// root, maps under the plant) done here instead of once per vertex per pass.
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["INDEX"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["INSTANCE_COLOR"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["MAIN_CAM_INV_VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_0"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_1"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_2"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_3"] = ShaderLanguage::TYPE_VEC4;
+	// CULL: true leaves the record out of this frame's culled raster draws (it would draw nothing: a blade thinned to
+	// zero size). The path tracer is not affected.
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["CULL"] = ShaderLanguage::TYPE_BOOL;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].main_function = true;
+
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].main_function = true;
 
 	//builtins
@@ -150,6 +225,15 @@ ShaderTypes::ShaderTypes() {
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["VERTEX"] = constt(ShaderLanguage::TYPE_VEC3);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["LIGHT_VERTEX"] = ShaderLanguage::TYPE_VEC3;
+	// Metres the directional lights' shadow lookups move toward each light (an extra shadow bias for
+	// this fragment): a surface that shades its own self-shadowing, such as strand hair with a deep
+	// opacity map, skips its own layers in the shadow map.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["DIRECTIONAL_SHADOW_OFFSET"] = ShaderLanguage::TYPE_FLOAT;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["POSITIONAL_SHADOW_OFFSET"] = ShaderLanguage::TYPE_FLOAT;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["SUN_SHADOW"] = ShaderLanguage::TYPE_FLOAT;
+	// A uniform random number in [0, 1) for STOCHASTIC_FILTERING's choices, new each pixel and frame (raster) or hit
+	// (path tracer). Reuse it for several choices by rescaling (Pharr et al. 2024, eq. 6).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["STOCHASTIC_RANDOM"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRAGCOORD"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRONT_FACING"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NORMAL"] = ShaderLanguage::TYPE_VEC3;
@@ -160,6 +244,7 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NORMAL_MAP_DEPTH"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BENT_NORMAL_MAP"] = ShaderLanguage::TYPE_VEC3;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["UV"] = constt(ShaderLanguage::TYPE_VEC2);
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["STREAMING_UV"] = ShaderLanguage::TYPE_VEC2;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["UV2"] = constt(ShaderLanguage::TYPE_VEC2);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["COLOR"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["ALBEDO"] = ShaderLanguage::TYPE_VEC3;
@@ -172,6 +257,7 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RIM_TINT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["CLEARCOAT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["CLEARCOAT_ROUGHNESS"] = ShaderLanguage::TYPE_FLOAT;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["SPECULAR_NORMAL"] = ShaderLanguage::TYPE_VEC3;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["ANISOTROPY"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["ANISOTROPY_FLOW"] = ShaderLanguage::TYPE_VEC2;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["SSS_STRENGTH"] = ShaderLanguage::TYPE_FLOAT;
@@ -182,6 +268,13 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["AO"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["AO_LIGHT_AFFECT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["EMISSION"] = ShaderLanguage::TYPE_VEC3;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT0"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT1"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT2"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT3"] = ShaderLanguage::TYPE_VEC4;
+	// A page the material wants for this pixel (a virtual texture's request, 0 none), read back through PageFeedbackRD
+	// (Forward+ colour pass only; elsewhere written and dropped).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["PAGE_FEEDBACK"] = ShaderLanguage::TYPE_UVEC2;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["EMISSION_INDIRECT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["TRANSMISSION"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["IOR"] = ShaderLanguage::TYPE_FLOAT;
@@ -217,11 +310,16 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FOG"] = ShaderLanguage::TYPE_VEC4; // TODO consider adding to light shader
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RADIANCE"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["IRRADIANCE"] = ShaderLanguage::TYPE_VEC4;
+	// Six-way lit smoke: the light received from right, top, back / left, bottom, front (six_way_inc.glsl).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["SIX_WAY_RTB"] = ShaderLanguage::TYPE_VEC3;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["SIX_WAY_LBF"] = ShaderLanguage::TYPE_VEC3;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].can_discard = true;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].main_function = true;
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["ALPHA_SCISSOR_THRESHOLD"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["ALPHA_HASH_SCALE"] = ShaderLanguage::TYPE_FLOAT;
+	// render_mode depth_prepass_alpha: the alpha from which a fragment enters the depth pre-pass (default 0.99).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["OPAQUE_PREPASS_THRESHOLD"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["ALPHA_ANTIALIASING_EDGE"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["ALPHA_TEXTURE_COORDINATE"] = ShaderLanguage::TYPE_VEC2;
 
@@ -233,6 +331,13 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_IS_SINGULAR"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_BOUNCES"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_DIFFUSE_BOUNCES"] = constt(ShaderLanguage::TYPE_INT);
+	// The path tracer ray's cone where it meets the surface (ray cones), in world units: detail finer than this is
+	// below the pixel. 0 where unknown and in raster, which has screen derivatives.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
+	// The area the path's sample stands for at this surface, in world units across: RAY_FOOTPRINT, widened after a
+	// diffuse bounce to the segment's length (a path's area spread, Muller et al. 2021). Detail finer than this
+	// averages out in the light the path carries back, so a material may draw its mean there. 0 in raster.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_PATH_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
@@ -300,6 +405,40 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].functions["intersection"].stage_functions["report_intersection"] = report_func;
 	}
 
+	{
+		// The first directional light's visibility at a world position: its shadow maps times its projector
+		// (the fork's cloud shadow), for media a shader marches through itself (underwater light). 1 where
+		// the point is past the shadow range or the renderer has no shadow maps to read.
+		ShaderLanguage::StageFunctionInfo func;
+		func.skip_function = "vertex";
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("world_position", ShaderLanguage::TYPE_VEC3));
+		func.return_type = ShaderLanguage::TYPE_VEC3;
+		shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].stage_functions["sun_visibility"] = func;
+		shader_modes[RSE::SHADER_SPATIAL].functions["light"].stage_functions["sun_visibility"] = func;
+	}
+
+	{
+		// The first directional light's direction (toward the light, world space), for a surface that shadows
+		// itself per pixel (SUN_SHADOW). Zero where there is no directional light or the renderer traces its
+		// own shadows (the path tracer), so a shader can skip its march there.
+		ShaderLanguage::StageFunctionInfo func;
+		func.skip_function = "vertex";
+		func.return_type = ShaderLanguage::TYPE_VEC3;
+		shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].stage_functions["sun_direction"] = func;
+		shader_modes[RSE::SHADER_SPATIAL].functions["light"].stage_functions["sun_direction"] = func;
+	}
+
+	{
+		// The same direction for relief drawn without geometry (parallax occlusion): nonzero under the path tracer
+		// too, which has no faces to trace there and applies SUN_SHADOW to the sun's light instead. Zero only
+		// without a directional light.
+		ShaderLanguage::StageFunctionInfo func;
+		func.skip_function = "vertex";
+		func.return_type = ShaderLanguage::TYPE_VEC3;
+		shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].stage_functions["relief_sun_direction"] = func;
+		shader_modes[RSE::SHADER_SPATIAL].functions["light"].stage_functions["relief_sun_direction"] = func;
+	}
+
 	// spatial render modes
 	{
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("blend"), "mix", "add", "sub", "mul", "premul_alpha", "oit" });
@@ -312,6 +451,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("sss_mode_skin") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("hair_cards") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("hair_strands") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_position_raster_only") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("cull"), "back", "front", "disabled" });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("unshaded") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("wireframe") });
@@ -337,6 +477,10 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("billboard_keep_scale") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("fixed_size") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex"), { "auto", "dynamic", "static", "frozen" } });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rest") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rigid") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_rest_variants") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("read") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("write") });
@@ -547,6 +691,35 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["AT_HALF_RES_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["AT_QUARTER_RES_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["AT_CUBEMAP_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_FRAME"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_BLOCK"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_PERIOD"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENT"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENTS"] = constt(ShaderLanguage::TYPE_UINT);
+	// The far panorama (rendering/environment/sky/far_panorama): true in the pass that draws it (a half resolution
+	// pass, AT_HALF_RES_PASS also true, toward directions round the horizon from where the camera was); where the one
+	// the passes read was drawn from (w 1 if there is one).
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["AT_PANORAMA_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["PANORAMA_ORIGIN"] = constt(ShaderLanguage::TYPE_VEC4);
+	{
+		// far_panorama(dir): its premultiplied colour and transmittance toward dir as drawn from PANORAMA_ORIGIN (alpha
+		// -1 where it holds nothing); far_panorama_depth(dir): the distance it drew there from PANORAMA_ORIGIN (-1 none).
+		ShaderLanguage::StageFunctionInfo func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("direction", ShaderLanguage::TYPE_VEC3));
+		func.return_type = ShaderLanguage::TYPE_VEC4;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["far_panorama"] = func;
+		func.return_type = ShaderLanguage::TYPE_FLOAT;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["far_panorama_depth"] = func;
+	}
+	{
+		// Early ray termination across the segments of a segmented march (docs/ideas/async-sky.md): publishes this
+		// segment's own running transmittance and returns the product of the running transmittances of the segments
+		// in front of it (an upper bound of their final one), so a segment hidden behind them can stop. 1 in raster.
+		ShaderLanguage::StageFunctionInfo func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("segment_transmittance", ShaderLanguage::TYPE_FLOAT));
+		func.return_type = ShaderLanguage::TYPE_FLOAT;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["segment_front_transmittance"] = func;
+	}
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["LIGHT0_ENABLED"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["LIGHT0_DIRECTION"] = constt(ShaderLanguage::TYPE_VEC3);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["LIGHT0_ENERGY"] = constt(ShaderLanguage::TYPE_FLOAT);
@@ -577,6 +750,7 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SKY].functions["sky"].built_ins["HALF_RES_COLOR"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SKY].functions["sky"].built_ins["QUARTER_RES_COLOR"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SKY].functions["sky"].built_ins["FOG"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SKY].functions["sky"].built_ins["REPROJECTION_DEPTH"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SKY].functions["sky"].main_function = true;
 
 	// sky render modes

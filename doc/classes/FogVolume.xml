@@ -15,6 +15,10 @@
 		<member name="material" type="Material" setter="set_material" getter="get_material">
 			The [Material] used by the [FogVolume]. Can be either a built-in [FogMaterial] or a custom [ShaderMaterial].
 		</member>
+		<member name="pixel_distance" type="float" setter="set_pixel_distance" getter="get_pixel_distance" default="0.0">
+			Within this distance from the camera, the [FogVolume]'s fog shader is ray marched per pixel at full resolution against the depth buffer, so detail smaller than the volumetric fog's froxels stays sharp. Past it the froxels draw the volume as usual; the two cross-fade over the last 20%. Each step reads its light from the froxels, so the near part is lit as the far part. [code]0.0[/code] draws the volume in the froxels only.
+			[b]Note:[/b] Only in the Forward+ renderer without MSAA; under path tracing it is composited over the traced image. Transparent surfaces within the distance are drawn over the per-pixel fog.
+		</member>
 		<member name="shape" type="int" setter="set_shape" getter="get_shape" enum="RenderingServer.FogVolumeShape" default="3">
 			The shape of the [FogVolume]. This can be set to either [constant RenderingServer.FOG_VOLUME_SHAPE_ELLIPSOID], [constant RenderingServer.FOG_VOLUME_SHAPE_CONE], [constant RenderingServer.FOG_VOLUME_SHAPE_CYLINDER], [constant RenderingServer.FOG_VOLUME_SHAPE_BOX] or [constant RenderingServer.FOG_VOLUME_SHAPE_WORLD].
 		</member>

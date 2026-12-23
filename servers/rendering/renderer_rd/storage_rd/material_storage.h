@@ -46,6 +46,10 @@ namespace RendererRD {
 
 class MaterialStorage : public RendererMaterialStorage {
 public:
+	// One uniform's value in std140 layout, arrays included, as the material UBOs are filled (the path tracer's
+	// material buffers use it for arrays).
+	static void fill_std140_uniform(ShaderLanguage::DataType p_type, int p_array_size, const Variant &p_value, uint8_t *r_data, bool p_linear_color);
+
 	enum ShaderType {
 		SHADER_TYPE_2D,
 		SHADER_TYPE_3D,
@@ -111,6 +115,14 @@ public:
 		//to be used internally by update_parameters, in the most common configuration of material parameters
 		bool update_parameters_uniform_set(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, const HashMap<StringName, HashMap<int, RID>> &p_default_texture_params, uint32_t p_ubo_size, RID &r_uniform_set, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color, bool p_3d_material);
 		void free_parameters_uniform_set(RID p_uniform_set);
+		// The same parameters as a cached uniform set made for another shader with the same set (the sky's compute
+		// variant: Vulkan set layouts carry their stages, so a raster set does not bind to a compute pipeline). Call
+		// after update_parameters_uniform_set; an invalid RID when the material has no parameters set.
+		RID get_parameters_uniform_set_for_shader(RID p_shader, uint32_t p_shader_uniform_set, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, bool p_use_linear_color);
+		// Another uniform set over the same uniform buffer and textures update_parameters_uniform_set() keeps, for a second
+		// shader compiled from the same code with the same layout (a compute pass running one of its functions).
+		RID create_sibling_uniform_set(const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color);
+		RID material_feedback_rid;
 
 	private:
 		friend class MaterialStorage;
@@ -125,6 +137,8 @@ public:
 		Vector<uint8_t> ubo_data[2]; // 0: linear buffer; 1: sRGB buffer.
 		RID uniform_buffer[2]; // 0: linear buffer; 1: sRGB buffer.
 		Vector<RID> texture_cache;
+
+		Vector<RD::Uniform> _get_parameters_uniforms(const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, bool p_use_linear_color);
 	};
 
 	struct Samplers {
@@ -216,6 +230,15 @@ private:
 			Variant override;
 			int32_t buffer_index; //for vectors
 			int32_t buffer_elements; //for vectors
+			// Textures: the one materials are built with. value and override may change any number of times in a
+			// frame; _apply_global_textures() settles them once and only requeues materials if this one changed.
+			RID applied_texture;
+			bool texture_dirty = false;
+
+			RID get_texture() const {
+				const RID override_rid = override;
+				return override_rid.is_valid() ? override_rid : RID(value);
+			}
 		};
 
 		HashMap<StringName, Variable> variables;
@@ -247,6 +270,7 @@ private:
 
 		List<RID> materials_using_buffer;
 		List<RID> materials_using_texture;
+		LocalVector<StringName> dirty_textures; // Variables whose texture was set since _apply_global_textures().
 
 		RID buffer;
 		Value *buffer_values = nullptr;
@@ -319,6 +343,7 @@ private:
 		SelfList<Material> update_element;
 
 		uint16_t rt_invalidation_counter = 0; // Bump on param changes for RT cache invalidation.
+		int64_t rt_state_bits = 0; // Its RTBaseMaterialState parameter, counted in rt_state_bit_users.
 
 		Dependency dependency;
 
@@ -335,6 +360,11 @@ private:
 
 	uint64_t material_rt_version = 0;
 	void _material_rt_invalidate(Material *p_material);
+	// How many materials hold each bit of RTBaseMaterialState (BaseMaterial3D's packed switches), and the bits
+	// at least one holds: the path tracer compiles out the features none holds.
+	uint32_t rt_state_bit_users[64] = {};
+	uint64_t rt_state_bits_in_use = 0;
+	void _material_set_rt_state_bits(Material *p_material, int64_t p_bits);
 
 	static void _material_uniform_set_erased(void *p_material);
 
@@ -474,7 +504,7 @@ public:
 	virtual void global_shader_parameters_load_settings(bool p_load_textures = true) override;
 	virtual void global_shader_parameters_clear() override;
 
-	virtual int32_t global_shader_parameters_instance_allocate(RID p_instance) override;
+	virtual int32_t global_shader_parameters_instance_allocate(RID p_instance, int p_count) override;
 	virtual void global_shader_parameters_instance_free(RID p_instance) override;
 	virtual void global_shader_parameters_instance_update(RID p_instance, int p_index, const Variant &p_value, int p_flags_count = 0) override;
 	// Advances whenever any instance's slice of the global uniform buffer is allocated, freed or written.
@@ -518,6 +548,8 @@ public:
 
 	void _material_queue_update(Material *material, bool p_uniform, bool p_texture);
 	void _update_queued_materials();
+	void _global_texture_mark_dirty(const StringName &p_name, GlobalShaderUniforms::Variable &r_variable);
+	void _apply_global_textures();
 
 	virtual RID material_allocate() override;
 	virtual void material_initialize(RID p_material) override;
@@ -564,6 +596,10 @@ public:
 		}
 	}
 
+	_FORCE_INLINE_ uint32_t num_materials() const {
+		return material_owner.get_rid_count();
+	}
+
 	_FORCE_INLINE_ uint16_t material_get_rt_invalidation_counter(RID p_material) const {
 		Material *material = material_owner.get_or_null(p_material);
 		if (!material) {
@@ -574,6 +610,7 @@ public:
 
 	// Advances whenever any material's rt_invalidation_counter changes.
 	uint64_t material_get_rt_version() const { return material_rt_version; }
+	uint64_t material_get_rt_state_bits_in_use() const { return rt_state_bits_in_use; }
 
 	// CPU copy of the global uniform buffer, four floats per element; instance uniforms start at their shader_uniforms_offset.
 	_FORCE_INLINE_ Span<const float> global_shader_uniforms_get_values() const {
@@ -592,6 +629,66 @@ public:
 	_FORCE_INLINE_ bool material_is_builtin_standard_3d(RID p_material) const {
 		Material *material = material_owner.get_or_null(p_material);
 		return material && material->shader && material->shader->builtin_standard_3d;
+	}
+
+	// Whether every discard in a spatial shader is BaseMaterial3D's camera cut-out, which it guards with
+	// !IN_SHADOW_PASS. Such a shader still discards in the camera's colour and depth passes, but its shadow maps can
+	// use the shared shadow material, as before the cut-out. A `discard` anywhere else in the code says no.
+	static bool shader_discards_only_for_camera_cutout(const String &p_code) {
+		// Only BaseMaterial3D's own guarded form counts: a cut-out that skips shadow passes.
+		static const char *guarded = "if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(";
+		int calls = 0;
+		for (int i = p_code.find(guarded); i >= 0; i = p_code.find(guarded, i + 1)) {
+			calls++;
+		}
+		if (calls == 0) {
+			return false;
+		}
+		int discards = 0;
+		const char32_t *c = p_code.get_data();
+		const int len = p_code.length();
+		// Statements only: the word in a comment (BaseMaterial3D's own cut-out code explains its discard in one) is not
+		// one, and counting it made every shader built from a BaseMaterial3D's code alpha-tested in the path tracer.
+		int comment = 0; // 1: to the line's end, 2: to */.
+		for (int i = 0; i < len; i++) {
+			if (comment == 1) {
+				comment = c[i] == '\n' ? 0 : 1;
+				continue;
+			}
+			if (comment == 2) {
+				if (c[i] == '*' && i + 1 < len && c[i + 1] == '/') {
+					comment = 0;
+					i++;
+				}
+				continue;
+			}
+			if (c[i] == '/' && i + 1 < len && (c[i + 1] == '/' || c[i + 1] == '*')) {
+				comment = c[i + 1] == '/' ? 1 : 2;
+				i++;
+				continue;
+			}
+			if (c[i] == 'd' && i + 7 <= len && p_code.substr(i, 7) == "discard") {
+				const bool word_start = i == 0 || !is_ascii_identifier_char(c[i - 1]);
+				const bool word_end = i + 7 >= len || !is_ascii_identifier_char(c[i + 7]);
+				if (word_start && word_end) {
+					discards++;
+				}
+				i += 6;
+			}
+		}
+		return discards <= calls;
+	}
+
+	// Whether the material's shader cuts itself round the player (BaseMaterial3D camera_cutout, or a shader that
+	// calls camera_cutout_discard()): the path tracer's camera rays pass it in the cut-out as raster discards it.
+	_FORCE_INLINE_ bool material_uses_camera_cutout(RID p_material) const {
+		Material *material = material_owner.get_or_null(p_material);
+		if (!material || !material->shader) {
+			return false;
+		}
+		const String &code = material->shader->code;
+		const int first = code.find("camera_cutout_discard(");
+		return first >= 0 && code.find("camera_cutout_discard(", first + 1) >= 0;
 	}
 
 	// Returns whether the material needs its generated shader evaluated outside HG0.

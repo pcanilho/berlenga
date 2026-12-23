@@ -101,6 +101,13 @@ public:
 
 	void vibrate_handheld(int p_duration_ms, float p_amplitude) override;
 
+	// Haptics (core/input/haptics.h): navigator.vibrate() on/off timings, no strength.
+	uint32_t get_haptics_capabilities() const override;
+	bool haptics_play_preset(int p_preset, float p_scale) override;
+	bool haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) override;
+	void haptics_stop(int p_id) override;
+	void haptics_stop_all() override;
+
 	String get_cache_path() const override;
 	String get_config_path() const override;
 	String get_data_path() const override;

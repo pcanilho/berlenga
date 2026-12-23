@@ -1,0 +1,70 @@
+---
+title: "Open worlds"
+weight: 100
+group: "Large worlds"
+summary: "Streamed ground, plants and rocks, far forms, culling and path tracing at scale."
+share: "home-coast.jpg"
+---
+
+Kilometres of world with tens of thousands of objects: streamed, drawn coarser with distance, and traced only where it shows.
+
+## Ground
+
+- **Ground LOD tree** (`Landscape3D.lod_tree`, `lod_error`): far ground draws as a few large tiles, within a pixel of full detail.
+- **Streamed heights** (`Landscape3D.stream_heights`): heights load per piece as the camera needs them, on worker threads.
+- **Batched ground** (`Landscape3D.batch_quads`): ground pieces at the same resolution share one draw.
+- **Ground as occluder** (`Landscape3D.terrain_occluder`): ridges and hills hide what lies behind them.
+- **Erosion on demand** (`TerrainGenerator3D.tile_erosion_on_demand_side`): on large worlds the ground erodes tile by tile where it is read, with the same result.
+- **World cache** (`world/cache/enabled`): generated ground is stored and reloaded on the next launch.
+- **Streaming sources** (`StreamingSource3D`: `priority`, `lead_time`, `systems`): terrain detail and collision, plants, grass, rocks and PhysX static bodies stay loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.
+
+## Plants, rocks and props
+
+- **Streamed placement** (`VegetationField3D.streaming`, `stream_radius`): plants, grass and rocks are placed in cells round the camera on worker threads.
+- **Far forms** (`VegetationField3D.far_shell`, `far_volume`; `GrassField3D.far_bake`; `RockField3D.far_thinning`): past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.
+- **Canopy map** (`VegetationField3D.canopy_map_enabled`): canopy closure, top height and seasonal crown colour per cell for the far ground.
+- **Stone clusters** (`RockField3D.lod_clusters`): stones pick their level of detail in small clusters.
+- **Far stand-ins** (`HLOD3D`: `cell_size`, `error_pixels`, `hull_shadows`, `occluders`, `bake_path`): static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out; cells hide what stands behind them, and saved bakes reload unchanged cells.
+- **World partition** (`WorldPartition3D.streaming`): placed objects load and unload by cell on worker threads around the camera and streaming sources, with far stand-ins held until each cell is in.
+
+## Rendering
+
+- **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`): still casters redraw only when they change.
+- **Shadow caster culling** (`rendering/lights_and_shadows/directional_shadow/cull_hidden_casters`): casters whose shadows fall only where nothing is seen are skipped.
+- **Plant culling on Mobile** (`rendering/gpu_driven/multimesh_culling_mobile`): the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, as Forward+ does.
+- **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
+- **Physics streaming** (`physics/physx_3d/streaming/statics_per_step`): static bodies enter over a few frames, nearest first.
+- **Geometry streaming** (`rendering/streaming/geometry_streaming`, off by default; `raster_pages`, `path_traced_pages`, `hit_streaming`, `geometry_page_cache`): mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.
+- **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`; with `rendering/streaming/raster_pages`): plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.
+- **Software rasterizer** (`rendering/gpu_driven/software_raster`, off by default; `software_raster_edge_bound`, `software_raster_vertex_reuse`): clusters of tiny triangles are rasterized in compute.
+
+## Path tracing
+
+- **Camera-relative tracing** (`rendering/pathtracing/relative_origin_grid`): shadows, reflections and fine detail stay exact far from the world origin.
+- **Persistent instances** (`rendering/pathtracing/persistent_instances`): unchanged objects cost no per-frame work.
+- **Off-screen culling** (`rendering/pathtracing/cull_max_distance`, `cull_min_size`): small or distant unseen objects leave the trace.
+- **Opacity micromaps** (`rendering/pathtracing/opacity_micromaps`): cut-out foliage traced without any-hit shaders, at full detail and at cached cluster LOD levels.
+- **Two-state micromaps for sky rays** (`rendering/pathtracing/opacity_micromap_2state_sky_visibility`, off by default): sky visibility rays skip the alpha test at leaf edges, so they see the same leaves as bounce rays.
+- **Mesh LOD in the path tracer** (`rendering/pathtracing/mesh_lod`).
+- **Far planes for placed trees** (`rendering/pathtracing/mesh_lod`): trees placed one by one trace three crossed micromap planes once their detail and their sway in the wind are under a few pixels; `HLOD3D` and `WorldPartition3D` give placed plants their sway bound from the weather.
+- **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.
+- **Cluster ray tracing** (`rendering/pathtracing/cluster_acceleration_structures`, off by default; `cluster_lod`, `cluster_lod_pixel_error`, `cluster_lod_budget_mb`): RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.
+- **Path traced culling** (`rendering/pathtracing/pt_only_culling`): path traced frames skip the raster-only culling work.
+
+Settings for a large world, in `project.godot`:
+
+```ini
+[rendering]
+pathtracing/persistent_instances=true
+pathtracing/cull_max_distance=500.0
+pathtracing/cull_min_size=0.1
+pathtracing/opacity_micromaps=true
+```
+
+Test scene (2 km, prints timing and memory):
+
+```sh
+godot --path docs/bench/open_world --gpu-profile -- --count=100000 --set=rendering/pathtracing/persistent_instances:1
+```
+
+Options: `--movers=N`, `--churn=N`, `--recolor`, `--fly=S`, `--multimesh=M` (MultiMesh tiles of M meters), `--mmmove=N`, `--raster`, `--out=frame.png`. Design and measurements: [open-world geometry](https://github.com/pcanilho/berlenga/blob/main/docs/ideas/open-world-geometry.md), [persistent instances](https://github.com/pcanilho/berlenga/blob/main/docs/ideas/persistent-instances.md), [instanced forests](https://github.com/pcanilho/berlenga/blob/main/docs/ideas/instanced-forests.md), [opacity micromaps](https://github.com/pcanilho/berlenga/blob/main/docs/ideas/opacity-micromaps.md).

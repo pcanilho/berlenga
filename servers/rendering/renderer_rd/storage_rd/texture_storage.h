@@ -46,7 +46,11 @@ namespace RendererRD {
 class LightStorage;
 class MaterialStorage;
 
+class FrameGenerationUI;
+
 class TextureStorage : public RendererTextureStorage {
+	FrameGenerationUI *frame_generation_ui = nullptr; // Made on first use (DLSS Frame Generation UI inputs).
+
 public:
 	const int SAMPLERS_BINDING_FIRST_INDEX = 4;
 
@@ -231,8 +235,15 @@ private:
 
 		CanvasTexture *canvas_texture = nullptr;
 
+		RID streaming_state;
+
+		// A new value from content_serial whenever the texture's data is rewritten in place (texture_2d_update, a 3D
+		// update, texture_replace), so the path tracer recaptures vertex() output that samples it.
+		uint64_t content_version = 0;
+
 		void cleanup();
 	};
+	uint64_t content_serial = 0;
 
 	// Textures can be created from threads, so this RID_Owner is thread safe.
 	mutable RID_Owner<Texture, true> texture_owner;
@@ -443,6 +454,15 @@ private:
 
 		bool is_transparent = false;
 		bool use_hdr = false;
+
+		// DLSS Frame Generation UI inputs (render_target_frame_generation_capture_hudless).
+		RID fg_hudless;
+		RID fg_ui;
+		RID fg_scene; // HDR10 screens only: the linear frame before the canvas (RGBA16F).
+		bool fg_pq = false; // The buffers above are the HDR10 set (hudless RGB10A2 + scene).
+		float fg_output_max_value = 1.0f;
+		float fg_reference_multiplier = 1.0f;
+		bool fg_captured = false;
 		bool use_debanding = false;
 
 		bool sdf_enabled = false;
@@ -651,6 +671,7 @@ public:
 	virtual RID texture_drawable_get_default_material() const override;
 
 	virtual void texture_replace(RID p_texture, RID p_by_texture) override;
+	virtual void texture_replace_compatible(RID p_texture, RID p_by_texture) override;
 	virtual void texture_set_size_override(RID p_texture, int p_width, int p_height) override;
 
 	virtual void texture_set_path(RID p_texture, const String &p_path) override;
@@ -670,6 +691,10 @@ public:
 
 	virtual void texture_rd_initialize(RID p_texture, const RID &p_rd_texture, const RSE::TextureLayeredType p_layer_type = RSE::TEXTURE_LAYERED_2D_ARRAY) override;
 	virtual RID texture_get_rd_texture(RID p_texture, bool p_srgb = false) const override;
+	// Changes whenever the texture's (or the texture it proxies') data is rewritten in place; 0 for none. A texture
+	// made from a RenderingDevice texture (Texture2DRD) that a compute pass writes keeps its version: its owner bumps a
+	// material parameter vertex() reads, or the shader uses rt_vertex_dynamic.
+	uint64_t texture_get_content_version(RID p_texture) const;
 	virtual uint64_t texture_get_native_handle(RID p_texture, bool p_srgb = false) const override;
 
 	//internal usage
@@ -931,6 +956,10 @@ public:
 
 	virtual void render_target_set_override(RID p_render_target, RID p_color_texture, RID p_depth_texture, RID p_velocity_texture, RID p_velocity_depth_texture) override;
 	virtual RID render_target_get_override_color(RID p_render_target) const override;
+
+	virtual bool render_target_frame_generation_capture_hudless(RID p_render_target, DisplayServerEnums::WindowID p_screen) override;
+	virtual void render_target_frame_generation_tag_ui(RID p_render_target) override;
+	virtual void render_target_frame_generation_skip_ui(const char *p_reason) override;
 	virtual RID render_target_get_override_depth(RID p_render_target) const override;
 	RID render_target_get_override_depth_slice(RID p_render_target, const uint32_t p_layer) const;
 	virtual RID render_target_get_override_velocity(RID p_render_target) const override;
@@ -966,6 +995,8 @@ public:
 
 	static RD::DataFormat render_target_get_color_format(bool p_use_hdr, bool p_srgb);
 	static uint32_t render_target_get_color_usage_bits(bool p_msaa);
+
+	virtual void texture_2d_attach_streaming_state(RID p_texture, RID p_streaming_state) override;
 };
 
 } // namespace RendererRD

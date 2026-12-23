@@ -447,6 +447,12 @@ static String _get_global_shader_uniform_from_type_and_index(const String &p_buf
 	}
 }
 
+// Screen and depth texture lookups that take a 2D UV as their second argument (two-layer refraction wraps them).
+static bool _is_peel_texture_func(const StringName &p_name) {
+	const String name = p_name;
+	return name == "texture" || name == "textureLod" || name == "textureGrad" || name == "textureOffset" || name == "textureLodOffset" || name == "textureGradOffset";
+}
+
 String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning, bool p_use_scope) {
 	String code;
 
@@ -475,6 +481,11 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			// Stencil modes.
 
 			for (int i = 0; i < pnode->stencil_modes.size(); i++) {
+				if (p_default_actions.stencil_mode_defines.has(pnode->stencil_modes[i]) && !used_smode_defines.has(pnode->stencil_modes[i])) {
+					r_gen_code.defines.push_back(p_default_actions.stencil_mode_defines[pnode->stencil_modes[i]]);
+					used_smode_defines.insert(pnode->stencil_modes[i]);
+				}
+
 				if (p_actions.stencil_mode_values.has(pnode->stencil_modes[i])) {
 					Pair<int *, int> &p = p_actions.stencil_mode_values[pnode->stencil_modes[i]];
 					*p.first = p.second;
@@ -693,6 +704,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			}
 
 			varying_names.sort_custom<StringName::AlphCompare>(); //ensure order is deterministic so the same shader is always produced
+			String resolve_save;
+			String resolve_interpolate;
 
 			for (int k = 0; k < varying_names.size(); k++) {
 				const StringName &varying_name = varying_names[k];
@@ -722,6 +735,22 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						decl += " = " + _typestr(varying.type) + "(0);\n";
 					}
 					r_gen_code.stage_globals[STAGE_FRAGMENT] += decl;
+					if (p_default_actions.emit_varying_resolve_macros && varying.stage == SL::ShaderNode::Varying::STAGE_VERTEX) {
+						// One copy per triangle corner, filled after each corner's vertex stage.
+						const String keep = "_vr_" + name_str;
+						const String dims = varying.array_size > 0 ? "[" + itos(varying.array_size) + "]" : String();
+						r_gen_code.stage_globals[STAGE_FRAGMENT] += type_str + " " + keep + "[3]" + dims + ";";
+						r_gen_code.stage_globals[STAGE_FRAGMENT] += "\n";
+						resolve_save += " " + keep + "[VR_CORNER_] = " + name_str + ";";
+						const bool smooth = ShaderLanguage::is_float_type(varying.type) && varying.interpolation != SL::INTERPOLATION_FLAT;
+						if (!smooth) {
+							resolve_interpolate += " " + name_str + " = " + keep + "[0];";
+						} else if (varying.array_size > 0) {
+							resolve_interpolate += " for (int _vr_k = 0; _vr_k < " + itos(varying.array_size) + "; _vr_k++) { " + name_str + "[_vr_k] = VR_BARY_.x * " + keep + "[0][_vr_k] + VR_BARY_.y * " + keep + "[1][_vr_k] + VR_BARY_.z * " + keep + "[2][_vr_k]; }";
+						} else {
+							resolve_interpolate += " " + name_str + " = VR_BARY_.x * " + keep + "[0] + VR_BARY_.y * " + keep + "[1] + VR_BARY_.z * " + keep + "[2];";
+						}
+					}
 				} else {
 					String vcode;
 					String interp_mode = _interpstr(varying.interpolation);
@@ -745,6 +774,11 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				}
 
 				index += inc;
+			}
+
+			if (p_default_actions.emit_varying_resolve_macros && p_default_actions.suppress_varying_io && !resolve_save.is_empty()) {
+				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_SAVE(VR_CORNER_)" + resolve_save + "\n");
+				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(VR_BARY_)" + resolve_interpolate + "\n");
 			}
 
 			if (!p_default_actions.suppress_varying_io && var_frag_to_light.size() > 0) {
@@ -1255,6 +1289,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					// sampler2D and sampler2D array and vec2 UV and vec3 UV.
 					bool multiview_uv_needed = false;
 					bool is_normal_roughness_texture = false;
+					String screen_uv_code; // a screen or depth texture lookup's UV, for the two-layer wrap
+					bool is_depth_lookup = false;
 
 					for (int i = 1; i < onode->arguments.size(); i++) {
 						if (i > 1) {
@@ -1333,6 +1369,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 											is_screen_texture = true;
 										} else if (u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_DEPTH_TEXTURE) {
 											is_depth_texture = true;
+											is_depth_lookup = true;
 										} else if (u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE) {
 											is_normal_roughness_texture = true;
 										}
@@ -1413,6 +1450,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							}
 						} else if (multiview_uv_needed && !texture_func_no_uv && i == 2) {
 							// UV coordinate after using color, depth or normal roughness texture.
+							if (is_screen_texture || is_depth_lookup) {
+								screen_uv_code = node_code;
+							}
 							node_code = "multiview_uv(" + node_code + ".xy)";
 
 							code += node_code;
@@ -1430,6 +1470,21 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						}
 					}
 					code += ")";
+					if (is_screen_texture && actions.screen_texture_second_layer && !screen_uv_code.is_empty() && _is_peel_texture_func(vnode->name)) {
+						// Two-layer refraction: the same lookup in the copy holding the second layer where
+						// peel_screen_ok() allows (scene_forward_clustered.glsl), the opaque copy elsewhere.
+						static const String plain = "Sampler(color_buffer,"; // multiviewSampler(…)
+						const int at = code.find(plain);
+						if (at >= 0) {
+							const String peeled = code.substr(0, at) + "Sampler(color_buffer_peel," + code.substr(at + plain.length());
+							code = "(peel_screen_ok((" + screen_uv_code + ").xy) ? " + peeled + " : " + code + ")";
+						}
+					}
+					if (is_depth_lookup && actions.screen_texture_second_layer && !screen_uv_code.is_empty() && _is_peel_texture_func(vnode->name)) {
+						// Two-layer refraction: a screen-reading surface's depth lookups see the layer its screen
+						// lookups see, so its refracted ray stops at the pool, not the bucket floor beneath it.
+						code = "peel_depth_merge((" + screen_uv_code + ").xy, " + code + ")";
+					}
 					if (is_screen_texture && !texture_func_returns_data && actions.apply_luminance_multiplier) {
 						if (RS::get_singleton()->is_low_end()) {
 							code = "(" + code + " / vec4(vec3(scene_data_block.data.luminance_multiplier), 1.0))";
@@ -1494,17 +1549,17 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _mktab(p_level) + "default:\n";
 				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 			} else if (cfnode->flow_op == SL::FLOW_OP_DO) {
-				code += _mktab(p_level) + "do";
+				code += _mktab(p_level) + (cfnode->dont_unroll && p_default_actions.loop_attributes ? "SHADER_LOOP_DONT_UNROLL do" : "do");
 				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 				code += _mktab(p_level) + "while (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ");";
 			} else if (cfnode->flow_op == SL::FLOW_OP_WHILE) {
-				code += _mktab(p_level) + "while (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
+				code += _mktab(p_level) + (cfnode->dont_unroll && p_default_actions.loop_attributes ? "SHADER_LOOP_DONT_UNROLL while (" : "while (") + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
 				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 			} else if (cfnode->flow_op == SL::FLOW_OP_FOR) {
 				String left = _dump_node_code(cfnode->blocks[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 				String middle = _dump_node_code(cfnode->blocks[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 				String right = _dump_node_code(cfnode->blocks[2], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
-				code += _mktab(p_level) + "for (" + left + ";" + middle + ";" + right + ")\n";
+				code += _mktab(p_level) + (cfnode->dont_unroll && p_default_actions.loop_attributes ? "SHADER_LOOP_DONT_UNROLL for (" : "for (") + left + ";" + middle + ";" + right + ")\n";
 				code += _dump_node_code(cfnode->blocks[3], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 
 			} else if (cfnode->flow_op == SL::FLOW_OP_RETURN) {
@@ -1514,6 +1569,15 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					code = "return;";
 				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_DISCARD) {
+				if (p_default_actions.usage_defines.has("DISCARD") && !used_name_defines.has("DISCARD")) {
+					String define = p_default_actions.usage_defines["DISCARD"];
+					if (define.begins_with("@")) {
+						define = p_default_actions.usage_defines[define.substr(1)];
+					}
+					r_gen_code.defines.push_back(define);
+					used_name_defines.insert("DISCARD");
+				}
+
 				if (p_actions.usage_flag_pointers.has("DISCARD") && !used_flag_pointers.has("DISCARD")) {
 					*p_actions.usage_flag_pointers["DISCARD"] = true;
 					used_flag_pointers.insert("DISCARD");
@@ -1665,6 +1729,7 @@ Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, Iden
 
 	used_name_defines.clear();
 	used_rmode_defines.clear();
+	used_smode_defines.clear();
 	used_flag_pointers.clear();
 	fragment_varyings.clear();
 

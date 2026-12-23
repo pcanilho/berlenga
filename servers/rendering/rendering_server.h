@@ -133,6 +133,7 @@ public:
 	virtual Vector<Ref<Image>> texture_3d_get(RID p_texture) const = 0;
 
 	virtual void texture_replace(RID p_texture, RID p_by_texture) = 0;
+	virtual void texture_replace_compatible(RID p_texture, RID p_by_texture) = 0;
 	virtual void texture_set_size_override(RID p_texture, int p_width, int p_height) = 0;
 
 	virtual void texture_set_path(RID p_texture, const String &p_path) = 0;
@@ -148,6 +149,9 @@ public:
 	virtual void texture_set_detect_roughness_callback(RID p_texture, RenderingServerTypes::TextureDetectRoughnessCallback p_callback, void *p_userdata) = 0;
 
 	virtual void texture_debug_usage(List<RenderingServerTypes::TextureInfo> *r_info) = 0;
+
+	virtual void texture_2d_attach_streaming_state(RID p_texture, RID p_streaming_state) = 0;
+
 	Array _texture_debug_usage_bind();
 
 	virtual void texture_set_force_redraw_if_visible(RID p_texture, bool p_enable) = 0;
@@ -233,12 +237,21 @@ public:
 	virtual int mesh_get_surface_count(RID p_mesh) const = 0;
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
+	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) = 0;
+	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) = 0;
+	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) = 0;
+	// Editor export: the mesh's geometry page files, written into p_dir where missing (docs/ideas/geometry-streaming-pool.md).
+	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;
 
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) = 0;
+	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) = 0;
+	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) = 0;
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;
@@ -283,8 +296,25 @@ public:
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh) = 0;
+	// Rewrites p_buffer.size() / stride records from p_first_instance, in multimesh_set_buffer()'s layout. For records
+	// that do not move: both motion vector halves take them, so a record slot given to another instance shows no motion.
+	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) = 0;
+	// Coverage-preserving shadow thinning for blade-like records (GPU-driven cull): in a shadow view whose texel is wider
+	// than p_blade_width, a stable share p = max(p_blade_width / texel, p_keep_min) of the records casts.
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) = 0;
+	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) = 0;
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) = 0;
+	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) = 0;
+	virtual double multimesh_get_animation_time(RID p_multimesh) const = 0;
+	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
+	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
+	virtual bool multimesh_is_rt_instanced(RID p_multimesh) const = 0;
+	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged) = 0;
+	virtual bool multimesh_is_rt_merged(RID p_multimesh) const = 0;
+	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) = 0;
+	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const = 0;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const = 0;
 
 	// Interpolation.
@@ -517,6 +547,7 @@ public:
 
 	virtual void fog_volume_set_shape(RID p_fog_volume, RSE::FogVolumeShape p_shape) = 0;
 	virtual void fog_volume_set_size(RID p_fog_volume, const Vector3 &p_size) = 0;
+	virtual void fog_volume_set_pixel_distance(RID p_fog_volume, float p_distance) = 0;
 	virtual void fog_volume_set_material(RID p_fog_volume, RID p_material) = 0;
 
 	/* VISIBILITY NOTIFIER API */
@@ -641,7 +672,10 @@ public:
 	virtual void sky_set_radiance_size(RID p_sky, int p_radiance_size) = 0;
 	virtual void sky_set_mode(RID p_sky, RSE::SkyMode p_mode) = 0;
 	virtual void sky_set_material(RID p_sky, RID p_material) = 0;
+	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) = 0;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) = 0;
+	// As sky_bake_panorama(), without stalling the GPU: p_callback receives the Image on the main thread a few frames later.
+	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) = 0;
 
 	/* COMPOSITOR EFFECTS API */
 
@@ -708,8 +742,10 @@ public:
 
 	virtual void environment_set_fog(RID p_env, bool p_enable, const Color &p_light_color, float p_light_energy, float p_sun_scatter, float p_density, float p_height, float p_height_density, float p_aerial_perspective, float p_sky_affect, RSE::EnvironmentFogMode p_mode = RSE::EnvironmentFogMode::ENV_FOG_MODE_EXPONENTIAL) = 0;
 	virtual void environment_set_fog_depth(RID p_env, float p_curve, float p_begin, float p_end) = 0;
+	virtual void environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start) = 0;
 
 	virtual void environment_set_volumetric_fog(RID p_env, bool p_enable, float p_density, const Color &p_albedo, const Color &p_emission, float p_emission_energy, float p_anisotropy, float p_length, float p_detail_spread, float p_gi_inject, bool p_temporal_reprojection, float p_temporal_reprojection_amount, float p_ambient_inject, float p_sky_affect) = 0;
+	virtual void environment_set_volumetric_fog_ground_ambient(RID p_env, bool p_enable) = 0;
 	virtual void environment_set_volumetric_fog_volume_size(int p_size, int p_depth) = 0;
 	virtual void environment_set_volumetric_fog_filter_active(bool p_enable) = 0;
 	virtual void environment_set_volumetric_fog_sampling(RSE::EnvironmentVolumetricFogSampling p_sampling) = 0;
@@ -732,6 +768,8 @@ public:
 	virtual void camera_attributes_set_dof_blur(RID p_camera_attributes, bool p_far_enable, float p_far_distance, float p_far_transition, bool p_near_enable, float p_near_distance, float p_near_transition, float p_amount) = 0;
 	virtual void camera_attributes_set_exposure(RID p_camera_attributes, float p_multiplier, float p_exposure_normalization) = 0;
 	virtual void camera_attributes_set_auto_exposure(RID p_camera_attributes, bool p_enable, float p_min_sensitivity, float p_max_sensitivity, float p_speed, float p_scale) = 0;
+	virtual void camera_attributes_set_night_vision(RID p_camera_attributes, float p_luminance_per_energy) = 0;
+	virtual void camera_attributes_set_natural_vignetting(RID p_camera_attributes, bool p_enable) = 0;
 
 	/* SCENARIO API */
 
@@ -741,6 +779,19 @@ public:
 	virtual void scenario_set_fallback_environment(RID p_scenario, RID p_environment) = 0;
 	virtual void scenario_set_camera_attributes(RID p_scenario, RID p_camera_attributes) = 0;
 	virtual void scenario_set_compositor(RID p_scenario, RID p_compositor) = 0;
+	// Draws the bake pass (IN_BAKE_PASS, BAKE_OUTPUT0..3) of the scenario's visible geometry drawn with p_material
+	// (its material override) whose bounds meet p_aabb, seen from p_camera through p_projection, into p_region of
+	// p_framebuffer: a RenderingDevice framebuffer with four colour attachments, an R32F fifth (the view depth) and a
+	// depth attachment. Runs on the rendering thread in order with the other calls. Runtime virtual textures bake
+	// their pages with it (docs/ideas/terrain-virtual-texture.md).
+	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) = 0;
+	// The framebuffer scenario_bake_material() will draw into, given ahead: the renderer compiles the bake pass's
+	// pipelines for every material that writes BAKE_OUTPUT with the rest of its pipelines, not at the first bake.
+	virtual void scenario_bake_material_prepare(RID p_framebuffer) = 0;
+	// Whether scenario_bake_material() over this box would draw without waiting for a pipeline to compile. A caller
+	// that can wait (a virtual texture's pages keep their fallback meanwhile) bakes only once it is: the draw never
+	// stalls the frame on a cold driver cache (Unreal's PSO precaching skips a draw until its PSO is ready).
+	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) = 0;
 
 	/* INSTANCING API */
 
@@ -786,11 +837,15 @@ public:
 	// Renderers that draw this instance's shadow while its cast shadows setting is not off.
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers) = 0;
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) = 0;
+	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) = 0;
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode) = 0;
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice) = 0;
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias) = 0;
+	virtual void instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density) = 0;
+	virtual void instance_geometry_set_motion_bound(RID p_instance, float p_metres) = 0;
+	virtual void instance_geometry_bump_motion_version(RID p_instance) = 0;
 	virtual void instance_geometry_set_transparency(RID p_instance, float p_transparency) = 0;
 
 	virtual void instance_geometry_set_shader_parameter(RID p_instance, const StringName &, const Variant &p_value) = 0;
@@ -1061,6 +1116,7 @@ public:
 	virtual bool is_low_end() const = 0;
 
 	virtual void set_print_gpu_profile(bool p_enable) = 0;
+	virtual void set_shader_time(double p_seconds) = 0;
 
 	virtual Size2i get_maximum_viewport_size() const = 0;
 

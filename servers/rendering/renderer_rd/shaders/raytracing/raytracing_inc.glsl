@@ -8,8 +8,174 @@
 
 // Per-geometry entry (geometries, materials, motion) of a hit. A TLAS instance's custom index is its
 // first entry; multi-geometry BLASes store one entry per geometry, in geometry order.
+// A shadow ray query candidate handed to its hit group's shadow callable (scene_raytracing_raygen.glsl #[callable]).
+// It is live across the call in the caller's stack, so it stays small (NVIDIA's path tracing best practices: small
+// payloads, little live state across calls). With RT_SHADOW_CALL_COMPACT (rendering/pathtracing/shadow_call_compact)
+// the callable inverts the instance transform itself instead of receiving it (48 B), and the flags word carries the
+// result back: 112 B instead of 164.
+#ifdef RT_SHADOW_CALL_BATCH
+// rendering/pathtracing/inline_shadow_call_batch (N > 0): the query gathers up to N custom hit group candidates while it
+// traverses
+// and calls each hit group's shadow callable once, after the traversal, for all of that group's candidates (multi-hit
+// traversal as prefetching: Wald 2026, "Ordered Front-to-back Any-Hit Traversal in RTX"). Nothing is called inside the
+// traversal loop, so the query's own state is not kept across a call, and a ray an opaque caster blocks calls nothing.
+#ifndef RT_SHADOW_CALL_BATCH_MAX
+#define RT_SHADOW_CALL_BATCH_MAX 2u
+#endif
+struct RTShadowCallCandidate {
+	mat4x3 object_to_world;
+	float hit_t;
+	uint geometry_idx;
+	uint primitive;
+	uint flags; // RT_SHADOW_CALL_FRONT_FACING.
+	vec2 bary;
+	int instance_id;
+	uint sbt_record; // Caller only: the hit group whose callable decides it.
+};
+struct RTShadowCallData {
+	vec3 ray_origin;
+	uint mask; // In: the candidates this call decides (bits), all of this callable's hit group.
+	vec3 ray_direction;
+	uint pad;
+	vec3 throughput; // In: the light let through so far. Out: after these candidates.
+	uint flags; // Out: RT_SHADOW_CALL_ACCEPT when one of them blocks the ray.
+	RTShadowCallCandidate candidates[RT_SHADOW_CALL_BATCH_MAX];
+};
+#else
+struct RTShadowCallData {
+	mat4x3 object_to_world;
+#ifndef RT_SHADOW_CALL_COMPACT
+	mat4x3 world_to_object;
+#endif
+	vec3 ray_origin;
+	float hit_t;
+	vec3 ray_direction;
+	uint geometry_idx;
+	vec3 throughput; // In: the light let through so far. Out: after this candidate.
+	uint primitive;
+	vec2 bary;
+	int instance_id;
+	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING. Out, with RT_SHADOW_CALL_COMPACT: RT_SHADOW_CALL_*.
+#ifndef RT_SHADOW_CALL_COMPACT
+	uint result; // Out: RT_SHADOW_CALL_*.
+#endif
+};
+#endif
+#define RT_SHADOW_CALL_FRONT_FACING 1u
+#define RT_SHADOW_CALL_SIMILAR_MEDIUM 2u // In: the ray's SHADOW_SIMILAR_MEDIUM_FLAG.
+#define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
+#define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
+
+#if defined(RT_STAGE_SHADE) && defined(RT_STAGE_CLOSEST_HIT)
+// rendering/pathtracing/path_core 2 (wavefront): a material's shade kernel, its closest hit's code compiled as a compute
+// shader (scene_raytracing_raygen.glsl #[closest_hit], RT_STAGE_CLOSEST_HIT stays set). It shades a hit the extend pass
+// recorded (rt_wf_record()), so the hit built-ins are the record's, set by the kernel's main() before the hit's code runs:
+// the same values the closest hit would have read, so the same shading.
+int rt_sh_custom_index = 0;
+int rt_sh_geometry_index = 0;
+int rt_sh_primitive = 0;
+int rt_sh_cluster = -1;
+int rt_sh_instance = 0;
+uint rt_sh_hit_kind = 0xFEu;
+float rt_sh_hit_t = 0.0;
+mat4x3 rt_sh_object_to_world = mat4x3(1.0);
+mat4x3 rt_sh_world_to_object = mat4x3(1.0);
+vec3 rt_sh_ray_origin = vec3(0.0);
+vec3 rt_sh_ray_dir = vec3(0.0, 0.0, 1.0);
+uvec2 rt_sh_pixel = uvec2(0u);
+#define gl_HitTEXT rt_sh_hit_t
+#define gl_WorldRayOriginEXT rt_sh_ray_origin
+#define gl_WorldRayDirectionEXT rt_sh_ray_dir
+#define gl_ObjectToWorldEXT rt_sh_object_to_world
+#define gl_WorldToObjectEXT rt_sh_world_to_object
+#define gl_PrimitiveID rt_sh_primitive
+#define gl_InstanceCustomIndexEXT rt_sh_custom_index
+#define gl_GeometryIndexEXT rt_sh_geometry_index
+#define gl_InstanceID rt_sh_instance
+#define gl_HitKindEXT rt_sh_hit_kind
+#define gl_ClusterIDNV rt_sh_cluster
+#define gl_HitKindFrontFacingTriangleEXT 0xFEu
+#define gl_HitKindBackFacingTriangleEXT 0xFFu
+// As the extend pass launched it: the band's rows from offset_y, the frame's columns in the launch's word 6 (as the
+// path core's passes carry it), so RT_LAUNCH_ID and RT_LAUNCH_SIZE are the pixel's and the frame's.
+#define gl_LaunchIDEXT uvec3(rt_sh_pixel.x, rt_sh_pixel.y - rt_launch_band.offset_y, 0u)
+#define gl_LaunchSizeEXT uvec3(rt_launch_band.orca_width_seed & 0xffffu, rt_launch_band.height, 1u)
+// No nested traces in a compute shader: the hit's shadow and sky rays wait for the resume pass (rt_shadow_resolve(),
+// rt_sky_visibility()), and these switches are never on where the wavefront runs (RenderRaytracing::path_wavefront_wanted()).
+#undef USE_SER
+#undef USE_RAY_QUERY_SHADOWS
+#undef RT_INLINE_SHADOW_CALLABLES
+#endif
+
+#ifdef RT_STAGE_CALLABLE
+// The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
+// the hit's built-ins come from its callable data, copied into these by its main().
+uint rt_call_geometry_idx = 0u;
+uint rt_call_primitive = 0u;
+int rt_call_instance_id = 0;
+float rt_call_hit_t = 0.0;
+vec3 rt_call_ray_origin = vec3(0.0);
+vec3 rt_call_ray_direction = vec3(0.0, 0.0, 1.0);
+mat4x3 rt_call_object_to_world = mat4x3(1.0);
+mat4x3 rt_call_world_to_object = mat4x3(1.0);
+bool rt_call_front_facing = true;
+#define RT_HIT_GEOMETRY_IDX rt_call_geometry_idx
+#define RT_HIT_PRIMITIVE_ID rt_call_primitive
+#define RT_OBJECT_TO_WORLD rt_call_object_to_world
+#define RT_WORLD_TO_OBJECT rt_call_world_to_object
+#define RT_WORLD_RAY_ORIGIN rt_call_ray_origin
+#define RT_WORLD_RAY_DIRECTION rt_call_ray_direction
+#define RT_HIT_T rt_call_hit_t
+#define RT_INSTANCE_ID rt_call_instance_id
+#else
 #define RT_HIT_GEOMETRY_IDX (gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT)
+// Hit built-ins, which the shadow callable replaces with its own (above).
+#define RT_OBJECT_TO_WORLD gl_ObjectToWorldEXT
+#define RT_WORLD_TO_OBJECT gl_WorldToObjectEXT
+#define RT_WORLD_RAY_ORIGIN gl_WorldRayOriginEXT
+#define RT_WORLD_RAY_DIRECTION gl_WorldRayDirectionEXT
+#define RT_HIT_T gl_HitTEXT
+#define RT_INSTANCE_ID gl_InstanceID
+#endif
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
+
+#ifdef RT_CLUSTERS
+// Cluster BLASes (RTX Mega Geometry, render_raytracing_clusters.cpp): a cluster's ID is the index of its first
+// triangle in the geometry (copy r of a merge adds r times the surface's triangle count), so the triangle's index
+// is the primitive within its cluster plus that. Plain BLASes report gl_ClusterIDNoneNV (-1).
+#extension GL_NV_cluster_acceleration_structure : require
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT)
+#define RT_GL_PRIMITIVE_ID (gl_PrimitiveID + max(gl_ClusterIDNV, 0))
+#endif
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) (rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed) + max(rayQueryGetIntersectionClusterIdNV(m_rq, m_committed), 0))
+#else
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed)
+#endif
+#ifndef RT_GL_PRIMITIVE_ID
+#define RT_GL_PRIMITIVE_ID gl_PrimitiveID
+#endif
+
+#ifdef RT_LSS
+// Linear swept spheres (strand hair on devices that have them, render_raytracing.cpp): segment j of a strand
+// surface is the round tube around triangles 4j..4j+3 of its two crossed strips (four vertices a point, the
+// first strip's two sides first). A hit u along the segment reads its attributes on the first strip's centre
+// line: triangle 4j (v0, v0+1, v0+4) up to the middle, 4j+1 (v0+1, v0+5, v0+4) after, with barycentrics of
+// their second and third vertices.
+int rt_lss_triangle(int p_segment, float p_u) {
+	return p_segment * 4 + (p_u < 0.5 ? 0 : 1);
+}
+vec2 rt_lss_barycentrics(float p_u) {
+	return p_u < 0.5 ? vec2(0.5, p_u) : vec2(p_u - 0.5, 0.5);
+}
+// Ray query candidates and commits that are swept spheres, as their strip triangle.
+#define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT || rayQueryIsLSSHitNV(m_rq, false))
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_triangle(rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed), rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed))
+#define RT_RQ_BARYCENTRICS(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_barycentrics(rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed))
+#else
+#define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed)
+#define RT_RQ_BARYCENTRICS(m_rq, m_committed) rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed)
+#endif
 
 #ifndef PI
 #define PI 3.141592653589f
@@ -41,7 +207,7 @@
 #define RT_PARAM_TRANSPARENCY_DOMINANT_LAYER_ALPHA 18 // rt_params[4].z - min alpha of the first peel layer to own depth/velocity (0 = never)
 #define RT_PARAM_MAX_TRANSPARENCY_LAYERS_REFLECTION 19 // rt_params[4].w - peel budget on singular (mirror) bounce segments
 #define RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT 20 // rt_params[5].x - peel budget on other indirect segments
-#define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (0 = none)
+#define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (low byte, 0 = none) and the tiny far lane bit (next byte, rt_tiny_bit())
 #define RT_PARAM_VOLUMETRIC_FOG_SAMPLING 22 // rt_params[5].z - VOLUMETRIC_FOG_SAMPLING_* froxel lookup filter
 #define RT_PARAM_MATERIAL_FEATURES 23 // rt_params[5].w - RT_MATERIAL_FEATURE_* bits of the traced material features
 #define RT_MATERIAL_FEATURE_CLEARCOAT 1u // rendering/pathtracing/clearcoat
@@ -50,10 +216,18 @@
 #define RT_MATERIAL_FEATURE_REFRACTION 8u // rendering/pathtracing/refraction
 #define RT_MATERIAL_FEATURE_SUBSURFACE 16u // rendering/pathtracing/subsurface_scattering
 #define RT_MATERIAL_FEATURE_HAIR 32u // rendering/pathtracing/hair
+#define RT_MATERIAL_FEATURE_MEDIA 64u // some traced material can bound a medium (not a setting)
+#define RT_MATERIAL_FEATURE_SER_HINTS 128u // rendering/pathtracing/ser_coherence_hints
+#define RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS 256u // rendering/pathtracing/bounce_hit_groups
+#define RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION 512u // rendering/pathtracing/bounce_light_selection
+#define RT_MATERIAL_FEATURE_SER_TERMINATION_HINT 1024u // rendering/pathtracing/ser_termination_hint
+#define RT_MATERIAL_FEATURE_SPECULAR_FILTERING 2048u // rendering/pathtracing/specular_filtering: footprint NDF filtering (shade_and_bounce())
+#define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
 #define RT_VIS_DYNAMIC_GEOMETRY 29
+#define RT_VIS_TEXTURE_MIP 30
 
 // True when p_vis_mode traces transparency peels: normal shading, and the debug views that show transparent layers.
 bool rt_debug_keeps_transparency(int p_vis_mode) {
@@ -67,7 +241,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_PLIGHT_BOUNCE 28 // 1: one sky / bounce ray a cell
 #define RT_PARAM_PLIGHT_TILE 29 // pixels a cell across (8, more at large sizes)
 #define RT_PARAM_LIGHT_VISIBILITY 30 // 1: light selection reads and feeds the light visibility memory (raytracing_lights_inc.glsl)
-#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache (raytracing_radiance_cache_inc.glsl)
+#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (raytracing_radiance_cache_inc.glsl)
 #define RT_PARAM_BG_COLOR_R 32 // camera-ray background for color environments (linear, energy applied)
 #define RT_PARAM_BG_COLOR_G 33
 #define RT_PARAM_BG_COLOR_B 34
@@ -94,6 +268,76 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_SNOW_WORLD_RECT_H 54
 #define RT_PARAM_SNOW_CATCH_MAP 55
 #define RT_PARAM_INDIRECT_REUSE 56 // 0 off, else 1 + the reservoir slot written + 2 when last frame's is valid (raytracing_indirect_reuse_inc.glsl)
+#define RT_PARAM_SNOW_EXACT_GLINTS 57 // 1: every snow grain is a facet, per ray (snow_grain_facet in the raygen)
+#define RT_PARAM_TRANSMISSION_BOUNCES 58 // extra path segments for transmission past the first (glass, ice, water), outside max bounces
+#define RT_PARAM_GROUND_DEFORM_MAP 60 // GroundSurface3D deform map (dent, rim, albedo and roughness factors), 0 = none
+#define RT_PARAM_GROUND_DEFORM_X 61 // its world XZ origin and size
+#define RT_PARAM_GROUND_DEFORM_Z 62
+#define RT_PARAM_GROUND_DEFORM_SIZE 63
+#define RT_PARAM_CONTACT_WET_MAP 64 // WeatherMap3D contact wetness (weather_contact_map, R), 0 = none
+#define RT_PARAM_CONTACT_WET_X 65 // its world XZ origin and side
+#define RT_PARAM_CONTACT_WET_Z 66
+#define RT_PARAM_CONTACT_WET_SIZE 67
+#define RT_PARAM_GROUND_WET_MAP 69 // GroundSurface3D pore water map (wetness, sheen; last row its rect), 0 = none
+#define RT_PARAM_GROUND_RIPPLE_MAP 68 // GroundSurface3D ripple map for far ripples (sand stage 3), 0 = none
+#define RT_PARAM_GROUND_NEAR_MAP 70 // GroundSurface3D finer near field (mud stage 0), as the deform map, 0 = none
+#define RT_PARAM_GROUND_NEAR_X 71 // its world XZ origin and size
+#define RT_PARAM_GROUND_NEAR_Z 72
+#define RT_PARAM_GROUND_NEAR_SIZE 73
+#define RT_PARAM_VEHICLE_MUD_SPLATS 74 // PhysXVehicle3D stuck clods (mud stage 4b), bindless index, 0 = none
+// WeatherMap3D's precipitation phase (weather_precip_phase): the rain share at a height for the raindrop rings
+#define RT_PARAM_PRECIP_TEMPERATURE 75 // air temperature at the reference ground height (C)
+#define RT_PARAM_PRECIP_LAPSE 76 // its fall with height (K/m)
+#define RT_PARAM_PRECIP_HUMIDITY 77 // relative humidity, 0..1
+#define RT_PARAM_PRECIP_GROUND 78 // the reference ground height (m, world)
+#define RT_PARAM_RAIN_MAP 79 // WeatherMap3D's rain map (weather_rain_map, rect = RT_PARAM_WETNESS_RECT_*): G canopy wetness; 0 = none
+#define RT_PARAM_HAZE_SIGMA 80 // WeatherMap3D aerosol haze as a traced medium: extinction (1/m) at the base, 0 = none
+#define RT_PARAM_HAZE_ALBEDO 81
+#define RT_PARAM_HAZE_HEIGHT 82 // scale height (m)
+#define RT_PARAM_HAZE_BASE 83 // base height, relative to rt_origin
+#define RT_PARAM_HAZE_REACH 84 // how far rays that reach the sky carry it (the sky's own aerosol starts there)
+#define RT_PARAM_PRECIP_NOSE 85 // WeatherMap3D's warm layer aloft (weather_warm_nose): peak (C)
+#define RT_PARAM_PRECIP_NOSE_BASE 86 // and base (m above RT_PARAM_PRECIP_GROUND)
+#define RT_PARAM_CUTOUT_X 92 // the camera cut-out (camera_cutout global): target (world), radius (m, 0 none), floor (world m)
+#define RT_PARAM_CUTOUT_Y 93
+#define RT_PARAM_CUTOUT_Z 94
+#define RT_PARAM_CUTOUT_RADIUS 95
+#define RT_PARAM_CUTOUT_FLOOR 96
+#define RT_PARAM_RAIN_FALLBACK 87 // with no weather map, the rain RainFall3D falls (mm/h liquid)
+#define RT_PARAM_WATER_IMPACTS 88 // footsteps in standing water: (bindless index + 1) * 32 + live count; 0 none
+#define RT_PARAM_WIND_MAP 89 // WeatherMap3D's 10 m wind (weather_wind_map, m/s in rg) over the wetness rect; 0 none
+#define RT_PARAM_CLOUD_SKY_MAP 97 // WeatherMap3D's cloud sky map (weather_cloud_sky_map); 0 none
+#define RT_PARAM_CLOUD_SKY_X 98 // its corner (world x, z); it spans RT_CLOUD_SKY_EXTENT
+#define RT_PARAM_CLOUD_SKY_Z 99
+#define RT_CLOUD_SKY_EXTENT 32768.0 // m, WeatherMap3D::kLightGridExtent
+#define RT_PARAM_GROUND_MUD_ALBEDO 100 // the mud scan (material.cpp ground_mud_detail()): bindless indices, 0 none
+#define RT_PARAM_GROUND_MUD_NORMAL 101
+#define RT_PARAM_GROUND_MUD_ROUGHNESS 102
+#define RT_PARAM_GROUND_MUD_HEIGHT 103
+#define RT_PARAM_GROUND_MUD_SCALE 104 // 1 / tile (1 / m); 0 none
+#define RT_PARAM_GROUND_MUD_NORMAL_STRENGTH 105
+#define RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN 106 // 0: no roughness detail
+#define RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL 107 // 1: a bounce the radiance cache ends skips its material (rt_rc_end_before_material())
+#define RT_PARAM_GROUND_SAND_SCAN_ALBEDO 108 // the sand scans (material.cpp ground_sand_detail()): bindless indices, 0 none
+#define RT_PARAM_GROUND_SAND_SCAN_NORMAL 109
+#define RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS 110
+#define RT_PARAM_GROUND_SAND_SCAN_SCALE 111
+#define RT_PARAM_GROUND_SAND_SCAN_NORMAL_STRENGTH 112
+#define RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS_MEAN 113
+#define RT_PARAM_GROUND_BEACH_SCAN_ALBEDO 114
+#define RT_PARAM_GROUND_BEACH_SCAN_NORMAL 115
+#define RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS 116
+#define RT_PARAM_GROUND_BEACH_SCAN_SCALE 117
+#define RT_PARAM_GROUND_BEACH_SCAN_NORMAL_STRENGTH 118
+#define RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN 119
+#define RT_PARAM_GROUND_BEACH_SEA_LEVEL 120 // the beach band (m)
+#define RT_PARAM_GROUND_BEACH_HEIGHT 121
+#define RT_PARAM_GROUND_SAND_SCAN_HEIGHT 122 // the sand and beach scans' height maps
+#define RT_PARAM_GROUND_BEACH_SCAN_HEIGHT 123
+#define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
+#define RT_PARAM_DLSS_RR_CURVED_MIRRORS 126 // 1: specular motion and surface replacement follow mirror curvature
+#define RT_PARAM_SHADOW_ROULETTE 127 // shadow_transmittance_roulette: light share below which shadow rays play roulette (0 = off)
+#define RT_VIS_MIRROR_GUIDES 31
 
 // ============================================================================
 // PATHTRACING PAYLOAD (32 bytes, fp16/unorm-packed)
@@ -109,7 +353,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 
 struct PathPayload {
 	uint packed_rt[3]; // 12 bytes - radiance+throughput interleaved as fp16
-	uint packed_bounces_flags; //  4 bytes - [flags:8][peel_alpha:8][non_singular:1][reserved:7][peel_scene_depth:1][diffuse:3][total:4]
+	uint packed_bounces_flags; //  4 bytes - flag bits 7-31 (below), [diffuse:3][total:4]
 	uint rng_state; //  4 bytes - RNG state for PCG
 	float hit_t; //  4 bytes - surface distance, even on termination; -1 on a scene miss
 	uint oct_offset_nrm; //  4 bytes - packUnorm2x16(vec3_to_oct(offset normal))
@@ -120,6 +364,10 @@ struct PathPayload {
 // Set by payload_set_cone_width(), cleared by path_pack(): oct_next_dir holds the ray cone's width
 // at the ray's origin (texture level of detail), not a direction. Bit 14.
 const uint CONE_WIDTH_FLAG = (1u << 14);
+// The camera cut-out probe rides in the payload's hit_t (the flag bits are all taken): raygen sends
+// -(t_cut + CUTOUT_PROBE_BASE), a miss leaves it, and a surface that opens in the cut answers -(CUTOUT_REPORTED + t).
+const float CUTOUT_PROBE_BASE = 2.0;
+const float CUTOUT_REPORTED = 1.0e6;
 // Set by path_pack_peel(), cleared by path_pack(): oct_next_dir holds the peel ray's SCENE_DEPTH, not a direction.
 const uint PEEL_SCENE_DEPTH_FLAG = (1u << 7);
 const uint PEEL_RAY_FLAG = (1u << 28);
@@ -168,6 +416,13 @@ void path_pack(inout PathPayload p, PathState s) {
 	p.oct_offset_nrm = packUnorm2x16(vec3_to_oct(s.offset_normal));
 	p.oct_next_dir = packUnorm2x16(vec3_to_oct(s.next_ray_dir));
 	p.bsdf_pdf = s.bsdf_pdf;
+}
+
+// Replaces the radiance path_pack() stored, with the same clamp and rounding, and keeps the throughput beside it.
+void payload_set_radiance(inout PathPayload p, vec3 p_radiance) {
+	vec3 r = clamp(p_radiance, vec3(0.0), vec3(65504.0));
+	p.packed_rt[0] = packHalf2x16(vec2(r.r, r.g));
+	p.packed_rt[1] = (p.packed_rt[1] & 0xffff0000u) | (packHalf2x16(vec2(r.b, 0.0)) & 0xffffu);
 }
 
 // Peel ray setup. p_scene_depth: NDC depth of the segment's opaque hit, 0.0 = far.
@@ -227,6 +482,12 @@ const uint SSS_ENTER_FLAG = (1u << 19);
 const uint SSS_PROBE_FLAG = (1u << 20);
 // Probe output: the probe left through a back face.
 const uint SSS_PROBE_BACK_FACE_FLAG = (1u << 21);
+// Raygen input, with CAUSTIC_PHOTON_FLAG (never with SSS_PROBE_FLAG, so the bit is free on the way in): a probe that
+// only asks where a medium's surface is (rt_water_sky_direct(), rt_medium_gap_start()). With RT_MEDIUM_PROBE_LIGHT a
+// custom closest hit runs its material's IN_ANY_HIT branch for it, the light path the shader keeps for any-hit
+// (coverage, transmission, IOR, the medium), not the whole surface: NVIDIA's ray tracing best practices, simplified
+// shading where the result needs less than primary visibility.
+const uint MEDIUM_PROBE_FLAG = SSS_PROBE_BACK_FACE_FLAG;
 // Medium code bit: the rest is the TLAS geometry entry of the medium's surface, whose material holds the
 // medium (scattering included). Codes without it carry the extinction inline (rt_medium_absorption()).
 // Either way the code read as a float is a normal finite number, so the payload carries it unchanged.
@@ -301,7 +562,17 @@ bool is_sample_zero(uint packed) {
 }
 
 // Shadow ray flag (bit 25) - indicates this ray is a shadow/occlusion test
+// Shadow ray input (with SHADOW_RAY_FLAG only; on peel rays the bit is PEEL_FIRST_LAYER_FLAG): the sky's visibility
+// ray (raytracing_sky_nee_inc.glsl), which stops where a bounce ray would: glass, water, back-lit leaves and blended
+// surfaces block it (a bounce ray finds the sky past them from its own vertex there), only cut-out holes let it through.
+const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
+// Shadow ray input (on peel rays the bit is PEEL_HAS_CONTINUATION_FLAG): the ray starts at a scattering event of the
+// similar medium (scene_raytracing_raygen.glsl rt_medium_similar()), so a scattering medium it leaves dims it by
+// sigma_a + sigma_s (1 - g), the similar medium's extinction, not by the medium's own.
+const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
+// The input flags the shadow rays a shader traces start with (SHADOW_SIMILAR_MEDIUM_FLAG); set around a light sample.
+uint rt_shadow_input_flags = 0u;
 uint set_shadow_ray(uint packed) {
 	return packed | SHADOW_RAY_FLAG;
 }
@@ -318,11 +589,16 @@ bool is_primary_miss(uint packed) {
 }
 
 // Peel traces store per-layer alpha in the spare byte (bits 16-23).
-float get_peel_alpha(uint packed) {
-	return float((packed >> 16u) & 0xFFu) / 255.0;
+// A peel hit's alpha, reported after its last path_pack(). It rides in the payload's rng_state, marked with
+// PEEL_SCENE_DEPTH_FLAG (an input flag that path_pack() clears): the flags have no byte to spare, and bits 16-23
+// belong to flags a layer's continuation carries on (MEDIUM_CHANGE_FLAG, CAUSTIC_PHOTON_FLAG, SSS_ENTER_FLAG...).
+// Raygen draws the next layer's random numbers from a stream of its own.
+void payload_set_peel_alpha(inout PathPayload p, float p_alpha) {
+	p.rng_state = floatBitsToUint(clamp(p_alpha, 0.0, 1.0));
+	p.packed_bounces_flags |= PEEL_SCENE_DEPTH_FLAG;
 }
-uint set_peel_alpha(uint packed, float a) {
-	return (packed & ~0x00FF0000u) | (uint(clamp(a, 0.0, 1.0) * 255.0 + 0.5) << 16u);
+float payload_peel_alpha(PathPayload p) {
+	return (p.packed_bounces_flags & PEEL_SCENE_DEPTH_FLAG) != 0u ? uintBitsToFloat(p.rng_state) : 0.0;
 }
 
 const uint PATH_TERMINATED_FLAG = (1u << 26);
@@ -336,11 +612,27 @@ bool is_path_terminated(uint packed) {
 	return (packed & PATH_TERMINATED_FLAG) != 0u;
 }
 
+// Bounce hit groups (rendering/pathtracing/bounce_hit_groups): each hit group is built a second time with this
+// constant true, and the raygen sends every ray that is not primary there (rt_sbt_ray_type()), so in those builds
+// rt_ray_is_primary() is false at compile time and the driver drops every branch for the camera's hit. A ray with
+// an any-hit or closest-hit stage in a bounce group is never primary; a closest hit there is never a shadow ray's
+// either (shadow rays skip closest hits), so it is past at least one bounce (rt_hit_bounces()).
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
+layout(constant_id = 1) const bool RT_BOUNCE_HIT_GROUP = false;
+#else
+const bool RT_BOUNCE_HIT_GROUP = false;
+#endif
+
 // RAY_* shader built-ins. Shadow rays start from zeroed bounce state, so every query but RAY_IS_SHADOW excludes them.
 // Peel rays report the segment they peel: transparent layers seen by the camera are primary.
 bool rt_ray_is_primary(uint packed) {
-	return !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
+	return !RT_BOUNCE_HIT_GROUP && !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
 }
+
+// The hit SBT holds two records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
+// sbtRecordOffset, with stride 0. Rays that are not primary take the bounce hit groups when the setting is on.
+#define RT_SBT_RAY_TYPE_BOUNCE 1u
+#define rt_sbt_ray_type(m_packed) ((rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS) && !rt_ray_is_primary(m_packed)) ? RT_SBT_RAY_TYPE_BOUNCE : 0u)
 bool rt_ray_is_diffuse(uint packed) {
 	return (packed & LAST_BOUNCE_DIFFUSE_FLAG) != 0u;
 }
@@ -379,6 +671,20 @@ const uint FLAG_SIDE_CHECK = 64u;
 const uint FLAG_SELF_SHADOWING = 128u;
 // Captured geometry that also keeps its vertex() inputs (the rest pose) at GeometryData::rest_byte_offset.
 const uint FLAG_REST = 256u;
+// A merged MultiMesh whose instance records start with the 3x4 transform baked into its BLAS (fetch_instance_transform()).
+const uint FLAG_INSTANCE_XFORM = 512u;
+// A cage tet entry shared by a MultiMesh's records: the record comes from the cage record table (rt_cage_records),
+// and with no record address of its own (shared across MultiMeshes) the record buffer too.
+const uint FLAG_CAGE_RECORD = 1024u;
+// A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
+const uint FLAG_SHARED_ATTRIBUTES = 2048u;
+// A grass rest variant entry shared by every rested copy of it: the cage record table names the row's tile slot (rest
+// tile table, rt_rest_tiles), which gives the copy (its live list from the slot's first record), the copy's instance
+// data and its RT_REST_TRANSFORM.
+const uint FLAG_REST_VARIANT = 4096u;
+const uint FLAG_STREAMED_HIERARCHY = 8192u; // RT_GEOM_FLAG_STREAMED_HIERARCHY.
+// A mesh part under MultiMesh records: instance_data_address is its RTAssemblyRecords (assembly_records()).
+const uint FLAG_ASSEMBLY = 16384u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

@@ -1,31 +1,61 @@
 name: Release (editor builds)
 
-# Builds the Windows, macOS and Linux editors from main and publishes them as the latest release.
-# Another branch or commit can be built on demand; its zips stay workflow artifacts.
-# Runs on demand, and every Monday when main has moved since the last release.
+# Builds the Windows, macOS and Linux editors and the export templates (Windows, Linux, Web,
+# Android, macOS, iOS) and publishes them when a version tag (v1.2.3) is pushed. Windows, Linux, the templates and the GDExtension API
+# are also built with precision=double (Large World Coordinates) as extra "-double" downloads;
+# single precision stays the default. A failed double build only leaves the double downloads out.
+# A run started by hand builds any branch or commit and keeps the zips as workflow artifacts;
+# it never publishes. How to cut a release: docs/RELEASES.md.
 on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       ref:
         description: Branch, tag or commit to build
         default: main
         required: true
-      force:
-        description: Publish even if this commit already has a release
-        type: boolean
-        default: false
       build_only:
-        description: Build and keep the zips as workflow artifacts, publish no release
+        description: "Test build: single precision, desktop only. Untick for everything a release builds (never published)"
+        type: boolean
+        default: true
+      skip_macos:
+        description: Leave the macOS build out (for when hosted macOS runners are unavailable)
         type: boolean
         default: false
-  schedule:
-    - cron: "0 6 * * 1"
+      mac_runner:
+        description: "Machine for the macOS and iOS jobs: hosted (GitHub's macOS runners) or self-hosted (a registered runner labelled self-hosted + macOS, to unblock when hosted Macs are unavailable)"
+        type: choice
+        options: [hosted, self-hosted]
+        default: hosted
+      apple_check:
+        description: "Build-only compile check on Apple: macOS editor x86_64 only and the iOS device template_debug only, no macOS template, nothing packaged (fast on a single self-hosted Mac)"
+        type: boolean
+        default: false
+      platform_templates:
+        description: Build-only runs also build the Web, Android, macOS and iOS export templates (releases always do)
+        type: boolean
+        default: false
+      aftermath:
+        description: Windows editor with NVIDIA Nsight Aftermath GPU crash dumps (build-only runs; run it with --generate-spirv-debug-info)
+        type: boolean
+        default: false
+      codegen:
+        description: "Windows editor code generation (build-only runs): none, lto (whole program), pgo_generate (instrumented, for a training run), pgo_use (optimised with a trained profile)"
+        type: choice
+        options: [none, lto, pgo_generate, pgo_use]
+        default: none
+      pgo_profile_url:
+        description: "pgo_use: https URL of the trained profile zip (.pgd + .pgc files + commit.txt), on Gitea"
+        default: ""
 
 # Each job asks only for what it needs.
 permissions: {}
 
+# GitHub keeps one pending run per group and cancels the one it replaces, so every version tag
+# and every commit under test gets its own group: none can knock out another.
 concurrency:
-  group: release
+  group: apple-intel-test
   cancel-in-progress: false
 
 env:
@@ -38,66 +68,75 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.check.outputs.sha }}
-      short: ${{ steps.check.outputs.short }}
-      publish: ${{ steps.check.outputs.publish }}
-      release: ${{ steps.check.outputs.release }}
+      label: ${{ steps.check.outputs.label }}
+      version: ${{ steps.check.outputs.version }}
+      mac_runner: ${{ steps.check.outputs.mac_runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref || 'main' }}
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
 
-      - name: Decide whether to publish
+      # version is set for a version tag only, and a release is published only when it is set.
+      # label names the files: the version, or the short commit id of a test build.
+      - name: Read the version
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          FORCE: ${{ inputs.force }}
-          BUILD_ONLY: ${{ inputs.build_only }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          MAC_RUNNER: ${{ inputs.mac_runner || 'hosted' }}
         run: |
           sha=$(git rev-parse HEAD)
-          short=${sha:0:8}
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "short=$short" >> "$GITHUB_OUTPUT"
-          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
-          latest_sha=""
-          if [ -n "$latest" ]; then
-            latest_sha=$(git rev-list -n 1 "$latest" 2>/dev/null || true)
+          version=""
+          label=${sha:0:8}
+          if [ -n "$TAG" ]; then
+            version=${TAG#v}
+            label=$version
+            # A version comes from main, or from release/<major>.<minor> for a fix to an older one.
+            branch="release/${version%.*}"
+            if ! git merge-base --is-ancestor "$sha" origin/main &&
+               ! git merge-base --is-ancestor "$sha" "origin/$branch" 2>/dev/null; then
+              echo "::error::$TAG is on neither main nor $branch."
+              exit 1
+            fi
+            # "[mac-runner=self-hosted]" in the tag's message sends the Apple builds to a registered Mac.
+            tag_id=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq 'select(.object.type == "tag") | .object.sha')
+            if [ -n "$tag_id" ] && gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_id" --jq .message | grep -qF '[mac-runner=self-hosted]'; then
+              MAC_RUNNER=self-hosted
+            fi
           fi
-          if [ "$BUILD_ONLY" = "true" ]; then
-            echo "Build only: no release."
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Only main is released: a build of any other branch would become the latest
-          # release and move main's changelog. Off main, build the zips and stop.
-          on_main=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$sha" --jq '.status == "identical" or .status == "behind"')
-          if [ "$on_main" != "true" ]; then
-            echo "::notice::$short is not on main: build only, no release."
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "release=true" >> "$GITHUB_OUTPUT"
-          if [ "$latest_sha" = "$sha" ] && [ "$FORCE" != "true" ]; then
-            echo "Latest release $latest already points at $short."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "sha=$sha"
+            echo "label=$label"
+            echo "version=$version"
+            echo "mac_runner=$MAC_RUNNER"
+          } >> "$GITHUB_OUTPUT"
 
   windows:
+    if: false
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true'
+    name: windows${{ matrix.precision == 'double' && ' (double)' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Build-only test runs build single precision only.
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    # A failed double build leaves the double zip out; it never holds up the release.
+    continue-on-error: ${{ matrix.precision == 'double' }}
     runs-on: windows-latest
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      SHORT: ${{ needs.check.outputs.short }}
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      LABEL: ${{ needs.check.outputs.label }}
+      # upstream's names: precision=double builds godot.<platform>.<target>.double.<arch>
+      PRECISION: ${{ matrix.precision }}
+      BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
+      NAME_TAG: ${{ matrix.precision == 'double' && '-double' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,8 +148,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-windows-editor|${{ needs.check.outputs.sha }}
-          restore-keys: release-windows-editor|
+          key: release-windows-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-windows-editor-${{ matrix.precision }}|
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
@@ -118,50 +157,140 @@ jobs:
       - name: PhysX, Blast and Flow SDKs
         uses: ./.github/actions/physx-sdk
 
+      - name: Trained profile (pgo_use)
+        if: inputs.build_only && inputs.codegen == 'pgo_use'
+        shell: pwsh
+        env:
+          PROFILE_URL: ${{ inputs.pgo_profile_url }}
+          GITEA_TOKEN: ${{ secrets.GITEA_LFS_TOKEN }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          # The zip from the training run (docs/ideas/missing-techniques-dec2026.md, "Profile-guided builds"):
+          # the instrumented build's .pgd files, the .pgc files the runs wrote, and commit.txt. A profile only fits
+          # the commit and flags it was generated with, so a different commit stops here.
+          if (-not $env:PROFILE_URL) { throw "pgo_use needs pgo_profile_url" }
+          $h = @{}
+          if ($env:GITEA_TOKEN) { $h["Authorization"] = "token $env:GITEA_TOKEN" }
+          Invoke-WebRequest -Uri $env:PROFILE_URL -Headers $h -OutFile pgo.zip
+          New-Item -ItemType Directory -Force bin | Out-Null
+          Expand-Archive pgo.zip -DestinationPath pgo
+          $commit = (Get-Content pgo/commit.txt -Raw).Trim()
+          if ($commit -ne $env:SHA) { throw "profile is for $commit, this build is $env:SHA" }
+          Copy-Item pgo/*.pgd, pgo/*.pgc bin/
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $pgomgr = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter pgomgr.exe | Where-Object { $_.FullName -like "*Hostx64\x64*" } | Select-Object -First 1
+          Get-ChildItem bin -Filter *.pgd | ForEach-Object {
+            $pgcs = Get-ChildItem bin -Filter "$($_.BaseName)!*.pgc"
+            Write-Host "$($_.Name): $($pgcs.Count) runs"
+            foreach ($c in $pgcs) { & $pgomgr.FullName /merge $c.FullName $_.FullName; if ($LASTEXITCODE) { throw "pgomgr failed" } }
+            & $pgomgr.FullName /summary $_.FullName | Select-Object -First 20
+          }
+
       - name: Build
         shell: bash
-        run: scons platform=windows target=editor optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+        run: |
+          extra=""
+          # A crash-dump build (device loss, GPU hangs): the dump names the shader and line each warp was on.
+          # Only for build-only runs, so no release ever ships it.
+          if [ "${{ inputs.aftermath && inputs.build_only }}" = "true" ]; then extra="use_aftermath=yes"; fi
+          # Code generation trials, build-only runs only, until the 4090 shows the gain (missing-techniques-dec2026.md).
+          lto=none
+          if [ "${{ inputs.build_only }}" = "true" ]; then
+            case "${{ inputs.codegen }}" in
+              lto) lto=full ;;
+              pgo_generate) lto=full; extra="$extra pgo=generate" ;;
+              pgo_use) lto=full; extra="$extra pgo=use" ;;
+            esac
+          fi
+          scons platform=windows target=editor precision=$PRECISION optimize=speed lto=$lto debug_symbols=no accesskit=no d3d12=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+
+      - name: Instrumented build runtime (pgo_generate)
+        if: inputs.build_only && inputs.codegen == 'pgo_generate'
+        shell: pwsh
+        env:
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          # pgort140.dll must sit beside the instrumented editor; the .pgd files and commit.txt travel in the zip so
+          # the trained profile can be sent back with them.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $rt = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter pgort140.dll | Where-Object { $_.FullName -like "*Hostx64\x64*" } | Select-Object -First 1
+          Copy-Item $rt.FullName bin/
+          Set-Content bin/commit.txt $env:SHA
+          Get-ChildItem bin -Filter *.pgd | ForEach-Object { Write-Host $_.Name }
+
+      - name: Aftermath runtime library
+        if: inputs.aftermath && inputs.build_only
+        shell: bash
+        run: |
+          # The SDK's runtime library, loaded from beside the editor (drivers/aftermath/aftermath_context.cpp).
+          curl -sSfL -o am.zip "https://developer.nvidia.com/downloads/assets/tools/secure/nsight-aftermath-sdk/2025_5_0/windows_x64/NVIDIA_Nsight_Aftermath_SDK_2025.5.0.25317-windows_x64.zip"
+          # Python, not unzip: the Windows runner image no longer ships unzip (14 Dec).
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("am.zip") as z:
+              for src, dst in (("lib/x64/GFSDK_Aftermath_Lib.x64.dll", "bin/GFSDK_Aftermath_Lib.x64.dll"), ("LICENSE", "bin/GFSDK_Aftermath_LICENSE.txt")):
+                  with open(dst, "wb") as f:
+                      f.write(z.read(src))
+                  print(dst)
+          PY
 
       - name: Save build cache
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-windows-editor|${{ needs.check.outputs.sha }}
+          key: release-windows-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
         continue-on-error: true
 
       - name: Package
         shell: pwsh
         run: |
-          $short = $env:SHORT
+          $label = $env:LABEL
+          $tag = $env:NAME_TAG
+          $exe = "godot.windows.editor$($env:BIN_SUFFIX).x86_64.exe"
+          $con = "godot.windows.editor$($env:BIN_SUFFIX).x86_64.console.exe"
           New-Item -ItemType Directory -Force pkg | Out-Null
-          Copy-Item bin/godot.windows.editor.x86_64.exe, bin/godot.windows.editor.x86_64.console.exe, LICENSE.txt, COPYRIGHT.txt pkg/
+          Copy-Item "bin/$exe", "bin/$con", LICENSE.txt, COPYRIGHT.txt pkg/
           # PhysX module runtime libraries (Blast, Flow), copied next to the editor by the module's SCsub.
           Get-ChildItem bin -Filter *.dll | Copy-Item -Destination pkg/
-          Compress-Archive -Path pkg/* -DestinationPath "godot-fork-windows-$short.zip"
-          $editor = (Get-FileHash bin/godot.windows.editor.x86_64.exe -Algorithm SHA256).Hash
-          $console = (Get-FileHash bin/godot.windows.editor.x86_64.console.exe -Algorithm SHA256).Hash
-          "- godot.windows.editor.x86_64.exe: $editor`n- godot.windows.editor.x86_64.console.exe: $console" | Set-Content hashes-windows.md
+          if (Test-Path bin/GFSDK_Aftermath_LICENSE.txt) { Copy-Item bin/GFSDK_Aftermath_LICENSE.txt pkg/ }
+          if (Test-Path bin/commit.txt) { Copy-Item bin/*.pgd, bin/commit.txt pkg/ }
+          Compress-Archive -Path pkg/* -DestinationPath "berlenga-windows-x86_64$tag-$label.zip"
+          $editor = (Get-FileHash "bin/$exe" -Algorithm SHA256).Hash
+          $console = (Get-FileHash "bin/$con" -Algorithm SHA256).Hash
+          "- ${exe}: $editor`n- ${con}: $console" | Set-Content "hashes-windows$tag.md"
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows
+          name: windows${{ matrix.precision == 'double' && '-double' || '' }}
           path: |
-            godot-fork-windows-*.zip
-            hashes-windows.md
+            berlenga-windows-*.zip
+            hashes-windows*.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   macos:
     permissions:
       contents: read
-    needs: check
-    if: needs.check.outputs.publish == 'true'
-    runs-on: macos-26
+    needs: [check, phone-sdk]
+    if: ${{ !inputs.skip_macos }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      SHORT: ${{ needs.check.outputs.short }}
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      LABEL: ${{ needs.check.outputs.label }}
     steps:
+      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
+      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
+      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
+      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
+      - name: Keep the Mac awake
+        if: needs.check.outputs.mac_runner == 'self-hosted'
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+          pmset -g assertions | grep -i caffeinate | head -3 || true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,16 +305,43 @@ jobs:
           restore-keys: release-macos-editor|
 
       - name: Setup Python and SCons
+        if: needs.check.outputs.mac_runner != 'self-hosted'
         uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
+        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
+        if: needs.check.outputs.mac_runner == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
+          echo ::add-matcher::misc/utility/problem-matchers.json
 
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
 
+      - name: Flow's shader headers (from the phone-sdk job)
+        id: flow_generated
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+
+      - name: PhysX, Blast and Flow SDKs (macOS arm64 + x86_64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: macos
+          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
+
       - name: Build (x86_64)
-        run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
+        run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Build (arm64)
-        run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
+        if: ${{ !inputs.apple_check }}
+        run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
         if: always()
@@ -196,46 +352,57 @@ jobs:
         continue-on-error: true
 
       - name: Package
+        if: ${{ !inputs.apple_check }}
         run: |
-          short=$SHORT
+          label=$LABEL
           lipo -create bin/godot.macos.editor.x86_64 bin/godot.macos.editor.arm64 -output bin/godot.macos.editor.universal
-          cp -R misc/dist/macos_tools.app Godot.app
-          mkdir -p Godot.app/Contents/MacOS
-          cp bin/godot.macos.editor.universal Godot.app/Contents/MacOS/Godot
-          chmod +x Godot.app/Contents/MacOS/Godot
-          codesign --force --deep --sign - Godot.app
+          cp -R misc/dist/macos_tools.app Berlenga.app
+          mkdir -p Berlenga.app/Contents/MacOS
+          cp bin/godot.macos.editor.universal Berlenga.app/Contents/MacOS/Godot
+          chmod +x Berlenga.app/Contents/MacOS/Godot
+          codesign --force --deep --sign - Berlenga.app
           mkdir pkg
-          mv Godot.app pkg/
+          mv Berlenga.app pkg/
           cp LICENSE.txt COPYRIGHT.txt pkg/
-          ditto -c -k pkg "godot-fork-macos-universal-$short.zip"
-          echo "- Godot.app/Contents/MacOS/Godot (universal): $(shasum -a 256 bin/godot.macos.editor.universal | cut -d' ' -f1)" > hashes-macos.md
+          ditto -c -k pkg "berlenga-macos-universal-$label.zip"
+          echo "- Berlenga.app/Contents/MacOS/Godot (universal): $(shasum -a 256 bin/godot.macos.editor.universal | cut -d' ' -f1)" > hashes-macos.md
 
       - name: Upload
+        if: ${{ !inputs.apple_check }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
           path: |
-            godot-fork-macos-universal-*.zip
+            berlenga-macos-universal-*.zip
             hashes-macos.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   linux:
+    if: false
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true'
+    name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, arm64]
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
         include:
           - arch: x86_64
             runner: ubuntu-22.04
           - arch: arm64
             runner: ubuntu-22.04-arm
+    continue-on-error: ${{ matrix.precision == 'double' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      SHORT: ${{ needs.check.outputs.short }}
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      LABEL: ${{ needs.check.outputs.label }}
+      PRECISION: ${{ matrix.precision }}
+      BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
+      NAME_TAG: ${{ matrix.precision == 'double' && '-double' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -247,61 +414,571 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-linux-${{ matrix.arch }}-editor|${{ needs.check.outputs.sha }}
-          restore-keys: release-linux-${{ matrix.arch }}-editor|
+          key: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|
 
+      - uses: ./.github/actions/apt-update
       - name: Install build dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
 
-      # The PhysX module is built and tested on x86_64 only; other builds skip it.
       - name: PhysX, Blast and Flow SDKs
-        if: matrix.arch == 'x86_64'
         uses: ./.github/actions/physx-sdk
 
       - name: Build
-        run: scons platform=linuxbsd arch=${{ matrix.arch }} target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+        run: scons platform=linuxbsd arch=${{ matrix.arch }} target=editor precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-linux-${{ matrix.arch }}-editor|${{ needs.check.outputs.sha }}
+          key: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
         continue-on-error: true
 
       - name: Package
         run: |
-          short=$SHORT
-          bin=godot.linuxbsd.editor.${{ matrix.arch }}
+          label=$LABEL
+          bin=godot.linuxbsd.editor$BIN_SUFFIX.${{ matrix.arch }}
           strip bin/$bin
           mkdir pkg
           cp bin/$bin LICENSE.txt COPYRIGHT.txt pkg/
           # PhysX module runtime libraries (Blast, Flow), found through the editor's $ORIGIN rpath.
           cp bin/*.so pkg/ 2>/dev/null || true
           chmod +x pkg/$bin
-          (cd pkg && zip -9 -r "../godot-fork-linux-${{ matrix.arch }}-$short.zip" .)
-          echo "- $bin: $(sha256sum bin/$bin | cut -d' ' -f1)" > hashes-linux-${{ matrix.arch }}.md
+          (cd pkg && zip -9 -r "../berlenga-linux-${{ matrix.arch }}$NAME_TAG-$label.zip" .)
+          echo "- $bin: $(sha256sum bin/$bin | cut -d' ' -f1)" > hashes-linux-${{ matrix.arch }}$NAME_TAG.md
+
+      - name: GDExtension API files
+        # The API description godot-cpp and godot-rust build against, with every Berlenga class.
+        # Same on every platform, so one runner per precision dumps it (a double build's
+        # extension_api.json says "precision": "double", for godot-cpp precision=double).
+        if: matrix.arch == 'x86_64'
+        run: |
+          label=$LABEL
+          mkdir api && cd api
+          ../bin/godot.linuxbsd.editor$BIN_SUFFIX.x86_64 --headless --dump-extension-api --dump-gdextension-interface
+          ../bin/godot.linuxbsd.editor$BIN_SUFFIX.x86_64 --headless --dump-gdextension-interface-json
+          ls extension_api.json gdextension_interface.h gdextension_interface.json
+          python3 ../.github/scripts/extension_api_check.py extension_api.json || echo "::warning::extension_api.json has entries godot-rust rejects (see above)."
+          zip -9 "../berlenga-gdextension-api$NAME_TAG-$label.zip" extension_api.json gdextension_interface.h gdextension_interface.json
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-${{ matrix.arch }}
+          name: linux-${{ matrix.arch }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: |
-            godot-fork-linux-*.zip
+            berlenga-linux-*.zip
+            berlenga-gdextension-api-*.zip
             hashes-linux-*.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
+
+  # Export templates for Windows x86_64 and Linux x86_64/arm64, debug and release, with the same
+  # modules as the editors (PhysX included). The publish job packs them into one .tpz.
+  templates:
+    if: false
+    permissions:
+      contents: read
+    needs: check
+    name: template (${{ matrix.b.platform }} ${{ matrix.b.arch }} ${{ matrix.b.target }}${{ matrix.precision == 'double' && ' double' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        b:
+          - { platform: windows, arch: x86_64, runner: windows-latest, target: template_release }
+          - { platform: windows, arch: x86_64, runner: windows-latest, target: template_debug }
+          - { platform: linuxbsd, arch: x86_64, runner: ubuntu-22.04, target: template_release }
+          - { platform: linuxbsd, arch: x86_64, runner: ubuntu-22.04, target: template_debug }
+          - { platform: linuxbsd, arch: arm64, runner: ubuntu-22.04-arm, target: template_release }
+          - { platform: linuxbsd, arch: arm64, runner: ubuntu-22.04-arm, target: template_debug }
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ${{ matrix.b.runner }}
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      PRECISION: ${{ matrix.precision }}
+      BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
+      # each precision's templates go to their own folder; the publish job packs one .tpz each
+      TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|
+
+      - uses: ./.github/actions/apt-update
+        if: matrix.b.platform == 'linuxbsd'
+      - name: Install build dependencies
+        if: matrix.b.platform == 'linuxbsd'
+        run: |
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: PhysX, Blast and Flow SDKs
+        uses: ./.github/actions/physx-sdk
+
+      - name: Build
+        shell: bash
+        run: |
+          extra=""
+          if [ "${{ matrix.b.platform }}" = "windows" ]; then extra="d3d12=no"; fi
+          scons platform=${{ matrix.b.platform }} arch=${{ matrix.b.arch }} target=${{ matrix.b.target }} precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+        continue-on-error: true
+
+      - name: Package
+        shell: bash
+        run: |
+          # Named as the editor's Export Templates manager expects them.
+          kind=${{ matrix.b.target }}; kind=${kind#template_}
+          arch=${{ matrix.b.arch }}
+          mkdir -p "$TPL_DIR"
+          if [ "${{ matrix.b.platform }}" = "windows" ]; then
+            cp bin/godot.windows.${{ matrix.b.target }}$BIN_SUFFIX.$arch.exe "$TPL_DIR"/windows_${kind}_$arch.exe
+            cp bin/godot.windows.${{ matrix.b.target }}$BIN_SUFFIX.$arch.console.exe "$TPL_DIR"/windows_${kind}_${arch}_console.exe
+            # PhysX module runtime libraries (Blast, Flow): the export ships them from here.
+            cp bin/*.dll "$TPL_DIR"/ 2>/dev/null || true
+          else
+            bin=bin/godot.linuxbsd.${{ matrix.b.target }}$BIN_SUFFIX.$arch
+            strip "$bin"
+            cp "$bin" "$TPL_DIR"/linux_$kind.$arch
+            chmod +x "$TPL_DIR"/linux_$kind.$arch
+            # Same names on every Linux arch, so each arch's libraries get their own folder.
+            mkdir -p "$TPL_DIR"/linux_$arch
+            cp bin/*.so "$TPL_DIR"/linux_$arch/ 2>/dev/null || true
+          fi
+          ls -la "$TPL_DIR"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}${{ matrix.precision == 'double' && '-double' || '' }}
+          path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
+
+  # Web, Android, macOS and iOS export templates. Android arm64 and iOS devices get the
+  # godot_physx module with the CPU PhysX SDK and Blast (no GPU physics, no Flow yet); Web,
+  # macOS and the other Android/iOS slices leave it out (Jolt/Godot Physics remain).
+  # Build-only runs skip them unless platform_templates is set.
+  web-templates:
+    if: false
+    permissions:
+      contents: read
+    needs: check
+    name: template (web ${{ matrix.target }}${{ matrix.v.threads == 'no' && ' nothreads' || '' }}${{ matrix.v.dlink == 'yes' && ' dlink' || '' }}${{ matrix.precision == 'double' && ' double' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [template_release, template_debug]
+        v:
+          - { threads: "yes", dlink: "no", name: web }
+          - { threads: "no", dlink: "no", name: web_nothreads }
+          - { threads: "yes", dlink: "yes", name: web_dlink }
+          - { threads: "no", dlink: "yes", name: web_dlink_nothreads }
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+        exclude:
+          # GDExtension on the web stays single precision
+          - precision: double
+            v: { threads: "yes", dlink: "yes", name: web_dlink }
+          - precision: double
+            v: { threads: "no", dlink: "yes", name: web_dlink_nothreads }
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      # Godot's minimum is 4.0.0; this is the version upstream's web CI builds with.
+      EM_VERSION: 4.0.11
+      TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-web-${{ matrix.v.name }}-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-web-${{ matrix.v.name }}-${{ matrix.target }}-${{ matrix.precision }}|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Emscripten
+        run: |
+          git clone -q --depth 1 --branch "$EM_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EM_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EM_VERSION"
+
+      - name: Build
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcc --version | head -1
+          scons platform=web target=${{ matrix.target }} precision=${{ matrix.precision }} threads=${{ matrix.v.threads }} dlink_enabled=${{ matrix.v.dlink }} optimize=size lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=4
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-web-${{ matrix.v.name }}-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+        continue-on-error: true
+
+      - name: Package
+        run: |
+          # Named as the editor's Export Templates manager expects them (web_release.zip, ...).
+          kind=${{ matrix.target }}; kind=${kind#template_}
+          mkdir -p "$TPL_DIR"
+          zips=(bin/godot.web.*.zip)
+          [ ${#zips[@]} -eq 1 ] || { echo "::error::expected one web zip, got: ${zips[*]}"; exit 1; }
+          cp "${zips[0]}" "$TPL_DIR/${{ matrix.v.name }}_$kind.zip"
+          ls -la "$TPL_DIR"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-${{ matrix.v.name }}-${{ matrix.target }}${{ matrix.precision == 'double' && '-double' || '' }}
+          path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
+
+  phone-sdk:
+    # The Android PhysX, Blast and Flow SDKs, once, for every android-libs leg (through the SDK cache), and
+    # Flow's shader headers for the macOS and iOS builds (Flow's shader build runs on Linux only).
+    permissions:
+      contents: read
+    needs: check
+    if: (!inputs.build_only || inputs.platform_templates || inputs.apple_check || !inputs.skip_macos)
+    name: PhysX SDKs (Android) and Flow shader headers
+    # Without it the Android legs build the SDKs themselves and macOS and iOS ship without Flow.
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: PhysX, Blast and Flow SDKs (Android arm64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
+
+      - name: Collect Flow's shader headers
+        run: cp -R "$GITHUB_WORKSPACE/../physx-sdk/flow/_generated/linux-x86_64/release" "$RUNNER_TEMP/flow-generated"
+
+      - name: Upload Flow's shader headers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+          if-no-files-found: error
+          retention-days: 3
+
+  android-libs:
+    if: false
+    permissions:
+      contents: read
+    needs: [check, phone-sdk]
+    name: template (android ${{ matrix.target }}${{ matrix.precision == 'double' && ' double' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [template_release, template_debug]
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-android-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-android-${{ matrix.target }}-${{ matrix.precision }}|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Android NDK
+        run: |
+          # The NDK version platform/android/detect.py asks for.
+          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
+          echo "NDK $ndk"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+          ls "$ANDROID_HOME/ndk"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+
+      - name: PhysX, Blast and Flow SDKs (Android arm64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
+
+      - name: Build
+        run: |
+          # The libraries land in platform/android/java/lib/libs/<debug|release>/<abi>/.
+          # The PhysX module builds into arm64 only (modules/godot_physx/config.py skips the others).
+          # The ASTC and EAC encoders: scanned textures loaded at run time are compressed on the phone (scan_texture_bc7.h).
+          for arch in arm32 arm64 x86_64; do
+            scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+          done
+          find platform/android/java/lib/libs -name '*.so' | xargs ls -la
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-android-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+        continue-on-error: true
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-libs-${{ matrix.target }}-${{ matrix.precision }}
+          path: platform/android/java/lib/libs/
+          # only the pack job reads these
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
+
+  android-templates:
+    if: false
+    permissions:
+      contents: read
+    needs: [check, android-libs]
+    name: template (android pack${{ matrix.precision == 'double' && ' double' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Download the native libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: android-libs-*-${{ matrix.precision }}
+          path: platform/android/java/lib/libs/
+          merge-multiple: true
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Gradle cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: release-android-gradle-${{ hashFiles('platform/android/java/**/*.gradle', 'platform/android/java/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: release-android-gradle-
+
+      - name: Gradle (android_debug.apk, android_release.apk, android_source.zip)
+        run: |
+          find platform/android/java/lib/libs -name '*.so' | sort
+          for t in debug release; do
+            [ -n "$(ls platform/android/java/lib/libs/$t 2>/dev/null)" ] || { echo "::error::no $t libraries"; exit 1; }
+          done
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          cd platform/android/java
+          # Maven Central rate-limits hosted runners (HTTP 429) now and then: retry with a pause.
+          for attempt in 1 2 3 4; do
+            ./gradlew generateGodotTemplates --no-daemon && break
+            [ $attempt -lt 4 ] || exit 1
+            echo "Gradle failed (attempt $attempt), retrying in $((attempt * 60)) s"
+            sleep $((attempt * 60))
+          done
+          cd ../../..
+          mkdir -p "$TPL_DIR"
+          cp bin/android_debug.apk bin/android_release.apk bin/android_source.zip "$TPL_DIR"/
+          ls -la "$TPL_DIR"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-android${{ matrix.precision == 'double' && '-double' || '' }}
+          path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
+
+  apple-templates:
+    permissions:
+      contents: read
+    needs: [check, phone-sdk]
+    if: ${{ !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates || inputs.apple_check) }}
+    name: template (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["macos", "ios"]') }}
+    # Single precision only: hosted macOS runners are scarce for this repository.
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
+      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
+      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
+      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
+      - name: Keep the Mac awake
+        if: needs.check.outputs.mac_runner == 'self-hosted'
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+          pmset -g assertions | grep -i caffeinate | head -3 || true
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-${{ matrix.platform }}-templates|${{ needs.check.outputs.sha }}
+          restore-keys: release-${{ matrix.platform }}-templates|
+
+      - name: Setup Python and SCons
+        if: needs.check.outputs.mac_runner != 'self-hosted'
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
+        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
+        if: needs.check.outputs.mac_runner == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
+          echo ::add-matcher::misc/utility/problem-matchers.json
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Flow's shader headers (from the phone-sdk job)
+        id: flow_generated
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+
+      - name: PhysX, Blast and Flow SDKs (CPU only; iOS arm64, macOS arm64 + x86_64)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ${{ matrix.platform }}
+          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
+
+      - name: Build
+        run: |
+          # The module builds into both macOS arches and the iOS arm64 device library, not
+          # the iOS simulators (modules/godot_physx/config.py).
+          common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7 ${PHYSX_SCONS_ARGS:-}"
+          # iOS: the ASTC and EAC encoders, for scanned textures compressed on the device (scan_texture_bc7.h).
+          mobile_enc="astcenc_export_templates=yes etcpak_export_templates=yes"
+          if [ "${{ inputs.apple_check }}" = true ]; then
+            # Compile check only: one device build, nothing packaged.
+            scons platform=ios arch=arm64 target=template_debug $common $mobile_enc
+            exit 0
+          fi
+          if [ "${{ matrix.platform }}" = macos ]; then
+            # Both arches of both targets; the last build lipos them into macos_template.app.
+            for t in template_release template_debug; do
+              scons platform=macos arch=x86_64 target=$t accesskit=no $common
+            done
+            scons platform=macos arch=arm64 target=template_release accesskit=no $common
+            scons platform=macos arch=arm64 target=template_debug accesskit=no generate_bundle=yes $common
+            cp bin/godot_macos.zip macos.zip
+          else
+            # Device arm64 plus the arm64 and x86_64 simulators; the last build makes the
+            # Xcode project zip with the xcframeworks and MoltenVK.
+            for t in template_release template_debug; do
+              scons platform=ios arch=arm64 target=$t $common $mobile_enc
+              # Simulator slices only on hosted Macs: on a self-hosted laptop they cost 4 of 12 Apple builds (about
+              # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
+              # it finds, so device exports work without them.
+              if [ "${{ needs.check.outputs.mac_runner }}" != self-hosted ]; then
+                scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
+                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
+              fi
+            done
+            scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common $mobile_enc
+            cp bin/godot_ios.zip ios.zip
+          fi
+          mkdir -p tpl/templates && mv ${{ matrix.platform }}.zip tpl/templates/
+          ls -la tpl/templates
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-${{ matrix.platform }}-templates|${{ needs.check.outputs.sha }}
+        continue-on-error: true
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-${{ matrix.platform }}
+          path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   publish:
+    if: false
     permissions:
       actions: read
       contents: write
-    needs: [check, windows, macos, linux]
-    # Windows is required; a failed macOS or Linux build only leaves that zip out.
-    if: always() && needs.check.outputs.publish == 'true' && needs.check.outputs.release == 'true' && needs.windows.result == 'success'
+    needs: [check, windows, macos, linux, templates, web-templates, android-templates, apple-templates]
+    # Windows is required; a failed macOS or Linux build only leaves that zip out, and a
+    # failed Windows or Linux export template leaves the templates out. A failed Web, Android,
+    # macOS or iOS template only leaves that platform out of the .tpz.
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -317,16 +994,64 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Pack the export templates
+        env:
+          LABEL: ${{ needs.check.outputs.label }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          # The editor installs templates for the version they name, which must match its own;
+          # a double build names itself <version>.double, so its templates get their own folder.
+          mkdir -p /tmp/built && git show "$SHA:version.py" > /tmp/built/version.py
+          version=$(python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config + '.berlenga-$LABEL')")
+          expected="windows_release_x86_64.exe windows_debug_x86_64.exe linux_release.x86_64 linux_debug.x86_64 linux_release.arm64 linux_debug.arm64"
+          # One .tpz per platform group, so a download holds only what it exports to: the core
+          # (Windows and Linux, with the PhysX libraries) and one each for Web, Android, macOS
+          # and iOS. The editor adds each one installed to the same version folder.
+          pack() {  # pack <name> <ver> <file>...: the .tpz holds a folder named templates
+            local name=$1 ver=$2; shift 2
+            rm -rf /tmp/pack && mkdir -p /tmp/pack/templates
+            cp -R "$@" /tmp/pack/templates/
+            echo "$ver" > /tmp/pack/templates/version.txt
+            (cd /tmp/pack && zip -9 -q -r "$GITHUB_WORKSPACE/dist/$name" templates)
+            echo "$name: $(cd /tmp/pack/templates && ls | tr '\n' ' ')"
+          }
+          for precision in single double; do
+            dir=dist/templates; tag=""; ver=$version
+            if [ $precision = double ]; then dir=dist/templates-double; tag="-double"; ver="$version.double"; fi
+            [ -d "$dir" ] || continue
+            echo "Templates ($precision) for $ver"
+            shopt -s nullglob
+            for group in web android macos ios; do
+              case $group in
+                web) files=("$dir"/web_*.zip) ;;
+                android) files=("$dir"/android_*) ;;
+                *) files=(); [ -f "$dir/$group.zip" ] && files=("$dir/$group.zip") ;;
+              esac
+              if [ ${#files[@]} -gt 0 ]; then
+                pack "berlenga-export-templates-$group$tag-$LABEL.tpz" "$ver" "${files[@]}"
+                rm -f "${files[@]}"
+              fi
+            done
+            shopt -u nullglob
+            missing=""
+            for f in $expected; do [ -f "$dir/$f" ] || missing="$missing $f"; done
+            if [ -n "$missing" ]; then
+              echo "::warning::Windows and Linux export templates ($precision) incomplete, missing:$missing; this release has no $precision core templates."
+            else
+              pack "berlenga-export-templates$tag-$LABEL.tpz" "$ver" "$dir"/*
+            fi
+            rm -rf "$dir"
+          done
+
       - name: Publish
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          SHORT: ${{ needs.check.outputs.short }}
+          LABEL: ${{ needs.check.outputs.label }}
           SHA: ${{ needs.check.outputs.sha }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
-          short=$SHORT
-          tag="build-$short"
+          tag="v$LABEL"
           # the changelog as built: its Unreleased entries are this release's notes
           git show "$SHA:CHANGELOG.md" > released-changelog.md 2>/dev/null || printf '# Changelog\n\n## Unreleased\n' > released-changelog.md
           # and the entry files it was built with
@@ -335,7 +1060,7 @@ jobs:
             git archive "$SHA" changelog.d | tar -x -C released
           fi
           python3 .github/scripts/changelog.py notes released-changelog.md released/changelog.d > changes.md
-          python3 .github/scripts/release_notes.py changes.md dist "$short" "$GITHUB_REPOSITORY" > notes.md
+          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" > notes.md
 
           # Builds that never got a runner (macOS when GitHub's hosted capacity is short):
           # release-retry.yml re-runs them, so while attempts remain the release waits as a
@@ -344,15 +1069,17 @@ jobs:
             --jq '[.jobs[] | select((.conclusion == "cancelled" or .conclusion == "failure") and ([.steps[]? | select(.conclusion != null and .conclusion != "skipped")] | length) == 0) | .name] | join(", ")')
           state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name == \"$tag\") | if .draft then \"draft\" else \"published\" end" | head -1)
 
+          shopt -s nullglob
+          files=(dist/*.zip dist/*.tpz)
           if [ "$state" = published ]; then
             echo "$tag is already published (immutable); nothing to add."
             exit 0
           fi
           if [ -z "$state" ]; then
-            gh release create "$tag" dist/*.zip --repo "$GITHUB_REPOSITORY" --target "$SHA" \
-              --title "build $short (editor)" --notes-file notes.md --generate-notes --draft
+            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Berlenga $LABEL" --notes-file notes.md --generate-notes --draft
           else
-            gh release upload "$tag" dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" -f target_commitish="$SHA" --jq .body > generated.md
             { echo; cat generated.md; } >> notes.md
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
@@ -362,25 +1089,29 @@ jobs:
             exit 0
           fi
           [ -n "$unstarted" ] && echo "Publishing without: $unstarted (no runner after $ATTEMPT attempts)."
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          # A fix to an older version must not become the latest download.
+          newest=$({ echo "$tag"; gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))'; } | sort -V | tail -1)
+          latest=false; [ "$newest" = "$tag" ] && latest=true
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=$latest
           echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Move the released entries in CHANGELOG.md
         if: steps.publish.outputs.published == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHORT: ${{ needs.check.outputs.short }}
+          LABEL: ${{ needs.check.outputs.label }}
         run: |
           # Main may move while this runs (a merge, another release): retry on the new main.
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3 4 5; do
-            python3 .github/scripts/changelog.py move released-changelog.md "build-$SHORT" "$(date -u +%F)" released/changelog.d
+            python3 .github/scripts/changelog.py move released-changelog.md "v$LABEL" "$(date -u +%F)" released/changelog.d
             git add -A -- CHANGELOG.md changelog.d
             if git diff --cached --quiet; then
               exit 0
             fi
             git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Changelog: build-$SHORT"
+              commit -q -m "Changelog: v$LABEL"
             if git push "$remote" HEAD:main; then
               exit 0
             fi
@@ -390,3 +1121,18 @@ jobs:
           done
           echo "::error::Could not push the changelog move to main."
           exit 1
+
+      # Version tags are kept for good. The builds named after a commit (build-*), published until the
+      # first version, go with their tags; once none are left this finds nothing.
+      - name: Remove the commit builds
+        if: steps.publish.outputs.published == 'true' && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.tag_name | startswith("build-")) | [.id, .tag_name] | @tsv' > releases.tsv
+          while IFS=$'\t' read -r id tag; do
+            echo "delete $tag"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || { echo "::warning::could not delete release $tag"; continue; }
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" 2>/dev/null || true
+          done < releases.tsv

@@ -161,6 +161,10 @@ void Camera3D::_update_camera() {
 		return;
 	}
 
+	if (!get_global_transform().is_finite()) {
+		return; // reverted in NOTIFICATION_TRANSFORM_CHANGED; never handed to the renderer
+	}
+
 	if (!is_physics_interpolated_and_enabled()) {
 		RenderingServer::get_singleton()->camera_set_transform(camera, get_camera_transform());
 	} else {
@@ -219,6 +223,19 @@ void Camera3D::_notification(int p_what) {
 				}
 			}
 #endif
+			// A non-finite transform (NaN or inf) goes back to the last finite one, with an error: the renderer and the
+			// nodes that follow the camera (streamed grids, weather maps, skies) turn its position into array indices
+			// and loop counts, and crashed or hung on it.
+			if (!get_global_transform().is_finite()) {
+				if (!non_finite_reported) {
+					non_finite_reported = true;
+					ERR_PRINT(vformat("Camera3D \"%s\" was given a non-finite transform (NaN or inf); it keeps its last finite one. Check the values its position, rotation or look_at() came from.", get_name()));
+				}
+				set_global_transform(last_finite_transform);
+				break;
+			}
+			non_finite_reported = false;
+			last_finite_transform = get_global_transform();
 			_request_camera_update();
 			if (doppler_tracking != DOPPLER_TRACKING_DISABLED) {
 				velocity_tracker->update_position(get_global_transform().origin);

@@ -1,0 +1,324 @@
+/**************************************************************************/
+/*  water_raster_reflections.cpp                                          */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#include "water_raster_reflections.h"
+
+#include "core/config/engine.h"
+#include "core/object/callable_mp.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/3d/light_3d.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/viewport.h"
+#include "scene/main/window.h"
+#include "scene/resources/environment.h"
+#include "scene/resources/image_texture.h"
+#include "scene/resources/material.h"
+#include "scene/resources/sky.h"
+#include "servers/rendering/rendering_server.h"
+
+void WaterSkyReadback::request(RID p_sky, bool p_bake_irradiance, const Size2i &p_size) {
+	pending = true;
+	RS::get_singleton()->sky_bake_panorama_async(p_sky, 1.0, p_bake_irradiance, p_size, callable_mp(this, &WaterSkyReadback::_ready));
+}
+
+void WaterSkyReadback::_ready(const Ref<Image> &p_image) {
+	pending = false;
+	landed = true;
+	image = p_image;
+}
+
+bool WaterSkyReadback::take(Ref<Image> &r_image) {
+	if (!landed) {
+		return false;
+	}
+	landed = false;
+	r_image = image;
+	image.unref();
+	return true;
+}
+
+// Every directional, omni and spot light in the tree, found by one walk of the whole tree shared by all water
+// nodes and done at most every 15 process frames. Each water node searched the tree itself (once a second for
+// the sun, twice a second for lamps), and with dozens of water nodes in a valley the walks were about a tenth of
+// the main thread's frame. A light added since the last walk is seen at the next one, within a quarter second.
+static struct {
+	SceneTree *tree = nullptr;
+	uint64_t frame = 0;
+	bool valid = false;
+	LocalVector<ObjectID> directional;
+	LocalVector<ObjectID> local; // omni and spot
+} shared_lights;
+
+static void _shared_lights_refresh(Node *p_node) {
+	SceneTree *tree = p_node->get_tree();
+	const uint64_t frame = Engine::get_singleton()->get_process_frames();
+	if (shared_lights.valid && shared_lights.tree == tree && frame - shared_lights.frame < 15) {
+		return;
+	}
+	shared_lights.tree = tree;
+	shared_lights.frame = frame;
+	shared_lights.valid = true;
+	shared_lights.directional.clear();
+	shared_lights.local.clear();
+	TypedArray<Node> lights = tree->get_root()->find_children("*", "Light3D", true, false);
+	for (int i = 0; i < lights.size(); i++) {
+		Object *o = lights[i];
+		if (Object::cast_to<DirectionalLight3D>(o) != nullptr) {
+			shared_lights.directional.push_back(o->get_instance_id());
+		} else if (Object::cast_to<OmniLight3D>(o) != nullptr || Object::cast_to<SpotLight3D>(o) != nullptr) {
+			shared_lights.local.push_back(o->get_instance_id());
+		}
+	}
+}
+
+// The brightest shown directional light: the sun by day, the moon at night (a sky clock hides the body below the
+// horizon, so the first light found, the sun, stayed chosen all night and the water lost the moon's glitter path and
+// its light in the water). Searched again every second, and four times as often while the chosen one is hidden.
+DirectionalLight3D *WaterRasterReflections::find_sun(Node3D *p_node) {
+	DirectionalLight3D *s = ObjectDB::get_instance<DirectionalLight3D>(sun);
+	const bool stale = s == nullptr || !s->is_inside_tree() || !s->is_visible_in_tree();
+	if (sun_search-- <= 0) {
+		sun_search = stale ? 15 : 60;
+		sun = ObjectID();
+		s = nullptr;
+		float best = -1.0f;
+		_shared_lights_refresh(p_node);
+		for (const ObjectID &id : shared_lights.directional) {
+			DirectionalLight3D *l = ObjectDB::get_instance<DirectionalLight3D>(id);
+			if (l == nullptr || !l->is_inside_tree() || !l->is_visible_in_tree() || l->get_sky_mode() == DirectionalLight3D::SKY_MODE_SKY_ONLY) {
+				continue;
+			}
+			const Color c = l->get_color().srgb_to_linear();
+			const float e = l->get_param(Light3D::PARAM_ENERGY) * MAX(MAX(c.r, c.g), c.b);
+			if (e > best) {
+				best = e;
+				sun = l->get_instance_id();
+				s = l;
+			}
+		}
+	}
+	return s != nullptr && s->is_inside_tree() ? s : nullptr;
+}
+
+// The last sky panorama any water node baked, and the sky radiance from above. Held, not weakly: the editor frees and rebuilds every
+// generated water node when it re-solves the water, and with the last node went the bake, so the new sea drew
+// without a sky (black) for the frames its own readback took. Freed at module exit (free_shared()).
+static struct {
+	RID sky;
+	Ref<ImageTexture> texture;
+	Vector3 irradiance;
+	Color radiance;
+	bool has_radiance = false;
+} shared_sky_bake;
+
+bool WaterRasterReflections::get_shared_sky_radiance(Color &r_radiance) {
+	if (!shared_sky_bake.has_radiance) {
+		return false;
+	}
+	r_radiance = shared_sky_bake.radiance;
+	return true;
+}
+
+void WaterRasterReflections::set_shared_sky_radiance(const Color &p_radiance) {
+	shared_sky_bake.radiance = p_radiance;
+	shared_sky_bake.has_radiance = true;
+}
+
+void WaterRasterReflections::free_shared() {
+	shared_sky_bake.texture.unref();
+	shared_sky_bake.sky = RID();
+	shared_sky_bake.has_radiance = false;
+	shared_lights.valid = false;
+	shared_lights.tree = nullptr;
+	shared_lights.directional.reset();
+	shared_lights.local.reset();
+}
+
+void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera) {
+	if (p_material.is_null() || p_node == nullptr || !p_node->is_inside_tree()) {
+		return;
+	}
+	p_material->set_shader_parameter("raster_reflections", p_enabled);
+	if (!p_enabled) {
+		p_material->set_shader_parameter("raster_lamp_count", 0);
+		return;
+	}
+	DirectionalLight3D *s = find_sun(p_node);
+	Vector3 travel(0, -1, 0);
+	Vector3 irradiance;
+	if (s != nullptr && s->is_visible_in_tree()) {
+		travel = -s->get_global_transform().basis.get_column(2).normalized();
+		// Raster lights are pi x energy in irradiance.
+		const Color c = s->get_color().srgb_to_linear() * s->get_param(Light3D::PARAM_ENERGY) * Math::PI;
+		irradiance = Vector3(c.r, c.g, c.b);
+	}
+	p_material->set_shader_parameter("raster_sun_travel", travel);
+	p_material->set_shader_parameter("raster_sun_irradiance", irradiance);
+
+	const Viewport *vp = p_node->get_viewport();
+	const Camera3D *cam = p_camera != nullptr ? p_camera : (vp != nullptr ? vp->get_camera_3d() : nullptr);
+	Ref<Environment> env = cam != nullptr ? cam->get_environment() : Ref<Environment>();
+	if (env.is_null() && p_node->get_world_3d().is_valid()) {
+		env = p_node->get_world_3d()->get_environment();
+	}
+	float energy = 0.0f;
+	if (env.is_valid() && env->get_background() == Environment::BG_SKY && env->get_sky().is_valid()) {
+		const RID sky_rid = env->get_sky()->get_rid();
+		// Again every few seconds (a sky that changes with the time of day), and until the sky has been drawn
+		// once (before that the bake comes back black).
+		if (sky_readback.is_null()) {
+			sky_readback.instantiate();
+		}
+		if ((sky_rid != sky_baked || --sky_rebake <= 0) && !sky_readback->pending) {
+			sky_baked = sky_rid;
+			sky_readback->request(sky_rid, false, Size2i(128, 64));
+		}
+		Ref<Image> pano;
+		if (sky_readback->take(pano)) {
+			// A black readback (a sky the renderer has not drawn yet: the editor makes a new preview sky when its
+			// environment changes, as when the generated water is re-solved) keeps the last bake: dropping it drew
+			// the sea black, standing in for the sky behind the hills, until the new sky's readback landed.
+			const bool valid = pano.is_valid() && !pano->is_empty();
+			const bool lit = valid && pano->get_pixel(pano->get_width() / 2, pano->get_height() / 4).get_luminance() > 0.0f;
+			// But a sky still black after three readbacks (30 frames apart) is a dark sky, not an undrawn one: a
+			// night sky reads exactly 0 there. Left unbaked, the water drew its own colour as emission, which the
+			// night's exposure (x136,000 under starlight) blew out to pure white.
+			sky_black_reads = lit ? 0 : sky_black_reads + 1;
+			if (valid && (lit || sky_black_reads >= 3)) {
+				if (sky_texture.is_valid() && sky_texture->get_size() == pano->get_size() && sky_texture->get_format() == pano->get_format()) {
+					sky_texture->update(pano);
+				} else {
+					sky_texture = ImageTexture::create_from_image(pano);
+				}
+				p_material->set_shader_parameter("raster_sky_panorama", sky_texture);
+				// Irradiance on a level surface: the upper half of the panorama (rows from the zenith),
+				// each texel's radiance times cos(theta) and its solid angle.
+				const int w = pano->get_width();
+				const int h = pano->get_height();
+				const double d_theta = Math::PI / h;
+				const double d_phi = Math::TAU / w;
+				Vector3 e;
+				for (int j = 0; j < h / 2; j++) {
+					const double theta = (j + 0.5) * d_theta;
+					const double weight = Math::cos(theta) * Math::sin(theta) * d_theta * d_phi;
+					Color row;
+					for (int i = 0; i < w; i++) {
+						row += pano->get_pixel(i, j);
+					}
+					e += Vector3(row.r, row.g, row.b) * weight;
+				}
+				// A black night sky bakes to tiny negative texels (the radiance filter rings round zero), and a negative
+				// irradiance under the night's exposure drew the water green and magenta.
+				sky_irradiance = Vector3(MAX(e.x, 0.0), MAX(e.y, 0.0), MAX(e.z, 0.0));
+				sky_energy = 1.0f;
+				shared_sky_bake.sky = sky_rid;
+				shared_sky_bake.texture = sky_texture;
+				shared_sky_bake.irradiance = sky_irradiance;
+			}
+			// A black bake is read again soon, taken or not: a sky that was only not drawn yet (the first frames of a
+			// slow start) lights up on the next read, where waiting the lit sky's 240 frames left the day's sea black.
+			sky_rebake = lit ? 240 : 10;
+		}
+		// A new water node (a lake just dug in the editor, one streamed in, the sea rebuilt by a re-solve) has no
+		// bake of its own for its first frames: it takes the last one any water node baked (of this sky if it
+		// has one, else of the sky before it), so it never mirrors a black sky.
+		if (sky_energy <= 0.0f && shared_sky_bake.texture.is_valid()) {
+			sky_texture = shared_sky_bake.texture;
+			sky_irradiance = shared_sky_bake.irradiance;
+			sky_energy = 1.0f;
+			p_material->set_shader_parameter("raster_sky_panorama", sky_texture);
+		}
+		// None baked yet (the sky not drawn yet): no mirror until it lands. The water draws its own colour then,
+		// as with raster_reflections off, not a black mirror of the missing sky.
+		if (sky_energy <= 0.0f) {
+			p_material->set_shader_parameter("raster_reflections", false);
+		}
+		energy = sky_energy * env->get_bg_energy_multiplier();
+	}
+	p_material->set_shader_parameter("raster_sky_energy", energy);
+	p_material->set_shader_parameter("raster_sky_irradiance", sky_irradiance);
+	_update_lamps(p_node, cam, p_material);
+}
+
+// The omni and spot lights whose light reaches nearest the camera (at most four, looked up again about twice a
+// second), for the clear water's lamp beams and bed (water_lamp_beams, water_lamp_bed). Their values every frame,
+// so a moving torch or a swinging spot follows at once.
+void WaterRasterReflections::_update_lamps(Node3D *p_node, const Camera3D *p_camera, const Ref<ShaderMaterial> &p_material) {
+	if (p_camera == nullptr) {
+		p_material->set_shader_parameter("raster_lamp_count", 0);
+		return;
+	}
+	const Vector3 cp = p_camera->get_global_position();
+	if (lamp_scan-- <= 0) {
+		lamp_scan = 30;
+		lamps.clear();
+		struct Found {
+			ObjectID id;
+			float dist;
+			bool operator<(const Found &p_other) const { return dist < p_other.dist; }
+		};
+		LocalVector<Found> found;
+		_shared_lights_refresh(p_node);
+		for (const ObjectID &id : shared_lights.local) {
+			Light3D *l = ObjectDB::get_instance<Light3D>(id);
+			if (l == nullptr || !l->is_inside_tree() || !l->is_visible_in_tree() || l->get_param(Light3D::PARAM_ENERGY) <= 0.0f) {
+				continue;
+			}
+			// How near the camera its lit sphere comes; a lamp far beyond the water seen nearby is left out.
+			const float reach = l->get_global_position().distance_to(cp) - l->get_param(Light3D::PARAM_RANGE);
+			if (reach < 150.0f) {
+				found.push_back({ l->get_instance_id(), reach });
+			}
+		}
+		found.sort();
+		for (uint32_t i = 0; i < MIN(found.size(), 4u); i++) {
+			lamps.push_back(found[i].id);
+		}
+	}
+	PackedVector4Array pos;
+	PackedVector4Array dir;
+	PackedVector4Array color;
+	PackedFloat32Array rim;
+	pos.resize(4);
+	dir.resize(4);
+	color.resize(4);
+	rim.resize(4);
+	int count = 0;
+	for (const ObjectID &id : lamps) {
+		Light3D *light = ObjectDB::get_instance<Light3D>(id);
+		if (light == nullptr || !light->is_inside_tree() || !light->is_visible_in_tree() || count >= 4) {
+			continue;
+		}
+		const Transform3D xf = light->get_global_transform();
+		pos.set(count, Vector4(xf.origin.x, xf.origin.y, xf.origin.z, MAX(light->get_param(Light3D::PARAM_RANGE), 1e-3f)));
+		const Vector3 travel = -xf.basis.get_column(2).normalized();
+		const bool spot = Object::cast_to<SpotLight3D>(light) != nullptr;
+		const float cutoff = spot ? Math::cos(Math::deg_to_rad(light->get_param(Light3D::PARAM_SPOT_ANGLE))) : -2.0f;
+		dir.set(count, Vector4(travel.x, travel.y, travel.z, cutoff));
+		// Raster lights are pi x energy in irradiance at unit distance.
+		const Color c = light->get_color().srgb_to_linear() * light->get_param(Light3D::PARAM_ENERGY) * Math::PI;
+		color.set(count, Vector4(c.r, c.g, c.b, light->get_param(Light3D::PARAM_ATTENUATION)));
+		rim.set(count, spot ? light->get_param(Light3D::PARAM_SPOT_ATTENUATION) : 1.0f);
+		count++;
+	}
+	p_material->set_shader_parameter("raster_lamp_count", count);
+	p_material->set_shader_parameter("raster_lamp_pos", pos);
+	p_material->set_shader_parameter("raster_lamp_dir", dir);
+	p_material->set_shader_parameter("raster_lamp_color", color);
+	p_material->set_shader_parameter("raster_lamp_rim", rim);
+}

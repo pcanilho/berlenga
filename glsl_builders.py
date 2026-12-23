@@ -15,6 +15,7 @@ class RDHeaderStruct:
         self.closest_hit_lines = []
         self.miss_lines = []
         self.intersection_lines = []
+        self.callable_lines = []
 
         self.vertex_included_files = []
         self.fragment_included_files = []
@@ -24,6 +25,7 @@ class RDHeaderStruct:
         self.closest_hit_included_files = []
         self.miss_included_files = []
         self.intersection_included_files = []
+        self.callable_included_files = []
 
         self.reading = ""
         self.line_offset = 0
@@ -35,6 +37,7 @@ class RDHeaderStruct:
         self.closest_hit_offset = 0
         self.miss_offset = 0
         self.intersection_offset = 0
+        self.callable_offset = 0
 
 
 def include_file_in_rd_header(filename: str, header_data: RDHeaderStruct, depth: int) -> RDHeaderStruct:
@@ -102,6 +105,13 @@ def include_file_in_rd_header(filename: str, header_data: RDHeaderStruct, depth:
                 header_data.intersection_offset = header_data.line_offset
                 continue
 
+            if line.find("#[callable]") != -1:
+                header_data.reading = "callable"
+                line = fs.readline()
+                header_data.line_offset += 1
+                header_data.callable_offset = header_data.line_offset
+                continue
+
             while line.find("#include ") != -1:
                 includeline = line.replace("#include ", "").strip()[1:-1]
 
@@ -148,6 +158,10 @@ def include_file_in_rd_header(filename: str, header_data: RDHeaderStruct, depth:
                     header_data.intersection_included_files += [included_file]
                     if include_file_in_rd_header(included_file, header_data, depth + 1) is None:
                         print_error(f'In file "{filename}": #include "{includeline}" could not be found!"')
+                elif included_file not in header_data.callable_included_files and header_data.reading == "callable":
+                    header_data.callable_included_files += [included_file]
+                    if include_file_in_rd_header(included_file, header_data, depth + 1) is None:
+                        print_error(f'In file "{filename}": #include "{includeline}" could not be found!"')
 
                 line = fs.readline()
 
@@ -169,6 +183,8 @@ def include_file_in_rd_header(filename: str, header_data: RDHeaderStruct, depth:
                 header_data.miss_lines += [line]
             if header_data.reading == "intersection":
                 header_data.intersection_lines += [line]
+            if header_data.reading == "callable":
+                header_data.callable_lines += [line]
 
             line = fs.readline()
             header_data.line_offset += 1
@@ -208,14 +224,16 @@ public:
             or header_data.closest_hit_lines
             or header_data.miss_lines
             or header_data.intersection_lines
+            or header_data.callable_lines
         ):
             file.write(build_rd_header_lines_for_raytracing_stage(header_data.raygen_lines, "raygen"))
             file.write(build_rd_header_lines_for_raytracing_stage(header_data.any_hit_lines, "any_hit"))
             file.write(build_rd_header_lines_for_raytracing_stage(header_data.closest_hit_lines, "closest_hit"))
             file.write(build_rd_header_lines_for_raytracing_stage(header_data.miss_lines, "miss"))
             file.write(build_rd_header_lines_for_raytracing_stage(header_data.intersection_lines, "intersection"))
+            file.write(build_rd_header_lines_for_raytracing_stage(header_data.callable_lines, "callable"))
             file.write(f"""\
-		setup_raytracing(_raygen_code, _any_hit_code, _closest_hit_code, _miss_code, _intersection_code, "{class_name}");
+		setup_raytracing(_raygen_code, _any_hit_code, _closest_hit_code, _miss_code, _intersection_code, "{class_name}", _callable_code);
 """)
         elif header_data.compute_lines:
             file.write(f"""\

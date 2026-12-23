@@ -33,6 +33,11 @@
 #include "NvFlowLoader.h"
 #include "flow_context_rd.h"
 
+#include "core/error/error_macros.h"
+#include "core/object/callable_mp.h"
+#include "core/string/ustring.h"
+#include "servers/rendering/rendering_server.h"
+
 #define PNANOVDB_C
 #include "nvflow/nanovdb/PNanoVDB.h"
 
@@ -58,7 +63,7 @@ char load_error[512] = {};
 // Flow's grids and contexts aren't thread-safe.
 std::mutex device_mutex;
 
-void on_load_error(const char *p_str, void *) {
+[[maybe_unused]] void on_load_error(const char *p_str, void *) {
 	snprintf(load_error, sizeof(load_error), "%s", p_str);
 }
 
@@ -123,6 +128,9 @@ void set_channels(T &r_params, const Emitter &p_emitter) {
 	r_params.coupleRateSmoke = p_emitter.smoke > 0.0f ? c : 0.0f;
 	r_params.coupleRateBurn = p_emitter.burn > 0.0f ? c : 0.0f;
 	r_params.coupleRateDivergence = p_emitter.divergence != 0.0f ? c : 0.0f;
+	if (!p_emitter.allocate) {
+		r_params.allocationScale = 0.0f;
+	}
 }
 
 } // namespace
@@ -173,6 +181,10 @@ void grid_destroy(Grid *p_grid) {
 }
 
 bool acquire_library(char *r_error, int p_error_size) {
+	return acquire_library_named(nullptr, nullptr, r_error, p_error_size);
+}
+
+bool acquire_library_named(const char *p_nvflow, const char *p_nvflowext, char *r_error, int p_error_size) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (library != nullptr) {
 		library->refs++;
@@ -180,14 +192,55 @@ bool acquire_library(char *r_error, int p_error_size) {
 	}
 	Library *l = new Library();
 	load_error[0] = '\0';
-	NvFlowLoaderInit(&l->loader, on_load_error, nullptr);
-	if (l->loader.module_nvflow == nullptr || l->loader.module_nvflowext == nullptr) {
-#ifdef _WIN32
-		snprintf(r_error, p_error_size, "nvflow.dll / nvflowext.dll not found next to the executable (%s)", load_error);
+#ifdef GODOT_PHYSX_FLOW_STATIC
+	// Phones: Flow is linked into the engine (misc/build_flow_plain.py), so take the entry points
+	// the loader would look up by name directly. Flow's own Vulkan/CPU devices are not built; the
+	// grid runs on our RenderingDevice context like on desktop.
+	(void)p_nvflow;
+	(void)p_nvflowext;
+	NvFlowReflectClear(&l->loader, sizeof(NvFlowLoader));
+	NvFlowOpList_duplicate(&l->loader.opList, NvFlowGetOpList());
+	l->loader.opList_orig = NvFlowGetOpList();
+	NvFlowExtOpList_duplicate(&l->loader.extOpList, NvFlowGetExtOpList());
+	l->loader.extOpList_orig = NvFlowGetExtOpList();
+	NvFlowGridInterface_duplicate(&l->loader.gridInterface, NvFlowGetGridInterface());
+	NvFlowGridParamsInterface_duplicate(&l->loader.gridParamsInterface, NvFlowGetGridParamsInterface());
+	NvFlowContextOptInterface_duplicate(&l->loader.contextOptInterface, NvFlowGetContextOptInterface());
+	// Non-null markers: nothing was dlopen()ed, release_library() skips the unload.
+	l->loader.module_nvflow = l;
+	l->loader.module_nvflowext = l;
 #else
-		snprintf(r_error, p_error_size, "libnvflow.so / libnvflowext.so not found next to the executable (%s)", load_error);
+	if (p_nvflow != nullptr && p_nvflowext != nullptr) {
+		NvFlowLoaderInitCustom(&l->loader, on_load_error, nullptr, p_nvflow, p_nvflow, p_nvflowext, p_nvflowext);
+	} else {
+		NvFlowLoaderInit(&l->loader, on_load_error, nullptr);
+	}
 #endif
-		NvFlowLoaderDestroy(&l->loader);
+	// Both libraries loaded, and they hand out the entry points we call (an old or mismatched build can
+	// load and still lack them).
+	const bool loaded = l->loader.module_nvflow != nullptr && l->loader.module_nvflowext != nullptr;
+	const bool complete = loaded && l->loader.opList_orig != nullptr && l->loader.extOpList_orig != nullptr &&
+			l->loader.gridInterface.createGrid != nullptr && l->loader.gridParamsInterface.createGridParamsNamed != nullptr;
+	if (!complete) {
+		if (!loaded) {
+#ifdef _WIN32
+			snprintf(r_error, p_error_size, "nvflow.dll / nvflowext.dll not found next to the executable (%s)", load_error);
+#else
+			snprintf(r_error, p_error_size, "libnvflow.so / libnvflowext.so not found next to the executable (%s)", load_error);
+#endif
+		} else {
+			snprintf(r_error, p_error_size, "the Flow libraries next to the executable are missing entry points (a different Flow version?)");
+		}
+#ifndef GODOT_PHYSX_FLOW_STATIC
+		// Close only what opened: NvFlowLoaderDestroy() closes both handles unconditionally, and
+		// dlclose(NULL) crashes.
+		if (l->loader.module_nvflow != nullptr) {
+			NvFlowFreeLibrary(l->loader.module_nvflow);
+		}
+		if (l->loader.module_nvflowext != nullptr) {
+			NvFlowFreeLibrary(l->loader.module_nvflowext);
+		}
+#endif
 		delete l;
 		return false;
 	}
@@ -201,14 +254,30 @@ void release_library() {
 	if (library == nullptr || --library->refs > 0) {
 		return;
 	}
+#ifndef GODOT_PHYSX_FLOW_STATIC
 	NvFlowLoaderDestroy(&library->loader);
+#endif
 	delete library;
 	library = nullptr;
+	// The shared pipelines go with the last Flow node, on the render thread (after its queued grid work).
+	if (RenderingServer::get_singleton() != nullptr) {
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));
+	}
 }
 
 Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (library == nullptr || p_rd == nullptr) {
+		return nullptr;
+	}
+	const char *missing = nullptr;
+	if (!FlowContextRD::device_supported(p_rd, &missing)) {
+		// Phones mostly: the Flow nodes stay in the scene and simulate nothing.
+		static bool warned = false;
+		if (!warned) {
+			warned = true;
+			WARN_PRINT(vformat("PhysX Flow is off: this GPU lacks %s.", missing));
+		}
 		return nullptr;
 	}
 	Grid *g = new Grid();
@@ -308,6 +377,27 @@ void grid_render_rd_finish(Grid *p_grid) {
 	}
 }
 
+bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]) {
+	if (p_grid == nullptr || p_grid->grid == nullptr) {
+		return false;
+	}
+	NvFlowGridRenderData data = {};
+	p_grid->loader->gridInterface.getRenderData(p_grid->context, p_grid->grid, &data);
+	const NvFlowSparseParams &sp = data.sparseParams;
+	if (sp.layerCount == 0 || sp.levelCount == 0 || sp.levels[0].numLocations == 0) {
+		return false;
+	}
+	const NvFlowSparseLayerParams &layer = sp.layers[0];
+	const float inv = 1.0f / UNITS_PER_METER;
+	r_min[0] = layer.worldMin.x * inv;
+	r_min[1] = layer.worldMin.y * inv;
+	r_min[2] = layer.worldMin.z * inv;
+	r_max[0] = layer.worldMax.x * inv;
+	r_max[1] = layer.worldMax.y * inv;
+	r_max[2] = layer.worldMax.z * inv;
+	return r_max[0] > r_min[0] && r_max[1] > r_min[1] && r_max[2] > r_min[2];
+}
+
 uint32_t grid_active_blocks(Grid *p_grid) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (p_grid == nullptr || p_grid->grid == nullptr) {
@@ -316,7 +406,7 @@ uint32_t grid_active_blocks(Grid *p_grid) {
 	return p_grid->loader->gridInterface.getActiveBlockCount(p_grid->grid);
 }
 
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_frame, uint64_t &r_completed) {
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed) {
 	if (p_grid == nullptr) {
 		return false;
 	}
@@ -326,6 +416,7 @@ bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int
 	r_passes = st.passes;
 	r_buffers = st.buffers;
 	r_textures = st.textures;
+	r_bytes = st.bytes;
 	r_frame = st.current_frame;
 	r_completed = st.last_completed_frame;
 	return true;
@@ -347,17 +438,41 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	sim = NvFlowGridSimulateLayerParams_default;
 	sim.densityCellSize = p_settings.cell_size * s;
 	sim.physicsCollisionEnabled = NV_FLOW_TRUE;
+	// Flow steps at a fixed 60 a second and, by default, takes at most one step a simulate: below 60 frames a second
+	// the gas ran slower than the game (half speed at 30 frames a second, an eighth at the cloud benches' few).
+	// Catch up with up to eight steps a frame, as Godot's physics does (max_physics_steps_per_frame, 8): the gas keeps
+	// time with the physics and the game down to 7.5 frames a second, and slows with them below it.
+	sim.maxStepsPerSimulate = 8u;
 	sim.advection.combustionEnabled = p_settings.combustion ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.advection.gravity = { p_settings.gravity[0] * s, p_settings.gravity[1] * s, p_settings.gravity[2] * s };
 	sim.advection.buoyancyPerTemp = p_settings.buoyancy;
+	sim.advection.buoyancyPerSmoke = p_settings.smoke_buoyancy;
 	sim.advection.coolingRate = p_settings.cooling_rate;
 	sim.advection.smoke.fade = p_settings.smoke_fade;
+	sim.advection.smoke.damping = p_settings.smoke_damping;
 	sim.advection.ignitionTemp = p_settings.ignition_temperature;
 	sim.vorticity.forceScale = p_settings.vorticity;
+	// Confinement weighs its push by the log of the speed: the speed relative to the wind the gas is carried on
+	// (misc/physx_patches 0012), or a strong wind alone fed it until the gas boiled.
+#ifdef NV_FLOW_VORTICITY_AMBIENT_VELOCITY
+	sim.vorticity.ambientVelocity = { p_settings.ambient_wind[0] * s, p_settings.ambient_wind[1] * s, p_settings.ambient_wind[2] * s };
+#endif
+	// Blocks stay allocated where the gas holds smoke, or moves fast and holds some smoke (the leading edge of a
+	// fast plume, ahead of its smoke). Flow's default asks no smoke at all of a fast block, so wind (weather_wind
+	// drives the whole grid) kept every block it blew through allocated, empty, and filled max_blocks in seconds.
+	sim.summaryAllocate.smokeThreshold = p_settings.smoke_threshold;
+	sim.summaryAllocate.speedThresholdMinSmoke = 0.5f * sim.summaryAllocate.smokeThreshold;
+	// A full pool: Flow's own answer (Grid.cpp, NvFlowGridSimulateLayerParams.autoCellSize) tests the blocks the gas
+	// asks for against max_blocks before it allocates, and when they don't fit, coarsens the cells by 2^(1/3) steps
+	// until they do, carrying the gas over; after 120 frames with room to spare it tries the finer cells again. Off,
+	// the gas runs at the cap with new blocks dropped every step.
+	sim.autoCellSize = p_settings.auto_cell_size ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.enabled = NV_FLOW_TRUE;
 	sim.nanoVdbExport.readbackEnabled = p_settings.readback ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.temperatureEnabled = NV_FLOW_TRUE;
 	sim.nanoVdbExport.smokeEnabled = NV_FLOW_TRUE;
+	// Velocity only for a CPU copy (bodies and cloth the gas pushes): the renderer does not need it.
+	sim.nanoVdbExport.velocityEnabled = p_settings.readback ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 
 	p_grid->render = NvFlowGridRenderLayerParams_default;
 	p_grid->render.rayMarch.attenuation = p_settings.attenuation / s;
@@ -469,6 +584,15 @@ bool grid_get_readback(Grid *p_grid, const uint8_t **r_temperature, uint64_t *r_
 	return *r_temperature != nullptr || *r_smoke != nullptr;
 }
 
+bool grid_get_velocity_readback(Grid *p_grid, const uint8_t **r_velocity, uint64_t *r_velocity_size) {
+	if (p_grid == nullptr || p_grid->readback == nullptr || p_grid->readback->velocityNanoVdbReadback == nullptr) {
+		return false;
+	}
+	*r_velocity = p_grid->readback->velocityNanoVdbReadback;
+	*r_velocity_size = p_grid->readback->velocityNanoVdbReadbackSize;
+	return true;
+}
+
 bool nanovdb_bounds(const uint8_t *p_nanovdb, uint64_t p_size, float r_min[3], float r_max[3]) {
 	if (p_nanovdb == nullptr || p_size < PNANOVDB_GRID_SIZE + PNANOVDB_TREE_SIZE) {
 		return false;
@@ -493,6 +617,27 @@ bool nanovdb_bounds(const uint8_t *p_nanovdb, uint64_t p_size, float r_min[3], f
 	r_max[1] = fmaxf(wa.y, wb.y) * inv;
 	r_max[2] = fmaxf(wa.z, wb.z) * inv;
 	return true;
+}
+
+void sample_velocity(const uint8_t *p_nanovdb, uint64_t p_size, const float p_position[3], float r_velocity[3]) {
+	r_velocity[0] = r_velocity[1] = r_velocity[2] = 0.0f;
+	if (p_nanovdb == nullptr || p_size < PNANOVDB_GRID_SIZE + PNANOVDB_TREE_SIZE) {
+		return;
+	}
+	pnanovdb_buf_t buf = pnanovdb_make_buf((uint32_t *)p_nanovdb, p_size / 4u);
+	pnanovdb_grid_handle_t grid = { pnanovdb_address_null() };
+	if (pnanovdb_grid_get_grid_type(buf, grid) != PNANOVDB_GRID_TYPE_VEC3F) {
+		return;
+	}
+	pnanovdb_root_handle_t root = pnanovdb_tree_get_root(buf, pnanovdb_grid_get_tree(buf, grid));
+	const float s = UNITS_PER_METER;
+	pnanovdb_vec3_t w = { p_position[0] * s, p_position[1] * s, p_position[2] * s };
+	const pnanovdb_vec3_t idx = pnanovdb_grid_world_to_indexf(buf, grid, &w);
+	pnanovdb_coord_t ijk = { (int)floorf(idx.x), (int)floorf(idx.y), (int)floorf(idx.z) };
+	const pnanovdb_vec3_t v = pnanovdb_read_vec3(buf, pnanovdb_root_get_value_address(PNANOVDB_GRID_TYPE_VEC3F, buf, root, &ijk));
+	r_velocity[0] = v.x / s;
+	r_velocity[1] = v.y / s;
+	r_velocity[2] = v.z / s;
 }
 
 void sample_dense(const uint8_t *p_nanovdb, uint64_t p_size, const float p_origin[3], float p_cell, const int p_dims[3], int p_z_begin, int p_z_end, float *r_out, int p_stride) {

@@ -64,7 +64,8 @@ private:
 		float upscaled_height;
 		float sharpness;
 		int pass;
-		int pad[2];
+		int part_width; // dynamic resolution: the part of the source drawn this frame (0: the whole source)
+		int part_height;
 	};
 
 	FsrUpscaleShaderRD fsr_shader;

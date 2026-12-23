@@ -30,7 +30,7 @@
 
 #include "image_compress_etcpak.h"
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(ETCPAK_EXPORT_TEMPLATES)
 
 #include "core/os/os.h"
 #include "core/string/print_string.h"

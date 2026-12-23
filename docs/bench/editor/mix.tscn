@@ -1,0 +1,50 @@
+[gd_scene format=3]
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_m1"]
+top_radius = 0.0
+bottom_radius = 0.5
+height = 2.0
+
+[sub_resource type="PlantSpecies" id="PlantSpecies_m1"]
+resource_name = "Tall"
+meshes = Array[Mesh]([SubResource("CylinderMesh_m1")])
+spacing = 1.5
+footprint = 0.5
+density = 0.8
+
+[sub_resource type="SphereMesh" id="SphereMesh_m2"]
+radius = 0.3
+height = 0.6
+
+[sub_resource type="PlantSpecies" id="PlantSpecies_m2"]
+resource_name = "Low"
+meshes = Array[Mesh]([SubResource("SphereMesh_m2")])
+spacing = 1.0
+footprint = 0.3
+density = 0.8
+
+[sub_resource type="SpeciesMix" id="SpeciesMix_m"]
+species_count = 2
+species_0/plant = SubResource("PlantSpecies_m1")
+species_0/frequency = 0.905
+species_0/clump_size = 4.0
+species_0/source = "Constancy class V (Braun-Blanquet 1964)"
+species_1/plant = SubResource("PlantSpecies_m2")
+species_1/frequency = 0.505
+species_1/clump_size = 4.0
+species_1/source = "Constancy class III (Braun-Blanquet 1964)"
+
+[sub_resource type="Biome" id="Biome_m"]
+mix = SubResource("SpeciesMix_m")
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_g1"]
+size = Vector2(200, 200)
+
+[node name="MixTest" type="Node3D"]
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("PlaneMesh_g1")
+
+[node name="Vegetation" type="VegetationField3D" parent="."]
+biome = SubResource("Biome_m")
+tile_size = 32.0

@@ -10,6 +10,17 @@ layout(buffer_reference, std140) readonly buffer CustomMaterialUniforms{
 // texture #defines, and fragment_globals functions can all access them.
 // Assigned to real hit values in main() before use.
 CustomMaterialUniforms material = CustomMaterialUniforms(uint64_t(0));
+// IN_ANY_HIT: a constant, so the compiler drops the branch the stage never takes (a material can keep its any-hit
+// pass to the coverage and the light let through, the shading left to the closest hit). The shadow callable runs the
+// any-hit's code for ray query candidates (raytracing_any_hit_body_inc.glsl), so it is the any-hit too.
+#if defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_CALLABLE)
+const bool rt_in_any_hit = true;
+#elif defined(RT_MEDIUM_PROBE_LIGHT) && defined(RT_STAGE_CLOSEST_HIT)
+// Also true in the closest hit for a probe that only asks for a medium's surface (MEDIUM_PROBE_FLAG): set in main().
+bool rt_in_any_hit = false;
+#else
+const bool rt_in_any_hit = false;
+#endif
 MaterialData rt_mat; // Assigned in main() before rt_run_fragment_shader() is called.
 vec3 vertex = vec3(0.0);
 vec3 normal = vec3(0.0, 0.0, 1.0);
@@ -34,12 +45,22 @@ bool rt_front_facing = true;
 vec2 rt_screen_uv = vec2(0.0);
 vec4 rt_frag_coord = vec4(0.0);
 bool rt_in_shadow_pass = false;
+float rt_stochastic_random = 0.5; // STOCHASTIC_RANDOM, from the path's random state (raytracing_custom_fragment_inc.glsl)
 float alpha_antialiasing_edge = 0.0;
 vec2 alpha_texture_coordinate = vec2(0.0);
 // Vertex-stage built-ins with no RT equivalent; writes are discarded.
 vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
+// ASSEMBLY_MATRIX: the hit instance's object-to-world, without a merged record's transform (RenderingServer.mesh_set_parts).
+mat4 assembly_matrix = mat4(1.0);
+// ASSEMBLY_CUSTOM: the owner record's custom data (FLAG_ASSEMBLY), else the MultiMesh record's; filled by hit setup
+// only when the material uses INSTANCE_CUSTOM or ASSEMBLY_CUSTOM.
+vec4 assembly_custom = vec4(0.0);
 float rt_point_size = 1.0;
+bool rt_in_rest = false; // IN_RT_REST: a rested grass copy's hit (FLAG_REST_VARIANT).
+vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.
+int rt_rest_variant = -1; // RT_REST_VARIANT / RT_REST_TRANSFORM: read only by the rest record pass.
+mat4 rt_rest_transform = mat4(1.0);
 int rt_instance_id = 0;
 int rt_vertex_id = 0;
 float roughness = 0.5;
@@ -58,8 +79,12 @@ float alpha = 1.0;
 float metallic = 0.0;
 float specular = 0.5;
 vec3 emission = vec3(0.0);
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: the raster colour pass only
 float emission_indirect = 1.0;
 vec3 normal_map = vec3(0.5, 0.5, 1.0);
+vec3 bent_normal_map = vec3(0.5, 0.5, 1.0); // written by BENT_NORMAL_MAP, unused: the path tracer traces the ambient light itself
 float normal_map_depth = 1.0;
 float ao = 1.0;
 float ao_light_affect = 0.0;
@@ -77,16 +102,40 @@ float rim = 0.0;
 float rim_tint = 0.0;
 float clearcoat = 0.0;
 float clearcoat_roughness = 0.0;
+vec3 specular_normal = vec3(0.0); // SPECULAR_NORMAL: view-space normal for the base specular lobe only (zero: NORMAL).
 float anisotropy = 0.0;
 vec2 anisotropy_flow = vec2(1.0, 0.0);
 float alpha_scissor_threshold = -1.0; // Negative until the shader writes ALPHA_SCISSOR_THRESHOLD; 0 keeps every texel, as in raster.
 float alpha_hash_scale = 1.0;
+float opaque_prepass_threshold_out = 0.99; // OPAQUE_PREPASS_THRESHOLD: raster only
 vec3 light_vertex = vec3(0.0);
+float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET: raster shadow maps only
+vec2 streaming_uv = vec2(0.0); // STREAMING_UV: raster texture streaming feedback only (the path tracer makes its own requests)
+float positional_shadow_offset = 0.0; // POSITIONAL_SHADOW_OFFSET: raster shadow maps only
+// SUN_SHADOW: the path tracer traces a surface's own faces, so only relief marched with relief_sun_direction()
+// (parallax, no faces to trace) sets it here; it scales the sun's light at this hit (rt_relief_sun_visibility).
+float sun_shadow = 1.0;
+// sun_direction(): zero under the path tracer, which traces real shadows, so a per-pixel shadow march is skipped.
+vec3 sun_direction() {
+	return vec3(0.0);
+}
+// relief_sun_direction(): toward the first light when it is directional (the sun the raster's SUN_SHADOW means).
+vec3 relief_sun_direction() {
+#ifdef RT_STAGE_CLOSEST_HIT
+	if (uint(get_rt_param(RT_PARAM_LIGHT_COUNT)) > 0u && lights_get_type(0u) == RT_LIGHT_TYPE_DIRECTIONAL) {
+		return -normalize(rt_light_buffer[0].position);
+	}
+#endif
+	return vec3(0.0);
+}
 vec2 rt_point_coord = vec2(0.0);
 float rt_depth = 0.0;
 float premul_alpha = 1.0;
 vec4 custom_radiance = vec4(0.0);
 vec4 custom_irradiance = vec4(0.0);
+// Six-way smoke maps (SIX_WAY_RTB/LBF): the path tracer shades the billboard from its ALBEDO and lights alone.
+vec3 six_way_rtb = vec3(0.0);
+vec3 six_way_lbf = vec3(0.0);
 vec4 transmittance_color = vec4(0.0);
 float transmittance_depth = 0.0;
 float transmittance_boost = 0.0;
@@ -127,6 +176,24 @@ vec3 rt_fwidth(vec3 value) {
 
 vec4 rt_fwidth(vec4 value) {
 	return vec4(RT_FWIDTH_EPSILON);
+}
+
+// dFdx/dFdy: none across a ray's hit either. Zero (a textureGrad() given them reads the finest mip, which the path
+// tracer's many samples a pixel average anyway).
+float rt_dfd(float value) {
+	return 0.0;
+}
+
+vec2 rt_dfd(vec2 value) {
+	return vec2(0.0);
+}
+
+vec3 rt_dfd(vec3 value) {
+	return vec3(0.0);
+}
+
+vec4 rt_dfd(vec4 value) {
+	return vec4(0.0);
 }
 
 /* RT_CUSTOM_TEXTURE_DEFINES */

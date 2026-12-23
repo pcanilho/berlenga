@@ -5,6 +5,10 @@ config_version=5
 config/name="Landscape integration bench"
 run/main_scene="res://main.tscn"
 
+[debug]
+
+settings/profiler/max_timestamp_query_elements=2048
+
 [display]
 
 window/size/viewport_width=1280
@@ -14,3 +18,9 @@ window/vsync/vsync_mode=0
 [rendering]
 
 pathtracing/async_shader_compilation=false
+
+[physics]
+
+3d/physics_engine="PhysX"
+; A slow frame catches up at most 3 ticks (game time slows below 20 fps) instead of 8.
+common/max_physics_steps_per_frame=3

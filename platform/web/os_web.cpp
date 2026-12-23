@@ -36,6 +36,8 @@
 #include "ip_web.h"
 #include "net_socket_web.h"
 
+#include "core/input/haptic_pattern.h"
+#include "core/input/haptics.h"
 #include "core/io/file_access.h"
 #include "core/os/main_loop.h"
 #include "core/os/os.h"
@@ -205,6 +207,38 @@ void OS_Web::add_frame_delay(bool p_can_draw, bool p_wake_for_events) {
 
 void OS_Web::vibrate_handheld(int p_duration_ms, float p_amplitude) {
 	godot_js_input_vibrate_handheld(p_duration_ms);
+}
+
+uint32_t OS_Web::get_haptics_capabilities() const {
+	return godot_js_input_vibrate_supported() ? (Haptics::CAPABILITY_VIBRATE | Haptics::CAPABILITY_PRESETS | Haptics::CAPABILITY_PATTERNS) : 0;
+}
+
+bool OS_Web::haptics_play_preset(int p_preset, float p_scale) {
+	Ref<HapticPattern> pattern = Haptics::get_singleton()->get_preset_pattern(Haptics::Preset(p_preset));
+	return pattern.is_valid() && haptics_play_pattern(0, **pattern, p_scale);
+}
+
+bool OS_Web::haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) {
+	if (!godot_js_input_vibrate_supported()) {
+		return false;
+	}
+	const PackedInt32Array timings = Haptics::translate_for_web(p_pattern, p_scale);
+	if (timings.is_empty()) {
+		return false;
+	}
+	godot_js_input_vibrate_pattern(timings.ptr(), timings.size());
+	return true;
+}
+
+void OS_Web::haptics_stop(int p_id) {
+	// navigator.vibrate() plays one pattern at a time.
+	haptics_stop_all();
+}
+
+void OS_Web::haptics_stop_all() {
+	if (godot_js_input_vibrate_supported()) {
+		godot_js_input_vibrate_pattern(nullptr, 0);
+	}
 }
 
 String OS_Web::get_user_data_dir(const String &p_user_dir) const {

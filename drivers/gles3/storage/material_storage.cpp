@@ -1261,6 +1261,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["MODEL_MATRIX"] = "model_matrix";
 		actions.renames["MODEL_NORMAL_MATRIX"] = "model_normal_matrix";
 		actions.renames["VIEW_MATRIX"] = "scene_data_block.data.view_matrix";
+		// No mesh parts under MultiMesh records here: a part's assembly is its own instance.
+		actions.renames["ASSEMBLY_MATRIX"] = "model_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "instance_custom";
 		actions.renames["INV_VIEW_MATRIX"] = "scene_data_block.data.inv_view_matrix";
 		actions.renames["PROJECTION_MATRIX"] = "projection_matrix";
 		actions.renames["INV_PROJECTION_MATRIX"] = "inv_projection_matrix";
@@ -1280,9 +1283,12 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["INSTANCE_ID"] = "gl_InstanceID";
 		actions.renames["VERTEX_ID"] = "gl_VertexID";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
+		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
+		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
+		actions.renames["OPAQUE_PREPASS_THRESHOLD"] = "opaque_prepass_threshold_out";
 		actions.renames["ALPHA_ANTIALIASING_EDGE"] = "alpha_antialiasing_edge";
 		actions.renames["ALPHA_TEXTURE_COORDINATE"] = "alpha_texture_coordinate";
 
@@ -1296,8 +1302,37 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["OUTPUT_IS_SRGB"] = "SHADER_IS_SRGB";
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "IN_SHADOW_PASS";
+		actions.renames["SHADOW_TEXEL"] = "0.0"; // No per-texel caster thinning in Compatibility.
 		actions.renames["PREVIOUS_FRAME"] = "false";
+		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_VALID"] = "false";
+		// No one-call motion vectors here (step 3g): PREVIOUS_VERTEX goes to a dummy.
+		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
+		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
+		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.data.main_cam_inv_view_matrix";
+		actions.renames["PREV_TIME"] = "scene_data_block.data.time"; // no last frame kept here, as for the camera above
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "false";
+		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_RAY_TRACING"] = "false";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
+		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
+		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
+		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1315,6 +1350,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["RIM_TINT"] = "rim_tint";
 		actions.renames["CLEARCOAT"] = "clearcoat";
 		actions.renames["CLEARCOAT_ROUGHNESS"] = "clearcoat_roughness";
+		actions.renames["SPECULAR_NORMAL"] = "specular_normal";
 		actions.renames["ANISOTROPY"] = "anisotropy";
 		actions.renames["ANISOTROPY_FLOW"] = "anisotropy_flow";
 		actions.renames["SSS_STRENGTH"] = "sss_strength";
@@ -1342,6 +1378,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";
@@ -1349,6 +1387,13 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["CUSTOM2"] = "custom2_attrib";
 		actions.renames["CUSTOM3"] = "custom3_attrib";
 		actions.renames["LIGHT_VERTEX"] = "light_vertex";
+		actions.renames["DIRECTIONAL_SHADOW_OFFSET"] = "directional_shadow_offset";
+		actions.renames["STREAMING_UV"] = "streaming_uv";
+		actions.renames["sun_visibility"] = "sun_visibility";
+		actions.renames["sun_direction"] = "sun_direction";
+		actions.renames["relief_sun_direction"] = "relief_sun_direction";
+		actions.renames["SUN_SHADOW"] = "sun_shadow";
+		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 
 		actions.renames["NODE_POSITION_WORLD"] = "model_matrix[3].xyz";
 		actions.renames["CAMERA_POSITION_WORLD"] = "scene_data_block.data.inv_view_matrix[3].xyz";
@@ -1389,6 +1434,7 @@ MaterialStorage::MaterialStorage() {
 		actions.usage_defines["AO"] = "#define AO_USED\n";
 		actions.usage_defines["AO_LIGHT_AFFECT"] = "#define AO_USED\n";
 		actions.usage_defines["UV"] = "#define UV_USED\n";
+		actions.usage_defines["STREAMING_UV"] = "#define STREAMING_UV_USED\n";
 		actions.usage_defines["UV2"] = "#define UV2_USED\n";
 		actions.usage_defines["BONE_INDICES"] = "#define BONES_USED\n";
 		actions.usage_defines["BONE_WEIGHTS"] = "#define WEIGHTS_USED\n";
@@ -1401,15 +1447,19 @@ MaterialStorage::MaterialStorage() {
 		actions.usage_defines["BENT_NORMAL_MAP"] = "#define BENT_NORMAL_MAP_USED\n";
 		actions.usage_defines["COLOR"] = "#define COLOR_USED\n";
 		actions.usage_defines["INSTANCE_CUSTOM"] = "#define ENABLE_INSTANCE_CUSTOM\n";
+		actions.usage_defines["ASSEMBLY_CUSTOM"] = "#define ENABLE_INSTANCE_CUSTOM\n";
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
+		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 
 		actions.usage_defines["ALPHA_SCISSOR_THRESHOLD"] = "#define ALPHA_SCISSOR_USED\n";
 		actions.usage_defines["ALPHA_HASH_SCALE"] = "#define ALPHA_HASH_USED\n";
+		actions.usage_defines["OPAQUE_PREPASS_THRESHOLD"] = "#define OPAQUE_PREPASS_THRESHOLD_USED\n";
 		actions.usage_defines["ALPHA_ANTIALIASING_EDGE"] = "#define ALPHA_ANTIALIASING_EDGE_USED\n";
 		actions.usage_defines["ALPHA_TEXTURE_COORDINATE"] = "@ALPHA_ANTIALIASING_EDGE";
 		actions.usage_defines["PREMULT_ALPHA_FACTOR"] = "#define PREMULT_ALPHA_USED";
@@ -1542,6 +1592,7 @@ MaterialStorage::MaterialStorage() {
 
 		actions.renames["COLOR"] = "color";
 		actions.renames["ALPHA"] = "alpha";
+		actions.renames["REPROJECTION_DEPTH"] = "reprojection_depth";
 		actions.renames["EYEDIR"] = "cube_normal";
 		actions.renames["POSITION"] = "position";
 		actions.renames["SKY_COORDS"] = "panorama_coords";
@@ -1577,7 +1628,18 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["LIGHT3_SIZE"] = "directional_lights.data[3].color_size.w";
 		actions.renames["AT_CUBEMAP_PASS"] = "AT_CUBEMAP_PASS";
 		actions.renames["AT_HALF_RES_PASS"] = "AT_HALF_RES_PASS";
+		actions.renames["REPROJECTION_FRAME"] = "0u"; // no half_res_reprojection here
+		actions.renames["REPROJECTION_BLOCK"] = "4u";
+		actions.renames["REPROJECTION_PERIOD"] = "16u";
+		actions.renames["REPROJECTION_SEGMENT"] = "0u"; // the whole ray in one invocation
+		actions.renames["REPROJECTION_SEGMENTS"] = "1u";
+		actions.renames["segment_front_transmittance"] = "sky_segment_front_transmittance";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
+		// No far panorama here (rendering/environment/sky/far_panorama): never drawn, nothing to read.
+		actions.renames["AT_PANORAMA_PASS"] = "false";
+		actions.renames["PANORAMA_ORIGIN"] = "vec4(0.0)";
+		actions.renames["far_panorama"] = "sky_far_panorama";
+		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
 		actions.render_mode_defines["disable_fog"] = "#define DISABLE_FOG\n";
@@ -2114,12 +2176,15 @@ GLuint MaterialStorage::global_shader_parameters_get_uniform_buffer() const {
 	return global_shader_uniforms.buffer;
 }
 
-int32_t MaterialStorage::global_shader_parameters_instance_allocate(RID p_instance) {
+int32_t MaterialStorage::global_shader_parameters_instance_allocate(RID p_instance, int p_count) {
 	ERR_FAIL_COND_V(global_shader_uniforms.instance_buffer_pos.has(p_instance), -1);
-	int32_t pos = _global_shader_uniform_allocate(ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES);
+	// Only the slots its materials' instance uniforms use (their highest index + 1), not all 16: a scene of many
+	// instances with one instance uniform each fits sixteen times as many in the same buffer.
+	const int count = CLAMP(p_count, 1, int(ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES));
+	int32_t pos = _global_shader_uniform_allocate(count);
 	global_shader_uniforms.instance_buffer_pos[p_instance] = pos; //save anyway
 	ERR_FAIL_COND_V_MSG(pos < 0, -1, vformat("Too many instances using shader instance variables. Consider increasing rendering/limits/global_shader_variables/buffer_size in the Project Settings. Maximum items supported by this hardware is: %d.", Config::get_singleton()->max_uniform_buffer_size / sizeof(GlobalShaderUniforms::Value)));
-	global_shader_uniforms.buffer_usage[pos].elements = ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES;
+	global_shader_uniforms.buffer_usage[pos].elements = count;
 	return pos;
 }
 
@@ -2141,7 +2206,7 @@ void MaterialStorage::global_shader_parameters_instance_update(RID p_instance, i
 	if (pos < 0) {
 		return; //again, not allocated, ignore
 	}
-	ERR_FAIL_INDEX(p_index, ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES);
+	ERR_FAIL_INDEX(p_index, MAX(int(global_shader_uniforms.buffer_usage[pos].elements), 1));
 
 	Variant::Type value_type = p_value.get_type();
 	ERR_FAIL_COND_MSG(p_value.get_type() > Variant::COLOR, "Unsupported variant type for instance parameter: " + Variant::get_type_name(value_type)); //anything greater not supported

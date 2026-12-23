@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "core/os/slow_call_trace.h" // IWYU pragma: keep. Used in macros.
+
 #ifdef DEBUG_ENABLED
 #include "core/config/engine.h" // IWYU pragma: keep. Used in macro.
 
@@ -43,6 +45,7 @@
 
 #define FUNC0R(m_r, m_type) \
 	virtual m_r m_type() override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret); \
@@ -57,6 +60,7 @@
 
 #define FUNCRIDSPLIT(m_type) \
 	virtual RID m_type##_create() override { \
+		SERVER_CALL_TRACE(#m_type "_create") \
 		RID ret = server_name->m_type##_allocate(); \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type##_initialize, ret); \
@@ -69,11 +73,13 @@
 //RID now returns directly, ensure thread safety yourself
 #define FUNCRID(m_type) \
 	virtual RID m_type##_create() override { \
+		SERVER_CALL_TRACE(#m_type "_create") \
 		return server_name->m_type##_create(); \
 	}
 
 #define FUNC0RC(m_r, m_type) \
 	virtual m_r m_type() const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -89,6 +95,7 @@
 
 #define FUNC0(m_type) \
 	virtual void m_type() override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type); \
@@ -100,6 +107,7 @@
 
 #define FUNC0C(m_type) \
 	virtual void m_type() const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type); \
 		} else { \
@@ -110,6 +118,7 @@
 
 #define FUNC0S(m_type) \
 	virtual void m_type() override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type); \
@@ -123,6 +132,7 @@
 
 #define FUNC0SC(m_type) \
 	virtual void m_type() const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type); \
 			SYNC_DEBUG \
@@ -137,6 +147,7 @@
 
 #define FUNC1R(m_r, m_type, m_arg1) \
 	virtual m_r m_type(m_arg1 p1) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -152,6 +163,7 @@
 
 #define FUNC1RC(m_r, m_type, m_arg1) \
 	virtual m_r m_type(m_arg1 p1) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1); \
@@ -166,6 +178,7 @@
 
 #define FUNC1S(m_type, m_arg1) \
 	virtual void m_type(m_arg1 p1) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1); \
@@ -179,6 +192,7 @@
 
 #define FUNC1SC(m_type, m_arg1) \
 	virtual void m_type(m_arg1 p1) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1); \
 			SYNC_DEBUG \
@@ -191,6 +205,7 @@
 
 #define FUNC1(m_type, m_arg1) \
 	virtual void m_type(m_arg1 p1) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1); \
@@ -202,6 +217,7 @@
 
 #define FUNC1C(m_type, m_arg1) \
 	virtual void m_type(m_arg1 p1) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1); \
 		} else { \
@@ -212,6 +228,7 @@
 
 #define FUNC2R(m_r, m_type, m_arg1, m_arg2) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -227,6 +244,7 @@
 
 #define FUNC2RC(m_r, m_type, m_arg1, m_arg2) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1, p2); \
@@ -241,6 +259,7 @@
 
 #define FUNC2S(m_type, m_arg1, m_arg2) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2); \
@@ -254,6 +273,7 @@
 
 #define FUNC2SC(m_type, m_arg1, m_arg2) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2); \
 			SYNC_DEBUG \
@@ -266,6 +286,7 @@
 
 #define FUNC2(m_type, m_arg1, m_arg2) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2); \
@@ -277,6 +298,7 @@
 
 #define FUNC2C(m_type, m_arg1, m_arg2) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2); \
 		} else { \
@@ -287,6 +309,7 @@
 
 #define FUNC3R(m_r, m_type, m_arg1, m_arg2, m_arg3) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -302,6 +325,7 @@
 
 #define FUNC3RC(m_r, m_type, m_arg1, m_arg2, m_arg3) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1, p2, p3); \
@@ -316,6 +340,7 @@
 
 #define FUNC3S(m_type, m_arg1, m_arg2, m_arg3) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3); \
@@ -329,6 +354,7 @@
 
 #define FUNC3SC(m_type, m_arg1, m_arg2, m_arg3) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3); \
 			SYNC_DEBUG \
@@ -341,6 +367,7 @@
 
 #define FUNC3(m_type, m_arg1, m_arg2, m_arg3) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3); \
@@ -352,6 +379,7 @@
 
 #define FUNC3C(m_type, m_arg1, m_arg2, m_arg3) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3); \
 		} else { \
@@ -362,6 +390,7 @@
 
 #define FUNC4R(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -377,6 +406,7 @@
 
 #define FUNC4RC(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1, p2, p3, p4); \
@@ -391,6 +421,7 @@
 
 #define FUNC4S(m_type, m_arg1, m_arg2, m_arg3, m_arg4) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4); \
@@ -404,6 +435,7 @@
 
 #define FUNC4SC(m_type, m_arg1, m_arg2, m_arg3, m_arg4) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4); \
 			SYNC_DEBUG \
@@ -416,6 +448,7 @@
 
 #define FUNC4(m_type, m_arg1, m_arg2, m_arg3, m_arg4) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4); \
@@ -427,6 +460,7 @@
 
 #define FUNC4C(m_type, m_arg1, m_arg2, m_arg3, m_arg4) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4); \
 		} else { \
@@ -436,7 +470,8 @@
 	}
 
 #define FUNC5R(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5) \
-	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) { \
+	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -452,6 +487,7 @@
 
 #define FUNC5RC(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1, p2, p3, p4, p5); \
@@ -466,6 +502,7 @@
 
 #define FUNC5S(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
@@ -479,6 +516,7 @@
 
 #define FUNC5SC(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
 			SYNC_DEBUG \
@@ -491,6 +529,7 @@
 
 #define FUNC5(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
@@ -502,6 +541,7 @@
 
 #define FUNC5C(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
 		} else { \
@@ -527,6 +567,7 @@
 
 #define FUNC6RC(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1, p2, p3, p4, p5, p6); \
@@ -541,6 +582,7 @@
 
 #define FUNC6S(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
@@ -554,6 +596,7 @@
 
 #define FUNC6SC(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
 			SYNC_DEBUG \
@@ -566,6 +609,7 @@
 
 #define FUNC6(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
@@ -577,6 +621,7 @@
 
 #define FUNC6C(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
 		} else { \
@@ -587,6 +632,7 @@
 
 #define FUNC7R(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -602,6 +648,7 @@
 
 #define FUNC7RC(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1, p2, p3, p4, p5, p6, p7); \
@@ -616,6 +663,7 @@
 
 #define FUNC7S(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
@@ -629,6 +677,7 @@
 
 #define FUNC7SC(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
 			SYNC_DEBUG \
@@ -641,6 +690,7 @@
 
 #define FUNC7(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
@@ -652,6 +702,7 @@
 
 #define FUNC7C(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
 		} else { \
@@ -662,6 +713,7 @@
 
 #define FUNC8R(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
@@ -677,6 +729,7 @@
 
 #define FUNC8RC(m_r, m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8) \
 	virtual m_r m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_RET) { \
 			m_r ret; \
 			command_queue.push_and_ret(server_name, &ServerName::m_type, &ret, p1, p2, p3, p4, p5, p6, p7, p8); \
@@ -691,6 +744,7 @@
 
 #define FUNC8S(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
@@ -704,6 +758,7 @@
 
 #define FUNC8SC(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH_AND_SYNC) { \
 			command_queue.push_and_sync(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
 			SYNC_DEBUG \
@@ -716,6 +771,7 @@
 
 #define FUNC8(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
@@ -727,6 +783,7 @@
 
 #define FUNC8C(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8) const override { \
+		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
 		} else { \
@@ -737,6 +794,7 @@
 
 #define FUNC9(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8, m_arg9) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8, m_arg9 p9) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9); \
@@ -748,6 +806,7 @@
 
 #define FUNC10(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8, m_arg9, m_arg10) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8, m_arg9 p9, m_arg10 p10) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10); \
@@ -759,6 +818,7 @@
 
 #define FUNC11(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8, m_arg9, m_arg10, m_arg11) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8, m_arg9 p9, m_arg10 p10, m_arg11 p11) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11); \
@@ -770,6 +830,7 @@
 
 #define FUNC12(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8, m_arg9, m_arg10, m_arg11, m_arg12) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8, m_arg9 p9, m_arg10 p10, m_arg11 p11, m_arg12 p12) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12); \
@@ -781,6 +842,7 @@
 
 #define FUNC13(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8, m_arg9, m_arg10, m_arg11, m_arg12, m_arg13) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8, m_arg9 p9, m_arg10 p10, m_arg11 p11, m_arg12 p12, m_arg13 p13) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13); \
@@ -792,6 +854,7 @@
 
 #define FUNC14(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8, m_arg9, m_arg10, m_arg11, m_arg12, m_arg13, m_arg14) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8, m_arg9 p9, m_arg10 p10, m_arg11 p11, m_arg12 p12, m_arg13 p13, m_arg14 p14) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14); \
@@ -803,6 +866,7 @@
 
 #define FUNC15(m_type, m_arg1, m_arg2, m_arg3, m_arg4, m_arg5, m_arg6, m_arg7, m_arg8, m_arg9, m_arg10, m_arg11, m_arg12, m_arg13, m_arg14, m_arg15) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8, m_arg9 p9, m_arg10 p10, m_arg11 p11, m_arg12 p12, m_arg13 p13, m_arg14 p14, m_arg15 p15) override { \
+		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15); \

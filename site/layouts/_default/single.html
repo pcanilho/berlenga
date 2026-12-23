@@ -1,0 +1,27 @@
+{{ define "main" }}
+{{ $toc := gt (len (findRE `<li>` .TableOfContents)) 1 }}
+<div class="{{ if $toc }}with-toc{{ end }}">
+<article>
+  {{ if eq .Section "features" }}<p class="eyebrow">Features</p>{{ end }}
+  <h1>{{ .Title }}</h1>
+  {{ with .Params.summary }}<p class="lead">{{ . }}</p>{{ end }}
+  {{ if $toc }}<nav class="toc-inline" aria-label="On this page" data-pagefind-ignore>{{ .TableOfContents }}</nav>{{ end }}
+  <div class="prose{{ if or .Params.blocks (and (eq .Section "features") (ne .Params.settings false)) }} blocks{{ end }}">{{ if or .Params.blocks (and (eq .Section "features") (ne .Params.settings false)) }}{{ $stem := .File.ContentBaseName }}{{ $new := slice }}{{ range first 2 (site.Data.whatsnew | default slice) }}{{ range .new }}{{ if eq .page $stem }}{{ $new = $new | append .name }}{{ end }}{{ end }}{{ end }}{{ partial "blocks.html" (dict "content" .Content "new" $new "page" $stem) }}{{ else }}{{ .Content }}{{ end }}</div>
+</article>
+{{ if $toc }}<aside class="toc" aria-label="On this page" data-pagefind-ignore><p>On this page</p>{{ .TableOfContents }}</aside>{{ end }}
+</div>
+{{ if eq .Section "features" }}
+<nav class="pager" aria-label="Pages" data-pagefind-ignore>
+  {{ $list := (site.GetPage "/features").Pages.ByWeight }}{{ $i := 0 }}{{ range $k, $p := $list }}{{ if eq $p $ }}{{ $i = $k }}{{ end }}{{ end }}
+  {{ if gt $i 0 }}{{ with index $list (sub $i 1) }}<a class="prev" href="{{ .RelPermalink }}"><small>Previous</small>{{ .Title }}</a>{{ end }}{{ else }}<span></span>{{ end }}
+  {{ if lt (add $i 1) (len $list) }}{{ with index $list (add $i 1) }}<a class="next" href="{{ .RelPermalink }}"><small>Next</small>{{ .Title }}</a>{{ end }}{{ end }}
+</nav>
+{{ end }}
+{{ $d := site.Data.settings }}{{ with $d }}{{ $d := . }}{{ $pairs := slice }}
+{{ range $d.project }}{{ $pairs = $pairs | append .name (anchorize .name) "" }}{{ end }}
+{{ range $d.environment }}{{ $pairs = $pairs | append .name (anchorize .name) "" }}{{ end }}
+{{ range $d.features }}{{ $id := anchorize (printf "%s-%s" .page .name) }}{{ $pg := .page }}{{ range .settings }}{{ $pairs = $pairs | append . $id $pg }}{{ end }}{{ end }}
+<script type="application/json" id="setmap" data-url="{{ (site.GetPage "/settings").RelPermalink }}">{{ $pairs | jsonify | safeJS }}</script>
+{{ end }}
+<p class="edit" data-pagefind-ignore><a href="{{ site.Params.repo }}/edit/main/site/content/{{ .File.Path }}">Edit this page on GitHub</a></p>
+{{ end }}

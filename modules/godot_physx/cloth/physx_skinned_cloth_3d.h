@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "cloth_wetness.h"
 #include "skinned_cloth_solver.h"
 
 #include "scene/3d/node_3d.h"
@@ -86,6 +87,14 @@ class PhysXSkinnedCloth3D : public Node3D {
 	};
 	Vector<ScriptCapsule> script_capsules;
 	bool simulating = true;
+	// Rain soaks the garment and it dries (ClothWetness): darker, heavier, clinging to the body.
+	ClothWetness wet;
+	bool weather_wetting = true;
+	float fabric_density = 0.2f; // kg/m2, dry
+	float water_capacity = 1.0f; // water held when soaked, kg per kg of fabric
+	float wet_applied = -1.0f;
+	float wade_applied = 0.0f;
+	void _update_wetness(float p_delta);
 
 	SkinnedClothSolver *solver = nullptr;
 	MeshInstance3D *render_instance = nullptr;
@@ -105,6 +114,25 @@ class PhysXSkinnedCloth3D : public Node3D {
 	// The render copy's shader, shared by every cloth: a new one each build was compiled again (~17 ms a build).
 	static Ref<Shader> render_shader;
 	PackedInt32Array vertex_particles; // render copy vertex -> particle (its CUSTOM0.x), as built
+	// Followers (mesh-to-mesh skinning, as render meshes skinned to the simulation mesh): meshes carried by the cloth,
+	// each vertex bound at build to its nearest simulated triangle (barycentrics, an offset along the interpolated
+	// normal, its normal and tangent in the triangle's frame) and placed from the simulated particles in its vertex
+	// shader, so trims, flaps and buttons stay on the moving fabric.
+	TypedArray<NodePath> followers;
+	bool auto_followers = true;
+	struct Follower {
+		ObjectID source_id; // the follower node, hidden while the cloth carries it
+		ObjectID instance_id; // its drawn copy
+		bool was_visible = true;
+		Vector<Ref<ShaderMaterial>> materials;
+	};
+	Vector<Follower> follower_copies;
+	static Ref<Shader> follower_shader;
+	void _build_followers(MeshInstance3D *p_source, const PackedVector3Array &p_verts, const PackedVector3Array &p_normals,
+			const PackedInt32Array &p_indices, const Vector<int> &p_vertex_particle);
+	void _clear_followers();
+	Vector<MeshInstance3D *> _find_followers(MeshInstance3D *p_source) const;
+	void _set_cloth_param(const StringName &p_name, const Variant &p_value);
 	void _hide_source(MeshInstance3D *p_source);
 	void _unhide_source(MeshInstance3D *p_source);
 	void _make_copy_material(MeshInstance3D *p_source);
@@ -228,6 +256,14 @@ public:
 	Vector3 get_fixed_gravity() const { return fixed_gravity; }
 	void set_extra_acceleration(const Vector3 &p_a) { extra_acceleration = p_a; }
 	Vector3 get_extra_acceleration() const { return extra_acceleration; }
+	void set_wetness(float p_wetness);
+	float get_wetness() const { return wet.effective(); }
+	void set_weather_wetting(bool p_enable) { weather_wetting = p_enable; }
+	bool is_weather_wetting() const { return weather_wetting; }
+	void set_fabric_density(float p_density) { fabric_density = MAX(p_density, 0.001f); }
+	float get_fabric_density() const { return fabric_density; }
+	void set_water_capacity(float p_capacity) { water_capacity = MAX(p_capacity, 0.0f); }
+	float get_water_capacity() const { return water_capacity; }
 	// The gravity the cloth steps with right now (world or fixed, + extra_acceleration), m/s^2.
 	Vector3 get_effective_gravity() const;
 	void set_collide_with_body(bool p_enabled);
@@ -241,12 +277,22 @@ public:
 	void set_body_capsules(const Array &p_capsules);
 	void set_simulating(bool p_simulating);
 	bool is_simulating() const { return simulating; }
+	void set_followers(const TypedArray<NodePath> &p_followers);
+	TypedArray<NodePath> get_followers() const { return followers; }
+	void set_auto_followers(bool p_enabled);
+	bool get_auto_followers() const { return auto_followers; }
+	// The drawn copies of the followers (built), in follower order.
+	TypedArray<MeshInstance3D> get_follower_instances() const;
 
 	void rebuild();
 	void reset();
 	int get_particle_count() const { return particle_count; }
 	MeshInstance3D *get_render_instance() const;
 	PackedInt32Array get_vertex_particles() const { return vertex_particles; }
+	// The simulated positions (RGBA32F, the render copy's space, one texel per particle, rows of
+	// get_position_texture_width()), on the main RenderingDevice; invalid before a build.
+	RID get_position_texture_rd_rid() const { return solver ? solver->get_position_texture_rd_rid() : RID(); }
+	int get_position_texture_width() const { return solver ? solver->get_texture_width() : 1; }
 	Array get_body_capsules() const;
 
 	PhysXSkinnedCloth3D();

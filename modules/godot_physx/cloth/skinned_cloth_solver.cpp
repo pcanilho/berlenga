@@ -42,7 +42,7 @@
 #include "servers/rendering/rendering_server.h"
 
 namespace {
-constexpr int PARAMS_BYTES = 144; // 9 * vec4, std140 -- see skinned_cloth.glsl's Params
+constexpr int PARAMS_BYTES = 176; // 11 * vec4, std140 -- see skinned_cloth.glsl's Params
 constexpr uint32_t GROUP = 64; // local_size_x
 
 uint32_t groups_for(int p_count) {
@@ -300,7 +300,7 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	memset(params, 0, sizeof(params));
 	int32_t counts[8] = { n, hash_size, MAX(p_substeps, 1), 0, MIN((int)p_capsules.size() / 16, MAX_CAPSULES), tex_width, bone_count, MIN((int)p_boxes.size() / 32, MAX_BOXES) };
 	memcpy(params, counts, sizeof(counts));
-	memcpy(params + 32, p_params.ptr(), MIN(p_params.size(), 28) * 4);
+	memcpy(params + 32, p_params.ptr(), MIN(p_params.size(), 36) * 4);
 	const bool self_collision = p_params.size() > 24 && p_params[24] > 0.0f;
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params);
 
@@ -425,7 +425,7 @@ void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFlo
 	// Velocity kept per substep from a per-second damping fraction.
 	const float keep = Math::pow(1.0f - CLAMP(p_settings.damping, 0.0f, 0.999f), dt);
 	PackedFloat32Array params;
-	params.resize(28);
+	params.resize(36);
 	params.fill(0.0f);
 	float *w = params.ptrw();
 	w[0] = dt;
@@ -433,15 +433,29 @@ void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFlo
 	// Animation drive given per 1/60 s, applied per substep.
 	w[2] = 1.0f - Math::pow(1.0f - CLAMP(p_settings.animation_drive, 0.0f, 0.999f), dt * 60.0f);
 	w[3] = p_settings.stiffness;
+	// Position-based stiffness and friction act per substep, so the same values were stiffer and stickier the
+	// more substeps ran each second: a fast-frame machine took several times the steps of a slow one, and a
+	// raincoat that swung 2.6 cm in a gust at 20 fps swung 0.2 cm at 160 (game coat test, 3 Dec). Each is
+	// given at the reference rate (8 substeps a 1/60 s frame) and corrected to the substep actually taken,
+	// k' = 1 - (1 - k)^(dt / dt_ref): Mueller et al. 2007, "Position Based Dynamics", sec. 3.3, and the
+	// animation drive above. Constraint stiffness is per constraint, so the shader takes the exponent.
+	const float rate = dt * 480.0f;
+	w[25] = rate;
 	w[4] = p_settings.gravity.x;
 	w[5] = p_settings.gravity.y;
 	w[6] = p_settings.gravity.z;
 	w[7] = p_settings.thickness;
 	w[8] = p_settings.tether_slack;
-	w[9] = p_settings.tether_stiffness;
-	w[10] = p_settings.friction;
+	w[9] = 1.0f - Math::pow(1.0f - CLAMP(p_settings.tether_stiffness, 0.0f, 1.0f), rate);
+	w[10] = 1.0f - Math::pow(1.0f - CLAMP(p_settings.friction, 0.0f, 1.0f), rate);
 	w[11] = p_settings.backstop;
 	w[24] = MAX(p_settings.self_collision_thickness, 0.0f);
+	w[28] = p_settings.water_height;
+	w[29] = MAX(p_settings.water_drag, 0.0f);
+	w[30] = p_settings.water_gravity;
+	w[32] = p_settings.water_flow.x;
+	w[33] = p_settings.water_flow.y;
+	w[34] = p_settings.water_flow.z;
 	const Transform3D &o = p_settings.output_xform;
 	for (int r = 0; r < 3; r++) {
 		w[12 + r * 4 + 0] = o.basis.rows[r].x;

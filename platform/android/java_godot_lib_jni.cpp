@@ -50,8 +50,11 @@
 #include "core/input/input.h"
 #include "core/os/main_loop.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
+#include "core/os/thread_safe.h"
 #include "core/profiling/profiling.h"
 #include "main/main.h"
+#include "servers/audio/audio_session.h"
 #include "servers/camera/camera_server.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -230,6 +233,9 @@ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_setup(JNIEnv *env
 		return false;
 	}
 
+	Thread::release_main_thread(); // setup2 will be called from another thread.
+	set_current_thread_safe_for_nodes(false);
+
 	TTS_Android::setup(p_godot_tts);
 
 	java_class_wrapper = memnew(JavaClassWrapper);
@@ -250,6 +256,14 @@ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_resize(JNIEnv *env, j
 			DisplayServerAndroid::get_singleton()->notify_surface_changed(p_width, p_height);
 		}
 	}
+}
+
+JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_onHdrSdrRatioChanged(JNIEnv *env, jclass clazz, jfloat p_ratio) {
+	if (step.get() <= STEP_SETUP) {
+		return;
+	}
+
+	DisplayServerAndroid::get_singleton()->notify_hdr_changed();
 }
 
 JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_newcontext(JNIEnv *env, jclass clazz, jobject p_surface) {
@@ -279,6 +293,27 @@ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_back(JNIEnv *env, jcl
 
 JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_ttsCallback(JNIEnv *env, jclass clazz, jint event, jlong id, jint pos) {
 	TTS_Android::_java_utterance_callback(event, id, pos);
+}
+
+JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_audioSessionInterruption(JNIEnv *env, jclass clazz, jboolean p_began, jboolean p_should_resume) {
+	if (step.get() <= STEP_SETUP || step.get() == STEP_TERMINATED) {
+		return;
+	}
+	os_android->on_audio_session_interruption(p_began, p_should_resume);
+}
+
+JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_audioSessionRouteChanged(JNIEnv *env, jclass clazz, jint p_reason) {
+	if (step.get() <= STEP_SETUP || step.get() == STEP_TERMINATED || !AudioSession::get_singleton()) {
+		return;
+	}
+	AudioSession::get_singleton()->notify_route_changed(AudioSession::RouteChangeReason(p_reason));
+}
+
+JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_audioSessionSecondaryAudioHint(JNIEnv *env, jclass clazz, jboolean p_silence) {
+	if (step.get() <= STEP_SETUP || step.get() == STEP_TERMINATED || !AudioSession::get_singleton()) {
+		return;
+	}
+	AudioSession::get_singleton()->notify_secondary_audio_hint(p_silence);
 }
 
 JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_step(JNIEnv *env, jclass clazz) {

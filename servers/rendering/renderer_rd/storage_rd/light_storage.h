@@ -137,9 +137,22 @@ private:
 		// redraw draws only what moves over a copy of it.
 		RID shadow_cache;
 		RID shadow_cache_fb[6];
+		// A directional light's cascades (`shadow_cache_pair`): a pool of single textures, any of which a cascade
+		// may hold (the scene cull hands them out: one per cached cascade, and one more while a layer is made ahead
+		// for a turned light), each made the first time it is drawn into, plus one scratch texture a cascade scrolls
+		// through. The pool's slots that are made but not drawn whole yet (one bit each): a cascade must not scroll
+		// within, or take over, a layer that holds nothing.
+		static constexpr int SHADOW_CACHE_POOL = 8;
+		RID shadow_cache_pair_tex[SHADOW_CACHE_POOL];
+		RID shadow_cache_pair_fb[SHADOW_CACHE_POOL];
+		RID shadow_cache_scratch;
+		bool shadow_cache_pair = false;
+		uint32_t shadow_cache_fresh = 0;
 		Size2i shadow_cache_size;
 		RD::DataFormat shadow_cache_format = RD::DATA_FORMAT_MAX;
 		bool shadow_cache_cube = false;
+		int shadow_cache_layers = 1;
+		bool shadow_cache_sampled = false;
 
 		LightInstance() {}
 	};
@@ -237,11 +250,74 @@ private:
 		float projector_rect[4]; // In the sRGB decal atlas; zero without a projector.
 		float projector_u[4]; // View-space position to projector u: dot(vec4(vertex, 1.0), projector_u).
 		float projector_v[4];
+		// View-space position to the volume shadow's u, v and depth (see directional_volume_shadow_set);
+		// all zero without one.
+		float volume_shadow_u[4];
+		float volume_shadow_v[4];
+		float volume_shadow_w[4];
+		// View-space position to the smoke shadow's u, v and depth (see directional_smoke_shadow_set); all zero
+		// without one. params: x mode (1 one layer, 2 Fourier), y depth range (m), z, w unused.
+		float smoke_shadow_u[4];
+		float smoke_shadow_v[4];
+		float smoke_shadow_w[4];
+		float smoke_shadow_params[4];
 	};
 
 	uint32_t max_directional_lights;
+
+	// A directional light's shadow through participating media (a volumetric shadow map: a light-space
+	// 3D texture of the optical depth from the light's side), fed each frame by whoever renders the
+	// medium. One at a time; it lapses unless renewed.
+	struct VolumeShadow {
+		RID light; // the directional light (base RID)
+		RID texture; // 3D, R16F: optical depth from the light's side, over u, v and depth
+		Transform3D world_to_shadow; // world -> (u, v, depth) in 0..1
+		// The medium's single-scattering albedo and anisotropy: a bright, scattering medium lets through more
+		// than its optical depth's direct beam (light scattered on toward the ground), 0 for none.
+		float albedo = 0.0f;
+		float anisotropy = 0.0f;
+		uint64_t frame = 0;
+	} volume_shadow;
+	RID volume_shadow_empty;
+	// A directional light's shadow through particle smoke (docs/ideas/smoke-shadows-six-way.md): a light-space 2D
+	// map of the smoke's optical depth and its spread along the light (one layer), or Fourier coefficients of it,
+	// splatted each frame by RendererRD::SmokeShadow. One at a time; it lapses unless renewed.
+	struct SmokeShadow {
+		RID light; // the directional light (base RID)
+		RID texture_a; // 2D, RGBA16F
+		RID texture_b; // 2D, RGBA16F (Fourier only)
+		Transform3D world_to_map; // world -> (u, v, depth) in 0..1
+		uint32_t mode = 0; // 1 one layer, 2 Fourier
+		float depth_range = 0.0f;
+		uint64_t frame = 0;
+	} smoke_shadow;
+	RID smoke_shadow_empty;
+	// The light the medium of the volume shadow scatters onto the surfaces around it: a mipmapped 3D texture over it
+	// (rgb: the light it scatters times its opacity, a: its opacity), which the opaque pass cone-traces for the
+	// light reaching a surface from the medium and how much of the sky the medium hides, and how much of a point or
+	// spot light reaches a surface through it. Fed each frame by whoever renders the medium; it lapses unless
+	// renewed. Needs no sun: its mapping and medium ride on their own uniform buffer (GasGlowData, set 0 binding 24).
+	struct GasGlow {
+		RID texture; // 3D, RGBA16F, mipmapped
+		Transform3D world_to_glow; // world -> (u, v, w) in 0..1
+		float albedo = 0.0f; // the medium's single-scattering albedo
+		float anisotropy = 0.0f;
+		uint64_t frame = 0;
+	} gas_glow;
+	// GasGlowData in light_data_inc.glsl.
+	struct GasGlowData {
+		float u[4]; // view space -> the grid's u: dot(vec4(vertex, 1.0), u); all zero without a current grid
+		float v[4];
+		float w[4];
+		float medium[4]; // albedo, anisotropy
+	};
+	RID gas_glow_buffer;
 	DirectionalLightData *directional_lights = nullptr;
 	RID directional_light_buffer;
+	// The same data, for depth-only passes (the pre-pass, shadows): they read the directional lights only through
+	// user-callable functions, and a buffer of their own keeps them out of the frame graph's order of this frame's light
+	// update (async-lighting.md). Updated with the main buffer, so it holds what that held before each update.
+	RID depth_pass_directional_light_buffer;
 
 	/* REFLECTION PROBE */
 
@@ -886,6 +962,7 @@ public:
 	RID get_spot_light_buffer() { return spot_light_buffer; }
 	RID get_area_light_buffer() { return area_light_buffer; }
 	RID get_directional_light_buffer() { return directional_light_buffer; }
+	RID get_depth_pass_directional_light_buffer() { return depth_pass_directional_light_buffer; }
 	uint32_t get_max_directional_lights() { return max_directional_lights; }
 	uint32_t get_directional_light_blend_splits(uint32_t p_directional_light_count) const {
 		uint32_t blend_splits = 0;
@@ -896,6 +973,15 @@ public:
 		}
 
 		return blend_splits;
+	}
+	// The direction towards directional light `p_index` (view space, as written this frame) and its shadow opacity.
+	bool get_directional_light_to_light(uint32_t p_index, Vector3 &r_to_light, float &r_shadow_opacity) const {
+		if (directional_lights == nullptr || p_index >= max_directional_lights) {
+			return false;
+		}
+		r_to_light = Vector3(directional_lights[p_index].direction[0], directional_lights[p_index].direction[1], directional_lights[p_index].direction[2]);
+		r_shadow_opacity = directional_lights[p_index].shadow_opacity;
+		return true;
 	}
 	bool has_directional_shadows(const uint32_t p_directional_light_count) {
 		for (uint32_t i = 0; i < p_directional_light_count; i++) {
@@ -1169,6 +1255,7 @@ public:
 	virtual void shadow_atlas_set_size(RID p_atlas, int p_size, bool p_16_bits = true) override;
 	virtual void shadow_atlas_set_quadrant_subdivision(RID p_atlas, int p_quadrant, int p_subdivision) override;
 	virtual bool shadow_atlas_update_light(RID p_atlas, RID p_light_instance, float p_coverage, uint64_t p_light_version) override;
+	virtual void shadow_atlas_release_light(RID p_atlas, RID p_light_instance) override;
 	_FORCE_INLINE_ bool shadow_atlas_owns_light_instance(RID p_atlas, RID p_light_instance) {
 		ShadowAtlas *atlas = shadow_atlas_owner.get_or_null(p_atlas);
 		ERR_FAIL_NULL_V(atlas, false);
@@ -1181,11 +1268,24 @@ public:
 	}
 
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
-	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube);
+	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: a pool of
+	// single textures made as they are first used instead of one array (light_instance_get_shadow_cache_pair).
+	// p_sampled: also made sampleable, so a renderer can write it back with a depth-writing quad (the Mobile renderer's
+	// in-pass restore, docs/ideas/mobile-shadow-caching.md).
+	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false, bool p_sampled = false);
+	bool light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_slot);
 	RID light_instance_get_shadow_cache(RID p_light_instance) const;
 	RID light_instance_get_shadow_cache_fb(RID p_light_instance, int p_face) const;
+	RID light_instance_get_shadow_cache_pair(RID p_light_instance, int p_slot);
+	RID light_instance_get_shadow_cache_pair_fb(RID p_light_instance, int p_slot);
+	RID light_instance_get_shadow_cache_scratch(RID p_light_instance);
 	void light_instance_free_shadow_cache(RID p_light_instance);
 
+private:
+	RID _shadow_cache_pair_make(LightInstance *p_li, const char *p_name, bool p_framebuffer, RID *r_fb);
+	void _shadow_cache_pair_ensure_slot(LightInstance *p_li, int p_slot);
+
+public:
 	_FORCE_INLINE_ RID shadow_atlas_get_texture(RID p_atlas) {
 		ShadowAtlas *atlas = shadow_atlas_owner.get_or_null(p_atlas);
 		ERR_FAIL_NULL_V(atlas, RID());
@@ -1219,6 +1319,19 @@ public:
 	}
 
 	virtual void shadow_atlas_update(RID p_atlas) override;
+	virtual float shadow_atlas_get_light_texel_size(RID p_atlas, RID p_light_instance) override {
+		ShadowAtlas *shadow_atlas = shadow_atlas_owner.get_or_null(p_atlas);
+		if (!shadow_atlas) {
+			return 0.0f;
+		}
+		const uint32_t *key = shadow_atlas->shadow_owners.getptr(p_light_instance);
+		if (!key) {
+			return 0.0f;
+		}
+		const uint32_t quadrant = (*key >> QUADRANT_SHIFT) & 0x3;
+		const uint32_t shadow_size = (shadow_atlas->size >> 1) / shadow_atlas->quadrants[quadrant].subdivision;
+		return shadow_size ? 1.0f / shadow_size : 0.0f;
+	}
 	static RD::DataFormat get_shadow_atlas_depth_format(bool p_16_bits);
 	static uint32_t get_shadow_atlas_depth_usage_bits();
 
@@ -1226,14 +1339,29 @@ public:
 
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) override;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) override;
+	virtual Size2i get_directional_light_cascade_size(RID p_light_instance) override;
 	virtual void set_directional_shadow_count(int p_count) override;
 
 	Rect2i get_directional_shadow_rect();
 	void update_directional_shadow_atlas();
 
+	// Sets the volume shadow of directional light p_light for this frame (p_texture RID(): clears it).
+	void directional_volume_shadow_set(RID p_light, RID p_texture, const Transform3D &p_world_to_shadow, float p_albedo = 0.0f, float p_anisotropy = 0.0f);
+	// The volume shadow texture the scene shaders bind (a white 1x1 without one).
+	RID directional_volume_shadow_get_texture();
+	// The smoke shadow (SmokeShadow) of directional light p_light for this frame; an empty p_light leaves the textures
+	// bound but casts nothing, an empty p_texture_a releases them.
+	void directional_smoke_shadow_set(RID p_light, RID p_texture_a, RID p_texture_b, const Transform3D &p_world_to_map, uint32_t p_mode, float p_depth_range);
+	RID directional_smoke_shadow_get_texture(int p_index); // 0: a, 1: b; a black 2D texture without one
+	void gas_glow_set(RID p_texture, const Transform3D &p_world_to_glow, float p_albedo, float p_anisotropy);
+	RID gas_glow_get_texture();
+	RID gas_glow_get_buffer();
+
 	_FORCE_INLINE_ RID directional_shadow_get_texture() {
 		return directional_shadow.depth;
 	}
+
+	RD::DataFormat directional_shadow_get_depth_format() { return get_shadow_atlas_depth_format(directional_shadow.use_16_bits); }
 
 	_FORCE_INLINE_ int directional_shadow_get_size() {
 		return directional_shadow.size;

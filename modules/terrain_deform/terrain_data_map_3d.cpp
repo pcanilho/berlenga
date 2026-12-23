@@ -2,30 +2,18 @@
 /*  terrain_data_map_3d.cpp                                               */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "terrain_data_map_3d.h"
@@ -211,11 +199,24 @@ bool TerrainDataMap3D::_sample_heights(const Rect2 &p_rect, int p_n, LocalVector
 
 	float lowest = Math::INF;
 	bool any = false;
+	// A generator's heights are read directly and on workers (rows in parallel); the other sources go through
+	// script calls or the physics space, on this thread.
+	const TerrainGenerator3D *generator = Object::cast_to<TerrainGenerator3D>(src);
+	if (generator) {
+		TerrainClimate::parallel_for(n, [&](int z) {
+			for (int x = 0; x < n; x++) {
+				const Vector3 p(rect.position.x + (x + 0.5f) * cell, y0, rect.position.y + (z + 0.5f) * cell);
+				r_h[z * n + x] = generator->get_height(p);
+			}
+		});
+	}
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const Vector3 p(rect.position.x + (x + 0.5f) * cell, y0, rect.position.y + (z + 0.5f) * cell);
 			float h = Math::NaN;
-			if (deformer) {
+			if (generator) {
+				h = r_h[z * n + x];
+			} else if (deformer) {
 				h = deformer->get_height(p);
 			} else if (getter) {
 				h = getter->call("get_height", p);
@@ -309,6 +310,11 @@ void TerrainDataMap3D::_sample_water(const Rect2 &p_rect, int p_n, const LocalVe
 			bool all = true;
 			if (w->has_method("get_section_count") && w->has_method("get_section")) {
 				const int count = w->call("get_section_count");
+				if (count < 2) {
+					// A river lays its sections on its first physics frame; baked before then, it is not in the map.
+					WARN_PRINT(vformat("TerrainDataMap3D: water source %s has no channel sections yet; bake after its first physics frame, or the map has no water along it.", String(water_sources[s])));
+					continue;
+				}
 				if (count >= 2) {
 					all = false;
 					near.resize(n * n);
@@ -346,41 +352,175 @@ void TerrainDataMap3D::_sample_water(const Rect2 &p_rect, int p_n, const LocalVe
 			}
 		}
 	}
+	// A TerrainGenerator3D as the geology source brings its own water: its sea and lakes (get_water_level), as the
+	// climate bake reads them. Without it a generated sea floor read as dry land (plants on the seabed) unless the
+	// scene also listed the sea surface in water_sources.
+	Node *gs = geology_source.is_empty() ? nullptr : get_node_or_null(geology_source);
+	if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(gs)) {
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				const int i = z * n + x;
+				const float level = gen->get_water_level(Vector3(rect.position.x + (x + 0.5f) * cell, p_h[i], rect.position.y + (z + 0.5f) * cell));
+				if (Math::is_finite(level)) {
+					r_surface[i] = MAX(r_surface[i], level);
+				}
+			}
+		}
+	}
 }
 
 Error TerrainDataMap3D::bake() {
+	return _bake(Rect2(), false);
+}
+
+void TerrainDataMap3D::_bake_wait(bool p_apply) {
+	if (!bake_work) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(bake_task);
+	void *work = bake_work;
+	bake_work = nullptr;
+	bake_task = WorkerThreadPool::INVALID_TASK_ID;
+	if (p_apply) {
+		_bake_apply(work);
+		return;
+	}
+	memdelete(static_cast<BakeWork *>(work));
+	last_h.clear(); // its reads were never applied: the next bake reads everything
+	last_n = 0;
+}
+
+// Internal process: a bake on a worker that has finished is applied.
+void TerrainDataMap3D::_bake_poll() {
+	if (!bake_work || !WorkerThreadPool::get_singleton()->is_task_completed(bake_task)) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(bake_task);
+	void *work = bake_work;
+	bake_work = nullptr;
+	bake_task = WorkerThreadPool::INVALID_TASK_ID;
+	set_process_internal(false);
+	_bake_apply(work);
+	if (climate_recipe.is_valid()) {
+		bake_climate();
+	}
+	if (bake_queued && !bake_queued_call) {
+		_queued_bake(); // asked for while this one ran
+	}
+}
+
+Error TerrainDataMap3D::_bake(const Rect2 &p_area, bool p_async) {
 	ERR_FAIL_COND_V(resolution < 8, ERR_INVALID_PARAMETER);
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const int n = resolution;
 	const int nn = n * n;
 	const float cell = size / n;
 
+	bake_serial++;
+	_bake_wait(true); // a bake on a worker is applied first (this one may read only part of the ground again)
 	// Bake against the current rect, not the previous bake's.
-	baked_resolution = 0;
-	const Rect2 rect = get_map_rect();
+	const Vector3 mc = is_inside_tree() ? get_global_position() : get_position();
+	const Rect2 rect(Vector2(mc.x, mc.z) - Vector2(size, size) * 0.5f, Vector2(size, size));
+	BakeWork *work = memnew(BakeWork);
+	work->n = n;
+	work->cell = cell;
+	work->rect = rect;
+	work->flow_exponent = flow_exponent;
+	work->t0 = t0;
 
 	LocalVector<float> h;
 	LocalVector<uint8_t> valid;
-	if (!_sample_heights(rect, n, h, valid)) {
+	// Only the touched texels (and one round them) read again: the source is the same generator, the map has not
+	// moved, and every texel had a height last time.
+	Node *hsrc = height_source.is_empty() ? nullptr : get_node_or_null(height_source);
+	const TerrainGenerator3D *hgen = Object::cast_to<TerrainGenerator3D>(hsrc);
+	int px0 = 0, px1 = n, pz0 = 0, pz1 = n; // the texels read (all of them unless partial)
+	const bool partial = p_area.has_area() && hgen && hgen->get_instance_id() == last_source && rect == last_rect && n == last_n && last_h.size() == uint32_t(nn) && channels[CHANNEL_SOIL_DEPTH].size() == uint32_t(nn);
+	if (partial) {
+		px0 = CLAMP(int(Math::floor((p_area.position.x - rect.position.x) / cell)) - 1, 0, n);
+		pz0 = CLAMP(int(Math::floor((p_area.position.y - rect.position.y) / cell)) - 1, 0, n);
+		px1 = CLAMP(int(Math::ceil((p_area.get_end().x - rect.position.x) / cell)) + 1, 0, n);
+		pz1 = CLAMP(int(Math::ceil((p_area.get_end().y - rect.position.y) / cell)) + 1, 0, n);
+		h = last_h;
+		valid.resize(nn);
+		memset(valid.ptr(), 1, nn);
+		const float y0 = get_global_position().y;
+		bool all = true;
+		if (px1 > px0 && pz1 > pz0) {
+			LocalVector<uint8_t> row_ok;
+			row_ok.resize(pz1 - pz0);
+			TerrainClimate::parallel_for(pz1 - pz0, [&](int k) {
+				const int z = pz0 + k;
+				bool ok = true;
+				for (int x = px0; x < px1; x++) {
+					const float v = hgen->get_height(Vector3(rect.position.x + (x + 0.5f) * cell, y0, rect.position.y + (z + 0.5f) * cell));
+					ok = ok && Math::is_finite(v);
+					h[z * n + x] = v;
+				}
+				row_ok[k] = ok ? 1 : 0;
+			});
+			for (uint32_t k = 0; k < row_ok.size(); k++) {
+				all = all && row_ok[k];
+			}
+		}
+		if (!all) {
+			memdelete(work);
+			return _bake(Rect2(), p_async); // a hole in the heights: the lowest fill needs every texel
+		}
+	} else if (!_sample_heights(rect, n, h, valid)) {
+		memdelete(work);
 		ERR_FAIL_V_MSG(ERR_UNCONFIGURED, "TerrainDataMap3D: no heights. Set height_source or put colliders on ground_collision_mask under the map.");
+	}
+	bool every_valid = true;
+	for (int i = 0; i < nn && every_valid; i++) {
+		every_valid = valid[i] != 0;
+	}
+	if (hgen && every_valid) {
+		last_h = h;
+		last_rect = rect;
+		last_n = n;
+		last_source = hgen->get_instance_id();
+	} else {
+		last_h.clear();
+		last_n = 0;
 	}
 	LocalVector<float> surface;
 	_sample_water(rect, n, h, surface);
 
+	// The worker's channels: the geology from the last bake where it is not read again (partial), the rest computed.
 	for (int c = 0; c < CHANNEL_MAX; c++) {
-		channels[c].resize(nn);
+		if (partial && (c == CHANNEL_SOIL_DEPTH || c == CHANNEL_ROCK || c == CHANNEL_TALUS || c == CHANNEL_SPRAY)) {
+			work->ch[c] = channels[c];
+		}
+		work->ch[c].resize(nn);
 	}
 	// Geology from a TerrainGenerator3D (or any node with get_geology_at(Vector3) -> Color(soil
 	// depth m, rock, talus, ...)): copied per cell so placement rules read it with the rest.
-	baked_geology = false;
+	bool geology = false;
 	{
-		float *ch_soil = channels[CHANNEL_SOIL_DEPTH].ptr();
-		float *ch_rock = channels[CHANNEL_ROCK].ptr();
-		float *ch_talus = channels[CHANNEL_TALUS].ptr();
+		float *ch_soil = work->ch[CHANNEL_SOIL_DEPTH].ptr();
+		float *ch_rock = work->ch[CHANNEL_ROCK].ptr();
+		float *ch_talus = work->ch[CHANNEL_TALUS].ptr();
+		float *ch_spray = work->ch[CHANNEL_SPRAY].ptr();
 		Node *gs = geology_source.is_empty() ? nullptr : get_node_or_null(geology_source);
 		TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(gs);
 		if (gs && (gen || gs->has_method("get_geology_at"))) {
-			for (int z = 0; z < n; z++) {
+			// Spray from the falls (TerrainGenerator3D's spray map), so plants keep out of a curtain's wet zone.
+			const bool spray_method = !gen && gs->has_method("get_spray_potential");
+			if (gen) {
+				TerrainClimate::parallel_for(pz1 - pz0, [&](int k) {
+					const int z = pz0 + k;
+					for (int x = px0; x < px1; x++) {
+						const int i = z * n + x;
+						const Vector3 p(rect.position.x + (x + 0.5f) * cell, h[i], rect.position.y + (z + 0.5f) * cell);
+						ch_soil[i] = gen->get_soil_depth(p);
+						ch_rock[i] = gen->get_rock_exposure(p);
+						ch_talus[i] = gen->get_talus(p);
+						ch_spray[i] = gen->get_spray_potential(p);
+					}
+				});
+			}
+			for (int z = 0; z < n && !gen; z++) {
 				for (int x = 0; x < n; x++) {
 					const int i = z * n + x;
 					const Vector3 p(rect.position.x + (x + 0.5f) * cell, h[i], rect.position.y + (z + 0.5f) * cell);
@@ -388,24 +528,56 @@ Error TerrainDataMap3D::bake() {
 						ch_soil[i] = gen->get_soil_depth(p);
 						ch_rock[i] = gen->get_rock_exposure(p);
 						ch_talus[i] = gen->get_talus(p);
+						ch_spray[i] = gen->get_spray_potential(p);
 					} else {
 						const Color g = gs->call("get_geology_at", p);
 						ch_soil[i] = g.r;
 						ch_rock[i] = g.g;
 						ch_talus[i] = g.b;
+						ch_spray[i] = spray_method ? float(gs->call("get_spray_potential", p)) : 0.0f;
 					}
 				}
 			}
-			baked_geology = true;
+			geology = true;
 		} else {
+			if (gs) {
+				memdelete(work);
+			}
 			ERR_FAIL_COND_V_MSG(gs, ERR_INVALID_PARAMETER, "TerrainDataMap3D: geology_source needs a TerrainGenerator3D or a node with get_geology_at().");
 			for (int i = 0; i < nn; i++) {
 				ch_soil[i] = 0.0f;
 				ch_rock[i] = 0.0f;
 				ch_talus[i] = 0.0f;
+				ch_spray[i] = 0.0f;
 			}
 		}
 	}
+	work->geology = geology;
+	work->h = std::move(h);
+	work->surface = std::move(surface);
+	if (p_async && WorkerThreadPool::get_singleton()) {
+		// The flow, wetness and distances on a worker; the last bake stays readable until _bake_poll applies this.
+		bake_work = work;
+		bake_task = WorkerThreadPool::get_singleton()->add_native_task(&TerrainDataMap3D::_bake_compute, work, false, SNAME("TerrainDataMap3D bake"));
+		set_process_internal(true);
+		return OK;
+	}
+	_bake_compute(work);
+	_bake_apply(work);
+	return OK;
+}
+
+// Pure array work (no node or engine state): slope, aspect, curvature, the filled surface, flow and wetness, water
+// distances, and the two textures' bytes.
+void TerrainDataMap3D::_bake_compute(void *p_work) {
+	BakeWork *work = static_cast<BakeWork *>(p_work);
+	const int n = work->n;
+	const int nn = n * n;
+	const float cell = work->cell;
+	const float flow_exponent = work->flow_exponent;
+	const LocalVector<float> &h = work->h;
+	const LocalVector<float> &surface = work->surface;
+	LocalVector<float> *channels = work->ch;
 	float *ch_h = channels[CHANNEL_HEIGHT].ptr();
 	float *ch_slope = channels[CHANNEL_SLOPE].ptr();
 	float *ch_aspect = channels[CHANNEL_ASPECT].ptr();
@@ -574,11 +746,6 @@ Error TerrainDataMap3D::bake() {
 		}
 	}
 
-	baked_resolution = n;
-	baked_origin = rect.position;
-	baked_cell = cell;
-
-	// Two RGBA float images: height, slope, aspect, curvature / flow, wetness, depth, distance.
 	Vector<uint8_t> d0;
 	Vector<uint8_t> d1;
 	d0.resize(nn * 16);
@@ -595,6 +762,25 @@ Error TerrainDataMap3D::bake() {
 		p1[i * 4 + 2] = ch_depth[i];
 		p1[i * 4 + 3] = ch_dist[i];
 	}
+	work->d0 = d0;
+	work->d1 = d1;
+}
+
+// Main thread: the computed bake becomes the map (channels, textures, globals) and baked is emitted.
+void TerrainDataMap3D::_bake_apply(void *p_work) {
+	BakeWork *work = static_cast<BakeWork *>(p_work);
+	const int n = work->n;
+	for (int c = 0; c < CHANNEL_MAX; c++) {
+		channels[c] = std::move(work->ch[c]);
+	}
+	baked_geology = work->geology;
+	baked_resolution = n;
+	baked_origin = work->rect.position;
+	baked_cell = work->cell;
+	const Vector<uint8_t> d0 = work->d0;
+	const Vector<uint8_t> d1 = work->d1;
+	const uint64_t t0 = work->t0;
+	memdelete(work);
 	data_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d0);
 	water_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d1);
 	if (data_texture.is_valid() && data_texture->get_width() == n) {
@@ -607,22 +793,56 @@ Error TerrainDataMap3D::bake() {
 	bake_msec = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	_publish_globals();
 	emit_signal(SNAME("baked"));
-	return OK;
 }
 
 void TerrainDataMap3D::queue_bake() {
+	bake_area_all = true;
 	if (bake_queued) {
 		return;
 	}
 	bake_queued = true;
+	queued_serial = bake_serial;
+	bake_queued_call = true;
 	callable_mp(this, &TerrainDataMap3D::_queued_bake).call_deferred();
 }
 
+void TerrainDataMap3D::_on_generator_generated() {
+	// Touch-ups say what they changed: only that is read again (TerrainGenerator3D.get_last_touch_up_rect).
+	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(followed_generator));
+	const Rect2 r = gen && gen->is_touching_up() ? gen->get_last_touch_up_rect() : Rect2();
+	if (!bake_queued) {
+		bake_area = Rect2();
+		bake_area_all = false;
+	}
+	if (r.has_area() && !bake_area_all) {
+		bake_area = bake_area.has_area() ? bake_area.merge(r) : r;
+	} else {
+		bake_area_all = true;
+	}
+	if (!bake_queued) {
+		bake_queued = true;
+		queued_serial = bake_serial;
+		bake_queued_call = true;
+		callable_mp(this, &TerrainDataMap3D::_queued_bake).call_deferred();
+	}
+}
+
 void TerrainDataMap3D::_queued_bake() {
+	bake_queued_call = false;
+	if (bake_work) {
+		return; // still on a worker: _bake_poll starts this one once that is applied (the area keeps adding up)
+	}
 	bake_queued = false;
+	const Rect2 area = bake_area_all ? Rect2() : bake_area;
+	bake_area = Rect2();
+	bake_area_all = true;
+	if (queued_serial != bake_serial) {
+		return; // a script baked in the meantime
+	}
 	if (is_inside_tree()) {
-		bake();
-		if (climate_recipe.is_valid()) {
+		// Following a generator (the editor preview, touch-ups): computed on a worker, applied when done.
+		_bake(area, true);
+		if (!bake_work && climate_recipe.is_valid()) {
 			bake_climate();
 		}
 	}
@@ -712,6 +932,10 @@ float TerrainDataMap3D::get_talus_at(const Vector3 &p_pos) const {
 	return _sample(CHANNEL_TALUS, p_pos);
 }
 
+float TerrainDataMap3D::get_spray_at(const Vector3 &p_pos) const {
+	return _sample(CHANNEL_SPRAY, p_pos);
+}
+
 Ref<Image> TerrainDataMap3D::get_channel_image(Channel p_channel) const {
 	ERR_FAIL_INDEX_V(p_channel, CHANNEL_MAX, Ref<Image>());
 	ERR_FAIL_COND_V(baked_resolution == 0, Ref<Image>());
@@ -785,26 +1009,6 @@ Error TerrainDataMap3D::bake_climate() {
 		}
 	}
 
-	// Precipitation on the coarse grid (box means of the fine one), upsampled bilinearly.
-	const int f = MAX(1, int(Math::round(climate_recipe->get_precipitation_cell() / cell)));
-	const int nc = (n + f - 1) / f;
-	std::vector<float> coarse(nc * nc, 0.0f);
-	for (int cz = 0; cz < nc; cz++) {
-		for (int cx = 0; cx < nc; cx++) {
-			double sum = 0.0;
-			int count = 0;
-			for (int z = cz * f; z < MIN((cz + 1) * f, n); z++) {
-				for (int x = cx * f; x < MIN((cx + 1) * f, n); x++) {
-					sum += surf[z * n + x];
-					count++;
-				}
-			}
-			coarse[cz * nc + cx] = float(sum / MAX(count, 1));
-		}
-	}
-	std::vector<float> coarse_p;
-	TerrainClimate::precipitation(cp, coarse.data(), nc, cell * f, coarse_p);
-
 	for (int k = 0; k < CLIMATE_MAX; k++) {
 		climate[k].resize(nn);
 	}
@@ -814,17 +1018,12 @@ Error TerrainDataMap3D::bake_climate() {
 	float *precip = climate[CLIMATE_PRECIPITATION].ptr();
 	float *snow = climate[CLIMATE_SNOW_FRACTION].ptr();
 	float *arid = climate[CLIMATE_ARIDITY].ptr();
+	// Precipitation on the coarse grid (box means of the fine one), upsampled bilinearly.
+	TerrainClimate::precipitation_on(cp, surf.data(), n, cell, climate_recipe->get_precipitation_cell(), precip);
 	TerrainClimate::parallel_for(n, [&](int z) {
-		const float gz = CLAMP((z + 0.5f) / f - 0.5f, 0.0f, float(nc - 1));
-		const int z0 = MIN(int(gz), nc - 1), z1 = MIN(z0 + 1, nc - 1);
 		for (int x = 0; x < n; x++) {
-			const float gx = CLAMP((x + 0.5f) / f - 0.5f, 0.0f, float(nc - 1));
-			const int x0 = MIN(int(gx), nc - 1), x1 = MIN(x0 + 1, nc - 1);
-			const float fx = gx - x0, fz = gz - z0;
-			const float p = Math::lerp(Math::lerp(coarse_p[z0 * nc + x0], coarse_p[z0 * nc + x1], fx), Math::lerp(coarse_p[z1 * nc + x0], coarse_p[z1 * nc + x1], fx), fz);
 			const int i = z * n + x;
-			precip[i] = p;
-			TerrainClimate::temperature_fields(cp, surf[i], p, &t_mean[i], &t_jan[i], &t_jul[i], &snow[i], &arid[i]);
+			TerrainClimate::temperature_fields(cp, surf[i], precip[i], &t_mean[i], &t_jan[i], &t_jul[i], &snow[i], &arid[i]);
 		}
 	});
 
@@ -887,6 +1086,17 @@ float TerrainDataMap3D::get_temperature_at(const Vector3 &p_pos, float p_day) co
 	const float jul = _sample_climate(climate[CLIMATE_TEMPERATURE_JULY].ptr(), 1, 0, p_pos);
 	return 0.5f * (jan + jul) - 0.5f * (jul - jan) * Math::cos(float(Math::TAU) * (p_day - 15.0f) / 365.0f);
 }
+float TerrainDataMap3D::contract_precipitation_factor_at(const Vector3 &p_position) const {
+	if (climate_resolution == 0 || climate_recipe.is_null() || climate_recipe->get_precipitation() <= 0.0f || climate[CLIMATE_PRECIPITATION].is_empty()) {
+		return -1.0f;
+	}
+	const float span = climate_cell * climate_resolution;
+	if (p_position.x < climate_origin.x || p_position.z < climate_origin.y || p_position.x > climate_origin.x + span || p_position.z > climate_origin.y + span) {
+		return -1.0f;
+	}
+	return MAX(get_precipitation_at(p_position) / climate_recipe->get_precipitation(), 0.0f);
+}
+
 float TerrainDataMap3D::get_precipitation_at(const Vector3 &p_pos) const {
 	return _sample_climate(climate[CLIMATE_PRECIPITATION].ptr(), 1, 0, p_pos);
 }
@@ -991,10 +1201,50 @@ void TerrainDataMap3D::set_publish_shader_globals(bool p_enable) {
 	_publish_globals();
 }
 
+float TerrainDataMap3D::contract_water_height_at(const Vector3 &p_position) const {
+	if (!is_baked()) {
+		return -Math::INF; // registered on entering the tree, baked later: no water yet
+	}
+	const float depth = get_water_depth_at(p_position);
+	return depth > 0.005f ? get_height_at(p_position) + depth : -Math::INF;
+}
+
 void TerrainDataMap3D::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			WorldContracts::register_water(this);
+			WorldContracts::register_climate(this);
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			_bake_poll();
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			_bake_wait(false);
+			set_process_internal(false);
+			WorldContracts::unregister_water(this);
+			WorldContracts::unregister_climate(this);
+			if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(followed_generator))) {
+				const Callable cb = callable_mp(this, &TerrainDataMap3D::_on_generator_generated);
+				if (gen->is_connected(SNAME("generated"), cb)) {
+					gen->disconnect(SNAME("generated"), cb);
+				}
+			}
+			followed_generator = ObjectID();
+		} break;
 		case NOTIFICATION_READY: {
-			if (bake_on_ready && !Engine::get_singleton()->is_editor_hint()) {
+			if (!bake_on_ready) {
+				break;
+			}
+			// In the editor too (editor preview, docs/ideas/editor-tools.md A). A generator as height source is
+			// followed: baked once it has a result and again each time it generates.
+			TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(height_source.is_empty() ? nullptr : get_node_or_null(height_source));
+			if (gen) {
+				gen->connect(SNAME("generated"), callable_mp(this, &TerrainDataMap3D::_on_generator_generated));
+				followed_generator = gen->get_instance_id();
+				if (gen->has_result()) {
+					queue_bake();
+				}
+			} else if (!Engine::get_singleton()->is_editor_hint()) {
 				// Deferred, so terrain deformers and colliders are in place first.
 				queue_bake();
 			}
@@ -1013,6 +1263,7 @@ void TerrainDataMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_soil_depth_at", "global_position"), &TerrainDataMap3D::get_soil_depth_at);
 	ClassDB::bind_method(D_METHOD("get_rock_at", "global_position"), &TerrainDataMap3D::get_rock_at);
 	ClassDB::bind_method(D_METHOD("get_talus_at", "global_position"), &TerrainDataMap3D::get_talus_at);
+	ClassDB::bind_method(D_METHOD("get_spray_at", "global_position"), &TerrainDataMap3D::get_spray_at);
 	ClassDB::bind_method(D_METHOD("set_height_source", "path"), &TerrainDataMap3D::set_height_source);
 	ClassDB::bind_method(D_METHOD("get_height_source"), &TerrainDataMap3D::get_height_source);
 	ClassDB::bind_method(D_METHOD("set_ground_collision_mask", "mask"), &TerrainDataMap3D::set_ground_collision_mask);
@@ -1029,6 +1280,7 @@ void TerrainDataMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("bake"), &TerrainDataMap3D::bake);
 	ClassDB::bind_method(D_METHOD("queue_bake"), &TerrainDataMap3D::queue_bake);
 	ClassDB::bind_method(D_METHOD("is_baked"), &TerrainDataMap3D::is_baked);
+	ClassDB::bind_method(D_METHOD("is_bake_pending"), &TerrainDataMap3D::is_bake_pending);
 	ClassDB::bind_method(D_METHOD("get_bake_time_msec"), &TerrainDataMap3D::get_bake_time_msec);
 	ClassDB::bind_method(D_METHOD("get_map_rect"), &TerrainDataMap3D::get_map_rect);
 	ClassDB::bind_method(D_METHOD("get_height_at", "global_position"), &TerrainDataMap3D::get_height_at);
@@ -1089,6 +1341,7 @@ void TerrainDataMap3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(CHANNEL_SOIL_DEPTH);
 	BIND_ENUM_CONSTANT(CHANNEL_ROCK);
 	BIND_ENUM_CONSTANT(CHANNEL_TALUS);
+	BIND_ENUM_CONSTANT(CHANNEL_SPRAY);
 	BIND_ENUM_CONSTANT(CHANNEL_MAX);
 
 	BIND_ENUM_CONSTANT(CLIMATE_TEMPERATURE_MEAN);

@@ -70,6 +70,11 @@ class GodotPhysicsServer3D : public PhysicsServer3D {
 	static GodotPhysicsServer3D *godot_singleton;
 
 public:
+	static GodotPhysicsServer3D *get_godot_singleton() { return godot_singleton; }
+	// Not in PhysicsServer3D's API: modules that cap how fast a body leaves an overlap (PhysX's
+	// max_depenetration_velocity) set it here when Godot Physics runs instead. 0 uncaps.
+	void body_set_max_depenetration_velocity(RID p_body, real_t p_velocity);
+
 	struct CollCbkData {
 		int max;
 		int amount;

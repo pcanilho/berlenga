@@ -226,6 +226,8 @@ public:
 		FEATURE_HAIR,
 		FEATURE_WETNESS,
 		FEATURE_SNOW,
+		FEATURE_GROUND_DEFORM,
+		FEATURE_MUD,
 		FEATURE_MAX
 	};
 
@@ -412,7 +414,9 @@ private:
 		uint64_t hair_direction : 2;
 		uint64_t hair_cards : 1;
 		uint64_t wetness_from_weather : 1;
+		uint64_t wetness_canopy : 1;
 		uint64_t snow_from_weather : 1;
+		uint64_t ground_deform_patch : 1;
 
 		// flag bitfield
 		uint32_t feature_mask;
@@ -472,7 +476,9 @@ private:
 		mk.hair_direction = hair_direction;
 		mk.hair_cards = hair_cards;
 		mk.wetness_from_weather = wetness_from_weather;
+		mk.wetness_canopy = wetness_canopy;
 		mk.snow_from_weather = snow_from_weather;
+		mk.ground_deform_patch = ground_deform_patch;
 
 		mk.stencil_mode = stencil_mode;
 		mk.stencil_flags = stencil_flags;
@@ -489,6 +495,41 @@ private:
 			if (flags[i]) {
 				mk.flags |= ((uint64_t)1 << i);
 			}
+		}
+		// The key's bitfields are full: snow_on_body rides in the flags' top bit (FLAG_MAX is well under 31).
+		static_assert(FLAG_MAX < 31);
+		if (snow_on_body) {
+			mk.flags |= (1u << 31);
+		}
+		// And wetness_moving in the bit under it.
+		static_assert(FLAG_MAX < 30);
+		if (wetness_moving) {
+			mk.flags |= (1u << 30);
+		}
+		// And camera_cutout off in the bit under that (on, the default, leaves the key as it was).
+		static_assert(FLAG_MAX < 29);
+		if (!camera_cutout) {
+			mk.flags |= (1u << 29);
+		}
+		// And wetness_standing_water under that.
+		static_assert(FLAG_MAX < 28);
+		if (wetness_standing_water) {
+			mk.flags |= (1u << 28);
+		}
+		// And wetness_body under that.
+		static_assert(FLAG_MAX < 27);
+		if (wetness_body) {
+			mk.flags |= (1u << 27);
+		}
+		// And glaze in the features' top bit.
+		static_assert(FEATURE_MAX < 31);
+		if (glaze) {
+			mk.feature_mask |= (1u << 31);
+		}
+		// And ground_mud_clod in the bit under it.
+		static_assert(FEATURE_MAX < 30);
+		if (ground_mud_clod) {
+			mk.feature_mask |= (1u << 30);
 		}
 
 		return mk;
@@ -519,6 +560,7 @@ private:
 		StringName transmission_ior;
 		StringName transmission_attenuation_color;
 		StringName transmission_attenuation_distance;
+		StringName transmission_thickness;
 		StringName transmission_scatter_strength;
 		StringName transmission_scatter_color;
 		StringName transmission_scatter_anisotropy;
@@ -530,6 +572,7 @@ private:
 		StringName hair_crown;
 		StringName hair_mask_texture_channel;
 		StringName wetness_porosity;
+		StringName wetness_standing_relief;
 		StringName wetness_amount;
 		StringName snow_amount;
 		StringName snow_max_slope;
@@ -617,6 +660,7 @@ private:
 	float transmission_ior = 1.5f;
 	Color transmission_attenuation_color = Color(1, 1, 1);
 	float transmission_attenuation_distance = 0.0f;
+	float transmission_thickness = 0.0f;
 	float transmission_scatter_strength = 0.0f;
 	Color transmission_scatter_color = Color(1, 1, 1);
 	float transmission_scatter_anisotropy = 0.0f;
@@ -633,9 +677,19 @@ private:
 	float wetness_porosity = 0.5f;
 	float wetness_amount = 1.0f;
 	bool wetness_from_weather = true;
+	bool wetness_canopy = false;
+	bool wetness_moving = false;
+	bool wetness_body = false; // a body's own water (rain, wading) from instance uniform slot 15
+	bool camera_cutout = true;
+	bool wetness_standing_water = true; // puddles in the face's relief from the weather's pooled water
+	float wetness_standing_relief = 8.0f; // mm, lowest to highest point of the relief the water fills
+	bool glaze = false;
 	float snow_amount = 1.0f;
 	float snow_max_slope = 60.0f;
 	bool snow_from_weather = true;
+	bool snow_on_body = false;
+	bool ground_deform_patch = false;
+	bool ground_mud_clod = false;
 	float point_size = 0.0f;
 	float alpha_scissor_threshold = 0.0f;
 	float alpha_hash_scale = 0.0f;
@@ -725,9 +779,21 @@ public:
 	// The weather's wetness and the snowpack's snow as shader code any spatial shader can use (docs/ideas/terrain-material.md).
 	// BaseMaterial3D generates its own wetness and snow from the same functions.
 	static String get_wetness_functions_code(bool p_from_weather);
+	// weather_frost_map and weather_frost_at(): hoarfrost (WeatherMap3D dew_and_frost), for shaders that declare
+	// weather_map_rect themselves; get_wetness_functions_code(true) includes it.
+	static String get_frost_sampling_code();
 	static String get_snow_functions_code(bool p_from_weather);
+	static String get_rain_functions_code(bool p_from_weather);
+	// weather_surface_rain(): the rain a face catches. Needs get_rain_functions_code(true) before it; p_state_map_declared
+	// when the shader already declares weather_state_map (get_wetness_functions_code(true)).
+	static String get_surface_rain_functions_code(bool p_state_map_declared);
 	static String get_wetness_shader_code();
 	static String get_snow_shader_code();
+	static String get_surface_rain_shader_code();
+	static String get_camera_cutout_functions_code();
+	static String get_camera_cutout_shader_code();
+	// Mud on a vehicle's body (docs/ideas/mud.md, stage 3b): the functions, and the instance uniforms PhysXVehicle3D writes.
+	static String get_mud_functions_code();
 
 	void set_albedo(const Color &p_albedo);
 	Color get_albedo() const;
@@ -824,6 +890,8 @@ public:
 
 	void set_transmission_attenuation_distance(float p_distance);
 	float get_transmission_attenuation_distance() const;
+	void set_transmission_thickness(float p_thickness);
+	float get_transmission_thickness() const;
 
 	void set_transmission_scatter_strength(float p_strength);
 	float get_transmission_scatter_strength() const;
@@ -873,6 +941,26 @@ public:
 	void set_wetness_from_weather(bool p_enable);
 	bool is_wetness_from_weather() const;
 
+	void set_wetness_canopy(bool p_enable);
+	bool is_wetness_canopy() const;
+	void set_wetness_moving(bool p_enable);
+	bool is_wetness_moving() const;
+	void set_wetness_body(bool p_enable);
+	bool is_wetness_body() const;
+	void set_wetness_standing_water(bool p_enable);
+	bool is_wetness_standing_water() const;
+	void set_wetness_standing_relief(float p_mm);
+	float get_wetness_standing_relief() const;
+
+	void set_camera_cutout(bool p_enable);
+	bool is_camera_cutout() const;
+
+	// Glaze: clear ice from freezing rain over the surface, from the weather's rain map (WorldWeather.glaze_at).
+	void set_glaze(bool p_enable);
+	bool is_glaze() const;
+	static String get_glaze_functions_code();
+	static String get_water_impact_functions_code();
+
 	void set_snow_amount(float p_amount);
 	float get_snow_amount() const;
 
@@ -881,6 +969,19 @@ public:
 
 	void set_snow_from_weather(bool p_enable);
 	bool is_snow_from_weather() const;
+	void set_snow_on_body(bool p_enable);
+	bool is_snow_on_body() const;
+
+	// Ground deformation (docs/ideas/ground-deform.md): set by GroundSurface3D on its copy of the ground
+	// material, which draws the deformed patch; the terrain's own material is lowered under it.
+	void set_ground_deform_patch(bool p_enable);
+	bool is_ground_deform_patch() const;
+	void set_ground_mud_clod(bool p_enable);
+	bool is_ground_mud_clod() const;
+	// The same lines for a ShaderMaterial or a terrain's own shader: globals, a uniform and the functions
+	// ground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL) and ground_deform_tint(world).
+	static String get_ground_deform_shader_code();
+	static String _ground_deform_code(bool p_patch_uniform, bool p_patch);
 
 	void set_point_size(float p_point_size);
 	float get_point_size() const;

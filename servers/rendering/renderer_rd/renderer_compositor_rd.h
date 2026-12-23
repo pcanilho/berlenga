@@ -115,6 +115,7 @@ protected:
 	static RendererCompositorRD *singleton;
 
 	BlitPipelines _get_blit_pipelines_for_format(RenderingDevice::FramebufferFormatID format);
+	static Color _rec709_linear_to_rec2020_pq(const Color &p_color);
 	float _compute_reference_multiplier(RD::ColorSpace p_color_space, const float p_reference_luminance, const float p_linear_luminance_scale);
 
 public:
@@ -146,6 +147,7 @@ public:
 	_ALWAYS_INLINE_ virtual uint64_t get_frame_number() const override { return frame; }
 	_ALWAYS_INLINE_ virtual double get_frame_delta_time() const override { return delta; }
 	_ALWAYS_INLINE_ virtual double get_total_time() const override { return time; }
+	virtual void set_total_time(double p_time) override { time = p_time; }
 	_ALWAYS_INLINE_ virtual bool can_create_resources_async() const override { return true; }
 
 	virtual bool is_xr_enabled() const override { return RendererCompositor::is_xr_enabled(); }

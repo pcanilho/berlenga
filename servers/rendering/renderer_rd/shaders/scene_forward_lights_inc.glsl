@@ -160,7 +160,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 #undef inv_projection_matrix
 #define inv_projection_matrix scene_data_block.data.inv_projection_matrix
 
-	vec2 read_viewport_size = scene_data_block.data.viewport_size;
+	vec2 read_viewport_size = scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef LIGHT_BACKLIGHT_USED
 	vec3 backlight_highp = vec3(backlight);
@@ -255,6 +255,10 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 			// lambert
 			diffuse_brdf_NL = cNdotL * half(1.0 / M_PI);
 #endif
+#ifdef SIX_WAY_USED
+			// Six-way smoke: the maps lit from the light's side replace N.L (six_way_inc.glsl).
+			diffuse_brdf_NL = half(six_way_weigh(vec3(L)) * (1.0 / M_PI));
+#endif
 
 			diffuse_light += light_color * diffuse_brdf_NL * attenuation * cc_attenuation;
 
@@ -322,6 +326,61 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 float quick_hash(vec2 pos) {
 	const vec3 magic = vec3(0.06711056f, 0.00583715f, 52.9829189f);
 	return fract(magic.z * fract(dot(pos, magic.xy)));
+}
+
+// Receiver plane depth bias (Isidoro, "Shadow Mapping: GPU-based Tips and Techniques", GDC 2006; Unity's built-in
+// pipeline, UnityGetReceiverPlaneDepthBias). A PCF tap away from the pixel's own shadow-map position compares the stored
+// depth with the pixel's depth, but the receiver's surface is not at that depth there: on a face turned from the sun
+// some taps land behind its own surface and self-shadow, a per-pixel speckle (moire with the disk rotation) that any
+// tiny change of the geometry reshuffles. The receiver's plane in shadow space comes from the screen derivatives of the
+// view-space position (exact: a 2x2 quad always shades one triangle) through the cascade's matrix; each tap then compares
+// at the plane's depth under it. xy: depth change per atlas uv, z: a margin of one texel's depth change towards the light
+// (a hardware PCF tap compares one reference against four texel centres). The slope is capped at 10:1 in world units
+// (84 degrees), so faces edge-on to the sun do not push taps through nearby casters.
+vec3 directional_receiver_plane(mat4 p_matrix, vec3 p_vertex_ddx, vec3 p_vertex_ddy, vec2 p_texel, vec3 p_light_dir) {
+	vec3 du = (p_matrix * vec4(p_vertex_ddx, 0.0)).xyz;
+	vec3 dv = (p_matrix * vec4(p_vertex_ddy, 0.0)).xyz;
+	float det = du.x * dv.y - du.y * dv.x;
+	if (abs(det) < 1e-24) {
+		return vec3(0.0);
+	}
+	vec2 g = vec2(dv.y * du.z - du.y * dv.z, du.x * dv.z - dv.x * du.z) / det;
+	float uv_per_m = length(vec3(p_matrix[0].x, p_matrix[1].x, p_matrix[2].x));
+	float z_per_m = length(vec3(p_matrix[0].z, p_matrix[1].z, p_matrix[2].z));
+	float g_max = 10.0 * z_per_m / max(uv_per_m, 1e-12);
+	float g_len = length(g);
+	if (g_len > g_max) {
+		g *= g_max / g_len;
+	}
+	float towards_light = (p_matrix * vec4(p_light_dir, 0.0)).z >= 0.0 ? 1.0 : -1.0;
+	return vec3(g, towards_light * dot(p_texel, abs(g)));
+}
+
+half sample_directional_pcf_shadow_rp(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count, vec3 p_plane) {
+	vec2 pos = coord.xy;
+	float depth = coord.z + p_plane.z;
+
+	if (sc_directional_soft_shadow_samples() == 0) {
+		return half(textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos, depth, 1.0)));
+	}
+
+	mat2 disk_rotation;
+	{
+		float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+		float sr = sin(r);
+		float cr = cos(r);
+		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
+	}
+
+	float avg = 0.0;
+
+	SPEC_CONSTANT_LOOP_ANNOTATION
+	for (uint i = 0; i < sc_directional_soft_shadow_samples(); i++) {
+		vec2 offset = shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy);
+		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + offset, depth + dot(p_plane.xy, offset), 1.0));
+	}
+
+	return half(avg * (1.0 / float(sc_directional_soft_shadow_samples())));
 }
 
 half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
@@ -524,7 +583,8 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		// Omni lights use direction.xy to store to store the offset between the two paraboloid regions
 		vec2 flip_offset = omni_lights.data[idx].direction.xy;
 
-		vec3 local_vert = (omni_lights.data[idx].shadow_matrix * vec4(vertex, 1.0)).xyz;
+		vec3 shadow_vertex = vertex + (positional_shadow_offset > 0.0 ? normalize(light_rel_vec) * positional_shadow_offset : vec3(0.0));
+		vec3 local_vert = (omni_lights.data[idx].shadow_matrix * vec4(shadow_vertex, 1.0)).xyz;
 
 		float shadow_len = length(local_vert); //need to remember shadow len from here
 		vec3 shadow_dir = normalize(local_vert);
@@ -744,6 +804,11 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	}
 
 	vec3 light_rel_vec_norm = light_rel_vec / light_length;
+#ifdef GAS_LIGHT_TRANSMITTANCE
+	if (omni_attenuation > HALF_FLT_MIN) {
+		shadow *= half(gas_light_transmittance(vertex, omni_lights.data[idx].position, omni_lights.data[idx].size));
+	}
+#endif
 	light_compute(normal, hvec3(light_rel_vec_norm), eye_vec, size, hvec3(color), false, omni_attenuation * shadow, f0, roughness, metallic, half(omni_lights.data[idx].specular_amount), albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 			backlight,
@@ -828,7 +893,8 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		vec3 normal_bias = vec3(normal) * light_length * spot_lights.data[idx].shadow_normal_bias * (1.0 - abs(dot(normal, light_rel_vec_norm)));
 
 		//there is a shadowmap
-		vec4 v = vec4(vertex + normal_bias, 1.0);
+		vec3 shadow_vertex = vertex + (positional_shadow_offset > 0.0 ? vec3(light_rel_vec_norm) * positional_shadow_offset : vec3(0.0));
+		vec4 v = vec4(shadow_vertex + normal_bias, 1.0);
 
 		vec4 splane = (spot_lights.data[idx].shadow_matrix * v);
 		splane.z += spot_lights.data[idx].shadow_bias;
@@ -946,6 +1012,11 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		}
 	}
 
+#ifdef GAS_LIGHT_TRANSMITTANCE
+	if (spot_attenuation > HALF_FLT_MIN) {
+		shadow *= half(gas_light_transmittance(vertex, spot_lights.data[idx].position, spot_lights.data[idx].size));
+	}
+#endif
 	light_compute(normal, hvec3(light_rel_vec_norm), eye_vec, size, hvec3(color), false, spot_attenuation * shadow, f0, roughness, metallic, half(spot_lights.data[idx].specular_amount), albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 			backlight,
@@ -1191,7 +1262,7 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 #undef inv_projection_matrix
 #define inv_projection_matrix scene_data_block.data.inv_projection_matrix
 
-	vec2 read_viewport_size = scene_data_block.data.viewport_size;
+	vec2 read_viewport_size = scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef LIGHT_BACKLIGHT_USED
 	vec3 backlight_highp = vec3(backlight);

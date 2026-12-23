@@ -98,6 +98,7 @@ public:
 	struct DefaultIdentifierActions {
 		HashMap<StringName, String> renames;
 		HashMap<StringName, String> render_mode_defines;
+		HashMap<StringName, String> stencil_mode_defines;
 		HashMap<StringName, String> usage_defines;
 		HashMap<StringName, String> custom_samplers;
 		ShaderLanguage::TextureFilter default_filter = ShaderLanguage::TextureFilter::FILTER_NEAREST;
@@ -109,8 +110,17 @@ public:
 		String instance_uniform_index_variable;
 		uint32_t base_varying_index = 0;
 		bool suppress_varying_io = false;
+		// With suppress_varying_io: also defines VISIBILITY_RESOLVE_VARYINGS_SAVE(corner) and
+		// VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(barycentrics), which keep each corner's vertex-stage varyings and
+		// interpolate them like the rasterizer (smooth: perspective barycentrics; flat: the first corner's).
+		bool emit_varying_resolve_macros = false;
 		bool apply_luminance_multiplier = false;
 		bool check_multiview_samplers = false;
+		// Wrap screen texture lookups to pick the peeled copy per sample (Forward+ two-layer refraction).
+		bool screen_texture_second_layer = false;
+		// Loops written [[dont_unroll]] are prefixed SHADER_LOOP_DONT_UNROLL, which the backend's template defines
+		// (RD: [[dont_unroll]] with GL_EXT_control_flow_attributes); off, they compile as plain loops.
+		bool loop_attributes = false;
 	};
 
 private:
@@ -130,6 +140,7 @@ private:
 	HashSet<StringName> used_name_defines;
 	HashSet<StringName> used_flag_pointers;
 	HashSet<StringName> used_rmode_defines;
+	HashSet<StringName> used_smode_defines;
 	HashSet<StringName> internal_functions;
 	HashSet<StringName> fragment_varyings;
 

@@ -32,6 +32,7 @@
 
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/pair.h"
 #include "servers/rendering/rendering_device.h"
 
 class BindlessBlock {
@@ -59,6 +60,17 @@ public:
 	void clear();
 	~BindlessBlock();
 
+	// A texture swapped in place (TextureStorage::texture_replace_compatible, RenderingDevice::texture_replace_rid:
+	// texture streaming changes a texture's mips this way). RenderingDevice patches the uniform set; every block
+	// moves its slot to the new texture, so materials keep their indices. Call it before
+	// RenderingDevice::texture_replace_rid: the block releases its sets instead of letting RenderingDevice rebuild
+	// the whole table once per swapped texture, and builds them once at the next finalize.
+	static void texture_replaced(RID p_old, RID p_new);
+	// Others that keep RenderingDevice texture RIDs of materials (the path tracer's material cache) follow too.
+	typedef void (*ReplaceListener)(void *p_userdata, RID p_old, RID p_new);
+	static void add_replace_listener(ReplaceListener p_listener, void *p_userdata);
+	static void remove_replace_listener(ReplaceListener p_listener, void *p_userdata);
+
 private:
 	RenderingDevice *rd = nullptr;
 	LocalVector<RID> textures;
@@ -68,5 +80,13 @@ private:
 	RID default_texture;
 	RID uniform_set;
 	bool needs_refinalize = false;
+	bool released_for_swap = false; // Sets released by texture_replaced(), not by a texture going away.
+
+	bool _scrub_dead_textures();
 	uint64_t version = 0;
+	mutable LocalVector<RID> consumer_sets; // Made by create_uniform_set(); released on a swap too.
+
+	void _texture_replaced(RID p_old, RID p_new);
+	static LocalVector<BindlessBlock *> live_blocks;
+	static LocalVector<Pair<ReplaceListener, void *>> replace_listeners;
 };

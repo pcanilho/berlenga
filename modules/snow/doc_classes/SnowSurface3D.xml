@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		A mesh around the camera lifted to the ground plus the depth of the [SnowCover3D] pack, so snow has real volume: it casts shadows, buries small things and is traced as geometry under path tracing. Snow thinner than [member min_depth] stays a material effect.
-		Nodes in [member deform_groups] press it. A pressed column compacts toward [member compacted_density] and pushes [member rim_share] of the snow it loses into a rim, so mass is kept. Loaded bodies sink by Bekker's pressure-sinkage relation (Bekker 1969). A heightfield collision patch follows the deformed surface, so bodies rest in their own tracks. New snow and wind fill prints; as the pack around them settles their depth shrinks; when the pack melts they go with it. Tiles of prints the field leaves are kept and come back.
+		Nodes in [member deform_groups] press it. A pressed column compacts toward its packed density ([member compacted_density]) and pushes [member rim_share] of the snow it loses into a rim, so mass is kept. Loaded bodies sink by Bekker's pressure-sinkage relation (Bekker 1969). On a frozen crust ([member SnowCover3D.crust_enabled]) a body whose pressure is under what the crust bears ([method SnowCover3D.get_crust_strength_at]) stands on it, and only the snow over it compacts; a heavier one, or one driven through, breaks it: the crust cracks around the hole out to about its plate length (0.13 m for 2 cm, growing as thickness^(3/4)), the pieces tip in, and the rim heaps in plates. A heightfield collision patch follows the deformed surface, so bodies rest in their own tracks. New snow and wind fill prints; as the pack around them settles their depth shrinks; when the pack melts they go with it. Tiles of prints the field leaves are kept and come back.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -33,6 +33,12 @@
 				Returns the number of deformation tiles kept for areas the field has left.
 			</description>
 		</method>
+		<method name="get_clumps_node" qualifiers="const">
+			<return type="SnowClumps3D" />
+			<description>
+				Returns the internal [SnowClumps3D] while [member clumps] is on and the node is in the tree, otherwise [code]null[/code].
+			</description>
+		</method>
 		<method name="get_deform_rect" qualifiers="const">
 			<return type="Rect2" />
 			<description>
@@ -49,7 +55,7 @@
 		<method name="get_moved_volume" qualifiers="const">
 			<return type="Vector2" />
 			<description>
-				Returns the volume of the prints (x) and of the rims (y) over the live field, in cubic metres.
+				Returns the volume of the prints (x) and of the rims (y) over the live field, in cubic metres. On the GPU path, as of the last read back (see [method sync_deformation]).
 			</description>
 		</method>
 		<method name="get_rim_at" qualifiers="const">
@@ -65,6 +71,25 @@
 				Returns the CPU time of the last physics step (presses, refill, collision and upload), in milliseconds.
 			</description>
 		</method>
+		<method name="get_stone_list" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				The stones handed in with [method set_stone_list].
+			</description>
+		</method>
+		<method name="get_stone_relief_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The stones' relief at [param position] (m): under for a moat or scour, over for a lee tail.
+			</description>
+		</method>
+		<method name="get_stone_relief_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many stones stood out of the pack at the last build of [member stone_relief].
+			</description>
+		</method>
 		<method name="get_surface_height_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -78,6 +103,19 @@
 				Returns the surface's material, for its parameters.
 			</description>
 		</method>
+		<method name="is_gpu_active" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when the print field runs in compute shaders: [member gpu_simulation] is on, deformation is on and there is a [RenderingDevice] (Forward+ or Mobile).
+			</description>
+		</method>
+		<method name="packing_added_density" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="pressure_kpa" type="float" />
+			<description>
+				Returns how much denser snow gets (kg/m³) pressed under [param pressure_kpa]: about 50 at 0.1 bar, 200 at 1 bar and 400 at 10 bar, log-linear between, nearly the same for snow of 0.1 to 0.3 g/cm³ (Abele and Gow 1975, CRREL RR 336, uniaxial strain). A boot at 0.21 bar adds about 100, a tyre at 2 bar about 260.
+			</description>
+		</method>
 		<method name="press">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -85,8 +123,9 @@
 			<param index="2" name="bottom" type="float" />
 			<param index="3" name="sink" type="float" default="0.0" />
 			<param index="4" name="round" type="bool" default="true" />
+			<param index="5" name="velocity" type="Vector3" default="Vector3(0, 0, 0)" />
 			<description>
-				Presses the snow down to [param bottom] (the world height of a body's underside) within [param radius] of [param position]: a bowl when [param round], flat otherwise. [param sink] presses that much further below the undisturbed surface (Bekker sinkage). Snow never goes below what [member compacted_density] allows; [member rim_share] of what moves goes into a rim around the print. Returns the volume moved, in cubic metres. Nothing happens unless the underside touches the snow.
+				Presses the snow down to [param bottom] (the world height of a body's underside) within [param radius] of [param position]: a bowl when [param round], flat otherwise. [param sink] presses that much further below the undisturbed surface (Bekker sinkage). Snow never goes below what [member compacted_density] allows; [member rim_share] of what moves goes into a rim around the print. A [param velocity] (m/s; bodies in the deform groups get theirs from their motion) leans the rim forward: a fast body shoves snow ahead of it in a bow wave that rides in front and spills to the sides, full at 4 m/s. Returns the volume moved, in cubic metres. Nothing happens unless the underside touches the snow.
 			</description>
 		</method>
 		<method name="press_box">
@@ -96,8 +135,54 @@
 			<param index="2" name="yaw" type="float" />
 			<param index="3" name="bottom" type="float" />
 			<param index="4" name="sink" type="float" default="0.0" />
+			<param index="5" name="velocity" type="Vector3" default="Vector3(0, 0, 0)" />
 			<description>
 				Like [method press], with a flat rectangular print [param size] wide (x) and long (y), turned by [param yaw] radians about up: a boot, a runner, a crate.
+			</description>
+		</method>
+		<method name="rebuild_stone_relief">
+			<return type="void" />
+			<description>
+				Reads the stones and builds [member stone_relief] now.
+			</description>
+		</method>
+		<method name="rotten_share" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="wetness" type="float" />
+			<description>
+				The share of its bearing (pressure-sinkage moduli) a pack keeps at liquid saturation [param wetness] (0 to 1): 1 dry, 0.15 soaked. Wet snow loses its bonds (Yamanoi and Endo 2002), so boots and wheels posthole in a rotten spring pack; it also packs denser under the load and throws more aside.
+			</description>
+		</method>
+		<method name="set_stone_list">
+			<return type="void" />
+			<param index="0" name="stones" type="PackedFloat32Array" />
+			<description>
+				Stones to shape the snow round instead of the ground's: seven floats each, x, z, ground height, top height, the footprint's half axes along its own x and z (m) and its yaw (rad). Empty: the ground contract's ([method WorldGround.stones_near]).
+			</description>
+		</method>
+		<method name="sync_deformation">
+			<return type="void" />
+			<description>
+				On the GPU path, waits for the field and reads it back now, so [method get_dent_at], [method get_rim_at], [method get_moved_volume] and the collision patch show everything pressed so far. It stalls the GPU: for tests and tools, not every frame. Does nothing on the CPU path.
+			</description>
+		</method>
+		<method name="crumble">
+			<return type="int" />
+			<param index="0" name="delta" type="float" />
+			<description>
+				Runs one pass of [member wall_collapse] now over [param delta] seconds, whatever the pass rate, and returns how many texels of wall gave way. For tests and set pieces; with [member wall_collapse] on, the surface runs it itself five times a second.
+			</description>
+		</method>
+		<method name="get_collapsed_volume" qualifiers="const">
+			<return type="float" />
+			<description>
+				The volume of snow, m³, that cut walls have shed so far (see [member wall_collapse]).
+			</description>
+		</method>
+		<method name="get_walls_collapsed" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many texels of cut wall have given way so far (see [member wall_collapse]).
 			</description>
 		</method>
 		<method name="refresh_ground">
@@ -123,6 +208,9 @@
 		<member name="character_mass" type="float" setter="set_character_mass" getter="get_character_mass" default="75.0">
 			The mass of a [CharacterBody3D] in a deform group, in kilograms, unless the node has a [code]snow_mass[/code] meta.
 		</member>
+		<member name="clumps" type="bool" setter="set_clumps" getter="is_clumps" default="true">
+			Lumps of snow broken out of the rims of the prints in cohesive snow, drawn as geometry near the camera by an internal [SnowClumps3D] (see [method get_clumps_node]).
+		</member>
 		<member name="collision_enabled" type="bool" setter="set_collision_enabled" getter="is_collision_enabled" default="true">
 			If [code]true[/code], a heightfield body follows the deformed snow surface around the camera, so bodies stand on the snow and sink into their own prints.
 		</member>
@@ -138,8 +226,8 @@
 		<member name="collision_rate" type="float" setter="set_collision_rate" getter="get_collision_rate" default="15.0">
 			How many times a second the collision patch follows the snow.
 		</member>
-		<member name="compacted_density" type="float" setter="set_compacted_density" getter="get_compacted_density" default="450.0">
-			The density pressed snow reaches under a boot or a wheel, in kg/m3. Snow already that dense takes no prints.
+		<member name="compacted_density" type="float" setter="set_compacted_density" getter="get_compacted_density" default="0.0">
+			The density pressed snow reaches, in kg/m³. At 0 (the default) it is the snow's own density plus what a walker's boot ([member character_mass] on [member character_contact_area]) adds, from [method packing_added_density] (Abele and Gow 1975): fresh 100 kg/m³ snow packs to about 200, settled 300 kg/m³ snow to about 400. A negative value adds that much to the snow's own density instead; a positive one is a fixed density, and snow already that dense takes no prints.
 		</member>
 		<member name="contact_tolerance" type="float" setter="set_contact_tolerance" getter="get_contact_tolerance" default="0.03">
 			How close an underside must come to the snow, in metres, to press it.
@@ -168,6 +256,9 @@
 		<member name="follow_target" type="NodePath" setter="set_follow_target" getter="get_follow_target" default="NodePath(&quot;&quot;)">
 			The node the mesh and the deformation field follow. Empty: the current camera.
 		</member>
+		<member name="gpu_simulation" type="bool" setter="set_gpu_simulation" getter="is_gpu_simulation" default="true">
+			Runs the print field (pressing, slumping, refilling, the tile cache and the collision heights) in compute shaders where there is a [RenderingDevice]; the texture the snow samples is written there directly. Collision and the queries use a copy read back a few frames late. Off, or on the Compatibility renderer, the field runs on the CPU. Turning it over starts the field empty.
+		</member>
 		<member name="ground_spacing" type="float" setter="set_ground_spacing" getter="get_ground_spacing" default="0.25">
 			The spacing of the ground samples under the mesh, in metres.
 		</member>
@@ -183,6 +274,9 @@
 		<member name="min_depth" type="float" setter="set_min_depth" getter="get_min_depth" default="0.03">
 			Snow thinner than this, in metres, is left to the materials ([member BaseMaterial3D.snow_enabled]); the surface tucks under the ground there.
 		</member>
+		<member name="press_pack" type="float" setter="set_press_pack" getter="get_press_pack" default="0.0">
+			How much the presses that follow add to the snow's own density, in kg/m³. At 0 (the default) each body packs by its own contact pressure ([method packing_added_density], Abele and Gow 1975): a walker's boot at 0.21 bar adds about 100, a tyre at 2 bar about 260, so a tyre's rut is packed denser and sinks deeper than a boot print in the same snow; presses with no body (the press methods) use [member compacted_density]. Settling keeps every print to the heaviest packing used.
+		</member>
 		<member name="refill_share" type="float" setter="set_refill_share" getter="get_refill_share" default="0.5">
 			The share of each new snowfall that settles into prints, on top of the snow that covers everything evenly.
 		</member>
@@ -192,11 +286,20 @@
 		<member name="snow_cover" type="NodePath" setter="set_snow_cover" getter="get_snow_cover" default="NodePath(&quot;&quot;)">
 			The [SnowCover3D] giving the pack depth, albedo and wetness. Empty: the active one.
 		</member>
+		<member name="stone_relief" type="bool" setter="set_stone_relief" getter="get_stone_relief" default="true">
+			The snow round stones standing out of it: a melt moat, deepest on the sunny side and growing with the sun since the last snowfall ([method SnowCover3D.get_sun_dose_at]); windward scour and a lee tail two to five protrusions long, shaped by the drifting wind ([method SnowCover3D.get_drift_dose]). Where a moat reaches the ground the thin snow there is gone. Drawn and collided.
+		</member>
+		<member name="stone_relief_extent" type="float" setter="set_stone_relief_extent" getter="get_stone_relief_extent" default="32.0">
+			The side (m) of the square round the follow target where [member stone_relief] shapes the snow.
+		</member>
 		<member name="tint" type="Color" setter="set_tint" getter="get_tint" default="Color(1, 1, 1, 1)">
 			A tint on the snow albedo.
 		</member>
 		<member name="wind_fill_rate" type="float" setter="set_wind_fill_rate" getter="get_wind_fill_rate" default="0.5">
 			How fast wind fills prints and planes rims, per weather hour at full drift ([method SnowCover3D.get_drift_factor]).
+		</member>
+		<member name="wall_collapse" type="bool" setter="set_wall_collapse" getter="is_wall_collapse" default="true">
+			The walls of ruts, prints and trenches give way when taller than the snow they cut can hold: the critical height of a cut for its layers ([method SnowCover3D.get_cut_critical_height], 0.6 of it while a body works the tile). A face over it sheds a block 0.25-0.7 m long, down to the failing layer (undercut over depth hoar), that lands at its foot as a lumpy debris toe at the angle of repose, part of it as lumps ([SnowClumps3D]).
 		</member>
 	</members>
 </class>

@@ -2,30 +2,18 @@
 /*  terrain_deformer_3d.h                                                 */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -35,6 +23,7 @@
 #include "scene/3d/node_3d.h"
 
 class CollisionShape3D;
+class Landscape3D;
 class MeshInstance3D;
 class HeightMapShape3D;
 
@@ -70,6 +59,7 @@ public:
 		BACKEND_NONE,
 		BACKEND_TERRAIN3D,
 		BACKEND_HEIGHT_MAP,
+		BACKEND_LANDSCAPE, // a Landscape3D, through its run-time edits (edit_heights)
 	};
 
 private:
@@ -108,6 +98,9 @@ public:
 		real_t height_scale = 1.0;
 		real_t height_offset = 0.0;
 		bool map_changed = false;
+		// Landscape3D: heights written this apply, by grid point, sent as one edit_heights (EDIT_SET) on commit
+		Object *landscape = nullptr;
+		HashMap<Vector2i, float> writes;
 	};
 
 	// Opens Terrain3D (by name) or a CollisionShape3D's HeightMapShape3D as a grid of world heights.

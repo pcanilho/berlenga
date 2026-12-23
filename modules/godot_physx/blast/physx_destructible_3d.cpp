@@ -30,14 +30,23 @@
 
 #include "physx_destructible_3d.h"
 
+#include "../godot_physx_server_3d.h"
+#include "../objects/godot_physx_body_3d.h"
+
 #include "core/config/engine.h"
 #include "core/io/file_access.h"
 #include "core/math/triangle_mesh.h"
 #include "core/object/class_db.h"
 #include "core/templates/hash_set.h"
+#include "modules/modules_enabled.gen.h" // For godot_physics_3d.
 #include "scene/resources/3d/world_3d.h"
+#include "scene/resources/mesh.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
+
+#ifdef MODULE_GODOT_PHYSICS_3D_ENABLED
+#include "modules/godot_physics_3d/godot_physics_server_3d.h"
+#endif
 
 #include <NvBlast.h>
 #include <NvBlastExtDamageShaders.h>
@@ -113,6 +122,10 @@ void PhysXDestructible3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &PhysXDestructible3D::set_collision_layer);
 	ClassDB::bind_method(D_METHOD("get_collision_layer"), &PhysXDestructible3D::get_collision_layer);
 	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &PhysXDestructible3D::set_collision_mask);
+	ClassDB::bind_method(D_METHOD("set_friction", "friction"), &PhysXDestructible3D::set_friction);
+	ClassDB::bind_method(D_METHOD("get_friction"), &PhysXDestructible3D::get_friction);
+	ClassDB::bind_method(D_METHOD("set_bounce", "bounce"), &PhysXDestructible3D::set_bounce);
+	ClassDB::bind_method(D_METHOD("get_bounce"), &PhysXDestructible3D::get_bounce);
 	ClassDB::bind_method(D_METHOD("get_collision_mask"), &PhysXDestructible3D::get_collision_mask);
 	ClassDB::bind_method(D_METHOD("set_mass", "mass"), &PhysXDestructible3D::set_mass);
 	ClassDB::bind_method(D_METHOD("set_auto_mass", "auto_mass"), &PhysXDestructible3D::set_auto_mass);
@@ -128,12 +141,29 @@ void PhysXDestructible3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_impact_damage_scale"), &PhysXDestructible3D::get_impact_damage_scale);
 	ClassDB::bind_method(D_METHOD("set_impact_radius", "radius"), &PhysXDestructible3D::set_impact_radius);
 	ClassDB::bind_method(D_METHOD("get_impact_radius"), &PhysXDestructible3D::get_impact_radius);
+	ClassDB::bind_method(D_METHOD("set_buried_below_y", "y"), &PhysXDestructible3D::set_buried_below_y);
+	ClassDB::bind_method(D_METHOD("get_buried_below_y"), &PhysXDestructible3D::get_buried_below_y);
 	ClassDB::bind_method(D_METHOD("set_kill_y", "y"), &PhysXDestructible3D::set_kill_y);
 	ClassDB::bind_method(D_METHOD("get_kill_y"), &PhysXDestructible3D::get_kill_y);
 	ClassDB::bind_method(D_METHOD("apply_radial_damage", "world_position", "damage", "min_radius", "max_radius"), &PhysXDestructible3D::apply_radial_damage);
+	ClassDB::bind_method(D_METHOD("apply_plane_cut", "world_plane"), &PhysXDestructible3D::apply_plane_cut);
+	ClassDB::bind_method(D_METHOD("get_render_materials"), &PhysXDestructible3D::get_render_materials);
+	ClassDB::bind_method(D_METHOD("set_material_remap", "from", "to"), &PhysXDestructible3D::set_material_remap);
+	ClassDB::bind_method(D_METHOD("set_instance_shader_parameter", "name", "value"), &PhysXDestructible3D::set_instance_shader_parameter);
+	ClassDB::bind_method(D_METHOD("set_initial_linear_velocity", "velocity"), &PhysXDestructible3D::set_initial_linear_velocity);
+	ClassDB::bind_method(D_METHOD("get_initial_linear_velocity"), &PhysXDestructible3D::get_initial_linear_velocity);
+	ClassDB::bind_method(D_METHOD("set_initial_angular_velocity", "velocity"), &PhysXDestructible3D::set_initial_angular_velocity);
+	ClassDB::bind_method(D_METHOD("get_initial_angular_velocity"), &PhysXDestructible3D::get_initial_angular_velocity);
+	ClassDB::bind_method(D_METHOD("set_max_depenetration_velocity", "velocity"), &PhysXDestructible3D::set_max_depenetration_velocity);
+	ClassDB::bind_method(D_METHOD("get_max_depenetration_velocity"), &PhysXDestructible3D::get_max_depenetration_velocity);
 	ClassDB::bind_method(D_METHOD("get_piece_count"), &PhysXDestructible3D::get_piece_count);
 	ClassDB::bind_method(D_METHOD("get_piece_transform", "index"), &PhysXDestructible3D::get_piece_transform);
+	ClassDB::bind_method(D_METHOD("get_piece_chunks", "index"), &PhysXDestructible3D::get_piece_chunks);
 	ClassDB::bind_method(D_METHOD("get_piece_chunk", "index"), &PhysXDestructible3D::get_piece_chunk);
+	ClassDB::bind_method(D_METHOD("get_piece_linear_velocity", "index"), &PhysXDestructible3D::get_piece_linear_velocity);
+	ClassDB::bind_method(D_METHOD("get_piece_center", "index"), &PhysXDestructible3D::get_piece_center);
+	ClassDB::bind_method(D_METHOD("get_piece_mass", "index"), &PhysXDestructible3D::get_piece_mass);
+	ClassDB::bind_method(D_METHOD("get_piece_body", "index"), &PhysXDestructible3D::get_piece_body);
 
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "asset_path", PROPERTY_HINT_FILE, "*.asset"), "set_asset_path", "get_asset_path");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "chunks_path", PROPERTY_HINT_FILE, "*.chunks"), "set_chunks_path", "get_chunks_path");
@@ -157,6 +187,8 @@ void PhysXDestructible3D::_bind_methods() {
 	ADD_GROUP("Physics", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_layer", "get_collision_layer");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_mask", "get_collision_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "friction", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_friction", "get_friction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bounce", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_bounce", "get_bounce");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_mass"), "set_auto_mass", "get_auto_mass");
 	// Widened well past a typical auto-computed value (density * volume
 	// easily lands in the thousands for a wall-sized object) -- or_greater
@@ -167,14 +199,24 @@ void PhysXDestructible3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "dynamic"), "set_dynamic", "get_dynamic");
 	ClassDB::bind_method(D_METHOD("set_anchor", "anchor"), &PhysXDestructible3D::set_anchor);
 	ClassDB::bind_method(D_METHOD("get_anchor"), &PhysXDestructible3D::get_anchor);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "anchor", PROPERTY_HINT_ENUM, "Framed,Grounded,None"), "set_anchor", "get_anchor");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "anchor", PROPERTY_HINT_ENUM, "Framed,Grounded,None,Back"), "set_anchor", "get_anchor");
+	ClassDB::bind_method(D_METHOD("set_anchored_chunks", "chunks"), &PhysXDestructible3D::set_anchored_chunks);
+	ClassDB::bind_method(D_METHOD("get_anchored_chunks"), &PhysXDestructible3D::get_anchored_chunks);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "anchored_chunks"), "set_anchored_chunks", "get_anchored_chunks");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "health", PROPERTY_HINT_RANGE, "0.01,20,0.01"), "set_health", "get_health");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impact_strength", PROPERTY_HINT_RANGE, "0,200,0.1"), "set_impact_strength", "get_impact_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impact_damage_scale", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_impact_damage_scale", "get_impact_damage_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "initial_linear_velocity", PROPERTY_HINT_NONE, "suffix:m/s"), "set_initial_linear_velocity", "get_initial_linear_velocity");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "initial_angular_velocity", PROPERTY_HINT_NONE, "radians_as_degrees,suffix:\u00B0/s"), "set_initial_angular_velocity", "get_initial_angular_velocity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_depenetration_velocity", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m/s"), "set_max_depenetration_velocity", "get_max_depenetration_velocity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impact_radius", PROPERTY_HINT_RANGE, "0.1,50,0.1"), "set_impact_radius", "get_impact_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "buried_below_y", PROPERTY_HINT_RANGE, "-10000,10000,0.01,or_less,or_greater,suffix:m"), "set_buried_below_y", "get_buried_below_y");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "kill_y", PROPERTY_HINT_RANGE, "-10000,100,1,or_less,or_greater"), "set_kill_y", "get_kill_y");
+	ClassDB::bind_method(D_METHOD("get_piece_rest_center", "index"), &PhysXDestructible3D::get_piece_rest_center);
+	ClassDB::bind_method(D_METHOD("get_piece_volume", "index"), &PhysXDestructible3D::get_piece_volume);
 	ClassDB::bind_method(D_METHOD("set_piece_lifetime", "seconds"), &PhysXDestructible3D::set_piece_lifetime);
 	ClassDB::bind_method(D_METHOD("get_piece_lifetime"), &PhysXDestructible3D::get_piece_lifetime);
+	ClassDB::bind_method(D_METHOD("dissolve_piece", "index", "seconds"), &PhysXDestructible3D::dissolve_piece);
 	ClassDB::bind_method(D_METHOD("set_piece_shrink_time", "seconds"), &PhysXDestructible3D::set_piece_shrink_time);
 	ClassDB::bind_method(D_METHOD("get_piece_shrink_time"), &PhysXDestructible3D::get_piece_shrink_time);
 	ClassDB::bind_method(D_METHOD("set_freeze_when_asleep", "freeze"), &PhysXDestructible3D::set_freeze_when_asleep);
@@ -203,10 +245,52 @@ void PhysXDestructible3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(ANCHOR_FRAMED);
 	BIND_ENUM_CONSTANT(ANCHOR_GROUNDED);
 	BIND_ENUM_CONSTANT(ANCHOR_NONE);
+	BIND_ENUM_CONSTANT(ANCHOR_BACK);
 }
 
 PhysXDestructible3D::PhysXDestructible3D() {
 	set_notify_transform(true);
+}
+
+void PhysXDestructible3D::set_initial_linear_velocity(const Vector3 &p_velocity) {
+	initial_linear_velocity = p_velocity;
+	if (dynamic && !fractured && pieces.size() == 1 && pieces[0].body.is_valid()) {
+		PhysicsServer3D::get_singleton()->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, p_velocity);
+		pieces[0].last_linear_velocity = p_velocity;
+	}
+}
+
+void PhysXDestructible3D::set_initial_angular_velocity(const Vector3 &p_velocity) {
+	initial_angular_velocity = p_velocity;
+	if (dynamic && !fractured && pieces.size() == 1 && pieces[0].body.is_valid()) {
+		PhysicsServer3D::get_singleton()->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY, p_velocity);
+		pieces[0].last_angular_velocity = p_velocity;
+	}
+}
+
+void PhysXDestructible3D::set_max_depenetration_velocity(float p_velocity) {
+	max_depenetration_velocity = MAX(p_velocity, 0.0f);
+	for (const ChunkVisual &piece : pieces) {
+		_apply_depenetration_cap(piece.body);
+	}
+}
+
+void PhysXDestructible3D::_apply_depenetration_cap(RID p_body) const {
+	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+	GodotPhysXBody3D *body = (server && p_body.is_valid()) ? server->get_body(p_body) : nullptr;
+	if (body) {
+		// 0 hands it back to the project setting (itself 0, uncapped, by default).
+		body->set_max_depenetration_velocity(max_depenetration_velocity > 0.0f ? max_depenetration_velocity : -1.0f);
+		return;
+	}
+#ifdef MODULE_GODOT_PHYSICS_3D_ENABLED
+	// Godot Physics: the same cap (it pushes a body out of an overlap at 0.8 of the depth a tick, so a piece that
+	// starts a metre inside the stones it was set among moved most of a metre in its first tick, into the wall
+	// beside it and through the ground).
+	if (server == nullptr && p_body.is_valid() && GodotPhysicsServer3D::get_godot_singleton()) {
+		GodotPhysicsServer3D::get_godot_singleton()->body_set_max_depenetration_velocity(p_body, max_depenetration_velocity);
+	}
+#endif
 }
 
 void PhysXDestructible3D::set_mass(float p_mass) {
@@ -288,12 +372,34 @@ void PhysXDestructible3D::set_collision_mask(uint32_t p_mask) {
 	}
 }
 
+void PhysXDestructible3D::set_friction(float p_friction) {
+	friction = MAX(p_friction, 0.0f);
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (const ChunkVisual &piece : pieces) {
+		if (piece.body.is_valid()) {
+			ps->body_set_param(piece.body, PhysicsServer3D::BODY_PARAM_FRICTION, friction);
+		}
+	}
+}
+
+void PhysXDestructible3D::set_bounce(float p_bounce) {
+	bounce = CLAMP(p_bounce, 0.0f, 1.0f);
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (const ChunkVisual &piece : pieces) {
+		if (piece.body.is_valid()) {
+			ps->body_set_param(piece.body, PhysicsServer3D::BODY_PARAM_BOUNCE, bounce);
+		}
+	}
+}
+
 void PhysXDestructible3D::set_material_override(const Ref<Material> &p_material) {
 	material_override_res = p_material;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	const RID mat_rid = material_override_res.is_valid() ? material_override_res->get_rid() : RID();
 	for (const ChunkVisual &piece : pieces) {
-		rs->instance_geometry_set_material_override(piece.instance, mat_rid);
+		for (const RID &instance : piece.instances) {
+			rs->instance_geometry_set_material_override(instance, mat_rid);
+		}
 	}
 }
 
@@ -301,7 +407,9 @@ void PhysXDestructible3D::set_gi_mode(GIMode p_mode) {
 	gi_mode = p_mode;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		_apply_gi_mode(rs, piece.instance);
+		for (const RID &instance : piece.instances) {
+			_apply_gi_mode(rs, instance);
+		}
 	}
 }
 
@@ -318,7 +426,9 @@ void PhysXDestructible3D::set_cast_shadow(ShadowCastingSetting p_setting) {
 	cast_shadow = p_setting;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		rs->instance_geometry_set_cast_shadows_setting(piece.instance, (RSE::ShadowCastingSetting)cast_shadow);
+		for (const RID &instance : piece.instances) {
+			rs->instance_geometry_set_cast_shadows_setting(instance, (RSE::ShadowCastingSetting)cast_shadow);
+		}
 	}
 }
 
@@ -326,7 +436,9 @@ void PhysXDestructible3D::set_transparency(float p_transparency) {
 	transparency = p_transparency;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		rs->instance_geometry_set_transparency(piece.instance, transparency);
+		for (const RID &instance : piece.instances) {
+			rs->instance_geometry_set_transparency(instance, transparency);
+		}
 	}
 }
 
@@ -335,7 +447,9 @@ void PhysXDestructible3D::set_material_overlay(const Ref<Material> &p_material) 
 	RenderingServer *rs = RenderingServer::get_singleton();
 	const RID mat_rid = material_overlay_res.is_valid() ? material_overlay_res->get_rid() : RID();
 	for (const ChunkVisual &piece : pieces) {
-		rs->instance_geometry_set_material_overlay(piece.instance, mat_rid);
+		for (const RID &instance : piece.instances) {
+			rs->instance_geometry_set_material_overlay(instance, mat_rid);
+		}
 	}
 }
 
@@ -343,7 +457,9 @@ void PhysXDestructible3D::set_extra_cull_margin(float p_margin) {
 	extra_cull_margin = p_margin;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		rs->instance_set_extra_visibility_margin(piece.instance, extra_cull_margin);
+		for (const RID &instance : piece.instances) {
+			rs->instance_set_extra_visibility_margin(instance, extra_cull_margin);
+		}
 	}
 }
 
@@ -351,7 +467,9 @@ void PhysXDestructible3D::set_lod_bias(float p_bias) {
 	lod_bias = p_bias;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		rs->instance_geometry_set_lod_bias(piece.instance, lod_bias);
+		for (const RID &instance : piece.instances) {
+			rs->instance_geometry_set_lod_bias(instance, lod_bias);
+		}
 	}
 }
 
@@ -359,7 +477,9 @@ void PhysXDestructible3D::set_ignore_occlusion_culling(bool p_ignore) {
 	ignore_occlusion_culling = p_ignore;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		rs->instance_geometry_set_flag(piece.instance, RSE::INSTANCE_FLAG_IGNORE_OCCLUSION_CULLING, ignore_occlusion_culling);
+		for (const RID &instance : piece.instances) {
+			rs->instance_geometry_set_flag(instance, RSE::INSTANCE_FLAG_IGNORE_OCCLUSION_CULLING, ignore_occlusion_culling);
+		}
 	}
 }
 
@@ -372,7 +492,9 @@ void PhysXDestructible3D::set_visibility_range_begin(float p_distance) {
 	visibility_range_begin = p_distance;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		_apply_visibility_range(rs, piece.instance);
+		for (const RID &instance : piece.instances) {
+			_apply_visibility_range(rs, instance);
+		}
 	}
 }
 
@@ -380,7 +502,9 @@ void PhysXDestructible3D::set_visibility_range_end(float p_distance) {
 	visibility_range_end = p_distance;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		_apply_visibility_range(rs, piece.instance);
+		for (const RID &instance : piece.instances) {
+			_apply_visibility_range(rs, instance);
+		}
 	}
 }
 
@@ -388,7 +512,9 @@ void PhysXDestructible3D::set_visibility_range_begin_margin(float p_distance) {
 	visibility_range_begin_margin = p_distance;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		_apply_visibility_range(rs, piece.instance);
+		for (const RID &instance : piece.instances) {
+			_apply_visibility_range(rs, instance);
+		}
 	}
 }
 
@@ -396,7 +522,9 @@ void PhysXDestructible3D::set_visibility_range_end_margin(float p_distance) {
 	visibility_range_end_margin = p_distance;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		_apply_visibility_range(rs, piece.instance);
+		for (const RID &instance : piece.instances) {
+			_apply_visibility_range(rs, instance);
+		}
 	}
 }
 
@@ -404,7 +532,9 @@ void PhysXDestructible3D::set_visibility_range_fade_mode(VisibilityRangeFadeMode
 	visibility_range_fade_mode = p_mode;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (const ChunkVisual &piece : pieces) {
-		_apply_visibility_range(rs, piece.instance);
+		for (const RID &instance : piece.instances) {
+			_apply_visibility_range(rs, instance);
+		}
 	}
 }
 
@@ -504,7 +634,7 @@ void PhysXDestructible3D::_notification(int p_what) {
 				if (pieces[0].body.is_valid()) {
 					PhysicsServer3D::get_singleton()->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_TRANSFORM, get_global_transform());
 				}
-				RenderingServer::get_singleton()->instance_set_transform(pieces[0].instance, get_global_transform());
+				_set_piece_transform(pieces[0], get_global_transform());
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
@@ -523,6 +653,17 @@ void PhysXDestructible3D::_notification(int p_what) {
 				// chunk geometry once the body has moved away from it. The
 				// NOTIFICATION_TRANSFORM_CHANGED handler above only pushes
 				// node->body when !dynamic, so this doesn't loop back on itself.
+				if (pieces[0].body.is_valid() && !get_global_transform().is_equal_approx(synced)) {
+					// Moved by a script since the last step: the body goes there at rest.
+					PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+					spawn_scale = get_global_transform().basis.get_scale();
+					ps->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_TRANSFORM, get_global_transform());
+					ps->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, Vector3());
+					ps->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY, Vector3());
+					ps->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_SLEEPING, false);
+					_set_piece_transform(pieces[0], get_global_transform());
+					synced = get_global_transform();
+				}
 				PhysicsDirectBodyState3D *state = PhysicsServer3D::get_singleton()->body_get_direct_state(pieces[0].body);
 				if (state) {
 					Transform3D t = state->get_transform();
@@ -537,7 +678,8 @@ void PhysXDestructible3D::_notification(int p_what) {
 						// local axes before this goes anywhere, or it's lost.
 						t.basis = t.basis.scaled_local(spawn_scale);
 						set_global_transform(t);
-						RenderingServer::get_singleton()->instance_set_transform(pieces[0].instance, t);
+						synced = get_global_transform();
+						_set_piece_transform(pieces[0], t);
 						_check_impact_fracture();
 						_record_piece_velocities();
 					}
@@ -557,7 +699,6 @@ bool PhysXDestructible3D::_load_asset_bytes(const PackedByteArray &p_bytes) {
 	asset_chunk_count = NvBlastAssetGetChunkCount(asset, blast_log);
 	asset_bond_count = NvBlastAssetGetBondCount(asset, blast_log);
 
-
 	const size_t family_size = NvBlastAssetGetFamilyMemorySize(asset, blast_log);
 	family_mem = aligned_alloc_16(family_size);
 	ERR_FAIL_NULL_V(family_mem, false);
@@ -567,6 +708,18 @@ bool PhysXDestructible3D::_load_asset_bytes(const PackedByteArray &p_bytes) {
 	NvBlastActorDesc actor_desc;
 	actor_desc.uniformInitialBondHealth = health;
 	actor_desc.initialBondHealths = nullptr;
+	// Per-bond health from the asset (a multiple of health each), when it has one per bond.
+	LocalVector<float> bond_healths;
+	if (blast_asset.is_valid() && blast_asset->get_bond_healths().size() == (int)asset_bond_count && asset_bond_count > 0) {
+		const PackedFloat32Array scale = blast_asset->get_bond_healths();
+		bond_healths.resize(asset_bond_count);
+		for (uint32_t b = 0; b < asset_bond_count; b++) {
+			bond_healths[b] = health * MAX(scale[b], 0.0f);
+		}
+		actor_desc.initialBondHealths = bond_healths.ptr();
+	} else if (blast_asset.is_valid() && !blast_asset->get_bond_healths().is_empty()) {
+		WARN_PRINT_ONCE(vformat("PhysXDestructible3D: the asset has %d bond healths for %d bonds; all bonds start at health.", blast_asset->get_bond_healths().size(), asset_bond_count));
+	}
 	actor_desc.uniformInitialLowerSupportChunkHealth = health;
 	actor_desc.initialSupportChunkHealths = nullptr;
 
@@ -679,8 +832,48 @@ void PhysXDestructible3D::_compute_chunk_faces() {
 		if (box.get_end().y >= hi.y - tol.y) {
 			faces |= ANCHOR_FACE_TOP;
 		}
+		if (box.position.z <= lo.z + tol.z) {
+			faces |= ANCHOR_FACE_BACK;
+		}
 		chunk_faces[c] = faces;
 	}
+}
+
+void PhysXDestructible3D::set_anchored_chunks(const PackedInt32Array &p_chunks) {
+	anchored_chunks.clear();
+	for (int32_t c : p_chunks) {
+		if (c >= 0) {
+			anchored_chunks.insert(uint32_t(c));
+		}
+	}
+}
+
+PackedInt32Array PhysXDestructible3D::get_anchored_chunks() const {
+	PackedInt32Array out;
+	for (const uint32_t c : anchored_chunks) {
+		out.push_back(int32_t(c));
+	}
+	out.sort();
+	return out;
+}
+
+bool PhysXDestructible3D::_chunk_anchored(uint32_t p_chunk) const {
+	if (anchored_chunks.is_empty()) {
+		return false;
+	}
+	// The chunk or any chunk it was cut from (a support chunk anchored, its subchunks visible after a deeper break).
+	const NvBlastChunk *chunks = asset_mem ? NvBlastAssetGetChunks(reinterpret_cast<const NvBlastAsset *>(asset_mem), blast_log) : nullptr;
+	uint32_t c = p_chunk;
+	for (uint32_t depth = 0; depth < 64 && c < asset_chunk_count; depth++) {
+		if (anchored_chunks.has(c)) {
+			return true;
+		}
+		if (chunks == nullptr) {
+			break;
+		}
+		c = chunks[c].parentChunkIndex;
+	}
+	return false;
 }
 
 bool PhysXDestructible3D::_island_anchored(const LocalVector<uint32_t> &p_chunks) const {
@@ -694,6 +887,9 @@ bool PhysXDestructible3D::_island_anchored(const LocalVector<uint32_t> &p_chunks
 			break;
 		case ANCHOR_NONE:
 			return false;
+		case ANCHOR_BACK:
+			wanted = ANCHOR_FACE_BACK;
+			break;
 	}
 	for (uint32_t c : p_chunks) {
 		if (c < chunk_faces.size() && (chunk_faces[c] & wanted)) {
@@ -703,15 +899,98 @@ bool PhysXDestructible3D::_island_anchored(const LocalVector<uint32_t> &p_chunks
 	return false;
 }
 
-void PhysXDestructible3D::_compute_chunk_surfaces() {
+void PhysXDestructible3D::build_chunk_surfaces(const LocalVector<PackedVector3Array> &p_points, const Array &p_meshes, const Array &p_materials, LocalVector<LocalVector<ChunkSurface>> &r_surfaces) {
 	// Flat per-triangle normals -- the asset only stores positions -- with the
 	// winding (c-a)x(b-a), not the intuitive (b-a)x(c-a): Blast's
 	// AuthoringResult::geometry triangles are opposite to CCW-front-face here,
 	// and the wrong order cooked clean but rendered every face pitch-black
 	// (normals inward).
-	chunk_surfaces.resize(chunk_points.size());
-	for (uint32_t c = 0; c < chunk_points.size(); c++) {
-		const PackedVector3Array &points = chunk_points[c];
+	r_surfaces.resize(p_points.size());
+	// Chunks authored with their own shading data (PhysXBlastAsset.chunk_meshes): their smooth normals, tangents,
+	// colours and UVs, kept indexed as authored.
+	const Array &meshes = p_meshes;
+	if (meshes.size() == (int)p_points.size()) {
+		const Array &materials = p_materials;
+		// One ChunkSurface from a Mesh arrays Array; p_fallback (the chunk's soup) when it has no normals.
+		auto make_surface = [](const Array &p_arrays, const PackedVector3Array &p_fallback, int p_slot) {
+			ChunkSurface surface;
+			surface.slot = p_slot;
+			surface.vertices = p_fallback;
+			if (p_arrays.size() == RSE::ARRAY_MAX) {
+				// The chunk's own indexed arrays as they are: no unrolling to a soup (three times the vertices).
+				const PackedVector3Array src_v = p_arrays[RSE::ARRAY_VERTEX];
+				const int vcount = src_v.size();
+				const PackedVector3Array src_n = p_arrays[RSE::ARRAY_NORMAL];
+				const PackedFloat32Array src_t = p_arrays[RSE::ARRAY_TANGENT];
+				const PackedColorArray src_c = p_arrays[RSE::ARRAY_COLOR];
+				const PackedVector2Array src_uv = p_arrays[RSE::ARRAY_TEX_UV];
+				const PackedVector2Array src_uv2 = p_arrays[RSE::ARRAY_TEX_UV2];
+				if (vcount > 0 && src_n.size() == vcount) {
+					surface.vertices = src_v;
+					surface.normals = src_n;
+					surface.indices = p_arrays[RSE::ARRAY_INDEX];
+					if (src_t.size() == vcount * 4) {
+						surface.tangents = src_t;
+					}
+					if (src_c.size() == vcount) {
+						surface.colors = src_c;
+					}
+					if (src_uv.size() == vcount) {
+						surface.uv = src_uv;
+					}
+					if (src_uv2.size() == vcount) {
+						surface.uv2 = src_uv2;
+					}
+				}
+			}
+			const int n = surface.vertices.size();
+			if (surface.normals.size() != n) {
+				surface.normals.resize(n);
+				for (int t = 0; t + 2 < n; t += 3) {
+					const Vector3 a = surface.vertices[t], b = surface.vertices[t + 1], c3 = surface.vertices[t + 2];
+					const Vector3 fn = (c3 - a).cross(b - a).normalized();
+					surface.normals.write[t] = surface.normals.write[t + 1] = surface.normals.write[t + 2] = fn;
+				}
+			}
+			return surface;
+		};
+		for (uint32_t c = 0; c < p_points.size(); c++) {
+			r_surfaces[c].clear();
+			const Variant entry = meshes[c];
+			const Ref<Mesh> mesh = entry;
+			if (mesh.is_valid()) {
+				// A Mesh: one surface per slot, the slot of its material in the asset's materials, else its index.
+				for (int s = 0; s < mesh->get_surface_count(); s++) {
+					const int found = materials.find(mesh->surface_get_material(s));
+					const PackedVector3Array none;
+					r_surfaces[c].push_back(make_surface(mesh->surface_get_arrays(s), s == 0 ? PackedVector3Array(p_points[c]) : none, found >= 0 ? found : s));
+				}
+				continue;
+			}
+			const Array arrays = entry;
+			const bool single = arrays.size() == RSE::ARRAY_MAX && arrays[RSE::ARRAY_VERTEX].get_type() == Variant::PACKED_VECTOR3_ARRAY;
+			if (single || arrays.is_empty()) {
+				r_surfaces[c].push_back(make_surface(arrays, p_points[c], 0));
+				continue;
+			}
+			// An Array of surfaces (several materials: bark, wood, leaves).
+			for (int s = 0; s < arrays.size(); s++) {
+				Array surface_arrays;
+				int slot = s;
+				if (arrays[s].get_type() == Variant::DICTIONARY) {
+					const Dictionary d = arrays[s];
+					surface_arrays = d.get("arrays", Array());
+					slot = MAX(int(d.get("slot", s)), 0);
+				} else {
+					surface_arrays = arrays[s];
+				}
+				r_surfaces[c].push_back(make_surface(surface_arrays, s == 0 ? PackedVector3Array(p_points[c]) : PackedVector3Array(), slot));
+			}
+		}
+		return;
+	}
+	for (uint32_t c = 0; c < p_points.size(); c++) {
+		const PackedVector3Array &points = p_points[c];
 		const int tri_count = points.size() / 3;
 		ChunkSurface surface;
 		surface.vertices = points;
@@ -726,8 +1005,92 @@ void PhysXDestructible3D::_compute_chunk_surfaces() {
 			nw[t * 3 + 1] = n;
 			nw[t * 3 + 2] = n;
 		}
-		chunk_surfaces[c].clear();
-		chunk_surfaces[c].push_back(surface);
+		r_surfaces[c].clear();
+		r_surfaces[c].push_back(surface);
+	}
+}
+
+void PhysXDestructible3D::_compute_chunk_surfaces() {
+	build_chunk_surfaces(chunk_points, blast_asset.is_valid() ? blast_asset->get_chunk_meshes() : Array(), blast_asset.is_valid() ? blast_asset->get_materials() : Array(), chunk_surfaces);
+	if (blast_asset.is_valid()) {
+		render_cache = blast_asset->get_render_cache();
+	} else {
+		render_cache.instantiate();
+	}
+}
+
+Array PhysXDestructible3D::chunk_surface_arrays(const ChunkSurface &p_surface) {
+	Array arrays;
+	arrays.resize(RSE::ARRAY_MAX);
+	const int n = p_surface.vertices.size();
+	arrays[RSE::ARRAY_VERTEX] = p_surface.vertices;
+	arrays[RSE::ARRAY_NORMAL] = p_surface.normals;
+	if (!p_surface.indices.is_empty()) {
+		arrays[RSE::ARRAY_INDEX] = p_surface.indices;
+	}
+	if (p_surface.tangents.size() == n * 4) {
+		arrays[RSE::ARRAY_TANGENT] = p_surface.tangents;
+	}
+	if (p_surface.colors.size() == n) {
+		arrays[RSE::ARRAY_COLOR] = p_surface.colors;
+	}
+	if (p_surface.uv.size() == n) {
+		arrays[RSE::ARRAY_TEX_UV] = p_surface.uv;
+	}
+	if (p_surface.uv2.size() == n) {
+		arrays[RSE::ARRAY_TEX_UV2] = p_surface.uv2;
+	}
+	return arrays;
+}
+
+// Chunk p_chunk's render mesh, one surface per material slot, built once per asset and shared: from the arrays
+// PhysXBlastAsset.prepare_render() already converted, else from this node's chunk_surfaces.
+RID PhysXDestructible3D::_chunk_mesh(uint32_t p_chunk) {
+	if (render_cache.is_null()) {
+		render_cache.instantiate();
+	}
+	MutexLock lock(render_cache->mutex);
+	if (render_cache->meshes.size() < chunk_points.size()) {
+		render_cache->meshes.resize(chunk_points.size());
+	}
+	ERR_FAIL_UNSIGNED_INDEX_V(p_chunk, render_cache->meshes.size(), RID());
+	if (render_cache->meshes[p_chunk].is_valid()) {
+		return render_cache->meshes[p_chunk];
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const Array slot_materials = blast_asset.is_valid() ? blast_asset->get_materials() : Array();
+	const RID mesh = rs->mesh_create();
+	auto set_material = [&](int p_slot) {
+		if (p_slot < slot_materials.size()) {
+			const Ref<Material> m = slot_materials[p_slot];
+			if (m.is_valid()) {
+				rs->mesh_surface_set_material(mesh, rs->mesh_get_surface_count(mesh) - 1, m->get_rid());
+			}
+		}
+	};
+	if (p_chunk < render_cache->prepared.size() && !render_cache->prepared[p_chunk].is_empty()) {
+		for (const PhysXBlastRenderCache::Surface &surface : render_cache->prepared[p_chunk]) {
+			rs->mesh_add_surface(mesh, surface.data);
+			set_material(surface.slot);
+		}
+		render_cache->prepared[p_chunk].clear(); // uploaded: the CPU copy is no longer needed
+	} else if (p_chunk < chunk_surfaces.size()) {
+		for (const ChunkSurface &cs : chunk_surfaces[p_chunk]) {
+			if (cs.vertices.is_empty()) {
+				continue;
+			}
+			rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, chunk_surface_arrays(cs));
+			set_material(cs.slot);
+		}
+	}
+	render_cache->meshes[p_chunk] = mesh;
+	return mesh;
+}
+
+void PhysXDestructible3D::_set_piece_transform(const ChunkVisual &p_piece, const Transform3D &p_transform) const {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	for (const RID &instance : p_piece.instances) {
+		rs->instance_set_transform(instance, p_transform);
 	}
 }
 
@@ -743,7 +1106,21 @@ RID PhysXDestructible3D::_chunk_shape(uint32_t p_chunk) {
 	if (!chunk_shapes[p_chunk].is_valid()) {
 		PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 		chunk_shapes[p_chunk] = ps->convex_polygon_shape_create();
-		ps->shape_set_data(chunk_shapes[p_chunk], chunk_points[p_chunk]);
+		// Bodies carry no scale (the physics server keeps poses rigid), while every piece is drawn scaled by
+		// spawn_scale: scale the hull the same way, or a scaled destructible collides at its unscaled size.
+		PackedVector3Array points = chunk_points[p_chunk];
+		// Hulls the asset carries (few points, cooked fast) over every triangle corner of the render soup.
+		const Array hulls = blast_asset.is_valid() ? blast_asset->get_chunk_hulls() : Array();
+		if (hulls.size() == (int)chunk_points.size() && PackedVector3Array(hulls[p_chunk]).size() >= 4) {
+			points = hulls[p_chunk];
+		}
+		if (!spawn_scale.is_equal_approx(Vector3(1, 1, 1))) {
+			Vector3 *w = points.ptrw();
+			for (int i = 0; i < points.size(); i++) {
+				w[i] *= spawn_scale;
+			}
+		}
+		ps->shape_set_data(chunk_shapes[p_chunk], points);
 	}
 	return chunk_shapes[p_chunk];
 }
@@ -872,6 +1249,7 @@ void PhysXDestructible3D::_spawn_intact() {
 	// could ever own this piece's transform, so it's the last clean read of
 	// the node's real intended scale.
 	spawn_scale = get_global_transform().basis.get_scale();
+	synced = get_global_transform();
 	_spawn_piece({ 0 }, get_global_transform(), Vector3(), physics, PhysicsServer3D::BODY_MODE_RIGID, live_actors.is_empty() ? nullptr : live_actors[0]);
 	if (physics) {
 		PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
@@ -880,6 +1258,10 @@ void PhysXDestructible3D::_spawn_intact() {
 			// reporting so _check_impact_fracture() can see what it hit.
 			ps->body_set_mode(pieces[0].body, PhysicsServer3D::BODY_MODE_RIGID);
 			ps->body_set_max_contacts_reported(pieces[0].body, 8);
+			ps->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, initial_linear_velocity);
+			ps->body_set_state(pieces[0].body, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY, initial_angular_velocity);
+			pieces[0].last_linear_velocity = initial_linear_velocity;
+			pieces[0].last_angular_velocity = initial_angular_velocity;
 		} else {
 			ps->body_set_mode(pieces[0].body, PhysicsServer3D::BODY_MODE_STATIC);
 		}
@@ -950,6 +1332,20 @@ int PhysXDestructible3D::_spawn_piece(const LocalVector<uint32_t> &p_chunk_indic
 			piece_mass += _chunk_mass(ci);
 		}
 		ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_MASS, piece_mass);
+		ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_FRICTION, friction);
+		ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_BOUNCE, bounce);
+		// The piece's centre of mass at its chunks' mass-weighted solid centroid, in body space (shapes carry
+		// spawn_scale, the body none). PhysX finds it from the hulls itself; Godot Physics puts it at the shapes'
+		// origins, which for every piece is the asset's origin, so pieces rocked about that point and came to rest
+		// standing on end.
+		if (GodotPhysXServer3D::get_singleton() == nullptr && piece_mass > 0.0f) {
+			Vector3 com;
+			for (uint32_t ci : p_chunk_indices) {
+				com += _chunk_volume_centroid_local(ci) * _chunk_mass(ci);
+			}
+			ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_CENTER_OF_MASS, com / piece_mass * spawn_scale);
+		}
+		_apply_depenetration_cap(body);
 		ps->body_set_state(body, PhysicsServer3D::BODY_STATE_TRANSFORM, p_transform);
 		ps->body_set_state(body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, p_linear_velocity);
 		if (is_inside_world() && get_world_3d().is_valid()) {
@@ -957,62 +1353,33 @@ int PhysXDestructible3D::_spawn_piece(const LocalVector<uint32_t> &p_chunk_indic
 		}
 	}
 
-	// One surface per material slot, concatenating every chunk the piece
-	// carries (see chunk_surfaces) -- all authored in the same frame, so the
-	// single body transform positions all of them.
+	// One instance per chunk, of the chunk's shared mesh (built once per asset): no mesh is merged or rebuilt
+	// here, so spawning and splitting a large asset (a tree) does not stall. Drawn at the node's real scale
+	// (bodies carry only rotation, see spawn_scale).
 	RenderingServer *rs = RenderingServer::get_singleton();
-	RID mesh = rs->mesh_create();
-	int max_slot = -1;
-	for (uint32_t ci : p_chunk_indices) {
-		if (ci < chunk_surfaces.size()) {
-			for (const ChunkSurface &cs : chunk_surfaces[ci]) {
-				max_slot = MAX(max_slot, cs.slot);
-			}
-		}
+	const RID scenario = get_world_3d().is_valid() ? get_world_3d()->get_scenario() : RID();
+	Transform3D draw_transform = p_transform;
+	if (p_physics) {
+		draw_transform.basis = p_transform.basis.orthonormalized().scaled_local(spawn_scale);
 	}
-	for (int slot = 0; slot <= max_slot; slot++) {
-		int count = 0;
-		for (uint32_t ci : p_chunk_indices) {
-			for (const ChunkSurface &cs : chunk_surfaces[ci]) {
-				if (cs.slot == slot) {
-					count += cs.vertices.size();
-				}
-			}
-		}
-		if (count == 0) {
+	LocalVector<RID> instances;
+	LocalVector<RID> instance_meshes;
+	for (uint32_t ci : p_chunk_indices) {
+		const RID mesh = _chunk_mesh(ci);
+		if (!mesh.is_valid() || rs->mesh_get_surface_count(mesh) == 0) {
 			continue;
 		}
-		PackedVector3Array vertices;
-		PackedVector3Array normals;
-		vertices.resize(count);
-		normals.resize(count);
-		Vector3 *vw = vertices.ptrw();
-		Vector3 *nw = normals.ptrw();
-		int at = 0;
-		for (uint32_t ci : p_chunk_indices) {
-			for (const ChunkSurface &cs : chunk_surfaces[ci]) {
-				if (cs.slot != slot) {
-					continue;
-				}
-				memcpy(vw + at, cs.vertices.ptr(), sizeof(Vector3) * cs.vertices.size());
-				memcpy(nw + at, cs.normals.ptr(), sizeof(Vector3) * cs.normals.size());
-				at += cs.vertices.size();
-			}
+		const RID instance = rs->instance_create2(mesh, scenario);
+		rs->instance_set_transform(instance, draw_transform);
+		if (material_override_res.is_valid()) {
+			rs->instance_geometry_set_material_override(instance, material_override_res->get_rid());
 		}
-		Array arrays;
-		arrays.resize(RSE::ARRAY_MAX);
-		arrays[RSE::ARRAY_VERTEX] = vertices;
-		arrays[RSE::ARRAY_NORMAL] = normals;
-		rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+		_apply_remap_and_params(rs, instance, mesh);
+		_apply_gi_mode(rs, instance);
+		_apply_extra_render_settings(rs, instance);
+		instances.push_back(instance);
+		instance_meshes.push_back(mesh);
 	}
-
-	RID instance = rs->instance_create2(mesh, get_world_3d().is_valid() ? get_world_3d()->get_scenario() : RID());
-	rs->instance_set_transform(instance, p_transform);
-	if (material_override_res.is_valid()) {
-		rs->instance_geometry_set_material_override(instance, material_override_res->get_rid());
-	}
-	_apply_gi_mode(rs, instance);
-	_apply_extra_render_settings(rs, instance);
 
 	// U24: an island actor's later split re-emits chunks that were already
 	// spawned live when the island itself first formed -- or when a sibling
@@ -1042,8 +1409,8 @@ int PhysXDestructible3D::_spawn_piece(const LocalVector<uint32_t> &p_chunk_indic
 
 	ChunkVisual piece;
 	piece.body = body;
-	piece.mesh = mesh;
-	piece.instance = instance;
+	piece.instances = instances;
+	piece.instance_meshes = instance_meshes;
 	piece.chunk_indices = chunk_indices_storage;
 	piece.actor = p_actor;
 	piece.last_linear_velocity = p_linear_velocity;
@@ -1076,8 +1443,9 @@ void PhysXDestructible3D::_free_piece(uint32_t p_index) {
 	if (piece.body.is_valid()) {
 		ps->free_rid(piece.body);
 	}
-	rs->free_rid(piece.instance);
-	rs->free_rid(piece.mesh);
+	for (const RID &instance : piece.instances) {
+		rs->free_rid(instance);
+	}
 	pieces.remove_at_unordered(p_index);
 }
 
@@ -1128,6 +1496,25 @@ Vector3 PhysXDestructible3D::_chunk_centroid_local(uint32_t p_chunk_index) const
 	return sum / (real_t)points.size();
 }
 
+Vector3 PhysXDestructible3D::_chunk_volume_centroid_local(uint32_t p_chunk_index) const {
+	ERR_FAIL_INDEX_V(p_chunk_index, chunk_points.size(), Vector3());
+	const PackedVector3Array &points = chunk_points[p_chunk_index];
+	double v6 = 0.0;
+	Vector3 acc;
+	for (int t = 0; t + 2 < points.size(); t += 3) {
+		const Vector3 &a = points[t];
+		const Vector3 &b = points[t + 1];
+		const Vector3 &c = points[t + 2];
+		const real_t d = a.dot(b.cross(c));
+		v6 += (double)d;
+		acc += (a + b + c) * d;
+	}
+	if (Math::abs(v6) < 1e-12) {
+		return _chunk_centroid_local(p_chunk_index);
+	}
+	return acc / (real_t)(4.0 * v6);
+}
+
 void PhysXDestructible3D::_free_all_pieces() {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	RenderingServer *rs = RenderingServer::get_singleton();
@@ -1138,15 +1525,15 @@ void PhysXDestructible3D::_free_all_pieces() {
 		if (piece.body.is_valid()) {
 			ps->free_rid(piece.body);
 		}
-		rs->free_rid(piece.instance);
-		rs->free_rid(piece.mesh);
+		for (const RID &instance : piece.instances) {
+			rs->free_rid(instance);
+		}
 	}
 	pieces.clear();
 }
 
 void PhysXDestructible3D::_sync_transforms() {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	RenderingServer *rs = RenderingServer::get_singleton();
 	if (freeze_when_asleep) {
 		// Freeze the debris all at once, once every moving piece is asleep:
 		// freezing them one by one as each fell asleep disturbed the pieces
@@ -1199,7 +1586,15 @@ void PhysXDestructible3D::_sync_transforms() {
 		// Only debris ages -- a chipped wall's static remainder stays put
 		// (a frozen or shrinking piece did move, so it still ages).
 		real_t shrink = 1.0;
-		if (piece_lifetime > 0.0f && (moving || piece.frozen || piece.shrinking)) {
+		if (piece.dissolve_len > 0.0f) {
+			// dissolve_piece(): this piece alone shrinks away over its own time (a clod washing out in a current).
+			const double left = piece.dissolve_end - piece_clock;
+			if (left <= 0.0) {
+				_retire_piece((uint32_t)i);
+				continue;
+			}
+			shrink = (real_t)MIN(left / piece.dissolve_len, 1.0);
+		} else if (piece_lifetime > 0.0f && (moving || piece.frozen || piece.shrinking)) {
 			const double age = piece_clock - piece.born;
 			if (age >= piece_lifetime) {
 				_retire_piece((uint32_t)i);
@@ -1238,7 +1633,7 @@ void PhysXDestructible3D::_sync_transforms() {
 			const Vector3 p = pieces[i].shrink_pivot;
 			t = Transform3D(Basis().scaled(Vector3(shrink, shrink, shrink)), p - p * shrink) * t;
 		}
-		rs->instance_set_transform(piece.instance, t);
+		_set_piece_transform(piece, t);
 	}
 	// Impact fracture for fractured nodes: the intact single-piece path in
 	// NOTIFICATION_INTERNAL_PHYSICS_PROCESS above only runs while
@@ -1373,7 +1768,7 @@ int PhysXDestructible3D::_spawn_island_piece(NvBlastActor *p_actor, PhysicsServe
 	Vector3 spawn_linear = piece_linear;
 	if (visible_count == 1) {
 		child_mode = PhysicsServer3D::BODY_MODE_RIGID;
-		const Vector3 centroid_world = piece_transform.xform(_chunk_centroid_local(visible[0]));
+		const Vector3 centroid_world = Transform3D(piece_transform.basis.orthonormalized().scaled_local(spawn_scale), piece_transform.origin).xform(_chunk_centroid_local(visible[0]));
 		const Vector3 offset = centroid_world - p_damage_world_origin;
 		const real_t dist = offset.length();
 		const Vector3 dir = dist > 0.001 ? (offset / dist) : Vector3(0, 1, 0);
@@ -1381,6 +1776,29 @@ int PhysXDestructible3D::_spawn_island_piece(NvBlastActor *p_actor, PhysicsServe
 		spawn_linear += (dir + Vector3(0, 0.3, 0)).normalized() * shatter_speed * falloff;
 	}
 
+	// Held by the world (anchored_chunks): it stays, as it lay, whatever the rest does (a leaf too: no kick).
+	for (uint32_t ci : visible) {
+		if (_chunk_anchored(ci)) {
+			child_mode = PhysicsServer3D::BODY_MODE_STATIC;
+			spawn_linear = Vector3();
+			piece_angular = Vector3();
+			break;
+		}
+	}
+
+	// Buried: its middle below buried_below_y, it stays in the ground.
+	if (buried_below_y > -1.0e8f) {
+		Vector3 middle;
+		for (uint32_t ci : visible) {
+			middle += _chunk_centroid_local(ci);
+		}
+		middle = Transform3D(piece_transform.basis.orthonormalized().scaled_local(spawn_scale), piece_transform.origin).xform(middle / real_t(visible.size()));
+		if (middle.y < buried_below_y) {
+			child_mode = PhysicsServer3D::BODY_MODE_STATIC;
+			spawn_linear = Vector3();
+			piece_angular = Vector3();
+		}
+	}
 	const int piece_idx = _spawn_piece(visible, piece_transform, spawn_linear, true, child_mode, p_actor);
 	if (piece_idx < 0) {
 		return 0;
@@ -1392,11 +1810,87 @@ int PhysXDestructible3D::_spawn_island_piece(NvBlastActor *p_actor, PhysicsServe
 	return 1;
 }
 
+PackedInt32Array PhysXDestructible3D::get_piece_chunks(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, (int)pieces.size(), PackedInt32Array());
+	PackedInt32Array out;
+	for (uint32_t ci : pieces[p_index].chunk_indices) {
+		out.push_back(int(ci));
+	}
+	return out;
+}
+
 Transform3D PhysXDestructible3D::get_piece_transform(int p_index) const {
 	if (p_index < 0 || p_index >= (int)pieces.size() || !pieces[p_index].body.is_valid()) {
 		return Transform3D();
 	}
 	return PhysicsServer3D::get_singleton()->body_get_state(pieces[p_index].body, PhysicsServer3D::BODY_STATE_TRANSFORM);
+}
+
+Vector3 PhysXDestructible3D::get_piece_linear_velocity(int p_index) const {
+	if (p_index < 0 || p_index >= (int)pieces.size() || !pieces[p_index].body.is_valid()) {
+		return Vector3();
+	}
+	return PhysicsServer3D::get_singleton()->body_get_state(pieces[p_index].body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY);
+}
+
+RID PhysXDestructible3D::get_piece_body(int p_index) const {
+	if (p_index < 0 || p_index >= (int)pieces.size()) {
+		return RID();
+	}
+	return pieces[p_index].body;
+}
+
+Vector3 PhysXDestructible3D::get_piece_center(int p_index) const {
+	if (p_index < 0 || p_index >= (int)pieces.size() || !pieces[p_index].body.is_valid()) {
+		return Vector3();
+	}
+	const Transform3D xf = PhysicsServer3D::get_singleton()->body_get_state(pieces[p_index].body, PhysicsServer3D::BODY_STATE_TRANSFORM);
+	if (pieces[p_index].chunk_indices.is_empty()) {
+		return xf.origin;
+	}
+	// The middle of all its chunks (an island carries several), with the node's scale the body's pose lacks.
+	return Transform3D(xf.basis.orthonormalized().scaled_local(spawn_scale), xf.origin).xform(pieces[p_index].center_local);
+}
+
+Vector3 PhysXDestructible3D::get_piece_rest_center(int p_index) const {
+	if (p_index < 0 || p_index >= (int)pieces.size()) {
+		return Vector3();
+	}
+	return pieces[p_index].center_local;
+}
+
+bool PhysXDestructible3D::dissolve_piece(int p_index, float p_seconds) {
+	if (p_index < 0 || p_index >= (int)pieces.size() || !pieces[p_index].body.is_valid()) {
+		return false;
+	}
+	ChunkVisual &piece = pieces[p_index];
+	const float len = MAX(p_seconds, 0.01f);
+	if (piece.dissolve_len > 0.0f && piece.dissolve_end - piece_clock <= len) {
+		return true; // Already going at least as fast.
+	}
+	piece.dissolve_len = len;
+	piece.dissolve_end = piece_clock + len;
+	return true;
+}
+
+float PhysXDestructible3D::get_piece_volume(int p_index) const {
+	if (p_index < 0 || p_index >= (int)pieces.size()) {
+		return 0.0f;
+	}
+	double v = 0.0;
+	for (uint32_t ci : pieces[p_index].chunk_indices) {
+		if (ci < chunk_volumes.size()) {
+			v += chunk_volumes[ci];
+		}
+	}
+	return float(v * Math::abs(spawn_scale.x * spawn_scale.y * spawn_scale.z));
+}
+
+float PhysXDestructible3D::get_piece_mass(int p_index) const {
+	if (p_index < 0 || p_index >= (int)pieces.size() || !pieces[p_index].body.is_valid()) {
+		return 0.0f;
+	}
+	return PhysicsServer3D::get_singleton()->body_get_param(pieces[p_index].body, PhysicsServer3D::BODY_PARAM_MASS);
 }
 
 uint32_t PhysXDestructible3D::get_piece_chunk(int p_index) const {
@@ -1408,7 +1902,66 @@ uint32_t PhysXDestructible3D::get_piece_chunk(int p_index) const {
 	return pieces[p_index].chunk_indices.is_empty() ? UINT32_MAX : pieces[p_index].chunk_indices[0];
 }
 
+Array PhysXDestructible3D::get_render_materials() const {
+	if (material_override_res.is_valid()) {
+		Array a;
+		a.push_back(material_override_res);
+		return a;
+	}
+	return blast_asset.is_valid() ? blast_asset->get_materials() : Array();
+}
+
+void PhysXDestructible3D::_apply_remap_and_params(RenderingServer *p_rs, RID p_instance, RID p_mesh) const {
+	if (!material_remap.is_empty()) {
+		if (material_override_res.is_valid()) {
+			if (const Ref<Material> *to = material_remap.getptr(material_override_res->get_rid())) {
+				p_rs->instance_geometry_set_material_override(p_instance, (*to).is_valid() ? (*to)->get_rid() : RID());
+			}
+		} else if (p_mesh.is_valid()) {
+			for (int s = 0; s < p_rs->mesh_get_surface_count(p_mesh); s++) {
+				if (const Ref<Material> *to = material_remap.getptr(p_rs->mesh_surface_get_material(p_mesh, s))) {
+					p_rs->instance_set_surface_override_material(p_instance, s, (*to).is_valid() ? (*to)->get_rid() : RID());
+				}
+			}
+		}
+	}
+	for (const KeyValue<StringName, Variant> &e : instance_params) {
+		p_rs->instance_geometry_set_shader_parameter(p_instance, e.key, e.value);
+	}
+}
+
+void PhysXDestructible3D::set_material_remap(const Ref<Material> &p_from, const Ref<Material> &p_to) {
+	ERR_FAIL_COND(p_from.is_null());
+	material_remap[p_from->get_rid()] = p_to;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	for (const ChunkVisual &piece : pieces) {
+		for (uint32_t k = 0; k < piece.instances.size(); k++) {
+			_apply_remap_and_params(rs, piece.instances[k], k < piece.instance_meshes.size() ? piece.instance_meshes[k] : RID());
+		}
+	}
+}
+
+void PhysXDestructible3D::set_instance_shader_parameter(const StringName &p_name, const Variant &p_value) {
+	instance_params[p_name] = p_value;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	for (const ChunkVisual &piece : pieces) {
+		for (const RID &instance : piece.instances) {
+			rs->instance_geometry_set_shader_parameter(instance, p_name, p_value);
+		}
+	}
+}
+
 int PhysXDestructible3D::apply_radial_damage(const Vector3 &p_world_position, float p_damage, float p_min_radius, float p_max_radius) {
+	return _apply_damage(p_world_position, p_damage, p_min_radius, p_max_radius, nullptr);
+}
+
+int PhysXDestructible3D::apply_plane_cut(const Plane &p_world_plane) {
+	// The kick origin for any single-chunk debris the cut frees: the plane's point nearest the node, with a small reach.
+	const Vector3 at = p_world_plane.project(get_global_transform().origin);
+	return _apply_damage(at, 0.0f, 0.0f, 0.5f, &p_world_plane);
+}
+
+int PhysXDestructible3D::_apply_damage(const Vector3 &p_world_position, float p_damage, float p_min_radius, float p_max_radius, const Plane *p_cut) {
 	ERR_FAIL_NULL_V_MSG(family, 0, "PhysXDestructible3D: node not loaded (missing/invalid asset_path or chunks_path?).");
 
 	// NOTE: the damage point is mapped into ASSET space per actor below --
@@ -1472,18 +2025,22 @@ int PhysXDestructible3D::apply_radial_damage(const Vector3 &p_world_position, fl
 		if (actor_piece >= 0 && pieces[actor_piece].body.is_valid()) {
 			const Transform3D t = ps->body_get_state(pieces[actor_piece].body, PhysicsServer3D::BODY_STATE_TRANSFORM);
 			if (t != Transform3D()) {
-				damage_from_asset = t;
+				// Bodies carry rotation only (see spawn_scale): put the node's scale back, so the point lands in
+				// asset units on a scaled destructible.
+				damage_from_asset = Transform3D(t.basis.orthonormalized().scaled_local(spawn_scale), t.origin);
 			}
 		}
 		const Vector3 local_position = damage_from_asset.affine_inverse().xform(p_world_position);
+		// Radii are world lengths: in asset units by the mean scale (exact for a uniformly scaled one).
+		const real_t radius_scale = MAX((spawn_scale.x + spawn_scale.y + spawn_scale.z) / 3.0, (real_t)1e-6);
 
 		NvBlastExtRadialDamageDesc damage_desc;
 		damage_desc.damage = p_damage;
 		damage_desc.position[0] = local_position.x;
 		damage_desc.position[1] = local_position.y;
 		damage_desc.position[2] = local_position.z;
-		damage_desc.minRadius = p_min_radius;
-		damage_desc.maxRadius = p_max_radius;
+		damage_desc.minRadius = p_min_radius / radius_scale;
+		damage_desc.maxRadius = p_max_radius / radius_scale;
 
 		// The falloff shaders cast programParams to NvBlastExtProgramParams
 		// internally -- passing the bare desc directly is a silent access
@@ -1497,7 +2054,44 @@ int PhysXDestructible3D::apply_radial_damage(const Vector3 &p_world_position, fl
 		commands.bondFractures = bond_buf.ptr();
 		commands.chunkFractures = chunk_buf.ptr();
 
-		NvBlastActorGenerateFracture(&commands, actor, program, &program_params, blast_log, nullptr);
+		if (p_cut) {
+			// A crack along a plane: every bond of this actor between two chunks whose centroids lie on opposite
+			// sides of it breaks outright, and nothing else is touched (a joint or a stress-release crack opening,
+			// not a blow).
+			const NvBlastAsset *blast_asset = reinterpret_cast<const NvBlastAsset *>(asset_mem);
+			const NvBlastSupportGraph graph = NvBlastAssetGetSupportGraph(blast_asset, blast_log);
+			LocalVector<uint32_t> nodes;
+			nodes.resize(NvBlastActorGetGraphNodeCount(actor, blast_log));
+			const uint32_t node_count = nodes.is_empty() ? 0 : NvBlastActorGetGraphNodeIndices(nodes.ptr(), nodes.size(), actor, blast_log);
+			LocalVector<int8_t> side;
+			side.resize(graph.nodeCount);
+			for (uint32_t i = 0; i < graph.nodeCount; i++) {
+				side[i] = 0;
+			}
+			for (uint32_t k = 0; k < node_count; k++) {
+				const uint32_t n = nodes[k];
+				if (n < graph.nodeCount && graph.chunkIndices[n] < asset_chunk_count) {
+					side[n] = p_cut->is_point_over(damage_from_asset.xform(_chunk_centroid_local(graph.chunkIndices[n]))) ? 1 : -1;
+				}
+			}
+			uint32_t bonds = 0;
+			for (uint32_t k = 0; k < node_count; k++) {
+				const uint32_t n = nodes[k];
+				if (n >= graph.nodeCount || side[n] == 0) {
+					continue;
+				}
+				for (uint32_t a = graph.adjacencyPartition[n]; a < graph.adjacencyPartition[n + 1]; a++) {
+					const uint32_t m = graph.adjacentNodeIndices[a];
+					if (m > n && m < graph.nodeCount && side[m] != 0 && side[m] != side[n] && bonds < bond_buf.size()) {
+						bond_buf[bonds++] = { 0, n, m, 1.0e30f };
+					}
+				}
+			}
+			commands.bondFractureCount = bonds;
+			commands.chunkFractureCount = 0;
+		} else {
+			NvBlastActorGenerateFracture(&commands, actor, program, &program_params, blast_log, nullptr);
+		}
 		NvBlastActorApplyFracture(&commands, actor, &commands, blast_log, nullptr);
 
 		if (!NvBlastActorCanFracture(actor, blast_log)) {

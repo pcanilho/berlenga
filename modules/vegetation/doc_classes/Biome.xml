@@ -8,8 +8,19 @@
 	</description>
 	<tutorials>
 	</tutorials>
+	<methods>
+		<method name="get_species" qualifiers="const">
+			<return type="PlantSpecies[]" />
+			<description>
+				The plants the field places: [member species], then the species of [member mix] with their patches set ([method SpeciesMix.apply]).
+			</description>
+		</method>
+	</methods>
 	<members>
-		<member name="species" type="PlantSpecies[]" setter="set_species" getter="get_species" default="[]">
+		<member name="mix" type="Resource" setter="set_mix" getter="get_mix">
+			A [SpeciesMix]: its species are placed after [member species], each on its own patches. Changing the mix places a field's plants again.
+		</member>
+		<member name="species" type="PlantSpecies[]" setter="set_species" getter="get_listed_species" default="[]">
 			The species, in the order they are placed.
 		</member>
 	</members>

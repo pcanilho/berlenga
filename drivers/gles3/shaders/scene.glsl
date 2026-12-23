@@ -578,6 +578,8 @@ out highp vec4 prev_clip_position;
 /* clang-format on */
 invariant gl_Position;
 
+vec3 previous_vertex_unused; // PREVIOUS_VERTEX: no one-call motion vectors in this renderer.
+
 void vertex_shader(vec4 vertex_angle_attrib_input,
 		vec3 compressed_aabb_size_input,
 		vec3 compressed_aabb_position_input,
@@ -713,6 +715,14 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 
 #ifdef Z_CLIP_SCALE_USED
 	float z_clip_scale = 1.0;
+#endif
+
+// The path tracer's rest variant outputs (RT_REST_VARIANT, RT_REST_TRANSFORM): only its record pass reads them.
+#ifdef RT_REST_VARIANT_USED
+	int rt_rest_variant = -1;
+#endif
+#ifdef RT_REST_TRANSFORM_USED
+	mat4 rt_rest_transform = mat4(1.0);
 #endif
 
 	float roughness = 1.0;
@@ -1062,6 +1072,9 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #define FLAGS_NON_UNIFORM_SCALE (1 << 4)
 
@@ -1514,6 +1527,20 @@ layout(location = 0) out vec4 motion_vectors;
 #endif // !RENDER_MATERIAL
 
 /* clang-format off */
+
+// sun_visibility(world_position): the Compatibility renderer keeps its shadows in its own passes, so no
+// directional shadow can be read at an arbitrary point here; the light counts as unshadowed.
+vec3 sun_visibility(vec3 p_world) {
+	return vec3(1.0);
+}
+
+// sun_direction(): zero here, so a per-pixel shadow march (SUN_SHADOW) is skipped.
+vec3 sun_direction() {
+	return vec3(0.0);
+}
+vec3 relief_sun_direction() {
+	return vec3(0.0);
+}
 
 #GLOBALS
 
@@ -2232,6 +2259,7 @@ void main() {
 	float rim_tint = 0.0;
 	float clearcoat = 0.0;
 	float clearcoat_roughness = 0.0;
+	vec3 specular_normal = vec3(0.0); // SPECULAR_NORMAL: path tracing only; raster ignores it.
 	float anisotropy = 0.0;
 	vec2 anisotropy_flow = vec2(1.0, 0.0);
 #ifdef PREMUL_ALPHA_USED
@@ -2244,6 +2272,9 @@ void main() {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	vec4 custom_irradiance = vec4(0.0);
 #endif
+	// Six-way smoke maps (SIX_WAY_RTB/LBF): Compatibility lights the billboard as a plain diffuse surface.
+	vec3 six_way_rtb = vec3(0.0);
+	vec3 six_way_lbf = vec3(0.0);
 
 	float ao = 1.0;
 	float ao_light_affect = 0.0;
@@ -2303,6 +2334,10 @@ void main() {
 	float alpha_hash_scale = 1.0;
 #endif // ALPHA_HASH_USED
 
+#ifdef OPAQUE_PREPASS_THRESHOLD_USED
+	float opaque_prepass_threshold_out = 0.99;
+#endif
+
 #ifdef ALPHA_ANTIALIASING_EDGE_USED
 	float alpha_antialiasing_edge = 0.0;
 	vec2 alpha_texture_coordinate = vec2(0.0, 0.0);
@@ -2311,6 +2346,10 @@ void main() {
 #ifdef LIGHT_VERTEX_USED
 	vec3 light_vertex = vertex;
 #endif //LIGHT_VERTEX_USED
+	float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET (Forward+ only)
+	vec2 streaming_uv = vec2(0.0); // STREAMING_UV (texture streaming, Forward+ and Mobile only)
+	float positional_shadow_offset = 0.0; // POSITIONAL_SHADOW_OFFSET (Forward+ and Mobile only)
+	float sun_shadow = 1.0; // SUN_SHADOW (Forward+ and Mobile only)
 
 	highp mat3 model_normal_matrix;
 	if (bool(model_flags & uint(FLAGS_NON_UNIFORM_SCALE))) {
@@ -2357,8 +2396,13 @@ void main() {
 #else
 #ifdef MODE_RENDER_DEPTH
 #ifdef USE_OPAQUE_PREPASS
+#ifdef OPAQUE_PREPASS_THRESHOLD_USED
+	float prepass_threshold = opaque_prepass_threshold > 0.9 ? opaque_prepass_threshold_out : opaque_prepass_threshold;
+#else
+	float prepass_threshold = opaque_prepass_threshold;
+#endif
 
-	if (alpha < opaque_prepass_threshold) {
+	if (alpha < prepass_threshold) {
 		discard;
 	}
 #endif // USE_OPAQUE_PREPASS

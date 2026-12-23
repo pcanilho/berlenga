@@ -853,6 +853,7 @@ Error GLTFDocument::_parse_buffer_views(Ref<GLTFState> p_state) {
 		ERR_FAIL_COND_V(!dict.has("buffer"), ERR_PARSE_ERROR);
 		ERR_FAIL_COND_V(!dict.has("byteLength"), ERR_PARSE_ERROR);
 		Ref<GLTFBufferView> buffer_view = GLTFBufferView::from_dictionary(dict);
+		ERR_FAIL_COND_V(buffer_view.is_null(), ERR_PARSE_ERROR);
 		p_state->buffer_views.push_back(buffer_view);
 	}
 
@@ -890,6 +891,7 @@ Error GLTFDocument::_parse_accessors(Ref<GLTFState> p_state) {
 		ERR_FAIL_COND_V(!dict.has("count"), ERR_PARSE_ERROR);
 		ERR_FAIL_COND_V(!dict.has("type"), ERR_PARSE_ERROR);
 		Ref<GLTFAccessor> accessor = GLTFAccessor::from_dictionary(dict);
+		ERR_FAIL_COND_V(accessor.is_null(), ERR_PARSE_ERROR);
 		p_state->accessors.push_back(accessor);
 	}
 
@@ -2984,7 +2986,8 @@ Error GLTFDocument::_serialize_materials(Ref<GLTFState> p_state) {
 			if (!base_material->is_transmission_thin_walled()) {
 				// A medium behind the surface: its absorption and index of refraction.
 				Dictionary mat_volume;
-				mat_volume["thicknessFactor"] = 1.0f;
+				// The solid's thickness when it has one; 1 (any non-zero marks a volume) for a medium up to what is behind.
+				mat_volume["thicknessFactor"] = base_material->get_transmission_thickness() > 0.0f ? base_material->get_transmission_thickness() : 1.0f;
 				const float attenuation_distance = base_material->get_transmission_attenuation_distance();
 				if (attenuation_distance > 0.0f) {
 					const Color c = base_material->get_transmission_attenuation_color().srgb_to_linear();
@@ -3093,6 +3096,8 @@ Error GLTFDocument::_parse_materials(Ref<GLTFState> p_state) {
 					Dictionary volume = material_extensions["KHR_materials_volume"];
 					if (float(volume.get("thicknessFactor", 0.0f)) > 0.0f) {
 						material->set_transmission_thin_walled(false);
+						// The thickness, in the mesh's units: raster refraction leaves the solid through a second surface.
+						material->set_transmission_thickness(volume.get("thicknessFactor", 0.0f));
 						const float attenuation_distance = volume.get("attenuationDistance", 0.0f);
 						const Array attenuation_color = volume.get("attenuationColor", Array());
 						if (attenuation_distance > 0.0f && attenuation_color.size() == 3) {
@@ -3691,9 +3696,7 @@ Error GLTFDocument::_parse_lights(Ref<GLTFState> p_state) {
 
 	for (GLTFLightIndex light_i = 0; light_i < lights.size(); light_i++) {
 		Ref<GLTFLight> light = GLTFLight::from_dictionary(lights[light_i]);
-		if (light.is_null()) {
-			return Error::ERR_PARSE_ERROR;
-		}
+		ERR_FAIL_COND_V(light.is_null(), ERR_PARSE_ERROR);
 		p_state->lights.push_back(light);
 	}
 
@@ -3710,7 +3713,9 @@ Error GLTFDocument::_parse_cameras(Ref<GLTFState> p_state) {
 	const Array cameras = p_state->json["cameras"];
 
 	for (GLTFCameraIndex i = 0; i < cameras.size(); i++) {
-		p_state->cameras.push_back(GLTFCamera::from_dictionary(cameras[i]));
+		Ref<GLTFCamera> camera = GLTFCamera::from_dictionary(cameras[i]);
+		ERR_FAIL_COND_V(camera.is_null(), ERR_PARSE_ERROR);
+		p_state->cameras.push_back(camera);
 	}
 
 	print_verbose("glTF: Total cameras: " + itos(p_state->cameras.size()));

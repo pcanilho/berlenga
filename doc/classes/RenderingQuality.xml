@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="RenderingQuality" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		One quality ladder (Low, Medium, High, Ultra) for every rendering setting, by group.
+	</brief_description>
+	<description>
+		An overall level sets every group (textures, geometry, shadows, path tracing, reflections, volumetrics, vegetation, effects, post-processing); a group may then be moved on its own. Each group level is a table of project settings: the engine registers its own, and a project or a system registers more with [method register_setting]. High keeps every setting as the project has it, Ultra goes above it (full meshes at every distance), Medium and Low trade detail for speed and memory. A game's options menu maps onto [method set_level] and [method set_group_level]. The ladder only applies when the project runs, never in the editor, and never saves project settings.
+		[codeblock]
+		RenderingQuality.set_level(RenderingQuality.LEVEL_MEDIUM)
+		RenderingQuality.set_group_level(RenderingQuality.GROUP_TEXTURES, RenderingQuality.LEVEL_ULTRA)
+		RenderingQuality.register_setting(RenderingQuality.GROUP_VEGETATION, "game/vegetation/density", [0.25, 0.5, null, null])
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="apply_auto_level">
+			<return type="bool" />
+			<param index="0" name="level" type="int" enum="RenderingQuality.Level" />
+			<param index="1" name="results" type="Dictionary" />
+			<description>
+				An automatic pick, as [QualityBenchmark] makes: applies [param level] to every group and remembers it with [param results] (see [method get_auto_results]). Returns [code]false[/code] and changes nothing when the player chose by hand.
+			</description>
+		</method>
+		<method name="apply_project_settings">
+			<return type="void" />
+			<description>
+				Reads [member ProjectSettings.rendering/quality/level] and [code]rendering/quality/groups/*[/code] and applies them. Runs once at startup.
+			</description>
+		</method>
+		<method name="forget_choice">
+			<return type="void" />
+			<description>
+				Forgets the remembered choice, by hand or automatic, as an "Auto" entry in an options menu would. The levels in force stay until the next pick; [method needs_auto_detect] becomes [code]true[/code].
+			</description>
+		</method>
+		<method name="get_auto_results" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				The frame times the last automatic pick measured: [code]frame_ms[/code] (level to milliseconds), [code]target_ms[/code] and [code]percentile[/code].
+			</description>
+		</method>
+		<method name="get_effective_group_level" qualifiers="const">
+			<return type="int" enum="RenderingQuality.Level" />
+			<param index="0" name="group" type="int" enum="RenderingQuality.Group" />
+			<description>
+				The level [param group] renders at: its own level, or the overall level when it follows it.
+			</description>
+		</method>
+		<method name="get_group_level" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="group" type="int" enum="RenderingQuality.Group" />
+			<description>
+				The level set for [param group], or [code]-1[/code] when it follows the overall level.
+			</description>
+		</method>
+		<method name="get_group_settings" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="group" type="int" enum="RenderingQuality.Group" />
+			<param index="1" name="level" type="int" enum="RenderingQuality.Level" />
+			<description>
+				Each setting of [param group] and the value it has at [param level].
+			</description>
+		</method>
+		<method name="get_level" qualifiers="const">
+			<return type="int" enum="RenderingQuality.Level" />
+			<description>
+				The overall level.
+			</description>
+		</method>
+		<method name="get_level_source" qualifiers="const">
+			<return type="int" enum="RenderingQuality.Source" />
+			<description>
+				Who chose the levels in force: the project's settings, the player by hand, or an automatic pick.
+			</description>
+		</method>
+		<method name="get_thermal_step" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the current thermal step, from [code]0[/code] (cool) to [code]4[/code], while [member ProjectSettings.rendering/quality/thermal/enabled] is [code]true[/code]. Steps [code]1[/code] and [code]2[/code] lower the largest dynamic resolution scale; steps [code]3[/code] and [code]4[/code] also cap the frame rate.
+			</description>
+		</method>
+		<method name="needs_auto_detect" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] when a [QualityBenchmark] should pick the level: on a first run, and after an automatic pick measured on another video adapter. Never after a hand choice, in the editor, or with [member ProjectSettings.rendering/quality/auto_detect] off.
+			</description>
+		</method>
+		<method name="register_setting">
+			<return type="void" />
+			<param index="0" name="group" type="int" enum="RenderingQuality.Group" />
+			<param index="1" name="setting" type="String" />
+			<param index="2" name="values" type="Array" />
+			<description>
+				Makes the project setting [param setting] scale with [param group]: [param values] holds one value per level, Low to Ultra, and [code]null[/code] keeps the project's own value at that level. Registering a setting again replaces its row.
+			</description>
+		</method>
+		<method name="set_group_level">
+			<return type="void" />
+			<param index="0" name="group" type="int" enum="RenderingQuality.Group" />
+			<param index="1" name="level" type="int" />
+			<description>
+				Sets [param group] to [param level] alone; [code]-1[/code] makes it follow the overall level again. Like [method set_level], a choice by the player.
+			</description>
+		</method>
+		<method name="set_level">
+			<return type="void" />
+			<param index="0" name="level" type="int" enum="RenderingQuality.Level" />
+			<description>
+				Sets the overall level and applies it to every group that follows it. This is the player's choice: it is remembered (see [member ProjectSettings.rendering/quality/remember_choice]) and an automatic pick never overrides it. Call it when the player changes the level, not at startup from a game's own save.
+			</description>
+		</method>
+		<method name="unregister_setting">
+			<return type="void" />
+			<param index="0" name="setting" type="String" />
+			<description>
+				Stops [param setting] scaling with its group and restores the project's value.
+			</description>
+		</method>
+	</methods>
+	<signals>
+		<signal name="group_changed">
+			<param index="0" name="group" type="int" />
+			<param index="1" name="level" type="int" />
+			<description>
+				Emitted when a group's settings were applied at [param level]. Systems that scale in their own way (not through a project setting) listen to it.
+			</description>
+		</signal>
+		<signal name="level_changed">
+			<param index="0" name="level" type="int" />
+			<description>
+				Emitted when the overall level changes.
+			</description>
+		</signal>
+		<signal name="thermal_step_changed">
+			<param index="0" name="step" type="int" />
+			<description>
+				Emitted when [method get_thermal_step] changes.
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="LEVEL_LOW" value="0" enum="Level">
+		</constant>
+		<constant name="LEVEL_MEDIUM" value="1" enum="Level">
+		</constant>
+		<constant name="LEVEL_HIGH" value="2" enum="Level">
+			Every setting as the project has it.
+		</constant>
+		<constant name="LEVEL_ULTRA" value="3" enum="Level">
+			Above the project's settings: full meshes at every distance, no texture cap, a finer volumetric fog grid.
+		</constant>
+		<constant name="LEVEL_MAX" value="4" enum="Level">
+		</constant>
+		<constant name="GROUP_TEXTURES" value="0" enum="Group">
+		</constant>
+		<constant name="GROUP_GEOMETRY" value="1" enum="Group">
+		</constant>
+		<constant name="GROUP_SHADOWS" value="2" enum="Group">
+		</constant>
+		<constant name="GROUP_PATH_TRACING" value="3" enum="Group">
+		</constant>
+		<constant name="GROUP_REFLECTIONS" value="4" enum="Group">
+		</constant>
+		<constant name="GROUP_VOLUMETRICS" value="5" enum="Group">
+		</constant>
+		<constant name="GROUP_VEGETATION" value="6" enum="Group">
+		</constant>
+		<constant name="GROUP_EFFECTS" value="7" enum="Group">
+		</constant>
+		<constant name="GROUP_POST_PROCESS" value="8" enum="Group">
+		</constant>
+		<constant name="GROUP_MAX" value="9" enum="Group">
+		</constant>
+		<constant name="SOURCE_PROJECT" value="0" enum="Source">
+			The project's settings ([member ProjectSettings.rendering/quality/level] and its groups).
+		</constant>
+		<constant name="SOURCE_USER" value="1" enum="Source">
+			The player, by [method set_level] or [method set_group_level]. Never overridden by an automatic pick.
+		</constant>
+		<constant name="SOURCE_AUTO" value="2" enum="Source">
+			An automatic pick ([method apply_auto_level]).
+		</constant>
+	</constants>
+</class>

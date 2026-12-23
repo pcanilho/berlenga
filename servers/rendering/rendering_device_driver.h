@@ -202,6 +202,11 @@ public:
 	 * @return the buffer.
 	 */
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) = 0;
+	// Buffers created after this call are usable by every queue of these families without ownership transfers.
+	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {}
+	// Images created from now on are shared by these queue families (CONCURRENT on Vulkan). RenderingDevice sets it
+	// only where sharing costs nothing (NVIDIA ignores the sharing mode).
+	virtual void texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {}
 	// Only for a buffer with BUFFER_USAGE_TEXEL_BIT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) = 0;
 	virtual void buffer_free(BufferID p_buffer) = 0;
@@ -340,6 +345,8 @@ public:
 		PIPELINE_STAGE_ALL_GRAPHICS_BIT = (1 << 15),
 		PIPELINE_STAGE_ALL_COMMANDS_BIT = (1 << 16),
 		PIPELINE_STAGE_CLEAR_STORAGE_BIT = (1 << 17),
+		PIPELINE_STAGE_TASK_SHADER_BIT = (1 << 19),
+		PIPELINE_STAGE_MESH_SHADER_BIT = (1 << 20),
 		PIPELINE_STAGE_RAY_TRACING_SHADER_BIT = (1 << 21),
 		PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT = (1 << 22),
 		PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT = (1 << 23),
@@ -447,6 +454,9 @@ public:
 	// ----- QUEUE -----
 
 	virtual CommandQueueID command_queue_create(CommandQueueFamilyID p_cmd_queue_family, bool p_identify_as_main_queue = false) = 0;
+	// Hardware queues behind this family's command queues: command_queue_create spreads its queues over them, so up to
+	// this many queues of one family run without waiting for each other (async-lighting.md).
+	virtual uint32_t command_queue_family_get_hardware_queue_count(CommandQueueFamilyID p_cmd_queue_family) { return 1; }
 	virtual Error command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) = 0;
 	virtual void command_queue_free(CommandQueueID p_cmd_queue) = 0;
 
@@ -710,6 +720,10 @@ public:
 	virtual void command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) = 0;
 	virtual void command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) = 0;
 	virtual void command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) = 0;
+	// Mesh shading (get_mesh_shader_capabilities()). Indirect records are three uint32 group counts.
+	virtual void command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) {}
+	virtual void command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {}
+	virtual void command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {}
 
 	// Buffer binding.
 	virtual void command_render_bind_vertex_buffers(CommandBufferID p_cmd_buffer, uint32_t p_binding_count, const BufferID *p_buffers, const uint64_t *p_offsets, uint64_t p_dynamic_offsets) = 0;
@@ -769,6 +783,7 @@ public:
 		enum Type {
 			TYPE_TRIANGLES,
 			TYPE_AABBS,
+			TYPE_LINEAR_SWEPT_SPHERES,
 		};
 
 		struct Triangles {
@@ -802,9 +817,23 @@ public:
 			uint32_t count;
 		};
 
+		// Linear swept spheres (SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES): points of `stride` bytes, each a float3
+		// centre followed by a float radius, and one uint32 per segment, the index of its first point (the segment
+		// runs to the next point).
+		struct LinearSweptSpheres {
+			BufferID buffer;
+			uint32_t offset;
+			uint32_t stride;
+			uint32_t point_count;
+			BufferID index_buffer;
+			uint32_t index_offset;
+			uint32_t segment_count;
+		};
+
 		union Geometry {
 			Triangles triangles;
 			Aabbs aabbs;
+			LinearSweptSpheres swept_spheres;
 			Geometry() {}
 		};
 
@@ -829,6 +858,24 @@ public:
 	virtual void acceleration_structure_free(AccelerationStructureID p_acceleration_structure) = 0;
 	virtual uint32_t acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) = 0;
 	virtual void acceleration_structure_debug_record_build(AccelerationStructureID p_acceleration_structure, bool p_update, uint64_t p_frame) {}
+
+	// BLAS compaction: a BLAS built with ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT reports the size of its compacted
+	// copy through a query, then moves into storage of that size with a compacting copy. The structure keeps its ID and
+	// build inputs; only its storage (and so its device address) changes. A driver without support returns false from
+	// acceleration_structure_compaction_is_supported() and is never asked for the rest.
+	virtual bool acceleration_structure_compaction_is_supported() { return false; }
+	virtual QueryPoolID acceleration_structure_size_query_pool_create(uint32_t p_query_count) { return QueryPoolID(); }
+	virtual void acceleration_structure_size_query_pool_free(QueryPoolID p_pool_id) {}
+	// The queries must be finished on the GPU.
+	virtual void acceleration_structure_size_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) {}
+	// Bytes of storage the structure uses now.
+	virtual uint64_t acceleration_structure_get_size_bytes(AccelerationStructureID p_acceleration_structure) { return 0; }
+	// Gives the BLAS new storage of p_size bytes and returns its old storage as a structure of its own, for the
+	// compacting copy to read and the caller to free once the GPU no longer uses it.
+	virtual AccelerationStructureID blas_compact_relocate(AccelerationStructureID p_acceleration_structure, uint64_t p_size) { return AccelerationStructureID(); }
+	// When the BLAS lives in compacted storage, gives it storage of its full build size again (a fresh build doesn't fit
+	// in compacted storage) and returns the old storage as blas_compact_relocate() does; otherwise returns a null ID.
+	virtual AccelerationStructureID blas_restore_full_storage(AccelerationStructureID p_acceleration_structure) { return AccelerationStructureID(); }
 
 	// ----- OPACITY MICROMAP -----
 
@@ -857,6 +904,46 @@ public:
 	virtual MicromapID micromap_create(BufferID p_storage, uint64_t p_size, VectorView<MicromapUsage> p_usages) { return MicromapID(); }
 	virtual void micromap_free(MicromapID p_micromap) {}
 
+	// ----- CLUSTER ACCELERATION STRUCTURES -----
+
+	// One operation over p_count records at src_records (each the operation's record size apart). Destinations are
+	// explicit: dst_addresses holds a uint64 address per record, where the structure is written; storage there
+	// must come from a buffer created with BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT, at least the size
+	// cluster_get_build_sizes() gives for one structure, aligned as the capabilities say. Scratch holds the size it
+	// gives for the whole operation; the driver aligns its address.
+	struct ClusterBuild {
+		ClusterOperationLimits limits;
+		uint32_t count = 0;
+		uint64_t src_records = 0;
+		uint64_t dst_addresses = 0;
+		uint64_t scratch = 0;
+		uint64_t implicit_data = 0; // With limits.implicit_destinations: the block the structures are packed into.
+		uint64_t src_count = 0; // Address of a uint32 count of records to build (at most count); 0: count.
+		uint64_t dst_sizes = 0; // Address of a uint32 per structure, its size once built; 0: none.
+	};
+
+	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() {
+		static MeshShaderCapabilities unsupported;
+		return unsupported;
+	}
+	virtual const ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() {
+		static ClusterAccelerationStructureCapabilities unsupported;
+		return unsupported;
+	}
+	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
+	virtual void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) {
+		r_size = 0;
+		r_scratch_size = 0;
+	}
+	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {}
+	virtual ClusterTriangleRecordLayout cluster_get_triangle_record_layout() { return ClusterTriangleRecordLayout(); }
+	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) {}
+	// A BLAS that refers to a cluster BLAS at p_address, for TLAS instances. It owns no storage and is never built.
+	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) { return AccelerationStructureID(); }
+
 	// ----- PIPELINE -----
 
 	struct PipelineShader {
@@ -871,7 +958,9 @@ public:
 		uint32_t intersection_shader_index = UINT32_MAX;
 	};
 
-	virtual RaytracingPipelineID raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) = 0;
+	// Shader groups, in order: the raygen shaders, the miss shaders, one hit group each in p_hit_groups, then one
+	// callable group each in p_callable_shader_indices (VK_KHR_ray_tracing_pipeline callables).
+	virtual RaytracingPipelineID raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) = 0;
 	virtual void raytracing_pipeline_free(RaytracingPipelineID p_pipeline) = 0;
 
 	virtual bool raytracing_pipeline_get_shader_group_handles(RaytracingPipelineID p_pipeline, uint32_t p_group_index_offset, VectorView<uint32_t> p_group_indices, uint8_t *r_data, uint32_t p_data_stride_bytes) = 0;
@@ -884,6 +973,11 @@ public:
 	virtual void command_update_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) = 0;
 	virtual void command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) = 0;
 	virtual void command_build_micromap(CommandBufferID p_cmd_buffer, const MicromapBuild &p_build) {}
+	// Full memory dependencies on both sides, as command_build_micromap().
+	virtual void command_build_clusters(CommandBufferID p_cmd_buffer, const ClusterBuild &p_build) {}
+	virtual void command_acceleration_structure_size_query_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_first_query, uint32_t p_query_count) {}
+	virtual void command_acceleration_structure_write_compacted_size(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, QueryPoolID p_pool_id, uint32_t p_query) {}
+	virtual void command_copy_acceleration_structure_compact(CommandBufferID p_cmd_buffer, AccelerationStructureID p_src, AccelerationStructureID p_dst) {}
 	virtual void command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) = 0;
 	virtual void command_bind_raytracing_uniform_set(CommandBufferID p_cmd_buffer, UniformSetID p_uniform_set, ShaderID p_shader, uint32_t p_set_index) = 0;
 
@@ -894,7 +988,7 @@ public:
 		uint32_t size = 0;
 	};
 
-	virtual void command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) = 0;
+	virtual void command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, const ShaderBindingTable &p_callable_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) = 0;
 
 	/******************/
 	/**** CALLBACK ****/
@@ -917,6 +1011,27 @@ public:
 	// Commands.
 	virtual void command_timestamp_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) = 0;
 	virtual void command_timestamp_write(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) = 0;
+
+	// ----- PIPELINE STATISTICS -----
+
+	// Per query, in this order: input assembly primitives, vertex shader invocations, clipping primitives (primitives
+	// that reach the rasterizer), fragment shader invocations, compute shader invocations. A driver without them
+	// returns an empty pool. Enabled only where the device was created with them (RD_PIPELINE_STATS).
+	enum PipelineStatistic {
+		PIPELINE_STATISTIC_INPUT_PRIMITIVES,
+		PIPELINE_STATISTIC_VERTEX_INVOCATIONS,
+		PIPELINE_STATISTIC_CLIPPING_PRIMITIVES,
+		PIPELINE_STATISTIC_FRAGMENT_INVOCATIONS,
+		PIPELINE_STATISTIC_COMPUTE_INVOCATIONS,
+		PIPELINE_STATISTIC_MAX,
+	};
+	virtual QueryPoolID pipeline_statistics_query_pool_create(uint32_t p_query_count) { return QueryPoolID(); }
+	virtual void pipeline_statistics_query_pool_free(QueryPoolID p_pool_id) {}
+	// PIPELINE_STATISTIC_MAX values a query; false where the results aren't available.
+	virtual bool pipeline_statistics_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) { return false; }
+	virtual void command_pipeline_statistics_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) {}
+	virtual void command_begin_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {}
+	virtual void command_end_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {}
 
 	/****************/
 	/**** LABELS ****/
@@ -1030,6 +1145,21 @@ public:
 	virtual void get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
 		r_budget = 0;
 		r_usage = 0;
+	}
+	// Device-local heaps as the allocator sees them: the bytes of its live allocations and of the memory blocks it holds
+	// them in (blocks minus allocations = free space inside blocks). 0 when the driver can't tell.
+	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) {
+		r_allocation_bytes = 0;
+		r_allocation_count = 0;
+		r_block_bytes = 0;
+		r_block_count = 0;
+	}
+	// The free space inside the allocator's device-local blocks as separate ranges: how many, and the largest. Many small
+	// ranges and a largest range below the typical request size = fragmentation (freed space new allocations can't use).
+	// Walks every block: call at report frequency, never per frame. 0 when the driver can't tell.
+	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
+		r_range_count = 0;
+		r_largest_range = 0;
 	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);

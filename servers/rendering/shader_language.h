@@ -562,6 +562,7 @@ public:
 
 	struct ControlFlowNode : public Node {
 		FlowOperation flow_op = FLOW_OP_IF;
+		bool dont_unroll = false; // a loop written after [[dont_unroll]]
 		Vector<Node *> expressions;
 		Vector<BlockNode *> blocks;
 

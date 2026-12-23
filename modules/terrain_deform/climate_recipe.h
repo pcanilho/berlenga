@@ -2,30 +2,18 @@
 /*  climate_recipe.h                                                      */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -154,6 +142,41 @@ public:
 		emit_changed();
 	}
 	float get_sx_distance() const { return params.sx_distance; }
+	void set_precipitation_seasonality(float p_value) {
+		params.precipitation_seasonality = p_value;
+		emit_changed();
+	}
+	float get_precipitation_seasonality() const { return params.precipitation_seasonality; }
+	void set_precipitation_peak_month(float p_value) {
+		params.precipitation_peak_month = p_value;
+		emit_changed();
+	}
+	float get_precipitation_peak_month() const { return params.precipitation_peak_month; }
+	void set_melt_factor(float p_value) {
+		params.melt_factor = p_value;
+		emit_changed();
+	}
+	float get_melt_factor() const { return params.melt_factor; }
+	void set_radiation_melt_factor(float p_value) {
+		params.radiation_melt_factor = p_value;
+		emit_changed();
+	}
+	float get_radiation_melt_factor() const { return params.radiation_melt_factor; }
+	void set_soil_capacity(float p_value) {
+		params.soil_capacity = p_value;
+		emit_changed();
+	}
+	float get_soil_capacity() const { return params.soil_capacity; }
+	void set_direct_runoff(float p_value) {
+		params.direct_runoff = p_value;
+		emit_changed();
+	}
+	float get_direct_runoff() const { return params.direct_runoff; }
+	void set_groundwater_release(float p_value) {
+		params.groundwater_release = p_value;
+		emit_changed();
+	}
+	float get_groundwater_release() const { return params.groundwater_release; }
 	void set_sun_cell(float p_value) {
 		sun_cell = p_value;
 		emit_changed();

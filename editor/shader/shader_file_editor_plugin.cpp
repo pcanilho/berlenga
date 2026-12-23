@@ -280,6 +280,9 @@ ShaderFileEditor::ShaderFileEditor() {
 		"ClosestHit",
 		"Miss",
 		"Intersection",
+		"Task",
+		"Mesh",
+		"Callable",
 	};
 
 	stage_hb = memnew(HFlowContainer);

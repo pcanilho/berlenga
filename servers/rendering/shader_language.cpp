@@ -8018,6 +8018,28 @@ Error ShaderLanguage::_parse_block(BlockNode *p_block, const FunctionInfo &p_fun
 	while (true) {
 		TkPos pos = _get_tkpos();
 		Token tk = _get_token();
+		// [[dont_unroll]] before a loop: the loop stays a loop in the compiled code (SPIR-V DontUnroll, GLSL
+		// GL_EXT_control_flow_attributes) where the backend supports it. For large bodies run a few times (central
+		// differences of a costly function): unrolled, each copy is inlined again and the code outgrows the GPU's
+		// instruction cache (NVIDIA, "Improving GPU Performance by Reducing Instruction Cache Misses", 2024).
+		bool dont_unroll = false;
+		if (tk.type == TK_BRACKET_OPEN) {
+			const Token t1 = _get_token();
+			const Token t2 = _get_token();
+			const Token t3 = _get_token();
+			const Token t4 = _get_token();
+			if (t1.type != TK_BRACKET_OPEN || t2.type != TK_IDENTIFIER || String(t2.text) != "dont_unroll" || t3.type != TK_BRACKET_CLOSE || t4.type != TK_BRACKET_CLOSE) {
+				_set_error(RTR("Expected '[[dont_unroll]]' before a loop."));
+				return ERR_PARSE_ERROR;
+			}
+			pos = _get_tkpos();
+			tk = _get_token();
+			if (tk.type != TK_CF_FOR && tk.type != TK_CF_WHILE && tk.type != TK_CF_DO) {
+				_set_error(RTR("'[[dont_unroll]]' must be followed by 'for', 'while' or 'do'."));
+				return ERR_PARSE_ERROR;
+			}
+			dont_unroll = true;
+		}
 #ifdef DEBUG_ENABLED
 		Token next;
 #endif // DEBUG_ENABLED
@@ -8808,8 +8830,10 @@ Error ShaderLanguage::_parse_block(BlockNode *p_block, const FunctionInfo &p_fun
 			ControlFlowNode *cf = alloc_node<ControlFlowNode>();
 			if (is_do) {
 				cf->flow_op = FLOW_OP_DO;
+				cf->dont_unroll = dont_unroll;
 			} else {
 				cf->flow_op = FLOW_OP_WHILE;
+				cf->dont_unroll = dont_unroll;
 			}
 			Node *n = _parse_and_reduce_expression(p_block, p_function_info);
 			if (!n) {
@@ -8853,6 +8877,7 @@ Error ShaderLanguage::_parse_block(BlockNode *p_block, const FunctionInfo &p_fun
 
 			ControlFlowNode *cf = alloc_node<ControlFlowNode>();
 			cf->flow_op = FLOW_OP_FOR;
+			cf->dont_unroll = dont_unroll;
 
 			BlockNode *init_block = alloc_node<BlockNode>();
 			init_block->block_type = BlockNode::BLOCK_TYPE_FOR_INIT;

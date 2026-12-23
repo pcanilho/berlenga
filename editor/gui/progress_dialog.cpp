@@ -51,7 +51,7 @@ void BackgroundProgress::_add_task(const String &p_task, const String &p_label, 
 	t.progress = memnew(ProgressBar);
 	t.progress->set_theme_type_variation("PopupProgressBar");
 	t.progress->set_max(p_steps);
-	t.progress->set_value(p_steps);
+	t.progress->set_value(0); // empty until the first step (it opened full)
 	Control *ec = memnew(Control);
 	ec->set_h_size_flags(SIZE_EXPAND_FILL);
 	ec->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -132,6 +132,17 @@ ProgressDialog *ProgressDialog::singleton = nullptr;
 
 void ProgressDialog::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_VISIBILITY_CHANGED: {
+			Window *base_window = get_window();
+			if (base_window) {
+				base_window->set_taskbar_progress_value(0.0);
+				if (is_visible()) {
+					base_window->set_taskbar_progress_state(DisplayServerEnums::PROGRESS_STATE_NORMAL);
+				} else {
+					base_window->set_taskbar_progress_state(DisplayServerEnums::PROGRESS_STATE_NOPROGRESS);
+				}
+			}
+		} break;
 		case NOTIFICATION_THEME_CHANGED: {
 			Ref<StyleBox> style = main->get_theme_stylebox(SceneStringName(panel), SNAME("PopupMenu"));
 			main_border_size = style->get_minimum_size();
@@ -205,7 +216,7 @@ void ProgressDialog::add_task(const String &p_task, const String &p_label, int p
 	t.progress = memnew(ProgressBar);
 	t.progress->set_theme_type_variation("PopupProgressBar");
 	t.progress->set_max(p_steps);
-	t.progress->set_value(p_steps);
+	t.progress->set_value(0); // empty until the first step (it opened full)
 	vb2->add_child(t.progress);
 	t.state = memnew(Label);
 	t.state->set_clip_text(true);
@@ -241,6 +252,11 @@ bool ProgressDialog::task_step(const String &p_task, const String &p_state, int 
 		t.progress->set_value(t.progress->get_value() + 1);
 	} else {
 		t.progress->set_value(p_step);
+	}
+
+	Window *base_window = get_window();
+	if (base_window) {
+		base_window->set_taskbar_progress_value(t.progress->get_as_ratio());
 	}
 
 	t.state->set_text(p_state);

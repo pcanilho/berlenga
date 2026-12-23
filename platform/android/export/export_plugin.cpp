@@ -43,6 +43,7 @@
 #include "core/os/shared_object.h"
 #include "core/string/translation_server.h"
 #include "core/version.h"
+#include "main/splash.gen.h"
 #include "editor/editor_node.h"
 #include "editor/export/editor_export.h"
 #include "editor/export/editor_export_plugin.h"
@@ -656,7 +657,8 @@ bool EditorExportPlatformAndroid::_should_compress_asset(const String &p_path, c
 		".webp", // Same reasoning as .png
 		".cfb", // Don't let small config files slow-down startup
 		".scn", // Binary scenes are usually already compressed
-		".ctex", // Streamable textures are usually already compressed
+		".ctex", // Compressed textures are usually already compressed
+		".stex", // Streamable textures are already compressed
 		".pck", // Pack.
 		// Trailer for easier processing
 		nullptr
@@ -1115,7 +1117,10 @@ void EditorExportPlatformAndroid::_fix_themes_xml(const Ref<EditorExportPreset> 
 	Dictionary splash_theme_attributes;
 
 	Color color = p_preset->get(ANDROID_SPLASH_BACKGROUND_COLOR_OPTION);
-	if (color == Color()) {
+	if (color == Color() && !(bool)p_preset->get(DISABLE_GODOT_SPLASH_OPTION) && _get_boot_splash_spec(p_preset, nullptr, nullptr)) {
+		// Berlenga: the system splash in the boot splash colour, so the native boot splash follows it unseen.
+		splash_theme_attributes["android:windowSplashScreenBackground"] = "#" + Color(get_project_setting(p_preset, "application/boot_splash/bg_color")).to_html(false);
+	} else if (color == Color()) {
 		splash_theme_attributes["android:windowSplashScreenBackground"] = "@mipmap/icon_background";
 	} else {
 		splash_theme_attributes["android:windowSplashScreenBackground"] = "#" + color.to_html(false);
@@ -1977,7 +1982,14 @@ void EditorExportPlatformAndroid::load_icon_refs(const Ref<EditorExportPreset> &
 			splash_icon = _load_icon_or_splash_image(path, &err);
 			loaded_ok = (err == OK && splash_icon.is_valid() && !splash_icon->is_empty());
 		}
-		if (!loaded_ok) {
+		if (!loaded_ok && path.is_empty() && !(bool)p_preset->get(DISABLE_GODOT_SPLASH_OPTION) && _get_boot_splash_spec(p_preset, nullptr, nullptr)) {
+			// Berlenga: the system's launch screen shows only the boot splash colour, so the app's own splash
+			// (BootSplashView.kt, then the engine's) is the one splash the player sees.
+			print_verbose("- the boot splash draws natively: no icon on the system splash");
+			splash_icon.instantiate();
+			splash_icon->initialize_data(288, 288, false, Image::FORMAT_RGBA8);
+			splash_icon->fill(Color(0, 0, 0, 0));
+		} else if (!loaded_ok) {
 			print_verbose("- falling back to using the adaptive foreground icon");
 			splash_icon = foreground;
 		}
@@ -3230,6 +3242,44 @@ List<String> EditorExportPlatformAndroid::get_binary_extensions(const Ref<Editor
 	return list;
 }
 
+// Berlenga: what the native boot splash (BootSplashView.kt) needs to draw the engine's splash before the engine runs:
+// "<#bg>,<stretch mode>,<filter 0|1>,<default mark 0|1>" and the image the engine's boot blit draws (main.cpp,
+// setup_boot_logo). False when the splash shows no progress, which keeps upstream's start.
+bool EditorExportPlatformAndroid::_get_boot_splash_spec(const Ref<EditorExportPreset> &p_preset, String *r_spec, Vector<uint8_t> *r_png) const {
+	if (!(bool)get_project_setting(p_preset, "application/boot_splash/show_progress")) {
+		return false;
+	}
+	const bool show_image = get_project_setting(p_preset, "application/boot_splash/show_image");
+	const String splash_path = String(get_project_setting(p_preset, "application/boot_splash/image")).strip_edges();
+	Ref<Image> image;
+	if (show_image && !splash_path.is_empty()) {
+		Error err = OK;
+		image = _load_icon_or_splash_image(splash_path, &err);
+		if (err != OK || image.is_null() || image->is_empty()) {
+			image.unref();
+		}
+	}
+	const bool default_mark = show_image && image.is_null();
+	if (r_png) {
+		if (!show_image) {
+			// As the engine: a 1x1 transparent image hides the splash image.
+			image.instantiate();
+			image->initialize_data(1, 1, false, Image::FORMAT_RGBA8);
+			image->set_pixel(0, 0, Color(0, 0, 0, 0));
+		} else if (default_mark) {
+			image = memnew(Image(boot_splash_png));
+		}
+		*r_png = image->save_png_to_buffer();
+	}
+	if (r_spec) {
+		const Color bg = get_project_setting(p_preset, "application/boot_splash/bg_color");
+		const int stretch = get_project_setting(p_preset, "application/boot_splash/stretch_mode");
+		const bool filter = get_project_setting(p_preset, "application/boot_splash/use_filter");
+		*r_spec = vformat("#%s,%d,%d,%d", bg.to_html(false), stretch, filter ? 1 : 0, default_mark ? 1 : 0);
+	}
+	return true;
+}
+
 void EditorExportPlatformAndroid::get_command_line_flags(const Ref<EditorExportPreset> &p_preset, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, Vector<uint8_t> &r_command_line_flags) {
 	String cmdline = p_preset->get("command_line/extra_args");
 	Vector<String> command_line_strings = cmdline.strip_edges().split(" ");
@@ -3281,6 +3331,12 @@ void EditorExportPlatformAndroid::get_command_line_flags(const Ref<EditorExportP
 	bool disable_godot_splash = p_preset->get(DISABLE_GODOT_SPLASH_OPTION);
 	if (disable_godot_splash) {
 		command_line_strings.push_back("--disable_godot_splash");
+	} else if (_get_boot_splash_spec(p_preset, nullptr, nullptr)) {
+		// Berlenga: the app draws the engine's boot splash natively while the engine starts (BootSplashView.kt).
+		String spec;
+		_get_boot_splash_spec(p_preset, &spec, nullptr);
+		command_line_strings.push_back("--boot_splash_android");
+		command_line_strings.push_back(spec);
 	}
 
 	bool debug_opengl = p_preset->get("graphics/opengl_debug");
@@ -3853,6 +3909,10 @@ Error EditorExportPlatformAndroid::export_project_helper(const Ref<EditorExportP
 
 		print_verbose("Storing command line flags...");
 		store_file_at_path(assets_directory + "/_cl_", command_line_flags);
+		Vector<uint8_t> boot_splash_png_data;
+		if (!(bool)p_preset->get(DISABLE_GODOT_SPLASH_OPTION) && _get_boot_splash_spec(p_preset, nullptr, &boot_splash_png_data)) {
+			store_file_at_path(assets_directory + "/_bs_.png", boot_splash_png_data);
+		}
 
 #ifndef ANDROID_ENABLED
 		print_verbose("Updating JAVA_HOME environment to " + java_sdk_path);
@@ -4370,6 +4430,13 @@ Error EditorExportPlatformAndroid::export_project_helper(const Ref<EditorExportP
 			Z_DEFAULT_COMPRESSION);
 	zipWriteInFileInZip(unaligned_apk, command_line_flags.ptr(), command_line_flags.size());
 	zipCloseFileInZip(unaligned_apk);
+	Vector<uint8_t> boot_splash_png_data;
+	if (!(bool)p_preset->get(DISABLE_GODOT_SPLASH_OPTION) && _get_boot_splash_spec(p_preset, nullptr, &boot_splash_png_data)) {
+		// Berlenga: the image the native boot splash draws (BootSplashView.kt).
+		zipOpenNewFileInZip(unaligned_apk, "assets/_bs_.png", &zipfi, nullptr, 0, nullptr, 0, nullptr, 0, Z_DEFAULT_COMPRESSION);
+		zipWriteInFileInZip(unaligned_apk, boot_splash_png_data.ptr(), boot_splash_png_data.size());
+		zipCloseFileInZip(unaligned_apk);
+	}
 	zipClose(unaligned_apk, nullptr);
 	unzClose(pkg);
 

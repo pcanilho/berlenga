@@ -17,6 +17,7 @@ struct MaterialResult {
 	float clearcoat; // CLEARCOAT, 0 = no coat (or rendering/pathtracing/clearcoat off).
 	float clearcoat_roughness; // CLEARCOAT_ROUGHNESS.
 	vec3 coat_normal; // The coat's normal, world space; zero: the geometry normal (snow's glints set it).
+	vec3 specular_normal; // The base specular's own normal, world space; zero: the shading normal (snow's exact glints).
 	float transmission; // BaseMaterial3D transmission times (1 - metallic): light let straight through, tinted by albedo.
 	float ior; // With transmission: the IOR of the medium the surface bounds; 0 for a thin surface.
 	uint medium; // With ior: the medium's payload code (MEDIUM_CHANGE_FLAG, RT_MEDIUM_CODE_GEOMETRY).
@@ -29,16 +30,19 @@ struct MaterialResult {
 	vec4 hair_params; // Longitudinal roughness, azimuthal roughness, cuticle tilt (degrees), fibre offset h.
 	bool hair_cards; // Light passes through (cards); otherwise a shell folds it back out.
 	bool hair_strand; // Strand geometry (HairMesh): hair_params.w is the true fibre offset at the hit.
+	vec4 aniso; // ANISOTROPY: xyz the world tangent its lobe widens along (after ANISOTROPY_FLOW), w the amount; 0 = none.
 };
 
 void material_result_no_hair(inout MaterialResult r) {
 	r.coat_normal = vec3(0.0);
+	r.specular_normal = vec3(0.0);
 	r.hair = 0.0;
 	r.hair_sigma_a = vec3(0.0);
 	r.hair_tangent = vec3(1.0, 0.0, 0.0);
 	r.hair_params = vec4(0.3, 0.3, 2.0, 0.0);
 	r.hair_cards = false;
 	r.hair_strand = false;
+	r.aniso = vec4(1.0, 0.0, 0.0, 0.0);
 }
 
 // Sensible default for a mid-grey diffuse surface.
@@ -91,6 +95,23 @@ vec2 rt_cone_uv_dy = vec2(0.0);
 bool rt_cone_uv_grad = false;
 float rt_cone_uv_lod = RT_TEXTURE_LOD_BASE;
 float rt_cone_footprint_log2 = RT_TEXTURE_LOD_BASE;
+float rt_cone_width = 0.0; // The cone's width at the hit (m), across the ray: a pixel's footprint, as raster's.
+
+// RAY_PATH_FOOTPRINT: the area a path's sample stands for where it meets this surface, as its width (m). The ray cone
+// keeps the eye's spread over bounces (rt_texture_cone()), right for a mirror. After a diffuse scatter the sample
+// stands for far more: Muller et al.'s area spread ("Real-time Neural Radiance Caching for Path Tracing", SIGGRAPH
+// 2021, sec. 5) of one segment is d^2 / (p cos), and a cosine lobe's density p is at most 1 / pi, so the width is at
+// least d sqrt(pi); the segment's length d is taken, below that bound. Materials draw detail finer than this as its
+// mean at such hits (shader level of detail, Akenine-Moller et al., JCGT 10(1), 2021), since the light the path
+// carries back averages it anyway. Only the last segment counts, which errs toward detail at later bounces.
+float rt_path_footprint() {
+	float w = rt_cone_footprint_log2 > -1e29 ? exp2(rt_cone_footprint_log2) : 0.0;
+	uint f = payload.packed_bounces_flags;
+	if (!is_shadow_ray(f) && get_total_bounces(f) > 0u && rt_ray_is_diffuse(f)) {
+		w = max(w, RT_HIT_T);
+	}
+	return w;
+}
 
 vec4 sample_bindless_texture(uint tex_idx, vec2 uv) {
 	// The samplers are the render buffers' own (bindings 16-27), so their mipmap bias (the
@@ -221,12 +242,31 @@ MaterialUV material_uv_channel_from_world(MaterialUVChannel ch, vec2 mesh_uv,
 	vec3 object_normal = vec3(0.0);
 
 	if (ch.triplanar && ch.object_space) {
-		mat4 world_to_model = mat4(gl_WorldToObjectEXT);
+		mat4 world_to_model = mat4(RT_WORLD_TO_OBJECT);
 		object_pos = (world_to_model * vec4(world_pos, 1.0)).xyz;
 		object_normal = normalize(mat3(world_to_model) * world_normal);
 	}
 
 	return material_uv_compute(ch, mesh_uv, object_pos, object_normal, world_pos, world_normal);
+}
+
+// material_uv_channel_from_world() for a hit that is not this stage's own (an inline shadow ray's candidate):
+// its world-to-object transform is passed in, and the base level is read, as the any-hit reads it.
+MaterialUV material_uv_channel_from_world_base_lod(MaterialUVChannel ch, vec2 mesh_uv,
+		vec3 world_pos, vec3 world_normal, mat4x3 p_world_to_object) {
+	vec3 object_pos = vec3(0.0);
+	vec3 object_normal = vec3(0.0);
+
+	if (ch.triplanar && ch.object_space) {
+		mat4 world_to_model = mat4(p_world_to_object);
+		object_pos = (world_to_model * vec4(world_pos, 1.0)).xyz;
+		object_normal = normalize(mat3(world_to_model) * world_normal);
+	}
+
+	MaterialUV muv = material_uv_compute(ch, mesh_uv, object_pos, object_normal, world_pos, world_normal);
+	muv.cone_grad = false;
+	muv.cone_lod = RT_TEXTURE_LOD_BASE;
+	return muv;
 }
 
 MaterialUV material_uv_from_world(MaterialData mat, GeometryData geom, vec2 mesh_uv,
@@ -272,7 +312,7 @@ void material_uv_triplanar_tangents(MaterialUV muv, out vec3 tangent, out vec3 b
 	if (muv.object_space) {
 		// Match compute_hit_data: normalized columns keep uniformly scaled
 		// instances from skewing the frame.
-		mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
+		mat3 model_rotation = mat3(RT_OBJECT_TO_WORLD);
 		mat3 object_to_world = mat3(
 				normalize(model_rotation[0]),
 				normalize(model_rotation[1]),

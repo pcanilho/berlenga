@@ -14,6 +14,14 @@
 #define SCENE_DATA_FLAGS_USE_DEPTH_FOG (1 << 8)
 #define SCENE_DATA_FLAGS_DEBUG_VOLUMETRIC_FOG (1 << 9)
 #define SCENE_DATA_FLAGS_DEBUG_VOLUMETRIC_FOG_TRANSMITTANCE (1 << 10)
+#define SCENE_DATA_FLAGS_PEEL_FRONT (1 << 11)
+#define SCENE_DATA_FLAGS_PEEL_BEHIND (1 << 12)
+#define SCENE_DATA_FLAGS_PEEL_ACTIVE (1 << 13)
+#define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
+#define SCENE_DATA_FLAGS_BAKE_PASS (1 << 15)
+#define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
+#define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 17) // rendering/gpu_driven/motion_previous_vertex
+#define SCENE_DATA_FLAGS_RECEIVER_PLANE_BIAS (1 << 18) // rendering/lights_and_shadows/directional_shadow/receiver_plane_bias
 
 struct SceneData {
 	mat4 projection_matrix;
@@ -86,4 +94,22 @@ struct SceneData {
 	float pass_alpha_multiplier;
 	float fog_sky_affect;
 	uint frame_number; // Monotonic, unlike taa_frame_count which wraps with the jitter cycle.
+	float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
+	float fog_height_start; // m along the ray.
+
+	// SHADOW_TEXEL: a directional shadow pass's texel size in world units (m); 0 in every other pass.
+	float shadow_texel;
+	// The Mobile renderer's froxel fog lookup (docs/ideas/mobile-volumetric-fog.md); 0 in Forward+, which keeps its own.
+	float volumetric_fog_inv_length;
+	float volumetric_fog_detail_spread;
+	uint volumetric_fog_sampling;
+
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the rendered part of the screen-space buffers in UV
+	// (render size / internal size); screen UV (the view's 0..1) times it reads them. 1 without dynamic resolution.
+	float buffer_uv_scale_x;
+	float buffer_uv_scale_y;
+	// The Mobile renderer's screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md); 0 in Forward+, which keeps
+	// its own.
+	float ssao_light_affect;
+	float ssao_ao_affect;
 };

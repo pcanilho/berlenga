@@ -280,6 +280,8 @@ Limits:
 
 ## Step 3: clouds and cloud shadows (10 Nov 2026)
 
+Next steps toward crisp crests and richer cloud light: [clouds.md](clouds.md).
+
 Research for this step. The Frostbite and Nubis 2022/2023 slides were read in
 full this time; Unreal and HDRP are from their documentation as remembered.
 
@@ -425,6 +427,200 @@ Results (lavapipe, `--view=clouds`, 960x540, 100% crops in the PR):
 - Path traced, camera rays that miss show the same clouds as before (mean difference 1.5/255,
   sample noise).
 
+## Step 3c: clouds that do not repeat (10 Nov 2026)
+
+Paulo saw the clouds repeat in a grid. Cause: the shape noise is one tile, 3 km wide (64^3), read
+once, so the same clouds came back every 3 km to the horizon (`--view=cloud_map`: an 8 x 8 lattice
+over 24 km). The cover noise could not hide it (it only moves the threshold, by 0.35 at most), and
+its value-noise lattice sat on the world's axes. The weather map's cells play no part: the sky
+reads the cover noise directly, at any distance.
+
+Published fixes compared:
+- **A bigger weather map deciding where clouds are** (Nubis: a 2D map over the play area, the 3D
+  noise only shapes them). Right for authored weather, but the map is finite and the sky reaches
+  40 km; we have that already as cover noise plus storms.
+- **Domain warping** (Perlin 1985; Quilez, "Warping") the tile's lookup by a noise that never
+  repeats. Tried: the lattice still showed, and enough warp to hide it sheared the clouds.
+- **Two reads at an irrational ratio of scales** (the idea behind Quilez's "texture repetition"
+  and Wang-tile style aperiodic tiling): the sum of two tiles whose periods are 1 and 1.618 never
+  repeats. Chosen. One more 3D texture read a step.
+
+As built (`weather_clouds.cpp`, CPU and sky GLSL in step):
+- The shape is read twice: turned 36.87 degrees, and turned 73.74 degrees at 1.618x the size. The
+  sum of two even values is triangular, so its CDF (s^2/2 below 1, 1 - (2-s)^2/2 above) makes it
+  even again: cover still means share of sky (shadow share at cover 0.2/0.4/0.6/0.8/1.0: 16, 33,
+  52, 73, 95%, before 16, 31, 49, 69, 96%).
+- Shape noise 128^3 (Nubis's size) instead of 64^3: 23 m texels instead of 47, so near clouds
+  lose the blocky facets. 2 MB, made once.
+- The cover noise's octaves are turned against each other and the axes (Quilez's fbm rotation).
+- Cost: shadow bake 26 to 44 ms in the background once a second (two reads, a bigger texture);
+  the sky march reads the shape twice per step. GPU time on the PC queue.
+
+## Step 3d: clouds as slabs (11 Nov 2026)
+
+The landscape bench's wide shot showed the clouds as boxy, flat-faced slabs. Two causes, both
+reproduced in `docs/bench/weather --view=clouds_wide` (its clear weather, sun and camera):
+
+- **Columns cut flat.** The shape noise was read at half its horizontal rate in height (`y * 0.5`),
+  so a feature was about 1.5 km tall in a layer about 1.1 km deep: each cloud was one column through
+  the whole layer, cut flat by the height profile at its base and top, with vertical walls. Read at
+  `y * 0.7` now: clouds still tower (Nubis keeps a vertical stretch for cumulus) but end at their own
+  heights, with rounded tops. The CPU density reads the same. Shadow share against cover (0.2 to 1.0)
+  goes from 16/33/52/73/95% to 27/47/66/82/96% (columns now vary in height).
+- **Far noise read too coarse.** The march read the noise at the scale of its step, which at grazing
+  angles is hundreds of metres (64 steps over up to 40 km): a mip 4 or 5 levels down, a few texels
+  across, whose trilinear blend thresholded is a box. It now reads at the pixel's footprint
+  (distance times the pixel's angle, from the derivatives of the view direction), as texture
+  filtering does; the jitter and the reprojection average along the ray. No cost.
+- Tried and left out: up to 3 times the steps along long horizon paths (Hillaire 2016 scales the
+  count with the path length): less grain at the horizon, but about 20% more frame time on lavapipe.
+- Not the cause: the reprojection (with it off, the slabs show the same after 200 frames), the 12 h
+  of drift, the Sky's process mode, the frame time.
+
+## Step 3e: clouds that grow and dissolve (16 Nov 2026)
+
+Paulo's pick (11 Nov): clouds should change over time, not only slide with the wind, in raster and path
+traced frames, with an opt-out. Today the shape noise and the cover noise are fixed in the frame of the drift:
+a cloud keeps its outline for as long as one watches, and only the weather's cover changes it.
+
+### How others do it
+
+- **Horizon Zero Dawn** (Schneider, Advances 2015): everything is "animated in a given wind direction"; the
+  weather map's channels (coverage, precipitation, type) are changed by a weather simulation during play, and
+  that is where clouds form and clear. The talk closes with making clouds evolve as the next step.
+- **Nubis Evolved** (Advances 2022, Horizon Forbidden West): the abstract names fast spinning superstorms;
+  the slides could not be fetched from the cloud machine, so nothing is taken from them here.
+- **Vimont et al., Interactive Meso-scale Simulation of Skyscapes** (Eurographics 2020): a layered Eulerian
+  atmosphere (about 200 m cells) carries temperature, humidity, water and wind; water condenses and evaporates
+  by relaxing to saturation (Tetens' formula), at 0.1 per second; convection from the moist static energy
+  between layers. Clouds form and clear by themselves, at 1.3 to 6.75 s a step on 32 CPU cores: far too slow
+  for us, but its rendering idea is ours already (procedural noise for the detail over a coarse field that
+  changes), and its lifecycle is a relaxation of a coarse field, which a cheap model can copy.
+- **Harris et al., Simulation of Cloud Dynamics on Graphics Hardware** (Graphics Hardware 2003) and
+  **Dobashi et al. 2000** (cellular automaton clouds): simulated grids, bounded volumes, not a sky to the horizon.
+- **Unreal 5** (VolumetricCloud): animation is left to the user's density material. **HDRP** volumetric clouds
+  scroll the shape and the erosion noise with the wind at their own speed multipliers, and an altitude
+  distortion leans the clouds downwind with height; nothing forms or clears by itself.
+- **Real clouds**: fair-weather cumulus (humilis) mostly dissolve a few minutes after forming; larger cumulus
+  last tens of minutes. Turrets rise at about the updraft speed (1 to 5 m/s) and evaporate at the top and edges.
+  Turbulent eddies of size l turn over in a time that goes as l^(2/3) (Kolmogorov), so small detail changes
+  faster than whole clouds.
+
+### What fits the fork
+
+All of it in the one density function (`weather_clouds.cpp`), so the sky march, the shadow bake and the CPU
+readers (`get_cloud_density_at`, `get_sun_visibility_at`) agree, and the path tracer sees the same clouds through
+the sky shader. One clock, `cloud_time`, pushed by the map like the drift.
+
+1. **Lifecycle in the cover noise.** Each octave of the cover noise moves through time as a stack of
+   independent slices, blended by smoothstep from one to the next over `cloud_lifetime` (default 15 min for the
+   largest octave); each finer octave turns over faster by Kolmogorov's 2.03^(-2/3) per step down in size.
+   Clouds form, swell and clear where the cover noise rises and falls. A plain blend of two slices is flatter
+   halfway (the whole sky would pulse); the blend divides by the length of its weights instead (Heitz and
+   Neyret 2018, variance-preserving blending), so the noise keeps its spread and cover still means share of
+   sky. Cost: two value noises per octave instead of one, on a 2D field.
+2. **Shapes that churn.** The plan was turrets rising: the shape noise read with a vertical offset growing at
+   the updraft speed inside the fixed height profile. Measured, the whole sky pulsed with it (share of cloud over
+   64 km 32 to 46% over an hour, against 45 to 47% for frozen clouds moved to other places): one height slice
+   of a 128^3 tile holds noticeably more or less cloud than the next, and every cloud in the sky reads the same
+   slice. Built instead: the second of the two shape reads slides across against the first at `cloud_churn`
+   (1.5 m/s), so their sum, the clouds, reshape, while each read still averages over the tile's whole area.
+3. **Detail that boils.** The edge erosion noise rises at twice `cloud_churn` (a 32^3 tile far smaller than a
+   cloud, so no pulse), so the edges churn faster than
+   the shapes (smaller eddies turn over faster), as Nubis and HDRP scroll their erosion noise on its own.
+
+Left out for now: wind shear (tops leaning downwind, HZD and HDRP): it changes the drift, which the shadow bake
+slides by, so it needs the bake to know the height of each shadow's cloud.
+
+Off: `cloud_evolution` false keeps today's frozen shapes (the opt-out). The shadow bake already runs once a
+second and slides between bakes; a lifecycle of minutes changes little in a second, so it still matches.
+
+### As built (16 Nov)
+
+`WeatherMap3D.cloud_evolution` (off by default until the GPU cost is measured on the PC), `cloud_lifetime` (900 s), `cloud_churn` (1.5 m/s), `set_cloud_time()`;
+the map advances the clock with weather time and hands the sky `cloud_evolve` and `cloud_churn`. The CPU density,
+the shadow bake and the sky shader share the code, so path traced frames (which read the sky shader) match.
+
+Checks (`docs/bench/weather --test`, cover 0.4, variation 0.35):
+- Share of cloud at 1950 m over 64 km through an hour: 42.8 to 47.1% (frozen, the same window at eight other
+  places: 45.2 to 46.6%). The rising version gave 32 to 46%.
+- Ground whose cloud shadow changed since minute 0: 8% after 1 min, 25% after 5, 36% after 15 (fair-weather
+  cumulus mostly last a few minutes).
+- Shadow share at cover 0.2 to 1.0, the 10 m march against the bake (0.011) and the off switch (density unchanged
+  after an hour) as before.
+- `--view=clouds --cloud-time=0/120/300`: holes close and open, clouds reshape; raster and path traced frames at
+  300 s show the same clouds and shadows.
+- Cost (lavapipe, 960x540, clouds view, reprojection off, so the march runs for every half resolution pixel):
+  112 against 102 ms a frame (+10%), the cover noise's second slice per octave. With reprojection on the march
+  is a quarter of that in theory, but the default path measured the same share: 238 against 217 ms a frame
+  (+10%, reprojection on, 120 frames). So it ships off until the PC's GPU number is in. GPU time on the PC queue. The shadow bake: 48 ms (52 before, noise).
+- `--cloud-time=S` and `--frozen` on the weather bench.
+
+## Step 3f: clouds of many sizes (19 Nov 2026)
+
+At low cover the shape noise (one Worley-Perlin field at one scale) cut cumulus of one size at an even spacing,
+which read as rows of equal puffs toward the horizon. Real fair-weather cumulus are not like that: their sizes
+follow a steep falling distribution, many small clouds and a few large ones (Plank 1969, J. Appl. Meteor. 8,
+46-67; later power-law fits by Benner and Curry 1998), and they cluster. Nubis gets the same effect from its
+hand-painted weather map; we have no painter, so the shape field does it.
+
+As built: a second read of the same 3D shape texture, 2.6 times larger (1/0.382), on a rotated lattice so its
+cells never line up with the first, is blended in by a slow value-noise mask. The blend of two near-uniform
+noises uses the trapezoid CDF of their sum, so the mixed field keeps the first's distribution and the cover
+threshold keeps meaning the same share of sky. The CPU density (shadow bake, path tracer sky) runs the same code.
+`WeatherMap3D.cloud_size_mix` (1, on; 0 gives the old single size).
+
+Checks (`docs/bench/sky --sky --time=13 --pitch=8 --fov=70`, cover 0.15, type 0.3): big and small clouds with
+uneven gaps; sky share of cloud 0.256 at mix 0 and 0.241 at mix 1. Cost: one more texture read per march step.
+
+## Season state (11 Nov)
+
+One state of the year for every system that follows it: trees (budburst, colour, leaf fall), ground plants
+(browning), snow and water. `WeatherMap3D.get_season()`; trees and plants keep their own per-species thresholds.
+
+- **Date**: the SkyClock's (`sky_clock`), or `season_day`. No second calendar.
+- **Climatology, not only running sums.** The game and the benches never run a whole year, so a state made only
+  from accumulators would start empty on any date. The sums run day by day over a climatological year: a harmonic
+  through the `ClimateRecipe`'s January and July means and lapse rates (as TerrainGenerator3D's water balance),
+  shifted by `season_anomaly`, the live air's departure from the climate averaged over about a month of weather
+  time. Jumping to a date gives its state at once; a cold spell still delays spring.
+- **Keys**: `photoperiod_h` (Forsythe et al. 1995, CBM model); `forcing`, degree days above 5 C since 1 January,
+  and `chilling`, days of 0 to 5 C since 1 November (Cannell and Smith 1983); `senescence`, from the first day
+  after midsummer under 13.2 h, `sum max(0, 20 - T) (P / 13.2)^2` (Delpierre et al. 2009); `snow_depth`,
+  `snow_cover`, `snow_line_m` from a degree-day snowpack (Hock 2003) since 1 August, snow share by a normal spread
+  of daily means about the rain/snow threshold (Jennings et al. 2018); `soil_frost`, freezing degree days under
+  less than about 20 cm of snow, thawed back by warm days (the frost index of Nelson and Outcalt 1987, simplest
+  form); `soil_moisture`, a daily Thornthwaite and Mather (1957) bucket with Thornthwaite (1948) evaporation,
+  spun up a year.
+- Site values at `ground_height`; `get_season_at_height()` for another height. Ground snow at a place stays
+  SnowCover3D's.
+
+## Freezing rain and glaze (22 Nov 2026)
+
+Trees built the provider (f0ae0c62a3: `warm_nose_temperature`, its melt curve after Stewart and King 1987, Jones's
+1998 accretion, a 0.3 mm/h per K thaw after Hock 2003, the rain map's alpha, BaseMaterial3D `glaze`). Weather's
+review added:
+
+- **One split for every reader.** `liquid_share(T, RH, height above ground, nose, base)` is the phase; the contract's
+  `rain_share_at` (it still read the plain Jennings split, so cloth and hair saw snow), the snowpack's cells (through
+  the snapshot's `liquid_share_at`; they took snow and the twigs glaze from the same fall), its
+  `get_snowfall_rate_at`, SnowFall3D's melted share (the sleet look) and the canopy (less the freezing share) all read
+  it now.
+- **Ice pellets: Bourgouin's (2000) energy method**, as NCEP runs it (`CALWXT_BOURG`). A layer's area is
+  g dz ln(T / 273.15) J/kg. Drops stay liquid where the cold layer's area is under 46 + 0.66 PA, freeze to pellets
+  over 66 + 0.66 PA, the expected share between (NCEP draws at random). PA from the nose's peak, linear over a 1 km
+  layer; NA from 0 C at `warm_nose_base` (m above the map's ground, default 1000) down to the point's air. Ground at
+  or above the base is in the warm air: rain, no glaze. -3 C under a 1 km base glazes; -10 C under 1.5 km pellets.
+- The glaze runs in its own pass, so it accretes and thaws with `canopy_water_enabled` off too.
+- `ice_storm_glaze` (mm): every cell holds at least that much, for tests and set pieces.
+- Checks: links bench `--test`, six `glaze:` checks.
+- The GPU's rain share (the raindrop rings: raster `weather_rainfall_at`, the path tracer's ground rings) reads the
+  same split: `rain_liquid_share_nose()` in raytracing_rain_inc.glsl, fed by the global `weather_warm_nose` (peak C,
+  base m) and under PT by rt_params 85 and 86. Rain bench: `--view=pond --temp=-3 --warm-nose=4` keeps the rings
+  that `--temp=-3` alone (snow) stops.
+- Follow-ups: the thaw could shed faster in wind (observed shedding is sudden); a ground glaze (black ice) from the
+  film freezing.
+
 ## Sources
 
 - Schneider, The Real-time Volumetric Cloudscapes of Horizon Zero Dawn,
@@ -438,6 +634,10 @@ Results (lavapipe, `--view=clouds`, 960x540, 100% crops in the PR):
   https://advances.realtimerendering.com/s2021/
 - Naughty Dog, The Technical Art of The Last of Us Part II, SIGGRAPH Advances
   2020: https://advances.realtimerendering.com/s2020/
+- Bourgouin, A method to determine precipitation types, Weather and Forecasting 15, 2000; NCEP's
+  implementation: https://www.nco.ncep.noaa.gov/pmb/codes/nwprod/sref.v7.1.8/sorc/sref_post.fd/CALWXT_BOURG.f
+- Jones, A simple model for freezing rain ice loads, Atmospheric Research 46, 1998; CRREL's summary:
+  https://coldregionsresearch.tpub.com/IceStorm98/IceStorm980016.htm
 - Studio Gobo, Sparkly but not too Sparkly, SIGGRAPH Advances 2015:
   https://advances.realtimerendering.com/s2015/
 - Ubisoft, Simulating Tropical Weather in Far Cry 6 (article), and Weick and
@@ -607,3 +807,190 @@ to the fog both renderers already read.
   that is more. Beyond it, only the uniform part hazes the distance. An analytic height-fog integral
   in `fog_inc.glsl` (Unreal's) would carry the layer to any distance. It is the next step if a
   far-off ground blizzard is needed.
+- **Local layers follow the terrain (30 Nov).** A local layer (radius > 0) set at one base height stood
+  as a bank as deep as the ground's fall downhill of its centre. The map now samples WorldGround's
+  height on a 64 x 64 grid over the circle and draws the layer with a fog shader over the ground under
+  each point. In a wind it is streaked along the wind (8 m by 2 m noise, lognormal, mean kept) and
+  drifts with the 2 m wind: turbulence over a canopy sweeps suspended drops into streaks (Raupach,
+  Finnigan and Brunet 1996), as blown sand and snow form streamers (Baas and Sherman 2005).
+- **Rain splash spray (30 Nov).** A downpour leaves white spray over the ground and tall grass,
+  thicker in a wind. Splashes throw secondary drops from tens of micrometres to millimetres (Stow and
+  Stainer 1977; Yarin 2006); the fine ones (about 50 um, settling at 0.3 m/s) stay up. RainFall3D
+  pushes them as a layer: sigma = 1.5 eta R / (v_s r) with eta = 5% of the rain's mass (an estimate),
+  0.014 per m at 10 mm/h; an assumed doubling by 10 m/s of wind; height 0.3 m plus 0.05 m per m/s
+  (eddy diffusivity k u* z over the settling speed). Radiation fog (VegetationMist3D) still mixes out
+  above about 4 m/s, as it should.
+
+## Godrays (12 Nov 2026)
+
+Paulo picked all three stages ("All, plus traced PT haze").
+
+Shafts of light (crepuscular rays) are sunlight scattered towards the eye by particles in the air,
+seen where shadowed and lit air sit side by side along the view. They need two things: something in the
+air (aerosol haze, mist, precipitation), and a shadow that reaches into that air (clouds, ridges, trees).
+Clear air alone (Rayleigh only, about 0.012 /km) scatters too little over a scene to show them.
+
+What other engines do:
+- **Unreal 5**: Volumetric Fog (froxels, Wronski 2014 / Hillaire 2015) takes the sun's shadow maps, its
+  light function and the volumetric clouds' shadow map; the Sky Atmosphere takes the cloud shadow into
+  its aerial perspective for shafts at kilometre scale.
+- **HDRP**: volumetric fog lit through the sun's cookie, which is where the volumetric clouds put their
+  shadow.
+- **Frostbite** (Hillaire 2015, "Physically based and unified volumetric rendering"): froxel fog with
+  participating media from the weather, lit by shadow maps and light projections.
+- Screen-space radial blur (Mitchell, GPU Gems 3 ch. 13) is cheap but is not lighting: rejected.
+
+Stages:
+1. **Froxel fog through the cloud shadow, and weather haze.** The fork's cloud shadow is a projector on
+   the sun (DirectionalLight3D). The volumetric fog now samples it per froxel (binding 22, the sRGB decal
+   atlas), as surfaces do. WeatherMap3D `aerosol_haze` adds background aerosol: extinction from
+   Koschmieder (3.912 / visibility), grown with relative humidity as (1 - RH)^-0.35 (Hänel 1976), albedo
+   0.9, thinning over `haze_height` (1.2 km), through the existing haze layers (a FogVolume the froxels
+   light). Path tracing reads the same froxels on camera segments.
+   Found on the way: Godot's froxel fog stores each froxel's density as fixed point at 1/1024 per metre
+   and its scattering in 11 bits (1/2047), and skips any volume thinner than 0.001 /m, so haze below
+   about 4 km visibility vanished entirely (a 5e-4 /m layer changed no pixel). The density sum is now at
+   1/65536 (still 32768 /m of headroom in the int), the skip is gone, and both writes use stochastic
+   rounding (a PCG hash per froxel and frame) that the temporal reprojection averages, so the sums are
+   unbiased however thin the fog.
+2. **Shafts across the sky**: the cloud shadow in the atmosphere's aerial perspective (Hillaire 2020 LUT,
+   Unreal's "cloud shadow on atmosphere"), for rays beyond the froxel range.
+3. **Traced haze under path tracing**: a real medium with equiangular sampling of the sun's segment
+   (Kulla and Fajardo 2012), its shadow rays reading the cloud projector.
+
+Stage 2 built (17 Nov 2026). The sky's march (atmosphere.cpp, `atmo_scatter`) now runs in two stretches:
+under the cloud tops, `atmo_cloud_shadow_steps` (24; 12 for the air in front of a cloud, none for the
+radiance map) steps, each reading the sun's transmittance through the deck: three steps of the base cloud
+shape (`wc_extinction` without the detail erosion, as the shadow bake) along the sun's ray, read at the
+step's scale. The beam takes exp(-tau); the multiply scattered light takes the deck's diffuse transmission
+1 / (1 + 3/4 (1 - g) tau) (two-stream, as the clouds' own diffuse term), so air under overcast is not lit as
+if clear. Past 20 to 60 km the steps are kilometres apart and single shadows would band at the horizon, so
+the shadow turns to its mean over the cover there (1 - 0.9 cover for the beam). The ground past the scene
+takes the shadow too.
+Found on the way: the sky's air had only Hillaire's clear-air Mie (visibility about 200 km) while the froxels
+drew the weather's aerosol (`haze_visibility`, 40 km dry, more with humidity) out to 1.5 km, so the haze, and
+any shaft in it, stopped where the froxels end. WeatherMap3D now hands the sky its aerosol
+(`WeatherSkyMaterial.set_aerosol`: extinction, albedo 0.9, scale height, and the froxels' reach as where it
+starts, so the two never overlap): scattering with g 0.6 as the froxels do, the sun's light through it by
+the air mass of a thin exponential layer (1 / sqrt(mu^2 + 2H / (pi R))), and the sun's disc and the stars
+dimmed by it. It is left out of the transmittance and multiple scattering tables (baked once for all skies).
+Bench: `docs/bench/weather --view=shafts` (`--no-sky-shadow` for the air without it); `docs/bench/sky
+--aerosol=km --look-sun --params=name:value,...`.
+Fix (17 Nov, docs declined the first pair: no shafts visible). The shader read the cloud shape at the
+march's step length (a kilometre), where the noise's mips are a uniform grey, so the shadow was a uniform
+dimming. Now WeatherMap3D bakes a second cloud shadow for the sky (Unreal's cloud shadow map on the
+atmosphere; Hillaire 2016): 40 km square in the sun's plane, 256 texels (160 m), 16 steps through the deck
+per texel on the worker threads every two shadow intervals, the beam exp(-tau) in red and the diffuse in
+green, sliding with the drift between bakes. One read per step, so 48 steps under the deck (most within
+60 km). Without a map (no WeatherMap3D) the shader still marches the clouds itself, coarser.
+Where they read (weather bench `--view=shafts --sun-up=D`): looking toward a sun 20 to 35 degrees up behind
+broken cumulus (cover about 0.45) with the aerosol haze on; strongest with gaps near the sun. Under 12
+degrees the deck is too thick along the sun's path and the air under it is mostly in shadow.
+Round 3 (17 Nov, docs: shafts too weak). The froxels lit the haze under a cloud with the projector's value,
+which is the cloud's diffuse transmission (1 / (1 + 3/4 (1 - g) tau), about 0.3 under a thick cumulus) as if
+it were the sun's beam, with the forward phase peak: the air in the cloud's shadow stayed a third as bright as
+the lit air. The cloud map now carries alpha 254 as a mark, and the froxels take the beam exp(-tau) back out
+of it for the phase-weighted sun term, the rest scattered evenly (1 / 4 pi). Surfaces are unchanged.
+Spec for shots (weather bench `--view=shafts --sun-up=22 --cover=0.35 --haze-km=25 --sun-yaw=-5`): camera
+low, looking about 13 degrees up toward a sun 20 to 25 degrees up and within about 5 degrees of the view's
+centre, behind the edge of broken cumulus (cover 0.3 to 0.35); `haze_visibility` 25 km. Thicker cover or a
+sun under 15 degrees hides the sun behind the deck; thinner haze (40 km) keeps the shafts faint.
+
+
+Stage 3 built (17 Nov 2026): traced haze under path tracing. Under PT the camera rays only read the froxels,
+whose cells are tens of metres deep at a kilometre and are smeared over frames, so the shafts came out as a
+soft veil, and bounce rays (reflections, the light under trees) saw no haze at all. Now, under PT, WeatherMap3D
+hides the aerosol's FogVolume and hands the path tracer the medium instead: extinction at the base, albedo
+0.9, scale height and base height (`weather_haze_medium`, rt_params 80 to 84). Other haze layers (rain, blowing
+snow) stay in the froxels. This is a real medium, as Unreal's path tracer does with height fog
+(`r.PathTracing.HeightFog`) and as PBRT and Mitsuba treat a homogeneous or exponential medium:
+- **Distances drawn exactly.** Optical depth along a ray in an exponential atmosphere has a closed form,
+  a (1 - exp(-k t)) / k with k = d.y / H, which inverts in closed form, so free flights need no delta or
+  ratio tracking (Novák et al. 2018, "Monte Carlo methods for volumetric light transport simulation", for
+  the estimators).
+- **The sun on every segment.** Each segment, to the surface or out to the froxels' reach for a ray that
+  reaches the sky, takes one next-event estimate. It is drawn at a distance in proportion to sigma T over the
+  segment and weighted by 1 - T. The sun comes through its traced shadow ray and through the clouds' direct
+  beam: exp(-tau) recovered from the cloud map, as the froxels do since round 3. The phase is Henyey-Greenstein
+  with g 0.6. The path's own collision is drawn independently and only decides whether it scatters there and
+  goes on along the phase function. That carries the sky's, the clouds' and the ground's light on the haze
+  (multiple scattering), so the clouds' diffuse is not added again as a term. Lighting only the collisions was
+  far noisier for the same mean (thin haze scatters 20% of rays over 1.5 km).
+- **Equiangular sampling** (Kulla and Fajardo 2012) is for point lights. The sun is directional, so distance
+  sampling in proportion to the transmittance is the right one for it. Lamps are lit through the same
+  next-event estimate (one light picked from the grid). Equiangular sampling for lamp beams is left for when a
+  night street needs it.
+- Checked on the shafts spec (960x540, 128 spp, lavapipe): crepuscular rays fan out from the gap with the
+  shadow wedges between them, where the froxel version showed a uniform veil. The 100% crop of the near posts
+  keeps every edge (traced, froxel PT and raster side by side). Cost: about 1.7 times the froxel PT frame in
+  the cloud (one more shadow ray per segment). GPU cost on the PC list.
+- `WeatherMap3D.traced_haze` (on); weather bench `--froxel-haze` for the froxel layer under PT.
+## Raster haze against the traced haze (29 Nov)
+
+The snow trench bench showed the raster sky 6% darker than path traced. Not exposure: the plain sky scenes match to a
+tenth of a level, and with the traced haze off the PT sky drops to the raster's. Two raster faults in the haze:
+
+- **The froxel haze thinned with distance.** FogMaterial's edge fade is `pow(clamp(-2 SDF / smallest side), fade)`, a
+  ramp across the whole half-box. The map-wide layer's box follows the camera, so its air thinned toward the froxels'
+  1.5 km reach. A sun-only probe (black sky, linear tonemap) gave raster 25.7, PT 30.1, and the single-scatter integral
+  of the contract's medium 29.8 (sRGB). Map-wide boxes now reach four times the froxels' reach with a 1% fade: 28.6 to 29.9.
+- **Its ambient light was the zenith alone.** For an isotropic share the in-scatter is the mean radiance over the whole
+  sphere (Hillaire 2015, Frostbite; Unreal's sky light feeds volumetric fog its lower hemisphere too). Over snow the
+  lower half is sunlit ground, far brighter than the sky. `Environment.volumetric_fog_ground_ambient` averages the
+  radiance map's nadir in (the weather sky draws the near ground there with WorldGround's albedo, as the PT sees it).
+
+Result, sky PT/raster 1.068 to 1.005, horizon 1.095 to 1.026. The surfaces' remaining 4 to 10% (shade on the trench
+floor) is snow lit by snow: the PT with one bounce matches raster there, and raster has no GI for it.
+
+## Spin-up cost (issue 431, 4 Dec)
+
+The landscape bench's 12 h spin-up is 720 steps of 60 s. Main-thread profile (cloud, gdb samples): sea-spray source
+reads 34% (`_spray_sources` asks WorldWater for every cell; each PhysXRiver3D answers through `_locate` and
+`Curve3D::get_closest_offset`, 21 rivers), valley fog's basin search and the foehn's upwind march about a third,
+waiting on the parallel cell rows the rest.
+
+Exact fixes (same arithmetic, so the same state):
+- Foehn: the march to the crest reads only the terrain and the wind's direction; its crest, distance and foot per cell
+  are kept while `cell_height`, the direction, the step count and the cell size are unchanged, and found in parallel
+  rows when they change.
+- Valley fog: when no floor is saturated the basin search is skipped (every target 0); otherwise it runs in parallel
+  rows (each cell reads only the saturated tops).
+- `BERLENGA_WEATHER_REFERENCE=1` in the environment runs the old serial, uncached paths, for checking.
+
+Measured (cloud, valley layout, `--weather=clear --snow=none`, same binary): WeatherMap3D spin-up 20.3 s with the
+reference paths, 14.1 s with the fixes (-31%). The bench's "weather spin-up state hash" (10890 values round the camera)
+is identical in both runs.
+
+Next:
+1. Spray: the river reads cannot be skipped without changing the result (river cells are water, not land, for the
+   transport). Ask the water owner for a cheaper exact `_locate` (a plan bound only holds if a point far along the
+   tangent is rejected, which changes results in degenerate cases), or a water generation counter so the scan can
+   reuse rows while no provider changed.
+2. If still large: cache the spun-up state in the world cache keyed by the map's inputs (needs a full state
+   serialisation and a check that a restored state advances exactly as the original).
+
+Spray scan, river answers memoised (6 Dec). A gdb profile of the warm spin-up (cloud, valley, `--weather=clear
+--snow=none`) put 61% of the main thread in `_spray_sources`, almost all of it in `PhysXRiver3D::_locate` (the closest
+point on each of 21 river curves) for points the scan had asked before: every cell is read again about 45 times in
+12 h. `_locate` now keeps its answer per exact query point (memoisation, Michie 1968, "Memo functions and machine
+learning", Nature 218), in 16 shards with a mutex each, and drops them when anything the search reads changes: a
+rebuild of the sections (before and after), the curve (its change signal, ahead of the rebuild), `bank_margin` or
+the global transform. A hit is the stored result of the same arithmetic, so answers are unchanged to the bit; in
+double builds only points a float holds exactly use it. Measured, same binary otherwise: WeatherMap3D spin-up 13.6 s
+to 9.6 s warm (17.0 s to 9.9 s cold), whole spin-up 15.3 s to 11.1 s, state hash unchanged (fab48d91...).
+
+Spray scan, river reads on workers (7 Dec). The memo leaves each first read of a cell, and the rows refreshed
+every step, on the main thread. `WorldWater::heights_at` now answers a batch of points: producers that say their
+height reads may run on several threads (`contract_water_parallel_height_reads`, so far PhysXRiver3D, which bakes
+its curve and settles its transform there first) are read on the WorkerThreadPool while the main thread waits; the
+rest (the sea's readback, ground patches' buried-water cache, caves, data maps, live water, falls) stay serial.
+`_top_at`'s rule is a minimum (nearest surface above) and a maximum (nearest below), which do not depend on the
+order producers are read in, so the heights are height_at's to the bit. Ground heights and the breaking reads stay
+on the main thread (GroundSurface3D and the sea keep unguarded caches). Cloud valley bench, 4 cores: WeatherMap3D
+spin-up 9.3 s to 6.6 s, state hash unchanged (fab48d91...).
+
+Cloud noise volumes in the world cache (6 Dec). The shape (128^3) and detail (128^3 RGBA) noise of the cloud sky take
+no inputs but were made on every launch, most of it the serial rank sort that equalises each channel: 1.0 s and
+3.6 s on the cloud's 4 cores. They now go in the world cache as the floats made (stages `cloud_shape_noise`,
+`cloud_detail_noise`; the key holds the executable's stamp, so a build that changes the noise makes it again):
+18 ms and 76 ms warm, state hash unchanged. Without the terrain module (no world cache) they are made as before.

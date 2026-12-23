@@ -1,0 +1,1779 @@
+/**************************************************************************/
+/*  plant_impostor.cpp                                                    */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+
+// Octahedral impostors (Brucks, "Octahedral Impostors", 2018; docs/ideas/vegetation-lod-streaming.md):
+// a plant baked from a grid of directions over the upper hemisphere into an atlas, drawn far away
+// as one quad that blends the three nearest views. Raster only: VegetationField3D gives the path
+// tracer the real mesh, which keeps depth and shadows.
+
+#include "plant_generator.h"
+#include "plant_species.h"
+#include "grass_field_3d.h"
+
+#include "modules/weather/weather_map_3d.h"
+
+#include "core/object/worker_thread_pool.h"
+#include "core/os/mutex.h"
+#include "servers/rendering/rendering_server.h"
+
+namespace {
+
+// Hemi-octahedral map (Brucks): a direction with y >= 0 to [-1, 1]^2 and back.
+Vector2 hemi_encode(Vector3 p_d) {
+	p_d.y = MAX(p_d.y, 0.0f);
+	const float s = Math::abs(p_d.x) + p_d.y + Math::abs(p_d.z);
+	const Vector2 p(p_d.x / s, p_d.z / s);
+	return Vector2(p.x + p.y, p.x - p.y);
+}
+
+Vector3 hemi_decode(const Vector2 &p_g) {
+	const Vector2 p((p_g.x + p_g.y) * 0.5f, (p_g.x - p_g.y) * 0.5f);
+	return Vector3(p.x, 1.0f - Math::abs(p.x) - Math::abs(p.y), p.y).normalized();
+}
+
+// The frame's right and up axes; the shader builds the same ones.
+void frame_basis(const Vector3 &p_d, Vector3 &r_right, Vector3 &r_up) {
+	r_right = Math::abs(p_d.y) > 0.999f ? Vector3(1, 0, 0) : Vector3(0, 1, 0).cross(p_d).normalized();
+	r_up = p_d.cross(r_right);
+}
+
+// Full octahedral normal encoding to [0, 1]^2 (Cigolle et al., "A Survey of Efficient
+// Representations for Independent Unit Vectors", JCGT 2014).
+Vector2 oct_encode(const Vector3 &p_n) {
+	const float s = Math::abs(p_n.x) + Math::abs(p_n.y) + Math::abs(p_n.z);
+	Vector2 p(p_n.x / s, p_n.y / s);
+	if (p_n.z < 0.0f) {
+		p = Vector2((1.0f - Math::abs(p.y)) * (p.x >= 0.0f ? 1.0f : -1.0f), (1.0f - Math::abs(p.x)) * (p.y >= 0.0f ? 1.0f : -1.0f));
+	}
+	return p * 0.5f + Vector2(0.5f, 0.5f);
+}
+
+Vector3 oct_decode(const Vector2 &p_e) {
+	const Vector2 e = p_e * 2.0f - Vector2(1, 1);
+	Vector3 n(e.x, e.y, 1.0f - Math::abs(e.x) - Math::abs(e.y));
+	const float t = MAX(-n.z, 0.0f);
+	n.x += n.x >= 0.0f ? -t : t;
+	n.y += n.y >= 0.0f ? -t : t;
+	return n.normalized();
+}
+
+float srgb_to_linear(float p_c) {
+	return p_c <= 0.04045f ? p_c / 12.92f : Math::pow((p_c + 0.055f) / 1.055f, 2.4f);
+}
+
+float linear_to_srgb(float p_c) {
+	p_c = CLAMP(p_c, 0.0f, 1.0f);
+	return p_c <= 0.0031308f ? p_c * 12.92f : 1.055f * Math::pow(p_c, 1.0f / 2.4f) - 0.055f;
+}
+
+Vector3 to_linear(const Color &p_c) {
+	return Vector3(srgb_to_linear(p_c.r), srgb_to_linear(p_c.g), srgb_to_linear(p_c.b));
+}
+
+// A uniform as the material draws it: its own value, else its shader's default (get_shader_parameter() is nil for a
+// uniform the material never set, though the shader draws it at its declared default).
+Variant param_value(const Ref<ShaderMaterial> &p_mat, const StringName &p_name) {
+	if (p_mat.is_null()) {
+		return Variant();
+	}
+	const Variant v = p_mat->get_shader_parameter(p_name);
+	if (v.get_type() != Variant::NIL || p_mat->get_shader().is_null()) {
+		return v;
+	}
+	return RS::get_singleton()->shader_get_parameter_default(p_mat->get_shader()->get_rid(), p_name);
+}
+
+float param_float(const Ref<ShaderMaterial> &p_mat, const StringName &p_name, float p_default) {
+	const Variant v = param_value(p_mat, p_name);
+	return v.get_type() == Variant::FLOAT || v.get_type() == Variant::INT ? float(v) : p_default;
+}
+
+Color param_color(const Ref<ShaderMaterial> &p_mat, const StringName &p_name, const Color &p_default) {
+	const Variant v = param_value(p_mat, p_name);
+	if (v.get_type() == Variant::COLOR) {
+		return v;
+	}
+	if (v.get_type() == Variant::VECTOR3) {
+		const Vector3 c = v;
+		return Color(c.x, c.y, c.z);
+	}
+	return p_default;
+}
+
+// Whether the material's shader declares a uniform (set on the material or left at its default).
+bool shader_declares(const Ref<ShaderMaterial> &p_mat, const String &p_name) {
+	if (p_mat.is_null() || p_mat->get_shader().is_null()) {
+		return false;
+	}
+	List<PropertyInfo> uniforms;
+	p_mat->get_shader()->get_shader_uniform_list(&uniforms);
+	for (const PropertyInfo &pi : uniforms) {
+		if (pi.name == p_name) {
+			return true;
+		}
+	}
+	return false;
+}
+
+Ref<Image> param_image(const Ref<ShaderMaterial> &p_mat, const StringName &p_name) {
+	if (p_mat.is_null()) {
+		return Ref<Image>();
+	}
+	Ref<Texture2D> tex = p_mat->get_shader_parameter(p_name);
+	if (tex.is_null()) {
+		return Ref<Image>();
+	}
+	Ref<Image> img = tex->get_image();
+	if (img.is_null() || img->is_empty()) {
+		return Ref<Image>();
+	}
+	img = img->duplicate();
+	if (img->is_compressed()) {
+		img->decompress();
+	}
+	img->clear_mipmaps();
+	img->convert(Image::FORMAT_RGBA8);
+	return img;
+}
+
+Color sample_bilinear(const Ref<Image> &p_img, Vector2 p_uv) {
+	const int w = p_img->get_width();
+	const int h = p_img->get_height();
+	const float x = (p_uv.x - Math::floor(p_uv.x)) * w - 0.5f;
+	const float y = (p_uv.y - Math::floor(p_uv.y)) * h - 0.5f;
+	const int x0 = int(Math::floor(x));
+	const int y0 = int(Math::floor(y));
+	const float fx = x - x0;
+	const float fy = y - y0;
+	auto px = [&](int p_x, int p_y) {
+		return p_img->get_pixel(CLAMP(p_x, 0, w - 1), CLAMP(p_y, 0, h - 1));
+	};
+	return px(x0, y0).lerp(px(x0 + 1, y0), fx).lerp(px(x0, y0 + 1).lerp(px(x0 + 1, y0 + 1), fx), fy);
+}
+
+// CUSTOM0's first channel per vertex, whatever its format (empty when the surface has none).
+PackedFloat32Array custom0_red(const Ref<Mesh> &p_mesh, int p_surface, const Array &p_arrays) {
+	PackedFloat32Array out;
+	const Ref<ArrayMesh> am = p_mesh;
+	if (am.is_null() || !(am->surface_get_format(p_surface) & Mesh::ARRAY_FORMAT_CUSTOM0)) {
+		return out;
+	}
+	const int fmt = int((am->surface_get_format(p_surface) >> Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) & Mesh::ARRAY_FORMAT_CUSTOM_MASK);
+	const int n = PackedVector3Array(p_arrays[Mesh::ARRAY_VERTEX]).size();
+	const Variant c = p_arrays[Mesh::ARRAY_CUSTOM0];
+	if (c.get_type() == Variant::PACKED_FLOAT32_ARRAY) {
+		const PackedFloat32Array f = c;
+		const int stride = fmt == Mesh::ARRAY_CUSTOM_R_FLOAT ? 1 : (fmt == Mesh::ARRAY_CUSTOM_RG_FLOAT ? 2 : (fmt == Mesh::ARRAY_CUSTOM_RGB_FLOAT ? 3 : 4));
+		if (f.size() >= n * stride) {
+			out.resize(n);
+			for (int k = 0; k < n; k++) {
+				out.write[k] = f[k * stride];
+			}
+		}
+	} else if (c.get_type() == Variant::PACKED_BYTE_ARRAY) {
+		const PackedByteArray b = c;
+		if (fmt == Mesh::ARRAY_CUSTOM_RGBA8_UNORM && b.size() >= n * 4) {
+			out.resize(n);
+			for (int k = 0; k < n; k++) {
+				out.write[k] = b[k * 4] / 255.0f;
+			}
+		} else if (fmt == Mesh::ARRAY_CUSTOM_RGBA8_SNORM && b.size() >= n * 4) {
+			out.resize(n);
+			for (int k = 0; k < n; k++) {
+				out.write[k] = MAX(int8_t(b[k * 4]) / 127.0f, -1.0f);
+			}
+		} else if ((fmt == Mesh::ARRAY_CUSTOM_RG_HALF || fmt == Mesh::ARRAY_CUSTOM_RGBA_HALF) && b.size() >= n * (fmt == Mesh::ARRAY_CUSTOM_RG_HALF ? 4 : 8)) {
+			const int stride = fmt == Mesh::ARRAY_CUSTOM_RG_HALF ? 4 : 8;
+			out.resize(n);
+			for (int k = 0; k < n; k++) {
+				out.write[k] = Math::half_to_float(uint16_t(b[k * stride]) | (uint16_t(b[k * stride + 1]) << 8));
+			}
+		}
+	}
+	return out;
+}
+
+struct BakeSurface {
+	PackedVector3Array verts;
+	PackedVector3Array normals;
+	PackedColorArray colors;
+	PackedVector2Array uvs;
+	PackedInt32Array indices;
+	PackedFloat32Array occlusion; // Per vertex: the share of sky the crown hides there (TreeGenerator's crown occlusion), or empty.
+	Vector3 base; // Linear.
+	Vector3 back; // Linear back light colour, when there is no back light texture.
+	Vector3 dead; // Linear.
+	Ref<Image> albedo;
+	Ref<Image> backlight;
+	// An alpha-scissor cut-out (BaseMaterial3D's, or a shader converted from one): samples whose albedo alpha is
+	// under it are not leaf. -1: no cut (the plant shader's cards are their outline).
+	float cut = -1.0f;
+	bool hashed = false; // alpha hash: the cut is a per-sample dither (so coverage is the alpha on average)
+	float base_alpha = 1.0f;
+	bool wear = true; // the plant shader's wear in vertex alpha (yellow, then brown); not BaseMaterial3D's
+	Vector2 uv_scale = Vector2(1, 1);
+	Vector2 uv_offset;
+	float underside = 0.0f; // The tree leaf shader's leaf_underside: a leaf's back is paler (the BACK of the card).
+	float tint = 0.0f; // The tree leaf shader's crown_tint_variation: how much of each tree's hashed crown tone this surface takes.
+};
+
+// One shaded point of the plant, as the plant shader colours it (no lighting).
+struct BakeSample {
+	Vector3 albedo; // Linear.
+	Vector3 normal; // Object space, towards the viewer.
+	float back = 0.0f; // Back light over albedo luminance.
+	float visibility = 1.0f; // Sky visibility (1 - crown occlusion): the material's AO.
+	float tint = 0.0f; // The share of the per-tree crown tone (BakeSurface::tint).
+	float depth = -1e30f; // Towards the viewer, from the centre.
+};
+
+// False where the surface is cut out (no leaf there).
+bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, int p_i2, const Vector3 &p_view, float p_dither, BakeSample &r_out) {
+	Color col(1, 1, 1, 1);
+	if (p_s.colors.size()) {
+		col = p_s.colors[p_i0] * p_bary.x + p_s.colors[p_i1] * p_bary.y + p_s.colors[p_i2] * p_bary.z;
+	}
+	Vector3 albedo = p_s.base * Vector3(col.r, col.g, col.b);
+	Vector3 back = p_s.back;
+	float alpha = p_s.base_alpha;
+	if (p_s.uvs.size() && (p_s.albedo.is_valid() || p_s.backlight.is_valid())) {
+		const Vector2 uv = (p_s.uvs[p_i0] * p_bary.x + p_s.uvs[p_i1] * p_bary.y + p_s.uvs[p_i2] * p_bary.z) * p_s.uv_scale + p_s.uv_offset;
+		if (p_s.albedo.is_valid()) {
+			const Color t = sample_bilinear(p_s.albedo, uv);
+			albedo *= to_linear(t);
+			alpha *= t.a;
+		}
+		if (p_s.backlight.is_valid()) {
+			const Color b = sample_bilinear(p_s.backlight, uv);
+			back = Vector3(b.r, b.g, b.b);
+		}
+	}
+	// Wear, as the plant shader: yellow, then brown.
+	const float dead = p_s.wear ? 1.0f - col.a : 0.0f;
+	if ((p_s.cut >= 0.0f && alpha < p_s.cut) || (p_s.hashed && alpha <= p_dither)) {
+		return false;
+	}
+	if (dead > 0.0f) {
+		const float luma = albedo.dot(Vector3(0.2126f, 0.7152f, 0.0722f));
+		const Vector3 yellow = Vector3(0.30f, 0.20f, 0.025f) * CLAMP(luma * 8.0f, 0.6f, 1.4f);
+		const Vector3 brown = p_s.dead * CLAMP(luma * 6.0f, 0.55f, 1.5f);
+		const float t = Math::smoothstep(0.35f, 0.85f, dead);
+		albedo = albedo.lerp(yellow.lerp(brown, t), Math::smoothstep(0.0f, 0.5f, dead));
+		back *= 1.0f - 0.7f * dead;
+	}
+	Vector3 n = p_s.normals.size() ? (p_s.normals[p_i0] * p_bary.x + p_s.normals[p_i1] * p_bary.y + p_s.normals[p_i2] * p_bary.z) : Vector3();
+	if (n.length_squared() < 1e-12f) {
+		const Vector3 a = p_s.verts[p_i0];
+		n = (p_s.verts[p_i1] - a).cross(p_s.verts[p_i2] - a);
+	}
+	n.normalize();
+	if (n.dot(p_view) < 0.0f) {
+		n = -n; // Two sided, as the plant shader draws it.
+		if (p_s.underside > 0.0f) {
+			// The tree leaf shader's !FRONT_FACING: a leaf's underside is paler and greyer.
+			const float l = albedo.dot(Vector3(0.299f, 0.587f, 0.114f));
+			albedo = albedo.lerp(Vector3(0.93f, 1.04f, 0.9f) * l * 1.2f, p_s.underside);
+		}
+	}
+	r_out.tint = p_s.tint;
+	if (p_s.occlusion.size()) {
+		r_out.visibility = 1.0f - CLAMP(p_s.occlusion[p_i0] * p_bary.x + p_s.occlusion[p_i1] * p_bary.y + p_s.occlusion[p_i2] * p_bary.z, 0.0f, 1.0f);
+	}
+	const float luma = MAX(albedo.dot(Vector3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
+	r_out.albedo = albedo;
+	r_out.normal = n;
+	r_out.back = back.dot(Vector3(0.2126f, 0.7152f, 0.0722f)) / luma;
+	return true;
+}
+
+// Each surface of p_mesh as the bake shades it: its arrays, and what its material (the plant shader, a BaseMaterial3D,
+// or a shader converted from one) colours it with.
+void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_surfaces) {
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const Array arrays = p_mesh->surface_get_arrays(i);
+		BakeSurface s;
+		s.verts = arrays[Mesh::ARRAY_VERTEX];
+		s.normals = arrays[Mesh::ARRAY_NORMAL];
+		s.colors = arrays[Mesh::ARRAY_COLOR];
+		s.uvs = arrays[Mesh::ARRAY_TEX_UV];
+		s.indices = arrays[Mesh::ARRAY_INDEX];
+		if (s.verts.is_empty()) {
+			continue;
+		}
+		if (s.indices.is_empty()) {
+			s.indices.resize(s.verts.size());
+			for (int k = 0; k < s.verts.size(); k++) {
+				s.indices.write[k] = k;
+			}
+		}
+		const Ref<Material> any_mat = p_mesh->surface_get_material(i);
+		const Ref<ShaderMaterial> mat = any_mat;
+		s.base = to_linear(param_color(mat, SNAME("base_color"), Color(1, 1, 1)));
+		const Ref<BaseMaterial3D> std_mat = any_mat;
+		if (std_mat.is_valid()) {
+			// A standard material: its albedo colour and texture (vertex colours count only when it uses them).
+			s.base = to_linear(std_mat->get_albedo());
+			s.base_alpha = std_mat->get_albedo().a;
+			s.wear = false;
+			if (std_mat->get_feature(BaseMaterial3D::FEATURE_BACKLIGHT)) {
+				s.back = to_linear(std_mat->get_backlight());
+				const Ref<Texture2D> bt = std_mat->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT);
+				if (bt.is_valid() && bt->get_image().is_valid()) {
+					Ref<Image> bi = bt->get_image()->duplicate();
+					if (bi->is_compressed()) {
+						bi->decompress();
+					}
+					bi->clear_mipmaps();
+					bi->convert(Image::FORMAT_RGBA8);
+					s.backlight = bi;
+				}
+			}
+			s.uv_scale = Vector2(std_mat->get_uv1_scale().x, std_mat->get_uv1_scale().y);
+			s.uv_offset = Vector2(std_mat->get_uv1_offset().x, std_mat->get_uv1_offset().y);
+			if (std_mat->get_transparency() == BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR) {
+				s.cut = std_mat->get_alpha_scissor_threshold();
+			} else if (std_mat->get_transparency() == BaseMaterial3D::TRANSPARENCY_ALPHA_HASH) {
+				s.hashed = true; // a sample is leaf with the probability of its alpha, as the hash draws it
+			}
+			if (!std_mat->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR)) {
+				s.colors = PackedColorArray();
+			}
+			const Ref<Texture2D> tex = std_mat->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
+			if (tex.is_valid()) {
+				Ref<Image> img = tex->get_image();
+				if (img.is_valid() && !img->is_empty()) {
+					img = img->duplicate();
+					if (img->is_compressed()) {
+						img->decompress();
+					}
+					img->clear_mipmaps();
+					img->convert(Image::FORMAT_RGBA8);
+					s.albedo = img;
+				}
+			}
+		}
+		if (!shader_declares(mat, "base_color") && shader_declares(mat, "albedo") && shader_declares(mat, "texture_albedo")) {
+			// A shader converted from a BaseMaterial3D (the trees' leaves and bark): its uniforms keep BaseMaterial3D's
+			// names, and its code says whether vertex colours tint the albedo.
+			const Color a = mat->get_shader_parameter(SNAME("albedo"));
+			s.base = to_linear(a);
+			s.base_alpha = a.a;
+			s.wear = false;
+			s.albedo = param_image(mat, SNAME("texture_albedo"));
+			const Variant us = mat->get_shader_parameter(SNAME("uv1_scale"));
+			const Variant uo = mat->get_shader_parameter(SNAME("uv1_offset"));
+			if (us.get_type() == Variant::VECTOR3) {
+				s.uv_scale = Vector2(Vector3(us).x, Vector3(us).y);
+			}
+			if (uo.get_type() == Variant::VECTOR3) {
+				s.uv_offset = Vector2(Vector3(uo).x, Vector3(uo).y);
+			}
+			const Variant cut = mat->get_shader_parameter(SNAME("alpha_scissor_threshold"));
+			if (cut.get_type() == Variant::FLOAT && mat->get_shader()->get_code().contains("ALPHA_SCISSOR_THRESHOLD")) {
+				s.cut = cut;
+			}
+			if (!mat->get_shader()->get_code().contains("albedo_tex *= COLOR")) {
+				s.colors = PackedColorArray();
+			}
+			const Variant bl = mat->get_shader_parameter(SNAME("backlight"));
+			if (bl.get_type() == Variant::COLOR) {
+				s.back = to_linear(Color(bl));
+			}
+			s.backlight = param_image(mat, SNAME("texture_backlight"));
+		} else if (std_mat.is_null()) {
+			s.back = to_linear(param_color(mat, SNAME("backlight_color"), Color(0, 0, 0)));
+		}
+		s.dead = to_linear(param_color(mat, SNAME("dead_color"), Color(0.36f, 0.24f, 0.11f)));
+		if (mat.is_valid() && mat->get_shader().is_valid()) {
+			const String code = mat->get_shader()->get_code();
+			// The tree leaf shader (TreeGenerator): crown occlusion in CUSTOM0.r is its AO (sky light only), a leaf's
+			// underside is paler, and each tree's crown takes a tone hashed from its position, which the impostor
+			// shader hashes alike from the instance's (the bake keeps where it applies).
+			const float occ_on = shader_declares(mat, "crown_occlusion_on") ? param_float(mat, SNAME("crown_occlusion_on"), 0.0f) : 0.0f;
+			if (occ_on > 0.0f && code.contains("crown_occ = CUSTOM0.r")) {
+				s.occlusion = custom0_red(p_mesh, i, arrays);
+				for (float &o : s.occlusion) {
+					o *= occ_on;
+				}
+			}
+			if (shader_declares(mat, "leaf_underside") && code.contains("!FRONT_FACING")) {
+				s.underside = param_float(mat, SNAME("leaf_underside"), 0.0f);
+			}
+			if (shader_declares(mat, "crown_tint_variation") && code.contains("ALBEDO *= crown_tone")) {
+				s.tint = CLAMP(param_float(mat, SNAME("crown_tint_variation"), 0.0f), 0.0f, 1.0f);
+			}
+		}
+		if (!shader_declares(mat, "dead_color")) {
+			s.wear = false; // not the plant shader (a rock's, a standard material): its vertex alpha is not wear
+		}
+		if (s.albedo.is_null()) {
+			s.albedo = param_image(mat, SNAME("albedo_tex"));
+		}
+		if (s.backlight.is_null()) {
+			s.backlight = param_image(mat, SNAME("backlight_tex"));
+		}
+		r_surfaces.push_back(s);
+	}
+}
+
+// Rescales each mip's coverage so that as many texels pass the alpha test as at the top level
+// (Castaño, "Computing Alpha Mipmaps", 2010): otherwise thin stems and leaves fade away with
+// distance.
+// Mips of the normal atlas for filtered light: each texel the coverage-weighted mean of its four children's mean
+// normals (direction from r_normal.xy, length from r_shade.b), so a far view sees the leaves' spread of normals
+// growing, as a pixel over many leaves does, instead of a mean of octahedral codes (Han et al., "Frequency Domain
+// Normal Map Filtering", SIGGRAPH 2007: the mean normal's length is what a lobe of normals filters down to).
+// Depth and back light average with the same weights.
+void filter_normal_mips(const Ref<Image> &p_albedo, Ref<Image> &r_normal, Ref<Image> &r_shade) {
+	const int levels = r_normal->get_mipmap_count() + 1;
+	uint8_t *nd = r_normal->ptrw();
+	uint8_t *sd = r_shade->ptrw();
+	const uint8_t *ad = p_albedo->ptr();
+	for (int l = 1; l < levels; l++) {
+		int64_t po = 0, ps = 0, co = 0, cs = 0;
+		int pw = 0, ph = 0, cw = 0, ch = 0;
+		r_normal->get_mipmap_offset_size_and_dimensions(l - 1, po, ps, pw, ph);
+		r_normal->get_mipmap_offset_size_and_dimensions(l, co, cs, cw, ch);
+		for (int y = 0; y < ch; y++) {
+			for (int x = 0; x < cw; x++) {
+				Vector3 m;
+				float w_sum = 0.0f;
+				float depth = 0.0f;
+				float back = 0.0f;
+				for (int k = 0; k < 4; k++) {
+					const int sx = MIN(x * 2 + (k & 1), pw - 1);
+					const int sy = MIN(y * 2 + (k >> 1), ph - 1);
+					const int64_t q = po + (int64_t(sy) * pw + sx) * 4;
+					const float w = ad[q + 3] / 255.0f + 1e-3f; // the child's coverage (the albedo's mips share its layout)
+					m += oct_decode(Vector2(nd[q], nd[q + 1]) / 255.0f) * (sd[q + 2] / 255.0f) * w;
+					depth += nd[q + 2] * w;
+					back += nd[q + 3] * w;
+					w_sum += w;
+				}
+				m /= w_sum;
+				const float len = MIN(m.length(), 1.0f);
+				const Vector2 e = oct_encode(len > 1e-6f ? m / m.length() : Vector3(0, 0, 1));
+				const int64_t o = co + (int64_t(y) * cw + x) * 4;
+				nd[o] = uint8_t(Math::round(CLAMP(e.x, 0.0f, 1.0f) * 255.0f));
+				nd[o + 1] = uint8_t(Math::round(CLAMP(e.y, 0.0f, 1.0f) * 255.0f));
+				nd[o + 2] = uint8_t(Math::round(depth / w_sum));
+				nd[o + 3] = uint8_t(Math::round(back / w_sum));
+				sd[o + 2] = uint8_t(Math::round(len * 255.0f));
+			}
+		}
+	}
+}
+
+void keep_coverage(Ref<Image> &r_img, float p_threshold) {
+	const int levels = r_img->get_mipmap_count() + 1;
+	auto coverage = [&](int p_level, float p_scale) {
+		int64_t ofs = 0;
+		int64_t bytes = 0;
+		int w = 0;
+		int h = 0;
+		r_img->get_mipmap_offset_size_and_dimensions(p_level, ofs, bytes, w, h);
+		const uint8_t *d = r_img->ptr() + ofs;
+		int pass = 0;
+		for (int i = 0; i < w * h; i++) {
+			pass += d[i * 4 + 3] / 255.0f * p_scale > p_threshold;
+		}
+		return float(pass) / float(MAX(w * h, 1));
+	};
+	const float want = coverage(0, 1.0f);
+	Vector<uint8_t> data = r_img->get_data();
+	for (int l = 1; l < levels; l++) {
+		float lo = 0.0f;
+		float hi = 4.0f;
+		for (int it = 0; it < 12; it++) {
+			const float mid = (lo + hi) * 0.5f;
+			(coverage(l, mid) < want ? lo : hi) = mid;
+		}
+		const float scale = (lo + hi) * 0.5f;
+		int64_t ofs = 0;
+		int64_t bytes = 0;
+		int w = 0;
+		int h = 0;
+		r_img->get_mipmap_offset_size_and_dimensions(l, ofs, bytes, w, h);
+		uint8_t *d = data.ptrw() + ofs;
+		for (int i = 0; i < w * h; i++) {
+			d[i * 4 + 3] = uint8_t(CLAMP(Math::round(d[i * 4 + 3] * scale), 0.0f, 255.0f));
+		}
+	}
+	r_img = Image::create_from_data(r_img->get_width(), r_img->get_height(), true, r_img->get_format(), data);
+}
+
+template <typename F>
+void call_frame(void *p_userdata, uint32_t p_index) {
+	(*static_cast<F *>(p_userdata))(p_index);
+}
+
+} // namespace
+
+bool PlantGenerator::can_make_impostor(const Ref<Mesh> &p_mesh) {
+	if (p_mesh.is_null()) {
+		return false;
+	}
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const Ref<Material> m = p_mesh->surface_get_material(i);
+		if (m.is_null() || Ref<BaseMaterial3D>(m).is_valid()) {
+			continue;
+		}
+		const Ref<ShaderMaterial> sm = m;
+		if (sm.is_null()) {
+			return false;
+		}
+		const bool plant = shader_declares(sm, "base_color") && shader_declares(sm, "dead_color");
+		const bool converted = !shader_declares(sm, "base_color") && shader_declares(sm, "albedo") && shader_declares(sm, "texture_albedo");
+		if (!plant && !converted) {
+			return false;
+		}
+	}
+	return true;
+}
+
+Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size) {
+	return make_impostor_filtered(p_mesh, p_frames, p_frame_size, false);
+}
+
+Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light) {
+	ERR_FAIL_COND_V(p_mesh.is_null(), Ref<ArrayMesh>());
+	if (Ref<ArrayMesh>(p_mesh).is_valid() && !Ref<ArrayMesh>(p_mesh)->get_parts().is_empty()) {
+		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
+		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
+		if (flat.is_valid() && flat != p_mesh) {
+			return make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light);
+		}
+	}
+	const int frames = CLAMP(p_frames, 2, 32);
+	const int size = CLAMP(p_frame_size, 8, 512);
+	constexpr int SS = 4; // Samples per texel side.
+	const int hi = size * SS;
+
+	LocalVector<BakeSurface> surfaces;
+	gather_bake_surfaces(p_mesh, surfaces);
+	ERR_FAIL_COND_V(surfaces.is_empty(), Ref<ArrayMesh>());
+	// Coverage raised by half only for the plant shader, whose leaf cards grow with distance to keep their area; a
+	// mesh drawn as it is (a tree's far mesh, a rock) keeps its true coverage, or its far crowns read fuller and darker.
+	float coverage_boost = 1.0f;
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(i);
+		if (shader_declares(sm, "base_color") && shader_declares(sm, "dead_color")) {
+			coverage_boost = 2.0f; // the plant shader
+		}
+	}
+	if (!p_filtered_light) {
+		// The vegetation fields' impostors (plants, far-tree crown hulls) keep the look they were tuned with: the
+		// boost for every mesh, and back light capped at twice the albedo.
+		coverage_boost = 2.0f;
+	}
+
+	const AABB box = p_mesh->get_aabb();
+	const Vector3 centre = box.get_center();
+	const float radius = MAX(box.size.length() * 0.5f, 0.01f);
+
+	const int atlas = frames * size;
+	Vector<uint8_t> albedo_data;
+	Vector<uint8_t> normal_data;
+	albedo_data.resize(atlas * atlas * 4);
+	normal_data.resize(atlas * atlas * 4);
+	memset(albedo_data.ptrw(), 0, albedo_data.size());
+	memset(normal_data.ptrw(), 0, normal_data.size());
+	// Sky visibility (the leaf shader's AO) and the share of the per-tree crown tone, for trees whose leaves carry them.
+	bool has_shade = false;
+	for (const BakeSurface &s : surfaces) {
+		has_shade = has_shade || s.occlusion.size() || s.tint > 0.0f;
+	}
+	// With filtered light, also the length of the texel's mean normal (1: one facing; near 0: leaves every way), so
+	// the light is that of the leaves' spread of normals, not of their mean.
+	has_shade = has_shade || p_filtered_light;
+	Vector<uint8_t> shade_data;
+	if (has_shade) {
+		shade_data.resize(atlas * atlas * 4);
+		memset(shade_data.ptrw(), 255, shade_data.size());
+	}
+
+	Vector<Color> rects; // Per frame: centre and half size in the frame's right and up axes.
+	rects.resize(frames * frames);
+	LocalVector<uint8_t> filled; // Texels with colour: covered, or bled into.
+	filled.resize(atlas * atlas);
+	memset(filled.ptr(), 0, filled.size());
+	uint8_t *ad_ptr = albedo_data.ptrw();
+	uint8_t *nd_ptr = normal_data.ptrw();
+	uint8_t *sd_ptr = has_shade ? shade_data.ptrw() : nullptr;
+	Color *rect_ptr = rects.ptrw();
+	// Each frame on its own worker: they write disjoint parts of the atlas.
+	auto bake_frame = [&](uint32_t p_index) {
+		const int fx = int(p_index) % frames;
+		const int fy = int(p_index) / frames;
+		LocalVector<BakeSample> samples;
+		samples.resize(hi * hi);
+		// Frame directions at the cells' centres, so the lowest ring looks a little down on the
+		// plant rather than exactly edge-on (where flat leaves vanish).
+		const Vector3 d = hemi_decode((Vector2(float(fx), float(fy)) + Vector2(0.5f, 0.5f)) / float(frames) * 2.0f - Vector2(1, 1));
+		Vector3 right;
+		Vector3 up;
+		frame_basis(d, right, up);
+		for (BakeSample &b : samples) {
+			b = BakeSample();
+		}
+		// Orthographic, looking along -d; the frame fits the plant as seen from d (a texel of
+		// margin), so a low wide plant fills its side views.
+		Vector2 lo(1e30f, 1e30f);
+		Vector2 hi_b(-1e30f, -1e30f);
+		for (const BakeSurface &s : surfaces) {
+			for (int k = 0; k < s.verts.size(); k++) {
+				const Vector3 q = s.verts[k] - centre;
+				const Vector2 e(q.dot(right), q.dot(up));
+				lo = lo.min(e);
+				hi_b = hi_b.max(e);
+			}
+		}
+		Vector2 half = (hi_b - lo) * 0.5f;
+		half = half.max(Vector2(radius, radius) * 0.02f) * (1.0f + 2.0f / size);
+		const Vector2 mid = (hi_b + lo) * 0.5f;
+		rect_ptr[fy * frames + fx] = Color(mid.x, mid.y, half.x, half.y);
+		auto project = [&](const Vector3 &p_v) {
+			const Vector3 q = p_v - centre;
+			return Vector3(((q.dot(right) - mid.x) / half.x * 0.5f + 0.5f) * hi, (0.5f - (q.dot(up) - mid.y) / half.y * 0.5f) * hi, q.dot(d));
+		};
+		for (const BakeSurface &s : surfaces) {
+			for (int t = 0; t + 2 < s.indices.size(); t += 3) {
+				const int i0 = s.indices[t];
+				const int i1 = s.indices[t + 1];
+				const int i2 = s.indices[t + 2];
+				const Vector3 a = project(s.verts[i0]);
+				const Vector3 b = project(s.verts[i1]);
+				const Vector3 c = project(s.verts[i2]);
+				const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+				if (Math::abs(area) < 1e-12f) {
+					continue;
+				}
+				const int x0 = MAX(int(Math::floor(MIN(a.x, MIN(b.x, c.x)))), 0);
+				const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), hi - 1);
+				const int y0 = MAX(int(Math::floor(MIN(a.y, MIN(b.y, c.y)))), 0);
+				const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), hi - 1);
+				for (int y = y0; y <= y1; y++) {
+					for (int x = x0; x <= x1; x++) {
+						const float px = x + 0.5f;
+						const float py = y + 0.5f;
+						const float w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+						const float w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+						const float w2 = 1.0f - w0 - w1;
+						if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
+							continue;
+						}
+						const float z = a.z * w0 + b.z * w1 + c.z * w2;
+						BakeSample &out = samples[y * hi + x];
+						if (z <= out.depth) {
+							continue;
+						}
+						BakeSample hit;
+						// An ordered dither per sample (interleaved gradient noise, Jimenez 2014) for alpha-hashed cut-outs.
+						const float ign = 0.06711056f * px + 0.00583715f * py;
+						const float ign2 = 52.9829189f * (ign - Math::floor(ign));
+						const float dither = ign2 - Math::floor(ign2);
+						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, d, dither, hit)) {
+							continue; // cut out: what lies behind shows through
+						}
+						hit.depth = z;
+						out = hit;
+					}
+				}
+			}
+		}
+		// Down to the frame's texels: coverage, and the mean of the covered samples.
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				Vector3 alb;
+				Vector3 n;
+				float back = 0.0f;
+				float depth = 0.0f;
+				float vis = 0.0f;
+				float tint = 0.0f;
+				int hits = 0;
+				for (int sy = 0; sy < SS; sy++) {
+					for (int sx = 0; sx < SS; sx++) {
+						const BakeSample &b = samples[(y * SS + sy) * hi + x * SS + sx];
+						if (b.depth > -1e29f) {
+							alb += b.albedo;
+							n += b.normal;
+							back += b.back;
+							depth += b.depth;
+							vis += b.visibility;
+							tint += b.tint;
+							hits++;
+						}
+					}
+				}
+				const int64_t o = (int64_t(fy * size + y) * atlas + fx * size + x) * 4;
+				if (hits == 0) {
+					continue;
+				}
+				filled[o / 4] = 1;
+				alb /= float(hits);
+				const float spread = MIN(n.length() / float(hits), 1.0f);
+				n = n.length_squared() > 1e-12f ? n.normalized() : d;
+				const Vector2 on = oct_encode(n);
+				uint8_t *ad = ad_ptr + o;
+				ad[0] = uint8_t(Math::round(linear_to_srgb(alb.x) * 255.0f));
+				ad[1] = uint8_t(Math::round(linear_to_srgb(alb.y) * 255.0f));
+				ad[2] = uint8_t(Math::round(linear_to_srgb(alb.z) * 255.0f));
+				// Coverage raised by half (plant shader only, see coverage_boost): a leaf narrower than a texel still
+				// passes the alpha test, as the mesh's leaf cards grow with distance to keep their area.
+				ad[3] = uint8_t(Math::round(MIN(float(hits) / float(SS * SS) * coverage_boost, 1.0f) * 255.0f));
+				uint8_t *nd = nd_ptr + o;
+				nd[0] = uint8_t(Math::round(CLAMP(on.x, 0.0f, 1.0f) * 255.0f));
+				nd[1] = uint8_t(Math::round(CLAMP(on.y, 0.0f, 1.0f) * 255.0f));
+				nd[2] = uint8_t(Math::round(CLAMP(depth / float(hits) / radius * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+				const float back_r = CLAMP(back / float(hits), 0.0f, p_filtered_light ? 1e6f : 2.0f);
+				nd[3] = uint8_t(Math::round(CLAMP(back_r / (back_r + 1.0f), 0.0f, 1.0f) * 255.0f));
+				if (sd_ptr) {
+					sd_ptr[o] = uint8_t(Math::round(CLAMP(vis / float(hits), 0.0f, 1.0f) * 255.0f));
+					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP(tint / float(hits), 0.0f, 1.0f) * 255.0f));
+					sd_ptr[o + 2] = uint8_t(Math::round((p_filtered_light ? spread : 1.0f) * 255.0f));
+				}
+			}
+		}
+		// Bleed colour, normal and depth into the empty texels around the plant, inside the
+		// frame, so filtering and mips do not pull in black.
+		LocalVector<uint8_t> was;
+		was.resize(size * size);
+		for (int pass = 0; pass < 8; pass++) {
+			for (int y = 0; y < size; y++) {
+				for (int x = 0; x < size; x++) {
+					was[y * size + x] = filled[int64_t(fy * size + y) * atlas + fx * size + x];
+				}
+			}
+			for (int y = 0; y < size; y++) {
+				for (int x = 0; x < size; x++) {
+					const int64_t t = int64_t(fy * size + y) * atlas + fx * size + x;
+					if (was[y * size + x]) {
+						continue;
+					}
+					int sum[10] = {};
+					int count = 0;
+					for (int k = 0; k < 4; k++) {
+						const int nx = x + (k == 0 ? -1 : (k == 1 ? 1 : 0));
+						const int ny = y + (k == 2 ? -1 : (k == 3 ? 1 : 0));
+						if (nx < 0 || ny < 0 || nx >= size || ny >= size || !was[ny * size + nx]) {
+							continue;
+						}
+						const int64_t q = int64_t(fy * size + ny) * atlas + fx * size + nx;
+						for (int ch = 0; ch < 3; ch++) {
+							sum[ch] += ad_ptr[q * 4 + ch];
+						}
+						for (int ch = 0; ch < 4; ch++) {
+							sum[3 + ch] += nd_ptr[q * 4 + ch];
+						}
+						if (sd_ptr) {
+							sum[7] += sd_ptr[q * 4];
+							sum[8] += sd_ptr[q * 4 + 1];
+							sum[9] += sd_ptr[q * 4 + 2];
+						}
+						count++;
+					}
+					if (count) {
+						for (int ch = 0; ch < 3; ch++) {
+							ad_ptr[t * 4 + ch] = uint8_t(sum[ch] / count);
+						}
+						for (int ch = 0; ch < 4; ch++) {
+							nd_ptr[t * 4 + ch] = uint8_t(sum[3 + ch] / count);
+						}
+						if (sd_ptr) {
+							sd_ptr[t * 4] = uint8_t(sum[7] / count);
+							sd_ptr[t * 4 + 1] = uint8_t(sum[8] / count);
+							sd_ptr[t * 4 + 2] = uint8_t(sum[9] / count);
+						}
+						filled[t] = 1;
+					}
+				}
+			}
+		}
+	};
+	WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(bake_frame)>, &bake_frame, frames * frames, -1, true, SNAME("Bake plant impostor"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+
+	Ref<Image> albedo_img = Image::create_from_data(atlas, atlas, false, Image::FORMAT_RGBA8, albedo_data);
+	Ref<Image> normal_img = Image::create_from_data(atlas, atlas, false, Image::FORMAT_RGBA8, normal_data);
+	albedo_img->generate_mipmaps();
+	normal_img->generate_mipmaps();
+	Ref<Image> shade_img;
+	if (has_shade) {
+		shade_img = Image::create_from_data(atlas, atlas, false, Image::FORMAT_RGBA8, shade_data);
+		shade_img->generate_mipmaps();
+		if (p_filtered_light) {
+			filter_normal_mips(albedo_img, normal_img, shade_img);
+		}
+	}
+	keep_coverage(albedo_img, 0.5f);
+
+	Ref<ShaderMaterial> mat;
+	mat.instantiate();
+	mat->set_shader(_impostor_shader(p_filtered_light));
+	mat->set_shader_parameter("impostor_albedo", ImageTexture::create_from_image(albedo_img));
+	mat->set_shader_parameter("impostor_normal", ImageTexture::create_from_image(normal_img));
+	if (has_shade) {
+		mat->set_shader_parameter("impostor_shade", ImageTexture::create_from_image(shade_img));
+		mat->set_shader_parameter("has_shade", true);
+	}
+	mat->set_shader_parameter("frames", float(frames));
+	Ref<Image> rect_img = Image::create_empty(frames, frames, false, Image::FORMAT_RGBAF);
+	for (int k = 0; k < frames * frames; k++) {
+		rect_img->set_pixel(k % frames, k / frames, rects[k]);
+	}
+	mat->set_shader_parameter("frame_rects", ImageTexture::create_from_image(rect_img));
+	mat->set_shader_parameter("centre", centre);
+	mat->set_shader_parameter("radius", radius);
+	// The source's wind response, so the far plant leans as the near one does.
+	const Ref<ShaderMaterial> src = p_mesh->surface_get_material(0);
+	if (src.is_valid()) {
+		const Variant st = src->get_shader_parameter(SNAME("stiffness"));
+		for (const StringName &k : { SNAME("wind_bend"), SNAME("wind_lin") }) {
+			const Variant v = src->get_shader_parameter(k);
+			if (v.get_type() == Variant::FLOAT) {
+				mat->set_shader_parameter(k, v);
+			}
+		}
+		const Variant h = src->get_shader_parameter(SNAME("height"));
+		const Variant r = src->get_shader_parameter(SNAME("roughness"));
+		if (st.get_type() == Variant::FLOAT) {
+			mat->set_shader_parameter("stiffness", st);
+		}
+		if (h.get_type() == Variant::FLOAT) {
+			mat->set_shader_parameter("height", h);
+		}
+		if (r.get_type() == Variant::FLOAT) {
+			mat->set_shader_parameter("roughness", r);
+		}
+	}
+
+	// One quad; the vertex shader turns it to the view.
+	PackedVector3Array verts = { Vector3(-1, -1, 0), Vector3(1, -1, 0), Vector3(1, 1, 0), Vector3(-1, 1, 0) };
+	PackedVector3Array normals = { Vector3(0, 0, 1), Vector3(0, 0, 1), Vector3(0, 0, 1), Vector3(0, 0, 1) };
+	PackedInt32Array indices = { 0, 2, 1, 0, 3, 2 };
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = verts;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+	mesh->surface_set_material(0, mat);
+	mesh->set_custom_aabb(AABB(centre - Vector3(radius, radius, radius), Vector3(radius, radius, radius) * 2.0f));
+	mesh->set_meta(SNAME("impostor_of"), p_mesh);
+	return mesh;
+}
+
+// The species keeps its meshes up to the range and draws impostors of them beyond it, through
+// VegetationField3D's near/far cells (dithered crossfade; the path tracer gets the meshes).
+void PlantGenerator::add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames, int p_frame_size) {
+	Ref<PlantSpecies> sp = p_species;
+	ERR_FAIL_COND(sp.is_null());
+	ERR_FAIL_COND_MSG(sp->get_near_meshes().size() > 0, "The species already has near meshes.");
+	const TypedArray<Mesh> meshes = sp->get_meshes();
+	TypedArray<Mesh> impostors;
+	for (int i = 0; i < meshes.size(); i++) {
+		const Ref<Mesh> m = meshes[i];
+		impostors.push_back(m.is_valid() ? Ref<Mesh>(make_impostor(m, p_frames, p_frame_size)) : Ref<Mesh>());
+	}
+	sp->set_near_meshes(meshes);
+	sp->set_meshes(impostors);
+	sp->set_near_range(p_range);
+}
+
+Ref<Shader> PlantGenerator::impostor_shader;
+Ref<Shader> PlantGenerator::impostor_shader_filtered;
+Ref<Shader> PlantGenerator::ray_planes_shader;
+
+// add_ray_planes()' material: the baked albedo (alpha: two-state coverage), normal and back light, cut as a
+// BaseMaterial3D cuts (render_mode rt_opacity_albedo: the path tracer bakes its opacity micromap), with the tree leaf
+// shader's per-tree crown tone hashed alike from the tree's foot (ASSEMBLY_MATRIX, TreeGenerator's leaf shader), so a
+// far tree keeps its tone on its planes. No vertex(): the planes never move (they are traced past the wind's reach).
+Ref<Shader> PlantGenerator::_ray_planes_shader() {
+	static Mutex mutex;
+	MutexLock lock(mutex);
+	if (ray_planes_shader.is_valid()) {
+		return ray_planes_shader;
+	}
+	Ref<Shader> shader;
+	shader.instantiate();
+	shader->set_code(R"(shader_type spatial;
+render_mode cull_disabled, rt_opacity_albedo;
+
+uniform vec4 albedo : source_color = vec4(1.0);
+uniform sampler2D texture_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D texture_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D texture_backlight : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform bool has_backlight = false;
+uniform float alpha_scissor_threshold = 0.5;
+uniform vec3 uv1_scale = vec3(1.0);
+uniform vec3 uv1_offset = vec3(0.0);
+uniform float roughness = 0.8;
+uniform float crown_tint_variation = 0.0;
+varying vec3 crown_tone;
+
+void vertex() {
+	UV = UV * uv1_scale.xy + uv1_offset.xy;
+	crown_tone = vec3(1.0);
+	if (crown_tint_variation > 0.0) {
+		vec3 tree_root = ASSEMBLY_MATRIX[3].xyz;
+		uvec2 crown_q = uvec2(ivec2(floor(tree_root.xz * 4.0)) + ivec2(1 << 20));
+		uint crown_h = crown_q.x * 1597334677u ^ crown_q.y * 3812015801u;
+		crown_h = (crown_h ^ (crown_h >> 15u)) * 2246822519u;
+		crown_h ^= crown_h >> 13u;
+		float crown_v = float(crown_h & 1023u) / 1023.0;
+		float crown_u = float((crown_h >> 10u) & 1023u) / 1023.0;
+		vec3 tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
+		crown_tone = mix(vec3(1.0), tone, crown_tint_variation);
+	}
+}
+
+void fragment() {
+	// The back faces' leaves lie in the atlas' lower row (the coverage, and so the alpha, is the same in both).
+	vec2 uv = FRONT_FACING ? UV : UV + vec2(0.0, 0.5);
+	vec4 a = texture(texture_albedo, uv) * albedo;
+	ALBEDO = a.rgb * crown_tone;
+	ALPHA = a.a;
+	ALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;
+	NORMAL_MAP = texture(texture_normal, uv).rgb;
+	ROUGHNESS = roughness;
+	if (has_backlight) {
+		BACKLIGHT = texture(texture_backlight, uv).rgb * crown_tone;
+	}
+}
+)");
+	ray_planes_shader = shader;
+	return shader;
+}
+
+Ref<Shader> PlantGenerator::_impostor_shader(bool p_filtered_light) {
+	Ref<Shader> &cached = p_filtered_light ? impostor_shader_filtered : impostor_shader;
+	if (cached.is_valid()) {
+		return cached;
+	}
+	String code = "shader_type spatial;\nrender_mode cull_disabled;\n\n";
+	if (p_filtered_light) {
+		code += "#define FILTERED_LIGHT\n";
+	}
+	code += shader_common_code();
+	code += R"(
+uniform sampler2D impostor_albedo : source_color, filter_linear_mipmap, repeat_disable;
+uniform sampler2D impostor_normal : filter_linear_mipmap, repeat_disable; // xy: octahedral normal, z: depth, w: back light.
+uniform float frames = 8.0;
+uniform sampler2D frame_rects : filter_nearest; // Per frame: centre and half size in its right and up axes.
+uniform vec3 centre;
+uniform float radius = 1.0;
+uniform float roughness = 0.7;
+uniform float stiffness = 1.0;
+uniform float height = 0.3;
+uniform float wind_bend = 0.0021; // The source's measured bend (PlantGenerator's plant shader).
+uniform float wind_lin = 0.0;
+uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it cuts into the ground).
+// A tree's leaves (TreeGenerator): r the sky visibility of the crown's inside (its AO), g the share of the per-tree
+// crown tone the texel takes (leaves, not bark).
+uniform sampler2D impostor_shade : hint_default_white, filter_linear_mipmap, repeat_disable;
+uniform bool has_shade = false;
+
+varying vec2 v_uv0;
+varying vec2 v_uv1;
+varying vec2 v_uv2;
+varying flat vec2 v_f0;
+varying flat vec2 v_f1;
+varying flat vec2 v_f2;
+varying flat vec3 v_w;
+varying float v_light;
+varying flat vec3 v_d0;
+varying flat vec3 v_d1;
+varying flat vec3 v_d2;
+varying vec3 v_world;
+varying flat float v_scale;
+varying flat vec3 v_tone;
+#ifdef FILTERED_LIGHT
+varying float v_spread; // the length of the mean normal (fragment to light)
+#endif
+
+vec3 hemi_decode(vec2 g) {
+	vec2 p = vec2(g.x + g.y, g.x - g.y) * 0.5;
+	return normalize(vec3(p.x, 1.0 - abs(p.x) - abs(p.y), p.y));
+}
+
+vec2 hemi_encode(vec3 d) {
+	d.y = max(d.y, 0.0);
+	vec2 p = d.xz / (abs(d.x) + d.y + abs(d.z));
+	return vec2(p.x + p.y, p.x - p.y);
+}
+
+void frame_basis(vec3 d, out vec3 r, out vec3 u) {
+	r = abs(d.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), d));
+	u = cross(d, r);
+}
+
+// Where the view ray through a point of the quad crosses frame f's plane, in the frame's UV.
+vec2 frame_uv(vec2 f, vec3 p, vec3 ray, out vec3 d) {
+	d = hemi_decode((f + 0.5) / frames * 2.0 - 1.0);
+	vec3 r;
+	vec3 u;
+	frame_basis(d, r, u);
+	float dn = dot(ray, d);
+	dn = abs(dn) < 1e-4 ? (dn < 0.0 ? -1e-4 : 1e-4) : dn;
+	vec3 q = p + ray * (dot(centre - p, d) / dn) - centre;
+	vec4 rect = texelFetch(frame_rects, ivec2(f), 0);
+	return vec2(dot(q, r) - rect.x, rect.y - dot(q, u)) / rect.zw * 0.5 + 0.5;
+}
+
+vec3 oct_decode(vec2 e) {
+	e = e * 2.0 - 1.0;
+	vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+	float t = max(-n.z, 0.0);
+	n.xy += vec2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
+	return normalize(n);
+}
+
+// Once per plant per frame, in compute (docs/ideas/gpu-driven-plants.md, step 1): the wind in the plant's frame and the
+// far scale, as the plant shader's instance_state(). vertex() works them out itself where nothing wrote a state.
+void instance_state() {
+	vec3 root = MODEL_MATRIX[3].xyz;
+	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height, 0.05));
+	float far_scale = INSTANCE_CUSTOM.y > 0.0 ? vegetation_far_scale(INSTANCE_CUSTOM, length(root - MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) : 1.0;
+	STATE_0 = vec4(lw, far_scale);
+}
+
+void vertex() {
+	bool st = INSTANCE_STATE_VALID;
+	mat3 to_local = inverse(mat3(MODEL_MATRIX));
+	// Towards the viewer, in the plant's space: the camera, or the light's direction in an
+	// orthographic shadow pass, so the shadow comes from the matching view.
+	bool ortho = PROJECTION_MATRIX[3][3] == 1.0;
+	vec3 cam_local = (inverse(MODEL_MATRIX) * vec4(INV_VIEW_MATRIX[3].xyz, 1.0)).xyz;
+	vec3 to_view = ortho ? normalize(to_local * INV_VIEW_MATRIX[2].xyz) : normalize(cam_local - centre);
+	vec3 r;
+	vec3 u;
+	vec3 view_d = normalize(vec3(to_view.x, max(to_view.y, 0.0), to_view.z) + vec3(0.0, 1e-4, 0.0));
+	frame_basis(view_d, r, u);
+	vec3 p = centre + (VERTEX.x * r + VERTEX.y * u) * radius;
+	vec3 ray = ortho ? -to_view : normalize(p - cam_local);
+
+	// The three nearest frames and their weights (Brucks).
+	vec2 g = (hemi_encode(view_d) * 0.5 + 0.5) * frames - 0.5;
+	vec2 base = clamp(floor(g), vec2(0.0), vec2(frames - 2.0));
+	vec2 f = clamp(g - base, 0.0, 1.0);
+	if (f.x + f.y <= 1.0) {
+		v_f0 = base;
+		v_f1 = base + vec2(1.0, 0.0);
+		v_f2 = base + vec2(0.0, 1.0);
+		v_w = vec3(1.0 - f.x - f.y, f.x, f.y);
+	} else {
+		v_f0 = base + vec2(1.0, 1.0);
+		v_f1 = base + vec2(1.0, 0.0);
+		v_f2 = base + vec2(0.0, 1.0);
+		v_w = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
+	}
+	vec3 d0;
+	vec3 d1;
+	vec3 d2;
+	v_uv0 = frame_uv(v_f0, p, ray, d0);
+	v_uv1 = frame_uv(v_f1, p, ray, d1);
+	v_uv2 = frame_uv(v_f2, p, ray, d2);
+	v_d0 = d0;
+	v_d1 = d1;
+	v_d2 = d2;
+
+	// The plant's mean lean in the wind, as its mesh leans: the source's measured bend (PlantGenerator's plant_lean()),
+	// each point turned about the root by the lean times its share of the height, as the mesh's parts are.
+	vec3 wind = st ? INSTANCE_STATE_0.xyz : to_local * plant_wind(MODEL_MATRIX[3].xyz, max(height, 0.05));
+	float ws = length(wind.xz);
+	if (ws > 1e-4) {
+		float sc = grass_wind.z > 0.0 ? grass_wind.z / 0.12 : 1.0;
+		float ang = min(sc * (wind_lin > 0.0 ? wind_lin * ws : wind_bend * ws * ws), 1.1);
+		float y = max(p.y, 0.0);
+		p.xz += wind.xz / ws * sin(ang * clamp(y / max(height, 0.05), 0.0, 1.0)) * y;
+	}
+	// Far distance, as the plant shader: thinned by rank, the survivors grown a little.
+	v_scale = 1.0;
+	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
+	if (INSTANCE_CUSTOM.y > 0.0) {
+		v_scale = st ? INSTANCE_STATE_0.w : vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
+		p *= v_scale;
+	}
+	VERTEX = p;
+	NORMAL = to_view;
+	v_world = (MODEL_MATRIX * vec4(p, 1.0)).xyz;
+	// The tree leaf shader's per-tree crown tone (TreeGenerator, trees.md 5bm), hashed alike from the tree's position.
+	uvec2 crown_q = uvec2(ivec2(floor(MODEL_MATRIX[3].xz * 4.0)) + ivec2(1 << 20));
+	uint crown_h = crown_q.x * 1597334677u ^ crown_q.y * 3812015801u;
+	crown_h = (crown_h ^ (crown_h >> 15u)) * 2246822519u;
+	crown_h ^= crown_h >> 13u;
+	float crown_v = float(crown_h & 1023u) / 1023.0;
+	float crown_u = float((crown_h >> 10u) & 1023u) / 1023.0;
+	v_tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
+}
+
+vec4 frame_tex(sampler2D tex, vec2 f, vec2 uv, vec2 dx, vec2 dy) {
+	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+		return vec4(0.0);
+	}
+	return textureGrad(tex, (f + uv) / frames, dx / frames, dy / frames);
+}
+
+void fragment() {
+	// One set of derivatives for all three frames: they map the quad alike.
+	vec2 dx = dFdx(v_uv0);
+	vec2 dy = dFdy(v_uv0);
+	// Texture streaming's mip feedback: the nearest frame's atlas coordinates (all three atlases share them).
+	STREAMING_UV = (v_f0 + v_uv0) / frames;
+	vec4 a0 = frame_tex(impostor_albedo, v_f0, v_uv0, dx, dy);
+	vec4 a1 = frame_tex(impostor_albedo, v_f1, v_uv1, dx, dy);
+	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv2, dx, dy);
+	vec3 cw = v_w * vec3(a0.a, a1.a, a2.a);
+	float cover = cw.x + cw.y + cw.z;
+	vec3 wn = cw / max(cover, 1e-4);
+	vec4 b0 = frame_tex(impostor_normal, v_f0, v_uv0, dx, dy);
+	vec4 b1 = frame_tex(impostor_normal, v_f1, v_uv1, dx, dy);
+	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv2, dx, dy);
+	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
+	vec3 back_albedo = albedo; // the leaf shader's back light takes no crown tone
+	float sky_vis = 1.0;
+	vec3 spread = vec3(1.0);
+	if (has_shade) {
+		vec3 s0 = frame_tex(impostor_shade, v_f0, v_uv0, dx, dy).rgb;
+		vec3 s1 = frame_tex(impostor_shade, v_f1, v_uv1, dx, dy).rgb;
+		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv2, dx, dy).rgb;
+		vec2 shade_s = s0.rg * wn.x + s1.rg * wn.y + s2.rg * wn.z;
+		sky_vis = shade_s.x;
+		albedo *= mix(vec3(1.0), v_tone, vec3(shade_s.y));
+		spread = vec3(s0.b, s1.b, s2.b);
+	}
+	albedo = vegetation_light_tint(albedo, v_light);
+	// The mean normal over the three frames, each its texel's mean (shorter where the leaves face every way).
+	vec3 n_mean = oct_decode(b0.xy) * (wn.x * spread.x) + oct_decode(b1.xy) * (wn.y * spread.y) + oct_decode(b2.xy) * (wn.z * spread.z) + vec3(0.0, 1e-4, 0.0);
+	vec3 n_local = normalize(n_mean);
+#ifdef FILTERED_LIGHT
+	v_spread = clamp(length(n_mean), 0.0, 1.0);
+#endif
+	// Back light over albedo, stored as r / (r + 1) so a leaf whose translucency is far brighter than its albedo (a
+	// tree's absolute backlight colour) is not clipped.
+	float back_s = b0.w * wn.x + b1.w * wn.y + b2.w * wn.z;
+	float back = back_s / max(1.0 - back_s, 1.0 / 255.0);
+	// Pixel depth offset: the baked depth moves the fragment to the plant's surface, so the quad
+	// meets the ground and the grass as the mesh would.
+	float depth_local = ((b0.z * wn.x + b1.z * wn.y + b2.z * wn.z) * 2.0 - 1.0) * radius * v_scale * length(MODEL_MATRIX[0].xyz);
+	// The shadow caster sits a little behind the surface it rebuilds from the light's frames, so
+	// the camera's frames (which rebuild it slightly differently) do not shadow themselves.
+	if (IN_SHADOW_PASS) {
+		depth_local -= radius * 0.08 * v_scale * length(MODEL_MATRIX[0].xyz);
+	}
+	bool ortho = PROJECTION_MATRIX[3][3] == 1.0;
+	vec3 ray = ortho ? vec3(0.0, 0.0, -1.0) : normalize(VERTEX);
+	vec3 d_view = normalize((VIEW_MATRIX * vec4(mat3(MODEL_MATRIX) * (v_d0 * wn.x + v_d1 * wn.y + v_d2 * wn.z), 0.0)).xyz);
+	float along = max(dot(-ray, d_view), 0.2);
+	vec3 surface = VERTEX - ray * depth_local / along;
+	vec4 clip = PROJECTION_MATRIX * vec4(surface, 1.0);
+	DEPTH = depth_offset ? clip.z / clip.w : FRAGCOORD.z;
+	// Light and shadows at the plant's surface too, not at the quad (which lies inside the plant
+	// and would be in its own shadow).
+	LIGHT_VERTEX = depth_offset ? surface : VERTEX;
+
+	vec3 n_world = normalize(mat3(MODEL_MATRIX) * n_local);
+	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
+	float rough = roughness;
+	float metallic = 0.0;
+	float specular = 0.35;
+	vec3 fire_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float burnt = fire_foliage_apply(fire_state_at(fire_w.xz), clamp(fire_w.y - MODEL_MATRIX[3].y, 0.0, 2.0 * radius), fract(v_uv0.x * 37.0 + v_uv0.y * 11.0), albedo, rough);
+	back *= 1.0 - burnt;
+	weather_wetness_apply(max(weather_wetness_at(v_world), weather_canopy_wetness_at(v_world)), n_world.y, metallic, 0.15, albedo, rough);
+	weather_frost_apply(weather_frost_at(v_world), n_world.y, albedo, rough);
+	weather_rime_apply(weather_rime_at(v_world), n_world, v_world, albedo, rough);
+	vec4 snow_s = snow_cover_at(v_world);
+	float snow = snow_cover_weight(snow_s.x, 60.0, n_world, n_world);
+	snow_cover_apply(snow, snow_s.y, snow_s.z, albedo, rough, metallic, specular);
+	// The card's cut-out by discard, not ALPHA: an ALPHA write makes the material transparent, and the path tracer then
+	// drops its sky light (the trees' finding, 218cc4bcb7); a scissor at 0.5 is the same edge.
+	if (cover < 0.5) {
+		discard;
+	}
+	ALBEDO = albedo;
+	AO = sky_vis;
+	AO_LIGHT_AFFECT = 0.0;
+	ROUGHNESS = rough;
+	METALLIC = metallic;
+	SPECULAR = specular;
+	BACKLIGHT = back_albedo * back * (1.0 - snow);
+}
+
+#ifdef FILTERED_LIGHT
+// A far crown is many leaves to a pixel, each facing its own way: its light is the mean of theirs, not the light of
+// their mean normal (which, averaged over a texel's leaves, points about at the viewer and shades the whole crown
+// alike). The clamped cosine to second order in Legendre polynomials (Ramamoorthi and Hanrahan 2001), each band
+// attenuated by the texel's spread of normals taken as a von Mises-Fisher lobe whose mean length is v_spread (Han
+// et al., "Frequency Domain Normal Map Filtering", SIGGRAPH 2007: band 1 by k, band 2 by 1 - 3 k / kappa, kappa from
+// Banerjee et al. 2005, which makes it 2 k^2 / (3 - k^2)). Only the filtering's change is added to the exact cosine,
+// so a texel of one facing (k = 1) shades exactly as the engine's Lambert. Back light as the engine's
+// ((1 / pi - diffuse) times BACKLIGHT); specular GGX with the roughness widened by the spread (Toksvig 2005).
+void light() {
+	float k = v_spread;
+	float x = dot(NORMAL, LIGHT);
+	float p2 = 0.5 * (3.0 * x * x - 1.0);
+	float band2 = 2.0 * k * k / (3.0 - k * k);
+	float filtered = 0.5 * (k - 1.0) * x + 0.3125 * (band2 - 1.0) * p2;
+	float nl = clamp(max(x, 0.0) + filtered, 0.0, 1.0);
+	vec3 lc = LIGHT_COLOR * ATTENUATION;
+	DIFFUSE_LIGHT += lc * (nl / PI);
+	DIFFUSE_LIGHT += lc * ((1.0 - nl) / PI) * BACKLIGHT;
+	float a2 = ROUGHNESS * ROUGHNESS;
+	a2 = min(a2 * a2 + (1.0 - k) / max(k, 1e-3), 1.0);
+	vec3 h = normalize(VIEW + LIGHT);
+	float nh = max(dot(NORMAL, h), 0.0);
+	float nv = max(dot(NORMAL, VIEW), 1e-4);
+	float cnl = max(x, 0.0);
+	float dd = nh * nh * (a2 - 1.0) + 1.0;
+	float d = a2 / (PI * dd * dd);
+	float vis = 0.5 / max(cnl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(cnl * cnl * (1.0 - a2) + a2), 1e-5);
+	float f0 = 0.16 * 0.35 * 0.35; // the fragment's SPECULAR
+	float f = f0 + (1.0 - f0) * pow(1.0 - max(dot(LIGHT, h), 0.0), 5.0);
+	SPECULAR_LIGHT += lc * SPECULAR_AMOUNT * d * vis * f * cnl;
+}
+#endif
+)";
+	cached.instantiate();
+	cached->set_code(GrassField3D::add_camera_cutout(code));
+	return cached;
+}
+
+// The last level of a plant in the path tracer (plant-assemblies.md step 7d; van Antwerpen et al., "Real-time Path
+// Tracing of Massive Dynamic Foliage", 2026: three perpendicular opacity-micromap planes per plant). The mesh's parts,
+// laid out flat, are baked orthographically onto three crossed planes through their box's centre (normals X, Y, Z),
+// each the box's extent in its two axes: per texel, the coverage of the parts seen along the plane's normal, dithered
+// to two states (an ordered 4 x 4 Bayer threshold, so a texel is solid with the probability of its coverage and the
+// plane's opacity on average is the parts'), and the albedo, back light and tangent-space normal of the nearest leaf
+// on the plane's front side. An alpha-scissor BaseMaterial3D draws them: the path tracer's opacity micromap bake turns
+// the coverage into each plane's micromap. The error the planes are switched at (ArrayMesh.ray_planes_error) is the
+// area-weighted mean distance of the parts' triangles to their nearest plane. False when the mesh has no parts or the
+// bake can't read their materials.
+bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
+	ERR_FAIL_COND_V(p_mesh.is_null(), false);
+	if (p_mesh->get_parts().is_empty()) {
+		return false;
+	}
+	// The parts alone: the mesh's own surfaces (a tree's trunk and limbs) stay traced as they are.
+	Ref<ArrayMesh> parts_only;
+	parts_only.instantiate();
+	parts_only->set_parts(p_mesh->get_parts());
+	const Ref<ArrayMesh> flat = flatten_parts(parts_only);
+	if (flat.is_null() || flat->get_surface_count() == 0 || !can_make_impostor(flat)) {
+		return false;
+	}
+	LocalVector<BakeSurface> surfaces;
+	gather_bake_surfaces(flat, surfaces);
+	ERR_FAIL_COND_V(surfaces.is_empty(), false);
+	const int size = CLAMP(p_size, 16, 1024);
+	constexpr int SS = 4; // Samples per texel side.
+	const int hi = size * SS;
+
+	AABB box = flat->get_aabb();
+	box = box.grow(MAX(box.get_longest_axis_size(), 0.01f) * 0.5f / size); // half a texel of margin
+	const Vector3 centre = box.get_center();
+	const Vector3 half = box.size * 0.5f;
+
+	// Plane k: normal n, right r and up u with n = r x u, so a tangent r with binormal u (w = 1) unpacks the normal map.
+	const Vector3 axes_n[3] = { Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1) };
+	const Vector3 axes_r[3] = { Vector3(0, 0, -1), Vector3(1, 0, 0), Vector3(1, 0, 0) };
+	const Vector3 axes_u[3] = { Vector3(0, 1, 0), Vector3(0, 0, -1), Vector3(0, 1, 0) };
+
+	const int atlas_w = size * 3;
+	bool any_back = false;
+	for (const BakeSurface &s : surfaces) {
+		any_back = any_back || s.back != Vector3() || s.backlight.is_valid();
+	}
+	static const uint8_t bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
+	// The crown's own shade. Traced, the shoots shade each other through the whole crown, while three planes through
+	// its centre shade each other only where a ray crosses another plane, so baked with the leaves' albedo alone the
+	// planes came out brighter than the shoots (lavapipe, 7 beech: about a quarter, under sun and under sky alike). As
+	// prefiltered occlusion for aggregate geometry (Lacewell et al. 2008), each texel carries the visibility its
+	// leaves have among the shoots, along 13 directions over the sky (weighted by their cosine to the zenith), split
+	// between the lights the face seen reflects (its own side) and those it lets through (the other side, its back
+	// light). The planes' own visibility there (the other two planes' coverage along the same directions) is traced
+	// again at render time, so the face takes the ratio of the two, not the leaves' visibility itself (which would
+	// count the planes' shade twice).
+	Vector3 dirs[13];
+	float wts[13];
+	{
+		int nd = 0;
+		dirs[nd] = Vector3(0, 1, 0);
+		wts[nd++] = 0.12f;
+		const float elev[3] = { 70.0f, 45.0f, 20.0f };
+		const float ring_w[3] = { 0.26f, 0.34f, 0.28f };
+		for (int r = 0; r < 3; r++) {
+			const float e = Math::deg_to_rad(elev[r]);
+			for (int k = 0; k < 4; k++) {
+				const float az = Math::TAU * (float(k) + 0.5f * float(r & 1)) / 4.0f;
+				dirs[nd] = Vector3(Math::cos(e) * Math::cos(az), Math::sin(e), Math::cos(e) * Math::sin(az));
+				wts[nd++] = Math::sin(e) * ring_w[r] / 4.0f;
+			}
+		}
+		float wsum = 0.0f;
+		for (int d = 0; d < 13; d++) {
+			wsum += wts[d];
+		}
+		for (int d = 0; d < 13; d++) {
+			wts[d] /= wsum;
+		}
+	}
+	// The leaves' own visibility along each direction, exactly: the parts drawn into a depth map seen from it (a
+	// shadow map, as bakers take ambient occlusion), a leaf lit along it where nothing of the parts lies above.
+	constexpr int SM = 1024; // 3 cm texels on a 30 m tree: visibilities settle (512 lit leaves 3-10% more)
+	const float sm_radius = MAX(half.length(), 0.01f);
+	const float sm_texel = 2.0f * sm_radius / SM;
+	LocalVector<float> sm_depth;
+	sm_depth.resize(13 * SM * SM);
+	Vector3 sm_r[13];
+	Vector3 sm_u[13];
+	for (int d = 0; d < 13; d++) {
+		sm_r[d] = Math::abs(dirs[d].y) > 0.999f ? Vector3(1, 0, 0) : Vector3(0, 1, 0).cross(dirs[d]).normalized();
+		sm_u[d] = dirs[d].cross(sm_r[d]);
+	}
+	auto draw_shadow = [&](uint32_t p_d) {
+		float *depth = sm_depth.ptr() + p_d * SM * SM;
+		for (int i = 0; i < SM * SM; i++) {
+			depth[i] = -1e30f;
+		}
+		auto project = [&](const Vector3 &p_v) {
+			const Vector3 q = p_v - centre;
+			return Vector3((q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM, (q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM, q.dot(dirs[p_d]));
+		};
+		for (const BakeSurface &s : surfaces) {
+			for (int t = 0; t + 2 < s.indices.size(); t += 3) {
+				const int i0 = s.indices[t];
+				const int i1 = s.indices[t + 1];
+				const int i2 = s.indices[t + 2];
+				const Vector3 a = project(s.verts[i0]);
+				const Vector3 b = project(s.verts[i1]);
+				const Vector3 c = project(s.verts[i2]);
+				const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+				if (Math::abs(area) < 1e-12f) {
+					continue;
+				}
+				const int x0 = MAX(int(Math::floor(MIN(a.x, MIN(b.x, c.x)))), 0);
+				const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), SM - 1);
+				const int y0 = MAX(int(Math::floor(MIN(a.y, MIN(b.y, c.y)))), 0);
+				const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), SM - 1);
+				for (int y = y0; y <= y1; y++) {
+					for (int x = x0; x <= x1; x++) {
+						const float px = x + 0.5f;
+						const float py = y + 0.5f;
+						const float w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+						const float w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+						const float w2 = 1.0f - w0 - w1;
+						if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
+							continue;
+						}
+						const float z = a.z * w0 + b.z * w1 + c.z * w2;
+						float &out = depth[y * SM + x];
+						if (z <= out) {
+							continue;
+						}
+						const float ign = 0.06711056f * px + 0.00583715f * py;
+						const float ign2 = 52.9829189f * (ign - Math::floor(ign));
+						BakeSample unused;
+						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, dirs[p_d], ign2 - Math::floor(ign2), unused)) {
+							continue;
+						}
+						out = z;
+					}
+				}
+			}
+		}
+	};
+	WorkerThreadPool::GroupID sm_group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(draw_shadow)>, &draw_shadow, 13, -1, true, SNAME("Bake plant ray planes"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sm_group);
+	// Lit along a direction within two texels of the top (the depth map's slope over a texel, a leaf's own card).
+	const float sm_bias = 2.0f * sm_texel;
+	// p_q: from the centre.
+	auto leaf_lit = [&](const Vector3 &p_q, int p_d) {
+		const int x = CLAMP(int((p_q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
+		const int y = CLAMP(int((p_q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
+		return p_q.dot(dirs[p_d]) >= sm_depth[p_d * SM * SM + y * SM + x] - sm_bias;
+	};
+	// Per side of each plane (0: seen from +n, its front faces; 1: from -n) and texel: the leaves seen from that side
+	// (albedo, normal, back light), their visibility to the lights the side reflects (its own half of the sky) and
+	// transmits (the other half), and the leaf coverage (the same from either side).
+	const int texels = size * size;
+	const int layers = 6 * texels;
+	LocalVector<Vector3> t_albedo;
+	LocalVector<Vector3> t_normal;
+	LocalVector<Vector3> t_back;
+	LocalVector<float> t_vis_refl;
+	LocalVector<float> t_vis_trans;
+	LocalVector<float> t_cov;
+	t_albedo.resize(layers);
+	t_normal.resize(layers);
+	t_back.resize(layers);
+	t_vis_refl.resize(layers);
+	t_vis_trans.resize(layers);
+	t_cov.resize(3 * texels);
+	for (int i = 0; i < layers; i++) {
+		t_albedo[i] = Vector3();
+		t_normal[i] = Vector3();
+		t_back[i] = Vector3();
+		t_vis_refl[i] = 1.0f;
+		t_vis_trans[i] = 1.0f;
+	}
+	for (int i = 0; i < 3 * texels; i++) {
+		t_cov[i] = 0.0f;
+	}
+	auto plane_half = [&](uint32_t p_k, float &r_hr, float &r_hu) {
+		r_hr = MAX(Math::abs(half.dot(axes_r[p_k])), 1e-4f);
+		r_hu = MAX(Math::abs(half.dot(axes_u[p_k])), 1e-4f);
+	};
+	// A direction's weight on a side facing p_n: the sky's (its cosine to the zenith, wts) times Lambert's to the side.
+	// Zero for a direction behind the side.
+	auto side_weight = [&](int p_d, const Vector3 &p_n) {
+		return wts[p_d] * MAX(dirs[p_d].dot(p_n), 0.0f);
+	};
+
+	auto bake_plane = [&](uint32_t p_k) {
+		const Vector3 r = axes_r[p_k];
+		const Vector3 u = axes_u[p_k];
+		float hr, hu;
+		plane_half(p_k, hr, hu);
+		LocalVector<BakeSample> samples;
+		samples.resize(hi * hi);
+		LocalVector<Vector3> back_samples;
+		back_samples.resize(hi * hi);
+		for (int side = 0; side < 2; side++) {
+			// Toward the viewer of this side: the leaves nearest it.
+			const Vector3 n = side == 0 ? axes_n[p_k] : -axes_n[p_k];
+			for (BakeSample &b : samples) {
+				b = BakeSample();
+			}
+			auto project = [&](const Vector3 &p_v) {
+				const Vector3 q = p_v - centre;
+				return Vector3((q.dot(r) / hr * 0.5f + 0.5f) * hi, (0.5f - q.dot(u) / hu * 0.5f) * hi, q.dot(n));
+			};
+			for (const BakeSurface &s : surfaces) {
+				for (int t = 0; t + 2 < s.indices.size(); t += 3) {
+					const int i0 = s.indices[t];
+					const int i1 = s.indices[t + 1];
+					const int i2 = s.indices[t + 2];
+					const Vector3 a = project(s.verts[i0]);
+					const Vector3 b = project(s.verts[i1]);
+					const Vector3 c = project(s.verts[i2]);
+					const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+					if (Math::abs(area) < 1e-12f) {
+						continue;
+					}
+					const int x0 = MAX(int(Math::floor(MIN(a.x, MIN(b.x, c.x)))), 0);
+					const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), hi - 1);
+					const int y0 = MAX(int(Math::floor(MIN(a.y, MIN(b.y, c.y)))), 0);
+					const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), hi - 1);
+					for (int y = y0; y <= y1; y++) {
+						for (int x = x0; x <= x1; x++) {
+							const float px = x + 0.5f;
+							const float py = y + 0.5f;
+							const float w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+							const float w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+							const float w2 = 1.0f - w0 - w1;
+							if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
+								continue;
+							}
+							const float z = a.z * w0 + b.z * w1 + c.z * w2;
+							BakeSample &out = samples[y * hi + x];
+							if (z <= out.depth) {
+								continue;
+							}
+							const float ign = 0.06711056f * px + 0.00583715f * py;
+							const float ign2 = 52.9829189f * (ign - Math::floor(ign));
+							BakeSample hit;
+							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, n, ign2 - Math::floor(ign2), hit)) {
+								continue;
+							}
+							hit.depth = z;
+							out = hit;
+							back_samples[y * hi + x] = hit.albedo * hit.back;
+						}
+					}
+				}
+			}
+			for (int y = 0; y < size; y++) {
+				for (int x = 0; x < size; x++) {
+					Vector3 alb;
+					Vector3 nrm;
+					Vector3 back;
+					float lit_refl = 0.0f;
+					float lit_trans = 0.0f;
+					int hits = 0;
+					for (int sy = 0; sy < SS; sy++) {
+						for (int sx = 0; sx < SS; sx++) {
+							const int si = (y * SS + sy) * hi + x * SS + sx;
+							const BakeSample &b = samples[si];
+							if (b.depth <= -1e29f) {
+								continue;
+							}
+							alb += b.albedo;
+							nrm += b.normal;
+							back += back_samples[si];
+							// The leaf: the sample's place on the plane, out along this side's normal to its depth.
+							const float qr = ((x * SS + sx + 0.5f) / hi - 0.5f) * 2.0f * hr;
+							const float qu = (0.5f - (y * SS + sy + 0.5f) / hi) * 2.0f * hu;
+							const Vector3 q = r * qr + u * qu + n * b.depth;
+							for (int d = 0; d < 13; d++) {
+								if (!leaf_lit(q, d)) {
+									continue;
+								}
+								lit_refl += side_weight(d, n);
+								lit_trans += side_weight(d, -n);
+							}
+							hits++;
+						}
+					}
+					if (hits == 0) {
+						continue;
+					}
+					const int ti = (side * 3 + p_k) * texels + y * size + x;
+					t_albedo[ti] = alb / float(hits);
+					t_back[ti] = back / float(hits);
+					t_normal[ti] = nrm;
+					t_vis_refl[ti] = lit_refl / float(hits);
+					t_vis_trans[ti] = lit_trans / float(hits);
+					if (side == 0) {
+						t_cov[p_k * texels + y * size + x] = float(hits) / float(SS * SS);
+					}
+				}
+			}
+		}
+	};
+	WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(bake_plane)>, &bake_plane, 3, -1, true, SNAME("Bake plant ray planes"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+
+	// The planes' own visibility at a point of plane k along a direction: through the other two planes' leaf coverage
+	// (the two-state alpha keeps the coverage on average).
+	auto planes_trans = [&](uint32_t p_k, const Vector3 &p_q, int p_d) {
+		float trans = 1.0f;
+		for (uint32_t j = 0; j < 3; j++) {
+			if (j == p_k) {
+				continue;
+			}
+			const float dn = dirs[p_d].dot(axes_n[j]);
+			if (Math::abs(dn) < 1e-5f) {
+				continue;
+			}
+			const float t = -p_q.dot(axes_n[j]) / dn;
+			if (t <= 0.0f) {
+				continue;
+			}
+			const Vector3 h = p_q + dirs[p_d] * t;
+			float hr, hu;
+			plane_half(j, hr, hu);
+			const float cr = h.dot(axes_r[j]) / hr;
+			const float cu = h.dot(axes_u[j]) / hu;
+			if (Math::abs(cr) >= 1.0f || Math::abs(cu) >= 1.0f) {
+				continue;
+			}
+			const int tx = CLAMP(int((cr * 0.5f + 0.5f) * size), 0, size - 1);
+			const int ty = CLAMP(int((0.5f - cu * 0.5f) * size), 0, size - 1);
+			trans *= 1.0f - t_cov[j * texels + ty * size + tx];
+		}
+		return trans;
+	};
+
+	// The atlas: the three planes side by side, the faces seen from +n over those seen from -n.
+	const int atlas_h = size * 2;
+	Vector<uint8_t> albedo_data;
+	Vector<uint8_t> normal_data;
+	Vector<uint8_t> back_data;
+	albedo_data.resize(atlas_w * atlas_h * 4);
+	normal_data.resize(atlas_w * atlas_h * 4);
+	back_data.resize(atlas_w * atlas_h * 4);
+	memset(albedo_data.ptrw(), 0, albedo_data.size());
+	memset(back_data.ptrw(), 0, back_data.size());
+	uint8_t *ad_ptr = albedo_data.ptrw();
+	uint8_t *nd_ptr = normal_data.ptrw();
+	uint8_t *bd_ptr = back_data.ptrw();
+	for (int i = 0; i < normal_data.size(); i += 4) {
+		nd_ptr[i] = 128;
+		nd_ptr[i + 1] = 128;
+		nd_ptr[i + 2] = 255;
+		nd_ptr[i + 3] = 255;
+	}
+	auto to_srgb8 = [](float p_v) {
+		return uint8_t(Math::round(linear_to_srgb(CLAMP(p_v, 0.0f, 1.0f)) * 255.0f));
+	};
+	for (uint32_t k = 0; k < 3; k++) {
+		const Vector3 r = axes_r[k];
+		const Vector3 u = axes_u[k];
+		float hr, hu;
+		plane_half(k, hr, hu);
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				const float coverage = t_cov[k * texels + y * size + x];
+				if (coverage <= 0.0f) {
+					continue;
+				}
+				const float qr = ((x + 0.5f) / size - 0.5f) * 2.0f * hr;
+				const float qu = (0.5f - (y + 0.5f) / size) * 2.0f * hu;
+				const Vector3 q = r * qr + u * qu;
+				float own[2] = { 0.0f, 0.0f }; // the planes' visibility on the +n and -n sides
+				float sky[2] = { 0.0f, 0.0f }; // the same weights unoccluded
+				for (int d = 0; d < 13; d++) {
+					const float tr = planes_trans(k, q, d);
+					for (int side = 0; side < 2; side++) {
+						const float w = side_weight(d, side == 0 ? axes_n[k] : -axes_n[k]);
+						own[side] += w * tr;
+						sky[side] += w;
+					}
+				}
+				const float threshold = (bayer[(y & 3) * 4 + (x & 3)] + 0.5f) / 16.0f;
+				for (int side = 0; side < 2; side++) {
+					const int ti = (side * 3 + k) * texels + y * size + x;
+					// The side's reflection takes the lights on its own side, its back light those on the other side. A
+					// half with no sky (a horizontal plane's underside) keeps the leaves as they are.
+					const int refl = side;
+					const int trans = 1 - side;
+					const float ratio_refl = sky[refl] > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own[refl], 1e-3f), 0.0f, 4.0f) : 1.0f;
+					const float ratio_trans = sky[trans] > 1e-6f ? CLAMP(t_vis_trans[ti] / MAX(own[trans], 1e-3f), 0.0f, 4.0f) : 1.0f;
+					// What the leaves pass on by reflection and transmission comes back as light (Goudriaan 1977: a canopy
+					// of leaves scattering sigma of what they intercept passes light as one of extinction k sqrt(1 - sigma)),
+					// so the visibilities' ratio is taken to that power, per channel with the leaves' own sigma.
+					const Vector3 sigma = (t_albedo[ti] + t_back[ti]).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
+					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
+					auto scatter = [&](float p_ratio) {
+						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
+					};
+					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
+					const Vector3 back = t_back[ti] * scatter(ratio_trans);
+					const int64_t o = (int64_t(side * size + y) * atlas_w + k * size + x) * 4;
+					uint8_t *ad = ad_ptr + o;
+					ad[0] = to_srgb8(alb.x);
+					ad[1] = to_srgb8(alb.y);
+					ad[2] = to_srgb8(alb.z);
+					ad[3] = coverage > threshold ? 255 : 0;
+					// Tangent space of the face seen: the back face's normal is -n, its tangent and binormal stay.
+					const Vector3 n = side == 0 ? axes_n[k] : -axes_n[k];
+					const Vector3 nrm = t_normal[ti];
+					const Vector3 nt = nrm.length_squared() > 1e-12f ? nrm.normalized() : n;
+					uint8_t *nd = nd_ptr + o;
+					nd[0] = uint8_t(Math::round(CLAMP(nt.dot(r) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+					nd[1] = uint8_t(Math::round(CLAMP(nt.dot(u) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+					nd[2] = uint8_t(Math::round(CLAMP(nt.dot(n) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+					uint8_t *bd = bd_ptr + o;
+					bd[0] = to_srgb8(back.x);
+					bd[1] = to_srgb8(back.y);
+					bd[2] = to_srgb8(back.z);
+					bd[3] = 255;
+				}
+			}
+		}
+	}
+
+	// The error: the parts' area-weighted mean distance to their nearest plane.
+	double weighted = 0.0;
+	double total = 0.0;
+	for (const BakeSurface &s : surfaces) {
+		for (int t = 0; t + 2 < s.indices.size(); t += 3) {
+			const Vector3 a = s.verts[s.indices[t]];
+			const Vector3 b = s.verts[s.indices[t + 1]];
+			const Vector3 c = s.verts[s.indices[t + 2]];
+			const float area = (b - a).cross(c - a).length() * 0.5f;
+			const Vector3 q = (a + b + c) / 3.0f - centre;
+			weighted += double(area) * MIN(Math::abs(q.x), MIN(Math::abs(q.y), Math::abs(q.z)));
+			total += area;
+		}
+	}
+	const float error = total > 0.0 ? float(weighted / total) : 0.0f;
+	if (error <= 0.0f) {
+		return false;
+	}
+
+	Ref<Image> albedo_img = Image::create_from_data(atlas_w, size * 2, false, Image::FORMAT_RGBA8, albedo_data);
+	albedo_img->generate_mipmaps();
+	keep_coverage(albedo_img, 0.5f);
+	Ref<Image> normal_img = Image::create_from_data(atlas_w, size * 2, false, Image::FORMAT_RGBA8, normal_data);
+	normal_img->generate_mipmaps();
+	Ref<ShaderMaterial> mat;
+	mat.instantiate();
+	mat->set_shader(_ray_planes_shader());
+	mat->set_shader_parameter("texture_albedo", ImageTexture::create_from_image(albedo_img));
+	mat->set_shader_parameter("texture_normal", ImageTexture::create_from_image(normal_img));
+	if (any_back) {
+		Ref<Image> back_img = Image::create_from_data(atlas_w, size * 2, false, Image::FORMAT_RGBA8, back_data);
+		back_img->generate_mipmaps();
+		mat->set_shader_parameter("texture_backlight", ImageTexture::create_from_image(back_img));
+		mat->set_shader_parameter("has_backlight", true);
+	}
+	// The leaves' own roughness and per-tree crown tone (TreeGenerator's leaf shader, or a BaseMaterial3D's roughness).
+	const Ref<Material> leaf = flat->surface_get_material(0);
+	const Ref<BaseMaterial3D> leaf_std = leaf;
+	const Ref<ShaderMaterial> leaf_sm = leaf;
+	float roughness = 0.8f;
+	if (leaf_std.is_valid()) {
+		roughness = leaf_std->get_roughness();
+	} else if (leaf_sm.is_valid()) {
+		roughness = param_float(leaf_sm, SNAME("roughness"), roughness);
+	}
+	mat->set_shader_parameter("roughness", roughness);
+	float tint = 0.0f;
+	for (const BakeSurface &s : surfaces) {
+		tint = MAX(tint, s.tint);
+	}
+	mat->set_shader_parameter("crown_tint_variation", tint);
+
+	PackedVector3Array verts;
+	PackedVector3Array normals;
+	PackedFloat32Array tangents;
+	PackedVector2Array uvs;
+	PackedInt32Array indices;
+	for (int k = 0; k < 3; k++) {
+		const Vector3 r = axes_r[k] * Math::abs(half.dot(axes_r[k]));
+		const Vector3 u = axes_u[k] * Math::abs(half.dot(axes_u[k]));
+		const int base = verts.size();
+		const Vector3 corners[4] = { centre - r + u, centre + r + u, centre + r - u, centre - r - u };
+		const Vector2 corner_uv[4] = { Vector2(k, 0), Vector2(k + 1, 0), Vector2(k + 1, 1), Vector2(k, 1) };
+		for (int c = 0; c < 4; c++) {
+			verts.push_back(corners[c]);
+			normals.push_back(axes_n[k]);
+			uvs.push_back(Vector2(corner_uv[c].x / 3.0f, corner_uv[c].y * 0.5f)); // the front faces' row
+			tangents.push_back(axes_r[k].x);
+			tangents.push_back(axes_r[k].y);
+			tangents.push_back(axes_r[k].z);
+			tangents.push_back(1.0f);
+		}
+		// Godot's front faces wind clockwise seen from the front (+n).
+		const int tri[6] = { 0, 1, 2, 0, 2, 3 };
+		for (int t = 0; t < 6; t++) {
+			indices.push_back(base + tri[t]);
+		}
+	}
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = verts;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_TANGENT] = tangents;
+	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	Ref<ArrayMesh> planes;
+	planes.instantiate();
+	planes->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+	planes->surface_set_material(0, mat);
+	planes->surface_set_name(0, "ray_planes");
+	p_mesh->set_ray_planes(planes);
+	p_mesh->set_ray_planes_error(error);
+	return true;
+}

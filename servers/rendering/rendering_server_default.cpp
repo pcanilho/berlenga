@@ -31,11 +31,13 @@
 #include "rendering_server_default.h"
 
 #include "core/object/callable_mp.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/renderer_canvas_cull.h"
 #include "servers/rendering/renderer_scene_cull.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -57,6 +59,7 @@ void RenderingServerDefault::_free(RID p_rid) {
 	if (unlikely(p_rid.is_null())) {
 		return;
 	}
+	RSG::scene->mesh_parts_free(p_rid); // A mesh's parts (no-op for anything else).
 	if (RSG::utilities->free(p_rid)) {
 		return;
 	}
@@ -83,7 +86,18 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 #endif
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
-	RSG::rasterizer->begin_frame(frame_step);
+	{
+		MutexLock lock(shader_time_mutex);
+		if (shader_time_is_pending) {
+			// begin_frame() adds this frame's step, so the frame draws at exactly the time asked for.
+			RSG::rasterizer->set_total_time(shader_time_pending - frame_step);
+			shader_time_is_pending = false;
+		}
+	}
+	{
+		FRAME_CPU_SCOPE(DRAW_BEGIN_FRAME);
+		RSG::rasterizer->begin_frame(frame_step);
+	}
 
 	TIMESTAMP_BEGIN()
 
@@ -103,24 +117,45 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	GodotProfileZoneGrouped(_profile_zone, "scene->update");
 	RSG::scene->update(); //update scenes stuff before updating instances
 	GodotProfileZoneGrouped(_profile_zone, "canvas->update");
-	RSG::canvas->update();
+	{
+		FRAME_CPU_SCOPE(SETUP_CANVAS);
+		RSG::canvas->update();
+	}
 
 	frame_setup_time = double(OS::get_singleton()->get_ticks_usec() - time_usec) / 1000.0;
+	if (unlikely(FrameCpuStats::enabled())) {
+		FrameCpuStats::add(FrameCpuStats::DRAW_SETUP, OS::get_singleton()->get_ticks_usec() - time_usec);
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "particles_storage->update_particles");
-	RSG::particles_storage->update_particles(); //need to be done after instances are updated (colliders and particle transforms), and colliders are rendered
+	{
+		FRAME_CPU_SCOPE(DRAW_PARTICLES);
+		RSG::particles_storage->update_particles(); //need to be done after instances are updated (colliders and particle transforms), and colliders are rendered
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "scene->render_probes");
-	RSG::scene->render_probes();
+	{
+		FRAME_CPU_SCOPE(DRAW_PROBES);
+		RSG::scene->render_probes();
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "viewport->draw_viewports");
-	RSG::viewport->draw_viewports(p_swap_buffers);
+	{
+		FRAME_CPU_SCOPE(DRAW_VIEWPORTS);
+		RSG::viewport->draw_viewports(p_swap_buffers);
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "canvas_render->update");
-	RSG::canvas_render->update();
+	{
+		FRAME_CPU_SCOPE(DRAW_CANVAS_RENDER);
+		RSG::canvas_render->update();
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
-	RSG::rasterizer->end_frame(p_swap_buffers);
+	{
+		FRAME_CPU_SCOPE(DRAW_END_FRAME);
+		RSG::rasterizer->end_frame(p_swap_buffers);
+	}
 
 #ifndef XR_DISABLED
 	if (xr_server != nullptr) {
@@ -131,8 +166,12 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 #endif // XR_DISABLED
 
 	GodotProfileZoneGrouped(_profile_zone, "update_visibility_notifiers");
-	RSG::canvas->update_visibility_notifiers();
-	RSG::scene->update_visibility_notifiers();
+	{
+		FRAME_CPU_SCOPE(DRAW_NOTIFIERS);
+		RSG::canvas->update_visibility_notifiers();
+		RSG::scene->update_visibility_notifiers();
+	}
+	const uint64_t post_steps_begin = FrameCpuStats::enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "post_draw_steps");
 	if (create_thread) {
@@ -179,13 +218,30 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 		}
 		double total_time = 0.0;
 
+		// Async-aware profiles (RD_PROFILE_ASYNC=1) name timestamps on an async queue "[lane] pass": each interval ends
+		// at the next timestamp of the same lane, so a lane's passes and the main queue's overlap in time.
+		LocalVector<int> next_in_lane;
+		next_in_lane.resize(frame_profile.size());
+		{
+			HashMap<String, int> lane_next;
+			for (int i = frame_profile.size() - 1; i >= 0; i--) {
+				const String &n = frame_profile[i].name;
+				const int close = n.begins_with("[") ? n.find("] ") : -1;
+				const String lane = close > 0 ? n.substr(0, close + 1) : String();
+				HashMap<String, int>::Iterator it = lane_next.find(lane);
+				next_in_lane[i] = it ? it->value : -1;
+				lane_next[lane] = i;
+			}
+		}
 		for (int i = 0; i < frame_profile.size() - 1; i++) {
 			String name = frame_profile[i].name;
-			if (name[0] == '<' || name[0] == '>') {
+			const int close = name.begins_with("[") ? name.find("] ") : -1;
+			const String pass = close > 0 ? name.substr(close + 2) : name;
+			if (pass.is_empty() || pass[0] == '<' || pass[0] == '>' || next_in_lane[i] < 0) {
 				continue;
 			}
 
-			double time = frame_profile[i + 1].gpu_msec - frame_profile[i].gpu_msec;
+			double time = frame_profile[next_in_lane[i]].gpu_msec - frame_profile[i].gpu_msec;
 
 			if (print_gpu_profile_task_time.has(name)) {
 				print_gpu_profile_task_time[name] += time;
@@ -218,6 +274,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 	GodotProfileZoneGrouped(_profile_zone, "memory_info");
 	RSG::utilities->update_memory_info();
+	if (post_steps_begin) {
+		FrameCpuStats::add(FrameCpuStats::DRAW_POST_STEPS, OS::get_singleton()->get_ticks_usec() - post_steps_begin);
+	}
 }
 
 void RenderingServerDefault::_run_post_draw_steps() {
@@ -337,6 +396,10 @@ uint64_t RenderingServerDefault::get_rendering_info(RSE::RenderingInfo p_info) {
 		return RSG::canvas_render->get_pipeline_compilations(RSE::PIPELINE_SOURCE_DRAW) + RSG::scene->get_pipeline_compilations(RSE::PIPELINE_SOURCE_DRAW);
 	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION) {
 		return RSG::canvas_render->get_pipeline_compilations(RSE::PIPELINE_SOURCE_SPECIALIZATION) + RSG::scene->get_pipeline_compilations(RSE::PIPELINE_SOURCE_SPECIALIZATION);
+	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT) {
+		return rendering_rt_compiles_in_flight.get() + RSG::utilities->get_rendering_info(p_info);
+	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED) {
+		return rendering_compiles_finished.get();
 	}
 	return RSG::utilities->get_rendering_info(p_info);
 }
@@ -385,6 +448,12 @@ bool RenderingServerDefault::has_feature(RSE::Features p_feature) const {
 
 void RenderingServerDefault::sdfgi_set_debug_probe_select(const Vector3 &p_position, const Vector3 &p_dir) {
 	RSG::scene->sdfgi_set_debug_probe_select(p_position, p_dir);
+}
+
+void RenderingServerDefault::set_shader_time(double p_seconds) {
+	MutexLock lock(shader_time_mutex);
+	shader_time_pending = p_seconds;
+	shader_time_is_pending = true;
 }
 
 void RenderingServerDefault::set_print_gpu_profile(bool p_enable) {

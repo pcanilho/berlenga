@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/hash_map.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
@@ -46,6 +47,8 @@
 #include <thirdparty/vulkan/vk_mem_alloc.h>
 
 #include <drivers/vulkan/godot_vulkan.h>
+
+#include <memory>
 
 class FileAccess;
 
@@ -87,6 +90,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		bool shader_float16_is_supported = false;
 		bool shader_int8_is_supported = false;
 		bool shader_device_clock_is_supported = false;
+		bool compute_derivative_quads_is_supported = false; // VK_KHR_ or VK_NV_compute_shader_derivatives.
+		bool compute_derivatives_khr = false; // The KHR extension is the one enabled (SPIR-V says SPV_KHR_...).
 	};
 
 	struct StorageBufferCapabilities {
@@ -108,6 +113,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		uint32_t shader_group_handle_size_aligned = 0;
 		uint32_t shader_group_base_alignment = 0;
 		bool validation = false;
+		bool invocation_reorder_support = false; // VK_EXT_ray_tracing_invocation_reorder (shader execution reordering).
+		bool linear_swept_spheres_support = false; // VK_NV_ray_tracing_linear_swept_spheres with VK_KHR_maintenance5.
 	};
 
 	struct DescriptorIndexingCapabilities {
@@ -140,10 +147,28 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkDestroyAccelerationStructureKHR DestroyAccelerationStructureKHR = nullptr;
 		PFN_vkGetAccelerationStructureBuildSizesKHR GetAccelerationStructureBuildSizesKHR = nullptr;
 		PFN_vkCmdBuildAccelerationStructuresKHR CmdBuildAccelerationStructuresKHR = nullptr;
+		PFN_vkCmdCopyAccelerationStructureKHR CmdCopyAccelerationStructureKHR = nullptr;
+		PFN_vkCmdWriteAccelerationStructuresPropertiesKHR CmdWriteAccelerationStructuresPropertiesKHR = nullptr;
 		PFN_vkCreateRayTracingPipelinesKHR CreateRaytracingPipelinesKHR = nullptr;
 		PFN_vkGetRayTracingShaderGroupHandlesKHR GetRayTracingShaderGroupHandlesKHR = nullptr;
 		PFN_vkCmdTraceRaysKHR CmdTraceRaysKHR = nullptr;
+		PFN_vkGetRayTracingShaderGroupStackSizeKHR GetRayTracingShaderGroupStackSizeKHR = nullptr;
+
+		// Mesh shading (VK_EXT_mesh_shader). Loaded per device like the other extension commands: a static MoltenVK
+		// (macOS, iOS) does not export them, so a direct call fails to link there.
+		PFN_vkCmdDrawMeshTasksEXT CmdDrawMeshTasksEXT = nullptr;
+		PFN_vkCmdDrawMeshTasksIndirectEXT CmdDrawMeshTasksIndirectEXT = nullptr;
+		PFN_vkCmdDrawMeshTasksIndirectCountEXT CmdDrawMeshTasksIndirectCountEXT = nullptr;
+
+		// BERLENGA_PIPELINE_STATS: the driver's own per-executable statistics (VK_KHR_pipeline_executable_properties).
+		PFN_vkGetPipelineExecutablePropertiesKHR GetPipelineExecutablePropertiesKHR = nullptr;
+		PFN_vkGetPipelineExecutableStatisticsKHR GetPipelineExecutableStatisticsKHR = nullptr;
 	};
+	// BERLENGA_PIPELINE_STATS (environment, read at startup): print the driver's statistics for every ray tracing and
+	// compute pipeline it creates (registers, spills, ... as the driver names them) and each RT group's stack size.
+	bool pipeline_stats_enabled = false;
+	void _pipeline_stats_dump(VkPipeline p_pipeline, const String &p_kind, const VkRayTracingShaderGroupCreateInfoKHR *p_groups, uint32_t p_group_count);
+	String _pipeline_stats_shaders_label(VectorView<PipelineShader> p_shaders);
 	// Debug marker extensions.
 	VkDebugReportObjectTypeEXT _convert_to_debug_report_objectType(VkObjectType p_object_type);
 
@@ -169,10 +194,37 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	StorageBufferCapabilities storage_buffer_capabilities;
 	RenderingShaderContainerFormatVulkan shader_container_format;
 	bool buffer_device_address_support = false;
+	bool draw_indirect_count_support = false;
+	bool buffer_int64_atomics_support = false;
+	// Mesa lavapipe (up to at least 25.2 and main, Dec 2026): handle_draw_indirect() in lvp_execute.c never clears the
+	// count buffer the previous vkCmdDraw*IndirectCount left in its pipe_draw_indirect_info, so a plain indirect draw
+	// after a count draw in the same command buffer draws min(that stale count, drawCount) times: none when it is 0.
+	// Plain indirect draws there go through the count path with a count that never limits (lavapipe_count_ones).
+	bool lavapipe_stale_indirect_count = false;
+	// Mesa lavapipe 25.2 (LLVM 20) miscompiles the Mobile scene shader's half-precision variant: a StandardMaterial3D
+	// lit by the Burley diffuse and Schlick-GGX lobes loses its direct light (dark and flat) once the shader also holds a
+	// discard and a third texture fetch, while the same shader built with 32-bit floats, or without either of those, is
+	// lit correctly. Half floats are reported missing there, so Mobile builds its FP32 variants (what Forward+ uses).
+	// BERLENGA_LAVAPIPE_FP16=1 keeps them on, to recheck a newer Mesa.
+	bool lavapipe_fp16_miscompile = false;
+	// MoltenVK 1.4.0 and later translate SPIR-V for MSL 3.2 whenever the OS offers it, and SPIRV-Cross then writes a
+	// memory barrier with no execution scope (GLSL memoryBarrier*(), groupMemoryBarrier()) as atomic_thread_fence and a
+	// Coherent variable as coherent(device) / memory_coherence_device. The MSL specification (3.2, sections 6.16.3 and 2.9)
+	// gives both to Apple silicon only: on Intel and AMD Macs the Metal compiler stops with "AIR builtin function was
+	// called but no definition was found" and every compute pipeline with such a barrier fails. On those GPUs the SPIR-V is
+	// rewritten to what SPIRV-Cross emitted before MSL 3.2 (_spirv_lower_msl32_memory_ops()).
+	// BERLENGA_MVK_KEEP_MSL32_FENCES=1 keeps the SPIR-V as it is, to recheck a newer MoltenVK.
+	bool moltenvk_msl32_fences_unsupported = false;
+	BufferID lavapipe_count_ones;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
 	OpacityMicromapCapabilities opacity_micromap_capabilities;
+	ClusterAccelerationStructureCapabilities cluster_capabilities;
+	uint64_t cluster_dry_run_stand_in = 0; // BERLENGA_CLUSTER_DRY_RUN: a real BLAS, held by instances of cluster BLASes.
+	MeshShaderCapabilities mesh_shader_capabilities;
+	// LIMIT_CONCURRENT_INVOCATIONS: from VK_NV_shader_sm_builtins or VK_AMD_shader_core_properties, 0 when neither.
+	uint64_t concurrent_invocations = 0;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	DescriptorIndexingCapabilities descriptor_indexing_capabilities;
@@ -235,6 +287,12 @@ private:
 	HashMap<uint32_t, VmaPool> small_allocs_pools;
 
 	VmaPool _find_or_create_small_allocs_pool(uint32_t p_mem_type_index);
+	// Acceleration structures built to be compacted keep their full-size storage only until the compacted copy lands
+	// (NVIDIA RTXMU: build and compacted results apart). In blocks of their own, the holes they leave never split the
+	// blocks long-lived buffers and compacted structures live in.
+	HashMap<uint32_t, VmaPool> as_build_pools;
+	VmaPool _find_or_create_as_build_pool(uint32_t p_mem_type_index);
+	BufferID _buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool);
 
 private:
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
@@ -242,6 +300,17 @@ private:
 	BufferID breadcrumb_buffer;
 	uint32_t breadcrumb_offset = 0u;
 	uint32_t breadcrumb_id = 0u;
+	// The GPU label (--gpu-markers) each breadcrumb slot was written for, printed on a device loss: the passes
+	// that have no breadcrumb of their own (compute and ray tracing lists) are then named by their labels.
+	LocalVector<CharString> breadcrumb_labels;
+	// The render graph may record several command buffers at once (parallel recording): slots are taken under it.
+	Mutex breadcrumb_write_mutex;
+	void _insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label);
+	// Pipelines named for the breadcrumbs (by their shaders, with --gpu-markers): a bind writes one with the name.
+	Mutex breadcrumb_pipeline_names_mutex;
+	HashMap<uint64_t, CharString> breadcrumb_pipeline_names;
+	void _breadcrumb_name_pipeline(uint64_t p_pipeline, const String &p_name);
+	void _breadcrumb_pipeline_bind(CommandBufferID p_cmd_buffer, uint64_t p_pipeline);
 #endif
 
 public:
@@ -273,6 +342,10 @@ public:
 	};
 
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) override final;
+	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) override final;
+	virtual void texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) override final;
+	LocalVector<uint32_t> buffer_sharing_queue_family_indices; // Two or more: buffers are created CONCURRENT.
+	LocalVector<uint32_t> texture_sharing_queue_family_indices; // Two or more: images are created CONCURRENT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;
@@ -398,6 +471,7 @@ private:
 
 public:
 	virtual CommandQueueID command_queue_create(CommandQueueFamilyID p_cmd_queue_family, bool p_identify_as_main_queue = false) override final;
+	virtual uint32_t command_queue_family_get_hardware_queue_count(CommandQueueFamilyID p_cmd_queue_family) override final;
 	virtual Error command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) override final;
 	virtual void command_queue_free(CommandQueueID p_cmd_queue) override final;
 
@@ -505,13 +579,24 @@ private:
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
-		TightLocalVector<respv::Shader> respv_stage_shaders;
+		// Each stage's SPIR-V for re-spirv, parsed again when a pipeline is made: a parsed respv::Shader is many times
+		// its SPIR-V, and keeping one per shader held gigabytes in scenes with many materials. Empty: no re-spirv.
+		TightLocalVector<Vector<uint8_t>> respv_stage_spirv;
+		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
+		uint64_t spirv_hash = 0; // BERLENGA_RT_LIBRARY_LOG: all stages' SPIR-V, to tell a changed shader from a cache miss
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
+	bool rt_library_log_enabled = false; // BERLENGA_RT_LIBRARY_LOG
+	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
+	static void _respv_parse_cache_release_idle();
+
 public:
+	static void _spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv);
+	static void _spirv_lower_msl32_memory_ops(Vector<uint8_t> &r_spirv, bool p_compute);
+
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;
 	virtual void shader_free(ShaderID p_shader) override final;
 
@@ -620,6 +705,13 @@ private:
 	static int caching_instance_count;
 	PipelineCache pipelines_cache;
 	String pipeline_cache_id;
+	// BERLENGA_RT_PIPELINE_CACHE=own|none: ray tracing pipelines compile against their own cache (not saved) or none,
+	// a diagnostic for a render thread stalled behind a long ray tracing pipeline compile on the shared cache.
+	VkPipelineCache rt_own_pipeline_cache = VK_NULL_HANDLE;
+	Mutex rt_own_pipeline_cache_mutex;
+	VkPipelineCache _rt_pipeline_cache();
+	SafeNumeric<uint64_t> rt_library_build_count; // RT pipeline libraries created, for the RT_LINK timing line.
+	void _rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages);
 	HashMap<uint64_t, bool> has_comp_alpha;
 
 public:
@@ -672,6 +764,9 @@ public:
 	virtual void command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) override final;
 	virtual void command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) override final;
 	virtual void command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) override final;
+	virtual void command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) override final;
+	virtual void command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) override final;
+	virtual void command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) override final;
 
 	// Buffer binding.
 	virtual void command_render_bind_vertex_buffers(CommandBufferID p_cmd_buffer, uint32_t p_binding_count, const BufferID *p_buffers, const uint64_t *p_offsets, uint64_t p_dynamic_offsets) override final;
@@ -726,6 +821,9 @@ public:
 		// Buffer used for the structure
 		RDD::BufferID buffer;
 		VkDeviceAddress cached_device_address = 0;
+		// Bytes of storage: the build size, or the compacted size once compacted.
+		VkDeviceSize storage_size = 0;
+		VkDeviceSize full_storage_size = 0;
 
 		// Alignment of the scratch buffer for building the structure
 		uint32_t scratch_alignment;
@@ -739,6 +837,8 @@ public:
 		// Per geometry, chained into its triangles when it carries an opacity micromap.
 		TightLocalVector<VkAccelerationStructureTrianglesOpacityMicromapEXT> micromap_attachments;
 		TightLocalVector<VkMicromapUsageEXT> micromap_usages;
+		// Per geometry, chained into it when it is linear swept spheres.
+		TightLocalVector<VkAccelerationStructureGeometryLinearSweptSpheresDataNV> lss_data;
 	};
 
 	struct MicromapInfo {
@@ -746,6 +846,8 @@ public:
 		TightLocalVector<VkMicromapUsageEXT> usages;
 	};
 
+	void _rt_pipeline_allow_swept_spheres(VkRayTracingPipelineCreateInfoKHR &r_create_info, VkPipelineCreateFlags2CreateInfoKHR &r_flags2);
+	void _rt_pipeline_allow_clusters(VkRayTracingPipelineCreateInfoKHR &r_create_info, VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV &r_clusters);
 	virtual AccelerationStructureID blas_create(VectorView<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags) override final;
 	virtual AccelerationStructureID tlas_create(uint32_t p_max_instance_count, BitField<AccelerationStructureFlagBits> p_flags) override final;
 	virtual void acceleration_structure_instance_write(uint8_t *r_driver_instance, const AccelerationStructureInstance &p_instance) override final;
@@ -753,14 +855,34 @@ public:
 	virtual uint32_t acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) override final;
 	virtual void acceleration_structure_debug_record_build(AccelerationStructureID p_acceleration_structure, bool p_update, uint64_t p_frame) override final;
 
+	virtual bool acceleration_structure_compaction_is_supported() override final;
+	virtual QueryPoolID acceleration_structure_size_query_pool_create(uint32_t p_query_count) override final;
+	virtual void acceleration_structure_size_query_pool_free(QueryPoolID p_pool_id) override final;
+	virtual void acceleration_structure_size_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) override final;
+	virtual uint64_t acceleration_structure_get_size_bytes(AccelerationStructureID p_acceleration_structure) override final;
+	virtual AccelerationStructureID blas_compact_relocate(AccelerationStructureID p_acceleration_structure, uint64_t p_size) override final;
+	virtual AccelerationStructureID blas_restore_full_storage(AccelerationStructureID p_acceleration_structure) override final;
+
 	// ----- OPACITY MICROMAP -----
 	virtual const OpacityMicromapCapabilities &get_opacity_micromap_capabilities() override final;
 	virtual void micromap_get_build_sizes(VectorView<MicromapUsage> p_usages, uint64_t &r_size, uint64_t &r_scratch_size) override final;
 	virtual MicromapID micromap_create(BufferID p_storage, uint64_t p_size, VectorView<MicromapUsage> p_usages) override final;
 	virtual void micromap_free(MicromapID p_micromap) override final;
+	virtual const ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() override final;
+	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() override final;
+	virtual void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) override final;
+	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) override final;
+	virtual void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) override final;
+	virtual ClusterTriangleRecordLayout cluster_get_triangle_record_layout() override final;
+	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) override final;
+	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) override final;
+	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) override final;
+	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) override final;
 
 private:
-	void _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
+	bool _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
+	bool _acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact = false);
+	AccelerationStructureID _blas_move_storage(AccelerationStructureInfo *p_accel_info, VkDeviceSize p_size);
 
 private:
 	VkStridedDeviceAddressRegionKHR _sbt_to_vk_strided_device_address_region(const ShaderBindingTable &p_sbt);
@@ -770,10 +892,14 @@ public:
 	virtual void command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) override final;
 	virtual void command_update_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) override final;
 	virtual void command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) override final;
+	virtual void command_acceleration_structure_size_query_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_first_query, uint32_t p_query_count) override final;
+	virtual void command_acceleration_structure_write_compacted_size(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, QueryPoolID p_pool_id, uint32_t p_query) override final;
+	virtual void command_copy_acceleration_structure_compact(CommandBufferID p_cmd_buffer, AccelerationStructureID p_src, AccelerationStructureID p_dst) override final;
 	virtual void command_build_micromap(CommandBufferID p_cmd_buffer, const MicromapBuild &p_build) override final;
+	virtual void command_build_clusters(CommandBufferID p_cmd_buffer, const ClusterBuild &p_build) override final;
 	virtual void command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) override final;
 	virtual void command_bind_raytracing_uniform_set(CommandBufferID p_cmd_buffer, UniformSetID p_uniform_set, ShaderID p_shader, uint32_t p_set_index) override final;
-	virtual void command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) override final;
+	virtual void command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, const ShaderBindingTable &p_callable_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) override final;
 
 private:
 	// VK_KHR_pipeline_library, automatically used by raytracing_pipeline_create()
@@ -785,8 +911,10 @@ private:
 			bool operator==(const Sub &p_rhs) const {
 				return shader_id == p_rhs.shader_id && specialization_constants == p_rhs.specialization_constants;
 			}
+			bool operator!=(const Sub &p_rhs) const { return !(*this == p_rhs); }
 		};
 		Sub closest_hit, any_hit, intersection;
+		Sub callable; // Set only in a callable shader's own library (no hit group then).
 		uint32_t max_trace_recursion_depth = 0;
 
 		static uint32_t _hash_sub(const Sub &p_sub, uint32_t h) {
@@ -804,23 +932,62 @@ private:
 			uint32_t h = _hash_sub(closest_hit, 0);
 			h = _hash_sub(any_hit, h);
 			h = _hash_sub(intersection, h);
+			h = _hash_sub(callable, h);
 			h = hash_murmur3_one_32(max_trace_recursion_depth, h);
 			return hash_fmix32(h);
 		}
 		bool operator==(const RTHitGroupLibraryKey &p_rhs) const {
 			return closest_hit == p_rhs.closest_hit && any_hit == p_rhs.any_hit && intersection == p_rhs.intersection &&
-					max_trace_recursion_depth == p_rhs.max_trace_recursion_depth;
+					callable == p_rhs.callable && max_trace_recursion_depth == p_rhs.max_trace_recursion_depth;
 		}
 	};
 	HashMap<RTHitGroupLibraryKey, RaytracingPipelineID> rt_hit_group_library_cache;
-	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
+	// The raygen and miss shaders as one library too, so a relink (a material added) only links: compiled in the link
+	// they cost each rebuild seconds (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
+	struct RTGeneralLibraryKey {
+		Vector<RTHitGroupLibraryKey::Sub> shaders; // Raygen shaders, then miss shaders.
+		uint32_t raygen_count = 0;
+		uint32_t max_trace_recursion_depth = 0;
 
-	RaytracingPipelineID _rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
-	RaytracingPipelineID _rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
+		uint32_t hash() const {
+			uint32_t h = hash_murmur3_one_32(raygen_count);
+			for (int i = 0; i < shaders.size(); i++) {
+				h = RTHitGroupLibraryKey::_hash_sub(shaders[i], h);
+			}
+			h = hash_murmur3_one_32(max_trace_recursion_depth, h);
+			return hash_fmix32(h);
+		}
+		bool operator==(const RTGeneralLibraryKey &p_rhs) const {
+			return raygen_count == p_rhs.raygen_count && max_trace_recursion_depth == p_rhs.max_trace_recursion_depth && shaders == p_rhs.shaders;
+		}
+	};
+	HashMap<RTGeneralLibraryKey, RaytracingPipelineID> rt_general_library_cache; // Under rt_hit_group_library_cache_mutex.
+	// Linked pipelines whose Vulkan group order differs from the caller's (raygen, miss, hit groups, callables):
+	// empty hit groups are the link's own groups, since a library needs at least one stage
+	// (VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999). Caller's group index -> Vulkan group index.
+	HashMap<uint64_t, LocalVector<uint32_t>> rt_group_remaps; // Under rt_group_remap_mutex.
+	Mutex rt_group_remap_mutex;
+	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
+	// A pipeline library must outlive every pipeline linked from it: it is in use while one of them is (Vulkan spec,
+	// "Pipeline Libraries"). Each library counts its holders, the cache (until its shader is freed), each linked
+	// pipeline, and a build between taking it from the cache and linking; the last to let go destroys it. Under
+	// rt_hit_group_library_cache_mutex.
+	HashMap<uint64_t, uint32_t> rt_library_refs;
+	HashMap<uint64_t, LocalVector<RaytracingPipelineID>> rt_linked_libraries; // Linked pipeline -> the libraries it holds.
+	void _rt_library_ref_locked(RaytracingPipelineID p_library);
+	void _rt_library_unref_locked(RaytracingPipelineID p_library);
+
+	bool _rt_parallel_library_builds() const;
+	template <typename F>
+	static void _rt_parallel_for(uint32_t p_count, F &p_fn);
+	RaytracingPipelineID _rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_callable_shader_index, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
+	RaytracingPipelineID _rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader, VectorView<uint32_t> p_general_shader_indices = VectorView<uint32_t>());
+	bool _rt_general_library_enabled() const;
+	RaytracingPipelineID _rt_get_or_build_general_library(VectorView<PipelineShader> p_shaders, uint32_t p_raygen_count, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
 	RaytracingPipelineID _rt_pipeline_link(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_own_hit_groups, VectorView<RaytracingPipelineID> p_libraries, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
 
 public:
-	virtual RaytracingPipelineID raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) override final;
+	virtual RaytracingPipelineID raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) override final;
 	virtual void raytracing_pipeline_free(RaytracingPipelineID p_pipeline) override final;
 
 	virtual bool raytracing_pipeline_get_shader_group_handles(RaytracingPipelineID p_pipeline, uint32_t p_group_index_offset, VectorView<uint32_t> p_group_indices, uint8_t *r_data, uint32_t p_data_stride_bytes) override final;
@@ -841,6 +1008,13 @@ public:
 	virtual void command_timestamp_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) override final;
 	virtual void command_timestamp_write(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) override final;
 
+	virtual QueryPoolID pipeline_statistics_query_pool_create(uint32_t p_query_count) override final;
+	virtual void pipeline_statistics_query_pool_free(QueryPoolID p_pool_id) override final;
+	virtual bool pipeline_statistics_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) override final;
+	virtual void command_pipeline_statistics_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) override final;
+	virtual void command_begin_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) override final;
+	virtual void command_end_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) override final;
+
 	/****************/
 	/**** LABELS ****/
 	/****************/
@@ -854,6 +1028,7 @@ public:
 	virtual void command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) override final;
 	virtual void *command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) override final;
 	void print_lost_device_info();
+	void _print_breadcrumbs();
 	void on_device_lost() const;
 	static String get_vulkan_result(VkResult err);
 
@@ -873,6 +1048,8 @@ public:
 	virtual uint64_t get_total_memory_used() override final;
 	virtual uint64_t get_lazily_memory_used() override final;
 	virtual void get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) override final;
+	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) override final;
+	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;
 	virtual bool has_feature(Features p_feature) override final;

@@ -36,12 +36,17 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/string/string_builder.h"
+#include "core/templates/hash_set.h"
 #include "core/version.h"
+#include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
+
+#include <cstring>
 
 #define ENABLE_SHADER_CACHE 1
 
 void ShaderRD::_add_stage(const char *p_code, StageType p_stage_type) {
+	setup_stage_sources[p_stage_type] = p_code;
 	Vector<String> lines = String(p_code).split("\n");
 
 	String text;
@@ -169,6 +174,8 @@ void ShaderRD::setup(const char *p_vertex_code, const char *p_fragment_code, con
 	tohash.append(GODOT_VERSION_NUMBER);
 	tohash.append("[GodotVersionHash]");
 	tohash.append(GODOT_VERSION_HASH);
+	tohash.append("[ContainerVersion]");
+	tohash.append(itos(RenderingShaderContainer::CONTAINER_VERSION));
 	tohash.append("[Vertex]");
 	tohash.append(p_vertex_code ? p_vertex_code : "");
 	tohash.append("[Fragment]");
@@ -181,7 +188,7 @@ void ShaderRD::setup(const char *p_vertex_code, const char *p_fragment_code, con
 	base_sha256 = tohash.as_string().sha256_text();
 }
 
-void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit_code, const char *p_closest_hit_code, const char *p_miss_code, const char *p_intersection_code, const char *p_name) {
+void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit_code, const char *p_closest_hit_code, const char *p_miss_code, const char *p_intersection_code, const char *p_name, const char *p_callable_code) {
 	name = p_name;
 
 	pipeline_type = RD::PIPELINE_TYPE_RAYTRACING;
@@ -200,12 +207,17 @@ void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit
 	if (p_intersection_code) {
 		_add_stage(p_intersection_code, STAGE_TYPE_INTERSECTION);
 	}
+	if (p_callable_code) {
+		_add_stage(p_callable_code, STAGE_TYPE_CALLABLE);
+	}
 
 	StringBuilder tohash;
 	tohash.append("[GodotVersionNumber]");
 	tohash.append(GODOT_VERSION_NUMBER);
 	tohash.append("[GodotVersionHash]");
 	tohash.append(GODOT_VERSION_HASH);
+	tohash.append("[ContainerVersion]");
+	tohash.append(itos(RenderingShaderContainer::CONTAINER_VERSION));
 	tohash.append("[Raygen]");
 	tohash.append(p_raygen_code ? p_raygen_code : "");
 	tohash.append("[AnyHit]");
@@ -216,6 +228,11 @@ void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit
 	tohash.append(p_miss_code ? p_miss_code : "");
 	tohash.append("[Intersection]");
 	tohash.append(p_intersection_code ? p_intersection_code : "");
+	if (p_callable_code) {
+		// Only shaders that have one: the others' cache keys stay as they were.
+		tohash.append("[Callable]");
+		tohash.append(p_callable_code);
+	}
 	tohash.append("[DebugInfo]");
 	tohash.append(Engine::get_singleton()->is_generate_spirv_debug_info_enabled() ? "1" : "0");
 
@@ -277,11 +294,14 @@ void ShaderRD::_clear_version(Version *p_version) {
 	}
 }
 
-void ShaderRD::_build_variant_code(StringBuilder &builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template) {
+void ShaderRD::_build_variant_code(StringBuilder &builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template, const char *p_stage_defines) {
 	for (const StageTemplate::Chunk &chunk : p_template.chunks) {
 		switch (chunk.type) {
 			case StageTemplate::Chunk::TYPE_VERSION_DEFINES: {
 				builder.append("\n"); //make sure defines begin at newline
+				if (p_stage_defines) {
+					builder.append(p_stage_defines);
+				}
 				builder.append(general_defines.get_data());
 				builder.append(variant_defines[p_variant].text.get_data());
 				for (int j = 0; j < p_version->custom_defines.size(); j++) {
@@ -337,8 +357,8 @@ void ShaderRD::_build_variant_code(StringBuilder &builder, uint32_t p_variant, c
 	}
 }
 
-Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, CompileData p_data) {
-	if (!variants_enabled[p_variant]) {
+Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, CompileData p_data, bool p_even_if_disabled) {
+	if (!variants_enabled[p_variant] && !p_even_if_disabled) {
 		return Vector<String>(); // Variant is disabled, return.
 	}
 
@@ -385,6 +405,31 @@ Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, Compil
 			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_INTERSECTION]);
 			stage_sources.write[RD::SHADER_STAGE_INTERSECTION] = builder.as_string();
 		}
+
+		if (!stage_templates[STAGE_TYPE_CALLABLE].chunks.is_empty()) {
+			// Callable stage.
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_CALLABLE]);
+			stage_sources.write[RD::SHADER_STAGE_CALLABLE] = builder.as_string();
+		}
+	} else if (_is_mesh_variant(p_variant)) {
+		// Mesh shading variant: the task and mesh stages are both built from the vertex template, which selects its
+		// part with MESH_SHADING_TASK or MESH_SHADING_MESH (docs/ideas/raster-mesh-shader-clusters.md).
+		{
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_VERTEX], "#extension GL_EXT_mesh_shader : require\n#define MESH_SHADING_TASK\n");
+			stage_sources.write[RD::SHADER_STAGE_TASK] = builder.as_string();
+		}
+		{
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_VERTEX], "#extension GL_EXT_mesh_shader : require\n#define MESH_SHADING_MESH\n");
+			stage_sources.write[RD::SHADER_STAGE_MESH] = _mesh_stage_from_vertex(builder.as_string());
+		}
+		{
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_FRAGMENT]);
+			stage_sources.write[RD::SHADER_STAGE_FRAGMENT] = builder.as_string();
+		}
 	} else {
 		{
 			// Vertex stage.
@@ -404,18 +449,186 @@ Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, Compil
 	return stage_sources;
 }
 
+bool ShaderRD::_is_mesh_variant(uint32_t p_variant) const {
+	return pipeline_type == RD::PIPELINE_TYPE_RASTERIZATION && strstr(variant_defines[p_variant].text.get_data(), "#define USE_MESH_SHADING") != nullptr;
+}
+
+// Turns a vertex stage into the body of a mesh stage. Every stage input declaration
+// "layout(location = N) in T name;" becomes the plain global "T name;", which the mesh stage fills per vertex; every
+// output "layout(location = N) [flat] out T name[K];" becomes the per-vertex array "name_mesh_out[]" next to a global
+// "T name[K];" the vertex code keeps writing. mesh_store_varyings(v), declared by the template and defined here, copies
+// the globals declared in this variant (declarations sit inside #ifdefs) into slot v.
+String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
+	Vector<String> lines = p_vertex_source.split("\n");
+	LocalVector<int> locations;
+	// Declarations behind the Forward+ vertex macros (scene_forward_clustered.glsl: VS_IN(location, type, name),
+	// VS_OUT(...), VS_OUT_FLAT(...)) are spelled out first, so the loop below treats them like written ones.
+	for (int i = 0; i < lines.size(); i++) {
+		const String l = lines[i].strip_edges();
+		const char *macros[3][2] = { { "VS_IN(", "in" }, { "VS_OUT(", "out" }, { "VS_OUT_FLAT(", "flat out" } };
+		for (const auto &m : macros) {
+			if (!l.begins_with(m[0]) || !l.ends_with(")")) {
+				continue;
+			}
+			const String args = l.substr(strlen(m[0]), l.length() - strlen(m[0]) - 1);
+			const Vector<String> parts = args.split(",");
+			if (parts.size() == 3) {
+				lines.write[i] = "layout(location = " + parts[0].strip_edges() + ") " + m[1] + " " + parts[1].strip_edges() + " " + parts[2].strip_edges() + ";";
+			}
+			break;
+		}
+	}
+	for (int i = 0; i < lines.size(); i++) {
+		const String l = lines[i].strip_edges();
+		if (!l.begins_with("layout(location") || !l.ends_with(";")) {
+			continue;
+		}
+		const int close = l.find_char(')');
+		const int eq = l.find_char('=');
+		if (close < 0 || eq < 0 || eq > close) {
+			continue;
+		}
+		const int location = l.substr(eq + 1, close - eq - 1).strip_edges().to_int();
+		Vector<String> tokens = l.substr(close + 1, l.length() - close - 2).split(" ", false);
+		bool is_in = false;
+		bool is_out = false;
+		String qualifiers;
+		Vector<String> rest;
+		for (const String &t : tokens) {
+			if (t == "in") {
+				is_in = true;
+			} else if (t == "out") {
+				is_out = true;
+			} else if (t == "flat" || t == "smooth" || t == "noperspective" || t == "centroid") {
+				qualifiers += t + " ";
+			} else {
+				rest.push_back(t);
+			}
+		}
+		if ((!is_in && !is_out) || rest.size() < 2) {
+			continue;
+		}
+		String name = rest[rest.size() - 1];
+		String array;
+		const int bracket = name.find_char('[');
+		if (bracket >= 0) {
+			array = name.substr(bracket);
+			name = name.substr(0, bracket);
+		}
+		String type;
+		for (int j = 0; j < rest.size() - 1; j++) {
+			type += rest[j] + " ";
+		}
+		if (is_in) {
+			lines.write[i] = type + name + array + ";";
+			continue;
+		}
+		lines.write[i] = "layout(location = " + itos(location) + ") " + qualifiers + "out " + type + name + "_mesh_out[]" + array + ";\n" + type + name + array + ";\n#define MESH_STORE_VARYING_" + itos(location) + "(v) " + name + "_mesh_out[v] = " + name + ";";
+		if (!locations.has(location)) {
+			locations.push_back(location);
+		}
+	}
+	// Clip distances (single-pass shadow cascades clip each cascade to its atlas rectangle): the vertex stage's
+	// "out float gl_ClipDistance[N];" becomes a global the vertex code writes and defines MESH_CLIP_DISTANCES, which
+	// gives the mesh stage's per-vertex block (scene_forward_clustered_mesh_fetch_inc.glsl) the member; mesh_store_varyings()
+	// copies it.
+	int clip_distances = 0;
+	for (int i = 0; i < lines.size(); i++) {
+		const String l = lines[i].strip_edges();
+		if (l.begins_with("out float gl_ClipDistance[") && l.ends_with("];")) {
+			clip_distances = l.get_slicec('[', 1).get_slicec(']', 0).to_int();
+			// Where the declaration survives the preprocessor, MESH_CLIP_DISTANCES sizes the block member too.
+			lines.write[i] = "float mesh_gl_clip_distance[" + itos(clip_distances) + "];\n#define MESH_CLIP_DISTANCES " + itos(clip_distances);
+		}
+	}
+	// Vertex built-ins the mesh stage lacks become globals (a #define cannot do it: it would also rename the
+	// gl_MeshVerticesEXT[v].gl_Position member the mesh stage writes).
+	static const char *builtins[][2] = {
+		{ "gl_ClipDistance", "mesh_gl_clip_distance" },
+		{ "gl_Position", "mesh_gl_position" },
+		{ "gl_PointSize", "mesh_gl_point_size" },
+		{ "gl_VertexIndex", "int(mesh_vertex_index)" },
+		{ "gl_InstanceIndex", "int(mesh_instance_offset)" },
+	};
+	for (int i = 0; i < lines.size(); i++) {
+		String l = lines[i];
+		if (l.find("gl_") < 0) {
+			continue;
+		}
+		for (const auto &b : builtins) {
+			const String from = b[0];
+			int at = l.find(from);
+			while (at >= 0) {
+				const int end = at + from.length();
+				// A member access, or the declaration of a built-in block's member (gl_MeshPerVertexEXT).
+				const bool member = (at > 0 && l[at - 1] == '.') || l.substr(0, at).strip_edges().ends_with("vec4") || l.substr(0, at).strip_edges().ends_with("float");
+				const bool longer = end < l.length() && (is_ascii_identifier_char(l[end]));
+				if (member || longer) {
+					at = l.find(from, end);
+					continue;
+				}
+				l = l.substr(0, at) + b[1] + l.substr(end);
+				at = l.find(from, at + String(b[1]).length());
+			}
+		}
+		lines.write[i] = l;
+	}
+
+	String store = "\nvoid mesh_store_varyings(uint v) {\n";
+	for (int location : locations) {
+		store += "#ifdef MESH_STORE_VARYING_" + itos(location) + "\n\tMESH_STORE_VARYING_" + itos(location) + "(v);\n#endif\n";
+	}
+	if (clip_distances > 0) {
+		store += "#ifdef MESH_CLIP_DISTANCES\n\tfor (int c = 0; c < MESH_CLIP_DISTANCES; c++) {\n\t\tgl_MeshVerticesEXT[v].gl_ClipDistance[c] = mesh_gl_clip_distance[c];\n\t}\n#endif\n";
+	}
+	store += "}\n";
+	return String("\n").join(lines) + store;
+}
+
 void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 	uint32_t variant = group_to_variant_map[p_data.group][p_variant];
 	if (!variants_enabled[variant]) {
 		return; // Variant is disabled, return.
 	}
 
-	Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
-	Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers);
-	ERR_FAIL_COND(variant_stages.is_empty());
+	Vector<uint8_t> shader_data;
+	String shared_key;
+	if (!p_data.sha1.is_empty()) {
+		shared_key = p_data.sha1 + ":" + itos(variant);
+		if (!_compile_variant_shared(variant, p_data, shared_key, shader_data)) {
+			shader_data.clear();
+		}
+	}
 
-	Vector<uint8_t> shader_data = RD::get_singleton()->shader_compile_binary_from_spirv(variant_stages, name + ":" + itos(variant));
-	ERR_FAIL_COND(shader_data.is_empty());
+	if (shader_data.is_empty()) {
+		// SHADER_COMPILE_LOG=1 in the environment: one line per variant compiled from source, with the time glslang took
+		// (GLSL to SPIR-V), the source and SPIR-V sizes, and the time to make the driver's binary from it.
+		static const bool compile_log = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
+		const uint64_t log_t0 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
+		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
+		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers);
+		const uint64_t log_t1 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
+		if (!variant_stages.is_empty()) {
+			shader_data = RD::get_singleton()->shader_compile_binary_from_spirv(variant_stages, name + ":" + itos(variant));
+		}
+		if (compile_log) {
+			int64_t source_bytes = 0;
+			for (const String &source : variant_stage_sources) {
+				source_bytes += source.length();
+			}
+			int64_t spirv_bytes = 0;
+			for (const RD::ShaderStageSPIRVData &stage : variant_stages) {
+				spirv_bytes += stage.spirv.size();
+			}
+			print_line(vformat("SHADER_COMPILE %s variant %d group %d glslang_ms %.1f binary_ms %.1f source_kb %d spirv_kb %d", name, int(variant), int(p_data.group), (log_t1 - log_t0) / 1000.0, (OS::get_singleton()->get_ticks_usec() - log_t1) / 1000.0, source_bytes / 1024, spirv_bytes / 1024));
+		}
+		if (!shared_key.is_empty()) {
+			// Publish even on failure, so other versions waiting on this key compile on their own.
+			_compile_variant_publish(shared_key, shader_data);
+		}
+		ERR_FAIL_COND(variant_stages.is_empty());
+		ERR_FAIL_COND(shader_data.is_empty());
+	}
 
 	{
 		p_data.version->variants.write[variant] = RD::get_singleton()->shader_create_from_bytecode_with_samplers(shader_data, p_data.version->variants[variant], immutable_samplers);
@@ -424,6 +637,38 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 			RD::get_singleton()->set_resource_name(p_data.version->variants[variant], name + ":" + itos(variant));
 		}
 	}
+}
+
+// Returns true with the bytes when another version with identical code already compiled this
+// variant. Returns false when the caller must compile it (and then publish the result). A caller
+// only waits on a variant whose compile is already running on another thread, and that compile
+// waits on nothing, so the wait cannot deadlock the worker pool.
+bool ShaderRD::_compile_variant_shared(uint32_t p_variant, const CompileData &p_data, const String &p_key, Vector<uint8_t> &r_bytes) {
+	MutexLock lock(shared_variants_mutex);
+	SharedVariant *shared = shared_variants.getptr(p_key);
+	if (shared == nullptr) {
+		shared_variants.insert(p_key, SharedVariant());
+		return false;
+	}
+	while (!shared->done) {
+		shared_variants_cond.wait(lock);
+		shared = shared_variants.getptr(p_key);
+		if (shared == nullptr) {
+			return false;
+		}
+	}
+	r_bytes = shared->bytes;
+	return !r_bytes.is_empty();
+}
+
+void ShaderRD::_compile_variant_publish(const String &p_key, const Vector<uint8_t> &p_bytes) {
+	{
+		MutexLock lock(shared_variants_mutex);
+		SharedVariant &shared = shared_variants[p_key];
+		shared.bytes = p_bytes;
+		shared.done = true;
+	}
+	shared_variants_cond.notify_all();
 }
 
 Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int p_variant) {
@@ -545,6 +790,18 @@ RenderingServerTypes::ShaderNativeSourceCode ShaderRD::version_get_native_source
 
 			RenderingServerTypes::ShaderNativeSourceCode::Version::Stage stage;
 			stage.name = "intersection";
+			stage.code = builder.as_string();
+
+			source_code.versions.write[i].stages.push_back(stage);
+		}
+		if (pipeline_type == RD::PIPELINE_TYPE_RAYTRACING && !stage_templates[STAGE_TYPE_CALLABLE].chunks.is_empty()) {
+			// Callable stage.
+
+			StringBuilder builder;
+			_build_variant_code(builder, i, version, stage_templates[STAGE_TYPE_CALLABLE]);
+
+			RenderingServerTypes::ShaderNativeSourceCode::Version::Stage stage;
+			stage.name = "callable";
 			stage.code = builder.as_string();
 
 			source_code.versions.write[i].stages.push_back(stage);
@@ -734,6 +991,11 @@ void ShaderRD::_compile_version_start(Version *p_version, int p_group) {
 	CompileData compile_data;
 	compile_data.version = p_version;
 	compile_data.group = p_group;
+	if (share_identical_compiles) {
+		compile_data.sha1 = _version_get_sha1(p_version);
+		MutexLock lock(shared_variants_mutex);
+		shared_variants_in_flight++;
+	}
 
 	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_compile_variant, compile_data, group_to_variant_map[p_group].size(), -1, true, SNAME("ShaderCompilation"));
 	p_version->group_compilation_tasks.write[p_group] = group_task;
@@ -747,6 +1009,14 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	WorkerThreadPool::GroupID group_task = p_version->group_compilation_tasks[p_group];
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 	p_version->group_compilation_tasks.write[p_group] = 0;
+
+	if (share_identical_compiles && !p_version->group_loaded_from_cache[p_group]) {
+		// Once no compile is in flight, drop the shared bytes: the disk cache serves later loads.
+		MutexLock lock(shared_variants_mutex);
+		if (shared_variants_in_flight > 0 && --shared_variants_in_flight == 0) {
+			shared_variants.clear();
+		}
+	}
 
 	bool all_valid = true;
 
@@ -762,18 +1032,22 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	}
 
 	if (!all_valid) {
-		// Clear versions if they exist.
-		for (int i = 0; i < variant_defines.size(); i++) {
-			if (!variants_enabled[i] || !group_enabled[variant_defines[i].group]) {
-				continue; // Disabled.
+		// Only this group's variants go: the version's other groups compiled, and clearing the whole variant list
+		// while a group that finished first had already marked the version valid left version_get_shader() indexing
+		// an empty list (a FATAL out-of-bounds crash on every material of a scene, from one failed optional group
+		// such as the mesh shading variants). Their RIDs stay null, so version_get_shader() returns an invalid RID
+		// for them and the caller reports it.
+		ERR_PRINT(vformat("Shader '%s': variant group %d failed to compile; its variants are unavailable for this shader version.", name, p_group));
+		for (uint32_t i = 0; i < group_to_variant_map[p_group].size(); i++) {
+			int variant_id = group_to_variant_map[p_group][i];
+			if (p_version->variants[variant_id].is_valid()) {
+				RD::get_singleton()->free_rid(p_version->variants[variant_id]);
 			}
-			if (!p_version->variants[i].is_null()) {
-				RD::get_singleton()->free_rid(p_version->variants[i]);
+			p_version->variants.write[variant_id] = RID();
+			if (variant_id < p_version->variant_data.size()) {
+				p_version->variant_data.write[variant_id] = Vector<uint8_t>();
 			}
 		}
-
-		p_version->variants.clear();
-		p_version->variant_data.clear();
 		return;
 	}
 #if ENABLE_SHADER_CACHE
@@ -977,7 +1251,12 @@ void ShaderRD::enable_group(int p_group) {
 	for (const RID &version_rid : version_owner.get_owned_list()) {
 		Version *version = version_owner.get_or_null(version_rid);
 		version->mutex->lock();
-		_compile_version_start(version, p_group);
+		// A version whose code changed since its last compile (dirty), or that has none yet, compiles every enabled
+		// group, this one included, when a variant is next asked for. Starting only this group here would clear dirty
+		// and leave the other groups' variants on the old code, while the material's uniform layout follows the new.
+		if (!version->dirty && !version->variants.is_empty()) {
+			_compile_version_start(version, p_group);
+		}
 		version->mutex->unlock();
 	}
 }
@@ -1003,6 +1282,7 @@ const Vector<uint64_t> &ShaderRD::get_dynamic_buffers() const {
 }
 
 bool ShaderRD::shader_cache_cleanup_on_start = false;
+bool ShaderRD::share_identical_compiles = true;
 
 ShaderRD::ShaderRD() {
 	// Do not feel forced to use this, in most cases it makes little to no difference.
@@ -1018,6 +1298,9 @@ ShaderRD::ShaderRD() {
 	}
 
 	base_compute_defines = base_compute_define_text.ascii();
+
+	MutexLock lock(all_shaders_mutex);
+	all_shaders.push_back(this);
 }
 
 void ShaderRD::initialize(const Vector<String> &p_variant_defines, const String &p_general_defines, const Vector<RD::PipelineImmutableSampler> &p_immutable_samplers, const Vector<uint64_t> &p_dynamic_buffers) {
@@ -1184,6 +1467,223 @@ void ShaderRD::set_shader_cache_save_compressed_zstd(bool p_enable) {
 	shader_cache_save_compressed_zstd = p_enable;
 }
 
+// Offline variant check (tools/precheck.sh, docs/ideas/precheck.md). Cloud devices draw only what a scene needs and
+// compile only the groups they enable, so a variant only the PC's GPU builds (mesh shading, a ray tracing variant
+// the scene does not trace, ...) used to fail first on the PC. This builds the stage sources of every variant of every
+// live version exactly as _compile_variant() does, adds the providers' jobs, compiles each distinct stage source once
+// with glslang, then each distinct pipeline through the driver's container (SPIR-V reflection: set and binding
+// layout, push constants, stage interfaces). Nothing is drawn; the path tracer's provider may
+// build (and keep) the base ray tracing shaders of the contexts it checks.
+static LocalVector<ShaderRD::CheckJobProvider> check_job_providers;
+
+void ShaderRD::add_check_job_provider(CheckJobProvider p_provider) {
+	if (!check_job_providers.has(p_provider)) {
+		check_job_providers.push_back(p_provider);
+	}
+}
+
+int ShaderRD::check_all_variants(const String &p_dump_dir) {
+	LocalVector<CheckJob> jobs;
+	int shaders = 0;
+	int versions = 0;
+	{
+		MutexLock lock(all_shaders_mutex);
+		for (ShaderRD *shader : all_shaders) {
+			if (shader->variant_defines.is_empty() || shader->checked_by_provider) {
+				continue; // initialize() never ran, or the owner's provider builds its real sources.
+			}
+			shaders++;
+			for (const RID &version_rid : shader->version_owner.get_owned_list()) {
+				Version *version = shader->version_owner.get_or_null(version_rid);
+				if (version == nullptr) {
+					continue;
+				}
+				versions++;
+				MutexLock version_lock(*version->mutex);
+				CompileData data;
+				data.version = version;
+				for (int i = 0; i < shader->variant_defines.size(); i++) {
+					CheckJob job;
+					const bool enabled = shader->variants_enabled[i] && shader->group_enabled[shader->variant_defines[i].group];
+					job.sources = shader->_build_variant_stage_sources(i, data, true);
+					job.dynamic_buffers = shader->dynamic_buffers;
+					String defines = String::utf8(shader->variant_defines[i].text.get_data()).strip_edges().replace("\n", " ").replace("#define ", "");
+					job.label = vformat("%s variant %d group %d%s [%s]", shader->name, i, shader->variant_defines[i].group, enabled ? "" : " (off on this device)", defines.left(160));
+					jobs.push_back(job);
+				}
+			}
+		}
+	}
+	const uint32_t shader_rd_jobs = jobs.size();
+	for (CheckJobProvider provider : check_job_providers) {
+		provider(jobs);
+	}
+
+	// Distinct stage sources, compiled once each.
+	struct StageSource {
+		RD::ShaderStage stage = RD::SHADER_STAGE_VERTEX;
+		String source;
+		String hash;
+		int first_job = -1;
+		int job_count = 0;
+		Vector<uint8_t> spirv;
+		String error;
+	};
+	LocalVector<StageSource> stage_sources;
+	HashMap<String, int> stage_index;
+	LocalVector<LocalVector<int>> job_stages; // Per job: indices into stage_sources.
+	job_stages.resize(jobs.size());
+	for (uint32_t j = 0; j < jobs.size(); j++) {
+		for (int s = 0; s < jobs[j].sources.size(); s++) {
+			const String &src = jobs[j].sources[s];
+			if (src.strip_edges().is_empty()) {
+				continue;
+			}
+			const String hash = (itos(s) + ":" + src).sha256_text();
+			HashMap<String, int>::Iterator it = stage_index.find(hash);
+			int index;
+			if (it == stage_index.end()) {
+				StageSource ss;
+				ss.stage = RD::ShaderStage(s);
+				ss.source = src;
+				ss.hash = hash;
+				ss.first_job = j;
+				index = stage_sources.size();
+				stage_sources.push_back(ss);
+				stage_index.insert(hash, index);
+			} else {
+				index = it->value;
+			}
+			stage_sources[index].job_count++;
+			job_stages[j].push_back(index);
+		}
+	}
+
+	// Distinct pipelines (the same stage set), each through the container once.
+	LocalVector<int> container_jobs;
+	{
+		HashSet<String> seen;
+		for (uint32_t j = 0; j < jobs.size(); j++) {
+			if (!jobs[j].container || job_stages[j].is_empty()) {
+				continue;
+			}
+			String key;
+			for (int index : job_stages[j]) {
+				key += stage_sources[index].hash.left(16);
+			}
+			if (!seen.has(key)) {
+				seen.insert(key);
+				container_jobs.push_back(j);
+			}
+		}
+	}
+	print_line(vformat("SHADER_CHECK: %d shaders, %d versions, %d variants, %d more from the path tracer; %d distinct stage sources, %d distinct pipelines (groups and variants this device leaves off included)", shaders, versions, int(shader_rd_jobs), int(jobs.size() - shader_rd_jobs), int(stage_sources.size()), int(container_jobs.size())));
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+
+	struct Work {
+		LocalVector<CheckJob> *jobs;
+		LocalVector<StageSource> *stages;
+		LocalVector<LocalVector<int>> *job_stages;
+		LocalVector<int> *container_jobs;
+		LocalVector<String> container_errors;
+		void compile_stage(uint32_t p_index, int /*p_unused*/) {
+			StageSource &ss = (*stages)[p_index];
+			String error;
+			ss.spirv = RD::get_singleton()->shader_compile_spirv_from_source(ss.stage, ss.source, RD::SHADER_LANGUAGE_GLSL, &error);
+			if (ss.spirv.is_empty()) {
+				ss.error = error.strip_edges().is_empty() ? String("glslang gave no SPIR-V and no message") : error.strip_edges();
+			}
+		}
+		void build_container(uint32_t p_index, int /*p_unused*/) {
+			const int j = (*container_jobs)[p_index];
+			Vector<RD::ShaderStageSPIRVData> spirv;
+			for (int index : (*job_stages)[j]) {
+				const StageSource &ss = (*stages)[index];
+				if (ss.spirv.is_empty()) {
+					return; // Reported as a stage failure.
+				}
+				RD::ShaderStageSPIRVData data;
+				data.shader_stage = ss.stage;
+				data.spirv = ss.spirv;
+				data.dynamic_buffers = (*jobs)[j].dynamic_buffers;
+				spirv.push_back(data);
+			}
+			if (RD::get_singleton()->shader_compile_binary_from_spirv(spirv, "shader_check").is_empty()) {
+				container_errors[p_index] = "SPIR-V reflection / driver container failed (a set, binding or push constant that differs between stages?)";
+			}
+		}
+	} work;
+	work.jobs = &jobs;
+	work.stages = &stage_sources;
+	work.job_stages = &job_stages;
+	work.container_jobs = &container_jobs;
+	work.container_errors.resize(container_jobs.size());
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	pool->wait_for_group_task_completion(pool->add_template_group_task(&work, &Work::compile_stage, 0, stage_sources.size(), -1, true, SNAME("ShaderCheckStages")));
+	pool->wait_for_group_task_completion(pool->add_template_group_task(&work, &Work::build_container, 0, container_jobs.size(), -1, true, SNAME("ShaderCheckContainers")));
+
+	auto dump_failed = [&](const String &p_name, RD::ShaderStage p_stage, const String &p_source) {
+		if (p_dump_dir.is_empty()) {
+			return;
+		}
+		DirAccess::make_dir_recursive_absolute(p_dump_dir.path_join("failed"));
+		Ref<FileAccess> fa = FileAccess::open(p_dump_dir.path_join("failed").path_join(vformat("%s.%s.glsl", p_name.validate_filename().replace(" ", "_"), RD::SHADER_STAGE_NAMES[p_stage])), FileAccess::WRITE);
+		if (fa.is_valid()) {
+			fa->store_string(p_source);
+		}
+	};
+
+	int failures = 0;
+	for (const StageSource &ss : stage_sources) {
+		if (ss.error.is_empty()) {
+			continue;
+		}
+		failures++;
+		const CheckJob &job = jobs[ss.first_job];
+		print_line(vformat("SHADER_CHECK FAIL %s stage of %s%s", RD::SHADER_STAGE_NAMES[ss.stage], job.label, ss.job_count > 1 ? vformat(" (and %d more variants with this stage source)", ss.job_count - 1) : String()));
+		int printed = 0;
+		for (const String &line : ss.error.split("\n")) {
+			if (!line.strip_edges().is_empty() && printed++ < 12) {
+				print_line("SHADER_CHECK   " + line.strip_edges());
+			}
+		}
+		dump_failed(ss.hash.left(12) + "_" + job.label.get_slicec(' ', 0), ss.stage, ss.source);
+	}
+	for (uint32_t i = 0; i < container_jobs.size(); i++) {
+		if (work.container_errors[i].is_empty()) {
+			continue;
+		}
+		failures++;
+		const CheckJob &job = jobs[container_jobs[i]];
+		print_line(vformat("SHADER_CHECK FAIL %s: %s", job.label, work.container_errors[i]));
+	}
+
+	if (!p_dump_dir.is_empty()) {
+		DirAccess::make_dir_recursive_absolute(p_dump_dir);
+		Ref<FileAccess> index = FileAccess::open(p_dump_dir.path_join("index.tsv"), FileAccess::WRITE);
+		for (const StageSource &ss : stage_sources) {
+			if (ss.spirv.is_empty()) {
+				continue;
+			}
+			const String file = vformat("%s.%s.spv", ss.hash.left(16), RD::SHADER_STAGE_NAMES[ss.stage]);
+			Ref<FileAccess> fa = FileAccess::open(p_dump_dir.path_join(file), FileAccess::WRITE);
+			if (fa.is_valid()) {
+				fa->store_buffer(ss.spirv);
+			}
+			if (index.is_valid()) {
+				index->store_line(file + "\t" + jobs[ss.first_job].label);
+			}
+		}
+	}
+
+	print_line(vformat("SHADER_CHECK: %d failure(s), %d stage compiles and %d pipelines in %.1f s", failures, int(stage_sources.size()), int(container_jobs.size()), (OS::get_singleton()->get_ticks_usec() - t0) / 1000000.0));
+	return failures;
+}
+
+void ShaderRD::set_share_identical_compiles(bool p_enable) {
+	share_identical_compiles = p_enable;
+}
+
 void ShaderRD::set_shader_cache_save_debug(bool p_enable) {
 	shader_cache_save_debug = p_enable;
 }
@@ -1266,6 +1766,10 @@ bool ShaderRD::shader_cache_save_compressed_zstd = true;
 bool ShaderRD::shader_cache_save_debug = true;
 
 ShaderRD::~ShaderRD() {
+	{
+		MutexLock lock(all_shaders_mutex);
+		all_shaders.erase(this);
+	}
 	LocalVector<RID> remaining = version_owner.get_owned_list();
 	if (remaining.size()) {
 		ERR_PRINT(itos(remaining.size()) + " shaders of type " + name + " were never freed");

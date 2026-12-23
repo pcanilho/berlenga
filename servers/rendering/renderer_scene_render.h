@@ -31,6 +31,9 @@
 #pragma once
 
 #include "core/math/projection.h"
+#include "core/object/message_queue.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "servers/rendering/renderer_geometry_instance.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -55,6 +58,8 @@ public:
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) = 0;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) = 0;
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
+	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
+	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
 
 	/* Lights matched up to Geometry Instances */
 	virtual uint32_t get_max_lights_total() = 0;
@@ -81,7 +86,12 @@ public:
 	virtual void sky_set_radiance_size(RID p_sky, int p_radiance_size) = 0;
 	virtual void sky_set_mode(RID p_sky, RSE::SkyMode p_samples) = 0;
 	virtual void sky_set_material(RID p_sky, RID p_material) = 0;
+	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) = 0;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) = 0;
+	// Renderers without an asynchronous readback bake at once and hand the Image over on the main thread.
+	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) {
+		MessageQueue::get_main_singleton()->push_callable(p_callback, sky_bake_panorama(p_sky, p_energy, p_bake_irradiance, p_size));
+	}
 
 	/* COMPOSITOR EFFECT API */
 
@@ -156,6 +166,9 @@ public:
 	float environment_get_fog_sun_scatter(RID p_env) const;
 	float environment_get_fog_density(RID p_env) const;
 	float environment_get_fog_sky_affect(RID p_env) const;
+	void environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start);
+	float environment_get_fog_height_falloff(RID p_env) const;
+	float environment_get_fog_height_start(RID p_env) const;
 	float environment_get_fog_height(RID p_env) const;
 	float environment_get_fog_height_density(RID p_env) const;
 	float environment_get_fog_aerial_perspective(RID p_env) const;
@@ -181,6 +194,8 @@ public:
 	bool environment_get_volumetric_fog_temporal_reprojection(RID p_env) const;
 	float environment_get_volumetric_fog_temporal_reprojection_amount(RID p_env) const;
 	float environment_get_volumetric_fog_ambient_inject(RID p_env) const;
+	void environment_set_volumetric_fog_ground_ambient(RID p_env, bool p_enable);
+	bool environment_get_volumetric_fog_ground_ambient(RID p_env) const;
 
 	virtual void environment_set_volumetric_fog_volume_size(int p_size, int p_depth) = 0;
 	virtual void environment_set_volumetric_fog_filter_active(bool p_enable) = 0;
@@ -264,6 +279,12 @@ public:
 	int environment_get_pathtracing_max_bounces(RID p_env) const;
 	RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const;
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const { return false; }
+	// False when the path tracer draws only its screen overlays from the culled raster list (traced transparency):
+	// the cull then leaves out the raster-only work (pairing, occlusion buffer).
+	virtual bool pathtracing_uses_raster_list() const { return true; }
+	// A raster frame that traces its diffuse GI (docs/ideas/raster-selective-rt-tier.md): the culler gathers the
+	// ray-traced instance lists for it but keeps the raster shadow work.
+	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
 
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
@@ -292,16 +313,55 @@ public:
 
 	virtual void voxel_gi_set_quality(RSE::VoxelGIQuality) = 0;
 
+	// Whether render_scene draws a shadow kept in two parts (RenderShadowData::cached). A renderer that
+	// does not is handed every caster in `instances`.
+	virtual bool supports_cached_shadows() const { return false; }
+	// Whether the renderer gives each record of a big MultiMesh its own visibility range (Forward+'s GPU cull). Only
+	// then may the culler keep a MultiMesh while any record may be in range; others fade the MultiMesh whole.
+	virtual bool supports_multimesh_record_ranges() const { return false; }
+
 	struct RenderShadowData {
 		RID light;
 		int pass = 0;
 		PagedArray<RenderGeometryInstance *> instances;
-		// A positional light's shadow kept in two parts (`cached`): the casters that stand still
+		// A positional light's shadow, or a directional light's cascade (near_cascades_cached and
+		// far_cascades_cached, rendering/lights_and_shadows/directional_shadow/), kept in two parts (`cached`): the casters that stand still
 		// (`instances`), drawn into a copy of their own only when `static_redraw`, and those
 		// that move (`dynamic_instances`), drawn over that copy every time the light redraws.
 		PagedArray<RenderGeometryInstance *> dynamic_instances;
 		bool cached = false;
 		bool static_redraw = true;
+		// A directional cascade drawn for this frame's camera alone (cull_hidden_casters): its casters that move
+		// (`dynamic_instances` when cached, else `instances`) may be culled to what the camera sees, which samples it
+		// between these view depths; receivers grow by soft_expand (the soft shadows' widest blocker search).
+		bool receiver_masked = false;
+		float receiver_near = 0.0;
+		float receiver_far = 0.0;
+		float soft_expand = 0.0;
+		// A directional cascade's still part kept in a texture of the light's pool (docs/ideas/shadow-caching.md):
+		// it is in `cache_layer` (0 to 7). With `static_redraw` the whole layer is drawn with `instances`;
+		// otherwise, with `scroll`, the layer last drawn (`copy_layer`, the same one) is first copied across by the
+		// window's move (`copy_from` in it to `copy_to` in this one, `copy_size` texels), and then each of the
+		// `redraw_rect_count` rectangles (texels of the layer) drawn again with its own casters. No scroll and no
+		// rectangle: the layer holds as it is.
+		static constexpr int MAX_REDRAW_RECTS = 8;
+		int cache_layer = 0;
+		int copy_layer = 0;
+		bool scroll = false;
+		Point2i copy_from;
+		Point2i copy_to;
+		Size2i copy_size;
+		int redraw_rect_count = 0;
+		Rect2i redraw_rects[MAX_REDRAW_RECTS];
+		PagedArray<RenderGeometryInstance *> redraw_instances[MAX_REDRAW_RECTS];
+		// The layer being made for a turned light a band at a time (cached_sun_turn_spread_frames), when
+		// `build_layer` >= 0: `build_rect` of it (texels) drawn with `build_instances` from the light's new axes
+		// (`build_transform`, `build_projection`); it takes over once every band is drawn.
+		int build_layer = -1;
+		Rect2i build_rect;
+		Projection build_projection;
+		Transform3D build_transform;
+		PagedArray<RenderGeometryInstance *> build_instances;
 	};
 
 	struct RenderSDFGIData {
@@ -320,10 +380,24 @@ public:
 		uint32_t positional_light_count;
 	};
 
+	// A particle smoke caster of the transmittance (smoke) shadow (docs/ideas/smoke-shadows-six-way.md).
+	struct SmokeShadowCaster {
+		RID base; // particles, MultiMesh or mesh
+		RSE::InstanceType type = RSE::INSTANCE_NONE;
+		Transform3D transform;
+		AABB aabb; // world space
+		float density = 0.0f; // peak optical depth of one fully opaque particle
+	};
+	// The smoke casters of the next render_scene() (valid until it returns); renderers without smoke shadows ignore it.
+	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
+
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
 		const PagedArray<RID> *lights = nullptr;
 		const PagedArray<RID> *decals = nullptr;
+		// instance_set_rt_rest_variants(): per variant set key (RenderGeometryInstanceBase::rt_rest_variant_set), its
+		// variants' geometry instances in order, null where one was freed. They are also listed in instances.
+		const HashMap<uint64_t, LocalVector<RenderGeometryInstance *>> *rest_variant_sets = nullptr;
 	};
 
 	struct CameraData {
@@ -348,7 +422,12 @@ public:
 
 	virtual void render_scene(const Ref<RenderSceneBuffers> &p_render_buffers, const CameraData *p_camera_data, const CameraData *p_prev_camera_data, const PagedArray<RenderGeometryInstance *> &p_instances, const PagedArray<RID> &p_lights, const PagedArray<RID> &p_reflection_probes, const PagedArray<RID> &p_voxel_gi_instances, const PagedArray<RID> &p_decals, const PagedArray<RID> &p_lightmaps, const PagedArray<RID> &p_fog_volumes, RID p_environment, RID p_camera_attributes, RID p_compositor, RID p_shadow_atlas, RID p_occluder_debug_tex, RID p_reflection_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, const RenderShadowData *p_render_shadows, int p_render_shadow_count, const RenderSDFGIData *p_render_sdfgi_regions, int p_render_sdfgi_region_count, float p_window_output_max_value, const RenderSDFGIUpdateData *p_sdfgi_update_data = nullptr, RenderingServerTypes::RenderInfo *r_render_info = nullptr, const RTCullData *p_rt_cull = nullptr, RID p_viewport = RID()) = 0;
 
-	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) = 0;
+	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, bool p_bake_pass = false) = 0;
+	// RenderingServer.scenario_bake_material_prepare(): the bake pass's framebuffer, ahead of the first bake.
+	virtual void material_bake_prepare(RID p_framebuffer) {}
+	// RenderingServer.scenario_bake_material_is_ready(): true when drawing these into the prepared framebuffer waits for
+	// no pipeline compilation (one still compiling is queued at high priority).
+	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) { return true; }
 	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
 
 	virtual void set_scene_pass(uint64_t p_pass) = 0;
@@ -372,6 +451,7 @@ public:
 
 	virtual void sdfgi_set_debug_probe_select(const Vector3 &p_position, const Vector3 &p_dir) = 0;
 
+	virtual void motion_vectors_requested() {}
 	virtual void decals_set_filter(RSE::DecalFilter p_filter) = 0;
 	virtual void light_projectors_set_filter(RSE::LightProjectorFilter p_filter) = 0;
 	virtual void lightmaps_set_bicubic_filter(bool p_enable) = 0;

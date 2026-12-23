@@ -38,12 +38,33 @@
 #include "drivers/streamline/streamline_context.h"
 #endif
 
+#ifdef STREAMLINE_ENABLED
+// "?" or empty (NVIDIA's per-mode default) or one letter of p_allowed, case-insensitive; 0 (and a warning) otherwise,
+// so a typo in a game's options never reaches DLSS as a preset that falls back silently.
+static char _dlss_preset_letter(const Variant &p_value, const char *p_allowed, const char *p_parameter) {
+	const String preset = String(p_value).strip_edges().to_upper();
+	if (preset.is_empty() || preset == "?") {
+		return '?';
+	}
+	if (preset.length() == 1) {
+		for (const char *c = p_allowed; *c; c++) {
+			if (preset[0] == (char32_t)*c) {
+				return *c;
+			}
+		}
+	}
+	WARN_PRINT(vformat("Streamline: %s \"%s\" is not a preset this DLSS runs; use \"?\" or one of %s. Keeping the current preset.", p_parameter, preset, String(p_allowed)));
+	return 0;
+}
+#endif
+
 Streamline *Streamline::singleton = nullptr;
 
 void Streamline::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_parameter", "parameter_type", "value"), &Streamline::set_parameter);
 	ClassDB::bind_method(D_METHOD("get_capability", "capability_type"), &Streamline::get_capability);
 	ClassDB::bind_method(D_METHOD("get_frame_generation_state"), &Streamline::get_frame_generation_state);
+	ClassDB::bind_method(D_METHOD("get_latency_report"), &Streamline::get_latency_report);
 	ClassDB::bind_method(D_METHOD("get_super_resolution_modes", "target_size"), &Streamline::get_super_resolution_modes);
 	ClassDB::bind_method(D_METHOD("get_super_resolution_state"), &Streamline::get_super_resolution_state);
 	ClassDB::bind_method(D_METHOD("get_super_resolution_scale", "target_size", "mode"), &Streamline::get_super_resolution_scale);
@@ -52,6 +73,8 @@ void Streamline::_bind_methods() {
 	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_REFLEX_FRAME_LIMIT_US);
 	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSS_PRESET);
 	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSS_RR_PRESET);
+	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSSG_MULTIPLIER);
+	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSSG_UI);
 
 	BIND_ENUM_CONSTANT(STREAMLINE_CAPABILITY_DLSS);
 	BIND_ENUM_CONSTANT(STREAMLINE_CAPABILITY_DLSS_G);
@@ -69,8 +92,17 @@ void Streamline::register_singleton() {
 	GLOBAL_DEF("rendering/streamline/streamline_imgui", false);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_mode", PROPERTY_HINT_RANGE, "0,2,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_frame_limit_us", PROPERTY_HINT_RANGE, "0,1000000,1"), 0);
-	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,G,H,I,J,K,L,M,N,O"), "?");
-	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E,F,G,H,I,J,K,L,M,N,O"), "?");
+	// The presets the DLSS 310.5 runtime runs (DLSS Programming Guide 310.5.0, section 3.12): "?" is NVIDIA's own pick
+	// per quality mode (K for DLAA, Quality and Balanced, M for Performance, L for Ultra Performance). G-I and N-O only
+	// revert to it, so they are not offered. Ray Reconstruction runs D, E and, from Streamline 2.14, F (its default
+	// transformer; on older runtimes F reverts to the default, sl_dlss_d.h).
+	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,J,K,L,M"), "?");
+	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E,F"), "?");
+	// DLSS Frame Generation: off is upstream behaviour. Defined here, before the device exists, because Streamline
+	// reads both right after device creation (defined with the rendering server's settings they read as missing,
+	// and frame_generation_ui as false).
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/frame_generation", PROPERTY_HINT_ENUM, "Off,2x,3x,4x,Max"), 0);
+	GLOBAL_DEF("rendering/streamline/frame_generation_ui", true);
 }
 
 Streamline *Streamline::get_singleton() {
@@ -91,6 +123,11 @@ void Streamline::update_project_settings() {
 	set_parameter(STREAMLINE_PARAM_REFLEX_FRAME_LIMIT_US, (double)GLOBAL_GET("rendering/streamline/reflex_frame_limit_us"));
 	set_parameter(STREAMLINE_PARAM_DLSS_PRESET, GLOBAL_GET("rendering/streamline/dlss_preset"));
 	set_parameter(STREAMLINE_PARAM_DLSS_RR_PRESET, GLOBAL_GET("rendering/streamline/dlss_ray_reconstruction_preset"));
+	// rendering/streamline/frame_generation: 0 Off, 1 2x, 2 3x, 3 4x, 4 Max. Off leaves the multiplier at 2x for
+	// a script that turns Viewport.frame_generation on itself.
+	const int fg_setting = (int)GLOBAL_GET("rendering/streamline/frame_generation");
+	set_parameter(STREAMLINE_PARAM_DLSSG_MULTIPLIER, fg_setting >= 4 ? 0 : MAX(2, fg_setting + 1));
+	set_parameter(STREAMLINE_PARAM_DLSSG_UI, (bool)GLOBAL_GET("rendering/streamline/frame_generation_ui"));
 #endif
 }
 
@@ -223,21 +260,31 @@ void Streamline::set_parameter(StreamlineParameterType p_parameter_type, const V
 			}
 			break;
 		}
+		case StreamlineParameterType::STREAMLINE_PARAM_DLSSG_MULTIPLIER: {
+			// Frames to generate per rendered frame is the multiplier less one; 0 asks for the most the GPU allows
+			// (DLSSGState::numFramesToGenerateMax: 1 on RTX 40; up to 5, i.e. 6x, on RTX 50 with Streamline 2.14 and
+			// a DLSS 4.5 frame generation DLL). Anything above the GPU's limit is clamped to it when applied.
+			const int multiplier = (int)p_value;
+			StreamlineContext::get().dlssg_frames_requested = multiplier <= 0 ? 0 : CLAMP(multiplier - 1, 1, 5);
+			break;
+		}
+		case StreamlineParameterType::STREAMLINE_PARAM_DLSSG_UI: {
+			StreamlineContext::get().dlssg_ui = (bool)p_value;
+			break;
+		}
+		// A player's choice, any time: Streamline recreates the DLSS feature on the next frame when a preset changes
+		// (sl.dlss dlssBeginEvent compares every preset of DLSSOptions), so the history restarts once.
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_PRESET: {
-			if (p_value.is_string()) {
-				String preset = p_value;
-				if (preset.length() == 1) {
-					StreamlineContext::get().dlss_default_preset = (char)preset.get(0);
-				}
+			const char preset = _dlss_preset_letter(p_value, "FJKLM", "STREAMLINE_PARAM_DLSS_PRESET");
+			if (preset != 0) {
+				StreamlineContext::get().dlss_default_preset = preset;
 			}
 			break;
 		}
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_RR_PRESET: {
-			if (p_value.is_string()) {
-				String preset = p_value;
-				if (preset.length() == 1) {
-					StreamlineContext::get().dlss_rr_default_preset = (char)preset.get(0);
-				}
+			const char preset = _dlss_preset_letter(p_value, "DEF", "STREAMLINE_PARAM_DLSS_RR_PRESET");
+			if (preset != 0) {
+				StreamlineContext::get().dlss_rr_default_preset = preset;
 			}
 			break;
 		}
@@ -286,8 +333,68 @@ Dictionary Streamline::get_frame_generation_state() {
 	state["generate_max"] = (int)sl_state.numFramesToGenerateMax;
 	state["min_size"] = (int)sl_state.minWidthOrHeight;
 	state["vram_mb"] = (int)(sl_state.estimatedVRAMUsageInBytes / (1024 * 1024));
+	// Frames generated per rendered frame as set, and the multiplier that gives (frames shown per rendered frame).
+	state["generated"] = (int)ctx.dlssg_frames_active;
+	state["multiplier"] = (int)ctx.dlssg_frames_active + 1;
+	state["ui_tagged"] = ctx.dlssg_ui_tagged;
+	state["ui_skip"] = String(ctx.dlssg_ui_skip);
+	state["ui_recomposition"] = ctx.dlssg_ui_recomposition;
+	state["plugin_versions"] = ctx.plugin_versions;
+	// For an options menu (DLSS-G guide 14.2, 22.1): both are D3D12 only in Streamline 2.14, so false on Vulkan.
+	state["dynamic_supported"] = sl_state.bIsDynamicMFGSupported == sl::Boolean::eTrue;
+	state["vsync_supported"] = sl_state.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
+	// Running totals (frames presented by DLSS-G, rendered frames): the difference of two reads over a span gives
+	// shown frames per rendered frame, which "presented" (since the previous poll) cannot.
+	state["presented_total"] = (int64_t)ctx.dlssg_presented_total;
+	state["rendered_total"] = (int64_t)ctx.dlssg_polled_total;
 #endif
 	return state;
+}
+
+Dictionary Streamline::get_latency_report() {
+	// Reflex latency report (sl::ReflexState::frameReport, the last 64 rendered frames; NVAPI
+	// NV_LATENCY_RESULT_PARAMS). Times are microseconds. "sim_to_render_end" is the Reflex SDK's game-to-render
+	// latency (simulation start to the GPU finishing the frame); "sim_to_present_end" stops at the present
+	// call's return. Neither includes the display: PC latency proper comes from FrameView (PCL markers).
+	Dictionary report;
+	report["valid"] = false;
+#ifdef STREAMLINE_ENABLED
+	_THREAD_SAFE_METHOD_
+	StreamlineContext &ctx = StreamlineContext::get();
+	if (!ctx.is_game || ctx.slReflexGetState == nullptr || !ctx.streamline_capabilities.reflex_available) {
+		return report;
+	}
+	sl::ReflexState reflex_state{};
+	if (ctx.slReflexGetState(reflex_state) != sl::Result::eOk || !reflex_state.latencyReportAvailable) {
+		return report;
+	}
+	double sum_render = 0.0;
+	double sum_present = 0.0;
+	double sum_gpu_frame = 0.0;
+	double sum_gpu_active = 0.0;
+	int count = 0;
+	for (int i = 0; i < sl::kReflexFrameReportCount; i++) {
+		const sl::ReflexReport &r = reflex_state.frameReport[i];
+		if (r.frameID == 0 || r.simStartTime == 0 || r.gpuRenderEndTime < r.simStartTime || r.presentEndTime < r.simStartTime) {
+			continue;
+		}
+		sum_render += (double)(r.gpuRenderEndTime - r.simStartTime);
+		sum_present += (double)(r.presentEndTime - r.simStartTime);
+		sum_gpu_frame += (double)r.gpuFrameTimeUs;
+		sum_gpu_active += (double)r.gpuActiveRenderTimeUs;
+		count++;
+	}
+	if (count == 0) {
+		return report;
+	}
+	report["valid"] = true;
+	report["frames"] = count;
+	report["sim_to_render_end_us"] = sum_render / count;
+	report["sim_to_present_end_us"] = sum_present / count;
+	report["gpu_frame_us"] = sum_gpu_frame / count;
+	report["gpu_active_render_us"] = sum_gpu_active / count;
+#endif
+	return report;
 }
 
 Array Streamline::get_super_resolution_modes(const Vector2i &p_target) {
@@ -350,6 +457,8 @@ Dictionary Streamline::get_super_resolution_state() {
 	Dictionary state;
 	state["working"] = false;
 	state["ray_reconstruction_working"] = false;
+	state["preset"] = "?";
+	state["ray_reconstruction_preset"] = "?";
 #ifdef STREAMLINE_ENABLED
 	_THREAD_SAFE_METHOD_
 	StreamlineContext &ctx = StreamlineContext::get();
@@ -359,6 +468,8 @@ Dictionary Streamline::get_super_resolution_state() {
 	state["working"] = ctx.sr_mode != sl::DLSSMode::eOff;
 	state["ray_reconstruction_mode"] = StreamlineContext::dlss_mode_name(ctx.rr_mode);
 	state["ray_reconstruction_working"] = ctx.rr_mode != sl::DLSSMode::eOff;
+	state["preset"] = String::chr(ctx.dlss_default_preset);
+	state["ray_reconstruction_preset"] = String::chr(ctx.dlss_rr_default_preset);
 #endif
 	return state;
 }

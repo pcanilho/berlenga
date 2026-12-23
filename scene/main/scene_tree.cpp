@@ -30,6 +30,9 @@
 
 #include "scene_tree.h"
 
+#include "core/os/frame_cpu_stats.h"
+#include "core/os/slow_call_trace.h"
+
 STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #include "core/config/engine.h"
@@ -45,6 +48,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "scene/animation/tween.h"
 #include "scene/debugger/scene_debugger.h"
 #include "scene/gui/control.h"
+#include "scene/main/boot_splash.h"
 #include "scene/main/multiplayer_api.h"
 #include "scene/main/node.h"
 #include "scene/main/viewport.h"
@@ -71,6 +75,29 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #ifndef PHYSICS_3D_DISABLED
 #include "servers/physics_3d/physics_server_3d.h"
 #endif // PHYSICS_3D_DISABLED
+
+// Server side of the slow tick trace (SlowCallTrace): per top node slot, the time its step spent inside server calls
+// and waiting on GPU fences; the step's totals from begin.
+static uint64_t slow_tick_node_server[8] = {};
+static uint64_t slow_tick_node_gpu[8] = {};
+static uint64_t slow_tick_server_mark = 0;
+static uint64_t slow_tick_gpu_mark = 0;
+static uint64_t slow_tick_server_begin = 0;
+static uint64_t slow_tick_gpu_begin = 0;
+
+static String _slow_tick_owner_name(uint64_t p_id) {
+	Node *n = ObjectDB::get_instance<Node>(ObjectID(p_id));
+	return n == nullptr ? String("(freed)") : (n->is_inside_tree() ? String(n->get_path()) : String(n->get_name()));
+}
+
+static String _frame_cpu_owner_name(ObjectID p_id) {
+	return _slow_tick_owner_name(uint64_t(p_id));
+}
+
+static void _slow_tick_server_snapshot() {
+	slow_tick_server_mark = SlowCallTrace::server_usec;
+	slow_tick_gpu_mark = SlowCallTrace::gpu_wait_usec;
+}
 
 void SceneTreeTimer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_time_left", "time"), &SceneTreeTimer::set_time_left);
@@ -645,27 +672,34 @@ bool SceneTree::physics_process(double p_time) {
 		_quit = true;
 	}
 	physics_process_time = p_time;
+	_slow_tick_begin();
 
 	emit_signal(SNAME("physics_frame"));
 
 #if !defined(PHYSICS_2D_DISABLED) || !defined(PHYSICS_3D_DISABLED)
 	call_group(SNAME("_picking_viewports"), SNAME("_process_picking"));
 #endif // !defined(PHYSICS_2D_DISABLED) || !defined(PHYSICS_3D_DISABLED)
+	_slow_tick_phase(SLOW_TICK_SIGNAL);
 
 	_process(true);
+	_slow_tick_phase(SLOW_TICK_NODES);
 
 	_flush_ugc();
 	MessageQueue::get_singleton()->flush(); //small little hack
+	_slow_tick_phase(SLOW_TICK_QUEUE);
 
 	process_timers(p_time, true); //go through timers
 	process_tweens(p_time, true);
 
 	flush_transform_notifications();
+	_slow_tick_phase(SLOW_TICK_TIMERS);
 
 	// This should happen last because any processing that deletes something beforehand might expect the object to be removed in the same frame.
 	_flush_delete_queue();
 
 	_call_idle_callbacks();
+	_slow_tick_phase(SLOW_TICK_DELETE);
+	_slow_tick_end(true);
 
 	return _quit;
 }
@@ -702,6 +736,7 @@ bool SceneTree::process(double p_time) {
 	}
 
 	process_time = p_time;
+	_slow_tick_begin();
 
 	if (multiplayer_poll) {
 		multiplayer->poll();
@@ -711,12 +746,15 @@ bool SceneTree::process(double p_time) {
 	}
 
 	emit_signal(SNAME("process_frame"));
+	_slow_tick_phase(SLOW_TICK_SIGNAL);
 
 	MessageQueue::get_singleton()->flush(); //small little hack
 
 	flush_transform_notifications();
+	_slow_tick_phase(SLOW_TICK_QUEUE);
 
 	_process(false);
+	_slow_tick_phase(SLOW_TICK_NODES);
 
 	_flush_ugc();
 	MessageQueue::get_singleton()->flush(); //small little hack
@@ -725,11 +763,13 @@ bool SceneTree::process(double p_time) {
 	if (unlikely(pending_new_scene_id.is_valid())) {
 		_flush_scene_change();
 	}
+	_slow_tick_phase(SLOW_TICK_QUEUE);
 
 	process_timers(p_time, false); //go through timers
 	process_tweens(p_time, false);
 
 	flush_transform_notifications(); // Additional transforms after timers update.
+	_slow_tick_phase(SLOW_TICK_TIMERS);
 
 	// This should happen last because any processing that deletes something beforehand might expect the object to be removed in the same frame.
 	_flush_delete_queue();
@@ -737,6 +777,8 @@ bool SceneTree::process(double p_time) {
 	_flush_accessibility_changes();
 
 	_call_idle_callbacks();
+	_slow_tick_phase(SLOW_TICK_DELETE);
+	_slow_tick_end(false);
 
 #ifdef TOOLS_ENABLED
 #ifndef _3D_DISABLED
@@ -1203,6 +1245,12 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 	uint32_t node_count = nodes_copy.size();
 	Node **nodes_ptr = (Node **)nodes_copy.ptr(); // Force cast, pointer will not change.
 
+	const bool trace = unlikely(slow_tick.threshold_usec != 0) && Thread::is_main_thread();
+	uint64_t trace_from = trace ? OS::get_singleton()->get_ticks_usec() : 0;
+	if (trace) {
+		_slow_tick_server_snapshot();
+	}
+
 	for (uint32_t i = 0; i < node_count; i++) {
 		Node *n = nodes_ptr[i];
 		if (nodes_removed_on_group_call.has(n)) {
@@ -1215,6 +1263,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 			continue;
 		}
 
+		if (trace) {
+			SlowCallTrace::owner_id = (uint64_t)n->get_instance_id();
+		}
 		if (p_physics) {
 			if (n->is_physics_processing_internal()) {
 				n->notification(Node::NOTIFICATION_INTERNAL_PHYSICS_PROCESS);
@@ -1230,9 +1281,128 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 				n->notification(Node::NOTIFICATION_PROCESS);
 			}
 		}
+		if (trace) {
+			SlowCallTrace::owner_id = 0;
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			_slow_tick_node(n, now - trace_from);
+			trace_from = now;
+		}
 	}
 
 	p_group->call_queue.flush(); // Flush messages also after processing (for potential deferred calls).
+}
+
+void SceneTree::_slow_tick_begin() {
+	if (likely(slow_tick.threshold_usec == 0)) {
+		return;
+	}
+	static_assert(SLOW_TICK_TOP == 8);
+	SlowCallTrace::begin_step();
+	_slow_tick_server_snapshot();
+	slow_tick_server_begin = SlowCallTrace::server_usec;
+	slow_tick_gpu_begin = SlowCallTrace::gpu_wait_usec;
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		slow_tick_node_server[i] = 0;
+		slow_tick_node_gpu[i] = 0;
+	}
+	slow_tick.begin = OS::get_singleton()->get_ticks_usec();
+	slow_tick.mark = slow_tick.begin;
+	for (int i = 0; i < SLOW_TICK_MAX; i++) {
+		slow_tick.phase_usec[i] = 0;
+	}
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		slow_tick.top_usec[i] = 0;
+		slow_tick.top_id[i] = ObjectID();
+	}
+}
+
+void SceneTree::_slow_tick_phase(SlowTickPhase p_phase) {
+	if (likely(slow_tick.threshold_usec == 0)) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	slow_tick.phase_usec[p_phase] += now - slow_tick.mark;
+	slow_tick.mark = now;
+}
+
+void SceneTree::_slow_tick_node(Node *p_node, uint64_t p_usec) {
+	const uint64_t server_usec = SlowCallTrace::server_usec - slow_tick_server_mark;
+	const uint64_t gpu_usec = SlowCallTrace::gpu_wait_usec - slow_tick_gpu_mark;
+	_slow_tick_server_snapshot();
+	// Keep the slowest nodes of this step (a node called twice keeps its slower call).
+	int slot = -1;
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		if (slow_tick.top_id[i] == p_node->get_instance_id()) {
+			slot = slow_tick.top_usec[i] < p_usec ? i : -2;
+			break;
+		}
+	}
+	if (slot == -2) {
+		return;
+	}
+	if (slot == -1) {
+		slot = 0;
+		for (int i = 1; i < SLOW_TICK_TOP; i++) {
+			if (slow_tick.top_usec[i] < slow_tick.top_usec[slot]) {
+				slot = i;
+			}
+		}
+		if (slow_tick.top_usec[slot] >= p_usec) {
+			return;
+		}
+	}
+	slow_tick.top_usec[slot] = p_usec;
+	slow_tick.top_id[slot] = p_node->get_instance_id();
+	slow_tick_node_server[slot] = server_usec;
+	slow_tick_node_gpu[slot] = gpu_usec;
+}
+
+void SceneTree::_slow_tick_end(bool p_physics) {
+	if (likely(slow_tick.threshold_usec == 0)) {
+		return;
+	}
+	const uint64_t total = OS::get_singleton()->get_ticks_usec() - slow_tick.begin;
+	if (total < slow_tick.threshold_usec || slow_tick.reports >= 1000) {
+		return;
+	}
+	slow_tick.reports++;
+	static const char *phase_names[SLOW_TICK_MAX] = { "signals", "nodes", "queue", "timers", "delete" };
+	String line = vformat("SLOW TICK %s frame %d: %.1f ms (", p_physics ? "physics" : "process", (int64_t)Engine::get_singleton()->get_process_frames(), total / 1000.0);
+	for (int i = 0; i < SLOW_TICK_MAX; i++) {
+		line += vformat("%s%s %.1f", i > 0 ? ", " : "", phase_names[i], slow_tick.phase_usec[i] / 1000.0);
+	}
+	line += ")";
+	int order[SLOW_TICK_TOP];
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		order[i] = i;
+	}
+	for (int i = 1; i < SLOW_TICK_TOP; i++) {
+		for (int j = i; j > 0 && slow_tick.top_usec[order[j]] > slow_tick.top_usec[order[j - 1]]; j--) {
+			SWAP(order[j], order[j - 1]);
+		}
+	}
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		const int k = order[i];
+		if (slow_tick.top_usec[k] < 100) {
+			break;
+		}
+		Node *n = ObjectDB::get_instance<Node>(slow_tick.top_id[k]);
+		const String name = n != nullptr ? (n->is_inside_tree() ? String(n->get_path()) : String(n->get_name())) : String("(freed)");
+		line += vformat("%s%s %.1f", i == 0 ? ": " : ", ", name, slow_tick.top_usec[k] / 1000.0);
+		if (SlowCallTrace::enabled && (slow_tick_node_server[k] >= 500 || slow_tick_node_gpu[k] >= 500)) {
+			line += vformat(" (server calls %.1f, GPU wait %.1f)", slow_tick_node_server[k] / 1000.0, slow_tick_node_gpu[k] / 1000.0);
+		}
+	}
+	if (SlowCallTrace::enabled) {
+		// The step's time inside server calls and GPU waits, and its slowest server calls (main thread, outermost).
+		line += vformat("; server calls %.1f ms, GPU wait %.1f ms", (SlowCallTrace::server_usec - slow_tick_server_begin) / 1000.0, (SlowCallTrace::gpu_wait_usec - slow_tick_gpu_begin) / 1000.0);
+		SlowCallTrace::sort_top();
+		const SlowCallTrace::Call *calls = SlowCallTrace::get_top_calls();
+		for (int i = 0; i < SlowCallTrace::TOP && calls[i].name != nullptr && calls[i].usec >= 500; i++) {
+			line += vformat("%s%s %.1f x%d", i == 0 ? ": " : ", ", calls[i].name, calls[i].usec / 1000.0, calls[i].count);
+		}
+	}
+	print_line(line);
 }
 
 void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
@@ -1765,6 +1935,35 @@ void SceneTree::add_current_scene(Node *p_current) {
 	root->add_child(p_current);
 }
 
+void SceneTree::set_boot_splash(Node *p_splash) {
+	boot_splash = p_splash ? p_splash->get_instance_id() : ObjectID();
+}
+
+void SceneTree::_boot_splash_finished(Node *p_splash) {
+	if (p_splash && boot_splash == p_splash->get_instance_id()) {
+		boot_splash = ObjectID();
+		emit_signal(SNAME("boot_splash_finished"));
+	}
+}
+
+void SceneTree::release_boot_splash(bool p_fade) {
+	BootSplash *splash = ObjectDB::get_instance<BootSplash>(boot_splash);
+	if (splash) {
+		splash->release(p_fade);
+	}
+}
+
+void SceneTree::set_boot_splash_progress(double p_fraction, const String &p_text) {
+	BootSplash *splash = ObjectDB::get_instance<BootSplash>(boot_splash);
+	if (splash) {
+		splash->set_game_progress(p_fraction, p_text);
+	}
+}
+
+bool SceneTree::is_boot_splash_visible() const {
+	return ObjectDB::get_instance<BootSplash>(boot_splash) != nullptr;
+}
+
 RequiredResult<SceneTreeTimer> SceneTree::create_timer(double p_delay_sec, bool p_process_always, bool p_process_in_physics, bool p_ignore_time_scale) {
 	_THREAD_SAFE_METHOD_
 	Ref<SceneTreeTimer> stt;
@@ -1952,6 +2151,9 @@ void SceneTree::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_current_scene", "child_node"), &SceneTree::set_current_scene);
 	ClassDB::bind_method(D_METHOD("get_current_scene"), &SceneTree::get_current_scene);
+	ClassDB::bind_method(D_METHOD("release_boot_splash", "fade"), &SceneTree::release_boot_splash, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("set_boot_splash_progress", "fraction", "text"), &SceneTree::set_boot_splash_progress, DEFVAL(String()));
+	ClassDB::bind_method(D_METHOD("is_boot_splash_visible"), &SceneTree::is_boot_splash_visible);
 
 	ClassDB::bind_method(D_METHOD("change_scene_to_file", "path"), &SceneTree::change_scene_to_file);
 	ClassDB::bind_method(D_METHOD("change_scene_to_packed", "packed_scene"), &SceneTree::change_scene_to_packed);
@@ -1986,6 +2188,7 @@ void SceneTree::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("node_configuration_warning_changed", PropertyInfo(Variant::OBJECT, "node", PROPERTY_HINT_RESOURCE_TYPE, Node::get_class_static())));
 
 	ADD_SIGNAL(MethodInfo("process_frame"));
+	ADD_SIGNAL(MethodInfo("boot_splash_finished"));
 	ADD_SIGNAL(MethodInfo("physics_frame"));
 
 	BIND_ENUM_CONSTANT(GROUP_CALL_DEFAULT);
@@ -2048,6 +2251,15 @@ void SceneTree::set_disable_node_threading(bool p_disable) {
 }
 
 SceneTree::SceneTree() {
+	if (OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS")) {
+		slow_tick.threshold_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0);
+		SlowCallTrace::enable_from_environment();
+		SlowCallTrace::owner_name = &_slow_tick_owner_name;
+	}
+	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS")) {
+		FrameCpuStats::init_from_environment();
+		FrameCpuStats::owner_name = &_frame_cpu_owner_name;
+	}
 	if (singleton == nullptr) {
 		singleton = this;
 	}
@@ -2135,7 +2347,14 @@ SceneTree::SceneTree() {
 	root->set_use_occlusion_culling(use_occlusion_culling);
 
 	float mesh_lod_threshold = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/threshold_pixels", PROPERTY_HINT_RANGE, "0,1024,0.1"), 1.0);
+	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_texel_lod", true); // Read by the Forward+ shadow passes, and Mobile's with cached shadows.
+	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_only_meshes", true); // Read by the Forward+ shadow passes.
 	root->set_mesh_lod_threshold(mesh_lod_threshold);
+
+	// DLSS Frame Generation for the window's own viewport only (Streamline, Windows). Off is upstream behaviour.
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		root->set_frame_generation((int)GLOBAL_GET("rendering/streamline/frame_generation") > 0);
+	}
 
 	bool snap_2d_transforms = GLOBAL_DEF_BASIC("rendering/2d/snap/snap_2d_transforms_to_pixel", false);
 	root->set_snap_2d_transforms_to_pixel(snap_2d_transforms);

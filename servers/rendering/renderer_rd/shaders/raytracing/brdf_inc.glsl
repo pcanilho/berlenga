@@ -297,6 +297,7 @@ struct MaterialProperties {
 	float clearcoat; // Coat strength, 0 = no coat (CLEARCOAT).
 	float clearcoatAlpha; // The coat's GGX alpha, see clearcoatAlphaFromRoughness().
 	float3 coatNormal; // The coat's normal: the interpolated vertex normal, which normal maps do not reach.
+	float3 specularNormal; // The base specular's own normal; zero: the shading normal (snow's exact glints set it).
 	float subsurface; // 1: the diffuse lobe is subsurface scattering, whose light arrives through the random walk, not here.
 
 	float hair; // Share of the surface that is hair fibres (raytracing_hair_inc.glsl), 0 = none.
@@ -305,6 +306,9 @@ struct MaterialProperties {
 	float3 hairPlaneNormal; // The geometry normal: shells fold the light that would enter them back across it.
 	float4 hairParams; // Longitudinal roughness, azimuthal roughness, cuticle tilt (degrees), fibre offset h.
 	bool hairCards; // Light passes through instead of folding back.
+
+	float anisotropy; // ANISOTROPY, 0 = isotropic: the GGX lobe widens along anisoTangent (raster's mapping, see anisotropicAlphas()).
+	float3 anisoTangent; // World space (or the sampling frame's), perpendicular to the shading normal.
 };
 
 // Data needed to evaluate BRDF (surface and material properties at given point + configuration of light and normal vectors)
@@ -338,6 +342,11 @@ struct BrdfData {
 	// True when V/L is backfacing wrt. shading normal N
 	bool Vbackfacing;
 	bool Lbackfacing;
+
+	// Anisotropic GGX (ANISOTROPY): 0 = isotropic; T and B span the tangent plane, T the wide axis.
+	float anisotropy;
+	float3 T;
+	float3 B;
 };
 
 // -------------------------------------------------------------------------
@@ -960,6 +969,86 @@ float3 evalMicrofacet(const BrdfData data) {
 }
 
 // -------------------------------------------------------------------------
+//    Anisotropic GGX (ANISOTROPY)
+// -------------------------------------------------------------------------
+// Burley 2012 (Disney BRDF) anisotropic GGX with Heitz 2014's anisotropic Smith masking, on raster's
+// mapping (scene_forward_lights_inc.glsl): aspect = sqrt(1 - 0.9 anisotropy), alpha / aspect along T,
+// alpha * aspect along B. Sampled with sampleGGXVNDF's two alphas (Heitz 2018).
+
+float2 anisotropicAlphas(float alpha, float anisotropy) {
+	float aspect = sqrt(1.0f - 0.9f * anisotropy);
+	return float2(max(alpha / aspect, 0.0001f), max(alpha * aspect, 0.0001f));
+}
+
+// D for a half vector given in the (T, B, N) frame.
+float anisoGGX_D(float3 Hl, float2 a) {
+	float3 s = float3(Hl.x / a.x, Hl.y / a.y, Hl.z);
+	float d = dot(s, s);
+	return 1.0f / (PI * a.x * a.y * d * d);
+}
+
+// Smith Lambda for a direction given in the (T, B, N) frame.
+float anisoSmithLambda(float3 Sl, float2 a) {
+	float z2 = max(Sl.z * Sl.z, 1e-10f);
+	return 0.5f * (-1.0f + sqrt(1.0f + (a.x * a.x * Sl.x * Sl.x + a.y * a.y * Sl.y * Sl.y) / z2));
+}
+
+float3 anisoToFrame(float3 v, float3 T, float3 B, float3 N) {
+	return float3(dot(v, T), dot(v, B), dot(v, N));
+}
+
+// Specular BRDF times NdotL (Fresnel in data.F), height-correlated masking: raster's D_GGX_anisotropic and
+// V_GGX_anisotropic.
+float3 evalAnisoMicrofacet(const BrdfData data) {
+	float2 a = anisotropicAlphas(data.alpha, data.anisotropy);
+	// V and L as the isotropic path takes them (NdotV, NdotL clamped above the surface): a V below a bent
+	// normal (two-sided blades) must not weigh its masking at its real depth against the clamped 1 / NdotV.
+	float3 Vl = anisoToFrame(data.V, data.T, data.B, data.N);
+	Vl.z = data.NdotV;
+	float3 Ll = anisoToFrame(data.L, data.T, data.B, data.N);
+	Ll.z = max(Ll.z, 0.00001f);
+	float3 Hl = anisoToFrame(data.H, data.T, data.B, data.N);
+	float D = anisoGGX_D(Hl, a);
+	float G2 = 1.0f / (1.0f + anisoSmithLambda(Vl, a) + anisoSmithLambda(Ll, a));
+	return data.F * (D * G2 / (4.0f * data.NdotV));
+}
+
+// Density of reflecting V into L by visible-normal sampling: G1(V) D(H) / (4 NdotV).
+float anisoGGXReflectionPdf(float3 N, float3 T, float3 V, float3 L, float alpha, float anisotropy) {
+	float3 t = T - dot(T, N) * N;
+	if (dot(t, t) < 1e-12f) {
+		return 0.0f;
+	}
+	t = normalize(t);
+	float3 b = cross(N, t);
+	float2 a = anisotropicAlphas(alpha, anisotropy);
+	float3 Vl = anisoToFrame(V, t, b, N);
+	float3 Hl = normalize(anisoToFrame(normalize(V + L), t, b, N));
+	float NdotV = max(Vl.z, 0.00001f);
+	Vl.z = NdotV;
+	return anisoGGX_D(Hl, a) / (1.0f + anisoSmithLambda(Vl, a)) / (4.0f * NdotV);
+}
+
+// Samples the reflected direction (in the frame where Vlocal is given, normal +Z, wide axis Tlocal); weight is
+// F G2 / G1(V) times the energy compensation.
+float3 sampleAnisoSpecular(float3 Vlocal, float3 Tlocal, float alpha, float anisotropy, float3 specularF0, float f90, float3 energyCompensation, float2 u, OUT_PARAMETER(float3) weight) {
+	const float3 Nl = float3(0.0f, 0.0f, 1.0f);
+	float3 t = normalize(Tlocal - Tlocal.z * Nl);
+	float3 b = cross(Nl, t);
+	float2 a = anisotropicAlphas(alpha, anisotropy);
+	float3 Ve = anisoToFrame(Vlocal, t, b, Nl);
+	Ve.z = max(Ve.z, 0.00001f); // Visible normals exist only for a V above the surface (as the isotropic path).
+	Ve = normalize(Ve);
+	float3 He = sampleGGXVNDF(Ve, a, u);
+	float3 Le = reflect(-Ve, He);
+	float HdotL = max(0.00001f, min(1.0f, dot(He, Le)));
+	float3 F = evalFresnel(specularF0, f90, HdotL);
+	float lv = anisoSmithLambda(Ve, a);
+	weight = Le.z > 0.0f ? energyCompensation * F * ((1.0f + lv) / (1.0f + lv + anisoSmithLambda(Le, a))) : float3(0.0f, 0.0f, 0.0f);
+	return Le.x * t + Le.y * b + Le.z * Nl;
+}
+
+// -------------------------------------------------------------------------
 //    Godot shading model
 // -------------------------------------------------------------------------
 // Direct-light terms mirror light_compute() in scene_forward_lights_inc.glsl so
@@ -1006,6 +1095,9 @@ float3 godotSpecularNdotL(const BrdfData data, uint specularMode, float3 energyC
 	if (data.Lbackfacing) {
 		return float3(0.0f, 0.0f, 0.0f);
 	}
+	if (data.anisotropy > 0.0f) {
+		return energyCompensation * evalAnisoMicrofacet(data);
+	}
 	return energyCompensation * evalMicrofacet(data);
 }
 
@@ -1021,15 +1113,15 @@ float3 hairEval(MaterialProperties material, float3 L, float3 V) {
 	mat3 frame = hair_frame(material.hairTangent, material.hairPlaneNormal);
 	mat3 to_local = transpose(frame);
 	float3 wo = to_local * V;
-	if (material.hairCards) {
-		return hair_f(fibre, wo, to_local * L);
+	float3 mirrored = L;
+	if (!material.hairCards) {
+		float c = dot(L, material.hairPlaneNormal);
+		if (c <= 0.0f) {
+			return float3(0.0f, 0.0f, 0.0f);
+		}
+		mirrored = L - 2.0f * c * material.hairPlaneNormal;
 	}
-	float c = dot(L, material.hairPlaneNormal);
-	if (c <= 0.0f) {
-		return float3(0.0f, 0.0f, 0.0f);
-	}
-	float3 mirrored = L - 2.0f * c * material.hairPlaneNormal;
-	return hair_f(fibre, wo, to_local * L) + hair_f(fibre, wo, to_local * mirrored);
+	return hair_f(fibre, wo, to_local * L, to_local * mirrored, !material.hairCards);
 }
 
 // Density with which sampleHair() draws L.
@@ -1038,15 +1130,15 @@ float hairPdf(MaterialProperties material, float3 L, float3 V) {
 	mat3 frame = hair_frame(material.hairTangent, material.hairPlaneNormal);
 	mat3 to_local = transpose(frame);
 	float3 wo = to_local * V;
-	if (material.hairCards) {
-		return hair_pdf(fibre, wo, to_local * L);
+	float3 mirrored = L;
+	if (!material.hairCards) {
+		float c = dot(L, material.hairPlaneNormal);
+		if (c <= 0.0f) {
+			return 0.0f;
+		}
+		mirrored = L - 2.0f * c * material.hairPlaneNormal;
 	}
-	float c = dot(L, material.hairPlaneNormal);
-	if (c <= 0.0f) {
-		return 0.0f;
-	}
-	float3 mirrored = L - 2.0f * c * material.hairPlaneNormal;
-	return hair_pdf(fibre, wo, to_local * L) + hair_pdf(fibre, wo, to_local * mirrored);
+	return hair_pdf(fibre, wo, to_local * L, to_local * mirrored, !material.hairCards);
 }
 
 // A direction off the fibres by their importance sampling (folded for shells) and its weight
@@ -1101,7 +1193,24 @@ bool godotShadesBackfacingLight(MaterialProperties material) {
 // direct light NEE, denoiser G-buffers) so the indirect lobe and direct
 // lighting agree.
 float3 clampShadingNormal(float3 shading_n, float3 geometry_n, float3 V, float threshold) {
-#if RT_SHADING_NORMAL_CLAMP_ENABLED
+#ifdef RT_SHADING_NORMAL_ADAPT
+	// rendering/pathtracing/shading_normal_adaptation: Iray's local shading normal adaption (Keller et al. 2017, "The Iray
+	// Light Transport Simulation and Rendering System", appendix A.3). The shading normal stays as the material gave it
+	// while its mirror reflection of V leaves above the geometric surface; only where it would go below is the reflection
+	// pulled up to just above the tangent plane (its direction across the plane kept) and the normal made the half
+	// vector of V and that reflection. Unlike the lerp below it keeps normal maps and bent normals (grass blades' fold,
+	// a far sward's ground normal) at grazing views, where most far surfaces are seen, and it matches raster there.
+	const float lift = 0.01f; // sin of the least angle the adapted reflection keeps above the plane
+	float3 R = reflect(-V, shading_n);
+	float r_up = dot(R, geometry_n);
+	if (r_up >= lift || dot(V, geometry_n) <= 0.0f) {
+		return shading_n;
+	}
+	float3 r_flat = R - r_up * geometry_n;
+	float flat_len = length(r_flat);
+	float3 R_up = flat_len > 1e-6f ? r_flat * (sqrt(1.0f - lift * lift) / flat_len) + geometry_n * lift : geometry_n;
+	return normalize(V + R_up);
+#elif RT_SHADING_NORMAL_CLAMP_ENABLED
 	float NdotV_geo = dot(geometry_n, V);
 	if (NdotV_geo >= threshold) {
 		return shading_n;
@@ -1379,6 +1488,18 @@ BrdfData prepareBRDFData(float3 N, float3 L, float3 V, MaterialProperties materi
 	data.f90 = godotF90(data.specularF0, material.metalness);
 	data.F = evalFresnel(data.specularF0, data.f90, data.LdotH);
 
+	data.anisotropy = 0.0f;
+	data.T = float3(1.0f, 0.0f, 0.0f);
+	data.B = float3(0.0f, 1.0f, 0.0f);
+	if (material.anisotropy > 0.0f) {
+		float3 t = material.anisoTangent - dot(material.anisoTangent, N) * N;
+		if (dot(t, t) > 1e-12f) {
+			data.anisotropy = material.anisotropy;
+			data.T = normalize(t);
+			data.B = cross(N, data.T);
+		}
+	}
+
 	return data;
 }
 
@@ -1395,7 +1516,14 @@ void evalCombinedBRDFSeparate(float3 N, float3 L, float3 V, MaterialProperties m
 	float baseScale = 1.0f - coatFresnel;
 	float diffuseScale = baseScale * (1.0f - material.subsurface);
 	outDiffuse = data.diffuseReflectance * (float3(diffuseNdotL, diffuseNdotL, diffuseNdotL) * diffuseScale + backlit);
-	outSpecular = godotSpecularNdotL(data, material.specularMode, material.energyCompensation) * baseScale + float3(coat, coat, coat);
+	// A specular on its own normal (a snow grain's facet): its microfacet lobe on that normal, the diffuse staying
+	// on N. One call of the specular lobe either way (drivers inline every call site).
+	BrdfData specularData = data;
+	if (dot(material.specularNormal, material.specularNormal) > 0.5f) {
+		specularData = prepareBRDFData(material.specularNormal, L, V, material);
+	}
+	float3 baseSpecular = godotSpecularNdotL(specularData, material.specularMode, material.energyCompensation);
+	outSpecular = baseSpecular * baseScale + float3(coat, coat, coat);
 	if (material.hair > 0.0f) {
 		// Hair takes its share of the surface; its fibres scatter into both lobes' place.
 		outDiffuse = outDiffuse * (1.0f - material.hair) + material.hair * hairEval(material, L, V);
@@ -1410,7 +1538,9 @@ bool evalIndirectCombinedBRDF(float2 u, float3 shadingNormal, float3 geometryNor
 
 	// Transform view direction into local space of our sampling routines
 	// (local space is oriented so that its positive Z axis points along the shading normal)
-	float4 qRotationToZ = getRotationToZAxis(shadingNormal);
+	// The specular lobe samples about its own normal where it has one.
+	const float3 frameNormal = (brdfType == SPECULAR_TYPE && dot(material.specularNormal, material.specularNormal) > 0.5f) ? material.specularNormal : shadingNormal;
+	float4 qRotationToZ = getRotationToZAxis(frameNormal);
 	float3 Vlocal = rotatePoint(qRotationToZ, V);
 	const float3 Nlocal = float3(0.0f, 0.0f, 1.0f);
 
@@ -1426,7 +1556,12 @@ bool evalIndirectCombinedBRDF(float2 u, float3 shadingNormal, float3 geometryNor
 	} else if (brdfType == SPECULAR_TYPE) {
 		// Indirect specular stays GGX for every specular mode, like the rasterizer's reflections.
 		const BrdfData data = prepareBRDFData(Nlocal, float3(0.0f, 0.0f, 1.0f) /* unused L vector */, Vlocal, material);
-		rayDirectionLocal = sampleSpecular(Vlocal, data.alpha, data.alphaSquared, data.specularF0, data.f90, material.energyCompensation, u, sampleWeight);
+		float3 Tlocal = rotatePoint(qRotationToZ, material.anisoTangent);
+		if (material.anisotropy > 0.0f && data.alpha > 0.0f && Tlocal.x * Tlocal.x + Tlocal.y * Tlocal.y > 1e-8f) {
+			rayDirectionLocal = sampleAnisoSpecular(Vlocal, Tlocal, data.alpha, material.anisotropy, data.specularF0, data.f90, material.energyCompensation, u, sampleWeight);
+		} else {
+			rayDirectionLocal = sampleSpecular(Vlocal, data.alpha, data.alphaSquared, data.specularF0, data.f90, material.energyCompensation, u, sampleWeight);
+		}
 	}
 
 	// Transform sampled direction Llocal back to V vector space.

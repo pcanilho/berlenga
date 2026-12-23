@@ -2,30 +2,18 @@
 /*  weather_shelter.h                                                     */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -78,8 +66,10 @@ public:
 	Vector2i origin; // cell index of cell (0, 0)
 	bool valid = false;
 	bool dirty = true;
+	uint64_t serial = 0; // bumped by every bake (what sample() answers may change)
 	Vector2 baked_direction;
 	Vector<float> cells; // 4 per cell
+	Vector<float> heights; // per cell: the tallest obstacle's top over its ground, m (0: none)
 	float bake_ms = 0.0f;
 
 	Ref<Image> image;
@@ -88,13 +78,17 @@ public:
 	float cell_size() const { return extent / resolution; }
 	Rect2 rect() const;
 	bool needs_bake(Vector2 p_center, Vector2 p_direction) const;
-	// p_extra: obstacles found at bake time (nodes in the weather_shelter group), world AABBs.
-	void bake(Vector2 p_center, Vector2 p_direction, const LocalVector<AABB> &p_extra);
+	// p_extra: obstacles found at bake time (nodes in the weather_shelter group), world AABBs. Each box's height
+	// counts from ground_height: the caller lowers boxes standing on higher terrain to it. p_own false leaves
+	// out the boxes in obstacles (the caller passed them, lowered, in p_extra).
+	void bake(Vector2 p_center, Vector2 p_direction, const LocalVector<AABB> &p_extra, bool p_own = true);
 	// The four values at a world point (bilinear, as the texture is read); outside the square, no shelter.
 	void sample(Vector2 p_xz, float r_cell[4]) const;
 	// Mean wind at height p_z over the wind on open ground of roughness p_z0 at the same height: the canopy
 	// profile and the obstacles' lee, 0..1.
 	static float factor(float p_z, float p_z0, const float p_cell[4]);
+	// The obstacles' height over the ground at a world point (the cell it falls in), m; 0 outside the square.
+	float height_at(Vector2 p_xz) const;
 	// The open-ground log law at p_z over the 10 m wind.
 	static float open_profile(float p_z, float p_z0);
 };

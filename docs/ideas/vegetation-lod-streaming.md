@@ -1,0 +1,376 @@
+# Vegetation: cheaper plants and streamed placement
+
+Two performance steps for VegetationField3D and PlantGenerator, so that dense woods and meadows
+scale from a bench map to an open world. Both have to keep the look: no visible pop, and no
+detail lost under path tracing.
+
+## 1. Cheaper plants
+
+### Where we are
+
+PlantGenerator builds distance LODs with meshoptimizer (`ImporterMesh.generate_lods`, as the
+scene importer does). Measured per surface (triangles at LOD 0, then the smallest LOD reached):
+
+| Preset | Stems and blades | Leaf cards / leaves |
+| --- | --- | --- |
+| Bramble | 19,796 to 168 | 6,560 to 20 |
+| Heather | 6,200 to 1,048 | 4,160 to 1,040 |
+| Woodruff | 4,816 to 270 | 1,088 to 272 |
+| Bracken | 9,896 to 170 | 1,720 to 10 |
+| Ivy | 2,576 to 390 | 2,800 to 140 |
+
+Edge-collapse simplification works on connected stems but stalls at about a quarter on surfaces
+made of many separate small leaves and cards: each card is its own island with a border, and
+meshoptimizer keeps borders. Heather and woodruff are exactly that, so a heath of them stays at
+thousands of triangles a plant at any distance.
+
+### What others do
+
+- **SpeedTree** (used by UE, HDRP, CryEngine titles): LODs *reduce leaf count* and scale the
+  surviving leaves up so the crown keeps its silhouette and coverage, then a billboard last.
+- **Unreal Engine 5 Nanite foliage**: "Preserve Area" grows the remaining triangles as a
+  cluster simplifies, for the same reason: thin and separate parts otherwise vanish or lose
+  coverage at a distance.
+- **CryEngine** (Kingdom Come: Deliverance 2): vegetation LODs with dissolve between them and
+  sprites far away; grass as merged instanced meshes.
+- **Frostbite** (Battlefield): leaf cards fade out by distance; far trees as impostors.
+- **Horizon Zero Dawn** (van Muijden, GDC 2017): per-asset LODs with dithered transitions.
+- **Octahedral impostors** (Brucks, Fortnite, 2018): a plant baked into views on an atlas,
+  drawn as one quad from any angle. Right for shrubs over about a metre at mid distance.
+- **Unity HDRP**: LODGroup with dithered crossfade; leaves the reduction itself to the asset.
+
+### Plan
+
+1. **Leaf and card reduction with area kept.** PlantGenerator gives every leaf and card a
+   stable rank (stored per vertex, beside the organ pivot it already keeps in UV2.y for
+   bending). Its LOD chain drops cards by rank, highest first, for leaf and card surfaces
+   (index lists only, so no extra vertex memory); stems keep meshoptimizer LODs. The plant
+   shader shrinks a card to its pivot as the camera nears the distance where its LOD drops it,
+   and grows the survivors to keep the covered area (SpeedTree, Nanite Preserve Area). The
+   card is gone before the index list loses it, so there is no pop. This is the same rank
+   and grow scheme the far-distance stage uses for whole plants.
+2. **Impostors for the larger shrubs** (bramble, bracken, broom, heather clumps): octahedral
+   impostors baked by PlantGenerator, drawn in raster beyond a set distance with a dithered
+   crossfade. The path tracer keeps the smallest mesh LOD (a flat impostor would lose depth
+   and shadows under path tracing, against the rule that path tracing must not remove detail).
+   **Built (1a).** Leaf surfaces with 24 or more cards (petals excluded: dropping them dims
+   the flowers) keep the pivot and a Weyl-sequence rank per card in CUSTOM0; each LOD level
+   keeps the cards ranked under its share and then lets meshoptimizer simplify the survivors
+   within the same error, so cards and their outlines both shrink. Triangles drawn by a
+   2,600-plant heath bench (raster, 640 x 360 view across it): heather 112k to 70k, woodruff
+   42k to 17k, bramble unchanged (its leaves were already reduced by meshoptimizer). Raster
+   crops match; path traced frames before and after differ by 0.15 of 255 on average (the
+   path tracer draws the full mesh and the shader keeps every card at full size up close).
+   **Built (1b).** `PlantGenerator.make_impostor()` bakes on the CPU (all cores, about 0.1 s a
+   plant): 8 x 8 hemi-octahedral views with frame directions at the cell centres (the lowest
+   ring looks about 7 degrees down, so flat leaves do not vanish edge-on), each 64 texels fitted
+   to the plant's extent from that side, 4 x 4 samples a texel. Atlas A: albedo (as the plant
+   shader colours it, wear included) and coverage, raised by half so leaves under a texel still
+   pass the alpha test, with mips that keep the share passing (Castaño 2010). Atlas B: normal
+   (octahedral), depth, back light. The shader blends the three nearest views (Brucks),
+   reprojects each through the view ray, writes depth from the baked depth and lights at that
+   surface (`LIGHT_VERTEX`); shadow casters sit 8% of the radius behind it so the camera's views
+   do not shadow themselves. `add_impostors(species, range)` moves the meshes to near meshes and
+   puts impostors beyond; `make_floor()` does it for bramble and bracken at 15 m. Under path
+   tracing VegetationField3D swaps its impostor cells back to the meshes (checked four times a
+   second, and at populate), so path tracing loses nothing.
+   Oak wood view in the grass bench (`--forest=in --stand=oak --prims`): 3.91M to 2.98M
+   triangles a frame; `make_floor` 0.9 s to 1.5 s; about 17 MB of textures for the six
+   impostors. Single bramble at 20 and 35 m: impostor and mesh alike.
+3. **Measure**: triangles per hectare in the grass bench's heath and beech floors before and
+   after, raster and path traced at 100% crop, GPU time on the PC.
+
+## 2. Placement in the background, streamed around the camera
+
+### Where we are
+
+`VegetationField3D.populate()` places the whole rect at once on the main thread: about 0.3 s
+for the grass bench's 96 m square with all its species. That grows with area, so a 10 km
+square would take minutes and hold every plant in memory.
+
+### What others do
+
+- **Horizon Zero Dawn** (van Muijden, GDC 2017): placement runs on the GPU in compute shaders,
+  tile by tile around the camera, from density maps; nothing is stored.
+- **Ghost of Tsushima** (Wohllaib, GDC 2021): grass generated per tile in compute each frame.
+- **Unreal Engine PCG**: runtime generation on a partitioned grid, with a generation radius
+  and a cleanup radius per grid size, time-sliced on worker threads.
+- **Frostbite** (Andersson, "Terrain Rendering in Frostbite", SIGGRAPH 2007): a decorator
+  system places ground cover per terrain patch as CPU jobs, near the camera only.
+- **CryEngine**: procedural vegetation generated per terrain sector at load.
+
+### Plan
+
+1. **Tiles generated on WorkerThreadPool around a centre** (the camera by default), nearest
+   first. Placement is already per tile (a Poisson pattern per tile, ranks from hashes), so a
+   tile depends only on its own cell and the larger species in the cells around it. A tile
+   computes those neighbours' trees and shrubs itself (cheap, deterministic) for footprints and
+   shade, so tiles never wait on each other.
+2. **A radius per species from its visibility range**: herbs only near, trees much farther, so
+   most tiles hold few species. Tiles past the cleanup radius are freed.
+3. **Main thread only commits**: MultiMesh creation and node insertion with a per-frame time
+   budget, as GrassField3D already does for its tiles (`max_tiles_per_frame`).
+4. **Maps**: the canopy, forest floor and far colour maps are written per tile into textures
+   that cover the streamed area and are recentred as the camera moves (as the trample field
+   does), so ground shaders read the same globals.
+5. **populate() stays** for benches and small scenes: it runs the same tile code for the whole
+   rect and waits.
+6. GPU placement (Horizon) only if the CPU workers do not keep up at a run's speed: the CPU path
+   reuses all the rule code and the trees' and snow's readers of the placements.
+
+**Built (2).** `VegetationField3D.streaming`. Placement is split into a read-only setup
+(`_make_setup()`, main thread), `_place()` over a tile rect (any thread) and `_commit_species()`
+(main thread). Each species gets a halo, worked back from the last species: how far around a
+tile it must be placed for every later species, itself placed over its own halo, to see the same
+footprints and crowns as in one placement of the whole map. A streamed tile places each species
+over the tile plus its halo and keeps only the tile, so it is bit-identical to `populate()`
+(vegetation bench `--test`: three species, shade bushes under tree crowns, two centres).
+`populate()` runs the same code over the whole rect. Tiles go to WorkerThreadPool nearest
+first, as many as there are workers; the main thread adds each tile's species to the scene within
+`stream_budget_msec`, only out to that species' visibility range (herbs near, trees all of the
+radius), and frees tiles a tile and a half past `stream_radius` (hysteresis). The canopy, stand
+shade, forest floor (out to `stream_maps_radius`, 96 m) and far colour (out to `stream_radius`)
+maps are computed from the tiles on a worker as the centre moves and only handed over on the
+main thread; freed tiles stay alive until that job is done. Other fields read this field's
+crowns under a read lock, so a streamed herb layer can shade from a streamed forest.
+
+Measured (`--stream-cost`: 1 km map, trees with crowns over the 12-species oak floor from
+`make_floor()`, 16 m tiles, 200 m radius, running at 6 m/s, 4 cloud cores): about 600 tiles and
+600k plants held; the four workers keep up (rarely more than 2 jobs in flight after the start,
+which fills the radius in about 3 s); main thread at most 1.5 to 3.9 ms a frame (2 ms budget
+plus one tile); handing over the maps 0.6 to 2 ms. Publishing the maps on the main thread had
+cost 20 to 29 ms, which is why they moved to a worker.
+
+## 4. Far colour: plant cover for distant terrain
+
+Past about 300 m nothing is placed, but a wooded slope must still read dark green and a meadow
+pale. Engines bake a world colour map for the far field (Frostbite's terrain colour map,
+Andersson 2007; Far Cry 5's world colour map, McLaren 2018; UE's landscape macro variation).
+TerrainMaterial3D's far blend reads `terrain_cover_map` (RGBA8: sRGB cover colour, alpha the
+share of ground hidden) and `terrain_cover_rect`.
+
+**Built.** `VegetationField3D.cover_map_enabled` builds it over the whole data map at
+`cover_cell` (4 m), from the rules, not the placed plants, so it reaches every kilometre while only
+the camera's surroundings are placed. Three layers seen from above: crowns, the plants under
+them, the grass under those. Crowns: for each canopy species, the mean shade its crowns cast
+over its own Poisson pattern at kept shares 0, 0.1 ... 1 (the same crown profile as
+`get_shade_at()`), looked up by density times suitability; the regular spacing covers more ground
+than Beer's law with random crowns would (which would need a clumping index, Nilson 1971).
+Crowns spread past their trunks, so the crown layer is blurred by the crown radius (mean kept).
+Plants with a far colour: count per square metre times their far disc, as `vegetation_far()`
+weighs placed plants, by the shade and stand type of those crowns. Grass: `cover_grass`'s rules
+and `GrassField3D.get_far_color()`. Suitability is averaged over four points per texel and the
+result box-filtered 3 x 3 (premultiplied), so patches a few metres across give their mean cover
+rather than speckle. Check (vegetation bench): the expected crown cover is 0.330 against 0.342
+under the placed crowns. Cost: about 70 ms on four cores for a square kilometre of oak wood at
+4 m (`--stream-cost` saves the map), once per populate or stream start.
+
+**Grass far colour (open).** `get_far_color()` is still the hand-matched blend (base to tip, some
+dry, times 0.32). A turbid-medium canopy model (Monsi and Saeki 1953; Ross 1981 G-function; as
+in Bruneton and Neyret 2012) was tried against rendered blades in five variants (grass bench
+`--far-match`): off by 1.0 to 1.6x, no better than the hand match (0.6 to 1.1x). Most of the
+visible step at the grass edge was the bare ground's specular sheen at grazing angles, which the
+blades hide: `grass_ground_specular()` (GrassField3D's ground shader code) now lowers the
+ground's specular to 0.1 under the sward, and the far meadow matches the blades within 5% in the
+default grass (it read pale grey before). Ground shaders that call `grass_ground()` should also
+set `SPECULAR = grass_ground_specular(wp, specular)`. Re-matched on 12 Nov after the blades lost
+their albedo root ramp (now AO) and went to 120 blades/m2: the blades had turned 7 / 19 / 4% (rgb)
+brighter than the far ground; now tip share 0.65 and x0.355, giving blades over far ground of
+0.97 / 1.06 / 0.85 (default), 1.01 / 0.97 / 0.89 (dry), 1.01 / 1.12 / 1.03 (lawn), 1.04 / 0.99 /
+1.00 (dark); blue is the smallest channel. Lean blades still read 1.45 / 1.45 / 1.93 over the far
+ground: a hand fit of colours cannot see geometry (leaning blades turn their faces to the sky).
+
+**Grass far colour from a render (research).** Two established ways to get the far look of a
+plant cover from the plants themselves. (a) Render them: impostor baking (Brucks 2018, and this
+module's octahedral impostors), as the far colour maps above are baked offline from the world. (b) Trace explicit canopy geometry: Monte Carlo ray tracing
+of 3D plant models for canopy reflectance (Raytran, Govaerts and Verstraete 1998; FLIGHT, North
+1996; DART, Gastellu-Etchegorry 1996), which beat turbid-medium models where leaves clump or
+lean. Both see shape, lean, colour along the blade, shadows inside the sward and the ground
+between blades. (b) would re-implement the raster's lighting (Burley diffuse, backlight, AO,
+shadow maps) on the CPU and drift whenever the blade shader changes; (a) measures what is drawn.
+Plan, (a): GrassField3D renders a patch of its own blades (same material, same packing, no fade
+band) in a small private world, over its ground tint, orthographic at a low view elevation
+(7 degrees, the view in which a far meadow is seen), lit by a sun at 30 degrees and a procedural
+sky, averaged over four sun azimuths round the view; then a white flat ground under the same
+light. The effective albedo is the ratio, per channel (linear, HDR target). It runs once after
+the blades' look changes, a few frames, and publishes `grass_ground_far`; the cover map takes
+it too. Without a renderer (headless, no RenderingDevice) the hand-matched colour stays.
+
+**Built (far colour bake).** As planned, with one correction: the far ground also shows a sheen
+and, where the cover is partial, bare soil, so the bake reads the far ground's own material in
+white and in black and takes (blades - black) / (white - black). Six views of 3 to 5 frames
+(96 x 96, HDR) about 0.4 s after start or after a look setting changes; `get_far_color()` returns
+it, `is_far_color_baked()` says so, `far_color_changed` fires and VegetationField3D rebuilds its
+cover map. Check (grass bench `--far-match`, undercoat hidden, the albedo the far ground needs
+measured with white and black far colours, averaged over sun yaws 60 / 150 / 240 / 330): baked
+over needed 0.93 / 0.96 / 0.92 (rgb, default), 1.03 / 1.03 / 1.09 (lean, the hand fit was 1.45 to
+1.93 off), 0.90 / 0.87 / 0.88 (dry), 0.92 / 0.96 / 0.81 (lawn), 0.76 / 0.75 / 0.74 (dark). The
+hand-matched colour had been fitted to the bench's one sun direction (into the sun): over the
+four directions the meadow needs 0.7 to 2.6 times it. Left: one colour for every sun direction.
+A sward seen into the sun reads darker than one seen down-sun (the canopy hot spot, Kuusk 1991),
+by up to 3.5 times here; a far colour per sun azimuth would need the sun's direction in the
+ground shader. Very dark grass bakes about a quarter too dark (unexplained so far).
+
+**Far grass colour by sun direction (research).** A sward is not Lambertian: seen down-sun it
+shows its lit faces and few shadows (the hot spot, Kuusk 1991; Gerstl and Simmer 1986), seen
+into the sun mostly shadowed sides and backlit edges. Measured canopy BRDFs are described in
+the remote-sensing kernels (Roujean, Leroy and Deschamps 1992; Ross-Li, Wanner, Lucht and
+Strahler 1995/2000) as a few smooth functions of the sun and view angles; over the azimuth
+between them a low-order Fourier series is enough (Walthall et al. 1985 used cos and cos^2).
+Here the bake already renders the sward at sun azimuths 0, 90, 180 and 270 degrees from the
+view, so it gives c(phi) = a0 + a1 cos(phi) + a2 cos(2 phi) per channel exactly at those four
+(a0 the mean, a1 = (front - back) / 2, a2 = (front + back - sides) / 4). Plan: the bake
+publishes a1 / a0 and a2 / a0 (`grass_ground_far_lobes`), GrassField3D the sun's direction
+from a DirectionalLight3D (`sun_light`, else the first in the scene) and the camera position
+(`grass_view`), and the far colour in `grass_ground()` takes the factor 1 + l1 cos(phi) + l2
+cos(2 phi), phi between the view and the sun's light, flattened as the sun climbs (no azimuth at
+the zenith) and off with no sun. The cover map stays the mean; TerrainMaterial3D's far blend
+can take the same factor for its grass share (terrain's file, offered to its thread).
+
+**Far grass colour by sun direction (built).** The bake now renders the sward with the sun at
+the four headings and the bare ground white once and black at each heading (nine views, about
+30 frames of a 96 x 96 view, once per look change), and publishes the per-channel lobes
+(`get_far_color_lobes()`, globals `grass_ground_far_lobe1/2`). The widest field publishes the
+sun's heading and strength from `sun_light` (or the first visible DirectionalLight3D of its
+world) as `grass_ground_sun` and the camera as `grass_ground_view`, each only when it changes;
+`grass_ground()` multiplies the far colour by 1 + s (l1 cos phi + l2 cos 2 phi), bounded at 0.1.
+Measured on the default tall grass: l1 about 0.5 to 0.6 (blue 0.7), l2 under 0.1, so a far
+meadow is about 1.5x its mean looking down-sun and 0.5x into the sun. The grass bench
+(`--far-match`, four sun headings, raster) sees the same swing: the colour the far ground needs
+is 2.0x brighter at cos phi = 0.74 than at -0.74, where the lobes give 2.3x, and the spread of
+far/needed over the headings falls from 0.39..1.43 to 0.56..0.89. What remains is a level
+offset of the bench's region, which lies on a slope facing the camera (seen well above the 7
+degree view the bake assumes): the far colour has no view-elevation term yet. Cost: one extra
+dot product and a few multiplies in the ground shader where the blades have thinned away.
+
+**Far cover and the light the blades grew in (16 Nov).** A lime band at the tall sward's edge in a
+valley scene: the terrain's far cover map took over at 40 m about 1.3x lighter and yellower than
+the blades. The bake measures the far colour on open flat ground (light 1), but the blades are
+tinted by the light they grew in (VegetationLight: canopy shade times the slope's shortwave
+against the map's mean, after Lichtenthaler et al. 2007): darker and bluer in shade, so a valley
+floor under high ridges reads darker than the bake. The cover map now gives each grass layer's far
+colour the same tint at the texel's light (crown closure and `exposure()`), so the far plain
+follows the blades; on open flat ground it is unchanged. `VegetationField3D.get_light_at()` reads
+that light from scripts. Ruled out on the way, each by a bench or scene frame: the undercoat, the
+herbs' far colours, the turf's brightness (1.07), the AgX tonemap (bench ratios within 3%) and
+the bake's sky and sun (about 3%; the bake now copies the scene's sky, ambient and sun energy
+anyway, and bakes again when the sun's energy moves by 30%).
+
+**Live-view match (16 Nov).** After those fixes the valley scene still showed the ring past the
+band about 1.5x lighter (linear) than the full blades, while the bench at the same sun, eye height
+and terrain material matched within 6%. Scene frames ruled out the light tint (`get_light_at()`
+1.04 to 1.06 there), fog, the shadow distance, the azimuth lobes (factor 1.04) and the albedo (an
+unshaded frame is flat across the band): it is lighting the scene gives the far terrain and not
+the blades, or the blades and not the terrain. **Its cause is still unknown.** The fix compensates
+for it without explaining it: `GrassField3D.far_match_view` (on by default) reads the frame back
+asynchronously (`RenderingDevice.texture_get_data_async`, no stall), compares ground points in the
+same direction from the camera where the blades stand full and just past the band (box means
+about 1/60 of the frame high and three times as wide, the ratio of the sums' luminance over 12 to 48 pairs (brightness only: the bake's hue holds, and
+the blue channel is too small to read well),
+since one box of blades varies too much with clumps and gaps; pairs dropped where either
+side is bluer than it is green, as sky, haze or water, or where the two differ by more than 2.5x,
+as something in front; the whole look dropped when the pairs' interquartile spread passes 80%),
+and scales the published far colour's brightness and `grass_ground_far_scale` until they agree within 3%: at
+most five rounds of at most 0.8x to 1.25x each, factor 0.5 to 1.5 overall, again when the sun
+moves 8 degrees or the camera a field's width. It is a calibration like an auto exposure, so whatever the
+real cause turns out to be, finding it should let the factor settle back near 1. Candidates for
+that search: the blades' normals and their specular under the scene's sky (the bench's sky is
+plainer), and the terrain material's far texture LOD under the scene's camera height.
+
+The ring past the blades in the showcase (16 Nov): the match reads 1.01 there because its pairs (22
+and 42 m) both sit before the brightening, which ramps from about 40 to 75 m and holds past 100 m.
+The scene ruled out fog, albedo, the live match and the Cover herbs (all capped at 40 m, ramp
+unchanged). Also ruled out since: the terrain's far blend start (`far_start_from_vegetation` off,
+ramp unchanged), cloud shadow, and SSAO, SSIL and SDFGI (all off in the scene). An unshaded frame
+is flat (albedo about 72 near, 66 far), so the ramp is lighting: lit over unshaded rises from about
+0.8 at 45 m to 1.17 past 100 m. Terrain detail normals change flat ground by under 1% on the rocks
+bench at both 640 and 1280 wide, so they are a weak suspect. Open: one batch of single-toggle
+stills (no detail octaves, no sun shadow, no sky occlusion, grid mesh, clear weather, no plants,
+1280x720, grass radius 80) to find the term that moves it.
+
+## 5. Heavy meshes cut into small cells (30 Nov)
+
+Problem (trees thread, showcase `--view=meadow`): out of memory on the first frame. The camera stood inside one
+128 m forest tile, and about 29 cliff yews across the whole tile drew at full detail (68M triangles).
+
+Cause: Godot picks a MultiMesh's mesh LOD once for the whole instance, from the distance between the camera and the
+MultiMesh's box (`RenderForwardClustered::_fill_render_list`: the distance to the nearest point of
+`transformed_aabb`, zero inside it). A tile drawn as one MultiMesh puts every tree in it at the camera's own LOD
+when the camera is inside. Near meshes and ranged species were already cut into cells (`near_cell`,
+`range_cell`); heavy species with neither were not.
+
+The established approach: group instances into small spatial clusters, each culled and given its LOD on its own.
+Unreal's hierarchical instanced static meshes keep a static hierarchy over the instances "to accelerate the
+culling and LOD process", and apply LODs per instance, where a plain instanced mesh applied them to the whole
+component's bounds (Unreal Engine documentation, "Instanced Static Mesh Component").
+
+Built: `VegetationField3D._commit_species()` cuts a species whose mesh has more than `HEAVY_TRIANGLES` (50k)
+triangles into cells of at most `HEAVY_CELL` (16 m). Past two cells the nearest-point distance is within a factor
+1.5 of each tree's own, and only the trees in the camera's own cell (within about 16 m) take LOD 0, which they
+would anyway. Cells are draw calls, so only heavy meshes are cut. Test: vegetation `--test=bamboo`, "heavy
+meshes": a 128 m tile's bamboo (62k triangles) in cells no wider than 16 m.
+
+Follow-up (trees, 30 Nov): cutting every tile in range into 16 m cells raised the meadow's memory after setup from
+about 7.0 to 8.0 GB (more cells, each a MultiMesh and node). Cells now follow the tile's distance, as a quadtree's
+nodes grow with distance: a tile `d` metres off is cut into cells of about `d / 2` (powers of two from 16 m, whole
+tiles from about two tiles off), which keeps a cell's nearest point within about 1.7 times each tree's own distance.
+A tile is recut only when its distance band changes. Test: "heavy meshes streamed".
+
+## 6. Streaming sources (3 Dec)
+
+VegetationField3D and GrassField3D load round every `StreamingSource3D` view, not only the camera
+(docs/ideas/world-links.md, "Streaming sources"; the same shape as Unreal's World Partition streaming
+sources). A tile is wanted where any view's capsule reaches it (`margin_xz <= 0`), queued in the views'
+priority order (`order_xz`), and dropped once it is a tile and a half past every view. Each tile's LOD and a
+species' committed eye come from the nearest view, so a second viewer gets the finest plants it needs. The
+far shell, far trees and maps still follow the camera. Bench: docs/bench/vegetation `--test`,
+"streaming sources".
+
+## 7. Shadow texel levels (9 Dec)
+
+Problem (shadow census, meadow bamboo shot 2560x1440, 9 Dec): the sun's cascades were front-end bound and their
+triangles came mostly from small meadow herbs. Silver grass drew 9 to 19k leaf triangles a plant into cascades
+whose texels are 3 to 15 cm, mugwort about 1.7k and field horsetail 2.3k (its whorls are a stem surface that
+meshoptimizer collapses away past 11 cm, losing the shadow).
+
+Why the chains stop: the card chain's error is how far a dropped card's area moves, about its length. Silver grass
+blades are 22 cm long but about 0.5 cm wide, so the chain keeps nearly every blade until the error passes a metre.
+A shadow texel only records how much of it the blades cover.
+
+The established approach for detail finer than the target's sample: keep a stratified share of the elements and
+grow the survivors so the covered area holds (Cook, Halstead, Planck and Ryu 2007, "Stochastic Simplification of
+Aggregate Detail"; the card chain's own Preserve Area). For shadows the sample is the texel. Unreal 5.7's Nanite
+Foliage turns distant foliage into coverage voxels sized to the view and shadow resolution for the same reason.
+
+Built: `PlantGenerator._shadow_texel_mesh()`. For every surface with at least 24 islands (leaf cards, stems,
+tepals), each island's area, axis, width and midline (three or four segments) are measured. Level k keeps the
+islands ranked below k (the card chain's Weyl rank) and draws each as a strip along its midline, widened by 1/k
+so its area holds. Flat cards keep their own plane. Closed tubes take a strip of half their surface, turned about
+their axis by rank, since a tube's mean projection is a quarter of its surface and a card's half. The level's
+error is the larger of the mean grown width and the strips' bend (nine islands in ten within it), so a level is
+picked only where a strip is no wider than a texel. The strips sit on their own vertices with CUSTOM0.w 0, so the
+shader's card reduction and card wind leave them alone and the main bend still moves them.
+
+They go into `ArrayMesh.shadow_mesh`: the surface's arrays plus the strips, its own chain, then the shadow
+levels, kept monotonic. Surfaces without islands get a one-triangle position-only stand-in. Forward+ draws a
+shadow mesh surface that has the surface's own vertex format in shadow passes only, never the camera's depth
+prepass, with the surface's own material and its own LODs (`rendering/mesh_lod/lod_change/shadow_only_meshes`,
+on). The importer's position-only shadow meshes keep their old path. The cascade's texel floor
+(`shadow_texel_lod`) picks the level.
+
+## References
+
+- Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
+- SpeedTree documentation, "Level of detail" (leaf reduction and scaling).
+- Epic Games, Nanite foliage and "Preserve Area", Unreal Engine 5 documentation.
+- Brucks, "Octahedral Impostors", 2018.
+- Govaerts and Verstraete, "Raytran: a Monte Carlo ray-tracing model to compute light scattering in three-dimensional heterogeneous media", IEEE TGRS 36, 1998.
+- Roujean, Leroy and Deschamps, "A bidirectional reflectance model of the Earth's surface for the correction of remote sensing data", JGR 97, 1992.
+- Lucht, Schaaf and Strahler, "An algorithm for the retrieval of albedo from space using semiempirical BRDF models", IEEE TGRS 38, 2000.
+- Walthall, Norman, Welles, Campbell and Blad, "Simple equation to approximate the bidirectional reflectance from vegetative canopies and bare soil surfaces", Applied Optics 24, 1985.
+- Kuusk, "The hot spot effect in plant canopy reflectance", in Photon-Vegetation Interactions, Springer 1991.
+- North, "Three-dimensional forest light interaction model using a Monte Carlo method", IEEE TGRS 34, 1996.
+- van Muijden, "GPU-Based Procedural Placement in Horizon Zero Dawn", GDC 2017.
+- Wohllaib, "Procedural Grass Rendering in Ghost of Tsushima", GDC 2021.
+- Andersson, "Terrain Rendering in Frostbite Using Procedural Shader Splatting", SIGGRAPH 2007.
+- Epic Games, Procedural Content Generation framework, runtime generation (UE 5.2+).

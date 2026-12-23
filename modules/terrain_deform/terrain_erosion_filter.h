@@ -2,30 +2,18 @@
 /*  terrain_erosion_filter.h                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -43,6 +31,9 @@
 // downhill (their phase varies across the slope), cos for height and sin for slope; the neighbouring cells are
 // blended with a smooth distance weight (the 5x5 cells around the point), and the blended (cos, sin) pair is renormalized when longer than 1/2.
 
+#include "terrain_dmath.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -61,6 +52,11 @@ public:
 		double valley_height = 0.0; // heights mapped to the fade target -1 ...
 		double peak_height = 1000.0; // ... and +1
 		double crest_keep = 0.4; // share of the gullies kept where coherence is 0 (crests, valley floors)
+		// The fade target's share (1 = all). Where the gullies fade on a crest the result falls to the target, by
+		// up to depth / gully_weight times the octaves' wavelengths over the flanks' mean (some 40 m for 128 m
+		// gullies); on a pointed summit only its last few metres have a crest's low coherence, and that much
+		// raised over them stood as a needle. A caller scales the target down there.
+		double fade_scale = 1.0;
 	};
 
 	// Returns the height offset to add at world (x, z), given the input height and its gradient there. coherence
@@ -75,7 +71,7 @@ public:
 		// Steering slope: the input's direction at an assumed constant steepness.
 		double sx = gx / slope * p.assumed_slope;
 		double sz = gz / slope * p.assumed_slope;
-		double fade = _clamp((h - p.valley_height) / (p.peak_height - p.valley_height + 1e-9), 0.0, 1.0) * 2.0 - 1.0;
+		double fade = (_clamp((h - p.valley_height) / (p.peak_height - p.valley_height + 1e-9), 0.0, 1.0) * 2.0 - 1.0) * p.fade_scale;
 		double mask = _ease_out(slope / p.slope_fade) * (p.crest_keep + (1.0 - p.crest_keep) * _smooth(coherence));
 		double total = 0.0;
 		double lambda = p.wavelength;
@@ -114,8 +110,8 @@ public:
 					}
 					w = w * w * w;
 					const double phase = (dx * tx + dz * tz) * 6.283185307179586;
-					c += w * std::cos(phase);
-					s += w * std::sin(phase);
+					c += w * TerrainDMath::cos(phase);
+					s += w * TerrainDMath::sin(phase);
 					wsum += w;
 				}
 			}
@@ -136,7 +132,7 @@ public:
 
 			// Stack: this octave's result is the next fade target; its ridges and creases (slope ~ 0) mask the next.
 			fade = faded;
-			mask = (1.0 - std::pow(1.0 - _clamp(mask, 0.0, 1.0), p.detail)) * _ease_out(std::fabs(s));
+			mask = (1.0 - TerrainDMath::pow(1.0 - _clamp(mask, 0.0, 1.0), p.detail)) * _ease_out(std::fabs(s));
 			// Straight gullies: steer the next octave by the sign of this octave's slope, at constant steepness.
 			const double gs = (s >= 0.0 ? 1.0 : -1.0) * p.depth * 6.283185307179586;
 			sx += -gs * tx;
@@ -160,7 +156,7 @@ public:
 		// Steering slope: the input's direction at an assumed constant steepness.
 		double sx = gx / slope * p.assumed_slope;
 		double sz = gz / slope * p.assumed_slope;
-		double fade = _clamp((h - p.valley_height) / (p.peak_height - p.valley_height + 1e-9), 0.0, 1.0) * 2.0 - 1.0;
+		double fade = (_clamp((h - p.valley_height) / (p.peak_height - p.valley_height + 1e-9), 0.0, 1.0) * 2.0 - 1.0) * p.fade_scale;
 		double mask = _ease_out(slope / p.slope_fade) * (p.crest_keep + (1.0 - p.crest_keep) * _smooth(coherence));
 		double lambda = p.wavelength;
 		const double gw = p.gully_weight > 1e-3 ? p.gully_weight : 1e-3;
@@ -208,8 +204,8 @@ public:
 					const double gwx = 3.0 * w1 * w1 * (-2.0 * dx / 2.25);
 					const double gwz = 3.0 * w1 * w1 * (-2.0 * dz / 2.25);
 					const double phase = (dx * tx + dz * tz) * 6.283185307179586;
-					const double cp = std::cos(phase);
-					const double sp = std::sin(phase);
+					const double cp = TerrainDMath::cos(phase);
+					const double sp = TerrainDMath::sin(phase);
 					c += w * cp;
 					s += w * sp;
 					wsum += w;
@@ -263,8 +259,8 @@ public:
 			fade = faded;
 			{
 				const double m0 = _clamp(mask, 0.0, 1.0);
-				const double reach = 1.0 - std::pow(1.0 - m0, p.detail);
-				const double dreach = p.detail * std::pow(std::max(1.0 - m0, 0.0), p.detail - 1.0);
+				const double reach = 1.0 - TerrainDMath::pow(1.0 - m0, p.detail);
+				const double dreach = p.detail * TerrainDMath::pow(std::max(1.0 - m0, 0.0), p.detail - 1.0);
 				const double as = std::fabs(s);
 				const double e = _ease_out(as);
 				const double de = as < 1.0 ? 2.0 * (1.0 - as) * (s >= 0.0 ? 1.0 : -1.0) : 0.0;
@@ -283,13 +279,17 @@ public:
 	// Ridged gradient-noise fBm (Musgrave's ridged multifractal family, Ebert et al. 2003): sum of (1/2 - |n|) over
 	// octaves, so it has sharp maxima (pinnacles) and rounded minima (cols), -1/2..1/2 per octave weight. Used on
 	// crests, where the gullies fade, so a crest keeps an irregular, jagged line instead of a straight one.
+	// The fold is a soft |n| (sqrt(n^2 + k^2) - k, k 0.06): an exact fold is a crease of no width at every pinnacle's
+	// tip, finer than any grid that samples it, and a 1 m heightfield drew each as a lone spike (a sawtooth of teeth
+	// along every arete's skyline).
 	static double crest_noise(uint32_t p_seed, double x, double z, double p_wavelength, int p_octaves) {
 		double sum = 0.0;
 		double amp = 1.0;
 		double norm = 0.0;
 		double f = 1.0 / p_wavelength;
 		for (int o = 0; o < p_octaves; o++) {
-			sum += amp * (0.5 - std::fabs(_gradient_noise(p_seed + uint32_t(o) * 0x632BE5ABu, x * f, z * f)));
+			const double n = _gradient_noise(p_seed + uint32_t(o) * 0x632BE5ABu, x * f, z * f);
+			sum += amp * (0.5 - (std::sqrt(n * n + 0.0036) - 0.06));
 			norm += amp;
 			amp *= 0.5;
 			f *= 2.0;
@@ -324,7 +324,7 @@ private:
 		auto grad = [&](int cx, int cz, double dx, double dz) -> double {
 			const uint32_t h = _hash(uint32_t(cx), uint32_t(cz), p_seed);
 			const double a = (h & 0xffff) * (6.283185307179586 / 65536.0);
-			return std::cos(a) * dx + std::sin(a) * dz;
+			return TerrainDMath::cos(a) * dx + TerrainDMath::sin(a) * dz;
 		};
 		const double ux = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
 		const double uz = tz * tz * tz * (tz * (tz * 6.0 - 15.0) + 10.0);

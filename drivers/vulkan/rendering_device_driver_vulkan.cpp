@@ -36,10 +36,15 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
+
+#include <atomic>
+#include <memory>
 
 #if defined(STREAMLINE_ENABLED)
 #include "drivers/streamline/streamline.h"
@@ -439,6 +444,15 @@ uint32_t RenderingDeviceDriverVulkan::SubgroupCapabilities::supported_stages_fla
 	if (supported_stages & VK_SHADER_STAGE_INTERSECTION_BIT_KHR) {
 		flags += SHADER_STAGE_INTERSECTION_BIT;
 	}
+	if (supported_stages & VK_SHADER_STAGE_CALLABLE_BIT_KHR) {
+		flags += SHADER_STAGE_CALLABLE_BIT;
+	}
+	if (supported_stages & VK_SHADER_STAGE_TASK_BIT_EXT) {
+		flags += SHADER_STAGE_TASK_BIT;
+	}
+	if (supported_stages & VK_SHADER_STAGE_MESH_BIT_EXT) {
+		flags += SHADER_STAGE_MESH_BIT;
+	}
 
 	return flags;
 }
@@ -594,15 +608,40 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SHADER_CLOCK_EXTENSION_NAME, false);
+	// Derivatives in compute (2 x 2 quads): the sky's compute variant (async-sky.md). Either spelling.
+	_register_requested_device_extension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, false); // Required by VK_KHR_ray_tracing_pipeline when using pipeline libraries.
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
+	// Properties only: the device's multiprocessors and the subgroups each keeps resident (LIMIT_CONCURRENT_INVOCATIONS),
+	// which size the path tracer's dispatches (render_forward_clustered_pt.cpp). No feature of either is turned on.
+	_register_requested_device_extension(VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME, false);
+	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
+	rt_library_log_enabled = OS::get_singleton()->has_environment("BERLENGA_RT_LIBRARY_LOG");
+	if (pipeline_stats_enabled) {
+		_register_requested_device_extension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, false);
+	}
 	if (Engine::get_singleton()->is_raytracing_validation_enabled()) {
 		_register_requested_device_extension(VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME, false);
 	}
 	// Off, nothing asks for it: no BLAS carries a micromap and no pipeline opts into them.
 	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps")) {
 		_register_requested_device_extension(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME, false);
+	}
+	// Mesh shading: the raster's cluster path (docs/ideas/raster-mesh-shader-clusters.md).
+	_register_requested_device_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME, false);
+	// RTX Mega Geometry's cluster acceleration structures: animated geometry rebuilt from clusters every frame.
+	// Always where the device has it: rendering/pathtracing/cluster_acceleration_structures switches its use at run time.
+	_register_requested_device_extension(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME, false);
+	// Strand hair as linear swept spheres (hardware hair primitives). Their pipeline flag is a 64-bit
+	// VkPipelineCreateFlags2 bit, set through VK_KHR_maintenance5; both are dropped below unless the device
+	// has the swept spheres, so other devices enable exactly what they did before.
+	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres")) {
+		_register_requested_device_extension(VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME, false);
+		_register_requested_device_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME, false);
+		_register_requested_device_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, false); // Required by VK_KHR_maintenance5 below Vulkan 1.3.
 	}
 	_register_requested_device_extension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, false);
 
@@ -700,6 +739,16 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 		}
 	}
 
+	// The device is created for Vulkan 1.2, so VK_KHR_maintenance5 also needs VK_KHR_dynamic_rendering enabled.
+	if (!enabled_device_extension_names.has(VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME) || !enabled_device_extension_names.has(VK_KHR_MAINTENANCE_5_EXTENSION_NAME) ||
+			!enabled_device_extension_names.has(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
+		for (const char *name : { VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME, VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME }) {
+			if (requested_device_extensions.has(name)) {
+				enabled_device_extension_names.erase(name);
+			}
+		}
+	}
+
 	// Now check our requested extensions.
 	for (KeyValue<CharString, bool> &requested_extension : requested_device_extensions) {
 		if (!enabled_device_extension_names.has(requested_extension.key)) {
@@ -765,7 +814,33 @@ void RenderingDeviceDriverVulkan::_check_driver_workarounds(const VkPhysicalDevi
 				(p_device_properties.driverVersion < reset_descriptor_pool_broken_driver_begin || p_device_properties.driverVersion > reset_descriptor_pool_fixed_driver_begin);
 	}
 
+	// MoltenVK is the only Vulkan driver on macOS and iOS, so without driver properties the platform names it.
+#if defined(MACOS_ENABLED) || defined(APPLE_EMBEDDED_ENABLED)
+	bool moltenvk = true;
+#else
+	bool moltenvk = false;
+#endif
 	if (p_driver_properties != nullptr) {
+		moltenvk = p_driver_properties->driverID == VK_DRIVER_ID_MOLTENVK;
+	}
+	moltenvk_msl32_fences_unsupported = moltenvk && p_device_properties.vendorID != RenderingContextDriver::Vendor::VENDOR_APPLE && !OS::get_singleton()->has_environment("BERLENGA_MVK_KEEP_MSL32_FENCES");
+	if (moltenvk_msl32_fences_unsupported) {
+		print_verbose("Vulkan: MoltenVK on a GPU other than Apple silicon; memory barriers and coherent variables lowered to pre-MSL 3.2 forms.");
+	}
+
+	if (p_driver_properties != nullptr) {
+		lavapipe_stale_indirect_count = p_driver_properties->driverID == VK_DRIVER_ID_MESA_LLVMPIPE;
+		lavapipe_fp16_miscompile = p_driver_properties->driverID == VK_DRIVER_ID_MESA_LLVMPIPE && !OS::get_singleton()->has_environment("BERLENGA_LAVAPIPE_FP16");
+
+		// Lavapipe up to Mesa 26.2 copies only the first N leaves into a finished structure, N being its active primitives
+		// (lvp_encode_as(), lvp_acceleration_structure.c). Leaves keep their primitive's place, so every active one past
+		// place N is traced from whatever the memory held. Mesa's main branch for 27.0 copies them all.
+		// BERLENGA_LAVAPIPE_INACTIVE=1 leaves inactive primitives in, to recheck a Mesa.
+		driver_workarounds.avoid_inactive_primitives =
+				p_driver_properties->driverID == VK_DRIVER_ID_MESA_LLVMPIPE &&
+				p_device_properties.driverVersion < VK_MAKE_VERSION(27, 0, 0) &&
+				!OS::get_singleton()->has_environment("BERLENGA_LAVAPIPE_INACTIVE");
+
 		// Workaround for Adreno drivers where ubershaders with a lot of constant literals crash the compiler.
 		driver_workarounds.disable_ubershaders =
 				p_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM &&
@@ -889,6 +964,10 @@ Error RenderingDeviceDriverVulkan::_check_device_features() {
 	VK_DEVICEFEATURE_ENABLE_IF(shaderStorageImageWriteWithoutFormat);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderUniformBufferArrayDynamicIndexing);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderSampledImageArrayDynamicIndexing);
+	// Pipeline statistics queries only for RD_PIPELINE_STATS (a profiling run), so normal runs create the same device.
+	if (!OS::get_singleton()->get_environment("RD_PIPELINE_STATS").is_empty() && OS::get_singleton()->get_environment("RD_PIPELINE_STATS") != "0") {
+		VK_DEVICEFEATURE_ENABLE_IF(pipelineStatisticsQuery);
+	}
 	VK_DEVICEFEATURE_ENABLE_IF(shaderStorageBufferArrayDynamicIndexing);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderStorageImageArrayDynamicIndexing);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderClipDistance);
@@ -932,6 +1011,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceVulkan12Features device_features_vk_1_2 = {};
 		VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
 		VkPhysicalDeviceShaderClockFeaturesKHR shader_clock_features = {};
+		VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
 		VkPhysicalDeviceBufferDeviceAddressFeaturesKHR buffer_device_address_features = {};
 		VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features = {};
 		VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr_features = {};
@@ -949,6 +1029,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
 		VkPhysicalDeviceFaultFeaturesEXT device_fault_features = {};
 		VkPhysicalDeviceOpacityMicromapFeaturesEXT opacity_micromap_features = {};
+		VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss_features = {};
+		VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5_features = {};
+		VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features = {};
+		VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader_features = {};
 
 		const bool use_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 		if (use_1_2_features) {
@@ -1033,6 +1117,13 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &shader_clock_features;
 		}
 
+		if (enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) || enabled_device_extension_names.has(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
+			// The NV and KHR feature structures have the same members.
+			compute_derivatives_features.sType = enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) ? VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR : VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV;
+			compute_derivatives_features.pNext = next_features;
+			next_features = &compute_derivatives_features;
+		}
+
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
 			ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
 			ray_query_features.pNext = next_features;
@@ -1055,6 +1146,27 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			opacity_micromap_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT;
 			opacity_micromap_features.pNext = next_features;
 			next_features = &opacity_micromap_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+			mesh_shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+			mesh_shader_features.pNext = next_features;
+			next_features = &mesh_shader_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
+			cluster_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV;
+			cluster_features.pNext = next_features;
+			next_features = &cluster_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME)) {
+			lss_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_LINEAR_SWEPT_SPHERES_FEATURES_NV;
+			lss_features.pNext = next_features;
+			next_features = &lss_features;
+			maintenance5_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR;
+			maintenance5_features.pNext = next_features;
+			next_features = &maintenance5_features;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
@@ -1085,6 +1197,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			if (enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
 				buffer_device_address_support = device_features_vk_1_2.bufferDeviceAddress;
 			}
+			draw_indirect_count_support = device_features_vk_1_2.drawIndirectCount;
+			buffer_int64_atomics_support = device_features_vk_1_2.shaderBufferInt64Atomics && physical_device_features.shaderInt64;
 			if (enabled_device_extension_names.has(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME)) {
 				vulkan_memory_model_support = device_features_vk_1_2.vulkanMemoryModel;
 				vulkan_memory_model_device_scope_support = device_features_vk_1_2.vulkanMemoryModelDeviceScope;
@@ -1168,17 +1282,38 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			raytracing_capabilities.validation = raytracing_validation_features.rayTracingValidation;
 		}
 
+		if (enabled_device_extension_names.has(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
+			raytracing_capabilities.invocation_reorder_support = raytracing_invocation_reorder_features.rayTracingInvocationReorder;
+		}
+
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
 			ray_query_support = ray_query_features.rayQuery;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME)) {
+			raytracing_capabilities.linear_swept_spheres_support = raytracing_capabilities.raytracing_pipeline_support && ray_query_support &&
+					lss_features.linearSweptSpheres && maintenance5_features.maintenance5;
 		}
 
 		if (enabled_device_extension_names.has(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME)) {
 			opacity_micromap_capabilities.supported = acceleration_structure_features.accelerationStructure && opacity_micromap_features.micromap;
 		}
+		if (enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+			mesh_shader_capabilities.supported = mesh_shader_features.meshShader;
+			mesh_shader_capabilities.task_supported = mesh_shader_features.meshShader && mesh_shader_features.taskShader;
+			mesh_shader_capabilities.multiview_supported = mesh_shader_features.meshShader && mesh_shader_features.multiviewMeshShader && multiview_capabilities.is_supported;
+		}
+		if (enabled_device_extension_names.has(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
+			cluster_capabilities.supported = acceleration_structure_features.accelerationStructure && raytracing_capabilities.raytracing_pipeline_support &&
+					cluster_features.clusterAccelerationStructure;
+		}
 		if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && !opacity_micromap_capabilities.supported) {
-			WARN_PRINT("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
+			// On by default, so a device without them is ordinary: verbose only.
+			print_verbose("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
 		}
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
+		shader_capabilities.compute_derivative_quads_is_supported = compute_derivatives_features.computeDerivativeGroupQuads;
+		shader_capabilities.compute_derivatives_khr = enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
 	}
 
 	if (functions.GetPhysicalDeviceProperties2 != nullptr) {
@@ -1192,6 +1327,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration_structure_properties = {};
 		VkPhysicalDeviceRayTracingPipelinePropertiesKHR raytracing_properties = {};
 		VkPhysicalDeviceOpacityMicromapPropertiesEXT opacity_micromap_properties = {};
+		VkPhysicalDeviceClusterAccelerationStructurePropertiesNV cluster_properties = {};
+		VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader_properties = {};
+		VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm_builtins_properties = {};
+		VkPhysicalDeviceShaderCorePropertiesAMD shader_core_properties = {};
 		VkPhysicalDeviceProperties2 physical_device_properties_2 = {};
 
 		const bool use_1_1_properties = physical_device_properties.apiVersion >= VK_API_VERSION_1_1;
@@ -1250,9 +1389,45 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_properties = &opacity_micromap_properties;
 		}
 
+		if (cluster_capabilities.supported) {
+			cluster_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_PROPERTIES_NV;
+			cluster_properties.pNext = next_properties;
+			next_properties = &cluster_properties;
+		}
+
+		if (mesh_shader_capabilities.supported) {
+			mesh_shader_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT;
+			mesh_shader_properties.pNext = next_properties;
+			next_properties = &mesh_shader_properties;
+		}
+
+		const bool sm_builtins = enabled_device_extension_names.has(VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME);
+		if (sm_builtins) {
+			sm_builtins_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV;
+			sm_builtins_properties.pNext = next_properties;
+			next_properties = &sm_builtins_properties;
+		}
+		const bool shader_core = enabled_device_extension_names.has(VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME);
+		if (shader_core) {
+			shader_core_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD;
+			shader_core_properties.pNext = next_properties;
+			next_properties = &shader_core_properties;
+		}
+
 		physical_device_properties_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
 		physical_device_properties_2.pNext = next_properties;
 		functions.GetPhysicalDeviceProperties2(physical_device, &physical_device_properties_2);
+
+		// Invocations resident at once: NVIDIA reports its SMs and the warps each holds (an RTX 4090: 128 x 48 x 32 =
+		// 196608), AMD its compute units (engines x arrays x units a array), SIMDs a unit and wavefronts a SIMD.
+		if (sm_builtins && sm_builtins_properties.shaderSMCount > 0 && sm_builtins_properties.shaderWarpsPerSM > 0 && subgroup_properties.subgroupSize > 0) {
+			concurrent_invocations = uint64_t(sm_builtins_properties.shaderSMCount) * sm_builtins_properties.shaderWarpsPerSM * subgroup_properties.subgroupSize;
+		} else if (shader_core && shader_core_properties.computeUnitsPerShaderArray > 0) {
+			concurrent_invocations = uint64_t(shader_core_properties.shaderEngineCount) * shader_core_properties.shaderArraysPerEngineCount *
+					shader_core_properties.computeUnitsPerShaderArray * shader_core_properties.simdPerComputeUnit *
+					shader_core_properties.wavefrontsPerSimd * shader_core_properties.wavefrontSize;
+		}
+		print_verbose("- Vulkan concurrent invocations: " + (concurrent_invocations > 0 ? itos(concurrent_invocations) : String("not reported")));
 
 		subgroup_capabilities.size = subgroup_properties.subgroupSize;
 		subgroup_capabilities.min_size = subgroup_properties.subgroupSize;
@@ -1381,6 +1556,63 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			print_verbose("- Vulkan Opacity Micromap supported");
 			print_verbose("  max subdivision level: " + itos(opacity_micromap_capabilities.max_4_state_subdivision_level) + " (4-state), " + itos(opacity_micromap_capabilities.max_2_state_subdivision_level) + " (2-state)");
 		}
+
+		if (cluster_capabilities.supported) {
+			cluster_capabilities.max_vertices_per_cluster = cluster_properties.maxVerticesPerCluster;
+			cluster_capabilities.max_triangles_per_cluster = cluster_properties.maxTrianglesPerCluster;
+			cluster_capabilities.max_geometry_index = cluster_properties.maxClusterGeometryIndex;
+			cluster_capabilities.scratch_alignment = MAX(cluster_properties.clusterScratchByteAlignment, 1u);
+			cluster_capabilities.cluster_alignment = MAX(cluster_properties.clusterByteAlignment, 1u);
+			cluster_capabilities.template_alignment = MAX(cluster_properties.clusterTemplateByteAlignment, 1u);
+			cluster_capabilities.bottom_level_alignment = MAX(cluster_properties.clusterBottomLevelByteAlignment, 1u);
+			cluster_capabilities.template_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV);
+			cluster_capabilities.instantiate_record_size = sizeof(VkClusterAccelerationStructureInstantiateClusterInfoNV);
+			cluster_capabilities.bottom_level_record_size = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
+			cluster_capabilities.move_record_size = sizeof(VkClusterAccelerationStructureMoveObjectsInfoNV);
+			cluster_capabilities.triangle_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV);
+			// A cluster of zero means the device can't build any.
+			if (cluster_capabilities.max_triangles_per_cluster == 0 || cluster_capabilities.max_vertices_per_cluster < 3) {
+				cluster_capabilities.supported = false;
+			}
+			print_verbose("- Vulkan Cluster Acceleration Structures supported");
+			print_verbose("  max per cluster: " + itos(cluster_capabilities.max_triangles_per_cluster) + " triangles, " + itos(cluster_capabilities.max_vertices_per_cluster) + " vertices");
+		}
+		if (!cluster_capabilities.supported && acceleration_structure_capabilities.acceleration_structure_support && raytracing_capabilities.raytracing_pipeline_support && OS::get_singleton()->get_environment("BERLENGA_CLUSTER_DRY_RUN") == "1") {
+			ClusterAccelerationStructureCapabilities &c = cluster_capabilities;
+			c.supported = true;
+			c.dry_run = true;
+			c.max_vertices_per_cluster = 256; // The limits of the RTX devices.
+			c.max_triangles_per_cluster = 256;
+			c.max_geometry_index = (1u << 24) - 1;
+			c.scratch_alignment = 256;
+			c.cluster_alignment = 128;
+			c.template_alignment = 32;
+			c.bottom_level_alignment = 256;
+			c.template_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV);
+			c.instantiate_record_size = sizeof(VkClusterAccelerationStructureInstantiateClusterInfoNV);
+			c.bottom_level_record_size = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
+			c.move_record_size = sizeof(VkClusterAccelerationStructureMoveObjectsInfoNV);
+			c.triangle_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV);
+			WARN_PRINT("BERLENGA_CLUSTER_DRY_RUN: cluster acceleration structures are planned but never built; what they would trace is missing from the image.");
+		}
+		if (mesh_shader_capabilities.supported) {
+			MeshShaderCapabilities &mesh = mesh_shader_capabilities;
+			mesh.max_output_vertices = mesh_shader_properties.maxMeshOutputVertices;
+			mesh.max_output_primitives = mesh_shader_properties.maxMeshOutputPrimitives;
+			mesh.max_mesh_work_group_invocations = mesh_shader_properties.maxMeshWorkGroupInvocations;
+			mesh.max_task_work_group_invocations = mesh_shader_properties.maxTaskWorkGroupInvocations;
+			mesh.max_task_payload_size = mesh_shader_properties.maxTaskPayloadSize;
+			mesh.max_mesh_work_group_total_count = mesh_shader_properties.maxMeshWorkGroupTotalCount;
+			mesh.max_task_work_group_total_count = mesh_shader_properties.maxTaskWorkGroupTotalCount;
+			for (int i = 0; i < 3; i++) {
+				mesh.max_mesh_work_group_count[i] = mesh_shader_properties.maxMeshWorkGroupCount[i];
+				mesh.max_task_work_group_count[i] = mesh_shader_properties.maxTaskWorkGroupCount[i];
+			}
+			mesh.preferred_mesh_work_group_invocations = mesh_shader_properties.maxPreferredMeshWorkGroupInvocations;
+			mesh.preferred_task_work_group_invocations = mesh_shader_properties.maxPreferredTaskWorkGroupInvocations;
+			print_verbose(vformat("- Vulkan mesh shading supported: up to %d vertices and %d primitives a mesh workgroup, task stage %s, multiview %s.", mesh.max_output_vertices, mesh.max_output_primitives, mesh.task_supported ? "yes" : "no", mesh.multiview_supported ? "yes" : "no"));
+		}
+
 	}
 
 	return OK;
@@ -1408,7 +1640,10 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 
 	VkQueueFlags queue_flags_mask = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
 	const uint32_t max_queue_count_per_family = 1;
-	static const float queue_priorities[max_queue_count_per_family] = {};
+	// Compute-only families get several queues: each async compute group of a frame runs on its own, so a long group
+	// (the sky's march) does not hold up a short one that the main queue waits for soon (async-lighting.md).
+	const uint32_t max_queue_count_per_compute_family = 4;
+	static const float queue_priorities[max_queue_count_per_compute_family] = {};
 	for (uint32_t i = 0; i < queue_family_count; i++) {
 #ifdef STREAMLINE_ENABLED
 		if (queue_family_properties[i].queueCount == 1 &&
@@ -1426,7 +1661,8 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 		VkDeviceQueueCreateInfo create_info = {};
 		create_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
 		create_info.queueFamilyIndex = i;
-		create_info.queueCount = MIN(queue_family_properties[i].queueCount, max_queue_count_per_family);
+		const bool compute_only = (queue_family_properties[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+		create_info.queueCount = MIN(queue_family_properties[i].queueCount, compute_only ? max_queue_count_per_compute_family : max_queue_count_per_family);
 		create_info.pQueuePriorities = queue_priorities;
 		r_queue_create_info.push_back(create_info);
 
@@ -1445,15 +1681,21 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	}
 
 	void *create_info_next = nullptr;
+	// From Vulkan 1.2 these features go in VkPhysicalDeviceVulkan12Features (below), and the spec forbids chaining
+	// their own structs beside it (VUID-VkDeviceCreateInfo-pNext-02830). Streamline's device hook reports the clash
+	// as an error and then adds its own features to both, so only one of them may be chained.
+	const bool enable_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 	VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
-	shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR;
-	shader_features.pNext = create_info_next;
-	shader_features.shaderFloat16 = shader_capabilities.shader_float16_is_supported;
-	shader_features.shaderInt8 = shader_capabilities.shader_int8_is_supported;
-	create_info_next = &shader_features;
+	if (!enable_1_2_features) {
+		shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR;
+		shader_features.pNext = create_info_next;
+		shader_features.shaderFloat16 = shader_capabilities.shader_float16_is_supported;
+		shader_features.shaderInt8 = shader_capabilities.shader_int8_is_supported;
+		create_info_next = &shader_features;
+	}
 
 	VkPhysicalDeviceBufferDeviceAddressFeaturesKHR buffer_device_address_features = {};
-	if (buffer_device_address_support) {
+	if (buffer_device_address_support && !enable_1_2_features) {
 		buffer_device_address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
 		buffer_device_address_features.pNext = create_info_next;
 		buffer_device_address_features.bufferDeviceAddress = buffer_device_address_support;
@@ -1461,7 +1703,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	}
 
 	VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features = {};
-	if (vulkan_memory_model_support && vulkan_memory_model_device_scope_support) {
+	if (vulkan_memory_model_support && vulkan_memory_model_device_scope_support && !enable_1_2_features) {
 		vulkan_memory_model_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES_KHR;
 		vulkan_memory_model_features.pNext = create_info_next;
 		vulkan_memory_model_features.vulkanMemoryModel = vulkan_memory_model_support;
@@ -1544,6 +1786,15 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &opacity_micromap_features;
 	}
 
+	// The extension's one feature; a driver that exposes the extension supports it.
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeline_executable_features = {};
+	if (enabled_device_extension_names.has(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
+		pipeline_executable_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR;
+		pipeline_executable_features.pNext = create_info_next;
+		pipeline_executable_features.pipelineExecutableInfo = VK_TRUE;
+		create_info_next = &pipeline_executable_features;
+	}
+
 	VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracing_pipeline_features = {};
 	if (raytracing_capabilities.raytracing_pipeline_support) {
 		raytracing_pipeline_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
@@ -1558,6 +1809,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		shader_clock_features.pNext = create_info_next;
 		shader_clock_features.shaderDeviceClock = VK_TRUE;
 		create_info_next = &shader_clock_features;
+	}
+
+	VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
+	if (shader_capabilities.compute_derivative_quads_is_supported) {
+		compute_derivatives_features.sType = shader_capabilities.compute_derivatives_khr ? VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR : VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV;
+		compute_derivatives_features.pNext = create_info_next;
+		compute_derivatives_features.computeDerivativeGroupQuads = VK_TRUE;
+		create_info_next = &compute_derivatives_features;
 	}
 
 	VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
@@ -1576,6 +1835,37 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &raytracing_invocation_reorder_features;
 	}
 
+	VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader_features = {};
+	if (mesh_shader_capabilities.supported) {
+		mesh_shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+		mesh_shader_features.pNext = create_info_next;
+		mesh_shader_features.meshShader = VK_TRUE;
+		mesh_shader_features.taskShader = mesh_shader_capabilities.task_supported;
+		mesh_shader_features.multiviewMeshShader = mesh_shader_capabilities.multiview_supported;
+		create_info_next = &mesh_shader_features;
+	}
+
+	VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features = {};
+	if (cluster_capabilities.supported && !cluster_capabilities.dry_run) {
+		cluster_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV;
+		cluster_features.pNext = create_info_next;
+		cluster_features.clusterAccelerationStructure = VK_TRUE;
+		create_info_next = &cluster_features;
+	}
+
+	VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss_features = {};
+	VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5_features = {};
+	if (raytracing_capabilities.linear_swept_spheres_support) {
+		lss_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_LINEAR_SWEPT_SPHERES_FEATURES_NV;
+		lss_features.pNext = create_info_next;
+		lss_features.linearSweptSpheres = VK_TRUE;
+		create_info_next = &lss_features;
+		maintenance5_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR;
+		maintenance5_features.pNext = create_info_next;
+		maintenance5_features.maintenance5 = VK_TRUE;
+		create_info_next = &maintenance5_features;
+	}
+
 	VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
 	if (raytracing_capabilities.validation) {
 		raytracing_validation_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_VALIDATION_FEATURES_NV;
@@ -1592,13 +1882,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	VkPhysicalDeviceVulkan12Features vulkan_1_2_features = {};
 	VkPhysicalDevice16BitStorageFeaturesKHR storage_features = {};
 	VkPhysicalDeviceMultiviewFeatures multiview_features = {};
-	const bool enable_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 	if (enable_1_2_features) {
 		// In Vulkan 1.2 and newer we use a newer struct to enable various features.
 		// Enable Vulkan 1.2 features (descriptor indexing, buffer device address, etc.).
 		vulkan_1_2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
 		vulkan_1_2_features.pNext = create_info_next;
 		vulkan_1_2_features.bufferDeviceAddress = buffer_device_address_support;
+		vulkan_1_2_features.drawIndirectCount = draw_indirect_count_support;
+		vulkan_1_2_features.shaderBufferInt64Atomics = buffer_int64_atomics_support;
 		vulkan_1_2_features.vulkanMemoryModel = vulkan_memory_model_support;
 		vulkan_1_2_features.vulkanMemoryModelDeviceScope = vulkan_memory_model_device_scope_support;
 		vulkan_1_2_features.shaderFloat16 = shader_capabilities.shader_float16_is_supported;
@@ -1710,12 +2001,26 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 			device_functions.DestroyAccelerationStructureKHR = PFN_vkDestroyAccelerationStructureKHR(functions.GetDeviceProcAddr(vk_device, "vkDestroyAccelerationStructureKHR"));
 			device_functions.GetAccelerationStructureBuildSizesKHR = PFN_vkGetAccelerationStructureBuildSizesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetAccelerationStructureBuildSizesKHR"));
 			device_functions.CmdBuildAccelerationStructuresKHR = PFN_vkCmdBuildAccelerationStructuresKHR(functions.GetDeviceProcAddr(vk_device, "vkCmdBuildAccelerationStructuresKHR"));
+			device_functions.CmdCopyAccelerationStructureKHR = PFN_vkCmdCopyAccelerationStructureKHR(functions.GetDeviceProcAddr(vk_device, "vkCmdCopyAccelerationStructureKHR"));
+			device_functions.CmdWriteAccelerationStructuresPropertiesKHR = PFN_vkCmdWriteAccelerationStructuresPropertiesKHR(functions.GetDeviceProcAddr(vk_device, "vkCmdWriteAccelerationStructuresPropertiesKHR"));
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME)) {
 			device_functions.CreateRaytracingPipelinesKHR = PFN_vkCreateRayTracingPipelinesKHR(functions.GetDeviceProcAddr(vk_device, "vkCreateRayTracingPipelinesKHR"));
 			device_functions.GetRayTracingShaderGroupHandlesKHR = PFN_vkGetRayTracingShaderGroupHandlesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetRayTracingShaderGroupHandlesKHR"));
 			device_functions.CmdTraceRaysKHR = PFN_vkCmdTraceRaysKHR(functions.GetDeviceProcAddr(vk_device, "vkCmdTraceRaysKHR"));
+			device_functions.GetRayTracingShaderGroupStackSizeKHR = PFN_vkGetRayTracingShaderGroupStackSizeKHR(functions.GetDeviceProcAddr(vk_device, "vkGetRayTracingShaderGroupStackSizeKHR"));
+		}
+
+		if (enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+			device_functions.CmdDrawMeshTasksEXT = PFN_vkCmdDrawMeshTasksEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksEXT"));
+			device_functions.CmdDrawMeshTasksIndirectEXT = PFN_vkCmdDrawMeshTasksIndirectEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksIndirectEXT"));
+			device_functions.CmdDrawMeshTasksIndirectCountEXT = PFN_vkCmdDrawMeshTasksIndirectCountEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksIndirectCountEXT"));
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
+			device_functions.GetPipelineExecutablePropertiesKHR = PFN_vkGetPipelineExecutablePropertiesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetPipelineExecutablePropertiesKHR"));
+			device_functions.GetPipelineExecutableStatisticsKHR = PFN_vkGetPipelineExecutableStatisticsKHR(functions.GetDeviceProcAddr(vk_device, "vkGetPipelineExecutableStatisticsKHR"));
 		}
 	}
 
@@ -2060,7 +2365,19 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 	breadcrumb_buffer = buffer_create(2u * sizeof(uint32_t) * BREADCRUMB_BUFFER_ENTRIES, BufferUsageBits::BUFFER_USAGE_TRANSFER_TO_BIT, MemoryAllocationType::MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
+	breadcrumb_labels.resize(BREADCRUMB_BUFFER_ENTRIES);
 #endif
+
+	if (lavapipe_stale_indirect_count && draw_indirect_count_support) {
+		lavapipe_count_ones = buffer_create(sizeof(uint32_t), BUFFER_USAGE_INDIRECT_BIT, MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
+		uint8_t *ones = lavapipe_count_ones ? buffer_map(lavapipe_count_ones) : nullptr;
+		if (ones != nullptr) {
+			const uint32_t all_draws = UINT32_MAX;
+			memcpy(ones, &all_draws, sizeof(all_draws));
+			buffer_unmap(lavapipe_count_ones);
+		}
+		print_verbose("Vulkan: lavapipe draws plain indirect draws through the count path (stale indirect count workaround).");
+	}
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	swappy_frame_pacer_enable = GLOBAL_GET("display/window/frame_pacing/android/enable_frame_pacing");
@@ -2141,7 +2458,50 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, VK_BUFFER
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR));
 
+void RenderingDeviceDriverVulkan::buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {
+	buffer_sharing_queue_family_indices.clear();
+	for (uint32_t i = 0; i < p_families.size(); i++) {
+		ERR_CONTINUE(!p_families[i]);
+		const uint32_t index = p_families[i].id - 1;
+		if (!buffer_sharing_queue_family_indices.has(index)) {
+			buffer_sharing_queue_family_indices.push_back(index);
+		}
+	}
+}
+
+void RenderingDeviceDriverVulkan::texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {
+	texture_sharing_queue_family_indices.clear();
+	for (uint32_t i = 0; i < p_families.size(); i++) {
+		ERR_CONTINUE(!p_families[i]);
+		const uint32_t index = p_families[i].id - 1;
+		if (!texture_sharing_queue_family_indices.has(index)) {
+			texture_sharing_queue_family_indices.push_back(index);
+		}
+	}
+}
+
+VmaPool RenderingDeviceDriverVulkan::_find_or_create_as_build_pool(uint32_t p_mem_type_index) {
+	if (as_build_pools.has(p_mem_type_index)) {
+		return as_build_pools[p_mem_type_index];
+	}
+	VmaPoolCreateInfo pci = {};
+	pci.memoryTypeIndex = p_mem_type_index;
+	pci.blockSize = 0; // VMA's default (256 MB on large heaps); empty blocks are released.
+	pci.minBlockCount = 0;
+	pci.maxBlockCount = SIZE_MAX;
+	pci.priority = 0.5f;
+	VmaPool pool = VK_NULL_HANDLE;
+	VkResult res = vmaCreatePool(allocator, &pci, &pool);
+	as_build_pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
+	ERR_FAIL_COND_V_MSG(res, pool, vformat("Couldn't create Vulkan memory allocator pool (VkResult error %d)", res));
+	return pool;
+}
+
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
+	return _buffer_create(p_size, p_usage, p_allocation_type, p_frames_drawn, false);
+}
+
+RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool) {
 	uint32_t alignment = 16u; // 16 bytes is reasonable.
 	if (p_usage.has_flag(BUFFER_USAGE_UNIFORM_BIT)) {
 		// Some GPUs (e.g. NVIDIA) have absurdly high alignments, like 256 bytes.
@@ -2166,7 +2526,14 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 	create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	create_info.size = p_size;
 	create_info.usage = p_usage & ~BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT;
-	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	if (buffer_sharing_queue_family_indices.size() > 1) {
+		// Used by the async compute queue's family as well (RenderingDevice async compute).
+		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+		create_info.queueFamilyIndexCount = buffer_sharing_queue_family_indices.size();
+		create_info.pQueueFamilyIndices = buffer_sharing_queue_family_indices.ptr();
+	} else {
+		create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	}
 
 	VmaMemoryUsage vma_usage = VMA_MEMORY_USAGE_UNKNOWN;
 	uint32_t vma_flags_to_remove = 0;
@@ -2205,6 +2572,10 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 				uint32_t mem_type_index = 0;
 				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
 				alloc_create_info.pool = _find_or_create_small_allocs_pool(mem_type_index);
+			} else if (p_as_build_pool) {
+				uint32_t mem_type_index = 0;
+				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
+				alloc_create_info.pool = _find_or_create_as_build_pool(mem_type_index);
 			}
 		} break;
 	}
@@ -2532,7 +2903,14 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 		create_info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	}
 
-	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	if (texture_sharing_queue_family_indices.size() > 1) {
+		// Used by the async compute queue's family as well (RenderingDevice async compute, async-sky.md).
+		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+		create_info.queueFamilyIndexCount = texture_sharing_queue_family_indices.size();
+		create_info.pQueueFamilyIndices = texture_sharing_queue_family_indices.ptr();
+	} else {
+		create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	}
 	create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
 	// Allocate memory.
@@ -3080,6 +3458,8 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELI
 static_assert(ENUM_MEMBERS_EQUAL(RDD::PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT, VK_PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT_EXT));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::PIPELINE_STAGE_RAY_TRACING_SHADER_BIT, VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR));
+static_assert(ENUM_MEMBERS_EQUAL(RDD::PIPELINE_STAGE_TASK_SHADER_BIT, VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT));
+static_assert(ENUM_MEMBERS_EQUAL(RDD::PIPELINE_STAGE_MESH_SHADER_BIT, VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR));
 
 // RDD::BarrierAccessBits == VkAccessFlagBits.
@@ -3109,7 +3489,9 @@ static VkPipelineStageFlags _remove_pipeline_stage_shader_bits(VkPipelineStageFl
 			VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT |
 			VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT |
 			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-			VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+			VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+			VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT |
+			VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT);
 	return p_flags;
 }
 
@@ -3263,7 +3645,32 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
 	if (fence_status == VK_NOT_READY) {
-		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		// A queue that waits on a signal that never comes is not running work, so the system's watchdog (TDR) never
+		// resets the device and the wait would be silent forever. Past BERLENGA_GPU_WAIT_REPORT_S seconds (default 10,
+		// 0 waits without reports) the wait says so, with the GPU's breadcrumbs, then once a minute; it keeps waiting.
+		static const uint64_t report_s = []() {
+			const String v = OS::get_singleton()->get_environment("BERLENGA_GPU_WAIT_REPORT_S");
+			return v.is_empty() ? uint64_t(10) : uint64_t(MAX(v.to_int(), (int64_t)0));
+		}();
+		VkResult err = VK_TIMEOUT;
+		if (report_s == 0) {
+			err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		} else {
+			const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+			uint64_t next_report_s = report_s;
+			while (true) {
+				err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, 1000000000ull);
+				if (err != VK_TIMEOUT) {
+					break;
+				}
+				const uint64_t waited_s = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000u;
+				if (waited_s >= next_report_s) {
+					_err_print_error_asap(vformat("GPU wait: the GPU has not finished a submission after %d s, and the device was not lost (a queue waiting on a signal that never comes, or work the system does not reset). Still waiting.", waited_s));
+					_print_breadcrumbs();
+					next_report_s = waited_s + 60u;
+				}
+			}
+		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
 	}
 
@@ -3393,6 +3800,11 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 	}
 
 	return CommandQueueID(command_queue);
+}
+
+uint32_t RenderingDeviceDriverVulkan::command_queue_family_get_hardware_queue_count(CommandQueueFamilyID p_cmd_queue_family) {
+	ERR_FAIL_COND_V(p_cmd_queue_family.id == 0, 0);
+	return queue_families[p_cmd_queue_family.id - 1].size();
 }
 
 Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
@@ -3742,6 +4154,34 @@ struct FormatCandidate {
 	RDD::ColorSpace rdd_colorspace;
 };
 
+// HDR10 (BT.2100 PQ, Rec. 2020, 10-bit) swap chain candidates. Both packings are listed because drivers expose
+// one or the other (NVIDIA on Windows: A2B10G10R10; Android: A2B10G10R10; some AMD/Mesa: A2R10G10B10).
+static void _push_hdr10_candidates(FixedVector<FormatCandidate, 8> &r_candidates) {
+	r_candidates.push_back({ VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, RDD::COLOR_SPACE_REC2020_NONLINEAR_ST2084 });
+	r_candidates.push_back({ VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, RDD::COLOR_SPACE_REC2020_NONLINEAR_ST2084 });
+}
+
+// Which HDR encoding the swap chain asks for first (display/window/hdr/output_encoding). Auto picks HDR10 when
+// DLSS Frame Generation can run on this device, since DLSS-G does not take scRGB FP16 back buffers (Streamline
+// DLSS-G programming guide, section 11.0), and on Android, whose HDR surfaces offer no linear Rec. 709.
+// Otherwise scRGB FP16 stays first: it keeps more precision and is what the Windows compositor blends in.
+static bool _hdr_output_prefers_hdr10() {
+	const int encoding = GLOBAL_GET_CACHED(int, "display/window/hdr/output_encoding");
+	if (encoding == 1) {
+		return false;
+	}
+	if (encoding == 2) {
+		return true;
+	}
+#ifdef ANDROID_ENABLED
+	return true;
+#elif defined(STREAMLINE_ENABLED)
+	return !Engine::get_singleton()->is_editor_hint() && Streamline::get_singleton() && Streamline::get_singleton()->get_capability(STREAMLINE_CAPABILITY_DLSS_G);
+#else
+	return false;
+#endif
+}
+
 bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space) {
 	DEV_ASSERT(p_surface != 0);
 
@@ -3777,8 +4217,13 @@ bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextD
 	bool hdr_output_requested = context_driver->surface_get_hdr_output_enabled(p_surface);
 
 	// Determine which formats to prefer based on the requested capabilities.
-	FixedVector<FormatCandidate, 6> preferred_formats;
+	FixedVector<FormatCandidate, 8> preferred_formats;
 	if (hdr_output_requested) {
+		// Not where the window system manages the colour space (Wayland): it is told scRGB, not PQ.
+		const bool prefer_hdr10 = colorspace_supported && !context_driver->is_colorspace_externally_managed() && _hdr_output_prefers_hdr10();
+		if (prefer_hdr10) {
+			_push_hdr10_candidates(preferred_formats);
+		}
 		// Our preferred HDR format is 16-bit float + extended linear.
 		if (context_driver->is_colorspace_externally_managed()) {
 			// When the colorspace is managed externally to the driver we need to disable its color management.
@@ -4311,6 +4756,10 @@ RDD::DataFormat RenderingDeviceDriverVulkan::swap_chain_get_format(SwapChainID p
 			return DATA_FORMAT_R8G8B8A8_UNORM;
 		case VK_FORMAT_R16G16B16A16_SFLOAT:
 			return DATA_FORMAT_R16G16B16A16_SFLOAT;
+		case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+			return DATA_FORMAT_A2R10G10B10_UNORM_PACK32;
+		case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+			return DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
 		default:
 			DEV_ASSERT(false && "Unknown swap chain format.");
 			return DATA_FORMAT_MAX;
@@ -4357,8 +4806,12 @@ bool RenderingDeviceDriverVulkan::swap_chain_get_hdr_output_supported(SwapChainI
 	bool colorspace_supported = context_driver->is_colorspace_supported();
 
 	// Determine which formats to prefer based on the requested capabilities.
-	// Our preferred HDR format is 16-bit float + extended linear.
-	FixedVector<FormatCandidate, 2> hdr_formats;
+	// Our preferred HDR format is 16-bit float + extended linear; HDR10 counts too (frame generation, Android).
+	FixedVector<FormatCandidate, 8> hdr_formats;
+	// Not where the window system manages the colour space (Wayland): it is told scRGB, not PQ.
+	if (colorspace_supported && !context_driver->is_colorspace_externally_managed()) {
+		_push_hdr10_candidates(hdr_formats);
+	}
 	if (context_driver->is_colorspace_externally_managed()) {
 		// When the colorspace is managed externally to the driver we need to disable its color management.
 		// The colorspace which disables color management is VK_COLOR_SPACE_PASS_THROUGH_EXT.
@@ -4470,16 +4923,171 @@ static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_
 	VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR,
 	VK_SHADER_STAGE_MISS_BIT_KHR,
 	VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
+	VK_SHADER_STAGE_TASK_BIT_EXT,
+	VK_SHADER_STAGE_MESH_BIT_EXT,
+	VK_SHADER_STAGE_CALLABLE_BIT_KHR,
 };
+
+// Our glslang knows GL_NV_compute_shader_derivatives only and writes OpExtension "SPV_NV_compute_shader_derivatives".
+// VK_KHR_compute_shader_derivatives takes the same capabilities (ComputeDerivativeGroupQuadsKHR is the NV value) under
+// SPV_KHR_compute_shader_derivatives, so with only the KHR extension enabled the string is renamed in place: both
+// strings take 9 words with their terminator.
+void RenderingDeviceDriverVulkan::_spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv) {
+	static const char nv_name[] = "SPV_NV_compute_shader_derivatives";
+	static const char khr_name[] = "SPV_KHR_compute_shader_derivatives";
+	static_assert((sizeof(nv_name) + 3) / 4 == (sizeof(khr_name) + 3) / 4);
+	const uint32_t word_count = r_spirv.size() / 4;
+	if (word_count < 5) {
+		return;
+	}
+	uint32_t *words = reinterpret_cast<uint32_t *>(r_spirv.ptrw());
+	uint32_t w = 5; // After the header.
+	while (w < word_count) {
+		const uint32_t opcode = words[w] & 0xffff;
+		const uint32_t length = words[w] >> 16;
+		if (length == 0 || w + length > word_count) {
+			return;
+		}
+		if (opcode == 10 /* OpExtension */ && (length - 1) * 4 >= sizeof(khr_name) && strcmp(reinterpret_cast<const char *>(&words[w + 1]), nv_name) == 0) {
+			char *dst = reinterpret_cast<char *>(&words[w + 1]);
+			memset(dst, 0, (length - 1) * 4);
+			memcpy(dst, khr_name, sizeof(khr_name));
+			return;
+		}
+		if (opcode == 54 /* OpFunction */) {
+			return; // Extensions come before any function.
+		}
+		w += length;
+	}
+}
+
+// See moltenvk_msl32_fences_unsupported. SPIRV-Cross before MSL 3.2 wrote OpMemoryBarrier in a compute shader as
+// threadgroup_barrier() (simdgroup_barrier() below workgroup scope) with the barrier's memory flags, and a Coherent
+// variable as volatile: what MoltenVK produced up to 1.3, and what Metal takes on Intel and AMD GPUs. Here:
+// - OpMemoryBarrier S M right before OpControlBarrier E S2 M2, where M holds every storage class of M2 (the GLSL pairs
+//   groupMemoryBarrier(); barrier(); and memoryBarrierShared(); barrier();): the memory barrier is dropped and the
+//   control barrier takes M and the wider of S and S2, one threadgroup_barrier() with all the flags. Other pairs keep
+//   two barriers, as below.
+// - any other OpMemoryBarrier S M becomes OpControlBarrier S S M. SPIRV-Cross uses the wider of the execution and
+//   memory scopes and writes no fence once an execution scope is given, so this is the pre-3.2 barrier exactly. Vulkan
+//   would refuse a Device execution scope, but this SPIR-V only goes to SPIRV-Cross.
+// - Coherent decorations become Volatile, the pre-3.2 reading of Coherent.
+// Other stages keep their memory barriers: SPIRV-Cross writes nothing for them outside compute and tessellation.
+void RenderingDeviceDriverVulkan::_spirv_lower_msl32_memory_ops(Vector<uint8_t> &r_spirv, bool p_compute) {
+	const uint32_t word_count = r_spirv.size() / 4;
+	if (word_count < 5) {
+		return;
+	}
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(r_spirv.ptr());
+
+	constexpr uint32_t OP_CONSTANT = 43;
+	constexpr uint32_t OP_DECORATE = 71;
+	constexpr uint32_t OP_MEMBER_DECORATE = 72;
+	constexpr uint32_t OP_CONTROL_BARRIER = 224;
+	constexpr uint32_t OP_MEMORY_BARRIER = 225;
+	constexpr uint32_t DECORATION_VOLATILE = 21;
+	constexpr uint32_t DECORATION_COHERENT = 23;
+	// Storage class bits of a memory semantics mask (Uniform, Subgroup, Workgroup, CrossWorkgroup, AtomicCounter, Image,
+	// Output); the low bits are the ordering.
+	constexpr uint32_t STORAGE_CLASS_SEMANTICS = 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x1000;
+
+	// First pass: anything to do, and the 32-bit constants that scopes and semantics name.
+	HashMap<uint32_t, uint32_t> constants;
+	bool found = false;
+	for (uint32_t w = 5; w < word_count;) {
+		const uint32_t opcode = words[w] & 0xffff;
+		const uint32_t length = words[w] >> 16;
+		if (length == 0 || w + length > word_count) {
+			return; // Malformed: left to the driver to report.
+		}
+		if (opcode == OP_CONSTANT && length == 4) {
+			constants[words[w + 2]] = words[w + 3];
+		} else if ((opcode == OP_DECORATE && length >= 3 && words[w + 2] == DECORATION_COHERENT) ||
+				(opcode == OP_MEMBER_DECORATE && length >= 4 && words[w + 3] == DECORATION_COHERENT) ||
+				(p_compute && opcode == OP_MEMORY_BARRIER && length == 3)) {
+			found = true;
+		}
+		w += length;
+	}
+	if (!found) {
+		return;
+	}
+
+	LocalVector<uint32_t> out;
+	out.reserve(word_count + 16);
+	for (uint32_t w = 0; w < 5; w++) {
+		out.push_back(words[w]);
+	}
+	for (uint32_t w = 5; w < word_count;) {
+		const uint32_t opcode = words[w] & 0xffff;
+		const uint32_t length = words[w] >> 16;
+		if (opcode == OP_DECORATE && length >= 3 && words[w + 2] == DECORATION_COHERENT) {
+			out.push_back(words[w]);
+			out.push_back(words[w + 1]);
+			out.push_back(DECORATION_VOLATILE);
+			for (uint32_t k = 3; k < length; k++) {
+				out.push_back(words[w + k]);
+			}
+		} else if (opcode == OP_MEMBER_DECORATE && length >= 4 && words[w + 3] == DECORATION_COHERENT) {
+			out.push_back(words[w]);
+			out.push_back(words[w + 1]);
+			out.push_back(words[w + 2]);
+			out.push_back(DECORATION_VOLATILE);
+			for (uint32_t k = 4; k < length; k++) {
+				out.push_back(words[w + k]);
+			}
+		} else if (p_compute && opcode == OP_MEMORY_BARRIER && length == 3) {
+			const uint32_t scope_id = words[w + 1];
+			const uint32_t semantics_id = words[w + 2];
+			const uint32_t next = w + length;
+			if (next + 4 <= word_count && words[next] == ((4u << 16) | OP_CONTROL_BARRIER)) {
+				const uint32_t *scope = constants.getptr(scope_id);
+				const uint32_t *semantics = constants.getptr(semantics_id);
+				const uint32_t *next_scope = constants.getptr(words[next + 2]);
+				const uint32_t *next_semantics = constants.getptr(words[next + 3]);
+				if (scope && semantics && next_scope && next_semantics && (*next_semantics & STORAGE_CLASS_SEMANTICS & ~*semantics) == 0) {
+					out.push_back(words[next]);
+					out.push_back(words[next + 1]);
+					out.push_back(*scope < *next_scope ? scope_id : words[next + 2]); // Smaller value: wider scope.
+					out.push_back(semantics_id);
+					w = next + 4;
+					continue;
+				}
+			}
+			out.push_back((4u << 16) | OP_CONTROL_BARRIER);
+			out.push_back(scope_id);
+			out.push_back(scope_id);
+			out.push_back(semantics_id);
+		} else {
+			for (uint32_t k = 0; k < length; k++) {
+				out.push_back(words[w + k]);
+			}
+		}
+		w += length;
+	}
+
+	r_spirv.resize(out.size() * 4);
+	memcpy(r_spirv.ptrw(), out.ptr(), out.size() * 4);
+}
 
 RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info;
 	shader_info.name = p_shader_container->shader_name.get_data();
 
+	// Raster visibility is reflected as vertex + fragment for every raster stage (rendering_shader_container.cpp), so
+	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh.
+	VkShaderStageFlags vertex_visibility = VK_SHADER_STAGE_VERTEX_BIT;
+	if (mesh_shader_capabilities.supported) {
+		vertex_visibility |= VK_SHADER_STAGE_MESH_BIT_EXT;
+		if (mesh_shader_capabilities.task_supported) {
+			vertex_visibility |= VK_SHADER_STAGE_TASK_BIT_EXT;
+		}
+	}
+
 	for (uint32_t i = 0; i < SHADER_STAGE_MAX; i++) {
 		if (shader_refl.push_constant_stages.has_flag((ShaderStage)(1 << i))) {
-			shader_info.vk_push_constant_stages |= RD_STAGE_TO_VK_SHADER_STAGE_BITS[i];
+			shader_info.vk_push_constant_stages |= i == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[i];
 		}
 	}
 
@@ -4495,7 +5103,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			layout_binding.descriptorCount = 1;
 			for (uint32_t k = 0; k < SHADER_STAGE_MAX; k++) {
 				if ((uniform.stages.has_flag(ShaderStage(1U << k)))) {
-					layout_binding.stageFlags |= RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
+					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
 				}
 			}
 
@@ -4579,7 +5187,8 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 				stage == ShaderStage::SHADER_STAGE_ANY_HIT ||
 				stage == ShaderStage::SHADER_STAGE_CLOSEST_HIT ||
 				stage == ShaderStage::SHADER_STAGE_MISS ||
-				stage == ShaderStage::SHADER_STAGE_INTERSECTION) {
+				stage == ShaderStage::SHADER_STAGE_INTERSECTION ||
+				stage == ShaderStage::SHADER_STAGE_CALLABLE) {
 			has_raytracing_stages = true;
 			break;
 		}
@@ -4596,7 +5205,9 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 #endif
 
 	if (store_respv) {
-		shader_info.respv_stage_shaders.reserve(stage_count);
+		static SafeNumeric<uint64_t> respv_serials;
+		shader_info.respv_stage_spirv.reserve(stage_count);
+		shader_info.respv_serial = respv_serials.increment();
 	}
 
 	for (int i = 0; i < stage_count; i++) {
@@ -4630,6 +5241,13 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		}
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
+		if (rt_library_log_enabled) {
+			shader_info.spirv_hash = hash_murmur3_buffer(decoded_spirv.ptr(), decoded_spirv.size(), shader_info.spirv_hash ? uint32_t(shader_info.spirv_hash) : HASH_MURMUR3_SEED);
+		}
+
+		if (moltenvk_msl32_fences_unsupported) {
+			_spirv_lower_msl32_memory_ops(decoded_spirv, shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE);
+		}
 
 		if (use_respv) {
 			const bool inline_data = store_respv || (RESPV_ONLY_INLINE_SHADERS_WITH_SPEC_CONSTANTS == 0);
@@ -4639,10 +5257,10 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 				print_line("re-spirv failed to parse the shader, skipping optimization.");
 #endif
 				if (store_respv) {
-					shader_info.respv_stage_shaders.push_back(respv::Shader());
+					shader_info.respv_stage_spirv.push_back(Vector<uint8_t>());
 				}
 			} else if (store_respv) {
-				shader_info.respv_stage_shaders.push_back(respv_shader);
+				shader_info.respv_stage_spirv.push_back(decoded_spirv);
 			} else {
 				std::vector<uint8_t> respv_optimized_data;
 				if (respv::Optimizer::run(respv_shader, nullptr, 0, respv_optimized_data)) {
@@ -4663,17 +5281,33 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		shader_info.spirv_stage_bytes.push_back(decoded_spirv);
 #endif
 
+		if (shader_capabilities.compute_derivatives_khr && shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE) {
+			_spirv_rename_compute_derivatives_extension(decoded_spirv);
+		}
+
 		Aftermath::get_singleton()->register_shader(AFTERMATH_SHADER_SPIRV, decoded_spirv.ptr(), decoded_spirv.size());
 
-		VkShaderModuleCreateInfo shader_module_create_info = {};
-		shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-		shader_module_create_info.codeSize = decoded_spirv.size();
-		shader_module_create_info.pCode = (const uint32_t *)(decoded_spirv.ptr());
+		// A raster stage that re-spirv specializes never builds a pipeline from this module: every pipeline gets a
+		// module of its own specialized SPIR-V (render_pipeline_create()), which makes one from respv_stage_spirv in
+		// the rare case re-spirv fails. The module only held the driver's copy of the SPIR-V, for every material
+		// variant loaded (about 180 MB on a CPU device in the landscape bench), so it is not made. Compute and ray
+		// tracing stages (raygen, hit, miss, intersection) are built from this module directly, so they keep it: a
+		// ray tracing pipeline given a null module traced garbage or hung the GPU.
+		const ShaderStage rd_stage = shader_refl.stages_vector[i];
+		const bool raster_stage = rd_stage == SHADER_STAGE_VERTEX || rd_stage == SHADER_STAGE_FRAGMENT || rd_stage == SHADER_STAGE_TESSELATION_CONTROL || rd_stage == SHADER_STAGE_TESSELATION_EVALUATION;
+		const bool module_deferred = store_respv && raster_stage && !shader_info.respv_stage_spirv.is_empty() && !shader_info.respv_stage_spirv[shader_info.respv_stage_spirv.size() - 1].is_empty();
+		vk_module = VK_NULL_HANDLE;
+		if (!module_deferred) {
+			VkShaderModuleCreateInfo shader_module_create_info = {};
+			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			shader_module_create_info.codeSize = decoded_spirv.size();
+			shader_module_create_info.pCode = (const uint32_t *)(decoded_spirv.ptr());
 
-		res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
-		if (res != VK_SUCCESS) {
-			error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
-			break;
+			res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
+			if (res != VK_SUCCESS) {
+				error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
+				break;
+			}
 		}
 
 		VkPipelineShaderStageCreateInfo create_info = {};
@@ -4789,6 +5423,40 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 void RenderingDeviceDriverVulkan::shader_free(ShaderID p_shader) {
 	ShaderInfo *shader_info = (ShaderInfo *)p_shader.id;
+
+#if VULKAN_RAYTRACING_ENABLED
+	{
+		// Hit-group libraries are cached by shader identity: drop the ones built from this shader,
+		// or they stay in memory for the whole run (a CPU driver keeps every one in system memory),
+		// and a later shader allocated at the same address would be handed this one's library.
+		MutexLock lock(rt_hit_group_library_cache_mutex);
+		LocalVector<RTHitGroupLibraryKey> stale;
+		for (const KeyValue<RTHitGroupLibraryKey, RaytracingPipelineID> &kv : rt_hit_group_library_cache) {
+			if (kv.key.closest_hit.shader_id == p_shader.id || kv.key.any_hit.shader_id == p_shader.id || kv.key.intersection.shader_id == p_shader.id || kv.key.callable.shader_id == p_shader.id) {
+				stale.push_back(kv.key);
+				// Out of the cache; the library itself lives on while a linked pipeline holds it (another variant's,
+				// or the one this shader's frames are still tracing with).
+				_rt_library_unref_locked(kv.value);
+			}
+		}
+		for (const RTHitGroupLibraryKey &key : stale) {
+			rt_hit_group_library_cache.erase(key);
+		}
+		LocalVector<RTGeneralLibraryKey> stale_general;
+		for (const KeyValue<RTGeneralLibraryKey, RaytracingPipelineID> &kv : rt_general_library_cache) {
+			for (const RTHitGroupLibraryKey::Sub &sub : kv.key.shaders) {
+				if (sub.shader_id == p_shader.id) {
+					stale_general.push_back(kv.key);
+					_rt_library_unref_locked(kv.value);
+					break;
+				}
+			}
+		}
+		for (const RTGeneralLibraryKey &key : stale_general) {
+			rt_general_library_cache.erase(key);
+		}
+	}
+#endif
 
 	for (uint32_t i = 0; i < shader_info->vk_descriptor_set_layouts.size(); i++) {
 		vkDestroyDescriptorSetLayout(vk_device, shader_info->vk_descriptor_set_layouts[i], VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT));
@@ -5553,6 +6221,12 @@ void RenderingDeviceDriverVulkan::command_copy_texture_to_buffer(CommandBufferID
 /******************/
 
 void RenderingDeviceDriverVulkan::pipeline_free(PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE));
 }
 
@@ -5625,8 +6299,37 @@ bool RenderingDeviceDriverVulkan::pipeline_cache_create(const Vector<uint8_t> &p
 	return true;
 }
 
+// The driver serialises access to one VkPipelineCache internally (no VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT
+// here), and a ray tracing pipeline with many hit groups can take minutes to compile. BERLENGA_RT_PIPELINE_CACHE=own
+// gives ray tracing pipelines a cache of their own (kept for the run, not saved; the Vulkan guide's per-thread caches
+// merged later, without the merge) and =none compiles them with no cache, to tell whether other threads' pipeline
+// creation waits on that compile.
+VkPipelineCache RenderingDeviceDriverVulkan::_rt_pipeline_cache() {
+	static const String mode = OS::get_singleton()->get_environment("BERLENGA_RT_PIPELINE_CACHE");
+	if (mode == "none") {
+		return VK_NULL_HANDLE;
+	}
+	if (mode != "own") {
+		return pipelines_cache.vk_cache;
+	}
+	MutexLock lock(rt_own_pipeline_cache_mutex);
+	if (rt_own_pipeline_cache == VK_NULL_HANDLE) {
+		VkPipelineCacheCreateInfo cache_info = {};
+		cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+		if (vkCreatePipelineCache(vk_device, &cache_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE), &rt_own_pipeline_cache) != VK_SUCCESS) {
+			rt_own_pipeline_cache = VK_NULL_HANDLE;
+		}
+		print_line(vformat("RT pipelines compile against their own pipeline cache (%s).", rt_own_pipeline_cache != VK_NULL_HANDLE ? "created" : "failed, none used"));
+	}
+	return rt_own_pipeline_cache;
+}
+
 void RenderingDeviceDriverVulkan::pipeline_cache_free() {
 	DEV_ASSERT(pipelines_cache.vk_cache);
+	if (rt_own_pipeline_cache != VK_NULL_HANDLE) {
+		vkDestroyPipelineCache(vk_device, rt_own_pipeline_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
+		rt_own_pipeline_cache = VK_NULL_HANDLE;
+	}
 
 	vkDestroyPipelineCache(vk_device, pipelines_cache.vk_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
 	pipelines_cache.vk_cache = VK_NULL_HANDLE;
@@ -6045,6 +6748,11 @@ void RenderingDeviceDriverVulkan::command_render_draw_indexed(CommandBufferID p_
 void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
+	if (lavapipe_count_ones) {
+		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
+		vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndexedIndirectCommand))));
+		return;
+	}
 	vkCmdDrawIndexedIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
 }
 
@@ -6058,6 +6766,11 @@ void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect_count(Com
 void RenderingDeviceDriverVulkan::command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
+	if (lavapipe_count_ones) {
+		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
+		vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndirectCommand))));
+		return;
+	}
 	vkCmdDrawIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
 }
 
@@ -6066,6 +6779,28 @@ void RenderingDeviceDriverVulkan::command_render_draw_indirect_count(CommandBuff
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
 	vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+}
+
+void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	device_functions.CmdDrawMeshTasksEXT(command_buffer->vk_command_buffer, p_x, p_y, p_z);
+}
+
+void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
+	device_functions.CmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+}
+
+void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
+	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
+	device_functions.CmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+}
+
+const RDD::MeshShaderCapabilities &RenderingDeviceDriverVulkan::get_mesh_shader_capabilities() {
+	return mesh_shader_capabilities;
 }
 
 void RenderingDeviceDriverVulkan::command_render_bind_vertex_buffers(CommandBufferID p_cmd_buffer, uint32_t p_binding_count, const BufferID *p_buffers, const uint64_t *p_offsets, uint64_t p_dynamic_offsets) {
@@ -6178,6 +6913,63 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_SUBTRACT, VK_BLEND_OP_SUBTRACT));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MINIMUM, VK_BLEND_OP_MIN));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MAXIMUM, VK_BLEND_OP_MAX));
+
+// The stages re-spirv parsed of the last shader on each pipeline thread, kept while pipelines are being made (a
+// shader's variants come one after another), then let go once no pipeline has been made for a few seconds (begin_segment()): a parsed
+// stage is many times its SPIR-V, and holding one per worker thread kept up to ~170 MB after the first frames.
+static struct {
+	Mutex mutex;
+	struct Entry {
+		uint64_t serial = 0;
+		// Every stage of the shader: a pipeline asks for its stages in turn, so holding only the last one asked for
+		// re-parsed (inlined) each stage for every pipeline of a two-stage shader.
+		LocalVector<std::shared_ptr<respv::Shader>> stages;
+	};
+	HashMap<Thread::ID, Entry> entries;
+	std::atomic<uint64_t> last_use_usec{ 0 };
+	std::atomic<bool> held{ false };
+} respv_parse_cache;
+
+std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage) {
+	const Thread::ID thread = Thread::get_caller_id();
+	respv_parse_cache.last_use_usec.store(OS::get_singleton()->get_ticks_usec(), std::memory_order_relaxed);
+	{
+		MutexLock lock(respv_parse_cache.mutex);
+		const auto *e = respv_parse_cache.entries.getptr(thread);
+		if (e && e->serial == p_shader_info->respv_serial && p_stage < e->stages.size() && e->stages[p_stage]) {
+			return e->stages[p_stage];
+		}
+	}
+	const Vector<uint8_t> &spirv = p_shader_info->respv_stage_spirv[p_stage];
+	std::shared_ptr<respv::Shader> parsed = std::make_shared<respv::Shader>(spirv.ptr(), spirv.size(), true);
+	{
+		MutexLock lock(respv_parse_cache.mutex);
+		auto &e = respv_parse_cache.entries[thread];
+		if (e.serial != p_shader_info->respv_serial) {
+			e.serial = p_shader_info->respv_serial;
+			e.stages.clear(); // the stages it replaces are freed here, or by their last user
+		}
+		if (e.stages.size() <= p_stage) {
+			e.stages.resize(p_stage + 1);
+		}
+		e.stages[p_stage] = parsed;
+		respv_parse_cache.held.store(true, std::memory_order_relaxed);
+	}
+	return parsed;
+}
+
+void RenderingDeviceDriverVulkan::_respv_parse_cache_release_idle() {
+	if (!respv_parse_cache.held.load(std::memory_order_relaxed)) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now - respv_parse_cache.last_use_usec.load(std::memory_order_relaxed) < 3000000) {
+		return;
+	}
+	MutexLock lock(respv_parse_cache.mutex);
+	respv_parse_cache.entries.clear(); // a thread still using one keeps its own reference
+	respv_parse_cache.held.store(false, std::memory_order_relaxed);
+}
 
 RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		ShaderID p_shader,
@@ -6431,7 +7223,13 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 
 		if (p_specialization_constants.size()) {
 			bool use_pipeline_spec_constants = true;
-			if ((i < shader_info->respv_stage_shaders.size()) && !shader_info->respv_stage_shaders[i].empty()) {
+			const respv::Shader *respv_shader = nullptr;
+			std::shared_ptr<respv::Shader> respv_parsed;
+			if ((i < shader_info->respv_stage_spirv.size()) && !shader_info->respv_stage_spirv[i].is_empty()) {
+				respv_parsed = _respv_parsed_stage(shader_info, i);
+				respv_shader = respv_parsed->empty() ? nullptr : respv_parsed.get();
+			}
+			if (respv_shader) {
 #if RECORD_PIPELINE_STATISTICS
 				uint64_t respv_start_time = OS::get_singleton()->get_ticks_usec();
 #endif
@@ -6447,7 +7245,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 #if RESPV_DONT_REMOVE_DEAD_CODE
 				respv_options.removeDeadCode = false;
 #endif
-				if (respv::Optimizer::run(shader_info->respv_stage_shaders[i], respv_spec_constants.ptr(), respv_spec_constants.size(), respv_optimized_data, respv_options)) {
+				if (respv::Optimizer::run(*respv_shader, respv_spec_constants.ptr(), respv_spec_constants.size(), respv_optimized_data, respv_options)) {
 #if RESPV_VERBOSE
 					String spec_constants;
 					for (uint32_t j = 0; j < p_specialization_constants.size(); j++) {
@@ -6457,7 +7255,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 						}
 					}
 
-					print_line(vformat("re-spirv transformed the shader from %d bytes to %d bytes with constants %s (%d).", shader_info->respv_stage_shaders[i].inlinedSpirvWords.size() * sizeof(uint32_t), respv_optimized_data.size(), spec_constants, p_shader.id));
+					print_line(vformat("re-spirv transformed the shader from %d bytes to %d bytes with constants %s (%d).", respv_shader->inlinedSpirvWords.size() * sizeof(uint32_t), respv_optimized_data.size(), spec_constants, p_shader.id));
 #endif
 
 					// Create the shader module with the optimized output.
@@ -6508,6 +7306,27 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 
 				vk_pipeline_stages[i].pSpecializationInfo = specialization_info;
 			}
+		}
+
+		if (vk_pipeline_stages[i].module == VK_NULL_HANDLE) {
+			// No re-spirv module for a stage whose plain module was never made (shader_create_from_container()): make
+			// it now from the kept SPIR-V, for this pipeline only.
+			const Vector<uint8_t> &spirv = shader_info->respv_stage_spirv[i];
+			VkShaderModuleCreateInfo shader_module_create_info = {};
+			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			shader_module_create_info.codeSize = spirv.size();
+			shader_module_create_info.pCode = (const uint32_t *)(spirv.ptr());
+			VkShaderModule shader_module = VK_NULL_HANDLE;
+			VkResult err = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &shader_module);
+			if (err != VK_SUCCESS) {
+				for (VkShaderModule vk_module : respv_shader_modules) {
+					vkDestroyShaderModule(vk_device, vk_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+				}
+				respv_shader_modules.clear();
+				ERR_FAIL_V_MSG(PipelineID(), vformat("Error (%d) creating a deferred shader module.", err));
+			}
+			vk_pipeline_stages[i].module = shader_module;
+			respv_shader_modules.push_back(shader_module);
 		}
 	}
 
@@ -6585,6 +7404,33 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::ACCELERATION_STRUCTURE_LOW_MEMORY_BIT, VK_
 static_assert(ENUM_MEMBERS_EQUAL(RDD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT, VK_GEOMETRY_OPAQUE_BIT_KHR));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT, VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR));
 
+#if VULKAN_RAYTRACING_ENABLED
+// Tracing a BLAS of linear swept spheres needs the pipeline, and each of its libraries, to allow them: a 64-bit
+// VkPipelineCreateFlags2 bit, which replaces the create info's flags once chained.
+void RenderingDeviceDriverVulkan::_rt_pipeline_allow_swept_spheres(VkRayTracingPipelineCreateInfoKHR &r_create_info, VkPipelineCreateFlags2CreateInfoKHR &r_flags2) {
+	if (!raytracing_capabilities.linear_swept_spheres_support) {
+		return;
+	}
+	r_flags2 = {};
+	r_flags2.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR;
+	r_flags2.pNext = r_create_info.pNext;
+	r_flags2.flags = VkPipelineCreateFlags2KHR(r_create_info.flags) | VK_PIPELINE_CREATE_2_RAY_TRACING_ALLOW_SPHERES_AND_LINEAR_SWEPT_SPHERES_BIT_NV;
+	r_create_info.pNext = &r_flags2;
+}
+
+// Tracing a cluster BLAS needs the pipeline, and each of its libraries, to allow them.
+void RenderingDeviceDriverVulkan::_rt_pipeline_allow_clusters(VkRayTracingPipelineCreateInfoKHR &r_create_info, VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV &r_clusters) {
+	if (!cluster_capabilities.supported || cluster_capabilities.dry_run) {
+		return;
+	}
+	r_clusters = {};
+	r_clusters.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CLUSTER_ACCELERATION_STRUCTURE_CREATE_INFO_NV;
+	r_clusters.pNext = const_cast<void *>(r_create_info.pNext);
+	r_clusters.allowClusterAccelerationStructure = VK_TRUE;
+	r_create_info.pNext = &r_clusters;
+}
+#endif
+
 RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create(VectorView<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags) {
 #if VULKAN_RAYTRACING_ENABLED
 	// Opacity micromaps: the attachments and their usages live as long as the structure, since every build and
@@ -6606,6 +7452,13 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create(VectorView
 	if (has_micromap) {
 		accel_info->micromap_attachments.resize(p_geometries.size());
 		accel_info->micromap_usages.resize(micromap_usage_total);
+	}
+	for (uint32_t i = 0; i < p_geometries.size(); i++) {
+		if (p_geometries[i].type == AccelerationStructureGeometry::TYPE_LINEAR_SWEPT_SPHERES) {
+			ERR_FAIL_COND_V_MSG(!raytracing_capabilities.linear_swept_spheres_support, AccelerationStructureID(), "Vulkan linear swept spheres are not supported by this device.");
+			accel_info->lss_data.resize(p_geometries.size());
+			break;
+		}
 	}
 	uint32_t micromap_usage_next = 0;
 
@@ -6679,6 +7532,29 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create(VectorView
 				vk_geometry.geometry.aabbs.stride = a.stride;
 				primitive_count = a.count;
 			} break;
+
+			case AccelerationStructureGeometry::TYPE_LINEAR_SWEPT_SPHERES: {
+				// The swept spheres hang off the geometry itself; its union stays unused.
+				const AccelerationStructureGeometry::LinearSweptSpheres &l = geometry.geometry.swept_spheres;
+				VkAccelerationStructureGeometryLinearSweptSpheresDataNV &lss = accel_info->lss_data[i];
+				lss = {};
+				lss.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_LINEAR_SWEPT_SPHERES_DATA_NV;
+				const VkDeviceAddress points = buffer_get_device_address(l.buffer) + l.offset;
+				lss.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+				lss.vertexData.deviceAddress = points;
+				lss.vertexStride = l.stride;
+				lss.radiusFormat = VK_FORMAT_R32_SFLOAT;
+				lss.radiusData.deviceAddress = points + 12;
+				lss.radiusStride = l.stride;
+				lss.indexType = VK_INDEX_TYPE_UINT32;
+				lss.indexData.deviceAddress = buffer_get_device_address(l.index_buffer) + l.index_offset;
+				lss.indexStride = sizeof(uint32_t);
+				lss.indexingMode = VK_RAY_TRACING_LSS_INDEXING_MODE_SUCCESSIVE_NV;
+				lss.endCapsMode = VK_RAY_TRACING_LSS_PRIMITIVE_END_CAPS_MODE_CHAINED_NV;
+				vk_geometry.geometryType = VK_GEOMETRY_TYPE_LINEAR_SWEPT_SPHERES_NV;
+				vk_geometry.pNext = &lss;
+				primitive_count = l.segment_count;
+			} break;
 		}
 
 		VkAccelerationStructureBuildRangeInfoKHR &vk_range_info = accel_info->range_infos[i];
@@ -6700,7 +7576,11 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create(VectorView
 	size_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
 
 	device_functions.GetAccelerationStructureBuildSizesKHR(vk_device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &accel_info->build_info, max_primitive_counts.ptr(), &size_info);
-	_acceleration_structure_create(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, size_info, accel_info);
+	if (!_acceleration_structure_create(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, size_info, accel_info)) {
+		// No storage (out of device memory): a structure without one would reach the driver as a null build target.
+		VersatileResource::free(resources_allocator, accel_info);
+		return AccelerationStructureID();
+	}
 
 	return AccelerationStructureID(accel_info);
 #else
@@ -6748,7 +7628,10 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::tlas_create(uint32_t p
 
 	accel_info->range_infos.resize_initialized(1);
 
-	_acceleration_structure_create(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, size_info, accel_info);
+	if (!_acceleration_structure_create(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, size_info, accel_info)) {
+		VersatileResource::free(resources_allocator, accel_info);
+		return AccelerationStructureID();
+	}
 	return AccelerationStructureID(accel_info);
 #else
 	return AccelerationStructureID();
@@ -6767,6 +7650,22 @@ void RenderingDeviceDriverVulkan::acceleration_structure_instance_write(uint8_t 
 	if (p_instance.blas) {
 		const AccelerationStructureInfo *blas_info = (const AccelerationStructureInfo *)p_instance.blas.id;
 		vk_instance->accelerationStructureReference = blas_info->cached_device_address;
+		if (cluster_capabilities.dry_run) {
+			if (blas_info->cached_device_address != 0) {
+				if (cluster_dry_run_stand_in == 0) {
+					cluster_dry_run_stand_in = blas_info->cached_device_address;
+				}
+			} else if (cluster_dry_run_stand_in != 0) {
+				// A cluster BLAS that was never built. Lavapipe's traversal can crash in a TLAS with many inactive
+				// instances (no structure, or mask 0), so it holds a real one, shrunk to a point.
+				vk_instance->accelerationStructureReference = cluster_dry_run_stand_in;
+				for (int row = 0; row < 3; row++) {
+					for (int column = 0; column < 3; column++) {
+						vk_instance->transform.matrix[row][column] *= 1e-6f;
+					}
+				}
+			}
+		}
 	} else {
 		vk_instance->accelerationStructureReference = 0;
 	}
@@ -6779,11 +7678,8 @@ static VkDeviceAddress _align_up_address(VkDeviceAddress address, VkDeviceAddres
 }
 #endif
 
-void RenderingDeviceDriverVulkan::_acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info) {
+bool RenderingDeviceDriverVulkan::_acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info) {
 #if VULKAN_RAYTRACING_ENABLED
-	RDD::BufferID buffer = buffer_create(p_size_info.accelerationStructureSize, RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX);
-	r_accel_info->buffer = buffer;
-
 	// Scratch address must be a multiple of minAccelerationStructureScratchOffsetAlignment.
 	r_accel_info->scratch_alignment = acceleration_structure_capabilities.min_acceleration_structure_scratch_offset_alignment;
 	// When ALLOW_UPDATE is requested, scratch must accommodate the larger of build/update sizes
@@ -6793,19 +7689,42 @@ void RenderingDeviceDriverVulkan::_acceleration_structure_create(VkAccelerationS
 		required_scratch = MAX(required_scratch, p_size_info.updateScratchSize);
 	}
 	r_accel_info->scratch_size = required_scratch + r_accel_info->scratch_alignment;
+	r_accel_info->full_storage_size = p_size_info.accelerationStructureSize;
+	return _acceleration_structure_create_storage(p_type, p_size_info.accelerationStructureSize, r_accel_info, (r_accel_info->build_info.flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR) != 0);
+#else
+	return false;
+#endif
+}
+
+// Creates the buffer and the structure in it, and points the build at them.
+// p_to_compact: the full-size storage of a structure built to be compacted, in the build pool (as_build_pools).
+bool RenderingDeviceDriverVulkan::_acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact) {
+#if VULKAN_RAYTRACING_ENABLED
+	RDD::BufferID buffer = _buffer_create(p_size, RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX, p_to_compact);
+	ERR_FAIL_COND_V(!buffer, false);
 
 	VkAccelerationStructureCreateInfoKHR accel_create_info = {};
 	accel_create_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
 	accel_create_info.type = p_type;
-	accel_create_info.size = p_size_info.accelerationStructureSize;
+	accel_create_info.size = p_size;
 	accel_create_info.buffer = ((const BufferInfo *)buffer.id)->vk_buffer;
-	VkResult err = device_functions.CreateAccelerationStructureKHR(vk_device, &accel_create_info, nullptr, &r_accel_info->vk_acceleration_structure);
-	ERR_FAIL_COND_MSG(err, vformat("Couldn't create Vulkan raytracing acceleration structure (VkResult error %d).", err));
-	r_accel_info->build_info.dstAccelerationStructure = r_accel_info->vk_acceleration_structure;
+	VkAccelerationStructureKHR vk_acceleration_structure = VK_NULL_HANDLE;
+	VkResult err = device_functions.CreateAccelerationStructureKHR(vk_device, &accel_create_info, nullptr, &vk_acceleration_structure);
+	if (err) {
+		buffer_free(buffer);
+		ERR_FAIL_V_MSG(false, vformat("Couldn't create Vulkan raytracing acceleration structure (VkResult error %d).", err));
+	}
+	r_accel_info->buffer = buffer;
+	r_accel_info->vk_acceleration_structure = vk_acceleration_structure;
+	r_accel_info->storage_size = p_size;
+	r_accel_info->build_info.dstAccelerationStructure = vk_acceleration_structure;
 	r_accel_info->cached_device_address = buffer_get_device_address(buffer);
 	if (rt_validation_tracker) {
 		rt_validation_tracker->add(r_accel_info->cached_device_address, p_type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR);
 	}
+	return true;
+#else
+	return false;
 #endif
 }
 
@@ -6815,6 +7734,9 @@ void RenderingDeviceDriverVulkan::acceleration_structure_free(AccelerationStruct
 	ERR_FAIL_NULL_MSG(accel_info, "Vulkan raytracing acceleration structure input parameter is not valid.");
 	if (rt_validation_tracker) {
 		rt_validation_tracker->erase(accel_info->cached_device_address);
+	}
+	if (accel_info->cached_device_address == cluster_dry_run_stand_in) {
+		cluster_dry_run_stand_in = 0;
 	}
 	if (accel_info->buffer) {
 		buffer_free(accel_info->buffer);
@@ -6830,6 +7752,94 @@ uint32_t RenderingDeviceDriverVulkan::acceleration_structure_get_scratch_size_by
 	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 	ERR_FAIL_NULL_V_MSG(accel_info, 0, "Vulkan raytracing acceleration structure input parameter is not valid.");
 	return accel_info->scratch_size;
+}
+
+bool RenderingDeviceDriverVulkan::acceleration_structure_compaction_is_supported() {
+#if VULKAN_RAYTRACING_ENABLED
+	return device_functions.CmdCopyAccelerationStructureKHR != nullptr && device_functions.CmdWriteAccelerationStructuresPropertiesKHR != nullptr;
+#else
+	return false;
+#endif
+}
+
+RDD::QueryPoolID RenderingDeviceDriverVulkan::acceleration_structure_size_query_pool_create(uint32_t p_query_count) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkQueryPoolCreateInfo query_pool_create_info = {};
+	query_pool_create_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+	query_pool_create_info.queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
+	query_pool_create_info.queryCount = p_query_count;
+
+	VkQueryPool vk_query_pool = VK_NULL_HANDLE;
+	VkResult err = vkCreateQueryPool(vk_device, &query_pool_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL), &vk_query_pool);
+	ERR_FAIL_COND_V_MSG(err, QueryPoolID(), vformat("Couldn't create the acceleration structure size query pool (VkResult error %d).", err));
+	return RDD::QueryPoolID(vk_query_pool);
+#else
+	return QueryPoolID();
+#endif
+}
+
+void RenderingDeviceDriverVulkan::acceleration_structure_size_query_pool_free(QueryPoolID p_pool_id) {
+	vkDestroyQueryPool(vk_device, (VkQueryPool)p_pool_id.id, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL));
+}
+
+void RenderingDeviceDriverVulkan::acceleration_structure_size_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) {
+	// The frame that wrote them has finished, so the wait returns at once; it only guards against reading garbage.
+	VkResult err = vkGetQueryPoolResults(vk_device, (VkQueryPool)p_pool_id.id, 0, p_query_count, sizeof(uint64_t) * p_query_count, r_results, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+	if (err != VK_SUCCESS) {
+		memset(r_results, 0, sizeof(uint64_t) * p_query_count);
+	}
+}
+
+uint64_t RenderingDeviceDriverVulkan::acceleration_structure_get_size_bytes(AccelerationStructureID p_acceleration_structure) {
+	const AccelerationStructureInfo *accel_info = (const AccelerationStructureInfo *)p_acceleration_structure.id;
+	ERR_FAIL_NULL_V(accel_info, 0);
+	return accel_info->storage_size;
+}
+
+// Moves the BLAS into new storage of p_size bytes; its old storage becomes a structure of its own with nothing to build.
+RDD::AccelerationStructureID RenderingDeviceDriverVulkan::_blas_move_storage(AccelerationStructureInfo *p_accel_info, VkDeviceSize p_size) {
+#if VULKAN_RAYTRACING_ENABLED
+	AccelerationStructureInfo *old = VersatileResource::allocate<AccelerationStructureInfo>(resources_allocator);
+	old->vk_acceleration_structure = p_accel_info->vk_acceleration_structure;
+	old->buffer = p_accel_info->buffer;
+	old->cached_device_address = p_accel_info->cached_device_address;
+	old->storage_size = p_accel_info->storage_size;
+	old->full_storage_size = p_accel_info->storage_size;
+	old->scratch_alignment = p_accel_info->scratch_alignment;
+	old->scratch_size = 0;
+	old->build_info = {};
+
+	// Back to full size (blas_restore_full_storage) means another build and compaction: the build pool again.
+	if (!_acceleration_structure_create_storage(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, p_size, p_accel_info, p_size >= p_accel_info->full_storage_size)) {
+		// Keep the old storage: the BLAS stays as it was.
+		p_accel_info->vk_acceleration_structure = old->vk_acceleration_structure;
+		p_accel_info->buffer = old->buffer;
+		p_accel_info->cached_device_address = old->cached_device_address;
+		p_accel_info->storage_size = old->storage_size;
+		p_accel_info->build_info.dstAccelerationStructure = old->vk_acceleration_structure;
+		VersatileResource::free(resources_allocator, old);
+		return AccelerationStructureID();
+	}
+	return AccelerationStructureID(old);
+#else
+	return AccelerationStructureID();
+#endif
+}
+
+RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_compact_relocate(AccelerationStructureID p_acceleration_structure, uint64_t p_size) {
+	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
+	ERR_FAIL_NULL_V(accel_info, AccelerationStructureID());
+	ERR_FAIL_COND_V(p_size == 0 || p_size > accel_info->storage_size, AccelerationStructureID());
+	return _blas_move_storage(accel_info, p_size);
+}
+
+RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_restore_full_storage(AccelerationStructureID p_acceleration_structure) {
+	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
+	ERR_FAIL_NULL_V(accel_info, AccelerationStructureID());
+	if (accel_info->storage_size >= accel_info->full_storage_size) {
+		return AccelerationStructureID();
+	}
+	return _blas_move_storage(accel_info, accel_info->full_storage_size);
 }
 
 void RenderingDeviceDriverVulkan::acceleration_structure_debug_record_build(AccelerationStructureID p_acceleration_structure, bool p_update, uint64_t p_frame) {
@@ -6894,6 +7904,31 @@ void RenderingDeviceDriverVulkan::command_update_blas(CommandBufferID p_cmd_buff
 	const VkAccelerationStructureBuildRangeInfoKHR *range_infos = accel_info->range_infos.ptr();
 
 	device_functions.CmdBuildAccelerationStructuresKHR(command_buffer->vk_command_buffer, 1, build_info, &range_infos);
+#endif
+}
+
+void RenderingDeviceDriverVulkan::command_acceleration_structure_size_query_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_first_query, uint32_t p_query_count) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	vkCmdResetQueryPool(command_buffer->vk_command_buffer, (VkQueryPool)p_pool_id.id, p_first_query, p_query_count);
+}
+
+void RenderingDeviceDriverVulkan::command_acceleration_structure_write_compacted_size(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, QueryPoolID p_pool_id, uint32_t p_query) {
+#if VULKAN_RAYTRACING_ENABLED
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	const AccelerationStructureInfo *accel_info = (const AccelerationStructureInfo *)p_acceleration_structure.id;
+	device_functions.CmdWriteAccelerationStructuresPropertiesKHR(command_buffer->vk_command_buffer, 1, &accel_info->vk_acceleration_structure, VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, (VkQueryPool)p_pool_id.id, p_query);
+#endif
+}
+
+void RenderingDeviceDriverVulkan::command_copy_acceleration_structure_compact(CommandBufferID p_cmd_buffer, AccelerationStructureID p_src, AccelerationStructureID p_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	VkCopyAccelerationStructureInfoKHR copy_info = {};
+	copy_info.sType = VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR;
+	copy_info.src = ((const AccelerationStructureInfo *)p_src.id)->vk_acceleration_structure;
+	copy_info.dst = ((const AccelerationStructureInfo *)p_dst.id)->vk_acceleration_structure;
+	copy_info.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
+	device_functions.CmdCopyAccelerationStructureKHR(command_buffer->vk_command_buffer, &copy_info);
 #endif
 }
 
@@ -7014,6 +8049,305 @@ void RenderingDeviceDriverVulkan::command_build_micromap(CommandBufferID p_cmd_b
 #endif
 }
 
+// ----- CLUSTER ACCELERATION STRUCTURES -----
+
+const RDD::ClusterAccelerationStructureCapabilities &RenderingDeviceDriverVulkan::get_cluster_acceleration_structure_capabilities() {
+	return cluster_capabilities;
+}
+
+#if VULKAN_RAYTRACING_ENABLED
+// The Vulkan inputs of an operation. Cluster structures can't be refitted, so animated ones are rebuilt every frame
+// from templates; trace speed still wins, as the build is cheap at cluster granularity (vk_animated_clusters).
+struct ClusterVkInputs {
+	VkClusterAccelerationStructureTriangleClusterInputNV triangles = {};
+	VkClusterAccelerationStructureClustersBottomLevelInputNV bottom_level = {};
+	VkClusterAccelerationStructureMoveObjectsInputNV move = {};
+	VkClusterAccelerationStructureInputInfoNV info = {};
+};
+
+static void _cluster_vk_inputs(const RDD::ClusterOperationLimits &p_limits, ClusterVkInputs &r_inputs) {
+	r_inputs.info.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_INPUT_INFO_NV;
+	r_inputs.info.maxAccelerationStructureCount = p_limits.max_count;
+	r_inputs.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+	if (p_limits.allow_opacity_micromaps) {
+		r_inputs.info.flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_CLUSTER_OPACITY_MICROMAPS_BIT_NV;
+	}
+	r_inputs.info.opMode = p_limits.implicit_destinations ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_IMPLICIT_DESTINATIONS_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_EXPLICIT_DESTINATIONS_NV;
+	if (p_limits.operation == RDD::CLUSTER_OPERATION_MOVE_OBJECTS) {
+		r_inputs.move.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_MOVE_OBJECTS_INPUT_NV;
+		r_inputs.move.type = VK_CLUSTER_ACCELERATION_STRUCTURE_TYPE_TRIANGLE_CLUSTER_NV;
+		r_inputs.move.noMoveOverlap = VK_TRUE; // Scratch to pool: never overlapping.
+		r_inputs.move.maxMovedBytes = p_limits.max_moved_bytes;
+		r_inputs.info.flags = 0;
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_MOVE_OBJECTS_NV;
+		r_inputs.info.opInput.pMoveObjects = &r_inputs.move;
+		return;
+	}
+	if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+		r_inputs.bottom_level.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_CLUSTERS_BOTTOM_LEVEL_INPUT_NV;
+		r_inputs.bottom_level.maxTotalClusterCount = p_limits.max_total_clusters;
+		r_inputs.bottom_level.maxClusterCountPerAccelerationStructure = p_limits.max_clusters_per_blas;
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_CLUSTERS_BOTTOM_LEVEL_NV;
+		r_inputs.info.opInput.pClustersBottomLevel = &r_inputs.bottom_level;
+		return;
+	}
+	r_inputs.triangles.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_TRIANGLE_CLUSTER_INPUT_NV;
+	r_inputs.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+	r_inputs.triangles.maxGeometryIndexValue = p_limits.max_geometry_index;
+	r_inputs.triangles.maxClusterUniqueGeometryCount = 1;
+	r_inputs.triangles.maxClusterTriangleCount = p_limits.max_cluster_triangles;
+	r_inputs.triangles.maxClusterVertexCount = p_limits.max_cluster_vertices;
+	r_inputs.triangles.maxTotalTriangleCount = p_limits.max_total_triangles;
+	r_inputs.triangles.maxTotalVertexCount = p_limits.max_total_vertices;
+	// Lossless positions: the traced triangles are exactly the mesh's.
+	r_inputs.triangles.minPositionTruncateBitCount = 0;
+	if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_TEMPLATE_NV;
+	} else if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_NV;
+	} else {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_INSTANTIATE_TRIANGLE_CLUSTER_NV;
+	}
+	r_inputs.info.opInput.pTriangleClusters = &r_inputs.triangles;
+}
+
+static uint32_t _cluster_vk_geometry_flags(BitField<RDD::AccelerationStructureGeometryFlagBits> p_flags) {
+	uint32_t flags = 0;
+	if (p_flags.has_flag(RDD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT)) {
+		flags |= VK_CLUSTER_ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT_NV;
+	}
+	if (p_flags.has_flag(RDD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT)) {
+		flags |= VK_CLUSTER_ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANYHIT_INVOCATION_BIT_NV;
+	}
+	return flags;
+}
+#endif
+
+// Explicit: r_size is the worst case of one structure. Implicit: the size of the block of all of them.
+void RenderingDeviceDriverVulkan::cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) {
+	r_size = 0;
+	r_scratch_size = 0;
+#if VULKAN_RAYTRACING_ENABLED
+	ERR_FAIL_COND_MSG(!cluster_capabilities.supported, "Vulkan cluster acceleration structures are not supported by this device.");
+	if (cluster_capabilities.dry_run) {
+		// Close to what a real device answers, so pools and budgets fill at a realistic pace.
+		uint64_t one = 64 + uint64_t(p_limits.max_cluster_triangles) * 24 + uint64_t(p_limits.max_cluster_vertices) * 12;
+		if (p_limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+			one = 256 + uint64_t(p_limits.max_clusters_per_blas) * 96;
+		} else if (p_limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
+			one = 0;
+		}
+		one = STEPIFY(one, uint64_t(cluster_capabilities.bottom_level_alignment));
+		r_size = p_limits.implicit_destinations ? one * p_limits.max_count : one;
+		r_scratch_size = one + cluster_capabilities.scratch_alignment;
+		return;
+	}
+	ClusterVkInputs inputs;
+	_cluster_vk_inputs(p_limits, inputs);
+	VkAccelerationStructureBuildSizesInfoKHR sizes = {};
+	sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+	vkGetClusterAccelerationStructureBuildSizesNV(vk_device, &inputs.info, &sizes);
+	r_size = sizes.accelerationStructureSize;
+	// The build aligns the scratch's address up, so the size carries the alignment.
+	r_scratch_size = sizes.buildScratchSize + cluster_capabilities.scratch_alignment;
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV info = {};
+	info.clusterID = p_record.cluster_id;
+	info.triangleCount = p_record.triangle_count;
+	info.vertexCount = p_record.vertex_count;
+	info.positionTruncateBitCount = 0;
+	info.indexType = p_record.index_32_bit ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_16BIT_NV;
+	info.baseGeometryIndexAndGeometryFlags.geometryIndex = p_record.geometry_index;
+	info.baseGeometryIndexAndGeometryFlags.geometryFlags = _cluster_vk_geometry_flags(p_record.geometry_flags);
+	info.indexBufferStride = p_record.index_32_bit ? 4 : 2;
+	info.indexBuffer = p_record.index_address;
+	// No positions: instantiations give them. No bounds limit: wind moves the clusters freely.
+	info.vertexBuffer = 0;
+	info.instantiationBoundingBoxLimit = 0;
+	if (p_record.opacity_micromap_address != 0) {
+		info.opacityMicromapArray = p_record.opacity_micromap_address;
+		info.opacityMicromapIndexBuffer = p_record.opacity_micromap_index_address;
+		info.opacityMicromapIndexType = VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV;
+		info.opacityMicromapIndexBufferStride = sizeof(int32_t);
+	}
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureBuildTriangleClusterInfoNV info = {};
+	info.clusterID = p_record.cluster_id;
+	info.triangleCount = p_record.triangle_count;
+	info.vertexCount = p_record.vertex_count;
+	info.positionTruncateBitCount = 0; // Lossless, as the templates.
+	info.indexType = p_record.index_size == 1 ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_8BIT_NV : (p_record.index_size == 4 ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_16BIT_NV);
+	info.baseGeometryIndexAndGeometryFlags.geometryIndex = p_record.geometry_index;
+	info.baseGeometryIndexAndGeometryFlags.geometryFlags = _cluster_vk_geometry_flags(p_record.geometry_flags);
+	info.indexBufferStride = uint16_t(p_record.index_size);
+	info.vertexBufferStride = uint16_t(p_record.vertex_stride);
+	info.indexBuffer = p_record.index_address;
+	info.vertexBuffer = p_record.vertex_address;
+	// The index format and stride whether or not there is a micromap (0 disables it), so records written on the GPU
+	// from one prototype need only the two addresses (cluster_get_triangle_record_layout()).
+	info.opacityMicromapIndexType = VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV;
+	info.opacityMicromapIndexBufferStride = sizeof(int32_t);
+	if (p_record.opacity_micromap_address != 0) {
+		info.opacityMicromapArray = p_record.opacity_micromap_address;
+		info.opacityMicromapIndexBuffer = p_record.opacity_micromap_index_address;
+	}
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+RenderingDeviceDriver::ClusterTriangleRecordLayout RenderingDeviceDriverVulkan::cluster_get_triangle_record_layout() {
+	ClusterTriangleRecordLayout layout;
+#if VULKAN_RAYTRACING_ENABLED
+	using Info = VkClusterAccelerationStructureBuildTriangleClusterInfoNV;
+	// The counts are C bit fields after clusterFlags: find their word and bits from the struct itself.
+	auto bit_of = [](const Info &p_info, uint32_t &r_word, uint32_t &r_shift) {
+		const uint32_t *words = reinterpret_cast<const uint32_t *>(&p_info);
+		for (uint32_t w = 0; w < sizeof(Info) / 4; w++) {
+			if (words[w] != 0) {
+				r_word = w;
+				r_shift = 0;
+				while (((words[w] >> r_shift) & 1u) == 0) {
+					r_shift++;
+				}
+				return true;
+			}
+		}
+		return false;
+	};
+	Info probe = {};
+	probe.triangleCount = 1;
+	uint32_t triangle_word = 0;
+	uint32_t vertex_word = 0;
+	bool ok = bit_of(probe, triangle_word, layout.triangle_count_shift);
+	probe = {};
+	probe.vertexCount = 1;
+	ok = ok && bit_of(probe, vertex_word, layout.vertex_count_shift);
+	ERR_FAIL_COND_V(!ok || triangle_word != vertex_word, ClusterTriangleRecordLayout());
+	static_assert(sizeof(Info) % 4 == 0 && offsetof(Info, indexBuffer) % 4 == 0 && offsetof(Info, vertexBuffer) % 4 == 0);
+	static_assert(offsetof(Info, opacityMicromapArray) % 4 == 0 && offsetof(Info, opacityMicromapIndexBuffer) % 4 == 0);
+	layout.size = sizeof(Info);
+	layout.cluster_id_offset = offsetof(Info, clusterID);
+	layout.counts_offset = triangle_word * 4;
+	layout.index_address_offset = offsetof(Info, indexBuffer);
+	layout.vertex_address_offset = offsetof(Info, vertexBuffer);
+	layout.opacity_micromap_address_offset = offsetof(Info, opacityMicromapArray);
+	layout.opacity_micromap_index_address_offset = offsetof(Info, opacityMicromapIndexBuffer);
+#endif
+	return layout;
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureInstantiateClusterInfoNV info = {};
+	info.clusterIdOffset = p_record.cluster_id_offset;
+	info.geometryIndexOffset = p_record.geometry_index_offset;
+	info.clusterTemplateAddress = p_record.template_address;
+	info.vertexBuffer.startAddress = p_record.vertex_address;
+	info.vertexBuffer.strideInBytes = p_record.vertex_stride;
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV info = {};
+	info.clusterReferencesCount = p_record.cluster_count;
+	info.clusterReferencesStride = sizeof(uint64_t);
+	info.clusterReferences = p_record.cluster_addresses;
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureMoveObjectsInfoNV info = {};
+	info.srcAccelerationStructure = p_src_address;
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create_from_cluster(uint64_t p_address) {
+#if VULKAN_RAYTRACING_ENABLED
+	ERR_FAIL_COND_V_MSG(!cluster_capabilities.supported, AccelerationStructureID(), "Vulkan cluster acceleration structures are not supported by this device.");
+	ERR_FAIL_COND_V(p_address == 0, AccelerationStructureID());
+	// Only its address is used: TLAS records point at the cluster BLAS. No handle, storage or build inputs.
+	AccelerationStructureInfo *accel_info = VersatileResource::allocate<AccelerationStructureInfo>(resources_allocator);
+	accel_info->cached_device_address = cluster_capabilities.dry_run ? 0 : p_address; // 0: an inactive instance.
+	accel_info->scratch_alignment = 1;
+	accel_info->scratch_size = 0;
+	return AccelerationStructureID(accel_info);
+#else
+	return AccelerationStructureID();
+#endif
+}
+
+void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_buffer, const ClusterBuild &p_build) {
+#if VULKAN_RAYTRACING_ENABLED
+	ERR_FAIL_COND(!cluster_capabilities.supported || cluster_capabilities.dry_run);
+	if (p_build.count == 0) {
+		return;
+	}
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+
+	// Synchronization1 has no stage for cluster builds' indirect reads; a full memory dependency on each side covers
+	// the vertex buffers written before (captures, merges) and the TLAS build and traces after, as for micromaps.
+	VkMemoryBarrier memory_barrier = {};
+	memory_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+	memory_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+	memory_barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+	vkCmdPipelineBarrier(command_buffer->vk_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory_barrier, 0, nullptr, 0, nullptr);
+
+	ClusterVkInputs inputs;
+	_cluster_vk_inputs(p_build.limits, inputs);
+	uint32_t record_size = cluster_capabilities.instantiate_record_size;
+	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		record_size = cluster_capabilities.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		record_size = cluster_capabilities.triangle_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+		record_size = cluster_capabilities.bottom_level_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
+		record_size = cluster_capabilities.move_record_size;
+	}
+
+	VkClusterAccelerationStructureCommandsInfoNV command_info = {};
+	command_info.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_COMMANDS_INFO_NV;
+	command_info.input = inputs.info;
+	command_info.scratchData = _align_up_address(p_build.scratch, cluster_capabilities.scratch_alignment);
+	if (p_build.limits.implicit_destinations) {
+		ERR_FAIL_COND(p_build.implicit_data == 0);
+		command_info.dstImplicitData = p_build.implicit_data;
+	}
+	command_info.dstAddressesArray.deviceAddress = p_build.dst_addresses;
+	command_info.dstAddressesArray.stride = sizeof(uint64_t);
+	command_info.dstAddressesArray.size = uint64_t(p_build.count) * sizeof(uint64_t);
+	command_info.srcInfosArray.deviceAddress = p_build.src_records;
+	command_info.srcInfosArray.stride = record_size;
+	command_info.srcInfosArray.size = uint64_t(p_build.count) * record_size;
+	if (p_build.dst_sizes != 0) {
+		command_info.dstSizesArray.deviceAddress = p_build.dst_sizes;
+		command_info.dstSizesArray.stride = sizeof(uint32_t);
+		command_info.dstSizesArray.size = uint64_t(p_build.count) * sizeof(uint32_t);
+	}
+	// srcInfosCount is an address the count is read from (clamped to maxAccelerationStructureCount); 0 takes
+	// maxAccelerationStructureCount.
+	command_info.srcInfosCount = p_build.src_count;
+	command_info.input.maxAccelerationStructureCount = p_build.count;
+	vkCmdBuildClusterAccelerationStructureIndirectNV(command_buffer->vk_command_buffer, &command_info);
+
+	vkCmdPipelineBarrier(command_buffer->vk_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory_barrier, 0, nullptr, 0, nullptr);
+#endif
+}
+
 void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) {
 #if VULKAN_RAYTRACING_ENABLED
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
@@ -7033,6 +8367,9 @@ void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffe
 }
 
 void RenderingDeviceDriverVulkan::command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, (VkPipeline)p_pipeline.id);
 }
@@ -7044,13 +8381,13 @@ void RenderingDeviceDriverVulkan::command_bind_raytracing_uniform_set(CommandBuf
 	vkCmdBindDescriptorSets(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, shader_info->vk_pipeline_layout, p_set_index, 1, &usi->vk_descriptor_set, 0, nullptr);
 }
 
-void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) {
+void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, const ShaderBindingTable &p_callable_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) {
 #if VULKAN_RAYTRACING_ENABLED
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	VkStridedDeviceAddressRegionKHR raygen_sbt = _sbt_to_vk_strided_device_address_region(p_raygen_sbt);
 	VkStridedDeviceAddressRegionKHR miss_sbt = _sbt_to_vk_strided_device_address_region(p_miss_sbt);
 	VkStridedDeviceAddressRegionKHR hit_sbt = _sbt_to_vk_strided_device_address_region(p_hit_sbt);
-	VkStridedDeviceAddressRegionKHR callable_sbt = {};
+	VkStridedDeviceAddressRegionKHR callable_sbt = _sbt_to_vk_strided_device_address_region(p_callable_sbt);
 	device_functions.CmdTraceRaysKHR(command_buffer->vk_command_buffer, &raygen_sbt, &miss_sbt, &hit_sbt, &callable_sbt, p_width, p_height, p_depth);
 #endif
 }
@@ -7065,7 +8402,8 @@ static const uint32_t RT_LIBRARY_MAX_PAYLOAD_SIZE = 36;
 static const uint32_t RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE = 24;
 #endif
 
-RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+// The library of one hit group, or with p_callable_shader_index set (and an empty p_hit_group), of one callable.
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_callable_shader_index, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 	auto _sub = [&](uint32_t p_index) -> RTHitGroupLibraryKey::Sub {
 		RTHitGroupLibraryKey::Sub sub;
 		if (p_index == UINT32_MAX) {
@@ -7084,12 +8422,14 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	key.closest_hit = _sub(p_hit_group.closest_hit_shader_index);
 	key.any_hit = _sub(p_hit_group.any_hit_shader_index);
 	key.intersection = _sub(p_hit_group.intersection_shader_index);
+	key.callable = _sub(p_callable_shader_index);
 	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
 
 	{
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *cached = rt_hit_group_library_cache.getptr(key);
 		if (cached) {
+			_rt_library_ref_locked(*cached); // The caller's, until its link holds the library (or fails).
 			return *cached;
 		}
 	}
@@ -7108,23 +8448,86 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	lib_hit_group.closest_hit_shader_index = _remap(p_hit_group.closest_hit_shader_index);
 	lib_hit_group.any_hit_shader_index = _remap(p_hit_group.any_hit_shader_index);
 	lib_hit_group.intersection_shader_index = _remap(p_hit_group.intersection_shader_index);
+	const uint32_t lib_callable = _remap(p_callable_shader_index);
 
 	// Unlocked: the (possibly slow) driver call shouldn't stall other threads' cache lookups. If
-	// another thread built the same key concurrently, we just lose the race below and this build
-	// becomes an unused, never-freed extra library — cheap and harmless, not a correctness issue.
-	RaytracingPipelineID lib = _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(lib_hit_group), p_max_trace_recursion_depth, p_layout_defining_shader);
+	// another thread built the same key concurrently, this build loses the race below and is destroyed.
+	const uint64_t lib_start_usec = rt_library_log_enabled ? OS::get_singleton()->get_ticks_usec() : 0;
+	RaytracingPipelineID lib = lib_callable != UINT32_MAX
+			? _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(), VectorView<uint32_t>(lib_callable), p_max_trace_recursion_depth, p_layout_defining_shader)
+			: _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(lib_hit_group), VectorView<uint32_t>(), p_max_trace_recursion_depth, p_layout_defining_shader);
+	if (rt_library_log_enabled) {
+		// BERLENGA_RT_LIBRARY_LOG: one line per library the driver built, with the SPIR-V of its stages, so two
+		// launches' lines tell a changed shader (new spirv) from a pipeline cache that missed (same spirv, slow again).
+		String spirv;
+		for (const PipelineShader &shader : lib_shaders) {
+			spirv += vformat("%s%016x", spirv.is_empty() ? "" : ",", ((const ShaderInfo *)shader.shader.id)->spirv_hash);
+		}
+		print_line(vformat("RT_LIBRARY %.1f ms spirv=%s%s", (OS::get_singleton()->get_ticks_usec() - lib_start_usec) / 1000.0, spirv, _pipeline_stats_shaders_label(lib_shaders)));
+	}
 	if (lib) {
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_hit_group_library_cache.getptr(key);
 		if (existing) {
+			vkDestroyPipeline(vk_device, (VkPipeline)lib.id, nullptr); // Never linked.
+			_rt_library_ref_locked(*existing);
 			return *existing;
 		}
 		rt_hit_group_library_cache[key] = lib;
+		_rt_library_ref_locked(lib); // The cache's.
+		_rt_library_ref_locked(lib); // The caller's.
 	}
 	return lib;
 }
 
-RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+bool RenderingDeviceDriverVulkan::_rt_parallel_library_builds() const {
+	// Off on a CPU device (lavapipe) unless asked: it keeps each library's code in system memory, gigabytes at a time.
+	static const bool enabled = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/parallel_hit_groups", true)) &&
+			(physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/on_cpu_device", false)));
+	return enabled;
+}
+
+template <typename F>
+void RenderingDeviceDriverVulkan::_rt_parallel_for(uint32_t p_count, F &p_fn) {
+	// The caller works through the indices too, beside threads of its own up to half the hardware threads, at most 8
+	// (Unreal's precompile pool takes three quarters while loading; these builds also run during play); plain
+	// threads, since the caller is often a worker pool task already.
+	const uint32_t threads = MIN((uint32_t)CLAMP(OS::get_singleton()->get_processor_count() / 2, 1, 8), p_count);
+	const uint32_t helpers = threads > 1 ? threads - 1 : 0;
+	if (helpers == 0) {
+		for (uint32_t i = 0; i < p_count; i++) {
+			p_fn(i);
+		}
+		return;
+	}
+	struct Shared {
+		SafeNumeric<uint32_t> next;
+		uint32_t count = 0;
+		F *fn = nullptr;
+		static void run(void *p_userdata) {
+			Shared *shared = static_cast<Shared *>(p_userdata);
+			for (uint32_t i = shared->next.postincrement(); i < shared->count; i = shared->next.postincrement()) {
+				(*shared->fn)(i);
+			}
+		}
+	} shared;
+	shared.count = p_count;
+	shared.fn = &p_fn;
+	Thread *helper_threads = memnew_arr(Thread, helpers);
+	// Low priority: the game's own threads come first, so a build in the background cannot slow a frame.
+	Thread::Settings low_priority;
+	low_priority.priority = Thread::PRIORITY_LOW;
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].start(&Shared::run, &shared, low_priority);
+	}
+	Shared::run(&shared);
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].wait_to_finish();
+	}
+	memdelete_arr(helper_threads);
+}
+
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
 	// Hit groups never end up here directly — each is content-cached as its own library below,
@@ -7152,22 +8555,264 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		own_miss_indices.push_back(_remap(p_miss_shader_indices[i]));
 	}
 
-	LocalVector<RaytracingPipelineID> libraries;
-	libraries.resize(p_hit_groups.size());
+	// PT_PIPELINE lines give one "pipeline" time for libraries and link together; this splits them.
+	const uint64_t libraries_start_usec = OS::get_singleton()->get_ticks_usec();
+	const uint64_t libraries_built_before = rt_library_build_count.get();
+
+	// A hit group with no shaders has no stage for a library of its own (a library needs at least one stage,
+	// VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999): it is one of the link's own groups instead, and
+	// the group handles are remapped to the caller's order (rt_group_remaps).
+	auto _is_empty = [](const HitGroup &p_hg) {
+		return p_hg.closest_hit_shader_index == UINT32_MAX && p_hg.any_hit_shader_index == UINT32_MAX && p_hg.intersection_shader_index == UINT32_MAX;
+	};
+	uint32_t empty_count = 0;
 	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
-		libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
-		if (!libraries[i]) {
+		empty_count += _is_empty(p_hit_groups[i]) ? 1 : 0;
+	}
+
+	// Hit group libraries, then callable libraries: the link appends library groups in this order, after its own.
+	// Entries of empty hit groups stay null and are left out of the link.
+	LocalVector<RaytracingPipelineID> libraries;
+	libraries.resize(p_hit_groups.size() + p_callable_shader_indices.size());
+	// Each library taken from the cache carries one reference for this build: the linked pipeline keeps them, or they
+	// are let go when the build fails.
+	struct AcquiredLibraries {
+		RenderingDeviceDriverVulkan *driver = nullptr;
+		LocalVector<RaytracingPipelineID> list;
+		~AcquiredLibraries() {
+			if (list.is_empty()) {
+				return;
+			}
+			MutexLock lock(driver->rt_hit_group_library_cache_mutex);
+			for (const RaytracingPipelineID &library : list) {
+				driver->_rt_library_unref_locked(library);
+			}
+		}
+	} acquired;
+	acquired.driver = this;
+	auto _keep_with = [&](RaytracingPipelineID p_linked) {
+		if (!p_linked) {
+			return; // The references go with `acquired`.
+		}
+		MutexLock lock(rt_hit_group_library_cache_mutex);
+		rt_linked_libraries[p_linked.id] = acquired.list;
+		acquired.list.clear();
+	};
+	if (_rt_parallel_library_builds()) {
+		// Each distinct hit group's library compiles on its own thread, then one link (DXR collections /
+		// VK_KHR_pipeline_library; docs/ideas/pipeline-precompilation.md). Hit groups naming the same shaders build
+		// once: the empty and pending groups repeat many times.
+		LocalVector<uint32_t> unique_of;
+		unique_of.resize(p_hit_groups.size());
+		LocalVector<uint32_t> uniques;
+		HashMap<uint64_t, LocalVector<uint32_t>> by_hash;
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			const HitGroup &hg = p_hit_groups[i];
+			if (_is_empty(hg)) {
+				unique_of[i] = UINT32_MAX;
+				continue;
+			}
+			const uint64_t h = hash_murmur3_one_32(hg.intersection_shader_index, hash_murmur3_one_32(hg.any_hit_shader_index, hash_murmur3_one_32(hg.closest_hit_shader_index)));
+			LocalVector<uint32_t> &same_hash = by_hash[h];
+			uint32_t found = UINT32_MAX;
+			for (uint32_t u : same_hash) {
+				const HitGroup &other = p_hit_groups[uniques[u]];
+				if (other.closest_hit_shader_index == hg.closest_hit_shader_index && other.any_hit_shader_index == hg.any_hit_shader_index && other.intersection_shader_index == hg.intersection_shader_index) {
+					found = u;
+					break;
+				}
+			}
+			if (found == UINT32_MAX) {
+				found = uniques.size();
+				uniques.push_back(i);
+				same_hash.push_back(found);
+			}
+			unique_of[i] = found;
+		}
+		LocalVector<RaytracingPipelineID> unique_libraries;
+		unique_libraries.resize(uniques.size());
+		auto build = [&](uint32_t u) {
+			unique_libraries[u] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[uniques[u]], UINT32_MAX, p_max_trace_recursion_depth, p_layout_defining_shader);
+		};
+		_rt_parallel_for(uniques.size(), build);
+		for (const RaytracingPipelineID &library : unique_libraries) {
+			if (library) {
+				acquired.list.push_back(library);
+			}
+		}
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			if (unique_of[i] == UINT32_MAX) {
+				continue; // Empty: one of the link's own groups.
+			}
+			libraries[i] = unique_libraries[unique_of[i]];
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
+		}
+	} else {
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			if (_is_empty(p_hit_groups[i])) {
+				continue; // One of the link's own groups.
+			}
+			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], UINT32_MAX, p_max_trace_recursion_depth, p_layout_defining_shader);
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
+			acquired.list.push_back(libraries[i]);
+		}
+	}
+	// Callable libraries (already unique), on threads like the hit groups when those are.
+	auto build_callable = [&](uint32_t i) {
+		libraries[p_hit_groups.size() + i] = _rt_get_or_build_hit_group_library(p_shaders, HitGroup(), p_callable_shader_indices[i], p_max_trace_recursion_depth, p_layout_defining_shader);
+	};
+	if (_rt_parallel_library_builds()) {
+		_rt_parallel_for(p_callable_shader_indices.size(), build_callable);
+	} else {
+		for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+			build_callable(i);
+		}
+	}
+	for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+		if (libraries[p_hit_groups.size() + i]) {
+			acquired.list.push_back(libraries[p_hit_groups.size() + i]);
+		}
+	}
+	for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+		if (!libraries[p_hit_groups.size() + i]) {
 			return RaytracingPipelineID();
 		}
 	}
 
-	return _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	// The empty hit groups (the link's own) and the libraries that remain, in the caller's order.
+	LocalVector<HitGroup> own_empty_hit_groups;
+	own_empty_hit_groups.resize(empty_count);
+	if (empty_count > 0) {
+		LocalVector<RaytracingPipelineID> linked_libraries;
+		for (const RaytracingPipelineID &library : libraries) {
+			if (library) {
+				linked_libraries.push_back(library);
+			}
+		}
+		libraries = linked_libraries;
+	}
+	// Caller's group index -> Vulkan group index of the link, given where the link puts raygen and miss groups
+	// (p_general_first: the link's own empty groups, then the general library's raygen and miss groups).
+	const uint32_t raygen_count = p_raygen_shader_indices.size();
+	const uint32_t miss_count = p_miss_shader_indices.size();
+	auto _register_remap = [&](RaytracingPipelineID p_linked, bool p_general_first) {
+		if (!p_linked || empty_count == 0) {
+			return;
+		}
+		LocalVector<uint32_t> group_map;
+		group_map.resize(raygen_count + miss_count + p_hit_groups.size() + p_callable_shader_indices.size());
+		const uint32_t general_at = p_general_first ? empty_count : 0;
+		const uint32_t empty_at = p_general_first ? 0 : raygen_count + miss_count;
+		uint32_t next_empty = empty_at;
+		uint32_t next_library = empty_count + raygen_count + miss_count;
+		for (uint32_t i = 0; i < raygen_count + miss_count; i++) {
+			group_map[i] = general_at + i;
+		}
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			group_map[raygen_count + miss_count + i] = _is_empty(p_hit_groups[i]) ? next_empty++ : next_library++;
+		}
+		for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+			group_map[raygen_count + miss_count + p_hit_groups.size() + i] = next_library++;
+		}
+		MutexLock lock(rt_group_remap_mutex);
+		rt_group_remaps[p_linked.id] = group_map;
+	};
+
+	if (_rt_general_library_enabled()) {
+		// Raygen and miss from a library of their own, cached like the hit groups, so the link compiles nothing:
+		// its groups keep their order (the first library's groups come first, as the link's own groups did).
+		bool in_order = true;
+		for (uint32_t i = 0; i < own_raygen_indices.size(); i++) {
+			in_order = in_order && own_raygen_indices[i] == i;
+		}
+		for (uint32_t i = 0; i < own_miss_indices.size(); i++) {
+			in_order = in_order && own_miss_indices[i] == own_raygen_indices.size() + i;
+		}
+		if (in_order && own_shaders.size() == own_raygen_indices.size() + own_miss_indices.size()) {
+			const RaytracingPipelineID general = _rt_get_or_build_general_library(own_shaders, own_raygen_indices.size(), p_max_trace_recursion_depth, p_layout_defining_shader);
+			if (!general) {
+				return RaytracingPipelineID();
+			}
+			acquired.list.push_back(general);
+			libraries.insert(0, general);
+			const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
+			const RaytracingPipelineID linked = _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(own_empty_hit_groups), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+			_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, false);
+			_register_remap(linked, true);
+			_keep_with(linked);
+			return linked;
+		}
+	}
+	const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
+	const RaytracingPipelineID linked = _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(own_empty_hit_groups), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, own_shaders.size() > 0);
+	_register_remap(linked, false);
+	_keep_with(linked);
+	return linked;
 #else
 	return RaytracingPipelineID();
 #endif
 }
 
-RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+void RenderingDeviceDriverVulkan::_rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages) {
+	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
+	// Built libraries count every thread's builds meanwhile, so it is exact only while one pipeline builds at a time.
+	print_line(vformat("RT_LINK libraries %d built %d in %.1f ms, link %.1f ms (%s, cache %s)", p_libraries, p_built, p_libraries_usec / 1000.0, p_link_usec / 1000.0, p_own_stages ? "own raygen/miss stages" : "libraries only", (p_own_stages || cache_links) && _rt_pipeline_cache() != VK_NULL_HANDLE ? "on" : "off"));
+}
+
+bool RenderingDeviceDriverVulkan::_rt_general_library_enabled() const {
+	// Not on a CPU device unless asked: lavapipe (Mesa 25) traces a wrong image when the ray generation shader comes
+	// from a library (the same pipeline linked from own stages is right).
+	static const bool enabled = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/general_shader_library", true)) &&
+			(physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/on_cpu_device", false)));
+	return enabled;
+}
+
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_library(VectorView<PipelineShader> p_shaders, uint32_t p_raygen_count, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+	RTGeneralLibraryKey key;
+	key.raygen_count = p_raygen_count;
+	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
+	LocalVector<uint32_t> general_indices;
+	for (uint32_t i = 0; i < p_shaders.size(); i++) {
+		RTHitGroupLibraryKey::Sub sub;
+		sub.shader_id = p_shaders[i].shader.id;
+		sub.specialization_constants.resize(p_shaders[i].specialization_constants.size());
+		for (uint32_t k = 0; k < p_shaders[i].specialization_constants.size(); k++) {
+			sub.specialization_constants.write[k] = p_shaders[i].specialization_constants[k];
+		}
+		key.shaders.push_back(sub);
+		general_indices.push_back(i);
+	}
+	{
+		MutexLock lock(rt_hit_group_library_cache_mutex);
+		RaytracingPipelineID *cached = rt_general_library_cache.getptr(key);
+		if (cached) {
+			_rt_library_ref_locked(*cached);
+			return *cached;
+		}
+	}
+	// Unlocked, as for the hit groups: a concurrent build of the same key only wastes its library.
+	RaytracingPipelineID lib = _rt_pipeline_library_create(p_shaders, VectorView<HitGroup>(), VectorView<uint32_t>(), p_max_trace_recursion_depth, p_layout_defining_shader, general_indices);
+	if (lib) {
+		MutexLock lock(rt_hit_group_library_cache_mutex);
+		RaytracingPipelineID *existing = rt_general_library_cache.getptr(key);
+		if (existing) {
+			vkDestroyPipeline(vk_device, (VkPipeline)lib.id, nullptr);
+			_rt_library_ref_locked(*existing);
+			return *existing;
+		}
+		rt_general_library_cache[key] = lib;
+		_rt_library_ref_locked(lib); // The cache's.
+		_rt_library_ref_locked(lib); // The caller's.
+	}
+	return lib;
+}
+
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader, VectorView<uint32_t> p_general_shader_indices) {
 #if VULKAN_RAYTRACING_ENABLED
 	VkPipelineShaderStageCreateInfo *stages = ALLOCA_ARRAY(VkPipelineShaderStageCreateInfo, p_shaders.size());
 
@@ -7179,6 +8824,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 		for (uint32_t j = 0; j < shader_info->vk_stages_create_info.size(); j++) {
 			const VkPipelineShaderStageCreateInfo &create_info = shader_info->vk_stages_create_info[j];
 			if (create_info.stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[shader.shader_stage]) {
+				ERR_FAIL_COND_V_MSG(create_info.module == VK_NULL_HANDLE, RaytracingPipelineID(), vformat("Ray tracing stage %s of shader \"%s\" has no shader module.", String(SHADER_STAGE_NAMES[shader.shader_stage]), shader_info->name));
 				stages[i] = create_info;
 
 				if (shader.specialization_constants.size()) {
@@ -7207,11 +8853,25 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 		ERR_FAIL_COND_V_MSG(!found_shader_stage, RaytracingPipelineID(), vformat("Shader \"%s\" doesn't have a stage compatible with the specified raytracing PipelineShaderStage.", shader_info->name));
 	}
 
-	VkRayTracingShaderGroupCreateInfoKHR *shader_groups = ALLOCA_ARRAY(VkRayTracingShaderGroupCreateInfoKHR, p_hit_groups.size());
+	// General groups (raygen, miss) first, then the hit groups, then the callables (a library holds one kind).
+	const uint32_t general_count = p_general_shader_indices.size();
+	const uint32_t callable_from = general_count + p_hit_groups.size();
+	const uint32_t group_count = callable_from + p_callable_shader_indices.size();
+	VkRayTracingShaderGroupCreateInfoKHR *shader_groups = ALLOCA_ARRAY(VkRayTracingShaderGroupCreateInfoKHR, group_count);
+	for (uint32_t i = 0; i < general_count + p_callable_shader_indices.size(); i++) {
+		VkRayTracingShaderGroupCreateInfoKHR &vk_shader_group = shader_groups[i < general_count ? i : callable_from + (i - general_count)];
+		vk_shader_group = {};
+		vk_shader_group.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
+		vk_shader_group.type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
+		vk_shader_group.generalShader = i < general_count ? p_general_shader_indices[i] : p_callable_shader_indices[i - general_count];
+		vk_shader_group.closestHitShader = VK_SHADER_UNUSED_KHR;
+		vk_shader_group.anyHitShader = VK_SHADER_UNUSED_KHR;
+		vk_shader_group.intersectionShader = VK_SHADER_UNUSED_KHR;
+	}
 	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
 		const HitGroup &hit_group = p_hit_groups[i];
 
-		VkRayTracingShaderGroupCreateInfoKHR &vk_shader_group = shader_groups[i];
+		VkRayTracingShaderGroupCreateInfoKHR &vk_shader_group = shader_groups[general_count + i];
 		vk_shader_group = {};
 		vk_shader_group.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
 		vk_shader_group.type = hit_group.intersection_shader_index != UINT32_MAX ? VK_RAY_TRACING_SHADER_GROUP_TYPE_PROCEDURAL_HIT_GROUP_KHR : VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR;
@@ -7238,14 +8898,27 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	pipeline_create_info.layout = layout_defining_shader_info->vk_pipeline_layout;
 	pipeline_create_info.stageCount = p_shaders.size();
 	pipeline_create_info.pStages = stages;
-	pipeline_create_info.groupCount = p_hit_groups.size();
+	pipeline_create_info.groupCount = group_count;
 	pipeline_create_info.pGroups = shader_groups;
 	pipeline_create_info.maxPipelineRayRecursionDepth = p_max_trace_recursion_depth;
 	pipeline_create_info.pLibraryInterface = &library_interface;
+	VkPipelineCreateFlags2CreateInfoKHR flags2_info = {};
+	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
+	VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV clusters_info = {};
+	_rt_pipeline_allow_clusters(pipeline_create_info, clusters_info);
+
+	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	}
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
+	rt_library_build_count.increment();
+	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, _rt_pipeline_cache(), 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
+	if (pipeline_stats_enabled) {
+		// Groups: general (raygen, miss) first, then hit groups (in the order the hit group slots were added), then callables.
+		_pipeline_stats_dump(vk_pipeline, vformat("rt_library general=%d hit_groups=%d callables=%d", p_general_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size()) + _pipeline_stats_shaders_label(p_shaders), shader_groups, group_count);
+	}
 
 	return RaytracingPipelineID(vk_pipeline);
 #else
@@ -7265,6 +8938,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 		for (uint32_t j = 0; j < shader_info->vk_stages_create_info.size(); j++) {
 			const VkPipelineShaderStageCreateInfo &create_info = shader_info->vk_stages_create_info[j];
 			if (create_info.stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[shader.shader_stage]) {
+				ERR_FAIL_COND_V_MSG(create_info.module == VK_NULL_HANDLE, RaytracingPipelineID(), vformat("Ray tracing stage %s of shader \"%s\" has no shader module.", String(SHADER_STAGE_NAMES[shader.shader_stage]), shader_info->name));
 				stages[i] = create_info;
 
 				if (shader.specialization_constants.size()) {
@@ -7353,19 +9027,38 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 	pipeline_create_info.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
 	pipeline_create_info.layout = layout_defining_shader_info->vk_pipeline_layout;
 	pipeline_create_info.stageCount = p_shaders.size();
-	pipeline_create_info.pStages = stages;
+	pipeline_create_info.pStages = p_shaders.size() ? stages : nullptr;
 	pipeline_create_info.groupCount = own_group_count;
-	pipeline_create_info.pGroups = shader_groups;
+	pipeline_create_info.pGroups = own_group_count ? shader_groups : nullptr;
 	pipeline_create_info.maxPipelineRayRecursionDepth = p_max_trace_recursion_depth;
 	pipeline_create_info.pLibraryInfo = &library_info;
 	pipeline_create_info.pLibraryInterface = &library_interface;
 	if (opacity_micromap_capabilities.supported) {
 		pipeline_create_info.flags |= VK_PIPELINE_CREATE_RAY_TRACING_OPACITY_MICROMAP_BIT_EXT;
 	}
+	VkPipelineCreateFlags2CreateInfoKHR flags2_info = {};
+	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
+	VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV clusters_info = {};
+	_rt_pipeline_allow_clusters(pipeline_create_info, clusters_info);
+
+	// A link of libraries alone used to skip the cache (its key held the library handles, so each relink only added
+	// a copy). On the 4090 that link is 5-25 s per variant and was redone on every launch (14 Dec run, two identical
+	// launches); drivers key a linked pipeline on its libraries' content (Mesa RADV radv_rt_pipeline_hash hashes each
+	// library's sha1), so cached links can hit next launch. rendering/pathtracing/precompile/cache_links turns it off.
+	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
+	const VkPipelineCache link_cache = (p_shaders.size() || cache_links) ? _rt_pipeline_cache() : VK_NULL_HANDLE;
+
+	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	}
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
+	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, link_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't link Vulkan raytracing pipeline (VkResult error %d).", err));
+	if (pipeline_stats_enabled) {
+		// Own groups only (raygen, miss, then own hit groups); each library's groups were printed when it was made.
+		_pipeline_stats_dump(vk_pipeline, vformat("rt_linked raygen=%d miss=%d own_hit_groups=%d libraries=%d", p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_own_hit_groups.size(), p_libraries.size()) + _pipeline_stats_shaders_label(p_shaders), shader_groups, own_group_count);
+	}
 
 	return RaytracingPipelineID(vk_pipeline);
 #else
@@ -7374,8 +9067,52 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 }
 
 void RenderingDeviceDriverVulkan::raytracing_pipeline_free(RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 #if VULKAN_RAYTRACING_ENABLED
+	{
+		MutexLock lock(rt_group_remap_mutex);
+		rt_group_remaps.erase(p_pipeline.id);
+	}
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, nullptr);
+	{
+		// RenderingDevice frees a pipeline once the frames that used it are done, so its libraries can go now.
+		MutexLock lock(rt_hit_group_library_cache_mutex);
+		HashMap<uint64_t, LocalVector<RaytracingPipelineID>>::Iterator it = rt_linked_libraries.find(p_pipeline.id);
+		if (it != rt_linked_libraries.end()) {
+			for (const RaytracingPipelineID &library : it->value) {
+				_rt_library_unref_locked(library);
+			}
+			rt_linked_libraries.remove(it);
+		}
+	}
+#endif
+}
+
+void RenderingDeviceDriverVulkan::_rt_library_ref_locked(RaytracingPipelineID p_library) {
+#if VULKAN_RAYTRACING_ENABLED
+	uint32_t *refs = rt_library_refs.getptr(p_library.id);
+	if (refs) {
+		(*refs)++;
+	} else {
+		rt_library_refs.insert(p_library.id, 1);
+	}
+#endif
+}
+
+void RenderingDeviceDriverVulkan::_rt_library_unref_locked(RaytracingPipelineID p_library) {
+#if VULKAN_RAYTRACING_ENABLED
+	HashMap<uint64_t, uint32_t>::Iterator it = rt_library_refs.find(p_library.id);
+	ERR_FAIL_COND_MSG(it == rt_library_refs.end(), "Ray tracing pipeline library released more often than it was held.");
+	if (--it->value > 0) {
+		return;
+	}
+	rt_library_refs.remove(it);
+	vkDestroyPipeline(vk_device, (VkPipeline)p_library.id, nullptr);
 #endif
 }
 
@@ -7386,8 +9123,22 @@ bool RenderingDeviceDriverVulkan::raytracing_pipeline_get_shader_group_handles(R
 			false,
 			vformat("Data stride (%d) must be greater than or equal to the size of the shader group handles (%d).", p_data_stride_bytes, raytracing_capabilities.shader_group_handle_size));
 
+	// The caller's group order, as the link placed the groups (rt_group_remaps; absent: the same order).
+	LocalVector<uint32_t> group_map;
+	{
+		MutexLock lock(rt_group_remap_mutex);
+		const LocalVector<uint32_t> *found = rt_group_remaps.getptr(p_pipeline.id);
+		if (found) {
+			group_map = *found;
+		}
+	}
 	for (uint32_t i = 0; i < p_group_indices.size(); i++) {
-		VkResult err = device_functions.GetRayTracingShaderGroupHandlesKHR(vk_device, (VkPipeline)p_pipeline.id, p_group_index_offset + p_group_indices[i], 1, raytracing_capabilities.shader_group_handle_size, r_data);
+		uint32_t group = p_group_index_offset + p_group_indices[i];
+		if (!group_map.is_empty()) {
+			ERR_FAIL_UNSIGNED_INDEX_V(group, group_map.size(), false);
+			group = group_map[group];
+		}
+		VkResult err = device_functions.GetRayTracingShaderGroupHandlesKHR(vk_device, (VkPipeline)p_pipeline.id, group, 1, raytracing_capabilities.shader_group_handle_size, r_data);
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("Couldn't get Vulkan raytracing shader group handles (VkResult error %d).", err));
 		r_data += p_data_stride_bytes;
 	}
@@ -7404,6 +9155,9 @@ bool RenderingDeviceDriverVulkan::raytracing_pipeline_get_shader_group_handles(R
 // ----- COMMANDS -----
 
 void RenderingDeviceDriverVulkan::command_bind_compute_pipeline(CommandBufferID p_cmd_buffer, PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline)p_pipeline.id);
 }
@@ -7455,6 +9209,114 @@ void RenderingDeviceDriverVulkan::command_compute_dispatch_indirect(CommandBuffe
 
 // ----- PIPELINE -----
 
+// BERLENGA_PIPELINE_STATS: which shaders and specialization constants a ray tracing pipeline holds, so a line can be
+// matched to a material and to the scene's real RT flags (constant 0) and hit group kind (constant 1).
+String RenderingDeviceDriverVulkan::_pipeline_stats_shaders_label(VectorView<PipelineShader> p_shaders) {
+	String names;
+	for (uint32_t i = 0; i < p_shaders.size(); i++) {
+		const String name = String(((const ShaderInfo *)p_shaders[i].shader.id)->name).replace(" ", "_");
+		if (!names.split(",").has(name)) {
+			names += (names.is_empty() ? "" : ",") + name;
+		}
+	}
+	String spec;
+	if (p_shaders.size()) {
+		for (uint32_t k = 0; k < p_shaders[0].specialization_constants.size(); k++) {
+			spec += vformat("%sc%d=0x%x", spec.is_empty() ? "" : ",", p_shaders[0].specialization_constants[k].constant_id, p_shaders[0].specialization_constants[k].int_value);
+		}
+	}
+	return vformat(" shaders=%s spec=%s", names.is_empty() ? String("-") : names, spec.is_empty() ? String("-") : spec);
+}
+
+void RenderingDeviceDriverVulkan::_pipeline_stats_dump(VkPipeline p_pipeline, const String &p_kind, const VkRayTracingShaderGroupCreateInfoKHR *p_groups, uint32_t p_group_count) {
+	// BERLENGA_PIPELINE_STATS: one PIPELINE_STATS line per executable the driver reports (its own statistic names,
+	// spaces as _), then for ray tracing pipelines one RT_GROUP_STACK line with each group's stack bytes
+	// (g<i>=general/closest/any/intersection, - where the group has no such shader).
+	if (p_pipeline == VK_NULL_HANDLE) {
+		return;
+	}
+	const uint64_t id = (uint64_t)p_pipeline;
+	if (!device_functions.GetPipelineExecutablePropertiesKHR || !device_functions.GetPipelineExecutableStatisticsKHR) {
+		static bool warned = false;
+		if (!warned) {
+			warned = true;
+			print_line("PIPELINE_STATS unsupported: the driver has no VK_KHR_pipeline_executable_properties (RT_GROUP_STACK lines only).");
+		}
+	} else {
+		VkPipelineInfoKHR pipeline_info = {};
+		pipeline_info.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR;
+		pipeline_info.pipeline = p_pipeline;
+		uint32_t exe_count = 0;
+		device_functions.GetPipelineExecutablePropertiesKHR(vk_device, &pipeline_info, &exe_count, nullptr);
+		LocalVector<VkPipelineExecutablePropertiesKHR> exes;
+		exes.resize(exe_count);
+		for (VkPipelineExecutablePropertiesKHR &e : exes) {
+			e = {};
+			e.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR;
+		}
+		if (exe_count) {
+			device_functions.GetPipelineExecutablePropertiesKHR(vk_device, &pipeline_info, &exe_count, exes.ptr());
+		}
+		for (uint32_t i = 0; i < exe_count; i++) {
+			VkPipelineExecutableInfoKHR exe_info = {};
+			exe_info.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR;
+			exe_info.pipeline = p_pipeline;
+			exe_info.executableIndex = i;
+			uint32_t stat_count = 0;
+			device_functions.GetPipelineExecutableStatisticsKHR(vk_device, &exe_info, &stat_count, nullptr);
+			LocalVector<VkPipelineExecutableStatisticKHR> stats;
+			stats.resize(stat_count);
+			for (VkPipelineExecutableStatisticKHR &st : stats) {
+				st = {};
+				st.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR;
+			}
+			if (stat_count) {
+				device_functions.GetPipelineExecutableStatisticsKHR(vk_device, &exe_info, &stat_count, stats.ptr());
+			}
+			String line = vformat("PIPELINE_STATS 0x%x %s exe=%d name=\"%s\" stages=0x%x subgroup=%d", id, p_kind, i, String::utf8(exes[i].name), (uint64_t)exes[i].stages, exes[i].subgroupSize);
+			for (uint32_t j = 0; j < stat_count; j++) {
+				const VkPipelineExecutableStatisticKHR &st = stats[j];
+				String value;
+				switch (st.format) {
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:
+						value = st.value.b32 ? "true" : "false";
+						break;
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR:
+						value = itos(st.value.i64);
+						break;
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR:
+						value = String::num_uint64(st.value.u64);
+						break;
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR:
+						value = String::num(st.value.f64);
+						break;
+					default:
+						value = "?";
+						break;
+				}
+				line += " " + String::utf8(st.name).replace(" ", "_") + "=" + value;
+			}
+			print_line(line);
+		}
+		if (exe_count == 0) {
+			print_line(vformat("PIPELINE_STATS 0x%x %s no executables reported", id, p_kind));
+		}
+	}
+	if (p_group_count && device_functions.GetRayTracingShaderGroupStackSizeKHR) {
+		String line = vformat("RT_GROUP_STACK 0x%x %s", id, p_kind);
+		for (uint32_t g = 0; g < p_group_count; g++) {
+			const VkRayTracingShaderGroupCreateInfoKHR &grp = p_groups[g];
+			const uint32_t shaders[4] = { grp.generalShader, grp.closestHitShader, grp.anyHitShader, grp.intersectionShader };
+			const VkShaderGroupShaderKHR kinds[4] = { VK_SHADER_GROUP_SHADER_GENERAL_KHR, VK_SHADER_GROUP_SHADER_CLOSEST_HIT_KHR, VK_SHADER_GROUP_SHADER_ANY_HIT_KHR, VK_SHADER_GROUP_SHADER_INTERSECTION_KHR };
+			line += vformat(" g%d=", g);
+			for (int k = 0; k < 4; k++) {
+				line += (k ? "/" : "") + (shaders[k] == VK_SHADER_UNUSED_KHR ? String("-") : String::num_uint64(device_functions.GetRayTracingShaderGroupStackSizeKHR(vk_device, p_pipeline, g, kinds[k])));
+			}
+		}
+		print_line(line);
+	}
+}
+
 RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
 	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.id;
 
@@ -7482,9 +9344,16 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 		pipeline_create_info.stage.pSpecializationInfo = specialization_info;
 	}
 
+	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	}
+
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	VkResult err = vkCreateComputePipelines(vk_device, pipelines_cache.vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, PipelineID(), vformat("Couldn't create Vulkan compute pipelines (VkResult error %d).", err));
+	if (pipeline_stats_enabled) {
+		_pipeline_stats_dump(vk_pipeline, "compute " + shader_info->name, nullptr, 0);
+	}
 
 	return PipelineID(vk_pipeline);
 }
@@ -7558,11 +9427,61 @@ void RenderingDeviceDriverVulkan::command_timestamp_write(CommandBufferID p_cmd_
 	vkCmdWriteTimestamp(command_buffer->vk_command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, (VkQueryPool)p_pool_id.id, p_index);
 }
 
+static constexpr VkQueryPipelineStatisticFlags RDD_VK_PIPELINE_STATISTICS = VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
+		VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
+		VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
+
+RDD::QueryPoolID RenderingDeviceDriverVulkan::pipeline_statistics_query_pool_create(uint32_t p_query_count) {
+	if (!requested_device_features.pipelineStatisticsQuery) {
+		return QueryPoolID();
+	}
+	VkQueryPoolCreateInfo query_pool_create_info = {};
+	query_pool_create_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+	query_pool_create_info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+	query_pool_create_info.queryCount = p_query_count;
+	// Written in bit order, which is the order of RDD::PipelineStatistic.
+	query_pool_create_info.pipelineStatistics = RDD_VK_PIPELINE_STATISTICS;
+
+	VkQueryPool vk_query_pool = VK_NULL_HANDLE;
+	if (vkCreateQueryPool(vk_device, &query_pool_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL), &vk_query_pool) != VK_SUCCESS) {
+		return QueryPoolID();
+	}
+	return RDD::QueryPoolID(vk_query_pool);
+}
+
+void RenderingDeviceDriverVulkan::pipeline_statistics_query_pool_free(QueryPoolID p_pool_id) {
+	vkDestroyQueryPool(vk_device, (VkQueryPool)p_pool_id.id, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL));
+}
+
+bool RenderingDeviceDriverVulkan::pipeline_statistics_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) {
+	const VkDeviceSize stride = sizeof(uint64_t) * PIPELINE_STATISTIC_MAX;
+	return vkGetQueryPoolResults(vk_device, (VkQueryPool)p_pool_id.id, 0, p_query_count, stride * p_query_count, r_results, stride, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+}
+
+void RenderingDeviceDriverVulkan::command_pipeline_statistics_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	vkCmdResetQueryPool(command_buffer->vk_command_buffer, (VkQueryPool)p_pool_id.id, 0, p_query_count);
+}
+
+void RenderingDeviceDriverVulkan::command_begin_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	vkCmdBeginQuery(command_buffer->vk_command_buffer, (VkQueryPool)p_pool_id.id, p_index, 0);
+}
+
+void RenderingDeviceDriverVulkan::command_end_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	vkCmdEndQuery(command_buffer->vk_command_buffer, (VkQueryPool)p_pool_id.id, p_index);
+}
+
 /****************/
 /**** LABELS ****/
 /****************/
 
 void RenderingDeviceDriverVulkan::command_begin_label(CommandBufferID p_cmd_buffer, const char *p_label_name, const Color &p_color) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	// Labels are only recorded between commands (never inside a render pass), where a buffer fill is allowed.
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, p_label_name);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
 	if (!functions.CmdBeginDebugUtilsLabelEXT) {
@@ -7609,6 +9528,35 @@ void RenderingDeviceDriverVulkan::command_end_label(CommandBufferID p_cmd_buffer
 /****************/
 void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_insert_breadcrumb(p_cmd_buffer, p_data, nullptr);
+#endif
+}
+
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+void RenderingDeviceDriverVulkan::_breadcrumb_name_pipeline(uint64_t p_pipeline, const String &p_name) {
+	MutexLock lock(breadcrumb_pipeline_names_mutex);
+	breadcrumb_pipeline_names[p_pipeline] = p_name.utf8();
+}
+
+// Compute and ray tracing work writes no breadcrumb of its own, and runs outside the labels the render graph opens
+// for some of it: each bind of a named pipeline (--gpu-markers names them after their shaders) writes one.
+void RenderingDeviceDriverVulkan::_breadcrumb_pipeline_bind(CommandBufferID p_cmd_buffer, uint64_t p_pipeline) {
+	CharString name;
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		if (breadcrumb_pipeline_names.is_empty()) {
+			return;
+		}
+		const CharString *n = breadcrumb_pipeline_names.getptr(p_pipeline);
+		if (n == nullptr) {
+			return;
+		}
+		name = *n;
+	}
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, name.get_data());
+}
+
+void RenderingDeviceDriverVulkan::_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label) {
 	if (p_data == BreadcrumbMarker::NONE) {
 		return;
 	}
@@ -7661,14 +9609,19 @@ void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cm
 
 	// We write to a circular buffer. If you're getting barrier sync errors here,
 	// increase the value of BREADCRUMB_BUFFER_ENTRIES.
+	MutexLock breadcrumb_lock(breadcrumb_write_mutex);
+	const uint32_t slot = breadcrumb_offset / (sizeof(uint32_t) * 2u);
+	if (slot < breadcrumb_labels.size()) {
+		breadcrumb_labels[slot] = p_label ? CharString(p_label) : CharString();
+	}
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset, sizeof(uint32_t), breadcrumb_id++);
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset + sizeof(uint32_t), sizeof(uint32_t), p_data);
 	breadcrumb_offset += sizeof(uint32_t) * 2u;
 	if (breadcrumb_offset >= BREADCRUMB_BUFFER_ENTRIES * sizeof(uint32_t) * 2u) {
 		breadcrumb_offset = 0u;
 	}
-#endif
 }
+#endif
 
 void *RenderingDeviceDriverVulkan::command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) {
 	const CommandBufferInfo *cmd_buf_info = (const CommandBufferInfo *)p_cmd_buffer.id;
@@ -7782,7 +9735,17 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 }
 
 void RenderingDeviceDriverVulkan::print_lost_device_info() {
+	_print_breadcrumbs();
+	on_device_lost();
+}
+
+// The GPU's progress as its breadcrumbs show it: after a device loss, and while a wait for the GPU outlasts
+// BERLENGA_GPU_WAIT_REPORT_S (fence_wait), when the device is still alive and the GPU may still be writing them.
+void RenderingDeviceDriverVulkan::_print_breadcrumbs() {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	if (breadcrumb_buffer == BufferID()) {
+		return;
+	}
 	{
 		String error_msg = "Printing last known breadcrumbs in reverse order (last executed first).";
 		if (!Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
@@ -7875,6 +9838,10 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 				case BreadcrumbMarker::UI_PASS:
 					error_msg += "UI_PASS";
 					break;
+				case BreadcrumbMarker::GPU_LABEL: {
+					const uint32_t slot = last_breadcrumb_offset / (sizeof(uint32_t) * 2u);
+					error_msg += "GPU_LABEL \"" + (slot < breadcrumb_labels.size() ? String::utf8(breadcrumb_labels[slot].get_data()) : String()) + "\"";
+				} break;
 				default:
 					error_msg += "UNKNOWN_BREADCRUMB(" + itos((uint32_t)phase) + ')';
 					break;
@@ -7899,7 +9866,6 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 		_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "Couldn't map breadcrumb buffer. VkResult = " + itos(map_result));
 	}
 #endif
-	on_device_lost();
 }
 
 inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
@@ -7925,6 +9891,7 @@ inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
 
 void RenderingDeviceDriverVulkan::begin_segment(uint32_t p_frame_index, uint32_t p_frames_drawn) {
 	// Per-frame segments are not required in Vulkan.
+	_respv_parse_cache_release_idle();
 }
 
 void RenderingDeviceDriverVulkan::end_segment() {
@@ -7967,16 +9934,25 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		case OBJECT_TYPE_ACCELERATION_STRUCTURE: {
 			const AccelerationStructureInfo *asi = (const AccelerationStructureInfo *)p_driver_id.id;
-			_set_object_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t)asi->vk_acceleration_structure, p_name);
+			// A cluster BLAS view (blas_create_from_cluster()) has no handle to name.
+			if (asi->vk_acceleration_structure != VK_NULL_HANDLE) {
+				_set_object_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t)asi->vk_acceleration_structure, p_name);
+			}
 			if (rt_validation_tracker) {
 				rt_validation_tracker->set_name(asi->cached_device_address, p_name);
 			}
 		} break;
 		case OBJECT_TYPE_RAYTRACING_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		default: {
 			DEV_ASSERT(false);
@@ -8048,6 +10024,42 @@ uint64_t RenderingDeviceDriverVulkan::get_total_memory_used() {
 	}
 
 	return total_memory_used;
+}
+
+void RenderingDeviceDriverVulkan::get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) {
+	r_allocation_bytes = 0;
+	r_allocation_count = 0;
+	r_block_bytes = 0;
+	r_block_count = 0;
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaBudget *budgets = ALLOCA_ARRAY(VmaBudget, memory_properties->memoryHeapCount);
+	vmaGetHeapBudgets(allocator, budgets);
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		if (!(memory_properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+			continue;
+		}
+		r_allocation_bytes += budgets[i].statistics.allocationBytes;
+		r_allocation_count += budgets[i].statistics.allocationCount;
+		r_block_bytes += budgets[i].statistics.blockBytes;
+		r_block_count += budgets[i].statistics.blockCount;
+	}
+}
+
+void RenderingDeviceDriverVulkan::get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
+	r_range_count = 0;
+	r_largest_range = 0;
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaTotalStatistics stats = {};
+	vmaCalculateStatistics(allocator, &stats);
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		if (!(memory_properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+			continue;
+		}
+		r_range_count += stats.memoryHeap[i].unusedRangeCount;
+		r_largest_range = MAX(r_largest_range, uint64_t(stats.memoryHeap[i].unusedRangeSizeMax));
+	}
 }
 
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
@@ -8168,6 +10180,8 @@ uint64_t RenderingDeviceDriverVulkan::limit_get(Limit p_limit) {
 			return subgroup_capabilities.supported_stages_flags_rd();
 		case LIMIT_SUBGROUP_OPERATIONS:
 			return subgroup_capabilities.supported_operations_flags_rd();
+		case LIMIT_CONCURRENT_INVOCATIONS:
+			return concurrent_invocations;
 		case LIMIT_MAX_SHADER_VARYINGS:
 			// The Vulkan spec states that built in varyings like gl_FragCoord should count against this, but in
 			// practice, that doesn't seem to be the case. The validation layers don't even complain.
@@ -8203,11 +10217,19 @@ uint64_t RenderingDeviceDriverVulkan::api_trait_get(ApiTrait p_trait) {
 bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 	switch (p_feature) {
 		case SUPPORTS_HALF_FLOAT:
-			return shader_capabilities.shader_float16_is_supported && physical_device_features.shaderInt16 && storage_buffer_capabilities.storage_buffer_16_bit_access_is_supported;
+			return !lavapipe_fp16_miscompile && shader_capabilities.shader_float16_is_supported && physical_device_features.shaderInt16 && storage_buffer_capabilities.storage_buffer_16_bit_access_is_supported;
 		case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:
 			return true;
 		case SUPPORTS_BUFFER_DEVICE_ADDRESS:
 			return buffer_device_address_support;
+		case SUPPORTS_DRAW_INDIRECT_COUNT:
+			return draw_indirect_count_support;
+		case SUPPORTS_BUFFER_INT64_ATOMICS:
+			return buffer_int64_atomics_support;
+		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
+			return physical_device_features.drawIndirectFirstInstance;
+		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
+			return physical_device_features.shaderStorageImageReadWithoutFormat && physical_device_features.shaderStorageImageWriteWithoutFormat;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 #if (defined(MACOS_ENABLED) || defined(APPLE_EMBEDDED_ENABLED))
 			// MoltenVK has previously had issues with 32-bit atomics on images.
@@ -8241,6 +10263,12 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
+		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
+			return raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_support;
+		case SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES:
+			return raytracing_capabilities.linear_swept_spheres_support;
+		case SUPPORTS_COMPUTE_SHADER_DERIVATIVES:
+			return shader_capabilities.compute_derivative_quads_is_supported;
 		default:
 			return false;
 	}
@@ -8312,7 +10340,15 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 		buffer_free(breadcrumb_buffer);
 	}
 #endif
+	if (lavapipe_count_ones) {
+		buffer_free(lavapipe_count_ones);
+	}
 
+	while (as_build_pools.size()) {
+		HashMap<uint32_t, VmaPool>::Iterator E = as_build_pools.begin();
+		vmaDestroyPool(allocator, E->value);
+		as_build_pools.remove(E);
+	}
 	while (small_allocs_pools.size()) {
 		HashMap<uint32_t, VmaPool>::Iterator E = small_allocs_pools.begin();
 		vmaDestroyPool(allocator, E->value);

@@ -40,6 +40,9 @@ public:
 	struct Parameters {
 		DLSSContext *context;
 		Size2i internal_size;
+		// Dynamic resolution: the top-left part of the inputs rendered this frame (DLSS guide 3.2.2, subrect);
+		// zero or the internal size means the whole textures.
+		Size2i render_size;
 		RID color;
 		RID depth;
 		RID velocity;
@@ -90,9 +93,18 @@ public:
 	// Ready for the path the frame takes: Ray Reconstruction (traced) or Super Resolution (raster).
 	bool is_ready(DLSSContext *context, bool p_ray_reconstruction = false);
 
+	// DLSS Frame Generation UI inputs (Streamline DLSS-G guide, "Required and optional resources"): whether the
+	// presented viewport should capture its HUD-less colour and UI colour + alpha this frame, and the tagging of
+	// both. The textures are the size of the backbuffer, in its colour space; the UI colour is premultiplied.
+	static bool frame_generation_ui_wanted();
+	static void tag_frame_generation_ui(RID p_hudless, RID p_ui);
+	// Why this frame's UI inputs were not taken (shown by Streamline.get_frame_generation_state()).
+	static void frame_generation_ui_skipped(const char *p_reason);
+
 private:
 	void _upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params);
 	static void _upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata);
+	static void _tag_frame_generation_ui_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata);
 };
 
 } // namespace RendererRD

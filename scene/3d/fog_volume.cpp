@@ -43,11 +43,14 @@ void FogVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_size"), &FogVolume::get_size);
 	ClassDB::bind_method(D_METHOD("set_shape", "shape"), &FogVolume::set_shape);
 	ClassDB::bind_method(D_METHOD("get_shape"), &FogVolume::get_shape);
+	ClassDB::bind_method(D_METHOD("set_pixel_distance", "distance"), &FogVolume::set_pixel_distance);
+	ClassDB::bind_method(D_METHOD("get_pixel_distance"), &FogVolume::get_pixel_distance);
 	ClassDB::bind_method(D_METHOD("set_material", "material"), &FogVolume::set_material);
 	ClassDB::bind_method(D_METHOD("get_material"), &FogVolume::get_material);
 
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "size", PROPERTY_HINT_RANGE, "0.01,1024,0.01,or_greater,suffix:m"), "set_size", "get_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Ellipsoid (Local),Cone (Local),Cylinder (Local),Box (Local),World (Global)"), "set_shape", "get_shape");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "pixel_distance", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_pixel_distance", "get_pixel_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "FogMaterial,ShaderMaterial"), "set_material", "get_material");
 }
 
@@ -96,6 +99,15 @@ void FogVolume::set_shape(RSE::FogVolumeShape p_type) {
 
 RSE::FogVolumeShape FogVolume::get_shape() const {
 	return shape;
+}
+
+void FogVolume::set_pixel_distance(float p_distance) {
+	pixel_distance = MAX(p_distance, 0.0f);
+	RS::get_singleton()->fog_volume_set_pixel_distance(_get_volume(), pixel_distance);
+}
+
+float FogVolume::get_pixel_distance() const {
+	return pixel_distance;
 }
 
 void FogVolume::set_material(const Ref<Material> &p_material) {

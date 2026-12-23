@@ -2,35 +2,24 @@
 /*  render_raytracing_persistent.h                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
 namespace RendererSceneRenderImplementation {
 
@@ -76,6 +65,10 @@ struct RTPersistentInstances {
 	LocalVector<uint32_t> stamps; // build of the last frame the slot was in the instance list.
 	LocalVector<uint8_t> flags;
 	LocalVector<Slot> slots;
+	// Camera position the slot was written from (xyz) and how far it may move before a MultiMesh record of the slot
+	// changes mesh LOD level (w; INF when no record's level depends on the camera).
+	LocalVector<Vector4> lod_keep;
+	Vector3 camera; // This frame's main camera position.
 
 	// By position in this frame's instance list: true when the instance kept its slot unchanged.
 	LocalVector<uint8_t> clean;
@@ -111,6 +104,8 @@ struct RTPersistentInstances {
 
 	HashMap<uint32_t, LocalVector<RenderRaytracing::RTEmissiveCandidate>> emissive; // By rt_index; row-relative geometry_idx.
 	HashMap<RID, uint32_t> blas_refs; // Live persistent entries per BLAS.
+	// By rt_index: the mesh buffers the slot's rows read (geometry-streaming-pool.md "Step 5c"), held while it is enabled.
+	HashMap<uint32_t, LocalVector<RID>> buffer_holds;
 	LocalVector<RID> lost_blas; // Referenced BLASes freed since the last build.
 
 	// Inputs every slot depends on.
@@ -127,9 +122,54 @@ struct RTPersistentInstances {
 		uint32_t transparent = 0;
 		uint32_t rows = 0;
 		uint32_t emissive = 0;
+		uint32_t buffer_rids = 0;
 		uint32_t instances = 0;
 		uint32_t primitives = 0;
 	};
+
+	// Holds p_rids (repeats held once) for the slot, dropping what it held before.
+	void hold_slot_buffers(uint32_t p_rt_index, Span<const RID> p_rids) {
+		drop_slot_buffers(p_rt_index);
+		if (p_rids.is_empty()) {
+			return;
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		LocalVector<RID> &held = buffer_holds.insert(p_rt_index, LocalVector<RID>())->value;
+		for (const RID &rid : p_rids) {
+			if (held.find(rid) < 0) {
+				held.push_back(rid);
+				mesh_storage->mesh_buffer_hold(rid);
+			}
+		}
+	}
+
+	void drop_slot_buffers(uint32_t p_rt_index) {
+		LocalVector<RID> *held = buffer_holds.getptr(p_rt_index);
+		if (!held) {
+			return;
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		if (mesh_storage) {
+			for (const RID &rid : *held) {
+				mesh_storage->mesh_buffer_drop_hold(rid);
+			}
+		}
+		buffer_holds.erase(p_rt_index);
+	}
+
+	void drop_all_buffers() {
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		if (mesh_storage) {
+			for (const KeyValue<uint32_t, LocalVector<RID>> &kv : buffer_holds) {
+				for (const RID &rid : kv.value) {
+					mesh_storage->mesh_buffer_drop_hold(rid);
+				}
+			}
+		}
+		buffer_holds.clear();
+	}
+
+	~RTPersistentInstances() { drop_all_buffers(); }
 
 	void ensure_slot(uint32_t p_rt_index) {
 		if (p_rt_index < slots.size()) {
@@ -141,7 +181,9 @@ struct RTPersistentInstances {
 		stamps.resize(size);
 		flags.resize(size);
 		slots.resize(size);
+		lod_keep.resize(size);
 		for (uint32_t i = old; i < size; i++) {
+			lod_keep[i] = Vector4(0, 0, 0, Math::INF);
 			generations[i] = 0;
 			stamps[i] = 0;
 			flags[i] = 0;
@@ -163,6 +205,10 @@ struct RTPersistentInstances {
 		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED | SLOT_REWRITE)) != (SLOT_STATIC | SLOT_ENABLED) ||
 				generations[p_rt_index] != p_generation) {
 			return false;
+		}
+		const Vector4 &lod = lod_keep[p_rt_index];
+		if (lod.w != real_t(Math::INF) && camera.distance_squared_to(Vector3(lod.x, lod.y, lod.z)) >= lod.w * lod.w) {
+			return false; // A record crosses a LOD switch distance.
 		}
 		if (any_material_changed) {
 			const Range &rows_range = slots[p_rt_index].rows;
@@ -230,6 +276,7 @@ struct RTPersistentInstances {
 			enabled_primitives -= slot.primitives;
 		}
 		flags[p_rt_index] &= ~uint8_t(SLOT_ENABLED);
+		drop_slot_buffers(p_rt_index); // No TLAS entry reads its rows now.
 	}
 
 	// Gives the slot's ranges up; their entries are disabled and count as garbage until the next reset.
@@ -272,6 +319,7 @@ struct RTPersistentInstances {
 		enabled_instances = 0;
 		enabled_primitives = 0;
 		emissive.clear();
+		drop_all_buffers();
 		blas_refs.clear();
 		lost_blas.clear();
 	}

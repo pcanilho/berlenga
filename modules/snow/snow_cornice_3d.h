@@ -1,31 +1,19 @@
 /**************************************************************************/
-/*  snow_cornice_3d.h                                                         */
+/*  snow_cornice_3d.h                                                     */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -62,9 +50,20 @@ class SnowCornice3D : public Node3D {
 	uint64_t built_update = 0;
 	double check_accum = 0.0;
 	int segment_count = 0;
+	// Falling blocks of a failed cornice (follow-up 6).
+	bool debris_enabled = true;
+	float debris_lifetime = 30.0f;
+	struct Debris {
+		ObjectID node;
+		double age = 0.0;
+	};
+	Vector<Debris> debris;
+	ObjectID connected_cover;
 
 	Vector3 _follow_position() const;
 	void _ensure_children();
+	void _connect_cover();
+	void _on_cornice_failed(Vector3 p_position, Vector3 p_direction, float p_length, float p_mass);
 
 protected:
 	void _notification(int p_what);
@@ -73,6 +72,11 @@ protected:
 public:
 	void rebuild();
 	int get_segment_count() const { return segment_count; }
+	int get_debris_count() const { return debris.size(); }
+	void set_debris_enabled(bool p_enabled);
+	bool is_debris_enabled() const { return debris_enabled; }
+	void set_debris_lifetime(float p_seconds);
+	float get_debris_lifetime() const { return debris_lifetime; }
 
 	void set_radius(float p_radius);
 	float get_radius() const { return radius; }

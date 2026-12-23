@@ -36,8 +36,17 @@
 #include "core/templates/list.h"
 #include "core/templates/vector.h"
 #include "core/variant/callable.h"
+#include "core/variant/variant.h"
 
 #include <jni.h>
+
+struct AndroidHdrCapabilities {
+	bool hdr_supported = false;
+	float min_luminance = 0.0f;
+	float max_luminance = 0.0f;
+	float max_average_luminance = 0.0f;
+	float hdr_sdr_ratio = 1.0f;
+};
 
 // Class that makes functions in java/src/org/godotengine/godot/Godot.kt callable from C++
 class GodotJavaWrapper {
@@ -68,6 +77,19 @@ private:
 	jmethodID _get_ca_certificates = nullptr;
 	jmethodID _init_input_devices = nullptr;
 	jmethodID _vibrate = nullptr;
+	jmethodID _haptics_device_info = nullptr;
+	jmethodID _haptics_power_save = nullptr;
+	jmethodID _haptics_play_composition = nullptr;
+	jmethodID _haptics_play_envelope = nullptr;
+	jmethodID _haptics_play_waveform = nullptr;
+	jmethodID _haptics_perform_feedback = nullptr;
+	jmethodID _haptics_stop = nullptr;
+	jmethodID _haptics_stop_all = nullptr;
+	jmethodID _audio_session_start = nullptr;
+	jmethodID _audio_session_set_category = nullptr;
+	jmethodID _audio_session_on_resume = nullptr;
+	jmethodID _audio_session_is_other_audio_playing = nullptr;
+	jmethodID _audio_session_get_output_route = nullptr;
 	jmethodID _get_input_fallback_mapping = nullptr;
 	jmethodID _on_godot_setup_completed = nullptr;
 	jmethodID _on_godot_main_loop_started = nullptr;
@@ -96,6 +118,7 @@ private:
 	jmethodID _enter_pip_mode = nullptr;
 	jmethodID _set_pip_mode_aspect_ratio = nullptr;
 	jmethodID _set_auto_enter_pip_mode_on_background = nullptr;
+	jmethodID _get_hdr_capabilities = nullptr;
 
 public:
 	GodotJavaWrapper(JNIEnv *p_env, jobject p_godot_native_bridge);
@@ -131,6 +154,21 @@ public:
 	String get_ca_certificates() const;
 	void init_input_devices();
 	void vibrate(int p_duration_ms, float p_amplitude = -1.0);
+
+	// Haptics (core/input/haptics.h) and the audio session (servers/audio/audio_session.h).
+	Vector<int> haptics_device_info();
+	bool haptics_is_power_save_mode();
+	bool haptics_play_composition(int p_id, const PackedInt32Array &p_primitives, const PackedFloat32Array &p_scales, const PackedInt32Array &p_delays_ms, int p_usage);
+	bool haptics_play_envelope(int p_id, float p_initial_sharpness, const PackedFloat32Array &p_intensities, const PackedFloat32Array &p_sharpnesses, const PackedInt32Array &p_durations_ms, int p_usage);
+	bool haptics_play_waveform(int p_id, const PackedInt64Array &p_timings_ms, const PackedInt32Array &p_amplitudes, int p_usage);
+	bool haptics_perform_feedback(int p_preset);
+	void haptics_stop(int p_id);
+	void haptics_stop_all();
+	void audio_session_start(int p_category, int p_options);
+	void audio_session_set_category(int p_category, int p_options);
+	void audio_session_on_resume();
+	bool audio_session_is_other_audio_playing();
+	int audio_session_get_output_route();
 	String get_input_fallback_mapping();
 	int create_new_godot_instance(const List<String> &args);
 	void begin_benchmark_measure(const String &p_context, const String &p_label);
@@ -166,4 +204,6 @@ public:
 	void enter_pip_mode();
 	void set_pip_mode_aspect_ratio(int p_numerator, int p_denominator);
 	void set_auto_enter_pip_mode_on_background(bool p_auto_enter_on_background);
+
+	AndroidHdrCapabilities get_hdr_capabilities();
 };

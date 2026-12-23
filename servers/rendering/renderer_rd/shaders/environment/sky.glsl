@@ -31,6 +31,10 @@ void main() {
 
 #include "../oct_inc.glsl"
 
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
+
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
 #define ViewIndex gl_ViewIndex
@@ -84,9 +88,15 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 	uint volumetric_fog_sampling; // 4 - 64
 
 	uint frame_number; // 4 - 68
-	uint pad2; // 4 - 72
-	uint pad3; // 4 - 76
-	uint pad4; // 4 - 80
+	uint reprojection_block; // 4 - 72
+	uint reprojection_period; // 4 - 76
+	uint reproject_tile; // 4 - 80
+
+	vec4 reproject_to_prev[3];
+	vec4 reproject_prev_projection;
+
+	vec4 far_panorama_origin; // where the far panorama was drawn from; w 1 if there is one
+	vec4 far_panorama_band; // its lowest and highest elevation (radians), height and width (texels)
 }
 sky_scene_data;
 
@@ -121,6 +131,11 @@ layout(set = 2, binding = 1) uniform texture2D half_res;
 layout(set = 2, binding = 2) uniform texture2D quarter_res;
 #endif
 
+// The far panorama (sky.cpp, rendering/environment/sky/far_panorama): what a sky's half resolution pass drew with
+// AT_PANORAMA_PASS round the horizon, premultiplied colour and transmittance, and the distance (REPROJECTION_DEPTH).
+layout(set = 2, binding = 3) uniform texture2D far_panorama_color;
+layout(set = 2, binding = 4) uniform texture2D far_panorama_depth;
+
 layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 
 #ifdef USE_CUBEMAP_PASS
@@ -141,9 +156,72 @@ layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 #define AT_QUARTER_RES_PASS false
 #endif
 
+#ifdef USE_PANORAMA_PASS
+#define AT_PANORAMA_PASS true
+#else
+#define AT_PANORAMA_PASS false
+#endif
+
+// The far panorama's texel of a direction: azimuth across (from -Z toward +X, a whole turn), elevation down the band.
+// x outside 0 to 1 (with y) where the band does not hold the direction or there is no panorama.
+vec2 sky_far_panorama_uv(vec3 p_dir) {
+	vec4 band = sky_scene_data.far_panorama_band;
+	if (sky_scene_data.far_panorama_origin.w < 0.5 || band.z < 1.0) {
+		return vec2(-1.0);
+	}
+	float v = (asin(clamp(p_dir.y, -1.0, 1.0)) - band.x) / (band.y - band.x);
+	float half_texel = 0.5 / band.z;
+	if (v < half_texel || v > 1.0 - half_texel) {
+		return vec2(-1.0);
+	}
+	return vec2(fract(atan(p_dir.x, -p_dir.z) * (0.5 / M_PI) + 1.0), v);
+}
+
+// far_panorama(dir): the panorama's premultiplied colour and transmittance toward p_dir (as drawn from
+// PANORAMA_ORIGIN), filtered; alpha -1 where it holds nothing.
+vec4 sky_far_panorama(vec3 p_dir) {
+	vec2 uv = sky_far_panorama_uv(p_dir);
+	if (uv.x < 0.0) {
+		return vec4(0.0, 0.0, 0.0, -1.0);
+	}
+	return textureLod(sampler2D(far_panorama_color, SAMPLER_LINEAR_REPEAT), uv, 0.0);
+}
+
+// far_panorama_depth(dir): the distance from PANORAMA_ORIGIN the panorama drew toward p_dir (its nearest texel), -1
+// where it holds nothing.
+float sky_far_panorama_depth(vec3 p_dir) {
+	vec2 uv = sky_far_panorama_uv(p_dir);
+	if (uv.x < 0.0) {
+		return -1.0;
+	}
+	ivec2 size = ivec2(sky_scene_data.far_panorama_band.wz);
+	ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+	return texelFetch(sampler2D(far_panorama_depth, SAMPLER_NEAREST_CLAMP), texel, 0).r;
+}
+
+// REPROJECTION_SEGMENT and REPROJECTION_SEGMENTS: a compute pass may march each ray with several invocations, each
+// over its own stretch, composited front to back (sky.cpp, SKY_SEGMENTED). Raster passes march the whole ray.
+#ifndef SKY_SEGMENT_COUNT
+#define SKY_SEGMENT_COUNT 1
+#endif
+#ifndef SKY_COMPUTE
+#define sky_segment_index 0u
+#endif
+#ifndef SKY_SEGMENT_SHARE
+// segment_front_transmittance(): nothing in front of a whole ray, or segments that do not share (sky.cpp).
+float sky_segment_front_transmittance(float p_segment_transmittance) {
+	return 1.0;
+}
+#endif
+
 #GLOBALS
 
 layout(location = 0) out vec4 frag_color;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+// The distance to what the pixel shows (REPROJECTION_DEPTH; 0 where unknown or clear), for the reprojection's
+// resolve (sky_reproject.glsl). Only the 8x8 and 16x16 reprojection binds a target for it.
+layout(location = 1) out float frag_reprojection_depth;
+#endif
 
 #ifdef USE_DEBANDING
 // https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare
@@ -209,78 +287,17 @@ float atan2_approx(float y, float x) {
 	return r;
 }
 
-void main() {
-	vec2 uv = uv_interp * 0.5 + 0.5;
-	vec3 cube_normal;
-#ifdef USE_CUBEMAP_PASS
-	cube_normal = oct_to_vec3_with_border(uv, params.border_size.y);
-#else
-#ifdef USE_MULTIVIEW
-	// In multiview our projection matrices will contain positional and rotational offsets that we need to properly unproject.
-	vec4 unproject = vec4(uv_interp.x, uv_interp.y, 0.0, 1.0); // unproject at the far plane
-	vec4 unprojected = sky_scene_data.view_inv_projections[ViewIndex] * unproject;
-	cube_normal = unprojected.xyz / unprojected.w;
-
-	// Unproject will give us the position between the eyes, need to re-offset
-	cube_normal += sky_scene_data.view_eye_offsets[ViewIndex].xyz;
-#else
-	cube_normal.z = -1.0;
-	cube_normal.x = (uv_interp.x + params.projection.x) / params.projection.y;
-	cube_normal.y = (uv_interp.y + params.projection.z) / params.projection.w;
-#endif
-	cube_normal = mat3(params.orientation) * cube_normal;
-	cube_normal = normalize(cube_normal);
-#endif
-
-	vec2 panorama_coords = vec2(atan2_approx(cube_normal.x, -cube_normal.z), acos_approx(cube_normal.y));
-
-	if (panorama_coords.x < 0.0) {
-		panorama_coords.x += M_PI * 2.0;
-	}
-
-	panorama_coords /= vec2(M_PI * 2.0, M_PI);
-
-	vec3 color = vec3(0.0, 0.0, 0.0);
-	float alpha = 1.0; // Only available to subpasses
-	vec4 half_res_color = vec4(1.0);
-	vec4 quarter_res_color = vec4(1.0);
-	vec4 custom_fog = vec4(0.0);
-
-#ifdef USE_CUBEMAP_PASS
-
-#ifdef USES_HALF_RES_COLOR
-	half_res_color = texture(sampler2D(half_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size)) / params.luminance_multiplier;
-#endif
-#ifdef USES_QUARTER_RES_COLOR
-	quarter_res_color = texture(sampler2D(quarter_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size)) / params.luminance_multiplier;
-#endif
-
-#else
-
-#ifdef USES_HALF_RES_COLOR
-#ifdef USE_MULTIVIEW
-	half_res_color = textureLod(sampler2DArray(half_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0) / params.luminance_multiplier;
-#else
-	half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0) / params.luminance_multiplier;
-#endif // USE_MULTIVIEW
-#endif // USES_HALF_RES_COLOR
-
-#ifdef USES_QUARTER_RES_COLOR
-#ifdef USE_MULTIVIEW
-	quarter_res_color = textureLod(sampler2DArray(quarter_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0) / params.luminance_multiplier;
-#else
-	quarter_res_color = textureLod(sampler2D(quarter_res, SAMPLER_LINEAR_CLAMP), uv, 0.0) / params.luminance_multiplier;
-#endif // USE_MULTIVIEW
-#endif // USES_QUARTER_RES_COLOR
-
-#endif //USE_CUBEMAP_PASS
-
-	{
-#CODE : SKY
-	}
-
+// What follows the sky() code: brightness, fog, the luminance multiplier. A function so the compute variant's
+// segmented march (sky.cpp, SKY_SEGMENTED) runs it once on the segments' composite.
+void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_normal, vec2 uv, vec4 custom_fog) {
 	frag_color.rgb = color;
 	frag_color.a = alpha;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+	frag_reprojection_depth = reprojection_depth;
+#endif
+#ifdef USE_PANORAMA_PASS
+	return; // kept as the shader wrote it (no exposure, no fog): the passes that read it apply their own
+#endif
 
 	// Apply environment 'brightness' setting separately before fog to ensure consistent luminance.
 	frag_color.rgb = frag_color.rgb * params.brightness_multiplier;
@@ -321,5 +338,118 @@ void main() {
 
 #ifdef USE_DEBANDING
 	frag_color.rgb += interleaved_gradient_noise(gl_FragCoord.xy) * params.luminance_multiplier;
+#endif
+}
+
+void main() {
+	vec2 uv = uv_interp * 0.5 + 0.5;
+	vec3 cube_normal;
+#if defined(USE_PANORAMA_PASS)
+	{
+		// The far panorama's texel (sky_far_panorama_uv() the other way round).
+		vec4 band = sky_scene_data.far_panorama_band;
+		float az = uv.x * 2.0 * M_PI;
+		float el = mix(band.x, band.y, uv.y);
+		cube_normal = vec3(sin(az) * cos(el), sin(el), -cos(az) * cos(el));
+	}
+#elif defined(USE_CUBEMAP_PASS)
+	cube_normal = oct_to_vec3_with_border(uv, params.border_size.y);
+#else
+#ifdef USE_MULTIVIEW
+	// In multiview our projection matrices will contain positional and rotational offsets that we need to properly unproject.
+	vec4 unproject = vec4(uv_interp.x, uv_interp.y, 0.0, 1.0); // unproject at the far plane
+	vec4 unprojected = sky_scene_data.view_inv_projections[ViewIndex] * unproject;
+	cube_normal = unprojected.xyz / unprojected.w;
+
+	// Unproject will give us the position between the eyes, need to re-offset
+	cube_normal += sky_scene_data.view_eye_offsets[ViewIndex].xyz;
+#else
+	cube_normal.z = -1.0;
+	cube_normal.x = (uv_interp.x + params.projection.x) / params.projection.y;
+	cube_normal.y = (uv_interp.y + params.projection.z) / params.projection.w;
+#ifdef USE_HALF_RES_PASS
+	// rendering/environment/sky/reprojection_block 16x16 settled: one 4x4 tile in 16 takes its turn a frame (so each
+	// pixel is drawn every 256 frames); a tile last frame's camera did not see is drawn whatever its turn, so what a
+	// turn or a cut reveals fills at the 4x4 rate. The rest keep their history (sky_reproject.glsl), cleared here to
+	// alpha -1 so the resolve knows which were drawn.
+	if ((sky_scene_data.reproject_tile & 16u) != 0u) {
+		ivec2 tq = ivec2(gl_FragCoord.xy) & 3;
+		if (uint(tq.x + 4 * tq.y) != (sky_scene_data.reproject_tile & 15u) && (sky_scene_data.reproject_tile & 32u) != 0u) {
+			vec3 pv = mat3(sky_scene_data.reproject_to_prev[0].xyz, sky_scene_data.reproject_to_prev[1].xyz, sky_scene_data.reproject_to_prev[2].xyz) * cube_normal;
+			if (pv.z < -1e-5) {
+				vec4 pp = sky_scene_data.reproject_prev_projection;
+				vec2 prev_ndc = vec2(pv.x / -pv.z * pp.y - pp.x, pv.y / -pv.z * pp.w - pp.z);
+				if (all(lessThanEqual(abs(prev_ndc), vec2(1.0)))) {
+					discard;
+				}
+			}
+		}
+	}
+#endif
+#endif
+	cube_normal = mat3(params.orientation) * cube_normal;
+	cube_normal = normalize(cube_normal);
+#endif
+
+	vec2 panorama_coords = vec2(atan2_approx(cube_normal.x, -cube_normal.z), acos_approx(cube_normal.y));
+
+	if (panorama_coords.x < 0.0) {
+		panorama_coords.x += M_PI * 2.0;
+	}
+
+	panorama_coords /= vec2(M_PI * 2.0, M_PI);
+
+	vec3 color = vec3(0.0, 0.0, 0.0);
+	float alpha = 1.0; // Only available to subpasses
+	float reprojection_depth = 0.0;
+	vec4 half_res_color = vec4(1.0);
+	vec4 quarter_res_color = vec4(1.0);
+	vec4 custom_fog = vec4(0.0);
+
+#ifdef USE_CUBEMAP_PASS
+
+#ifdef USES_HALF_RES_COLOR
+	half_res_color = texture(sampler2D(half_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size)) / params.luminance_multiplier;
+#endif
+#ifdef USES_QUARTER_RES_COLOR
+	quarter_res_color = texture(sampler2D(quarter_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size)) / params.luminance_multiplier;
+#endif
+
+#else
+
+#ifdef USES_HALF_RES_COLOR
+#ifdef USE_MULTIVIEW
+	half_res_color = textureLod(sampler2DArray(half_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0) / params.luminance_multiplier;
+#else
+	half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0) / params.luminance_multiplier;
+#endif // USE_MULTIVIEW
+#endif // USES_HALF_RES_COLOR
+
+#ifdef USES_QUARTER_RES_COLOR
+#ifdef USE_MULTIVIEW
+	quarter_res_color = textureLod(sampler2DArray(quarter_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0) / params.luminance_multiplier;
+#else
+	quarter_res_color = textureLod(sampler2D(quarter_res, SAMPLER_LINEAR_CLAMP), uv, 0.0) / params.luminance_multiplier;
+#endif // USE_MULTIVIEW
+#endif // USES_QUARTER_RES_COLOR
+
+#endif //USE_CUBEMAP_PASS
+
+	// The lower resolution passes were written after the brightness (exposure) multiplier below, like the
+	// luminance multiplier: undo it here, or a sky that adds them up takes the multiplier once per pass. Godot's
+	// camera exposure multiplier is a pre-exposure (it scales lights and the sky before the buffers).
+	float inv_brightness = params.brightness_multiplier > 0.0 ? 1.0 / params.brightness_multiplier : 0.0;
+	half_res_color.rgb *= inv_brightness;
+	quarter_res_color.rgb *= inv_brightness;
+
+	{
+#CODE : SKY
+	}
+
+#ifdef SKY_SEGMENTED
+	// One segment of a segmented march: the compute main() composites the segments, then calls sky_finish().
+	sky_segment_out(color, alpha, reprojection_depth, cube_normal, uv, custom_fog);
+#else
+	sky_finish(color, alpha, reprojection_depth, cube_normal, uv, custom_fog);
 #endif
 }

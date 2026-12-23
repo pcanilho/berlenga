@@ -49,7 +49,30 @@ struct RTSchedulerItem {
 	RSE::RTBlasUpdate blas_update = RSE::RT_BLAS_UPDATE_AUTO;
 	AABB aabb;
 	uint32_t triangle_count = 0;
+	// Updated every frame outside the budgets: its BLAS is a cluster BLAS (RTClusters), rebuilt every frame anyway.
+	bool every_frame = false;
+	// Nonzero: items of one group are updated or held together, under their summed triangles (the surfaces of one
+	// assembly, whose parts must not lag the owner records they follow). The id only has to be unique per frame.
+	uint32_t group = 0;
+	// A particle system: unless its BLAS update mode is REFIT it is rebuilt every frame, outside the budgets, as cluster
+	// BLASes are (rt_particles_rebuild_every_frame()). Its particles are born, die and travel anywhere each frame, so a
+	// refit tree, which keeps the topology and dead slots of its last build, traces them badly or not at all (NVIDIA's
+	// RTX best practices: rebuild particle BLASes rather than refit, with dead particles left out; issue #642).
+	bool particles = false;
 };
+
+// Whether a particle item is rebuilt every frame: then its dead particles can be inactive primitives (NaN), which a
+// build leaves out of the tree, as the Vulkan spec keeps them inactive only through updates, never needed here.
+constexpr bool rt_particles_rebuild_every_frame(bool p_particles, RSE::RTBlasUpdate p_blas_update) {
+	return p_particles && p_blas_update != RSE::RT_BLAS_UPDATE_REFIT;
+}
+
+// Where a particle system's dead particles go in this frame's build: NaN, inactive primitives left out of the tree, when
+// it is rebuilt every frame. Otherwise p_collapsed, a point no ray hits (degenerate triangles, which refits and drivers
+// that mishandle inactive primitives take: RD::DriverWorkarounds::avoid_inactive_primitives).
+inline Vector3 rt_particles_dead_position(bool p_rebuilt_every_frame, bool p_avoid_inactive, const Vector3 &p_collapsed) {
+	return p_rebuilt_every_frame && !p_avoid_inactive ? Vector3(NAN, NAN, NAN) : p_collapsed;
+}
 
 constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance, RSE::RTBlasUpdate p_shader) {
 	return p_instance != RSE::RT_BLAS_UPDATE_AUTO ? p_instance : p_shader;

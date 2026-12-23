@@ -35,11 +35,21 @@
 #include "core/crypto/crypto_core.h"
 #include "core/io/resource_loader.h"
 #include "core/math/projection.h"
+#include "core/os/frame_cpu_stats.h"
+#include "core/os/os.h"
 #include "core/templates/local_vector.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/storage/variant_converters.h"
+
+#include "modules/modules_enabled.gen.h"
+
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+#include "modules/texture_streaming/texture_streaming.h"
+#endif
 
 using namespace RendererRD;
 
@@ -742,6 +752,10 @@ bool MaterialStorage::ShaderData::blend_mode_uses_blend_alpha(BlendMode p_mode) 
 ///////////////////////////////////////////////////////////////////////////
 // MaterialStorage::MaterialData
 
+void MaterialStorage::fill_std140_uniform(ShaderLanguage::DataType p_type, int p_array_size, const Variant &p_value, uint8_t *r_data, bool p_linear_color) {
+	_fill_std140_variant_ubo_value(p_type, p_array_size, p_value, r_data, p_linear_color);
+}
+
 void MaterialStorage::MaterialData::update_uniform_buffer(const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const HashMap<StringName, Variant> &p_parameters, uint8_t *p_buffer, uint32_t p_buffer_size, bool p_use_linear_color) {
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	bool uses_global_buffer = false;
@@ -861,6 +875,14 @@ MaterialStorage::MaterialData::~MaterialData() {
 		material_storage->global_shader_uniforms.materials_using_texture.erase(global_texture_E);
 	}
 
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	if (material_feedback_rid.is_valid() && TextureStreaming::get_singleton()) {
+		Vector<RID> empty_textures;
+		TextureStreaming::get_singleton()->material_set_textures(material_feedback_rid, empty_textures);
+		material_feedback_rid = RID();
+	}
+#endif
+
 	for (int i = 0; i < 2; i++) {
 		if (uniform_buffer[i].is_valid()) {
 			RD::get_singleton()->free_rid(uniform_buffer[i]);
@@ -879,6 +901,7 @@ void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Va
 
 	bool uses_global_textures = false;
 	global_textures_pass++;
+	Vector<RID> material_feedback_textures;
 
 	for (int i = 0, k = 0; i < p_texture_uniforms.size(); i++) {
 		const StringName &uniform_name = p_texture_uniforms[i].name;
@@ -904,19 +927,14 @@ void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Va
 					HashMap<StringName, uint64_t>::Iterator E = used_global_textures.find(uniform_name);
 					if (!E) {
 						E = used_global_textures.insert(uniform_name, global_textures_pass);
-						v->texture_materials.insert(self);
 					} else {
 						E->value = global_textures_pass;
 					}
+					// Also when the name was used before: it may have been removed and added again since.
+					v->texture_materials.insert(self);
 
-					RID override_rid = v->override;
-					if (override_rid.is_valid()) {
-						textures.push_back(override_rid);
-					} else {
-						RID value_rid = v->value;
-						if (value_rid.is_valid()) {
-							textures.push_back(value_rid);
-						}
+					if (v->applied_texture.is_valid()) {
+						textures.push_back(v->applied_texture);
 					}
 				}
 
@@ -987,6 +1005,9 @@ void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Va
 
 				if (tex) {
 					rd_texture = (srgb && tex->rd_texture_srgb.is_valid()) ? tex->rd_texture_srgb : tex->rd_texture;
+					if (tex->streaming_state.is_valid()) {
+						material_feedback_textures.push_back(tex->streaming_state);
+					}
 #ifdef TOOLS_ENABLED
 					if (tex->detect_3d_callback && p_3d_material) {
 						tex->detect_3d_callback(tex->detect_3d_callback_ud);
@@ -1023,6 +1044,13 @@ void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Va
 			}
 		}
 	}
+
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	if (TextureStreaming::get_singleton() && (material_feedback_rid.is_valid() || !material_feedback_textures.is_empty())) {
+		material_feedback_rid = TextureStreaming::get_singleton()->material_set_textures(material_feedback_rid, material_feedback_textures);
+	}
+#endif
+
 	{
 		//for textures no longer used, unregister them
 		List<StringName> to_delete;
@@ -1156,6 +1184,44 @@ void MaterialStorage::MaterialData::free_parameters_uniform_set(RID p_uniform_se
 	}
 }
 
+RID MaterialStorage::MaterialData::create_sibling_uniform_set(const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color) {
+	uint32_t tex_uniform_count = 0U;
+	for (int i = 0; i < p_texture_uniforms.size(); i++) {
+		tex_uniform_count += uint32_t(p_texture_uniforms[i].array_size > 0 ? p_texture_uniforms[i].array_size : 1);
+	}
+	if (p_ubo_size == 0 && tex_uniform_count == 0) {
+		return RID();
+	}
+	// Only once update_parameters_uniform_set() has filled them for this layout.
+	if ((p_ubo_size && (uint32_t)ubo_data[p_use_linear_color].size() != p_ubo_size) || !(p_ubo_size == 0 || uniform_buffer[p_use_linear_color].is_valid()) || (uint32_t)texture_cache.size() != tex_uniform_count) {
+		return RID();
+	}
+	Vector<RD::Uniform> uniforms;
+	if (p_ubo_size) {
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		u.binding = 0;
+		u.append_id(uniform_buffer[p_use_linear_color]);
+		uniforms.push_back(u);
+	}
+	const RID *textures = texture_cache.ptr();
+	for (int i = 0, k = 0; i < p_texture_uniforms.size(); i++) {
+		const int array_size = p_texture_uniforms[i].array_size;
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 1 + k;
+		if (array_size > 0) {
+			for (int j = 0; j < array_size; j++) {
+				u.append_id(textures[k++]);
+			}
+		} else {
+			u.append_id(textures[k++]);
+		}
+		uniforms.push_back(u);
+	}
+	return RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_shader_uniform_set);
+}
+
 bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, const HashMap<StringName, HashMap<int, RID>> &p_default_texture_params, uint32_t p_ubo_size, RID &uniform_set, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color, bool p_3d_material) {
 	if ((uint32_t)ubo_data[p_use_linear_color].size() != p_ubo_size) {
 		p_uniform_dirty = true;
@@ -1216,40 +1282,63 @@ bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<
 		return false;
 	}
 
-	Vector<RD::Uniform> uniforms;
-
-	{
-		if (p_ubo_size) {
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-			u.binding = 0;
-			u.append_id(uniform_buffer[p_use_linear_color]);
-			uniforms.push_back(u);
-		}
-
-		const RID *textures = texture_cache.ptrw();
-		for (int i = 0, k = 0; i < p_texture_uniforms.size(); i++) {
-			const int array_size = p_texture_uniforms[i].array_size;
-
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-			u.binding = 1 + k;
-			if (array_size > 0) {
-				for (int j = 0; j < array_size; j++) {
-					u.append_id(textures[k++]);
-				}
-			} else {
-				u.append_id(textures[k++]);
-			}
-			uniforms.push_back(u);
-		}
-	}
+	Vector<RD::Uniform> uniforms = _get_parameters_uniforms(p_texture_uniforms, p_ubo_size, p_use_linear_color);
 
 	uniform_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_shader_uniform_set);
 
 	RD::get_singleton()->uniform_set_set_invalidation_callback(uniform_set, MaterialStorage::_material_uniform_set_erased, &self);
 
 	return true;
+}
+
+Vector<RD::Uniform> MaterialStorage::MaterialData::_get_parameters_uniforms(const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, bool p_use_linear_color) {
+	Vector<RD::Uniform> uniforms;
+	if (p_ubo_size) {
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		u.binding = 0;
+		u.append_id(uniform_buffer[p_use_linear_color]);
+		uniforms.push_back(u);
+	}
+
+	const RID *textures = texture_cache.ptrw();
+	for (int i = 0, k = 0; i < p_texture_uniforms.size(); i++) {
+		const int array_size = p_texture_uniforms[i].array_size;
+
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 1 + k;
+		if (array_size > 0) {
+			for (int j = 0; j < array_size; j++) {
+				u.append_id(textures[k++]);
+			}
+		} else {
+			u.append_id(textures[k++]);
+		}
+		uniforms.push_back(u);
+	}
+	return uniforms;
+}
+
+RID MaterialStorage::MaterialData::get_parameters_uniform_set_for_shader(RID p_shader, uint32_t p_shader_uniform_set, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, bool p_use_linear_color) {
+	if (p_ubo_size == 0 && p_texture_uniforms.is_empty()) {
+		return RID();
+	}
+	if (p_ubo_size && uniform_buffer[p_use_linear_color].is_null()) {
+		return RID();
+	}
+	int texture_count = 0;
+	for (int i = 0; i < p_texture_uniforms.size(); i++) {
+		texture_count += MAX(1, p_texture_uniforms[i].array_size);
+	}
+	if (texture_cache.size() < texture_count) {
+		return RID();
+	}
+	LocalVector<RD::Uniform> uniforms;
+	for (const RD::Uniform &u : _get_parameters_uniforms(p_texture_uniforms, p_ubo_size, p_use_linear_color)) {
+		uniforms.push_back(u);
+	}
+	return UniformSetCacheRD::get_singleton()->get_cache_vec(p_shader, p_shader_uniform_set, uniforms);
 }
 
 void MaterialStorage::MaterialData::set_as_used() {
@@ -1806,6 +1895,7 @@ void MaterialStorage::global_shader_parameter_add(const StringName &p_name, RSE:
 
 	if (p_type >= RSE::GLOBAL_VAR_TYPE_SAMPLER2D) {
 		//is texture
+		gv.applied_texture = gv.get_texture();
 		global_shader_uniforms.must_update_texture_materials = true; //normally there are none
 	} else {
 		gv.buffer_elements = 1;
@@ -1868,21 +1958,51 @@ void MaterialStorage::global_shader_parameter_set(const StringName &p_name, cons
 	ERR_FAIL_COND(!global_shader_uniforms.variables.has(p_name));
 	GlobalShaderUniforms::Variable &gv = global_shader_uniforms.variables[p_name];
 	gv.value = p_value;
-	if (gv.override.get_type() == Variant::NIL) {
-		if (gv.buffer_index >= 0) {
-			//buffer
-			_global_shader_uniform_store_in_buffer(gv.buffer_index, gv.type, gv.value);
-			_global_shader_uniform_mark_buffer_dirty(gv.buffer_index, gv.buffer_elements);
-		} else {
-			//texture
-			MaterialStorage *material_storage = MaterialStorage::get_singleton();
-			for (const RID &E : gv.texture_materials) {
-				Material *material = material_storage->get_material(E);
-				ERR_CONTINUE(!material);
-				material_storage->_material_queue_update(material, false, true);
-			}
+	if (gv.buffer_index < 0) {
+		_global_texture_mark_dirty(p_name, gv);
+	} else if (gv.override.get_type() == Variant::NIL) {
+		_global_shader_uniform_store_in_buffer(gv.buffer_index, gv.type, gv.value);
+		_global_shader_uniform_mark_buffer_dirty(gv.buffer_index, gv.buffer_elements);
+	}
+}
+
+void MaterialStorage::_global_texture_mark_dirty(const StringName &p_name, GlobalShaderUniforms::Variable &r_variable) {
+	if (!r_variable.texture_dirty) {
+		r_variable.texture_dirty = true;
+		global_shader_uniforms.dirty_textures.push_back(p_name);
+	}
+}
+
+// Global textures set since the last call, before queued materials are built. Setting one only marks it: several
+// systems may publish to the same name in turn (each grass field its own trample map), or publish the same texture
+// again each time they write into it. Requeueing on every set rebuilt the uniform sets of every material that reads
+// the name, dropped the path tracer's cached textures of them and marked every instance drawn with them dirty, all
+// for a texture that was the same by the time anything was drawn.
+void MaterialStorage::_apply_global_textures() {
+	for (const StringName &name : global_shader_uniforms.dirty_textures) {
+		GlobalShaderUniforms::Variable *gv = global_shader_uniforms.variables.getptr(name);
+		if (!gv || !gv->texture_dirty) {
+			continue; // Removed since (and perhaps added again).
+		}
+		gv->texture_dirty = false;
+		const RID texture = gv->get_texture();
+		if (texture == gv->applied_texture) {
+			continue;
+		}
+		gv->applied_texture = texture;
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::material_requeue("global " + String(name), gv->texture_materials.size());
+		}
+		for (const RID &E : gv->texture_materials) {
+			Material *material = get_material(E);
+			ERR_CONTINUE(!material);
+			_material_queue_update(material, false, true);
+			// The path tracer caches each material's bindless texture indices: a new
+			// global texture must refresh them, as it refreshes the raster uniform set.
+			_material_rt_invalidate(material);
 		}
 	}
+	global_shader_uniforms.dirty_textures.clear();
 }
 
 void MaterialStorage::global_shader_parameter_set_override(const StringName &p_name, const Variant &p_value) {
@@ -1906,13 +2026,7 @@ void MaterialStorage::global_shader_parameter_set_override(const StringName &p_n
 
 		_global_shader_uniform_mark_buffer_dirty(gv.buffer_index, gv.buffer_elements);
 	} else {
-		//texture
-		MaterialStorage *material_storage = MaterialStorage::get_singleton();
-		for (const RID &E : gv.texture_materials) {
-			Material *material = material_storage->get_material(E);
-			ERR_CONTINUE(!material);
-			material_storage->_material_queue_update(material, false, true);
-		}
+		_global_texture_mark_dirty(p_name, gv);
 	}
 }
 
@@ -2045,11 +2159,7 @@ RID MaterialStorage::global_shader_uniform_get_texture(const StringName &p_name)
 	if (!v || v->buffer_index >= 0) {
 		return RID();
 	}
-	RID rid = v->override;
-	if (!rid.is_valid()) {
-		rid = v->value;
-	}
-	return rid;
+	return v->get_texture();
 }
 
 int32_t MaterialStorage::global_shader_uniform_get_buffer_index(const StringName &p_name) const {
@@ -2060,13 +2170,16 @@ int32_t MaterialStorage::global_shader_uniform_get_buffer_index(const StringName
 	return v->buffer_index;
 }
 
-int32_t MaterialStorage::global_shader_parameters_instance_allocate(RID p_instance) {
+int32_t MaterialStorage::global_shader_parameters_instance_allocate(RID p_instance, int p_count) {
 	ERR_FAIL_COND_V(global_shader_uniforms.instance_buffer_pos.has(p_instance), -1);
-	int32_t pos = _global_shader_uniform_allocate(ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES);
+	// Only the slots its materials' instance uniforms use (their highest index + 1), not all 16: a scene of many
+	// instances with one instance uniform each fits sixteen times as many in the same buffer.
+	const int count = CLAMP(p_count, 1, int(ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES));
+	int32_t pos = _global_shader_uniform_allocate(count);
 	global_shader_uniforms.instance_buffer_pos[p_instance] = pos; //save anyway
 	global_shader_uniforms.instance_version++;
 	ERR_FAIL_COND_V_MSG(pos < 0, -1, "Too many instances using shader instance variables. Increase buffer size in Project Settings.");
-	global_shader_uniforms.buffer_usage[pos].elements = ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES;
+	global_shader_uniforms.buffer_usage[pos].elements = count;
 	return pos;
 }
 
@@ -2089,7 +2202,7 @@ void MaterialStorage::global_shader_parameters_instance_update(RID p_instance, i
 	if (pos < 0) {
 		return; //again, not allocated, ignore
 	}
-	ERR_FAIL_INDEX(p_index, ShaderLanguage::MAX_INSTANCE_UNIFORM_INDICES);
+	ERR_FAIL_INDEX(p_index, MAX(int(global_shader_uniforms.buffer_usage[pos].elements), 1));
 
 	Variant::Type value_type = p_value.get_type();
 	ERR_FAIL_COND_MSG(p_value.get_type() > Variant::COLOR, "Unsupported variant type for instance parameter: " + Variant::get_type_name(value_type)); //anything greater not supported
@@ -2167,6 +2280,9 @@ void MaterialStorage::_update_global_shader_uniforms() {
 	}
 
 	if (global_shader_uniforms.must_update_buffer_materials) {
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::material_requeue("global buffer added or removed", global_shader_uniforms.materials_using_buffer.size());
+		}
 		// only happens in the case of a buffer variable added or removed,
 		// so not often.
 		for (const RID &E : global_shader_uniforms.materials_using_buffer) {
@@ -2180,6 +2296,9 @@ void MaterialStorage::_update_global_shader_uniforms() {
 	}
 
 	if (global_shader_uniforms.must_update_texture_materials) {
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::material_requeue("global texture added or removed", global_shader_uniforms.materials_using_texture.size());
+		}
 		// only happens in the case of a buffer variable added or removed,
 		// so not often.
 		for (const RID &E : global_shader_uniforms.materials_using_texture) {
@@ -2187,6 +2306,7 @@ void MaterialStorage::_update_global_shader_uniforms() {
 			ERR_CONTINUE(!material); //wtf
 
 			material_storage->_material_queue_update(material, false, true);
+			material_storage->_material_rt_invalidate(material);
 		}
 
 		global_shader_uniforms.must_update_texture_materials = false;
@@ -2489,11 +2609,35 @@ void MaterialStorage::_material_rt_invalidate(Material *p_material) {
 	material_rt_version++;
 }
 
+void MaterialStorage::_material_set_rt_state_bits(Material *p_material, int64_t p_bits) {
+	const uint64_t old_bits = uint64_t(p_material->rt_state_bits);
+	const uint64_t new_bits = uint64_t(p_bits);
+	if (old_bits == new_bits) {
+		return;
+	}
+	p_material->rt_state_bits = p_bits;
+	for (uint32_t i = 0; i < 64; i++) {
+		const uint64_t bit = uint64_t(1) << i;
+		if ((old_bits & bit) && !(new_bits & bit)) {
+			if (--rt_state_bit_users[i] == 0) {
+				rt_state_bits_in_use &= ~bit;
+			}
+		} else if (!(old_bits & bit) && (new_bits & bit)) {
+			if (rt_state_bit_users[i]++ == 0) {
+				rt_state_bits_in_use |= bit;
+			}
+		}
+	}
+}
+
 void MaterialStorage::_material_uniform_set_erased(void *p_material) {
 	RID rid = *(RID *)p_material;
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	Material *material = material_storage->get_material(rid);
 	if (material) {
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::material_requeue("uniform set erased", 1);
+		}
 		if (material->data) {
 			// Uniform set may be gone because a dependency was erased. This happens
 			// if a texture is deleted, so re-create it.
@@ -2517,6 +2661,8 @@ void MaterialStorage::_material_queue_update(Material *material, bool p_uniform,
 }
 
 void MaterialStorage::_update_queued_materials() {
+	_apply_global_textures();
+
 	SelfList<Material>::List copy;
 	{
 		MutexLock lock(material_update_list_mutex);
@@ -2532,8 +2678,18 @@ void MaterialStorage::_update_queued_materials() {
 		copy.remove(E);
 		bool uniforms_changed = false;
 
+		const uint64_t stats_begin = FrameCpuStats::enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 		if (material->data) {
 			uniforms_changed = material->data->update_parameters(material->params, material->uniform_dirty, material->texture_dirty);
+		}
+		if (unlikely(stats_begin)) {
+			FrameCpuStats::count(FrameCpuStats::MATERIALS_UPDATED);
+			FrameCpuStats::count(FrameCpuStats::MATERIAL_SETS_MADE, uniforms_changed ? 1 : 0);
+			String name = material->shader ? material->shader->path_hint : String();
+			if (name.is_empty() && material->shader) {
+				name = vformat("%d chars, %d uniforms", material->shader->code.length(), material->params.size());
+			}
+			FrameCpuStats::material_update(name, OS::get_singleton()->get_ticks_usec() - stats_begin);
 		}
 		material->texture_dirty = false;
 		material->uniform_dirty = false;
@@ -2568,6 +2724,7 @@ void MaterialStorage::material_free(RID p_rid) {
 		}
 	}
 
+	_material_set_rt_state_bits(material, 0);
 	material_set_shader(p_rid, RID()); //clean up shader
 	material->dependency.deleted_notify(p_rid);
 
@@ -2671,15 +2828,30 @@ void MaterialStorage::material_set_param(RID p_material, const StringName &p_par
 
 	const Variant *previous = material->params.getptr(p_param);
 	const bool changed = previous ? *previous != p_value : p_value.get_type() != Variant::NIL;
+	const Variant::Type previous_type = previous ? previous->get_type() : Variant::NIL;
 	if (p_value.get_type() == Variant::NIL) {
 		material->params.erase(p_param);
 	} else {
 		ERR_FAIL_COND(p_value.get_type() == Variant::OBJECT); //object not allowed
-		material->params[p_param] = p_value;
+		// Arrays, packed ones too, are shared: keep one of our own (copied on write), or a caller that changes its
+		// array in place and sets it again would compare equal to itself and nothing would update.
+		material->params[p_param] = p_value.get_type() > Variant::OBJECT ? p_value.duplicate() : p_value;
 	}
 
 	if (changed) {
 		_material_rt_invalidate(material);
+	}
+	if (unlikely(FrameCpuStats::enabled())) {
+		FrameCpuStats::material_param(p_param, !changed);
+	}
+	if (!changed && previous_type == p_value.get_type()) {
+		// The value it had: the uniform buffer and set hold it already. (Equal numbers of another type are
+		// converted differently.)
+		return;
+	}
+	static const StringName rt_state_name = RTBaseMaterialState::PARAM_NAME;
+	if (p_param == rt_state_name) {
+		_material_set_rt_state_bits(material, p_value.get_type() == Variant::INT ? int64_t(p_value) : 0);
 	}
 
 	if (material->shader && material->shader->data) { //shader is valid

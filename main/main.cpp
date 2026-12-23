@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/core_bind.h"
 #include "core/core_globals.h"
 #include "core/crypto/crypto.h"
 #include "core/debugger/engine_debugger.h"
@@ -51,8 +52,10 @@
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
 #include "core/object/script_language.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/os/process_id.h"
+#include "core/os/slow_call_trace.h"
 #include "core/os/time.h"
 #include "core/profiling/profiling.h"
 #include "core/register_core_types.h"
@@ -67,6 +70,7 @@
 #include "main/main_timer_sync.h"
 #include "main/performance.h"
 #include "main/splash.gen.h"
+#include "scene/main/boot_splash.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/window.h"
 #include "scene/property_list_helper.h"
@@ -83,6 +87,9 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/rendering_quality.h"
+#include "servers/rendering/renderer_rd/shader_rd.h"
+#include "core/object/callable_mp.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -204,6 +211,8 @@ static XRServer *xr_server = nullptr;
 #endif // XR_DISABLED
 static Streamline *streamline = nullptr;
 static Aftermath *aftermath = nullptr;
+// Whether Main::setup() reached initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE) (its error path undoes it).
+static bool core_modules_initialized = false;
 // We error out if setup2() doesn't turn this true
 static bool _start_success = false;
 
@@ -755,6 +764,7 @@ void Main::test_cleanup() {}
 // are initialized here. This also combines `Main::setup2()` initialization.
 Error Main::test_setup() {
 	Thread::make_main_thread();
+
 	set_current_thread_safe_for_nodes(true);
 
 	OS::get_singleton()->initialize();
@@ -894,6 +904,8 @@ Error Main::test_setup() {
 void Main::test_cleanup() {
 	ERR_FAIL_COND(!_start_success);
 
+	Thread::make_main_thread();
+
 	// Printing in the usual way can become problematic during/after cleanup.
 	CoreGlobals::print_ready = false;
 
@@ -981,6 +993,8 @@ void Main::test_cleanup() {
 	unregister_core_types();
 
 	OS::get_singleton()->finalize_core();
+
+	Thread::release_main_thread();
 }
 #endif // TESTS_ENABLED
 
@@ -2303,6 +2317,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	register_early_core_singletons();
 	initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+	core_modules_initialized = true;
 	register_core_extensions(); // core extensions must be registered after globals setup and before display
 
 	if (!editor) {
@@ -2957,9 +2972,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	message_queue = memnew(MessageQueue);
 
-	Thread::release_main_thread(); // If setup2() is called from another thread, that one will become main thread, so preventively release this one.
-	set_current_thread_safe_for_nodes(false);
-
 #if defined(STEAMAPI_ENABLED)
 	if (editor || project_manager) {
 		steam_tracker = memnew(SteamTracker);
@@ -3026,6 +3038,12 @@ error:
 
 	unregister_core_driver_types();
 	unregister_core_extensions();
+	// As Main::cleanup() does: core-level modules may hold objects (singletons) that must go before the engine and
+	// the object database, or a setup that fails after they were initialized (no main scene, a bad argument) leaks them.
+	if (core_modules_initialized) {
+		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+		core_modules_initialized = false;
+	}
 
 	if (engine) {
 		memdelete(engine);
@@ -3050,6 +3068,8 @@ error:
 
 	OS::get_singleton()->finalize_core();
 	locale = String();
+
+	Thread::release_main_thread();
 
 	return exit_err;
 }
@@ -3961,12 +3981,29 @@ Error Main::setup2(bool p_show_boot_logo) {
 	return OK;
 }
 
+// Berlenga: what the boot blit drew, so the boot splash with progress (scene/main/boot_splash.h) draws the same.
+static Ref<Image> boot_splash_image;
+static Color boot_splash_image_bg;
+static RSE::SplashStretchMode boot_splash_image_stretch = RSE::SPLASH_STRETCH_MODE_DISABLED;
+static bool boot_splash_image_filter = true;
+static bool boot_splash_image_default = false;
+
 void Main::setup_boot_logo() {
 	GodotProfileZone("setup_boot_logo");
 	MAIN_PRINT("Main: Load Boot Image");
 
+	// Berlenga: the splash keeps drawing, with loading progress, until the game takes over. Defined before the
+	// logo block, which the Web skips, so reading them never warns.
+	GLOBAL_DEF_BASIC("application/boot_splash/show_progress", true);
+	GLOBAL_DEF("application/boot_splash/wait_until_ready", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "application/boot_splash/ready_timeout", PROPERTY_HINT_RANGE, "0,600,1,or_greater,suffix:s"), 120.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "application/boot_splash/ready_frames", PROPERTY_HINT_RANGE, "1,240,1"), 30);
+	GLOBAL_DEF_BASIC("application/boot_splash/intro", true);
+
 #if !defined(TOOLS_ENABLED) && defined(WEB_ENABLED)
-	bool show_logo = false;
+	// The page shows the splash while the game downloads. With progress on, the engine carries it on from there
+	// (misc/dist/html/full-size.html), so it needs the image; otherwise the page's splash is the only one, as in Godot.
+	bool show_logo = GLOBAL_GET("application/boot_splash/show_progress");
 #else
 	bool show_logo = true;
 #endif
@@ -4013,8 +4050,14 @@ void Main::setup_boot_logo() {
 #if defined(TOOLS_ENABLED) && !defined(NO_EDITOR_SPLASH)
 		boot_bg_color = GLOBAL_DEF_BASIC("application/boot_splash/bg_color", (editor || project_manager) ? boot_splash_editor_bg_color : boot_splash_bg_color);
 #endif
+
 		if (boot_logo.is_valid()) {
 			RenderingServer::get_singleton()->set_boot_image_with_stretch(boot_logo, boot_bg_color, boot_stretch_mode, boot_logo_filter);
+			boot_splash_image = boot_logo;
+			boot_splash_image_bg = boot_bg_color;
+			boot_splash_image_stretch = boot_stretch_mode;
+			boot_splash_image_filter = boot_logo_filter;
+			boot_splash_image_default = false;
 
 		} else {
 #ifndef NO_DEFAULT_BOOT_LOGO
@@ -4029,6 +4072,11 @@ void Main::setup_boot_logo() {
 			RenderingServer::get_singleton()->set_default_clear_color(boot_bg_color);
 			MAIN_PRINT("Main: Image");
 			RenderingServer::get_singleton()->set_boot_image_with_stretch(splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
+			boot_splash_image = splash;
+			boot_splash_image_bg = boot_bg_color;
+			boot_splash_image_stretch = RSE::SPLASH_STRETCH_MODE_DISABLED;
+			boot_splash_image_filter = true;
+			boot_splash_image_default = true;
 #endif
 		}
 
@@ -4801,14 +4849,32 @@ int Main::start() {
 			Crypto::load_default_certificates(GLOBAL_GET("network/tls/certificate_bundle_override"));
 
 			if (!game_path.is_empty()) {
-				Node *scene = nullptr;
-				Ref<PackedScene> scenedata = ResourceLoader::load(local_game_path);
-				if (scenedata.is_valid()) {
-					scene = scenedata->instantiate();
-				}
+				// Berlenga: with a window and a boot image, load the main scene on a thread under a splash that keeps
+				// drawing its progress (docs/ideas/boot-splash-progress.md). Otherwise the upstream path. The splash
+				// draws into its own viewport, never into the root one, so frames saved from the root viewport
+				// (screenshots, stills) never hold it.
+				const bool splash_progress = GLOBAL_GET("application/boot_splash/show_progress") && boot_splash_image.is_valid() &&
+						DisplayServer::get_singleton()->get_name() != "headless" &&
+						Engine::get_singleton()->get_write_movie_path().is_empty(); // Composites as a second screen blit (RD and OpenGL).
+				if (splash_progress) {
+					BootSplash *splash = memnew(BootSplash);
+					splash->setup(boot_splash_image, boot_splash_image_bg, boot_splash_image_stretch, boot_splash_image_filter, boot_splash_image_default, minimum_time_msec);
+					minimum_time_msec = 0; // The splash holds itself for the minimum time.
+					sml->get_root()->add_child(splash, false, Node::INTERNAL_MODE_BACK);
+					sml->set_boot_splash(splash);
+					Error err = splash->start_scene_load(local_game_path);
+					ERR_FAIL_COND_V_MSG(err != OK, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
+				} else {
+					Node *scene = nullptr;
+					Ref<PackedScene> scenedata = ResourceLoader::load(local_game_path);
+					if (scenedata.is_valid()) {
+						scene = scenedata->instantiate();
+					}
 
-				ERR_FAIL_NULL_V_MSG(scene, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
-				sml->add_current_scene(scene);
+					ERR_FAIL_NULL_V_MSG(scene, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
+					sml->add_current_scene(scene);
+				}
+				boot_splash_image.unref();
 
 #ifdef MACOS_ENABLED
 #ifndef TOOLS_ENABLED
@@ -4900,6 +4966,11 @@ int Main::start() {
 				movie_size.height = window_height_override;
 			}
 		}
+		// Berlenga: --resolution sizes the movie too, so a render (ShotList) picks its size without editing the
+		// project's settings.
+		if (force_res) {
+			movie_size = window_size;
+		}
 		movie_writer->begin(movie_size, fixed_fps, Engine::get_singleton()->get_write_movie_path());
 	}
 
@@ -4966,6 +5037,12 @@ static uint64_t navigation_process_max = 0;
 // Return false means iterating further, returning true means `OS::run`
 // will terminate the program. In case of failure, the OS exit code needs
 // to be set explicitly here (defaults to EXIT_SUCCESS).
+// BERLENGA_SHADER_CHECK (see Main::iteration()).
+static int shader_check_failures = 1;
+static void _shader_check_run(const String &p_dump_dir) {
+	shader_check_failures = ShaderRD::check_all_variants(p_dump_dir);
+}
+
 bool Main::iteration() {
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
@@ -4997,6 +5074,7 @@ bool Main::iteration() {
 
 	uint64_t physics_process_ticks = 0;
 	uint64_t process_ticks = 0;
+	uint64_t main_work_usec = 0; // Engine::get_main_thread_work_usec().
 #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 	uint64_t navigation_process_ticks = 0;
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
@@ -5031,6 +5109,9 @@ bool Main::iteration() {
 		Engine::get_singleton()->_physics_frames++;
 
 		uint64_t physics_begin = OS::get_singleton()->get_ticks_usec();
+		// Slow tick trace (BERLENGA_SLOW_TICK_MS, see SceneTree): the server side of a long physics step.
+		static const uint64_t slow_tick_usec = OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS") ? (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0) : 0;
+		uint64_t slow_marks[4] = {};
 
 		// Prepare the fixed timestep interpolated nodes BEFORE they are updated
 		// by the physics server, otherwise the current and previous transforms
@@ -5050,6 +5131,7 @@ bool Main::iteration() {
 		PhysicsServer2D::get_singleton()->flush_queries();
 #endif // PHYSICS_2D_DISABLED
 
+		slow_marks[0] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 		GodotProfileZoneGrouped(_physics_zone, "physics_process");
 		if (OS::get_singleton()->get_main_loop()->physics_process(physics_step * time_scale)) {
 #ifndef PHYSICS_3D_DISABLED
@@ -5082,11 +5164,13 @@ bool Main::iteration() {
 		message_queue->flush();
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 
+		slow_marks[1] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 #ifndef PHYSICS_3D_DISABLED
 		GodotProfileZoneGrouped(_profile_zone, "3D physics");
 		PhysicsServer3D::get_singleton()->end_sync();
 		PhysicsServer3D::get_singleton()->step(physics_step * time_scale);
 #endif // PHYSICS_3D_DISABLED
+		slow_marks[2] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 
 #ifndef PHYSICS_2D_DISABLED
 		GodotProfileZoneGrouped(_profile_zone, "2D physics");
@@ -5098,8 +5182,20 @@ bool Main::iteration() {
 
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
+		if (unlikely(slow_tick_usec != 0)) {
+			slow_marks[3] = OS::get_singleton()->get_ticks_usec();
+			if (slow_marks[3] - physics_begin >= slow_tick_usec) {
+				print_line(vformat("SLOW TICK physics step %d of %d: %.1f ms (server sync %.1f, tree + navigation %.1f, server step %.1f, end %.1f)", iters + 1, advance.physics_steps,
+						(slow_marks[3] - physics_begin) / 1000.0, (slow_marks[0] - physics_begin) / 1000.0, (slow_marks[1] - slow_marks[0]) / 1000.0,
+						(slow_marks[2] - slow_marks[1]) / 1000.0, (slow_marks[3] - slow_marks[2]) / 1000.0));
+			}
+		}
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
+		main_work_usec += OS::get_singleton()->get_ticks_usec() - physics_begin;
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::add(FrameCpuStats::MAIN_PHYSICS, OS::get_singleton()->get_ticks_usec() - physics_begin);
+		}
 		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
 
 		Engine::get_singleton()->_in_physics = false;
@@ -5110,6 +5206,7 @@ bool Main::iteration() {
 	}
 
 	uint64_t process_begin = OS::get_singleton()->get_ticks_usec();
+	const uint64_t process_server_usec = SlowCallTrace::enabled ? SlowCallTrace::server_usec : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "process");
 	if (OS::get_singleton()->get_main_loop()->process(process_step * time_scale)) {
@@ -5130,8 +5227,30 @@ bool Main::iteration() {
 		Streamline::get_singleton()->emit_marker(STREAMLINE_MARKER_END_SIMULATION);
 	}
 
+	main_work_usec += OS::get_singleton()->get_ticks_usec() - process_begin;
+	Engine::get_singleton()->_main_thread_work_usec = main_work_usec;
+	if (unlikely(FrameCpuStats::enabled())) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_PROCESS, OS::get_singleton()->get_ticks_usec() - process_begin);
+		if (SlowCallTrace::enabled) {
+			FrameCpuStats::add(FrameCpuStats::MAIN_PROCESS_SERVER, SlowCallTrace::server_usec - process_server_usec);
+		}
+	}
+
+	// The device's heat (docs/ideas/mobile-thermal-scaling.md): OS.thermal_state_changed, and the quality ladder's
+	// thermal steps (rendering/quality/thermal/enabled), before this frame is drawn.
+	if (CoreBind::OS::get_singleton()) {
+		CoreBind::OS::get_singleton()->poll_thermal_state();
+	}
+	if (RenderingQuality::get_singleton()) {
+		RenderingQuality::get_singleton()->update_thermal();
+	}
+
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
-	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
+	{
+		FRAME_CPU_SCOPE(MAIN_RS_SYNC);
+		RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
+	}
+	const uint64_t rs_draw_begin = FrameCpuStats::enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::draw");
 	const bool has_pending_resources_for_processing = RD::get_singleton() && RD::get_singleton()->has_pending_resources_for_processing();
@@ -5155,6 +5274,10 @@ bool Main::iteration() {
 
 	process_ticks = OS::get_singleton()->get_ticks_usec() - process_begin;
 	process_max = MAX(process_ticks, process_max);
+	const uint64_t other_begin = rs_draw_begin ? OS::get_singleton()->get_ticks_usec() : 0;
+	if (rs_draw_begin) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_RS_DRAW, other_begin - rs_draw_begin);
+	}
 	uint64_t frame_time = OS::get_singleton()->get_ticks_usec() - ticks;
 
 	GodotProfileZoneGrouped(_profile_zone, "GDExtensionManager::frame");
@@ -5170,6 +5293,11 @@ bool Main::iteration() {
 
 	if (EngineDebugger::is_active()) {
 		EngineDebugger::get_singleton()->iteration(frame_time, process_ticks, physics_process_ticks, physics_step);
+	}
+
+	if (unlikely(other_begin != 0)) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_OTHER, OS::get_singleton()->get_ticks_usec() - other_begin);
+		FrameCpuStats::end_frame();
 	}
 
 	frames++;
@@ -5206,6 +5334,46 @@ bool Main::iteration() {
 	if (movie_writer) {
 		GodotProfileZoneGrouped(_profile_zone, "movie_writer->add_frame");
 		movie_writer->add_frame();
+	}
+
+	// BERLENGA_SHADER_CHECK=N (tools/precheck.sh): once N frames are drawn, or when the project quits sooner, compile
+	// every variant of every live shader version, the ones this device would never build included, then quit with exit
+	// code 1 on any failure.
+	// BERLENGA_SHADER_CHECK_DUMP=DIR also writes the SPIR-V (for spirv-val) and the sources of failed variants.
+	static int shader_check_at = -2;
+	if (shader_check_at == -2) {
+		shader_check_at = OS::get_singleton()->has_environment("BERLENGA_SHADER_CHECK") ? OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").to_int() : -1;
+	}
+	static uint64_t shader_check_wait_from = 0;
+	bool shader_check_due = shader_check_at >= 0 && (exit || int64_t(Engine::get_singleton()->get_frames_drawn()) >= shader_check_at);
+	if (shader_check_due && RenderingServer::get_singleton()) {
+		// Pipeline builds already running on worker threads use the same shader sources and compiler state: let them
+		// finish first (up to 10 minutes), else the check races them and the process can abort.
+		const uint32_t busy = RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION | RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION | RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE;
+		if (shader_check_wait_from == 0) {
+			shader_check_wait_from = ticks;
+		}
+		if ((uint32_t(RenderingServer::get_singleton()->get_rendering_not_ready_reasons()) & busy) && ticks - shader_check_wait_from < 600000000ULL) {
+			shader_check_due = false;
+			exit = false;
+		}
+	}
+	if (shader_check_due) {
+		shader_check_at = -1;
+		int failures = 1;
+		if (RD::get_singleton()) {
+			// On the render thread, where the renderers build their shader sources.
+			RenderingServer::get_singleton()->sync();
+			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&_shader_check_run).bind(OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK_DUMP")));
+			RenderingServer::get_singleton()->sync();
+			failures = shader_check_failures;
+		} else {
+			ERR_PRINT("SHADER_CHECK: no RenderingDevice (run with --rendering-driver vulkan, not --headless).");
+		}
+		if (failures) {
+			OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+		} // Else keep the project's own exit code (a bench that quit with an error still fails).
+		exit = true;
 	}
 
 #ifdef TOOLS_ENABLED
@@ -5279,11 +5447,18 @@ void Main::force_redraw() {
  * The order matters as some of those steps are linked with each other.
  */
 void Main::cleanup(bool p_force) {
+	Thread::make_main_thread();
+
 	GodotProfileZone("cleanup");
 	OS::get_singleton()->benchmark_begin_measure("Shutdown", "Main::Cleanup");
 	if (!p_force) {
 		ERR_FAIL_COND(!_start_success);
 	}
+
+	// The boot image is kept from setup2() for the splash with progress, and dropped once the main scene loads. A run
+	// that never loads one (--import, --export, a script with -s, the editor) still holds it: release it while the
+	// object database is alive, or the static Ref frees the Image after ObjectDB::cleanup() and the memory teardown.
+	boot_splash_image.unref();
 
 	// Printing in the usual way can become problematic during/after cleanup.
 	CoreGlobals::print_ready = false;
@@ -5470,4 +5645,6 @@ void Main::cleanup(bool p_force) {
 	OS::get_singleton()->benchmark_dump();
 
 	OS::get_singleton()->finalize_core();
+
+	Thread::release_main_thread();
 }

@@ -93,6 +93,21 @@ Patches:
 - `0006-explicit-includes.patch` ([GH-111557](https://github.com/godotengine/godot/pull/111557))
 
 
+## bend_sss
+
+- Upstream: https://www.bendstudio.com/siggraph (code_final_candidate.zip)
+- Version: SIGGRAPH 2023 release
+- License: Apache 2.0
+
+Files extracted from upstream source:
+
+- `bend_sss_cpu.h`, `bend_sss_gpu.h`
+- `LICENSE.txt` (the Apache 2.0 text the headers point to)
+
+The renderer uses a GLSL port of `bend_sss_gpu.h`
+(`servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl`) and a port of `BuildDispatchList()`.
+
+
 ## brotli
 
 - Upstream: https://github.com/google/brotli
@@ -450,6 +465,7 @@ Patches:
 
 - `0001-apple-disable-absolute-paths.patch` ([GH-92010](https://github.com/godotengine/godot/pull/92010))
 - `0002-apple-m1-msaa-fix.patch` ([GH-115893](https://github.com/godotengine/godot/issues/115893))
+- `0004-preprocessor-token-name-memcpy.patch` ([GH-123319](https://github.com/godotengine/godot/pull/123319))
 
 
 ## graphite
@@ -734,13 +750,18 @@ Update instructions:
 ## meshoptimizer
 
 - Upstream: https://github.com/zeux/meshoptimizer
-- Version: 1.1.1 (b22872835dbabc56a6e4a366ea9917f62b7daf1a, 2026)
+- Version: 1.3 (9e1f07b159d3cb777f1c67ed31fc11fd117986f4, 2026)
 - License: MIT
 
 Files extracted from upstream repository:
 
 - All files in `src/`
 - `LICENSE.md`
+- `demo/clusterlod.h` (cluster LOD hierarchy builder, MIT, same author; Berlenga GPU-driven raster, at the same commit)
+
+Patches:
+
+- `0001-clusterlod-abort.patch` (Berlenga: an output callback returning `clodAbort` stops `clodBuild`, so a cancelled mesh cluster build stops early)
 
 
 ## mingw-std-threads
@@ -975,6 +996,22 @@ Files extracted from upstream source:
 - `re-spirv.h`
 - `LICENSE`
 
+Patches:
+
+- `0001-forward-pointer-inlined-parameter-decorations.patch` (Berlenga, 8 Dec 2026): parse
+  `OpTypeForwardPointer` (PhysicalStorageBuffer pointers, GL_EXT_buffer_reference), and drop the words
+  reserved for decorations of inlined function parameters (glslang decorates a parameter pointing to a
+  PhysicalStorageBuffer pointer with `AliasedPointer`), which left zero words in the inlined module
+  ("Invalid instruction word count"). Neither is in upstream re-spirv or Godot master as of this date.
+  Also kept: a guard skipping results with no instruction in `Optimizer` (local, unnumbered).
+- `0002-unsupported-opcode-prescan.patch` (Berlenga, 8 Dec 2026): `Shader::parse` scans the module's opcodes
+  before inlining and rejects one holding an unsupported instruction (mesh/task stages, ray queries) at once,
+  reporting each opcode once per process instead of once per shader.
+- `0003-entry-point-without-variables.patch` (Berlenga, 15 Dec 2026): reserve the space for inlined functions'
+  variables after the first label of a function that isn't inlined, not at its first own `OpVariable`. An entry
+  point with no variables of its own that calls a function with local variables (`void main() { f(); }`) wrote
+  them through an unreserved index (crash while optimizing). Not in upstream re-spirv as of this date.
+
 
 ## rvo2
 
@@ -1082,6 +1119,7 @@ Patches:
 
 - `0001-zero-size-for-sc-sized-arrays.patch` ([GH-94985](https://github.com/godotengine/godot/pull/94985))
 - `0002-spirv-headers.patch` ([GH-111452](https://github.com/godotengine/godot/pull/111452))
+- `0004-findnode-lookup-table.patch` ([GH-121835](https://github.com/godotengine/godot/pull/121835))
 
 
 ## swappy-frame-pacing

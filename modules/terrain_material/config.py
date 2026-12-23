@@ -1,5 +1,5 @@
 def can_build(env, platform):
-    env.module_add_dependencies("terrain_material", ["terrain_deform", "vegetation"])
+    env.module_add_dependencies("terrain_material", ["terrain_deform", "vegetation", "world"])
     return True
 
 
@@ -9,6 +9,7 @@ def configure(env):
 
 def get_doc_classes():
     return [
+        "TerrainMarking",
         "TerrainMaterial3D",
         "TerrainMaterialLayer",
     ]

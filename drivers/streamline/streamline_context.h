@@ -35,6 +35,8 @@
 #include "drivers/streamline/streamline_headers.h"
 
 #include "core/math/vector2i.h"
+#include "core/string/ustring.h"
+
 class StreamlineContext {
 public:
 	// Interposer
@@ -42,6 +44,11 @@ public:
 	PFun_slShutdown *slShutdown = nullptr;
 	PFun_slIsFeatureSupported *slIsFeatureSupported = nullptr;
 	PFun_slGetFeatureFunction *slGetFeatureFunction = nullptr;
+	PFun_slGetFeatureVersion *slGetFeatureVersion = nullptr;
+	// Versions of the user's Streamline plugin DLLs, read after device creation (0.0.0 when not loaded). The headers
+	// may be newer than the DLLs: options added after a plugin's version are only set when the plugin knows them.
+	sl::Version dlssg_plugin_version;
+	String plugin_versions; // "dlss 2.14.16 (ngx 310.5.0), ..." for logs and Streamline.get_frame_generation_state.
 
 	PFun_slGetNewFrameToken *slGetNewFrameToken = nullptr;
 	PFun_slAllocateResources *slAllocateResources = nullptr;
@@ -81,7 +88,10 @@ public:
 	// of the nearest mode that is not larger than requested, and returns true if it changed them.
 	// Sizes a mode already accepts are left untouched. Queries the Super Resolution table, matching
 	// DLSSEffect::create_context.
-	bool dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height);
+	bool dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced);
+	// The smallest render size the mode DLSSEffect::create_context picks for this render size accepts (Ray
+	// Reconstruction's for a path traced view), for dynamic resolution; (0, 0) when none is known.
+	Vector2i dlss_min_render_size(int p_target_width, int p_target_height, int p_render_width, int p_render_height, bool p_path_traced);
 
 	// DLSS Ray Reconstruction (DLSS-D / DLSS-RR)
 	PFun_slDLSSDGetOptimalSettings *slDLSSDGetOptimalSettings = nullptr;
@@ -143,6 +153,21 @@ public:
 
 	sl::ViewportHandle dlssg_viewport;
 	int dlssg_delay = 0;
+	// Frames to generate per rendered frame (multiplier - 1); 0 = numFramesToGenerateMax. Set by
+	// rendering/streamline/frame_generation or Streamline.set_parameter(STREAMLINE_PARAM_DLSSG_MULTIPLIER).
+	uint32_t dlssg_frames_requested = 1;
+	// Frames to generate that the active DLSS-G context was given (0 while off).
+	uint32_t dlssg_frames_active = 0;
+	// Tag HUD-less colour and UI colour + alpha (rendering/streamline/frame_generation_ui).
+	bool dlssg_ui = true;
+	// Whether the last frame tagged them, and if not, why (a short name; empty when tagged or not wanted).
+	bool dlssg_ui_tagged = false;
+	// Whether the active DLSS-G context was set up with user interface recomposition (Streamline 2.11+).
+	bool dlssg_ui_recomposition = false;
+	const char *dlssg_ui_skip = "";
+	// Running totals from dlssg_report_status: frames DLSS-G presented, and rendered frames polled.
+	uint64_t dlssg_presented_total = 0;
+	uint64_t dlssg_polled_total = 0;
 	bool dlssg_active() const { return (uint32_t)dlssg_viewport != UINT_MAX; }
 	// Last reported DLSSGStatus bitmask, used to only log status changes.
 	uint32_t dlssg_last_status = 0;

@@ -48,6 +48,13 @@ namespace FlowContextRD {
 
 struct Context;
 
+// Whether this GPU can run Flow's shaders. They read and write storage images
+// with no declared format, use workgroups of up to 1024 threads and, in three
+// emitter/copy shaders, 16-bit floats and ints. Desktop GPUs have all of it;
+// phone GPUs vary (docs/ideas/physx-mobile.md). On false, r_reason says what
+// is missing.
+bool device_supported(RenderingDevice *p_rd, const char **r_reason);
+
 Context *create(RenderingDevice *p_rd);
 void destroy(Context *p_context);
 
@@ -74,9 +81,12 @@ struct Stats {
 	int passes = 0; // compute passes recorded in the last frame
 	int buffers = 0;
 	int textures = 0;
+	uint64_t bytes = 0; // the buffers' and textures' memory, as asked for (the driver may pad it)
 	uint64_t current_frame = 0;
 	uint64_t last_completed_frame = 0;
 };
 Stats get_stats(Context *p_context);
+// The pipelines every grid shares (built once a process): render thread, once no grid is left.
+void free_shared_pipelines();
 
 } // namespace FlowContextRD

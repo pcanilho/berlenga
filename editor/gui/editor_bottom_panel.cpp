@@ -60,6 +60,12 @@ void EditorBottomPanel::_notification(int p_what) {
 	}
 }
 
+void EditorBottomPanel::add_background_progress(Control *p_progress) {
+	p_progress->set_v_size_flags(SIZE_SHRINK_CENTER);
+	bottom_hbox->add_child(p_progress);
+	bottom_hbox->move_child(p_progress, progress_indicator->get_index());
+}
+
 void EditorBottomPanel::_on_tab_changed(int p_idx) {
 	_update_center_split_offset();
 	_repaint();

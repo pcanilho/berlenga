@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_hiz.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ss_effects_downsample.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/ss_normal_from_depth.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao_blur.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao_importance_map.glsl.gen.h"
@@ -55,6 +56,7 @@
 
 #define RB_LINEAR_DEPTH SNAME("linear_depth")
 #define RB_FINAL SNAME("final")
+#define RB_NORMAL_FROM_DEPTH SNAME("normal_from_depth")
 #define RB_LAST_FRAME SNAME("last_frame")
 #define RB_DEINTERLEAVED SNAME("deinterleaved")
 #define RB_DEINTERLEAVED_PONG SNAME("deinterleaved_pong")
@@ -92,6 +94,11 @@ public:
 
 	void downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection);
 
+	// View-space normals rebuilt from the depth buffer, in the layout of Forward+'s normal buffer, for renderers that draw
+	// none (Mobile's SSAO). p_projection is the view's projection as drawn (Vulkan depth correction applied). Returns the
+	// view's slice of the RGBA8 normal texture.
+	RID normal_from_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection);
+
 	/* SSIL */
 	void ssil_set_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to);
 
@@ -110,6 +117,9 @@ public:
 		float normal_rejection = 1.0;
 
 		Size2i full_screen_size;
+		// Dynamic resolution: the part rendered this frame and last frame (SSAOSettings::render_size). Zero: all of it.
+		Size2i render_size;
+		Size2i prev_render_size;
 	};
 
 	void ssil_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSILRenderBuffers &p_ssil_buffers, const SSILSettings &p_settings);
@@ -135,6 +145,9 @@ public:
 		float sharpness = 0.98;
 
 		Size2i full_screen_size;
+		// Dynamic resolution (docs/ideas/dynamic-resolution.md): the top-left part of the buffers rendered this frame;
+		// the buffers keep full_screen_size. Zero: all of it.
+		Size2i render_size;
 	};
 
 	void ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings);
@@ -157,7 +170,7 @@ public:
 	RSE::SubSurfaceScatteringQuality sss_get_quality() const;
 	void sss_set_scale(float p_scale, float p_depth_scale);
 
-	void sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size);
+	void sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size, const Size2i &p_render_size = Size2i());
 
 private:
 	/* Settings */
@@ -168,6 +181,10 @@ private:
 	int ssao_blur_passes = 2;
 	float ssao_fadeout_from = 50.0;
 	float ssao_fadeout_to = 300.0;
+	// Visibility-bitmask AO (rendering/environment/ssao/visibility_bitmask; env BERLENGA_SSAO_BITMASK=1/0 and
+	// BERLENGA_SSAO_THICKNESS=metres override): the gather's horizon scan with thick depth slabs instead of the disk taps.
+	bool ssao_visibility_bitmask = false;
+	float ssao_vb_thickness = 0.2;
 
 	RSE::EnvironmentSSILQuality ssil_quality = RSE::ENV_SSIL_QUALITY_MEDIUM;
 	bool ssil_half_size = false;
@@ -252,7 +269,7 @@ private:
 		float NDC_to_view_mul[2];
 		float NDC_to_view_add[2];
 
-		float pad2[2];
+		float rendered_size[2]; // Dynamic resolution: the part of the screen rendered this frame (screen_size without it).
 		float z_near;
 		float z_far;
 
@@ -279,22 +296,30 @@ private:
 		float half_screen_pixel_size[2];
 		float intensity;
 		float pad;
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSILBlurPushConstant {
 		float edge_sharpness;
 		float pad;
 		float half_screen_pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSILInterleavePushConstant {
 		float inv_sharpness;
 		uint32_t size_modifier;
 		float pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSILProjectionUniforms {
 		float inv_last_frame_projection_matrix[16];
+		float last_uv_max[2]; // Dynamic resolution: last frame's rendered part ends here (1, 1 without it).
+		float pad[2];
 	};
 
 	struct SSIL {
@@ -328,6 +353,7 @@ private:
 		SSAO_GATHER,
 		SSAO_GATHER_BASE,
 		SSAO_GATHER_ADAPTIVE,
+		SSAO_GATHER_VISIBILITY_BITMASK,
 		SSAO_GENERATE_IMPORTANCE_MAP,
 		SSAO_PROCESS_IMPORTANCE_MAPA,
 		SSAO_PROCESS_IMPORTANCE_MAPB,
@@ -352,7 +378,8 @@ private:
 		float NDC_to_view_mul[2];
 		float NDC_to_view_add[2];
 
-		float pad[2];
+		float vb_thickness;
+		float pad;
 		float half_screen_pixel_size_x025[2];
 
 		float radius;
@@ -378,19 +405,37 @@ private:
 		float half_screen_pixel_size[2];
 		float intensity;
 		float power;
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSAOBlurPushConstant {
 		float edge_sharpness;
 		float pad;
 		float half_screen_pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSAOInterleavePushConstant {
 		float inv_sharpness;
 		uint32_t size_modifier;
 		float pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
+
+	struct NormalFromDepthPushConstant {
+		float inv_projection[16];
+		int32_t size[2];
+		uint32_t pad[2];
+	};
+
+	struct NormalFromDepth {
+		SsNormalFromDepthShaderRD shader;
+		RID shader_version;
+		PipelineDeferredRD pipeline;
+	} normal_from_depth_data;
 
 	struct SSAO {
 		SSAOGatherPushConstant gather_push_constant;
@@ -460,18 +505,21 @@ private:
 		float depth_tolerance;
 		int32_t orthogonal;
 		uint32_t view_index;
-		int32_t pad[3];
+		int32_t pad;
+		float last_uv_scale[2]; // Dynamic resolution: last frame's part of the last-frame buffer (1, 1 without it).
 	};
 
 	struct ScreenSpaceReflectionFilterPushConstant {
 		int32_t screen_size[2];
 		uint32_t mip_level;
 		int32_t pad;
+		int32_t rendered_size[2]; // Dynamic resolution: this level's rendered texels (0 without it).
+		int32_t source_rendered_size[2]; // Dynamic resolution: the source level's rendered texels.
 	};
 
 	struct ScreenSpaceReflectionResolvePushConstant {
 		int32_t screen_size[2];
-		int32_t pad[2];
+		int32_t rendered_half_size[2]; // Dynamic resolution: the rendered half-size texels (0 without it).
 	};
 
 	struct ScreenSpaceReflection {
@@ -517,7 +565,8 @@ private:
 		float scale;
 
 		float depth_scale;
-		uint32_t pad[3];
+		float uv_scale[2]; // Dynamic resolution: the rendered part's share of the buffers (1, 1 without it).
+		uint32_t pad;
 	};
 
 	struct SubSurfaceScattering {

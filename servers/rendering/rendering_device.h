@@ -32,6 +32,7 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/condition_variable.h"
+#include "core/os/rw_lock.h"
 #include "core/os/thread_safe.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
@@ -44,6 +45,7 @@
 #include "servers/rendering/rendering_device_driver.h"
 #include "servers/rendering/rendering_device_enums.h"
 #include "servers/rendering/rendering_device_graph.h"
+#include "servers/rendering/rendering_device_rt_scratch_sizer.h"
 
 class RDTextureFormat;
 class RDTextureView;
@@ -89,6 +91,19 @@ private:
 	bool local_device_processing = false;
 	bool is_main_instance = false;
 
+	// Stall reporter (main instance): a thread that, when no frame has been drawn for BERLENGA_STALL_REPORT_S seconds
+	// (default 20, 0 off), says whether the render thread is waiting on the GPU or stuck on the CPU, and the last pass
+	// it recorded. A GPU queue waiting on a signal that never comes, or a CPU-side stall, is otherwise silent.
+	SafeNumeric<uint64_t> stall_frames;
+	SafeNumeric<uint64_t> stall_gpu_wait_since_usec;
+	Mutex stall_label_mutex;
+	String stall_last_label;
+	Thread stall_thread;
+	SafeFlag stall_thread_exit;
+	bool stall_thread_started = false;
+	static void _stall_reporter_thread(void *p_self);
+	void _stall_note_label(const String &p_label);
+
 protected:
 	static void _bind_methods();
 
@@ -125,6 +140,7 @@ private:
 	void _add_dependency(RID p_id, RID p_depends_on);
 	void _remove_dependency(RID p_id, RID p_depends_on);
 	void _free_dependencies(RID p_id);
+	void _replace_dependency(RID p_dependent, RID p_old_dependency, RID p_new_dependency);
 
 private:
 	/***************************/
@@ -188,6 +204,7 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 	};
 
 	Buffer *_get_buffer_from_owner(RID p_buffer);
@@ -218,6 +235,7 @@ private:
 	};
 
 	Error _buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data);
+	bool _unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind);
 
 public:
 	Error buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t p_src_offset, uint32_t p_dst_offset, uint32_t p_size);
@@ -384,6 +402,7 @@ public:
 		BitField<RDD::TextureAspectBits> barrier_aspect_flags = {};
 		bool bound = false; // Bound to framebuffer.
 		RID owner;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		HashMap<Rect2i, RDG::ResourceTracker *> *slice_trackers = nullptr;
@@ -718,6 +737,8 @@ public:
 	FramebufferFormatID framebuffer_format_create_multipass(const Vector<AttachmentFormat> &p_attachments, const Vector<FramebufferPass> &p_passes, uint32_t p_view_count = 1, int32_t p_vrs_attachment = -1);
 	FramebufferFormatID framebuffer_format_create_empty(TextureSamples p_samples = TEXTURE_SAMPLES_1);
 	TextureSamples framebuffer_format_get_texture_samples(FramebufferFormatID p_format, uint32_t p_pass = 0);
+	// The pass's color attachments (blend states must cover them).
+	uint32_t framebuffer_format_get_color_attachment_count(FramebufferFormatID p_format, uint32_t p_pass = 0);
 
 	RID framebuffer_create(const Vector<RID> &p_texture_attachments, FramebufferFormatID p_format_check = INVALID_ID, uint32_t p_view_count = 1);
 	RID framebuffer_create_multipass(const Vector<RID> &p_texture_attachments, const Vector<FramebufferPass> &p_passes, FramebufferFormatID p_format_check = INVALID_ID, uint32_t p_view_count = 1);
@@ -874,6 +895,9 @@ public:
 		// The buffer holds an opacity micromap's states or triangle array, read by micromap_build(). Its base
 		// address is a multiple of 256, as the build's input addresses must be.
 		BUFFER_CREATION_MICROMAP_BUILD_INPUT_READ_ONLY_BIT = (1 << 4),
+		// The buffer holds cluster acceleration structures (templates, CLAS, cluster BLASes) that cluster_build()
+		// writes at explicit addresses in it. Needs get_cluster_acceleration_structure_capabilities().supported.
+		BUFFER_CREATION_CLUSTER_STORAGE_BIT = (1 << 5),
 	};
 
 	enum StorageBufferUsage {
@@ -968,7 +992,7 @@ private:
 
 #ifndef DISABLE_DEPRECATED
 public:
-	enum BarrierMask {
+	enum BarrierMask{
 		BARRIER_MASK_VERTEX = 1,
 		BARRIER_MASK_FRAGMENT = 8,
 		BARRIER_MASK_COMPUTE = 2,
@@ -979,7 +1003,7 @@ public:
 		BARRIER_MASK_NO_BARRIER = 0x8000,
 	};
 
-	enum InitialAction {
+	enum InitialAction{
 		INITIAL_ACTION_LOAD,
 		INITIAL_ACTION_CLEAR,
 		INITIAL_ACTION_DISCARD,
@@ -991,7 +1015,7 @@ public:
 		INITIAL_ACTION_CONTINUE = INITIAL_ACTION_LOAD,
 	};
 
-	enum FinalAction {
+	enum FinalAction{
 		FINAL_ACTION_STORE,
 		FINAL_ACTION_DISCARD,
 		FINAL_ACTION_MAX,
@@ -1185,6 +1209,10 @@ private:
 		Vector<RID> acceleration_structures; // Used for validation.
 		InvalidationCallback invalidated_callback = nullptr;
 		void *invalidated_callback_userdata = nullptr;
+
+		// Stored for uniform set re-creation during texture replacement.
+		LocalVector<Uniform> bound_uniforms;
+		bool is_linear_pool = false;
 	};
 
 	RID_Owner<UniformSet, true> uniform_set_owner;
@@ -1255,9 +1283,15 @@ private:
 	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
 	String pipeline_cache_file_path;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t pipeline_cache_check_usec = 0;
+	// Guards the fields above, never held across a driver call. The driver's cache reads wait while another thread
+	// compiles a pipeline against that cache (minutes for a large ray tracing pipeline), so they run on the save task
+	// and under no lock the render thread takes.
+	Mutex pipeline_cache_mutex;
 
 	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
+	void _update_pipeline_cache_now(bool p_closing);
 
 	struct ComputePipeline {
 		RID shader;
@@ -1282,6 +1316,9 @@ private:
 		uint32_t raygen_shader_count = 0;
 		uint32_t miss_shader_count = 0;
 		uint32_t hit_group_count = 0;
+		// Per hit group, the pipeline group index of its callable shader (UINT32_MAX: none). Empty when no hit group
+		// has one.
+		Vector<uint32_t> hit_group_callable_groups;
 	};
 
 	Error _raytracing_pipeline_create_sbt_buffer(RDD::RaytracingPipelineID p_raytracing_pipeline, uint32_t p_raygen_shader_count, uint32_t p_miss_shader_count, Buffer &r_sbt_buffer);
@@ -1308,6 +1345,10 @@ public:
 		PipelineShader closest_hit_shader;
 		PipelineShader any_hit_shader;
 		PipelineShader intersection_shader;
+		// Optional. A hit SBT keeps a callable shader binding table beside its hit records: record i of it calls the
+		// callable of the hit group in hit record i, so a shader that only has an instance's hit SBT record offset (a
+		// ray query candidate's) runs that hit group's own code with executeCallableEXT(record offset, ...).
+		PipelineShader callable_shader;
 	};
 
 	RID raytracing_pipeline_create(Span<PipelineShader> p_raygen_shaders, Span<PipelineShader> p_miss_shaders, Span<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth);
@@ -1350,9 +1391,23 @@ private:
 		HashSet<RID> acceleration_structure_dependencies;
 		bool invalidated = true;
 		uint64_t build_serial = 0; // The acceleration_structure_build_serial of the last build or refit.
+		// The build_serial of the last full build: refits keep the tree's shape, so a compacted size asked after the
+		// build still holds after them (a refit of a compacted structure needs no more than its compacted size).
+		uint64_t topology_serial = 0;
+		uint64_t compacted_frame = UINT64_MAX; // frames_drawn when it moved into compacted storage.
 
 		// Scratch buffer used by tracked builds, owned by the AS. Batched builds use acceleration_structure_scratch.
 		RDD::BufferID scratch_buffer;
+
+		// BLAS: built with ALLOW_COMPACTION, so it moves into compacted storage after its builds.
+		bool compactable = false;
+		// BLAS: lives in compacted storage now.
+		bool compacted = false;
+		// TLAS: acceleration_structure_compaction.relocation_serial when its instances last all pointed at current
+		// BLAS storage. Old storage stays alive until every TLAS has caught up with it.
+		uint64_t relocation_serial = 0;
+
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 
 #ifdef DEV_ENABLED
 		// TLAS last built by acceleration_structure_build_batch(): the BLASes its instances reference.
@@ -1384,6 +1439,7 @@ private:
 			LocalVector<uint8_t> records; // By position.
 			LocalVector<uint32_t> touched; // Positions written by the build.
 			bool valid = false; // The buffer holds the records; false until the first keyed build.
+			uint64_t relocation_serial = 0; // Records written before a BLAS moved point at its old storage.
 		} keyed;
 	};
 
@@ -1394,6 +1450,7 @@ private:
 		uint64_t used = 0;
 		uint64_t batch_peak = 0;
 		uint32_t batch_rollovers = 0;
+		RenderingDeviceRTScratchSizer sizer; // Shrinks the buffer back after build spikes.
 	};
 
 	struct AccelerationStructureBatch {
@@ -1406,9 +1463,98 @@ private:
 	AccelerationStructureBatch acceleration_structure_batch;
 	uint64_t acceleration_structure_build_serial = 0;
 
+public:
+	struct AccelerationStructureCompactionStats {
+		uint32_t compacted = 0; // BLASes moved into compacted storage, ever.
+		uint64_t bytes_before = 0; // Their storage before and after.
+		uint64_t bytes_after = 0;
+		uint32_t pending = 0; // Waiting for their size or their copy.
+		uint32_t retired = 0; // Old storage not freed yet.
+	};
+	AccelerationStructureCompactionStats acceleration_structure_get_compaction_stats() const;
+	// True when BLASes built with ALLOW_UPDATE are compacted too. Their periodic rebuilds would undo it each time, so
+	// the path tracer refits them instead until their bounds grow (see RTSchedulerBudgets::refit_area_ratio).
+	bool acceleration_structure_is_dynamic_compaction_enabled() const { return acceleration_structure_compaction.enabled && acceleration_structure_compaction.dynamic_enabled; }
+
+	// Async scopes: the sky's passes (async-sky.md), the froxel fog update and the screen-space effects (async-lighting.md).
+	// Each scope forms its own async group, with its own fork and join; the fog and screen-space scopes run on async
+	// queues of their own, so they never wait behind the sky's long march.
+	enum AsyncComputeScope {
+		ASYNC_COMPUTE_SCOPE_SKY,
+		ASYNC_COMPUTE_SCOPE_FOG,
+		ASYNC_COMPUTE_SCOPE_SCREEN,
+		// The sky's half and quarter resolution passes when the path tracer draws the screen sky after its trace
+		// (pt-sky-after-trace.md): a group and a queue of their own, so the octmap passes the trace reads don't
+		// queue behind them.
+		ASYNC_COMPUTE_SCOPE_SKY_SCREEN,
+		ASYNC_COMPUTE_SCOPE_MAX,
+	};
+	// Async compute for passes that use images: there is an async queue for the scope and images may be used on it.
+	// The fog and screen-space scopes need a second hardware queue in the compute family (or RD_ASYNC_COMPUTE=force).
+	bool has_async_compute_for_images(AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY) const { return async_compute_queue && async_compute_images_shared && (p_scope == ASYNC_COMPUTE_SCOPE_SKY || (p_scope == ASYNC_COMPUTE_SCOPE_SKY_SCREEN ? async_compute_sky_screen_lane : async_compute_lighting_lanes)); }
+	// Compute lists, copies, buffer updates and clears recorded while the scope is on may run on an async compute queue
+	// (RenderingDeviceGraph: they form one async group with its own fork and join, or stay on the main queue when the
+	// frame's graph does not allow it). Not nested.
+	void set_async_compute_scope(bool p_enable, AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY);
+	// From now until the frame ends (or it is turned off), timestamps and untracked barriers recorded outside any scope
+	// don't wait for the sky scope's commands, so work between them (the path tracer's trace) can run beside the sky's
+	// passes; readers of the sky's textures still wait for them (pt-sky-after-trace.md). Per-pass profiling leaves it
+	// off, so each sky pass keeps its own interval, unless the profile is async-aware.
+	// p_band: the same for the sky group (ASYNC_GROUP_SCOPE), where the radiance map's time-sliced band runs; only the
+	// map's composition, on the cycle's last frame, reads what it draws (async-sky.md).
+	void set_async_sky_detached(bool p_detached, bool p_band = false);
+	// RD_PROFILE_ASYNC=1: timestamps in an async scope run on its queue, named "[lane] pass"; main queue timestamps
+	// don't wait for scope commands, so profiles keep the async overlap (frame-graph.md).
+	bool is_profiling_async() const { return draw_graph.is_profile_async(); }
+
+private:
+	// BLAS compaction (NVIDIA's recipe): a static BLAS is built with ALLOW_COMPACTION, its compacted size is queried
+	// after the build, read back once that frame is done, and a later batch copies it into storage of that size. The
+	// copy is the same tree, so traces are unchanged. The RID stays; the storage address changes, so TLASes rewrite
+	// their records and the old storage is freed once every TLAS has been rebuilt past it.
+	struct AccelerationStructureCompaction {
+		struct Query {
+			RID blas;
+			uint64_t build_serial = 0;
+		};
+		struct Pending {
+			RID blas;
+			uint64_t build_serial = 0;
+			uint64_t size = 0;
+		};
+		struct Retired {
+			RDD::AccelerationStructureID storage;
+			uint64_t relocation_serial = 0;
+		};
+		static constexpr uint32_t QUERIES_PER_FRAME = 8192;
+		static constexpr uint32_t COPIES_PER_BATCH = 1024;
+
+		bool enabled = false;
+		// rendering/rendering_device/acceleration_structure/dynamic_compaction: BLASes built with ALLOW_UPDATE
+		// (deformed meshes, vegetation in wind) are compacted too, and their refits run in the compacted storage
+		// (NVIDIA, Indiana Jones and the Great Circle, 2025). RD_BLAS_DYNAMIC_COMPACTION=0/1 overrides it.
+		bool dynamic_enabled = false;
+		// RD_BLAS_COMPACTION_MOVE_ALL=1: also move BLASes whose compacted size is no smaller, so the copies run on
+		// drivers that don't compact (lavapipe) and tests can check the frames stay the same.
+		bool move_all = false;
+		LocalVector<Query> backlog; // Built, size not asked yet.
+		LocalVector<Pending> pending; // Size known, copy not recorded yet.
+		LocalVector<Retired> retired; // Old storage some TLAS may still point at.
+		HashSet<RID> tlases;
+		uint64_t relocation_serial = 0;
+		AccelerationStructureCompactionStats stats;
+	} acceleration_structure_compaction;
+
+	void _acceleration_structure_compaction_begin_frame();
+	void _acceleration_structure_compaction_record_copies(Span<RID> p_blas_builds);
+	void _acceleration_structure_compaction_record_queries();
+	void _blas_restore_full_storage(AccelerationStructure *p_blas);
+
 	bool _any_list_active() const;
 	Error _acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure);
 	Error _acceleration_structure_scratch_grow(uint64_t p_size);
+	Error _acceleration_structure_scratch_reallocate(uint64_t p_size);
+	void _acceleration_structure_scratch_trim();
 	Error _acceleration_structure_batch_push(RDG::RecordedAccelerationStructureBuild &r_build);
 	Error _blas_batch_add(RID p_blas, bool p_refit);
 	void _blas_remove_tlas_dependencies(AccelerationStructure *p_blas, RID p_blas_id);
@@ -1434,6 +1580,7 @@ public:
 		enum Type {
 			TYPE_TRIANGLES,
 			TYPE_AABBS,
+			TYPE_LINEAR_SWEPT_SPHERES,
 		};
 
 		struct Triangles {
@@ -1470,9 +1617,24 @@ public:
 		// read by `blas_create()`. Kept inside a `Geometry` sub-struct so the
 		// access syntax (`g.geometry.triangles.*`) matches the driver-layer
 		// AccelerationStructureGeometry::geometry union.
+		// Linear swept spheres (SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES): storage buffers with
+		// BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and BUFFER_CREATION_DEVICE_ADDRESS_BIT;
+		// points of `stride` bytes (a float3 centre, then a float radius) and one uint32 per segment, the index of
+		// its first point (the segment runs to the next point).
+		struct LinearSweptSpheres {
+			RID buffer;
+			uint32_t offset = 0;
+			uint32_t stride = 16;
+			uint32_t point_count = 0;
+			RID index_buffer;
+			uint32_t index_offset = 0;
+			uint32_t segment_count = 0;
+		};
+
 		struct Geometry {
 			Triangles triangles;
 			Aabbs aabbs;
+			LinearSweptSpheres swept_spheres;
 		};
 
 		Type type = TYPE_TRIANGLES;
@@ -1496,6 +1658,64 @@ public:
 	RID micromap_create(Span<MicromapUsage> p_usages);
 	Error micromap_build(RID p_micromap, RID p_data_buffer, uint64_t p_data_offset, RID p_triangle_buffer, uint64_t p_triangle_offset);
 	uint64_t micromap_get_size(RID p_micromap);
+	// The micromap's device address, for cluster templates (0 without cluster acceleration structures). Reads through
+	// it are not tracked: use a micromap built in an earlier frame.
+	uint64_t micromap_get_device_address(RID p_micromap);
+
+	// ----- CLUSTER ACCELERATION STRUCTURES -----
+	//
+	// RTX Mega Geometry's clusters (RDD::ClusterAccelerationStructureCapabilities), available when
+	// get_cluster_acceleration_structure_capabilities().supported (the driver enables the extension wherever the
+	// device has it). One cluster_build() runs one operation over `count` records (cluster_encode_*(), the
+	// capabilities' record size apart) and writes each structure at the address the matching uint64 of
+	// `dst_addresses` holds, in storage created with BUFFER_CREATION_CLUSTER_STORAGE_BIT. Records and addresses are
+	// read from buffers created with BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and
+	// BUFFER_CREATION_DEVICE_ADDRESS_BIT, and
+	// every address a record holds must come from such buffers too (or cluster storage). Those buffers must be
+	// filled with buffer_update() or by GPU commands, not by data given at creation: the build tracks none of them, it
+	// waits for every command recorded before it and every later command waits for it. Not bound to scripts.
+	struct ClusterBuildInfo {
+		ClusterOperationLimits limits; // As given to cluster_get_build_sizes() for the scratch.
+		uint32_t count = 0;
+		RID records;
+		uint64_t records_offset = 0;
+		RID dst_addresses;
+		uint64_t dst_addresses_offset = 0;
+		RID scratch; // A storage buffer of at least the scratch size, with BUFFER_CREATION_DEVICE_ADDRESS_BIT.
+		// limits.implicit_destinations: cluster storage of at least the size query's size plus the capabilities'
+		// cluster_alignment past implicit_offset; the build aligns the block up and writes each structure's address
+		// to dst_addresses (which then needs only BUFFER_CREATION_DEVICE_ADDRESS_BIT).
+		RID implicit_storage;
+		uint64_t implicit_offset = 0;
+		// Optional: a uint32 at count_offset in this buffer (BUFFER_CREATION_DEVICE_ADDRESS_BIT, filled by GPU
+		// commands or buffer_update()) is the number of records to build, at most `count` (which then is the limit the
+		// buffers are sized for). Lets compute passes decide the work without a readback.
+		RID count_buffer;
+		uint64_t count_offset = 0;
+		// Optional: the build writes each structure's size in bytes (a uint32 each, `count` of them) at
+		// dst_sizes_offset in this buffer (BUFFER_CREATION_DEVICE_ADDRESS_BIT). With implicit destinations that is
+		// the real size of each CLAS, which a persistent pool allocates by.
+		RID dst_sizes;
+		uint64_t dst_sizes_offset = 0;
+	};
+
+	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;
+	const RDD::MeshShaderCapabilities &get_mesh_shader_capabilities() const;
+	bool is_mesh_shading_supported() const { return get_mesh_shader_capabilities().supported; }
+	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
+	void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size);
+	void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst);
+	ClusterTriangleRecordLayout cluster_get_triangle_record_layout();
+	void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst);
+	// A move record: the CLAS at p_src_address moves to the build's destination address of the same index.
+	void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst);
+	Error cluster_build(const ClusterBuildInfo &p_build);
+	// A BLAS for TLAS instances that is the cluster BLAS at p_offset in p_storage. It is never built; it is valid
+	// as long as the caller keeps that cluster BLAS built (cluster_build() before each TLAS build that changes
+	// it), and must be freed before p_storage.
+	RID blas_create_from_cluster(RID p_storage, uint64_t p_offset);
 
 	typedef int64_t HitShaderBindingTableRange;
 
@@ -1523,9 +1743,31 @@ public:
 		// new structure.
 		bool keyed = false;
 		Span<uint32_t> changed;
+		// Records written on the GPU: the first appended_count records of appended_records, a storage buffer, in the
+		// driver's own layout (acceleration_structure_instance_encode()), follow the records of `instances`. They start
+		// at record appended_first, which must be the number of `instances` that get a record (a BLAS and a mask other
+		// than 0), so shaders can tell them by their instance index; the build fails otherwise. Copied behind a full
+		// barrier once the other records are written, so any command recorded before the batch may write them. The
+		// TLAS's max instance count must hold both. Their BLASes aren't tracked: the caller keeps them alive and built,
+		// and writes their addresses again when acceleration_structure_get_relocation_serial() changes (the records of
+		// the build where it changed still point at the old storage, which lives until that frame is done).
+		RID appended_records;
+		uint32_t appended_count = 0;
+		uint32_t appended_first = 0;
 	};
 
-	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds);
+	// The size of one instance record in the driver's layout, and p_instance written in it (for records written on
+	// the GPU, TLASBuild::appended_records). Vulkan and D3D12 only.
+	uint32_t acceleration_structure_get_instance_size() const;
+	// Bytes the structure's memory takes (its compacted size once compacted); 0 for an unknown RID.
+	uint64_t acceleration_structure_get_memory_size(RID p_acceleration_structure);
+	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
+	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
+	uint64_t acceleration_structure_get_relocation_serial() const;
+
+	// With p_async_compute, the batch may run on the async compute queue (where there is one, and only the frame's first
+	// such batch), overlapping the main queue's work recorded between the full barriers around it.
+	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds, bool p_async_compute = false);
 
 	struct AccelerationStructureScratchUsage {
 		uint64_t used = 0;
@@ -1541,9 +1783,10 @@ public:
 private:
 	Error _tlas_validate_instances(const AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances);
 	Error _tlas_batch_add(const TLASBuild &p_build);
+	Error _tlas_record_appended(const TLASBuild &p_build, RDG::RecordedAccelerationStructureBuild &r_build);
 	Error _tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset);
-	Error _tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build);
-	Error _tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build);
+	Error _tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
+	Error _tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
 
 	/**********************************/
 	/**** HIT SHADER BINDING TABLE ****/
@@ -1558,6 +1801,11 @@ private:
 		Vector<uint32_t> hit_group_indices;
 		uint32_t used_hit_group_count = 0;
 
+		// The callable records, one per hit record (RD::HitGroup::callable_shader); only when the pipeline has
+		// callables.
+		Vector<uint32_t> hit_group_callable_groups;
+		Buffer callable_buffer;
+
 		uint32_t first_dirty_index = UINT32_MAX;
 		uint32_t last_dirty_index = 0;
 
@@ -1571,7 +1819,7 @@ private:
 	RID_Owner<HitShaderBindingTable, true> hit_sbt_owner;
 
 	RDD::BufferID _hit_sbt_buffer_create(uint32_t p_buffer_size);
-	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt);
+	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt, RDD::ShaderBindingTable &r_callable_sbt);
 	void _hit_sbt_add_dirty_range(HitShaderBindingTable *p_hit_sbt, uint32_t p_offset, uint32_t p_count);
 
 public:
@@ -1635,6 +1883,7 @@ private:
 			bool pipeline_active = false;
 			uint32_t pipeline_dynamic_state = 0;
 			VertexFormatID pipeline_vertex_format = INVALID_ID;
+			bool pipeline_mesh_shading = false; // Drawn by draw_list_draw_mesh_tasks*() only.
 			RID pipeline_shader;
 			bool pipeline_uses_restart_indices = false;
 			uint32_t pipeline_primitive_divisor = 0;
@@ -1661,6 +1910,7 @@ private:
 
 	void _draw_list_start(const Rect2i &p_viewport);
 	void _draw_list_end(Rect2i *r_last_viewport = nullptr);
+	bool _draw_list_prepare_mesh_tasks();
 
 public:
 	enum DrawFlags {
@@ -1714,6 +1964,18 @@ public:
 
 	void draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances = 1, uint32_t p_procedural_vertices = 0);
 	void draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
+	// Indexed indirect draws, as many as the uint32 at p_count_offset in the same buffer says (at most p_max_draw_count).
+	// p_count_buffer: the buffer holding the count (null: p_buffer), so commands and counts can sit in separate buffers.
+	void draw_list_draw_indexed_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride, RID p_count_buffer = RID());
+
+private:
+	void _draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset, RID p_count_buffer = RID());
+
+public:
+	// Mesh shading pipelines (is_mesh_shading_supported()): p_x * p_y * p_z task workgroups, or mesh workgroups
+	// without a task stage. Indirect records are three uint32 group counts, p_stride bytes apart (0: 12).
+	void draw_list_draw_mesh_tasks(DrawListID p_list, uint32_t p_x, uint32_t p_y = 1, uint32_t p_z = 1);
+	void draw_list_draw_mesh_tasks_indirect(DrawListID p_list, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
 
 	void draw_list_set_viewport(DrawListID p_list, const Rect2 &p_rect);
 	void draw_list_enable_scissor(DrawListID p_list, const Rect2 &p_rect);
@@ -1830,6 +2092,12 @@ private:
 
 public:
 	ComputeListID compute_list_begin();
+	// Names the list in GPU markers and the pass census when it is recorded outside any label (C++ only; the default
+	// is its first shader's name). Free when neither markers nor the census are on.
+	void compute_list_set_debug_name(ComputeListID p_list, const String &p_name);
+	// The frame's tail begins here (upscaling, Ray Reconstruction, post): the next frame's async work that needs nothing
+	// the tail uses may start beside it (rendering/rendering_device/async_compute_frame_overlap). C++ only.
+	void mark_frame_tail();
 	void compute_list_bind_compute_pipeline(ComputeListID p_list, RID p_compute_pipeline);
 	void compute_list_bind_uniform_set(ComputeListID p_list, RID p_uniform_set, uint32_t p_index);
 	void compute_list_set_push_constant(ComputeListID p_list, const void *p_data, uint32_t p_data_size);
@@ -1837,6 +2105,9 @@ public:
 	void compute_list_dispatch_threads(ComputeListID p_list, uint32_t p_x_threads, uint32_t p_y_threads, uint32_t p_z_threads);
 	void compute_list_dispatch_indirect(ComputeListID p_list, RID p_buffer, uint32_t p_offset);
 	void compute_list_add_barrier(ComputeListID p_list);
+	// A storage buffer the bound pipeline reaches by device address (GL_EXT_buffer_reference) rather than through a
+	// uniform set: declared so the frame graph orders and synchronises it like a bound one.
+	void compute_list_add_buffer_usage(ComputeListID p_list, RID p_buffer, bool p_write);
 
 	void compute_list_end();
 
@@ -1872,6 +2143,12 @@ private:
 	LocalVector<RDD::TextureBarrier> transfer_worker_pool_texture_barriers;
 	BinaryMutex transfer_worker_pool_mutex;
 	BinaryMutex transfer_worker_pool_texture_barriers_mutex;
+	// On a CPU device a ray tracing pipeline compiles alone: it is linked into one program of every hit group, whose
+	// compile takes gigabytes of system memory for minutes, and raster and compute pipelines compiling on other
+	// threads at the same time stack their own memory on top of it. Those take the read side, the ray tracing pipeline
+	// the write side. GPU devices take neither.
+	RWLock cpu_device_pipeline_compile_lock;
+	bool _cpu_device_serializes_pipelines() const { return device.type == RenderingContextDriver::DEVICE_TYPE_CPU; }
 	ConditionVariable transfer_worker_pool_condition;
 
 	TransferWorker *_acquire_transfer_worker(uint32_t p_transfer_size, uint32_t p_required_align, uint32_t &r_staging_offset);
@@ -1917,6 +2194,17 @@ private:
 	RDD::CommandQueueID main_queue;
 	RDD::CommandQueueID transfer_queue;
 	RDD::CommandQueueID present_queue;
+	// Async compute (docs/ideas/frame-graph.md): a compute-only queue family, used for the passes that opt in.
+	RDD::CommandQueueFamilyID async_compute_queue_family;
+	RDD::CommandQueueID async_compute_queue;
+	// The queue each async group of a planned frame runs on: the AS batch and the sky on async_compute_queue, the fog
+	// and screen-space groups on further hardware queues of the family where it has them (async-lighting.md).
+	RDD::CommandQueueID async_compute_group_queues[RDG::ASYNC_GROUP_MAX];
+	LocalVector<RDD::CommandQueueID> async_compute_extra_queues;
+	bool async_compute_lighting_lanes = false; // The fog and screen-space scopes may go async.
+	bool async_compute_sky_screen_lane = false; // The screen sky's scope has a queue of its own (or RD_ASYNC_COMPUTE=force).
+	bool async_scope_timestamped = false; // A timestamp went on the current async scope's lane (RD_PROFILE_ASYNC).
+	bool async_compute_images_shared = false; // Images may be used on the async queue (one family, or CONCURRENT).
 
 	/**************************/
 	/**** FRAME MANAGEMENT ****/
@@ -1995,6 +2283,10 @@ private:
 
 		RDD::QueryPoolID timestamp_pool;
 
+		// Compacted sizes of the BLASes built in this frame, read back when the frame comes round again.
+		RDD::QueryPoolID compaction_query_pool;
+		LocalVector<AccelerationStructureCompaction::Query> compaction_queries;
+
 		TightLocalVector<String> timestamp_names;
 		TightLocalVector<uint64_t> timestamp_cpu_values;
 		uint32_t timestamp_count = 0;
@@ -2002,12 +2294,30 @@ private:
 		TightLocalVector<uint64_t> timestamp_cpu_result_values;
 		TightLocalVector<uint64_t> timestamp_result_values;
 		uint32_t timestamp_result_count = 0;
+		// RD_PIPELINE_STATS: one pipeline statistics query per timestamp, counting the work up to the next one.
+		RDD::QueryPoolID pipeline_statistics_pool;
+		TightLocalVector<uint64_t> pipeline_statistics_values;
 		uint64_t index = 0;
 	};
+
+	// RD_PIPELINE_STATS=1: shader invocation and primitive counts per timestamp interval, printed about once a second
+	// as averages per frame, named like the GPU profile's passes (docs/ideas/frame-graph.md).
+	bool pipeline_statistics = false;
+	struct PipelineStatisticsSums {
+		uint64_t values[RDD::PIPELINE_STATISTIC_MAX] = {};
+	};
+	HashMap<String, PipelineStatisticsSums> pipeline_statistics_sums;
+	uint32_t pipeline_statistics_frames = 0;
+	uint64_t pipeline_statistics_print_usec = 0;
+	void _accumulate_pipeline_statistics();
 
 	uint32_t max_timestamp_query_elements = 0;
 
 	int frame = 0;
+	// The frame whose timestamp results the get_captured_timestamp_*() calls serve, and whether a flush in the middle of
+	// a frame read them (_begin_frame()).
+	int timestamp_results_frame = 0;
+	bool timestamp_results_flushed = false;
 	TightLocalVector<Frame> frames;
 	uint64_t frames_drawn = 0;
 
@@ -2023,6 +2333,17 @@ public:
 
 private:
 	void _free_pending_resources(int p_frame);
+	// GPU lifetime check (14 Dec, PR 503's scratch trim): a resource queued on the current frame's dispose lists after
+	// the frame index advanced and before that frame's pending frees is freed at once, while the frames still in flight
+	// may use it. Counts taken at the advance; _begin_frame compares them before freeing.
+	uint32_t _dispose_count(int p_frame) const;
+	int64_t dispose_count_at_advance = -1;
+	// The frame whose dispose lists take a resource freed now. Between the advance and that frame's pending frees
+	// (_begin_frame: _stall_for_frame runs the async download callbacks there, and those may free RIDs), the current
+	// frame's lists are freed right after its old fence, before the frame just submitted has finished. Those frees
+	// go on the frame just submitted instead, so they are freed once it has finished.
+	uint32_t _dispose_frame() const { return dispose_count_at_advance >= 0 ? (frame + frames.size() - 1) % frames.size() : frame; }
+	uint32_t lifetime_violations = 0;
 
 	SafeNumeric<uint64_t> texture_memory;
 	SafeNumeric<uint64_t> buffer_memory;
@@ -2055,6 +2376,7 @@ public:
 	void _set_max_fps(int p_max_fps);
 
 	void free_rid(RID p_rid);
+	void texture_replace_rid(RID p_old_texture, RID p_new_texture);
 #ifndef DISABLE_DEPRECATED
 	[[deprecated("Use `free_rid()` instead.")]] void free(RID p_rid) {
 		free_rid(p_rid);
@@ -2088,10 +2410,30 @@ public:
 	enum MemoryType {
 		MEMORY_TEXTURES,
 		MEMORY_BUFFERS,
-		MEMORY_TOTAL
+		MEMORY_TOTAL,
+		MEMORY_ACCELERATION_STRUCTURES, // Storage of every BLAS and TLAS alive (not their scratch or instance buffers).
 	};
 
 	uint64_t get_memory_usage(MemoryType p_type) const;
+
+private:
+	// RD_MEMORY_REPORT=N logs every N frames which textures hold video memory, split into per-viewport render buffers
+	// (the candidates for transient aliasing) and everything else. Decides whether aliasing is worth building.
+	uint32_t memory_report_interval = 0;
+	// Parallel recording and async compute follow their project settings at run time unless an environment
+	// variable overrides them (RD_PARALLEL_RECORDING, RD_ASYNC_COMPUTE).
+	bool recording_settings_follow = false;
+	bool async_settings_follow = false;
+	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
+	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
+	bool engine_order_settings_follow = false; // rendering/rendering_device/engine_order unless RD_ENGINE_ORDER is set.
+	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.
+	SafeFlag recording_settings_dirty;
+	void _on_project_settings_changed();
+	void _update_recording_settings();
+	void _log_memory_report();
+
+public:
 	uint64_t get_video_memory_budget() const;
 	uint64_t get_video_memory_usage() const;
 

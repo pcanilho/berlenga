@@ -126,7 +126,8 @@ private:
 
 		float local_highlight_contrast; //  4 - 116
 		float local_shadow_contrast; //  4 - 120
-		float local_pad[2]; //  8 - 128
+		float night_luminance; //  4 - 124 (cd/m2 per buffer unit; 0: no night vision)
+		float vignette_tan_half_fov; //  4 - 128 (tan of the vertical half field of view; 0: no natural vignetting)
 	};
 
 	struct TonemapPushConstantMobile {
@@ -169,6 +170,10 @@ public:
 	~ToneMapper();
 
 	struct TonemapSettings {
+		// Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): only this part of the destination is drawn (its
+		// render area), each pixel reading the source pixel it covers. Empty: the whole destination.
+		Rect2i dest_region;
+
 		bool use_glow = false;
 		RSE::EnvironmentGlowBlendMode glow_mode = RSE::ENV_GLOW_BLEND_MODE_SCREEN;
 		float glow_intensity = 0.3;
@@ -189,6 +194,8 @@ public:
 		float auto_exposure_scale = 0.5;
 		RID exposure_texture;
 		float luminance_multiplier = 1.0;
+		float night_luminance = 0.0f; // cd/m2 per unit of the source buffer; 0: no night vision
+		float vignette_tan_half_fov = 0.0f; // tan of the vertical half field of view; 0: no natural vignetting
 
 		// Local exposure (needs auto exposure): bilateral grid from Luminance::local_exposure_grid().
 		bool use_local_exposure = false;

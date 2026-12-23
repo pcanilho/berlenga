@@ -4029,7 +4029,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 	}
 }
 
-void RasterizerSceneGLES3::render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) {
+void RasterizerSceneGLES3::render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, bool p_bake_pass) {
 }
 
 void RasterizerSceneGLES3::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
@@ -4615,6 +4615,7 @@ RasterizerSceneGLES3::RasterizerSceneGLES3() {
 			global_defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
 		}
 		material_storage->shaders.scene_shader.initialize(global_defines);
+		material_storage->shaders.scene_shader.deferrable = true; // Berlenga: see ShaderGLES3::_compile_deferred().
 		scene_globals.shader_default_version = material_storage->shaders.scene_shader.version_create();
 		material_storage->shaders.scene_shader.version_bind_shader(scene_globals.shader_default_version, SceneShaderGLES3::MODE_COLOR);
 	}
@@ -4674,6 +4675,7 @@ void fragment() {
 		global_defines += "#define MAX_GLOBAL_SHADER_UNIFORMS 256\n"; // TODO: this is arbitrary for now
 		global_defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(sky_globals.max_directional_lights) + "\n";
 		material_storage->shaders.sky_shader.initialize(global_defines);
+		material_storage->shaders.sky_shader.deferrable = true;
 		sky_globals.shader_default_version = material_storage->shaders.sky_shader.version_create();
 	}
 
@@ -4748,6 +4750,12 @@ void sky() {
 
 	// MultiMesh may read from color when color is disabled, so make sure that the color defaults to white instead of black;
 	glVertexAttrib4f(RSE::ARRAY_COLOR, 1.0, 1.0, 1.0, 1.0);
+	// A mesh without custom arrays reads CUSTOM0-3 as zero, as the RenderingDevice renderers' default vertex buffers
+	// give it (mesh_default_rd_buffers); a disabled attribute's GL default is (0, 0, 0, 1), and a w of 1 switched on
+	// paths a material keys on it (TerrainMaterial3D's cliff relief drew a plain mesh black).
+	for (int i = 0; i < RSE::ARRAY_CUSTOM_COUNT; i++) {
+		glVertexAttrib4f(RSE::ARRAY_CUSTOM0 + i, 0.0, 0.0, 0.0, 0.0);
+	}
 }
 
 RasterizerSceneGLES3::~RasterizerSceneGLES3() {

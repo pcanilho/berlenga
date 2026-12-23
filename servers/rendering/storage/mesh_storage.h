@@ -39,6 +39,31 @@
 
 class RendererMeshStorage {
 public:
+	// Meshlet building for the mesh shading raster path, filled in by the meshoptimizer module
+	// (null when it is disabled). The structs mirror meshopt_Meshlet and meshopt_Bounds.
+	struct MeshletDesc {
+		uint32_t vertex_offset;
+		uint32_t triangle_offset;
+		uint32_t vertex_count;
+		uint32_t triangle_count;
+	};
+	struct MeshletBounds {
+		float center[3];
+		float radius;
+		float cone_apex[3];
+		float cone_axis[3];
+		float cone_cutoff;
+		int8_t cone_axis_s8[3];
+		int8_t cone_cutoff_s8;
+	};
+	struct MeshletFuncs {
+		size_t (*build_bound)(size_t p_index_count, size_t p_max_vertices, size_t p_max_triangles) = nullptr;
+		size_t (*build)(MeshletDesc *r_meshlets, uint32_t *r_meshlet_vertices, uint8_t *r_meshlet_triangles, const uint32_t *p_indices, size_t p_index_count, const float *p_positions, size_t p_vertex_count, size_t p_stride, size_t p_max_vertices, size_t p_max_triangles, float p_cone_weight) = nullptr;
+		void (*optimize)(uint32_t *p_meshlet_vertices, uint8_t *p_meshlet_triangles, size_t p_triangle_count, size_t p_vertex_count) = nullptr;
+		MeshletBounds (*bounds)(const uint32_t *p_meshlet_vertices, const uint8_t *p_meshlet_triangles, size_t p_triangle_count, const float *p_positions, size_t p_vertex_count, size_t p_stride) = nullptr;
+	};
+	static MeshletFuncs meshlet_funcs;
+
 	virtual ~RendererMeshStorage() {}
 
 	/* MESH API */
@@ -75,8 +100,23 @@ public:
 	virtual int mesh_get_surface_count(RID p_mesh) const = 0;
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
+	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) {} // GPU-driven cluster LOD hierarchy (Forward+ only).
+	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {} // Foliage hierarchy for geometry pages (Forward+ only).
+	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {} // Its leaf cards (Forward+ only).
+	// Where an exported game finds the page files its export packed (GeometryPagesExportPlugin); the editor writes there.
+	static constexpr const char *GEOMETRY_PAGES_SHIPPED_DIR = "res://.godot/geometry_pages";
+	// Writes the geometry page files the mesh's streamed surfaces would use into p_dir (built now where missing) and
+	// returns their paths; none when geometry streaming is off or the renderer has none (Forward+ only).
+	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) { return PackedStringArray(); }
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
+	// The mesh's parts (RenderingServer.mesh_set_parts), whose box in mesh space mesh_get_aabb() includes, grown by
+	// what their thinning can scale them to (mesh_set_parts_thinning()).
+	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {}
+	// The share of its parts' instances kept per level of detail (RenderingServer.mesh_set_parts_thinning).
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
+	// The MultiMesh of its parts' far planes and their error (RenderingServer.mesh_set_parts_ray_planes); RID() for none.
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;
@@ -156,8 +196,22 @@ public:
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const;
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh);
+	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer);
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) {} // GPU-driven cull only (RD)
+	// Baked bone animation for crowds (docs/ideas/mobile-animated-crowds.md): RenderingDevice renderers only.
+	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) {}
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) {}
+	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) {}
+	virtual double multimesh_get_animation_time(RID p_multimesh) const { return 0.0; }
+	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) {}
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones);
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const;
+	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced);
+	virtual bool multimesh_is_rt_instanced(RID p_multimesh) const;
+	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged);
+	virtual bool multimesh_is_rt_merged(RID p_multimesh) const;
+	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees);
+	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const;
 
 	virtual void multimesh_set_buffer_interpolated(RID p_multimesh, const Vector<float> &p_buffer, const Vector<float> &p_buffer_prev);
@@ -199,8 +253,15 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) = 0;
+	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) = 0;
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
+	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
+	virtual bool _multimesh_is_rt_instanced(RID p_multimesh) const = 0;
+	virtual void _multimesh_set_rt_merged(RID p_multimesh, bool p_merged) = 0;
+	virtual bool _multimesh_is_rt_merged(RID p_multimesh) const = 0;
+	virtual void _multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) = 0;
+	virtual float _multimesh_get_rt_offscreen_cull(RID p_multimesh) const = 0;
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const = 0;
 
 	virtual void _multimesh_set_visible_instances(RID p_multimesh, int p_visible) = 0;

@@ -31,6 +31,7 @@
 #include "rendering_shader_container.h"
 
 #include "core/io/compression.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/shader_rd.h"
 
 #include <thirdparty/spirv-reflect/spirv_reflect.h>
@@ -270,6 +271,8 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 			case RDC::SHADER_STAGE_FRAGMENT:
 			case RDC::SHADER_STAGE_TESSELATION_CONTROL:
 			case RDC::SHADER_STAGE_TESSELATION_EVALUATION:
+			case RDC::SHADER_STAGE_TASK:
+			case RDC::SHADER_STAGE_MESH:
 				pipeline_type = RDC::PIPELINE_TYPE_RASTERIZATION;
 				break;
 			case RDC::SHADER_STAGE_COMPUTE:
@@ -280,6 +283,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 			case RDC::SHADER_STAGE_CLOSEST_HIT:
 			case RDC::SHADER_STAGE_MISS:
 			case RDC::SHADER_STAGE_INTERSECTION:
+			case RDC::SHADER_STAGE_CALLABLE:
 				pipeline_type = RDC::PIPELINE_TYPE_RAYTRACING;
 				break;
 			default:
@@ -300,14 +304,15 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 			ERR_FAIL_COND_V_MSG(spirv_size != 1, FAILED,
 					"Compute shaders can only receive one stage, dedicated to compute.");
 		}
-		if (stage == RDC::SHADER_STAGE_RAYGEN || stage == RDC::SHADER_STAGE_ANY_HIT || stage == RDC::SHADER_STAGE_CLOSEST_HIT || stage == RDC::SHADER_STAGE_MISS || stage == RDC::SHADER_STAGE_INTERSECTION) {
+		if (stage == RDC::SHADER_STAGE_RAYGEN || stage == RDC::SHADER_STAGE_ANY_HIT || stage == RDC::SHADER_STAGE_CLOSEST_HIT || stage == RDC::SHADER_STAGE_MISS || stage == RDC::SHADER_STAGE_INTERSECTION || stage == RDC::SHADER_STAGE_CALLABLE) {
 			reflection.pipeline_type = RDC::PIPELINE_TYPE_RAYTRACING;
 		}
-		// RT hit group stages (any_hit, closest_hit, intersection) may appear
+		// RT hit group stages (any_hit, closest_hit, intersection) and callables may appear
 		// multiple times -- one per hit group in the pipeline.
 		bool is_rt_hit_stage = (stage == RDC::SHADER_STAGE_ANY_HIT ||
 				stage == RDC::SHADER_STAGE_CLOSEST_HIT ||
-				stage == RDC::SHADER_STAGE_INTERSECTION);
+				stage == RDC::SHADER_STAGE_INTERSECTION ||
+				stage == RDC::SHADER_STAGE_CALLABLE);
 		if (!is_rt_hit_stage) {
 			ERR_FAIL_COND_V_MSG(reflection.stages_bits.has_flag(stage_flag), FAILED,
 					"Stage " + String(RDC::SHADER_STAGE_NAMES[stage]) + " submitted more than once.");
@@ -322,7 +327,13 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 					RDC::SHADER_STAGE_ANY_HIT_BIT |
 					RDC::SHADER_STAGE_CLOSEST_HIT_BIT |
 					RDC::SHADER_STAGE_MISS_BIT |
-					RDC::SHADER_STAGE_INTERSECTION_BIT;
+					RDC::SHADER_STAGE_INTERSECTION_BIT |
+					RDC::SHADER_STAGE_CALLABLE_BIT;
+		} else if (stage == RDC::SHADER_STAGE_VERTEX || stage == RDC::SHADER_STAGE_FRAGMENT || stage == RDC::SHADER_STAGE_TASK || stage == RDC::SHADER_STAGE_MESH) {
+			// Raster uniforms are visible to the vertex and fragment stages whichever uses them, so that the vertex and
+			// mesh shading variants of a shader share uniform set formats; the Vulkan driver makes vertex visibility
+			// cover the task and mesh stages where mesh shading is enabled.
+			uniform_stage_flags = RDC::SHADER_STAGE_VERTEX_BIT | RDC::SHADER_STAGE_FRAGMENT_BIT;
 		} else {
 			uniform_stage_flags = stage_flag;
 		}
@@ -529,7 +540,12 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						}
 					}
 
-					uniform.stages.set_flag(uniform_stage_flags);
+					if (pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION) {
+						// Exactly vertex + fragment, also when the task or mesh stage declares it first.
+						uniform.stages = uniform_stage_flags;
+					} else {
+						uniform.stages.set_flag(uniform_stage_flags);
+					}
 
 					if (set >= (uint32_t)reflection.uniform_sets.size()) {
 						reflection.uniform_sets.resize(set + 1);
@@ -763,9 +779,16 @@ void RenderingShaderContainer::set_from_shader_reflection(const ReflectShader &p
 }
 
 bool RenderingShaderContainer::set_code_from_spirv(const String &p_shader_name, Span<RDC::ShaderStageSPIRVData> p_spirv) {
+	static const bool tlog = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
+	const uint64_t t0 = tlog ? OS::get_singleton()->get_ticks_usec() : 0;
 	ReflectShader shader;
 	ERR_FAIL_COND_V(reflect_spirv(p_shader_name, p_spirv, shader) != OK, false);
-	return _set_code_from_spirv(shader);
+	const uint64_t t1 = tlog ? OS::get_singleton()->get_ticks_usec() : 0;
+	const bool ok = _set_code_from_spirv(shader);
+	if (tlog) {
+		print_line(vformat("SHADER_CONTAINER %s reflect_ms %.1f encode_ms %.1f", p_shader_name, (t1 - t0) / 1000.0, (OS::get_singleton()->get_ticks_usec() - t1) / 1000.0));
+	}
+	return ok;
 }
 
 RenderingDeviceCommons::ShaderReflection RenderingShaderContainer::get_shader_reflection() const {

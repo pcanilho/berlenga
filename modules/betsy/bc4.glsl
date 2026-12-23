@@ -48,7 +48,7 @@ void main() {
 		const uvec2 pixelsToLoad = pixelsToLoadBase + uvec2(i, blockThreadId);
 
 		const vec4 value = texelFetch(srcTex, ivec2(pixelsToLoad), 0).xyzw;
-		srcPixel[i] = params.p_channelIdx == 0 ? value.x : (params.p_channelIdx == 1 ? value.y : value.w);
+		srcPixel[i] = params.p_channelIdx == 0 ? value.x : (params.p_channelIdx == 1 ? value.y : (params.p_channelIdx == 2 ? value.z : value.w));
 		srcPixel[i] *= 255.0f;
 	}
 

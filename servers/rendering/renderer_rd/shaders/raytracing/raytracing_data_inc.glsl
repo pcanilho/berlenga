@@ -1,6 +1,11 @@
 // Shared data structures for raytracing shaders.
 // Requires: GL_EXT_buffer_reference, GL_ARB_gpu_shader_int64, raytracing_inc.glsl (for OFFSET_NONE/FLAG_*)
 
+// Shaders without raytracing_common_inc.glsl (opacity_micromap.glsl) have no RT_FLAGS: nothing is elided there.
+#ifndef RT_SCENE_ELIDES
+#define RT_SCENE_ELIDES(m_flag) false
+#endif
+
 // ============================================================================
 // BUFFER REFERENCES
 // ============================================================================
@@ -12,7 +17,7 @@ layout(buffer_reference, std430) readonly buffer Uint32Buffer {
 };
 
 // ============================================================================
-// GEOMETRY DATA (matches C++ RT_GeometryData, 160 bytes, 8-byte alignment)
+// GEOMETRY DATA (matches C++ RT_GeometryData, 176 bytes, 8-byte alignment)
 // ============================================================================
 struct GeometryData {
 	uint64_t vertex_address;
@@ -61,7 +66,13 @@ struct GeometryData {
 	// With FLAG_REST: byte offset from vertex_address of the rest block (vertex() inputs, same layout as the
 	// positions and TBN before it).
 	uint rest_byte_offset;
-	uint rest_pad;
+	// CUSTOM0-3 vertex attributes: bits 0-7 byte offset of the first present one, then 4 bits each (bit 3 present,
+	// bits 0-2 the custom format). See fetch_custom_attrib().
+	uint custom_layout;
+	// Step 5b: a cached LOD level built from streamed pages, its clusters' page table (see rt_resolve_streamed()).
+	uint64_t streamed_clusters_address;
+	// A cached LOD level's triangle table for emissive light sampling (see rt_emissive_level_triangle()); 0: none.
+	uint64_t emissive_triangles_address;
 };
 
 // ============================================================================
@@ -127,6 +138,9 @@ struct InstanceMotionData {
 // GeometryData::material_index keeps the instance transparency where albedo_texture does (C++ RT_MATERIAL_INDEX_MASK).
 #define RT_MATERIAL_INDEX_MASK RT_TEXTURE_INDEX_MASK
 
+// MaterialData::shadow_opacity bit 16 (C++ RT_MaterialData::shadow_opacity.albedo).
+#define RT_MAT_SHADOW_OPACITY_ALBEDO 0x10000u
+
 struct MaterialData {
 	uint albedo_texture; // Bits 24-31: transparency of the TLAS entry's instance (set by rt_entry_material()), see rt_instance_alpha().
 	uint normal_texture; // Bits 24-31: back light green, see rt_material_backlight().
@@ -162,13 +176,17 @@ struct MaterialData {
 	uint transmission_texture; // Red scales transmission.
 	uint medium; // With RT_MAT_FLAG_VOLUME: the extinction code of the volume it bounds, see rt_medium_absorption().
 	uint scatter; // unorm8x4: single-scatter albedo of that volume (rgb) and (g + 1) / 2 of its phase. See rt_material_scatter().
-	uint subsurface; // Bits 0-7 unorm8 subsurface scattering strength (0: none), bit 8 Skin Mode; wetness in 9-26, see rt_material_wetness().
+	uint subsurface; // Bits 0-7 unorm8 subsurface scattering strength (0: none), bit 8 Skin Mode; wetness in 9-26, see rt_material_wetness(); snow 27-28; ground deform 29, terrain 30; mud 31.
 	uint subsurface_texture; // texture_subsurface_scattering: red scales the strength.
-	uint hair; // unorm8 beta_m, beta_n, (tilt + 10) / 20; bits 24-25 direction, 26 melanin, 27 cards. See rt_material_hair().
+	uint hair; // unorm8 beta_m, beta_n, (tilt + 10) / 20; bits 24-25 direction, 26 melanin, 27 cards; 28 standing water, 29-31 its relief (rt_material_standing_water()). See rt_material_hair().
 	uint hair_absorption; // Melanin absorption per fibre diameter (rt_medium_absorption() code).
 	uint hair_mask_texture; // Where the surface is hair; 0 (white) = everywhere.
 	uint hair_crown_xy; // fp16x2 hair_crown, object space.
 	uint hair_crown_z; // fp16 in bits 0-15; BaseMaterial3D snow_amount (16-23) and snow_max_slope / 90 (24-31), see rt_material_snow().
+	uint shadow_opacity; // fp16 alpha_scissor_threshold in bits 0-15; bit 16: shadows test the albedo alpha, see rt_material_albedo_opacity().
+	uint reserved0; // std430 rounds the struct to its vec4 alignment (C++ RT_MaterialData::reserved).
+	uint reserved1;
+	uint reserved2;
 };
 
 // Bindless index of a MaterialData *_texture.
@@ -244,8 +262,94 @@ vec4 rt_material_wetness(MaterialData p_mat) {
 			float((p_mat.subsurface >> 25u) & 1u), float((p_mat.subsurface >> 26u) & 1u));
 }
 
+// BaseMaterial3D wetness_canopy: a leaf's intercepted water (the rain map's green) and its beads.
+bool rt_material_wetness_canopy(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_CANOPY_WET)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 24u) & 1u) != 0u;
+}
+
+// BaseMaterial3D glaze: clear ice from freezing rain, the rain map's alpha (material.cpp weather_glaze_apply()).
+bool rt_material_glaze(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_GLAZE)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 26u) & 1u) != 0u;
+}
+
+// BaseMaterial3D Ground Deform on GroundSurface3D's patch: the turned-ground tint is on.
+bool rt_material_ground_deform(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_GROUND)) {
+		return false;
+	}
+	return ((p_mat.subsurface >> 29u) & 1u) != 0u;
+}
+
+// BaseMaterial3D Ground Deform off the patch (the terrain round it): only the ground's pore water.
+bool rt_material_ground_terrain(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_GROUND)) {
+		return false;
+	}
+	return ((p_mat.subsurface >> 30u) & 1u) != 0u;
+}
+
+// BaseMaterial3D Mud: a vehicle's body mud from the instance uniforms (docs/ideas/mud.md, stage 3b).
+bool rt_material_mud(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MUD)) {
+		return false;
+	}
+	return (p_mat.subsurface >> 31u) != 0u;
+}
+
+// BaseMaterial3D wetness_moving: a moving surface's slipstream and wiper, instance uniform slots 13 and 14.
+bool rt_material_wetness_moving(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MOVING_WET)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 27u) & 1u) != 0u;
+}
+
+// BaseMaterial3D wetness_body: a body's own water (rain on skin, the band waded through), instance uniform slot 15
+// (docs/ideas/wet-skin.md). Shares the moving surfaces' elision bit (no flag bits are left).
+bool rt_material_wetness_body(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MOVING_WET)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 30u) & 1u) != 0u;
+}
+
+// The material cuts itself round the player (BaseMaterial3D camera_cutout, or a shader calling camera_cutout_discard()).
+bool rt_material_camera_cutout(MaterialData p_mat) {
+	return ((p_mat.subsurface_texture >> 28u) & 1u) != 0u;
+}
+
+// BaseMaterial3D ground_mud_clod: a clod in the ground's tint at its instance and the mud scan (GroundClods3D).
+bool rt_material_ground_clod(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_GROUND)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 29u) & 1u) != 0u;
+}
+
+// BaseMaterial3D wetness_standing_water: puddles in the relief; x on, y the relief (mm).
+vec2 rt_material_standing_water(MaterialData p_mat) {
+	return vec2(float((p_mat.hair >> 28u) & 1u), float((p_mat.hair >> 29u) + 1u) * 4.0);
+}
+
+// BaseMaterial3D snow_on_body: the body's own snow from instance uniform slot 12 (SnowBodies).
+bool rt_material_snow_on_body(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SNOW)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 25u) & 1u) != 0u;
+}
+
 // BaseMaterial3D Snow: amount (x), snow_max_slope in degrees (y), on (z), cover from the snow map (w).
 vec4 rt_material_snow(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SNOW)) {
+		return vec4(0.0);
+	}
 	return vec4(float((p_mat.hair_crown_z >> 16u) & 0xFFu) / 255.0, float(p_mat.hair_crown_z >> 24u) / 255.0 * 90.0,
 			float((p_mat.subsurface >> 27u) & 1u), float((p_mat.subsurface >> 28u) & 1u));
 }

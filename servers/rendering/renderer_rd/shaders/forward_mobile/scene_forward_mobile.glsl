@@ -19,6 +19,13 @@
 #else
 #define IN_SHADOW_PASS false
 #endif
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
+// (the terrain virtual texture's pages), as on Forward+.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -139,6 +146,27 @@ layout(location = 9) out float dp_clip;
 
 #endif
 
+// MultiMesh culling per view (docs/ideas/mobile-multimesh-culling.md, multimesh_cull.glsl): a culled draw's
+// instances are the survivors of its view, listed by record with the record's range fade in the top byte. The list
+// offset + 1 rides in the instance data's compressed_aabb_position_pad.w (0: not culled).
+layout(set = 1, binding = 36, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+int vertex_instance_index;
+// The record's visibility range fade (multimesh_cull.glsl, step 4) for the fragment's dither: bit 7 fades in, bits
+// 0-6 the share faded, 0 none.
+layout(location = 10) flat out uint record_fade_interp;
+
+// The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
+void cull_list_resolve() {
+	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
+	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
+	vertex_instance_index = cull_list != 0u ? int(entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+	record_fade_interp = entry >> 24u;
+}
+
 #if defined(MODE_RENDER_MOTION_VECTORS)
 layout(location = 12) out highp vec4 screen_position;
 layout(location = 13) out highp vec4 prev_screen_position;
@@ -246,6 +274,8 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 	}
 #endif
 }
+
+vec3 previous_vertex_unused; // PREVIOUS_VERTEX: no one-call motion vectors in this renderer.
 
 void vertex_shader(in vec3 vertex,
 #ifdef NORMAL_USED
@@ -437,6 +467,14 @@ void vertex_shader(in vec3 vertex,
 
 #ifdef Z_CLIP_SCALE_USED
 	float z_clip_scale = 1.0;
+#endif
+
+// The path tracer's rest variant outputs (RT_REST_VARIANT, RT_REST_TRANSFORM): only its record pass reads them.
+#ifdef RT_REST_VARIANT_USED
+	int rt_rest_variant = -1;
+#endif
+#ifdef RT_REST_TRANSFORM_USED
+	mat4 rt_rest_transform = mat4(1.0);
 #endif
 
 	float roughness_highp = 1.0;
@@ -703,6 +741,7 @@ void vertex_shader(in vec3 vertex,
 }
 
 void main() {
+	cull_list_resolve();
 #if defined(MODE_RENDER_MOTION_VECTORS)
 	vec3 prev_vertex;
 #ifdef NORMAL_USED
@@ -838,6 +877,14 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
+// (the terrain virtual texture's pages), as on Forward+.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -850,8 +897,35 @@ void main() {
 
 /* Include our forward mobile UBOs definitions etc. */
 #include "scene_forward_mobile_inc.glsl"
+#include "../six_way_inc.glsl"
 
 /* Varyings */
+
+#if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
+// When texture streaming is enabled subgroupElect is needed to properly handle texture feedback.
+#extension GL_KHR_shader_subgroup_basic : enable
+
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+// Since material feedback writes to a ssbo buffer, early fragment tests likely get disabled by the
+// driver so unless we want bad performance, we need to force enable it again when we can.
+//
+// To Early-Z, or Not To Early-Z
+//  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
+#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
+#define TEXTURE_STREAMING_MAY_DISCARD
+#endif
+
+#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED)
+#define TEXTURE_STREAMING_NO_DEPTH_WRITE
+#endif
+
+#if !defined(DEPTH_USED) && (!defined(TEXTURE_STREAMING_MAY_DISCARD) || (defined(TEXTURE_STREAMING_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
+layout(early_fragment_tests) in;
+#define EARLY_Z_ON
+#endif // early fragment tests are safe
+
+#endif // TEXTURE_STREAMING
 
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
 // checked for support. Devices with Adreno GPUs don't usually support this capability.
@@ -868,6 +942,10 @@ layout(location = 2) in vec4 color_interp;
 
 #ifdef UV_USED
 layout(location = 3) in vec2 uv_interp;
+#endif
+
+#if defined(TEXTURE_STREAMING) || defined(STREAMING_UV_USED)
+vec2 streaming_uv; // STREAMING_UV: written by the shader even with streaming off, read only with it on
 #endif
 
 #if defined(UV2_USED) || defined(USE_LIGHTMAP)
@@ -979,6 +1057,10 @@ ivec2 multiview_uv(ivec2 uv) {
 layout(location = 14) in vec2 point_coord_interp;
 #endif
 
+// A GPU-culled MultiMesh record's visibility range fade (multimesh_cull.glsl, step 4): bit 7 fades in, bits 0-6 the
+// share faded, 0 none.
+layout(location = 10) flat in uint record_fade_interp;
+
 //defines to keep compatibility with vertex
 
 #ifdef USE_MULTIVIEW
@@ -1011,7 +1093,71 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 /* clang-format on */
 #endif
 
+// sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
+// with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
+// that covers the point; callers that march through a medium jitter their steps instead.
+vec3 sun_visibility(vec3 p_world) {
+	if (scene_data_block.data.directional_light_count == 0u) {
+		return vec3(1.0);
+	}
+	mat4 view = transpose(mat4(scene_data_block.data.view_matrix[0], scene_data_block.data.view_matrix[1], scene_data_block.data.view_matrix[2], vec4(0.0, 0.0, 0.0, 1.0)));
+	vec3 vertex = (view * vec4(p_world, 1.0)).xyz;
+	float shadow = 1.0;
+	if (directional_lights.data[0].shadow_opacity > 0.001) {
+		float depth_z = -vertex.z;
+		vec4 splits = directional_lights.data[0].shadow_split_offsets;
+		vec4 coord = vec4(-1.0);
+		if (depth_z < splits.x) {
+			coord = directional_lights.data[0].shadow_matrix1 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.x, 1.0);
+		} else if (depth_z < splits.y) {
+			coord = directional_lights.data[0].shadow_matrix2 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.y, 1.0);
+		} else if (depth_z < splits.z) {
+			coord = directional_lights.data[0].shadow_matrix3 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.z, 1.0);
+		} else if (depth_z < splits.w) {
+			coord = directional_lights.data[0].shadow_matrix4 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.w, 1.0);
+		}
+		if (coord.w > 0.0) {
+			coord /= coord.w;
+			shadow = textureProj(sampler2DShadow(directional_shadow_atlas, shadow_sampler), vec4(coord.xy, coord.z, 1.0));
+			shadow = mix(shadow, 1.0, smoothstep(directional_lights.data[0].fade_from, directional_lights.data[0].fade_to, vertex.z));
+			shadow = mix(1.0, shadow, directional_lights.data[0].shadow_opacity);
+		}
+	}
+	vec3 projector = vec3(1.0);
+	vec4 rect = directional_lights.data[0].projector_rect;
+	if (rect != vec4(0.0)) {
+		vec2 uv = vec2(dot(vec4(vertex, 1.0), directional_lights.data[0].projector_u), dot(vec4(vertex, 1.0), directional_lights.data[0].projector_v));
+		if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+			vec4 proj = textureLod(sampler2D(decal_atlas_srgb, light_projector_sampler), uv * rect.zw + rect.xy, 0.0);
+			projector = proj.rgb * proj.a;
+		}
+	}
+	return shadow * projector;
+}
+
+// sun_direction() (spatial fragment and light): the first directional light's direction, toward the light, in
+// world space; zero without one. For a surface that shadows itself per pixel and hands the result to SUN_SHADOW.
+vec3 sun_direction() {
+	if (scene_data_block.data.directional_light_count == 0u) {
+		return vec3(0.0);
+	}
+	mat3 inv_view = mat3(transpose(mat4(scene_data_block.data.inv_view_matrix[0], scene_data_block.data.inv_view_matrix[1], scene_data_block.data.inv_view_matrix[2], vec4(0.0, 0.0, 0.0, 1.0))));
+	return normalize(inv_view * directional_lights.data[0].direction);
+}
+
+// relief_sun_direction(): sun_direction() for relief without geometry (parallax); the path tracer's is nonzero.
+vec3 relief_sun_direction() {
+	return sun_direction();
+}
+
 #GLOBALS
+
+// POSITIONAL_SHADOW_OFFSET (spatial fragment output): moves this fragment's omni and spot shadow
+// lookups toward each light by that many metres (as DIRECTIONAL_SHADOW_OFFSET for directional
+// lights), so a surface that shadows itself another way (strand hair's deep opacity maps) can skip
+// its own layers in the shadow map and keep what lies beyond them. Global: the light functions
+// read it. Declared in every pass, as the material's code writes it in every pass.
+float positional_shadow_offset = 0.0;
 
 #define scene_data scene_data_block.data
 
@@ -1052,6 +1198,7 @@ layout(location = 0) out vec4 frag_color;
 #endif
 
 #include "../scene_forward_lights_inc.glsl"
+#include "../smoke_shadow_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_VERTEX_LIGHTING)
 
@@ -1060,6 +1207,28 @@ layout(location = 0) out vec4 frag_color;
 /*
 	Only supporting normal fog here.
 */
+
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_LIGHTMAP)
+#include "../scene_forward_sdfgi_inc.glsl"
+#endif
+
+#if !defined(MODE_RENDER_DEPTH) && !defined(FOG_DISABLED) && !defined(CUSTOM_FOG_USED)
+
+#include "../volumetric_fog_sampling_inc.glsl"
+
+// As Forward+ looks up the froxel volume; returns premultiplied in-scattering and transmittance.
+vec4 volumetric_fog_process(vec2 screen_uv, float z) {
+	vec3 fog_pos = vec3(screen_uv, z * scene_data_block.data.volumetric_fog_inv_length);
+	if (fog_pos.z < 0.0) {
+		return vec4(0.0, 0.0, 0.0, 1.0);
+	} else if (fog_pos.z < 1.0) {
+		fog_pos.z = pow(fog_pos.z, scene_data_block.data.volumetric_fog_detail_spread);
+	}
+
+	return volumetric_fog_sample(volumetric_fog_texture, volumetric_fog_noise, SAMPLER_LINEAR_CLAMP, fog_pos, scene_data_block.data.volumetric_fog_sampling & 0xFFu, uvec2(gl_FragCoord.xy), scene_data_block.data.frame_number);
+}
+
+#endif
 
 hvec4 fog_process(vec3 vertex) {
 	vec3 fog_color = scene_data_block.data.fog_light_color;
@@ -1116,6 +1285,24 @@ hvec4 fog_process(vec3 vertex) {
 
 		float y = (inv_view_matrix * vec4(vertex, 1.0)).y;
 
+		if (scene_data_block.data.fog_height_falloff > 0.0) {
+			// Exponential height fog integrated along the ray (see fog_inc.glsl).
+			float dist = length(vertex);
+			float cam_y = inv_view_matrix[3].y;
+			float s = min(scene_data_block.data.fog_height_start, dist);
+			float y_s = mix(cam_y, y, dist > 0.0 ? s / dist : 0.0);
+			float k = scene_data_block.data.fog_height_falloff;
+			float u = k * abs(y - y_s);
+			float g = u < 1e-3 ? 1.0 - 0.5 * u : (1.0 - exp(-u)) / u;
+			float tau = max(scene_data_block.data.fog_height_density, 0.0) * (dist - s) * exp(min(-k * (min(y_s, y) - scene_data_block.data.fog_height), 60.0)) * g;
+			if (sc_use_depth_fog()) {
+				fog_amount = max(fog_amount, 1.0 - exp(-tau));
+			} else {
+				fog_amount = 1.0 - exp(-(dist * scene_data_block.data.fog_density + tau));
+			}
+			return hvec4(fog_color, fog_amount);
+		}
+
 		float y_dist = y - scene_data_block.data.fog_height;
 
 		float vfog_amount = 1.0 - exp(min(0.0, y_dist * scene_data_block.data.fog_height_density));
@@ -1129,6 +1316,21 @@ hvec4 fog_process(vec3 vertex) {
 #endif //!MODE_RENDER DEPTH
 
 void main() {
+	{
+		// A MultiMesh record crossfading between two forms by its own distance: one form keeps the pixels under the
+		// share, the other the rest, by the same per-pixel threshold, so each pixel shows exactly one form, opaque (UE
+		// and Unity's dithered LOD crossfade; Jimenez 2014, interleaved gradient noise). As on Forward+.
+		// Behind the MultiMesh specialization: a discard any other pipeline keeps would cost tile GPUs their early
+		// depth test (Arm Mali's Forward Pixel Kill, Adreno's LRZ).
+		uint record_fade = sc_multimesh() ? record_fade_interp : 0u;
+		if (record_fade != 0u) {
+			float share = float(record_fade & 0x7Fu) / 127.0;
+			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
+				discard;
+			}
+		}
+	}
 #ifdef UBERSHADER
 	bool front_facing = gl_FrontFacing;
 	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
@@ -1162,6 +1364,11 @@ void main() {
 	float specular_highp = 0.5;
 	vec3 emission_highp = vec3(0.0);
 	float emission_indirect = 1.0; // Written by EMISSION_INDIRECT; no indirect emission here.
+	// BAKE_OUTPUT0..3: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
+	vec4 bake_output0 = vec4(0.0);
+	vec4 bake_output1 = vec4(0.0);
+	vec4 bake_output2 = vec4(0.0);
+	vec4 bake_output3 = vec4(0.0);
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -1175,6 +1382,7 @@ void main() {
 	float rim_tint_highp = 0.0;
 	float clearcoat_highp = 0.0;
 	float clearcoat_roughness_highp = 0.0;
+	vec3 specular_normal = vec3(0.0); // SPECULAR_NORMAL: path tracing only; raster ignores it.
 	float anisotropy_highp = 0.0;
 	vec2 anisotropy_flow_highp = vec2(1.0, 0.0);
 #ifdef PREMUL_ALPHA_USED
@@ -1246,6 +1454,10 @@ void main() {
 	float alpha_hash_scale_highp = 1.0;
 #endif // ALPHA_HASH_USED
 
+#ifdef OPAQUE_PREPASS_THRESHOLD_USED
+	float opaque_prepass_threshold_out = scene_data.opaque_prepass_threshold;
+#endif
+
 #ifdef ALPHA_ANTIALIASING_EDGE_USED
 	float alpha_antialiasing_edge_highp = 0.0;
 	vec2 alpha_texture_coordinate = vec2(0.0, 0.0);
@@ -1263,6 +1475,8 @@ void main() {
 #ifdef LIGHT_VERTEX_USED
 	vec3 light_vertex = vertex;
 #endif //LIGHT_VERTEX_USED
+	float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET
+	float sun_shadow = 1.0; // SUN_SHADOW: multiplies the first directional light's shadow (a surface's own relief)
 
 	mat3 model_normal_matrix;
 	if (bool(instances.data[draw_call.instance_index].flags & INSTANCE_FLAGS_NON_UNIFORM_SCALE)) {
@@ -1392,6 +1606,46 @@ void main() {
 #endif // MODE_RENDER_MATERIAL
 #endif // ALPHA_SCISSOR_USED
 
+#if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
+	if (sc_material_feedback()) {
+		// Instance has materials which require feedback.
+#if !defined(STREAMING_UV_USED)
+		vec2 streaming_uv = uv_interp;
+#endif
+		vec2 uv_dx = dFdx(streaming_uv);
+		vec2 uv_dy = dFdy(streaming_uv);
+
+		if (!gl_HelperInvocation) {
+			// Calculate the mip level needed for the current fragment based on UV derivatives.
+			float px_sq = dot(uv_dx, uv_dx);
+			float py_sq = dot(uv_dy, uv_dy);
+			float min_sq = min(px_sq, py_sq);
+			float max_sq = max(px_sq, py_sq);
+
+			// Anisotropic filtering allows using the mip level of the minor axis (min_sq),
+			// but limited by the max anisotropy (usually 16x).
+			// If the anisotropy ratio exceeds 16, we are forced to use a lower res mip.
+			const float MAX_ANISOTROPY = 16.0;
+			float lod_sq = max(min_sq, max_sq / (MAX_ANISOTROPY * MAX_ANISOTROPY));
+
+			// Bitwise NOT inverts the ordering so that smaller lod_sq (higher quality)
+			// maps to larger uint values, allowing atomicMax with a 0-cleared buffer.
+			uint required_mip = ~floatBitsToUint(lod_sq);
+
+			// Reduce atomic contention using subgroup operations.
+			// Find maximum inverted mip level across all invocations in the subgroup, then only
+			// one invocation performs the atomic write.
+			// Right now this assumes all invocations will have the same instance index.
+			// If that is not true then probably need a subgroupAllEqual check first + fallback.
+			uint subgroup_max_mip = subgroupMax(required_mip);
+			if (subgroupElect()) {
+				const uint material_feedback_index = instances.data[draw_call.instance_index].material_feedback_index;
+				atomicMax(material_feedback.data[material_feedback_index], subgroup_max_mip);
+			}
+		}
+	}
+#endif //TEXTURE_STREAMING
+
 // alpha hash can be used in unison with alpha antialiasing
 #ifdef ALPHA_HASH_USED
 	vec3 object_pos = (inverse(read_model_matrix) * inv_view_matrix * vec4(vertex, 1.0)).xyz;
@@ -1423,7 +1677,12 @@ void main() {
 
 #ifdef MODE_RENDER_DEPTH
 #if defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)
-	if (alpha < half(scene_data.opaque_prepass_threshold)) {
+#ifdef OPAQUE_PREPASS_THRESHOLD_USED
+	float prepass_threshold = scene_data.opaque_prepass_threshold > 0.9 ? opaque_prepass_threshold_out : scene_data.opaque_prepass_threshold;
+#else
+	float prepass_threshold = scene_data.opaque_prepass_threshold;
+#endif
+	if (alpha < half(prepass_threshold)) {
 		discard;
 	}
 #endif // USE_OPAQUE_PREPASS || ALPHA_ANTIALIASING_EDGE_USED
@@ -1487,6 +1746,32 @@ void main() {
 
 	if (!sc_disable_fog() && bool(scene_data.flags & SCENE_DATA_FLAGS_USE_FOG)) {
 		fog = fog_process(vertex);
+	}
+
+	// Not gated by sc_disable_fog(), which only says the environment's fixed fog is off.
+	if (sc_use_volumetric_fog()) {
+#ifdef USE_MULTIVIEW
+		// The combined frustum's UV, as Forward+ reads the volume under multiview.
+		vec4 combined_projected = scene_data.projection_matrix * vec4(vertex, 1.0);
+		vec2 fog_uv = (combined_projected.xy / combined_projected.w) * 0.5 + 0.5;
+#else
+		vec2 fog_uv = screen_uv;
+#endif
+		vec4 volumetric_fog = volumetric_fog_process(fog_uv, -vertex.z);
+		// Forward+'s blend in premultiplied colour and transmittance; no fixed fog is (0, 1).
+		vec4 fixed_fog = vec4(vec3(fog.rgb) * float(fog.a), 1.0 - float(fog.a));
+		vec4 res;
+		if ((scene_data_block.data.volumetric_fog_sampling & 0x100u) != 0u) {
+			// rendering/environment/fog/use_legacy_blending
+			res.a = fixed_fog.a * volumetric_fog.a;
+			res.rgb = mix(volumetric_fog.rgb, fixed_fog.rgb, volumetric_fog.a);
+		} else {
+			res.a = fixed_fog.a * volumetric_fog.a;
+			res.rgb = fixed_fog.rgb * volumetric_fog.a + volumetric_fog.rgb;
+		}
+		// Back to Mobile's colour and opacity, applied as mix(colour, fog.rgb, fog.a).
+		float opacity = 1.0 - res.a;
+		fog = hvec4(hvec3(opacity > 1e-4 ? res.rgb / opacity : vec3(0.0)), half(opacity));
 	}
 
 #endif //!CUSTOM_FOG_USED
@@ -1604,6 +1889,20 @@ void main() {
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 
+#ifdef LIGHT_ANISOTROPY_USED
+	// The anisotropic lobe's frame squared to the normal it lights. The normal map (and decals) bend `normal` after the
+	// mesh's tangent frame is set, and D_GGX_anisotropic()/V_GGX_anisotropic() take T, B and N as orthonormal: a stale
+	// frame turned a tilt along the tangent into one towards the view. Gram-Schmidt, as pbrt-v4's shading frame and the
+	// path tracer's prepareBRDFData() (brdf_inc.glsl) do: the tangent onto the shaded plane, the binormal across it.
+	{
+		hvec3 t_sq = tangent - dot(tangent, normal) * normal;
+		if (dot(t_sq, t_sq) > half(1e-4)) {
+			tangent = normalize(t_sq);
+			binormal = cross(normal, tangent);
+		}
+	}
+#endif
+
 #ifndef AMBIENT_LIGHT_DISABLED
 #ifdef BENT_NORMAL_MAP_USED
 	hvec3 indirect_normal = bent_normal_vector;
@@ -1676,6 +1975,16 @@ void main() {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif // CUSTOM_IRRADIANCE_USED
+#ifdef SIX_WAY_USED
+	six_way_t = normalize(vec3(tangent));
+	six_way_b = normalize(vec3(binormal));
+	six_way_n = normalize(vec3(normal));
+#ifndef USE_LIGHTMAP
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
+		ambient_light = hvec3(six_way_ambient(scene_data.ambient_light_color_energy.rgb, sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix));
+	}
+#endif // !USE_LIGHTMAP
+#endif // SIX_WAY_USED
 #ifdef LIGHT_CLEARCOAT_USED
 	hvec3 cc_specular_light = hvec3(0.0);
 	hvec3 cc_ref_vec = hvec3(0.0);
@@ -1785,9 +2094,78 @@ void main() {
 
 	// No GI nor non low end mode...
 
+#else // !USE_LIGHTMAP
+
+	// SDFGI probes (rendering/global_illumination/sdfgi/mobile/enabled): every surface reads the probes, as Forward+
+	// reads them for dynamic objects (scene_forward_clustered.glsl, sc_use_forward_gi()); Mobile has no screen-space
+	// gather pass. Energy as Forward+'s gather applies it (environment/gi.glsl).
+	if (sc_use_sdfgi()) {
+		// World orientation, still relative to the camera.
+		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
+		vec3 cam_normal = mat3(inv_view_matrix) * vec3(indirect_normal);
+		vec3 cam_reflection = mat3(inv_view_matrix) * reflect(-vec3(view), vec3(indirect_normal));
+
+		cam_pos.y *= sdfgi.y_mult;
+		cam_normal.y *= sdfgi.y_mult;
+		cam_normal = normalize(cam_normal);
+		cam_reflection.y *= sdfgi.y_mult;
+		cam_reflection = normalize(cam_reflection);
+
+		uint cascade = 0xFFFFFFFF;
+		vec3 cascade_pos;
+		for (uint i = 0; i < sdfgi.max_cascades; i++) {
+			cascade_pos = (cam_pos - sdfgi.cascades[i].position) * sdfgi.cascades[i].to_probe;
+			if (any(lessThan(cascade_pos, vec3(0.0))) || any(greaterThanEqual(cascade_pos, sdfgi.cascade_probe_size))) {
+				continue;
+			}
+			cascade = i;
+			break;
+		}
+
+		if (cascade < SDFGI_MAX_CASCADES) {
+			bool use_specular = true;
+			float blend;
+			vec3 diffuse, specular;
+			sdfgi_process(cascade, cascade_pos, cam_pos, cam_normal, cam_reflection, use_specular, float(roughness), diffuse, specular, blend);
+			diffuse *= sdfgi.energy;
+			specular *= sdfgi.energy;
+
+			if (blend > 0.0) {
+				if (cascade == sdfgi.max_cascades - 1) {
+					// Past the last cascade: fade to the environment's ambient and reflection.
+					diffuse = mix(diffuse, vec3(ambient_light), blend);
+					specular = mix(specular, vec3(indirect_specular_light), blend);
+				} else {
+					vec3 diffuse2, specular2;
+					float blend2;
+					cascade_pos = (cam_pos - sdfgi.cascades[cascade + 1].position) * sdfgi.cascades[cascade + 1].to_probe;
+					sdfgi_process(cascade + 1, cascade_pos, cam_pos, cam_normal, cam_reflection, use_specular, float(roughness), diffuse2, specular2, blend2);
+					diffuse = mix(diffuse, diffuse2 * sdfgi.energy, blend);
+					specular = mix(specular, specular2 * sdfgi.energy, blend);
+				}
+			}
+
+			ambient_light = hvec3(diffuse);
+			indirect_specular_light = hvec3(specular);
+		}
+	}
+
 #endif // USE_LIGHTMAP
 
-	// skipping ssao, do we remove ssao totally?
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MOTION_VECTORS)
+	// Screen-space ambient occlusion from the depth prepass, combined as Forward+ does: it darkens ambient light, and
+	// direct light by ssao_light_affect.
+	if (sc_use_ssao()) {
+		vec2 ao_uv = screen_uv * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
+#ifdef USE_MULTIVIEW
+		half ssao = half(texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(ao_uv, ViewIndex)).r);
+#else
+		half ssao = half(texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), ao_uv).r);
+#endif
+		ao = min(ao, ssao);
+		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
+	}
+#endif
 
 	uint reflection_probe_count = sc_reflection_probes(8);
 	if (reflection_probe_count > 0) {
@@ -2009,7 +2387,7 @@ void main() {
 #define BIAS_FUNC(m_var, m_idx) \
 	hvec3 normal_bias = base_normal_bias * half(directional_lights.data[i].shadow_normal_bias[m_idx]); \
 	normal_bias -= light_dir * dot(light_dir, normal_bias); \
-	normal_bias += light_dir * half(directional_lights.data[i].shadow_bias[m_idx]); \
+	normal_bias += light_dir * half(directional_lights.data[i].shadow_bias[m_idx] + directional_shadow_offset); \
 	m_var.xyz += vec3(normal_bias);
 
 					if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
@@ -2106,7 +2484,7 @@ void main() {
 #undef BIAS_FUNC
 				}
 
-				shadows[i] = shadow;
+				shadows[i] = i == 0u ? shadow * half(sun_shadow) : shadow; // SUN_SHADOW
 			}
 
 #ifdef USE_LIGHTMAP
@@ -2160,7 +2538,7 @@ void main() {
 			float size_A = sc_use_light_soft_shadows() ? directional_lights.data[i].size : 0.0;
 
 			light_compute(normal, hvec3(directional_lights.data[i].direction), view, saturateHalf(size_A),
-					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex))),
+					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
 					true, shadow, f0, roughness, metallic, half(directional_lights.data[i].specular), albedo, alpha,
 					screen_uv, hvec3(1.0),
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2310,9 +2688,117 @@ void main() {
 #endif // !MODE_RENDER_DEPTH
 #endif // USE_SHADOW_TO_OPACITY
 
+#ifdef MODE_RENDER_SDF
+
+	{
+		// Ported from Forward+ (scene_forward_clustered.glsl).
+		vec3 sdf_albedo = vec3(albedo);
+		vec3 sdf_emission = vec3(emission);
+		vec3 local_pos = (sdf_region.sdf_to_bounds * vec4(vertex, 1.0)).xyz;
+		ivec3 grid_pos = sdf_region.sdf_offset + ivec3(local_pos * vec3(sdf_region.sdf_size));
+
+		uint albedo16 = 0x1; //solid flag
+		albedo16 |= clamp(uint(sdf_albedo.r * 31.0), 0, 31) << 11;
+		albedo16 |= clamp(uint(sdf_albedo.g * 31.0), 0, 31) << 6;
+		albedo16 |= clamp(uint(sdf_albedo.b * 31.0), 0, 31) << 1;
+
+		imageStore(albedo_volume_grid, grid_pos, uvec4(albedo16));
+
+		uint facing_bits = 0;
+		const vec3 aniso_dir[6] = vec3[](
+				vec3(1, 0, 0),
+				vec3(0, 1, 0),
+				vec3(0, 0, 1),
+				vec3(-1, 0, 0),
+				vec3(0, -1, 0),
+				vec3(0, 0, -1));
+
+		vec3 cam_normal = mat3(inv_view_matrix) * normalize(vec3(normal_interp));
+
+		float closest_dist = -1e20;
+
+		for (uint i = 0; i < 6; i++) {
+			float d = dot(cam_normal, aniso_dir[i]);
+			if (d > closest_dist) {
+				closest_dist = d;
+				facing_bits = (1 << i);
+			}
+		}
+
+#ifdef NO_IMAGE_ATOMICS
+		imageStore(geom_facing_grid, grid_pos, uvec4(imageLoad(geom_facing_grid, grid_pos).r | facing_bits)); //store facing bits
+#else
+		imageAtomicOr(geom_facing_grid, grid_pos, facing_bits); //store facing bits
+#endif
+
+		sdf_emission *= emission_indirect;
+		if (length(sdf_emission) > 0.001) {
+			float lumas[6];
+			vec3 light_total = vec3(0);
+
+			for (int i = 0; i < 6; i++) {
+				float strength = max(0.0, dot(cam_normal, aniso_dir[i]));
+				vec3 light = sdf_emission * strength;
+				light_total += light;
+				lumas[i] = max(light.r, max(light.g, light.b));
+			}
+
+			float luma_total = max(light_total.r, max(light_total.g, light_total.b));
+
+			uint light_aniso = 0;
+
+			for (int i = 0; i < 6; i++) {
+				light_aniso |= min(31, uint((lumas[i] / luma_total) * 31.0)) << (i * 5);
+			}
+
+			//compress to RGBE9995 to save space
+
+			const float pow2to9 = 512.0f;
+			const float B = 15.0f;
+			const float N = 9.0f;
+			const float LN2 = 0.6931471805599453094172321215;
+
+			float cRed = clamp(light_total.r, 0.0, 65408.0);
+			float cGreen = clamp(light_total.g, 0.0, 65408.0);
+			float cBlue = clamp(light_total.b, 0.0, 65408.0);
+
+			float cMax = max(cRed, max(cGreen, cBlue));
+
+			float expp = max(-B - 1.0f, floor(log(cMax) / LN2)) + 1.0f + B;
+
+			float sMax = floor((cMax / pow(2.0f, expp - B - N)) + 0.5f);
+
+			float exps = expp + 1.0f;
+
+			if (0.0 <= sMax && sMax < pow2to9) {
+				exps = expp;
+			}
+
+			float sRed = floor((cRed / pow(2.0f, exps - B - N)) + 0.5f);
+			float sGreen = floor((cGreen / pow(2.0f, exps - B - N)) + 0.5f);
+			float sBlue = floor((cBlue / pow(2.0f, exps - B - N)) + 0.5f);
+			//store as 8985 to have 2 extra neighbor bits
+			uint light_rgbe = ((uint(sRed) & 0x1FFu) >> 1) | ((uint(sGreen) & 0x1FFu) << 8) | (((uint(sBlue) & 0x1FFu) >> 1) << 17) | ((uint(exps) & 0x1Fu) << 25);
+
+			imageStore(emission_grid, grid_pos, uvec4(light_rgbe));
+			imageStore(emission_aniso_grid, grid_pos, uvec4(light_aniso));
+		}
+	}
+
+#endif
+
 #ifdef MODE_RENDER_DEPTH
 
 #ifdef MODE_RENDER_MATERIAL
+
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+		albedo_output_buffer = bake_output0;
+		normal_output_buffer = bake_output1;
+		orm_output_buffer = bake_output2;
+		emission_output_buffer = bake_output3;
+		depth_output_buffer.r = -vertex.z;
+		return;
+	}
 
 	albedo_output_buffer.rgb = albedo;
 	albedo_output_buffer.a = alpha;

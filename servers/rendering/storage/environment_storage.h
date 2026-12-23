@@ -97,6 +97,8 @@ private:
 		float fog_sun_scatter = 0.0;
 		float fog_density = 0.01;
 		float fog_sky_affect = 1.0;
+		float fog_height_falloff = 0.0;
+		float fog_height_start = 0.0;
 		float fog_height = 0.0;
 		float fog_height_density = 0.0; //can be negative to invert effect
 		float fog_aerial_perspective = 0.0;
@@ -118,6 +120,7 @@ private:
 		float volumetric_fog_gi_inject = 1.0;
 		float volumetric_fog_ambient_inject = 0.0;
 		float volumetric_fog_sky_affect = 1.0;
+		bool volumetric_fog_ground_ambient = false;
 		bool volumetric_fog_temporal_reprojection = true;
 		float volumetric_fog_temporal_reprojection_amount = 0.9;
 
@@ -250,6 +253,9 @@ public:
 	float environment_get_fog_sun_scatter(RID p_env) const;
 	float environment_get_fog_density(RID p_env) const;
 	float environment_get_fog_sky_affect(RID p_env) const;
+	void environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start);
+	float environment_get_fog_height_falloff(RID p_env) const;
+	float environment_get_fog_height_start(RID p_env) const;
 	float environment_get_fog_height(RID p_env) const;
 	float environment_get_fog_height_density(RID p_env) const;
 	float environment_get_fog_aerial_perspective(RID p_env) const;
@@ -275,6 +281,8 @@ public:
 	bool environment_get_volumetric_fog_temporal_reprojection(RID p_env) const;
 	float environment_get_volumetric_fog_temporal_reprojection_amount(RID p_env) const;
 	float environment_get_volumetric_fog_ambient_inject(RID p_env) const;
+	void environment_set_volumetric_fog_ground_ambient(RID p_env, bool p_enable);
+	bool environment_get_volumetric_fog_ground_ambient(RID p_env) const;
 
 	// GLOW
 	void environment_set_glow(RID p_env, bool p_enable, Vector<float> p_levels, float p_intensity, float p_strength, float p_mix, float p_bloom_threshold, RSE::EnvironmentGlowBlendMode p_blend_mode, float p_hdr_bleed_threshold, float p_hdr_bleed_scale, float p_hdr_luminance_cap, float p_glow_map_strength, RID p_glow_map);

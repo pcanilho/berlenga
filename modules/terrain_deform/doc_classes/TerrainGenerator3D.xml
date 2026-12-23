@@ -13,10 +13,47 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_climate_ela" qualifiers="const">
+			<return type="float" />
+			<description>
+				Today's equilibrium line altitude from [member climate_recipe], m: the summer (June to August) temperature at which its annual precipitation balances melt, [code]P = 645 + 296 T + 9 T²[/code] (Ohmura, Kasser and Funk 1992), at the height the recipe's summer reaches it. NAN without a recipe.
+			</description>
+		</method>
+		<method name="get_world_cache_stats" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes the cache's least recently used pieces, down to 80% of the cap. [code]code[/code] is the start of the code fingerprint the keys hold ([code]"exe"[/code] when [code]BERLENGA_WORLD_CACHE_KEY=exe[/code] keys on the executable instead). [code]stages[/code] maps each stage to its [code]loaded[/code], [code]missed[/code] and [code]stored[/code] pieces, [code]stored_mb[/code], [code]load_s[/code] (time reading pieces) and [code]compute_s[/code] (time from each miss to its store, the stage computing it).
+			</description>
+		</method>
+		<method name="get_glacial_ela_used" qualifiers="const">
+			<return type="float" />
+			<description>
+				The equilibrium line the ice ages use: [member glacial_ela], or the climate's less [member glacial_ela_depression].
+			</description>
+		</method>
+		<method name="add_hole">
+			<return type="bool" />
+			<param index="0" name="box" type="Transform3D" />
+			<description>
+				Opens the ground inside an oriented box (the unit cube [code][-1, 1][/code] on each axis through [param box]), for a cave mouth's passage: the heights stay, [method is_hole] answers true where the ground lies inside it, and [Landscape3D] leaves those samples out of its mesh and collision. A box equal to one already added is ignored (returns false). Emits [signal holes_changed]. Holes are dropped when the terrain is generated again.
+			</description>
+		</method>
+		<method name="apply_touch_ups">
+			<return type="bool" />
+			<description>
+				Applies the [TerrainBrush3D] nodes under this generator (at any depth, in tree order) to the ground the last [method generate] made, then re-solves the water: the rivers re-route where the brushes moved the ground, a lake the brushes left alone stays as it was, and a closed basin they made or changed (a dug hollow, the valley behind a raised dam) fills to its spill point. Ground a flatten brush covers keeps no erosion detail; the tile erosion fades wherever a brush moved the ground. [method generate] applies the touch-ups itself, and moving or changing a brush calls this and [method write_to_terrain] once it has been still for 0.4 s. Returns [code]false[/code] with no generated ground. Emits [signal changing] and [signal generated].
+			</description>
+		</method>
 		<method name="bake">
 			<return type="int" />
 			<description>
 				[method generate] then [method write_to_terrain]. Returns the number of vertices written.
+			</description>
+		</method>
+		<method name="begin_far_reads" qualifiers="const">
+			<return type="void" />
+			<description>
+				Until [method end_far_reads], reads on the calling thread see the ground without the on-demand droplet tiles' cut (see [member tile_erosion_on_demand_side]): for scripts that read a large world coarsely, which would otherwise erode every tile they cross. Does nothing to worlds whose tiles are eroded in [method generate].
 			</description>
 		</method>
 		<method name="build_river_paths">
@@ -34,16 +71,34 @@
 				Creates the water of the last [method generate] under [param parent] and returns the nodes: a [code]PhysXWaterSurface3D[/code] (by class name, when the PhysX module is in the build) for the sea, at sea level over the generated rectangle with [code]seabed_from_floor[/code], [code]shore_waves[/code], [code]open_sea_beyond[/code] and [code]follow_weather[/code] on and three [code]wave_cascades[/code], and one per lake at its level with [code]surface_mesh[/code] set to the lake's outline and [code]follow_weather[/code] on. Without the PhysX module, plain [MeshInstance3D] sheets. Call it after the ground is written (the water reads its seabed through physics) and before [method build_river_paths], which then sets each river's [code]mouth_target[/code] to the sea or lake it ends in.
 			</description>
 		</method>
+		<method name="carve_oases">
+			<return type="bool" />
+			<description>
+				Carves the oasis hollows again to the pools of [member oasis_springs] (rebuilding them first); [method generate] does it on its own. Call it when the pools change after the ground was made, then write the ground again. Returns [code]true[/code] when any hollow was carved.
+			</description>
+		</method>
+		<method name="clear_holes">
+			<return type="void" />
+			<description>
+				Removes every hole.
+			</description>
+		</method>
 		<method name="clear_result">
 			<return type="void" />
 			<description>
 				Frees the generated grids.
 			</description>
 		</method>
+		<method name="end_far_reads" qualifiers="const">
+			<return type="void" />
+			<description>
+				Ends a [method begin_far_reads].
+			</description>
+		</method>
 		<method name="generate">
 			<return type="bool" />
 			<description>
-				Runs [member steps] steps of uplift and erosion from a flat, slightly rough start. Returns [code]false[/code] if [member size] is empty.
+				Runs [member steps] steps of uplift and erosion from a flat, slightly rough start. Returns [code]false[/code] if [member size] is empty. In the editor, when it takes longer than half a second, a progress dialog shows its stage (the edited scene waits meanwhile).
 			</description>
 		</method>
 		<method name="get_base_height" qualifiers="const">
@@ -51,6 +106,45 @@
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
 				The simulated ground at a world position, without the detail filter. NaN outside the rectangle or before [method generate].
+			</description>
+		</method>
+		<method name="get_base_height_error" qualifiers="const">
+			<return type="String" />
+			<description>
+				Why the last [method generate] could not read [member base_height_map] (empty when it did or when none is set).
+			</description>
+		</method>
+		<method name="get_beach_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The beach at [param global_position] (x and z): 1 on the beach face, fading to 0 over the backshore; 0 inland, at sea and on coasts with no beach. For plant rules: strandline and shingle plants on the backshore.
+			</description>
+		</method>
+		<method name="get_boulders" qualifiers="const">
+			<return type="PackedVector4Array" />
+			<param index="0" name="rect" type="Rect2" />
+			<param index="1" name="density" type="float" default="1.0" />
+			<description>
+			</description>
+		</method>
+		<method name="get_braidplains" qualifiers="const">
+			<return type="Array" />
+			<description>
+			</description>
+		</method>
+		<method name="get_coast_exposure_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Wave exposure of the land near the coast at [param global_position] (x and z), from the fetch: the open water in 32 directions, out to 5 km (or the grid's edge, open ocean), on a log scale. 0 in an enclosed inlet, about 0.5 in a bay a few hundred metres across, 1 on a coast open to the ocean; 0 more than 300 m from the sea and at sea. For plant rules: salt marsh only on sheltered shores.
+			</description>
+		</method>
+		<method name="get_contact_springs" qualifiers="const">
+			<return type="Array" />
+			<param index="0" name="min_discharge" type="float" default="0.0" />
+			<description>
+				Contact springs of [member spring_lines]: where the base of a hard band of [member strata_enabled] crops out on a slope, the water that soaked into the band upslope comes out (a perched aquifer over the soft rock, Dupuit-Forchheimer; Toth 1963). Recharge is [member spring_infiltration] of the water yield where the band's hard rock is at the surface, routed down the band's base; each month's flow comes from a linear store with [member spring_recession] (Maillet). Springs under [param min_discharge] (else [member spring_min_discharge]) m³/s mean are left out. Each is a [Dictionary]: [code]position[/code], [code]direction[/code] (the ground's fall line), [code]band[/code], [code]discharge_months[/code] (12 values), [code]mean[/code], [code]discharge[/code] (for [member discharge_month]), [code]recharge_area[/code] (m²) and [code]id[/code].
 			</description>
 		</method>
 		<method name="get_detail_shader_code" qualifiers="const">
@@ -71,6 +165,14 @@
 				Mean discharge in m³/s of a drainage area [param area] in m² at [member river_runoff].
 			</description>
 		</method>
+		<method name="get_discharge_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<param index="1" name="month" type="int" default="-1" />
+			<description>
+				Discharge in m³/s at the grid node nearest [param global_position] in [param month] (0 January to 11 December; -1 the annual mean). With a [member climate_recipe], each month's runoff accumulated down the rivers (lakes lose their evaporation); without, [method get_discharge] of its drainage area.
+			</description>
+		</method>
 		<method name="get_drainage_area" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
@@ -82,6 +184,26 @@
 			<return type="Image" />
 			<description>
 				Drainage area per grid node, [constant Image.FORMAT_RF], square metres.
+			</description>
+		</method>
+		<method name="get_dune_height" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Metres of wind-blown sand the dunes ([member dunes_enabled]) laid over the ground at [param global_position] (x and z); 0 outside them. [method get_height] includes it.
+			</description>
+		</method>
+		<method name="get_dune_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The world x and z rectangle the dunes' grid covers; empty without dunes.
+			</description>
+		</method>
+		<method name="get_dune_stability" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Marram cover on the dunes at [param global_position] (x and z), 0 bare and mobile to 1 fixed; 0 outside them. For plant rules: bare sand, partly fixed or fixed dunes.
 			</description>
 		</method>
 		<method name="get_geology_at" qualifiers="const">
@@ -109,23 +231,55 @@
 				The geology map as a texture, updated by [method generate]. Also published as the [code]terrain_geology_map[/code] shader global when [member publish_shader_globals] is on.
 			</description>
 		</method>
+		<method name="get_glacier_depth" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+			</description>
+		</method>
 		<method name="get_grid_size" qualifiers="const">
 			<return type="Vector2i" />
 			<description>
 				Grid nodes along X and Z of the last [method generate].
 			</description>
 		</method>
+		<method name="get_gully_at" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="global_position" type="Vector3" />
+			<param index="1" name="normal_y" type="float" />
+			<description>
+				Rills and gullies at a world position, as the shaders' [code]terrain_gully()[/code] gives them: x the channel floor share 0..1 (the slope-area index A S^2, Montgomery and Dietrich 1988, on the droplets' flow, where the flow is concentrated), y the deposit depth in metres. [param normal_y] is the ground normal's y. Zero when [member tile_erosion_enabled] is off.
+			</description>
+		</method>
 		<method name="get_height" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
-				Generated ground height at a world position: the simulation (bicubic between grid nodes, including [member height_offset]) plus the detail filter. This is exactly what [method write_to_terrain] writes at a vertex. NaN outside the rectangle or before [method generate].
+				Generated ground height at a world position: the simulation (bicubic between grid nodes, including [member height_offset]) plus the detail filter. This is exactly what [method write_to_terrain] writes at a vertex. NaN outside the rectangle, and NaN with an error (once until a result exists) before [method generate] has run: check [method has_result] or wait for [signal generated] before reading heights, for example in [method Node._ready], which runs before [member generate_on_ready]'s run.
 			</description>
 		</method>
 		<method name="get_height_image" qualifiers="const">
 			<return type="Image" />
 			<description>
 				Generated heights per grid node, [constant Image.FORMAT_RF], metres.
+			</description>
+		</method>
+		<method name="get_hole_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many holes there are.
+			</description>
+		</method>
+		<method name="get_holes" qualifiers="const">
+			<return type="Transform3D[]" />
+			<description>
+				The hole boxes, as given to [method add_hole].
+			</description>
+		</method>
+		<method name="get_inflow_cells" qualifiers="const">
+			<return type="Array" />
+			<description>
+				Where land beyond the map drains in ([member inflows]): a [Dictionary] per node with [code]position[/code] (on the ground) and [code]area[/code] (m²).
 			</description>
 		</method>
 		<method name="get_lake_result_count" qualifiers="const">
@@ -140,10 +294,51 @@
 				The lakes of the last [method generate], one [Dictionary] each: [code]level[/code], [code]bed[/code] and [code]depth[/code] (m), [code]area[/code] and [code]catchment[/code] (m²), [code]endorheic[/code] (no outflow: evaporation takes all its water), [code]center[/code] (the point on the water farthest from its shore), [code]rect[/code] (world XZ), [code]dam[/code] (the dam's spillway, on the ground) and [code]outlet[/code] (where the water leaves; absent when it has none).
 			</description>
 		</method>
+		<method name="get_last_braid_count" qualifiers="const">
+			<return type="int" />
+			<description>
+			</description>
+		</method>
 		<method name="get_last_change" qualifiers="const">
 			<return type="float" />
 			<description>
 				Largest height change in the last step, in metres. Small against [member uplift] times [member time_step] means the landscape is close to equilibrium.
+			</description>
+		</method>
+		<method name="get_last_spikes_capped" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many nodes of soft ground the last run lowered because they stood over three or four of their side neighbours (a knob one cell wide, at most two long) by more than a hill one cell wide can at [member critical_slope] (half a cell's rise): features narrower than two cells, which the ground's reconstruction would draw as steep cones. Longer crests (walls, a lake's rim), knobs beside a channel ([member strata_channel_area]) and hard rock are left as they stand.
+			</description>
+		</method>
+		<method name="get_last_coarse_levels" qualifiers="const">
+			<return type="int" />
+			<description>
+				Coarser grids the last [method generate] ran on (0: one level).
+			</description>
+		</method>
+		<method name="get_last_deposition_passes" qualifiers="const">
+			<return type="int" />
+			<description>
+				Deposition passes the last [method generate] ran, over all steps and levels (0 with [member deposition] 0). Each step solves the deposition exactly in two sweeps, then runs passes until no node moves 5 cm; one or two a step is usual.
+			</description>
+		</method>
+		<method name="get_last_dune_max" qualifiers="const">
+			<return type="float" />
+			<description>
+				The deepest sand (m) the last dune run left; 0 without [member dunes_enabled].
+			</description>
+		</method>
+		<method name="get_last_dune_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Milliseconds the last dune run took.
+			</description>
+		</method>
+		<method name="get_last_dune_volume" qualifiers="const">
+			<return type="float" />
+			<description>
+				Cubic metres of sand the last dune run left on the land.
 			</description>
 		</method>
 		<method name="get_last_generate_msec" qualifiers="const">
@@ -152,16 +347,140 @@
 				Time the last [method generate] took, in milliseconds.
 			</description>
 		</method>
+		<method name="get_last_glacial_eroded" qualifiers="const">
+			<return type="float" />
+			<description>
+			</description>
+		</method>
+		<method name="get_last_glacial_ice_area" qualifiers="const">
+			<return type="float" />
+			<description>
+			</description>
+		</method>
+		<method name="get_last_glacial_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+			</description>
+		</method>
+		<method name="get_last_glacial_residual" qualifiers="const">
+			<return type="float" />
+			<description>
+				The steady-state imbalance (m of ice a year) the last glaciation's last ice solve left: the largest over all but the worst 0.2% of the ice nodes.
+			</description>
+		</method>
+		<method name="get_last_glacial_steps" qualifiers="const">
+			<return type="int" />
+			<description>
+				Multigrid cycles and sweeps the last glaciation's converged ice solves took in all ([member glacial_converged]); 0 without it.
+			</description>
+		</method>
+		<method name="get_last_meander_count" qualifiers="const">
+			<return type="int" />
+			<description>
+			</description>
+		</method>
+		<method name="get_last_moraine_volume" qualifiers="const">
+			<return type="float" />
+			<description>
+			</description>
+		</method>
+		<method name="get_last_oxbow_count" qualifiers="const">
+			<return type="int" />
+			<description>
+			</description>
+		</method>
+		<method name="get_last_preview_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Milliseconds the last [method preview] took, the write included.
+			</description>
+		</method>
+		<method name="get_last_runoff_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Time the last [method generate] spent on the climate and the water balance, in milliseconds (0 without a [member climate_recipe]).
+			</description>
+		</method>
+		<method name="get_last_sand_sea_max" qualifiers="const">
+			<return type="float" />
+			<description>
+				The deepest sand (m) the last sand sea run left; 0 without a [member sand_sea_rect].
+			</description>
+		</method>
+		<method name="get_last_sand_sea_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Milliseconds the last sand sea run took.
+			</description>
+		</method>
+		<method name="get_last_scree_volume" qualifiers="const">
+			<return type="float" />
+			<description>
+			</description>
+		</method>
+		<method name="get_last_sky_light_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Milliseconds the last [method update_sky_light] took.
+			</description>
+		</method>
+		<method name="get_last_sky_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Milliseconds the last sky occlusion bake took (see [member sky_occlusion]).
+			</description>
+		</method>
+		<method name="get_last_slots_filled" qualifiers="const">
+			<return type="int" />
+			<description>
+			</description>
+		</method>
 		<method name="get_last_steps" qualifiers="const">
 			<return type="int" />
 			<description>
-				Steps the last [method generate] ran.
+				Steps the last [method generate] ran, over all levels.
+			</description>
+		</method>
+		<method name="get_last_sun_horizon_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Time the last rebuild of the far sun shadows' horizon map took, in milliseconds.
 			</description>
 		</method>
 		<method name="get_last_tile_erosion_msec" qualifiers="const">
 			<return type="float" />
 			<description>
 				Time the last tile erosion took, in milliseconds (part of [method get_last_generate_msec]).
+			</description>
+		</method>
+		<method name="get_last_touch_up_cells" qualifiers="const">
+			<return type="int" />
+			<description>
+				Grid cells the last touch-ups moved by more than a centimetre.
+			</description>
+		</method>
+		<method name="get_last_touch_up_lakes" qualifiers="const">
+			<return type="int" />
+			<description>
+				Lakes the last touch-ups made (in basins they dug or dammed, or where they changed a generated lake).
+			</description>
+		</method>
+		<method name="get_last_touch_up_msec" qualifiers="const">
+			<return type="float" />
+			<description>
+				Time the last touch-ups took, in milliseconds.
+			</description>
+		</method>
+		<method name="get_last_touch_up_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The area (world XZ) the last touch-ups changed: the brushes' areas, grown to the cells where the rivers or lakes moved. Empty when they redid the whole world.
+			</description>
+		</method>
+		<method name="get_last_touch_up_stages" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Time each stage of the last touch-ups took, in milliseconds, by name.
 			</description>
 		</method>
 		<method name="get_last_water_msec" qualifiers="const">
@@ -176,11 +495,69 @@
 				Time the last [method write_to_terrain] took, in milliseconds.
 			</description>
 		</method>
+		<method name="get_ledge_lips" qualifiers="const">
+			<return type="Dictionary[]" />
+			<param index="0" name="rect" type="Rect2" />
+			<param index="1" name="step" type="float" />
+			<description>
+				Points along the lips of the cliff ledges ([member cliff_ledge_spacing]) inside [param rect] (world XZ), about [param step] metres apart: the outer edges of the benches, where a hard bed caps the riser below. Each is a [Dictionary] with [code]position[/code] (on the heightfield, m), [code]out[/code] (horizontal unit vector out of the face), [code]face_normal[/code] (the riser's normal under the lip), [code]bed_thickness[/code] (m, the riser's height), [code]cap_thickness[/code] (m), [code]overhang[/code] (m, how far a cap may stand out: a cantilever limit times hardness), [code]hardness[/code] and [code]weight[/code] (0..1). Empty with no ledges. Safe from worker threads, as [method get_height].
+			</description>
+		</method>
+		<method name="get_material_geology_at" qualifiers="const">
+			<return type="Color" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				[method get_geology_image]'s channels at a point: soil depth (negative on beach and dune sand), rock exposure, talus (negative for moraine till), log10 drainage area. NaN in r outside the result.
+			</description>
+		</method>
+		<method name="get_mean_runoff" qualifiers="const">
+			<return type="float" />
+			<description>
+				Mean runoff over the land of the last [method generate] with a [member climate_recipe], in mm a year. Lakes balance their inflow and evaporation with it.
+			</description>
+		</method>
+		<method name="get_nebkha_height" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Sand (m) the nebkha mounds add at [param global_position] (x and z), on top of [method get_sand_sea_height]; 0 off the mounds. [method get_height] includes it.
+			</description>
+		</method>
+		<method name="get_nebkhas" qualifiers="const">
+			<return type="PackedVector4Array" />
+			<param index="0" name="rect" type="Rect2" />
+			<description>
+				The nebkhas of the last [method generate] whose plant stands inside [param rect]: (x, ground y at the mound's top, z, mound height in m). Each mound is sand trapped by one shrub, so a vegetation system places a shrub (taller and wider for higher mounds) at each. Their tails point downwind along [member sand_sea_wind_angle]. Deterministic for the seed.
+			</description>
+		</method>
+		<method name="get_nest_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many nests (generators whose [member nest_parent] is this one) this world's ground reads now.
+			</description>
+		</method>
+		<method name="get_relief_scale" qualifiers="const">
+			<return type="float" />
+			<description>
+				The factor the last [method generate] scaled the eroded relief by to reach [member max_height] (1 without it). A nest uses its parent's.
+			</description>
+		</method>
+		<method name="get_river_sites" qualifiers="const">
+			<return type="Array" />
+			<param index="0" name="min_area" type="float" default="100000.0" />
+			<param index="1" name="min_discharge" type="float" default="0.0" />
+			<param index="2" name="run" type="float" default="200.0" />
+			<description>
+				Places along the rivers of [method get_rivers] ([param min_area]) for lakes and falls: every river point carrying at least [param min_discharge] m³/s in [member river_month], with how far the river drops over the next [param run] metres. Each is a [Dictionary]: [code]position[/code] (on the ground), [code]discharge[/code], [code]area[/code] (drainage, m²), [code]drop[/code] (m over the run), [code]run[/code] (m actually measured, shorter near a mouth), [code]river[/code] and [code]index[/code] (as in [method get_rivers]). For a lake that feeds a visible fall, pick a point with enough discharge and a large drop below it, and put a lake marker (with [code]rock_lip[/code] metadata) there.
+			</description>
+		</method>
 		<method name="get_rivers" qualifiers="const">
 			<return type="Array" />
 			<param index="0" name="min_area" type="float" />
+			<param index="1" name="karst" type="bool" default="true" />
 			<description>
-				Rivers draining at least [param min_area] m², trunk rivers first. Channels follow the receivers of the erosion run (D8 area, so it grows downstream); each river runs upstream from an outlet or junction along the donor with the largest area (Hack's main stem), and the other donors start tributaries. Each river is a [Dictionary]: [code]points[/code] ([PackedVector3Array], world, head to mouth, on the ground, smoothed), [code]widths[/code] (m, from the discharge: [code]width = river_width_coefficient * discharge^0.5[/code], Leopold and Maddock 1953), [code]areas[/code], [code]discharge[/code] (m³/s at the mouth), [code]own_discharge[/code] (that minus its tributaries'), [code]joins[/code] (index of the river it joins, -1 at an outlet), [code]ends_in[/code] ([code]"sea"[/code], [code]"lake"[/code], [code]"river"[/code] or [code]"edge"[/code]), [code]lake[/code] (the lake it ends in, else -1) and [code]from_lake[/code] (the lake whose outflow it is, else -1). A tributary's last point is the junction on the river it joins. Rivers end at the first cell of the sea or a lake, on the water; a lake's outflow starts at its outlet and carries its whole catchment.
+				Rivers draining at least [param min_area] m², trunk rivers first. Channels follow the receivers of the erosion run (D8 area, so it grows downstream); each river runs upstream from an outlet or junction along the donor with the largest area (Hack's main stem), and the other donors start tributaries. Each river is a [Dictionary]: [code]points[/code] ([PackedVector3Array], world, head to mouth, smoothed; on the water surface: rivers from [member water_river_min_area] up run in channels cut for them, the surface never rising downstream, the others on the ground), [code]widths[/code] (m, from the discharge: [code]width = river_width_coefficient * discharge^0.5[/code], Leopold and Maddock 1953), [code]areas[/code], [code]discharge[/code] (m³/s at the mouth, in [member river_month]), [code]monthly_discharge[/code] ([PackedFloat32Array], the twelve months at the mouth), [code]own_discharge[/code] (that minus its tributaries'), [code]joins[/code] (index of the river it joins, -1 at an outlet), [code]ends_in[/code] ([code]"sea"[/code], [code]"lake"[/code], [code]"river"[/code] or [code]"edge"[/code]), [code]lake[/code] (the lake it ends in, else -1) and [code]from_lake[/code] (the lake whose outflow it is, else -1). A tributary's last point is the junction on the river it joins. Rivers end at the first cell of the sea or a lake, on the water; a lake's outflow starts at its outlet and carries its whole catchment.
+				With [param karst] (the default) and a [WorldCaves] producer, rivers sink at its swallets and rise at its resurgences: below a swallet each month carries its flow less what the swallet takes (up to its capacity), below a resurgence that much more (its swallets' water, lagged, plus its base flow). Reaches left dry are cut out, so a river may end with [code]ends_in[/code] [code]"swallet"[/code] ([code]swallet[/code] the id, [code]sink_taken[/code] m³/s) or [code]"dry"[/code], and a river rising at a spring has [code]resurgence[/code] (the id) and [code]spring_flow[/code] (m³/s). Heights and channels do not change. [code]karst[/code] false: the rivers as the ground drains, which a cave producer fits its swallets to; other river indices (waterfalls, river sites) refer to that list.
 			</description>
 		</method>
 		<method name="get_rock_exposure" qualifiers="const">
@@ -188,6 +565,55 @@
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
 				How bare the rock is at a world position, 0 (covered) to 1 (bare): where the loose cover (soil, basin fill, alluvium) is thinner than about 0.3 m, less any talus. 0 before [method generate].
+			</description>
+		</method>
+		<method name="get_rock_hardness" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The rock at the surface with [member strata_enabled]: 1 in a hard band, 0 in soft rock, the contacts blended over about 2 m. 0 with the strata off or before [method generate].
+			</description>
+		</method>
+		<method name="get_runoff_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<param index="1" name="month" type="int" default="-1" />
+			<description>
+				Water leaving the ground at a position for the rivers, in mm: in [param month] (0 January to 11 December), or a year with -1. A monthly water balance (McCabe and Markstrom 2007) of the [member climate_recipe]'s climate: rain and snow split by temperature, the snowpack melting by degree days and sunshine (Hock 1999), a soil water store losing Thornthwaite evapotranspiration (Thornthwaite and Mather 1957), a share of the rain running off at once and the rest of the surplus through a groundwater store. Without a recipe, [member river_runoff].
+			</description>
+		</method>
+		<method name="get_sand_depth_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Loose sand depth (m) at [param global_position] (x and z) on the dune belts and sand seas: the dunes' and the sea's sand over the ground they were grown on, 0 on bare interdune floors; -1 off the dune fields. The materials use [method get_sand_interdune_at], which is derived from it.
+			</description>
+		</method>
+		<method name="get_sand_interdune_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				How much a point on the dune fields is interdune floor, 0..1: its sand depth against the deepest sand within about 50 m (under a fifth of it is floor, over two fifths dune), or a thin sand sheet under a few metres; -1 off the dune fields. The floors between dunes carry a coarse deflation lag (Lancaster 1995), drawn by the materials' dune tone and granule ripples. Published to shaders as [code]terrain_sand_interdune_map[/code] (see [method get_sand_shader_code]).
+			</description>
+		</method>
+		<method name="get_sand_sea_height" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Sand (m) the sand sea added to the ground at [param global_position] (x and z); 0 outside [member sand_sea_rect].
+			</description>
+		</method>
+		<method name="get_sand_shader_code" qualifiers="static">
+			<return type="String" />
+			<description>
+				Shader code declaring the [code]terrain_sand_interdune_map[/code], [code]terrain_sand_interdune_rect[/code] and [code]terrain_sand_wind[/code] shader globals and a function [code]float terrain_sand_interdune(vec3 world_pos)[/code] returning what [method get_sand_interdune_at] returns (-1 with no generator).
+			</description>
+		</method>
+		<method name="get_scree_sorting" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				How far down its talus apron a world position lies, 0..1: 0 at the apex under the wall, 1 at the toe (the distance down the receivers from the apron's top over the whole run through that point). Big blocks run furthest, so a stone placer grades its sizes by it (fall sorting, Kirkby and Statham 1975). 0 off the scree ([method get_talus] under 0.3).
 			</description>
 		</method>
 		<method name="get_sediment_depth" qualifiers="const">
@@ -203,11 +629,95 @@
 				Sediment thickness per grid node, [constant Image.FORMAT_RF], metres.
 			</description>
 		</method>
+		<method name="get_sky_grid_cell" qualifiers="const">
+			<return type="float" />
+			<description>
+				Spacing in metres of the whole-world sky grid as baked: [member sky_cell], or [member sky_far_cell] on a large world.
+			</description>
+		</method>
+		<method name="get_sky_image" qualifiers="const">
+			<return type="Image" />
+			<param index="0" name="layer" type="int" default="0" />
+			<description>
+				One layer of the ground's seen sky, [member sky_cell] apart from the result's corner: RGBA half of the nine spherical harmonics (luminance, over the whole sky's first) of the sky each node sees past its horizons, harmonics 0 to 3 in [param layer] 0, 4 to 7 in 1, 8 in 2. Published to shaders as the [code]terrain_sky_map[/code] array, with [code]terrain_sky_rect[/code] and the whole sky's harmonics in [code]terrain_sky_full[/code], [code]terrain_sky_full2[/code] and [code]terrain_sky_full3[/code]. Empty without [member sky_occlusion].
+			</description>
+		</method>
+		<method name="get_sky_visibility" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The sky view factor at [param global_position], 0 to 1 (1 without [member sky_occlusion]).
+			</description>
+		</method>
+		<method name="get_sky_window_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The fine sky window drawn now (world x and z), or an empty rect without one.
+			</description>
+		</method>
+		<method name="get_snow_water_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<param index="1" name="month" type="int" />
+			<description>
+				Snow water equivalent (mm) lying at a position at the end of [param month] (0 January to 11 December), from the water balance of [method get_runoff_at]. 0 without a [member climate_recipe]. Cells that never melt out keep gaining (a glacier's accumulation; its flow is not modelled).
+			</description>
+		</method>
 		<method name="get_soil_depth" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
 				Depth of loose cover at a world position, in metres: soil from the exponential soil production function (Heimsath et al. 1997) where production [member soil_production] meets the local erosion rate (channel incision plus hillslope creep), stripped on slopes near [member critical_slope]; plus basin fill; plus alluvium on channels gentle for their drainage area (channel steepness index well below that of the fastest-uplifting ground, Wobus et al. 2006).
+			</description>
+		</method>
+		<method name="get_solifluction_at" qualifiers="const">
+			<return type="Vector3" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The solifluction lobes at [param global_position] (x and z): x the thickness they add to the ground (m; [method get_height] includes it), y the front (0..1: the riser with its crest and toe, where the stones gather), z the tread behind it (0..1). Zero off the lobes.
+			</description>
+		</method>
+		<method name="get_solifluction_lobe_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many solifluction lobes the last [method generate] laid (see [member solifluction_lobes]).
+			</description>
+		</method>
+		<method name="get_spray_blocks" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many 64 x 64-cell blocks of the spray map hold cells: only blocks a fall's spray can reach do, the rest read 0 (a sparse grid, as VDB's background value).
+			</description>
+		</method>
+		<method name="get_spray_image" qualifiers="const">
+			<return type="Image" />
+			<description>
+				The whole spray map ([member spray_cell] cells over the generated ground) as an L8 image. On a large world this is big (the shader global holds only the window, see [member spray_window]).
+			</description>
+		</method>
+		<method name="get_spray_potential" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The static spray potential of the falls at [param global_position] (x and z), 0..1: how much spray from the waterfalls can reach the ground there, from each fall's power and distance. Read from the sparse map anywhere on the ground.
+			</description>
+		</method>
+		<method name="get_spray_window_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The ground the spray texture ([code]terrain_spray_potential[/code], rect in [code]terrain_spray_rect[/code]) covers, world XZ from the first cell centre to the last: the whole map, or on a large world the window round the camera. Empty before the spray map is made.
+			</description>
+		</method>
+		<method name="get_springs" qualifiers="const">
+			<return type="PackedVector4Array" />
+			<description>
+				The oasis springs of the last [method generate] (see [member oasis_count]): x, the still water's level y, z, and 0 for the discharge (the pools' default). Set this generator as an [OasisSprings3D]'s [code]spring_source[/code] and that node as [member oasis_springs].
+			</description>
+		</method>
+		<method name="get_sun_horizon_image" qualifiers="const">
+			<return type="Image" />
+			<description>
+				The far sun shadows' horizon map (FORMAT_RF: the tangent of each point's horizon toward the sun, -1 off the ground), null before the first [method update_sun_horizon].
 			</description>
 		</method>
 		<method name="get_talus" qualifiers="const">
@@ -257,10 +767,31 @@
 				Height of the water surface (the sea's or a lake's) over a point; NaN on dry ground or outside.
 			</description>
 		</method>
+		<method name="get_water_table_depth_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				How far the summer water table lies under the ground at [param global_position] (x and z), in metres; below 0, water stands over it. NaN off the dune belt or with [member dune_slacks] off. Dune slacks are where it is small (0.1 to 0.6 m): for slack plants and damp sand.
+			</description>
+		</method>
+		<method name="get_waterfalls" qualifiers="const">
+			<return type="Array" />
+			<param index="0" name="min_area" type="float" default="100000.0" />
+			<param index="1" name="min_height" type="float" default="5.0" />
+			<description>
+				Waterfalls along the rivers of [method get_rivers] ([param min_area]): runs of the channel steeper than 45 degrees in the eroded ground that drop at least [param min_height] m. Soft rock never stands steeper than [member critical_slope], so they form where rivers cut the hard bands of [member strata_enabled]. Each is a [Dictionary]: [code]top[/code] and [code]bottom[/code] (the lip and the foot, on the ground), [code]height[/code], [code]width[/code] and [code]discharge[/code] (of the river at the lip), [code]river[/code] (index in [method get_rivers]), [code]index[/code] (the lip's point in that river) and [code]hardness[/code] (of the rock at the lip; a lip that has just broken off stands on soft rock for a while), [code]face_run[/code] (m the face recedes over the drop: 3 where [member fall_lips] keeps it vertical), [code]jet_throw[/code] (m a free jet from the brink travels out over the drop, at critical flow) and [code]free_fall[/code] (the jet clears the face: a plunge rather than a cascade). With [member spring_lines], falls that start on a face are added: from contact springs ([method get_contact_springs]) and karst resurgences of [WorldCaves], walked down the fall line to the foot. These carry [code]source[/code] ([code]"spring"[/code] for a contact spring, or [code]"karst"[/code]), [code]spring[/code], [code]discharge_months[/code], and [code]band[/code] or [code]resurgence[/code]; [code]river[/code] is -1.
+			</description>
+		</method>
 		<method name="get_world_rect" qualifiers="const">
 			<return type="Rect2" />
 			<description>
 				The world X and Z rectangle the generator covers ([code]position.y[/code] is Z).
+			</description>
+		</method>
+		<method name="guide_changed">
+			<return type="void" />
+			<description>
+				Called by a [TerrainGuide3D] under this generator when it moves or changes: with [member guide_preview], runs [method preview] once the guide has been still for 0.4 s.
 			</description>
 		</method>
 		<method name="has_result" qualifiers="const">
@@ -269,10 +800,53 @@
 				Whether [method generate] has run since the node was created or [method clear_result].
 			</description>
 		</method>
+		<method name="has_runoff" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the last [method generate] had a [member climate_recipe], so rivers carry rain and snowmelt by month.
+			</description>
+		</method>
 		<method name="has_sea_result" qualifiers="const">
 			<return type="bool" />
 			<description>
 				Whether the last [method generate] made any sea.
+			</description>
+		</method>
+		<method name="is_hole" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Whether the ground at [param global_position]'s x and z lies inside a hole.
+			</description>
+		</method>
+		<method name="is_nested" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] when this generator's last [method generate] ran as a nest in [member nest_parent] and that parent reads it (until the parent is generated again).
+			</description>
+		</method>
+		<method name="is_sky_window_used" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the world is large enough that sky occlusion uses a whole-world grid at [member sky_far_cell] and a fine window round the camera.
+			</description>
+		</method>
+		<method name="is_tile_erosion_lazy" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the last [method generate] left the droplet tiles to be eroded on demand (see [member tile_erosion_on_demand_side]).
+			</description>
+		</method>
+		<method name="is_touching_up" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether touch-ups are running: [code]true[/code] between [signal changing] and [signal generated] emitted by [method apply_touch_ups], when the ground changes only where [method get_last_touch_up_rect] says.
+			</description>
+		</method>
+		<method name="preview">
+			<return type="int" />
+			<description>
+				Runs [method generate] and [method write_to_terrain] at [member guide_preview_scale] times [member cell_size], then restores the cell size. Returns the vertices written.
 			</description>
 		</method>
 		<method name="sample_heights" qualifiers="const">
@@ -282,6 +856,50 @@
 			<param index="2" name="size" type="Vector2i" />
 			<description>
 				The final ground (as [method get_height]) on a regular grid of [param size] points starting at world [param origin] (x, z), [param spacing] metres apart, as an [constant Image.FORMAT_RF] image. Rows are computed in parallel. Points outside the rectangle are NaN.
+			</description>
+		</method>
+		<method name="touch_up_changed">
+			<return type="void" />
+			<param index="0" name="area" type="Rect2" default="Rect2(0, 0, 0, 0)" />
+			<description>
+				Called by a [TerrainBrush3D] under this generator when it moves or changes: runs [method apply_touch_ups] and [method write_to_terrain] once the brush has been still for 0.4 s. [param area] is the ground the change can reach (world XZ, before and after a move); the calls until the touch-ups run add up. With it the touch-ups redo only that area where the water stays as it was (the spray of falls reaching it, the drawn ground's chunks and maps), and [Landscape3D] and the stones redo only that area too. Empty: the whole world.
+			</description>
+		</method>
+		<method name="update_sky_focus">
+			<return type="bool" />
+			<param index="0" name="focus" type="Vector3" />
+			<param index="1" name="wait" type="bool" default="false" />
+			<description>
+				Centres the fine sky window on [param focus] (world); the active camera's position is used each frame otherwise. With [param wait], returns once the window there is built. Returns [code]false[/code] when the world is small enough for one grid ([method is_sky_window_used]).
+			</description>
+		</method>
+		<method name="update_sky_light">
+			<return type="bool" />
+			<param index="0" name="panorama" type="Image" />
+			<description>
+				Weighs each node's seen sky by the light of [param panorama], a radiance panorama as [method RenderingServer.sky_bake_panorama] returns it, and updates the sky texture. [member sky_light_source] does this by itself. Returns [code]false[/code] without a sky occlusion bake.
+			</description>
+		</method>
+		<method name="update_spray_focus">
+			<return type="bool" />
+			<param index="0" name="focus" type="Vector3" />
+			<description>
+				Moves the spray window to [param focus] when it has left the middle half of it (the generator does this for the viewport's camera on its own). Returns [code]true[/code] when the texture covers [param focus].
+			</description>
+		</method>
+		<method name="update_sun_focus">
+			<return type="bool" />
+			<param index="0" name="focus" type="Vector3" />
+			<param index="1" name="wait" type="bool" default="false" />
+			<description>
+				Moves the far sun shadows' fine window (see [member sun_shadow_window]) round [param focus] when the window has fallen a quarter behind or the sun's azimuth changed; with [param wait], builds it before returning. Returns [code]true[/code] when a window round [param focus] is shown. The generator follows the viewport's camera by itself.
+			</description>
+		</method>
+		<method name="update_sun_horizon">
+			<return type="bool" />
+			<param index="0" name="to_sun" type="Vector3" />
+			<description>
+				Rebuilds the far sun shadows' horizon map for the sun in direction [param to_sun] (world, toward the light): each point's horizon toward the sun as a tangent, on the sky grid ([member sky_cell]) turned to the sun's azimuth, by a convex-hull sweep along each line (Timonen and Westerholm 2010). Skipped, returning [code]false[/code], while the azimuth stays within a quarter degree of the last built; the map does not depend on the sun's elevation. Called on its own a few times a second while [member sun_shadows] is on; needs [member sky_occlusion].
 			</description>
 		</method>
 		<method name="write_to_terrain">
@@ -298,14 +916,38 @@
 		<member name="base_uplift" type="float" setter="set_base_uplift" getter="get_base_uplift" default="0.1">
 			Uplift strength everywhere, 0 to 1, under the map and ranges. Low values give foothills between ranges.
 		</member>
+		<member name="base_height_map" type="String" setter="set_base_height_map" getter="get_base_height_map" default="&quot;&quot;">
+			A heightmap from an outside terrain tool (Gaea, World Machine, Houdini) used as the relief instead of the uplift and erosion run: a 16-bit PNG (read at full precision; an 8-bit one gives 256 levels, terraces on every slope), an EXR, or a square raw file, .r16 or .raw (unsigned 16-bit little-endian) or .r32 (32-bit float). Its corner pixels sit on the rectangle's corners, image rows along +Z. Everything after the run reads it as it would eroded ground: the drainage (on a Priority-Flood filled copy, so its hollows are kept), rivers and [method build_river_paths], geology and soil, scree (as cover only: the map holds its talus cones), meanders, tile erosion, detail and the data maps. The map already holds its relief down to two of its pixels (or two grid cells, the coarser): the erosion detail adds only its octaves finer than that, and the tile erosion only its cut finer than that, held to the map's own amplitude in the octave above. Uplift, the stream power steps, the ice ages and [member max_height] are skipped. A map that does not load leaves the last result; see [method get_base_height_error].
+		</member>
+		<member name="base_height_range" type="Vector2" setter="set_base_height_range" getter="get_base_height_range" default="Vector2(0, 1000)">
+			Heights in metres for a [member base_height_map] value of 0 (x) and of full scale (y): a value v becomes x + v (y - x). Integer maps run 0 to 1; float maps (EXR, .r32) are used as stored, so Vector2(0, 1) keeps a float map in metres. Match the tool's export height range.
+		</member>
 		<member name="beach_slope" type="float" setter="set_beach_slope" getter="get_beach_slope" default="0.03">
 			Slope of the beach face.
 		</member>
 		<member name="beach_width" type="float" setter="set_beach_width" getter="get_beach_width" default="80.0">
 			Mean beach width (m). It varies along the coast with noise, from none (cliffs) to twice this; the land behind blends down to it over 60 m. Land never lies at sea level: low coastal ground is lifted to at least 0.15 m plus [member beach_slope] over this width, then 2 m per km inland, and the erosion detail fades out over the first metres above the sea.
 		</member>
+		<member name="cache_stages" type="bool" setter="set_cache_stages" getter="is_caching_stages" default="true">
+			Keeps the slowest stages in the world cache (see [code]world/cache/enabled[/code]): the erosion run (the state before the fine grid's last step, keyed by every stored property and the grids the run reads; that step runs again from it, so the result is the same as a full run), the falls the spray map is baked from, and the blended droplet tiles (both keyed by the properties and the result). Opening a level again, or setting a property back, skips them. Off for timing benches.
+		</member>
 		<member name="cell_size" type="float" setter="set_cell_size" getter="get_cell_size" default="16.0">
 			Metres between grid nodes. Coarse on purpose: this stage shapes ranges and valleys, finer detail is added on top.
+		</member>
+		<member name="cliff_ledge_armour" type="float" setter="set_cliff_ledge_armour" getter="get_cliff_ledge_armour" default="0.6">
+			Caprock armour (0..1): the share by which the detail filter's bedrock gullies fade on ledged faces (wandering over about 300 m), as hard beds shield a caprock wall so its benches run level and long, notched by gullies only here and there. 0 keeps the gullies as without ledges.
+		</member>
+		<member name="cliff_ledge_spacing" type="float" setter="set_cliff_ledge_spacing" getter="get_cliff_ledge_spacing" default="0.0">
+			Mean bed thickness of the cliff ledges, m (beds of uneven thickness, a tenth to about three times this). Steep faces (40 to 55 degrees and over) weather into a bench at each bed's foot and a riser above. 0: no ledges.
+		</member>
+		<member name="cliff_ledge_strength" type="float" setter="set_cliff_ledge_strength" getter="get_cliff_ledge_strength" default="1.0">
+			How much of each bed's step the ledges draw (0..1).
+		</member>
+		<member name="climate_recipe" type="ClimateRecipe" setter="set_climate_recipe" getter="get_climate_recipe">
+			With a recipe, [method generate] bakes its climate on the result (precipitation with the rain shadow, temperature by month and height, sunshine with horizons; the sea and lakes as water, cells of about its [member ClimateRecipe.sun_cell]) and feeds the rivers from a monthly water balance: [method get_runoff_at], [method get_snow_water_at], [method get_discharge_at] and the discharges of [method get_rivers] and [method get_waterfalls]. Snowmelt floods come in spring, summer evaporation lowers the rivers, lee slopes give less. Without one, every river carries [member river_runoff]. Costs about a tenth of the generation.
+		</member>
+		<member name="coarse_levels" type="int" setter="set_coarse_levels" getter="get_coarse_levels" default="-1">
+			Coarse to fine, the V-cycle of Tzathas et al. (2024) with the time-stepping solver at every level: [member steps] run on a grid halved this many times (each halving a quarter of the cells), then each finer level starts from the bilinear upsample of the one below and runs [member refine_steps]. -1 halves while the coarse grid keeps at least 129 nodes a side (257: one level, 513: two, 1025: three); 0 runs every step at full resolution, as before. Needs [code](nodes - 1)[/code] even at each halving. About 2.1 times faster at 257 nodes, 3.1 at 513, 3.7 at 1025, with heights, slopes, crests and drainage density within 2% of the single-level result.
 		</member>
 		<member name="coast_distance" type="float" setter="set_coast_distance" getter="get_coast_distance" default="600.0">
 			Distance (m) from each of [member ocean_edges] to the mean coastline.
@@ -322,10 +964,13 @@
 		<member name="deformer" type="NodePath" setter="set_deformer" getter="get_deformer" default="NodePath(&quot;&quot;)">
 			Optional [TerrainDeformer3D]. Its brushes are lifted before the write and applied again after it, and its terrain is used when [member terrain] is empty.
 		</member>
+		<member name="deposition" type="float" setter="set_deposition" getter="get_deposition" default="0.5">
+			Sediment deposition, the [code]G[/code] of Yuan et al. 2019: [code]dh/dt = U - K A^m S + (G / A) Qs[/code], with [code]Qs[/code] the sediment carried from upstream. 0 keeps rivers cutting only. Where ranges rise out of ground that does not rise (low [member base_uplift]), about 0.5 makes the rivers leaving the mountains build flat alluvial plains with winding channels; higher values build fans up the range front. Where all the ground rises, deposition steepens the rivers instead and the mountains stand higher. Alluvium is added to [method get_sediment_depth]. Generation takes up to about 80% longer.
+		</member>
 		<member name="detail_assumed_slope" type="float" setter="set_detail_assumed_slope" getter="get_detail_assumed_slope" default="0.6">
 			Slope the simulated ground is treated as having when steering the first gullies. Near the typical slope of the result.
 		</member>
-		<member name="detail_crest" type="float" setter="set_detail_crest" getter="get_detail_crest" default="1.0">
+		<member name="detail_crest" type="float" setter="set_detail_crest" getter="get_detail_crest" default="2.0">
 			Ridged noise on crests, as a share of twice the gully amplitude. Where opposite slopes meet (crests), the gullies fade to a share so they do not notch the crest into a regular comb, and this noise gives the crest irregular pinnacles and cols instead. 0 leaves crests to the gullies alone.
 		</member>
 		<member name="detail_depth" type="float" setter="set_detail_depth" getter="get_detail_depth" default="0.08">
@@ -346,8 +991,37 @@
 		<member name="detail_wavelength" type="float" setter="set_detail_wavelength" getter="get_detail_wavelength" default="128.0">
 			Width of the largest gullies, in metres.
 		</member>
+		<member name="dune_belt_width" type="float" setter="set_dune_belt_width" getter="get_dune_belt_width" default="300.0">
+			How far inland from the beaches (m) the dunes may reach. Sand blown past it is lost.
+		</member>
+		<member name="dune_cell" type="float" setter="set_dune_cell" getter="get_dune_cell" default="2.0">
+			Cell size (m) of the dunes' own grid. It grows if the belt would need more than four million cells.
+		</member>
+		<member name="dune_slacks" type="bool" setter="set_dune_slacks" getter="is_dune_slacks" default="true">
+			A water table under the dune belt, fed by the rain that soaks into the sand and held by the sea and lakes. The wind cannot lift wet sand, so blowouts stop at it and leave damp slack floors. Read it with [method get_water_table_depth_at].
+		</member>
+		<member name="dune_steps" type="int" setter="set_dune_steps" getter="get_dune_steps" default="1500">
+			Steps of the dune run. [member dune_supply] is spread over them, so more steps give the same sand longer to shape and travel, at more cost.
+		</member>
+		<member name="dune_supply" type="float" setter="set_dune_supply" getter="get_dune_supply" default="250.0">
+			Sand (m³ per metre of beach) the dry beaches give the wind over the whole run. A foredune 10 m high and 50 m wide holds about 250.
+		</member>
+		<member name="dune_vegetation" type="float" setter="set_dune_vegetation" getter="get_dune_vegetation" default="1.0">
+			How well marram grows behind the beaches, 0 to 1. With it, foredunes build along the plant line and blowouts and parabolic dunes open where the cover fails; at 0 the sand runs inland bare.
+		</member>
+		<member name="dune_wind_angle" type="float" setter="set_dune_wind_angle" getter="get_dune_wind_angle" default="0.0">
+			The dune-building wind's direction, in degrees from straight onshore (the mean direction up the beaches).
+		</member>
+		<member name="dunes_enabled" type="bool" setter="set_dunes_enabled" getter="is_dunes_enabled" default="true">
+			Coastal dunes: the dry beaches feed wind-blown sand inland over [member dune_belt_width] on a grid of [member dune_cell] (Werner's 1995 slab model, moved as expected amounts as Nilles et al. 2024 do, with a wind shadow behind crests, the wind's speed-up over them and avalanching past the angle of repose). Marram, after Nield and Baas 2008, grows under gentle burial, dies when buried deep or blown out, and holds and traps the sand. The sand is added to the ground and to the geology's beach sand. It adds seconds to [method generate] where there are beaches.
+		</member>
 		<member name="erodibility" type="float" setter="set_erodibility" getter="get_erodibility" default="2e-05">
 			Stream power coefficient [code]K[/code]. Relief at equilibrium grows with [member uplift] / [member erodibility].
+		</member>
+		<member name="fall_lips" type="bool" setter="set_fall_lips" getter="get_fall_lips" default="true">
+			Falls of 4 m or more over hard rock (the strata's caprock) keep a vertical face: the ground holds the lip's height to the middle of the drop and the foot's after it, over 3 m, so the jet falls free. The grid alone holds a drop over a whole cell at best.
+		</member>
+		<member name="fan_backfill" type="bool" setter="set_fan_backfill" getter="get_fan_backfill" default="true">
 		</member>
 		<member name="flow_exponent" type="float" setter="set_flow_exponent" getter="get_flow_exponent" default="1.0">
 			Drainage area is shared among all lower neighbours in proportion to slope to this power (multiple flow directions, Quinn et al. 1991, Freeman 1991). 0 routes all flow to the steepest neighbour (D8), which leaves straight 45 degree valleys.
@@ -355,8 +1029,55 @@
 		<member name="generate_button" type="Callable" setter="" getter="get_bake_button" default="Callable()">
 			The inspector's Generate button: runs [method bake].
 		</member>
+		<member name="generate_on_ready" type="bool" setter="set_generate_on_ready" getter="is_generate_on_ready" default="true">
+			Generates the ground when the node is ready, in the editor and in the game, unless a script generated it first. The result is not saved; it is generated again from the settings (the world cache keeps the slow stages).
+		</member>
+		<member name="glacial_coarse_cell" type="float" setter="set_glacial_coarse_cell" getter="get_glacial_coarse_cell" default="0.0">
+		</member>
+		<member name="glacial_converged" type="bool" setter="set_glacial_converged" getter="is_glacial_converged" default="true">
+			If [code]true[/code], the last glaciation's steady-ice solves run until the ice balances its mass to within 0.5 m a year, instead of a fixed count of pseudo steps that stop before the ice settles: nonlinear projected Gauss-Seidel with multigrid cycles, and ice thicknesses at the cell faces that conserve mass over steep beds (Jarosch, Schoof and Anslow 2013). Each solve stops after 300 cycles: next to a trench the erosion has cut deep under a cliff the ice settles slowly, and there it is left close to balance rather than exactly balanced (on the hanging valley bench, 29 m a year at the worst 0.2% of the ice nodes, against well over 1000 m a year without this). Earlier ice ages keep the quick steps. The glacial terrain changes a little and the glacial stage takes several times longer.
+		</member>
+		<member name="glacial_ela" type="float" setter="set_glacial_ela" getter="get_glacial_ela" default="500.0">
+			The ice ages' equilibrium line altitude, m, unless [member glacial_ela_from_climate] takes it from the climate.
+		</member>
+		<member name="glacial_ela_depression" type="float" setter="set_glacial_ela_depression" getter="get_glacial_ela_depression" default="900.0">
+			How far the ice ages' equilibrium line stands below today's, m (the last glacial maximum's mid-range, Hooke 2011).
+		</member>
+		<member name="glacial_ela_from_climate" type="bool" setter="set_glacial_ela_from_climate" getter="get_glacial_ela_from_climate" default="false">
+			If [code]true[/code] and a [member climate_recipe] is set, the ice ages use [method get_climate_ela] less [member glacial_ela_depression] instead of [member glacial_ela].
+		</member>
+		<member name="glacial_enabled" type="bool" setter="set_glacial_enabled" getter="is_glacial_enabled" default="true">
+			If [code]true[/code], ice ages: glaciers grow where the ground stands above the equilibrium line ([code]glacial_ela[/code]), carve troughs and cirques over part of the run ([code]glacial_share[/code]), and the last glaciation leaves its basins as lakes. Adds tens of seconds to [method generate].
+		</member>
+		<member name="glacial_erosion" type="float" setter="set_glacial_erosion" getter="get_glacial_erosion" default="1.0">
+		</member>
+		<member name="glacial_final" type="float" setter="set_glacial_final" getter="get_glacial_final" default="100000.0">
+		</member>
+		<member name="glacial_inflow_balance" type="float" setter="set_glacial_inflow_balance" getter="get_glacial_inflow_balance" default="0.0">
+		</member>
+		<member name="glacial_rock_scale" type="float" setter="set_glacial_rock_scale" getter="get_glacial_rock_scale" default="500.0">
+		</member>
+		<member name="glacial_rock_variation" type="float" setter="set_glacial_rock_variation" getter="get_glacial_rock_variation" default="0.0">
+		</member>
+		<member name="glacial_share" type="float" setter="set_glacial_share" getter="get_glacial_share" default="0.5">
+		</member>
+		<member name="glacial_sliding" type="float" setter="set_glacial_sliding" getter="get_glacial_sliding" default="1.0">
+		</member>
+		<member name="gorge_age" type="float" setter="set_gorge_age" getter="get_gorge_age" default="0.0">
+		</member>
+		<member name="gorge_rate" type="float" setter="set_gorge_rate" getter="get_gorge_rate" default="0.013">
+		</member>
 		<member name="ground_mesh" type="NodePath" setter="set_ground_mesh" getter="get_ground_mesh" default="NodePath(&quot;&quot;)">
 			A [MeshInstance3D] regenerated from a [HeightMapShape3D] ground after the write. The [member deformer]'s ground mesh is used when empty.
+		</member>
+		<member name="guide_preview" type="bool" setter="set_guide_preview" getter="is_guide_preview" default="true">
+			When a [TerrainGuide3D] under this generator moves or changes, run a coarse [method preview] a moment later, so the guide's effect shows while drawing.
+		</member>
+		<member name="guide_preview_scale" type="float" setter="set_guide_preview_scale" getter="get_guide_preview_scale" default="4.0">
+			How many times coarser than [member cell_size] the guide preview runs.
+		</member>
+		<member name="gully_incision" type="float" setter="set_gully_incision" getter="get_gully_incision" default="1.0">
+			Scale of the gullies cut along the tile erosion's concentrated flow lines, narrower and deeper than the 2 m droplet grid can: depth 0.05 sqrt(A) m up to 2 m (half in rock), shaped across the line by the channel share of [method get_gully_at]. 0 for none. Needs [member tile_erosion_enabled].
 		</member>
 		<member name="height_offset" type="float" setter="set_height_offset" getter="get_height_offset" default="0.0">
 			Added to every generated height.
@@ -364,8 +1085,20 @@
 		<member name="hillslope_diffusion" type="float" setter="set_hillslope_diffusion" getter="get_hillslope_diffusion" default="0.01">
 			Soil creep [code]k_d[/code] in square metres per year: rounds hilltops and softens ridges. 0 keeps sharp ridges.
 		</member>
+		<member name="ice_worn_detail" type="bool" setter="set_ice_worn_detail" getter="is_ice_worn_detail" default="true">
+			If [code]true[/code] and the last glaciation left ice ([member glacial_enabled]), the generator publishes the ice's flow and wear ([code]terrain_ice_flow[/code]) so the ground's detail normal smooths the faces the ice ground against, roughens the faces it plucked, and adds striations along its flow.
+		</member>
+		<member name="inflow_area" type="float" setter="set_inflow_area" getter="get_inflow_area" default="25.0">
+			Area (km²) an inflow marker without [code]area[/code] metadata brings in.
+		</member>
+		<member name="inflows" type="NodePath[]" setter="set_inflows" getter="get_inflows" default="[]">
+			Markers ([Node3D]) where land beyond the map drains in: a river from upstream of the map edge, or a lake fed by a catchment behind its ridge. Metadata [code]area[/code] (km²), else [member inflow_area]. It enters at the marker's node (the nearest one off an outlet edge or the sea) and counts as that much drainage area in erosion, deposition, the rivers and their monthly discharge (at the rain and melt of the node it enters at). It brings no sediment. More metadata: [code]erosion[/code] (0..1, the share of that area that erodes; 0 brings water only), [code]sill[/code] (m: resistant rock round the entry, eroding 200 times slower and standing at 85 degrees) and [code]level[/code] (m: the sill is not worn below this height once uplift has raised it there). A marker with [code]sill[/code] or [code]level[/code] and no [code]area[/code] is a sill only.
+		</member>
 		<member name="initial_roughness" type="float" setter="set_initial_roughness" getter="get_initial_roughness" default="1.0">
 			Height of the seeded random roughness the simulation starts from, in metres.
+		</member>
+		<member name="knob_limit" type="bool" setter="set_knob_limit" getter="get_knob_limit" default="true">
+			If [code]true[/code], knobs of soft ground one cell wide (a node over three or four of its side neighbours, away from channels) are lowered to half a cell's rise at [member critical_slope]: the most a hill one cell wide can stand on the grid. Without it, nodes held up by uplift against diffusion stood twice that and were drawn as steep cones. See [method get_last_spikes_capped].
 		</member>
 		<member name="lake_catchment" type="float" setter="set_lake_catchment" getter="get_lake_catchment" default="200000.0">
 			Least drainage area (m²) above an automatic dam.
@@ -386,7 +1119,7 @@
 			Least distance (m) between automatic dams.
 		</member>
 		<member name="lakes" type="NodePath[]" setter="set_lakes" getter="get_lakes" default="[]">
-			Lake markers (any [Node3D]): a dam at each, on the valley floor nearest to it, before the automatic ones. A [code]"depth"[/code] metadata overrides [member lake_depth].
+			Lake markers (any [Node3D]): a dam at each, on the valley floor nearest to it, before the automatic ones. A [code]"depth"[/code] metadata overrides [member lake_depth]. By default the dam is a landslide dam whose downstream face slopes at 0.35 (19 degrees); on a steep reach that apron runs far down the valley and can bury a waterfall below the lake. A [code]"rock_lip"[/code] metadata set to [code]true[/code] makes the dam a bedrock sill with a face of about 72 degrees, so a lake can sit right above a fall and spill over it; [code]"face_slope"[/code] (rise over run) sets the face directly.
 		</member>
 		<member name="max_height" type="float" setter="set_max_height" getter="get_max_height" default="0.0">
 			When above 0, the relief is scaled so the highest point is this far above [member sea_level]. 0 keeps the simulated heights.
@@ -397,11 +1130,40 @@
 		<member name="max_soil_depth" type="float" setter="set_max_soil_depth" getter="get_max_soil_depth" default="2.0">
 			Deepest soil and alluvium (basin fill comes on top).
 		</member>
+		<member name="meander_age" type="float" setter="set_meander_age" getter="get_meander_age" default="3000.0">
+			Years the rivers on flat alluvial floors have meandered (Howard and Knutson 1984), with neck and chute cutoffs leaving oxbows. 0 keeps them as routed.
+		</member>
+		<member name="moraine_age" type="float" setter="set_moraine_age" getter="get_moraine_age" default="2000.0">
+			Years the last glaciation's margins stood still, building moraines: terminal loops and lateral ridges of wall rockfall and basal debris, which can dam lakes. 0 builds none.
+		</member>
+		<member name="nebkha_density" type="float" setter="set_nebkha_density" getter="get_nebkha_density" default="1.0">
+			Nebkhas (coppice dunes) on the sand sea's thin sand: mounds of sand held by a shrub, a dome round the plant 0.2 to 3.5 m high (mostly about 1 m) with its flanks under the angle of repose and a tail in its lee of up to five heights; a quarter are wearing down, lower and wider (Hesp 1981; Tengberg 1995; Cheng et al. 2024; Charbonneau et al. 2026). They lie in patches where the sea's sand is under 3 m deep (interdune flats and the thinning margins), on gentle ground, out of gullies and off water, on sites some 10 m apart; 1 keeps up to 90% of the suitable sites in a patch, 0 builds none. [method get_nebkhas] lists them for planting.
+		</member>
+		<member name="nest_blend" type="float" setter="set_nest_blend" getter="get_nest_blend" default="0.0">
+			Width in metres of a nest's relaxation band along its edges: the solve draws the ground there toward the parent's (fully at the edge, as the square of the distance in), and the parent's heights blend from its own ground into the nest's over it. 0: two of the parent's cells.
+		</member>
+		<member name="nest_parent" type="NodePath" setter="set_nest_parent" getter="get_nest_parent" default="NodePath(&quot;&quot;)">
+			A coarser [TerrainGenerator3D] that has its result: [method generate] then runs this generator as a nest in it (one-way nesting, as a limited-area weather model in its parent run). It starts from the parent's eroded ground and uplift and refines from the parent's cell to [member cell_size], halving ([member refine_steps] at each level; make [member size] a multiple of the parent's cell and the cell a power of two below it). Its edges are held at the parent's ground with a relaxation band [member nest_blend] wide, the parent's rivers entering over them come in as inflows, and it takes the parent's rock layers, relief scale, [member sea_level] and [member height_offset] (its [member outlet_edges] become all four and [member ocean_edges] none; it runs no glacial stage of its own). The parent's [method get_height] and [method sample_heights] (and so [Landscape3D]) then read the nest inside its rect, and the parent bakes its sky and sun maps again over it. A nest publishes no shader globals. Generating the parent again lets go of its nests: generate them again after it.
+		</member>
+		<member name="oasis_count" type="int" setter="set_oasis_count" getter="get_oasis_count" default="3">
+			Springs on each sand sea, where a confined aquifer reaches its lowest interdune floors (Siwa, Farafra): sites on a 48 m lattice where the sand is thin, scored by how far the floor lies under the ground 120 m round, the deepest kept at least 400 m apart, the still water 0.6 m under the lowest ground at the site. [method get_springs] lists them. 0: none.
+		</member>
+		<member name="oasis_springs" type="NodePath" setter="set_oasis_springs" getter="get_oasis_springs" default="NodePath(&quot;&quot;)">
+			An [OasisSprings3D] whose pools the hollows are carved to: inside 0.92 of each pool's outline a bed falling to some 2.4 m (less for small pools) with lumps and runnels, meeting the still water at 0.92 of the outline so the outline lies under a thin film of water; past it a 7 degree beach for 3 m, then a 24 degree bank up to the dunes.
+		</member>
 		<member name="ocean_edges" type="int" setter="set_ocean_edges" getter="get_ocean_edges" default="0">
 			Edges of the rectangle that are open sea (bits as in [member outlet_edges]). The sea cells are the run's outlets, held at sea level, so the land drains to the coast; set [member outlet_edges] to 0 to make the sea the only outlet.
 		</member>
 		<member name="outlet_edges" type="int" setter="set_outlet_edges" getter="get_outlet_edges" default="15">
 			Edges of the rectangle held at [member sea_level] where water leaves: bits [constant OUTLET_NEGATIVE_X], [constant OUTLET_POSITIVE_X], [constant OUTLET_NEGATIVE_Z], [constant OUTLET_POSITIVE_Z].
+		</member>
+		<member name="outwash_age" type="float" setter="set_outwash_age" getter="get_outwash_age" default="10000.0">
+			Years the glacial outwash has worked since the ice left: gravel reaches below the last ice stand braid across flat outwash plains, and the basins the ice wore fill from the bottom up. 0 builds none.
+		</member>
+		<member name="plunge_pools" type="bool" setter="set_plunge_pools" getter="get_plunge_pools" default="true">
+		</member>
+		<member name="plunging_cliffs" type="bool" setter="set_plunging_cliffs" getter="is_plunging_cliffs" default="true">
+			Steep coasts with no beach run on below the sea: the land's slope 15 to 80 m inland, where steeper than about 31 degrees, is carried down through the swash line and under the water to 25 m, the floor joining the seabed profile within 160 m (plunging cliffs, Sunamura 1992). Off, every coast keeps a low strip over the swash and a shallow seabed.
 		</member>
 		<member name="publish_shader_globals" type="bool" setter="set_publish_shader_globals" getter="is_publishing_shader_globals" default="true">
 			Publishes the geology map as the [code]terrain_geology_map[/code] and [code]terrain_geology_rect[/code] shader globals after each [method generate] (see [method get_geology_shader_code]).
@@ -412,14 +1174,53 @@
 		<member name="ranges" type="NodePath[]" setter="set_ranges" getter="get_ranges" default="[]">
 			Path3D nodes along which mountain ranges rise.
 		</member>
+		<member name="refine_steps" type="int" setter="set_refine_steps" getter="get_refine_steps" default="60">
+			Steps run at each finer level after [member coarse_levels] coarsened; enough for small valleys, hillslopes and sharp crests to form again at that resolution.
+		</member>
+		<member name="river_month" type="int" setter="set_river_month" getter="get_river_month" default="-1">
+			The month (0 January to 11 December) whose discharge [method get_rivers], [method get_waterfalls] and [method build_river_paths] use, -1 the annual mean: a spring flood or a late summer low. Needs a [member climate_recipe]; without one every month is the mean.
+		</member>
 		<member name="river_runoff" type="float" setter="set_river_runoff" getter="get_river_runoff" default="1000.0">
-			Mean runoff for river discharge, in mm a year (water reaching the channels per unit of drainage area).
+			Mean runoff for river discharge without a [member climate_recipe], in mm a year (water reaching the channels per unit of drainage area).
 		</member>
 		<member name="river_width_coefficient" type="float" setter="set_river_width_coefficient" getter="get_river_width_coefficient" default="7.0">
 			River width per square root of discharge: [code]width = coefficient * discharge^0.5[/code] (hydraulic geometry, Leopold and Maddock 1953). About 7 for mean flows.
 		</member>
+		<member name="sand_sea_compound" type="bool" setter="set_sand_sea_compound" getter="is_sand_sea_compound" default="true">
+			Compound dunes: the sea first grows large dunes (draa) on a grid of twice [member sand_sea_scale], keeps most of them as a still core, then grows the ordinary dunes from a fresh cover over them, so big dunes carry small dunes on their flanks as in large ergs (Lancaster 1988; Bristow, Bugler and Parker 2000). Not for [constant SAND_SEA_BARCHAN]. Takes some 1.6 times as long; off, the sea is grown once.
+		</member>
+		<member name="sand_sea_depth" type="float" setter="set_sand_sea_depth" getter="get_sand_sea_depth" default="12.0">
+			Sand (m) over the sand sea, on average. Transverse, linear and star dunes want a thick cover (some 2 to 5 times [member sand_sea_scale]); barchans a thin one (under a third of it), between which the bare floor shows.
+		</member>
+		<member name="sand_sea_edge" type="float" setter="set_sand_sea_edge" getter="get_sand_sea_edge" default="300.0">
+			Distance (m) over which the sand thins out to nothing at the edge of [member sand_sea_rect].
+		</member>
+		<member name="sand_sea_kind" type="int" setter="set_sand_sea_kind" getter="get_sand_sea_kind" enum="TerrainGenerator3D.SandSeaKind" default="0">
+			The wind regime, which picks the dunes: one wind for transverse ridges or barchans, two winds 120 degrees apart for linear dunes along their mean, three for star dunes.
+		</member>
+		<member name="sand_sea_mask" type="Image" setter="set_sand_sea_mask" getter="get_sand_sea_mask">
+			Optional: where inside [member sand_sea_rect] the sand may lie, the red channel from 0 (none) to 1, stretched over the whole rect. The sea's supply and its result are both scaled by it, so an erg can follow basins or a drawn outline instead of the rect; soften its edges over a few hundred metres for a natural margin (nebkhas gather in the thinning sand there).
+		</member>
+		<member name="sand_sea_rect" type="Rect2" setter="set_sand_sea_rect" getter="get_sand_sea_rect" default="Rect2(0, 0, 0, 0)">
+			Where the desert sand sea lies, in global x and z (m). Empty, there is none.
+		</member>
+		<member name="sand_sea_scale" type="float" setter="set_sand_sea_scale" getter="get_sand_sea_scale" default="4.0">
+			Metres a cell of the sand sea. Heights scale with it, so the dunes keep their shapes and angles and grow with it: crests come some 25 cells apart (100 m at 4 m). Past 1024 cells a side it grows to fit.
+		</member>
+		<member name="sand_sea_steps" type="int" setter="set_sand_sea_steps" getter="get_sand_sea_steps" default="300">
+			Steps of the sand sea run, each lifting every cell's sand once on average. More steps give older, bigger and fewer dunes, at more cost; barchans want about 600.
+		</member>
+		<member name="sand_sea_wind_angle" type="float" setter="set_sand_sea_wind_angle" getter="get_sand_sea_wind_angle" default="0.0">
+			The way the dune-building wind blows (for linear and star dunes, their mean), in degrees from +X toward +Z.
+		</member>
+		<member name="sand_seas_enabled" type="bool" setter="set_sand_seas_enabled" getter="is_sand_seas_enabled" default="true">
+			Desert sand seas over [member sand_sea_rect]: Paris et al.'s 2019 desertscape simulation (stochastic slabs, a quarter of a cell tall, that hop downwind, faster up slopes facing the wind, settle more on sand than on bare ground and always in the wind shadow behind crests, and slide past the angle of repose), with the wind's shear over the dunes from linearised flow (Kroy et al. 2002) eroding the stoss and dropping the sand past the crest, so the dunes have long gentle stoss slopes (10 to 15 degrees) and slip faces at the angle of repose, on cells of [member sand_sea_scale], wrapped like an endless erg and run in parallel by bands of rows. It lies on the generated ground, filling hollows and sliding off slopes past its repose, thins out over [member sand_sea_edge] and on water, and is added to the ground and to the geology's sand. A 2 km square at 4 m takes some 45 seconds on four cores.
+		</member>
+		<member name="scree_age" type="float" setter="set_scree_age" getter="get_scree_age" default="10000.0">
+			Years the cliffs have shed scree onto cones and aprons at their feet. 0 builds none.
+		</member>
 		<member name="sea_level" type="float" setter="set_sea_level" getter="get_sea_level" default="0.0">
-			Height of the outlets and of the flat start.
+			Height of the outlets and of the flat start: the world's base level. The whole relief is built on it, so moving it moves the land and the sea together (the same coast, a few metres higher or lower in the scene); it does not flood or drain the coast. To raise the water against fixed land, change the water surface's own level instead.
 		</member>
 		<member name="sea_map" type="Texture2D" setter="set_sea_map" getter="get_sea_map">
 			Optional map over the rectangle: sea where it is white (red above 0.5), added to [member ocean_edges].
@@ -430,11 +1231,29 @@
 		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
 			Seed of the starting roughness. Different seeds give different drainage networks on the same uplift.
 		</member>
-		<member name="shelf_slope" type="float" setter="set_shelf_slope" getter="get_shelf_slope" default="0.03">
+		<member name="shelf_slope" type="float" setter="set_shelf_slope" getter="get_shelf_slope" default="0.003">
 			Slope added to the seabed past the surf zone (300 m offshore).
 		</member>
 		<member name="size" type="Vector2" setter="set_size" getter="get_size" default="Vector2(4096, 4096)">
 			Width (X) and depth (Z) in metres of the rectangle generated, centred on the node.
+		</member>
+		<member name="sky_cell" type="float" setter="set_sky_cell" getter="get_sky_cell" default="8.0">
+			Spacing in metres of the sky occlusion grid. On a world too large for one grid at this spacing (over 16 M nodes) it is the spacing of the window round the camera, and the whole world is at [member sky_far_cell].
+		</member>
+		<member name="sky_distance" type="float" setter="set_sky_distance" getter="get_sky_distance" default="4000.0">
+			How far in metres each node looks for its horizon. Past the result the ground counts as level.
+		</member>
+		<member name="sky_far_cell" type="float" setter="set_sky_far_cell" getter="get_sky_far_cell" default="32.0">
+			Spacing in metres of the whole-world sky occlusion grid on a large world, under a window of [member sky_cell] nodes that follows the camera (8 tiles of 128 nodes a side, built on worker threads as it moves and kept in the world cache). Smaller worlds use [member sky_cell] everywhere.
+		</member>
+		<member name="sky_light_interval" type="float" setter="set_sky_light_interval" getter="get_sky_light_interval" default="2.0">
+			Seconds between reads of the sky for [member sky_light_source]. A read that finds the sky within 2% of the last one used changes nothing.
+		</member>
+		<member name="sky_light_source" type="NodePath" setter="set_sky_light_source" getter="get_sky_light_source" default="NodePath(&quot;&quot;)">
+			A [WorldEnvironment] or [Camera3D] whose sky lights the ground: its radiance is read back as a small panorama now and then ([member sky_light_interval]) and passed to [method update_sky_light]. Without it the seen sky is weighed as an even sky.
+		</member>
+		<member name="sky_occlusion" type="bool" setter="set_sky_occlusion" getter="is_sky_occlusion_enabled" default="true">
+			Bake the ground's horizons after [method generate], in 16 directions out to [member sky_distance], and from them the sky each node sees (see [method get_sky_image]). [TerrainMaterial3D] reads it for raster ambient light ([member TerrainMaterial3D.sky_occlusion_enabled]), so slopes the hills hide from part of the sky, such as a low sunset glow, do not take its light; the path tracer finds the hills itself.
 		</member>
 		<member name="soil_depth_scale" type="float" setter="set_soil_depth_scale" getter="get_soil_depth_scale" default="0.5">
 			Depth over which soil production halves, e-fold (h0 in Heimsath et al. 1997). Larger gives deeper soils.
@@ -442,8 +1261,65 @@
 		<member name="soil_production" type="float" setter="set_soil_production" getter="get_soil_production" default="0.5">
 			Rate at which bare rock weathers into soil, in mm a year (P0 in Heimsath et al. 1997; measured 0.05 to 0.5). Ground eroding faster than this is bare rock: fast-rising ranges are bare, plains and gentle hills covered.
 		</member>
+		<member name="solifluction_lobes" type="float" setter="set_solifluction_lobes" getter="get_solifluction_lobes" default="1.0">
+			Solifluction lobes on cold, wet soil slopes of about 5 to 20 degrees: tongues of creeping soil, each a tread thickening downslope to a steep front 0.25 to 1.2 m high, in trains. Their climate is [member climate_recipe] (mean annual air under about +2 C at the height, 300 mm a year and up); none without one. 0 lays none; higher lays more of the suitable sites. [RockField3D] banks their fronts with stones.
+		</member>
+		<member name="spray_cell" type="float" setter="set_spray_cell" getter="get_spray_cell" default="4.0">
+			Cell size of the falls' spray map in metres; 0 switches it off.
+		</member>
+		<member name="spray_window" type="bool" setter="set_spray_window" getter="get_spray_window" default="true">
+			When the spray map is larger than 2048 x 2048 cells, the shader global [code]terrain_spray_potential[/code] holds only 2048 x 2048 cells round the camera (block aligned, moved when the camera leaves its middle half); outside [code]terrain_spray_rect[/code] shaders read no spray. Off: the whole map as one texture. Small worlds always get the whole map.
+		</member>
+		<member name="spring_infiltration" type="float" setter="set_spring_infiltration" getter="get_spring_infiltration" default="0.75">
+			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs]. The default is the base flow index of permeable sandstone catchments, 0.70 to 0.80 (Institute of Hydrology, Low Flow Studies Report 3, 1980, table 3.3; oolitic limestone 0.85 to 0.95, chalk 0.90 to 0.98).
+		</member>
+		<member name="spring_lines" type="bool" setter="set_spring_lines" getter="get_spring_lines" default="true">
+			Springs where hard bands crop out over soft rock ([method get_contact_springs]), and falls that start on a face from them and from karst resurgences, in [method get_waterfalls].
+		</member>
+		<member name="spring_min_discharge" type="float" setter="set_spring_min_discharge" getter="get_spring_min_discharge" default="0.0005">
+			Mean discharge in m³/s below which a contact spring is a seep and is left out.
+		</member>
+		<member name="spring_recession" type="float" setter="set_spring_recession" getter="get_spring_recession" default="60.0">
+			Days, the recession constant of a band's aquifer: longer evens the springs' flow over the year. Measured contact springs in hard rock recede with Maillet coefficients of 0.003 to 0.043 a day, 23 to 333 days (Gargini et al. 2021, Hydrogeology Journal 29); chalk about 104 days (Wesselink and Gustard 1992).
+		</member>
 		<member name="steps" type="int" setter="set_steps" getter="get_steps" default="300">
-			Time steps to simulate.
+			Time steps to simulate (on the coarsest grid when [member coarse_levels] coarsens).
+		</member>
+		<member name="strata_channel_area" type="float" setter="set_strata_channel_area" getter="get_strata_channel_area" default="20000.0">
+			Drainage area (m²) from which the bed stands as a cliff in hard rock and does not creep. Hard rock erodes slowly everywhere, but hillslopes in it still fail at [member critical_slope] (cliffs on every hillslope cell would leave pinnacles); 0 makes every cell a channel.
+		</member>
+		<member name="strata_cliff_angle" type="float" setter="set_strata_cliff_angle" getter="get_strata_cliff_angle" default="75.0">
+			Steepest slope (degrees) hard rock stands at in a channel, and the soft rock right under a hard lip (worn back by the plunge pool, Scheingross and Lamb 2017).
+		</member>
+		<member name="strata_dip" type="float" setter="set_strata_dip" getter="get_strata_dip" default="1.0">
+			Tilt of the layers (degrees). Near the slope of the rivers, a river runs along one band for long reaches and grades it into rapids instead of a fall.
+		</member>
+		<member name="strata_dip_direction" type="float" setter="set_strata_dip_direction" getter="get_strata_dip_direction" default="0.0">
+			The way the layers go down, degrees clockwise from north (-Z).
+		</member>
+		<member name="strata_enabled" type="bool" setter="set_strata_enabled" getter="is_strata_enabled" default="true">
+			Layered rock: bands of hard rock in a sequence of soft rock, rising with the uplift (Forte, Yanites and Whipple 2016). Hard rock erodes [member strata_hardness] times slower; where a river has cut through a band into the soft rock under it, the undercut block breaks off and the face retreats upstream as a cliff (the caprock waterfall, Gilbert 1907; Haviv et al. 2010). Rivers step down over waterfalls ([method get_waterfalls]) between flatter reaches, and the range stands higher than in one rock. Off, the ground is the same as without these settings.
+		</member>
+		<member name="strata_hard_fraction" type="float" setter="set_strata_hard_fraction" getter="get_strata_hard_fraction" default="0.35">
+			Share of each [member strata_spacing] that is hard rock: the thickness of the bands, and so the height of the falls.
+		</member>
+		<member name="strata_hardness" type="float" setter="set_strata_hardness" getter="get_strata_hardness" default="100.0">
+			How many times slower hard rock erodes than soft. Bedrock erosion goes as the inverse square of tensile strength (Sklar and Dietrich 2001), which spans more than ten times between mudstone and quartzite; below about 20, rivers grade the bands into steep rapids and few falls form.
+		</member>
+		<member name="strata_spacing" type="float" setter="set_strata_spacing" getter="get_strata_spacing" default="90.0">
+			Thickness (m) of one hard and one soft layer.
+		</member>
+		<member name="strata_wobble" type="float" setter="set_strata_wobble" getter="get_strata_wobble" default="12.0">
+			Metres the layer heights wander by (fbm noise of 700 m), so the bands do not follow contour lines exactly.
+		</member>
+		<member name="sun_light" type="NodePath" setter="set_sun_light" getter="get_sun_light" default="NodePath(&quot;&quot;)">
+			The DirectionalLight3D whose direction the far sun shadows follow. Empty: the first visible one in the scene.
+		</member>
+		<member name="sun_shadow_window" type="bool" setter="set_sun_shadow_window" getter="is_sun_shadow_window" default="true">
+			On a large world (one whose sky occlusion uses [member sky_far_cell]), the far sun shadows' horizon is kept at [member sky_cell] in an 8 km window round the camera, in the sun's frame. Each line is marched on the whole-world grid from the world's sun side up to the window, then on fine heights across it, so distant ranges still cast into it. The window fades into the whole-world grid over its outer 500 m and is built on a worker thread.
+		</member>
+		<member name="sun_shadows" type="bool" setter="set_sun_shadows" getter="is_sun_shadows" default="true">
+			Far sun shadows for [TerrainMaterial3D] (raster): the ground's horizon toward the sun, rebuilt with [method update_sun_horizon] whenever the sun's azimuth moves, published as the [code]terrain_sun_horizon_map[/code], [code]terrain_sun_horizon_frame[/code] and [code]terrain_sun_horizon_size[/code] shader globals. Exact hill and mountain shadows at any range, where the shadow cascades end. Needs [member sky_occlusion] (it reads the same grid).
 		</member>
 		<member name="talus_angle" type="float" setter="set_talus_angle" getter="get_talus_angle" default="35.0">
 			Angle of repose for scree: rock steeper than this sheds talus, which settles on slopes below it.
@@ -460,11 +1336,14 @@
 		<member name="tile_erosion_droplets" type="float" setter="set_tile_erosion_droplets" getter="get_tile_erosion_droplets" default="1.0">
 			Droplets per grid cell. More gives deeper, more connected rills.
 		</member>
-		<member name="tile_erosion_enabled" type="bool" setter="set_tile_erosion_enabled" getter="is_tile_erosion_enabled" default="false">
+		<member name="tile_erosion_enabled" type="bool" setter="set_tile_erosion_enabled" getter="is_tile_erosion_enabled" default="true">
 			Runs hydraulic and thermal erosion on a fine grid at the end of [method generate] (stage 4): droplet erosion (Beyer 2015, after Mei et al. 2007's capacity law) cutting rills and gullies and laying fans and valley fills, two layers (loose cover erodes first, bedrock at [member tile_erosion_rock_hardness]; Stava et al. 2008), and thermal slides of loose material steeper than [member talus_angle]. Overlapping tiles are eroded on their own, each seeded by its index, and cross-faded, so the result does not depend on threads. [method get_height] includes it; turning it off shows the ground without it.
 		</member>
 		<member name="tile_erosion_max_depth" type="float" setter="set_tile_erosion_max_depth" getter="get_tile_erosion_max_depth" default="15.0">
 			Deepest cut and highest fill against the ground before tile erosion; erosion slows to nothing as a cut nears it, so channels cannot run away.
+		</member>
+		<member name="tile_erosion_on_demand_side" type="int" setter="set_tile_erosion_on_demand_side" getter="get_tile_erosion_on_demand_side" default="16384">
+			Past this many tile grid nodes a side, [method generate] keeps no droplet tile results: a tile is eroded the first time a point it blends into is read, and its blended core is kept in a small pool, with the same values the whole-world pass gives. The rill and gully texture is not made then (as past 16384 nodes already). The generator's own whole-world stages after the tiles (dunes, springs, the sky's far grid), and a [Landscape3D]'s 4 m grid, read the ground without the droplets' cut, which is at most [member tile_erosion_max_depth] and mostly under a metre.
 		</member>
 		<member name="tile_erosion_rock_hardness" type="float" setter="set_tile_erosion_rock_hardness" getter="get_tile_erosion_rock_hardness" default="0.25">
 			How fast bedrock erodes against loose cover (soil and scree from the geology maps, and settled sediment).
@@ -490,11 +1369,28 @@
 		<member name="uplift_noise_strength" type="float" setter="set_uplift_noise_strength" getter="get_uplift_noise_strength" default="0.5">
 			How far [member uplift_noise] can lower the uplift: where the noise is lowest the uplift is multiplied by [code]1 - strength[/code].
 		</member>
+		<member name="water_on_ready" type="bool" setter="set_water_on_ready" getter="is_water_on_ready" default="true">
+			After generating, builds the sea, lakes and rivers as internal children that are never saved, and rebuilds them after the Generate button and after touch-ups.
+		</member>
+		<member name="water_river_min_area" type="float" setter="set_water_river_min_area" getter="get_water_river_min_area" default="1500000.0">
+			The smallest drainage area, in square metres, that [member water_on_ready] draws a river for. Each such river runs in a channel the generator cuts for it: as wide as its widest month's water, deep by a twelfth of that (Parker et al. 2007, single-thread gravel-bed rivers), its bed the closest never-rising profile to the ground (a bump cut through by half its height, a pool behind it), its banks no steeper than gravel's 35 degree repose where it is cut deeper, its water never rising downstream.
+		</member>
 	</members>
 	<signals>
+		<signal name="changing">
+			<description>
+				Emitted when [method generate] or [method clear_result] starts, before any result is replaced. Work that reads the ground on other threads (a [Landscape3D] streaming its heights) finishes here.
+			</description>
+		</signal>
 		<signal name="generated">
 			<description>
 				Emitted when [method generate] finishes.
+			</description>
+		</signal>
+		<signal name="holes_changed">
+			<param index="0" name="rect" type="Rect2" />
+			<description>
+				Holes were added or removed over [param rect] (x and z).
 			</description>
 		</signal>
 		<signal name="written">
@@ -505,6 +1401,18 @@
 		</signal>
 	</signals>
 	<constants>
+		<constant name="SAND_SEA_TRANSVERSE" value="0" enum="SandSeaKind">
+			One wind over thick sand: long ridges across the wind.
+		</constant>
+		<constant name="SAND_SEA_BARCHAN" value="1" enum="SandSeaKind">
+			One wind over thin sand: crescents with horns pointing downwind.
+		</constant>
+		<constant name="SAND_SEA_LINEAR" value="2" enum="SandSeaKind">
+			Two winds 120 degrees apart, in turn: ridges along their mean.
+		</constant>
+		<constant name="SAND_SEA_STAR" value="3" enum="SandSeaKind">
+			Three winds from every side, in long turns: peaks with arms in every direction.
+		</constant>
 		<constant name="OUTLET_NEGATIVE_X" value="1" enum="OutletEdge">
 			The edge at the smallest X.
 		</constant>

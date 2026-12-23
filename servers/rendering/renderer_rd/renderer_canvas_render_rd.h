@@ -194,6 +194,22 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		Mutex mutex;
 	} shader;
 
+	// Canvas pipeline precompilation (rendering/shader_compiler/precompile_canvas_pipelines). Canvas items have no
+	// ubershader, so a shader's first draw with a new key compiled its pipeline then and there. Every key a fixed
+	// vertex format draws with (rects, nine-patches, primitives) becomes a template that each canvas shader compiles in
+	// the background: those already loaded when the template is first seen, later ones when their code is set. Seeded
+	// with the render target formats, so a shader loaded before its first draw is ready for it. Guarded by shader.mutex.
+	struct {
+		bool enabled = false;
+		HashSet<CanvasShaderData *> shaders;
+		LocalVector<PipelineKey> templates;
+		HashSet<uint32_t> template_hashes;
+		uint32_t last_noted_hash = 0;
+	} precompile;
+	void _precompile_note_key(const PipelineKey &p_key);
+	void _precompile_shader(CanvasShaderData *p_shader);
+	static bool _precompile_canvas_pipelines_enabled();
+
 	RendererRD::MaterialStorage::ShaderData *_create_shader_func();
 	static RendererRD::MaterialStorage::ShaderData *_create_shader_funcs() {
 		return static_cast<RendererCanvasRenderRD *>(singleton)->_create_shader_func();

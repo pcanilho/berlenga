@@ -109,6 +109,12 @@ public:
 	PxVehicleTireStickyState tireStickyStates[4];
 	PxVehicleTireForce tireForces[4];
 	PxVehicleWheelRigidBody1dState wheelRigidBody1dStates[4];
+	// Soft soil (Berlenga, docs/ideas/sand.md stage 1): optional components owned by the node. The first runs
+	// once a step after the road query (it lowers each wheel's road by its sinkage and prints the rut), the
+	// second in each substep after the tire forces (it limits them to what the soil can carry and adds its
+	// motion resistance). Set before configure; null: not in the sequence.
+	PxVehicleComponent *soil_road_component = nullptr;
+	PxVehicleComponent *soil_tire_component = nullptr;
 	PxVehicleWheelLocalPose wheelLocalPoses[4];
 	PxVehicleRigidBodyState rigidBodyState;
 
@@ -455,10 +461,16 @@ public:
 			componentSequence.add(static_cast<PxVehicleDirectDriveActuationStateComponent *>(this));
 		}
 		componentSequence.add(static_cast<PxVehiclePhysXRoadGeometrySceneQueryComponent *>(this));
+		if (soil_road_component) {
+			componentSequence.add(soil_road_component);
+		}
 
 		componentSequenceSubstepGroupHandle = componentSequence.beginSubstepGroup(3);
 		componentSequence.add(static_cast<PxVehicleSuspensionComponent *>(this));
 		componentSequence.add(static_cast<PxVehicleTireComponent *>(this));
+		if (soil_tire_component) {
+			componentSequence.add(soil_tire_component);
+		}
 		componentSequence.add(static_cast<PxVehiclePhysXConstraintComponent *>(this));
 		if (engine_drive) {
 			add_engine_drivetrain(componentSequence);
@@ -513,9 +525,12 @@ struct Vehicle4WWheelConfig {
 	// failure mode VehicleWheel3D's own default (5.88) had. Returned so static
 	// jounce sits around 30% of travel instead, leaving real margin.
 	real_t suspension_stiffness = 90000.0f;
-	real_t suspension_damping = 4500.0f;
+	// Damping ratio 0.3 with the default spring and a quarter of the default 1500 kg (Gillespie 1992, ch. 6):
+	// 0.3 * 2 * sqrt(90000 * 375).
+	real_t suspension_damping = 3490.0f;
 
-	real_t tire_lateral_stiffness = 20000.0f;
+	// Cornering coefficient about 0.2 per degree times the rest load of a 1500 kg car's corner (Gillespie 1992, ch. 10).
+	real_t tire_lateral_stiffness = 42000.0f;
 	real_t tire_longitudinal_stiffness = 20000.0f;
 	real_t tire_camber_stiffness = 0.0f;
 	real_t tire_friction = 1.0f;
@@ -538,7 +553,8 @@ struct Vehicle4WWheelConfig {
 struct Vehicle4WEngineConfig : VehicleEngineConfig {
 	// Limited slip: PhysX's four-wheel-drive differential. A bias (> 1) is the largest wheel speed ratio across an
 	// axle (front, rear) or between the axles (center) before torque moves to the slower side, until the ratio is
-	// down to the target (1 < target < bias), at `rate`. A bias of 0 leaves that one open.
+	// down to the target (1 < target < bias), at `rate`. A bias of 0 leaves that one open; a bias and target of 1
+	// lock it. A rate below 0 corrects at once (PX_VEHICLE_FOUR_WHEEL_DIFFERENTIAL_MAXIMUM_STRENGTH).
 	bool limited_slip = false;
 	real_t front_bias = 1.3f;
 	real_t front_target = 1.29f;
@@ -558,7 +574,10 @@ struct Vehicle4WEngineConfig : VehicleEngineConfig {
 // own node structure instead of flat scalar properties on the body).
 struct Vehicle4WConfig {
 	real_t mass = 1500.0f;
-	Vector3 moment_of_inertia = Vector3(2000.0f, 2200.0f, 1000.0f);
+	// Pitch, yaw, roll (kg m2) of a 1500 kg car: NHTSA's measured large passenger car (Heydinger et al. 1999, SAE
+	// 1999-01-1336: 1403 kg, roll 632, pitch 2750, yaw 2893) scaled by mass. Yaw and pitch about 4.6 times roll, as
+	// that data's whole fleet (4.2 to 6.0).
+	Vector3 moment_of_inertia = Vector3(2940.0f, 3090.0f, 680.0f);
 
 	Vector3 chassis_half_extents = Vector3(0.95f, 0.4f, 1.85f);
 	Vector3 chassis_box_center_local = Vector3(0.0f, 0.4f, 0.0f);
@@ -631,8 +650,8 @@ inline bool configure_vehicle4w_engine(Vehicle4W &v, const Vehicle4WEngineConfig
 		auto valid = [](real_t p_bias, real_t p_target) {
 			return p_bias == 0.0 || (p_bias == 1.0 && p_target == 1.0) || (p_target > 1.0 && p_target < p_bias);
 		};
-		if (!valid(e.front_bias, e.front_target) || !valid(e.rear_bias, e.rear_target) || !valid(e.center_bias, e.center_target) || e.rate < 0.0) {
-			ERR_PRINT("PhysX vehicle: each limited slip bias must be 0 (open) or > 1 with 1 < target < bias, and the rate >= 0.");
+		if (!valid(e.front_bias, e.front_target) || !valid(e.rear_bias, e.rear_target) || !valid(e.center_bias, e.center_target)) {
+			ERR_PRINT("PhysX vehicle: each limited slip bias must be 0 (open), 1 with a target of 1 (locked) or > 1 with 1 < target < bias.");
 			return false;
 		}
 		four.frontBias = front ? (PxReal)e.front_bias : 0.0f;
@@ -641,7 +660,7 @@ inline bool configure_vehicle4w_engine(Vehicle4W &v, const Vehicle4WEngineConfig
 		four.rearTarget = rear ? (PxReal)e.rear_target : 0.0f;
 		four.centerBias = front && rear ? (PxReal)e.center_bias : 0.0f;
 		four.centerTarget = front && rear ? (PxReal)e.center_target : 0.0f;
-		four.rate = (PxReal)e.rate;
+		four.rate = e.rate < 0.0 ? PX_VEHICLE_FOUR_WHEEL_DIFFERENTIAL_MAXIMUM_STRENGTH : (PxReal)e.rate;
 	}
 	v.limited_slip = e.limited_slip;
 	return true;

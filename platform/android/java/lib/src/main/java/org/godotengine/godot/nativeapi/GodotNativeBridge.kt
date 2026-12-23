@@ -48,6 +48,8 @@ import org.godotengine.godot.Godot
 import org.godotengine.godot.GodotActivity
 import org.godotengine.godot.R
 import org.godotengine.godot.error.Error
+import org.godotengine.godot.feedback.GodotAudioSession
+import org.godotengine.godot.feedback.GodotHaptics
 import org.godotengine.godot.feature.PictureInPictureProvider
 import org.godotengine.godot.io.FilePicker
 import org.godotengine.godot.utils.DialogUtils
@@ -72,6 +74,9 @@ internal class GodotNativeBridge(private val godot: Godot) {
 	}
 
 	private val vibratorService: Vibrator? by lazy { godot.context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator }
+	private val haptics: GodotHaptics by lazy { GodotHaptics(godot.context) { godot.renderView?.view } }
+	private val audioSessionLazy = lazy { GodotAudioSession(godot.context) }
+	private val audioSession: GodotAudioSession by audioSessionLazy
 
 	/**
 	 * Invoked on the render thread when the Godot setup is complete.
@@ -90,7 +95,12 @@ internal class GodotNativeBridge(private val godot: Godot) {
 	/**
 	 * Invoked on the render thread when the engine is about to terminate.
 	 */
-	private fun onGodotTerminating() = godot.onGodotTerminating()
+	private fun onGodotTerminating() {
+		if (audioSessionLazy.isInitialized()) {
+			godot.runOnHostThread { audioSession.stop() }
+		}
+		godot.onGodotTerminating()
+	}
 
 	/**
 	 * Invoked from the render thread to toggle the immersive mode.
@@ -207,6 +217,39 @@ internal class GodotNativeBridge(private val godot: Godot) {
 			}
 		}
 	}
+
+	// Haptics singleton backend (core/input/haptics.h), called from the render thread.
+
+	private fun hapticsDeviceInfo(): IntArray = haptics.deviceInfo()
+
+	private fun hapticsIsPowerSaveMode(): Boolean = haptics.isPowerSaveMode()
+
+	private fun hapticsPlayComposition(id: Int, primitives: IntArray, scales: FloatArray, delaysMs: IntArray, usage: Int): Boolean =
+		godot.requestPermission("VIBRATE") && haptics.playComposition(id, primitives, scales, delaysMs, usage)
+
+	private fun hapticsPlayEnvelope(id: Int, initialSharpness: Float, intensities: FloatArray, sharpnesses: FloatArray, durationsMs: IntArray, usage: Int): Boolean =
+		godot.requestPermission("VIBRATE") && haptics.playEnvelope(id, initialSharpness, intensities, sharpnesses, durationsMs, usage)
+
+	private fun hapticsPlayWaveform(id: Int, timingsMs: LongArray, amplitudes: IntArray, usage: Int): Boolean =
+		godot.requestPermission("VIBRATE") && haptics.playWaveform(id, timingsMs, amplitudes, usage)
+
+	private fun hapticsPerformFeedback(preset: Int): Boolean = haptics.performFeedback(preset)
+
+	private fun hapticsStop(id: Int) = haptics.stop(id)
+
+	private fun hapticsStopAll() = haptics.stopAll()
+
+	// Audio session backend (servers/audio/audio_session.h). Focus and receivers live on the UI thread.
+
+	private fun audioSessionStart(category: Int, options: Int) = godot.runOnHostThread { audioSession.start(category, options) }
+
+	private fun audioSessionSetCategory(category: Int, options: Int) = godot.runOnHostThread { audioSession.setCategory(category, options) }
+
+	private fun audioSessionOnResume() = godot.runOnHostThread { audioSession.onResume() }
+
+	private fun audioSessionIsOtherAudioPlaying(): Boolean = audioSession.isOtherAudioPlaying()
+
+	private fun audioSessionGetOutputRoute(): Int = audioSession.getOutputRoute()
 
 	/**
 	 * Internal method used to query whether the host or the registered plugins supports a given feature.
@@ -431,5 +474,24 @@ internal class GodotNativeBridge(private val godot: Godot) {
 				hostActivity.updatePiPParams(enableAutoEnter = autoEnterPiPOnBackground)
 			}
 		}
+	}
+
+	@Keep
+	private fun getHdrCapabilities(): FloatArray {
+		val result = FloatArray(5)
+
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+			val display = godot.getActivity()?.display ?: godot.context.display
+			val capabilities = display.hdrCapabilities
+
+			// The size and order of this array is critical, make sure it matches with java_godot_wrapper!
+			result[0] = if (display.isHdr && display.isHdrSdrRatioAvailable) 1.0f else 0.0f
+			result[1] = capabilities.desiredMinLuminance
+			result[2] = capabilities.desiredMaxLuminance
+			result[3] = capabilities.desiredMaxAverageLuminance
+			result[4] = if (display.isHdrSdrRatioAvailable) display.hdrSdrRatio else -1.0f
+		}
+
+		return result
 	}
 }

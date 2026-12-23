@@ -315,7 +315,7 @@ ch. 30) extend it to oceans. The setting is `rendering/pathtracing/caustics_casc
 
 ### What the fork already has (PhysX module, #113)
 
-Missed in the first pass of this note: `modules/godot_physx/water/` already holds most of an
+Missed in the first pass of this note: `modules/water/` already holds most of an
 ocean (one FFT domain, no extra cascades yet), so the ocean is not a new build.
 
 - `PhysXWaterSurface3D`: Tessendorf FFT ocean (fetch-limited JONSWAP, choppiness, whitecap foam
@@ -1009,6 +1009,28 @@ scene, so it is not shown in the cloud shots. Limits: the lip is taken as
 level across the river, each column's jet is independent (no contraction of
 the sheet), and the live window does not see the fall.
 
+**Raster lighting (11 Nov).** The raster sheet and the river's white water
+were drawn unshaded with a fixed light direction, so a cascade or a fall in a
+shaded valley glowed flat white (pixels about 194 on a dark hillside) while the
+path tracer lit it properly. Foam is a rough diffuse scatterer, so both now
+take the scene's lights, shadows and sky: the fall sheet is a lit material,
+and the river keeps its open-water look (own colour, sky and sun reflections)
+as EMISSION while its white water goes to a lit ALBEDO. The reflection term is
+linear in the colour, so the split is exact and open water is unchanged.
+PhysXWaterSurface3D's raster foam (whitecaps, shore foam, the rim) and wet
+sand take the same split: open water stays as it was, foam and wet sand are lit.
+In the water bench with the sun turned down (`--sun-energy=0.1`) the surf no
+longer glows brighter than the sand beside it; in full sun the frame barely
+changes.
+
+**Open water's body light (11 Nov).** The open water's own colour (deep and
+shallow tint) was still emission at a fixed brightness, so with the sky clock
+the sea glowed blue at dusk and at night. It is now that colour times the light
+a level white diffuse surface would return under the sun and the baked sky
+(irradiance over pi): the sun from the light the reflections already track, the
+sky's irradiance summed from the same small panorama, cos-weighted. With the
+reflections off (no baked sky), the colour is drawn as set, as before.
+
 ## Step 5a: ocean wave cascades and the TMA spectrum (9 Nov)
 
 ### Problem
@@ -1506,11 +1528,557 @@ ones further up.
 - **Compared (960x540, 16 spp, 16 to 32 frames):** water column and rock within about 10% between
   raster and path tracing. Raster's floor is darker and has no caustics; its mirror past the
   critical angle only shows what is on screen. Shots: /mnt/project-files/fork/water/underwater/.
-- **Not built:** raster light shafts, raster caustics, fog on transparent objects under water in
-  raster, bubbles. With several cameras the node follows the active one.
+- **Not built:** fog on transparent objects under water in raster. Raster light shafts ("Light shafts
+  through the waves") and bubbles ("Bubbles") came on 22 Dec. With several cameras the node follows the active one.
+
+## Step 5f: directional spreading and a shared-memory FFT (10 Nov, audit item 5)
+
+### Problem
+
+- The spectrum spread its energy about the wind as `cos^2 theta` (and a 4% back lobe), the same at every
+  wavelength. Measured seas are narrowest at the spectrum's peak and wider above and below it, so the
+  dominant waves run with the wind while short waves cross at wide angles. At 14 m/s our sea's slopes were
+  2.7 times steeper along the wind than across it; Cox and Munk (1954, sun glitter) measured about 1.5.
+- No way to ask for swell: long, nearly parallel crests from a storm far away.
+- Each cascade's FFT ran one dispatch per butterfly stage for each of its four transforms: 8 log2(N)
+  dispatches a step, through global memory each time (48 at N = 64, 64 at N = 256), times the cascades.
+
+### Published methods
+
+- **Horvath, "Empirical directional wave spectra for computer graphics" (DigiPro 2015), section 6.**
+  Compares cos^2, Mitsuyasu, Hasselmann (both `Q(s) |cos(theta/2)|^2s` with a measured `s(w)`) and
+  Donelan-Banner (`b / (2 tanh(b pi)) sech^2(b theta)`, `b(w / wp)` piecewise; he uses the first branch
+  below 0.56 wp too). His default: TMA spectrum and Donelan-Banner spreading. Swell (section 6.1): the
+  spreading times `Q(s) |cos(theta/2)|^2s` with `s = 16 tanh(wp / w) swell^2`, normalised again (a
+  quadrature for Donelan-Banner; for Hasselmann the exponents add, closed form).
+- **FFT on the GPU:** a line's whole radix-2 Stockham FFT in one workgroup's shared memory, log2(N)
+  stages with barriers, several transforms batched in one dispatch (Flügge 2017, "Realtime GPGPU FFT ocean
+  water simulation"; GodotOceanWaves; Crest and Atlas batch all cascades in a texture array).
+
+### As built
+
+- `PhysXWaterSurface3D.wave_spreading`: Donelan-Banner (default), Hasselmann, or Cos2 (the old one,
+  kept as the opt-out). `swell` 0..1 for the first two. The spectrum init evaluates them per mode, the
+  swell product normalised by a 64-point quadrature; regenerated in place like a wind change.
+- `water_fft_rows.glsl`: rows then columns, all four transforms of a step along z: 2 dispatches a step
+  per cascade. Same butterflies as `water_fft.glsl`, so the field is the same: the height map and the
+  rendered frame are bit-identical to the per-stage passes. Up to N = 1024 (shared memory); larger grids,
+  and the project setting `physics/physx_3d/water/shared_memory_fft` off, take the per-stage passes. On by default since
+  the RTX 4090 A/B (22 Dec, build 656fb6e0, valley S1 path traced): dispatches 1054 -> 514 and command lists
+  446 -> 326 a frame, GPU 46.22 vs 46.76 ms and frame median 57.89 vs 57.64 ms (separate launches, noise), stills
+  52 dB apart (same field).
+
+### Results (lavapipe, `docs/bench/water_surface --view=sea_top --height-out`, 3 cascades, 14 m/s)
+
+| Spreading | Hs | slope variance z / x (wind mostly along z) |
+|---|---|---|
+| Cos2 (before) | 1.13 m | 2.72 |
+| Donelan-Banner | 1.09 m | 1.41 |
+| Hasselmann | 1.12 m | 1.17 |
+| Donelan-Banner, swell 0.8 | 1.09 m | 2.55 |
+
+Cox and Munk's upwind / crosswind slope variance at 14 m/s is 1.48: Donelan-Banner matches it. The
+wave height is unchanged (the spreading only moves energy between directions).
+
+FFT cost: lavapipe runs workgroups on CPU threads, where 256-thread barriers are costly: 247 against
+210 ms a frame at N = 256 with 3 cascades. That says nothing about a GPU, where this layout is the
+standard fast one (64 dispatches a step become 2). So the setting ships OFF, and goes on by default once
+the PC times it faster (PC queue).
+
+## Step 5g: whitecap cover from the wind (10 Nov, audit item 6)
+
+### Problem
+
+Whitecaps came from a fixed Jacobian threshold (`foam_threshold`, 0.7). How much of the sea that whitens
+depends on the spectrum, the choppiness, the cascades, the fetch and now the spreading, not on the wind
+alone, so the same threshold gave 0.18% cover at 14 m/s with three cascades (step 5d) where the sea shows
+about 3%, and changing any wave setting changed the foam with it.
+
+### Published methods
+
+- **Monahan and O'Muircheartaigh, "Optimal power-law description of oceanic whitecap coverage dependence
+  on wind speed" (J. Phys. Oceanogr. 10, 1980).** From open-ocean photographs: cover
+  `W = 3.84e-6 U10^3.41` (fraction): 0.1% at 6 m/s, 1% at 10 m/s, 3% at 14 m/s, 8% at 20 m/s. Later
+  surveys (Anguelova and Webster 2006, Callaghan et al. 2008) keep the cubic law with a spread of about a
+  factor of 3 at one wind (sea temperature, a rising or falling sea), and a threshold near 3-4 m/s.
+- **Dupuy and Bruneton, "Real-time animation and rendering of ocean whitecaps" (SIGGRAPH Asia 2012).**
+  Whitecaps where the Jacobian of the choppy displacement falls below a threshold, which they set from
+  the Jacobian's statistics so the cover matches the measured coverage at that wind.
+- Engines: Crest and UE water take a fixed foam threshold or coverage slider; HDRP's water reads the
+  simulation's foam with a wind-speed-dependent amount curve, artist set.
+
+### As built
+
+- The foam pass sums its foam over the grid (one atomic per workgroup), read back each step with the
+  height. The cascades draw their foam over each other (max), so the share left clear is the product of
+  each one's: `cover = 1 - prod(1 - c_i)`.
+- `PhysXWaterSurface3D.whitecap_auto` (on by default) steers the threshold each step, an integral
+  controller in log cover (the cover spans decades with the wind, and a threshold step changes it by a
+  factor): `threshold -= 0.08 ln(cover / W) dt`. The same threshold goes to every cascade's foam pass and
+  the material's summed-crest test. It holds Monahan's cover whatever the waves' settings, and follows
+  the wind as the weather changes it. Below about 3 m/s the target is under 0.01%, and the threshold
+  runs down until the sea is clear.
+- `whitecap_cover_scale` (1) scales the target, inside the measured spread. `whitecap_auto` off keeps the
+  fixed `foam_threshold` (the opt-out); with it on, `foam_threshold` is the starting point.
+- `get_whitecap_cover()`, `get_whitecap_target_cover()`, `get_effective_foam_threshold()` for a bench.
+
+### Results (lavapipe, `docs/bench/water_surface --view=sea_top --whitecaps=4,...,20`, 15 s a wind, mean of the last 7.5 s)
+
+Share of the sea under foam (mean foam on the grids; the material's lace erosion keeps the mean):
+
+| U (m/s) | Monahan | fixed 0.7, 3 cascades (before) | auto, 3 cascades | auto, choppiness 1.5 | fixed 0.7, 1 cascade |
+|---|---|---|---|---|---|
+| 4 | 0.04% | 0.10% | 0.05% | 0.01% | 0.31% |
+| 6 | 0.17% | 0.30% | 0.18% | 0.18% | 0.68% |
+| 8 | 0.46% | 0.56% | 0.49% | 0.47% | 1.37% |
+| 10 | 0.99% | 0.96% | 0.99% | 0.98% | 1.99% |
+| 12 | 1.84% | 1.29% | 1.85% | 1.83% | 2.63% |
+| 14 | 3.11% | 1.67% | 3.12% | 3.11% | 3.77% |
+| 17 | 6.03% | 2.36% | 6.05% | 5.98% | 5.20% |
+| 20 | 10.5% | 3.03% | 10.4% | 10.3% | 6.21% |
+
+The fixed threshold grew the cover 30 times from 4 to 20 m/s where the sea grows it 240 times, and
+moved with the cascades and the choppiness; steered, the cover is on Monahan's curve within 1-8% from
+6 m/s up (4 m/s still settling from a far start at choppiness 1.5). The threshold stays between 0.68 and
+0.77 with three cascades (0.54-0.64 at choppiness 1.5). Cost: one atomic per 64 texels in the foam
+pass and a 4-byte readback with the existing ones.
+
+## Step 5h: dispersive boat wakes with the Kelvin pattern (11 Nov, audit item 9)
+
+### Problem
+
+The wake grid that travels with a boat (`PhysXWaterWake3D`, `water_wake.glsl`) runs the plain wave
+equation at one speed (`wave_speed`, 2.2 m/s). Every wavelength travels at that speed, so a moving hull
+makes a Mach cone: a V whose angle changes with the boat's speed, with no transverse waves behind the
+stern and no feathered diverging waves on its arms. Real deep water is dispersive (`omega^2 = g k`: long
+waves are faster), and that alone makes the Kelvin pattern: a wedge of half-angle 19.47 degrees at any
+speed (Thomson 1887), transverse waves of wavelength `2 pi U^2 / g` inside it and short diverging waves
+on its edges, narrowing at high hull Froude numbers (Rabaud and Moisy 2013).
+
+### Published methods
+
+- **Water Surface Wavelets (Jeschke et al., SIGGRAPH 2018)**, the audit's suggestion. Wave amplitude on
+  a 4D grid (position x direction x wavenumber), advected at the group speed, the height rebuilt from a
+  precomputed profile buffer. It carries waves over kilometres at about 8 ms for 4096^2 x 16 on a
+  laptop GPU. Its phases are random per direction, so it cannot build patterns made by interference:
+  the paper says wake patterns that depend on "constructive interference between coherent phases" are
+  impractical with it. The Kelvin pattern is one, so it does not give what the audit promised. Not used.
+- **Water Wave Packets (Jeschke and Wojtan, SIGGRAPH 2017).** Lagrangian packets with exact
+  dispersion: Kelvin wakes come out right, but a boat wake takes millions of packets (0.5-2 fps in the
+  paper). Too slow for a game.
+- **iWave (Tessendorf 2004)** and **dispersion kernels (Canabal et al., SIGGRAPH Asia 2016).** A height
+  grid with the vertical-derivative operator `sqrt(-laplacian)` as a convolution kernel, so the grid
+  has deep-water dispersion and moving sources leave Kelvin wakes. A short kernel gets long waves wrong
+  (its transform is smooth at k = 0 where `|k|` has a cusp), which is what Canabal et al. fix with
+  fitted kernels.
+- **eWave (Tessendorf 2014)**, the same equation stepped in Fourier space with an exponential
+  integrator: every mode is an exact oscillator at `omega = sqrt(g k)`, so dispersion is exact at every
+  wavelength the grid holds and the step is unconditionally stable. It costs two FFTs a step. A moving
+  pressure patch on it is the classic Havelock problem, whose linear answer is the Kelvin wake.
+- Engines: UE water, Crest and HDRP draw boat wakes as foam trails, decals or a non-dispersive ripple
+  sim; Crest's dynamic waves are the wave equation at one speed, like ours was.
+
+### Plan
+
+eWave on the wake grid, keeping everything else the grid does (it slides with the boat, foam, the hull
+bands, propeller wash, breaking):
+
+1. The hull is a pressure head `d(x)` (its dip, as before). The surface oscillates about `-d`:
+   `h_tt = -g sqrt(-laplacian) (h + d)`. A hull at rest still sits in its dip; a moving one radiates the
+   Kelvin pattern. No more pulling the height toward the dip.
+2. Each step: a spatial pass shifts the state as the grid slides and packs `z = (h + d) + i v`; one
+   complex FFT (rows, then columns, the shared-memory shader the ocean uses); a mode pass splits `H`
+   and `V` by Hermitian symmetry and turns each mode by `omega dt`; the inverse FFT; a spatial pass
+   takes `h = Re - d`, damps a border band (the grid is periodic in Fourier space; the band keeps waves
+   from wrapping), and does the foam and breaking as before.
+3. `dispersive` (on by default) is the opt-out; off keeps the wave equation. With it on the grid side
+   is a power of two (192 cells rounds up to 256, the size growing to keep the cell size), and
+   `wave_speed` is unused.
+4. Bench: a boat crossing calm sea at 4, 6 and 10 m/s, the wake heights read back from above; measure
+   the wedge angle against 19.47 degrees and the transverse wavelength against `2 pi U^2 / g`.
+
+### As built
+
+As planned, with three things learned on the bench:
+
+- The exact step loses no energy on its own, so the wave equation's damping (0.25/s) took the transverse
+  waves out 30 m behind the boat. With `dispersive` an eighth of `damping` applies.
+- Dispersive waves near the bow are steep (slope 0.3-0.4) and the old foam threshold (slope 0.08) turned
+  the whole wedge white. `breaking_slope` (0.3, where whitecapping starts; Stokes' limit is about 0.44)
+  replaces `foam_slope` with it on: the bow waves break, the Kelvin waves stay glassy.
+- The grid is periodic in Fourier space; the border band is 15% of the side (10% before) so long waves
+  are gone before they wrap.
+
+The step is pass 1 (slide, foam, the dip, pack) + row/column FFT + mode pass + row/column FFT + pass 2,
+each its own compute list (a barrier inside one list re-pushes the last push constant onto the FFT
+pipeline, which has none). 256^2 by default.
+
+### Results (lavapipe, `docs/bench/water_surface --boat=U --wake-out`, an 8 m x 2.4 m hull, 15 s in)
+
+Wedge half-angle: the outermost offset where the wave envelope still reaches a quarter of its peak,
+median over 16-48 m behind the bow. Transverse wavelength: zero up-crossings along the track.
+
+| U (m/s) | hull Froude | wedge, wave equation (before) | wedge, dispersive | transverse wavelength, dispersive (theory) |
+|---|---|---|---|---|
+| 4 | 0.45 | 32.2 | 21.8 | 9.0 m (10.2) |
+| 6 | 0.68 | 21.4 | 19.5 | 23.8 m (23.1) |
+| 10 | 1.13 | 12.9 | 12.3 | longer than the grid (64.0) |
+
+Before, the wedge was a Mach cone (`asin(2.2 / U)`: 33 degrees at 4 m/s, 13 at 10), filled with a flat
+raised plateau and no transverse waves. Now it holds near Kelvin's 19.5 degrees up to a hull Froude
+number of about 0.7, with transverse waves of the right length, then narrows as ships' wakes do at
+high Froude numbers (Rabaud and Moisy 2013: the angle falls about as 1 / Froude past 0.6). The path traced frame
+shows the waves in the sun's glitter path (no denoiser here). The raster frame does not show a glitter
+path on this bench's sea at all, wake or not: a raster sun-specular question for later, not the wake.
+
+Cost: two 256^2 complex FFTs and three 256^2 passes a step, about what one ocean cascade's FFT costs
+(the GPU timing goes on the PC queue). The CPU side is unchanged.
+
+
+## Step 5i: raster reflections from above (11 Nov, bug)
+
+The raster surface seen from above was `unshaded`: a tint shaped by a fixed pseudo-light, with no sky and
+no sun in it (an old fix for blown-out blending, when the surface was lit as if opaque and then blended
+over the lit floor). So a raster sea showed no glitter path and no sky at grazing angles, where the path
+tracer shows both, and boat wakes were nearly invisible in raster.
+
+Now, still unshaded and still blended (so the old blow-out cannot come back), the surface adds what it
+reflects and lets through only the rest: `out = old (1 - F) + F sky(r) + sun`, written for blend_mix.
+
+- `F`: the exact unpolarized Fresnel term, air into water (2% looking down, most of the light at grazing).
+- Sky: a 128 x 64 radiance panorama of the environment's sky (`sky_bake_panorama`), baked again every
+  four seconds, read along the reflected ray (turned up to the horizon where a steep wave points it down).
+- Sun: a GGX lobe at `pathtraced_roughness` (Bruneton, Neyret and Holzschuch 2010 light the sea with a
+  microfacet sun the same way), its roughness widened by how fast the normal turns across the pixel
+  (geometric specular antialiasing, Tokuyoshi and Kaplanyan 2019): close up the glints are sharp, far
+  out they merge into a glitter path instead of flickering.
+- None on foam or dry sand. `PhysXWaterSurface3D.raster_reflections` (on) is the opt-out.
+
+Rivers (`PhysXRiver3D`) had the same unlit raster look and now share the code
+(`water_raster_reflections.h`: the GLSL and the sun and sky lookup), with their own `raster_reflections`.
+Waterfall sheets keep the tint.
+
+Unresolved: raster cloud shadows do not dim the glitter (an unshaded material does not read the light's
+shadow); the path tracer's do.
+
+## Lakes lay flat (11 Nov, bug)
+
+A lake's fetch is its own size, so at 4 m/s on a 200 m lake the JONSWAP peak is about 0.5 m long (Hs about 3 cm).
+The FFT tile is 40 m with 64 or 128 points, so the peak fell below two cells and only the spectrum's tail under it
+was kept: the bench measured Hs 0.00 m and a low camera saw a flat sheet. The ocean grid is now raised until the
+peak spans four cells, up to 256 (Hs 0.02 m, ripples and glitter visible). Open sea is unchanged.
+
+## Research: the scene mirrored in raster water (11 Nov, not built)
+
+The showcase found that a calm raster lake reads as flat blue from a low camera. Raster water (Step 5i) reflects
+only the sky panorama and the sun, so mountains and trees never mirror in it. Godot's SSR only runs for opaque
+surfaces, and the water is blended. Path tracing already mirrors the scene.
+
+How others do it:
+- Unreal 5: water uses the Single Layer Water shading model, drawn in its own pass after the opaques. Screen-space
+  reflections (or Lumen) trace against the scene's depth, and the sky and reflection captures fill the gaps.
+- Unity HDRP water: screen-space reflections on the water surface, with reflection probes and the sky behind.
+- Crest (Unity): planar reflections (a second camera mirrored in the water plane) in its built-in pipeline
+  version, and the render pipeline's SSR in newer versions.
+- Sea of Thieves and many open-world games: SSR on water, with a cubemap or sky fallback.
+
+The two methods:
+1. **SSR marched inside the water shader.** A transparent Godot shader can read the opaque scene
+   (`hint_screen_texture`) and its depth (`hint_depth_texture`). March the reflected ray in screen space with a
+   perspective-correct DDA (McGuire and Mara, *Efficient GPU Screen-Space Ray Tracing*, JCGT 2014), refine the hit
+   by bisection, and fade near the screen edges and by thickness. Where the ray misses, keep today's sky and sun.
+   For a lake seen from a low camera, the mountains above it are on screen, which is the best case for SSR.
+   It misses whatever is off screen, and objects drawn after the water (other transparents).
+   Cost: one march per water pixel, about 24 to 32 depth reads. Estimated 0.2 to 0.5 ms at 1440p with half the
+   screen as water on a high-end GPU, to be measured on the PC.
+2. **Planar reflections.** Draw the scene again from a camera mirrored in the water plane, into a texture the water
+   samples, distorted by the wave normal. This is exact for flat water and also shows off-screen objects, but it
+   costs a second scene pass (roughly 30 to 100% of the frame's opaque cost per reflecting plane). It needs one
+   pass per water height, so every lake at a different level costs its own pass.
+
+Recommendation: method 1, with `raster_scene_reflections` as an opt-out and the sky panorama as the fallback.
+Planar stays a possible later option for a single hero plane. Not built until Paulo picks it.
+
+**Built (24 Nov, Paulo's ocean queue).** Method 1 on the sea: with `raster_reflections` on, PhysXWaterSurface3D
+lays `water_screen_over_sky()` (the rivers' screen march, 18 Nov) over its mirrored sky, as the rivers already did:
+the stacks, cliffs, hulls and far shore where the screen holds them, the sky panorama elsewhere. The march reaches
+240 m on the sea (24 on rivers), its 24 steps growing with the square of their index. The opt-out is the existing
+`screen_reflections` uniform. Moonlight on raster water: `find_sun()` now picks the brightest shown directional light
+every second, so the moon takes over when a sky clock hides the sun.
+
+## Step 5j: multigrid flow bakes (11 Nov, audit item 10)
+
+The flow bakes solve a stream function: `div(grad(psi) / h) = 0` over the sea or lake's simulated square
+(the current round islands and along shores) and `div(grad(psi) / K)` with the bend metric over a river
+(round rocks). Both used SOR, which needs a few hundred to a few thousand sweeps and grows with the grid
+squared. Now both call `FlowPoisson::solve` (`water/flow_poisson.h`): conjugate gradients in double,
+preconditioned by one symmetric multigrid V-cycle (McAdams, Sifakis and Teran 2010; the cycle after
+Briggs, Henson and McCormick, A Multigrid Tutorial).
+
+- Levels: 2 x 2 aggregates with the Galerkin coarse operator, which on this stencil is just "add up the
+  conductances crossing between aggregates, drop those inside one from the diagonal". Banks, fixed edges
+  and dry ground fall out on their own (no conductance), so no geometric special cases.
+- Unsmoothed aggregation undershoots the smooth error, so the coarse correction is scaled by 1.8 (the
+  over-correction of Braess 1995): CG iterations 30 -> 14 at 320 x 320. One forward Gauss-Seidel sweep
+  before, one backward after, so the preconditioner stays symmetric. Levels in float, CG in double.
+- Islands (a rock, an islet: one unknown psi set so no net flow goes round it) are extra unknowns
+  coupled to their wet neighbours, preconditioned with Jacobi beside the V-cycle.
+- Rivers: the strip equation is now in its symmetric finite-volume form (along a face K_f dn_f / (h_f
+  ds), across K_f h_f ds / dn, the metric h at the face rather than at the cell), which CG needs. It
+  shifts the flow round rocks on a bend by up to 0.07 m/s of 3.8 (mean 0.01); the old form was not
+  conservative there.
+- `physics/physx_3d/water/multigrid_flow` (on) is the opt-out, back to SOR.
+
+Timings (cloud CPU, `docs/bench/water_surface --current=0.6,0.2 --bake-time=N`, whole bake):
+
+| Grid | SOR | Multigrid |
+|---|---|---|
+| 160 x 160 | 62 ms | 10 ms |
+| 320 x 320 | 515 ms | 50 ms |
+| River bench, 25 x 201 (`--bake-time`) | solve about 6 ms, rebuild 12 ms | solve 1.5 ms, rebuild 7.5 ms |
+
+The sea's flow is the same to 0.4 mm/s (fastest 2.1 m/s), since the equation did not change there.
+
+## Step 5k: waterfall mist on every build (11 Nov, audit item 11)
+
+Mist only existed with NVIDIA Flow: each fall fed a `PhysXFlowEmitter3D`, which does nothing without a
+`PhysXFlow3D` in the scene, so the bench, the showcase and every build without Flow had spray and no mist.
+
+Now `PhysXWaterMist3D`: the finest drops (radius about 20 um) as a small grid of liquid water content
+(g/m^3) over a world-aligned box, stepped on the CPU at 15 Hz.
+
+- Physics per drop size: Stokes settling, 2/9 rho_w g r^2 / mu (4.8 cm/s at 20 um); evaporation time
+  r^2 / (2 G (1 - RH)) from the diffusional growth law r dr/dt = G (S - 1), G about 1e-10 m^2/s (Rogers
+  and Yau, A Short Course in Cloud Physics, ch. 7): 13 s at 85%, a minute at 97%, humidity from the
+  WeatherMap3D; extinction 3 Q LWC / (4 rho_w r) with Q about 2 (0.075 /m per g/m^3 at 20 um).
+- Air: the spray wind a fall drags down leaves the impact as a wall jet (Glauert 1956: thickening about
+  0.1 r, slowing as it spreads), at about 0.3 of the impact speed, never back into the cliff, with some of
+  it rising near the impact (the billow up the fall's face); plus the WeatherMap3D's wind.
+- Steps: semi-Lagrangian advection (Stam, Stable Fluids, 1999), explicit turbulent diffusion (0.5 m^2/s),
+  evaporation, the source. Parallel over z slabs.
+- Source: a share of the fall's water that grows with the square of the impact speed (atomisation by the
+  jet), `1e-5 (v / 10 m/s)^2` of the mass flow, `fall_mist_amount` to scale it.
+- Raster: a FogVolume over the box with the grid as its density texture. FogVolumes need the
+  Environment's volumetric fog: while a mist is live and it is off, the mist turns it on at density 0
+  (no fog of its own), ambient inject 1 (lit by the sky) and 200 m reach, and puts it back after (as
+  WeatherMap3D's haze layers do, so it works with or without a weather node).
+- Path tracing: RTVolumes gained dense boxes (up to five, one atlas, density in r; `emission.w` holds the
+  count and switches `rt_volume_fetch` to them), traced by the same delta tracking and ratio tracking as
+  Flow's gas (Woodcock; Novak et al. 2014), albedo 0.999, Henyey-Greenstein g 0.85 for drops this size.
+  A frame where a PhysXFlow3D publishes its gas traces that instead (one medium a frame).
+- A scene with a PhysXFlow3D keeps the Flow emitter (a full fluid solve) instead of the grid.
+
+River bench `--falls --view=fall --mist` (6 m fall, 40 x 20 x 40 cells): step 0.46 ms + texture 0.17 ms
+of CPU, 15 times a second (about 0.3 ms a frame at 30 fps). Near the foot about 2.7 g/m^3, 0.7 five
+metres up. Raster and path tracing agree to about a third on how much the mist brightens the far bank
+(+9 and +14 grey levels): Godot's froxel fog is coarser. GPU cost of the traced mist: PC queue.
+
+Not done: rainbows (a Mie lobe at 138 degrees needs a spectral phase function; HG has none).
+
+## Step 6a: contact falls (11 Nov, first of three waterfall stages)
+
+Gap analysis : most falls the terrain generator makes are not free
+drops. The water stays on a steep face (horsetail or slide), and the river drew those as a plain ribbon.
+
+### What a contact fall shows
+
+- **White from part-way down.** On a steep chute the turbulent boundary layer grows from the lip; where it
+  reaches the surface, air is drawn in and the flow turns white (the inception point). Upstream of it the
+  water is clear and glassy. Smooth chutes (Wood, Ackers and Loveless 1983; Chanson, "Self-aerated flows on
+  chutes and spillways", J. Hydraulic Eng. 119(2), 1993): `L_i / k_s = 13.6 (sin a)^0.0796 F*^0.713`, with
+  `F* = q / sqrt(g sin a k_s^3)` and `k_s` the rock roughness. Below it the mean air concentration grows to
+  an equilibrium `C_e = 0.9 sin a` (Chanson 1993, up to about 75 degrees). On rock with `k_s` 0.1 to 0.3 m
+  and q of 0.1 to 0.7 m^2/s, `L_i` is 2 to 8 m: a tall face is white for nearly all of its height.
+- **Bulking.** Aerated water swells: depth `d = d_w / (1 - C)`, so the white sheet is two to ten times
+  thicker than clear water at the same discharge.
+- **Ledges throw spray.** Where the face steps out (a rock bed), the sheet hits the step at near the speed
+  it has gathered and splashes; each ledge is a small plunge.
+- **Mist off the face.** Fine drops leave the aerated surface the whole way down, so a tall contact fall
+  carries a thin veil, densest at the ledges and the foot.
+- **Speed.** Steep thin films reach their friction-limited speed within metres; they do not accelerate as
+  a free jet. Uniform equilibrium flow on chutes: `V = (8 g q sin a / f)^(1/3)` (Darcy-Weisbach friction on the
+  depth `q / V`; Chanson 1993), with `f` about 0.1 to 0.3 on rough or stepped rock.
+
+### How others do it
+
+Shipped games use hand-placed meshes with panning white textures and particles at the foot (UE: Niagara plus
+panning meshes; Unity HDRP's Glacier sample: deformer plus animated decals; Horizon: impact effects only).
+None tie whiteness to the flow. Hydraulics gives the inception point and the air content directly, so the
+fork can.
+
+### Design
+
+1. **Classify.** A cascade run taller than `fall_min_height` whose free jet would hit the face is a contact
+   fall (today it is dropped). When the terrain generator's per-fall record is available (`type`,
+   `face_profiles`, `ledges`), use it instead of the mesh.
+2. **Follow the face.** The ribbon keeps draping down the face, resampled with a centripetal Catmull-Rom
+   spline where it is steep (no polyline corners).
+3. **Aeration.** Per section: friction-limited speed and clear-water depth from Manning on the bed slope;
+   distance from the lip; `C = 0` above the inception point, rising to `C_e = 0.9 sin a` over a few `L_i`
+   below it. Whiteness and opacity from `C`; thickness `d_w / (1 - C)`. Streak texture scrolled at the
+   section's speed.
+4. **Ledges.** Where the bed slope drops sharply going down (convex-concave step), an impact: spray from
+   the existing GPU spray at a share of the speed there, scaled by the local flow power.
+5. **Mist.** The existing mist grid takes a line source along the face (strength from speed squared and
+   air content), not only a point at the foot.
+6. **Report.** `get_waterfalls()` lists contact falls with `type = "contact"`, `inception_length`,
+   `air_concentration`.
+
+### As built
+
+- `PhysXWaterfalls3D` (modules/water) reads `get_waterfalls()` from its `source` (TerrainGenerator3D)
+  and drapes a sheet down every fall that is not a free plunge (`type` cascade, horsetail or tiered).
+- The sheet covers the wet part of the lip only: the brink points no higher than 1.5 critical depths over the
+  lowest one (a gorge's lip line runs up its walls). Each column follows the ground under it, sampled every
+  0.25 m with the source's `get_height()`; without one, it falls back to the record's three face profiles,
+  smoothed with a centripetal Catmull-Rom spline. A first build that only used the profiles left 30% of the
+  sheet under the ground on the valley layout (gorge walls); following the ground leaves 3%.
+- Per row: speed from `dv/ds = (g sin a - f v^3 / 8q) / v` (`friction_factor` 0.2), so the sheet speeds up on
+  the steep part and slows on the foot; air 0 above the inception point and towards `0.9 sin a` below it over
+  about 1.5 m (the surface whitens right at the inception point; a first build with 5 m left a 16 m main-river
+  cascade with its inception at 11 m clear all the way down); it leaves over 6 m, since bubbles rise out more slowly
+  than they are drawn in, so the water stays white across a ledge; thickness `q / v / (1 - C)`. Rows every 0.5 m, each
+  vertex kept above the rock under it (a ledge's brink between rows 1 m apart cut through the sheet).
+- Width and shape across (look fix, 11 Nov; the first build drew a flat strip the width of the wetted lip with
+  saw-tooth edges, because its outer columns were 1 to 2 m apart and the river fall shader cut holes along the
+  edge with a hard threshold): the water runs `4 sqrt(Q)` m wide (hydraulic geometry of steep channels,
+  width about `a Q^0.5`, Leopold and Maddock 1953), at most the wetted lip, centred where the lip shares put it.
+  Across it the flow per metre is a parabola, `1.5 q (1 - (2u - 1)^2)`, so the middle is thick and white and the
+  sides thin out. Columns are 0.15 to 0.4 m apart, each following the ground, and run `wet_margin` (0.6 m) past
+  the water on both sides.
+- Own shader (`get_contact_shader_code()`): each vertex carries its distance inside the water's edge. The edge
+  wanders with the face (two octaves of noise fixed to the rock, down the face, a share of the half-width), so
+  the sheet narrows and widens as it goes down; the water fades in over 15 cm, so no step shows. Past the edge
+  the rock is wet in patches: darker and glossy (wet surfaces lose albedo and roughness, Lagarde 2013), drawn as
+  a dark, low-roughness veil. White water has fine lumps and thin spots riding the flow; near the margins the
+  film is thinner, less white and more see-through. Path tracing uses the same edge as a cut-out and the wet veil
+  as partial coverage.
+- Spray (`GPUParticles3D`) at each ledge of the record and at the foot, scaled by `0.5 rho Q v^2`: drops, and soft
+  camera-facing puffs that rise, spread and fade (the drops alone read as dots from a few metres); a
+  `PhysXWaterMist3D` box over the face with a line source along it, only for falls carrying at least
+  `mist_min_discharge` (0.2 m3/s): a trickle wets the rock but throws no measurable mist.
+- Rivers draw their own falls from their beds. `PhysXRiver3D.fall_exclusions` takes the lips drawn here, so a
+  contact fall is not also drawn as a free jet leaving the face.
+- `get_contact_falls()` reports per fall `inception_length`, `air_at_foot`, `air_peak`, `impact_speed`, ledges
+  and rows. Opt-out: `contact_falls = false`.
+
+## Step 6b: tall plunge falls, the broken column and its veil (12 Nov, second waterfall stage)
+
+Gap: the valley's 338 m fall (Q 3.9 m3/s, 14 m lip) is drawn by its river as the short-fall curtain: a thin,
+hard-edged white slab, whole from top to bottom. The scene's mist at its foot is a block with a hard outline.
+
+### What a tall free fall shows
+
+- **The sheet breaks up within metres.** A nappe disintegrates once its surface disturbances reach the core:
+  `L_b = 6 q^0.32` m (Horeni 1956, as used by Castillo et al. 2015 and Carrillo 2020). At q = 0.28 m2/s that is
+  4 m. Below it the fall is no longer a sheet but clumps and streaks ("comets": a dense head with a trail of
+  spray) inside a growing cloud of drops.
+- **Clumps slow to their terminal speed.** Air drag `F = 0.5 rho_a Cd A v^2` caps each piece at
+  `v_t = sqrt(8 rho_w g r / (3 rho_a Cd))`: about 9 m/s for 2.5 mm raindrop-sized drops (Gunn and Kinzer 1949),
+  20 to 30 m/s for decimetre clumps. Speed down the column follows
+  `v^2 = v_t^2 + (v_0^2 - v_t^2) exp(-2 g z / v_t^2)`: a 338 m fall lands near 25 m/s, not the free-fall 81 m/s.
+  The generator's record already says so (impact 9 m/s for the finest share).
+- **The column spreads.** A turbulent jet spreads at about its turbulence intensity, a few per cent of its
+  length (Ervine and Falvey 1987), and drag on the smaller drops widens it further; the slowest drops drift with
+  the wind by `wind * fall time`. Tall falls read as a widening, wind-bent veil (Yosemite, Angel Falls), whiter
+  at the core.
+- **Spray and mist.** The impact throws spray at a share of the landing speed; the finest drops stay airborne
+  and rise as a cloud (the "waterfall wind" the column drags down spreads along the pool). Mist also leaves the
+  column all the way down.
+
+### How others do it
+
+- Film: layered sheet, instanced streak particles and volumes for spray and mist (DreamWorks, "How to Train
+  Your Dragon: The Hidden World", 2019 talk on its procedural waterfalls).
+- Games: panning meshes for the top, particle streaks (ribbons or stretched billboards) for the broken water,
+  sprite or volumetric mist at the foot (UE Niagara setups; realtimevfx "Season" waterfall breakdown).
+- No engine ties the break-up height or the column's speed to the flow; hydraulics gives both.
+
+### Design
+
+1. `PhysXWaterfalls3D` takes free falls too (`type` plunge, or `free` true). Rivers drop their own curtain for
+   them through `fall_exclusions`, as for contact falls.
+2. **Jet.** Columns across the lip follow the projectile from the lip speed. The same sheet mesh and shader as
+   the contact falls; air rises to white over `L_b`, and past `L_b` the sheet loses coverage (noise riding the
+   flow) until it is gone by about `2 L_b`.
+3. **Broken column.** GPU particles launched across the lip width at the break-up point with the jet's speed and
+   direction, each with its own terminal speed from a size spread, quadratic drag, a lateral kick of a few per
+   cent of its speed, and the weather's wind. Drawn as velocity-stretched soft streaks (white, lit, partly
+   see-through), so the column reads as falling water and widens and bends on its own.
+4. **Foot.** Spray and puffs at the landing (stage 1's), at the landing speed the drag gives.
+5. **Veil.** A `PhysXWaterMist3D` the height of the column with a line source along it plus the foot source,
+   so mist hangs along the fall and drifts with the wind. Its box gets soft walls (the density fades to zero
+   over the last cells), which also fixes the hard-edged block.
+6. **Report.** `get_plunge_falls()`: break-up length, landing speed, column width at the foot, drift.
+
+### Built (12 Nov)
+
+- `PhysXWaterfalls3D.plunge_falls` (on by default) takes the `plunge` records. The record's `top` is the bed cell
+  above the drop, which on the valley sits 44 m back from the edge, so the brink is found by walking downstream
+  until the ground falls away. The jet leaves at the brink depth 0.715 y_c; its sheet is the contact sheet's mesh
+  and shader with `COLOR.a` carrying the unbroken share (1 to `L_b`, 0 at `2 L_b`), torn by noise riding the flow,
+  and no wet rock beside it.
+- The column is one `GPUParticles3D` with its own particle shader: clumps launched over the break-up zone
+  (0.75 to 1.8 `L_b`), terminal speeds 9 to 26 m/s with size, drag `a = g - g |u| u / v_t^2` on the speed
+  relative to the air, a 5 % kick, a per-clump eddy (`column_turbulence`) and the WeatherMap3D wind times
+  `wind_exposure` (0.3: the column is in its cliff's lee and drags its own air down; at full exposure the
+  valley's wind carried it 160 m back into the mountain). The cliff under the brink is sampled at 16 heights,
+  so clumps blown against it run down its face instead of through the rock.
+- Streaks: a camera-facing quad turned round the velocity, a dense head and a tail of spray. Never thinner than
+  1.5 pixels, trading width for opacity (Persson's phone-wire AA), so a far column is a veil, not speckle. Traced:
+  stochastic transparency (Enderton et al. 2010), because thousands of faint streak edges used up the four traced
+  transparency layers and the column all but vanished under PT.
+- A CPU ensemble of 192 clumps runs the same physics for the report and the spray and veil placement.
+- Valley fall r1_19m: lip 7.9 m of water at 2.4 m/s, `L_b` 4.8 m, lands at 16.9 m/s mean (free fall 81 m/s),
+  slowest clumps 37 s, column 23 m wide at the foot, 9 m of wind drift, 40,000 streaks.
+- Veil: `PhysXWaterMist3D.column_height` / `column_share` feed a share of the mist evenly up the column; its rate
+  grows with the fall's height (drops stripped all the way down). Every mist box now fades to nothing over its
+  last three cells at the sides and top, which removes the hard-edged block.
+- Open: GPU cost on the PC (40k quads, alpha blended); the stage 3 work (mist wetting rock, sound).
+
+### Faces that lean into the jet (12 Nov, bug)
+
+The glacial valley's tall fall (338 m) left gaps: a dry stretch under the brink, the column hidden in places, a
+stub at the foot. The ground profile down the fall's centre line showed why: the face is not a cliff but a slope of
+about 70 degrees (3.5 m down for each metre out), so the free jet (2.5 m/s off the lip, 2.5 m out after a 5 m drop)
+is inside the rock within a few metres of the lip, and the column's clumps were pushed out of the face all the way
+down, riding just over a heightfield whose drawn mesh can stand in front of them. Real water there keeps contact
+with the rock: a horsetail fall, not a plunge. The face search for the column also stopped at 80 m out, so a face
+running further out than that read as no face at all.
+
+- At 96 heights down the drop the face's run out from the lip is set against the free jet's,
+  `v0 sqrt(2 d / g)` (drag only shortens it). The jet meets the face where the rock stands beyond it at four heights
+  in a row, so a rounded brink the water clears does not count.
+- Meeting within `2 L_b` or 15 % of the drop: the fall is built as a contact fall from the brink. Further down: the
+  column falls free to the meeting height and lands on the rock there, and a contact sheet starts at that point and
+  runs to the foot.
+- A handed-over sheet fans out down the face at the jet's turbulence rate (3 % of its travel, as the plunge sheet
+  spreads), thinner as it widens; the generator's own contact falls keep their width.
+- The column's face search reaches the whole run of the fall plus 40 m.
+- Valley fall r1_19m: now a 338 m contact fall from the brink, unbroken to the foot.
+
+### Brink, ledges and veil (13 Nov)
+
+- White water stays white: a sheet fed by a run steeper than a river cascade (0.08 over the last 8 m before the
+  lip) starts at the equilibrium air for that run and has no clear stretch. Bubbles rise out over metres, not in
+  the second the water takes to reach the face; the clear film had drawn a dark gap under the white rapid.
+- PhysXRiver3D draws its surface down to brink depth (0.715 y_c, Rouse 1936) before a lip another node draws, over
+  4 y_c and at least one section, as at its own falls; it stood at full depth up to the hidden stretch.
+- `PhysXWaterfalls3D.surface` (a Landscape3D): with `cliff_relief` the drawn rock stands off the heightfield, so
+  each sheet point moves by `get_cliff_point(base) - base` and runs over the ledges; the heightfield clamp is skipped
+  where it moved.
+- A tall drop handed from a plunge to the rock throws the plunge's foot veil (impact speed, the fanned width, the
+  height factor); the face's line source had spread its mist over a 380 m box to almost nothing.
+- Hanging valley (0f47d01d): its 389 m fall becomes a contact fall from the brink (face 116 m out over the drop);
+  at 0.03 m3/s off a 0.39 km2 catchment it is a thread with no mist, which is right for that flow.
 
 ## Sources
 
+- Wood, Ackers and Loveless, General method for critical point on spillways, J. Hydraulic Eng. 109(2), 1983;
+  Chanson, Self-aerated flows on chutes and spillways, J. Hydraulic Eng. 119(2), 1993.
+- Leopold and Maddock, The hydraulic geometry of stream channels, USGS Professional Paper 252, 1953.
+- Lagarde, Water drop 2b: dynamic rain and its effects (wet surfaces), 2013:
+  https://seblagarde.wordpress.com/2013/04/14/water-drop-2b-dynamic-rain-and-its-effects/
 - Stockdon, Holman, Howd and Sallenger, Empirical parameterization of setup, swash, and runup, Coastal Engineering 53 (2006).
 - Battjes, Surf similarity, Coastal Engineering Proceedings (1974).
 - Fournier and Reeves, A simple model of ocean waves, SIGGRAPH 1986.
@@ -1634,6 +2202,10 @@ ones further up.
   https://www.cg.tuwien.ac.at/research/publications/2010/bagar2010/bagar2010-draft.pdf
 - Malan, Real-time water in Horizon Forbidden West, SIGGRAPH 2022 Advances:
   https://advances.realtimerendering.com/s2022/SIGGRAPH2022-Advances-Water-Malan.pdf
+- Cox and Munk, Measurement of the roughness of the sea surface from photographs of the sun's glitter, JOSA 44, 1954.
+- Flügge, Realtime GPGPU FFT ocean water simulation, TU Hamburg-Harburg, 2017.
+- Donelan, Hamilton and Hui, Directional spectra of wind-generated waves, Phil. Trans. R. Soc. A 315, 1985.
+- Hasselmann, Dunckel and Ewing, Directional wave spectra observed during JONSWAP 1973, J. Phys. Oceanogr. 10, 1980.
 - Horvath, Empirical directional wave spectra for computer graphics, DigiPro 2015:
   https://dl.acm.org/doi/10.1145/2791261.2791267
 - Bouws, Guenther, Rosenthal and Vincent, Similarity of the wind wave spectrum in finite depth water (TMA),
@@ -1644,3 +2216,2382 @@ ones further up.
 - Zhao, A fast sweeping method for eikonal equations, Math. Comp. 74, 2005.
 - McCowan, On the highest wave of permanent type, Phil. Mag. 38, 1894; Dean and Dalrymple, Water Wave Mechanics
   for Engineers and Scientists (shoaling, refraction, breaking).
+
+## Raster seabed fade with depth (12 Nov)
+
+The showcase valley's sea is a shelf that deepens from the beach to about 17 m at the end of the measured seabed
+(the generator's world rectangle). In raster the sea surface had a fixed alpha (`water_color.a`), so the shelf
+showed through it at every depth: a pale, glint-free band along the coast that stopped in a straight line where the
+seabed ends and open sea begins. The path tracer already absorbs light along the path through the water (its
+`pathtraced_absorption` medium).
+
+Fix (raster only): the surface's opacity follows Beer-Lambert transmittance of light from the bed, down and back
+up along the view, `T = exp(-sigma d (1 + 1 / mu))`, with `sigma` the mean of `pathtraced_absorption` (so raster
+and path tracing fade the bed alike), `d` the still-water depth and `mu` the cosine of the view to the vertical.
+Alpha goes from the water's own value over the shallows to opaque where the bed is gone. The swash film and the
+waterline's cut-out are unchanged. Same technique as depth-based water opacity in UE's single-layer water and
+HDRP's water (absorption distance).
+
+## Every water body takes shadows (15 Nov, bug)
+
+Paulo saw the river under the big fall stay bright in the cliff's shadow. In raster the open water of PhysXRiver3D
+and PhysXWaterSurface3D (lakes, the sea) is drawn as emission, its own bounded look: lit as a whole PBR surface
+and blended over the lit floor it had blown out. But the sun's share of that emission (the glitter's GGX lobe and
+the sun's light on the body colour) came from uniforms, so no shadow map, terrain shadow or cloud projector ever
+reached it. Foam, wet sand, the contact sheets, the plunge columns and spray were already lit as surfaces and took
+shadows; the path tracer traces its own shadows for all of them.
+
+- How engines do it: water shaders take the main light's shadow attenuation for the sun specular and the
+  sunlit part of the scattering, and keep the sky reflection unshadowed (Unity HDRP water samples the directional
+  shadow for its specular and its scattering; UE's single-layer water applies the directional light's shadow to
+  its direct lighting while reflections come from captures and SSR).
+- Built: the sun's two terms move to light(). The fragment hands the body colour's weight, the glitter's normal,
+  weight and roughness (widened by the screen derivatives there, since light() has none) to light() through
+  varyings; light() adds them for the directional light under `ATTENUATION` and `LIGHT_COLOR`, which carry the
+  shadow maps, the light's exposure normalisation and the cloud projector. The sky's share of the body light and
+  the mirrored sky stay in the emission, since water in shadow still mirrors the sky. Foam keeps a Lambert term in
+  the same light().
+- Under 0.6 cloud cover the sea now darkens under the cloud shadows like the beach beside it.
+
+## Shadows in the water (15 Nov, bug)
+
+With the camera under the water, the raster light scattered in the water toward the eye was the sun's
+everywhere: a bay under a cliff, or under a cloud shadow, glowed as if lit. The surface and the bed took their
+shadows (#286 and the scene's own lights); the medium between them did not, while the path tracer lit it only
+where the sun reached.
+
+How others do it: Crest reads the shadow maps into its own data before the transparent pass and uses a soft
+term for the scattering in the volume; Unreal's Single Layer Water leaves its medium unshadowed (its docs say
+moving under the water projects no shadowing) and relies on Volumetric Fog for shafts; froxel fog (Wronski
+2014, Hillaire 2015) is the general answer, but Godot's fog density and absorption are grey, and water's
+absorption is strongly per channel, so the medium stays in our own pass.
+
+What we build: a spatial stage function, `sun_visibility(world_position)` (vec3), the first directional
+light's shadow (one hardware PCF tap from the cascade over the point) times its projector (the cloud shadow),
+at any point; Forward+ and Mobile read the shadow atlas, Compatibility returns 1. The underwater pass marches
+the sun's share over the near water (24 steps, about five mean free paths), each step lit as far as the
+light reached where its refracted ray entered the water (the shadow map holds the shadow above the surface;
+beneath it the refracted ray bends away from the map's), integrated in closed form within the step, and
+jittered per pixel and frame (interleaved gradient noise, Jimenez 2014). The camera-to-surface stretch seen
+from below and the foam's sun from below take the same light.
+
+Left for later: the sky's share is still unoccluded (a cliff hides part of the sky too; the terrain's sky
+map could be read here), and an underwater rock's own shadow in the medium (the march reads the light at
+the surface only).
+
+## Light shafts through the waves (22 Dec, visual gap backlog)
+
+Under the water the raster medium was lit evenly between shadows: the waves' focusing showed on the bed
+(the caustics map) but not in the water above it, where it draws the moving shafts every underwater shot
+has. The path tracer gets them from its own medium (refracted shadow rays through the real surface).
+
+Research (latest first; no 2024-2026 talk or paper on raster underwater shafts turned up):
+- Unity HDRP 17.2 and Crest (2025 docs): caustics on surfaces only, from a texture with a focal or
+  "virtual plane" depth; nothing in the water volume. Unreal 5.x Water: shafts only from Volumetric Fog with
+  the light's shadow, without the waves' focusing.
+- Yang and Ouyang, "Ray-guided volumetric water caustics in single scattering media with DXR" (Ray Tracing
+  Gems II ch. 30, 2021): refracted rays from a light-space map, their bundles turned into volume light.
+- Prast 2013 (TU Wien thesis, light shafts and caustics), Ernst, Akenine-Moller and Jensen 2005
+  (interpolated warped caustic volumes), Iwasaki, Dobashi and Nishita 2002 (illumination volumes for
+  underwater optical effects): the shaft is the volume swept by a refracted ray bundle; its irradiance is the
+  bundle's area at the surface over its area at depth.
+- Our caustics map (step 2 above, after Evan Wallace's WebGL water, 2011) already holds that ratio per
+  texel at one reference depth.
+
+What we build (raster, `PhysXWaterSurface3D.underwater_caustic_shafts`, off by default): the shadowed march
+(24 steps) multiplies each step's sun by the focusing at that point. To first order the bundle's area
+changes linearly with the slant distance s along the refracted ray, so with R the map's ratio at the
+reference slant s_ref the ratio at s is 1 / |1 + (s / s_ref)(1 / R - 1)|: 1 just under the surface,
+sharpening to R at the reference depth and past a focus beyond it, the same ray's value all along, which
+is what stretches the pattern into shafts along the sun. Capped at 64 like the map, faded where the bed
+lookup fades (the map's edge and the grid's last eighth, and from 3 to 8 reference depths down, where the
+sun's 0.53 degree disc blurs the pattern, as the bed lookup already assumes). One texture read per step, inside the existing march and its budget (0.5 ms fog); nothing
+changes when off.
+
+Checked (22 Dec, lavapipe, water_surface bench): in the 3 m shallows (`--view=submerged`, `--view=up`) the shafts
+are faint, a few levels at most, since the in-scattered sun is a small share of a short path; 8 m down in open sea
+(`--view=deep`) they show plainly, fanning up toward the sun. The per-pixel jitter of the march leaves a fine dot
+pattern that TAA resolves.
+
+Path tracer (`rendering/pathtracing/caustics_volume`, off by default). Before it the path traced frame of
+`--view=deep` had no shafts: the caustics map (raytracing_caustics_inc.glsl) holds the bent-over-straight ratio where
+photons land on a surface, a point in the water only read it at the landing depth, the water's own sun light
+(rt_volume_direct) never read it at all, and open sea with no floor got no map.
+
+Research (latest first): no 2024-2026 paper or engine release does volumetric water caustics in a path tracer
+that we found; HDRP 17 and Crest draw caustics on surfaces only. The established methods are beam volumes:
+adaptive beam tracing (Liktor and Dachsbacher, I3D 2011: light-space grid of beams, in-scattering accumulated per
+beam) and ray-guided volumetric water caustics (Gruen, Ray Tracing Gems 2019 ch. 14: each water triangle and the
+triangle its refracted rays land on bound a beam, its compression ratio a(top) / a(bottom), in-scattering accumulated
+over tessellated beam hulls; 2.1-4.6 ms on a 2080 Ti), and photon beams (Jarosz et al. 2011) in offline renderers.
+
+What we build: a column map over cascade 0's square (256 texels, three slots, 4 uints a texel: bent, straight, and
+the straight photons' surface and landing depths; 3 MiB). Each sun photon that enters water already traces its bent
+and straight landings; both twins are also deposited at one depth below the surface, 2 m or the nearer of their
+floors, so the ratio there is the beam's compression at that depth. A point in the water, in the medium's sun light
+and in every sun light under water, reads the landing map first (floors, unchanged) and else the column map, with
+the beam's area linear in depth between the surface and the map's depth (the same 1 / |1 + (s / s_map)(1 / R - 1)|
+as raster, Gruen's beam evaluated per point). Fades from 6 to 16 m down. No rays added.
+
+Checked (22 Dec, lavapipe, `--view=deep`, 8 spp): shafts fan up toward the sun as in raster; the frame's mean moved
+by less than 1%. They cover the caustics square (`caustics_area`, 16 m by default) around where the camera looks;
+past it the water takes the plain sun.
+
+## Bubbles (22 Dec, visual gap backlog)
+
+Under the water nothing rose: no trail behind a swimmer or a boat, no burst where something fell in. The plume
+under whitecaps is drawn by the water shader as milkiness (`bubbles_under`); single bubbles were missing.
+
+Research (latest first): shipped open worlds show bubbles as particles emitted by swimmers, divers, hulls and
+splashes (no 2024-2026 talk on how; the backlog item notes divers' and boats' trails). The physics is old and
+measured:
+- Where air is trapped: Ihmsen et al. 2012 (Unified Spray, Foam and Bubbles) spawn trapped air where the water's
+  relative velocity is high and kinetic energy large; for a body breaking the surface that is the Froude onset our
+  white water already uses (`WaterBodyContacts::foam_for`, Ageorges et al. 2019).
+- Size spectrum under breaking waves: Deane and Stokes 2002 (Nature 418): count per radius goes as a^-3/2 below the
+  Hinze scale (about 1 mm, fragmentation by turbulence stops) and a^-10/3 above it.
+- Rise speed (Clift, Grace and Weber 1978; the 2025 review Gas bubble dynamics, arXiv 2501.02988): natural water carries
+  surfactants that make small bubbles' interfaces rigid, so they rise like solid spheres (Schiller and Naumann
+  1933 drag): about 0.1 m/s at 1 mm across, 0.2 m/s at 2 mm. Larger ones deform, and Mendelson's 1967 wave
+  analogy sqrt(2 sigma / (rho d) + g d / 2) takes over (0.23 m/s at 5 mm, 0.707 sqrt(g d) for caps, Davies and
+  Taylor 1950). We take the smaller of the two.
+- Growth on the way up: Boyle, r ~ p^-1/3 (a bubble from 10 m comes up 26% wider).
+- Breath: 15 breaths a minute and a 0.5 L tidal volume at rest, compressed to the depth's pressure. A breath is
+  metered by volume, so its bubbles are drawn by the volume they carry (the spectrum times a^3): a few hundred,
+  most of the air in the centimetre ones.
+- Look: an air pocket seen from water reflects totally past 48.6 degrees from its axis (silver rim), and lets the
+  view through its middle.
+
+What we build: `PhysXWaterBubbles3D`, one GPUParticles3D per water body, emitted from the CPU (`emit_particle`)
+for bodies breaking the surface (`entrainment_rate`), falling in (`entry_bubbles` and the cavity's air while it
+sinks), PhysXBoat3D propellers (`propeller_rate`) and bodies with the meta `bubble_breath`. Each particle carries
+its time to the surface, radius and rise speed; the particle shader grows it by Boyle and retires it at the
+surface. The draw mesh is a small sphere with water-side Fresnel as a mirror and the see-through share hashed away
+(discard), so raster and the path tracer draw the same bubbles. The rates per area are not measured (no source
+gives bubble counts per body); they are settings. Cost: a few thousand ten-segment spheres, inside the 0.1 ms
+budget. Left out: the zigzag of millimetre bubbles (path instability above Re about 600) and bubbles from
+plunging breakers, which the plume shading covers.
+
+Check (22 Dec, submerged bench, flat white bubbles so only coverage differs): raster at 960x540 and at 2x
+downsampled agree (column excess 107k and 85k). The path tracer first drew 27k with the upper column missing:
+with dynamic compaction on, the bubbles' BLAS was only refitted, and a bubble born after the last build (a
+collapsed triangle at build time) was never hit. A `rt_blas_rebuild` switch on the draw shader drew the full
+column (86k). The engine now rebuilds every particle system's BLAS each frame with dead particles left out as
+inactive (NaN) triangles (issue 642), so the switch was dropped. Checked without it (23 Dec, lavapipe with
+#705): a minimal scene's 4 m column covers the same as with dead particles collapsed, and on this bench, with
+the bubbles flat red in clear water, the path traced column runs unbroken to the surface as it did with the
+switch. Compare colour, not brightness, across builds: flat bubbles and their background changed brightness in
+between. Lit, raster's bubbles first read about four times the path tracer's: raster's mirror reflected the
+radiance map of the sky above the water. Raster now reflects the water's own light field in closed form, from
+the light and medium the underwater pass uses (uw_inscatter): single scattering along the reflected ray, then at
+the surface Snell's window (the sky through the surface, Fresnel from below, radiance raised n^2) or past it the
+surface's total internal reflection of the water below. Without the sun that gives 7.9k on the column against
+the path tracer's 10.4k (32 spp, noise about 3k). The sun is added as a glint: a normalised spherical Gaussian
+around the refracted sun, widened by the normal's spread over the pixel (Kaplanyan et al. 2016), weighted by the
+Fresnel at the half vector, so a sub-pixel bubble shows a mirror sphere's average E F(h) / 4 pi. With it the
+column reads 34k: sunlit bubbles sparkle. The path tracer shows no sun on the bubbles at all, also at roughness
+0.06 where it samples the sun directly (issue 648), so on this point raster is ahead of it.
+
+## Clear water you can see into, shadowed (15 Nov, research for Paulo)
+
+Paulo: water should be partly transparent and shadow itself, for instance on a beach (examples he pointed
+at: Derelicts, an indie survival game on UE5, and FluidNinja LIVE 2 for UE5).
+
+Where we are. The path tracer already does this physically: the surface refracts, the water absorbs per
+channel, scatters, and every ray to the sun is a shadow ray, so a beach shows the sand through the
+shallows, a cliff's shadow darkens the water body and the bed under it, and caustics form. The raster
+surface is an alpha-blended tint over the bed (an early version that read the screen texture blew out, and
+alpha blending replaced it), so on the water bench the raster shallows read milky where the path tracer
+shows clear water over sand, and a shadow across the water only darkens the surface's sun terms (#286),
+not the water below it. The underwater passes since read the screen texture without trouble.
+
+What others do:
+- Unreal, Single Layer Water: a pass after the lighting reads the scene colour and depth behind the
+  surface and applies a homogeneous medium (absorption and scattering per channel in 1/m, Schlick phase).
+  Its docs say the medium projects no shadowing; shafts come from Volumetric Fog. Studios on it (Photon
+  Water, LightSpeed) add their own underwater volumetric lighting.
+- Crest (Unity): refraction off the camera colour texture with per-channel depth fog, subsurface terms for
+  the sun, and the shadow maps read into its own data before the transparent pass: a hard term that blocks
+  the specular and a soft term for the scattering in the volume, tinted by a shadow colour. Caustics from a
+  texture with a focal depth.
+- HDRP water: refraction with a maximum distance, absorption distance, scattering from ambient, height,
+  displacement and the direct light; caustics that take the directional light's shadow.
+- Fluid Flux 2 (UE5, the beach demos): shallow-water simulation blended with wave profiles near the shore,
+  listed features include wave shadow.
+- Real-Time Underwater Spectral Rendering (Monzón et al., Eurographics 2024): spectral attenuation and
+  scattering for underwater, the reference for per-channel colour.
+
+Proposal (raster; the path tracer needs nothing):
+1. See-through water: the surface reads the scene behind it (colour and depth), offset by the refracted
+   ray, and dims it per channel by Beer-Lambert over the real path through the water (down to the bed and
+   back along the view), adding the scattered light; the Fresnel reflection on top. Shallows show the sand,
+   deep water turns to the water's own colour, both matching the path tracer.
+2. Shadows in the water from above: the scattered light marched along that refracted path with
+   `sun_visibility` (as under water, #287), so a cliff's or a cloud's shadow darkens the water body itself.
+3. Waves shadowing: the displaced surface casts the sun's shadow onto the troughs and the bed (and the
+   caustics take the shadow maps, as HDRP's do).
+
+Step 1 built (15 Nov): `clear_water` (shader parameter, on). The open surface seen from above reads the screen
+behind it at the refracted point (the bed's depth from the solver's seabed, else from the screen; a point
+showing something in front of the water halves the offset twice, then takes the straight pixel) and passes
+it through the medium: the bed's light dimmed on its way down (as the underwater pass does) and along the
+refracted path, plus the sun and sky scattered along it, the sun's as far as `sun_visibility` lets it
+reach the surface. The path length follows the solver's seabed, not the screen's depth, which jumped from
+pixel to pixel where the waves bend the offset (a stepped edge across the shallows). The open water's own
+sun body term (#286) is off in this mode, its sun being inside the medium's light; glitter, reflections,
+foam and wet sand are as before. The light in the water is now set every frame (also in the editor), not
+only near the camera. Rivers follow.
+
+Step 1b (15 Nov): rivers too. The clear-water code moved into water_raster_reflections.h
+(`water_clear_through`, with `water_light_in_water` deriving the refracted sun and the sky's radiance from the
+raster reflection uniforms both shaders already share), and PhysXRiver3D's shader uses it with the ribbon's
+own depth for the bed (`clear_water`, on). The waterline's foam lace (edge_foam) now shows as the thin line it
+was meant to be; under the old tint's low alpha it was barely visible.
+
+Step 2 (15 Nov): shadows in the water from above. `water_clear_through` marches the sun's scattered light
+along the refracted path (12 steps over about four mean free paths, jittered per pixel and frame), each
+step lit as far as its refracted sun ray entered the water (`sun_visibility`), as the underwater pass does.
+A shadow across deep water now darkens the water body itself; on the bench's open sea the raster colour
+now matches the path tracer's (median 58/109/107 against 45/112/116). Shallow water shows little change:
+there the bed's own light, already shadowed, dominates.
+
+Step 3 (15 Nov): waves shadowing themselves. `wave_shadows` (on): from each surface point the sun's ray is
+marched over the resting heights (6 jittered steps, far enough to climb 2.5 m); the length it spends inside
+crests in front dims the sun on foam and wet sand (Beer-Lambert) and removes the glitter on the lee sides
+(heightfield self-shadowing, as relief mapping's: Policarpo and Oliveira 2006, Tatarchuk 2006). Subtle on
+the bench's chop; it matters with swell at a low sun. Cost: six height lookups per pixel of water.
+Raster caustics are not part of this: the caustic map (water_caustics_map.glsl) stores a tone-mapped
+focusing excess, not an energy-conserving ratio, and nothing draws it in raster today; making it physical
+first is its own piece of work.
+
+Found on the way (bug): the surface lies on the ground as a swash film wherever the ground stands above
+it, so over a block standing out of the water the mesh's triangles were drawn up its faces from the
+waterline to its top (dark teeth, raster and path traced). The film now lies only on ground less steep
+than about 35-50 degrees (the slope of the seabed texture over 0.7 m).
+
+## Storm seas (15 Nov, research for Paulo)
+
+Paulo asked for bigger open-ocean waves, as in Sea of Thieves and Black Flag, and then for parity with
+FluidNinja LIVE 2's beach and landscape water. Order picked: storm seas, raster caustics, live shallow water
+on terrain, then a world wet map and bodies pushing water by their shape.
+
+**What those games do.**
+- Sea of Thieves (Ang et al., "The Technical Art of Sea of Thieves", SIGGRAPH 2018 talks): a Tessendorf FFT
+  ocean. Crest colour from a wave peak mask taken from the choppy displacement (thin peaks have shorter
+  light paths), mixed by view angle and sun direction. Foam at peaks and around objects (depth buffer),
+  blurred over frames with feedback; more foam in storms. Shallow-water splashes from a GPU shallow-water
+  solver (Mei et al. 2007).
+- Assassin's Creed III and IV (fxguide 2012 and 2013; Ricour, Game Developer 2013): Tessendorf FFT tiles
+  projected from the camera. Sea states follow the Beaufort scale 0-12: each level sets the waves' surface
+  scale, height scale, choppiness and foam decay (foam keyed at 0, 3, 7 and 12). Crests lit by a cheap test
+  of view, sun and slope so back-lit crests look thinner and brighter. Spray from depth probes along the hull.
+  No separate rogue-wave model: storms are the higher Beaufort levels.
+- FluidNinja LIVE 2 (manual 2.06): a 2D fluid solver painted by moving objects (bones, mesh distance fields)
+  that drives the water mesh, a wet map with fade-out, and caustics. Water follows the landscape's height
+  gradient, fills pits and follows river splines. No breaking surf, foam particles or open-ocean storms.
+
+**What we have.** Four FFT cascades of a fetch-limited JONSWAP/TMA spectrum, directional spreading with
+swell, choppiness, whitecap cover steered to Monahan's fit, shore breakers, spray off lips, the weather's
+wind (`follow_weather`).
+
+**Finding: storm height.** At 22 m/s over 500 km of fetch the bench sea measured Hs 2.8 m, against about
+8 m from JONSWAP. The cause is `depth`, 3 m by default: the spectrum's TMA factor treats the whole sea as
+3 m deep and holds the long waves down. With `depth` 80 the same storm measures Hs 7.8 m. Open sea needs
+its real depth; the bench's new `--view=storm` (and `storm_sun`) sets a deep gale with no floor.
+
+**Built (15 Nov).**
+- Foam streaks: from Beaufort 7 to 9 (14 to 22 m/s) fading foam breaks up along the wind (lace stretched
+  ten to one) and trails downwind of its patches, each third-of-a-metre lane by its own distance so the
+  trails read as lines (the finest cascade's foam only: the long cascades' metre-wide cells smear).
+  Shader uniforms `foam_streaks` and `foam_streak_dir`, set from the wind.
+- Crest spray (spume): `crest_spray` (on), `crest_spray_amount` (6000). Every fourth physics tick, 384
+  resting points within 40 m of the camera (none nearer than 8 m) are tested with the summed cascades'
+  Jacobian on the CPU readback, as the shader's whitecaps; folding ones become emission points for droplets
+  thrown downwind at a quarter to half the wind speed, rising 0 to 1 at Monahan et al.'s (1986) and Andreas's
+  (1998) spume onset, 9 m/s, full by 20 m/s. Drawn with the surf spray's droplet. Cost on the cloud CPU:
+  0.14 ms a physics frame.
+- Whitecap steering: the threshold starts from a fit of the bench's converged thresholds against the wind
+  (6 m/s 0.729, 9 0.747, 12 0.761, 15 0.779, 18 0.797, 22 0.824: 0.694 + 0.0059 U) and follows wind changes
+  by it; the measured cover (persistent foam, filling as 1 - exp(-t / persistence) after a start) is divided
+  by that fill before steering. Before, a storm's cover overshot to 21% against a 14.5% target for seconds.
+- Ocean height, displacement and derivative textures are created cleared (were undefined until a cascade's
+  first step).
+- Second pass (docs declined the first pair: at slider size the two halves looked the same; the streaks
+  were only the fading whitecap foam drawn out, and 2 to 4 cm droplets vanish past a few metres).
+  Spume puffs: the crest emitters also feed soft camera-facing blots 1.2 to 3.5 m across with ragged
+  noise edges, an eighth as many as the droplets, thrown nearly flat downwind at 0.2 to 0.4 U, held low
+  (gravity 2.5 m/s^2, damping 1 to 2), growing and thinning over 2 s, lit from behind; the falls' spray
+  puffs' technique. Windrows: value noise stretched about fifty to one along the wind (filaments a
+  third of a metre across, tens of metres long, wandering by a slow noise), cut high and gathered into
+  bands, over the whole sea at foam_streaks; past where a filament is under a pixel (2 mrad footprint
+  from the grid centre, since the vertex stage calls foam_at_with and has no derivatives) it fades to
+  its mean cover. Bench `--view=storm_low`: 3.5 m up looking downwind at 20 m/s. The puffs face the
+  camera by `render_mode billboard_particles`, which the path tracer also honours (a vertex() billboard is
+  not run for traced particles: they showed as flat bright rectangles; the falls' puffs had the same bug).
+- Third pass (docs: the windrows ran as smooth unbroken ribbons in one half of the frame, cut off along a
+  hard line by the banding noise, and the whitecaps looked smaller with streaks on). Windrows now: three
+  octaves stretched about thirty to one (filaments about a quarter metre across), broken along their
+  length every few metres by a second noise, and only gently denser in places (0.6 to 1, no band that
+  ends). The whitecaps' lace is no longer stretched along the wind (that thinned them in a gale); the
+  streaks carry their own structure. `foam_streaks` is a material uniform the node sets from
+  `wind_speed` (smoothstep 14 to 22 m/s), not a property.
+
+**Tried and dropped.** The sun's path in the water traced to the real surface toward the sun (a crest with
+the sun behind it lit through its thin top, the effect Sea of Thieves and Black Flag fake with a peak
+mask): no visible change on the clear open sea in raster (mean difference 0.05/255) and none to match in
+the path tracer either; the water is too clear for a few metres of path to show. Not worth four extra
+height lookups a pixel.
+
+**Fixed (15 Nov).** In a storm's first second wide white patches showed and cleared within about two
+seconds. Not the persistent foam (each cascade's cover stayed under 1% from the start) but the material's
+crest foam, the Jacobian of the summed cascades: the cascades' Gaussian draws were seeded by mode index
+alone, and every extra cascade carries the same index band (4 to 24) on a tile `wave_cascade_ratio` times
+larger, so the cascades were scaled copies of one field. At the start their slopes added in phase and the
+sum read as folded; the long waves drifted apart over a couple of seconds. The banded cascades now salt the
+seed with their tile size (independent draws, as the random-phase model asks; Tessendorf 2001). Bench
+storm view, mean brightness of the sea at frame 8: 120 before, 36 after (90 frames: 88 either way). The
+first cascade keeps its draws, so a one-cascade sea is unchanged; multi-cascade seas show different (equally
+likely) waves.
+Bigger, steeper storm waves than the spectrum gives are an art choice: `wave_amplitude` 1.6 and `choppiness`
+1.4 give the Black Flag look on the bench.
+
+## Raster caustics (15 Nov, FluidNinja parity step 2)
+
+The light-space caustics map (water_caustics_map.glsl) has been drawn since the first water pass but stored
+a tone-mapped "excess light" in 8 bits and had no reader; the bed under clear raster water was lit evenly.
+
+**Established technique.** Wallace's WebGL Water (2011) and Unity HDRP's water system (2022.2) both rasterise
+the surface's grid refracted onto a plane a fixed distance under it (HDRP's "virtual plane distance") and
+read the ratio of a triangle's area before and after as the light's concentration there, summed with
+additive blending; HDRP then scales the lit underwater scene by it. Caustics mapping (Shah, Konttinen and
+Pattanaik 2007) is the same splat taken from the light's view onto real receivers. Crest scrolls a
+painted caustic texture by a focal depth (not physical). Our map is already the first kind, with an
+orthographic light-space projection like a shadow map, so any receiver can look it up.
+
+**Built.**
+- The map stores the physical ratio: R = irradiance at the reference depth over a flat surface's (1 even,
+  0 none, up to 64 at a focus) in RGBA16F, G the water mask. Receivers read R + (1 - G), so dry texels
+  read 1.
+- The ocean's heights in the map are read at world positions (they were read relative to the map's centre,
+  so the pattern was out of phase with the drawn waves wherever the centre was not a whole tile away).
+- The map follows the scene's sun (the light the water is drawn with); `caustics_sun_direction` only
+  when no sun is up.
+- Clear water reads it: the bed point seen through the surface goes back up its refracted sun ray and down
+  to the reference depth, and the map's ratio scales only the sun's share of that bed's light (the sun
+  over sun plus sky after both have crossed the water down to it), times sun_visibility there, so shaded
+  beds and the sky's light stay as they were. `caustics_reference_depth` sets where the pattern is sharpest.
+- The map's ocean heights are read with a cubic B-spline (Sigg and Hadwiger, GPU Gems 2 ch. 20, four
+  bilinear taps): bilinear heights have one slope per texel and focused the light onto the texel edges as
+  a square grid.
+- Only the first ocean cascade and the ripples shape the map (longer cascades barely focus at a few metres).
+
+## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
+
+Paulo's ask: water that flows, fills and floods over the ground as FluidNinja LIVE 2 and Fluid Flux
+show it (a stream finding its way down a slope, a hollow filling into a pond, rain running off and
+pooling, a dam breaking). What exists: the live window (step 3c, Chentanez and Müller 2010 on the
+ripple grid) solves shallow water inside a water body's square, but has no moving wet/dry fronts and
+never leaves its body. "The full live version" above is the plan this starts.
+
+**How others do it.**
+- Fluid Flux (Unreal): a 2D shallow-water simulation on render targets over the landscape, with
+  sources, slopes and falls, drawn as mesh tiles; its coastline and waterfall showcases are the
+  reference look (80.lv articles, ImaginaryBlend forum thread).
+- Virtual pipes (O'Brien and Hodgins 1995; Mei, Decaudin and Hu 2007 on the GPU; Štava et al. 2008
+  for interactive terrain): per cell a water height and four outflow fluxes, accelerated by the
+  height difference to each neighbour and scaled down when they would drain the cell below zero. It
+  conserves volume exactly, never goes negative, wets and dries without special cases, and stays
+  stable on cliffs, which is why city and terrain games use it for floods. Its weakness is inertia:
+  waves are damped and eddies do not form.
+- Chentanez and Müller 2010 (our live window): semi-Lagrangian velocities, better waves and eddies,
+  needs extra care at wet/dry fronts and steep slopes (their overshoot fix, depth clamps).
+
+**Proposal.** A new node, a hand-placed live area over any ground (`PhysXLiveWater3D`): a square of
+up to about 256 m at 0.25 to 1 m cells. It reads the ground's heights once (physics ray casts, so
+terrain, rocks and buildings all count) and keeps them as a texture. Water comes from sources (point
+inflows in m^3/s, area springs), from rain (the weather's rain rate) and from the edges of water
+bodies it touches, and leaves by sinks and soaking in. The solver is the pipe model, with velocity
+from the fluxes for flow-aligned foam and drag. The surface is a displaced grid using the shared
+water shader (clear water, shadows, caustics, foam where it runs fast or falls), traced by the path
+tracer through vertex capture. A CPU readback gives `sample_height()` and `sample_flow()` for
+buoyancy. Later, the same tiles stream over a whole world (tile manager, LOD, sleeping tiles) as
+"The full live version" lays out.
+
+### Built (15 Nov): `PhysXLiveWater3D`, placed live areas
+
+- A Node3D holding a `size` grid of `cell_size` cells (default 64 x 64 at 0.5 m). Ground comes from
+  physics ray casts against static bodies on `ground_collision_mask`; cells with no ground drain.
+  `update_ground()` re-reads it and keeps the water, so a wall that breaks lets the water through.
+- Solver: the virtual pipe model on the CPU (Mei, Decaudin and Hu 2007), `friction` damping the
+  fluxes, CFL substeps (at most 16 a tick), `open_edges` letting water leave at the border.
+  Volume is conserved exactly: a 1.5 m^3/s spring matches the stored plus lost volume to the litre.
+- Water in: `fill_rect` + `fill_height` at start, `sources` (x, y, z, m^3/s), `add_water()`, rain in
+  mm/h (or the WeatherMap3D rate with `rain_from_weather`), `infiltration_rate` soaking it away.
+- Surface: a grid mesh with the river shader (shadows, clear water, reflections), depth and foam
+  per vertex, velocity in UV2 so foam and normals follow the flow. Foam appears where the water runs
+  faster than `foam_speed` and supercritically (Froude above 1.5). Dry vertices sit just under the
+  ground, so wet/dry edges move with the water.
+- Queries for gameplay and buoyancy: `sample_depth()`, `sample_height()`, `sample_flow()`,
+  `get_total_volume()`, `get_volume_out()`, `get_cost_ms()`.
+- Cost: about 3 ms a tick for 160 x 160 cells on the cloud CPU (peaks near 11 ms in a dam break).
+- Bench: `docs/bench/live_water` with `--scene=spring|dam|rain`, `--view=overview|low`, `--break=s`.
+- Not yet: GPU solver, depth over 3 m shading (the river depth encoding), muddy water colour,
+  streaming over a whole world (step c, only if wanted).
+
+### Built (14 Dec): the placed live water's solver on the GPU
+
+The coverage audit of 14 Dec found the live water's CPU solver at 1.2 to 3 ms a tick (11 ms in a dam break), the
+first step of "The full live version" not yet built. Research first (newest first):
+- Fluid Frenzy (Unity, docs updated 12 Dec 2026): two GPU solvers, "Flux" (virtual pipes, mass kept) and "Flow"
+  (height and velocity); the state stays on the GPU; the CPU's copy comes back by asynchronous readback "a few
+  frames" behind, with an interval, a cap on reads in flight and time slicing; floaters and flow mapping read it.
+- lisyarus/webgpu-shallow-water (2026): virtual pipes in WebGPU compute, six stages a step (boundary flows, flow
+  acceleration, outflow scaling, water advection, per-cell velocity, particles); one fixed dt.
+- Fluid Flux 3 (Unreal, Nov 2024 devlog) and Unreal's Niagara Fluids shallow water template publish no solver
+  detail; no newer talk covers a GPU pipe solver for games. Mei, Decaudin and Hu 2007 is the method itself.
+
+Built: `live_water.glsl` runs the CPU step's arithmetic unchanged, one cell per invocation, three passes a substep
+in one compute list (water in: poured, rain and soaking, sources; the four outflows scaled to what the cell holds;
+the depth, the mean flow, white water and what left over the edges). The state (depth, velocity, foam, loss) is
+one buffer, read back asynchronously each tick in one copy. The CPU keeps choosing the substeps (CFL on its copy
+plus what was poured since), and sends only what changed: the ground and the whole state after a measure, the
+bodies' heights, the sources' inflow per cell (recomputed and compared, sent when it moves), water poured with
+`add_water()` (joins at the next tick). Drawing, `sample_*`, `get_total_volume()` and contact wetness read the CPU
+copy, as before. Streaming areas stay on the CPU (their edges trade water with sleeping tiles every substep).
+`LiveWaterGPU` holds the device objects (render thread), as GroundRipplesGPU does.
+
+- Setting `physics/physx_3d/water/live_water_gpu`, off until timed on a GPU (then on by default if it holds).
+  `is_solving_on_gpu()`; with no rendering device (`--headless`) it solves on the CPU.
+- Parity (lavapipe, dam break, 158 x 158 cells, 200 ticks, `BERLENGA_LIVE_WATER_GPU_SYNC=1` so both step from the
+  same water): every depth identical (max difference 0.0 m), loss 210.075 vs 210.082 m^3 (summation order).
+- Asynchronous (the default): the copy runs about 3 ticks behind on lavapipe; frames by eye the same water.
+- Main-thread cost (dam break, cloud CPU, mean from tick 31): CPU 4.53 ms a tick (worst 6.9), GPU 0.085 ms
+  (worst 0.31), which includes rebuilding the surface mesh from the copy.
+- Bench: live_water `--gpu`, `--dump=path` (volume, loss, depth every 0.5 m; prints the main-thread cost and the
+  frame GPU time). PC job pc-jobs/next-batch-live-water-gpu.md.
+- Not yet: the surface drawn straight from the GPU state (vertex shader reading it, so no mesh rebuild and no
+  readback for drawing); streaming tiles on the GPU; level of detail.
+
+### Built (15 Nov): wet and dry fronts in the live window (step b)
+
+The live window (rivers, lakes and sea round the camera) now lets its water run up onto dry ground
+and drain back, after Chentanez and Müller 2010 section 5:
+- Ground up to 1 m above the still water (`RUNUP_BAND` in water_ripple.glsl) is simulated too; a dry
+  cell's height is its ground. Before, only cells under still water were simulated and a cell never
+  emptied below 2 cm, so a wake or splash stopped dead at the still waterline.
+- A face carries water only out of a cell that holds some (upwind depth), at most a quarter of it
+  per tick, so no cell goes below its ground; a face between a dry cell and water lower than its
+  ground carries no velocity.
+- Dry cells render as before (the neighbouring water continued under the ground), so static
+  shorelines look the same. River bank vertices now take the live height (the ribbon's margin), and
+  the river hands the window its signed depth (banks and rocks keep their real height; zero made
+  them flood as flat white blocks).
+- Bench: water_surface `--view=runup --splash=6,4 --node=wind_speed:1` (mounds dropped near the
+  shore every 2 s run up the sand and drain back within about 2 s).
+
+## Wet where water has been (15 Nov, FluidNinja parity step 4a, research)
+
+Paulo's ask (FluidNinja parity): ground, rocks and props stay dark and glossy where water ran over
+them, then dry out: a wave's reach on the sand, a flood's high-water line, splashes on a rock, a
+character's footprints out of a stream. What exists: `WeatherMap3D` wetness (rain film and puddles,
+material-wetness.md) in 32 m cells over 4 km, read by BaseMaterial3D Wetness, terrain, grass, plants
+and hair, raster and path traced. The sea draws its own wet sand behind the swash. Nothing records
+contact with water.
+
+**How others do it.** The film-industry "wet map" (Houdini wetmap, Thinkbox Stoke's wetmap field,
+RealFlow collider wet maps): per texel, wetness = max(wetness, contact) each step, then an
+exponential decay toward dry. FluidNinja LIVE 2 does the same on a render target round the player,
+written by its fluid's density, faded over time, read by the landscape and props. Fluid Flux reads
+its simulation depth for the shore's wetness. Drying speed in reality depends on air temperature,
+humidity and wind (evaporation); sand dries in minutes, rock in tens of minutes.
+
+**Plan.**
+- `WeatherMap3D` gains a contact wetness layer: a square of fine texels (default 512 over 64 m,
+  12.5 cm) that follows the camera, published as global `weather_contact_map` + `weather_contact_rect`.
+  Texel = max(texel, contact), decaying with a drying time from the weather (slower while it rains or
+  in cold, still air; `contact_dry_time` at 20 C as the base).
+- Writers: `add_contact_wetness(pos, radius, amount)` for scripts and bodies, `PhysXLiveWater3D`
+  (its wet cells each tick), the live window of seas, lakes and rivers (wet cells, done on the GPU
+  by the ripple pass), and spray/splash particles landing.
+- Readers: the existing `weather_wetness()` helpers take max(weather, contact): BaseMaterial3D,
+  TerrainMaterial3D, grass, plants; the path tracer the same through three new rt_params.
+- Cost: one more texture read where wetness is already read; a 512^2 R8 texture update a frame.
+
+### Built (15 Nov): contact wetness
+
+- `WeatherMap3D` `contact_wetness_*` (on by default; 512 texels over 64 m round the camera, R8),
+  globals `weather_contact_map` / `weather_contact_rect`, `add_contact_wetness()`,
+  `add_contact_wetness_grid()`, `get_contact_wetness_at()`, `get_contact_drying_time()`.
+- Drying: `contact_wetness_dry_time` (600 s) at 20 C, half humidity, 2 m/s, scaled by the vapour
+  deficit (Magnus) and Penman's wind function; none while it rains. Grids stamp bilinearly, so
+  0.5 m cells leave soft edges.
+- Readers: BaseMaterial3D and TerrainMaterial3D (shared `weather_wetness_at`), GrassField3D, the
+  path tracer (rt_params 64 to 67, RT_PARAM_COUNT 68). Plants and hair still read the rain only.
+- Writer: `PhysXLiveWater3D` stamps its wet cells each tick. Sea, lake and river live windows not yet.
+- Bench: live_water `--wet --scene=spring --stop=300 --frames=720` (the gully stays dark after the
+  spring stops and the water soaks away; `--dry=8` shows it dry). Raster and path traced match.
+
+## Live water over the whole world (15 Nov, FluidNinja parity step 3c)
+
+Paulo picked "both, streaming first". The plan in "The full live version" (sparse tiles, level of
+detail, streaming) asks for a tile manager round the solver. How others do it:
+- Fluid Flux (Unreal) runs its shallow-water simulation in a "simulation domain" that follows the
+  player, with the state outside it baked or frozen; its "coastline" and "river" setups keep a
+  static base state the live domain starts from.
+- Clipmaps for terrain and the toroidal update of snow and wetness maps (as our WeatherMap3D cells
+  and SnowCover3D do): a camera-centred grid shifted in whole cells, keeping what overlaps.
+- Sparse tiles with sleep/wake (Bridson and Müller-Fischer's sparse grids; Chentanez and Müller
+  2011 "Real-time Eulerian water simulation using a restricted tall cell grid" freezes inactive
+  regions): only tiles with water are kept; inactive ones are not stepped.
+
+**Built.** `PhysXLiveWater3D.streaming`: the area becomes a window of world-aligned cells that
+follows the camera (or `stream_follow`) in steps of an eighth of its size; the node moves itself.
+- Cells leaving the window fall asleep in tiles of 32 x 32 cells (ground and depth, NAN ground =
+  not measured): kept, drawn with the same surface (one mesh per tile, with a row and column from
+  the next tiles so they meet), not stepped. Cells coming in wake from their tile with their water at
+  rest, or have their ground measured (one ray each).
+- The edge is no wall: outside it the pipes see the sleeping water or dry ground just beyond, and
+  water that flows over it is added to that sleeping cell (so it piles only until level with the
+  water inside). Volume is kept: 30 m^3 in, 30.0 awake plus asleep after walking 100 m away and back.
+- Tiles with no water are dropped; `max_sleeping_tiles` (4096, about 32 MB) caps memory, past it
+  water leaving the window is counted lost. Sources are world positions while streaming and wait
+  while outside the window. Rain and soaking in only act inside it.
+- Cost: as a placed area of the same size (about 1.2 ms a tick for 96 x 96 cells on the cloud CPU),
+  plus one ray per new cell when the window steps (a strip of an eighth of the window).
+- Known limits: water outside the window is still (a stream cut by the window's edge stops there
+  and a pond forms at the edge until the window comes); no level of detail yet (far water is drawn,
+  not simulated); not saved with the game.
+- Bench: live_water `--scene=stream` (a 240 m hillside; the marker walks 100 m away and back).
+
+## Bodies pushing water (15 Nov, FluidNinja parity step 4b)
+
+Paulo's ask: legs, boats and props moving through any water push it aside: a heap at the front, a
+hollow and a wake behind, the level standing up against a leg. How others do it:
+- FluidNinja LIVE: "interaction" spheres placed on a character's bones (and on props) are written
+  into the fluid each frame as density and velocity sources.
+- Crest (Unity ocean): a `SphereWaterInteraction` component per limb or hull section, a set of
+  spheres that push the dynamic wave layer in proportion to their speed and how deep they sit.
+- Height-field solvers with bodies: Chentanez and Müller 2010 ("Real-time simulation of large
+  bodies of water with small scale details", section 6) and Thürey et al. 2007 put the body's
+  displaced height into the column's pressure head: water flows out of the space a body takes and
+  heaps round it, volume kept by construction.
+
+**Built.** `PhysXWaterPusher3D`, a node under the body (or `target`):
+- Its spheres come from a `Skeleton3D` (spheres of `bone_radius` along each bone) or from the
+  body's `CollisionShape3D` children (sphere; a row along a capsule or cylinder; a grid through a
+  box; others their bounds). `max_spheres` per water (16, at most 48) of those under the surface.
+- Every live water, sea and river in the tree gets them (rescanned every 2 s). Live water takes
+  them as displacement (`PhysXLiveWater3D.submit_sphere`): per cell, the sphere's height under the
+  surface is added to the pipe head, so water flows out of the body's space; a sphere thinner than a
+  cell spreads its submerged volume over the four nearest cells, so a leg 24 cm across still moves
+  water on 50 cm cells. The drawn surface and `sample_height` include it (the level stands round a
+  leg rather than dipping into it). Sea and rivers take the spheres in their ripple layer (as
+  buoyant bodies already do), pushed harder near the surface and when moving
+  (`rest_strength` at rest, full at `reference_speed`).
+- Result (live_water `--scene=wade`, legs walking 1.5 m/s through a 0.6 m pond): volume kept
+  exactly (227.11 m^3 all run); on 25 cm cells the surface 0.4 m ahead of the legs stands 10 cm above
+  the water beside them and 5 cm below behind, with a white wake; on 50 cm cells 1.5 cm and the wake
+  is too fine to draw. No measurable cost (a few spheres in a solver step of about 3 ms).
+- Known limits: the surface is drawn through the body's space, so an open hull would show water
+  inside it (no mask yet); speed comes from the body's motion between frames, not its rotation.
+- Benches: live_water `--scene=wade [--no-pusher] [--view=wade_close]`; water_surface `--wader
+  [--wader-nopush] --view=wader`.
+
+## Seas and rivers wet the ground (15 Nov, FluidNinja parity step 4a, the rest)
+
+The contact wet map (above) took only live water. The sea already kept its own wet sand behind the swash
+(water_swash.glsl, `wet_sand_dry_time` 12 s, drawn by the sea's material over the floor), but nothing else
+on the shore knew: rocks, plants and props stayed dry, and the sand dried in seconds. Same approach as for
+live water (the wet map is fed by whatever the water covered), here from the swash pass's wetness channel.
+
+**Built.** `PhysXWaterSurface3D.contact_wetness` and `PhysXRiver3D.contact_wetness` (on; the river with
+`live_flow`): the swash texture's wetness (RGBA32F on the ripple grid) is read back every eighth step
+(async, as the other readbacks; about 1 MB for 256^2 cells) while a WeatherMap3D with contact wetness is
+active, and written with `add_contact_wetness_cells()` over land and still water shallower than 0.5 m
+(deeper cells skipped, so a pier or hull over open water is not wetted from below), faded over the grid's
+outer eighth. The river drops the two reads after its window moves. Result (water_surface `--contact
+--view=runup --node=shore_waves:true`): the sand reads wet from the water up to 2.5 m past the still
+waterline (where the run-up reached) and dry beyond; river `--live --contact`: the banks and shallows
+round the rocks.
+Known limit: the wet map is 2D, so anything at that spot is wetted whatever its height (a bridge over a
+shallow river bank).
+
+## River profile from hydraulics (15 Nov, Fab idea 1 stage 1)
+
+Paulo's pick "All four ideas to water", first item; references in
+[water-river-hydraulics-reference.md](water-river-hydraulics-reference.md). Until now the river's
+surface was a running normal depth (Manning per section, then a running minimum down the river), so
+it never pooled behind a bump, never drew down before a step, and could not jump.
+
+### Built: `gradually_varied_flow`, `bend_superelevation` (both on)
+
+- **Standard step method** (Chow 1959 ch. 10). Energy `E = z + Q²/(2gA²)`, friction slope
+  `Sf = (Q/K)²` with Manning conveyance, averaged over each half-metre step. Sections are measured on
+  the bare ground (rocks are obstacles, not the channel), each taking the widest section within
+  ±1 m at the same absolute height but never across a step, so one narrow section cannot choke the
+  river.
+- **Two passes.** Subcritical from each downstream control upstream; supercritical from each
+  upstream control down. Where both exist the one with the larger specific force
+  `M = Q²/(gA) + ∫d²/2 dn` wins; where fast water gives way to slow, that section is a hydraulic
+  jump's toe, recorded with its upstream Froude number. The sequent depth comes out of the momentum
+  balance itself (Bélanger), not a formula.
+- **Controls.** Critical depth (found by bisection on `Q²T/(gA³) = 1`) at the brink of every step
+  and fall, unless the pool below drowns it; the existing brink drawdown (0.715 y_c, Rouse 1936)
+  still finishes the lip. Through a cascade's own sections the surface only falls.
+- **Foot of a step** (under `fall_min_height`): the water lands fast and shallow, at Rand's (1955)
+  depth for a free overfall, `y1 = 0.54 h (y_c/h)^1.275`, kept as an energy fraction so it fits the
+  real section. It runs on until the tailwater's momentum holds it, then jumps. A waterfall at or
+  over `fall_min_height` plunges into the pool it has scoured instead (natural falls dig one), so
+  its foot keeps the pool level.
+- **Jump roller.** Fr1 ≥ 1.7: white water over about 6 sequent depths (Peterka 1958), stronger the
+  higher Fr1. Below 1.7 the jump is undular (Chanson 1995): no roller; its undulations are stage 2.
+- **Supercritical lace.** Fast water alone now foams to at most 0.4 (lace, as past a rock) instead
+  of a solid sheet; cascades, plunges and rollers stay fully white. A long fast reach keeps its
+  texture.
+- **Bend superelevation.** Surface tilt across each section `-curvature · U²/g` (Chow 17-4), held
+  to half the mean depth over the half width. Mesh, `sample_height` and the depth across all use it.
+- `get_section` adds `froude`, `critical_height`, `jump`, `superelevation`.
+
+### Results (river bench, raster)
+
+- Default river: the mild upper reach is unchanged within a few cm; the 1.2 m step now draws down
+  to critical over its last 2 m, leaves as a small free fall, and lands as Fr 3 water that runs
+  12 m before a Fr1 1.6 jump (tailwater shallower than the sequent depth: a repelled jump, as on a
+  real drop structure). `--view=jump` shows it side on.
+- Low roughness (`--river=roughness:0.012`, supercritical everywhere): no false jumps; the fast
+  reach is lace, not a white sheet.
+- `--falls`: the 6 m fall and its pool are unchanged.
+- Cost: bake only (once per rebuild, never per frame): the bench river's rebuild goes from 15.5 ms
+  to 33.8 ms on the cloud CPU, the bisections on the real sections being most of it.
+
+Next (stage 2, shader): standing waves `U² = (g/k) tanh(kh)` over bed features, undular jump
+waves for Fr1 1–1.7, cross-waves at `sin β = 1/Fr` from bank changes, and a Froude/regime debug
+overlay.
+
+## Ocean detail: ripples, foam, bubbles (15 Nov, research for Paulo)
+
+Paulo: the references show much more detailed crests and foam than our sea. Bench baseline
+(`--view=sea --node=wave_cascades:3`, `--view=storm_low`): near water smooth and rubbery; foam flat
+noise blots.
+
+**Why it looks smooth.** The finest FFT tile is `ocean_domain_size` (40 m) on `ocean_grid_resolution`
+(64 by default, raised to at most 256 by the peak rule): its Nyquist wavelength is 2 L / N, 1.25 m at
+64. Nothing shorter exists, yet in the gravity range the slope spectrum is flat per octave
+(Phillips saturation, `S(k) = alpha / (2 k^3)`, mean square slope per band `alpha / 2 ln(k2 / k1)`), so
+the missing short waves carry about half of the sea's slope: Cox and Munk (1954) measured a total
+`sigma^2 = 0.003 + 5.12e-3 U` (0.054 at 10 m/s), ours resolves well under half of it. The Ocean
+Optics Web Book ("numerical resolution") shows the same: a sampled sea is too smooth unless the
+unresolved slope is put back.
+
+**What others do.**
+- Cascades down to centimetres: War Thunder (NVIDIA CGDC 2015) splits the spectrum into 4 cascades
+  from about 5 m to 1 km, 128 to 512 texels; OceanPro (UE5) three bands, swell, wind waves, ripples;
+  HDRP a separate "Ripples" band with its own local wind; Crest adds a detail normal map.
+- The rest into the BRDF: Bruneton, Neyret and Holzschuch, "Real-time Realistic Ocean Lighting using
+  Seamless Transitions from Geometry to BRDF" (Eurographics 2010): waves too small for a pixel are
+  filtered out of the geometry and their slope variance added to the reflectance's (Beckmann)
+  roughness, so the far sea keeps the right glitter and nothing shimmers. Dupuy and Bruneton 2012 do
+  the same for whitecaps.
+- Foam look: Crest draws a foam texture with its own normals ("Foam Normal Strength"), and a
+  separate bubble layer under it ("Foam Bubbles Color", "Foam Bubbles Parallax", "to give feeling of
+  volume"). War Thunder: foam thickness from surface stretching (squeezed thicker, stretched thinner)
+  and bubbles plus "milkiness" added to the refraction colour. Meta Meow (80.lv, 2024): procedural
+  foam as Voronoi bubble cells, thick foam as a scattering base eroded by a height map. Sea of
+  Thieves (SIGGRAPH 2018): peak foam blurred with feedback, blended with authored textures; crest
+  colour from a peak mask. FluidNinja: no open-ocean foam (its strength is the live 2D solver).
+- Physics of the look: decaying sea foam drains into a network of Plateau borders around ever larger
+  cells (Weaire and Hutzler, The Physics of Foams, 1999), which is the lace an old whitecap leaves;
+  fresh whitecaps are solid. Under a whitecap the entrained bubble plume (Czerski et al.) scatters
+  strongly and glows turquoise through the water above it.
+
+**Plan (Paulo picked all three, 15 Nov).**
+1. A detail cascade: an FFT tile of `8 L / N` metres (5 m at the defaults) on 128 texels carrying the
+   band from the finest cascade's Nyquist down to about 8 cm, normals only (the mesh cannot carry
+   it). Faded out by the pixel's footprint, and the faded slope variance (`alpha_J / 2 ln(k2/k1)`,
+   alpha_J from the fetch law) added to the roughness (Bruneton 2010), so the far sea glitters right
+   instead of shimmering.
+2. Foam as foam: fresh foam solid; as it fades it drains to a Voronoi network of borders (cells about
+   a metre) instead of value noise; a fine bubble-cell layer (centimetres) gives it texture and its
+   own normals, fading to its mean with the footprint. Thickness from the Jacobian: squeezed foam
+   thicker, stretched thinner.
+3. Bubbles under foam: the foam amount read again along the refracted view at about half a metre down
+   (parallax), smooth, lighting the water body turquoise in raster; in the path tracer the same
+   amount raises the water's scattering.
+
+### Built (15 Nov)
+
+- `detail_waves` (on): the detail tile `8 pi / k_min` (5 m at the defaults) on 128 texels, its band
+  from cascade 0's Nyquist (k_min = pi N / L) to about 8 cm, foam pass off. In the fragment its
+  derivatives join the per-pixel normal, shown by the share of the band (in log k) a pixel can hold:
+  `clamp(ln(pi / (2 footprint) / k_min) / ln(k_max / k_min))`, footprint from `fwidth`. The rest of
+  its slope variance (`get_detail_slope_variance()`, Phillips with the fetch's alpha) is added to the
+  water's GGX alpha squared (raster reflections and the path tracer's roughness).
+- Foam (`foam_structure`): holes open per Voronoi cell as the foam drains (radius per cell, two
+  scales, cells warped), then broken strands along the borders; bubble cells of a few cm give grain
+  and their own dome normals (`foam_bubble_normal`); thickness by the Jacobian (x1.2 squeezed, x0.85
+  stretched). Every layer fades to its mean cover past the pixel footprint. The old value-noise lace
+  is gone (`foam_breakup` now only drives the shore foam).
+- Bubbles (`bubbles_under`): the persistent foam read along the refracted view at 0.3 and 0.7 m
+  (`bubble_depth` 0.6), mixed into the body colour (both the sky's and the sun's part) as
+  `bubble_color` (0.40, 0.82, 0.78) at `bubble_strength` 1.2; the path tracer's scattering gains
+  `bubble_scattering` (4 /m) times the same share.
+- Checked on the water bench: `--view=sea --node=wave_cascades:3`, `--view=storm`,
+  `--view=storm_low`, raster before/after and path traced (8 spp on the cloud CPU, no denoiser:
+  noisy, but the lace, grain and plume all show; denoised PT frames go on the PC list). Cost: one
+  128^2 FFT a step and a few Voronoi lookups where there is foam; GPU timing on the PC list.
+
+## Camera-centred water mesh, displaced ripples (15 Nov, research for Paulo)
+
+Paulo asked for more geometry on the ocean and water bodies. Today the open sea (`render_extent` past the
+simulated square) draws `_build_extended_plane`: a uniform core of `ocean_grid_resolution * mesh_detail`
+cells over the simulated square (40 m / 64 = 62 cm between vertices at defaults), then square rings 15%
+further apart each. The core follows the camera smoothly (no snapping, see `_update_mesh_offset`). Nothing
+near the camera is finer than 62 cm, so the short waves only exist in the per-pixel normal: crests and chop
+have no silhouette closer than that, and the path tracer (which traces the mesh) sees them flat.
+
+What others do:
+- Geometry clipmaps (Losasso and Hoppe 2004; GPU Gems 2 ch. 2, Asirvatham and Hoppe): nested square rings
+  around the viewer, each twice the spacing of the one inside it, snapped to its own grid, with a geomorph
+  band at each ring's outer edge so vertices slide onto the coarser ring's positions (no T-junction cracks,
+  no pops).
+- Crest (Unity, Huw Bowles, "Crest: novel ocean rendering techniques", SIGGRAPH 2017/2019): the same
+  nested LOD rings, spacing doubling per LOD, geomorphing, and each ring samples only the wave cascades its
+  vertex spacing can carry (shape LODs matched to geometry LODs).
+- Unreal Water (UE5): a quadtree of water tiles with LOD by distance; Sea of Thieves (Rare, "The Technical
+  Art of Sea of Thieves", SIGGRAPH 2018): FFT on a camera-centred, LOD'd grid.
+- Projected grid (Johanson 2004): a screen-space grid projected onto the sea; uniform in screen space but
+  swims badly and is poor for path tracing (it only covers the view).
+
+Choice: keep the existing smooth-following radial mesh (its seamless, crack-free single grid already avoids
+the clipmap's stitching and the projected grid's view dependence) and replace its uniform core with
+geometric spacing from the camera: the step starts at `near_mesh_step` (3 cm) at the camera and grows 5% per
+ring to the horizon. That is the clipmap's spacing law (spacing proportional to distance) as one continuous
+grid: no LOD seams or geomorph bands to tune. At 3 cm and 5% growth a 2 km reach takes about 166 rings
+(about 110k vertices), against about 23k today: a few hundred kB of vertex buffer, cheap on any GPU.
+Swimming (vertices sliding over the waves as the camera moves) stays below what the eye sees as long as the
+waves a ring carries are at least four of its steps long, which the next point enforces.
+
+Displaced ripples: the detail cascade (#304, normals only) also produces height and displacement. The vertex
+shader adds them where the local step can carry them, with the same log-band share as the fragment's normal
+(Bruneton, Neyret and Holzschuch 2010), using the vertex step at that distance instead of the pixel
+footprint, so the geometry gains the ripples near the camera and hands them back to the normal and the
+roughness further out. Under path tracing the hit re-runs the vertex shader on the rest pose, so the traced
+surface carries them too.
+
+Lakes (a `surface_mesh` footprint mesh) stay on their even grid for now; the same spacing law for them needs
+the footprint clipped per frame (stage 2).
+
+### Built (16 Nov): `near_mesh_step`, off by default
+Raster at 100% crop (storm_glitter from 1.4 and 2 m): almost no visible change. The waves shorter than the
+old core's 31 to 62 cm are millimetres high, and the per-pixel normal already shows them; the near mesh moves
+the glints a little, no more. Cost: about five times the vertices (110k against 23k); on the cloud's software
+renderer a raster frame took 115 s against 75 s, a PT frame 548 s against 431 s. So it ships off; 0.03 for
+cameras right at the water (a swimmer, a boat's rail), and GPU and PT checks on the PC list.
+
+### Revised (16 Nov): never coarser than the core, about 1.5 to 2 times the vertices
+The near rings now grow 8% each only until they reach the even core's spacing (domain / grid resolution),
+keep that spacing out to the core's edge, then grow 15% as before: finer near the camera, nowhere coarser
+than without it. Count at defaults (40 m, 64 cells): 42k vertices against 22k for a 3 km sea, 48k against
+27k for 8 km. A water-level scout (eye 1 m, 5 m/s, crests against a low sun, a box cutting the surface)
+showed no visible difference either, so it stays off by default.
+
+Coverage: only the open sea mesh. Lakes (`surface_mesh` footprint) use an even grid over the footprint;
+the same law would need the camera-following mesh with the footprint as a wet mask (discarding outside it)
+or a per-frame re-mesh of the footprint. Rivers (`PhysXRiver3D`) build their own ribbon at the section
+spacing, and `PhysXLiveWater3D` draws one vertex per simulation cell (its `cell_size`), so their geometry
+is set by their simulations. For all of them the visible gap is the same as the sea's: not triangle density
+but crest shape (see "Sharper crests and breaking lips").
+
+
+## Sharper crests and breaking lips on the open sea (16 Nov, research for Paulo)
+
+The finer mesh (#307, #308) showed that triangle density is not what the reference water has over ours: the
+waves finer than our mesh are millimetres high. The difference is crest shape. Real wind seas have sharp,
+tall crests and flat troughs, and at whitecap steepness the crest spills or plunges. Ours are linear FFT
+waves with one global `choppiness`.
+
+What others do:
+- Tessendorf FFT seas (Sea of Thieves, Black Flag, Crest, Atlas) all start from the same linear waves and get
+  the sharp look from horizontal (choppy) displacement, raised per sea state (Black Flag keys choppiness to
+  the Beaufort level). Crest and Sea of Thieves add no breaking geometry in deep water: whitecaps are foam
+  and spray. Black Flag adds spray sheets and particle splashes where crests fold.
+- Second-order Stokes waves (Stokes 1847; Fenton 1985): each wave's crest is raised and its trough
+  flattened by about (k a^2 / 2) cos 2 theta. In an FFT sea the second-order correction (the "bound
+  harmonics"; Tick 1959, Creamer et al. 1989 transform) can be approximated from the summed slope:
+  crests up by about a quarter of the local steepness squared times the wavelength. Measured ocean crests
+  are about 10 to 20% higher than linear theory at Hs-scale steepness (Forristall 2000).
+- Breaking in deep water: a crest breaks once its steepness passes about 0.14 (ak about 0.44; the Stokes
+  limit) or its particle speed reaches the crest speed (Barthelemy et al. 2018). Most deep water breakers
+  spill (a turbulent roller rides down the front face); plunging lips in deep water are rare and short
+  (Duncan 1981, Melville 1982).
+- Procedural breakers in graphics: Thürey et al. 2007 (a parametric curl along a wave front, for shallow
+  water), Mihalef et al. 2004, Jeschke and Wojtan's water wave packets (2017) for detail, and the Fournier
+  and Reeves 1986 crest skew we use on shore breakers (`shore_wave_curl`, step 5c, already plunges with a
+  folded lip mesh).
+- Spray sheets: Black Flag and Uncharted 4 tear camera-facing particle sheets off folding crests; our
+  `crest_spray` already finds those points (the Jacobian test on the CPU readback) and throws droplets and
+  spume puffs from them.
+
+Options, cheapest first:
+1. Crest sharpening (shader only): a second-order Stokes lift from the summed slope (crests higher, troughs
+   flatter), and choppiness raised locally where the sea is steep rather than everywhere. Cost: a few ALU
+   per vertex, no textures. One PR.
+2. Spilling rollers: where a crest folds, a turbulent roller of white water riding down its front face,
+   as a displaced bulge with churned foam and a short rough lip, from the same Jacobian. Shader plus the
+   foam pass. One or two PRs.
+3. Plunging lips and spray sheets on storm crests: lip ribbons along the folding crest lines found on the
+   CPU (the shore breaker's lip mesh, reused), falling over and tearing into spray sheets. The biggest
+   visual change in a gale and the most work (several PRs, a particle system per crest).
+
+### Built (16 Nov): crests checked, spilling rollers (`roller_strength`, on)
+- Crest sharpening: not needed as a separate term. The choppy FFT displaces points horizontally, a
+  first-order Lagrangian (Gerstner) surface, whose Eulerian profile already carries the second-order Stokes
+  crest-up, trough-flat shape (`a cos(kx) + (k a^2 / 2) cos(2kx)` up to a mean shift). Adding a Stokes lift
+  on top would double it. Steeper seas remain `choppiness` and `wave_amplitude` (the Black Flag approach).
+- Rollers: where the summed displacement folds (the crest foam's Jacobian test), the crest gains a mass of
+  churned white water as geometry, a quarter of the crest's height at full fold (Duncan 1981: rollers are
+  0.1 to 0.3 of the wave height), boiling with two drifting noise octaves and thrown a little ahead along
+  the wind. The vertex stage raises it (so the path tracer sees it); per pixel its churn's slope is
+  analytic (value-noise gradient; screen derivatives gave 2x2 blocks). Material uniform `roller_strength`
+  (1; 0 = off). Cost: one more derivative and displacement lookup set per vertex on the open sea.
+
+### Revised (16 Nov): rollers from the docs review
+The first rollers read as snow on rocks from 8 m up: a smooth white mound with the aged lace's dark holes
+in it, the foam smeared down its steep sides, and the crest spume as pasted puffs. A low view across the
+wind (bench `storm_roller`, 1.75 m) showed a second fault: almost no rollers near the camera at all.
+- Height from the local mean: the crest was measured from mean sea level, so the chop breaking in a swell
+  trough (in a gale, hundreds of metres of sea at once) got none. The chop's crest (the two shortest
+  cascades) and the swell's are now counted each from its own mean (`roller_crest`), at half that height
+  on average (about a fifth of the wave's height, inside Duncan's 0.1 to 0.3).
+- Lasting: the fold lasts a fraction of a second, a spilling roller several seconds. Fresh dense persistent
+  foam on the crest keeps the roller going after the fold; it fades as that foam drains and as the foam
+  slides off the crest.
+- Gentle sides: the fold weight ramps over a wider band with a smooth step, so the mound no longer rises
+  within one mesh cell (the cliffs the foam smeared down).
+- Fresh right through: the roller fills the foam to solid (no lace holes); two more churn octaves (about
+  13 and 5 cm) in the per-pixel slope give it a bubbly, broken surface.
+- Spume sheets only from a near-gale (14 to 20 m/s, Beaufort 7 to 8), at two thirds of their old opacity.
+- Eased toward 40 cm (16 Nov, later): measured from the local mean, a gale's metres-high crests raised the
+  full share as a faceted white peak over a few 60 cm mesh cells. The height now eases toward 40 cm
+  (`0.4 tanh(h / 0.4)`, per `roller_strength`): a lumpy churning band on the crest that reads at 1.75 m in
+  the `storm_roller` view, without the peak.
+- Rounded band (16 Nov, docs review of #312): the lumps still ended in cones, as the fold and the fresh foam
+  are sharp at a point and the mesh raised one or two vertices under it. The roller's extent and crest are
+  now blurred over five taps 1.2 m apart, centred 0.4 m upwind (lower at the front, where it spills), and
+  its geometric churn is in lobes about 2 m across; the fine churn stays in the slope only. Forward throw
+  0.25 of the height (was 0.4). Cost: ten more foam and height lookups per open-sea vertex, and per pixel
+  under foam.
+- Solid where it rises (16 Nov, docs review of #313): an aged lace hole lifted onto the band's face showed as a
+  dark notch with a hard rim, since the fill only ran where foam was already above 5%. The fill is now tied
+  to the vertex raise (a varying, as a share of the 40 cm cap): wherever the band rises, it is white.
+
+## Torn spray sheets on the open sea (16 Nov, Paulo's pick)
+
+The plunging lips (branch `claude/ocean-lips`) read as fins and logs on the FFT's gentle faces, so the open sea
+finishes its breakers with what a gale shows instead: thin sheets of water torn off the folding crests by the
+wind, flying downwind, tearing apart into streaks and droplets.
+
+How it happens:
+- Veron 2015 (Annual Review of Fluid Mechanics, "Ocean spray"): above about 7 to 10 m/s the wind tears spume
+  off the crests directly, as sheets and ligaments that break into droplets of 20 µm to a few mm; the amount
+  grows steeply with the wind.
+- Troitskaya et al. 2017 (Scientific Reports 7, "Bag-breakup fragmentation as the dominant mechanism of
+  sea-spray production in high winds"): filmed from 10 to 35 m/s, most spray comes from small canopies of
+  water the wind lifts off the crests and inflates until they burst (bag breakup), then the rims tear into
+  ligaments and drops. Each event lasts a fraction of a second.
+- Erinin et al. 2019 (JFM, plunging breaker spray): the sheets and ligaments are thrown up at a few m/s and
+  fall back within about a second.
+
+What games do: Assassin's Creed IV: Black Flag and Uncharted 4 tear camera-facing particle sheets off folding
+crests. We already throw droplets and spume puffs from the crests the Jacobian test finds (`crest_spray`).
+
+What fits the fork: a camera-facing particle is a card the path tracer can only face with `billboard_particles`
+(no stretch along the velocity), so the sheets are real geometry instead, rebuilt each physics tick on the CPU
+like the shore breakers' lips:
+- Spawned at the strongest folds of the same crest sample `crest_spray` uses, from a near-gale up
+  (`smoothstep(12, 20, wind)`), 8 to 30 m in front of the camera, a few dozen alive at once (`crest_sheet_amount`).
+- Each sheet is a ribbon fed from its root on the crest for about half a second: each row is the water
+  that left the root at one moment, thrown downwind at 0.3 to 0.5 of the wind's speed and up at 2.5 to 5 m/s,
+  then falling with the wind's push (the droplets' law), so the sheet curls over downwind and falls back. Its
+  span (2 to 5 m, across the wind, jittered) stretches as it flies.
+- The shader tears it: streaks along the flow, holes that open as the sheet ages, a fraying rim; the
+  path-traced branch uses stochastic alpha (as the falls' sheets), the raster one blends. Thin water lit
+  from behind (backlight), no shadows cast.
+- `crest_sheets` (off by default until the GPU cost is measured on the PC), `crest_sheet_amount`.
+
+## River standing waves (16 Nov, Fab idea 1 stage 2)
+
+Stage 1 gave the river a hydraulic profile (`gradually_varied_flow`): backwater, drawdown, supercritical
+reaches and jump toes with their Froude number. Stage 2 adds the standing surface patterns that profile
+implies. Both are stationary in the world (the water moves, the pattern stays), so they are baked once per
+rebuild.
+
+- **Undular jumps** (Fr1 from 1 to 1.7; Chanson and Montes 1995, Chanson 2009 "Current knowledge in
+  hydraulic jumps"): no roller, a train of smooth stationary waves downstream of the toe, five to ten of
+  them, decaying. Their wavelength is the one whose phase speed equals the current downstream: from linear
+  dispersion `U2^2 = (g/k) tanh(k h2)`, that is `Fr2^2 kh = tanh(kh)` (Lemoine 1948's linear theory, the
+  classic estimate for undular jumps and Favre waves). First crest height grows with Fr1; we take
+  `0.4 (y2 - y1)`, capped at 0.3 y2, decaying over about four wavelengths. Above Fr1 1.7 the roller
+  (stage 1) carries most of the energy away and only a weak tail (a third) is left. Wavelengths are
+  1 to 5 m, finer than the river's 1 m sections, so the train is evaluated in the shader from per-vertex
+  parameters (amplitude, wavenumber, toe position, decay): height in the vertex stage, slope per pixel.
+- **Cross-waves in supercritical flow** (Ippen 1951, Ippen and Dawson 1951 "Design of channel
+  contractions"; the shallow-water analogue of supersonic flow): a wall that turns into fast flow by a small
+  angle theta raises the depth along a front at the Mach angle `sin beta = 1/Fr`, by
+  `dy/y = Fr^2 theta / sqrt(Fr^2 - 1)` in linear theory, and the front reflects off the far wall. Along
+  each characteristic the disturbance is carried unchanged, so the depth at a point is the sum of the wall
+  angles where the characteristics through it left the walls: from each wall directly and after one to
+  three reflections (each reflection losing a fifth). Width changes of the channel set the wall angles.
+  This makes the diamond patterns of fast water in narrowing and widening channels. Baked into the mesh
+  heights at section spacing (their period along the river, `2B / tan beta`, is several metres). The
+  section mean is subtracted so the 1D profile stays as stage 1 solved it.
+- **Froude overlay**: a debug view colouring the water by its Froude number (blue subcritical, green
+  near critical, red supercritical, white at jump toes), for tuning rivers in the editor.
+- Built (16 Nov), `standing_waves` (on by default). On the river bench the jump below the step (Fr1 1.64)
+  gets a train about 10 cm high and 1.8 m long (bench view `train`). Two fixes from the first look: waves
+  shorter than six sections were raised in the mesh as faceted terraces, so they are now in the per-pixel
+  slope only (the mesh carries them from six sections a wavelength, fully past that), fading at the banks;
+  and the crests were ruler straight, so they now bow downstream mid-channel by a quarter wavelength at the
+  banks, as in photographs of undular jumps. Bodies still ride the full train (`sample_height`).
+  Cross-waves with `--narrows` (5 m to 3.5 m below the step) reach about 10 cm in the Fr 1.7 to 2.4 water,
+  but that water is white from the step on this bench, so they show only in clear fast water (a smooth
+  chute). `get_section()` gives `wave_amplitude`, `wave_length` and `cross_waves`.
+- Later: V-shaped wakes behind rocks in fast water (the same characteristics from each obstacle), cross-
+  waves in supercritical bends (Knapp 1951: they double the outer bank's superelevation).
+
+## Lake outlets (16 Nov, Fab idea 2)
+
+Step 4e left a lake's outlet river drawing its own `discharge` from nowhere: the lake did not drain
+towards it, and its level did not answer to what flows in.
+
+**What the hydraulics says.**
+- A lake drains over the highest point of its outlet channel, the sill, as a **broad-crested weir**: the
+  water speeds up to critical depth (two thirds of the head) over the crest, so the discharge follows
+  from the head alone, `Q = Cd (2/3)^(3/2) b sqrt(g) H^(3/2)` with H the lake level above the sill and b
+  the crest width (Henderson 1966, Open Channel Flow, ch. 6; Bos 1976, Discharge Measurement
+  Structures). Cd is about 0.85 for a rough natural sill (1.0 for a smooth long crest). A 6 m wide sill
+  under 30 cm of head passes about 1.4 m3/s; under 60 cm, about 4.
+- **Level budget.** In steady state a lake's level sits where its outlets pass what flows in (rivers,
+  plus the rain and seepage of its catchment): `sum Q_out(level) = Q_in`. Because Q grows as H^(3/2), a
+  lake is self-levelling: doubling the inflow raises it by only 1.59 times the head (a flood raises a
+  big lake a few tens of centimetres). Its time to settle is the volume between the two levels over the
+  change in flow: hours for a small lake, days for a large one, so a steady level per inflow is right for
+  a game (no level that creeps during play).
+- **Approach flow.** Towards the outlet the lake's water converges as a sink in a half plane: speed
+  `Q / (pi r h)` at distance r, depth h, until it reaches the river's speed at the sill. It is slow
+  (a few cm/s 20 m out) but it is what carries leaves, foam and floaters to the outlet, and the
+  surface lines bunching towards the lip are the visual cue of an outlet.
+
+**Plan.**
+- `PhysXRiver3D.source_lake` (a `PhysXWaterSurface3D`): the river's discharge comes from the lake head
+  over its sill (the highest bed in its first 12 m, or `outlet_crest` if set), with `outlet_coefficient`
+  (0.85). No head, no flow.
+- The river registers its outlet with the lake (`set_outflow`): the lake adds the half-plane sink to its
+  flow texture next to the inflow plumes, so waves, foam and floaters drift to the outlet.
+- `PhysXWaterSurface3D.level_from_flows` (off): the lake's level settles where its outlets pass its
+  inflows plus `catchment_inflow` (m3/s); the outlet rivers rebuild when it moves more than a centimetre.
+
+**Built (16 Nov).** As planned, plus the **drowned sill**: the weir law assumes the water goes critical on
+the crest, which holds only if the channel below can carry it away (steep enough). On a mild channel the
+normal depth stands above critical, the sill is drowned, and the discharge is the one whose energy at the
+sill (normal depth plus velocity head, over the real cross-section) the lake's level just reaches. The lake
+drains by the same law (the weir coefficient scaled by the share the channel lets through), so its level
+budget and approach flow agree with the river. On the river bench (`--outlet`, `--view=outlet`, a basin above
+a 5 m sill on a 0.5% channel): a 0.30 m head passes 1.2 m3/s free but 0.41 drowned, and the river starts 2 cm
+below the lake; with `level_from_flows` and 3 m3/s of `catchment_inflow` the lake settles 0.79 m above the
+sill (outlet passing 3.04). Approach flow 2, 5 and 10 m from the sill: 14, 2.4 and 0.5 cm/s. Not yet: lakes
+filling or draining over time (the steady level is applied at once), and a chain of lakes settles only
+through the 1 cm rebuild loop between each pair.
+
+## Buoyancy from shapes with densities (16 Nov, Fab idea 3)
+
+`PhysXBuoyancy3D` floats a body on six probe points sharing a footprint area and a hull height: right
+for a box-like hull, wrong for anything else (a ball, a log, a ship whose air inside is what floats it),
+and the body's mass is set by hand, so whether it floats is a tuning accident.
+
+**What others do.**
+- *Pontoons* (Unreal Water's `BuoyancyComponent`): spheres placed on the hull, each pushed up by the
+  water it displaces (the submerged cap of the sphere), with drag per pontoon. Simple and stable; the
+  designer places them.
+- *Voxels* (common in Unity water assets, and Habrador's "make a realistic boat" series): the hull's volume
+  cut into small cells; each cell's submerged share comes from the water height at its centre, so a long
+  hull feels the waves along its length and a tilted body is righted by its own geometry.
+- *Exact waterline* (Kerner 2015, "Water interaction model for boats in video games", Gamasutra; Just
+  Cause 3): every hull triangle clipped against the water, pressure integrated over the wet part, plus
+  slamming and viscous terms. The best for hero boats; heavy for debris.
+- *Planing* (Savitsky 1964): lift on a fast hull rising with speed squared. For speedboats; not now.
+
+**Plan.** A `shapes` mode beside the probe points: the body's collision shapes are its volume.
+- Spheres are pontoons: the exact submerged cap, `pi x^2 (3R - x) / 3` for a depth x into the sphere,
+  pushed at its centroid.
+- Boxes, cylinders and capsules are cut into cells (up to `max_cells` a body, 32 by default, more along
+  the long axis), each the exact share of the shape's volume; a cell's submerged share is its depth into
+  the water at its centre over its vertical extent, clamped. Cells in one column share a water sample.
+- Other shapes: their bounding box at three quarters' fill, as now.
+- Each `CollisionShape3D` may carry a density (`buoyancy_density` metadata, kg/m3): wood about 500, ice
+  917, steel 7850, 0 for air (it displaces water but weighs nothing, so a steel shell around an air box
+  floats). With `mass_from_densities`, the body's mass and centre of mass come from them; otherwise the
+  shapes share the body's mass. Then a log floats with half its volume out, a ball of ice with a tenth,
+  and a steel block sinks, with no tuning.
+- Drag per wet cell, on the cell's frontal area (its volume to the two thirds), against the flow, as now.
+- Later: the exact waterline for hero hulls (Kerner), planing lift (Savitsky), ragdoll bones' shapes.
+
+**Built (16 Nov).** `volume_mode` Shapes on `PhysXBuoyancy3D`, with `max_cells`, `mass_from_densities`,
+`default_density`, and two damping terms the first runs showed were missing: a body dropped 1 m dived metres
+under (the probe mode's linear drag is tuned for floating, not diving), so **form drag** `0.5 rho Cd A |v| v`
+(`drag_coefficient`, 1), and floating bodies bobbed for over 15 s, so **wave radiation damping** (`wave_damping`,
+0.2 of critical for the waterline stiffness `rho g A_wp`, spread over the waterline; Faltinsen 1990 gives 0.1
+to 0.3 for barge-like hulls). Bench `docs/bench/buoyancy --report` after 14 s on calm water (`--still`):
+wood box 0.500 submerged (expect 0.500), ice ball 0.920 (0.917), log 0.600 (0.600), cork capsule 0.240
+(0.240), steel hull (a 2 cm steel shell round a 4 x 1 x 1.6 m air box, 2763 kg) 0.409 (0.409), steel block
+sinks. With the bodies dimpling the water, within 3% (their own dimple lowers them a little); in 6 m/s wind
+waves within 4%. The probe mode is unchanged and stays the default.
+
+## Lamp beams under water, raster (16 Nov, Fab idea 4)
+
+The path tracer scatters every light in the water: a diver's torch or a submerged lamp draws a beam in the
+murk. The raster underwater pass scatters only the sun and the sky, so lamps under the water light what they
+hit but leave the water between dark.
+
+**What others do.**
+- Froxel volumetric fog (Wronski 2014, Assassin's Creed IV; Hillaire 2015, Frostbite): every light injected
+  into a camera-aligned 3D grid, integrated along the view. Godot's Volumetric Fog is this, but its medium is
+  grey (one density, one albedo), and water absorbs strongly per channel (red is gone within metres), which is
+  why the underwater medium is our own pass (see "Shadows in the water").
+- Analytic in-scattering of a point light (the "airlight" integral): without extinction the single scattering
+  along a ray past a point light has a closed form in arctangents (Macklin 2010, "Faster fog"); with
+  extinction, Sun, Ramamoorthi, Narasimhan and Nayar 2005 ("A practical analytic single scattering model")
+  tabulate it. Water's extinction is too strong to drop, and spot cones and the Henyey-Greenstein phase
+  break the closed forms.
+- Ray marching per light inside its range (Unity HDRP's and many engines' local volumetric lights; Crest's
+  underwater lights): a few jittered samples on the part of the ray inside the light's sphere, each taking the
+  light's attenuation, its cone, the phase, and the water's extinction both ways. Cheap for a handful of lamps.
+
+**Plan.** The underwater pass takes up to four lamps: the `OmniLight3D` and `SpotLight3D` nodes under the
+surface nearest the camera, found every half second. For each, the view ray is clipped to the light's range
+sphere and marched in 12 jittered steps; each step adds `sigma_s HG(cos) E exp(-sigma_t (r + t))`, E the
+light's irradiance there by Godot's own falloff (`(1 - (r/range)^4)^2 r^-decay`, pi x energy x colour, the
+spot's cone and rim), so the beam matches what the lamp lights on surfaces. No lamp shadows in the medium yet
+(a rock does not cut a beam).
+
+**Built (16 Nov).** As planned (`uw_lamps()` in the underwater fog and underside passes; the node keeps the four
+nearest lamps under the surface, rescanning the tree every 30 frames while the camera is under). Bench
+`docs/bench/water_surface --view=submerged --lamps --sun-energy=0.15`: an omni lamp now glows in the water and a
+spot's lit patch on the floor sits under a faint cone, as in the path-traced frame; the path tracer's halo is
+wider (it scatters more than once; raster is single scattering). A spot seen side-on stays faint in both: the
+water's phase (Henyey-Greenstein, g 0.85) sends little light sideways. Cost: 12 steps a lamp a pixel, only
+where the ray crosses the lamp's range. Not yet: lamp shadows in the medium, lamps seen through the surface
+from above.
+
+## Waterfall sheets near black in shade, path traced (16 Nov, bug)
+
+The big fall's sheet read nearly black in deep shade under path tracing (a tenth of the rock beside it) and white
+in sun. Reproduced on the valley's 336 m fall from below (`--time=16.5 --cam=620,-60,-1380 --look=545,112,-1470`):
+sheet 1.0, rock 9.1 (sRGB mean); raster 44.
+
+- **Cause.** The contact sheet's traced material wrote a fractional ALPHA, so the tracer took it as a blended
+  layer (a transparency peel): such a layer is shaded with its direct light and goes on to indirect light only
+  with a chance, which in shade, with no sun on it, left it close to black. The mist, the bounce count (2 or 6)
+  and the falling clumps made no difference; making the sheet opaque did.
+- **Fix: stochastic transparency** (Enderton et al. 2010), as the falling clumps already do: each 2.5 cm cell of
+  the sheet is water or nothing, with the cover as the chance (`ALPHA_SCISSOR_THRESHOLD`), so the sheet is an
+  opaque surface lit by the sky and bounces like the rock beside it; the samples of a pixel average to the same
+  cover, wet rock included. Same frame after: sheet 45, rock 9.1 (raster 44).
+- **Also wrong, fixed with it.** The sheet and the river's falling ribbon wrote IOR and ABSORPTION, making each
+  the boundary of a medium: a path that went in through the water and left through one of the sheet's gaps
+  (threads, tongues, wet rock) never left the water, and every later segment was absorbed as if under water. Both
+  are thin walls now (thin-walled transmission, as BaseMaterial3D's Transmission with thin_walled on): straight
+  through, tinted by `exp(-absorption * thickness)` (`film_thickness`, `sheet_thickness`, 0.1 m). A film
+  centimetres deep bends a ray by less than its own thickness, so the refraction was invisible anyway. On the
+  river bench's fall in shade (`--falls --view=fallfront --sun=-35,180`) the sheet matches, and a cyan glow along
+  its lip, light trapped in the medium, is gone.
+- The river bench takes `--fall-run=M` (a sloping face) and `--sun=P,Y`.
+
+## Crisp foam on the open sea (16 Nov, Paulo's pick: "all three, crispy foam first")
+
+Paulo asked whether the sea surface could be better, and for "crispy foam". Next to Sea of Thieves, Black
+Flag, Atlas and Crest our foam reads soft: a blobby outline (the foam amount comes from a low-resolution
+texture, bilinear), a translucent fringe (thin foam fades in over amounts 0.02 to 0.35), and a grey, noisy
+fill (the bubble grain darkens it to about 0.6). The holes and strands themselves are already sharp.
+
+What the references do:
+- **Threshold the amount against a fine pattern** (Sea of Thieves, Ang SIGGRAPH 2018; Atlas, GDC 2019;
+  Unreal's water foam mask): the simulation says how much foam, a high-frequency pattern says where, and a
+  narrow step between them gives a hard, pixel-sharp edge whatever the simulation's resolution.
+- **Foam has thickness** (Crest "foam 3D lighting"): a normal from the foam's gradient, so the rims of
+  patches and holes catch the sun on one side and darken on the other. It reads as a raised white skin on
+  the water, which is most of what "crisp" means at a distance.
+- **White, not grey**: the grain is a small modulation on a bright sheet.
+
+Plan (shader only, no new textures):
+1. `foam_crisp` (0 to 1, default 1): the outline is a threshold of the amount roughened by fine noise,
+   with a step about a pixel wide (from the footprint), so edges are crisp and ragged, not blobby; thin foam
+   is a sparse but opaque web rather than a translucent haze; the grain darkens at most 20 %.
+2. `foam_relief` (0 to 1, default 0.5): the foam's screen-space gradient (dFdx/dFdy of the coverage, solved
+   for world xz) tilts the normal as a 3 cm thick skin, so rims light up toward the sun.
+Cost: two extra noise reads per foam pixel and two derivatives; no extra texture reads.
+
+Built (16 Nov): a hard threshold of the amount (first try) lost the faint haze and scattered specks over clear
+water; a threshold spread evenly over 0 to 1 (per cell) kept the share but turned thin foam into square flakes.
+Kept: the density stepped against a ragged threshold near 0.32 for the patches' edges, max'd with 0.8 of the
+soft density so the haze stays. Relief from screen derivatives as planned.
+
+Docs review: at normal viewing distance off and on were near identical: past a few metres the structure's detail
+is under a pixel and the edge softens again. Fix: after the foam is read, its edge is stepped once more at the
+pixel's own scale (fwidth of the foam, as signed-distance text is sharpened), keeping 0.8 of the soft value.
+Bench `--view=storm_foam_close`: 1.5 m above gale foam, riding the sea, low side sun.
+Check: off/on pair at whitecap distance (storm_foam) and close (storm_plume), PT frame.
+
+Docs review 2: straight seams and polygonal patches up close, plus near-round holes. Ruled out by bench tests:
+detail waves, breaker lips, underwater passes, spray, wave shadows, depth order (depth_prepass_alpha,
+depth_draw_always), mesh folds (a Jacobian limiter), the shadow map and the sun share (light() split into its terms).
+Cause: each hole's radius came from the nearest Voronoi cell only (Worley's F1 with a per-cell value), and a hole
+wider than its cell was cut along the straight bisector to the next cell. Fix: every feature of the 3x3
+neighbourhood carves its own hole (the usual fix for per-cell radii; a radius under one cell keeps the 3x3 search
+exact), min'd together, with the edge wandered by lobe noise in proportion to the radius at all three scales.
+
+## Terrain holes and shore queries (16 Nov)
+
+Terrain holes (TerrainGenerator3D add_hole, cave mouths) leave the heightfield's collision open (NaN heights), so the
+sea's seabed rays fell through onto nothing and read the constant depth: open water showing through a hole above
+the waterline. `terrain_source` names the terrain: a ray that finds nothing where `is_hole()` is true takes the
+terrain's own height (`get_height`), and a static floor under the hole (a sea cave's, later) is used as it is. The
+seabed is measured again when `holes_changed` names a rectangle over the simulated square. Rivers and live water
+already treat a ray that finds nothing as dry.
+
+For the sand's shore coupling (ground stage 4): `sample_depth()` (the drawn surface over the measured seabed) and
+`sample_swash()` (the swash texture's run-up film and wet sand, read back every 8th step once asked for).
+Test: `docs/bench/water_surface/holes_test.gd` (-s).
+
+Docs review 3 (close frame): near holes were clean ovals, one wedge, stair-stepped rims with a dark outline.
+- Holes: each layer warps its own cell space by noise a few times finer than the cells (film rupture stretched by
+  surface strain: the walls between holes bend, no straight border is left) and tears each edge in lobes plus a
+  finer tear, both in proportion to the hole's size; the radius cap drops to 0.65 cells so a hole's reach with its
+  tear stays inside the 3x3 search (a larger one was cut straight where the search ended: the wedge).
+- Rafts: unruptured film left as islands well inside the larger holes (only where the point is deep in a hole, so
+  no hairline gap at the rim), faded before they shrink to pixel specks.
+- The foam amount is a bilinear texture: up close its contours run straight across each texel. Its lookup is
+  wandered by smooth noise about a texel long.
+- Rims: the pixel step spans about three pixels (fwidth is per 2x2 quad), and the relief reads the foam before the
+  step (the step's one-pixel jump tilted the normal hard over every rim: the dark outline).
+
+## Short-crested shore waves (16 Nov)
+
+Sand's shore frame showed a straight line through the surf foam, parallel to the beach: the plunging breaker's
+crest and the trough where its lip lands, both exactly long-crested over a straight beach (one direction per train,
+the eikonal phase from a plane wave). Real swell spreads over a range of directions (directional spreading, e.g.
+Longuet-Higgins' cos^2s), so crests are short: they bend, and a breaker peels and breaks unevenly along its length.
+Fix: the baked phase wanders by up to about a fifth of a wave, slowly along the crest (1.5 wavelengths) and more
+slowly across it (4 wavelengths); the gradient (direction of travel) follows it, and the CPU lip sheets and
+sample_height read the same baked phase, so the lips stay on their crests.
+
+## Crest glow (raster, 16 Nov; Paulo's pick 2 of 3)
+
+Research: Atlas (GDC 2019, "Wakes, Explosions and Lighting: Interactive Water Simulation in Atlas") approximates
+light scattered through a crest as k1 H <L,-V>^4 (0.5 - 0.5 L.N)^3 + k2 <V,N>^2; Crest and Sea of Thieves use the
+same shape of term (a forward lobe toward the sun, weighted by how far the face turns from it and by height).
+The path tracer already scatters through crests, so this is raster only.
+Built: light() adds LIGHT_COLOR * ATTENUATION * colour * <L,-V>^4 (0.5 - 0.5 L.N)^3 for the sun, not through the
+wave self-shadow (the light crosses the crest on purpose). The colour is the water's single-scattering albedo
+(pathtraced_scattering / sigma_t, so it matches what the path tracer scatters) times crest_glow, the height above
+still water (smoothstep 0..1.5 m, from the vertex), the open water's share (no foam, sand, swash or lips).
+The k2 <V,N>^2 term is left out: the open water's body light (sun_body) already carries it.
+Bench: water_surface --view=storm_sun --sun-pitch=10 (into a low sun); crest_glow:0 for off.
+
+### Round 2: only the thin top of the crests (16 Nov, docs review)
+
+Docs declined round 1: the glow was a broad tint over whole mid-field wave faces. The fixed height window
+(0 to 1.5 m above still water) caught half of a 2.5 m sea. A test that weighted by the length the sun's ray crossed
+in the water (the self-shadow march) was no better: at a 10 degree sun nearly every lee face is crossed by a
+short path, so it stayed broad, and the crest tops (where the ray crosses nothing) lost the glow entirely.
+Built: Atlas's height term made relative to the chop itself. v_crest is the height of the two shortest cascades
+from their own mean (as roller_crest()): a crest thin enough to pass light is a wave of the chop, wherever the long
+swell under it puts it. The C++ measures that chop's rms height from the CPU grids it already reads back
+(`crest_sigma`, a few times a second; the JONSWAP integral over the same bands until the first readback), and the
+glow weight is smoothstep(1.5, 2.5, height / sigma): a thin line along the high crests' tops, in a calm or a gale
+alike. The whole sea's sigma (1.5 m in the bench gale) was the wrong scale: the long swell carries most of it,
+and no chop crest reached the threshold. 1.0 to 2.0 sigma still lit whole wave faces; 1.8 to 3.0 lit nothing.
+Bench: water_surface --view=storm_crest (camera 1.3 m up riding the sea, sun 10 degrees up straight ahead, clear
+sky with a crisp disc); --frames=420; --water=crest_glow:0 for off; --node=caustics_enabled:false
+--node=crest_sheets:false keep the cloud renders quick (neither shows here).
+
+## Everything on by default (16 Nov, Paulo's standing rule)
+
+Paulo: every feature ships on; the desktop trims cost later, and tests switch off what they do not need. On now:
+`crest_sheets`, `caustics_enabled` (raster; PT caustics were already on), `shore_waves`, and on WeatherMap3D
+`cloud_evolution` and `aerosol_haze`. Shore waves on by default meant every lake would get the open sea's 0.8 m
+swell, so enclosed water (a surface_mesh outline) now takes at most its own wind sea's rms wave (H_rms = 2 sqrt 2
+sigma from the fetch-limited JONSWAP integral), re-baked when the wind moves it by a tenth; a still pond gets none.
+Left off: ReSTIR DI and GI (`light_reuse`, `indirect_reuse`) until they are checked under PT with Ray Reconstruction
+on the PC (the cloud has no denoiser); `follow_weather`, `open_sea_beyond`, `seabed_from_floor`, `level_from_flows`,
+river `carve`, spray `water_collision` and buoyancy `mass_from_densities` are scene wiring, not features (each
+changes what an authored scene means: its wind, its edge, its level, its ground).
+
+## Far-sea filtering on every cascade (16 Nov, Paulo's pick 3 of 3)
+
+Research: Bruneton, Neyret and Holzschuch 2010 ("Real-time Realistic Ocean Lighting using Seamless Transitions
+from Geometry to BRDF"): waves smaller than a pixel leave the normal and go into the BRDF's roughness as slope
+variance, so the far sea keeps its glitter width and nothing aliases. Only the detail band did this so far.
+Built: each cascade knows its band of wavenumbers (`cascade_k_lo`/`cascade_k_hi`) and its mean square slope
+(`cascade_variance`: the Phillips saturation range, 0.5 alpha ln(hi / max(lo, k_peak)) amplitude squared, with
+k_peak = 0.77 g / U^2). The fragment finds the wavenumber a pixel can still show from its footprint
+(fwidth of the rest position), keeps the shown fraction of each cascade's slope (in log k) in the normal and adds
+the hidden fraction's variance to the roughness (sqrt(sqrt(a^2 + hidden))). Foam still reads the full field.
+`far_filter` (shader uniform, on) turns it off for comparisons.
+Status: in every crest glow render (on); a dedicated far-sea before/after and PT pair are next.
+
+### Round 3: artefacts in the low-sun frame (17 Nov, docs review)
+
+Docs passed the glow but declined the frame for artefacts. Found and fixed:
+- Dark hard-edged holes in the sun's path: the raster glitter was D F / (4 n.v) with no masking term, so it
+  peaked as a facet turned from a low sun and then cut to nothing at n.l = 0. Now the height-correlated Smith
+  visibility (Heitz 2014) times n.l, which fades both ways (water_raster_sun_light()).
+- Thin bright posts along distant crests: the far rings of the open sea mesh (steps growing 15% a ring) took the
+  short chop at their sparse vertices as random spikes, whose faces caught the sun. Each vertex now keeps only the
+  share of each cascade its step can carry (four steps a wavelength, far_shown() at the step), on the open mesh
+  with or without a near step; the normal and roughness keep the rest (Bruneton 2010).
+- Aliased horizon dashes and stair-stepped foam rims: the bench rendered without anti-aliasing; storm_crest
+  shots use --taa (as the game does), and far_filter keeps the far glitter as roughness.
+- The sun: a warm (1.0, 0.84, 0.64) disc 0.8 degrees across with a tight glow, not a grey blob.
+
+## Far sea: the mean Fresnel of the hidden slopes (17 Nov)
+
+Checked `far_filter` against a path-traced frame of the `sea` view. The path-traced far sea is darker than
+either raster frame (rows just under the horizon about 92 against 135 with the filter off and 151 on). With
+the filter on, the normal near the horizon is nearly level, so the mirrored sky took the full grazing
+Fresnel (close to 1) and the far band turned a pale grey sheet. Scaling the hidden variance changed nothing:
+the raster sky mirror ignored roughness.
+
+Fix (Bruneton, Neyret and Holzschuch 2010, section 4: the reflectance is the Fresnel averaged over the
+visible slopes, not the Fresnel of the mean normal): `water_raster_reflect` takes three Gauss-Hermite slopes
+along the view's tilt (0 and plus or minus sqrt(3) sigma, weights 2/3, 1/6, 1/6), sigma from the pixel's
+roughness (the hidden variance included), each weighted by the area it turns toward the eye (n_k.v over
+n_k.n). Facets facing the eye mirror less and a higher sky, so the band under the horizon drops to about 118,
+nearer the path-traced frame, and keeps the swell's dark troughs. Near water is unchanged (its roughness is
+small). Cost: two more panorama reads per raster water pixel.
+
+## Waterfall stage 3a: mist wets the rock (17 Nov)
+
+A surface in waterfall mist takes drops at the flux LWC v_d, where v_d is the deposition velocity of cloud
+drops on rough surfaces: Stokes settling (1.2 cm/s at 20 um) plus impaction, about 2% of the wind speed
+(fog interception on forests and rough ground, Lovett 1984; Katata et al. 2008 measured 2 to 8 cm/s). It looks
+wet once a film of about 50 g/m^2 fills the pores near the surface (Lagarde 2013's wet porous surfaces), and
+dries over the weather's contact drying time T (Magnus vapour deficit and Penman wind function, already in
+WeatherMap3D). Where the two balance the wetness is F / (F + C / T): 1 g/m^3 of mist in a 3 m/s spray wind
+gives 0.07 g/m^2/s against 0.08 drying, so about half wet; the foot of a fall, at 2 to 3 g/m^3, is soaked.
+`PhysXWaterMist3D.wet_surfaces` (on) writes that per column of its box (the densest cell, where a face in the
+column meets it; the air's speed there is the source's jet plus the wind) into the weather's contact wetness
+every half second; the contact map's own drying takes it back off once the mist goes. Every material that
+reads the weather's wetness (terrain, rocks, BaseMaterial3D with wetness on, and the path tracer's copy of
+those lines) darkens and smooths there. River bench: `--falls --contact` (`--mist-dry` for the rock without it).
+Limit: the contact map is a square round the camera (64 m by default), so a fall farther off stays dry.
+
+
+## Waterfall stage 3b: the roar (17 Nov)
+
+A waterfall's sound is mostly the ringing of the air bubbles its plunge drags under. Each newly formed
+bubble is a damped oscillator at its Minnaert frequency, f = 3.26 / r (r in m), so the size of the bubbles
+sets the pitch and their count the level.
+
+- **Technique.** Bubble synthesis after van den Doel 2005 ("Physically based models for liquid sounds",
+  ACM TAP), the model later used by Moss et al. 2010 ("Sounding Liquids", SIGGRAPH) and Zheng and James
+  2009 ("Harmonic fluids"). Each bubble is a sine of amplitude a ~ r (a pulsating bubble radiates
+  p ~ rho r^3 omega^2 eps / R, with omega ~ 1/r and the same starting excursion eps at every size), damping
+  d = 0.13 / r + 0.0072 r^-1.5 (viscous and thermal losses plus radiation), and a pitch that rises as it
+  nears the surface, f(t) = f0 (1 + 0.1 d t).
+- **Sizes.** Measured breaking-wave plumes (Deane and Stokes 2002, Nature) follow r^-1.5 below the Hinze
+  scale (about 1 mm) and r^-3.3 above it. Radii run from 0.25 mm up to a largest size that grows with the
+  impact speed, r_max = 1.5 mm per m/s, held to 3 to 30 mm. A 16 m/s plunge therefore rings down to about
+  130 Hz, and a 3 m/s cascade stays above 1 kHz: tall falls rumble and small ones hiss.
+- **Count.** Air enters at about a tenth of the water's flow (Bin 1993). That is far more bubbles than can
+  be rung one by one, so up to 20000 a second are rung, which is past the point where they overlap into a
+  steady roar.
+- **Loop.** Six seconds at 44.1 kHz, built once per fall when the river builds. Rings run past the end and
+  wrap round to the start, so the loop has no seam. A 20 Hz high-pass removes any offset, and the loop is
+  normalised to -3 dBFS.
+- **Level.** The acoustic power is about 3e-7 of the jet's kinetic power, ½ρQv². The level at 10 m
+  (unit_size) on a half sphere over the pool is mapped so that 80 dB SPL plays at 0 dB.
+  `fall_sound_volume_db` offsets it.
+- **Rejected.** Recorded loops: they cannot follow a fall's size and are not free at quality. Filtered noise
+  has no bubble texture. Per-particle bubbles from the live water are costly, and the plunge pool is not
+  resolved at bubble scale.
+- `PhysXRiver3D.fall_sound` (on): one AudioStreamPlayer3D at each fall's foot, not in the editor.
+- **Checked** on the river bench's 6 m cliff (`--falls --sound-wav=`): peak near 240 Hz, then about
+  -6 dB an octave from 400 Hz to 3.2 kHz, the slope of surf noise (Knudsen). An amplitude ~ r^1.5 gave
+  -9 dB an octave and a dull rumble, so it was dropped. The level swings 8 dB across 50 ms windows, and the
+  loop's seam step is the size of an ordinary sample step. The level at 10 m is 82 dB SPL, which plays at
+  +2 dB. Built in well under a second.
+- Open: little above 6 kHz, where real falls also hiss from drops landing on the pool. That could come
+  from the spray particles later.
+
+## Foam crackle at close range (17 Nov, docs on sand's shore frame)
+
+The swash foam in the shore frame showed a dark crackle of cells with hard edges. Each layer was switched off in
+turn with the ground bench's new `--water=uniform:value`. The shore-foam texture, the crisp step and the relief were
+not the cause, and nor was the grain as cover. The cause was the bubbles' dome normal (`foam_bubble_normal`): fbm at
+about 6 cm with finer octaves, differenced 1 cm apart and tilting the foam's normal by up to about 0.3. Lit, that
+gave a crackle of ±30% shading cells at 1 to 2 cm a pixel. The tilt is now a uniform, `foam_grain_tilt`, at 0.15
+(was 0.6).
+
+Foam also damps the short waves under it: the film's surface elasticity acts as a slick does (Alpers and Hühnerfuss
+1989). So a foam sheet's normal blends toward the mesh's longer-wave normal by its cover. Before and after crop:
+fork/water/shore-foam/.
+
+## Rock contact foam (17 Nov, Paulo's pick: "Build a rock contact foam layer")
+
+**The gap.** A sea stack or a boulder standing in the sea has no white water at its foot (sea-stack frames,
+`fork/water/sea-stack/stack_fine_grid.png`). Shore foam comes from the ripple grid's depth, whose cells are metres
+wide on a large sea (16 m on the 2 km coast world), so a stack a few metres across never reaches it, and a steep
+face has no shallow band for the depth threshold to find.
+
+**How others do it.**
+- Crest (Unity): an `OceanDepthCache` renders chosen layers top-down, orthographically, into a sea-floor
+  heightfield around an island ("Camera Max Terrain Height", "Layers"); its foam simulation then adds foam in water
+  shallower than "Shoreline Foam Max Depth", scaled by "Shoreline Foam Strength", while "Foam Fade Rate" ages it.
+  Dynamic objects register a `SeaFloorDepthInput`. A depth threshold only: the band's width follows the slope, so a
+  vertical face gets almost none.
+- Unreal (Water plugin and most shipped oceans): foam from the distance to the nearest surface (the global
+  distance field, `DistanceToNearestSurface`), a band of a set width round anything that pierces the water, broken
+  up by a panning noise. The width holds on vertical faces, which is what a stack needs.
+- HDRP Water: foam generators placed by hand (boxes or textures), plus the simulation's own foam.
+- The physics: waves meeting a steep face reflect (a vertical wall doubles the amplitude at its foot, a standing
+  wave), and surge, collapse or plunge against it rather than spilling across a shallow band; the breaker type
+  follows the Iribarren number xi = tan(alpha) / sqrt(H / L0) (Battjes 1974), so beaches (gentle) spill over a
+  wide band and rock faces (steep) churn a narrow ring at the contact that grows as each crest arrives.
+
+**What we build (both ideas together, near the camera).**
+1. A contact map: a top-down height of every static body in `contact_foam_mask` over a square round the camera
+   (`contact_foam_extent`, 96 m at 0.25 m), measured by rays the way the seabed is (one coarse pass at 1 m, then
+   0.25 m only where the coarse pass found something near the waterline), re-centred when the camera has moved an
+   eighth of the square, and spread over several physics ticks so a move never stalls a frame.
+2. A distance transform (exact Euclidean, Felzenszwalb and Huttenlocher 2012, carrying the nearest seed) from every
+   cell standing above the water: the horizontal distance to the contact, as Unreal's distance-field foam.
+3. The face's steepness at that nearest contact (the drop beside it), so the ring is full on rock faces and
+   absent on beaches, which the shore foam already covers (Iribarren: surging and collapsing against steep faces,
+   spilling on gentle ones).
+4. Submerged rock tops within `contact_foam_depth` of the surface wash white as crests pass over them (Crest's
+   depth threshold, kept to rocks by the same steepness).
+5. In the water shader: a ring of `contact_foam_width` at the contact that widens as the local wave height rises
+   (the wash of each arriving crest), broken into lace by the foam's own noise, drifting slowly; it joins the foam
+   before the normal damping and the crisp step, so it shades, damps the chop and path traces as the other foam does.
+
+On by default (`contact_foam`), mask all layers; the rays skip anything not static, as the seabed's do.
+
+### Round 2: lace, the wave side, and a ghost over a boulder (17 Nov, docs review)
+
+Docs declined the first frames: the foam read as a flat, even, hard-edged sheet, and a translucent ghost of the
+right boulder's outline sat on the water behind it.
+- The ring is now the open sea's own foam structure (foam_structure, the crisp foam's holes and torn strands) read at
+  a contact amount that drains with distance, so it is churned against the rock and opens into lace further out.
+  The lace had first come out flat because its pixel footprint was measured from the ripple grid's centre (hundreds
+  of metres away on a large sea): it now takes the pixel's own size where the water is drawn.
+- Thicker where the waves strike: the side of the rock facing the wave direction (the distance field's gradient
+  against the wind) gets 1.7 times the width, the lee a longer, thinner trail.
+- Rock shoulders just under the surface stay churned between crests (aerated water over shallow rock).
+- The ghost was the clear water's refraction (not the foam): where a rock hides the refracted point, the shortened
+  offset it falls back to was used for the path length too, a point off the refracted ray, which tinted the water
+  there deeper in the rock's outline; and the filtered colour read pulled the rock's edge into a dotted outline. The
+  fallback keeps the refracted path's length, reads the colour at the texel it tested, and the test covers all four
+  texels the filtered read blends (textureGather).
+
+## Water underground in raster: screen-space reflections (18 Nov, rocks' cave frames)
+
+Underground (`raster_reflections` off) the water has no sky to mirror, so in raster a still rimstone pool or a cave
+stream read as bare floor: the bed through clear water and nothing on top. The rivers also dropped clear water
+when `raster_reflections` was off, leaving a flat tint. In a lit cave, what shows still water is its mirror of the
+walls, the formations and the lamps.
+
+Technique: screen-space reflection (Sousa, "Secrets of CryEngine 3 graphics technology", SIGGRAPH 2011: a linear
+march in view space with a binary refinement; McGuire and Mara, "Efficient GPU screen-space ray tracing", JCGT
+2014, for the depth test with a thickness). Unreal's Single Layer Water and HDRP's water both use SSR with a probe
+or sky fallback. Here the fallback is the dark around: the water is underground, and no sky is baked.
+
+- `water_screen_reflect()` (water_raster_reflections.h): the mirror ray from the surface point, 24 steps growing
+  with the square of their index (fine near the water, where contact matters) and jittered per pixel. A hit is a
+  pass behind the screen's depth by less than a thickness that grows with the step. Five halvings refine it. The
+  colour is read there, faded at the screen's edge and at the march's end, and weighted by the exact Fresnel (air
+  into water). A miss gives the dark around.
+- Used by PhysXWaterSurface3D and PhysXRiver3D when `raster_reflections` is off and the material's
+  `screen_reflections` is on (the default). The water itself is not in the depth buffer (it is transparent), so the
+  march cannot meet the surface it starts from.
+- PhysXRiver3D now keeps clear water with `raster_reflections` off.
+- Cost: up to 29 depth reads per water pixel, only on sky-less water.
+
+## Crisp river surface (18 Nov, Paulo: "like the ocean ... crispy foam, ripples ... too smooth")
+
+The river shader gets the open sea's techniques (see "Crisp foam on the open sea" and "Ocean detail"):
+- `foam_crisp` (1): the white water's soft amount is torn by the sea's foam structure (holes at three scales,
+  strands along their borders, rafts, bubble grain), its edge stepped against a ragged threshold and again at
+  the pixel's own scale; a third of the soft amount stays as milky haze. `foam_relief` (0.5) and
+  `foam_grain_tilt` (0.15) tilt the normal at the rims and over the bubbles; foam damps the ripples under it.
+  Not rotated to the local current: turning world coordinates by an angle that varies over the water combs
+  the pattern into hairlines wherever the current turns (seen on the creek bench).
+- `ripple_detail` (1): three capillary octaves (about 5, 2.3 and 1 cm) under the ripples, each faded where
+  finer than the pixel, the faded slope variance added to the raster GGX alpha squared (Bruneton, Neyret and
+  Holzschuch 2010). The path tracer draws every octave.
+Shader uniforms; benches switch them off with `--water=foam_crisp:0.0 --water=ripple_detail:0.0`.
+Shots: /mnt/project-files/fork/water/river-crisp/ (creek bench, raster and PT, 100% crops).
+
+### River vs ocean open water (18 Nov, Paulo: "the rest of the surface ... more shading? how is the ocean comparing?")
+
+Side by side (river rocks bench vs water_surface `--view=river`), the ocean's open water reads busier mostly
+because of its bed caustics (water_caustics_map.glsl, a light-space map of the FFT and ripple heights); the
+river's live solver runs with caustics off and its ripples are procedural in the shader, so its bed was lit flat.
+- `caustics_strength` (1): sun caustics from the river's own ripples, raster only (the path tracer finds its
+  own). For the bed point seen through the water, the refracted sun ray is traced back to where it entered the
+  surface; the bed's sun scales by 1 / |det(I + z (1 - 1/n) H)|, H the ripples' Hessian by finite differences of
+  their slope (both flow phases, so the pattern rides the current), z the path under water. This is the
+  area-ratio form of Wallace's WebGL water caustics (2011) in closed form, without a light-space map. Capped at
+  4x where the rays cross; faded where the 12 cm ripple cells drop under a few pixels; only the sun that reaches
+  the bed (sun_visibility). Cost: six ripple_slope calls per clear-water pixel.
+Bench switch: `--water=caustics_strength:0.0`.
+
+### Next round: research (18 Nov)
+
+Candidates for the river after the caustics, best first:
+1. Dispersive surface waves on the live solver: Jeschke and Wojtan, "Generalizing Shallow Water Simulations with
+   Dispersive Surface Waves" (ACM ToG 2023). Each step splits the height into bulk flow (shallow water) and surface
+   waves by a depth-dependent diffusion (alpha = h^2/64); the waves step with an exact Airy integrator in Fourier
+   space (omega = sqrt(g k tanh(k h)), four depth samples), are carried by the bulk velocity and added back. Real
+   ripples that reflect and diffract round boulders and wakes, instead of only procedural noise. Reported: 512^2
+   on a laptop RTX 2080 at about 100 fps sim-only; the decomposition is 87% of it (128 diffusion substeps), so
+   replace it with a few-level Gaussian pyramid. The FFT is already in the solver (water_fft.glsl).
+2. Caustics from a light-space map, shared by raster and PT: render the river's ripple field once per frame into
+   the solver's caustics map (water_caustics_map.glsl, Wallace's area-ratio on a refracted grid) instead of six
+   slope evaluations per pixel; then the path tracer reads the same map for the sun's next-event on beds under
+   water (caustic maps as in Ray Tracing Gems II ch. 30), so PT shows the pattern without photon paths. Full
+   unbiased alternative, heavier: ReSTIR BDPT with caustics (Hedstrom et al., NVIDIA 2025).
+3. Real displacement near the camera: the near river's mesh subdivided by distance so ripples and the
+   standing waves are geometry with a constant on-screen cost (Planet Coaster 2, Frontier 2024).
+4. Small optimisations: skip the clear-through march and caustics where foam is about 1; evaluate the ripple
+   field's two phases once and reuse them for the caustics' centre sample.
+
+Why the river's caustics are a closed form and the sea's a light-space map (one water technique): both are the same
+area-ratio caustics. The sea's heights live in the solver's textures (FFT and ripple grid), so it rasterises them
+into a map once per frame. The river's ripples exist only in its shader (flow-mapped procedural slope), so it
+evaluates the same determinant in place. The white water where the sun enters (live flow foam at x_in) shades
+the bed (Valence's review). The path tracer does not find these lines yet (normals only, no caustic paths; PT
+crop 18 Nov), which is candidate 2 above: move the river's field into the shared map and read it in PT.
+
+### Path-traced caustics on the river (18 Nov, Paulo picked "All four, in order"; item 1)
+
+The path tracer already traces caustic photons (raytracing_caustics_inc.glsl: Gruen 2019, Yang and Ouyang RTG II
+ch. 30) through the river's own shader normals. On the 640x360 cloud frames the river bed still showed only
+grain, for three reasons, now fixed:
+- Photon density: one photon a pixel is about one a texel at 640x360 (512^2 cascade 0), and a bright line is a
+  density estimate. Each cascade now gets at least RT_CAUSTICS_MIN_PHOTONS (4) a texel a frame, up to 6 photons a
+  pixel, stratified in strips. At 1080p it is still one a pixel, so no cost there.
+- Sun disc: photons now start from a point on the sun's disc (the light's angular radius, at least the real
+  sun's 0.27 degrees). It blurs by angle x depth, as a real sun does; the mean is unchanged (river crop means
+  83.3/98.0/83.5 off vs 84.1/98.6/84.0 on).
+- Moving water in an accumulated still: the river bench's --pt-freeze stops the clock when path tracing starts,
+  so the still holds one instant instead of averaging a second of moving lines.
+Result at 640, 32 frames: the bed shows the ripple-scale light pattern; finer lines need more samples (PC).
+Rocks' riffle check (stream_riffle_*960): the raster glint in the cave is the known raster sky-ambient excess
+underground, not a PT loss; PT shows the expected sparse glints.
+
+Refraction march bands (rocks' stream riffle, 18 Nov): the river's screen-space refraction marched ten fixed steps and
+took the first past the scene, so stones under the water read back as stacked horizontal bands. It now bisects the
+crossing (4 steps, as the screen reflections do) and gives up where the refined point lies well behind the screen's
+surface. Not jittered: without a temporal filter the per-pixel start dithered into teeth. The vertical comb
+streaks behind stones (Valence's review) were the refraction after all (gone with refraction off; the same with
+screen reflections off or a q_last fallback): rays passing behind a stone converge on its silhouette, stretching it
+down over every row behind it. Where the bisection's last bracket spans a jump in the screen's depth (a silhouette,
+not a face the ray meets) the straight-through pixel stands in. A few faint teeth remain on small stones.
+PT caustic bank lines: fading the bent count to the straight twin's over the first 15 cm of water (Valence's
+shift diagnosis) left the lines unchanged on the river rocks bench, so the cause is elsewhere (back to Valence).
+surface (a thickness test). Not jittered: without a temporal filter the per-pixel start dithered into teeth. The
+vertical striations left on stone sides seen through the water are the same with screen reflections off and are
+not the march (sent to rocks: likely the stones' texture on steep faces).
+
+## Sea tiles that do not repeat (18 Nov, Paulo: "All geometry that repeats ... good quality noise")
+
+### Problem
+
+The finest wave cascade is a 40 m FFT tile and repeats exactly: the same crests, glints and whitecaps come back
+every 40 m. Measured from straight above (water_surface bench, `--view=storm_glitter --cam=0,160,-200,0,0,-200.01
+--raster`, high-passed frame): the image's autocorrelation has its strongest peak at exactly 40 m (0.11). The other
+tiles made it worse: their sides were whole multiples (40, 240, 1440 m; the 5 m detail tile is 40 / 8), so the sum
+repeated every 240 m and the detail lined up with cascade 0 every 40 m.
+
+### Techniques looked at
+
+- Cascades of unrelated sizes (Tessendorf 2001 on patch sizes; 2Retr0's GodotOceanWaves picks unrelated sizes).
+  Stops tiles lining up with each other, but each tile still repeats by itself.
+- Hex or triangle tiling with random offsets per cell: Mikkelsen, hex-tiling (JCGT 2022); Heitz and Neyret,
+  tiling and blending (HPG 2018). For a Gaussian field (an FFT sea is a sum of many independent waves) blending
+  copies by w / sqrt(sum w^2) keeps the variance, so no washed-out seams. Chosen.
+- Spatially varying amplitude (gusts): wind's cat's paws already do this to the short waves.
+
+### As built (`PhysXWaterSurface3D.wave_tile_breakup`, on)
+
+- The plane is cut into equilateral triangles (two rows per tile side); each corner reads the tile at its own
+  random offset (an integer hash of the corner), blended by barycentric weight over sqrt(sum w^2). Offsets only,
+  never rotations, so waves keep running with the wind. Cascade 0 and the detail tile only: a swell tile's few
+  long waves stay correlated across a triangle, so three copies in step would raise them by up to sqrt(3).
+- The swell cascades are detuned instead: each tile is ratio + 0.382 times the last (6.382), and the detail tile
+  40 / 7.382, ratios whose continued fractions are all ones (1 / phi^2), so no two tiles line up for kilometres.
+- CPU twin (`_tile_blend_sample`) in the height reads, so boats ride the surface that is drawn.
+- Result: the 40 m autocorrelation falls from 0.11 to -0.02 (no peak left above 0.03); the high-passed contrast
+  changes by 3%; with one cascade Hs is unchanged (0.91 m both). Cost: three reads instead of one for cascade 0 and
+  the detail tile.
+- Not blended: the shore swash and shore foam passes (they already read the ocean grid-relative) and the
+  light-space caustics map.
+
+
+### Ripples that bounce off boulders (19 Nov; item 2 of Paulo's four)
+
+PhysXRiver3D `live_surface_waves` (on) and `live_surface_wave_strength` (1): a dispersive surface-wave layer over
+the live window (water_surface_waves.glsl), after Jeschke and Wojtan, "Generalizing Shallow Water Simulations with
+Dispersive Surface Waves" (ACM ToG 2023). The shallow-water grid keeps the bulk flow; the surface waves run on a
+512^2 grid over the same 48 m window (9.4 cm cells), stepped exactly in Fourier space with Airy's dispersion
+omega^2 = g k tanh(k d) at four depths (0.15, 0.4, 1, 2.5 m) blended per cell in log depth, carried
+semi-Lagrangian by the live velocity, held at zero in dry cells (so they reflect off banks and wrap round
+stones) and damped in a 24-cell sponge at the window's edge (the transform wraps). One-way: the paper splits the
+bulk's own high frequencies off; the live grid's 25 cm cells hold none worth splitting, so the layer is fed by:
+- stagnation head 0.5 v^2 / g of the arriving water on a stone's upstream face (ship-wake pressure patch);
+- turbulence: p' ~ u'^2 / g with u' = l |grad v| (Prandtl mixing length, l one live cell), as value noise over
+  3 fine cells redrawn every 0.15 s. This is what makes the visible ripples: the stagnation head of a 0.5-1 m/s
+  stream is millimetres.
+Cost per step: 3 small passes, a one-field and a four-field 512^2 shared-memory FFT (water_fft_rows.glsl).
+Bench switch: `--river=live_surface_waves:false`. Raster and PT read the same slope (river shader live_waves).
+Not yet on PhysXWaterSurface3D (lakes, sea shallows).
+Trough fix (19 Nov, docs review): the slope is softly held under 0.3 (capillary-gravity breaking steepness;
+Stokes' limit 0.44). Steeper facets turned away from the eye sent path-traced rays through the surface into the
+bed, which drew dark speckled troughs in PT and not in raster.
+
+### Real ripple geometry near the camera (19 Nov; item 3 of Paulo's four)
+
+PhysXRiver3D `live_near_mesh_spacing` (0.1 m, on; 0 keeps the coarse ribbon). Same approach as Planet Coaster 2's
+water and the usual "dense near the camera, coarse far" water meshes (Frostbite, UE Water's quadtree): the
+ribbon strips inside the live window are cut into ~10 cm quads, attributes bilinear between the section
+samples, and rebuilt when the window recentres. The surface waves' height is then added in vertex() (raster
+and PT both run it), so their crests stand up as real geometry with silhouettes against stones and banks; the
+slope is still drawn per pixel. Cracks: dense strips share their section rows exactly, and the seam with the
+coarse ribbon lies 1.5 strips outside the window, where the live heights have faded to zero. Budget: about
+200,000 quads; past that the spacing grows and the waves' heights fade (they need ~1.5 wave cells a vertex).
+Heights are depth-limited, softly, to amplitude 0.39 d (McCowan's H = 0.78 d breaking limit): without it the
+last wet cell at a stone's foot stood up as a spike.
+Bench switch: `--no-near-mesh`.
+Foam on the wave facets (19 Nov, docs review of eaaa4bff): foam stood on steep facets as jagged shards, and
+its crisp edge drew the triangles' edges. Now white water damps the waves' height under it in vertex() (as
+it already damped their slope per pixel: the film's elasticity), so foam lies on a calm sheet. Footprint-scaled
+detail uses an analytic footprint (distance and the smooth surface's tilt; orthographic aware) instead of fwidth,
+and the crisp step's width is the pattern's world gradient (chain rule) times that footprint, so neither jumps
+from facet to facet. Raster and PT checked on the creek bench.
+
+## Oasis spring pools (19 Nov, coordinator: VegetationField3D springs 900 m apart want still pools)
+
+What they are. Desert oases are fed by artesian springs where a confined aquifer (the Nubian Sandstone under
+Egypt's Western Desert depressions, the Great Artesian Basin under Lake Eyre) reaches the surface along faults.
+Siwa alone has about 200 springs ("ain", eye) and four salt lakes downstream of them. The forms that matter for
+the look:
+- Pool springs: a round to lobed pool a few metres to a few tens of metres across, often walled or cut into a
+  terrace, water clear to blue-green over pale sand or limestone, 1-4 m deep at the vent, shelving to a shallow
+  rim. Siwa's Cleopatra and Juba springs are this kind.
+- Sand boils: at the vents the upwelling fluidises the bed sand into small craters that pulse and "dance"; the
+  surface above shows a faint dome of upwelling and rings (the classic look, also every sand-boil photograph).
+- Mound springs (Lake Eyre): carbonate (tufa) builds a low mound with the pool on top and a tail of wetland
+  downhill. A variant for later, not the default.
+- Around them: a ring of reeds (Phragmites) and sedges, date palms behind, a white salt crust where the outflow
+  spreads and evaporates (the sabkha). The outflow is a channel to the gardens or a seep into the sand.
+
+Size from the water balance (the established way, a spring pool at steady state): the pool grows until
+evaporation and seepage take what the spring gives, A = Q / (E + I). Open-water evaporation in the Western Desert
+is about 2-3 m a year (6-8 mm a day in summer); seepage I on a sand bed is of the same order. A small spring of
+0.05 L/s (1600 m3 a year) holds about 300-800 m2: a pool 20-30 m across. The pool is set by its discharge and the
+climate's evaporation, not picked by hand; a dry season lowers the level by evaporation alone.
+
+What we have. PhysXWaterSurface3D already draws a small still pool (#354: no shore rim without waves), with any
+outline (surface_mesh), a measured seabed (shallow rims, dry shore), clear water seen through (raster bed march,
+PT medium), received shadows, registered with WorldWater as a provider (height, depth, flow 0,
+sediment), wind ripples from the weather and rain rings. A pool per spring is configuration, not new rendering.
+
+Scope (confirmed 19 Nov; items 1 and 2 built as OasisSprings3D, bench docs/bench/oasis):
+1. OasisSprings3D (water module): reads the springs (position, water level, optional discharge, default 0.05 L/s)
+   from a source node (VegetationField3D.get_springs() or a plain array), and for each places a
+   PhysXWaterSurface3D sized by A = Q / (E + I) (E from WorldWeather's temperature through a Hargreaves-type pan
+   estimate, I a setting), its outline a disc broken by low-frequency noise (no two pools the same shape: the
+   no-repetition rule), seabed measured, wind amplitude low, clear water.
+2. The vent: a sand boil on the bed (a small crater in the measured bed with a slow pulse in the bed's normal and a
+   faint upwelling dome and ring on the surface), raster and PT alike.
+3. Hand-offs, not Valence's: the basin itself (terrain-gen or the ground's TerrainDeformer3D carves the hollow
+   under each spring to the measured depth profile), the salt crust and wet sand ring (ground/sand), reeds
+   (vegetation; it already places the palms along the water).
+4. Later, not now: outflow channels (a PhysXRiver3D from the pool's lip), mound springs, level falling through a
+   dry season.
+
+As built: springs are a PackedVector4Array (x, level, z, discharge L/s), the layout VegetationField3D.get_springs()
+returns. Hargreaves needs the day's temperature range, which the climate does not carry (its
+daily_temperature_spread is the day-to-day spread), so it is a setting (diurnal_range, 14 K for a desert). Siwa's
+climate gives 1.7 m a year. get_outline() hands the shore to the ground: the hollow must meet it, or the water
+ends in a wall where the bed is still below the level. The boil cannot cut into the bed (a disc lying on it), so
+the throat reads as a pit by its dark sand in suspension inside a 7 cm cone; terrain carving a real pit under each
+vent (get_vents) would add the depth.
+
+Parity pass (19 Nov, docs check failed it on PT bands and milky water, and on a smooth bowl, a white wall and
+identical boils in raster):
+- The bands were the path tracer's, not the pool's. Under flat water (no wind, no medium, a plain bed) they stayed,
+  and went with `rendering/pathtracing/caustics` off or a 64 m caustics area: the outer caustics cascades take their
+  photons from one pixel of each 2 x 2 block, but each photon was jittered inside that pixel only, so a frame's
+  photons covered every other column and row. The straight twins sampled that comb at one phase and the bent ones,
+  shifted by refraction in proportion to the depth (0.22 h at a 55 degree sun), at another, so the bent-over-straight
+  ratio swung with the depth into bands along the contours. Each photon now spreads over its whole 2 x 2 block.
+  The PT pool also showed coloured grain at 4 to 8 samples: each sample takes the reflection or the refraction by
+  Fresnel, which the denoiser and accumulation resolve.
+- Spring water: groundwater out of sandstone has no CDOM and few particles, so the pools take pure water's
+  absorption (Pope and Fry 1997, 0.36, 0.065, 0.02 per metre) and a fifth of the default scattering; raster and
+  the path tracer read the same values.
+- Raster faults: the smooth bowl and the white wall were the bench's own hollow (now TerrainGenerator3D's carving,
+  `--synthetic` keeps the old one); the boils now differ in size by vent (0.65 to 1.45) with darker throats.
+- Uncarved ground: a spring whose floor stands above its level (at the eye and at the pool's centre) gets no pool,
+  with a warning, instead of a film of water with a dark rim lying on the dune.
+
+## Impulse waves (19 Nov, snow's request: WorldWater.wave for avalanches into lakes)
+
+What they are. A landslide, avalanche, rockfall or calving front entering water pushes up a leading crest and
+trough that run out across the basin (Heller and Hager 2010, the impulse product method snow already uses for the
+height; Fritz et al. 2004). In a lake or bay most of them are long waves: their length (period times speed) is many
+times the depth, so they travel at sqrt(g h), shoal, run up the far shore and reflect.
+
+Technique. The ripple layer is a shallow-water solver (Chentanez and Mueller 2010), which carries long waves
+exactly, so the wave is seeded as an initial condition rather than painted on: one sine period of height H/2
+(crest leading, zero net volume), flat across the width with cosine-tapered ends, plus the progressive long-wave
+velocity u = eta c / h on the faces so it runs one way (a height-only hump would split into two half waves). Its
+length is the period times sqrt(g h) at the entry depth, at least eight cells; its height at most 0.78 h (solitary
+wave breaking, McCowan). Two impulse slots carry it to the GPU (a negative radius marks it), so no new buffers.
+Water with no solver (a river's ribbon) gets a splash of the crest's height through impulse(). Test:
+docs/bench/water_surface/wave_test.gd (-s): 0.5 m, 4 s in 4 m of water arrives where sqrt(g h) puts it (within
+0.6 m after 2 s), holds 0.24 of its 0.25 m crest and leaves 0.006 m behind.
+
+## River plumes and settling (19 Nov, coordinator's ask after mud's debris flows)
+
+What happens. A tributary, a slipping bank or a debris flow puts its load in at one side of a river, and the load
+runs down that bank as a plume: a brown ribbon against clear water that widens slowly and reaches the far bank only
+after some tens of channel widths (the plumes below confluences in every aerial photograph; Rhine and Mosel at
+Koblenz, Rio Negro and Solimoes for kilometres). Where the water slackens (eddies by the banks, pools, the inside of
+bends) the silt drops out and lays a skin of mud on the bed.
+
+Technique. Depth-averaged advection-diffusion, the standard model for transverse mixing (Elder 1959; Fischer, List,
+Koh, Imberger and Brooks 1979, Mixing in Inland and Coastal Waters, ch. 5; Rutherford 1994, River Mixing):
+- Along: each lane of the river's cross samples carries its load at its own speed (semi-Lagrangian), so the fast
+  thread outruns the banks.
+- Across: eps_t = 0.6 d u* for natural channels (0.15 in straight flumes; Rutherford gives 0.3 to 1.0), u* from
+  Manning (u n sqrt(g) / d^(1/6)); flux weighted by the shallower depth, solved implicitly per section (Thomas), so
+  any step is stable and mass is kept. The mixing length is about 0.4 u W^2 / eps_t: a 20 m river 1 m deep at
+  1 m/s (u* 0.11) mixes over about 2.4 km, some 120 widths.
+- Settling: Krone's (1962) deposition rate w_s C (1 - tau_b / tau_d), tau_d 0.1 Pa (Mehta and Partheniades 1975:
+  0.06 to 0.15 for cohesive silt and clay); w_s by Stokes for 13 um silt (0.15 mm/s) and five times slower for ash
+  and char, the same as the lake e-folding times already used. The fast thread (tau_b about 10 Pa) carries its load
+  on; slack lanes by the banks drop theirs. What settles is kept as a deposit in kg/m2,
+  `WorldWater.sediment_deposit_at()`, for the ground to lay as silt.
+- Secondary currents in bends (helical flow, which pushes a plume to the outer bank) are left out: they need a 3D
+  velocity the ribbon does not carry.
+
+The shading reads the load from a sections-by-lanes texture (its third channel the section's half extent, so the
+shader finds the lane from its distance across), in raster and the path tracer alike.
+
+## Sea-cave water (20 Nov, Paulo: "research the latest techniques ... first")
+
+The question: the ocean plane runs on under sea cliffs, so inside a sea cave passage it shows a flat copy of the sea's
+waves; CaveNetwork3D already solves the surge in the passage (a 1D long wave: delay sqrt(g h), Green's law, damping).
+How do engines and games put the right water in an enclosed space?
+
+Two parts, everywhere:
+1. Take the open sea out of the space.
+   - Crest (Unity): clip surface data, an extra LOD channel the surface reads, written from signed-distance primitives,
+     convex hulls or a texture; above 0.5 the surface is cut (surface only; "Portals and Volumes" also remove the
+     underwater volume). https://crest.readthedocs.io/en/stable/user/clipping.html
+   - Unity HDRP: Water Excluder, a mesh marking screen pixels that get no water (raster only; from above only).
+     https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@15.0/manual/WaterSystem-waterexcluder.html
+   - Unreal Water plugin: Water Body Exclusion Volume hides overlapping water bodies and fails water queries inside.
+     https://dev.epicgames.com/documentation/unreal-engine/water-body-actors-in-unreal-engine
+   - Ship games (Assassin's Creed IV Black Flag, Sea of Thieves): a hull-shaped mask drawn first (depth or stencil)
+     so the sea is not drawn inside the hull. https://simonschreibt.de/gat/black-flag-waterplane/ ,
+     https://history.siggraph.org/?p=84316
+   Screen masks (stencil, excluder) do not reach the path tracer; a clip the surface shader evaluates in world space
+   (Crest's signed-distance primitives) does, as the alpha-scissored surface our water already uses for PT shadows.
+2. Put the enclosed water's own surface there: a separate body with its own level (Crest water bodies, Unreal custom
+   water bodies). For waves meeting walls the research method is Water Surface Wavelets (Jeschke, Skrivan,
+   Mueller-Fischer, Chentanez, Macklin, Wojtan, SIGGRAPH 2018: wave packets that reflect off obstacles, any scale), and
+   for detail on top of a shallow-water level, Jeschke and Wojtan 2023, "Generalizing Shallow Water Simulations with
+   Dispersive Surface Waves" (SIGGRAPH 2023). https://visualcomputing.ist.ac.at/publications/2018/WSW/ ,
+   https://research.nvidia.com/labs/prl/shallow-water-simulation
+
+Plan for the fork:
+- Clip: the ocean (PhysXWaterSurface3D) reads a list of capsules (the sea caves' passage segments, radius = half width,
+  from CaveNetwork3D) and cuts its surface inside them where rock is overhead, in raster and in the path tracer's
+  any-hit (as the scissored medium), a few decimetres in from the mouth so the seam sits under the arch.
+- Surface: PhysXSeaCaveWater3D (branch valence/sea-cave) draws the surge's level, width and current with the river's
+  surface, no state of its own; it overlaps the cut by the same margin so no gap shows.
+- Later, if the cave water should slosh and reflect: wave packets (Water Surface Wavelets) on that surface, the
+  passage walls as reflectors, fed by the sea's waves at the mouth.
+
+Built (20 Nov, Paulo picked "also add wall-reflecting waves"):
+- The cut starts at the arch, not the mouth: CaveNetwork3D finds `covered_from`, the first point along the passage with
+  the ground over the arch's crown (+0.3 m). Before it the passage is open to the sky and the sea's own waves go on.
+- A hard cut at the arch showed a line where the sea's raster look (sky reflection) met the cave surface's. The two
+  now cross-fade over `fade_length` (4 m) in from the arch: raster blends by alpha (sea alpha x (1 - w), cave surface
+  alpha x w); the path tracer, which has no blending, keeps one surface per sample (stochastic transparency, Enderton
+  et al. 2010) over 2 mm cells of a PCG hash, which a pixel's jittered samples average. A dithered raster cross-fade
+  (LOD style) was tried first: without TAA it shows as stipple.
+- Wavelets on PhysXSeaCaveWater3D, on the CPU (a cave is small): a grid of 0.5 m along x 12 across (the passage's width
+  as -1..1, so it follows the walls) x 16 directions; semi-Lagrangian steps at the group speed of 1.5 m waves over the
+  local depth plus the surge's current; a back-trace that leaves the width or the back of the cave is mirrored there
+  (direction mirrored, wall_reflection 0.85 of the height kept); at the mouth the sea's short waves come in (rms =
+  the surge history's rms x wave_inflow_share 0.5, cos^2 spread round the passage); 2% angular diffusion a step;
+  decay over 12 s. Height = sum over directions of amplitude x the profile buffer (one periodic line, 51.2 m, waves
+  0.6 to 4 m with a Phillips k^-3 spectrum, deep-water dispersion over 4 m, unit variance), each direction offset by a
+  fixed random phase. Drawn as geometry (rows every 0.25 m, 17 lanes), so the path tracer has the real waves; steep
+  faces (slope > 0.35) break white.
+
+## High-water marks (22 Nov, coordinator: WorldWater.high_water_at for vegetation's wrack lines)
+
+Vegetation strings wrack lines (drift litter, silt, combed grass) along the last flood's highest water. Rivers and
+lakes answer `WorldWater.high_water_at` through `contract_water_high_water_at`.
+
+- **Stage at another flow.** At-a-station hydraulic geometry (Leopold and Maddock 1953, USGS PP 252): depth ~ Q^0.40,
+  width ~ Q^0.26, speed ~ Q^0.34. The fitted 0.40 folds in the spread over the banks, which a fixed-width Manning
+  channel (Q^0.6) leaves out, so each section's flood stage is its bed plus depth x (Q_flood / Q)^0.40.
+- **Which flood.** The season's mark is the median annual flood (QMED in the Flood Estimation Handbook, about the
+  bankfull flow, a 1.5 to 2 year return: Leopold, Wolman and Miller 1964). `flood_peak_ratio` (default 6) sets it as a
+  multiple of the base flow; real rivers range from a few times their mean flow to twenty and more for small steep
+  catchments. The default 6 is a judgement for mid-size temperate rivers. `flood_peak_day` (default 110, late April)
+  dates it: snowmelt in spring; set winter days for rain-fed rivers.
+- **Storms.** A storm that lifts a section (river) or the level (lake) above the season's mark leaves its own mark with
+  its time on the weather's clock (`time_scale`), kept for a year. The highest mark answers, as the contract says.
+- **Lakes.** A lake whose outlets set its level (`level_from_flows`) solves the same broad-crested weir for the flood
+  inflow (flood_peak_ratio times the rivers' base flow plus the catchment's). Still water: no direction. A lake at a
+  fixed level answers no mark. The mark answers over the lake's domain; past the shore the ground stands above it.
+- **Reach.** A river answers within three flood half-widths of its centre line, enough for any floodplain the
+  section's width implies; vegetation compares the ground with the mark, so higher ground takes none.
+- **The sea's strandline (22 Nov).** Wrack on a beach lies where the storm's swash reaches: the 2% exceedance run-up
+  of Stockdon, Holman, Howd and Sallenger (2006, Coastal Engineering 53), R2 = 1.1 (0.35 b sqrt(H0 L0) + sqrt(H0 L0
+  (0.563 b^2 + 0.004)) / 2), L0 = g T^2 / 2 pi, b the foreshore slope (WorldGround's, read 2 m either side; 0.1 when
+  no ground answers); on dissipative beaches (Iribarren under 0.3) R2 = 0.043 sqrt(H0 L0). The year's storm waves are
+  `storm_wave_ratio` (default 4: annual-maximum over typical Hs on exposed Atlantic and North Sea coasts, about 6-10 m
+  over 1.5-2.5 m) times the waves the shore gets now (shore_wave_height, capped by the wind sea, so a lake's fetch
+  caps its own), on `storm_day` (default 15, mid-January); their period grows as the square root of the height (storm
+  seas keep a steepness near 1 in 25). Higher waves seen in the last year leave their own line. The direction is up
+  the beach (the swash's). Every water surface without outlets and with shore_waves answers this, so fixed-level lakes
+  get their wind-wave strandline too. No tides or surge in the sea yet: when they come, the still level becomes the
+  spring high tide plus the surge.
+
+## White water round bodies in the water (24 Nov, Paulo: "only if realistic")
+
+**The gap.** Every other white water persists and fades (whitecaps, shore foam, rock contact foam, live-flow foam, boat
+hull and propeller foam), but a body that is not a boat (a character wading or running through the shallows, a wheel
+fording, a floating prop drifting in a current) only pushes ripples. Paulo's bar: foam only where it would really form.
+
+**The physics.** White water round a surface-piercing body is air entrained where the free surface breaks against it:
+the bow wave spills over and the lee cavity ventilates. Both are set by the Froude number on the body's width,
+Fr = U / sqrt(g D), U the speed of the water past it.
+- Ageorges, Peixinho and Perret (2019, Phys. Rev. Fluids 4, 064801, "Flow and air-entrainment around partially
+  submerged vertical cylinders"): air is entrained in the cavity behind the cylinder past a critical speed, and the
+  flow changes regime at Fr_D about 1.2 (drag then linear in Fr). Gonçalves et al. (2015) studied the low range, Fr_D
+  0.07 to 0.36. Chaplin and Teigen (2003): the run-up and lee cavity grow as Fr^2; Keough et al. (2016): the
+  bow fountain's height ~ Fr^2; Hay (1947): fully ventilated at larger Fr.
+- So slow wading (a 0.5 m wide body at 1 m/s: Fr 0.45) makes ripples and no white water; running through the shallows
+  (3.5 m/s: Fr 1.6), a wheel fording a stream or a post in a fast current does churn it. Falling in entrains air in
+  the impact crown and cavity on the same measure with the entry speed.
+- Lifetime: it is the sea's own bubbly foam, draining in seconds as the whitecaps do (Callaghan, Deane and Stokes 2013, two regimes of whitecap foam decay), so it
+  fades with the surface's own foam persistence and rides with the water.
+
+**How others do it.** Crest registers foam inputs (`RegisterFoamInput`, "Add From Texture") into its persistent foam
+sim, faded by `Foam Fade Rate`; moving objects otherwise only make dynamic waves. Sea of Thieves draws foam round
+objects from the depth buffer, blurred over frames with feedback (Ang et al. 2018). Both add it unconditionally; we
+gate it by the Froude number.
+
+**What we build.**
+1. `WaterBodyContacts` (the bodies in `world_contact`) measures each piercing body's speed through the water, its
+   horizontal speed against the water's flow and its vertical speed against the surface's rise and fall, and its
+   Fr on its width. Foam is churned in at `body_foam` per second times smoothstep(0.8, 2.0, Fr) (none below the
+   onset, full where the bow wave breaks and the lee ventilates), over a patch growing from the body's radius to twice
+   it with Fr (the run-up and cavity ~ Fr^2). Falling in through the surface does the same once, on the entry speed.
+2. Sea and lakes (`PhysXWaterSurface3D`): a fine persistent foam grid round the camera (the boat wakes' solver, foam
+   only, 48 m at 25 cm; the shore ripple grid is 16 m a cell on a generated coast, far too coarse), fading over
+   `foam_persistence`, read with the wakes' foam so it shades, damps the chop and path traces as all foam does. It
+   runs only while there is foam on it.
+3. Rivers (`PhysXRiver3D`): straight into the live window's flow foam, which is already carried with the current and
+   fades over `flow_foam_persistence`, so the white water trails downstream of a wading leg.
+
+`body_foam` (1, on) on both; 0 = off.
+
+## Remote swell (24 Nov, Paulo's pick from the ocean gap analysis)
+
+**The gap.** `swell` only narrows the local wind sea's spreading (Horvath 2015's swell term): the long waves still run
+with the wind, at the wind sea's own peak. A real open sea is nearly always two systems at once: the local wind sea
+and swell from a distant storm, longer, more regular and from its own direction. Their crossing is the lumpy,
+criss-crossed look of open water in Black Flag and Sea of Thieves.
+
+**The established method.** Two-peaked (bimodal) sea-state spectra: Ochi and Hubble (1976, six parameters, a swell and
+a wind-sea generalised Pierson-Moskowitz peak summed), Torsethaugen (1993, two JONSWAP peaks, the North Sea design
+spectrum in DNV-RP-C205). Horvath (2015, "Empirical directional wave spectra for computer graphics", section 6.1)
+recommends the same sum for graphics. Each system keeps its own directional spreading; swell that has travelled far is
+very narrow: Mitsuyasu's cos^2s(theta / 2) with Goda's (1985) s_max 75 for long-decay swell (10 for wind waves, 25 for
+short-decay swell), s = s_max (w / wp)^5 below the peak and s_max (w / wp)^-2.5 above. A swell's frequency spectrum is
+JONSWAP with a sharper peak (gamma 3 to 7); Goda's (1988) significant-height form sets it straight from Hs and Tp:
+S(f) = beta Hs^2 Tp^-4 f^-5 exp(-1.25 (Tp f)^-4) gamma^r, beta = 0.0624 / (0.230 + 0.0336 gamma - 0.185 / (1.9 +
+gamma)) (1.094 - 0.01915 ln gamma), so its variance is Hs^2 / 16.
+
+**What we build.** `swell_height` (Hs, m), `swell_period` (Tp, s) and `swell_direction` (the direction it travels,
+world xz, independent of the wind) on PhysXWaterSurface3D. The spectrum pass adds the swell term (gamma 5, s_max 75,
+the TMA depth factor as the wind sea's) to every cascade's band, unscaled by `wave_amplitude` (that is the wind sea's).
+Default on for open sea: Hs 1.2 m at 11 s, a moderate North Atlantic swell (the common case: Young 1999, "Wind
+generated ocean waves"; Semedo et al. 2011, J. Climate 24, swell dominates the open ocean most of the year), crossing
+the default wind at 37 degrees. Enclosed water (a `surface_mesh` lake) gets none. The rock contact foam's wave height
+takes both systems (variances add). Changing them regenerates h0 in place, like the wind (no rebuild).
+
+## Wave impact spray on rocks and cliffs (24 Nov, Paulo's pick from the ocean gap analysis)
+
+**The gap.** A crest meeting a sea stack or a cliff foot draws the rock contact foam ring (swelling as it arrives) but
+throws nothing up the face: the white column that is the signature shot of a rocky coast in a swell.
+
+**The physics.** Peregrine (2003, "Water-wave impact on walls", Annu. Rev. Fluid Mech. 35): gentle waves are
+"perfectly reflected" (a standing wave, the water rising and falling at the face); a wave breaking or about to break
+as it reaches the face focuses into a vertical jet ("flip-through"), or slams an air pocket, or arrives broken as an
+air-water mixture; the wave's shape just before impact decides which. A freely breaking wave already moves at two to
+three times sqrt(g (h + H)), and the wall can drive "water velocities many times greater"; the jet "rapidly breaks
+up into drops", and for large waves "there is always a substantial entrainment of air". Impulsive wall pressures
+grow as the wave nears breaking at the wall (Takahashi, Tanimoto and Shimosako 1994's impulsive pressure coefficient);
+depth-limited breaking is McCowan's H / h = 0.78. The ramp from 0.4 below is our judgement, not a measured onset.
+
+**How others do it.** Black Flag and Sea of Thieves trigger splash effects where waves meet rocks and hulls (hull
+depth probes in Black Flag); Crest leaves it to the user's particle systems. None ties it to the breaking state.
+
+**What we build (`impact_spray`, on).**
+1. Sites: the rock contact map's water cells 0.1 to 0.6 m from a steep face (steepness over 0.5, so beaches, which
+   spill their waves, are left to the shore breakers), each with the direction out of the face.
+2. Every fourth physics tick, 384 sites within 90 m of the camera: a crest arriving (the surface up by a good part of
+   half the significant height and still rising), breaking by H / h (0.4 to 0.78, H about twice the crest's rise,
+   h the seabed's still depth there) or by the whitecap fold test, times the face's exposure to the waves' travel
+   (both the wind sea and the remote swell, by variance; 0.3 on flanks the waves bend round to).
+3. The jet: droplets launched up the face, leaning a quarter out over the water, at (1.5 + 1.5 breaking) sqrt(g H)
+   (peaking 1.1 to 4.5 wave heights up), carried a little downwind; and the white cloud of broken water, soft puffs
+   as wide as the jet is high (the crest spume's), slower and held up longer. Gentle reflection makes none.
+`impact_spray_amount` (8000) caps the droplets alive; the cloud gets a sixteenth. The rate follows the impacting share.
+
+## Waves reflected off cliffs, sheltered behind stacks (24 Nov, Paulo's pick from the ocean gap analysis)
+
+**The gap.** The FFT sea runs through rock as if it were not there: no choppy, confused water in front of a cliff where
+the reflected waves cross the incoming ones, and no calmer water in the lee of a stack or a headland.
+
+**The established methods.**
+- Reflection. In front of a reflecting wall the sea is the incident waves plus their reflection: for a straight
+  vertical wall the reflected field is the incident one mirrored across the wall (the method of images; a partial
+  standing wave with the reflection coefficient Kr, Dean and Dalrymple, "Water Wave Mechanics for Engineers and
+  Scientists", ch. 4). Heights double at the face (an antinode), the horizontal motion into it cancels. Kr is near 1
+  for a smooth vertical wall and falls on slopes with the surf similarity parameter (Battjes 1974; Seelig and Ahrens
+  1981): beaches reflect little, natural steep rock somewhat less than a wall.
+- Shelter. Behind a barrier the waves reach the shadow only by diffraction round its ends. Penney and Price (1952)
+  showed Sommerfeld's half-plane solution applies to water waves behind a semi-infinite breakwater (Wiegel 1962's
+  diagrams); the amplitude is one half on the geometric shadow line and falls into the shadow with the Fresnel
+  parameter v = e sqrt(2 / (lambda s)) (e how far into the shadow, s the distance behind the edge), as in optics'
+  knife-edge diffraction (ITU-R P.526's fit J(v) = 6.9 + 20 log10(sqrt((v - 0.1)^2 + 1) + v - 0.1) dB). A narrow stack
+  (both edges within a Fresnel zone) casts almost no shadow; a wide cliff a deep one.
+- In graphics, reflection and diffraction come from wave simulations (Jeschke and Wojtan's water wave packets 2017
+  and surface wavelets 2018, iWave/eWave grids, Crest's dynamic waves): costly over a large sea, and they carry only
+  the waves the grid resolves. The image and Fresnel-zone forms act on the FFT sea itself.
+
+**What we build (near the camera, over the rock contact map, now 16 m of distance range).**
+1. Reflection (`wave_reflection`, 0.8): every ocean read (height, displacement, derivatives, the filtered normal)
+   adds kr times the sea at the point's mirror image across the nearest face, the vectors and the displacement's
+   Jacobian mirrored (R = I - 2 n n^T, J' = R J R). kr = wave_reflection on vertical faces (contact steepness 0.5 to
+   0.9; beaches none), eased off between 8 and 16 m from the face (the map's reach; a finite face's reflection also
+   spreads). Raster and path tracing draw the same geometry; sample_height() adds it too, so floaters feel it.
+2. Shelter (`wave_shelter`, on): on 1 m cells, up the waves' travel (the wind sea and remote swell by variance) to
+   the first rock standing out of the water within eight wavelengths; the rock's two edges across the travel give
+   two half-plane amplitudes, summed up to 1. Stored in the contact map's alpha, it multiplies the ocean's fade (so
+   height, chop, normals and foam all calm alike, raster and path traced, and sample_height() matches). Rebuilt when
+   the map is re-measured or the waves turn by 5 degrees or lengthen by 15%.
+Limits: the map covers 96 m round the camera, so a headland's lee beyond it is not seen; the shore waves (ray-traced
+over the seabed) already refract round headlands on their own.
+
+## Lamps above the water (24 Nov, Paulo: "would we get two distinct lighted zones?")
+
+A spot or a torch shone onto clear water from above should give two zones: the patch on the surface (its
+glint, already drawn by Godot's own lighting of the water) and the patch on the bed, smaller and dimmer, joined by
+a beam in the water. Raster had neither of the last two right: the clear-water view showed the bed as Godot lit it,
+straight through the air with no surface and no water on the way down, and the lamp scattered nothing in the water.
+Lamps under the water were handled only with the camera under it ("Lamp beams under water").
+
+**What the physics says.**
+- At a flat surface the light bends toward the vertical (Snell, n = 1.33) and loses its Fresnel reflection. The
+  bent tube of rays is squeezed: a lamp at height a over a bed at depth b lights the bed below it as a lamp at
+  a + b/n straight overhead would (the paraxial limit). Off to the side the exact spread is
+  E_h = I T sin(i) / (rho d rho/d i), with rho = a tan(i) + b tan(t) and
+  d rho/d i = a / cos^2(i) + b / cos^2(t) * cos(i) / (n cos(t)) (the ray-tube or "n^2 law of radiance" result;
+  Mobley, Light and Water, 1994, ch. 4; the same geometry as the Snell window seen from below).
+- The one ray from the lamp to a point under the water is found from sin(i) = n sin(t) along the lamp-to-point
+  plane: one unknown (where it crosses the surface), solved by Newton's method from the paraxial point in three
+  or four steps (as Hanika et al. 2015, Manifold Next Event Estimation, solve the general case per path).
+- The water then absorbs and scatters per channel over the water leg only; a beam is the single scattering of
+  that light along the view ray (Nishita et al. 1987; as the sun's in-scatter and the underwater lamp beams).
+
+**What others do.** Games draw lamp beams in water with froxel fog (Wronski 2014; Godot's Volumetric Fog), which
+has no surface to bend at and a grey medium, or with hand-placed light-shaft cards. Neither refracts.
+
+**Built (raster).** WaterRasterReflections (sea and rivers) hands the shader the four omni or spot lights whose
+light comes nearest the camera, in Godot's own terms (range window, falloff exponent, spot cone and rim). In the
+clear-water view:
+- water_lamp_at: the lamp's light at a point in the water, bent at a level surface (Newton), Fresnel, the tube's
+  spread above, the spot's cone along the ray in the air. A lamp under the water shines straight.
+- water_lamp_beams: 12 jittered steps along the refracted view ray within each lamp's range, the phase
+  (Henyey-Greenstein, the water's own anisotropy) and the extinction on both legs.
+- water_lamp_bed: the bed's lamp light as Godot drew it on the screen, put right: each lamp's share of the bed's
+  light (its straight irradiance on a level bed against the sun's and sky's, the bed's colour cancelling) times
+  the bent irradiance through the water over the straight one.
+
+**Limits, said plainly.** No shadow shafts in the raster beams: a spatial shader cannot read a lamp's shadow map
+(Godot keeps them in its own atlas). The path tracer draws the shafts. No lamp caustics in raster (the sun's come
+from a projected map; a lamp's would need its own). The surface is taken as level for the bend (waves move the
+patch on the bed in the path tracer only).
+
+**Built (path tracer).** The sun's caustics map (bent photons over straight twins; Gruen 2019, Yang and Ouyang 2021)
+gains a lamp map: the one omni or spot light whose light reaches nearest the map's centre, brightest by the inverse
+square. Its photons leave the lamp evenly over the tangent plane of its axis (a spot's cone, an omni light's lower
+60 degrees), each weighted by the lamp's intensity that way and its texel's solid angle (cos^3), so a photon bent into
+another texel brings its own power; the map is the lamp's perspective view, the depth its distance. A point lit by
+that lamp multiplies its shadow ray's light by bent over straight. Under flat water this is the bend itself (the
+patch on the bed drawn in toward the vertical and brighter), under waves the moving lines. Dry surfaces within 30 cm
+of the lamp (its housing, its glass) let the photons through, as the lamp's shadow rays see it past them. While a
+lamp's photons meet no water, one pixel in sixteen probes for it. 
+**Later the same night (Paulo: "All three").** Four lamps at once: the four brightest round the map's centre,
+each with its own map of 256 texels across (the same memory as the one 512 map). The beam in the water bends too: a
+scattering point in the water lit by a lamp over it probes straight up for the surface, solves the same refraction
+point as the raster (Newton), spreads the light as the bent tube does, and casts two shadow rays, the water leg up
+through the surface and the air leg on to the lamp (rt_volume_bent in the raygen). So the beam narrows toward the
+vertical under the surface as the patch on the bed does. Waves move the patch's lines (the map) but the beam's bend
+takes the surface as level over each point.
+
+## The sea's any-hit pass (22 Nov, a sea-cave PT frame lost the GPU)
+
+At a sea cave the path-traced frame cost grew with pixels times samples, about 72 ms of 83 at 480x270 and one sample. No sea property changed it. The sea writes ALPHA (the shoreline cut-out) and TRANSMISSION, so it gets its own any-hit shader. That shader ran the whole surface (FFT cascades, foam, shore trains, rings) for every candidate: the camera's ray, each bounce, and each shadow ray crossing the water. At a cave almost every path crosses the sea several times. NVIDIA's ray tracing best practices say to keep any-hit shaders minimal: alpha test and little else.
+
+Built: `IN_ANY_HIT` is a constant built-in (true only in the any-hit stage, false in raster and the closest hit), so the compiler drops the branch a stage never takes. The sea's any-hit pass computes only the coverage (clip capsules, shore signal, edge softness) and the light it lets through. The foam's share of a shadow comes from the mesh's own foam (v_foam): the per-pixel lace is finer than a shadow shows. The river shader (physx_river_3d.cpp, also the sea caves' and PhysXLiveWater3D's) takes the same branch: the lapping waterline, the bank fade and the sediment, without the ripples, foam structure or live waves.
+
+## Grazing sea under the path tracer (25 Nov, coordinator: raster and PT water disagree at night)
+
+With the sun off, the path traced sea reflected about a third less sky toward the horizon than raster, and at
+8 m/s about half. Debug views ruled out the sky itself (mirror mode shows it at full strength) and the far-sea
+filter. The cause is the lobe the slopes finer than the pixel go to. Raster mirrors the sky over three
+Gauss-Hermite slopes of a Gaussian (Cox and Munk 1954; Bruneton, Neyret and Holzschuch 2010). The path tracer
+widened a GGX lobe of the same variance, and GGX's long tail of steep facets is what the eye sees at a grazing
+view: they face it, so their Fresnel is low. A Monte Carlo of both at roughness 0.26 and n.v = 0.04 gives 0.62
+for the Gaussian (raster's quadrature: 0.65) and 0.41 for GGX with Smith masking; multiple-scattering
+compensation (Turquin 2019) only wins back 0.05, so the loss is the distribution, not the energy.
+
+Built: under the path tracer the water draws one facet per path from that Gaussian, weighted by the area it
+turns toward the ray (rejection on the projected area, which is linear in the slope), and keeps a GGX lobe of
+`pathtraced_glint_roughness` (0.1) for the sun's next-event estimate. The passes average to the filtered sea.
+The swash's rough edge keeps its GGX roughness. Raster's sun and lamp glitter lobe moved from GGX to Beckmann
+(alpha^2 = 2 sigma^2, Walter et al. 2007's Smith fit) to match: GGX's tail had lit the whole near sea with a
+sheen of a sun far off its mirror direction.
+
+Result (sky only, horizon rows): calm sea, raster 121 / PT 84 before, 135 after; 8 m/s, raster 91 / PT 54
+before, 123 after, and within 10% of raster from 40 px below the horizon down. The sun's path narrows to its
+waves in both renderers. The last strip at the horizon of a windy sea is now brighter in PT than raster;
+raster there hides more slope (its footprint is unbounded at grazing, the path tracer's caps at 50 pixels).
+
+## Sky light in the water under the path tracer (25 Nov, same mismatch)
+
+Seen from above with the sun off, the path traced water was nearly black (raster: teal), and a rock's shade on
+the sea kept 13% of the lit water against raster's 50%. A land surface lit by the same sky matched raster
+exactly, so the sky was right and the water lost it. A debug colouring of the sky by bounce showed no path
+leaving the water upward ever reached it.
+
+- **The surface met from below.** The water shader writes NORMAL for both faces facing up. The engine flips a
+  back face's normal before the shader's code, as raster does, so a shader that replaces NORMAL must flip it
+  itself. Left facing up, the refraction lobe saw the ray arrive from behind and dropped the path: nothing left
+  the water by refraction, so the bed and the water saw no sky, and the sun's light off the bed never left
+  either. Fixed in the shader.
+- **Next event estimation of the sky through the interface.** Forward-scattering water (g ~ 0.85) needs
+  several scatters to turn a downward ray round, so the sky reached its scattering events rarely within the
+  bounce budget. Each scattering event in a medium now samples one cosine-weighted direction up to the
+  surface's back face (its geometric normal), refracts it out with the exact Fresnel transmittance and traces on
+  to the sky as a diffuse bounce, so the miss shader gives the sky exactly as an escaping path gets it.
+  The path's own escape straight after that event (out through the surface, then a miss) is dropped in
+  raygen, so the sky is not counted twice. This is the environment's share of what manifold next event
+  estimation (Hanika, Droske and Fascione 2015) does for lights behind a refracting surface; the lamps
+  already have their own (`rt_volume_bent()`).
+
+Result: the sky-only water from above went from (4, 5, 6) to (6, 24, 27), and the rock's shade from 13% to 28% of
+the lit water. Against the level land surface's sky share, the path tracer now reads about 0.6 of the
+expected sky-lit water and raster about 1.6.
+
+### Its cost, and the light probe path (8 Dec)
+
+On the sea bench (CPU driver, 320x180, 16 spp) the custom sea made the trace about 6x the standard material's
+(2.7 s to 17-20 s a frame); caustics off changed nothing, refraction off brought it back to 2.7 s. Each scattering
+event in the water traced the probe up to the surface and the air leg to the sky, and both ran the whole water
+closest hit (waves, foam lace, rings, reflections) only for a distance, a geometric normal and the medium flags.
+
+`rendering/pathtracing/medium_probe_light_path` (restart, on): probes that only ask where the water's surface is
+(`MEDIUM_PROBE_FLAG` with the photon flag: this sky light, the lamps' `rt_volume_bent()`, `rt_medium_gap_start()`)
+run the material's `IN_ANY_HIT` branch in its closest hit, the light path the water shader already keeps for its
+any-hit (coverage, TRANSMISSION from the mesh's foam, IOR, ABSORPTION, SCATTERING); the air leg is a visibility ray
+(terminate on first hit, skip closest hit: only a miss counts, and only the miss shader runs). Sources: NVIDIA, "Best
+Practices for Using NVIDIA RTX Ray Tracing (Updated)" (2022, rev. 2023: end visibility rays on the first hit, keep
+any-hit minimal, simplify shading where rays are incoherent); NVIDIA Q&A on Capcom's RE Engine path tracing (July 2026:
+light visibility tests instead of material lookups). No shipped game's in-water sky light was found documented (2024-26);
+analytic single scattering under a flat surface (Premoze and Ashikhmin 2001; Monzon et al., EG 2024, downwelling
+attenuation) was not taken: it loses the shade of rocks and shores over the water that this sampling exists for.
+The air leg is exact; the probe differs only where the per-pixel foam lace is fully opaque (the mesh foam stands in).
+The scattering a probe writes to the pixel's medium image (no bubbles) is rewritten by the next entering hit, or the
+camera's own medium probe, before anything reads it.
+
+That gave about 5% (16.9 to 16.1 s, image 63.9 dB): the probes were not the cost. Scattering off brought the frame to
+5.6 s, so the scattering events were, and each one first traced its segment to the surface beyond, ran that surface's
+whole closest hit (material and light samples), then drew the collision and dropped the shading.
+`rendering/pathtracing/medium_free_flight_first` (restart, on): past the camera ray, a segment in a scattering medium
+draws its collision before the trace (the same channel pick and exponential draw) and traces only that far; a hit is
+the no-collision case, a miss short of t_far is the collision. This is the order PBRT's volumetric path tracer and
+production renderers use (Fong et al., "Production Volume Rendering", SIGGRAPH 2017 course): the medium interaction is
+decided before the surface is shaded. Same estimator, so the image matches in expectation: 12.6 s against 17.2 s (both
+off), mean colour within 0.2%, the difference pure noise (PSNR rises 12 dB per 4x4 average: 24.4, 36.3, 42.6, 48.3 dB).
+
+## The sea's trace cost on the 4090, and the open sea's any-hit (9 Dec, coordinator: performance)
+
+Nsight GPU trace of the sea bench (`--view=sea --spp=1`, native 2560x1440, 3 bounces): the trace is 72.7 ms of an
+89 ms frame (the export lists two frames' dispatches; 145 ms was their sum). The simulation, FFT and the BLAS
+updates are about 1.5 ms together. Per million pixels (20 ms) it is close to the meadow's (16-24 ms), with the same
+shape: shader issue at 8% of peak, the register file 95% allocated (about 15 warps an SM), L2 hits 98%. The GPU waits
+on rays.
+
+The sea is alpha-tested (the shoreline cut-out), so every candidate a ray meets anywhere on the ocean, kilometres
+from any shore, runs the any-hit's shore_signal() (wave heights, the shore wave, five noise layers, the swash). Shadow
+rays run any-hit on everything anyway (gl_RayFlagsNoOpaqueEXT, for the transmitted shadow). NVIDIA's best practices put
+marking geometry opaque, and keeping any-hit minimal, near the top.
+
+Built: the any-hit's deep-water early out. shore_signal() is the depth less at most the swash's reach and the edge
+jitter (offset <= swash_reach x activity, jitter >= -swash_edge_breakup x activity; the run-up, a B-spline of
+non-negative run-ups, only adds), and the coverage is smoothstep(0, soft, signal) with soft <= shore_edge_softness. So
+where depth_r() >= activity x (swash_reach + swash_edge_breakup) + shore_edge_softness the coverage is exactly 1, and
+the test is skipped: the same image to the bit, one depth lookup instead of the whole test for nearly every candidate.
+
+Not built: an opaque open sea in the BLAS. The mesh follows the camera and the shore is fixed in the world, so the
+triangles that need a test change every frame; splitting them into an opaque and a tested geometry, or a per-triangle
+opacity micromap, means rebuilding index lists or micromaps each frame. Sized first: `WATER_RT_ANYHIT=opaque` (env,
+timing only: it loses the cut-out) traces the sea with no any-hit for camera and bounce rays, and `=full` restores the
+whole test, so one PC run gives today's cost, the early out's, and the ceiling a geometric split could reach.
+
+Also built, off by default (it changes the image): `rendering/pathtracing/medium_max_scatter_events` (restart, -1 =
+no limit). The 8 Dec runs above found the scattering events, not the probes, to be most of the water's cost (16.9 s
+to 5.6 s with scattering off), and each event adds a sun shadow ray and the sky probe and its air leg. Past the cap
+the water stops scattering the path and attenuates it by the similarity relation, sigma_a + sigma_s (1 - g) (van de
+Hulst 1980; Wyman, Patterson and Bigio 1989, the same reduction water_sediment.h uses): the strongly forward light
+(g ~ 0.9) counts as unscattered, the rest is lost. RTX Remix's translucent materials only absorb with distance. Cloud
+check (sea view, 320x180, 4 spp, cap 1): the open water comes out about 9% darker than the full walk, as the lost
+multiple scattering predicts. Paulo judges it on PC frames against a 1024 spp reference before it can be a default.
+
+### Scattering past the cap: the similar medium (13 Dec)
+
+The cap above dropped the multiple scattering: past it the water only absorbed, with sigma_a + sigma_s (1 - g) as
+its extinction. The forward light was kept, the rest was lost, and the open sea came out about 9% darker. The sea's
+water is a strong scatterer in blue: sigma_a (0.202, 0.058, 0.026) /m, sigma_s (0.092, 0.102, 0.124) /m, g 0.90.
+That gives a single-scattering albedo of 0.31, 0.64 and 0.83, so in blue most of the light the walk carries has
+scattered several times.
+
+Technique: the first-order similarity relation used as a medium to walk, not as an extinction. Water and the
+similar medium (scattering sigma_s (1 - g), isotropic phase, the same absorption) share their diffusion-limit
+transport: the same reduced scattering and absorption. So their multiple scattering agrees, while the similar
+medium needs about 1 / (1 - g) fewer events: ten times fewer for g = 0.9. Sources: van de Hulst 1980 and Wyman,
+Patterson and Bigio 1989. Zhao, Wu, Ramamoorthi and Bala ("High-Order Similarity Relations in Radiative Transfer",
+SIGGRAPH 2014) use these relations to speed up Monte Carlo rendering, with first-order speed-ups of 3x to 8x. They
+also note where first order fails: optically thin regions and regions near a boundary, where the low orders carry
+the look (section 4.2). In the sea those orders are the first events under the surface, so the hybrid keeps them
+exact:
+- The first N events (rendering/pathtracing/medium_max_scatter_events) take the water's own phase function. This
+  keeps the sun's shafts, the glow round the refracted sun and Snell's window.
+- Past them the path walks the similar medium. It draws its free flights with the reduced extinction, scatters
+  isotropically, and does both light samples at each event (the sun's shadow ray and the sky through the surface)
+  with g = 0.
+- A shadow ray that leaves the water from such an event is dimmed by the similar medium's extinction.
+  SHADOW_SIMILAR_MEDIUM_FLAG (bit 30 of a shadow ray's input) tells the any-hit to use sigma_a + sigma_s (1 - g).
+  Without the flag, the sun reaching a point 10 m down would be counted with the full extinction: exp(-1.5) instead
+  of exp(-0.38) in blue, the forward-scattered sunlight lost again.
+- Cap 0 walks the similar medium from the first event: the cheapest setting, and the one that loses the shafts.
+
+No newer source: neither the 2024-26 shipped path tracers nor the talks give a cheaper estimator for water's own
+scattering. RTX Remix's translucent materials only absorb with distance. Monzon, Gutierrez, Akkaynak and Muñoz
+("Real-Time Underwater Spectral Rendering", Eurographics 2024) split the light the same way: exact single scattering
+with shadows, and an analytic multiple-scattering term from the diffuse attenuation Kd (Preisendorfer, Mobley) with
+no shadows, checked against a spectral path tracer. Their analytic term assumes a horizontally even sea and a flat
+bed. The similar walk keeps the real geometry (shading, the bed, rocks), so it is the one built here; theirs is the
+fallback should the walk's remaining events still cost too much.
+
+Still off by default (-1). Judge it against the full walk's high-sample reference, as the cap was meant to be.
+Cloud check (lavapipe, below) first, then the 4090 lines.
+
+Tried and dropped (14 Dec): the bed reached through the similar medium lighting itself through it too (its sun
+shadow rays with SHADOW_SIMILAR_MEDIUM_FLAG, carried to the hit by a payload bit). Lavapipe sea view, 320x180, 16 spp
+x 4 frames, mean of the water rows against the uncapped walk (R, G, B): cap 1 went from 0.969 0.947 0.948 to 1.000
+1.025 1.035, cap 0 from 0.978 0.963 0.980 to 1.039 1.085 1.100. It overshoots: the bed's direct sun is the unscattered
+beam, which the full extinction counts right; the similar medium's extinction only stands for the diffuse light. So
+the bed keeps the full extinction, and the cap's few-percent darkening is not its shadow. Left for the 4090 judge
+against the 256 spp reference, where cap 2 (0.989 0.980 0.976 here) is the likely pick.
+
+### An opaque open sea per ray type (13 Dec)
+
+The cut-out is not the only reason the sea runs its any-hit everywhere. The water writes TRANSMISSION, so its
+entry has RT_MAT_FLAG_CUSTOM_TRANSMITTANCE, and _rt_geometry_opaque() leaves any such surface non-opaque for every
+ray: shadow rays need the any-hit to pass the sun through the surface (Fresnel, then the water's extinction on the
+way out). Making the open sea opaque is therefore a per-ray-type question:
+- Camera and bounce rays (and the medium probes): on deep triangles the any-hit only accepts. These rays can take
+  the sea as opaque.
+- Light shadow rays from under the water: every crossing needs the any-hit. These rays must keep it.
+
+Geometry flags, instance flags and opacity micromap states are per geometry or per instance, not per ray. The ray
+flags that act per ray (OpaqueKHR, NoOpaqueKHR, ForceOpacityMicromap2StateEXT) apply to every instance a ray meets
+(Vulkan spec, "Ray Opacity Culling"; the instance and micromap overrides come before them). The design that fits the
+Vulkan rules:
+- One BLAS with an opacity micromap of special indices only. VkAccelerationStructureTrianglesOpacityMicromapEXT
+  allows micromap = VK_NULL_HANDLE when every index is a VkOpacityMicromapSpecialIndexEXT. The indices are FULLY_OPAQUE
+  on triangles deeper than the shoreline test can reach (the any-hit's own early-out bound, made conservative over
+  the triangle by a min-depth pyramid) and FULLY_UNKNOWN_OPAQUE elsewhere. They are written by a compute pass each
+  frame, since the mesh follows the camera. NVIDIA's best practices: flag geometry opaque wherever possible, and
+  split opaque and non-opaque triangles, which may stay in one BLAS.
+- Two TLAS instances of it. The radiance instance has mask RT_VIS_MASK alone, so camera and bounce rays meet it with
+  its micromap. The shadow twin has DISABLE_OPACITY_MICROMAPS, so the geometry's non-opaque flag rules and the
+  any-hit runs as today. Its mask is the one bit that camera, bounce and shadow rays all leave out of the main TLAS
+  (bit 1, the transparent camera lane, which only the transparent TLAS and the reflection motion-vector query read),
+  and light shadow rays add that bit.
+- Build flags: ALLOW_DISABLE_OPACITY_MICROMAPS, needed for the twin. Either ALLOW_OPACITY_MICROMAP_UPDATE, so a
+  refit takes the new indices, or a rebuild every frame.
+- Needs rendering/pathtracing/opacity_micromaps (off on main) and a device with VK_EXT_opacity_micromap. Lavapipe
+  has none, so nothing of it can be checked in the cloud. Without micromaps the sea traces as today.
+
+Measured first, by the profile-first rule. BERLENGA_RT_RADIANCE_OPAQUE=1 (env, timing only) traces camera and
+bounce rays with gl_RayFlagsOpaqueEXT, so they run no any-hit at all. That is a tight ceiling for the design above:
+only the shore band's few triangles would keep theirs. The sea bench has no other alpha-tested casters, and its cut-out
+is drawn solid. The micromap build follows only if the 4090 shows the ceiling is worth it.
+
+## Water in the editor
+
+The editor runs no solver (PhysXWaterSurface3D builds no wave textures there), so a lake or sea shows as still
+water with the game's own material. Two things drew it black: the reflection uniforms (sun, baked sky, lamps) were
+only set while the game ran, so the surface mirrored nothing; and per-pixel normals read the wave textures that the
+editor never builds. In the editor, the node now feeds the reflections through the editor's own camera
+(WorldContracts::get_view_camera) and uses the flat sheet's own normal, which is exact for still water. Built
+without PhysX, TerrainGenerator3D's water sheets take a clear-water StandardMaterial3D (transmission as a volume,
+IOR 1.33, attenuation from the same absorption) in place of a bare grey mesh.
+
+A new water node (a lake just dug) has no sky bake of its own for its first frames: it takes the last panorama any
+water node baked of the same sky, and while none has landed yet it draws unmirrored (its own colour, as with
+raster_reflections off) instead of a black mirror of the missing sky.
+
+## Tide (3 Dec, Paulo's pick: "Build a measured tide")
+
+The sea had one still level. A real coast rises and falls twice a day and its range swings between springs and
+neaps every 14.77 days, which moves the waterline, the surf zone and the band of wet sand.
+
+Technique: harmonic tide prediction, the method every national tide table uses (Pugh 1987, "Tides, Surges and
+Mean Sea-Level", ch. 4; Schureman 1958, "Manual of Harmonic Analysis and Prediction of Tides"). The height is a sum
+of constituents f H cos(V + u - g):
+- H and g: a tide gauge's measured amplitude and Greenwich phase lag for each constituent (its harmonic constants).
+- V: the equilibrium argument at Greenwich from the Doodson numbers, built from the mean sun's hour angle
+  T = 180 deg + 15 deg/h UT and the mean longitudes of the moon (s), sun (h) and lunar perigee (p) (Meeus 1998,
+  ch. 25 and 47). M2 V = 2T - 2s + 2h; S2 2T; N2 2T - 3s + 2h + p; K1 T + h - 90; O1 T - 2s + h + 90.
+- f and u: the nodal modulation over the moon's 18.61-year node cycle N (Pugh 1987, Table 4.3).
+
+Five constituents (M2, S2, N2, K1, O1). Their defaults are a real gauge's: NOAA CO-OPS station 8443970, Boston
+(harcon, 5-year vector average 2015-2019): M2 1.371 m / 109.2 deg, S2 0.208 / 146.2, N2 0.305 / 76.7,
+K1 0.143 / 205.6, O1 0.116 / 187.1. Another coast uses its own gauge's constants in the tide_* properties.
+
+Checked against NOAA's own prediction for Boston (28 high and low waters in December 2026). With M2 + S2 only, the
+turns were 25 min rms and the heights 0.27 m rms. N2 brings in the perigee springs (NOAA's largest daily range that
+month is 4.11 m on 25 Dec, against 2.39 m at the 17 Dec neap), and K1 + O1 bring in the diurnal inequality. With
+all five the turns are 11 min rms and the heights 8 cm rms. The spring range comes out at 4.03 m. The neap range
+comes out 0.35 m low at 2.04 m, which the smaller constituents left out would close (docs/bench/water_surface/tide_test.gd).
+
+Wiring (PhysXWaterSurface3D tide_enabled, on for the generated sea):
+- The time is the active WeatherMap3D's SkyClock (get_julian_day, UT). With no clock the sea stays at its mean level.
+- The surface follows in 2 cm steps. A 1.4 m semidiurnal tide moves at most 0.2 mm/s, so at real time that is one
+  step every couple of minutes. Each step is one pass over the ripple grid, with no rebuild:
+  - The per-cell depths are the mean level's plus the tide, so the waterline, swash, shore foam band, wet sand,
+    is_wet and sample_depth all follow.
+  - The shore waves' shoaling is baked again.
+  - The solver's rest level and the material's water_level move.
+- The seabed is measured once at the mean level and kept. A remeasure or a footprint resets that copy.
+- Left out: storm surge (the weather's pressure and wind set-up), and shallow-water constituents (M4 is 0.02 m at
+  Boston).
+
+TerrainGenerator3D knobs (same day): changing sea_level, river_runoff or river_month after the auto generation built
+its water now generates the ground again and rebuilds the water, once per frame at most. The coast follows the sea
+level, and the channels are cut to the flows.
+
+## Shader feature variants (7 Dec, coordinator: the water shader's compile time)
+
+The surface's shader (about 117 KB of GLSL per pipeline) took 20 to 50 s per pipeline on lavapipe, two pipelines
+per surface, and every water node paid for every feature whether it used it or not: Godot's shader compiler keeps
+code behind a `uniform bool` (a dynamic branch), and a `false` constant in its place did not help either (measured:
+the driver still compiled it).
+
+Technique: static feature permutations, as Unity's `shader_feature` keywords (a variant only for the keyword sets
+materials use; Unity manual, "Shader keywords" and "Declaring and using shader keywords in HLSL") and Unreal's static
+switch parameters (a permutation per material instance; UE5 docs, "Material Parameter Expressions") do, and as
+Godot's own BaseMaterial3D does by writing a shader per feature set. Godot's shading language has no user
+specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_HAS_<feature>` round the code, with
+`WF_<uniform>` standing for the uniform where the feature is in and `false` where it is out.
+
+- Features: shore waves, detail waves, rock contact foam (with wave reflection and the lee), flow (baked or live
+  flow, advection, plumes), shore ground. Each joins the node's variant the first time the node turns it on and
+  stays in (one compile, not one per toggle). Underwater, caustics, lamps and rain stay dynamic: they switch as the
+  camera moves.
+- Contact foam joins only once the contact map holds a rock face, wash or lee: an empty map reads as open sea in all
+  three of its functions, so leaving it out changes nothing. It was most of the cost (lee_at() runs inside every wave
+  sample through fade_r()).
+- The surface is held back (undrawn) until its first step has settled its features, at most four frames, so the
+  first variant compiled is the one kept.
+- Off switch: physics/physx_3d/water/shader_feature_variants (on). Off compiles every feature, as before.
+- Measured (lavapipe, Mesa shader cache off, 320x180): a default sea's two pipelines 89 s and 92 s with every feature,
+  29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
+  waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
+  32 dB with either setting (the simulation is not bit-repeatable).
+
+## The plunging lips' CPU cost (14 Dec, audit item 8; Paulo: "own thread now, GPU if the 4090 says")
+
+### Where the time goes
+
+Surf bench (`docs/bench/water_surface --view=lip --raster --breakers`), per tick, cloud CPU. Under lavapipe
+(contended): crest search 2.7 ms, rings 1.6, mesh packing 1.5, spray 0.5. Headless: search 2.6 ms, of which
+1.75 ms fills the wave state at about 24,000 candidate nodes (n = 160: almost the whole grid on this beach), and
+0.8 ms walks the cells for crests. The search costs that much with no lip alive. The lips are small: 2,000-20,000
+vertices (about 4,000-26,000 triangles), 18-vertex rings every 20 cm of crest.
+
+### How others do it
+
+No shipped game builds breaker geometry on the CPU each tick. Horizon Forbidden West (Malan, SIGGRAPH 2022) plays
+one authored breaking cross-section along wavefront curves in the vertex shader. 2XKO's rolling shore waves
+(Unreal Fest, March 2026) are a procedural vertex-shader displacement. Unreal's Water plugin draws its waves in
+the material and has no plunging lip. Crest and HDRP run the whole sea on the GPU. NVIDIA's ray tracing best
+practices (updated) for geometry whose topology changes: rebuild the BLAS rather than refit, or keep a fixed
+topology with inactive (NaN) triangles.
+
+### Step 1 (built): the lips on their own thread
+
+`physics/physx_3d/water/breakers_thread` (on): the tick that built the lips now starts `_breakers_compute()` on
+the surface's own thread (not the worker pool, whose queue stalled the tick for 95-160 ms on 9 Dec) and goes on.
+The compute also packs the mesh into the renderer's layout (`RenderingServer::mesh_create_surface_data_from_arrays()`,
+what `ArrayMesh::add_surface_from_arrays()` runs on the caller's thread). The node's internal process, later in
+the same frame, waits for it and hands over the mesh and the spray, so the frame that is drawn is the one the
+tick built, as before. Everything that rebuilds a grid the compute reads (shore waves and ground, seabed, readback
+caches, wave obstacles, the next tick) waits for it first. Wakes are read through their own locked caches, and
+nodes are freed only after process. Off, the tick builds and hands over in place, as before.
+
+### Step 2 (built 14 Dec, `breakers_gpu`, off until the 4090): the lips bent on the GPU
+
+The lips are already drawn with the water shader (`BREAKER_LIP`), which has the whole surface height (cascades,
+wakes, reflections, shore waves) and the shore wave field (`shore_wave_tex_*`). So the lip can be a fixed mesh of
+ring slots whose vertex() builds each ring from a small per-crest table (`add_ring()` in GLSL), as Horizon plays its
+cross-section along curves: the CPU keeps only the crest search, a table of a few hundred crest pieces a tick. The
+path tracer already re-runs vertex() on captured meshes. Unused slots collapse to NaN (NVIDIA's inactive
+triangles). The winding per triangle (now picked on the CPU) becomes a fixed winding plus the shader turning the
+ring's order where the sheet folds. The 4090 timing of step 1 decides it.
+
+As built: the breaker thread writes one 16-float record per ring (crest, travel, jet speed u, flight tau_max, crest
+height, sink, thickness, growth, face width and sharpness, splash age and thickness) into an RGBA32F texture, 256
+records a row. The template mesh is ring slots of 2 (samples + 1) vertices whose UV2 is (slot, vertex); the shader
+rebuilds `add_ring()`'s cross-section, and a gap record between segments gives NaN so its quads drop out. One fixed
+winding is enough: the CPU's winding test reduces to the crest direction's sign, which the mesh is rebuilt for.
+Under path tracing the lip is `rt_vertex_dynamic` (captured each frame). Lavapipe, curl view, frame 60: CPU and GPU
+lips match (the remaining pixel differences are spray particles, which differ run to run).
+
+### The GPU lips' look options (14 Dec, Paulo: "room for improvement whilst we revamp it?"), all off until judged
+
+- Denser curl: `breakers_gpu_samples` (8 = the CPU's; 16-24 cost only vertices).
+- Root on the drawn surface (`breakers_gpu_root`): the crest height from `surface_offset()` this frame instead of
+  the CPU readback, as Horizon and Guerrilla's 2024 rolling waves get for free by bending the ocean mesh itself. On
+  lavapipe at 30 fps no visible change: the readback heights already sit on the drawn surface there.
+- Splash-up (`breakers_gpu_splash`): a second tube per slot. Data: the first splash-up "can rise as high as the
+  original plunging crest elevation" and later ones decay (Bonmarin 1989, JFM 202); jet tip 1.90-2.01 m/s vs crest
+  1.31 m/s at impact, about 28 degrees below horizontal, splash toe 1.64-1.80 m/s (Erinin, Liu, Wang and Duncan 2023,
+  Plunging breakers Part 1, tables 2-3); droplets over 0.29-0.40 of a period (Part 2). Model: parcels leave the
+  touchdown point (which travels with the crest) with vertical speed g tau_hit (back up to the crest's height) and a
+  lead over the crest of 0.6 u (toe lead 0.25-0.37 c over jet lead 0.45-0.53 c); the sheet is where the parcels
+  launched over the time since touchdown are now, thinning over 0.29-0.40 T. Time since touchdown comes from the
+  stage at the lip's own rate (tau_hit over 0.45 of stage), an approximation. Not modelled: second and later
+  splash-ups, the splash thrown backward. Tang, Adcock and Mostert (arXiv 2510.02486, Oct 2025) model the splash's
+  drops as two colliding rims (ligament and end-pinch breakup, rim speed alpha times the phase speed), for spray
+  rates, not shape; a lead for the spray if it ever follows the splash sheet.
+- Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
+
+
+## River water is not pure water (22 Dec, the far shallow river read as land)
+
+A smooth reach 0.5 m deep, seen 300 to 1000 m away at about 23 degrees, showed its bed (RGB 99, 91, 77) and read as
+land. At that angle the surface reflects only about 8% (Fresnel), so what the eye gets is nearly all the light coming
+up out of the water. Two things were wrong with that light, in raster and path tracer alike.
+
+### 1. The water was nearly pure
+
+The river took pure water plus a hand-set tint (absorption 0.6, 0.14, 0.1 per metre, scattering 0.09). Real rivers
+carry dissolved organic matter (CDOM, the tea colour) and a fine wash load at every flow, and those dominate their
+optics:
+
+- **Dissolved organic matter.** The median absorption at 440 nm over 110 Waikato river sites, 2018-2023, is 0.96 per
+  metre (Waikato Regional Council, Regional river water quality monitoring programme: data report 2023, TR24-09, 2024).
+  The spectrum is not one exponential: Brezonik et al. 2015 (Remote Sensing of Environment 157, 199-215) fit 400-460
+  nm and 460-650 nm apart; for waters under 5 per metre at 440 nm, S = 0.0088 and 0.009 per nm. At the bands (650, 550,
+  450 nm) 0.96 gives 0.15, 0.36 and 0.88 per metre: far more than pure water in the green and blue (0.065, 0.02).
+- **Wash load, from clarity.** Black disc visibility is 4.8 over the beam attenuation at 550 nm (Davies-Colley 1988;
+  Zaneveld and Pegau 2003). In 96 New Zealand rivers at baseflow it spans 0.25 to 10.75 m, 7% under 1.2 m and 31% over
+  4 m, and suspended matter gives 87% of the attenuation on average (Davies-Colley and Close 1990, Hydrobiologia 208,
+  "Water colour and clarity of New Zealand rivers under baseflow conditions"). Default 3 m, about the middle: c(550) =
+  1.6 per metre; less pure water and the CDOM leaves 1.2 for particles, taken as mineral fines at their own absorption
+  and scattering per kg/m3 (water_sediment.h, Babin et al. 2003): about 5.5 mg/L, the turbidity of a few NTU those
+  surveys report.
+- **Pure water** itself now: Pope and Fry 1997 absorption (0.36, 0.065, 0.02) and Morel 1974 scattering (0.0022 at 500
+  nm, as lambda^-4.32: 0.0007, 0.0015, 0.0035).
+
+Built: `PhysXRiver3D.dissolved_organic_absorption` (440 nm, per metre, 0.96) and `clarity` (black disc, m, 3; 0 = no
+wash load). The wash load adds to the sediment contract's load, so a flood still browns it on top. A peat or blackwater
+stream is 5-25 per metre (Brezonik et al. 2015); a glacial river's clarity is under 0.5 m; a spring-fed chalk stream's
+over 5.
+
+### 2. The light out of the water was 1.78 times too bright
+
+Radiance crossing from water into air spreads into a solid angle n squared larger, so the radiance above is the
+radiance below over n^2 = 1.78 (Nicodemus 1963; Mobley 1994, Light and Water, 4.3; Veach 1997, 5.2). This is the bulk of
+why a wet or submerged bed reads darker than the same bed dry: Lekner and Dorf 1988's 1 - p, p = 0.475, is the same
+factor with the surface's mean reflectance. Neither renderer had it:
+
+- **Path tracer.** The refraction lobe left the eta^2 scale out, "it cancels once a path leaves the medium again". It
+  does for a path that leaves through the surface by the lobe, but not for light found by next event estimation in the
+  water: the sun and lamps through the surface come in as irradiance (power), which is right as it is. So the bed and
+  the water's own sun-lit glow came out n^2 too bright from the air, while the sky-in-water estimate
+  (`rt_water_sky_direct`), which also left n^2 out, happened to cancel. Now the lobe carries PBRT's radiance-mode scale
+  (n_i / n_t)^2 (not for caustic photons, which carry power), and the sky-in-water estimate takes its n^2.
+- **Raster.** `water_clear_through_ex()` (bed, its caustics, in-scattered sun and sky, the turbid two-stream) and
+  `water_lamp_beams()` now return their light over n^2; the underwater surface's view up through Snell's window takes
+  n^2. The surface's own transmittance stays the blend's.
+
+Left to the path tracer only: the light the surface reflects back down onto the bed (1 / (1 - 0.48 R), a few percent
+over a dark bed).
+
+### 3. Checked against measured rivers: silt scattered too little (22 Dec, Paulo: "compare with photos")
+
+Photos mix in exposure, white balance and sky, so the check uses measured water colour instead: GLORIA (Lehmann et
+al. 2023, Scientific Data 10, 100; PANGAEA 10.1594/PANGAEA.948492, CC BY 4.0), the global set of in situ remote
+sensing reflectance with its own water quality. Its rivers (249 spectra, mostly US coastal plain rivers and the Red
+River in Viet Nam; 155 unflagged with a_CDOM(440), Secchi depth and Rrs, 142 also with TSS) were run through the
+medium with each one's own measured dissolved matter and load (Lee et al. 2002 for Rrs from b_b / (a + b_b), Lee
+et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over measured, medians (IQR):
+
+| particles | Rrs(550) | red / green (measured 0.99) | Secchi depth |
+| --- | --- | --- | --- |
+| b* 0.2 m2/g, g 0.95 (before) | 0.21 (0.08-0.41) | 1.27 | 1.09 |
+| b* 0.45 m2/g, g 0.924 (now) | 0.74 (0.27-1.42) | 1.28 | 0.66 |
+
+- Hue was already right after section 1: olive to brown, as measured; the old pure-water default was navy, its blue
+  over green about ten times the rivers'.
+- Brightness was not: about five times too dark. The mass-specific scattering of 0.2 m2/g was under half the
+  measured: Babin et al. 2003 (L&O 48, 843) measured b*(555) of 0.42-0.54 m2/g in mineral-dominated coastal water;
+  Neukermans et al. 2012 (L&O 57, 124) a median c*(650) of 0.45 and b_b*(650) of 0.010 m2/g (b_b / b about 0.022).
+  And the particles' g of 0.95 was not the backscattering ratio of 0.02 that its comment cited: that is Petzold's
+  average particle phase function, g 0.924 (b_b / b 0.0183; Mobley, Sundman and Boss 2002). HG at 0.95 backscatters
+  about 0.011. Both are measured values now (water_sediment.h); the rivers' own spread of a factor of five in Rrs
+  for the same load and dissolved matter covers what is left.
+- A river set by `clarity` (black disc, so beam attenuation) keeps its clarity: the wash load behind it falls by about
+  half, and its backscattering per unit attenuation rises about 1.3 times. A flood's load in kg/m3 is now about twice
+  as opaque, as measured (a few centimetres of visibility at a few hundred mg/L).

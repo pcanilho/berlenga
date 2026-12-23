@@ -69,6 +69,9 @@ public:
 	struct VertexDependencies {
 		uint32_t mask = DEP_UNKNOWN;
 		Vector<StringName> global_uniforms;
+		// Material sampler uniforms vertex() reads: their textures' content versions join the material stamp, so a
+		// texture rewritten in place (ImageTexture.update) recaptures the surface though no parameter changed.
+		Vector<StringName> material_textures;
 	};
 
 	// Recorded regardless of the mode, so the mode can change at runtime without recompiling.
@@ -80,6 +83,18 @@ public:
 		// vertex() writes something the path tracer's hit keeps (a varying, UV, UV2 or COLOR), so the hit re-runs it
 		// on the rest inputs the capture stores (Layout::has_rest) rather than on the displaced hit point.
 		bool keeps_vertex_outputs = false;
+		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
+		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
+		bool far_rest = false;
+		// rt_vertex_far_rigid: rt_vertex_far_rest, and where the capture budget rests it in view it traces the rest mesh
+		// as rigid instances, with no tetrahedral cage (NVIDIA's massive dynamic foliage, HPG 2026: rigid past the
+		// animation cutoff). For fields of many small copies, such as grass blades, whose cages would cost more than
+		// their sway shows.
+		bool far_rigid = false;
+		// rt_vertex_rest_variants: past the rest distance each copy may be traced as an instance of one of a few shared
+		// rest shapes, captured with IN_RT_REST on from canonical instance data (the material's owner says which:
+		// GrassField3D.get_rest_variant_custom), scaled per copy (docs/ideas/grass.md, "Rest variants").
+		bool rest_variants = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};
@@ -106,6 +121,9 @@ public:
 		uint64_t deformation = 0; // Compared for every shader.
 		uint64_t instances = 0; // Compared for every shader.
 		uint64_t source = 0; // Any change rebuilds.
+		// The owner records a capture of some only holds (plant-assemblies.md 7c, 7e): a change rebuilds, the last
+		// capture traced until then (RTCaptureState::records).
+		uint64_t records = 0;
 		uint32_t mode_version = 0; // Any change rebuilds.
 	};
 
@@ -125,7 +143,7 @@ public:
 	}
 
 	static constexpr Recapture needs_recapture(bool p_has_capture, const Stamps &p_previous, const Stamps &p_current, uint32_t p_dependencies) {
-		if (!p_has_capture || p_previous.mode_version != p_current.mode_version || p_previous.source != p_current.source) {
+		if (!p_has_capture || p_previous.mode_version != p_current.mode_version || p_previous.source != p_current.source || p_previous.records != p_current.records) {
 			return RECAPTURE_REBUILD;
 		}
 		if ((changed_dependencies(p_previous, p_current) & p_dependencies) != 0 || p_previous.deformation != p_current.deformation ||
@@ -174,6 +192,13 @@ public:
 		bool has_normal = false;
 		bool has_tangent = false; // Only stored together with the normal.
 		bool has_rest = false;
+		// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws
+		// (thinned as raster thins them at the capture's level of detail); 0: not such a part.
+		uint32_t assembly_parts = 0;
+		// A capture of some owner records only (RenderRaytracing::RecordSplit, plant-assemblies.md step 7c): the hash
+		// of their list, so a capture of another set of records is rebuilt. 0: every owner record.
+		uint64_t records_hash = 0;
+		uint32_t records_total = 0; // With records_hash: the copies all owner records would take.
 
 		constexpr uint64_t point_count() const { return uint64_t(vertex_count) * instance_count; }
 		constexpr uint64_t point_index(uint32_t p_instance, uint32_t p_vertex) const { return uint64_t(p_instance) * vertex_count + p_vertex; }
@@ -204,6 +229,8 @@ public:
 		DRAW_FLAG_NORMAL = 1u << 0,
 		DRAW_FLAG_TANGENT = 1u << 1,
 		DRAW_FLAG_REST = 1u << 2,
+		DRAW_FLAG_IN_REST = 1u << 3, // IN_RT_REST true: rest variant captures and the rest record pass.
+		DRAW_FLAG_RECORDS = 1u << 4, // The rest record pass: 16 words a copy, written by its vertex 0.
 	};
 
 	// Must match RTCaptureDraw in rt_capture_inc.glsl (std430).
@@ -216,7 +243,10 @@ public:
 		float dead_position[4] = {}; // Where culled instances and non-finite points collapse to.
 		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST.
 		uint32_t rest_tbn_offset = 0; // In words.
-		uint32_t pad[2] = {};
+		// A capture of some owner records only: 1 + the first word of its owner record list in the capture records
+		// buffer (RenderRaytracing::capture_records_buffer); 0: the draw's record slots are the owner records.
+		uint32_t record_list = 0;
+		uint32_t pad = 0;
 	};
 	static_assert(sizeof(DrawParams) == 96, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 

@@ -285,6 +285,491 @@ near turf grid 595 to 1033 ms. The grid's real cost needs the GPU bench (about 1
 one-triangle blades): on lavapipe every blade is CPU work. The ground alone removes the pale gaps;
 the grid fills the nearest metres.
 
+## Outer band (no edge at the radius)
+
+Before: tiles were built out to `radius` and stopped, so the field ended in a hard line (the
+valley scene's 40 m). Ghost of Tsushima (Wohllaib, GDC 2021) and Horizon Zero Dawn (van Muijden,
+GDC 2017) thin blades out per blade, not per tile, and colour the terrain like the grass so the
+field reads to the horizon.
+
+- Blades: from 60% of the radius to just inside it, each blade drops out at its own point in a
+  set order and shrinks to nothing (`fade_band` in the blade shader, set from the field's
+  centre each update). The last blade is gone before the outermost tiles end.
+- Ground: over the same band `grass_ground()` turns the ground under the grass to the blades'
+  own colour seen from a distance (`grass_ground_far`: base to tip, some dry, darkened by the
+  sward's self shade), fully covering, so beyond the blades the ground is the field's colour.
+  The band is a global (`grass_ground_fade`), published by the widest GrassField3D, so a near
+  undercoat field does not pull it in.
+- Cost: one distance and a smoothstep per blade vertex; nothing on the CPU.
+
+
+### Even thinning (blue-noise ranks)
+
+A hash per blade gave white noise: as a level or the band thins the grass, survivors bunch into
+clumps with bare gaps. Which blades a coarser level keeps now comes from a 64 x 64 blue-noise
+rank mask (void and cluster, Ulichney 1993; built once at start, tens of milliseconds), turned or mirrored
+per 64-cell block so it does not repeat. Every threshold of such a mask keeps an even spread, so
+both the distance levels and the outer band (which drops blades in the order of their rank within
+the coarsest level, `INSTANCE_CUSTOM.w` integer part) thin evenly. An R2 dither (Roberts 2018) was
+tried first: even, but on the blade grid it shows diagonal rows. No cost per frame; the blade
+count per level is unchanged.
+
+## Sun and shade
+
+Leaves acclimate to the light they grow in (Lichtenthaler 2007): shade leaves carry more
+chlorophyll per area and less carotenoid, so they are darker and bluer green; sun leaves are paler
+and yellower. Grass under shade stretches and flops (shade avoidance, Franklin 2008).
+
+The light a plant grew in is (1 - crown shade) x slope exposure, where exposure is the climate
+map's shortwave over its map mean, clamped to 0.3..1.5 (1 without a climate). It is fixed when the
+plant is placed, so it costs nothing per frame:
+
+- ground plants carry it in the fraction of INSTANCE_CUSTOM.y (the range keeps the whole metres);
+- grass blades in the integer part of INSTANCE_CUSTOM.z over 4 (the rest lean stays below 4);
+- shared shader `vegetation_light_tint()` (vegetation_light.h): shade towards x(0.72, 0.85, 0.84),
+  full sun above 1.0..1.3 towards x(1.12, 1.05, 0.74). Light 1 (open flat ground) is unchanged.
+- grass height x(1 + 0.35 shade - 0.15 sun), lean x(1 + 0.8 shade); shade keeps grass green
+  (its dry share falls by up to 70%), a sunny slope adds a quarter.
+- only leaves and stems respond; petals, litter, twigs and dead (worn) tissue keep their colour.
+
+## GPU grass (research, stage 3)
+
+Paulo's pick, 11 Nov: denser grass for the same cost, as Ghost of Tsushima does it. Research
+before code.
+
+### What the published games do
+
+- **Ghost of Tsushima** (Wohllaib, GDC 2021). No blade is stored. Every frame a compute pass walks
+  the tiles near the camera, reads the painted grass type and density maps, makes each candidate
+  blade from a position hash, culls it against the frustum and by distance, and appends survivors
+  to an instance buffer drawn indirectly. There are two vertex counts, 15 near and 7 far, and
+  density falls off smoothly per blade, not per tile.
+- **Ghost of Yotei** (Sucker Punch tech deep dive, PlayStation Blog, 23 Oct 2025). The same GPU
+  compute renderer, now emitting twice as much grass and as many renderable items. Compute jobs
+  occlusion-cull, allocate memory and fill draw records. In a far mountain view, "over one million
+  trees, rocks, and bushes are culled down to about sixty thousand individual items". Weapon swings
+  write a cut buffer that the grass reads.
+- **Horizon Zero Dawn** (van Muijden, GDC 2017). Placement rules are evaluated on the GPU over
+  terrain maps in tiles around the camera, and the density maps are made from rules rather than
+  painted. This is the part we already do on the CPU with `PlantSpecies` and `TerrainDataMap3D`.
+- **Frostbite** (Wihlidal, GDC 2016) and **Assassin's Creed Unity** (Haar and Aaltonen,
+  SIGGRAPH 2015) laid out GPU-driven culling and compaction into indirect draws, which every later
+  grass system relies on.
+- **Unreal Engine 5.7** added Nanite Foliage (instanced assemblies, voxelised far foliage). It is
+  aimed at trees and shrubs. Grass in UE still comes from the Grass Type / PCG paths.
+
+### Where our grass spends its time today
+
+- **CPU build per tile.** At 60 blades/m2 an 8 m tile builds in about 0.25 ms. The loop is per
+  blade: rule checks, height lookup, light grid, packing. At three to five times the density that
+  becomes 0.75 to 1.25 ms per tile, and 12 tiles in a frame (`max_tiles_per_frame`) makes a 9 to
+  15 ms spike whenever the camera crosses a tile line. This is what caps density now.
+- **Raster draws whole tiles.** Godot culls each tile's MultiMesh by its AABB, so with 8 m tiles
+  per-blade frustum culling would save little; most of the drawn blades are in view.
+- **The path tracer's merged BLAS cap.** A tile of 3,840 blades at about 8 triangles is 31k
+  triangles, under `multimesh_merged_blas_max_triangles` (65,536). Three times the density is 92k:
+  the tile would fall to the expanded path, one TLAS record per blade. Denser grass needs smaller
+  tiles (4 m: 23k) or fewer triangles far out.
+
+### What fits this engine
+
+The path tracer settles the design. `multimesh_mark_buffer_rd_changed()`
+(gpu-multimesh-records.md) brings GPU-written records to the path tracer cheaply when they change
+as tiles stream in. Records culled and rewritten every frame, as in Ghost of Tsushima, would mean
+a merged BLAS rebuilt every frame for every near tile, and blades behind the camera would drop out
+of reflections and shadows. Path tracing must not remove detail. So:
+
+1. **Stage 3a: GPU tile fill (Horizon placement, Tsushima blades).** On the CPU, per tile, only a
+   small map is baked: suitability x shade rule, light and ground height, on 0.5 m texels (256
+   texels for an 8 m tile instead of 3,840 blades). It is built from the same `PlantSpecies` rules,
+   so placement does not change. A compute shader then writes the tile's records straight into its
+   MultiMesh (`multimesh_get_buffer_rd_rid`) from the same hashes, blue-noise rank, clumps, light
+   packing and custom data as the CPU loop today, and calls `multimesh_mark_buffer_rd_changed`.
+   Blades come out identical, so raster and path tracing stay matched, but the per-blade work moves
+   to the GPU, where 10k blades are a few microseconds. The current CPU path stays as the
+   reference and the fallback (`--test` compares both).
+2. **Density and tile size.** With the CPU cost gone, raise near density (for example 60 to
+   180/m2) and use 4 m tiles inside the path tracer's animated radius so every tile stays a merged
+   BLAS. Thinning by rank keeps working per blade. Check the refit budget (1.5M triangles) against
+   the new near count; past it, the far tiles hold their pose as now.
+3. **Stage 3b (later, raster only): per-frame visible compaction.** For raster without path
+   tracing, a compute pass can cull blades against the frustum and Hi-Z and apply smooth distance
+   thinning and a 7-vertex far blade into an indirect MultiMesh (`use_indirect`). With path tracing
+   on, the tile records stay the source. This is only worth doing if the PC timings show vertex cost
+   from blades out of view or occluded.
+
+Cloud checks: identical records CPU vs GPU (hash of the buffers), tile build time before/after,
+raster vs path traced crops of the denser field at 100%, with no SHADER ERROR. GPU frame timings
+need the PC.
+
+### Built (3a)
+
+`GrassField3D.gpu_fill` (on by default), `modules/vegetation/grass_fill.glsl`. Per tile the CPU
+lists the candidate cells (blue-noise rank under the level's keep, in a fixed order), bakes the
+rules and the canopy's shade rule into a 0.5 m suitability grid, and passes the 1 m light grid
+and the map's height texels under the tile; one compute thread per candidate makes the blade
+with the same hashes, clumps, shade avoidance and packing as the CPU loop and writes its 16
+floats in place (a rejected candidate is written as a zero record), then
+`multimesh_mark_buffer_rd_changed()`. The MultiMesh gets the tile's box as a custom AABB, so it
+draws before the records' readback lands. A suitability corner at zero keeps the cell empty, so
+blades never creep into water by interpolation.
+
+Measured on the cloud (lavapipe, bench `docs/bench/grass --test`):
+
+| | CPU loop | GPU fill |
+| --- | --- | --- |
+| Blades matching the CPU set | | 99.1% (tall grass), 100% (undercoat) |
+| Main thread, whole tall field at 60/m2 | 23.4 ms | 14.1 ms |
+| Undercoat field (640/m2, short radius) | 29.4 ms | 17.6 ms |
+| Tall field at 180/m2 | 70.7 ms | 38.9 ms |
+
+Raster frames of both paths in still air differ by 0.14 of 255 on average. Two fixes found on
+the way, both for every grass field and MultiMesh: the blue-noise rank took a mutex per blade
+(now a one-time static), and MultiMesh allocation sent a zeroed copy through the staging buffer
+(now `buffer_clear` on the GPU), which together were most of the CPU path's cost too.
+What stays on the CPU per tile: the candidate list, the rules grid and the MultiMesh itself.
+Moving candidates to the GPU would need compaction and a count the CPU does not have; not worth
+it until the PC shows the remaining cost matters. GPU time per tile needs the PC.
+
+### GPU grass per frame, checked again (6 Dec 2026)
+
+Asked whether to switch to Ghost of Tsushima's scheme (no stored blades, regenerated every frame). Newest sources:
+Ghost of Yotei (Sucker Punch tech deep dive, PlayStation Blog, Oct 2025: the same compute renderer, twice the grass,
+compute jobs cull, allocate and fill draw records), UE 5.7 runtime GPU PCG grass (Epic docs, "Using PCG with GPU
+processing"; a 2025 GPU PCG grass replacement reported 15 to 60 fps). SIGGRAPH 2026 Advances has no grass talk.
+Not adopted: the path tracer needs stored records (regenerating them every frame rebuilds the merged BLAS, and blades
+off screen would leave reflections and shadows), and the per-frame gains are already here: 3a writes blades from the
+ground data on the GPU, `instance_state()` CULL drops the thinned blades, and the GPU MultiMesh cull (frustum,
+occlusion, LOD bands, shadow receiver mask; gpu-driven-plants.md) works per blade every frame.
+
+What remained was the main thread's tile build. Measured on the cloud (bench `--test`, initial build of the whole
+tall field, profile by section): candidate list 153 ms, rules grid 16 ms, GPU dispatch per tile 154 ms (storage
+buffer, uniform set, compute list; lavapipe, which inflates it), node and MultiMesh 6 ms.
+
+- Built: the candidate list 2.9x faster (153 -> 53 ms; undercoat 13.3 -> 7.8 ms), the same blades (634,250 and
+  219,807, the CPU comparison unchanged at 0.984 and 1.000; meadow raster frame bit-identical). A rocky tile tested
+  every blade against the hashed 4 m obstacle grid; `VegetationObstaclePatch` indexes the rocks over the tile on a
+  dense 1 m grid once and gives the same answers (same float steps). The blue-noise block's symmetry hash is taken
+  once a 64-cell block, not per blade.
+- Tried and dropped: the candidate rows and the rules grid on WorkerThreadPool with the main thread waiting
+  (PlaceSetup pattern). Same blades, but slower on the cloud's 4 cores (110 vs 74 ms for the fill test): the pool is
+  shared with the other fields' placement and lavapipe.
+- Next, only if the PC shows tile crossings in the frame time (GRASS_REALTIME 95th percentile): one dispatch for all
+  tiles built in a frame (one input buffer and compute list), the GPU cost lavapipe inflates most.
+
+## Light inside the sward (raster against the path tracer)
+
+Asked for: raster grass darkening inside the sward the way the path tracer shows it. Measured
+first (bench `docs/bench/grass`, still air, 60/m2, mean luminance of the near, mid and far bands,
+AgX): raster was not too light but too dark, front-lit 38.9 / 42.2 / 79.8 against the path
+tracer's 46.0 / 49.6 / 82.9, backlit 43.4 / 44.1 / 77.3 against 49.7 / 48.4 / 77.4. Bare ground
+matches to 0.5, sky to 0, so it is the blades.
+
+What the literature does. Light in a canopy falls off as exp(-k L) with the leaf area L above
+(Monsi and Saeki 1953), k about 0.5 / sin(sun) for the direct beam and 0.7..0.8 for sky light on
+upright blades; the light leaves scatter slows that to exp(-k sqrt(1 - s) L), s their reflectance
+plus transmittance (Goudriaan 1977), and a deep sward reflects (1 - sqrt(1 - s)) / (1 + sqrt(1 - s))
+of it back up (two-stream, Sellers 1985). Games fake it: an albedo ramp to the root as the main
+AO (Call of Duty BO4, Pesce), Ghost of Tsushima the same plus translucency; offline tests at
+Activision found grass too dark without translucency even with GI.
+
+What we found and changed:
+
+- The root ramp (x0.6 at the root) sat in the albedo, so the path tracer, which shades the
+  blades for real, darkened roots twice. It is now AO, exp(-0.8 sqrt(1 - s) L) with
+  L = blades/m2 x mean height x width x 0.7 above the point; AO is raster-only (the path
+  tracer ignores it). Path tracer near band 46.0 -> 47.7, raster 38.9 -> 41.1.
+- Shadow passes widened every blade towards the light's camera (the view-space thickening reads
+  CAMERA_POSITION_WORLD, which is the light there): the sward cast about twice its shadow. Now
+  MAIN_CAM_INV_VIEW_MATRIX. Small in the band means (+0.5) but right.
+- Tried and dropped: a custom light() (raster only too) with the transmitted sun the path
+  tracer's shadow rays keep (albedo x BACKLIGHT per blade) and the Goudriaan scattered and
+  upward light. Measured +1 of 255; not worth replacing Godot's light model for it.
+- Where the rest of the gap is: shadowed pixels now match (10th and 25th percentile 13.3 / 24.7
+  against 14.0 / 27.0); the lit blades differ (75th 60 against 70), and only in a dense sward.
+  Ruled out by experiment: blade shape (single blades at 3/m2 without the undercoat land on the
+  same pixels in both; two-sided quads and MultiMesh quads with rotated instances and custom
+  normals shade identically, 0.651 lit and 0.369 backlit in both), the view-space widening (the
+  path tracer follows view_facing), per-blade colour varyings, the trample field and the wind.
+  Raster without sun shadows comes within 0.5 of the path tracer, so the open question is how
+  much light reaches the blades a shadow map puts in shadow: the path tracer's light between
+  blades (bounces, translucent shadow rays) against the raster's none. A measured fix needs the
+  PC (denoised frames, more bounces) before guessing a fill term.
+
+## Sky light in the gaps (raster against the path tracer, 16 Dec 2026)
+
+Asked for: raster grass self-shadowing near the camera to match the path tracer (the reference), no visual loss, far
+bands untouched (the far side is the shadow thread's). Bench meadow stills on lavapipe, 480x270, band means of the right
+half in display space (AgX), + where raster is lighter than the path tracer (4 spp).
+
+What it is not: the sun's shadow map. The sun's depth bias is 0.1% of each cascade's depth range times the blur, about
+6.6 shadow texels in every cascade (10 cm in the first); with none near goes +38% to +29%, capped at one texel (as Unity
+URP sizes it; Unreal's virtual shadow maps keep no constant bias at all) +32%, and with texels 5x finer as well +27%.
+The normal bias changes nothing. With the sun OFF raster was still +58% near and +36% mid, far within 1-5%: the gap is
+sky light, in the gaps between the near blades (near black in the path tracer, mid green in raster: the undercoat, the
+blade feet and the ground under them took almost the whole sky). Tall blades alone (`--layers=0`) show the same +52%,
+and no single leaf-area scale fits it (near wants 5x, mid and far 1.5x): it is the layers and the ground, not the
+per-blade constant (k 0.8 checks against the leaf-angle integral: 0.68 to 0.81 for L 0.5 to 1, vertical to chi 0.5).
+
+What changed (all raster only, as AO; the path tracer meets the blades):
+
+- Cumulative leaf area over every layer (Monsi and Saeki 1953, summed over the species of a mixed stand): the
+  undercoat's blades also sit under the main field's leaves (`overstory_lai`: its leaf area x patch cover x the share
+  above the undercoat's mid-height).
+- The ground under the sward: `grass_ground_ao()` in the ground shader code, exp(-sum k sqrt(1 - s) L) over the fields
+  drawn there (global `grass_canopy`, from `GrassField3D._publish_canopy()`), fading out with each field's band so the
+  far ground, a lit bake of the blades, keeps its colour. TerrainMaterial3D multiplies it into its sky occlusion on the
+  turf; the bench ground uses it.
+- The bench's raster stills run with SSAO (the game's raster tier has it; `GRASS_DIAG=nossao` without).
+
+Results: against the path tracer, old raster -> new: sun in front near +38% -> +30%, mid +21% -> +16%, far
+-1.5% -> -1.9%, far hill +3.6% -> +2.0%; sun off near +62% -> +39%, mid +39% -> +25%, far hill +6.9% -> +0.4%; sun behind
+(`--sun-yaw=-30`, the sky a smaller share) near +25% -> +24%, far unchanged. With the screen-space sun shadows on as
+well (PR 497): near +7%, mid +4% (sun in front), near +7%, mid +6% (behind).
+
+Tried and left: specular occlusion from AO (Lagarde and de Rousiers 2014) moved near 4 points; the sun's bias (above);
+a global leaf-area scale (darkens the far hill 12%). Still open: what the gaps keep. Godot's SSAO assumes thick
+surfaces; visibility-bitmask GTAO (Therrien, Levesque and Gilet 2023, arXiv 2301.11376) treats each sample as a slab of
+given thickness, which suits blades; that is the raster thread's pass.
+
+## Gusts rolling over meadows (research)
+
+What we have: `WeatherMap3D` already carries the turbulence the grass reads. Kaimal gust waves
+(24 plane waves, frozen turbulence) and gust patches of about 6 m riding at 1.8 times the wind at
+1 m (Raupach, Finnigan and Brunet 1996), the coherent sweeps behind honami (Inoue 1955). The
+blades bend with the wind at their two-thirds height, instantly: a blade follows every wave at
+once, quasi-statically, and the only motion of its own is a sine flutter.
+
+What a crop does (Py, de Langre and Moulia 2006, wheat and alfalfa filmed and modelled; de Langre
+2008 review): each stem is a damped oscillator, f0 about 1 to 3 Hz, damping 0.05 to 0.2. The
+broadband wind drives it through the oscillator's transfer function: slow gusts are followed
+with no lag, waves near f0 are amplified and lag a quarter turn, faster ones are filtered out.
+Neighbouring stems near f0 lock in: the canopy waves at its own frequency, and the waves travel
+downwind at the convection speed Uc of the canopy's mixing layer (about 1.8 U(h)), wavelength
+Uc / f0, 1.5 to 4 m for a meadow. That travelling resonance is the honami people see.
+
+Games: Ghost of Tsushima samples a scrolling wind field per blade and adds a per-blade
+oscillation (Rockenbeck, Wohllaib 2021); UE's grass wind is a material noise. Neither has the
+transfer function or the lock-in.
+
+Plan (one stateless shader function, the same model the trees use in TreeWind3D, so a meadow and
+the trees beside it answer the same gust the same way):
+
+1. Gust waves through the blade's oscillator: each Kaimal wave keeps its phase speed but gets
+   gain 1 / |1 - r^2 + 2 i zeta r| (capped at the quasi-static 1) and its lag, r = k U / omega0.
+   Mean wind and patches stay quasi-static (well below f0).
+2. Resonance with lock-in: the narrow-band sway Davenport's resonant part gives,
+   variance S(f0) pi f0 / (4 zeta), drawn as a wave travelling downwind at Uc with wavelength
+   Uc / f0 (Py 2006), per clump a small phase jitter so it is not a perfect sheet.
+3. f0 per clump from blade height (taller and softer is slower, about 2 Hz at 0.4 m), zeta 0.1.
+4. No change to WeatherMap3D or plant_wind(): the grass reads `weather_gusts`,
+   `weather_wind_info` and the patches as they are.
+
+Measure: wind on, raster clip over the meadow for the gallery, path traced frame, cost per frame
+(the gust loop is already per vertex; the change adds a multiply per wave and two cosines).
+
+### Built (gusts)
+
+`grass_weather_wind()` in the blade shader, used whenever a `WeatherMap3D` publishes wind; the
+fallback wind is unchanged. f0 = 2 Hz x sqrt(0.4 m / height), 1..4 Hz; zeta 0.1. Waves with
+r < 0.25 pass as they are (gain within 7%), r > 4 are dropped (gain under 1/15).
+
+Measured (bench `--raster --weather --wind=5,1`, 30 fps, 90 frames, luminance in 8 px blocks):
+temporal power at 1.6 to 2.6 Hz rises 2 to 4 times (the blades' own band, travelling downwind),
+below 1 Hz it falls by about 15% (the slow gusts as before, the flutter sine's 3.9 Hz peak goes).
+Cost on the cloud's software rasterizer: 1.64 s -> 1.81 s per frame (+10%, vertex work on the
+CPU); GPU cost needs the PC. Path traced frame clean. Clip in the gallery.
+
+## Far grass: rings, then a voxel shell (built 18 Nov)
+
+Paulo, 18 Nov, on the showcase sky frames: the meadow looks bald past the blades' 40 m. He picked "blade LOD
+rings, then voxel shell". What the published work does:
+
+- **Ghost of Tsushima** (Wohllaib, GDC 2021): grass to the horizon by levels of fewer, wider blades with fewer
+  vertices, thinned per blade so no level boundary shows, then the terrain coloured like the grass.
+- **Unreal 5.7 Nanite Foliage** and **Loubet and Neyret (2017)**, hybrid mesh-volume LoDs: far foliage as voxels,
+  real geometry that keeps its mass and silhouette. Here as in the hedges' far shells and
+  `VegetationField3D.far_volume`.
+
+What we built (`GrassField3D.far_rings`, `far_ring_range` 250 m, `far_shell`, `far_shell_range` 500 m, all on):
+
+- **Rings.** One set of blades on nested grids: a cell at level L carries one blade, picked down a chain of hashed
+  children to a base cell, and the same blade carries its parent cells for as many levels up as the chain goes. That
+  gives each blade a rank, and the shader keeps a blade while rank < (start / distance)^2 and widens the ones left by
+  1 / sqrt of that (up to 16 times), so density falls smoothly with the square of the distance and coverage holds. No
+  ring shows because nothing switches at a distance: tiles on a quadtree (16 m at level 0, twice as wide a level)
+  only decide which blades exist, each holding those kept anywhere in it. Blades carry a negative width so the same
+  blade shader (wind, snow, ruts, fire, colour patches) draws them. Two-segment blades in the nearest level, single
+  triangles past it; shadows from the two nearest levels only. They fade in over the near tiles' outer band by the
+  same rule, mirrored, so the two sets crossfade. Only the widest meadow field grows them, not crops or undercoats.
+- **Shell.** Past 200 m, voxel columns on the ground: tops follow the ground (no terraces on slopes), heights from
+  the rules' cover and 4 m patches, corners jittered by a hash shared with neighbours (closed and lumpy), 1.5 m
+  columns to 300 m and 3 m past it. Colour is `grass_ground()` itself, the far ground's colour, so tops match the
+  ground the rings stood on; sides darken into the sward. The vertex shader raises it out of the ground over the
+  rings' end band and sinks it by 500 m. Its sheen is the ground's (a plain 0.5 lit its tops grey at grazing).
+- Both stop at the data map's edge. Raster and path tracer draw the same geometry (vertex-shader only).
+
+Bench: grass `--far-grass[=off|rings]` (a 640 m meadow from 1.7 m) and a `--test` check that the kept blades thin
+with the square of the distance. Cost on lavapipe at 640x360, raster, against neither: rings +280k blades in 140
+tiles, +69 MB memory, +976k primitives, frame 2710 to 3067 ms (+13%); the shell +67k columns in 204 tiles, +229k
+primitives, +1%. First fill 120-150 ms on the main thread, then a 4 ms budget a frame. Path traced: the far meadow
+keeps its texture to the horizon with no seam (bench pair). GPU cost on the PC queue.
+
+## Colour without blotches (built 19 Nov)
+
+Paulo (19 Nov): the meadow's colour variation read as patches, like camouflage; he wants variation without blotches
+and the soft, slightly blurred look of the Nyx I grass in Star Citizen, with smooth edges between grass types and
+densities. Causes found in our code:
+
+- `grass_patch_tint` drove the hue from two octaves of square-lattice value noise at about 9 m and 2 m, at gain 1.6
+  and clamped, so the hue sat at full warm or full cool over blobs a few metres across with lattice-aligned shapes.
+- Rule edges (a patch's edge, a fade to other ground) thinned the blades by their rank but left them full height, so
+  a sparse sward ended in a wall of tall blades; the patch noise's edge band was also narrow (0.06 of the noise).
+- Every blade kept its own facing and value at any distance: past a few metres that is speckle, not softness.
+
+What the references do:
+
+- Ghost of Tsushima (Wohllaib, GDC 2021): Voronoi clumps share height and facing; colour along each blade from a
+  texture; artist-authored far tiles; and with distance the blades' normals blend towards a clump-based common
+  normal, which takes the glints and flicker out of distant grass.
+- Star Citizen Planet Tech v5 (CitizenCon 2954, starcitizen.tools/Planet_Tech_v5): "continuous variation to biomes",
+  "unrepetitively tiled blending"; meadows lit "more like a mass of fine fibers than a flat surface"; ground layers
+  with transitions that blend; density from competition, woodland thinning gradually into grassland.
+- Horizon Zero Dawn (van Muijden, GDC 2017): density maps placed by dithering against a per-instance threshold, so
+  density ramps are soft and species interpenetrate at ecotones (we already do this with the blue-noise rank).
+
+Built:
+
+- Colour: hue from two rotated, domain-warped octaves at about 70 m and 25 m with a soft (x / (1 + |x|)) response and
+  0.55 strength, plus per-blade hue and value. No mid-scale hue blobs, no lattice shapes; the ground under the blades
+  takes the same field (grass_ground()).
+- Soft edges: blades left where the rules thin the sward grow shorter, half height at the edge (`_edge_height`, the
+  GPU fill the same, in sixteenths so both fills agree); the patch noise's edge band is twice as wide (0.12). A patch
+  now tapers over metres in both density and height.
+- Softness with distance: from 6 to 35 m from the fade band's centre the blade normal eases 55% towards the ground's
+  up and the tint 50% towards the large-scale drift (Ghost of Tsushima's common normal). Done in vertex() from the
+  fade band, so the shadow pass and the path tracer see the same.
+- Cost: a few ALU per vertex; no new data.
+
+## Grass on burnt ground (built 19 Nov)
+
+Grassland is the quickest cover back after a fire: perennial grasses resprout from the crowns within weeks
+and close the sward within the first growing season, short and sparse at first (fire ecology reviews of
+temperate and Mediterranean grassland; the same 0.7 year recovery PlantGenerator.get_burn_recovery gives the
+grass presets). The engine side follows VegetationField3D: the fire contract's WorldFire.burn_age_at, sampled
+once a bake on a grid over the map (cell at least 2 m), bilinear between cells with unburnt cells counted as
+recovered, so the scar's edge grows in over a cell rather than on a hard line.
+
+- GrassField3D.burn_recovery (default 0.7 yr; the rules' PlantSpecies.burn_recovery wins when set; 0 off).
+- The cover multiplies the rules' suitability on every path: CPU blades, the GPU fill's 0.5 m grid, the far
+  shell, the ground tint. The blade height follows the same suitability (_edge_height), so regrowth is short
+  first. get_burn_cover_at(position) for scripts.
+- Bench: grass --test checks a fortnight-old scar (no blades) and a four-month one (0.51 of the blades,
+  0.87 of the height) on the GPU and CPU fill; `--burn=A` frames a scar A years old.
+- Live fires: the fire contract carries a change log (WorldFire.burn_changed(area), get_burn_generation(),
+  burn_changes_since()). WorldBurnScar3D reports on enter/exit, move and edits; a fire in play reports the
+  cells it burns. GrassField3D checks the generation at most twice a second, samples its grid again over
+  the changed area only, and marks the near tiles, rings, shell tiles and ground tint over it stale; each is
+  replaced once its successor is built, so nothing flashes. Bench: grass --test burns ground after the
+  grass is built, with no rebuild: 0 blades, then 17 of 35 at four months, then all back once it goes.
+- Not yet: VegetationField3D still reads ages once a setup; the fresh-flush colour of regrowth (brighter
+  green) would need a channel to the blades.
+
+## Sand seas and radius 0 (19 Nov)
+
+- The sward keeps off desert sand seas like VegetationField3D's non-sand species: the generator's sand-sea depth
+  sampled once a bake (cell at least 2 m, up to 1024 a side), bilinear, cover 1 - smoothstep(0.05, 0.3, depth),
+  unless the rules are a sand plant's (dune, coast or sand mobility rule). Vegetation bench `--desert` checks it.
+- radius 0 now draws nothing. Before, radius was clamped to 1 m and the far rings and shell still covered
+  the view out to 250 and 500 m.
+
+## Regrowth flush on burns (19 Nov)
+
+Burnt grassland reads greener than the sward around it through its first season: the fire took the standing dead
+(thatch and dry tips) and the regrowth is young leaf, richer in nitrogen on the ash (the post-fire "green flush"
+seen in NDVI after grassland fires). GrassField3D bakes a flush map from its burn grid (1 on a fresh burn,
+smoothstep to 0 by 1.5 years): blades there lose their dry tips and thatch and tint (1.10, 1.22, 0.84).
+VegetationField3D passes the same flush to the plant shader in INSTANCE_CUSTOM.w's fraction (the species index
+keeps the whole part), tinting living tissue the same way. Bench grass `--burn=A --wind=0,0`,
+GRASS_NO_FLUSH=ab saves the frame without it too.
+
+Burn plant LODs: fire moss capsules and the ash on charred stems and burnt tussock are many tiny islands that
+meshoptimizer cannot thin; they now take the leaf cards' rank-ordered chain (Cook et al. 2007, stochastic
+simplification with area kept): fire moss capsules 3.8k to 154 triangles at the far LOD. In the burn bench view
+only 2% fewer primitives (3.10 M to 3.04 M): the heath around, not the burn set, holds most of them.
+
+## Prefiltered far blades (19 Nov)
+
+Past a few metres a blade is a pixel or two wide, and its own base-to-tip ramp and its dry or dead odd one out
+alias into grit (non-linear pre-filtering, Bruneton and Neyret 2012: shade with the footprint's mean, not a
+point sample). The meadow fragment now eases each blade's colour towards the sward's mean (base to tip at 0.6,
+dry tips and thatch by their shares) by half over 6 to 35 m (the same distance softening as the normals and
+tint), and raises its roughness to at least 0.8 there, so the far meadow reads soft. Measured on the far view
+crop: pixel-to-pixel contrast down about 5%. Much of the rest of the softness in the reference (a far meadow
+as a soft mass) comes from temporal AA and upscaling in game, which the cloud bench does not run.
+
+## Fibre shading (Paulo's pick 19 Nov)
+
+Paulo: the Star Citizen Nyx meadows read "more like a mass of fine fibers than a flat surface" (Planet Tech v5); he
+wants that look, shown before/after before it is pushed.
+
+What it is: light on a sward of thin blades behaves like light on fibres. Every blade is long and narrow, its surface
+curves across its width (keeled, folded or rolled leaves), so its normals spread across the blade and barely along it.
+The specular highlight is then stretched across the strands into a band that runs over the whole meadow and moves
+with the wind combing it, as on hair (Kajiya and Kay 1989) or brushed metal; a flat GGX lobe gives point glints
+instead. Sources:
+- Kajiya and Kay 1989, fibre specular from the strand tangent; Scheuermann 2004 (hair in real time, shifted lobes).
+- Burley 2012 (Disney BRDF) anisotropic GGX with alpha_x, alpha_y; Heitz 2014 anisotropic Smith masking; Heitz 2018
+  visible-normal sampling, which already takes two alphas.
+- Pesce, "Making a greener grass" part 2 (Call of Duty BO4, 2024): close up "grass seems to be made by strands that
+  create a strong anisotropic effect"; a V-shaped normal across the blade from its mid vein thins the highlights;
+  specular driven by gloss, Fresnel kept down; normals return to the terrain's far away.
+- Patry 2020 (Ghost of Tsushima, SIGGRAPH shading course): anisotropic asperity scattering for fine fibres (the
+  grazing fuzz); a later step if the sheen is missing.
+
+State in the fork: raster has Godot's ANISOTROPY (anisotropic GGX, aspect sqrt(1 - 0.9 a), alpha_x = alpha / aspect
+along the tangent); the path tracer reads ANISOTROPY and drops it, so any material using it already loses its
+highlight shape under path tracing. The path tracer has a fibre BSDF (HAIR, Chiang et al. 2016) for round strands, but
+blades are flat leaves, not cylinders, and raster has no match for it.
+
+Plan:
+1. Path tracer: anisotropic GGX in its specular lobe (eval, VNDF sampling and pdf) from the material's ANISOTROPY and
+   ANISOTROPY_FLOW with raster's mapping and tangent frame, so raster and path tracing agree for every material
+   (brushed metal, hair cards, grass). Costs nothing for materials without it.
+2. Grass shader: tangent across the blade, binormal along it; ANISOTROPY about 0.8 so the lobe spreads across the
+   strands; the across-blade normal folded at the mid vein (Pesce) instead of rounded, so each blade carries a thin
+   bright line; softened with distance (v_soft) into the far sward's look.
+3. Checks: same-run before/after raster frames and a path-traced crop; mean colour and highlight size measured.
+   Cost: a few ALU a pixel in raster; the path tracer only on anisotropic hits.
+
+Findings (19 Nov):
+- A smoother, shinier blade (roughness x0.5, F0 0.04) with the anisotropy brightened the path-traced sward by about a
+  quarter and the raster one by about 1%; dropped. The blade keeps its roughness and F0 and only the lobe's shape
+  changes (ANISOTROPY = fibre_shading, 0.8), which keeps raster and path tracing together.
+- Spheres under a procedural sky, raster against path tracing, roughness 0.35 and 0.8: the anisotropic lobe keeps its
+  energy within 1% under path tracing (it loses a little at roughness 0.8, where the wide axis passes alpha 1 and
+  single scattering loses light, as the isotropic lobe does).
+- Path tracer bug found on the grass: two-sided blades are often seen from behind their bent normal. The isotropic
+  path clamps NdotV and weighs masking with that clamp; the anisotropic one weighed masking at V's real depth over the
+  clamped 1 / NdotV, which blew single samples up into bright speckles. Now V and L enter the masking clamped as the
+  isotropic path takes them, and visible-normal sampling sees a V just above the surface.
+- Which way: stretched across the blade (TANGENT) the lobe only dulled the sward at 1280 close up (near-sward mean
+  36.6 to 36.5, the sunlit patches' sheen gone); stretched along it (ANISOTROPY_FLOW onto BINORMAL) lit blades carry
+  the highlight as streaks down their length (mean 40.4), the fibre look. Shipped along the blade, with the fold at the
+  mid vein (NORMAL_MAP, flat tilted halves; fades with fwidth(UV.x) and v_soft, so only close blades show it).
+
+Footprint in the path tracer (16 Dec): raster fades the fibre sheen, the mid-vein fold and the veins as a blade drops
+under a few pixels wide (fwidth(UV.x)); hit shaders have no screen derivatives (fwidth is about zero there), so the path
+tracer kept the full sheen at every distance and far grass came out brighter than raster (shadow thread: far +12%, far
+hill +23% with the shading-normal adaptation on). The blade's half width as drawn (its face plus the view-facing
+widening, times its scale) is now packed into the salt varying (the shader is at the 32-varying limit), and a path-traced
+hit takes fw = RAY_PATH_FOOTPRINT / blade width: the ray cone's width on the blade (Akenine-Moller et al. 2021),
+widened after a diffuse bounce, the same measure the terrain's bounce level of detail uses. Grass bench 480x270, sun in
+front, PT 4 spp against raster: with the adaptation on far hill +6.7% to -1.7%, far -0.1% to -3.3%; mid and near drop
+8 and 6 points, since raster's own sheen is fully faded in every band at this size (raster with fibre_shading 0 is the
+same frame within 0.1%). Sun off: unchanged. The cone's width is taken on the surface (over cos to the geometric
+normal), so at grazing views it fades a little earlier than raster.
+
 ## References
 
 - Wohllaib, Procedural Grass in Ghost of Tsushima, GDC 2021.
@@ -295,3 +780,94 @@ the grid fills the nearest metres.
 - Sousa, Vegetation Procedural Animation and Shading in Crysis, GPU Gems 3, ch. 16 (2007).
 - SimpleGrassTextured, https://github.com/IcterusGames/SimpleGrassTextured (MIT), code read.
 - GodotGrass, https://github.com/2Retr0/GodotGrass (MIT), code read.
+- Sucker Punch, Ghost of Yotei tech deep dive, PlayStation Blog, 23 Oct 2025.
+- Wihlidal, Optimizing the Graphics Pipeline with Compute, GDC 2016.
+- Haar, Aaltonen, GPU-Driven Rendering Pipelines, SIGGRAPH 2015 Advances course.
+- Py, de Langre, Moulia, A frequency lock-in mechanism in the interaction between wind and crop canopies, J. Fluid Mech. 568, 2006.
+- de Langre, Effects of wind on plants, Annu. Rev. Fluid Mech. 40, 2008.
+- Inoue, Studies of the phenomena of waving plants ("honami") caused by wind, J. Agric. Meteorol. 11, 1955.
+- Monsi, Saeki, On the factor light in plant communities and its importance for matter production, 1953 (Annals of Botany 2005 translation).
+- Goudriaan, Crop micrometeorology: a simulation study, Pudoc 1977.
+- Sellers, Canopy reflectance, photosynthesis and transpiration, Int. J. Remote Sensing 6, 1985.
+- Pesce, Making a greener grass, part 2 (Call of Duty: Black Ops 4 vegetation), c0de517e.com, 2024.
+
+## Contact from the real collision shapes (26 Nov, Paulo: "Real PhysX contacts")
+
+The trample field (stage 2.2) pressed one disc per body: the radius of its first collision shape, round its
+origin. A car pressed a disc the size of its chassis box, a ragdoll one disc, and a wheel never pressed where its
+tyre met the ground.
+
+- **What games and papers do.** Crysis 3 (Sousa, GDC 2013, "Rendering Technologies of Crysis 3", slides 29-40)
+  samples physics each frame for colliders near the grass, converts their collision geometry into "a small sphere
+  set" and collides the blades against it. Jahrmann and Wimmer (I3D 2017) also represent colliders "as
+  collections of spheres" and keep a collision strength per blade for "a persistent crippling effect". NVIDIA Turf
+  Effects (2015) takes height fields and dynamic primitives, with recovery speed set by the developer. Ghost of
+  Tsushima's GDC 2021 talk, as far as the public summaries go, covers art direction and wind, not contact.
+- **What we do.** Every body in `grass_trample` or `world_contact` is read as a sphere set from its real collision
+  shapes at their real transforms (`WorldContracts::contact_spheres`): a sphere as itself, a capsule or cylinder as
+  a chain along its axis, a lying cylinder (a wheel) as a ring of tread-wide spheres round its rim, a box as a grid,
+  any other shape as its bounding box. Ragdoll bones (PhysicalBone3D while simulating) and VehicleWheel3D tyres
+  (radius, meta `deform_wheel_width`) join their body's set, and the contact points the physics server reports for
+  the body (a RigidBody3D with contact monitoring) add a small sphere each. Each sphere carries its own velocity,
+  the body's linear velocity plus its spin about the body's origin, so a spinning wheel throws the blades back.
+- **Pressing.** A sphere bends only the blades it reaches: its widest slice within the sward's height is the
+  footprint, and the strength is how far below the blade tops it reaches (1 at the ground, 0 at the tips). A
+  chassis riding over the grass touches nothing; its wheels and anything dragging press their own prints.
+- The same sphere sets drive the leaf litter a body kicks up (LeafFall3D) and the stems it shakes pollen from
+  (VegetationPollen3D); meadow plants bend through the grass's own map. Branches (TreeWind3D) are the trees owner's.
+- Next, if wanted: Jahrmann's persistent collision strength (heavy or long contact recovers more slowly).
+
+## Arching leaves (30 Nov, bamboo meadow reference: "Grass is longer and curves more")
+
+A tall rank sward's leaves do not stand as rods: each lamina is a cantilever loaded by its own weight, and its tip
+deflection grows with the cube to fourth power of its length (Niklas 1992, *Plant Biomechanics*, ch. 4), so past about
+30 cm the leaf turns over and its tip hangs below its base's level. Cogon grass (*Imperata cylindrica*) has leaves of
+3 to 100 cm by 2 to 20 mm on culms to 1.2 m (Kew GrassBase); Miscanthus is similar and longer.
+
+Game grass keeps two numbers a blade: its tilt (where the tip points) and its bend (how curved it is), the Bezier's
+middle control point set from both (Wohllaib, "Procedural Grass in Ghost of Tsushima", GDC 2021; the AMD GPUOpen
+mesh-shader grass sample moves the tip and restores the length). Our blade had tilt only, its middle point barely off
+the chord, so long blades read as straight sticks.
+
+`GrassField3D.blade_arch` (0 to 1, default 0: every existing sward unchanged): the blade follows a circular arc of its
+own length, from a stiff base at a third of its lean to a tip turned past the lean by the arch (up to 2.5 rad from
+upright, so the tip hangs), the arch growing with the blade's height (smoothstep 0.15 to 0.8 m) and varying per blade.
+The wind still sets the lean, so gusts lay the arc over; an arched leaf turns its face up (its width across its
+bending plane). Arc in closed form: x = h (cos b0 - cos b) / db, y = h (sin b - sin b0) / db.
+The bamboo test shot uses it at 0.75 with blades 0.45 to 1.05 m, 11 mm wide, six segments.
+
+## Rest variants (path tracer, 15 Dec)
+
+Grass used to be "never rest" for the path tracer: every blade's shape is built in vertex(), so each tile needed a
+capture of its own, and the meadow held about 970 MB of the 1 GB capture budget. Past the animated radius the blades
+now stand still and trace as instances of a few shared blades (one BLAS each, instanced per blade), the way shipped
+titles trace far foliage (shared BLAS plus instances, Indiana Jones and the Great Circle; rigid past a cutoff,
+NVIDIA HPG 2026).
+
+A blade at rest is fixed by its record: height h (custom x times season_height), width w, the lean, the arch draw,
+and the bitten share of a grazed blade. Its shape is linear in h and w, so a canonical blade at height and width 1
+maps onto any blade by one affine transform in the blade's frame: x = width along its face (square to the lean for
+an arched or face-up blade, else the blade's own x), y = h up, z = h along the lean's way, then the lifts (rut depth,
+hay windrow, terracette step). Only the lean's angle, the arch and the bite change the shape, and those are binned:
+- the lean, 16 bins over 0 to 1.45 rad (off by at most 0.05 rad);
+- the bitten share, on the taper's square in thirds (an unbitten blade exact);
+- with blade_arch, the plain Bezier (a lying cut blade) plus 9 steps of the arch's share.
+That gives 64 variants for a plain sward and 640 for an arched one, each a few dozen triangles.
+
+Interface (render mode `rt_vertex_rest_variants` on the meadow material, the path tracer's side in the meadow work):
+- `IN_RT_REST` (bool, false everywhere but the path tracer's rest passes). With INSTANCE_CUSTOM.x < 0, vertex() draws
+  the canonical variant that `GrassField3D.get_rest_variant_custom()` names (captured once, at identity). On a real
+  record, vertex() draws that blade's own rest pose: every effect the world's maps hold (snow press, ruts, dormancy,
+  storm lodging, deer beds, flood combing, fire, hay, snowmelt mats, grazing, fairy rings, terracettes, climate, burn
+  regrowth), without wind or trampling. Flattening is in the rest pose by construction, with no map list for the
+  engine to keep in step.
+- View facing stays (15 Dec): without it the far sward lost its cover. Blades seen edge-on are lines, the darker
+  ground shows, and the far hillside came out 8 to 17% darker in raster and 6 to 27% in the path tracer (PR 536
+  check, lavapipe). At rest the widening is taken from the blade's base, so it is one shear along the record's x
+  axis. The records depend on the main camera, so the record pass refreshes them as it moves; far away the angle
+  changes slowly.
+- vertex() writes `RT_REST_VARIANT` (int, negative: no record, the blade is gone) and `RT_REST_TRANSFORM` (mat4, the
+  record's own frame), so the traced copy is tile transform x record x RT_REST_TRANSFORM over that variant's BLAS. In
+  other passes both are throwaway locals.
+- Check: grass bench `GRASS_REST=ab --wind=0,0 --out=X.png` saves X_rest.png (rest pose) and X_restvar.png (each
+  blade as its variant through its transform); the pair shows the binning's error.

@@ -1,0 +1,88 @@
+diff --git a/blast/include/shared/NvFoundation/NvPreprocessor.h b/blast/include/shared/NvFoundation/NvPreprocessor.h
+index 45b7447..9736950 100644
+--- a/blast/include/shared/NvFoundation/NvPreprocessor.h
++++ b/blast/include/shared/NvFoundation/NvPreprocessor.h
+@@ -270,7 +270,7 @@ Assert macro
+ DLL export macros
+ */
+ #ifndef NV_C_EXPORT
+-#if NV_WINDOWS_FAMILY || NV_LINUX
++#if NV_WINDOWS_FAMILY || NV_LINUX_FAMILY || NV_APPLE_FAMILY
+ #define NV_C_EXPORT extern "C"
+ #else
+ #define NV_C_EXPORT
+diff --git a/blast/source/shared/NsFoundation/include/NsArray.h b/blast/source/shared/NsFoundation/include/NsArray.h
+index 39a8b61..0f566e7 100644
+--- a/blast/source/shared/NsFoundation/include/NsArray.h
++++ b/blast/source/shared/NsFoundation/include/NsArray.h
+@@ -32,11 +32,16 @@
+ #include "NsBasicTemplates.h"
+ #include "NvIntrinsics.h"
+ 
+-#if NV_LINUX || NV_ANDROID || (NV_IOS && !NV_A64) || NV_OSX || NV_PS3 || NV_PSP2 || NV_WIIU
++#if defined(__has_include)
++#if __has_include(<tr1/type_traits>)
++#define NS_ARRAY_HAS_TR1 1 // libstdc++ only; libc++ (Android NDK, Apple) has no tr1
++#endif
++#endif
++#if (NV_LINUX || NV_ANDROID || (NV_IOS && !NV_A64) || NV_OSX || NV_PS3 || NV_PSP2 || NV_WIIU) && defined(NS_ARRAY_HAS_TR1)
+ #include <tr1/type_traits>
+-#elif NV_WINRT || NV_XBOXONE || (NV_IOS && NV_A64) || NV_WIN64 || NV_X360 || NV_WIN32 || NV_PS4
++#elif NV_LINUX || NV_ANDROID || NV_IOS || NV_OSX || NV_WINRT || NV_XBOXONE || NV_WIN64 || NV_X360 || NV_WIN32 || NV_PS4
+ #include <type_traits>
+-#if NV_IOS && NV_A64
++#if NV_LINUX || NV_ANDROID || NV_IOS || NV_OSX
+ namespace std { namespace tr1 { using std::is_pod; } }
+ #endif
+ #else
+diff --git a/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp b/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp
+--- a/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp
++++ b/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp
+@@ -6,7 +6,7 @@
+ #include <float.h>
+ #include "FloatMath.h"
+ #include <vector>
+-#include <malloc.h>
++#include <stdlib.h> // malloc/free; <malloc.h> is glibc/MSVC only (no Apple)
+ 
+ #define REAL float
+ 
+diff --git a/blast/source/shared/NsFoundation/include/NsAoS.h b/blast/source/shared/NsFoundation/include/NsAoS.h
+index 5a50759..4496563 100644
+--- a/blast/source/shared/NsFoundation/include/NsAoS.h
++++ b/blast/source/shared/NsFoundation/include/NsAoS.h
+@@ -33,7 +33,7 @@
+     #include "platform/windows/NsWindowsAoS.h"
+ #elif NV_X360
+     #include "xbox360/NsXbox360AoS.h"
+-#elif (NV_LINUX || NV_ANDROID || NV_APPLE || NV_PS4 || (NV_WINRT && NV_NEON))
++#elif (NV_LINUX || NV_ANDROID || NV_APPLE_FAMILY || NV_PS4 || (NV_WINRT && NV_NEON))
+     #include "platform/unix/NsUnixAoS.h"
+ #elif NV_PS3
+     #include "ps3/NsPS3AoS.h"
+diff --git a/blast/source/shared/NsFoundation/include/NsInlineAoS.h b/blast/source/shared/NsFoundation/include/NsInlineAoS.h
+index 4c5450f..bb7d224 100644
+--- a/blast/source/shared/NsFoundation/include/NsInlineAoS.h
++++ b/blast/source/shared/NsFoundation/include/NsInlineAoS.h
+@@ -34,7 +34,7 @@
+     #include "platform/windows/NsWindowsInlineAoS.h"
+ #elif NV_X360
+     #include "xbox360/NsXbox360InlineAoS.h"
+-#elif (NV_LINUX || NV_ANDROID || NV_APPLE || NV_PS4 || (NV_WINRT && NV_NEON))
++#elif (NV_LINUX || NV_ANDROID || NV_APPLE_FAMILY || NV_PS4 || (NV_WINRT && NV_NEON))
+     #include "platform/unix/NsUnixTrigConstants.h"
+     #include "platform/unix/NsUnixInlineAoS.h"
+ #elif NV_PS3
+diff --git a/blast/source/shared/NsFoundation/include/NsVecMath.h b/blast/source/shared/NsFoundation/include/NsVecMath.h
+index 6cab484..ffebe73 100644
+--- a/blast/source/shared/NsFoundation/include/NsVecMath.h
++++ b/blast/source/shared/NsFoundation/include/NsVecMath.h
+@@ -63,7 +63,7 @@
+ #define VECMATHAOS_ASSERT(x) {}
+ #endif
+ 
+-#if COMPILE_VECTOR_INTRINSICS && (NV_X86 || NV_X64) && (NV_LINUX || NV_ANDROID || NV_APPLE || NV_PS4 || (NV_WINRT && NV_NEON))
++#if COMPILE_VECTOR_INTRINSICS && (NV_X86 || NV_X64) && (NV_LINUX || NV_ANDROID || NV_APPLE_FAMILY || NV_PS4 || (NV_WINRT && NV_NEON))
+ // only SSE2 compatible platforms should reach this
+ #include <xmmintrin.h>
+ #endif

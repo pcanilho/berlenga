@@ -40,6 +40,7 @@ class FogVolume : public VisualInstance3D {
 	Vector3 size = Vector3(2, 2, 2);
 	Ref<Material> material;
 	RSE::FogVolumeShape shape = RSE::FOG_VOLUME_SHAPE_BOX;
+	float pixel_distance = 0.0f;
 
 	RID volume;
 
@@ -58,6 +59,9 @@ public:
 
 	void set_shape(RSE::FogVolumeShape p_type);
 	RSE::FogVolumeShape get_shape() const;
+
+	void set_pixel_distance(float p_distance);
+	float get_pixel_distance() const;
 
 	void set_material(const Ref<Material> &p_material);
 	Ref<Material> get_material() const;

@@ -46,12 +46,22 @@ extends Node3D
 #                     the head, "plain" for Godot's standard lighting instead of hair_shading, "far" for the
 #                     camera 8 m away, "nolod" to draw every strand at any distance, "novolume" for
 #                     strands that pass through each other (volume_enabled off), "taa" for temporal
-#                     antialiasing, "mvview" to see the motion vectors; "box" for broad
+#                     antialiasing, "mvview" to see the motion vectors, "nodeep" for the shadow map
+#                     alone (deep_shadows off), "lamp" for night under an omni light beside the head
+#                     ("spotlamp" a spot light; "nolocal" without the lamp's own deep shadow map),
+#                     "nosimplify" to draw every groomed point (simplify_tolerance 0), "nocollide" without
+#                     strand-strand collision between guides; "wet" for soaked hair; "snow" for snow lying on it; "cards" for hair cards; "cloth" for a capelet the hair rests on ("nocloth": it does not); "farN" for N metres away; "box" for broad
 #                     rounded shoulders (spheres only on the skull), "body" to make the shoulders (with
 #                     or without "box") the collision body, held still and seen from the side,
 #                     "skinned" to skin them to a tilted bone (the head stays still), "hidebox" to see the drape;
 #                     --hair=compare: held still, beside the same groom on a HairMesh with BaseMaterial3D
 #                     Hair; --hair=compare_shader: that HairMesh through a shader's HAIR outputs instead
+#                     mirrors: chrome spheres of three radii, a cylinder, a concave dish and a flat plate over
+#                     a checker floor (curved mirror motion vectors, rendering/pathtracing/curved_mirror_motion)
+#   --orbit=DEG       the camera turns DEG degrees a frame around the scene's centre (moving reflections)
+#   --realtime[=S]    1 spp, DLSS upscaling from S of the output (default 0.5) so Ray Reconstruction runs
+#   --ab-setting=NAME  a boolean project setting flipped halfway through --frames, the orbit starting over:
+#                     the clip's two halves are the A/B of the same camera path (record with --write-movie)
 #   --debug=N         path tracing debug view (Environment.pathtracing_debug_mode), e.g. 4 normal map
 #   --raster          raster only, for comparison
 #   --aa=MODE         raster anti-aliasing: taa, msaa (4x), both or none (default)
@@ -74,6 +84,12 @@ var water := "clear"
 var hair := ""
 var ripples := false
 var debug_mode := 0
+var orbit := 0.0
+var realtime := 0.0
+var ab_setting := ""
+var cam_start := Vector3.ZERO
+var cam_target := Vector3.ZERO
+var bench_cam: Camera3D = null
 var n := 0
 var sim_head: Node3D = null
 
@@ -93,6 +109,10 @@ func _ready() -> void:
 		elif a.begins_with("--hair="): hair = a.substr(7)
 		elif a == "--ripples": ripples = true
 		elif a.begins_with("--debug="): debug_mode = int(a.substr(8))
+		elif a.begins_with("--orbit="): orbit = float(a.substr(8))
+		elif a == "--realtime": realtime = 0.5
+		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
+		elif a.begins_with("--ab-setting="): ab_setting = a.substr(13)
 		elif a.begins_with("--aa="):
 			# Raster anti-aliasing: taa, msaa (4x), both, or none (the default).
 			var aa := a.substr(5)
@@ -110,6 +130,10 @@ func _ready() -> void:
 	env.sky = sky
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not raster
+	if realtime > 0.0:
+		spp = 1
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = realtime
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = bounces
 	env.pathtracing_debug_mode = debug_mode
@@ -203,13 +227,120 @@ func _ready() -> void:
 				# From the side, the hair against the shoulders' top and back.
 				cam.look_at_from_position(Vector3(1.5, 0.3, 0.2), Vector3(0, 0.12, -0.05))
 			elif hair.contains("far"):
-				# 8 m away: the distance LOD draws about half the strands.
-				cam.look_at_from_position(Vector3(3.0, 2.0, 7.2), Vector3(0, 0.2, 0))
+				# 8 m away: the distance LOD draws about half the strands. "farN": N metres away.
+				var far_m := 8.0
+				var far_re := RegEx.create_from_string("far(\\d+)")
+				var far_hit := far_re.search(hair)
+				if far_hit:
+					far_m = far_hit.get_string(1).to_float()
+				var far_dir := Vector3(3.0, 1.8, 7.2).normalized()
+				cam.look_at_from_position(Vector3(0, 0.2, 0) + far_dir * far_m, Vector3(0, 0.2, 0))
 			else:
 				cam.look_at_from_position(Vector3(0.55, 0.45, 1.45), Vector3(0, 0.2, 0))
 			_strands_sim()
+		"mirrors":
+			sun.rotation_degrees = Vector3(-40, -140, 0)
+			ground_mat.albedo_texture = _checker_texture()
+			ground_mat.uv1_scale = Vector3(20, 20, 1)
+			cam.look_at_from_position(Vector3(0, 2.6, 6.0), Vector3(0, 0.5, 0))
+			_mirrors()
 		_:
 			push_error("Unknown scene: " + scene)
+	bench_cam = cam
+	cam_start = cam.position
+	cam_target = Vector3(0, 0.5, 0) if scene == "mirrors" else Vector3(0, 0.6, 0)
+
+
+func _checker_texture() -> ImageTexture:
+	var img := Image.create(64, 64, true, Image.FORMAT_RGB8)
+	for y in 64:
+		for x in 64:
+			var c := 0.8 if ((x >> 3) + (y >> 3)) % 2 == 0 else 0.08
+			img.set_pixel(x, y, Color(c, c, c))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+# Polished metal of several curvatures (the thin mirror equation's magnification): spheres of 0.15, 0.3 and 0.6 m,
+# a cylinder (curved one way), a concave dish (magnifies, flips past its focus) and a flat plate (planar control).
+func _mirrors() -> void:
+	var chrome := StandardMaterial3D.new()
+	chrome.albedo_color = Color(0.95, 0.95, 0.95)
+	chrome.metallic = 1.0
+	chrome.roughness = 0.02
+	for i in 3:
+		var r: float = [0.15, 0.3, 0.6][i]
+		var mi := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = r
+		sm.height = r * 2.0
+		sm.radial_segments = 128
+		sm.rings = 64
+		mi.mesh = sm
+		mi.material_override = chrome
+		mi.position = Vector3(-2.4 + i * 1.6, r, -0.6)
+		add_child(mi)
+	var cyl := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.25
+	cm.bottom_radius = 0.25
+	cm.height = 1.5
+	cm.radial_segments = 128
+	cyl.mesh = cm
+	cyl.material_override = chrome
+	cyl.position = Vector3(2.6, 0.75, -0.6)
+	add_child(cyl)
+	# A concave dish: a spherical cap of 1.5 m radius, 0.8 m across the rim, normals toward its centre of curvature.
+	var dish := MeshInstance3D.new()
+	dish.mesh = _dish_mesh(1.5, 0.8)
+	dish.material_override = chrome
+	dish.position = Vector3(-1.2, 0.35, 1.4)
+	dish.rotation_degrees = Vector3(35, 0, 0)
+	add_child(dish)
+	var plate := MeshInstance3D.new()
+	var pm := BoxMesh.new()
+	pm.size = Vector3(1.6, 1.2, 0.04)
+	plate.mesh = pm
+	plate.material_override = chrome
+	plate.position = Vector3(1.2, 0.6, 1.2)
+	plate.rotation_degrees = Vector3(0, -30, 0)
+	add_child(plate)
+
+
+# Spherical cap opening up (+Y) with centre of curvature at (0, p_radius, 0), p_aperture across the rim.
+func _dish_mesh(p_radius: float, p_aperture: float) -> ArrayMesh:
+	var rings := 24
+	var segs := 96
+	var theta_max := asin(p_aperture * 0.5 / p_radius)
+	var centre := Vector3(0, p_radius, 0)
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	for r in rings + 1:
+		var th := theta_max * r / rings
+		for sgi in segs + 1:
+			var ph := TAU * sgi / segs
+			var pnt := Vector3(p_radius * sin(th) * cos(ph), p_radius * (1.0 - cos(th)), p_radius * sin(th) * sin(ph))
+			verts.append(pnt)
+			normals.append((centre - pnt).normalized())
+	var idx := PackedInt32Array()
+	for r in rings:
+		for sgi in segs:
+			var a := r * (segs + 1) + sgi
+			var b := a + segs + 1
+			for tri in [[a, b, a + 1], [a + 1, b, b + 1]]:
+				# Godot's front faces wind clockwise seen from the normal's side.
+				var n: Vector3 = normals[tri[0]]
+				if (verts[tri[1]] - verts[tri[0]]).cross(verts[tri[2]] - verts[tri[0]]).dot(n) > 0.0:
+					tri = [tri[0], tri[2], tri[1]]
+				idx.append_array(tri)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = normals
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
 
 
 func _sphere(p_pos: Vector3, p_mat: Material) -> void:
@@ -688,6 +819,18 @@ func _strands_sim() -> void:
 	h.hair_shading = not hair.contains("plain")
 	h.lod_enabled = not hair.contains("nolod")
 	h.volume_enabled = not hair.contains("novolume")
+	h.deep_shadows = not hair.contains("nodeep")
+	# "nohairshadow": the strands cast no shadow (cast_hair_shadows off).
+	h.cast_hair_shadows = not hair.contains("nohairshadow")
+	# "grey": one strand in six grey; "bleach": lengths lightened by the sun toward the tips.
+	if hair.contains("grey"):
+		h.grey_ratio = 0.17
+	if hair.contains("bleach"):
+		h.sun_bleaching = 0.8
+	h.strand_collision = not hair.contains("nocollide")
+	if hair.contains("nosimplify"):
+		# Every groomed point drawn (simplify_tolerance 0).
+		h.simplify_tolerance = 0.0
 	if hair.contains("taa"):
 		# Temporal antialiasing, which follows the strands by their motion vectors.
 		get_viewport().use_taa = true
@@ -699,8 +842,44 @@ func _strands_sim() -> void:
 		for c in get_children():
 			if c is DirectionalLight3D:
 				c.rotation_degrees = Vector3(-15, 160, 0)
+	if hair.contains("lamp"):
+		# Night under a lamp: the sun off, the sky dimmed, and an omni light up and to the side
+		# of the head ("spotlamp": a spot light aimed at it), which gets its own deep opacity map
+		# ("nolocal": it does not, the shadow maps alone as before).
+		for c in get_children():
+			if c is DirectionalLight3D:
+				c.visible = false
+			if c is WorldEnvironment:
+				c.environment.background_energy_multiplier = 0.05
+		var lamp: Light3D
+		if hair.contains("spotlamp"):
+			var spot := SpotLight3D.new()
+			spot.spot_range = 4.0
+			spot.spot_angle = 25.0
+			lamp = spot
+		else:
+			var omni := OmniLight3D.new()
+			omni.omni_range = 4.0
+			lamp = omni
+		lamp.light_energy = 2.0
+		lamp.shadow_enabled = true
+		add_child(lamp)
+		lamp.look_at_from_position(Vector3(-0.55, 0.85, 0.3), Vector3(0, 0.3, 0))
+		if hair.contains("nolocal"):
+			h.deep_shadow_local_lights = 0
 	if hair.contains("all"):
 		h.guide_ratio = 1.0
+	if hair.contains("cards"):
+		# Far hair as thick strands: each clump hands over once it is 2 pixels across or less.
+		h.cards_enabled = true
+	if hair.contains("wet"):
+		# Soaked hair (wetness 1, held there): darker, glossier, heavier and clumped.
+		h.weather_wetting = false
+		h.wetness = 1.0
+	if hair.contains("snow"):
+		# Snow lying on the hair (snow 1, held there): on the top layer only.
+		h.weather_wetting = false
+		h.snow = 1.0
 	h.wind = Vector3(1.5, 0, 0)
 	if hair.contains("wind"):
 		# Head held still in a moderate breeze (6 m/s, Beaufort 4) with gusts.
@@ -747,6 +926,32 @@ func _strands_sim() -> void:
 			h.collision_body = h.get_path_to(body)
 		if hair.contains("hidebox"):
 			body.visible = false
+	if hair.contains("cloth"):
+		# A capelet over the shoulders, standing 4 cm off them (PhysXSkinnedCloth3D, its hem free
+		# to move 3 cm): the hair rests on it ("nocloth": the hair ignores it and sinks through).
+		var cape := MeshInstance3D.new()
+		cape.mesh = _capelet()
+		var cloth_mat := StandardMaterial3D.new()
+		cloth_mat.albedo_color = Color(0.32, 0.36, 0.42)
+		cloth_mat.roughness = 0.95
+		cloth_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		cape.material_override = cloth_mat
+		var cskel := Skeleton3D.new()
+		cskel.add_bone("spine")
+		sim_head.add_child(cskel)
+		var csk := Skin.new()
+		csk.add_named_bind("spine", Transform3D())
+		cape.skin = csk
+		sim_head.add_child(cape)
+		cape.skeleton = cape.get_path_to(cskel)
+		var cloth := PhysXSkinnedCloth3D.new()
+		cloth.collide_with_body = false
+		cloth.max_distances = _capelet_distances(cape.mesh)
+		sim_head.add_child(cloth)
+		cloth.mesh_instance_path = cloth.get_path_to(cape)
+		cloth.set_body_capsules([{"a": Vector3(0, 0.03, 0), "b": Vector3(0, 0.03, 0), "radius": 0.17}])
+		if not hair.contains("nocloth"):
+			h.collision_cloth = h.get_path_to(cloth)
 	if hair.begins_with("compare"):
 		# The same groom drawn still by HairMesh with BaseMaterial3D Hair, beside it.
 		h.simulating = false
@@ -779,6 +984,56 @@ func _strands_sim() -> void:
 		add_child(hi2)
 
 
+# A capelet: a shell 0.19 m around the shoulders' sphere (centre 0.27 m below the head), from a
+# neck hole 35 degrees off the top to a hem 80 degrees off it, skinned wholly to bone 0.
+func _capelet() -> ArrayMesh:
+	var rings := 14
+	var segs := 48
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var bones := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	var idx := PackedInt32Array()
+	for r in rings + 1:
+		var th := deg_to_rad(lerpf(35.0, 80.0, float(r) / rings))
+		for sg in segs:
+			var ph := TAU * sg / segs
+			var d := Vector3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph))
+			verts.append(Vector3(0, -0.27, 0) + d * 0.19)
+			normals.append(d)
+			bones.append_array([0, 0, 0, 0])
+			weights.append_array([1.0, 0.0, 0.0, 0.0])
+	for r in rings:
+		for sg in segs:
+			var a := r * segs + sg
+			var b := r * segs + (sg + 1) % segs
+			idx.append_array([a, b, a + segs, b, b + segs, a + segs])
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = normals
+	arr[Mesh.ARRAY_BONES] = bones
+	arr[Mesh.ARRAY_WEIGHTS] = weights
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+
+# The capelet held at its neck, its hem free to move 3 cm.
+func _capelet_distances(p_mesh: ArrayMesh) -> PackedFloat32Array:
+	var verts: PackedVector3Array = p_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var top := -1e9
+	var low := 1e9
+	for v in verts:
+		top = maxf(top, v.y)
+		low = minf(low, v.y)
+	var out := PackedFloat32Array()
+	for v in verts:
+		out.append(0.03 * clampf((top - v.y) / maxf(top - low, 1e-4), 0.0, 1.0))
+	return out
+
+
 # The box's surface skinned wholly to bone 0, in the bone's bind space at rest.
 func _skinned_box(p_box: PrimitiveMesh) -> ArrayMesh:
 	var a := p_box.get_mesh_arrays()
@@ -799,7 +1054,15 @@ func _skinned_box(p_box: PrimitiveMesh) -> ArrayMesh:
 
 func _process(_delta: float) -> void:
 	n += 1
-	if sim_head and not hair.contains("wind") and not hair.contains("box") and not hair.contains("body"):
+	var half := frames / 2 if ab_setting != "" else frames
+	if ab_setting != "" and n == half + 1:
+		ProjectSettings.set_setting(ab_setting, not bool(ProjectSettings.get_setting(ab_setting)))
+		print("MATERIALS_AB %s=%s from frame %d" % [ab_setting, ProjectSettings.get_setting(ab_setting), n])
+	if orbit != 0.0 and bench_cam:
+		var step := (n - 1) % half if half > 0 else n - 1
+		var p := cam_start - cam_target
+		bench_cam.look_at_from_position(cam_target + p.rotated(Vector3.UP, deg_to_rad(orbit * step)), cam_target)
+	if sim_head and not hair.contains("wind") and not hair.contains("box") and not hair.contains("body") and not hair.contains("cloth"):
 		var t := n / 30.0
 		# Shake for three full periods (ends back at x = 0), then turn.
 		if t < 2.5:

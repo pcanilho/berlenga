@@ -9,6 +9,12 @@
 //   SAMPLER_* (12 material samplers), rt_params, rt_depth_image, rt_prefiltered_dfg() (rt_dfg),
 //   DLSS-RR images (ifdef DLSS_RR_ENABLED)
 
+// Bounces the path made before this hit. In a bounce hit group (RT_BOUNCE_HIT_GROUP) a closest hit is always past
+// the camera's (see rt_ray_is_primary()), so it is at least 1 there and every first-hit branch compiles out.
+uint rt_hit_bounces(uint packed) {
+	return RT_BOUNCE_HIT_GROUP ? max(get_total_bounces(packed), 1u) : get_total_bounces(packed);
+}
+
 // ============================================================================
 // HIT DATA
 // ============================================================================
@@ -28,9 +34,13 @@ struct HitData {
 // A vertex's object-space position (as gl_ObjectToWorldEXT takes it): compressed surfaces
 // store unorm16 fractions of their AABB (the BLAS geometry transform decodes them), others floats.
 vec3 fetch_object_position(in GeometryData geom, uint idx) {
+	if ((geom.position_stride & RT_POSITIONS_QUANTIZED) != 0u) {
+		return rt_quantized_position(geom.vertex_address, geom.position_stride, idx); // A quantized page (rt_resolve_streamed).
+	}
 	Uint32Buffer vb = Uint32Buffer(geom.vertex_address);
 	uint stride_words = max(geom.position_stride >> 2, 1u);
-	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
+	// Compressed positions are unorm16 x4 (stride 8); a streamed page's hit reads its float3 stream (stride 12, rt_resolve_streamed).
+	if ((geom.flags & FLAG_COMPRESSED) != 0u && geom.position_stride == 8u) {
 		uint w0 = vb.v[idx * stride_words];
 		uint w1 = vb.v[idx * stride_words + 1u];
 		vec3 f = vec3(float(w0 & 0xFFFFu), float(w0 >> 16), float(w1 & 0xFFFFu)) / 65535.0;
@@ -51,6 +61,7 @@ vec3 fetch_object_position(in GeometryData geom, uint idx) {
 void rt_texture_cone(in GeometryData geom, vec3 world_normal) {
 	rt_cone_uv_lod = RT_TEXTURE_LOD_BASE;
 	rt_cone_footprint_log2 = RT_TEXTURE_LOD_BASE;
+	rt_cone_width = 0.0;
 	rt_cone_uv_grad = false;
 	float width = payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * gl_HitTEXT;
 	if ((payload.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | PEEL_RAY_FLAG)) == CAUSTIC_PHOTON_FLAG) {
@@ -63,6 +74,7 @@ void rt_texture_cone(in GeometryData geom, vec3 world_normal) {
 	vec3 dir = gl_WorldRayDirectionEXT;
 	float cos_n = max(abs(dot(world_normal, dir)), 0.05);
 	rt_cone_footprint_log2 = log2(width / cos_n);
+	rt_cone_width = width;
 
 	if (geom.uv_byte_offset == OFFSET_NONE || geom.attribute_address == 0ul || geom.vertex_address == 0ul) {
 		return;
@@ -114,12 +126,177 @@ void rt_texture_cone(in GeometryData geom, vec3 world_normal) {
 	rt_cone_uv_grad = !any(isnan(grads)) && !any(isinf(grads));
 }
 
+#ifdef RT_TEXTURE_STREAMING
+// Texture streaming feedback (docs/ideas/quality-and-budgets.md). Raster fragments write the squared UV
+// derivative each streamed material is sampled at into the streamer's feedback buffer; a path tracer also
+// samples in reflections, refractions and bounces, often off screen. Each closest hit writes its ray cone's
+// footprint the same way (atomicMax of the bit-inverted float, so the sharpest request wins), so the streamer
+// keeps every mip a path reads and path tracing never shows less detail than the rays sample.
+layout(set = 0, binding = 53, std430) buffer restrict RTStreamingFeedback {
+	uint data[];
+}
+rt_streaming_feedback;
+layout(set = 0, binding = 54, std430) restrict readonly buffer RTStreamingIndex {
+	uint data[]; // Per material table entry: its index into rt_streaming_feedback, or 0xFFFFFFFF.
+}
+rt_streaming_index;
+
+// After rt_texture_cone(): the footprint in the material's UV1, as the derivatives raster sees.
+void rt_streaming_report(uint p_geometry_idx) {
+	if (rt_cone_width <= 0.0) {
+		return;
+	}
+	const uint table_index = geometries[p_geometry_idx].material_index & RT_MATERIAL_INDEX_MASK;
+	if (table_index >= uint(rt_streaming_index.data.length())) {
+		return;
+	}
+	const uint feedback_index = rt_streaming_index.data[table_index];
+	if (feedback_index >= uint(rt_streaming_feedback.data.length())) {
+		return;
+	}
+	const MaterialData mat = materials[table_index];
+	vec2 dx;
+	vec2 dy;
+	if ((mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
+		// Triplanar UVs are scaled world positions: the footprint across the ray (the sharper axis).
+		dx = vec2(rt_cone_width * mat.uv1_scale.x, 0.0);
+		dy = vec2(0.0, rt_cone_width * mat.uv1_scale.y);
+	} else if (rt_cone_uv_grad) {
+		dx = rt_cone_uv_dx * mat.uv1_scale.xy;
+		dy = rt_cone_uv_dy * mat.uv1_scale.xy;
+	} else if (rt_cone_uv_lod > RT_TEXTURE_LOD_BASE) {
+		const float s = exp2(rt_cone_uv_lod);
+		dx = vec2(s * mat.uv1_scale.x, 0.0);
+		dy = vec2(0.0, s * mat.uv1_scale.y);
+	} else {
+		return;
+	}
+	// The same level the raster fragments compute: the minor axis, limited by 16x anisotropy.
+	const float px_sq = dot(dx, dx);
+	const float py_sq = dot(dy, dy);
+	const float lod_sq = max(min(px_sq, py_sq), max(px_sq, py_sq) / 256.0);
+	if (isnan(lod_sq) || isinf(lod_sq)) {
+		return;
+	}
+	atomicMax(rt_streaming_feedback.data[feedback_index], ~floatBitsToUint(lod_sq));
+}
+#endif
+
+#ifdef RT_GEOMETRY_HIT_STREAMING
+// Hit-based geometry streaming (NVIDIA vk_lod_clusters "Hit-based Streaming", 2026; docs/ideas/geometry-streaming-pool.md
+// "Step 5a"). A hit on a streamed cluster LOD hierarchy (FLAG_STREAMED_HIERARCHY) reports its page group and the ray
+// cone's width there, in object space: the streamer keeps the groups rays hit, and copies only bounces reach load the
+// detail those rays resolve (RTClusters::_flush_hits(), GeometryStreaming::hit_group()). Layout: RTClusters::HitHeader.
+layout(set = 0, binding = 61, std430) buffer restrict RTGeometryHits {
+	uint data[];
+}
+rt_geometry_hits;
+
+#ifndef RT_GEOMETRY_HIT_DEPTH
+#define RT_GEOMETRY_HIT_DEPTH 2u // Primary hits and two bounces; deeper cones are too wide to ask for detail.
+#endif
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTGeometryHitTable {
+	uint v[]; // The clusters' first triangles, ascending, then their page groups.
+};
+
+uint rt_geometry_hit_hash(uint p_lo, uint p_hi) {
+	return ((p_lo >> 4u) * 0x9E3779B1u) ^ (p_hi * 0x85EBCA77u); // RTClusters' _rt_hit_hash().
+}
+
+void rt_geometry_hit_report(in GeometryData geom, uint p_primitive, float p_world_width) {
+	const uint header = 16u;
+	if (uint(rt_geometry_hits.data.length()) < header) {
+		return;
+	}
+	const uint mask = rt_geometry_hits.data[3];
+	if (mask == 0xFFFFFFFFu) {
+		return;
+	}
+	// The hierarchy's entry, by the index buffer the hit reads.
+	const uint key_lo = uint(geom.index_address);
+	const uint key_hi = uint(geom.index_address >> 32ul);
+	const uint hash_offset = rt_geometry_hits.data[7];
+	uint slot = rt_geometry_hit_hash(key_lo, key_hi) & mask;
+	uint e = 0xFFFFFFFFu;
+	for (uint probe = 0u; probe <= mask; probe++) {
+		const uint at = hash_offset + slot * 8u;
+		const uint lo = rt_geometry_hits.data[at];
+		const uint hi = rt_geometry_hits.data[at + 1u];
+		if (lo == key_lo && hi == key_hi) {
+			e = at;
+			break;
+		}
+		if (lo == 0u && hi == 0u) {
+			return;
+		}
+		slot = (slot + 1u) & mask;
+	}
+	if (e == 0xFFFFFFFFu) {
+		return;
+	}
+	const uint64_t table_address = uint64_t(rt_geometry_hits.data[e + 2u]) | (uint64_t(rt_geometry_hits.data[e + 3u]) << 32ul);
+	const uint count = rt_geometry_hits.data[e + 4u];
+	if (table_address == 0ul || count == 0u) {
+		return;
+	}
+	// The cluster holding the triangle: the last one starting at or before it.
+	RTGeometryHitTable table = RTGeometryHitTable(table_address);
+	uint lo = 0u;
+	uint hi = count;
+	while (lo < hi) {
+		const uint mid = (lo + hi) >> 1u;
+		if (table.v[mid] <= p_primitive) {
+			lo = mid + 1u;
+		} else {
+			hi = mid;
+		}
+	}
+	if (lo == 0u) {
+		return;
+	}
+	const uint word = rt_geometry_hits.data[e + 5u] + table.v[count + lo - 1u];
+	if (word >= rt_geometry_hits.data[8]) {
+		return;
+	}
+	// The width in the mesh's units (the cut compares it with the groups' errors there), as an inverted log2 so that
+	// atomicMax keeps the narrowest cone of the frame.
+	const mat4x3 o2w = gl_ObjectToWorldEXT;
+	const float scale = max(length(o2w[0]), max(length(o2w[1]), length(o2w[2])));
+	const float width = p_world_width / max(scale, 1e-20);
+	const uint q = uint(clamp((log2(max(width, 1e-30)) + 32.0) * 512.0, 0.0, 65535.0));
+	const uint frame16 = rt_geometry_hits.data[2] & 0xFFFFu;
+	const uint packed = (frame16 << 16u) | (65535u - q);
+	// One entry per group a frame: the first hit appends it, the others narrow its width.
+	const uint stamp_at = rt_geometry_hits.data[5] + word;
+	const uint slot_at = rt_geometry_hits.data[6] + word;
+	const uint entries = rt_geometry_hits.data[4];
+	const uint capacity = rt_geometry_hits.data[1];
+	uint entry = 0xFFFFFFFFu;
+	if (rt_geometry_hits.data[stamp_at] != frame16 + 1u && atomicExchange(rt_geometry_hits.data[stamp_at], frame16 + 1u) != frame16 + 1u) {
+		entry = atomicAdd(rt_geometry_hits.data[0], 1u);
+		if (entry >= capacity) {
+			return;
+		}
+		rt_geometry_hits.data[entries + entry * 2u] = word;
+		rt_geometry_hits.data[slot_at] = entry;
+	} else {
+		entry = rt_geometry_hits.data[slot_at];
+		if (entry >= capacity || rt_geometry_hits.data[entries + entry * 2u] != word) {
+			return; // Its first hit is still writing it.
+		}
+	}
+	atomicMax(rt_geometry_hits.data[entries + entry * 2u + 1u], packed);
+}
+#endif
+
 // Fetch vertex attributes and transform to world space.
 // Requires hitAttributeEXT HitAttribs and GeometryBuffer/MaterialBuffer bindings.
 HitData compute_hit_data() {
 	HitData h;
 	h.geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 
 	// Custom hit groups may reference vertex color in their fragment code, so
 	// pull all attributes; default HGs can skip color for perf.
@@ -164,6 +341,13 @@ HitData compute_hit_data() {
 
 		h.is_front_face = rt_triangle_front_facing(geom);
 		h.geometry_normal = rt_side_checked_normal(geom, h.geometry_normal, h.is_front_face);
+#ifdef RT_LSS
+		// A swept sphere: the round fibre's own normal, always met from outside.
+		if (rt_lss_hit && dot(rt_lss_offset, rt_lss_offset) > 0.0) {
+			h.geometry_normal = normalize(rt_lss_offset);
+			h.is_front_face = true;
+		}
+#endif
 	}
 
 	h.hit_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
@@ -173,6 +357,15 @@ HitData compute_hit_data() {
 #endif
 	{
 		rt_texture_cone(geom, h.geometry_normal);
+#ifdef RT_TEXTURE_STREAMING
+		rt_streaming_report(h.geometry_idx);
+#endif
+#ifdef RT_GEOMETRY_HIT_STREAMING
+		if ((geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
+				(payload.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
+			rt_geometry_hit_report(geom, uint(RT_HIT_PRIMITIVE_ID), rt_cone_width);
+		}
+#endif
 	}
 
 	return h;
@@ -193,13 +386,13 @@ vec3 apply_normal_map(HitData h, vec3 tangent_space_normal, float normal_map_dep
 // ============================================================================
 
 void rt_store_ndc_depth(vec3 hit_pos) {
-	imageStore(rt_depth_image, ivec2(gl_LaunchIDEXT.xy), vec4(rt_ndc_depth(hit_pos)));
+	imageStore(rt_depth_image, ivec2(RT_LAUNCH_ID.xy), vec4(rt_ndc_depth(hit_pos)));
 }
 
 // Write NDC depth for primary ray hits (bounce 0, sample 0 only).
 // Peel rays defer to the dominant-layer logic in shade_and_bounce.
 void write_primary_hit_depth(vec3 hit_pos) {
-	if (get_total_bounces(payload.packed_bounces_flags) == 0u && is_sample_zero(payload.packed_bounces_flags) &&
+	if (rt_hit_bounces(payload.packed_bounces_flags) == 0u && is_sample_zero(payload.packed_bounces_flags) &&
 			(payload.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
 		rt_store_ndc_depth(hit_pos);
 	}
@@ -265,6 +458,11 @@ vec3 rt_prev_world_pos(uint p_geometry_idx, vec3 p_prev_obj_pos, mat4 p_object_t
 vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	uint geom_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geom_idx];
+	// A still, undeformed instance was where it is now: exact, and no world-to-object round trip
+	// (lavapipe's gl_WorldToObjectEXT is centimetres off on some instances, breaking motion vectors).
+	if (motion_indices[geom_idx] < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
+		return hit_pos;
+	}
 	vec3 prev_obj_pos = (mat4(gl_WorldToObjectEXT) * vec4(hit_pos, 1.0)).xyz;
 
 #ifdef ENABLE_INTERSECTION_SHADERS
@@ -273,20 +471,20 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	}
 #endif
 #ifdef RT_HIT_ATTRIBS_DECLARED
-	prev_obj_pos = rt_prev_triangle_object_pos(geom, gl_PrimitiveID, attribs, prev_obj_pos);
+	prev_obj_pos = rt_prev_triangle_object_pos(geom, RT_HIT_PRIMITIVE_ID, attribs, prev_obj_pos);
 #endif
 
 	return rt_prev_world_pos(geom_idx, prev_obj_pos, mat4(gl_ObjectToWorldEXT));
 }
 
 void rt_store_velocity(vec3 hit_pos) {
-	imageStore(rt_velocity_image, ivec2(gl_LaunchIDEXT.xy), vec4(rt_motion_vector(hit_pos, rt_hit_prev_world_pos(hit_pos)), 0.0, 0.0));
+	imageStore(rt_velocity_image, ivec2(RT_LAUNCH_ID.xy), vec4(rt_motion_vector(hit_pos, rt_hit_prev_world_pos(hit_pos)), 0.0, 0.0));
 }
 
 // Write motion vectors for primary ray hits (bounce 0, sample 0 only).
 // Peel rays defer to the dominant-layer logic in shade_and_bounce.
 void write_primary_hit_velocity(vec3 hit_pos) {
-	if (get_total_bounces(payload.packed_bounces_flags) != 0u || !is_sample_zero(payload.packed_bounces_flags) ||
+	if (rt_hit_bounces(payload.packed_bounces_flags) != 0u || !is_sample_zero(payload.packed_bounces_flags) ||
 			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u) {
 		return;
 	}
@@ -297,32 +495,7 @@ void write_primary_hit_velocity(vec3 hit_pos) {
 // ENVIRONMENT FOG (per ray segment)
 // ============================================================================
 
-vec3 fog_get_directional_color(uint index) {
-	return lights_get(index).emission;
-}
-
-vec3 fog_get_directional_direction(uint index) {
-	vec3 world_dir = -normalize(rt_light_buffer[index].position);
-	mat3 view_rot = transpose(mat3(
-			scene_data_block.data.view_matrix[0].xyz,
-			scene_data_block.data.view_matrix[1].xyz,
-			scene_data_block.data.view_matrix[2].xyz));
-	return view_rot * world_dir;
-}
-
-#define FOG_HAS_RADIANCE
-
-vec3 fog_sample_radiance(vec3 vertex, float mip_level) {
-	vec3 cube_view = scene_data_block.data.radiance_inverse_xform * vertex;
-	vec2 border = vec2(scene_data_block.data.radiance_border_size,
-			1.0 - scene_data_block.data.radiance_border_size * 2.0);
-	vec2 cube_uv = vec3_to_oct_with_border(cube_view, border);
-	// mip_level is a normalized roughness (0..1); radiance_octmap_sample maps it
-	// onto the prefiltered roughness array layers.
-	return radiance_octmap_sample(cube_uv, mip_level);
-}
-
-#include "../fog_inc.glsl"
+#include "raytracing_env_fog_inc.glsl"
 #include "raytracing_volumetric_fog_inc.glsl"
 
 // Analytic and, on camera segments, froxel fog at a hit, as premultiplied
@@ -385,6 +558,7 @@ MaterialProperties material_properties_coated(vec3 p_albedo, float p_metallic, f
 	material.clearcoat = p_clearcoat;
 	material.clearcoatAlpha = clearcoatAlphaFromRoughness(p_clearcoat_roughness);
 	material.coatNormal = p_coat_normal;
+	material.specularNormal = vec3(0.0);
 	vec3 f0 = materialSpecularF0(material);
 	float dfg_y = rt_prefiltered_dfg(p_roughness, clamp(p_NdotV, 0.0001, 1.0)).y;
 	material.energyCompensation = 1.0 + f0 * (1.0 / dfg_y - 1.0);
@@ -398,6 +572,8 @@ MaterialProperties material_properties_coated(vec3 p_albedo, float p_metallic, f
 	material.hairPlaneNormal = p_coat_normal;
 	material.hairParams = vec4(0.3, 0.3, 2.0, 0.0);
 	material.hairCards = false;
+	material.anisotropy = 0.0;
+	material.anisoTangent = vec3(1.0, 0.0, 0.0);
 	return material;
 }
 
@@ -412,6 +588,7 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 	MaterialProperties material = material_properties_coated(m.albedo, m.metalness, m.roughness, m.specular, m.backlight,
 			rt_entry_material_flags(h.geometry_idx), dot(N, V), m.clearcoat, m.clearcoat_roughness,
 			dot(m.coat_normal, m.coat_normal) > 0.5 ? m.coat_normal : h.geometry_normal);
+	material.specularNormal = m.specular_normal;
 	material.emissive = m.emissive;
 	material.transmissivness = m.transmission;
 	material.subsurface = m.subsurface > 0.0 ? 1.0 : 0.0;
@@ -421,15 +598,17 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 	material.hairPlaneNormal = h.geometry_normal;
 	material.hairParams = m.hair_params;
 	material.hairCards = m.hair_cards;
+	material.anisotropy = m.aniso.w;
+	material.anisoTangent = m.aniso.xyz;
 	return material;
 }
 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return 0xFFu;
+		return ~rt_tiny_bit() & 0xFFu;
 	}
-	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
 }
 
 // ============================================================================
@@ -438,6 +617,51 @@ uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 
 #ifdef RT_DEBUG_ENABLED
 #define RT_VIS_DIRECTIONAL_SHADOW_BLOCKER 27
+
+// RT_VIS_TEXTURE_MIP (after NVIDIA's view of the same name, nvidia-pt-dlss-dev 964ff0ecba): the albedo texture's
+// mip at the hit, as sample_bindless_texture() reads it from the cone of material_uv_sample(). -1: none recorded
+// (no albedo texture, no mipmaps, or a custom shader's hit).
+float rt_debug_texture_mip = -1.0;
+
+// Max anisotropy the view assumes for anisotropic materials (the viewport's level is not passed to the shaders).
+#define RT_DEBUG_TEXTURE_MIP_MAX_ANISO 16.0
+
+// Level the bound samplers read texture p_tex_idx at through p_muv, after the mipmap bias; -1 without mipmaps.
+float rt_debug_texture_mip_level(uint p_tex_idx, MaterialUV p_muv, uint p_mat_flags) {
+	if (p_tex_idx == 0u) { // The default white texture: no albedo texture.
+		return -1.0;
+	}
+	int levels = textureQueryLevels(sampler2D(bindless_textures[nonuniformEXT(p_tex_idx)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT));
+	if (levels <= 1) {
+		return -1.0;
+	}
+	vec2 size = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(p_tex_idx)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
+	float lod;
+	if (p_muv.cone_grad && !p_muv.triplanar) {
+		// textureGrad: the major axis sets the level, divided by the anisotropy the sampler takes along it.
+		float major = max(length(p_muv.cone_dx * size), length(p_muv.cone_dy * size));
+		float minor = min(length(p_muv.cone_dx * size), length(p_muv.cone_dy * size));
+		float aniso = (p_mat_flags & RT_MAT_FLAG_ANISOTROPIC) != 0u ? min(major / max(minor, 1e-20), RT_DEBUG_TEXTURE_MIP_MAX_ANISO) : 1.0;
+		lod = log2(max(major / aniso, 1e-20));
+	} else {
+		// textureLod: the explicit level of sample_bindless_texture(), the base level without a cone.
+		lod = max(p_muv.cone_lod + 0.5 * log2(max(size.x * size.y, 1.0)), 0.0);
+	}
+	return clamp(lod + get_rt_param(RT_PARAM_TEXTURE_MIPMAP_BIAS), 0.0, float(levels - 1));
+}
+
+// Red (mip 0), orange, yellow, green, cyan, blue, purple, magenta (7+), blended between levels, over the albedo's
+// luminance. Gray: no mip recorded.
+vec3 debug_texture_mip_color(float p_mip, vec3 p_albedo) {
+	const vec3 palette[8] = vec3[](vec3(1.0, 0.0, 0.0), vec3(1.0, 0.5, 0.0), vec3(1.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0),
+			vec3(0.0, 1.0, 1.0), vec3(0.0, 0.25, 1.0), vec3(0.5, 0.0, 1.0), vec3(1.0, 0.0, 1.0));
+	float shade = mix(0.3, 1.0, clamp(luminance(p_albedo), 0.0, 1.0));
+	if (p_mip < 0.0) {
+		return vec3(0.5) * shade;
+	}
+	int level = min(int(p_mip), 7);
+	return mix(palette[level], palette[min(level + 1, 7)], p_mip - float(level)) * shade;
+}
 
 bool debug_is_camera_visible(uint p_geometry_idx, vec3 p_origin, vec3 p_direction, float p_t) {
 	rayQueryEXT rq;
@@ -485,7 +709,7 @@ vec3 debug_directional_shadow_blocker(vec3 p_geometry_normal, uint p_receiver_sh
 		if (transparent && (mat_flags & (RT_MAT_FLAG_NO_RAY_QUERY_ALPHA | RT_MAT_FLAG_INSTANCE_FADE)) == RT_MAT_FLAG_NO_RAY_QUERY_ALPHA) {
 			continue;
 		}
-		vec4 surface = ray_query_surface(geometry_idx, rayQueryGetIntersectionPrimitiveIndexEXT(rq, false), rayQueryGetIntersectionBarycentricsEXT(rq, false), 0.0);
+		vec4 surface = ray_query_surface(geometry_idx, RT_RQ_PRIMITIVE(rq, false), RT_RQ_BARYCENTRICS(rq, false), 0.0);
 		if (transparent) {
 			// Expected value of ray_query_shadow_transmittance's stochastic coverage.
 			transmittance *= (1.0 - surface.a) * mix(vec3(1.0), surface.rgb, surface.a);
@@ -542,8 +766,28 @@ void debug_dynamic_geometry_peel(inout PathState r_ps, vec3 p_color, float p_alp
 	float opacity = clamp(p_alpha, RT_DYNAMIC_GEOMETRY_MIN_OPACITY, RT_DYNAMIC_GEOMETRY_MAX_OPACITY);
 	r_ps.hit_t = gl_HitTEXT;
 	r_ps.radiance += r_ps.throughput * opacity * p_color;
-	r_ps.packed_bounces_flags = set_peel_alpha(r_ps.packed_bounces_flags, opacity) & ~PEEL_HAS_CONTINUATION_FLAG;
+	r_ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
 	path_pack(payload, r_ps);
+	payload_set_peel_alpha(payload, opacity);
+}
+
+// RT_VIS_MIRROR_GUIDES (after NVIDIA's Mirror Guides view): how Ray Reconstruction's guides treat a primary hit.
+#define RT_MIRROR_GUIDE_NONE 0u // Not a reflective metal: its own guides and motion.
+#define RT_MIRROR_GUIDE_REFLECTION 1u // Motion follows the (curvature-aware) reflection.
+#define RT_MIRROR_GUIDE_REPLACED 2u // Motion follows the reflection and primary surface replacement runs.
+uint dlss_rr_debug_mirror_guide(HitData h, MaterialResult m, out float r_power);
+uint rt_debug_mirror_guide = RT_MIRROR_GUIDE_NONE;
+float rt_debug_mirror_power = 0.0; // 2 * curvature * reflection distance (> 0 convex).
+
+// Gray: none; yellow: reflection motion, toward red on convex and blue on concave mirrors as 2kd grows to 1;
+// green: replaced. Over the albedo's luminance.
+vec3 debug_mirror_guide_color(uint p_guide, float p_power, vec3 p_albedo) {
+	const vec3 palette[3] = vec3[](vec3(0.5), vec3(1.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0));
+	vec3 color = palette[min(p_guide, 2u)];
+	if (p_guide == RT_MIRROR_GUIDE_REFLECTION) {
+		color = mix(color, p_power > 0.0 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.3, 1.0), clamp(abs(p_power), 0.0, 1.0));
+	}
+	return color * mix(0.3, 1.0, clamp(luminance(p_albedo), 0.0, 1.0));
 }
 
 // Debug inputs of a closest hit. p_tangent_space_normal is the unpacked normal map sample.
@@ -565,6 +809,9 @@ MaterialDebugInputs debug_material_inputs(HitData p_h, MaterialResult p_m, vec3 
 	inputs.NdotV = max(dot(p_m.normal, -gl_WorldRayDirectionEXT), 0.0001);
 	inputs.front_facing = p_h.is_front_face;
 	inputs.depth = gl_HitTEXT / (scene_data_block.data.z_far - scene_data_block.data.z_near);
+	if (int(get_rt_param(RT_PARAM_VIS_MODE)) == RT_VIS_MIRROR_GUIDES) {
+		rt_debug_mirror_guide = dlss_rr_debug_mirror_guide(p_h, p_m, rt_debug_mirror_power);
+	}
 	return inputs;
 }
 
@@ -575,7 +822,7 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 	if (material_debug_is_material_mode(vis_mode)) {
 		ps.radiance = material_debug_color(vis_mode, dbg);
 	} else if (vis_mode == 1) {
-		if (get_total_bounces(ps.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(ps.packed_bounces_flags) == 0u) {
 			ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
 			ps.hit_t = gl_HitTEXT;
 			ps.offset_normal = dbg.geometry_normal;
@@ -586,7 +833,7 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 			ps.radiance = dbg.geometry_normal * 0.5 + 0.5;
 		}
 	} else if (vis_mode == 13) {
-		if (get_total_bounces(ps.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(ps.packed_bounces_flags) == 0u) {
 			if (dbg.roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD) {
 				ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
 				ps.radiance = vec3(0.1, 0.1, 0.4);
@@ -611,6 +858,19 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 			}
 			ps.radiance = color;
 		}
+	} else if (vis_mode == RT_VIS_MIRROR_GUIDES) {
+		ps.radiance = debug_mirror_guide_color(rt_debug_mirror_guide, rt_debug_mirror_power, dbg.albedo);
+	} else if (vis_mode == RT_VIS_TEXTURE_MIP) {
+		// Metallic mirrors show what they reflect, whose cone carries on as in shading.
+		if (dbg.metallic >= 0.5 && dbg.roughness <= SINGULAR_ROUGHNESS_MAX && get_total_bounces(ps.packed_bounces_flags) < RT_GET_MAX_BOUNCES()) {
+			ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
+			ps.hit_t = gl_HitTEXT;
+			ps.offset_normal = dbg.geometry_normal;
+			ps.next_ray_dir = reflect(gl_WorldRayDirectionEXT, dbg.normal);
+			path_pack(payload, ps);
+			return;
+		}
+		ps.radiance = debug_texture_mip_color(rt_debug_texture_mip, dbg.albedo);
 	} else if (vis_mode == RT_VIS_DIRECTIONAL_SHADOW_BLOCKER) {
 		ps.radiance = debug_directional_shadow_blocker(dbg.geometry_normal, rt_receiver_shadow_mask(RT_HIT_GEOMETRY_IDX));
 	} else if (vis_mode == RT_VIS_DYNAMIC_GEOMETRY) {
@@ -786,6 +1046,38 @@ vec3 rt_emissive_to_world(uint p_base, vec3 p_obj) {
 			dot(uintBitsToFloat(uvec4(rt_light_grid[p_base + 8u], rt_light_grid[p_base + 9u], rt_light_grid[p_base + 10u], rt_light_grid[p_base + 11u])), p));
 }
 
+// A cached LOD level's triangle table (RTClusters::StaticLevel::light_table): a 16-byte header {cluster count,
+// triangle count}, then per level cluster {first triangle, the level's triangles before it}.
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer RTEmissiveLevelTriangles {
+	uvec2 rows[];
+};
+
+// The p_n-th triangle of the geometry's light sampling set, as an index buffer triangle: a cached LOD level samples its
+// own triangles (the ones its BLAS holds, so a light sample lands on the surface rays hit), others the first
+// primitive_count triangles.
+uint rt_emissive_level_triangle(GeometryData p_geom, uint p_n) {
+	if (p_geom.emissive_triangles_address == 0ul) {
+		return p_n;
+	}
+	RTEmissiveLevelTriangles table = RTEmissiveLevelTriangles(p_geom.emissive_triangles_address);
+	uint count = table.rows[0].x;
+	if (count == 0u) {
+		return 0u;
+	}
+	uint lo = 0u;
+	uint hi = count;
+	while (lo + 1u < hi) {
+		uint mid = (lo + hi) >> 1u;
+		if (table.rows[2u + mid].y <= p_n) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	uvec2 row = table.rows[2u + lo];
+	return row.x + (p_n - min(row.y, p_n));
+}
+
 // A triangle's world-space corners.
 void rt_emissive_triangle(uint p_base, GeometryData p_geom, uint p_prim, out vec3 r_p0, out vec3 r_p1, out vec3 r_p2, out uint r_i0, out uint r_i1, out uint r_i2) {
 	get_triangle_indices_ex(p_geom, p_prim, r_i0, r_i1, r_i2);
@@ -856,54 +1148,83 @@ float reflection_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties mat
 			return 1e30; // a mirror: only the reflection ray finds the light
 		}
 		vec3 H = normalize(V + L);
-		pdf += p_spec * sampleGGXVNDFReflectionPdf(alpha, alpha * alpha, max(dot(N, H), 0.0), max(NdotV, 0.0), max(dot(L, H), 0.0));
+		vec3 Ns = dot(material.specularNormal, material.specularNormal) > 0.5 ? material.specularNormal : N;
+		pdf += p_spec * (material.anisotropy > 0.0 ? anisoGGXReflectionPdf(Ns, material.anisoTangent, V, L, alpha, material.anisotropy)
+													  : sampleGGXVNDFReflectionPdf(alpha, alpha * alpha, max(dot(Ns, H), 0.0), max(dot(Ns, V), 0.0), max(dot(L, H), 0.0)));
 	}
 	return pdf;
 }
 
+// The continuation densities below call each lobe's density once, whichever branch needs it: drivers inline every
+// call site, and these nest, so two sites per level were eight copies of the reflection density per caller.
 float opaque_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material) {
 	float p_back = backlight_lobe_probability(material);
+	float reflection = reflection_continuation_pdf(N, V, L, material);
 	if (p_back > 0.0) {
-		return (1.0 - p_back) * reflection_continuation_pdf(N, V, L, material) + p_back * max(-dot(N, L), 0.0) / PI;
+		return (1.0 - p_back) * reflection + p_back * max(-dot(N, L), 0.0) / PI;
 	}
-	return reflection_continuation_pdf(N, V, L, material);
+	return reflection;
 }
 
-// Probability of a bounce ray passing through a thin transmissive surface: the transmitted
-// share of its light.
-float transmission_lobe_probability(MaterialProperties material) {
+// Probability of a bounce ray passing through a transmissive surface: the transmitted share of its
+// light at this view, by the Fresnel at the shading normal (pbrt's dielectric picks reflection with
+// probability F). Head-on shares (F0) sent water's reflection 2% of the rays at every angle, each
+// weighted F / 0.02, up to fifteen times, at grazing views: sky glints speckled over open water.
+float transmission_lobe_probability(MaterialProperties material, vec3 N, vec3 V) {
 	if (material.transmissivness <= 0.0) {
 		return 0.0;
 	}
-	float trans_lum = luminance(thinTransmittance(material));
-	float lum = trans_lum + luminance(materialSpecularF0(material)) + luminance(materialDiffuseReflectance(material)) + luminance(backlightTransmittance(material));
+	vec3 f0 = materialSpecularF0(material);
+	float fr = luminance(evalFresnel(f0, godotF90(f0, material.metalness), clamp(abs(dot(N, V)), 0.0, 1.0)));
+	float trans_lum = luminance(material.baseColor) * material.transmissivness * (1.0 - fr);
+	float lum = trans_lum + fr + luminance(materialDiffuseReflectance(material)) + luminance(backlightTransmittance(material));
 	return lum > 0.0 ? clamp(trans_lum / lum, 0.01, 0.99) : 0.0;
+}
+
+// Light through a drop on a thin pane (rain on glass, raytracing_rain_inc.glsl rain_glass()): in through the drop's curved surface (air to water, n 1.333), out through the
+// flat pane (water to glass to air: a thin parallel pane leaves only water to air). p_dir: the ray's direction;
+// p_drop: the drop's outward normal; p_flat: the pane's normal on the drop's side. Total internal reflection at the
+// pane sends the light back out (the dark rim a drop shows); then the result points to the drop's side.
+vec3 rain_drop_refract(vec3 p_dir, vec3 p_drop, vec3 p_flat) {
+	vec3 nd = dot(p_dir, p_drop) < 0.0 ? p_drop : -p_drop;
+	vec3 t1 = refract(p_dir, nd, 1.0 / 1.333);
+	if (dot(t1, t1) <= 0.0) {
+		return reflect(p_dir, nd);
+	}
+	vec3 nf = dot(t1, p_flat) < 0.0 ? p_flat : -p_flat;
+	vec3 t2 = refract(t1, nf, 1.333);
+	return dot(t2, t2) > 0.0 ? normalize(t2) : normalize(reflect(t1, nf));
 }
 
 // The reflection and back light lobes' density. The thin transmission lobe adds none: no light
 // sample draws its directions (a ray through it weighs what it finds in full).
 float base_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material) {
-	float p_trans = transmission_lobe_probability(material);
+	float p_trans = transmission_lobe_probability(material, N, V);
 	return (1.0 - p_trans) * opaque_continuation_pdf(N, V, L, material);
 }
 
 // The same with the coat lobe, taken with probability clearcoatLobeProbability().
 float surface_continuation_pdf_unhaired(vec3 N, vec3 V, vec3 L, MaterialProperties material) {
 	float p_coat = clearcoatLobeProbability(material, V);
+	float base = base_continuation_pdf(N, V, L, material);
 	if (p_coat <= 0.0) {
-		return base_continuation_pdf(N, V, L, material);
+		return base;
 	}
-	return (1.0 - p_coat) * base_continuation_pdf(N, V, L, material) + p_coat * clearcoatPdf(material, V, L);
+	return (1.0 - p_coat) * base + p_coat * clearcoatPdf(material, V, L);
 }
 
 // And the hair fibres, taken with the probability of the hair mask (sample_surface_continuation()).
 float surface_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material) {
+	float unhaired = 0.0;
+	if (material.hair < 1.0) {
+		unhaired = surface_continuation_pdf_unhaired(N, V, L, material);
+	}
 	if (material.hair <= 0.0) {
-		return surface_continuation_pdf_unhaired(N, V, L, material);
+		return unhaired;
 	}
 	float pdf = material.hair * hairPdf(material, L, V);
 	if (material.hair < 1.0) {
-		pdf += (1.0 - material.hair) * surface_continuation_pdf_unhaired(N, V, L, material);
+		pdf += (1.0 - material.hair) * unhaired;
 	}
 	return pdf;
 }
@@ -944,7 +1265,9 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (triangles == 0u) {
 		return vec3(0.0);
 	}
-	uint prim = min(uint(rand(rng_state) * float(triangles)), triangles - 1u);
+	uint prim = rt_emissive_level_triangle(geom, min(uint(rand(rng_state) * float(triangles)), triangles - 1u));
+	// A level built from streamed pages: the triangle's corners and attributes come from its page.
+	rt_resolve_streamed(geom, prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(base, geom, prim, p0, p1, p2, i0, i1, i2);
@@ -1010,9 +1333,82 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (all(lessThanEqual(f, vec3(0.0)))) {
 		return vec3(0.0);
 	}
-	float w = rt_mis_power(pdf_l, surface_continuation_pdf(N, V, L, material));
+	float w = rt_mis_power(pdf_l, rt_pt_continuation_pdf(N, V, L, material));
+#ifdef RT_SHADOW_DEFER_NEE
+	rt_shadow_push(rt_shadow_origin(p_origin, L), L, max(dist * 0.999 - 0.002, 0.0), p_shadow_mask, -1.0, f * Le * (w / pdf_l), vec3(1.0));
+	return vec3(0.0);
+#else
 	vec3 vis = lights_trace_shadow_ray(rt_shadow_origin(p_origin, L), L, max(dist * 0.999 - 0.002, 0.0), p_shadow_mask, rng_state);
 	return f * Le * vis * (w / pdf_l);
+#endif
+}
+
+// Whether a bounce ray from p_origin along p_dir would leave the scene (raytracing_sky_nee_inc.glsl): the bounce rays'
+// own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
+// and through the simulated gas by its transmittance (ratio tracking), whose scattering the bounce ray would draw.
+vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
+#ifdef RT_STAGE_SHADE
+	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
+#else
+	PathPayload saved_payload = payload;
+	PathState shadow_ps;
+	shadow_ps.bsdf_pdf = 0.0;
+	shadow_ps.radiance = vec3(0.0);
+	shadow_ps.throughput = vec3(1.0);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(0u) | SKY_SHADOW_FLAG;
+	shadow_ps.rng_state = rng_state;
+	shadow_ps.hit_t = 0.0;
+	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+	path_pack(payload, shadow_ps);
+	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
+#ifdef USE_SER
+	hitObjectEXT hitObject;
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	bool blocked = hitObjectIsHitEXT(hitObject);
+	payload = saved_payload;
+#else
+	traceRayEXT(tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	// The miss shader copies the shadow ray's throughput (1) to its radiance; a hit leaves it 0.
+	bool blocked = path_unpack(payload).radiance.r <= 0.0;
+	payload = saved_payload;
+#endif
+	if (blocked) {
+		return vec3(0.0);
+	}
+	return vec3(rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state));
+#endif
+}
+
+// One next event estimation sample of the sky at a shaded point (raytracing_sky_nee_inc.glsl): a direction drawn
+// by the sky's brightness, the surface's whole response to it (as the lights: back light, coat, hair included),
+// weighed against the bounce ray by the power heuristic over the same density the miss shader weighs that ray with
+// (surface_continuation_pdf()). Returns the light it brings if nothing is in the way, with the origin and direction
+// of its one visibility ray (rt_sky_visibility()); 0 when it brings none and needs no ray.
+vec3 rt_sky_light_candidate(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, inout uint rng_state, out vec3 r_origin, out vec3 r_dir) {
+	float pdf_l;
+	vec3 L = rt_sky_sample(rand2(rng_state), pdf_l);
+	r_origin = p_origin;
+	r_dir = L;
+	if (!(pdf_l > 0.0)) {
+		return vec3(0.0);
+	}
+	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
+		return vec3(0.0);
+	}
+	vec3 brdf_diffuse, brdf_specular;
+	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+	vec3 f = brdf_diffuse + brdf_specular; // NdotL included
+	if (all(lessThanEqual(f, vec3(0.0)))) {
+		return vec3(0.0);
+	}
+	r_origin = rt_shadow_origin(p_origin, L);
+	vec3 Le = rt_sky_bounce_radiance(r_origin, L);
+	if (all(lessThanEqual(Le, vec3(0.0)))) {
+		return vec3(0.0);
+	}
+	float w = rt_mis_power(pdf_l, rt_pt_continuation_pdf(N, V, L, material));
+	return f * Le * (w / pdf_l);
 }
 
 // The multiple importance sampling weight of emission a bounce ray found on p_geometry_idx at
@@ -1026,15 +1422,109 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 		return 1.0;
 	}
 	GeometryData geom = geometries[p_geometry_idx];
+	uint triangles = max(geom.primitive_count, 1u);
+	rt_resolve_streamed(geom, p_prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(rt_emissive_entry_base(e - 1u), geom, p_prim, p0, p1, p2, i0, i1, i2);
-	float pdf_l = rt_emissive_pdf(e - 1u, max(geom.primitive_count, 1u), p0, p1, p2, p_from, p_hit);
+	float pdf_l = rt_emissive_pdf(e - 1u, triangles, p0, p1, p2, p_from, p_hit);
 	return rt_mis_power(p_bsdf_pdf, pdf_l);
+}
+
+// The shadow terminator of smooth-shaded meshes: the interpolated normal faces a light while the flat
+// triangle under it already turns away, so its shadow ray starts below the surface the normals describe
+// and hits the neighbouring triangles. Under a grazing sun a coarse, ridged mesh (bark) breaks into
+// whole triangles of black. Raster hides it with shadow-map bias. Hanika, "Hacking the Shadow
+// Terminator", Ray Tracing Gems II (2021), ch. 4: lift the shadow ray's origin onto the curved surface
+// the vertex normals imply, by projecting the hit onto each vertex's tangent plane where it lies below
+// it and blending those by the barycentrics. Points already above every tangent plane do not move.
+// r_flat: rt_shadow_flat for rt_shadow_origin(): the triangle's flat normal on the shaded side times its size, and how
+// hollow the surface is over it; 0 where it is not, or where the vertex normals lean over 25 degrees from the triangle
+// (bent on purpose, as on foliage cards).
+vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
+	r_flat = vec4(0.0);
+#ifdef ENABLE_INTERSECTION_SHADERS
+	if ((geometries[h.geometry_idx].flags & FLAG_PROCEDURAL) != 0u) {
+		return h.hit_pos;
+	}
+#endif
+#ifdef RT_LSS
+	if (rt_lss_hit) {
+		return h.hit_pos;
+	}
+#endif
+	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
+	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul) {
+		return h.hit_pos;
+	}
+	uint i0, i1, i2;
+	get_triangle_indices(geom, i0, i1, i2);
+	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
+	mat4x3 o2w = gl_ObjectToWorldEXT;
+	mat3 nm = mat3(normalize(o2w[0]), normalize(o2w[1]), normalize(o2w[2]));
+	vec3 p0 = o2w * vec4(fetch_object_position(geom, i0), 1.0);
+	vec3 p1 = o2w * vec4(fetch_object_position(geom, i1), 1.0);
+	vec3 p2 = o2w * vec4(fetch_object_position(geom, i2), 1.0);
+	TBNResult t0, t1, t2;
+	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
+		t0 = fetch_tbn_compressed_vertex(geom, i0);
+		t1 = fetch_tbn_compressed_vertex(geom, i1);
+		t2 = fetch_tbn_compressed_vertex(geom, i2);
+	} else {
+		t0 = fetch_tbn_uncompressed_vertex(geom, i0);
+		t1 = fetch_tbn_uncompressed_vertex(geom, i1);
+		t2 = fetch_tbn_uncompressed_vertex(geom, i2);
+	}
+	vec3 n0 = normalize(nm * t0.normal);
+	vec3 n1 = normalize(nm * t1.normal);
+	vec3 n2 = normalize(nm * t2.normal);
+	// Back faces of side-checked materials shade with the flipped normal: lift towards that side.
+	float side = dot(bary.x * n0 + bary.y * n1 + bary.z * n2, h.geometry_normal) < 0.0 ? -1.0 : 1.0;
+	n0 *= side;
+	n1 *= side;
+	n2 *= side;
+	vec3 p = h.hit_pos;
+	vec3 lift = bary.x * min(0.0, dot(p - p0, n0)) * n0 + bary.y * min(0.0, dot(p - p1, n1)) * n1 + bary.z * min(0.0, dot(p - p2, n2)) * n2;
+	// Keep it local: a lift past a fraction of the triangle's size means a broken normal, not curvature.
+	float size = max(max(distance(p0, p1), distance(p1, p2)), distance(p2, p0));
+	vec3 e01 = normalize(p1 - p0), e12 = normalize(p2 - p1), e20 = normalize(p0 - p2);
+	float hollow = max(max(max(dot(e01, n0), -dot(e20, n0)), max(dot(e12, n1), -dot(e01, n1))), max(dot(e20, n2), -dot(e12, n2)));
+	// Under half a degree the mesh is flat here (normals stored in 16 bits).
+	if (hollow > 0.01) {
+		vec3 flat_normal = cross(e01, e12);
+		float area = length(flat_normal);
+		float facing = dot(flat_normal, h.geometry_normal);
+		if (area > 0.0 && abs(facing) > 0.9 * area) {
+			r_flat = vec4(flat_normal * ((facing < 0.0 ? -size : size) / area), hollow);
+		}
+	}
+	float len = length(lift);
+	if (len > 0.25 * size) {
+		lift *= 0.25 * size / len;
+	}
+	return p - lift;
 }
 
 // p_is_indirect: the path made a diffuse bounce, scaling lights by indirect_energy and emission by emission_indirect.
 // p_bsdf_pdf: PathState::bsdf_pdf of the ray that hit (0: the emission counts in full).
+#ifdef RT_STAGE_SHADE
+// rendering/pathtracing/path_core 2: what a shade kernel leaves for the resume pass (raygen), which traces the rays a
+// compute shader cannot (the shade kernel's main() stores these). The sky's visibility ray waits too: the hit's light is
+// kept with it blocked (the payload, rt_sh_radiance) and through (rt_sh_radiance_open), each formed as the hit forms it.
+bool rt_sh_tail = false; // the hit reached its end: the shadow queue (rt_shadow_req) waits
+bool rt_sh_peel = false;
+vec3 rt_sh_radiance = vec3(0.0);
+vec3 rt_sh_light_scale = vec3(0.0);
+uint rt_sh_rng = 0u;
+bool rt_sh_sky_pending = false;
+vec3 rt_sh_sky_origin = vec3(0.0);
+vec3 rt_sh_sky_dir = vec3(0.0, 0.0, 1.0);
+uint rt_sh_sky_rng = 0u;
+vec3 rt_sh_lit_open = vec3(0.0);
+vec3 rt_sh_radiance_open = vec3(0.0);
+#endif
+
 vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, float p_bsdf_pdf, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
@@ -1042,31 +1532,79 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	}
 	if (p_bsdf_pdf > 0.0 && any(notEqual(m.emissive, vec3(0.0)))) {
 		// The emissive surfaces' light sample at the last vertex found this light too.
-		emission_weight *= rt_emissive_hit_weight(h.geometry_idx, gl_PrimitiveID, gl_WorldRayOriginEXT, h.hit_pos, p_bsdf_pdf);
+		emission_weight *= rt_emissive_hit_weight(h.geometry_idx, RT_HIT_PRIMITIVE_ID, gl_WorldRayOriginEXT, h.hit_pos, p_bsdf_pdf);
 	}
 	vec3 lit = m.emissive * emission_weight;
 	MaterialProperties material = material_properties_from_result(h, m, N, V);
 	uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
-	vec3 hit_pos_offset = offset_ray_origin(h.hit_pos, h.geometry_normal, gl_HitTEXT);
+	vec4 terminator_flat;
+	vec3 hit_pos_offset = offset_ray_origin(rt_terminator_shadow_point(h, terminator_flat), h.geometry_normal, gl_HitTEXT);
 	rt_set_shadow_origins(hit_pos_offset, offset_ray_origin(h.hit_pos, -h.geometry_normal, gl_HitTEXT), h.geometry_normal);
+	rt_shadow_flat = terminator_flat;
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
+#ifdef RT_SHADOW_DEFER_NEE
+	uint light_req = 0xFFFFFFFFu; // the lights' queued shadow ray (the hit's first, 0), if they queued one (rt_shadow_select_sky())
+#endif
 	if (RT_GET_MAX_BOUNCES() == 0u) {
 		// Direct only: one ray per light group, plus the rasterizer's ambient.
 		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
 		lit += ambient_approx(N, V, m, material);
+	} else if (rt_pt_defers_lights(h.hit_pos, hit_pos_offset, material, layers, shadow_mask)) {
+		// ReSTIR PT (raytracing_restir_pt_inc.glsl): the positional light's sample also goes to the reservoirs.
+		lit += rt_pt_x1_lights(hit_pos_offset, N, V, material, rng_state, light_count, layers, shadow_mask);
 	} else {
+#ifdef RT_SHADOW_DEFER_NEE
+		light_req = rt_shadow_req_count;
+#endif
 		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
+#ifdef RT_SHADOW_DEFER_NEE
+		light_req = rt_shadow_req_count > light_req ? light_req : 0xFFFFFFFFu;
+#endif
 	}
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
+	// Under bounces only: every vertex that bounces sampled the sky here, which the miss shader's weight relies on.
+	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active()) {
+		vec3 sky_origin;
+		vec3 sky_dir;
+		vec3 sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, rng_state, sky_origin, sky_dir);
+		if (any(greaterThan(sky_light, vec3(0.0)))) {
+#ifdef RT_SHADOW_DEFER_NEE
+			// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights' and the
+			// sky's samples together (rt_shadow_select_sky()). The camera's hit and points seen in mirrors keep both.
+			if (p_is_indirect && light_req == 0u && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
+				sky_light *= rt_shadow_select_sky(sky_light, rng_state);
+			}
+#endif
+			if (any(greaterThan(sky_light, vec3(0.0)))) {
+#ifdef RT_STAGE_SHADE
+				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() is 0 blocked and
+				// 1 through (no simulated gas where the wavefront runs), so both sums are this one's.
+				rt_sh_sky_pending = true;
+				rt_sh_sky_origin = sky_origin;
+				rt_sh_sky_dir = sky_dir;
+				rt_sh_sky_rng = rng_state;
+				rt_sh_lit_open = lit + sky_light * vec3(1.0);
+				lit += sky_light * vec3(0.0);
+#else
+				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
+#endif
+			}
+		}
+	}
+#if defined(RT_SHADOW_DEFER_NEE) && !defined(RT_SHADOW_RESOLVE_AT_END)
+	lit += rt_shadow_resolve(rng_state);
+	rt_pt_x1_light_resolved();
+#endif
 	return lit;
 }
 
 // A bounce ray off the coat, taken with probability p_coat. Counts as a specular bounce.
+// Only for sample_surface_lobe(), whose caller takes the density (surface_continuation_pdf()).
 bool sample_coat_continuation(HitData h, MaterialProperties material, vec3 N, vec3 V, float p_coat, inout PathState ps) {
 	vec3 next_dir;
 	vec3 weight;
@@ -1084,8 +1622,7 @@ bool sample_coat_continuation(HitData h, MaterialProperties material, vec3 N, ve
 	}
 	ps.offset_normal = h.geometry_normal;
 	ps.next_ray_dir = next_dir;
-	ps.bsdf_pdf = rt_emissive_count() > 0u ? surface_continuation_pdf(N, V, next_dir, material) : 0.0;
-	return true;
+	return true; // sample_surface_continuation() takes the density for next_dir.
 }
 
 // Subsurface scattering (docs/ideas/subsurface-scattering.md, Cycles' Random Walk): the diffuse lobe
@@ -1107,7 +1644,7 @@ bool sample_subsurface_entry(HitData h, MaterialResult m, MaterialProperties mat
 	ps.offset_normal = -h.geometry_normal;
 	ps.next_ray_dir = dir;
 	ps.bsdf_pdf = uintBitsToFloat(rt_medium_code(1.0 / radius));
-	imageStore(rt_medium_image, ivec2(gl_LaunchIDEXT.xy), uvec4(packUnorm4x8(vec4(clamp(material.baseColor, vec3(0.0), vec3(1.0)), 0.0))));
+	imageStore(rt_medium_image, ivec2(RT_LAUNCH_ID.xy), uvec4(packUnorm4x8(vec4(clamp(material.baseColor, vec3(0.0), vec3(1.0)), 0.0))));
 	return true;
 }
 
@@ -1116,6 +1653,7 @@ bool sample_subsurface_entry(HitData h, MaterialResult m, MaterialProperties mat
 void rt_sss_probe_hit() {
 	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
 	mat3 normal_matrix = mat3(normalize(model_rotation[0]), normalize(model_rotation[1]), normalize(model_rotation[2]));
 	vec3 n;
@@ -1137,17 +1675,21 @@ void rt_sss_probe_hit() {
 	payload.packed_bounces_flags = SSS_PROBE_FLAG | (front ? 0u : SSS_PROBE_BACK_FACE_FLAG);
 }
 
-bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps) {
+// The next ray's lobe and direction. r_continuation_pdf: sample_surface_continuation() still owes ps.bsdf_pdf, the
+// surface_continuation_pdf() of ps.next_ray_dir under r_material.
+bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps, out MaterialProperties r_material, out bool r_continuation_pdf) {
+	r_continuation_pdf = false;
 	if (surface_is_unshaded(h.geometry_idx)) {
 		return false;
 	}
-	uint total_bounces = get_total_bounces(ps.packed_bounces_flags);
+	uint total_bounces = rt_hit_bounces(ps.packed_bounces_flags);
 	uint diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
 	if (total_bounces >= RT_GET_MAX_BOUNCES() || diffuse_bounces >= MAX_DIFFUSE_BOUNCES) {
 		return false;
 	}
 
 	MaterialProperties material = material_properties_from_result(h, m, N, V);
+	r_material = material;
 
 	// Hair fibres, with the share of the surface the hair mask gives them. Either choice weighs
 	// its own lobes in full: the mask's probability cancels the mask's share.
@@ -1161,7 +1703,7 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 		ps.packed_bounces_flags = (inc_total_bounce(ps.packed_bounces_flags) & ~LAST_BOUNCE_DIFFUSE_FLAG) | NON_SINGULAR_PATH_FLAG;
 		ps.offset_normal = dot(hair_dir, h.geometry_normal) >= 0.0 ? h.geometry_normal : -h.geometry_normal;
 		ps.next_ray_dir = hair_dir;
-		ps.bsdf_pdf = rt_emissive_count() > 0u ? surface_continuation_pdf(N, V, hair_dir, material) : 0.0;
+		r_continuation_pdf = true;
 		return true;
 	}
 
@@ -1175,6 +1717,7 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	float p_coat = clearcoatLobeProbability(material, V);
 	if (p_coat > 0.0) {
 		if (rand(ps.rng_state) < p_coat) {
+			r_continuation_pdf = true;
 			return sample_coat_continuation(h, material, N, V, p_coat, ps);
 		}
 		float coat_fresnel = clearcoatFresnel(material.clearcoat, dot(material.coatNormal, V));
@@ -1182,7 +1725,7 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	}
 
 	// Thin transmission: straight through the surface, with its share of the light.
-	float p_trans = transmission_lobe_probability(material);
+	float p_trans = transmission_lobe_probability(material, N, V);
 	if (p_trans > 0.0) {
 		if (rand(ps.rng_state) < p_trans) {
 			vec3 trans_dir;
@@ -1192,15 +1735,37 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 			if (volume) {
 				// Into the medium through a front face, out of it through a back face (raygen tracks it).
 				float ior = m.ior;
-				if (!sampleDielectricRefraction(rand2(ps.rng_state), N, h.geometry_normal, V, material, h.is_front_face ? 1.0 / ior : ior,
+				float eta = h.is_front_face ? 1.0 / ior : ior;
+				if (!sampleDielectricRefraction(rand2(ps.rng_state), N, h.geometry_normal, V, material, eta,
 							trans_dir, trans_weight, refracted)) {
 					return false;
+				}
+				// Radiance crossing into a denser medium is n squared higher there (the n-squared law of radiance;
+				// Veach 1997, 5.2; PBRT's radiance-mode BTDF scale 1 / eta'^2): a camera path entering the water
+				// takes (n_i / n_t)^2 = 1 / 1.78, one leaving it 1.78. Light found at a vertex in the water by next
+				// event estimation (the sun or a lamp through the surface, as irradiance) is not, so without it a
+				// bed or the water's own light seen from the air came out 1.78 times too bright (docs/ideas/water.md
+				// "River water is not pure water"). Photons carry power, not radiance: they cross unscaled.
+				if (refracted && (ps.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
+					trans_weight *= eta * eta;
 				}
 			} else if (!sampleThinTransmission(rand2(ps.rng_state), N, h.geometry_normal, V, material, trans_dir, trans_weight)) {
 				return false;
 			}
+			if (!volume && m.clearcoat > 0.0 && dot(m.coat_normal, m.coat_normal) > 0.5) {
+				// A raindrop (or glaze) on a thin pane bends the light twice (rain_drop_refract()); through total
+				// internal reflection it goes back out on the viewer's side.
+				trans_dir = rain_drop_refract(-V, m.coat_normal, h.geometry_normal);
+				refracted = dot(trans_dir, h.geometry_normal) < 0.0;
+			}
 			ps.throughput *= trans_weight / p_trans;
-			ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags) & ~LAST_BOUNCE_DIFFUSE_FLAG;
+			// Transmission after the path's first bounce is free (Cycles keeps transmission bounces apart the
+			// same way, at any roughness): out through a pane's back face, or in and out of ice, the light keeps
+			// its bounces for what lies beyond. Raygen caps the extra segments (RT_PARAM_TRANSMISSION_BOUNCES).
+			// The first crossing counts, so "no bounces yet" still means the camera's own hit.
+			bool free_crossing = rt_hit_bounces(ps.packed_bounces_flags) > 0u && get_rt_param(RT_PARAM_TRANSMISSION_BOUNCES) > 0.0 &&
+					(ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) == 0u;
+			ps.packed_bounces_flags = (free_crossing ? ps.packed_bounces_flags : inc_total_bounce(ps.packed_bounces_flags)) & ~LAST_BOUNCE_DIFFUSE_FLAG;
 			if (material.roughness > SINGULAR_ROUGHNESS_MAX) {
 				ps.packed_bounces_flags |= NON_SINGULAR_PATH_FLAG;
 			}
@@ -1212,7 +1777,7 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 				ps.packed_bounces_flags |= MEDIUM_CHANGE_FLAG;
 				ps.bsdf_pdf = uintBitsToFloat(h.is_front_face ? m.medium : 0u);
 				if (h.is_front_face && (m.medium & RT_MEDIUM_CODE_SCATTER) != 0u) {
-					imageStore(rt_medium_image, ivec2(gl_LaunchIDEXT.xy), uvec4(m.medium_scatter));
+					imageStore(rt_medium_image, ivec2(RT_LAUNCH_ID.xy), uvec4(m.medium_scatter));
 				}
 			}
 			return true;
@@ -1233,12 +1798,13 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 			ps.packed_bounces_flags = inc_diffuse_bounce(ps.packed_bounces_flags) | LAST_BOUNCE_DIFFUSE_FLAG | NON_SINGULAR_PATH_FLAG;
 			ps.offset_normal = -h.geometry_normal;
 			ps.next_ray_dir = back_dir;
-			ps.bsdf_pdf = rt_emissive_count() > 0u ? surface_continuation_pdf(N, V, back_dir, material) : 0.0;
+			r_continuation_pdf = true;
 			return true;
 		}
 		ps.throughput /= 1.0 - p_back;
 	}
 
+	vec3 throughput_before_lobe = ps.throughput;
 	int brdf_type;
 	if (diffuse_lum < 0.0001) {
 		brdf_type = SPECULAR_TYPE;
@@ -1258,11 +1824,8 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	if (brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
 		return sample_subsurface_entry(h, m, material, N, ps);
 	}
-	if (brdf_type == DIFFUSE_TYPE) {
-		// Indirect light reuse may shade this lobe instead (raytracing_indirect_reuse_inc.glsl).
-		rt_ir_diffuse_taken = true;
-		rt_ir_weight = ps.throughput * diffuse_reflectance;
-	}
+	// ReSTIR PT may shade this bounce from the reservoirs instead (raytracing_restir_pt_inc.glsl).
+	rt_pt_lobe_taken(get_total_bounces(ps.packed_bounces_flags), material, p_trans, p_back, throughput_before_lobe);
 
 	vec3 next_dir;
 	vec3 brdf_weight;
@@ -1284,20 +1847,149 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	}
 	ps.offset_normal = h.geometry_normal;
 	ps.next_ray_dir = next_dir;
-	// The density for weighing emission this ray finds against the emissive light sample
-	// shade_local_surface() took here (rt_emissive_hit_weight).
-	ps.bsdf_pdf = rt_emissive_count() > 0u ? surface_continuation_pdf(N, V, next_dir, material) : 0.0;
+	r_continuation_pdf = true;
 	return true;
 }
 
-#ifdef DLSS_RR_ENABLED
-// Specular motion vector guide (rt_velocity_image convention). Treats the reflector as a plane:
-// the mirror hit's virtual image sits on the view ray at the reflection distance, moved by the
-// reflector's motion plus the reflected point's motion mirrored through the plane.
+// One call site for each of the two heavy steps (the lobe, the density): every call of a function is a copy of it in
+// the compiled hit shader, as drivers inline the whole call tree (docs/ideas/optimisation.md, "One call site").
+bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps) {
+	MaterialProperties material;
+	bool continuation_pdf;
+	rt_pt_lobe_begin(ps);
+	bool continued;
+	// ReSTIR PG (raytracing_restir_pt_inc.glsl): a guided camera hit may follow its cell's mixture instead.
+	if (rt_pt_guide_draw(h.geometry_normal, ps)) {
+		material = material_properties_from_result(h, m, N, V);
+		continued = true;
+		continuation_pdf = true;
+	} else {
+		continued = sample_surface_lobe(h, m, N, V, ps, material, continuation_pdf);
+	}
+	if (continued && continuation_pdf) {
+		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
+		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
+		bool nee_weighs = rt_emissive_count() > 0u || rt_sky_nee_active();
+		float pdf = (nee_weighs || rt_pt_lobe_armed) ? rt_pt_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
+		rt_pt_guide_weight(N, h.geometry_normal, V, material, pdf, ps);
+		ps.bsdf_pdf = nee_weighs ? pdf : 0.0;
+		rt_pt_x1_pdf(pdf);
+	}
+	return continued;
+}
+
+// Curved mirror motion (after NVIDIA-RTX/godot nvidia-pt-dlss-dev 964ff0ecba). A reflector's curvature moves and
+// scales the virtual image a mirror shows: by the thin mirror equation (paraxial optics), a mirror of curvature k
+// (1 / radius, > 0 convex) images a point at distance d at virtual depth d / (1 + 2kd), magnified by the same
+// ratio. Treating every mirror as a plane (k = 0) makes Ray Reconstruction move a car body's or a chrome trim's
+// reflection at the wrong speed (smears, ghosts). Off: rt_param RT_PARAM_DLSS_RR_CURVED_MIRRORS = 0.
+// Vertex normal differences up to this are flat: export noise and TBN quantization (octahedral normals).
+#define RT_CURVATURE_NORMAL_DELTA_MIN 0.002
+// Concave reflectors focus where 1 + 2kd reaches 0; the clamp bounds the image depth to 4x past that.
+#define DLSS_RR_CURVED_MIRROR_MIN_DEPTH_DENOM 0.25
+// Max |k| * reflection distance for primary surface replacement, which maps hits through the mirror plane: ~10%
+// virtual image depth error.
+#define DLSS_RR_FLAT_MIRROR_MAX_CURVATURE_DISTANCE 0.05
+// Reflection distance cap for the flatness test, so the sky (10000) doesn't reject near-flat mirrors.
+#define DLSS_RR_FLAT_MIRROR_MAX_DISTANCE 100.0
+
+bool dlss_rr_curved_mirrors() {
+	return get_rt_param(RT_PARAM_DLSS_RR_CURVED_MIRRORS) > 0.5;
+}
+
+// The hit triangle's curvature as seen: x the signed mean curvature (1 / world radius, > 0 convex), which scales the
+// virtual image, y the largest principal curvature's magnitude, which decides flatness. The face's second
+// fundamental form is fitted to the vertex normals' change along its three edges by least squares (Rusinkiewicz,
+// "Estimating Curvatures and Their Derivatives on Triangle Meshes", 3DPVT 2004), so a long thin triangle (a
+// cylinder's strip) keeps the curvature across it instead of averaging in the zero along it, as a per-edge mean
+// (NVIDIA's 964ff0ecba) does. vec2(0) for flat or normal-less meshes and procedural hits. Closest hits only.
+vec2 rt_hit_curvature(HitData h) {
+	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
+	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul
+#ifdef ENABLE_INTERSECTION_SHADERS
+			|| (geom.flags & FLAG_PROCEDURAL) != 0u
+#endif
+	) {
+		return vec2(0.0);
+	}
+	uint i0, i1, i2;
+	get_triangle_indices(geom, i0, i1, i2);
+	bool compressed = (geom.flags & FLAG_COMPRESSED) != 0u;
+	vec3 n0 = compressed ? fetch_tbn_compressed_vertex(geom, i0).normal : fetch_tbn_uncompressed_vertex(geom, i0).normal;
+	vec3 n1 = compressed ? fetch_tbn_compressed_vertex(geom, i1).normal : fetch_tbn_uncompressed_vertex(geom, i1).normal;
+	vec3 n2 = compressed ? fetch_tbn_compressed_vertex(geom, i2).normal : fetch_tbn_uncompressed_vertex(geom, i2).normal;
+	vec3 p0 = fetch_object_position(geom, i0);
+	mat3 o2w = mat3(RT_OBJECT_TO_WORLD);
+	mat3 normal_matrix = mat3(normalize(o2w[0]), normalize(o2w[1]), normalize(o2w[2]));
+	vec3 e[3];
+	e[0] = o2w * (fetch_object_position(geom, i1) - p0);
+	e[1] = o2w * (fetch_object_position(geom, i2) - p0);
+	e[2] = e[1] - e[0];
+	vec3 dn[3];
+	dn[0] = normal_matrix * (n1 - n0);
+	dn[1] = normal_matrix * (n2 - n0);
+	dn[2] = dn[1] - dn[0];
+	const float min_sq = RT_CURVATURE_NORMAL_DELTA_MIN * RT_CURVATURE_NORMAL_DELTA_MIN;
+	if (max(dot(dn[0], dn[0]), max(dot(dn[1], dn[1]), dot(dn[2], dn[2]))) <= min_sq) {
+		return vec2(0.0);
+	}
+	// Face frame (u, v) and the form II = [[a, b], [b, c]] with II * (e.u, e.v) = (dn.u, dn.v) for each edge.
+	vec3 w = cross(e[0], e[1]);
+	if (dot(w, w) < 1e-24) {
+		return vec2(0.0);
+	}
+	vec3 u = normalize(e[0]);
+	vec3 v = normalize(cross(normalize(w), u));
+	mat3 ata = mat3(0.0);
+	vec3 atb = vec3(0.0);
+	for (int i = 0; i < 3; i++) {
+		float eu = dot(e[i], u), ev = dot(e[i], v);
+		float nu = dot(dn[i], u), nv = dot(dn[i], v);
+		// Rows (eu, ev, 0) -> nu and (0, eu, ev) -> nv over the unknowns (a, b, c).
+		ata[0][0] += eu * eu;
+		ata[1][1] += ev * ev + eu * eu;
+		ata[2][2] += ev * ev;
+		ata[0][1] += eu * ev;
+		ata[1][2] += eu * ev;
+		atb += vec3(eu * nu, ev * nu + eu * nv, ev * nv);
+	}
+	ata[1][0] = ata[0][1];
+	ata[2][1] = ata[1][2];
+	if (abs(determinant(ata)) < 1e-30) {
+		return vec2(0.0);
+	}
+	vec3 abc = inverse(ata) * atb;
+	float mean = 0.5 * (abc.x + abc.z);
+	float spread = sqrt(0.25 * (abc.x - abc.z) * (abc.x - abc.z) + abc.y * abc.y);
+	// A side-checked back face is seen from inside: convex flips to concave.
+	vec3 mesh_n = normal_matrix * normalize(n0 + n1 + n2);
+	float side = dot(mesh_n, h.geometry_normal) < 0.0 ? -1.0 : 1.0;
+	return vec2(side * mean, abs(mean) + spread);
+}
+
+#if defined(DLSS_RR_ENABLED) || defined(RT_DEBUG_ENABLED)
+// The curvature the specular motion takes: rt_hit_curvature() where curved mirrors are on and the reflection is sharp
+// enough to have its own motion (dlss_rr_specular_motion_vector() uses the surface's past the threshold).
+vec2 dlss_rr_mirror_curvature(HitData h, float p_roughness) {
+	return dlss_rr_curved_mirrors() && p_roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD ? rt_hit_curvature(h) : vec2(0.0);
+}
+
+// Primary surface replacement maps hits through the mirror plane: only where the mirror is flat over the reflection.
+bool dlss_rr_reflection_is_planar(vec2 p_curvature, float p_spec_t) {
+	return p_curvature.y * min(p_spec_t, DLSS_RR_FLAT_MIRROR_MAX_DISTANCE) <= DLSS_RR_FLAT_MIRROR_MAX_CURVATURE_DISTANCE;
+}
+
+// Specular motion vector guide (rt_velocity_image convention). Treats the reflector as a thin mirror of
+// p_curvature (rt_hit_curvature(), 0 = plane): the virtual image sits on the view ray at the mirror equation's
+// depth, moved by the reflector's motion plus the reflected point's motion mirrored through the tangent plane and
+// scaled by the magnification. r_spec_t: the reflection distance (10000 for the sky), 0 when the surface motion is
+// used.
 // Rough surfaces use the surface motion. Deterministic: RR guides must never carry sampling noise.
 // p_plane_normal must be the unbumped geometry normal: normal-map detail scatters the virtual
 // image per pixel and DLSS-RR warps highlights along that noise.
-vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_plane_normal, vec3 V, float p_roughness, uint p_mask) {
+vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_plane_normal, float p_curvature, vec3 V, float p_roughness, uint p_mask, out float r_spec_t) {
+	r_spec_t = 0.0;
 	if (p_roughness >= MAX_DENOISER_SPECULAR_HIT_THRESHOLD) {
 		return rt_motion_vector(p_hit_pos, p_prev_hit_pos);
 	}
@@ -1306,18 +1998,19 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 	vec3 spec_origin = offset_ray_origin(p_hit_pos, spec_dir, gl_HitTEXT);
 	rayQueryEXT spec_rq;
 	// A/B: TerminateOnFirstHit stops at whichever hit traversal finds first, not the closest.
-	rayQueryInitializeEXT(spec_rq, tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, 10000.0);
+	rayQueryInitializeEXT(spec_rq, tlas, RT_INDIRECT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, 10000.0);
 	while (rayQueryProceedEXT(spec_rq)) {
-		if (rayQueryGetIntersectionTypeEXT(spec_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+		if (RT_RQ_IS_TRIANGLE(spec_rq) &&
 				ray_query_alpha_test(
 						RT_RQ_GEOMETRY_IDX(spec_rq, false),
-						rayQueryGetIntersectionPrimitiveIndexEXT(spec_rq, false),
-						rayQueryGetIntersectionBarycentricsEXT(spec_rq, false))) {
+						RT_RQ_PRIMITIVE(spec_rq, false),
+						RT_RQ_BARYCENTRICS(spec_rq, false))) {
 			rayQueryConfirmIntersectionEXT(spec_rq);
 		}
 	}
 	if (rayQueryGetIntersectionTypeEXT(spec_rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
 		// Reflected sky is at infinity: only camera rotation moves it, like the primary sky velocity.
+		r_spec_t = 10000.0;
 		vec3 far_world = p_hit_pos - V * 10000.0;
 		return rt_motion_vector(far_world, far_world);
 	}
@@ -1326,18 +2019,49 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 	vec3 reflected_pos = spec_origin + spec_dir * spec_t;
 	uint reflected_geom_idx = RT_RQ_GEOMETRY_IDX(spec_rq, true);
 	vec3 reflected_obj_pos = rt_prev_triangle_object_pos(geometries[reflected_geom_idx],
-			uint(rayQueryGetIntersectionPrimitiveIndexEXT(spec_rq, true)),
-			rayQueryGetIntersectionBarycentricsEXT(spec_rq, true),
+			uint(RT_RQ_PRIMITIVE(spec_rq, true)),
+			RT_RQ_BARYCENTRICS(spec_rq, true),
 			(mat4(rayQueryGetIntersectionWorldToObjectEXT(spec_rq, true)) * vec4(reflected_pos, 1.0)).xyz);
 	vec3 reflected_prev_pos = rt_prev_world_pos(reflected_geom_idx, reflected_obj_pos,
 			mat4(rayQueryGetIntersectionObjectToWorldEXT(spec_rq, true)));
 
+	r_spec_t = spec_t;
+	// Thin mirror equation: virtual depth d / (1 + 2kd), lateral magnification the same ratio (1 for a plane).
+	float magnification = 1.0 / max(1.0 + 2.0 * p_curvature * spec_t, DLSS_RR_CURVED_MIRROR_MIN_DEPTH_DENOM);
 	vec3 reflector_motion = p_prev_hit_pos - p_hit_pos;
 	vec3 relative_motion = reflected_prev_pos - reflected_pos - reflector_motion;
-	vec3 virtual_pos = p_hit_pos - V * spec_t;
-	vec3 virtual_prev_pos = virtual_pos + reflector_motion + reflect(relative_motion, N);
+	vec3 virtual_pos = p_hit_pos - V * (spec_t * magnification);
+	vec3 virtual_prev_pos = virtual_pos + reflector_motion + magnification * reflect(relative_motion, N);
 	return rt_motion_vector(virtual_pos, virtual_prev_pos);
 }
+
+// Primary hits at least this metallic take the reflection's motion as their own.
+#define DLSS_RR_SPECULAR_ONLY_METALNESS 0.9
+// Material-only test: an albedo/Fresnel based share flips per texel and with view angle, tearing
+// replaced and own guides apart on textured dielectrics.
+bool dlss_rr_is_replaceable_mirror(HitData h, MaterialResult m) {
+	return m.roughness <= DLSS_RR_REPLACEMENT_ROUGHNESS_MAX && m.metalness >= DLSS_RR_SPECULAR_ONLY_METALNESS &&
+			!surface_is_unshaded(h.geometry_idx);
+}
+
+#ifdef RT_DEBUG_ENABLED
+// The primary hit decisions of shade_and_bounce()'s Ray Reconstruction guides, shown whichever denoiser runs.
+uint dlss_rr_debug_mirror_guide(HitData h, MaterialResult m, out float r_power) {
+	r_power = 0.0;
+	float roughness = m.roughness;
+	if (m.metalness < DLSS_RR_SPECULAR_ONLY_METALNESS || roughness >= MAX_DENOISER_SPECULAR_HIT_THRESHOLD) {
+		return RT_MIRROR_GUIDE_NONE;
+	}
+	vec2 curvature = dlss_rr_mirror_curvature(h, roughness);
+	float spec_t;
+	dlss_rr_specular_motion_vector(h.hit_pos, h.hit_pos, h.geometry_normal, curvature.x, -RT_WORLD_RAY_DIRECTION, roughness, RT_VIS_MASK, spec_t);
+	r_power = 2.0 * curvature.x * min(spec_t, DLSS_RR_FLAT_MIRROR_MAX_DISTANCE);
+	return dlss_rr_is_replaceable_mirror(h, m) && dlss_rr_reflection_is_planar(curvature, spec_t) ? RT_MIRROR_GUIDE_REPLACED : RT_MIRROR_GUIDE_REFLECTION;
+}
+#endif // RT_DEBUG_ENABLED
+#endif // DLSS_RR_ENABLED || RT_DEBUG_ENABLED
+
+#ifdef DLSS_RR_ENABLED
 
 // The environment's specular albedo. A coat adds its Fresnel and attenuates the base by the rest
 // (raster ambient), its base F0 taken under the coat.
@@ -1370,14 +2094,6 @@ void dlss_rr_store_albedo_guides(MaterialResult m, float NdotV) {
 	dlss_rr_write_albedo_guides(dlss_rr_diffuse_guide(m), dlss_rr_compute_specular_albedo(m, NdotV));
 }
 
-// Primary hits at least this metallic take the reflection's motion as their own.
-#define DLSS_RR_SPECULAR_ONLY_METALNESS 0.9
-// Material-only test: an albedo/Fresnel based share flips per texel and with view angle, tearing
-// replaced and own guides apart on textured dielectrics.
-bool dlss_rr_is_replaceable_mirror(HitData h, MaterialResult m) {
-	return m.roughness <= DLSS_RR_REPLACEMENT_ROUGHNESS_MAX && m.metalness >= DLSS_RR_SPECULAR_ONLY_METALNESS &&
-			!surface_is_unshaded(h.geometry_idx);
-}
 
 // Guide ray hit, returned to raygen in the payload. Every hit: hit_t, diffuse albedo (packed_rt[2])
 // and specular albedo (rng_state) as unorm8. A replaceable mirror adds its exact reflection
@@ -1407,7 +2123,7 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 // unscaled and takes over normal and roughness by its share of the
 // specular albedo, so its guides stay continuous at any alpha.
 void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV, float p_cover, bool p_premultiplied) {
-	ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	float source_weight = p_premultiplied ? 1.0 : p_cover;
 	float behind = 1.0 - p_cover;
 
@@ -1426,14 +2142,139 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 
 	// Blended motion vectors would point at neither surface, so the larger share owns them.
 	if (share >= 0.5) {
-		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, V, dlss_rr_roughness(m), RT_VIS_MASK | RT_TMASK_TRANSPARENT);
+		float spec_t;
+		float rr_roughness = dlss_rr_roughness(m);
+		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, dlss_rr_mirror_curvature(h, rr_roughness).x, V, rr_roughness, RT_VIS_MASK | RT_TMASK_TRANSPARENT, spec_t);
 		dlss_rr_write_specular_motion_vector(specular_mv);
 	}
 }
 #endif // DLSS_RR_ENABLED
 
 // Production shading: emissive + NEE direct lighting + BRDF importance sampling + next bounce.
+// The radiance cache before the material (raytracing_radiance_cache_inc.glsl). A first-bounce hit that passes every
+// test of the cache read but roughness looks its cell up once, here, before the hit group runs the material. If the
+// cell has light and no shiny surface was met in it lately, the path ends here and the material never runs
+// (rendering/pathtracing/radiance_cache_before_material); otherwise shade_and_bounce() reads the same lookup after
+// the material (rt_rc_pre), so the hit shader holds one cache read whichever way it goes. Training pixels look up
+// too (to mark shiny cells) but never end. Indirect reuse's first bounce needs the material and runs it, and so does a replayed x2.
+bool rt_rc_pre_tried = false; // the read's tests other than roughness passed; rt_rc_pre* hold the lookup
+vec4 rt_rc_pre = vec4(0.0); // the cell's mean, w = 0 with too few samples
+uint rt_rc_pre_base = 0xffffffffu; // the cell's entry, ~0u when it has none
+bool rt_rc_pre_shiny = false;
+
+// Every bounce: a training path ends in the cache past its drawn depth (rt_rc_train_depth()), and also where the
+// bounce limits would end it, so the cell's light stands for the bounces cut there. Otherwise vertices the limit cuts
+// short would teach their cells less light than a full path brings (the cache came out darker than without it).
+bool rt_rc_training_ends(uint p_flags) {
+	uint b = rt_hit_bounces(p_flags);
+	return b > rt_rc_train_depth(RT_LAUNCH_ID.xy) || b >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES;
+}
+
+bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
+	if (!rt_rc_enabled()) {
+		return false;
+	}
+	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u) {
+		return false; // under fog, a fog-disabled surface neither reads nor trains (as in shade_and_bounce())
+	}
+	uint bounces = rt_hit_bounces(flags);
+	bool every = rt_rc_every_bounce();
+	// Every bounce: the path's footprint here, the ray cone or, after a diffuse scatter, the segment (as
+	// rt_path_footprint(); the material has not set the cone yet), must cover half a cell, as SHaRC's voxel test.
+	float reach = every ? max(gl_HitTEXT, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * gl_HitTEXT) : gl_HitTEXT;
+	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * rt_rc_cell_size(h.hit_pos) || rt_caustics_covers(h.hit_pos)) {
+		return false;
+	}
+	rt_rc_pre_tried = true;
+	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, rt_rc_pre_base, rt_rc_pre_shiny);
+	// A training path traces in full, but with every bounce it ends in the cache (rt_rc_training_ends()).
+	bool trains = rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) && !(every && rt_rc_training_ends(flags));
+	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || trains ||
+			get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) < 0.5) {
+		return false;
+	}
+	return true;
+}
+
+// ORCA (rendering/pathtracing/radiance_cache_per_frame): in the reconstruction pass, the first bounce hit after a
+// diffuse-lobe scatter reads this frame's cache (rt_orca_lookup(), keyed on the ray's direction and dithered over
+// the cell) and ends there; a miss, or a path off a glossy lobe, goes on (reading the history cache as without ORCA).
+// Under environment fog the map holds the surfaces' fog-free light (raygen strips the segment's fog from each record,
+// as the history cache's records), and the caller lays this ray's own segment fog over it; a fog-disabled surface,
+// whose light would be fogged twice, shades in full.
+bool rt_orca_end_before_material(HitData h, uint p_flags) {
+	if (rt_orca_phase() != 2u || get_total_bounces(p_flags) != 1u || !rt_ray_is_diffuse(p_flags) || rt_caustics_covers(h.hit_pos) ||
+			((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u)) {
+		return false;
+	}
+	uvec2 px = RT_LAUNCH_ID.xy;
+	uint seed = rt_rc_hash(px.x * 0x9e3779b9u ^ rt_rc_hash(px.y ^ (rt_rc_frame() * 0x85ebca6bu)));
+	vec3 dither = vec3(float(seed & 1023u), float((seed >> 10u) & 1023u), float((seed >> 20u) & 1023u)) / 1024.0 - 0.5;
+	rt_rc_pre = rt_orca_lookup(h.hit_pos, gl_WorldRayDirectionEXT, dither);
+	return rt_rc_pre.w > 0.0;
+}
+
+bool rt_rc_end_before_material(HitData h) {
+	uint flags = payload.packed_bounces_flags;
+	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || rt_pt_replaying()) {
+		return false; // a replayed vertex (ReSTIR PT's hybrid shift) is shaded in full, never read from the cache
+	}
+	// ORCA's map first (reconstruction pass, first bounce); where it misses, the history cache as without it.
+	if (!rt_orca_end_before_material(h, flags) && !rt_rc_end_before_material_lookup(h, flags)) {
+		return false;
+	}
+	// The payload's light alone changes (path_pack() would re-encode every field); the path ends.
+	vec2 rg = unpackHalf2x16(payload.packed_rt[0]);
+	vec2 bR = unpackHalf2x16(payload.packed_rt[1]);
+	vec2 GB = unpackHalf2x16(payload.packed_rt[2]);
+	vec3 radiance = max(vec3(rg.x, rg.y, bR.x), vec3(0.0));
+	vec3 throughput = max(vec3(bR.y, GB.x, GB.y), vec3(0.0));
+	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+		apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), false, radiance, throughput);
+	}
+	radiance = clamp(radiance + throughput * rt_rc_pre.rgb, vec3(0.0), vec3(65504.0));
+	throughput = clamp(throughput, vec3(0.0), vec3(65504.0));
+	payload.packed_rt[0] = packHalf2x16(radiance.rg);
+	payload.packed_rt[1] = packHalf2x16(vec2(radiance.b, throughput.r));
+	payload.packed_rt[2] = packHalf2x16(throughput.gb);
+	payload.packed_bounces_flags = set_path_terminated(flags) & ~(PEEL_SCENE_DEPTH_FLAG | CONE_WIDTH_FLAG);
+	payload.hit_t = gl_HitTEXT;
+	return true;
+}
+
 // Also handles DLSS-RR G-buffer output on primary ray.
+// Geometric specular antialiasing on the path's footprint (rendering/pathtracing/specular_filtering): the normals a
+// sample's footprint covers on a curved surface widen the specular lobe it should see, by Tokuyoshi and Kaplanyan's
+// filter ("Improved Geometric Specular Antialiasing", I3D 2019; "Stable Geometric Specular Antialiasing with
+// Projected-Space NDF Filtering", JCGT 2021): alpha^2 += min(2 sigma^2 (|dn/du|^2 + |dn/dv|^2), kappa), sigma^2 =
+// 1 / (2 pi) a pixel's filter variance, kappa 0.18. Raster has no ray cones but takes the same filter from screen
+// derivatives (screen_space_roughness_limiter). Here a footprint is the ray cone's width (rt_texture_cone()), and
+// the normal's change across it is the triangle's largest principal curvature (rt_hit_curvature()) times that width,
+// stretched by 1 / cos along the slant. A mirror sphere far smaller than its footprint (an air bubble, a dew drop)
+// otherwise only reflects the sun where a sample meets the one normal that faces it: a spike no sample count finds,
+// so the sun's share of its average was missing (a filtered lobe keeps that energy, spread over the sphere as the
+// pixel would). Near and large curved surfaces cover few normals a pixel and keep their sharpness.
+#define RT_SPECULAR_FILTER_SIGMA2 0.15915494
+#define RT_SPECULAR_FILTER_KAPPA 0.18
+// Rougher lobes take the kernel in barely visible amounts (alpha^2 >= 0.0625): no curvature fetch for them.
+#define RT_SPECULAR_FILTER_ROUGHNESS_MAX 0.5
+float rt_specular_filtered_roughness(HitData h, float p_roughness) {
+	if (!rt_material_feature(RT_MATERIAL_FEATURE_SPECULAR_FILTERING) || rt_cone_width <= 0.0 || p_roughness >= RT_SPECULAR_FILTER_ROUGHNESS_MAX) {
+		return p_roughness;
+	}
+	float k = rt_hit_curvature(h).y;
+	if (k <= 0.0) {
+		return p_roughness;
+	}
+	float cos_v = max(abs(dot(h.geometry_normal, gl_WorldRayDirectionEXT)), 0.05);
+	float dv = k * rt_cone_width;
+	float du = dv / cos_v;
+	float kernel = min(2.0 * RT_SPECULAR_FILTER_SIGMA2 * (du * du + dv * dv), RT_SPECULAR_FILTER_KAPPA);
+	float a2 = p_roughness * p_roughness;
+	a2 = min(a2 * a2 + kernel, 1.0);
+	return sqrt(sqrt(a2));
+}
+
 void shade_and_bounce(HitData h, MaterialResult m) {
 	// Any-hit already rejected alpha-scissored texels.
 	m.alpha = rt_entry_alpha(rt_entry_material(h.geometry_idx), m.alpha, 0.0);
@@ -1445,6 +2286,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #endif
 	PathState ps = path_unpack(payload);
+	float ir_t_in = ps.hit_t; // a ReSTIR PT replay's distance to x3 (rt_pt_x2_eval())
 	// Every surface bounds this ray segment, even if it cannot continue the path.
 	ps.hit_t = gl_HitTEXT;
 	if (m.hair > 0.0 && !m.hair_strand) {
@@ -1455,10 +2297,14 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 
 	// Subsurface scattering's light comes through the walk after a bounce, so where the path ends
 	// here (bounce limits, unshaded) or the ray is a transparency peel, the surface is plain diffuse.
-	bool path_ends = get_total_bounces(ps.packed_bounces_flags) >= RT_GET_MAX_BOUNCES() ||
+	bool path_ends = rt_hit_bounces(ps.packed_bounces_flags) >= RT_GET_MAX_BOUNCES() ||
 			get_diffuse_bounces(ps.packed_bounces_flags) >= MAX_DIFFUSE_BOUNCES;
 	if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || surface_is_unshaded(h.geometry_idx) || path_ends) {
 		m.subsurface = 0.0;
+	}
+	// Before every use of the lobe (light samples, continuation, ReSTIR PT replays, denoiser guides): one roughness.
+	if (m.hair == 0.0) {
+		m.roughness = rt_specular_filtered_roughness(h, m.roughness);
 	}
 
 	vec3 V = -gl_WorldRayDirectionEXT;
@@ -1467,6 +2313,23 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	vec3 N = clampShadingNormal(m.normal, h.geometry_normal, V, RT_SHADING_NORMAL_CLAMP_THRESHOLD);
 	float NdotV = max(dot(N, V), 0.0001);
 
+	// ReSTIR PT random replay (raytracing_restir_pt_inc.glsl): the camera hit samples its BSDF with the numbers raygen
+	// handed over and reports the density. No light, cache, caustics or guides. Later hits shade below (ir_replay).
+	bool ir_replay = rt_pt_replaying();
+	uint ir_flags_in = ps.packed_bounces_flags;
+	if (ir_replay && get_total_bounces(ps.packed_bounces_flags) == 0u) {
+		ps.bsdf_pdf = 0.0;
+		ps.offset_normal = h.geometry_normal;
+		if (sample_surface_continuation(h, m, N, V, ps)) {
+			ps.bsdf_pdf = surface_continuation_pdf(N, V, ps.next_ray_dir, material_properties_from_result(h, m, N, V));
+			// Whether the next hit weighs emission it finds by this density, as in the trace (sample_surface_continuation()).
+			ps.radiance = vec3((rt_emissive_count() > 0u || rt_sky_nee_active()) ? 1.0 : 0.0, 0.0, 0.0);
+		} else {
+			ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+		}
+		path_pack(payload, ps);
+		return;
+	}
 	if ((ps.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | PEEL_RAY_FLAG)) == CAUSTIC_PHOTON_FLAG) {
 		// A caustic photon (raytracing_caustics_inc.glsl): report the surface, shade nothing.
 		ps.packed_bounces_flags &= ~MEDIUM_CHANGE_FLAG;
@@ -1488,7 +2351,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 				// camera's medium probe (rt_camera_medium()).
 				ps.bsdf_pdf = uintBitsToFloat(m.medium | 0x80000000u);
 				if ((m.medium & RT_MEDIUM_CODE_SCATTER) != 0u) {
-					imageStore(rt_medium_image, ivec2(gl_LaunchIDEXT.xy), uvec4(m.medium_scatter));
+					imageStore(rt_medium_image, ivec2(RT_LAUNCH_ID.xy), uvec4(m.medium_scatter));
 				}
 			}
 		}
@@ -1503,37 +2366,153 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #endif
 
-	if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u) {
-		// Peel layer: shade like an opaque hit, apply its blend operation, no bounce.
-		// Raygen pre-scales throughput by the running transmittance and owns
-		// path continuation; this only reports (t, alpha) and its own light.
-		uint mat_flags = rt_entry_material_flags(h.geometry_idx);
-		uint bclass = (mat_flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
-		bool depth_barrier = (mat_flags & RT_MAT_FLAG_DEPTH_DRAW_ALWAYS) != 0u;
-		float material_alpha = clamp(m.alpha, 0.0, 1.0);
-		float peel_alpha;
-		float continuation_alpha = 0.0;
+	// A transparency peel layer and an opaque hit run the same two heavy steps, surface light and the next ray, so
+	// each is called once below for both: drivers inline every call, and a second call site would be a second copy
+	// of the whole lighting code in the compiled hit shader (docs/ideas/optimisation.md, "One call site").
+	bool peel = (ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u;
+	bool shade = true;
+	bool shade_indirect = false;
+	// Peel layer: shade like an opaque hit, apply its blend operation, no bounce.
+	// Raygen pre-scales throughput by the running transmittance and owns
+	// path continuation; this only reports (t, alpha) and its own light.
+	uint mat_flags = 0u;
+	uint bclass = 0u;
+	bool depth_barrier = false;
+	float material_alpha = 0.0;
+	float peel_alpha = 0.0;
+	float continuation_alpha = 0.0;
+	vec3 branch_fog = vec3(0.0);
+	// Opaque hit.
+	uint total_bounces = 0u;
+	uint diffuse_bounces = 0u;
+	bool rc_training = false;
+	bool ir_x2 = false;
+	if (peel) {
+		mat_flags = rt_entry_material_flags(h.geometry_idx);
+		bclass = (mat_flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
+		depth_barrier = (mat_flags & RT_MAT_FLAG_DEPTH_DRAW_ALWAYS) != 0u;
+		material_alpha = clamp(m.alpha, 0.0, 1.0);
 		vec3 fogged_throughput = ps.throughput;
-		vec3 branch_fog = vec3(0.0);
-		apply_segment_fog(gl_HitTEXT, mat_flags, get_total_bounces(ps.packed_bounces_flags) == 0u, branch_fog, fogged_throughput);
+		apply_segment_fog(gl_HitTEXT, mat_flags, rt_hit_bounces(ps.packed_bounces_flags) == 0u, branch_fog, fogged_throughput);
 		if (bclass == RT_BLEND_CLASS_MUL) {
 			// Mul contributes no light; its color folds into the scalar T.
 			peel_alpha = clamp(1.0 - luminance(m.albedo), 0.0, 1.0);
+			shade = false;
 		} else {
 			// Add/Sub scale their source by alpha but do not attenuate the
 			// destination. Premultiplied alpha already includes alpha in RGB.
 			peel_alpha = (bclass == RT_BLEND_CLASS_ADD || bclass == RT_BLEND_CLASS_SUB) ? 0.0 : material_alpha;
 			ps.throughput = fogged_throughput;
 			path_pack(payload, ps);
-			vec3 lit = shade_local_surface(h, m, N, V,
-					get_diffuse_bounces(ps.packed_bounces_flags) > 0u, ps.bsdf_pdf, ps.rng_state);
+			shade_indirect = get_diffuse_bounces(ps.packed_bounces_flags) > 0u;
+		}
+	} else {
+		total_bounces = rt_hit_bounces(ps.packed_bounces_flags);
+		diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
+
+		// Indirect light reuse: the first bounce of a pixel whose first hit took the diffuse lobe
+		// reports this surface's normal (for the reconnection's cosine) and whether it is rough
+		// enough to be seen the same from nearby surfaces (enhanced: its roughness, for the footprint test).
+		// Step 3b-2: the second bounce's hit (x3) of a sample that may take a hybrid shift reports whether it is rough.
+		bool ir_x3 = (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && total_bounces == 2u;
+		ir_x2 = total_bounces == 1u && (ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) != 0u;
+		if ((total_bounces == 1u || ir_x3) && (ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) != 0u) {
+			ps.offset_normal = h.geometry_normal;
+			bool enhanced = rt_ir_enhanced();
+			if (((!enhanced || ir_x3) && m.roughness < RT_IR_MIN_ROUGHNESS) || m.transmission > 0.0 || m.hair > 0.0) {
+				ps.packed_bounces_flags &= ~RT_IR_DIFFUSE_FLAG;
+			} else if (enhanced && !ir_x3) {
+				// Raygen decides with the footprint test (rt_ir_reconnectable()).
+				rt_ir.data[rt_ir_phys(rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 6u)] = floatBitsToUint(m.roughness);
+			}
+		}
+
+		// Environment fog for this ray segment (before surface contribution).
+		apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), total_bounces == 0u, ps.radiance, ps.throughput);
+
+		// Radiance cache: a rough surface a bounce reaches reads all it sends back, its own light
+		// included, from the cell around it, and the path ends. Training pixels shade and trace
+		// on, and raygen records what this surface sent back (raytracing_radiance_cache_inc.glsl).
+		// Points under water caustics shade on, since a cell would average the lines away.
+		// With every bounce on, any bounce's rough hit takes part: read, or recorded by a training path, which past
+		// its drawn depth ends in the cache too (rt_rc_train_depth()). Not a replayed vertex (ReSTIR PT), and under fog
+		// not a fog-disabled surface, whose light would be stored as if fogged (raytracing_radiance_cache_inc.glsl).
+		bool rc_every = rt_rc_enabled() && rt_rc_every_bounce();
+		bool rc_eligible = !ir_replay && (rc_every ? total_bounces >= 1u : total_bounces == 1u) && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled() &&
+				((RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u);
+		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
+		bool rc_training_ends = rc_training && rc_every && rt_rc_training_ends(ps.packed_bounces_flags);
+		// ORCA's sparse pass: the first bounce's rough surface puts the light its path brings back into this frame's
+		// cache (raygen, rt_orca_insert()). Surfaces too shiny for a direction bin are left out, so a lookup there
+		// falls to a coarser cell or misses and traces in full.
+		// Under fog the record keeps the surface's light without the segment's fog (raygen), as the history cache's.
+		bool orca_fog_ok = (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u;
+		rc_training = rc_training || (rt_orca_phase() == 1u && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && orca_fog_ok);
+		// A surface too shiny to cache keeps its cell from being read before the material for a while
+		// (rt_rc_end_before_material(), which looked the cell up). Only a cell that has an entry can be marked: a shiny
+		// surface in a cell no path has made yet goes unmarked until its first shiny hit after the entry exists, but
+		// until then the cell has fewer than RT_RC_MIN_SAMPLES and is never read early either, so the gap is small.
+		if (rt_rc_pre_tried && m.roughness < RT_RC_MIN_ROUGHNESS && rt_rc_pre_base != 0xffffffffu &&
+				get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) > 0.5) {
+			atomicMax(rt_rc.data[rt_rc_pre_base + 11u], rt_rc_frame() + 1u); // read from the next resolve on
+		}
+		if (rc_eligible && (!rc_training || rc_training_ends) && rt_rc_pre_tried && rt_rc_pre.w > 0.0) {
+			ps.radiance += ps.throughput * rt_rc_pre.rgb;
+			ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+			path_pack(payload, ps);
+			return;
+		}
+
+		path_pack(payload, ps);
+		// A camera ray's first hit reuses lights other pixels and frames found (raytracing_lights_inc.glsl).
+		// Only a pixel's first sample: its later ones would mostly resample the same stored light, so
+		// they keep their own independent choice.
+		light_reuse_here = total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags);
+		// ReSTIR PT: the reservoirs stand for one surface a pixel, so without Ray Reconstruction (whose camera keeps
+		// the samples on the pixel centre) only the first sample takes part; the others spread over the pixel.
+		rt_pt_x1_here = total_bounces == 0u && (is_sample_zero(ps.packed_bounces_flags) || (RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u);
+		if (light_reuse_here) {
+			light_reuse_first_sample = true;
+			light_reuse_prev_pos = rt_hit_prev_world_pos(h.hit_pos);
+			light_reuse_motion = rt_motion_vector(h.hit_pos, light_reuse_prev_pos);
+			light_reuse_eye = gl_WorldRayOriginEXT;
+		}
+		shade_indirect = diffuse_bounces > 0u;
+	}
+
+	vec3 lit = vec3(0.0);
+	// ReSTIR PG: whether this camera hit's bounce is guided, before its light samples weigh against the bounce.
+	if (rt_pt_x1_here && rt_ir_guiding()) {
+		rt_pt_guide_prepare(h.hit_pos, N, material_properties_from_result(h, m, N, V));
+	}
+	if (shade) {
+		lit = shade_local_surface(h, m, N, V, shade_indirect, ps.bsdf_pdf, ps.rng_state);
+	}
+#ifdef RT_SHADOW_RESOLVE_AT_END
+	// What this surface's light is multiplied by on its way into ps.radiance: the light the queued shadow rays let
+	// through takes the same factor at the end of the hit.
+	vec3 shadow_light_scale = vec3(0.0);
+#endif
+
+	bool sample_continuation = true;
+	if (peel) {
+		if (shade) {
 			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
 			vec3 contribution = ps.throughput * source_alpha * lit;
+#ifdef RT_STAGE_SHADE
+			if (rt_sh_sky_pending) {
+				vec3 contribution_open = ps.throughput * source_alpha * rt_sh_lit_open;
+				rt_sh_radiance_open = bclass == RT_BLEND_CLASS_SUB ? ps.radiance - contribution_open : ps.radiance + contribution_open;
+			}
+#endif
 			if (bclass == RT_BLEND_CLASS_SUB) {
 				ps.radiance -= contribution;
 			} else {
 				ps.radiance += contribution;
 			}
+#ifdef RT_SHADOW_RESOLVE_AT_END
+			shadow_light_scale = (bclass == RT_BLEND_CLASS_SUB ? -source_alpha : source_alpha) * ps.throughput;
+#endif
 			// Add/Sub don't attenuate the destination (peel_alpha above), but they
 			// still need a chance at their own indirect bounce so they can pick up
 			// GI/sky ambient like every other blend class does. Premult adds its
@@ -1541,6 +2520,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
 			if (bclass != RT_BLEND_CLASS_ADD && bclass != RT_BLEND_CLASS_SUB) {
 				ps.radiance += branch_fog * material_alpha;
+#ifdef RT_STAGE_SHADE
+				rt_sh_radiance_open += branch_fog * material_alpha;
+#endif
 			}
 
 			// Dominant surface: the first peel layer on the primary segment
@@ -1549,7 +2531,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// Premult reflects at full strength at any alpha, so it always
 			// composites into the RR guides.
 			float dominant_alpha = get_rt_param(RT_PARAM_TRANSPARENCY_DOMINANT_LAYER_ALPHA);
-			bool primary_first_layer = get_total_bounces(ps.packed_bounces_flags) == 0u && is_sample_zero(ps.packed_bounces_flags) &&
+			bool primary_first_layer = rt_hit_bounces(ps.packed_bounces_flags) == 0u && is_sample_zero(ps.packed_bounces_flags) &&
 					(ps.packed_bounces_flags & PEEL_FIRST_LAYER_FLAG) != 0u;
 			bool dominant = depth_barrier || (dominant_alpha > 0.0 && peel_alpha >= dominant_alpha);
 			if (primary_first_layer && dominant) {
@@ -1563,108 +2545,97 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			}
 #endif
 		}
-		ps.packed_bounces_flags = set_peel_alpha(ps.packed_bounces_flags, peel_alpha);
 		if (depth_barrier) {
 			ps.packed_bounces_flags |= PEEL_DEPTH_BARRIER_HIT_FLAG;
 		}
 		ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
 		// Continue with probability continuation_alpha rather than scaling throughput by
 		// it, so faint layers rarely spawn a full indirect path.
-		if (rand(ps.rng_state) < continuation_alpha && sample_surface_continuation(h, m, N, V, ps)) {
+		sample_continuation = rand(ps.rng_state) < continuation_alpha;
+	} else {
+#ifdef RT_STAGE_SHADE
+		if (rt_sh_sky_pending) {
+			rt_sh_radiance_open = ps.radiance + ps.throughput * rt_sh_lit_open;
+		}
+#endif
+		ps.radiance += ps.throughput * lit;
+#ifdef RT_SHADOW_RESOLVE_AT_END
+		shadow_light_scale = ps.throughput;
+#endif
+		light_reuse_here = false;
+
+		// =================================================================
+		// DLSS Ray Reconstruction output (primary ray, sample 0 only)
+		// =================================================================
+#ifdef DLSS_RR_ENABLED
+		if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags)) {
+			ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+			dlss_rr_store_albedo_guides(m, NdotV);
+			float rr_roughness = dlss_rr_roughness(m);
+			imageStore(dlss_rr_normal_roughness, pixel, vec4(N, rr_roughness));
+			vec2 curvature = dlss_rr_mirror_curvature(h, rr_roughness);
+			float spec_t;
+			vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, curvature.x, V, rr_roughness, RT_VIS_MASK, spec_t);
+			dlss_rr_write_specular_motion_vector(specular_mv);
+			// Metals show nothing of their own, so primary motion follows the reflection (which is the
+			// surface motion again past the spec MV roughness limit).
+			if (m.metalness >= DLSS_RR_SPECULAR_ONLY_METALNESS) {
+				imageStore(rt_velocity_image, pixel, vec4(specular_mv, 0.0, 0.0));
+			}
+			// The path's next hit (or raygen's fallback walk) replaces these guides with the surface seen through the mirror,
+			// mapped through its plane: a curved mirror keeps its own guides and the curvature-aware motion instead.
+			if (dlss_rr_is_replaceable_mirror(h, m) && dlss_rr_reflection_is_planar(curvature, spec_t)) {
+				ps.packed_bounces_flags |= DLSS_RR_REPLACE_PENDING_FLAG;
+			}
+		} else if (total_bounces == 1u && (ps.packed_bounces_flags & DLSS_RR_REPLACE_PENDING_FLAG) != 0u &&
+				is_sample_zero(ps.packed_bounces_flags) && is_singular_path(ps.packed_bounces_flags) &&
+				!dlss_rr_is_replaceable_mirror(h, m)) {
+			// Singular bounce off the replaceable primary mirror: this hit's image across the mirror plane
+			// stands in for the mirror. Exact even though the bounce direction was sampled. A second
+			// mirror leaves the flag set for raygen's walk.
+			vec4 mirror_normal_roughness = imageLoad(dlss_rr_normal_roughness, ivec2(RT_LAUNCH_ID.xy));
+			mat3 mirror_xform = dlss_rr_householder(mirror_normal_roughness.xyz);
+			vec3 mirror_pos = gl_WorldRayOriginEXT;
+			dlss_rr_write_replaced_guides(mirror_pos + mirror_xform * (h.hit_pos - mirror_pos),
+					mirror_xform * (rt_hit_prev_world_pos(h.hit_pos) - h.hit_pos), vec3(1.0),
+					dlss_rr_diffuse_guide(m), dlss_rr_compute_specular_albedo(m, NdotV));
+			ps.packed_bounces_flags &= ~DLSS_RR_REPLACE_PENDING_FLAG;
+		}
+#endif
+
+		rt_pt_lobe_armed = false;
+	}
+
+	bool continued = sample_continuation && !ir_replay && sample_surface_continuation(h, m, N, V, ps);
+
+#ifdef RT_SHADOW_RESOLVE_AT_END
+	// rendering/pathtracing/shadow_resolve_at_end: the queued shadow rays go last, once the surface, its material and
+	// the next ray's sampling are done with, so only the path state stays live across the shadow callable
+	// (NVIDIA, "Path Tracing Optimization in Indiana Jones: SER and Live State Reductions", 2025).
+	if (peel) {
+		if (continued) {
+			ps.packed_bounces_flags |= PEEL_HAS_CONTINUATION_FLAG;
+		}
+	} else {
+#else
+	if (peel) {
+		if (continued) {
 			ps.packed_bounces_flags |= PEEL_HAS_CONTINUATION_FLAG;
 		}
 		path_pack(payload, ps);
+		payload_set_peel_alpha(payload, peel_alpha);
 		return;
-	}
-
-	uint total_bounces = get_total_bounces(ps.packed_bounces_flags);
-	uint diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
-
-	// Indirect light reuse: the first bounce of a pixel whose first hit took the diffuse lobe
-	// reports this surface's normal (for the reconnection's cosine) and whether it is rough
-	// enough to be seen the same from nearby surfaces.
-	if (total_bounces == 1u && (ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) != 0u) {
-		ps.offset_normal = h.geometry_normal;
-		if (m.roughness < RT_IR_MIN_ROUGHNESS || m.transmission > 0.0 || m.hair > 0.0) {
-			ps.packed_bounces_flags &= ~RT_IR_DIFFUSE_FLAG;
-		}
-	}
-
-	// Environment fog for this ray segment (before surface contribution).
-	apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), total_bounces == 0u, ps.radiance, ps.throughput);
-
-	// Radiance cache: a rough surface a bounce reaches reads all it sends back, its own light
-	// included, from the cell around it, and the path ends. Training pixels shade and trace
-	// on, and raygen records what this surface sent back (raytracing_radiance_cache_inc.glsl).
-	// Points under water caustics shade on, since a cell would average the lines away.
-	bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
-	bool rc_training = rc_eligible && rt_rc_is_training_pixel(gl_LaunchIDEXT.xy);
-	if (rc_eligible && !rc_training && !is_singular_path(ps.packed_bounces_flags) &&
-			gl_HitTEXT >= 0.5 * rt_rc_cell_size(h.hit_pos) && !rt_caustics_covers(h.hit_pos)) {
-		vec4 cached = rt_rc_read(h.hit_pos, h.geometry_normal);
-		if (cached.w > 0.0) {
-			ps.radiance += ps.throughput * cached.rgb;
-			ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
-			path_pack(payload, ps);
-			return;
-		}
-	}
-
-	path_pack(payload, ps);
-	// A camera ray's first hit reuses lights other pixels and frames found (raytracing_lights_inc.glsl).
-	// Only a pixel's first sample: its later ones would mostly resample the same stored light, so
-	// they keep their own independent choice.
-	light_reuse_here = total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags);
-	if (light_reuse_here) {
-		light_reuse_first_sample = true;
-		light_reuse_prev_pos = rt_hit_prev_world_pos(h.hit_pos);
-		light_reuse_motion = rt_motion_vector(h.hit_pos, light_reuse_prev_pos);
-		light_reuse_eye = gl_WorldRayOriginEXT;
-	}
-	ps.radiance += ps.throughput * shade_local_surface(h, m, N, V, diffuse_bounces > 0u, ps.bsdf_pdf, ps.rng_state);
-	light_reuse_here = false;
-
-	// =================================================================
-	// DLSS Ray Reconstruction output (primary ray, sample 0 only)
-	// =================================================================
-#ifdef DLSS_RR_ENABLED
-	if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags)) {
-		ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
-		dlss_rr_store_albedo_guides(m, NdotV);
-		float rr_roughness = dlss_rr_roughness(m);
-		imageStore(dlss_rr_normal_roughness, pixel, vec4(N, rr_roughness));
-		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, V, rr_roughness, RT_VIS_MASK);
-		dlss_rr_write_specular_motion_vector(specular_mv);
-		// Metals show nothing of their own, so primary motion follows the reflection (which is the
-		// surface motion again past the spec MV roughness limit).
-		if (m.metalness >= DLSS_RR_SPECULAR_ONLY_METALNESS) {
-			imageStore(rt_velocity_image, pixel, vec4(specular_mv, 0.0, 0.0));
-		}
-		// The path's next hit (or raygen's fallback walk) replaces these guides with the surface seen through the mirror.
-		if (dlss_rr_is_replaceable_mirror(h, m)) {
-			ps.packed_bounces_flags |= DLSS_RR_REPLACE_PENDING_FLAG;
-		}
-	} else if (total_bounces == 1u && (ps.packed_bounces_flags & DLSS_RR_REPLACE_PENDING_FLAG) != 0u &&
-			is_sample_zero(ps.packed_bounces_flags) && is_singular_path(ps.packed_bounces_flags) &&
-			!dlss_rr_is_replaceable_mirror(h, m)) {
-		// Singular bounce off the replaceable primary mirror: this hit's image across the mirror plane
-		// stands in for the mirror. Exact even though the bounce direction was sampled. A second
-		// mirror leaves the flag set for raygen's walk.
-		vec4 mirror_normal_roughness = imageLoad(dlss_rr_normal_roughness, ivec2(gl_LaunchIDEXT.xy));
-		mat3 mirror_xform = dlss_rr_householder(mirror_normal_roughness.xyz);
-		vec3 mirror_pos = gl_WorldRayOriginEXT;
-		dlss_rr_write_replaced_guides(mirror_pos + mirror_xform * (h.hit_pos - mirror_pos),
-				mirror_xform * (rt_hit_prev_world_pos(h.hit_pos) - h.hit_pos), vec3(1.0),
-				dlss_rr_diffuse_guide(m), dlss_rr_compute_specular_albedo(m, NdotV));
-		ps.packed_bounces_flags &= ~DLSS_RR_REPLACE_PENDING_FLAG;
 	}
 #endif
 
-	rt_ir_diffuse_taken = false;
-	bool continued = sample_surface_continuation(h, m, N, V, ps);
 	if (!continued) {
 		ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
 		ps.offset_normal = h.geometry_normal;
+	}
+	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && (ir_x2 || ir_replay)) {
+		// ReSTIR PT, step 3b-2: x2's BSDF towards x3 for a hybrid shift (raytracing_restir_pt_inc.glsl).
+		rt_pt_x2_eval(h.hit_pos, h.geometry_normal, gl_HitTEXT, material_properties_from_result(h, m, N, V), surface_is_unshaded(h.geometry_idx),
+				N, V, ir_flags_in, ir_t_in, ir_x2, continued, ps);
 	}
 	// Indirect light reuse: a camera ray's first hit records the surface (every sample hits the
 	// same one); raygen shades the diffuse lobe from the reservoirs for the samples that took it
@@ -1672,16 +2643,45 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	// diffuse lobe writes it with the lobe's weight.
 	if (total_bounces == 0u) {
 		ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
-		bool diffuse = continued && rt_ir_diffuse_taken && (ps.packed_bounces_flags & SSS_ENTER_FLAG) == 0u;
+		bool diffuse = continued && rt_pt_lobe_armed && (ps.packed_bounces_flags & SSS_ENTER_FLAG) == 0u;
 		if ((diffuse || is_sample_zero(ps.packed_bounces_flags)) && rt_ir_enabled()) {
 			MaterialProperties ir_material = material_properties_from_result(h, m, N, V);
-			rt_ir_diffuse_taken = diffuse;
-			rt_ir_write_record(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), N, h.geometry_normal, ir_material.roughness, ir_material.diffuseMode == GODOT_DIFFUSE_BURLEY);
+			rt_pt_lobe_armed = diffuse;
+			rt_pt_x1_record(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), N, h.geometry_normal, ir_material);
 			ps.packed_bounces_flags |= RT_IR_SURFACE_FLAG | (diffuse ? RT_IR_DIFFUSE_FLAG : 0u);
 		}
 	}
 	if (rc_training) {
 		ps.packed_bounces_flags |= RT_RC_ELIGIBLE_FLAG;
 	}
+#ifdef RT_SHADOW_RESOLVE_AT_END
+	}
+	// The path state goes into the payload before the shadow queue is traced, so only the radiance and the random
+	// state stay live across its shadow callables (the live state rule: Indiana Jones, NVIDIA's path tracing best
+	// practices); the queue's light is added to the radiance the payload holds after. Same values, same rounding.
 	path_pack(payload, ps);
+	if (peel) {
+		payload_set_peel_alpha(payload, peel_alpha); // the peel ray's payload keeps its alpha where the random state was
+	}
+#ifdef RT_STAGE_SHADE
+	// rendering/pathtracing/path_core 2: the rest (the sky's ray, then the queue) is the resume pass's (raygen,
+	// rt_wf_resume_hit_end()), from these.
+	rt_sh_tail = true;
+	rt_sh_peel = peel;
+	rt_sh_radiance = ps.radiance;
+	rt_sh_rng = ps.rng_state;
+	rt_sh_light_scale = shadow_light_scale;
+#else
+	vec3 resolved_radiance = ps.radiance;
+	uint resolve_rng = ps.rng_state;
+	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
+	rt_pt_x1_light_resolved();
+	payload_set_radiance(payload, resolved_radiance);
+	if (!peel) {
+		payload.rng_state = resolve_rng;
+	}
+#endif
+#else
+	path_pack(payload, ps);
+#endif
 }

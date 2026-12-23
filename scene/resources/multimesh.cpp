@@ -30,6 +30,7 @@
 
 #include "multimesh.h"
 
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -341,6 +342,172 @@ AABB MultiMesh::get_aabb() const {
 	return RenderingServer::get_singleton()->multimesh_get_aabb(multimesh);
 }
 
+/* Animated crowds (docs/ideas/mobile-animated-crowds.md) */
+
+void MultiMesh::set_baked_animation(const Ref<BakedBoneAnimation> &p_animation) {
+	if (baked_animation == p_animation) {
+		return;
+	}
+	if (baked_animation.is_valid()) {
+		baked_animation->disconnect_changed(callable_mp(this, &MultiMesh::_baked_animation_changed));
+	}
+	baked_animation = p_animation;
+	if (baked_animation.is_valid()) {
+		baked_animation->connect_changed(callable_mp(this, &MultiMesh::_baked_animation_changed));
+	}
+	_baked_animation_changed();
+}
+
+void MultiMesh::_baked_animation_changed() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (baked_animation.is_null() || baked_animation->get_bone_count() == 0) {
+		rs->multimesh_set_baked_animation(multimesh, 0, Vector<float>(), Vector<float>(), AABB());
+		return;
+	}
+	rs->multimesh_set_baked_animation(multimesh, baked_animation->get_bone_count(), baked_animation->get_frames(), baked_animation->get_clips(), baked_animation->get_bounds());
+	rs->multimesh_set_animation_speed(multimesh, animation_speed);
+	if (get_animated_instance_count() > 0) {
+		// The records follow the skeleton's bone count.
+		set_animated_instance_count(get_animated_instance_count());
+	}
+}
+
+// One record per bone per instance (instance bones), in the format the GPU pass writes.
+void MultiMesh::set_animated_instance_count(int p_count) {
+	ERR_FAIL_COND(p_count < 0);
+	ERR_FAIL_COND_MSG(baked_animation.is_null() || baked_animation->get_bone_count() == 0, "Set a baked animation first.");
+	const int bones = baked_animation->get_bone_count();
+	const int old = get_animated_instance_count();
+	animated_instances.resize(p_count * 24);
+	float *w = animated_instances.ptrw();
+	for (int i = old; i < p_count; i++) {
+		float *r = w + i * 24;
+		const float init[24] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0 };
+		memcpy(r, init, sizeof(init));
+	}
+	if (instance_count != p_count * bones || transform_format != TRANSFORM_3D || !use_colors || !use_custom_data || bones_per_instance != bones) {
+		set_instance_count(0);
+		set_transform_format(TRANSFORM_3D);
+		set_use_colors(true);
+		set_use_custom_data(true);
+		set_bones_per_instance(bones);
+		set_instance_count(p_count * bones);
+	}
+	_queue_animated_instances();
+}
+
+void MultiMesh::set_animated_instance(int p_instance, const Transform3D &p_transform, int p_clip, float p_offset, float p_rate, int p_blend_clip, float p_blend) {
+	ERR_FAIL_INDEX(p_instance, get_animated_instance_count());
+	const int clips = baked_animation.is_valid() ? baked_animation->get_clip_count() : 0;
+	ERR_FAIL_INDEX(p_clip, clips);
+	const int blend_clip = p_blend_clip < 0 ? p_clip : p_blend_clip;
+	ERR_FAIL_INDEX(blend_clip, clips);
+	set_animated_instance_transform(p_instance, p_transform);
+	float *r = animated_instances.ptrw() + p_instance * 24 + 20;
+	r[0] = float(p_clip + 4096 * blend_clip);
+	r[1] = CLAMP(p_blend, 0.0f, 1.0f);
+	r[2] = p_rate;
+	r[3] = p_offset;
+	_queue_animated_instances();
+}
+
+void MultiMesh::set_animated_instance_transform(int p_instance, const Transform3D &p_transform) {
+	ERR_FAIL_INDEX(p_instance, get_animated_instance_count());
+	float *r = animated_instances.ptrw() + p_instance * 24;
+	for (int row = 0; row < 3; row++) {
+		r[row * 4 + 0] = p_transform.basis.rows[row].x;
+		r[row * 4 + 1] = p_transform.basis.rows[row].y;
+		r[row * 4 + 2] = p_transform.basis.rows[row].z;
+		r[row * 4 + 3] = p_transform.origin[row];
+	}
+	_queue_animated_instances();
+}
+
+Transform3D MultiMesh::get_animated_instance_transform(int p_instance) const {
+	ERR_FAIL_INDEX_V(p_instance, get_animated_instance_count(), Transform3D());
+	const float *r = animated_instances.ptr() + p_instance * 24;
+	Transform3D t;
+	for (int row = 0; row < 3; row++) {
+		t.basis.rows[row] = Vector3(r[row * 4 + 0], r[row * 4 + 1], r[row * 4 + 2]);
+		t.origin[row] = r[row * 4 + 3];
+	}
+	return t;
+}
+
+void MultiMesh::set_animated_instance_color(int p_instance, const Color &p_color) {
+	ERR_FAIL_INDEX(p_instance, get_animated_instance_count());
+	float *r = animated_instances.ptrw() + p_instance * 24 + 12;
+	r[0] = p_color.r;
+	r[1] = p_color.g;
+	r[2] = p_color.b;
+	r[3] = p_color.a;
+	_queue_animated_instances();
+}
+
+void MultiMesh::set_animated_instance_custom_data(int p_instance, const Color &p_custom_data) {
+	ERR_FAIL_INDEX(p_instance, get_animated_instance_count());
+	float *r = animated_instances.ptrw() + p_instance * 24 + 16;
+	r[0] = p_custom_data.r;
+	r[1] = p_custom_data.g;
+	r[2] = p_custom_data.b;
+	r[3] = p_custom_data.a;
+	_queue_animated_instances();
+}
+
+int MultiMesh::get_animated_instance_clip(int p_instance) const {
+	ERR_FAIL_INDEX_V(p_instance, get_animated_instance_count(), -1);
+	return int(animated_instances[p_instance * 24 + 20]) & 4095;
+}
+
+// Seconds into the instance's clip now, as the GPU pass samples it: play that clip there on a live skeleton to take
+// the instance over without a pop.
+float MultiMesh::get_animated_instance_clip_time(int p_instance) const {
+	ERR_FAIL_INDEX_V(p_instance, get_animated_instance_count(), 0.0f);
+	ERR_FAIL_COND_V(baked_animation.is_null(), 0.0f);
+	const float *r = animated_instances.ptr() + p_instance * 24 + 20;
+	return baked_animation->get_clip_time(int(r[0]) & 4095, float(get_animation_time()) * r[2] + r[3]);
+}
+
+void MultiMesh::set_animated_instances_buffer(const PackedFloat32Array &p_buffer) {
+	ERR_FAIL_COND_MSG(p_buffer.size() % 24 != 0, "Animated instances hold 24 floats each.");
+	animated_instances = p_buffer;
+	if (baked_animation.is_valid() && baked_animation->get_bone_count() > 0) {
+		set_animated_instance_count(p_buffer.size() / 24);
+	}
+	_queue_animated_instances();
+}
+
+void MultiMesh::_queue_animated_instances() {
+	if (animated_instances_dirty) {
+		return;
+	}
+	animated_instances_dirty = true;
+	callable_mp(this, &MultiMesh::_flush_animated_instances).call_deferred();
+}
+
+void MultiMesh::_flush_animated_instances() {
+	animated_instances_dirty = false;
+	if (baked_animation.is_null() || baked_animation->get_bone_count() == 0) {
+		return;
+	}
+	RenderingServer::get_singleton()->multimesh_set_animated_instances(multimesh, animated_instances);
+}
+
+void MultiMesh::set_animation_time(double p_time) {
+	RenderingServer::get_singleton()->multimesh_set_animation_time(multimesh, p_time);
+}
+
+double MultiMesh::get_animation_time() const {
+	return RenderingServer::get_singleton()->multimesh_get_animation_time(multimesh);
+}
+
+void MultiMesh::set_animation_speed(float p_speed) {
+	animation_speed = p_speed;
+	if (baked_animation.is_valid() && baked_animation->get_bone_count() > 0) {
+		RenderingServer::get_singleton()->multimesh_set_animation_speed(multimesh, p_speed);
+	}
+}
+
 RID MultiMesh::get_rid() const {
 	return multimesh;
 }
@@ -352,6 +519,11 @@ void MultiMesh::set_use_colors(bool p_enable) {
 
 bool MultiMesh::is_using_colors() const {
 	return use_colors;
+}
+
+void MultiMesh::set_rt_merged(bool p_enable) {
+	rt_merged = p_enable;
+	RS::get_singleton()->multimesh_set_rt_merged(multimesh, p_enable);
 }
 
 void MultiMesh::set_use_custom_data(bool p_enable) {
@@ -378,6 +550,8 @@ void MultiMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_use_colors", "enable"), &MultiMesh::set_use_colors);
 	ClassDB::bind_method(D_METHOD("is_using_colors"), &MultiMesh::is_using_colors);
 	ClassDB::bind_method(D_METHOD("set_use_custom_data", "enable"), &MultiMesh::set_use_custom_data);
+	ClassDB::bind_method(D_METHOD("set_rt_merged", "enable"), &MultiMesh::set_rt_merged);
+	ClassDB::bind_method(D_METHOD("is_rt_merged"), &MultiMesh::is_rt_merged);
 	ClassDB::bind_method(D_METHOD("is_using_custom_data"), &MultiMesh::is_using_custom_data);
 	ClassDB::bind_method(D_METHOD("set_transform_format", "format"), &MultiMesh::set_transform_format);
 	ClassDB::bind_method(D_METHOD("get_transform_format"), &MultiMesh::get_transform_format);
@@ -418,6 +592,32 @@ void MultiMesh::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "bones_per_instance", PROPERTY_HINT_RANGE, "1,255,1"), "set_bones_per_instance", "get_bones_per_instance");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, Mesh::get_class_static()), "set_mesh", "get_mesh");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "buffer", PROPERTY_HINT_NONE), "set_buffer", "get_buffer");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rt_merged"), "set_rt_merged", "is_rt_merged");
+
+	ClassDB::bind_method(D_METHOD("set_baked_animation", "animation"), &MultiMesh::set_baked_animation);
+	ClassDB::bind_method(D_METHOD("get_baked_animation"), &MultiMesh::get_baked_animation);
+	ClassDB::bind_method(D_METHOD("set_animated_instance_count", "count"), &MultiMesh::set_animated_instance_count);
+	ClassDB::bind_method(D_METHOD("get_animated_instance_count"), &MultiMesh::get_animated_instance_count);
+	ClassDB::bind_method(D_METHOD("set_animated_instance", "instance", "transform", "clip", "offset", "rate", "blend_clip", "blend"), &MultiMesh::set_animated_instance, DEFVAL(0.0), DEFVAL(1.0), DEFVAL(-1), DEFVAL(0.0));
+	ClassDB::bind_method(D_METHOD("set_animated_instance_transform", "instance", "transform"), &MultiMesh::set_animated_instance_transform);
+	ClassDB::bind_method(D_METHOD("get_animated_instance_transform", "instance"), &MultiMesh::get_animated_instance_transform);
+	ClassDB::bind_method(D_METHOD("set_animated_instance_color", "instance", "color"), &MultiMesh::set_animated_instance_color);
+	ClassDB::bind_method(D_METHOD("set_animated_instance_custom_data", "instance", "custom_data"), &MultiMesh::set_animated_instance_custom_data);
+	ClassDB::bind_method(D_METHOD("get_animated_instance_clip", "instance"), &MultiMesh::get_animated_instance_clip);
+	ClassDB::bind_method(D_METHOD("get_animated_instance_clip_time", "instance"), &MultiMesh::get_animated_instance_clip_time);
+	ClassDB::bind_method(D_METHOD("set_animated_instances_buffer", "buffer"), &MultiMesh::set_animated_instances_buffer);
+	ClassDB::bind_method(D_METHOD("get_animated_instances_buffer"), &MultiMesh::get_animated_instances_buffer);
+	ClassDB::bind_method(D_METHOD("set_animation_time", "time"), &MultiMesh::set_animation_time);
+	ClassDB::bind_method(D_METHOD("get_animation_time"), &MultiMesh::get_animation_time);
+	ClassDB::bind_method(D_METHOD("set_animation_speed", "speed"), &MultiMesh::set_animation_speed);
+	ClassDB::bind_method(D_METHOD("get_animation_speed"), &MultiMesh::get_animation_speed);
+
+	ADD_GROUP("Animation", "");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "baked_animation", PROPERTY_HINT_RESOURCE_TYPE, BakedBoneAnimation::get_class_static()), "set_baked_animation", "get_baked_animation");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "animation_time", PROPERTY_HINT_NONE, "suffix:s", PROPERTY_USAGE_EDITOR), "set_animation_time", "get_animation_time");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "animation_speed", PROPERTY_HINT_RANGE, "-4,4,0.01,or_greater,or_less"), "set_animation_speed", "get_animation_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "animated_instances_buffer", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_animated_instances_buffer", "get_animated_instances_buffer");
+	ADD_GROUP("", "");
 
 #ifndef DISABLE_DEPRECATED
 	// Kept for compatibility from 3.x to 4.0.

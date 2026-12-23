@@ -1,0 +1,11 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="async_lighting"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+anti_aliasing/quality/use_taa=false

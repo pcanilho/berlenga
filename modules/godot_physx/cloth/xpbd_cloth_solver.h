@@ -71,6 +71,28 @@ public:
 		// Strain tearing, as PhysX 2's tearable cloth (tearFactor): after each step, a structural edge
 		// stretched past tear_factor times its rest length breaks by splitting a vertex. 0 = off.
 		float tear_factor = 0.0f;
+		// Under water (world y below water_height): particles keep water_gravity of their weight (soaked fibre is
+		// denser than water) and are drawn toward the current water_flow at water_drag (1/s).
+		float water_height = -1.0e9f;
+		Vector3 water_flow;
+		float water_drag = 0.0f;
+		float water_gravity = 0.3f;
+		// Bending model. BEND_DISTANCE: a distance constraint across each shared edge at bend_compliance (soft
+		// bodies). BEND_ISOMETRIC: Bergou, Wardetzky, Harmon, Zorin and Grinspun, "A Quadratic Bending Model for
+		// Inextensible Surfaces" (SGP 2006): the discrete mean curvature of each edge's two triangles held to its
+		// rest value at bend_rigidity, the fabric's flexural rigidity in N.m (KES B times 9.80665e-5), so the same
+		// fabric bends alike at any mesh spacing.
+		int bend_model = BEND_DISTANCE;
+		float bend_rigidity = 1.5e-5f;
+		// Long-range attachments (Kim, Chentanez and Mueller, "Long Range Attachments", SCA 2012): every free
+		// vertex stays within its rest path length (shortest path along the mesh) of its nearest pin. Woven
+		// fabric barely stretches under its own weight, which one constraint pass per substep cannot hold.
+		bool long_range_attachments = false;
+	};
+
+	enum BendModel {
+		BEND_DISTANCE,
+		BEND_ISOMETRIC,
 	};
 
 	// Most vertex splits made per step: the rest of the overloaded edges wait a step, so a rip runs
@@ -82,6 +104,23 @@ public:
 	static constexpr float TEAR_SMOOTH = 0.05f;
 
 	Settings settings;
+
+	// The 0..1 stiffness the cloth nodes expose maps to XPBD compliance (m/N) as (1 - s)^2 * max: 1 is rigid,
+	// 0 the softest each constraint kind allows. The KES calibration test reads these to measure the fabric.
+	static constexpr float STRETCH_COMPLIANCE_MAX = 5.0e-3f;
+	static constexpr float SHEAR_COMPLIANCE_MAX = 2.0e-1f;
+	static constexpr float BEND_COMPLIANCE_MAX = 6.0e-1f;
+	static float stiffness_to_compliance(float p_stiffness, float p_max_compliance) {
+		const float s = CLAMP(p_stiffness, 0.0f, 1.0f);
+		return (1.0f - s) * (1.0f - s) * p_max_compliance;
+	}
+
+	// bend_stiffness 0..1 as flexural rigidity, logarithmic over KES B 0.01 to 10 gf.cm^2/cm: thin film (50 um
+	// polyethylene, about 0.02) through shirting and coating (0.1 to 1; Wang et al. 2018, Materials 11, 2466,
+	// measured 0.13 to 0.98) to paper (80 g/m^2 copy paper, about 3). Returns N.m (1 gf.cm^2/cm = 9.80665e-5 N.m).
+	static float bend_stiffness_to_rigidity(float p_stiffness) {
+		return 0.01f * Math::pow(1000.0f, CLAMP(p_stiffness, 0.0f, 1.0f)) * 9.80665e-5f;
+	}
 
 	void clear();
 
@@ -108,9 +147,15 @@ public:
 	void set_pin_target(int p_vertex, const Vector3 &p_world_pos);
 	void clear_pin_target(int p_vertex);
 
+	// Recomputes every vertex's mass from the rest triangles and settings.density (a cloth taking up water), keeping
+	// pins and motion.
+	void refresh_masses();
+
 	// Advance the simulation. p_wind is a world-space air velocity.
 	// Returns how many vertices tore apart (split) at the end of this step (settings.tear_factor).
 	int step(float p_dt, const Vector3 &p_gravity, const Vector3 &p_wind);
+	// Air velocity per particle on top of p_wind (a gas sampled at the cloth); empty: none.
+	void set_air(const LocalVector<Vector3> &p_air) { air = p_air; }
 
 	// Mutable access for the node's post-step world-collision pass.
 	LocalVector<Vector3> &positions_mut() { return positions; }
@@ -126,6 +171,11 @@ public:
 	// (kept only while tear_factor is on).
 	float get_max_strain() const;
 	float vertex_radius() const { return thickness; }
+	int bend_count() const { return bends.size(); }
+	// Substeps a frame of p_dt takes: settings.substeps, or more (up to MAX_SUBSTEPS) where the isometric bending
+	// is too stiff for its mesh to be resolved at that many.
+	int substeps_for(float p_dt) const;
+	static constexpr int MAX_SUBSTEPS = 64;
 	// Total rest surface area, for turning a target total mass into an areal density.
 	float rest_surface_area() const;
 	// Scale every constraint's rest length (SoftBody3D shrinking_factor).
@@ -133,8 +183,20 @@ public:
 	// Cut the cloth along a segment in its local rest XY plane: constraints and triangles whose
 	// rest edges cross it are removed, so the two sides separate. Returns the constraints removed.
 	int tear(const Vector2 &p_from, const Vector2 &p_to);
+	// Burn holes: drop every triangle whose three vertices are marked in p_gone (one flag per vertex), the
+	// constraints the mesh no longer holds together, and the mass the lost cloth carried. Returns the
+	// triangles removed.
+	int burn_away(const LocalVector<uint8_t> &p_gone);
 
 private:
+	// Isometric bending across one interior edge (v[0], v[1]) whose triangles' third corners are v[2], v[3].
+	struct IsoBend {
+		int v[4] = { 0, 0, 0, 0 };
+		float k[4] = { 0, 0, 0, 0 }; // Bergou's cotangent weights: sum k[i] * x[i] is the edge's curvature vector
+		float area = 0.0f; // A0 + A1: compliance = area / rigidity
+		float rest = 0.0f; // |curvature vector| at rest (0 for a flat rest shape)
+	};
+
 	struct DistanceConstraint {
 		int a = 0;
 		int b = 0;
@@ -159,7 +221,13 @@ private:
 	LocalVector<float> base_inv_mass; // inv_mass with pinning ignored
 	LocalVector<int> pinned; // 1 == pinned
 	LocalVector<Vector3> pin_target; // NaN component == no target
+	LocalVector<Vector3> air; // per particle, m/s
 	LocalVector<DistanceConstraint> constraints;
+	LocalVector<IsoBend> bends;
+	LocalVector<int> lra_pin; // per vertex: nearest pin (-1: none), when long_range_attachments
+	LocalVector<float> lra_dist; // rest path length to it
+	bool lra_dirty = true;
+	float bend_min_ratio = 1.0e30f;
 	LocalVector<int> indices;
 	LocalVector<Vector2> uvs;
 	LocalVector<Vector3> last_tears;
@@ -178,5 +246,10 @@ private:
 	void _finalize();
 	void _apply_aero(float p_dt, const Vector3 &p_wind);
 	void _solve_volume(float p_sdt);
+	void _build_bends();
+	void _bend_stiffness_ratio();
+	void _solve_bends(float p_sdt);
+	void _build_lra();
+	void _solve_lra();
 	float _mesh_volume(const LocalVector<Vector3> &p_pos) const;
 };

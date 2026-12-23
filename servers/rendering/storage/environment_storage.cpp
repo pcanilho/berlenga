@@ -31,6 +31,7 @@
 #include "environment_storage.h"
 
 #ifdef DEBUG_ENABLED
+#include "core/config/project_settings.h"
 #include "core/os/os.h"
 #endif
 
@@ -420,6 +421,25 @@ float RendererEnvironmentStorage::environment_get_fog_sky_affect(RID p_env) cons
 	return env->fog_sky_affect;
 }
 
+void RendererEnvironmentStorage::environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->fog_height_falloff = MAX(p_falloff, 0.0f);
+	env->fog_height_start = MAX(p_start, 0.0f);
+}
+
+float RendererEnvironmentStorage::environment_get_fog_height_falloff(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.0);
+	return env->fog_height_falloff;
+}
+
+float RendererEnvironmentStorage::environment_get_fog_height_start(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.0);
+	return env->fog_height_start;
+}
+
 // Depth Fog
 
 void RendererEnvironmentStorage::environment_set_fog_depth(RID p_env, float p_curve, float p_begin, float p_end) {
@@ -454,8 +474,10 @@ void RendererEnvironmentStorage::environment_set_volumetric_fog(RID p_env, bool 
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("Volumetric fog is only available when using the Forward+ renderer.");
+	// Mobile has its own froxel fog when rendering/environment/volumetric_fog/mobile/enabled is on.
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	if (method != "forward_plus" && !(method == "mobile" && bool(GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled"))) && p_enable) {
+		WARN_PRINT_ONCE_ED("Volumetric fog is only available when using the Forward+ renderer, or Mobile with rendering/environment/volumetric_fog/mobile/enabled.");
 	}
 #endif
 	env->volumetric_fog_enabled = p_enable;
@@ -549,6 +571,18 @@ float RendererEnvironmentStorage::environment_get_volumetric_fog_ambient_inject(
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL_V(env, 0.0);
 	return env->volumetric_fog_ambient_inject;
+}
+
+void RendererEnvironmentStorage::environment_set_volumetric_fog_ground_ambient(RID p_env, bool p_enable) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->volumetric_fog_ground_ambient = p_enable;
+}
+
+bool RendererEnvironmentStorage::environment_get_volumetric_fog_ground_ambient(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->volumetric_fog_ground_ambient;
 }
 
 // GLOW
@@ -818,8 +852,10 @@ void RendererEnvironmentStorage::environment_set_sdfgi(RID p_env, bool p_enable,
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("SDFGI is only available when using the Forward+ renderer.");
+	// Mobile reads the SDFGI probes when rendering/global_illumination/sdfgi/mobile/enabled is on.
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	if (method != "forward_plus" && !(method == "mobile" && bool(GLOBAL_GET("rendering/global_illumination/sdfgi/mobile/enabled"))) && p_enable) {
+		WARN_PRINT_ONCE_ED("SDFGI is only available when using the Forward+ renderer, or Mobile with rendering/global_illumination/sdfgi/mobile/enabled.");
 	}
 #endif
 	env->sdfgi_enabled = p_enable;

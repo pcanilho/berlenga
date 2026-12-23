@@ -5,7 +5,7 @@
 #include "../oct_inc.glsl"
 #include "../scene_data_inc.glsl"
 
-#if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
+#if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(MODE_RENDER_SDF) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
 #ifndef NORMAL_USED
 #define NORMAL_USED
 #endif
@@ -22,6 +22,7 @@ layout(push_constant, std430) uniform DrawCall {
 	uint sc_packed_0;
 	uint sc_packed_1;
 	float sc_packed_2;
+	uint sc_packed_3;
 	uint uc_packed_0;
 #endif
 }
@@ -48,6 +49,10 @@ float sc_packed_2() {
 	return draw_call.sc_packed_2;
 }
 
+uint sc_packed_3() {
+	return draw_call.sc_packed_3;
+}
+
 uint uc_cull_mode() {
 	return (draw_call.uc_packed_0 >> 0) & 3U;
 }
@@ -58,6 +63,7 @@ uint uc_cull_mode() {
 layout(constant_id = 0) const uint pso_sc_packed_0 = 0;
 layout(constant_id = 1) const uint pso_sc_packed_1 = 0;
 layout(constant_id = 2) const float pso_sc_packed_2 = 2.0;
+layout(constant_id = 4) const uint pso_sc_packed_3 = 0;
 
 uint sc_packed_0() {
 	return pso_sc_packed_0;
@@ -69,6 +75,10 @@ uint sc_packed_1() {
 
 float sc_packed_2() {
 	return pso_sc_packed_2;
+}
+
+uint sc_packed_3() {
+	return pso_sc_packed_3;
 }
 
 #endif
@@ -149,6 +159,10 @@ bool sc_scene_roughness_limiter_enabled() {
 	return ((sc_packed_0() >> 18) & 1U) != 0;
 }
 
+bool sc_material_feedback() {
+	return ((sc_packed_0() >> 19) & 1U) != 0;
+}
+
 uint sc_soft_shadow_samples() {
 	return (sc_packed_0() >> 20) & 63U;
 }
@@ -217,6 +231,21 @@ bool sc_directional_light_blend_split(uint i) {
 	return ((sc_packed_1() >> (23 + i)) & 1U) != 0;
 }
 
+// SDFGI probes (rendering/global_illumination/sdfgi/mobile/enabled).
+bool sc_use_sdfgi() {
+	return (sc_packed_3() & 1U) != 0;
+}
+
+// Screen-space ambient occlusion (Environment.ssao_enabled), from the depth prepass.
+bool sc_use_ssao() {
+	return (sc_packed_3() & 2U) != 0;
+}
+
+// The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
+bool sc_use_volumetric_fog() {
+	return ((sc_packed_1() >> 31) & 1U) != 0;
+}
+
 half sc_luminance_multiplier() {
 	return half(sc_packed_2());
 }
@@ -226,14 +255,18 @@ layout(constant_id = 3) const bool sc_emulate_point_size = false;
 #ifdef POINT_SIZE_USED
 
 #define VERTEX_INDEX (sc_emulate_point_size ? gl_InstanceIndex : gl_VertexIndex)
-#define INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
 
 #else
 
 #define VERTEX_INDEX gl_VertexIndex
-#define INSTANCE_INDEX gl_InstanceIndex
+#define RAW_INSTANCE_INDEX gl_InstanceIndex
 
 #endif
+
+// INSTANCE_INDEX: the draw's instance, or for a GPU-culled MultiMesh the record its view's list names
+// (vertex_instance_index, set at the top of the vertex stage's main()).
+#define INSTANCE_INDEX vertex_instance_index
 
 // Like the luminance multiplier, but it is only for sky and reflection probes
 // since they are always LDR.
@@ -333,6 +366,12 @@ layout(set = 0, binding = 16) uniform sampler2D ltc_lut2;
 
 layout(set = 0, binding = 17) uniform texture2D area_light_atlas;
 
+// The gas's volume shadow along the sun (LightStorage::VolumeShadow) and the particle smoke's transmittance map
+// (LightStorage::SmokeShadow); see smoke_shadow_inc.glsl.
+layout(set = 0, binding = 19) uniform texture3D volume_shadow_texture; // 18: the SDFGI block
+layout(set = 0, binding = 20) uniform texture2D smoke_shadow_a;
+layout(set = 0, binding = 21) uniform texture2D smoke_shadow_b;
+
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
@@ -343,8 +382,9 @@ scene_data_block;
 
 struct InstanceData {
 	highp mat3x4 transform;
-	vec4 compressed_aabb_position_pad; // Only .xyz is used. .w is padding.
-	vec4 compressed_aabb_size_pad; // Only .xyz is used. .w is padding.
+	vec4 compressed_aabb_position_pad; // .xyz the compressed box; .w a GPU-culled MultiMesh's list offset + 1 (uint bits)
+	vec3 compressed_aabb_size_pad; // Only .xyz is used.
+	uint material_feedback_index; // Index into the material feedback buffer.
 	vec4 uv_scale;
 	uint flags;
 	uint instance_uniforms_ofs; // Base offset in global buffer for instance variables.
@@ -399,6 +439,13 @@ layout(set = 1, binding = 10) uniform texture2D color_buffer;
 #define multiviewSampler sampler2D
 #endif // USE_MULTIVIEW
 
+// Screen-space ambient occlusion (Environment.ssao_enabled; docs/ideas/mobile-ssao-water.md), from the depth prepass.
+#ifdef USE_MULTIVIEW
+layout(set = 1, binding = 33) uniform texture2DArray ao_buffer;
+#else
+layout(set = 1, binding = 33) uniform texture2D ao_buffer;
+#endif
+
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 
 layout(set = 1, binding = 12) uniform sampler light_projector_sampler;
@@ -415,6 +462,42 @@ layout(set = 1, binding = 13 + 8) uniform sampler SAMPLER_NEAREST_WITH_MIPMAPS_R
 layout(set = 1, binding = 13 + 9) uniform sampler SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT;
 layout(set = 1, binding = 13 + 10) uniform sampler SAMPLER_NEAREST_WITH_MIPMAPS_ANISOTROPIC_REPEAT;
 layout(set = 1, binding = 13 + 11) uniform sampler SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT;
+
+#ifdef TEXTURE_STREAMING
+// Texture streaming material feedback buffer access
+layout(set = 1, binding = 25, std430) buffer restrict MaterialFeedbackBuffer {
+	uint data[];
+}
+material_feedback;
+#endif
+
+#ifdef MODE_RENDER_SDF
+// SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled): as Forward+'s MODE_RENDER_SDF.
+layout(r16ui, set = 1, binding = 28) uniform restrict writeonly uimage3D albedo_volume_grid;
+layout(r32ui, set = 1, binding = 29) uniform restrict writeonly uimage3D emission_grid;
+layout(r32ui, set = 1, binding = 30) uniform restrict writeonly uimage3D emission_aniso_grid;
+layout(r32ui, set = 1, binding = 31) uniform restrict uimage3D geom_facing_grid;
+layout(set = 1, binding = 32, std140) uniform SDFRegion {
+	mat4 sdf_to_bounds;
+	ivec3 sdf_offset;
+	uint sdf_pad0;
+	ivec3 sdf_size;
+	uint sdf_pad1;
+}
+sdf_region;
+#endif
+
+// Froxel volumetric fog (premultiplied in-scattering, transmittance), as Forward+ reads it.
+layout(set = 1, binding = 26) uniform texture3D volumetric_fog_texture;
+layout(set = 1, binding = 27) uniform texture2DArray volumetric_fog_noise;
+
+// SDFGI probes (rendering/global_illumination/sdfgi/mobile/enabled), as Forward+ binds them.
+#define SDFGI_MAX_CASCADES 8
+#define SDFGI_DATA_SET 0
+#define SDFGI_DATA_BINDING 18
+#include "../scene_forward_sdfgi_data_inc.glsl"
+layout(set = 1, binding = 34) uniform texture2DArray sdfgi_lightprobe_texture;
+layout(set = 1, binding = 35) uniform texture3D sdfgi_occlusion_cascades;
 
 /* Set 2 Skeleton & Instancing (can change per item) */
 

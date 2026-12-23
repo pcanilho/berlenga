@@ -55,6 +55,9 @@ void Fog::fog_volume_set_shape(RID p_fog_volume, RSE::FogVolumeShape p_shape) {
 void Fog::fog_volume_set_size(RID p_fog_volume, const Vector3 &p_size) {
 }
 
+void Fog::fog_volume_set_pixel_distance(RID p_fog_volume, float p_distance) {
+}
+
 void Fog::fog_volume_set_material(RID p_fog_volume, RID p_material) {
 }
 

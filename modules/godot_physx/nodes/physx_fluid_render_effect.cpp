@@ -75,7 +75,7 @@ enum Pass {
 	PASS_RESOLVE,
 	PASS_FILTER,
 	PASS_COMPOSITE,
-	PASS_MAX,
+	PASS_COUNT,
 };
 
 // Shared by every pass (binding 0), spliced in at @PARAMS@.
@@ -107,7 +107,7 @@ vec3 view_pos(vec2 px, float z) {
 }
 )";
 
-const char *SHADERS[PASS_MAX] = {
+const char *SHADERS[PASS_COUNT] = {
 	// PASS_CLEAR
 	R"(
 #[compute]
@@ -483,7 +483,7 @@ void main() {
 )",
 };
 
-const char *PASS_NAMES[PASS_MAX] = { "clear", "splat", "foam", "resolve", "filter", "composite" };
+const char *PASS_NAMES[PASS_COUNT] = { "clear", "splat", "foam", "resolve", "filter", "composite" };
 
 // Writes the liquid's depth into the frame's own depth target (the
 // multisampled one with MSAA) before the transparent pass, where it's solid:
@@ -523,6 +523,7 @@ render_mode blend_mix, depth_draw_never, depth_test_disabled, cull_disabled, ski
 uniform sampler2D surf_a : filter_nearest, repeat_disable;
 uniform sampler2D surf_b : filter_nearest, repeat_disable;
 uniform sampler2D screen : hint_screen_texture, filter_linear, repeat_disable;
+uniform sampler2D scene_depth : hint_depth_texture, filter_nearest, repeat_disable;
 uniform vec3 absorption = vec3(0.45, 0.12, 0.06);
 uniform vec4 body = vec4(0.0); // rgb: colour, a: opacity per meter of fluid
 uniform float refraction = 0.04;
@@ -559,6 +560,14 @@ void fragment() {
 	// colour rather than going clear.
 	float own = 1.0 - exp(-body.a * max(T, 0.05));
 	vec2 ruv = clamp(SCREEN_UV + n.xy * refraction * min(T / 0.07, 1.0), vec2(0.0), vec2(1.0));
+	// Screen-space refraction may only show what lies behind the surface: where the offset lands on something
+	// nearer the camera (a bucket's front wall below a tilted pool surface), it would paint that object into
+	// the liquid, so the ray falls back to the unrefracted pixel (Sousa, "Generic Refraction Simulation", GPU
+	// Gems 2, ch. 19: the refraction mask).
+	vec4 behind = INV_PROJECTION_MATRIX * vec4(ruv * 2.0 - 1.0, textureLod(scene_depth, ruv, 0.0).r, 1.0);
+	if (-behind.z / behind.w < b.x - 0.01) {
+		ruv = SCREEN_UV;
+	}
 	vec3 through = textureLod(screen, ruv, 0.0).rgb * exp(-absorption * T);
 	ALBEDO = mix(body.rgb * own, foam_color.rgb, foam);
 	// (Godot's own specular adds the reflection on top; it doesn't take the
@@ -774,7 +783,7 @@ PhysXFluidRenderEffect::~PhysXFluidRenderEffect() {
 		for (const Retired &r : retired) {
 			rd->free_rid(r.rid);
 		}
-		for (int i = 0; i < PASS_MAX; i++) {
+		for (int i = 0; i < PASS_COUNT; i++) {
 			if (pipelines[i].is_valid()) {
 				rd->free_rid(pipelines[i]);
 			}
@@ -801,7 +810,7 @@ bool PhysXFluidRenderEffect::_ensure(RenderingDevice *p_rd) {
 		return false;
 	}
 	failed = true;
-	for (int i = 0; i < PASS_MAX; i++) {
+	for (int i = 0; i < PASS_COUNT; i++) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
 		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);

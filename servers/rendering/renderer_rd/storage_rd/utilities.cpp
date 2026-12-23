@@ -30,7 +30,9 @@
 
 #include "utilities.h"
 
+#include "core/os/frame_cpu_stats.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
+#include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -250,10 +252,24 @@ String Utilities::get_captured_timestamp_name(uint32_t p_index) const {
 /* MISC */
 
 void Utilities::update_dirty_resources() {
-	MaterialStorage::get_singleton()->_update_global_shader_uniforms(); //must do before materials, so it can queue them for update
-	MaterialStorage::get_singleton()->_update_queued_materials();
-	MeshStorage::get_singleton()->_update_dirty_multimeshes();
-	MeshStorage::get_singleton()->_update_dirty_skeletons();
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_GLOBALS);
+		MaterialStorage::get_singleton()->_update_global_shader_uniforms(); //must do before materials, so it can queue them for update
+	}
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_MATERIALS);
+		MaterialStorage::get_singleton()->_update_queued_materials();
+	}
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_MULTIMESHES);
+		MeshStorage::get_singleton()->_update_dirty_multimeshes();
+		MeshStorage::get_singleton()->_update_animated_multimeshes();
+	}
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_SKELETONS);
+		MeshStorage::get_singleton()->_update_dirty_skeletons();
+	}
+	FRAME_CPU_SCOPE(SETUP_RES_ATLASES);
 	TextureStorage::get_singleton()->update_decal_atlas();
 	TextureStorage::get_singleton()->update_area_light_atlas();
 }
@@ -308,6 +324,8 @@ uint64_t Utilities::get_rendering_info(RSE::RenderingInfo p_info) {
 		return buffer_mem_cache;
 	} else if (p_info == RSE::RENDERING_INFO_VIDEO_MEM_USED) {
 		return total_mem_cache;
+	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT) {
+		return pipeline_hash_map_rd_compilations_in_flight.get(); // Raster; the server adds path tracing.
 	}
 	return 0;
 }

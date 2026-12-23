@@ -97,6 +97,98 @@ static uint32_t count_actions(const LocalVector<RTSchedulerAction> &p_actions, R
 	return count;
 }
 
+TEST_CASE("[RTDynamicScheduler] Every-frame items update each frame outside the budgets, once per frame") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 1;
+	budgets.build_triangles = 10;
+	budgets.update_triangles = 10;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items = make_items(8, 1000);
+	for (RTSchedulerItem &item : items) {
+		item.every_frame = true;
+	}
+	h.estimator.held.insert(3); // Out of view: still updated.
+	CHECK(count_actions(h.frame(items), RT_SCHEDULER_REBUILD) == 8);
+	for (int f = 0; f < 40; f++) {
+		CHECK(count_actions(h.frame(items), RT_SCHEDULER_REFIT) == 8);
+		CHECK(h.scheduler.get_stats().get_updated() == 0);
+		CHECK(h.scheduler.get_stats().every_frame == 8);
+		// A second viewport sharing the entries leaves them to the first.
+		CHECK(count_actions(h.run(items, 1), RT_SCHEDULER_HOLD) == 8);
+	}
+}
+
+TEST_CASE("[RTDynamicScheduler] Particle systems rebuild every frame outside the budgets, unless set to refit") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 1;
+	budgets.build_triangles = 10;
+	budgets.update_triangles = 10;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items = make_items(4, 1000);
+	for (RTSchedulerItem &item : items) {
+		item.particles = true;
+	}
+	items[3].blas_update = RSE::RT_BLAS_UPDATE_REFIT; // Asked to refit: scheduled as any other item.
+	h.estimator.held.insert(2); // Out of view: still rebuilt.
+	h.frame(items);
+	for (int f = 0; f < 10; f++) {
+		const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+		CHECK(actions[0] == RT_SCHEDULER_REBUILD);
+		CHECK(actions[1] == RT_SCHEDULER_REBUILD);
+		CHECK(actions[2] == RT_SCHEDULER_REBUILD);
+		CHECK(actions[3] != RT_SCHEDULER_REBUILD);
+		CHECK(h.scheduler.get_stats().every_frame == 3);
+		CHECK(h.scheduler.get_stats().builds == 0);
+	}
+	CHECK(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_AUTO));
+	CHECK(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_REBUILD));
+	CHECK_FALSE(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_REFIT));
+	CHECK_FALSE(rt_particles_rebuild_every_frame(false, RSE::RT_BLAS_UPDATE_AUTO));
+
+	const Vector3 emitter(1, 2, 3);
+	CHECK(Math::is_nan(rt_particles_dead_position(true, false, emitter).x));
+	CHECK(rt_particles_dead_position(true, true, emitter) == emitter);
+	CHECK(rt_particles_dead_position(false, false, emitter) == emitter);
+}
+
+TEST_CASE("[RTDynamicScheduler] Only held builds count as unbuilt; items held past the staleness bound as overdue") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 1;
+	budgets.max_stale_frames = 1000;
+	h.scheduler.set_budgets(budgets);
+	const LocalVector<RTSchedulerItem> items = make_items(6);
+	h.frame(items); // One build a frame: five of the six new items are held.
+	CHECK(h.scheduler.get_stats().unbuilt == 5);
+	for (int f = 0; f < 5; f++) {
+		h.frame(items);
+	}
+	CHECK(h.scheduler.get_stats().unbuilt == 0);
+	// All built, one update a frame: five held in turn, within the bound; out of view, held too. Neither waits.
+	for (int f = 0; f < 3; f++) {
+		h.frame(items);
+		CHECK(h.scheduler.get_stats().held == 5);
+		CHECK(h.scheduler.get_stats().unbuilt == 0);
+		CHECK(h.scheduler.get_stats().overdue == 0);
+	}
+	h.estimator.held.insert(4);
+	h.frame(items);
+	CHECK(h.scheduler.get_stats().unbuilt == 0);
+	CHECK(h.scheduler.get_stats().overdue == 0);
+	// A bound of two frames with six items and one update a frame: some are held past it.
+	budgets.max_stale_frames = 2;
+	h.scheduler.set_budgets(budgets);
+	uint32_t overdue = 0;
+	for (int f = 0; f < 6; f++) {
+		h.frame(items);
+		overdue += h.scheduler.get_stats().overdue;
+		CHECK(h.scheduler.get_stats().unbuilt == 0);
+	}
+	CHECK(overdue > 0);
+}
+
 TEST_CASE("[RTDynamicScheduler] New items build, then one in every rebuild_interval_frames updates is a rebuild") {
 	Harness h;
 	RTSchedulerBudgets budgets;
@@ -292,6 +384,160 @@ TEST_CASE("[RTDynamicScheduler] An oversized new item still builds when it comes
 	const LocalVector<RTSchedulerAction> &actions = h.frame(items);
 	CHECK(actions[items.size() - 1] == RT_SCHEDULER_REBUILD);
 	CHECK(h.scheduler.get_stats().get_updated() <= budgets.max_operations);
+}
+
+TEST_CASE("[RTDynamicScheduler] An oversized item still refits when it comes first") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.update_triangles = 1500000;
+	budgets.build_triangles = 500000;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items;
+	items.push_back(make_item(0, 2800000));
+	items[0].blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+	h.frame(items); // its first build
+	for (int i = 0; i < 3; i++) {
+		const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+		CHECK(actions[0] == RT_SCHEDULER_REFIT);
+	}
+	// Beside small items it still comes first once it is stale, and the small ones keep the budget's rule.
+	items.push_back(make_item(1, 100));
+	h.frame(items);
+	const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+	CHECK(count_actions(actions, RT_SCHEDULER_HOLD) <= 1);
+}
+
+TEST_CASE("[RTDynamicScheduler] A group updates or holds as one") {
+	// A plant's records and its parts (mesh_set_parts): 26 surfaces whose triangles together exceed the refit
+	// budget. Ungrouped, some would be held every frame and lag the rest.
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.update_triangles = 1500000;
+	budgets.build_triangles = 500000;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items;
+	for (uint32_t i = 0; i < 26; i++) {
+		items.push_back(make_item(i, 106000));
+		items[i].blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+		items[i].group = 7;
+	}
+	// Built together on their first frame, past the build budget, as the frame's first build.
+	CHECK(count_actions(h.frame(items), RT_SCHEDULER_REBUILD) == 26);
+	for (int f = 0; f < 3; f++) {
+		CHECK(count_actions(h.frame(items), RT_SCHEDULER_REFIT) == 26);
+		CHECK(h.scheduler.get_stats().held == 0);
+	}
+	// A second group that would take the budget past its limit waits whole; the turn passes to it next frame.
+	LocalVector<RTSchedulerItem> two;
+	for (const RTSchedulerItem &item : items) {
+		two.push_back(item);
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		RTSchedulerItem item = make_item(26 + i, 300000);
+		item.blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+		item.group = 9;
+		two.push_back(item);
+	}
+	h.frame(two); // the new group builds
+	for (int f = 0; f < 4; f++) {
+		const LocalVector<RTSchedulerAction> &actions = h.frame(two);
+		uint32_t first = 0;
+		uint32_t second = 0;
+		for (uint32_t i = 0; i < two.size(); i++) {
+			(i < 26 ? first : second) += actions[i] == RT_SCHEDULER_REFIT ? 1 : 0;
+		}
+		CHECK((first == 0 || first == 26));
+		CHECK((second == 0 || second == 4));
+		CHECK(first + second > 0);
+		CHECK(h.scheduler.get_stats().held == two.size() - first - second);
+	}
+}
+
+// Dynamic BLAS compaction: auto items refit until their bounds grow (docs/ideas/dynamic-blas-compaction.md).
+static RTSchedulerBudgets refit_by_bounds_budgets() {
+	RTSchedulerBudgets budgets;
+	budgets.rebuild_interval_frames = 4;
+	budgets.refit_area_ratio = 1.5f;
+	return budgets;
+}
+
+TEST_CASE("[RTDynamicScheduler] With a refit area ratio, auto items refit until their AABB grows") {
+	Harness h;
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	LocalVector<RTSchedulerItem> items = make_items(1);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	for (int f = 0; f < 12; f++) {
+		CHECK_MESSAGE(h.frame(items)[0] == RT_SCHEDULER_REFIT, "No periodic rebuild while the bounds hold.");
+	}
+	items[0].aabb.size = Vector3(2, 2, 2); // Area x4.
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	CHECK(h.scheduler.get_stats().measured_rebuilds == 0);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+}
+
+TEST_CASE("[RTDynamicScheduler] Measured bounds rebuild an item whose fixed AABB hides a collapsed first build") {
+	Harness h;
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	const LocalVector<RTSchedulerItem> items = make_items(1);
+	REQUIRE(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	const RTSchedulerMeasureTag build_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REBUILD);
+	REQUIRE(build_tag.slot == 0);
+	CHECK(build_tag.rebuilt);
+	REQUIRE(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+	const RTSchedulerMeasureTag refit_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REFIT);
+	CHECK_FALSE(refit_tag.rebuilt);
+
+	// The build ran on points all in one place (positions not written yet); the refit's points have their real extent.
+	h.scheduler.apply_measured_area(build_tag, 0.0f);
+	CHECK_MESSAGE(h.frame(items)[0] == RT_SCHEDULER_REFIT, "No growth is known until the refit's measurement is in.");
+	h.scheduler.apply_measured_area(refit_tag, 0.5f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	CHECK(h.scheduler.get_stats().measured_rebuilds == 1);
+
+	// Measurements of the old build arrive late and are dropped; the new build's are compared from scratch.
+	h.scheduler.apply_measured_area(refit_tag, 4.0f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+}
+
+TEST_CASE("[RTDynamicScheduler] Measured bounds within the ratio keep refitting") {
+	Harness h;
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	const LocalVector<RTSchedulerItem> items = make_items(1);
+	h.frame(items);
+	const RTSchedulerMeasureTag build_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REBUILD);
+	h.frame(items);
+	const RTSchedulerMeasureTag refit_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REFIT);
+	h.scheduler.apply_measured_area(build_tag, 1.0f);
+	h.scheduler.apply_measured_area(refit_tag, 1.4f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+	h.scheduler.apply_measured_area(refit_tag, 1.6f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+}
+
+TEST_CASE("[RTDynamicScheduler] A bounds rebuild of an oversized item is taken as the frame's first build") {
+	Harness h;
+	RTSchedulerBudgets budgets = refit_by_bounds_budgets();
+	budgets.build_triangles = 500000;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items;
+	items.push_back(make_item(0, 2800000));
+	REQUIRE(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+	items[0].aabb.size = Vector3(2, 2, 2);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+}
+
+TEST_CASE("[RTDynamicScheduler] Only auto items under a refit area ratio are measured") {
+	Harness h;
+	LocalVector<RTSchedulerItem> items = make_items(2);
+	items[1].blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+	h.frame(items);
+	CHECK_MESSAGE(h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REBUILD).slot == UINT32_MAX, "Periodic rebuilds need no measurement.");
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	h.frame(items);
+	CHECK(h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REFIT).slot == 0);
+	CHECK(h.scheduler.get_measure_tag(items[1], RT_SCHEDULER_REFIT).slot == UINT32_MAX);
+	CHECK(h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_HOLD).slot == UINT32_MAX);
 }
 
 TEST_CASE("[RTDynamicScheduler] New items build before structure changes of existing ones") {

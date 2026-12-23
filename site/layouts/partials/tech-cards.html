@@ -1,0 +1,5 @@
+<div class="h-grid t-grid">
+{{ range (site.GetPage "/tech").Pages.ByWeight }}{{ $m := .Params.hero }}
+<a class="h-card" href="{{ .RelPermalink }}"><span class="h-media">{{ partial "pic.html" (dict "src" (printf "media/%s" (or $m.img $m.poster)) "alt" $m.alt "sizes" "(max-width: 860px) 100vw, 360px") }}</span><span class="h-body"><b>{{ .Title }}</b><span class="t-lead">{{ .Params.lead }}</span></span></a>
+{{ end }}
+</div>

@@ -651,7 +651,7 @@ TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment 
 	info.shader_types = types->get_types();
 	const String read = "shader_type spatial;\nvoid fragment() {\n"
 						"	if (!RAY_IS_PRIMARY && !RAY_IS_SHADOW && (RAY_IS_DIFFUSE || RAY_IS_SPECULAR) && !RAY_IS_SINGULAR) {\n"
-						"		ALBEDO *= float(RAY_BOUNCES + RAY_DIFFUSE_BOUNCES);\n"
+						"		ALBEDO *= float(RAY_BOUNCES + RAY_DIFFUSE_BOUNCES) * min(RAY_FOOTPRINT, RAY_PATH_FOOTPRINT);\n"
 						"	}\n}\n";
 	ShaderLanguage language;
 	CHECK(language.compile(read, info) == OK);

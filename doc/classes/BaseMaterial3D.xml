@@ -24,10 +24,16 @@
 				Returns [code]true[/code] if the specified [param flag] is enabled.
 			</description>
 		</method>
+		<method name="get_ground_deform_shader_code" qualifiers="static">
+			<return type="String" />
+			<description>
+				Returns the shader code [member ground_deform_enabled] adds, for a [ShaderMaterial] or a terrain's own shader: the [code]ground_deform_*[/code] global uniforms a [code]GroundSurface3D[/code] publishes, a [code]ground_deform_patch[/code] uniform (the node sets it on its copy), [code]ground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL)[/code] to call first in [code]vertex()[/code], and [code]ground_deform_tint(world_position)[/code], which returns the albedo and roughness factors of freshly turned ground for [code]fragment()[/code].
+			</description>
+		</method>
 		<method name="get_snow_shader_code" qualifiers="static">
 			<return type="String" />
 			<description>
-				Returns the shader code [BaseMaterial3D] uses for [member snow_enabled] with [member snow_from_weather], for use in a [ShaderMaterial] (a terrain shader, for example). It declares the global uniforms [code]snow_map[/code], [code]snow_map_rect[/code], [code]snow_world_map[/code] and [code]snow_world_rect[/code] and [code]snow_catch_map[/code] (set by [SnowCover3D]) and the functions [code]snow_cover_at(world_pos)[/code] (covered share, albedo, melt water, 1 where a pack answers), [code]snow_cover_weight(cover, max_slope, geo_normal, normal)[/code], [code]snow_cover_apply(snow, albedo_s, wet, inout albedo, inout roughness, inout metallic, inout specular)[/code], [code]snow_glint(pos, normal, footprint)[/code] and [code]snow_glint_apply(...)[/code]. Paste it at the top level of the shader, before [code]fragment()[/code]; the text is the same [BaseMaterial3D] writes into its own shader, so both show the same snow.
+				Returns the shader code [BaseMaterial3D] uses for [member snow_enabled] with [member snow_from_weather], for use in a [ShaderMaterial] (a terrain shader, for example). It declares the global uniforms [code]snow_map[/code], [code]snow_map_rect[/code], [code]snow_catch_map[/code], [code]snow_world_map[/code] and [code]snow_world_rect[/code] (set by [SnowCover3D]) and the functions [code]snow_cover_at(world_pos)[/code] (covered share, albedo, melt water, 1 where a pack answers), [code]snow_cover_weight(cover, max_slope, geo_normal, normal)[/code], [code]snow_cover_apply(snow, albedo_s, wet, inout albedo, inout roughness, inout metallic, inout specular)[/code], [code]snow_glint(pos, normal, footprint)[/code] and [code]snow_glint_apply(...)[/code]. Paste it at the top level of the shader, before [code]fragment()[/code]; the text is the same [BaseMaterial3D] writes into its own shader, so both show the same snow.
 			</description>
 		</method>
 		<method name="get_texture" qualifiers="const">
@@ -35,6 +41,18 @@
 			<param index="0" name="param" type="int" enum="BaseMaterial3D.TextureParam" />
 			<description>
 				Returns the [Texture2D] associated with the specified texture [param param].
+			</description>
+		</method>
+		<method name="get_camera_cutout_shader_code" qualifiers="static">
+			<return type="String" />
+			<description>
+				Returns the shader code [BaseMaterial3D] uses for the camera cut-out, for use in a [ShaderMaterial]: the global uniforms [code]camera_cutout[/code] (the target, such as the player's chest, in world space, and the hole's radius in metres; radius 0 turns it off) and [code]camera_cutout_floor[/code] (the lowest height cut, such as the player's feet), and [code]camera_cutout_discard(world_pos, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)[/code], true where the surface is cut. Call it first in [code]fragment()[/code] with [code]if (!IN_SHADOW_PASS &amp;&amp; camera_cutout.w &gt; 0.0 &amp;&amp; camera_cutout_discard(...)) { discard; }[/code]. Every [BaseMaterial3D] does this: a surface between the camera and the target, within the radius of the line between them, more than half a metre before the target and above the floor, is cut away with soft dithered edges, so a top-down camera sees the player through walls, roofs and trees. Shadows keep the cut geometry. The path tracer starts its camera rays past the same cut. Set the globals with [method RenderingServer.global_shader_parameter_set].
+			</description>
+		</method>
+		<method name="get_surface_rain_shader_code" qualifiers="static">
+			<return type="String" />
+			<description>
+				Returns shader code for the rain a face catches, for use in a [ShaderMaterial]. It declares the [WeatherMap3D] globals it reads and [code]weather_surface_rain(world_pos, world_normal[, air])[/code], which returns a [Vector4]: x the rain the face catches (mm/h; the vertical rain on faces that look up plus the wind-driven rain of ISO 15927-3 on faces turned into the wind, nothing on leeward faces and undersides), y the surface film (0 to 1, how long the rain has been at it), zw the wind's push on a drop along the face (world xz, in units of the drop's weight). The optional [code]air[/code] is the surface's own motion through the air, negated (world m/s), added to the wind. [code]rain_surface_fall_line(normal, push)[/code] turns the push into the way water runs down the face. [code]weather_surface_puddle(world_pos, world_normal)[/code] returns the water standing on the face (mm over its mean): the weather's pooled water on faces level enough to hold it, for a relief to fill from its lowest points. All zero with no [WeatherMap3D]. The path tracer reads the same maps. Do not combine it with [method get_wetness_shader_code], which also declares [code]weather_state_map[/code].
 			</description>
 		</method>
 		<method name="get_wetness_shader_code" qualifiers="static">
@@ -152,6 +170,9 @@
 			The material's blend mode.
 			[b]Note:[/b] Values other than [code]Mix[/code] force the object into the transparent pipeline.
 		</member>
+		<member name="camera_cutout" type="bool" setter="set_camera_cutout" getter="is_camera_cutout" default="true">
+			If [code]true[/code], the surface opens in the camera cut-out round the player (the [code]camera_cutout[/code] global shader parameter), in raster and under path tracing alike. Turn it off for what should stay in view there, such as characters. A [ShaderMaterial] takes part by calling [code]camera_cutout_discard()[/code] from [method get_camera_cutout_shader_code].
+		</member>
 		<member name="clearcoat" type="float" setter="set_clearcoat" getter="get_clearcoat" default="1.0">
 			Sets the strength of the clearcoat effect. Setting to [code]0[/code] looks the same as disabling the clearcoat effect.
 		</member>
@@ -252,6 +273,15 @@
 			Overrides the [Camera3D]'s field of view angle (in degrees).
 			[b]Note:[/b] This behaves as if the field of view is set on a [Camera3D] with [member Camera3D.keep_aspect] set to [constant Camera3D.KEEP_HEIGHT]. Additionally, it may not look correct on a non-perspective camera where the field of view setting is ignored.
 		</member>
+		<member name="ground_deform_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
+			If [code]true[/code], footprints and ruts from a [code]GroundSurface3D[/code] show on ground drawn with this material: on the terrain, vertices inside the node's field are lowered by its skirt so the deformed patch it draws over them shows, and on that patch (the node's copy of this material, with [member ground_deform_patch]) vertices move to the deformed surface and freshly turned ground is darker and, wet, smoother. Both are geometry, so the path tracer traces the same prints; it applies the same tint. Map the material by world position (triplanar) so the patch and the terrain line up.
+		</member>
+		<member name="ground_deform_patch" type="bool" setter="set_ground_deform_patch" getter="is_ground_deform_patch" default="false">
+			Set by [code]GroundSurface3D[/code] on its copy of the ground material: the surface is the deformed patch rather than the terrain under it.
+		</member>
+		<member name="ground_mud_clod" type="bool" setter="set_ground_mud_clod" getter="is_ground_mud_clod" default="false">
+			Set by [code]GroundClods3D[/code] on its clods' material: each clod takes the deformed ground's tint at the spot it lies on (the darkening and gloss of the turned ground there, with drying mud's rims) and the terrain's mud scan as detail over its own colour, roughness and normal, mapped triplanar in world space. Raster and path tracing read the same scan.
+		</member>
 		<member name="grow" type="bool" setter="set_grow_enabled" getter="is_grow_enabled" default="false">
 			If [code]true[/code], enables the vertex grow setting. This can be used to create mesh-based outlines using a second material pass and its [member cull_mode] set to [constant CULL_FRONT]. See also [member grow_amount].
 			[b]Note:[/b] Vertex growth cannot create new vertices, which means that visible gaps may occur in sharp corners. This can be alleviated by designing the mesh to use smooth normals exclusively using [url=http://wiki.polycount.com/wiki/Face_weighted_normals]face weighted normals[/url] in the 3D authoring software. In this case, grow will be able to join every outline together, just like in the original mesh.
@@ -348,6 +378,9 @@
 		<member name="msdf_pixel_range" type="float" setter="set_msdf_pixel_range" getter="get_msdf_pixel_range" default="4.0">
 			The width of the range around the shape between the minimum and maximum representable signed distance.
 		</member>
+		<member name="mud_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
+			If [code]true[/code], mud cakes the surface where a [code]PhysXVehicle3D[/code] has picked it up: its tyres' packed treads, the spray each wheel has thrown up its arch and along the body, and the belly up to the deepest it sat in mud. The vehicle turns this on in copies of the materials under it (see its [code]body_mud[/code]) and writes the instance uniforms [code]mud_*[/code] each physics tick. The mud lands as splats that grow into a cake as it accumulates, wet and dark when fresh and drying to a pale, matte crust. The path tracer applies the same model.
+		</member>
 		<member name="no_depth_test" type="bool" setter="set_flag" getter="get_flag" default="false">
 			If [code]true[/code], depth testing is disabled and the object will be drawn in render order.
 		</member>
@@ -429,13 +462,16 @@
 			How much of the snow settles on this surface, from 0 to 1. With [member snow_from_weather], it scales the snow cover the snowpack gives; without, it is the snow cover, for a script to set.
 		</member>
 		<member name="snow_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
-			If [code]true[/code], snow settles on the surface: from the [code]SnowCover3D[/code] snowpack (its depth, density, age and meltwater) or from [member snow_amount]. The snow-covered share follows the depth and density of the pack (Niu and Yang 2007); snow holds on surfaces flatter than [member snow_max_slope] and, while thin, on the facets of the normal map that face up, so the surface's detail shows through until the snow buries it. Snow takes its albedo from the pack's age (fresh 0.84, old dry 0.70, melting 0.50), the reflectance of ice, a rough top that turns smoother when wet, and smooths over the normal map. The path tracer applies the same model.
+			If [code]true[/code], snow settles on the surface: from the [code]SnowCover3D[/code] snowpack (its depth, density, age and meltwater) or from [member snow_amount]. The snow-covered share follows the depth and density of the pack (Niu and Yang 2007); snow holds on surfaces flatter than [member snow_max_slope] and, while thin, on the facets of the normal map that face up, so the surface's detail shows through until the snow buries it. Snow takes its albedo from the pack's age (fresh 0.84, old dry 0.70, melting 0.50), the reflectance of ice, a rough top that turns smoother when wet, and smooths over the normal map. The path tracer applies the same model. With the global shader parameter [code]snow_exact_glints[/code] on (the default), the path tracer instead makes every 2 mm ice grain of dry snow a facet, per ray: the snow's specular comes from the grain each sample hits, so a pixel's samples integrate the grains in its footprint, at any distance and on every bounce. It needs many samples or the denoiser to settle. Custom shaders get the same with [code]snow_glint_apply_specular()[/code] from [method get_snow_shader_code].
 		</member>
 		<member name="snow_from_weather" type="bool" setter="set_snow_from_weather" getter="is_snow_from_weather" default="true">
 			If [code]true[/code], the snow cover comes from the snowpack at this point (the [code]snow_map[/code] and [code]snow_map_rect[/code] global shader parameters a [code]SnowCover3D[/code] publishes) times [member snow_amount]; without a snowpack there is no snow. If [code]false[/code], [member snow_amount] alone is the snow cover.
 		</member>
 		<member name="snow_max_slope" type="float" setter="set_snow_max_slope" getter="get_snow_max_slope" default="60.0">
 			The steepest slope snow holds on, in degrees (its angle of repose). Snow holds fully on slopes 20 degrees flatter and thins out up to this angle.
+		</member>
+		<member name="snow_on_body" type="bool" setter="set_snow_on_body" getter="is_snow_on_body" default="false">
+			If [code]true[/code], a moving body's own snow shows on this material: the [code]snow_body[/code] instance uniform (slot 12) that [SnowBodies3D] sets replaces the cover from the weather. Instances it does not set keep [member snow_from_weather]'s snow, or none without it.
 		</member>
 		<member name="specular_mode" type="int" setter="set_specular_mode" getter="get_specular_mode" enum="BaseMaterial3D.SpecularMode" default="0">
 			The method for rendering the specular blob.
@@ -522,6 +558,9 @@
 		<member name="transmission_texture" type="Texture2D" setter="set_texture" getter="get_texture">
 			Texture whose red channel scales [member transmission_amount] per pixel.
 		</member>
+		<member name="transmission_thickness" type="float" setter="set_transmission_thickness" getter="get_transmission_thickness" default="0.0">
+			The thickness in metres of a solid that transmits light, such as an icicle, a glass block or a lens ([code]thicknessFactor[/code] of glTF's [code]KHR_materials_volume[/code]). With a thickness, raster refraction bends the view ray where it enters and again where it leaves through the far side, modelling the object as a sphere for the exit (Filament's solid refraction), and absorbs light over the path inside. [code]0.0[/code] treats the medium as reaching what lies behind it, like water over a pool's floor. The path tracer traces both surfaces itself and does not use it. Only used when [member transmission_thin_walled] is [code]false[/code].
+		</member>
 		<member name="transmission_thin_walled" type="bool" setter="set_transmission_thin_walled" getter="is_transmission_thin_walled" default="true">
 			If [code]true[/code], the surface is thin, like a window pane: light passes straight through it. If [code]false[/code], the surface bounds a solid or liquid medium, like water or a glass block ([code]KHR_materials_volume[/code] in glTF): light bends by [member transmission_ior] where it enters and is absorbed inside by [member transmission_attenuation_color] and [member transmission_attenuation_distance]. The mesh should be closed, or close the medium with opaque geometry, such as a pool's floor and walls under a water surface.
 			In the rasterizer the scene behind is read from the screen at the refracted position, and darkened and tinted by the depth behind the surface in the depth buffer. The path tracer refracts every ray into and out of the medium and absorbs it inside; see [member ProjectSettings.rendering/pathtracing/refraction].
@@ -584,14 +623,29 @@
 		<member name="wetness_amount" type="float" setter="set_wetness_amount" getter="get_wetness_amount" default="1.0">
 			How wet the surface is, from 0 to 1. With [member wetness_from_weather], it scales the wetness of the weather map; without, it is the wetness, for a script to set (a prop pulled out of water, a sprinkled lawn).
 		</member>
+		<member name="wetness_canopy" type="bool" setter="set_wetness_canopy" getter="is_wetness_canopy" default="false">
+			With [member wetness_from_weather], the surface is a leaf: it stays wet while the canopy holds the rain it intercepted ([method WeatherMap3D.get_canopy_wetness_at]), after the ground has begun to dry, and the water stands on it as beads on the faces that look up.
+		</member>
+		<member name="wetness_moving" type="bool" setter="set_wetness_moving" getter="is_wetness_moving" default="false">
+			With [member wetness_from_weather], the surface moves through the air (a vehicle's body and glass): each instance's shader parameter [code]rain_slipstream[/code] (its velocity, world m/s, such as a body's [code]linear_velocity[/code]) blows the running rain back along it and changes what it catches, and [code]rain_wipe[/code] (0 to 1) is the share of the running water a wiper has cleared. Set them with [method GeometryInstance3D.set_instance_shader_parameter]. The path tracer reads the same.
+		</member>
+		<member name="wetness_body" type="bool" setter="set_wetness_body" getter="is_wetness_body" default="false">
+			The surface is a body's (skin): its water comes from each instance's shader parameter [code]body_wet[/code], written by [PhysXSkinWetness3D] ([code]x[/code] the rain's drops, 0 to 1; [code]y[/code] the world height the body has been under water up to; [code]z[/code] that band's water). Below the wavering waterline the band's water, above it the rain's; where the body's water leads it wets faces turned down too, and drops stand on the surface (skin's water contact angle is 80 to 113 degrees). [member wetness_amount] scales it. Without [member wetness_from_weather] the body's water is all the wetness. The path tracer reads the same. Skin darkens little when wet: a [member wetness_porosity] of about 0.15 suits it.
+		</member>
 		<member name="wetness_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
-			If [code]true[/code], the surface darkens and turns glossier when wet, following Lagarde's physically based wet surfaces (2013): water in the pores of porous surfaces (soil, bark, stone, fabric) darkens them down to 20% of their albedo and smooths them; non-porous surfaces barely change. The wetness comes from the [code]WeatherMap3D[/code] (its rain film and puddles drying over time) or from [member wetness_amount]. Surfaces facing down catch less rain. The path tracer applies the same model. Puddles are separate.
+			If [code]true[/code], the surface darkens and turns glossier when wet, following Lagarde's physically based wet surfaces (2013): water in the pores of porous surfaces (soil, bark, stone, fabric) darkens them down to 20% of their albedo and smooths them; non-porous surfaces barely change. The wetness comes from the [code]WeatherMap3D[/code] (its rain film and puddles drying over time) or from [member wetness_amount]. Surfaces facing down catch less rain. Walls and steep faces take their wetness from the rain they catch ([method get_surface_rain_shader_code]): a wall turned into the wind runs with the driven rain in streaks that lean with the wind, while a wall in the lee keeps only a third of the ground's film. The path tracer applies the same model. Puddles are separate.
 		</member>
 		<member name="wetness_from_weather" type="bool" setter="set_wetness_from_weather" getter="is_wetness_from_weather" default="true">
 			If [code]true[/code], the wetness is the weather map's at this point (the [code]weather_state_map[/code] and [code]weather_map_rect[/code] global shader parameters a [code]WeatherMap3D[/code] publishes) times [member wetness_amount]; without a weather map nothing is wet. If [code]false[/code], [member wetness_amount] alone is the wetness.
 		</member>
 		<member name="wetness_porosity" type="float" setter="set_wetness_porosity" getter="get_wetness_porosity" default="0.5">
 			How porous the surface is, from 0 (glass, metal, glazed tiles, waxy leaves: only a little smoother when wet) to 1 (dry soil, bark, raw concrete, cloth: much darker when wet). Metals are treated as non-porous whatever this value.
+		</member>
+		<member name="wetness_standing_relief" type="float" setter="set_wetness_standing_relief" getter="get_wetness_standing_relief" default="8.0">
+			With [member wetness_standing_water], how deep the surface's hollows are, in millimetres from the lowest to the highest point: deeper relief holds the same water in fewer, smaller puddles. Paving and tarmac about 5 to 10, rough setts 15 or more.
+		</member>
+		<member name="wetness_standing_water" type="bool" setter="set_wetness_standing_water" getter="is_wetness_standing_water" default="true">
+			With [member wetness_from_weather], the weather's pooled water stands in the surface's hollows on faces level enough to hold it, filling the lowest first (Lagarde 2013's accumulated water): under it the surface is smooth water with the raindrop rings on it. Opaque materials only. The path tracer draws the same puddles.
 		</member>
 		<member name="z_clip_scale" type="float" setter="set_z_clip_scale" getter="get_z_clip_scale" default="1.0">
 			Scales the object being rendered towards the camera to avoid clipping into things like walls. This is intended to be used for objects that are fixed with respect to the camera like player arms, tools, etc. Lighting and shadows will continue to work correctly when this setting is adjusted, but screen-space effects like SSAO and SSR may break with lower scales. Therefore, try to keep this setting as close to [code]1.0[/code] as possible.
@@ -772,7 +826,13 @@
 		<constant name="FEATURE_SNOW" value="16" enum="Feature">
 			Constant for setting [member snow_enabled].
 		</constant>
-		<constant name="FEATURE_MAX" value="17" enum="Feature">
+		<constant name="FEATURE_GROUND_DEFORM" value="17" enum="Feature">
+			Constant for setting [member ground_deform_enabled].
+		</constant>
+		<constant name="FEATURE_MUD" value="18" enum="Feature">
+			Constant for setting [member mud_enabled].
+		</constant>
+		<constant name="FEATURE_MAX" value="19" enum="Feature">
 			Represents the size of the [enum Feature] enum.
 		</constant>
 		<constant name="BLEND_MODE_MIX" value="0" enum="BlendMode">

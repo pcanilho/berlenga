@@ -62,8 +62,14 @@ private:
 	float smoke = 1.0f;
 	float divergence = 0.0f;
 	float couple_rate = 2.0f;
+	bool reserve_blocks = true;
 	bool collision = false;
 	NodePath flow_path;
+	// Its smoke for the weather's regional field (WorldFire.smoke_sources): a hot emitter's particulate leaves the
+	// Flow box and drifts, pools and hazes the sun at the map's scale. Systems that report their own smoke turn it off.
+	bool regional_smoke = true;
+	bool in_registry = false;
+	void _update_registry(bool p_leaving = false);
 
 	// For collision: the body's velocity, from this node's own motion.
 	Vector3 last_position;
@@ -76,6 +82,10 @@ protected:
 	static void _bind_methods();
 
 public:
+	static constexpr float REGIONAL_SMOKE_DENSITY = 3.0e-6f; // kg/m3 of particulate per unit of smoke at the source
+	void set_regional_smoke(bool p_enabled);
+	bool is_regional_smoke() const { return regional_smoke; }
+	float get_regional_smoke_rate() const; // kg/s
 	void set_enabled(bool p_enabled) { enabled = p_enabled; }
 	bool is_enabled() const { return enabled; }
 	void set_shape(Shape p_shape);
@@ -98,6 +108,8 @@ public:
 	float get_divergence() const { return divergence; }
 	void set_couple_rate(float p_v) { couple_rate = MAX(p_v, 0.0f); }
 	float get_couple_rate() const { return couple_rate; }
+	void set_reserve_blocks(bool p_v) { reserve_blocks = p_v; }
+	bool is_reserve_blocks() const { return reserve_blocks; }
 	void set_collision(bool p_collision);
 	bool is_collision() const { return collision; }
 
@@ -110,6 +122,8 @@ public:
 	// The PhysXFlow3D this feeds: flow_path's, or with it empty, the scene's
 	// only one; null if neither applies.
 	PhysXFlow3D *get_flow() const;
+	// The scene's one PhysXFlow3D that is not a system's own (internal) grid, or null: what an emitter without `flow` feeds.
+	static PhysXFlow3D *find_public_flow(SceneTree *p_tree);
 
 	PackedStringArray get_configuration_warnings() const override;
 };

@@ -70,6 +70,10 @@ class RenderingServerDefault : public RenderingServer {
 	Vector<RenderingServerTypes::FrameProfileArea> frame_profile;
 
 	double frame_setup_time = 0;
+	// set_shader_time(): the TIME the next drawn frame starts at (applied in _draw()).
+	Mutex shader_time_mutex;
+	double shader_time_pending = 0.0;
+	bool shader_time_is_pending = false;
 
 	//for printing
 	bool print_gpu_profile = false;
@@ -275,6 +279,7 @@ public:
 	FUNC0RC(RID, texture_drawable_get_default_material)
 
 	FUNC2(texture_replace, RID, RID)
+	FUNC2(texture_replace_compatible, RID, RID)
 
 	FUNC3(texture_set_size_override, RID, int, int)
 // FIXME: Disabled during Vulkan refactoring, should be ported.
@@ -297,6 +302,8 @@ public:
 	FUNCRIDTEX2(texture_rd, const RID &, const RSE::TextureLayeredType)
 	FUNC2RC(RID, texture_get_rd_texture, RID, bool)
 	FUNC2RC(uint64_t, texture_get_native_handle, RID, bool)
+
+	FUNC2(texture_2d_attach_streaming_state, RID, RID);
 
 	/* SHADER API */
 
@@ -443,6 +450,10 @@ public:
 	FUNC1RC(int, mesh_get_surface_count, RID)
 
 	FUNC2(mesh_set_custom_aabb, RID, const AABB &)
+	FUNC2(mesh_set_cluster_lod, RID, bool)
+	FUNC2(mesh_set_cluster_foliage, RID, bool)
+	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
+	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
 
 	FUNC2(mesh_set_path, RID, const String &)
@@ -488,8 +499,21 @@ public:
 	FUNC1RC(RID, multimesh_get_command_buffer_rd_rid, RID)
 	FUNC1RC(RID, multimesh_get_buffer_rd_rid, RID)
 	FUNC1(multimesh_mark_buffer_rd_changed, RID)
+	FUNC3(multimesh_set_buffer_range, RID, int, const Vector<float> &)
+	FUNC3(multimesh_set_shadow_thinning, RID, float, float)
+	FUNC5(multimesh_set_baked_animation, RID, int, const Vector<float> &, const Vector<float> &, const AABB &)
+	FUNC2(multimesh_set_animated_instances, RID, const Vector<float> &)
+	FUNC2(multimesh_set_animation_time, RID, double)
+	FUNC1RC(double, multimesh_get_animation_time, RID)
+	FUNC2(multimesh_set_animation_speed, RID, float)
 	FUNC2(multimesh_set_bones_per_instance, RID, int)
 	FUNC1RC(int, multimesh_get_bones_per_instance, RID)
+	FUNC2(multimesh_set_rt_instanced, RID, bool)
+	FUNC1RC(bool, multimesh_is_rt_instanced, RID)
+	FUNC2(multimesh_set_rt_merged, RID, bool)
+	FUNC1RC(bool, multimesh_is_rt_merged, RID)
+	FUNC2(multimesh_set_rt_offscreen_cull, RID, float)
+	FUNC1RC(float, multimesh_get_rt_offscreen_cull, RID)
 	FUNC1RC(Vector<float>, multimesh_get_buffer, RID)
 
 	FUNC3(multimesh_set_buffer_interpolated, RID, const Vector<float> &, const Vector<float> &)
@@ -728,6 +752,7 @@ public:
 
 	FUNC2(fog_volume_set_shape, RID, RSE::FogVolumeShape)
 	FUNC2(fog_volume_set_size, RID, const Vector3 &)
+	FUNC2(fog_volume_set_pixel_distance, RID, float)
 	FUNC2(fog_volume_set_material, RID, RID)
 
 	/* VISIBILITY_NOTIFIER */
@@ -884,7 +909,9 @@ public:
 	FUNC2(sky_set_radiance_size, RID, int)
 	FUNC2(sky_set_mode, RID, RSE::SkyMode)
 	FUNC2(sky_set_material, RID, RID)
+	FUNC3(sky_set_reprojection_layer, RID, const Vector3 &, float)
 	FUNC4R(Ref<Image>, sky_bake_panorama, RID, float, bool, const Size2i &)
+	FUNC5(sky_bake_panorama_async, RID, float, bool, const Size2i &, const Callable &)
 
 	/* ENVIRONMENT */
 
@@ -922,8 +949,10 @@ public:
 	FUNC11(environment_set_fog, RID, bool, const Color &, float, float, float, float, float, float, float, RSE::EnvironmentFogMode)
 
 	FUNC4(environment_set_fog_depth, RID, float, float, float)
+	FUNC3(environment_set_fog_height_falloff, RID, float, float)
 	FUNC14(environment_set_volumetric_fog, RID, bool, float, const Color &, const Color &, float, float, float, float, float, bool, float, float, float)
 
+	FUNC2(environment_set_volumetric_fog_ground_ambient, RID, bool)
 	FUNC2(environment_set_volumetric_fog_volume_size, int, int)
 	FUNC1(environment_set_volumetric_fog_filter_active, bool)
 	FUNC1(environment_set_volumetric_fog_sampling, RSE::EnvironmentVolumetricFogSampling)
@@ -963,6 +992,8 @@ public:
 	FUNC8(camera_attributes_set_dof_blur, RID, bool, float, float, bool, float, float, float)
 	FUNC3(camera_attributes_set_exposure, RID, float, float)
 	FUNC6(camera_attributes_set_auto_exposure, RID, bool, float, float, float, float)
+	FUNC2(camera_attributes_set_night_vision, RID, float)
+	FUNC2(camera_attributes_set_natural_vignetting, RID, bool)
 
 	/* SCENARIO API */
 
@@ -978,9 +1009,18 @@ public:
 	FUNC2(scenario_set_camera_attributes, RID, RID)
 	FUNC2(scenario_set_fallback_environment, RID, RID)
 	FUNC2(scenario_set_compositor, RID, RID)
+	FUNC7(scenario_bake_material, RID, RID, const AABB &, const Transform3D &, const Projection &, RID, const Rect2i &)
+	FUNC1(scenario_bake_material_prepare, RID)
+	FUNC3R(bool, scenario_bake_material_is_ready, RID, RID, const AABB &)
 
 	/* INSTANCING API */
 	FUNCRIDSPLIT(instance)
+
+	// Mesh parts live with the instances that draw them (RendererSceneCull).
+	FUNC2(mesh_set_parts, RID, const TypedArray<RID> &)
+	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
+	FUNC2(mesh_set_parts_thinning, RID, float)
+	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
 
 	FUNC2(instance_set_base, RID, RID)
 	FUNC2(instance_set_scenario, RID, RID)
@@ -1015,12 +1055,16 @@ public:
 	FUNC2(instance_geometry_set_cast_shadows_setting, RID, RSE::ShadowCastingSetting)
 	FUNC2(instance_geometry_set_shadow_renderers, RID, BitField<RSE::ShadowRenderer>)
 	FUNC2(instance_geometry_set_rt_blas_update, RID, RSE::RTBlasUpdate)
+	FUNC2(instance_set_rt_rest_variants, RID, const TypedArray<RID> &)
 	FUNC2(instance_geometry_set_material_override, RID, RID)
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
 
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)
 	FUNC2(instance_geometry_set_lod_bias, RID, float)
+	FUNC2(instance_geometry_set_transmittance_shadow_density, RID, float)
+	FUNC2(instance_geometry_set_motion_bound, RID, float)
+	FUNC1(instance_geometry_bump_motion_version, RID)
 	FUNC2(instance_geometry_set_transparency, RID, float)
 	FUNC3(instance_geometry_set_shader_parameter, RID, const StringName &, const Variant &)
 	FUNC2RC(Variant, instance_geometry_get_shader_parameter, RID, const StringName &)
@@ -1295,6 +1339,7 @@ public:
 	virtual void sdfgi_set_debug_probe_select(const Vector3 &p_position, const Vector3 &p_dir) override;
 
 	virtual void set_print_gpu_profile(bool p_enable) override;
+	virtual void set_shader_time(double p_seconds) override;
 
 	virtual Size2i get_maximum_viewport_size() const override;
 

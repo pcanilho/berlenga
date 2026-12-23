@@ -111,6 +111,22 @@
 				[/codeblock]
 			</description>
 		</method>
+		<method name="camera_attributes_set_natural_vignetting">
+			<return type="void" />
+			<param index="0" name="camera_attributes" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Turns the lens's natural cos⁴ falloff toward the image corners on or off (see [member CameraAttributes.natural_vignetting]).
+			</description>
+		</method>
+		<method name="camera_attributes_set_night_vision">
+			<return type="void" />
+			<param index="0" name="camera_attributes" type="RID" />
+			<param index="1" name="luminance_per_energy" type="float" />
+			<description>
+				Sets the scene luminance, in cd/m², of one unit of light energy before exposure, which turns on night vision (see [member CameraAttributes.night_vision]). [code]0[/code] turns it off.
+			</description>
+		</method>
 		<method name="camera_create">
 			<return type="RID" />
 			<description>
@@ -1380,6 +1396,15 @@
 				Configures fog depth for the specified environment RID. Only has an effect when the fog mode of the environment is [constant ENV_FOG_MODE_DEPTH]. See [code]fog_depth_*[/code] properties in [Environment] for more information.
 			</description>
 		</method>
+		<method name="environment_set_fog_height_falloff">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="falloff" type="float" />
+			<param index="2" name="start" type="float" />
+			<description>
+				Sets the exponential height fog's falloff (per meter) and start distance. Equivalent to [member Environment.fog_height_falloff] and [member Environment.fog_height_start].
+			</description>
+		</method>
 		<method name="environment_set_glow">
 			<return type="void" />
 			<param index="0" name="env" type="RID" />
@@ -1583,6 +1608,14 @@
 				Enables filtering of the volumetric fog scattering buffer. This results in much smoother volumes with very few under-sampling artifacts.
 			</description>
 		</method>
+		<method name="environment_set_volumetric_fog_ground_ambient">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Sets whether the sky's ambient light on the volumetric fog takes the sky's lower hemisphere (the ground) as well as its upper one. Equivalent to [member Environment.volumetric_fog_ground_ambient].
+			</description>
+		</method>
 		<method name="environment_set_volumetric_fog_sampling">
 			<return type="void" />
 			<param index="0" name="sampling" type="int" enum="RenderingServer.EnvironmentVolumetricFogSampling" />
@@ -1612,6 +1645,14 @@
 			<param index="1" name="material" type="RID" />
 			<description>
 				Sets the [Material] of the fog volume. Can be either a [FogMaterial] or a custom [ShaderMaterial].
+			</description>
+		</method>
+		<method name="fog_volume_set_pixel_distance">
+			<return type="void" />
+			<param index="0" name="fog_volume" type="RID" />
+			<param index="1" name="distance" type="float" />
+			<description>
+				Sets the distance from the camera within which the fog volume is ray marched per pixel instead of drawn in the volumetric fog's froxels. See [member FogVolume.pixel_distance].
 			</description>
 		</method>
 		<method name="fog_volume_set_shape">
@@ -1723,6 +1764,12 @@
 			<return type="RID" />
 			<description>
 				Returns the RID of the test cube. This mesh will be created and returned on the first call to [method get_test_cube], then it will be cached for subsequent calls. See also [method make_sphere_mesh].
+			</description>
+		</method>
+		<method name="get_texture_debug_usage">
+			<return type="Array" />
+			<description>
+				Returns every texture the renderer holds, one [Dictionary] each with the keys [code]texture[/code] (its [RID]), [code]width[/code], [code]height[/code], [code]depth[/code], [code]format[/code] ([enum Image.Format]), [code]bytes[/code] (its memory, mipmaps included) and [code]path[/code] (its resource path, empty when it has none). For finding what holds texture memory.
 			</description>
 		</method>
 		<method name="get_test_texture">
@@ -1946,6 +1993,14 @@
 				Sets the lightmap GI instance to use for the specified 3D geometry instance. The lightmap UV scale for the specified instance (equivalent to [member GeometryInstance3D.gi_lightmap_scale]) and lightmap atlas slice must also be specified.
 			</description>
 		</method>
+		<method name="instance_geometry_set_motion_bound">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="metres" type="float" />
+			<description>
+				Sets the most distance, in metres, that any vertex of the instance moves from rest through its material alone. Negative means unknown. Equivalent to [member GeometryInstance3D.vertex_motion_bound].
+			</description>
+		</method>
 		<method name="instance_geometry_set_lod_bias">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -1978,6 +2033,14 @@
 				Sets how the path tracer updates the bottom-level acceleration structure of the instance's dynamic geometry. Equivalent to [member GeometryInstance3D.rt_blas_update].
 			</description>
 		</method>
+		<method name="instance_set_rt_rest_variants">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="variants" type="RID[]" />
+			<description>
+				Gives the path tracer the rest variants of [param instance]'s MultiMesh. [param variants] are instances of one copy each (MultiMesh instances with the record at identity, usually never rastered, with no visible layers), drawn with the same mesh and material: variant [code]i[/code] is [code]variants[i][/code]. Where the path tracer rests [param instance] (a shader with [code]render_mode rt_vertex_rest_variants[/code]), it captures each variant once with [code]IN_RT_REST[/code] true, and traces each copy of [param instance] as an instance of the variant its [code]vertex()[/code] picks ([code]RT_REST_VARIANT[/code]), placed by [code]RT_REST_TRANSFORM[/code]. A variant is never traced on its own. Many instances may share the same variants. An empty array unlinks them.
+			</description>
+		</method>
 		<method name="instance_geometry_set_shader_parameter">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -1993,6 +2056,14 @@
 			<param index="1" name="renderers" type="int" enum="RenderingServer.ShadowRenderer" is_bitfield="true" />
 			<description>
 				Sets the renderers that draw this geometry instance's shadow while its cast shadows setting is not [constant SHADOW_CASTING_SETTING_OFF]. Equivalent to [member GeometryInstance3D.shadow_renderers].
+			</description>
+		</method>
+		<method name="instance_geometry_set_transmittance_shadow_density">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="density" type="float" />
+			<description>
+				Sets how much the instance's particles darken the sun through the smoke shadow map. Equivalent to [member GeometryInstance3D.transmittance_shadow_density].
 			</description>
 		</method>
 		<method name="instance_geometry_set_transparency">
@@ -2613,6 +2684,13 @@
 				Returns a mesh's custom aabb.
 			</description>
 		</method>
+		<method name="mesh_get_parts" qualifiers="const">
+			<return type="RID[]" />
+			<param index="0" name="mesh" type="RID" />
+			<description>
+				Returns the [MultiMesh] RIDs drawn as parts of [param mesh]. See [method mesh_set_parts].
+			</description>
+		</method>
 		<method name="mesh_get_surface">
 			<return type="Dictionary" />
 			<param index="0" name="mesh" type="RID" />
@@ -2636,12 +2714,63 @@
 				Sets a mesh's blend shape mode.
 			</description>
 		</method>
+		<method name="mesh_set_cluster_foliage">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Built only with [member ProjectSettings.rendering/streaming/geometry_streaming] on, as nothing else reads it. Default: [code]false[/code].
+			</description>
+		</method>
+		<method name="mesh_set_cluster_foliage_cards">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="reach" type="float" />
+			<param index="2" name="min_rank" type="float" />
+			<description>
+				Declares the leaf cards of a mesh with a foliage hierarchy (see [method mesh_set_cluster_foliage]) whose shader shrinks cards out with distance and grows the survivors to keep the covered area (SpeedTree's leaf reduction). A card's triangles carry [constant Mesh.ARRAY_CUSTOM0] in [constant Mesh.ARRAY_CUSTOM_RGBA_FLOAT] format: the card's pivot in [code]xyz[/code] and, in [code]w[/code], its length in millimetres plus its rank in [code][0, 1)[/code]; triangles whose [code]w[/code] is under [code]1[/code] are not cards. The shader must have shrunk a card to nothing wherever the camera is farther than [code]length * reach / rank[/code] (length in metres, scaled as the instance is); cards of rank [param min_rank] or less never go. The geometry pages then keep the cards as they are instead of simplifying them, in clusters of cards that leave together, and draw a cluster until the camera is that far from it, so streamed pages show the same plants as the mesh's own levels. [param reach] [code]0[/code] declares no cards. Default: [code]0[/code].
+			</description>
+		</method>
+		<method name="mesh_set_cluster_lod">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it.
+				If [param enable] is [code]true[/code], the hierarchy is also used under a material whose [code]vertex()[/code] writes [code]VERTEX[/code]. Use it for a mesh the shader only sways or nudges. Until this method is called, a mesh with no LODs of its own draws its original triangles under such a material: the errors are measured on the rest shape, so a flat grid that the shader raises to a heightfield or a water surface would be simplified away.
+			</description>
+		</method>
 		<method name="mesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="aabb" type="AABB" />
 			<description>
 				Sets a mesh's custom aabb.
+			</description>
+		</method>
+		<method name="mesh_set_parts">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="multimeshes" type="RID[]" />
+			<description>
+				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. A multimesh of the mesh draws its parts under each of its instances: every instance draws every part instance, in one draw per part that is culled and given its level of detail per instance on the GPU (Forward+ only; the Mobile and Compatibility renderers draw parts of mesh instances only). A part shader reads the instance that owns it with the vertex built-ins [code]ASSEMBLY_MATRIX[/code] (the owner's transform, times its multimesh instance's) and [code]ASSEMBLY_CUSTOM[/code] (that multimesh instance's custom data), since a part's [code]MODEL_MATRIX[/code] includes its own part instance's transform and [code]INSTANCE_CUSTOM[/code] is the part instance's. Instance shader parameters set on the owner are passed to its parts as well. The mesh's bounds include its parts' as they are when this is called, so set the parts after their instances. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
+			</description>
+		</method>
+		<method name="mesh_set_parts_ray_planes">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="planes" type="RID" />
+			<param index="2" name="error" type="float" />
+			<description>
+				Sets [param planes], a multimesh placed in the mesh's space like a part, as what the path tracer traces in place of every part of [param mesh] (see [method mesh_set_parts]) for each instance of a multimesh of the mesh where [param error], in the mesh's units and scaled by the instance, is under four times the mesh LOD threshold in pixels (Forward+): the last level of detail of a plant, such as three crossed alpha-scissor planes of its crown, whose opacity micromaps then do the alpha test (van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage", 2026). Raster never draws it. The path tracer takes the planes only with its mesh levels of detail on ([code]rendering/pathtracing/mesh_lod[/code] and [code]rendering/pathtracing/mesh_lod_ray_planes[/code]), never while the other parts are captured (wind), nor when the mesh LOD threshold is 0 or the camera is orthogonal. An invalid [param planes] or an [param error] of 0 removes them.
+			</description>
+		</method>
+		<method name="mesh_set_parts_thinning">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="keep_per_level" type="float" />
+			<description>
+				Thins the parts of [param mesh] with distance (stochastic simplification, Cook et al. 2007), for a multimesh of the mesh in Forward+. From level of detail 1 on, each instance of the multimesh draws only the first part instances of each part multimesh, their count multiplied by [param keep_per_level] per level (rounded to 0.75, 0.5 or 0.375; 1.0 draws them all). The kept part instances grow about their own origin by the square root of the share dropped, so the parts' area stays the same. Store each part multimesh's instances in random order so that the first ones are a fair sample, and put each part's origin at its centre. The part meshes' levels of detail set the distances: a part mesh with more levels thins in more steps. The path tracer draws every part instance.
 			</description>
 		</method>
 		<method name="mesh_set_shadow_mesh">
@@ -2857,6 +2986,13 @@
 				Calculates and returns the axis-aligned bounding box that encloses all instances within the multimesh.
 			</description>
 		</method>
+		<method name="multimesh_get_animation_time" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns the clock of the MultiMesh's animated instances, in seconds (see [method multimesh_set_animation_time]).
+			</description>
+		</method>
 		<method name="multimesh_get_bones_per_instance" qualifiers="const">
 			<return type="int" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3016,6 +3152,27 @@
 				This is useful when moving all instances to new locations, to give instantaneous changes rather than interpolation from the previous locations.
 			</description>
 		</method>
+		<method name="multimesh_get_rt_offscreen_cull" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns the angle under which the path tracer leaves out instances of [param multimesh] outside the view. See [method multimesh_set_rt_offscreen_cull].
+			</description>
+		</method>
+		<method name="multimesh_is_rt_instanced" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns [code]true[/code] if the path tracer gives every instance of [param multimesh] its own top-level entry. See [method multimesh_set_rt_instanced].
+			</description>
+		</method>
+		<method name="multimesh_is_rt_merged" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns [code]true[/code] if the path tracer bakes all instances of [param multimesh] into one structure whatever their triangle count. See [method multimesh_set_rt_merged].
+			</description>
+		</method>
 		<method name="multimesh_mark_buffer_rd_changed">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3024,6 +3181,41 @@
 				The engine then keeps everything that reads the records up to date: the path tracer rebakes a merged MultiMesh at once (it reads the GPU buffer), and an asynchronous copy of the records to the CPU, without a stall, updates the instance AABB (unless [method multimesh_set_custom_aabb] was used) and the path tracer's per-instance records of a large MultiMesh, usually one or two frames later. Calls made while a copy is in flight are merged into one more copy.
 				When motion vectors are in use, the written records are copied to the buffer's second half too, so they show no motion on the frame they change.
 				[b]Note:[/b] With [code]use_indirect[/code], the path tracer traces [method multimesh_get_visible_instances] records (all of them by default), not the count in the command buffer. Collapse unused records to zero scale.
+			</description>
+		</method>
+		<method name="multimesh_set_animated_instances">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="instances" type="PackedFloat32Array" />
+			<description>
+				Sets the animated instances of a MultiMesh with a baked animation ([method multimesh_set_baked_animation]), 24 floats each: the three rows of the placement's 3x4 transform (basis row, then origin), the color, the custom data, and the playback: clip index plus [code]4096[/code] times the blend clip's index, blend weight to the blend clip, rate, offset in seconds. The instance plays at [code]time * rate + offset[/code] seconds into its clip ([method multimesh_set_animation_time]); the blend clip plays on the same normalized phase. A compute pass writes each instance's [code]bone_count[/code] records (placement times skin matrix, the color and the custom data) every frame the clock moves or the instances change, into the half of the buffer motion vectors read as current. The MultiMesh needs [constant MULTIMESH_TRANSFORM_3D] with colors and custom data, [method multimesh_set_bones_per_instance] set to [code]bone_count[/code] and at least [code]bone_count[/code] records per instance. Its AABB, unless a custom one is set, is every instance's placement of the bake's bounds.
+			</description>
+		</method>
+		<method name="multimesh_set_animation_speed">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="speed" type="float" />
+			<description>
+				Sets how fast the animated instances' clock advances, as a multiple of each drawn frame's time step. [code]0[/code] pauses them; a paused MultiMesh runs no compute pass.
+			</description>
+		</method>
+		<method name="multimesh_set_animation_time">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="time" type="float" />
+			<description>
+				Sets the clock of the MultiMesh's animated instances, in seconds.
+			</description>
+		</method>
+		<method name="multimesh_set_baked_animation">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="bone_count" type="int" />
+			<param index="2" name="frames" type="PackedFloat32Array" />
+			<param index="3" name="clips" type="PackedFloat32Array" />
+			<param index="4" name="bounds" type="AABB" />
+			<description>
+				Gives a MultiMesh baked bone animation for animated crowds (see [BakedBoneAnimation] for the layout of [param frames] and [param clips]; [param bounds] holds the mesh in every baked pose). Then set its instances with [method multimesh_set_animated_instances]. A [param bone_count] of [code]0[/code] removes the animation. Forward+ and Mobile renderers only.
 			</description>
 		</method>
 		<method name="multimesh_set_bones_per_instance">
@@ -3068,6 +3260,15 @@
 				Takes both an array of current data and an array of data for the previous physics tick.
 			</description>
 		</method>
+		<method name="multimesh_set_buffer_range">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="first_instance" type="int" />
+			<param index="2" name="buffer" type="PackedFloat32Array" />
+			<description>
+				Rewrites the records of the [MultiMesh] from [param first_instance] on, as many as [param buffer] holds, in the layout described in [method multimesh_set_buffer]. Only that range is uploaded. Meant for records that do not move: when motion vectors are in use, the previous frame's copy of the range is rewritten too, so an instance slot reused for another instance shows no motion. The instance AABB grows to the new records unless [method multimesh_set_custom_aabb] was used. Not for physics interpolated MultiMeshes.
+			</description>
+		</method>
 		<method name="multimesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3099,6 +3300,39 @@
 			<description>
 				Sets the physics interpolation quality for the [MultiMesh].
 				A value of [constant MULTIMESH_INTERP_QUALITY_FAST] gives fast but low quality interpolation, a value of [constant MULTIMESH_INTERP_QUALITY_HIGH] gives slower but higher quality interpolation.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_instanced">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="instanced" type="bool" />
+			<description>
+				If [code]true[/code], the path tracer gives every instance of [param multimesh] its own top-level entry over the shared mesh, even when the multimesh is small enough to be merged into one baked structure (see [member ProjectSettings.rendering/pathtracing/multimesh_merged_blas_max_triangles]). Use it for many small multimeshes of a few shapes, such as ground detail, where merging would store a copy of every instance's triangles.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_merged">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="merged" type="bool" />
+			<description>
+				If [code]true[/code], the path tracer bakes all instances of [param multimesh] into one structure even above [member ProjectSettings.rendering/pathtracing/multimesh_merged_blas_max_triangles], and every node drawing the multimesh shares it as one top-level entry. Use it for a multimesh of many parts that make up one object drawn many times, such as the leafy shoots of a tree variant: as separate entries, each copy of the object would add every part. [method multimesh_set_rt_instanced] takes precedence.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_offscreen_cull">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="min_degrees" type="float" />
+			<description>
+				For a multimesh with [method multimesh_set_rt_instanced]: the path tracer leaves out each instance outside the view (outside the camera's frustum widened by 15 degrees a side) that spans under [param min_degrees] as seen from the camera, unless it is within ten of its own sizes of the view, where its shadow could fall into it. The view itself always keeps every instance, so the camera's image is unchanged; small things beside and behind the camera stop costing top-level entries. The culled set is redone only when the camera has turned 7.5 degrees or moved 1 m since, so the path tracer's kept entries stay valid in between. [code]0[/code] (the default) keeps every instance.
+			</description>
+		</method>
+		<method name="multimesh_set_shadow_thinning">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="blade_width" type="float" />
+			<param index="2" name="keep_min" type="float" />
+			<description>
+				Coverage-preserving thinning of the [MultiMesh]'s records in directional shadow maps (GPU-driven culling, [member ProjectSettings.rendering/gpu_driven/shadow_thinning]): where a shadow texel is wider than [param blade_width] (world units), only a stable share [code]p = clamp(blade_width / texel, keep_min, 1)[/code] of the records casts, chosen by a hash of each record's position. The material widens what is kept by [code]1 / p[/code] in shadow passes (built-in [code]SHADOW_TEXEL[/code]), so the shadow's coverage stays. [param blade_width] [code]0[/code] turns it off.
 			</description>
 		</method>
 		<method name="multimesh_set_visible_instances">
@@ -3766,6 +4000,14 @@
 				Sets the default clear color which is used when a specific clear color has not been selected. See also [method get_default_clear_color].
 			</description>
 		</method>
+		<method name="set_shader_time">
+			<return type="void" />
+			<param index="0" name="seconds" type="float" />
+			<description>
+				Sets the shader [code]TIME[/code] the next drawn frame uses, in seconds; later frames advance from it by their frame step as usual. Benchmarks call it every frame with their own frame count divided by their fixed frame rate (see [code]--fixed-fps[/code]), so wind, water and other [code]TIME[/code]-driven animation match from launch to launch, however many frames loading took.
+				[b]Note:[/b] Only shader [code]TIME[/code] changes. Animation that scripts or physics advance on the CPU is not affected.
+			</description>
+		</method>
 		<method name="shader_create">
 			<return type="RID" />
 			<description>
@@ -3903,6 +4145,17 @@
 				[b]Note:[/b] [param size] should be a 2:1 aspect ratio for the generated panorama to have square pixels. For radiance maps, there is no point in using a height greater than [member Sky.radiance_size], as it won't increase detail. Irradiance maps only contain low-frequency data, so there is usually no point in going past a size of 128×64 pixels when saving an irradiance map.
 			</description>
 		</method>
+		<method name="sky_bake_panorama_async">
+			<return type="void" />
+			<param index="0" name="sky" type="RID" />
+			<param index="1" name="energy" type="float" />
+			<param index="2" name="bake_irradiance" type="bool" />
+			<param index="3" name="size" type="Vector2i" />
+			<param index="4" name="callback" type="Callable" />
+			<description>
+				As [method sky_bake_panorama], without making the CPU wait for the GPU: [param callback] is called on the main thread, a few frames later, with the [Image] (empty if the sky has no radiance map yet). Use it for panoramas read while the game runs, where the wait of [method sky_bake_panorama] would cost a frame.
+			</description>
+		</method>
 		<method name="sky_create">
 			<return type="RID" />
 			<description>
@@ -3932,6 +4185,15 @@
 			<param index="1" name="radiance_size" type="int" />
 			<description>
 				Sets the [param radiance_size] of the sky specified by the [param sky] RID (in pixels). Equivalent to [member Sky.radiance_size].
+			</description>
+		</method>
+		<method name="sky_set_reprojection_layer">
+			<return type="void" />
+			<param index="0" name="sky" type="RID" />
+			<param index="1" name="drift" type="Vector3" />
+			<param index="2" name="height" type="float" />
+			<description>
+				Tells a sky shader's half resolution reprojection ([code]half_res_reprojection[/code]) where what it draws lies: a layer at [param height] (m, world) that has drifted by [param drift] in all (m, world; the reprojection takes its change from frame to frame), such as a cloud deck carried by the wind. The reprojection then finds each pixel's last frame through that layer's parallax and drift instead of treating the sky as infinitely far, so the pixels between samples keep up with the clouds (this matters with [code]rendering/environment/sky/reprojection_block[/code] 8x8, where a pixel is sampled every 64 frames). [param height] 0 turns it off.
 			</description>
 		</method>
 		<method name="spot_light_create">
@@ -4178,6 +4440,16 @@
 			<param index="1" name="by_texture" type="RID" />
 			<description>
 				Replaces [param texture]'s texture data by the texture specified by the [param by_texture] RID, without changing [param texture]'s RID.
+			</description>
+		</method>
+		<method name="texture_replace_compatible">
+			<return type="void" />
+			<param index="0" name="texture" type="RID" />
+			<param index="1" name="by_texture" type="RID" />
+			<description>
+				Replaces [param texture]'s texture data by the texture specified by the [param by_texture] RID, without changing [param texture]'s RID.
+				Unlike [method texture_replace], this method automatically patches any uniform sets that reference [param texture] so they point to the new underlying resource. This makes it suitable for replacing textures that are already bound in materials or shaders without invalidating existing draw state. The new texture may have different dimensions (e.g. for texture streaming mip level changes).
+				Textures that are not compatible will likely cause rendering errors, so it's recommended to only use this method on textures that are compatible with each other (e.g. same format and usage flags).
 			</description>
 		</method>
 		<method name="texture_set_force_redraw_if_visible">
@@ -5547,7 +5819,11 @@
 		<constant name="VIEWPORT_SCALING_3D_MODE_DLSS" value="6" enum="ViewportScaling3DMode">
 			Use NVIDIA DLSS upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using DLSS Super Resolution or DLSS Ray Regeneration, depending on raytracing mode. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use DLSS at native resolution as a TAA solution (DLAA).
 		</constant>
-		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="7" enum="ViewportScaling3DMode">
+		<constant name="VIEWPORT_SCALING_3D_MODE_GSR" value="7" enum="ViewportScaling3DMode">
+			Use Snapdragon Game Super Resolution 1 upscaling for the viewport's 3D buffer: one fragment pass with edge-adaptive sharpening, suited to tile-based mobile GPUs. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using GSR. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] disables scaling.
+			[b]Note:[/b] Only supported by the Forward+ and Mobile renderers. With [member ProjectSettings.rendering/scaling_3d/dynamic_resolution] on the Mobile renderer, the render size moves under GSR every frame.
+		</constant>
+		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="8" enum="ViewportScaling3DMode">
 			Represents the size of the [enum ViewportScaling3DMode] enum.
 		</constant>
 		<constant name="VIEWPORT_UPDATE_DISABLED" value="0" enum="ViewportUpdateMode">
@@ -6523,6 +6799,12 @@
 		<constant name="RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION" value="10" enum="RenderingInfo">
 			Number of pipeline compilations that were triggered to optimize the current scene. These compilations are done in the background and should not cause any stutters whatsoever.
 		</constant>
+		<constant name="RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT" value="11" enum="RenderingInfo">
+			Number of raster pipelines and path tracing pipeline variants that are queued or compiling right now. Together with [constant RENDERING_INFO_PIPELINE_COMPILES_FINISHED], this gives the progress of a warm-up, as shown by the boot splash (see [member ProjectSettings.application/boot_splash/show_progress]).
+		</constant>
+		<constant name="RENDERING_INFO_PIPELINE_COMPILES_FINISHED" value="12" enum="RenderingInfo">
+			Number of raster pipelines and path tracing pipeline variants whose background compile has finished since the start, including ones that failed.
+		</constant>
 		<constant name="RENDERING_NOT_READY_PIPELINE_COMPILATION" value="1" enum="RenderingNotReadyReason" is_bitfield="true">
 			Rendering pipelines are compiling in the background. Until they finish, surfaces may be drawn with slower fallback pipelines.
 		</constant>
@@ -6534,6 +6816,12 @@
 		</constant>
 		<constant name="RENDERING_NOT_READY_RT_STALE_GEOMETRY" value="8" enum="RenderingNotReadyReason" is_bitfield="true">
 			The last frame path traced some dynamic geometry (particles, billboards) at an older state because of the dynamic update budgets.
+		</constant>
+		<constant name="RENDERING_NOT_READY_PIPELINE_PRECOMPILE" value="16" enum="RenderingNotReadyReason" is_bitfield="true">
+			Path tracing pipelines that earlier launches used are compiling in the background before any view asked for them (see [member ProjectSettings.rendering/pathtracing/precompile/recorded_variants]). Nothing drawn now waits for them; a loading screen can wait for this reason to clear so the first traced frames do not.
+		</constant>
+		<constant name="RENDERING_NOT_READY_MESH_CLUSTER_BUILDS" value="32" enum="RenderingNotReadyReason" is_bitfield="true">
+			Meshes added recently are still building their clusters on worker threads (cluster culling, cluster LOD and the software rasterizer's lists). Until they finish, those surfaces draw without their clusters, and their cluster buffers are still to be allocated: a loading screen or a benchmark can wait for this reason to clear so that frame times and video memory are those of the finished scene.
 		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.

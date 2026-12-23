@@ -1,31 +1,19 @@
 /**************************************************************************/
-/*  test_xpbd_cloth_grid.h                                                            */
+/*  test_xpbd_cloth_grid.h                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -122,6 +110,35 @@ TEST_CASE("[Modules][PhysX] A tear opens a few vertices a step") {
 	for (int f = 0; f < 10; f++) {
 		CHECK(solver.step(1.0f / 60.0f, Vector3(0, -4000.0f, 0), Vector3()) <= XPBDClothSolver::MAX_TEARS_PER_STEP);
 	}
+}
+
+// A wet cloth carries its water's weight (refresh_masses after the density rises): the same wind blows it out less,
+// and its pins hold.
+TEST_CASE("[Modules][PhysX] Heavier cloth blows out less and keeps its pins") {
+	float reach[2];
+	for (int k = 0; k < 2; k++) {
+		XPBDClothSolver solver;
+		solver.build_grid(8, 8, Vector2(1.0f, 1.0f));
+		for (int x = 0; x < 8; x++) {
+			solver.set_pinned(x, true);
+		}
+		solver.reset(Transform3D());
+		if (k == 1) {
+			solver.settings.density *= 2.0f; // soaked cotton
+			solver.refresh_masses();
+		}
+		const Vector3 top = solver.get_positions()[0];
+		for (int f = 0; f < 180; f++) {
+			solver.step(1.0f / 60.0f, Vector3(0, -9.8f, 0), Vector3(0, 0, 2.0f));
+		}
+		CHECK(solver.get_positions()[0].is_equal_approx(top));
+		float z = 0.0f;
+		for (uint32_t i = 0; i < solver.get_positions().size(); i++) {
+			z += Math::abs(solver.get_positions()[i].z);
+		}
+		reach[k] = z / solver.get_positions().size();
+	}
+	CHECK(reach[1] < reach[0] * 0.9f);
 }
 
 } // namespace TestXPBDClothGrid

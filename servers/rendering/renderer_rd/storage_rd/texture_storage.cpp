@@ -30,13 +30,18 @@
 
 #include "texture_storage.h"
 
+#include "servers/rendering/renderer_rd/bindless_block.h"
+
 #include "core/config/engine.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
+#include "servers/rendering/renderer_rd/effects/dlss.h"
+#include "servers/rendering/renderer_rd/effects/frame_generation_ui.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_context_driver.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
@@ -666,6 +671,11 @@ TextureStorage::TextureStorage() {
 
 TextureStorage::~TextureStorage() {
 	rt_sdf.shader.version_free(rt_sdf.shader_version);
+
+	if (frame_generation_ui) {
+		memdelete(frame_generation_ui);
+		frame_generation_ui = nullptr;
+	}
 
 	free_decal_data();
 
@@ -1642,6 +1652,11 @@ void TextureStorage::_texture_2d_update(RID p_texture, const Ref<Image> &p_image
 	Ref<Image> validated = _validate_texture_format(p_image, f);
 
 	RD::get_singleton()->texture_update(tex->rd_texture, p_layer, validated->get_data());
+	tex->content_version = ++content_serial;
+
+	// The decal and area light atlases hold copies: refresh them, or projectors and decals keep the old image.
+	decal_atlas_mark_dirty_on_texture(p_texture);
+	area_light_atlas_mark_dirty_on_texture(p_texture);
 }
 
 void TextureStorage::texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer) {
@@ -1684,6 +1699,7 @@ void TextureStorage::texture_3d_update(RID p_texture, const Vector<Ref<Image>> &
 	}
 
 	RD::get_singleton()->texture_update(tex->rd_texture, 0, all_data);
+	tex->content_version = ++content_serial;
 }
 
 void TextureStorage::texture_external_update(RID p_texture, int p_width, int p_height, uint64_t p_external_buffer) {
@@ -1720,6 +1736,7 @@ void TextureStorage::texture_proxy_update(RID p_texture, RID p_proxy_to) {
 	tex->proxy_to = p_proxy_to;
 	tex->is_render_target = false;
 	tex->is_proxy = true;
+	tex->content_version = ++content_serial;
 	tex->proxies.clear();
 	proxy_to->proxies.push_back(p_texture);
 	tex->canvas_texture = canvas_texture;
@@ -1932,7 +1949,9 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 		ERR_FAIL_V_MSG(Ref<Image>(), vformat("Texture %s has no data.", path_str));
 	}
 
-	if (tex->format != tex->validated_format) {
+	// A format the device can't sample (ASTC/ETC2 on desktop GPUs) was decompressed at upload: hand back the decoded
+	// image, as converting into a compressed format isn't possible.
+	if (tex->format != tex->validated_format && !Image::is_format_compressed(tex->format)) {
 		image->convert(tex->format);
 	}
 
@@ -1956,7 +1975,9 @@ Ref<Image> TextureStorage::texture_2d_layer_get(RID p_texture, int p_layer) cons
 		const String &path_str = tex->path.is_empty() ? "with no path" : vformat("with path '%s'", tex->path);
 		ERR_FAIL_V_MSG(Ref<Image>(), vformat("Texture %s has no data.", path_str));
 	}
-	if (tex->format != tex->validated_format) {
+	// A format the device can't sample (ASTC/ETC2 on desktop GPUs) was decompressed at upload: hand back the decoded
+	// image, as converting into a compressed format isn't possible.
+	if (tex->format != tex->validated_format && !Image::is_format_compressed(tex->format)) {
 		image->convert(tex->format);
 	}
 
@@ -1986,7 +2007,7 @@ Vector<Ref<Image>> TextureStorage::texture_3d_get(RID p_texture) const {
 			const String &path_str = tex->path.is_empty() ? "with no path" : vformat("with path '%s'", tex->path);
 			ERR_FAIL_V_MSG(Vector<Ref<Image>>(), vformat("Texture %s has no data.", path_str));
 		}
-		if (tex->format != tex->validated_format) {
+		if (tex->format != tex->validated_format && !Image::is_format_compressed(tex->format)) {
 			img->convert(tex->format);
 		}
 
@@ -2053,9 +2074,14 @@ void TextureStorage::texture_replace(RID p_texture, RID p_by_texture) {
 	Vector<RID> proxies_to_update = tex->proxies;
 	Vector<RID> proxies_to_redirect = by_tex->proxies;
 
+	RID streaming_state = tex->streaming_state;
+
 	*tex = *by_tex;
 
+	tex->streaming_state = streaming_state; // restore streaming state
+
 	tex->proxies = proxies_to_update; //restore proxies, so they can be updated
+	tex->content_version = ++content_serial;
 
 	if (tex->canvas_texture) {
 		tex->canvas_texture->diffuse = p_texture; //update
@@ -2072,6 +2098,66 @@ void TextureStorage::texture_replace(RID p_texture, RID p_by_texture) {
 
 	decal_atlas_mark_dirty_on_texture(p_texture);
 	area_light_atlas_mark_dirty_on_texture(p_texture);
+}
+
+void TextureStorage::texture_replace_compatible(RID p_texture, RID p_by_texture) {
+	Texture *tex = texture_owner.get_or_null(p_texture);
+	ERR_FAIL_NULL(tex);
+	ERR_FAIL_COND(tex->proxy_to.is_valid()); //can't replace proxy
+	Texture *by_tex = texture_owner.get_or_null(p_by_texture);
+	ERR_FAIL_NULL(by_tex);
+	ERR_FAIL_COND(by_tex->proxy_to.is_valid()); //can't replace proxy
+
+	if (tex == by_tex) {
+		return;
+	}
+
+	RID old_rd_texture = tex->rd_texture;
+	RID old_rd_texture_srgb = tex->rd_texture_srgb;
+	RID new_rd_texture = by_tex->rd_texture;
+	RID new_rd_texture_srgb = by_tex->rd_texture_srgb;
+
+	if (tex->canvas_texture) {
+		memdelete(tex->canvas_texture);
+		tex->canvas_texture = nullptr;
+	}
+
+	Vector<RID> proxies_to_update = tex->proxies;
+	Vector<RID> proxies_to_redirect = by_tex->proxies;
+
+	*tex = *by_tex;
+
+	tex->proxies = proxies_to_update; //restore proxies, so they can be updated
+
+	if (tex->canvas_texture) {
+		tex->canvas_texture->diffuse = p_texture; //update
+	}
+
+	for (int i = 0; i < proxies_to_update.size(); i++) {
+		texture_proxy_update(proxies_to_update[i], p_texture);
+	}
+	for (int i = 0; i < proxies_to_redirect.size(); i++) {
+		texture_proxy_update(proxies_to_redirect[i], p_texture);
+	}
+
+	// Replace RD-level textures: patches uniform sets and defers old resources.
+	if (old_rd_texture_srgb.is_valid() && old_rd_texture_srgb != new_rd_texture_srgb) {
+		if (new_rd_texture_srgb.is_valid()) {
+			BindlessBlock::texture_replaced(old_rd_texture_srgb, new_rd_texture_srgb); // First: see BindlessBlock.
+			RD::get_singleton()->texture_replace_rid(old_rd_texture_srgb, new_rd_texture_srgb);
+		} else {
+			RD::get_singleton()->free_rid(old_rd_texture_srgb);
+		}
+	}
+	if (old_rd_texture != new_rd_texture) {
+		BindlessBlock::texture_replaced(old_rd_texture, new_rd_texture); // The path tracer's texture table; first, see BindlessBlock.
+		RD::get_singleton()->texture_replace_rid(old_rd_texture, new_rd_texture);
+	}
+
+	//delete last, so proxies can be updated
+	texture_owner.free(p_by_texture);
+
+	decal_atlas_mark_dirty_on_texture(p_texture);
 }
 
 void TextureStorage::texture_set_size_override(RID p_texture, int p_width, int p_height) {
@@ -2250,6 +2336,18 @@ void TextureStorage::texture_rd_initialize(RID p_texture, const RID &p_rd_textur
 	texture.is_proxy = false;
 
 	texture_owner.initialize_rid(p_texture, texture);
+}
+
+uint64_t TextureStorage::texture_get_content_version(RID p_texture) const {
+	const Texture *tex = texture_owner.get_or_null(p_texture);
+	if (tex == nullptr) {
+		return 0;
+	}
+	if (tex->proxy_to.is_valid()) {
+		const Texture *to = texture_owner.get_or_null(tex->proxy_to);
+		return to != nullptr ? MAX(to->content_version, tex->content_version) : tex->content_version;
+	}
+	return tex->content_version;
 }
 
 RID TextureStorage::texture_get_rd_texture(RID p_texture, bool p_srgb) const {
@@ -4334,6 +4432,20 @@ void TextureStorage::_clear_render_target(RenderTarget *rt) {
 
 	_render_target_clear_sdf(rt);
 
+	if (rt->fg_hudless.is_valid()) {
+		RD::get_singleton()->free_rid(rt->fg_hudless);
+		rt->fg_hudless = RID();
+	}
+	if (rt->fg_ui.is_valid()) {
+		RD::get_singleton()->free_rid(rt->fg_ui);
+		rt->fg_ui = RID();
+	}
+	if (rt->fg_scene.is_valid()) {
+		RD::get_singleton()->free_rid(rt->fg_scene);
+		rt->fg_scene = RID();
+	}
+	rt->fg_captured = false;
+
 	rt->color = RID();
 	rt->color_multisample = RID();
 	if (rt->texture.is_valid()) {
@@ -4564,6 +4676,109 @@ void TextureStorage::render_target_set_override(RID p_render_target, RID p_color
 	rt->overridden.depth = p_depth_texture;
 	rt->overridden.velocity = p_velocity_texture;
 	rt->overridden.velocity_depth = p_velocity_depth_texture;
+}
+
+bool TextureStorage::render_target_frame_generation_capture_hudless(RID p_render_target, DisplayServerEnums::WindowID p_screen) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL_V(rt, false);
+	rt->fg_captured = false;
+	// BERLENGA_FG_UI_TEST=1 runs both passes without frame generation (nothing is tagged), so a machine without
+	// DLSS-G can check that the presented image stays the same.
+	static const bool fg_ui_test = OS::get_singleton()->get_environment("BERLENGA_FG_UI_TEST") == "1";
+	if (!DLSSEffect::frame_generation_ui_wanted() && !fg_ui_test) {
+		return false;
+	}
+	// The HUD-less and UI buffers must match the backbuffer in size and colour space (Streamline DLSS-G guide):
+	// an 8-bit render target blitted 1:1 to the window, or an HDR 2D target (RGBA16F linear) on an HDR10 screen,
+	// whose buffers are then PQ-encoded like the back buffer. HDR 2D on any other screen (SDR, or scRGB, which
+	// DLSS-G does not take), 2D MSAA (the canvas draws into another buffer), a transparent window, overrides and
+	// stereo are left untagged, which frame generation also accepts (it then works from the backbuffer alone).
+	const bool screen_pq = rt->use_hdr && RD::get_singleton()->screen_get_color_space(p_screen) == RD::COLOR_SPACE_REC2020_NONLINEAR_ST2084;
+	const char *skip = nullptr;
+	if (rt->use_hdr && !screen_pq) {
+		skip = "HDR 2D without an HDR10 screen";
+	} else if (rt->msaa != RSE::VIEWPORT_MSAA_DISABLED) {
+		skip = "2D MSAA";
+	} else if (rt->is_transparent) {
+		skip = "transparent background";
+	} else if (rt->overridden.color.is_valid() || rt->view_count != 1 || !rt->color.is_valid() || rt->color_format != (screen_pq ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : RD::DATA_FORMAT_R8G8B8A8_UNORM)) {
+		skip = "render target override, stereo or not 8-bit";
+	} else if (RD::get_singleton()->screen_get_width(p_screen) != rt->size.width || RD::get_singleton()->screen_get_height(p_screen) != rt->size.height) {
+		skip = "viewport size differs from the window's";
+	}
+	if (skip) {
+		DLSSEffect::frame_generation_ui_skipped(skip);
+		return false;
+	}
+
+	if (rt->fg_pq != screen_pq) {
+		// The screen moved between SDR and HDR10: the buffers change format.
+		RID *buffers[3] = { &rt->fg_hudless, &rt->fg_ui, &rt->fg_scene };
+		for (RID *buffer : buffers) {
+			if (buffer->is_valid()) {
+				RD::get_singleton()->free_rid(*buffer);
+				*buffer = RID();
+			}
+		}
+		rt->fg_pq = screen_pq;
+	}
+
+	auto create_buffer = [&](RID &r_buffer, RD::DataFormat p_format, const char *p_name) {
+		if (r_buffer.is_valid()) {
+			return;
+		}
+		RD::TextureFormat tf;
+		tf.format = p_format;
+		tf.width = rt->size.width;
+		tf.height = rt->size.height;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+		r_buffer = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(r_buffer, p_name);
+	};
+	// The UI buffer stays 8-bit in both cases: the guide warns against 10-bit (2-bit alpha) UI buffers.
+	create_buffer(rt->fg_ui, RD::DATA_FORMAT_R8G8B8A8_UNORM, "Frame Generation UI");
+	create_buffer(rt->fg_hudless, screen_pq ? RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 : RD::DATA_FORMAT_R8G8B8A8_UNORM, "Frame Generation HUD-less");
+	if (screen_pq) {
+		create_buffer(rt->fg_scene, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, "Frame Generation HUD-less Linear");
+	}
+	if (!frame_generation_ui) {
+		frame_generation_ui = memnew(FrameGenerationUI);
+	}
+	if (screen_pq) {
+		// Encoded with the values blit_render_targets_to_screen uses for this screen, so the PQ code values match.
+		RenderingContextDriver *context_driver = RD::get_singleton()->get_context_driver();
+		rt->fg_output_max_value = context_driver->window_get_output_max_linear_value(p_screen);
+		rt->fg_reference_multiplier = context_driver->window_get_hdr_output_reference_luminance(p_screen) / 10000.0f;
+		frame_generation_ui->capture_scene_pq(rt->color, rt->fg_scene, rt->size);
+	} else {
+		frame_generation_ui->capture_hudless(rt->color, rt->fg_hudless, rt->size);
+	}
+	rt->fg_captured = true;
+	return true;
+}
+
+void TextureStorage::render_target_frame_generation_skip_ui(const char *p_reason) {
+	if (DLSSEffect::frame_generation_ui_wanted()) {
+		DLSSEffect::frame_generation_ui_skipped(p_reason);
+	}
+}
+
+void TextureStorage::render_target_frame_generation_tag_ui(RID p_render_target) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL(rt);
+	if (!rt->fg_captured) {
+		return;
+	}
+	rt->fg_captured = false;
+	ERR_FAIL_NULL(frame_generation_ui);
+	if (rt->fg_pq) {
+		frame_generation_ui->extract_ui_pq(rt->color, rt->fg_scene, rt->fg_hudless, rt->fg_ui, rt->size, rt->fg_output_max_value, rt->fg_reference_multiplier);
+	} else {
+		frame_generation_ui->extract_ui(rt->color, rt->fg_hudless, rt->fg_ui, rt->size);
+	}
+	if (DLSSEffect::frame_generation_ui_wanted()) {
+		DLSSEffect::tag_frame_generation_ui(rt->fg_hudless, rt->fg_ui);
+	}
 }
 
 RID TextureStorage::render_target_get_override_color(RID p_render_target) const {
@@ -5379,4 +5594,10 @@ uint32_t TextureStorage::render_target_get_color_usage_bits(bool p_msaa) {
 		// FIXME: Storage bit should only be requested when FSR is required.
 		return RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
 	}
+}
+
+void TextureStorage::texture_2d_attach_streaming_state(RID p_texture, RID p_streaming_state) {
+	Texture *tex = texture_owner.get_or_null(p_texture);
+	ERR_FAIL_NULL_MSG(tex, "Invalid texture RID.");
+	tex->streaming_state = p_streaming_state;
 }

@@ -72,7 +72,7 @@ struct DirectionalLightData {
 	float shadow_opacity;
 	float fade_from;
 	float fade_to;
-	uvec2 pad;
+	uvec2 pad; // the volume shadow's medium: x albedo, y anisotropy (float bits)
 	uint bake_mode;
 	float volumetric_fog_energy;
 	vec4 shadow_bias;
@@ -92,4 +92,23 @@ struct DirectionalLightData {
 	vec4 projector_rect; // In the sRGB decal atlas; zero without a projector.
 	vec4 projector_u; // dot(vec4(view-space vertex, 1.0), projector_u) is the projector's u.
 	vec4 projector_v;
+	// The volume shadow (a volumetric shadow map, see LightStorage::VolumeShadow): view space -> its u, v, depth.
+	vec4 volume_shadow_u; // all zero without one
+	vec4 volume_shadow_v;
+	vec4 volume_shadow_w;
+	// The particle smoke shadow (see LightStorage::SmokeShadow): view space -> its u, v, depth; params x mode
+	// (1 one layer, 2 Fourier), y depth range in metres.
+	vec4 smoke_shadow_u; // all zero without one
+	vec4 smoke_shadow_v;
+	vec4 smoke_shadow_w;
+	vec4 smoke_shadow_params;
+};
+
+// The gas's light onto the surfaces around it (a mipmapped voxel grid of the light it scatters and its opacity, see
+// LightStorage::GasGlow): view space -> its u, v and w, and its medium.
+struct GasGlowData {
+	vec4 u; // all zero without one
+	vec4 v;
+	vec4 w;
+	vec4 medium; // x: single-scattering albedo, y: anisotropy
 };

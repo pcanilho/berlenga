@@ -1,31 +1,19 @@
 /**************************************************************************/
-/*  snow_fall_3d.cpp                                                          */
+/*  snow_fall_3d.cpp                                                      */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "snow_fall_3d.h"
@@ -33,6 +21,7 @@
 #include "snow_cover_3d.h"
 
 #include "modules/weather/weather_map_3d.h"
+#include "modules/world/world_contracts.h"
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
@@ -42,6 +31,7 @@
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/gradient_texture.h"
+#include "servers/rendering/rendering_server.h"
 
 // Shared by both particle shaders: a hash, the ground under the box and the snowpack.
 static const char *SNOW_PARTICLE_COMMON = R"(
@@ -76,7 +66,7 @@ uniform float turb_sigma = 0.0; // m/s, standard deviation of each component nea
 uniform float turb_time = 0.0;
 // Turbulent eddies on top of the weather wind: Kraichnan's random Fourier modes (Kraichnan 1970), each
 // a divergence-free wave (its amplitude across its wavenumber) of 2 to 14 m, frozen in the mean wind
-// (Taylor's hypothesis) and slowly turning over. sigma_u is about 2.5 u* near the surface (Panofsky
+// (Taylor's hypothesis) and slowly turning over. sigma_u is the weather map's (WeatherMap3D.get_sigma_u, 2.4 u*; Panofsky
 // and Dutton 1984).
 vec3 snow_eddies(vec3 p, vec3 mean) {
 	if (turb_sigma <= 0.0) {
@@ -134,6 +124,10 @@ static const char *SNOW_FALL_SHADER = R"(
 uniform float lambda = 2.5; // per mm of melted diameter
 uniform float dm_min = 1.5; // mm, melted diameter
 uniform float size_scale = 1.0;
+// Sleet (docs/ideas/snow.md, follow-up 17): near 0 C flakes stick into large aggregates, and in air above
+// freezing they melt as they fall: smaller, faster, greyer.
+uniform float aggregate = 1.0; // size factor of the aggregates
+uniform float melt = 0.0; // melted share of a flake's mass, 0..1
 
 // Magono and Nakamura (1965): dry flake density 0.02 / D^2 g/cm3 (D in cm), so the flake of a
 // melted diameter Dm mm is Dm^3 / 2 mm across (and never denser than ice water).
@@ -155,11 +149,14 @@ void start() {
 }
 
 void process() {
-	float d = snow_flake_size(CUSTOM.x);
+	// A melting flake collapses toward its drop (Mitra et al. 1990): its size follows the melted share.
+	float d = mix(snow_flake_size(CUSTOM.x) * aggregate, CUSTOM.x, melt * melt);
 	vec3 p = TRANSFORM[3].xyz;
 	float g = snow_ground(p.xz);
 	vec3 w = snow_air(p, max(p.y - g, 0.2));
-	float vt = 0.8 * pow(d, 0.16);
+	// It keeps the flake's slow fall until most of it has melted, then speeds up to the drop's (Mitra et al.
+	// 1990; drop speed Atlas et al. 1973).
+	float vt = mix(0.8 * pow(d, 0.16), max(9.65 - 10.3 * exp(-0.6 * CUSTOM.x), 0.5), smoothstep(0.5, 1.0, melt));
 	float om = 6.2831853 * 1.3 * CUSTOM.z;
 	float ph = CUSTOM.y + TIME * om;
 	float amp = 0.01 + 0.003 * d;
@@ -188,7 +185,9 @@ void process() {
 	float near = smoothstep(0.4, 1.2, distance(p, eye));
 	float a = step(CUSTOM.w, ratio) * fade * near;
 	TRANSFORM = snow_streak(p, v, d * 0.001 * size_scale, a);
-	COLOR = vec4(1.0, 1.0, 1.0, a);
+	// Melt water fills the flake: less scattering, greyer and clearer.
+	float tone = 1.0 - 0.3 * melt;
+	COLOR = vec4(tone, tone, tone, a * (1.0 - 0.35 * melt));
 }
 )";
 
@@ -275,11 +274,19 @@ static float snow_melted_diameter(float p_flake_mm) {
 	return p_flake_mm >= 1.414f ? Math::pow(2.0f * p_flake_mm, 1.0f / 3.0f) : p_flake_mm;
 }
 
+// Gunn and Marshall's intercept, per m3 per mm. Their fit holds down to about 0.01 mm/h (where flake_size_slope stops
+// too); below it the spectrum keeps that shape and the number scales with the rate. Read on down, R^-0.87 grew without
+// bound: a trace of snow from a storm tens of km off (1e-20 mm/h) hazed the whole view.
+static float snow_intercept(float p_rate_mm_h) {
+	static constexpr float FIT_MIN = 0.01f;
+	return p_rate_mm_h >= FIT_MIN ? 3.8e3f * Math::pow(p_rate_mm_h, -0.87f) : 3.8e3f * Math::pow(FIT_MIN, -0.87f) * p_rate_mm_h / FIT_MIN;
+}
+
 float SnowFall3D::flake_number_density(float p_rate_mm_h, float p_min_size_mm) {
 	if (p_rate_mm_h <= 0.0f) {
 		return 0.0f;
 	}
-	const float n0 = 3.8e3f * Math::pow(p_rate_mm_h, -0.87f); // per m3 per mm
+	const float n0 = snow_intercept(p_rate_mm_h); // per m3 per mm
 	const float lambda = flake_size_slope(p_rate_mm_h);
 	return n0 / lambda * Math::exp(-lambda * snow_melted_diameter(p_min_size_mm));
 }
@@ -291,7 +298,7 @@ float SnowFall3D::snowfall_extinction(float p_rate_mm_h) {
 	if (p_rate_mm_h <= 0.0f) {
 		return 0.0f;
 	}
-	const float n0 = 3.8e3f * Math::pow(p_rate_mm_h, -0.87f);
+	const float n0 = snow_intercept(p_rate_mm_h);
 	const float lambda = flake_size_slope(p_rate_mm_h);
 	double sigma = 0.0;
 	const float step = 0.02f;
@@ -304,6 +311,27 @@ float SnowFall3D::snowfall_extinction(float p_rate_mm_h) {
 
 float SnowFall3D::fall_speed(float p_size_mm) {
 	return 0.8f * Math::pow(MAX(p_size_mm, 0.01f), 0.16f);
+}
+
+float SnowFall3D::aggregate_factor(float p_celsius) {
+	// Aggregation takes off above -5 C, where the crystals' quasi-liquid surface makes them stick, and peaks
+	// just below 0 C, flakes there 2 to 3 times the size of cold ones (Hobbs, Chang and Locatelli 1974).
+	const float t = CLAMP((p_celsius + 5.0f) / 5.0f, 0.0f, 1.0f);
+	return 1.0f + 1.5f * t * t * (3.0f - 2.0f * t);
+}
+
+float SnowFall3D::melted_share(float p_celsius, float p_humidity) {
+	// The same ramp as the rain-or-snow split: the share fully melted to rain is how far the rest has gone.
+	return p_celsius <= 0.0f ? 0.0f : WeatherMap3D::rain_fraction(p_celsius, p_humidity);
+}
+
+float SnowFall3D::wet_fall_speed(float p_melted_diameter_mm, float p_melted_share) {
+	const float dm = MAX(p_melted_diameter_mm, 0.05f);
+	const float size = MAX(dm, 0.5f * dm * dm * dm);
+	const float m = CLAMP(p_melted_share, 0.0f, 1.0f);
+	const float d = Math::lerp(size, dm, m * m);
+	const float k = CLAMP((m - 0.5f) / 0.5f, 0.0f, 1.0f);
+	return Math::lerp(fall_speed(d), MAX(9.65f - 10.3f * Math::exp(-0.6f * dm), 0.5f), k * k * (3.0f - 2.0f * k));
 }
 
 float SnowFall3D::blowing_threshold(float p_celsius) {
@@ -451,8 +479,14 @@ void SnowFall3D::_ensure_children() {
 	blow->set_visible(blowing_enabled);
 	blow->set_visibility_aabb(AABB(Vector3(-blow_extent * 0.5f, -50.0f, -blow_extent * 0.5f), Vector3(blow_extent, 100.0f, blow_extent)));
 	if (shelter) {
-		shelter->set_size(Vector3(fall_extent.x, fall_extent.y * 2.0f, fall_extent.z));
-		shelter->set_heightfield_mask(shelter_mask);
+		// Only on a change: setting the size redraws the heightfield (the frame's whole scene from above).
+		const Vector3 size(fall_extent.x, fall_extent.y * 2.0f, fall_extent.z);
+		if (shelter->get_size() != size) {
+			shelter->set_size(size);
+		}
+		if (shelter->get_heightfield_mask() != shelter_mask) {
+			shelter->set_heightfield_mask(shelter_mask);
+		}
 	}
 }
 
@@ -474,6 +508,9 @@ void SnowFall3D::_update_ground(Vector3 p_center) {
 			float h = cover ? w[z * GROUND_N + x] : Math::NaN;
 			if (!Math::is_finite(h)) {
 				h = cover ? cover->get_ground_height_at(p) : p_center.y - fall_extent.y;
+			}
+			if (cover) {
+				h = MAX(h, cover->get_water_level_at(p)); // flakes end on water (and ice), not on its bed
 			}
 			w[z * GROUND_N + x] = h + (cover ? cover->get_depth_at(p) : 0.0f);
 		}
@@ -517,12 +554,14 @@ void SnowFall3D::_update(double p_delta) {
 		_update_ground(center);
 	}
 	SnowCover3D *cover = _cover();
-	const WeatherMap3D *weather = WeatherMap3D::get_active();
+	const WorldWeather *weather = WorldContracts::weather()->has_provider() ? WorldContracts::weather() : nullptr;
 
 	// Falling.
 	cur_rate = snowfall_rate_override >= 0.0f ? snowfall_rate_override : (cover ? cover->get_snowfall_rate_at(center) : 0.0f);
 	const float volume = fall_extent.x * fall_extent.y * fall_extent.z;
-	const float wanted = flake_number_density(cur_rate, min_flake_size) * density_scale * volume;
+	// Aggregates near 0 C carry the same water in fewer, larger flakes.
+	const float agg_now = sleet_enabled ? aggregate_factor(MIN(cover ? cover->get_air_temperature_at(center) : (weather ? weather->air_temperature_at(center) : -5.0f), 0.0f)) : 1.0f;
+	const float wanted = flake_number_density(cur_rate, min_flake_size) * density_scale * volume / agg_now;
 	cur_ratio = falling_enabled ? CLAMP(wanted / MAX(max_flakes, 1), 0.0f, 1.0f) : 0.0f;
 	fall->set_global_transform(Transform3D(Basis(), center));
 	fall_process->set_shader_parameter("box_center", center);
@@ -533,18 +572,31 @@ void SnowFall3D::_update(double p_delta) {
 	fall_process->set_shader_parameter("lambda", flake_size_slope(MAX(cur_rate, 0.01f)));
 	fall_process->set_shader_parameter("dm_min", snow_melted_diameter(min_flake_size));
 	fall_process->set_shader_parameter("size_scale", flake_size_scale);
+	{
+		const float t_air = cover ? cover->get_air_temperature_at(center) : (weather ? weather->air_temperature_at(center) : -5.0f);
+		const float rh = weather ? weather->air_humidity_at(center) : 0.85f;
+		// Under a warm layer aloft (WeatherMap3D.warm_nose_temperature) the flakes melted up there reach the
+		// ground as rain, supercooled in cold air near the ground: freezing rain. The weather's rain share over the
+		// plain split (none where a deep cold layer refreezes them to pellets).
+		const float nose = weather ? MAX(weather->rain_share_at(center) - WeatherMap3D::rain_fraction(t_air, rh), 0.0f) : 0.0f;
+		cur_melt = sleet_enabled ? MAX(melted_share(t_air, rh), nose) : nose;
+		cur_aggregate = sleet_enabled ? aggregate_factor(MIN(t_air, 0.0f)) : 1.0f;
+		fall_process->set_shader_parameter("aggregate", cur_aggregate);
+		fall_process->set_shader_parameter("melt", cur_melt);
+	}
 	fall_process->set_shader_parameter("streak_time", streak_time);
 	blow_process->set_shader_parameter("streak_time", streak_time);
-	if (shelter) {
+	if (shelter && shelter->get_global_position() != center) {
+		// Only on a move: any transform change redraws the heightfield.
 		shelter->set_global_position(center);
 	}
 
 	// Blowing: the wind at 10 m over the ground under the camera against the threshold of dry snow.
 	const float ground_y = ground_valid && cover ? cover->get_ground_height_at(center) : center.y - 2.0f;
 	const Vector3 base(center.x, ground_y, center.z);
-	const float temp = cover ? cover->get_air_temperature_at(base) : (weather ? weather->get_temperature() : -5.0f);
+	const float temp = cover ? cover->get_air_temperature_at(base) : (weather ? weather->air_temperature_at(base) : -5.0f);
 	cur_threshold = threshold_wind_override >= 0.0f ? threshold_wind_override : blowing_threshold(temp);
-	cur_wind10 = weather ? weather->get_wind_at(base, 10.0f).length() : 0.0f;
+	cur_wind10 = weather ? weather->wind_at(base, 10.0f).length() : 0.0f;
 	cur_blow = blowing_enabled && temp < 0.0f ? CLAMP(saltation_flux_ratio(cur_wind10, cur_threshold) * blowing_strength, 0.0f, 1.0f) : 0.0f;
 	blow->set_global_transform(Transform3D(Basis(), base));
 	blow_process->set_shader_parameter("box_center", base);
@@ -552,8 +604,11 @@ void SnowFall3D::_update(double p_delta) {
 	blow_process->set_shader_parameter("pixel_angle", pixel_angle);
 	blow_process->set_shader_parameter("ratio", cur_blow);
 	// Saltation layer depth from the friction velocity (Pomeroy and Gray 1990: h = 0.08436 u*^1.27),
-	// u* from the 10 m wind over snow (z0 0.5 mm); lifted snow climbs higher in stronger wind.
-	const float ustar = 0.41f * cur_wind10 / Math::log(10.0f / 0.0005f);
+	// u* from the 10 m wind over the weather map's current roughness (WeatherMap3D.get_roughness_now: 0.5 mm over
+	// snow), snow's own 0.5 mm without a map; lifted snow climbs higher in stronger wind.
+	const WeatherMap3D *rough_map = WeatherMap3D::get_active();
+	const float z0 = rough_map ? MAX(rough_map->get_roughness_now(), 1e-5f) : 0.0005f;
+	const float ustar = 0.41f * cur_wind10 / Math::log(10.0f / z0);
 	blow_process->set_shader_parameter("salt_height", MAX(0.08436f * Math::pow(MAX(ustar, 0.01f), 1.27f), 0.01f));
 	// The suspended snow: PBSM's profile over loose snow, as a haze an e-folding height deep (fitted between
 	// 0.2 and 2 m), and the lifted wisps spread through it.
@@ -569,8 +624,8 @@ void SnowFall3D::_update(double p_delta) {
 	const float lift = MAX(0.3f + 0.08f * MAX(cur_wind10 - cur_threshold, 0.0f), MIN(cur_blow_scale, 6.0f));
 	blow_process->set_shader_parameter("lift_height", lift);
 	blow_process->set_shader_parameter("box_size", Vector3(blow_extent, MAX(4.0f, 4.0f * lift), blow_extent));
-	// Gusts and eddies: sigma_u = 2.5 u* (Panofsky and Dutton 1984).
-	const float turb = turbulence * 2.5f * ustar;
+	// Gusts and eddies: the weather map's sigma_u (2.4 u* over its roughness, Panofsky and Dutton 1984), the gusts' own.
+	const float turb = turbulence * (rough_map ? rough_map->get_sigma_u(cur_wind10) : 0.0f);
 	fall_process->set_shader_parameter("turb_sigma", turb);
 	blow_process->set_shader_parameter("turb_sigma", turb);
 	turb_clock += p_delta;
@@ -584,6 +639,16 @@ void SnowFall3D::_update(double p_delta) {
 	} else {
 		blow_process->set_shader_parameter("snow_rect", Vector4());
 	}
+	// While flakes fall or blow (and a few seconds after) the shelter is drawn again every frame, so they stop on
+	// whatever stands under them now; with nothing in the air it is redrawn only when it moves or changes size.
+	if (cur_ratio > 0.0f || cur_blow > 0.0f) {
+		shelter_live = 10.0;
+	} else {
+		shelter_live = MAX(shelter_live - p_delta, 0.0);
+	}
+	if (shelter && shelter_live > 0.0) {
+		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+	}
 }
 
 void SnowFall3D::_push_haze(WeatherMap3D *p_weather) {
@@ -596,7 +661,8 @@ void SnowFall3D::_push_haze(WeatherMap3D *p_weather) {
 	auto changed = [](float a, float b) { return Math::abs(a - b) > 0.02f * MAX(Math::abs(b), 1e-4f); };
 	if (changed(fall_sigma, pushed_fall)) {
 		if (fall_sigma > 1e-5f) {
-			p_weather->set_precipitation_extinction(this, fall_sigma, 0.0f, 0.97f);
+			// Flakes fall at about 1 m/s: softer veils, slanted further downwind (WeatherMap3D rain_curtains).
+			p_weather->set_precipitation_extinction(this, fall_sigma, 0.0f, 0.97f, Vector3(), 0.0f, 1.0f);
 		} else {
 			p_weather->clear_precipitation_extinction(this);
 		}
@@ -752,6 +818,14 @@ void SnowFall3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_wind_speed_10m"), &SnowFall3D::get_wind_speed_10m);
 	ClassDB::bind_static_method("SnowFall3D", D_METHOD("flake_number_density", "rate", "min_size"), &SnowFall3D::flake_number_density);
 	ClassDB::bind_static_method("SnowFall3D", D_METHOD("flake_size_slope", "rate"), &SnowFall3D::flake_size_slope);
+	ClassDB::bind_static_method("SnowFall3D", D_METHOD("aggregate_factor", "celsius"), &SnowFall3D::aggregate_factor);
+	ClassDB::bind_static_method("SnowFall3D", D_METHOD("melted_share", "celsius", "humidity"), &SnowFall3D::melted_share);
+	ClassDB::bind_static_method("SnowFall3D", D_METHOD("wet_fall_speed", "melted_diameter", "melted_share"), &SnowFall3D::wet_fall_speed);
+	ClassDB::bind_method(D_METHOD("get_melted_share"), &SnowFall3D::get_melted_share);
+	ClassDB::bind_method(D_METHOD("get_aggregate"), &SnowFall3D::get_aggregate);
+	ClassDB::bind_method(D_METHOD("set_sleet_enabled", "enabled"), &SnowFall3D::set_sleet_enabled);
+	ClassDB::bind_method(D_METHOD("is_sleet_enabled"), &SnowFall3D::is_sleet_enabled);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sleet_enabled"), "set_sleet_enabled", "is_sleet_enabled");
 	ClassDB::bind_static_method("SnowFall3D", D_METHOD("fall_speed", "size"), &SnowFall3D::fall_speed);
 	ClassDB::bind_static_method("SnowFall3D", D_METHOD("snowfall_extinction", "rate"), &SnowFall3D::snowfall_extinction);
 	ClassDB::bind_method(D_METHOD("get_extinction"), &SnowFall3D::get_extinction);

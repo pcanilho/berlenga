@@ -37,12 +37,14 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
+#include "core/templates/hash_set.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/renderer_canvas_cull.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_scene_occlusion_cull.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_method.h"
+#include "servers/rendering/rendering_quality.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/texture_storage.h"
 
@@ -145,58 +147,74 @@ Vector<RendererViewport::Viewport *> RendererViewport::_sort_active_viewports() 
 	return result;
 }
 
-// DLSS Super Resolution takes a render size only within some mode's range for the output. A driver
-// override (the NVIDIA app forcing a preset) pins every mode to one size, which is rarely a single
+// DLSS takes a render size only within some mode's range for the output. A driver override (the
+// NVIDIA app forcing a preset) pins every Super Resolution mode to one size, which is rarely a single
 // scale of the output on both axes (Ultra Performance at 2798x1279 takes 933x426 only: ceil(2798 / 3)
-// but round(1279 / 3)), so no scaling_3d_scale reaches it and DLSS would refuse every frame. When no
-// mode takes the scaled size (Super Resolution's or Ray Reconstruction's), render at the optimal size of
-// the mode closest to it instead.
-void RendererViewport::_snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height) {
+// but round(1279 / 3)), so no scaling_3d_scale reaches it and DLSS would refuse every frame. As games
+// do (they ask DLSS for its sizes and render at one), when no mode of the upscaler that runs takes the
+// scaled size, render at the optimal size of its mode closest to it instead. The upscaler that runs is
+// Ray Reconstruction for a path traced view, Super Resolution for a raster one: an override pins Super
+// Resolution's sizes, not Ray Reconstruction's, so the path tracer keeps the size asked for.
+void RendererViewport::_snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced) {
 #ifdef STREAMLINE_ENABLED
 	StreamlineContext &ctx = StreamlineContext::get();
 	if (ctx.slDLSSGetOptimalSettings == nullptr || !ctx.streamline_capabilities.dlss_available) {
 		return;
 	}
+	const bool use_rr = p_path_traced && ctx.slDLSSDGetOptimalSettings != nullptr && ctx.streamline_capabilities.dlss_rr_available;
 	const sl::DLSSMode modes[] = { sl::DLSSMode::eDLAA, sl::DLSSMode::eMaxQuality, sl::DLSSMode::eBalanced, sl::DLSSMode::eMaxPerformance, sl::DLSSMode::eUltraPerformance };
 	int64_t best_distance = -1;
 	Size2i best;
 	for (sl::DLSSMode mode : modes) {
-		sl::DLSSOptions options{};
-		options.mode = mode;
-		options.outputWidth = p_target_width;
-		options.outputHeight = p_target_height;
-		sl::DLSSOptimalSettings settings{};
-		if (ctx.slDLSSGetOptimalSettings(options, settings) != sl::Result::eOk || settings.optimalRenderWidth == 0 || settings.optimalRenderHeight == 0) {
+		uint32_t opt_w = 0, opt_h = 0, min_w = 0, min_h = 0, max_w = 0, max_h = 0;
+		if (use_rr) {
+			sl::DLSSDOptions options{};
+			options.mode = mode;
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			sl::DLSSDOptimalSettings settings{};
+			if (ctx.slDLSSDGetOptimalSettings(options, settings) != sl::Result::eOk) {
+				continue;
+			}
+			opt_w = settings.optimalRenderWidth;
+			opt_h = settings.optimalRenderHeight;
+			min_w = settings.renderWidthMin;
+			min_h = settings.renderHeightMin;
+			max_w = settings.renderWidthMax;
+			max_h = settings.renderHeightMax;
+		} else {
+			sl::DLSSOptions options{};
+			options.mode = mode;
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			sl::DLSSOptimalSettings settings{};
+			if (ctx.slDLSSGetOptimalSettings(options, settings) != sl::Result::eOk) {
+				continue;
+			}
+			opt_w = settings.optimalRenderWidth;
+			opt_h = settings.optimalRenderHeight;
+			min_w = settings.renderWidthMin;
+			min_h = settings.renderHeightMin;
+			max_w = settings.renderWidthMax;
+			max_h = settings.renderHeightMax;
+		}
+		if (opt_w == 0 || opt_h == 0) {
 			continue;
 		}
-		if (uint32_t(r_render_width) >= settings.renderWidthMin && uint32_t(r_render_width) <= settings.renderWidthMax &&
-				uint32_t(r_render_height) >= settings.renderHeightMin && uint32_t(r_render_height) <= settings.renderHeightMax) {
+		if (uint32_t(r_render_width) >= min_w && uint32_t(r_render_width) <= max_w &&
+				uint32_t(r_render_height) >= min_h && uint32_t(r_render_height) <= max_h) {
 			return; // this mode takes the size asked for
 		}
-		// Ray Reconstruction's modes too: an override pins Super Resolution's, not its, so the path
-		// tracer keeps the size asked for while Ray Reconstruction takes it.
-		if (ctx.slDLSSDGetOptimalSettings != nullptr) {
-			sl::DLSSDOptions rr_options{};
-			rr_options.mode = mode;
-			rr_options.outputWidth = p_target_width;
-			rr_options.outputHeight = p_target_height;
-			sl::DLSSDOptimalSettings rr{};
-			if (ctx.slDLSSDGetOptimalSettings(rr_options, rr) == sl::Result::eOk &&
-					uint32_t(r_render_width) >= rr.renderWidthMin && uint32_t(r_render_width) <= rr.renderWidthMax &&
-					uint32_t(r_render_height) >= rr.renderHeightMin && uint32_t(r_render_height) <= rr.renderHeightMax) {
-				return;
-			}
-		}
-		const int64_t dx = int64_t(settings.optimalRenderWidth) - r_render_width;
-		const int64_t dy = int64_t(settings.optimalRenderHeight) - r_render_height;
+		const int64_t dx = int64_t(opt_w) - r_render_width;
+		const int64_t dy = int64_t(opt_h) - r_render_height;
 		const int64_t distance = dx * dx + dy * dy;
 		if (best_distance < 0 || distance < best_distance) {
 			best_distance = distance;
-			best = Size2i(settings.optimalRenderWidth, settings.optimalRenderHeight);
+			best = Size2i(opt_w, opt_h);
 		}
 	}
 	if (best_distance >= 0) {
-		print_verbose(vformat("DLSS: no mode takes a %dx%d render for a %dx%d output, rendering at %dx%d.", r_render_width, r_render_height, p_target_width, p_target_height, best.x, best.y));
+		print_verbose(vformat("DLSS%s: no mode takes a %dx%d render for a %dx%d output, rendering at %dx%d.", use_rr ? " Ray Reconstruction" : " Super Resolution", r_render_width, r_render_height, p_target_width, p_target_height, best.x, best.y));
 		r_render_width = best.x;
 		r_render_height = best.y;
 	}
@@ -214,7 +232,13 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			bool upscaler_available = p_viewport->fsr_enabled || p_viewport->dlss_enabled;
 			RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 
-			if ((!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
+			// Dynamic resolution on the Mobile renderer (docs/ideas/mobile-thermal-scaling.md) shrinks the render size
+			// under a spatial upscaler that reads a part of its input (FSR 1, GSR 1): kept at scale 1, and skipped by the
+			// post-process pass while the render size is the output size.
+			const bool mobile_dynres = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && upscaler_available &&
+					(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
+					OS::get_singleton()->get_current_rendering_method() == "mobile";
+			if (!mobile_dynres && (!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
 				// No 3D scaling for spatial modes? Ignore scaling mode, this just introduces overhead.
 				// - Mobile can't perform optimal path
 				// - FSR does an extra pass (or 2 extra passes if 2D-MSAA is enabled)
@@ -226,13 +250,15 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			if (scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_OFF && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST && OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
-				WARN_PRINT_ONCE("MetalFX and FSR upscaling are not supported in the Compatibility renderer. Falling back to bilinear scaling.");
+				WARN_PRINT_ONCE("MetalFX, FSR and GSR upscaling are not supported in the Compatibility renderer. Falling back to bilinear scaling.");
 			}
 
-			if ((scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) && OS::get_singleton()->get_current_rendering_method() == "mobile") {
+			// FSR 1 and GSR 1 run on Mobile (spatial, after the tonemap); the temporal upscalers need motion vectors and
+			// history that the Mobile renderer does not keep.
+			if ((scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) && OS::get_singleton()->get_current_rendering_method() == "mobile") {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
-				WARN_PRINT_ONCE("MetalFX temporal and FSR upscaling are not supported in the Mobile renderer. Falling back to bilinear scaling.");
+				WARN_PRINT_ONCE("MetalFX temporal and FSR 2 upscaling are not supported in the Mobile renderer. Falling back to bilinear scaling.");
 			}
 
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL && !RD::get_singleton()->has_feature(RD::SUPPORTS_METALFX_TEMPORAL)) {
@@ -312,6 +338,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL:
 				case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR:
+				case RSE::VIEWPORT_SCALING_3D_MODE_GSR:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
 				case RSE::VIEWPORT_SCALING_3D_MODE_DLSS:
 					target_width = p_viewport->size.width;
@@ -319,7 +346,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					render_width = MAX(ceilf((float)target_width * scaling_3d_scale), 1.0); // target_width / (target_width * scaling)
 					render_height = MAX(ceilf((float)target_height * scaling_3d_scale), 1.0);
 					if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
-						_snap_dlss_render_size(target_width, target_height, render_width, render_height);
+						_snap_dlss_render_size(target_width, target_height, render_width, render_height, p_viewport->dlss_path_traced);
 					}
 					break;
 				case RSE::VIEWPORT_SCALING_3D_MODE_OFF:
@@ -342,7 +369,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 
 #ifdef STREAMLINE_ENABLED
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
-				if (StreamlineContext::get().dlss_clamp_render_size(target_width, target_height, render_width, render_height)) {
+				if (StreamlineContext::get().dlss_clamp_render_size(target_width, target_height, render_width, render_height, p_viewport->dlss_path_traced)) {
 					WARN_PRINT_ONCE(vformat("DLSS does not support the requested 3D resolution scale. Clamping the internal resolution to %dx%d.", render_width, render_height));
 					scaling_3d_scale = (float)render_width / (float)target_width;
 				}
@@ -372,6 +399,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			rb_config.set_target_size(Size2(target_width, target_height));
 			rb_config.set_view_count(p_viewport->view_count);
 			rb_config.set_scaling_3d_mode(scaling_3d_mode);
+			p_viewport->scaling_3d_mode_used = scaling_3d_mode;
 			rb_config.set_msaa_3d(msaa_3d);
 			rb_config.set_screen_space_aa(p_viewport->screen_space_aa);
 			rb_config.set_fsr_sharpness(p_viewport->fsr_sharpness);
@@ -384,6 +412,179 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			p_viewport->render_buffers->configure(&rb_config);
 		}
 	}
+}
+
+// Dynamic resolution, after Unreal's heuristic ("Dynamic Resolution", Epic docs; docs/ideas/dynamic-resolution.md).
+// The viewport's GPU time (its begin/end timestamps, a few frames late) is averaged over the last frames; GPU pixel cost
+// is taken as proportional to the area, so the scale that meets the budget is the old one times sqrt(budget / time).
+// A change is applied only past a threshold and a settling period; three frames well over the budget drop at once
+// (Unreal's panic). After each change the history restarts and the first samples, rendered before it, are skipped.
+// The render buffers keep their size: only the part rendered to moves, so no history is lost.
+void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
+	Ref<RenderSceneBuffers> rb = p_viewport->render_buffers;
+	if (rb.is_null()) {
+		return;
+	}
+	const Size2i internal = p_viewport->internal_size;
+	Viewport::DynamicResolution &d = p_viewport->dynres;
+
+	// The path traced view (phase 1) and the Forward+ raster view (phase 2) under DLSS; a frame using a feature that
+	// does not take a render size yet raises the render buffers' hold (is_dynamic_render_size_blocked()).
+	// Tests (BERLENGA_DYNRES_FORCE="scale[,scale...][@frames]"): the render size follows the listed scales of the
+	// internal size, each held for that many frames (32 by default), whatever the timings and the upscaler, so the
+	// path can be checked where no DLSS runs (the output then shows the render size's part in its top left).
+	static Vector<float> force_scales;
+	static uint32_t force_period = 32;
+	static const bool force = [&]() {
+		const String spec = OS::get_singleton()->get_environment("BERLENGA_DYNRES_FORCE");
+		if (spec.is_empty()) {
+			return false;
+		}
+		const String list = spec.get_slicec('@', 0);
+		if (spec.contains_char('@')) {
+			force_period = (uint32_t)MAX(spec.get_slicec('@', 1).to_int(), 1);
+		}
+		for (int i = 0; i < list.get_slice_count(","); i++) {
+			force_scales.push_back(CLAMP(list.get_slicec(',', i).to_float(), 0.1f, 1.0f));
+		}
+		return !force_scales.is_empty();
+	}();
+	// The upscaler must take an input subrect: DLSS (sl::Extent on its inputs, dlss.cpp), and on the Mobile renderer the
+	// spatial upscalers that read a part of their input, FSR 1 and GSR 1 (docs/ideas/mobile-thermal-scaling.md).
+	static const bool mobile = OS::get_singleton()->get_current_rendering_method() == "mobile";
+	const RSE::ViewportScaling3DMode mode = p_viewport->scaling_3d_mode_used;
+	const bool subrect_upscaler = p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS ||
+			(mobile && (mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR));
+	const bool wanted = (force || GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) && rb->supports_dynamic_render_size() &&
+			!rb->is_dynamic_render_size_blocked() && (force || subrect_upscaler) &&
+			p_viewport->view_count == 1 && internal.x > 0 && internal.y > 0;
+	if (!wanted) {
+		// Asked for and not running: say why, once per reason (a held frame says so in the renderer's own line).
+		static const char *last_off = nullptr;
+		const char *off = nullptr;
+		if (!force && GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && !rb->is_dynamic_render_size_blocked()) {
+			off = !rb->supports_dynamic_render_size() ? "the renderer can't draw a part of its buffers" : (!subrect_upscaler ? "the upscaler is not DLSS (Mobile: FSR 1 or GSR 1)" : (p_viewport->view_count != 1 ? "more than one view" : nullptr));
+		}
+		if (off && off != last_off) {
+			print_line(vformat("DYNRES off: %s.", off));
+		}
+		last_off = off;
+		if (d.active) {
+			d = Viewport::DynamicResolution();
+		}
+		rb->set_render_size(internal);
+		return;
+	}
+	if (!d.active) {
+		d = Viewport::DynamicResolution();
+		d.active = true;
+	}
+
+	if (force) {
+		const float scale = force_scales[(d.frames_since_change++ / force_period) % force_scales.size()];
+		if (scale != d.scale) {
+			print_line(vformat("DYNRES forced scale %.3f -> %.3f", d.scale, scale));
+			d.scale = scale;
+		}
+		Size2i size = internal;
+		if (scale < 1.0f) {
+			size.x = MAX(int(Math::round(float(internal.x) * scale * 0.5f)) * 2, 2);
+			size.y = MAX(int(Math::round(float(internal.y) * scale * 0.5f)) * 2, 2);
+		}
+		rb->set_render_size(size);
+		return;
+	}
+
+	// Frames rendered at the old size are still in flight when the size changes: skip that many samples.
+	static constexpr uint32_t SKIP_AFTER_CHANGE = 3;
+	static constexpr uint32_t MIN_SAMPLES = 4;
+	static constexpr uint32_t CHANGE_PERIOD = 8; // frames between changes (r.DynamicRes.MinResolutionChangePeriod)
+	static constexpr float CHANGE_THRESHOLD = 0.02f; // relative scale change below which nothing moves
+	static constexpr uint32_t PANIC_FRAMES = 3; // r.DynamicRes.MaxConsecutiveOverbudgetGPUFrameCount
+	static constexpr float PANIC_MARGIN = 1.1f;
+
+	float target_fps = MAX(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_target_fps"), 1.0f);
+	// While hot (RenderingQuality's thermal steps): the budget follows the lowered frame rate cap, and the largest
+	// scale is capped (docs/ideas/mobile-thermal-scaling.md).
+	float max_scale = 1.0f;
+	if (RenderingQuality::get_singleton()) {
+		const float fps_cap = RenderingQuality::get_singleton()->get_thermal_fps_cap();
+		if (fps_cap > 0.0f) {
+			target_fps = MIN(target_fps, fps_cap);
+		}
+		max_scale = CLAMP(RenderingQuality::get_singleton()->get_thermal_max_scale(), 0.1f, 1.0f);
+	}
+	const float headroom = CLAMP(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_headroom"), 0.0f, 0.9f);
+	float min_scale = CLAMP(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_min_scale"), 0.1f, 1.0f);
+#ifdef STREAMLINE_ENABLED
+	if (p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
+		// Never below what the upscaler's current mode accepts (DLSS guide 3.2.2: min and max are inclusive).
+		const Vector2i dlss_min = StreamlineContext::get().dlss_min_render_size(p_viewport->size.width, p_viewport->size.height, internal.x, internal.y, p_viewport->dlss_path_traced);
+		if (dlss_min.x > 0 && dlss_min.y > 0) {
+			min_scale = MAX(min_scale, MAX(float(dlss_min.x) / float(internal.x), float(dlss_min.y) / float(internal.y)));
+		}
+	}
+#endif
+	min_scale = MIN(min_scale, 1.0f);
+	max_scale = MAX(max_scale, min_scale);
+	const float budget_ms = 1000.0f / target_fps * (1.0f - headroom);
+
+	bool panic = false;
+	if (p_viewport->time_gpu_end > p_viewport->time_gpu_begin && p_viewport->time_gpu_end != d.last_gpu_end) {
+		d.last_gpu_end = p_viewport->time_gpu_end;
+		const float ms = float(double((p_viewport->time_gpu_end - p_viewport->time_gpu_begin) / 1000) / 1000.0);
+		if (d.skip > 0) {
+			d.skip--;
+		} else {
+			d.gpu_ms[d.next] = ms;
+			d.next = (d.next + 1) % Viewport::DynamicResolution::HISTORY;
+			d.samples = MIN(d.samples + 1, Viewport::DynamicResolution::HISTORY);
+			d.over_budget_frames = ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
+			panic = d.over_budget_frames >= PANIC_FRAMES;
+			d.last_ms = ms;
+		}
+	}
+	d.frames_since_change++;
+
+	if (d.scale > max_scale) {
+		// A thermal step lowered the ceiling: at once, as a panic drop (the history is from the old size).
+		if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || OS::get_singleton()->is_stdout_verbose()) {
+			print_line(vformat("DYNRES scale %.3f -> %.3f thermal ceiling", d.scale, max_scale));
+		}
+		d.scale = max_scale;
+		d.frames_since_change = 0;
+		d.samples = 0;
+		d.next = 0;
+		d.over_budget_frames = 0;
+		d.skip = SKIP_AFTER_CHANGE;
+	} else if (d.samples >= MIN_SAMPLES && (panic || d.frames_since_change >= CHANGE_PERIOD)) {
+		float mean = 0.0f;
+		for (uint32_t i = 0; i < d.samples; i++) {
+			mean += d.gpu_ms[i];
+		}
+		mean /= float(d.samples);
+		const float ms = panic ? d.last_ms : mean;
+		const float wanted_scale = CLAMP(d.scale * Math::sqrt(budget_ms / MAX(ms, 0.001f)), min_scale, max_scale);
+		if (Math::abs(wanted_scale - d.scale) > CHANGE_THRESHOLD * d.scale || (wanted_scale == max_scale && d.scale < max_scale) || (wanted_scale == min_scale && d.scale > min_scale)) {
+			if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || OS::get_singleton()->is_stdout_verbose()) {
+				print_line(vformat("DYNRES scale %.3f -> %.3f gpu_ms %.2f budget %.2f%s", d.scale, wanted_scale, ms, budget_ms, panic ? " panic" : ""));
+			}
+			d.scale = wanted_scale;
+			d.frames_since_change = 0;
+			d.samples = 0;
+			d.next = 0;
+			d.over_budget_frames = 0;
+			d.skip = SKIP_AFTER_CHANGE;
+		}
+	}
+
+	// Same aspect as the internal size; even sizes keep the upscaler's 2x2 quads whole.
+	Size2i size = internal;
+	if (d.scale < 1.0f) {
+		size.x = MAX(int(Math::round(float(internal.x) * d.scale * 0.5f)) * 2, 2);
+		size.y = MAX(int(Math::round(float(internal.y) * d.scale * 0.5f)) * 2, 2);
+	}
+	rb->set_render_size(size);
 }
 
 void RendererViewport::_draw_3d(Viewport *p_viewport) {
@@ -412,7 +613,19 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 		}
 	}
 
-	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
+	// The quality ladder's geometry group scales every viewport's threshold (RenderingQuality; 0 = full meshes).
+	const float lod_quality_scale = MAX(0.0f, GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/quality_scale"));
+	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold * lod_quality_scale / float(p_viewport->size.width);
+	if (p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
+		// The render size follows the upscaler that runs (see _snap_dlss_render_size): sized again when the view
+		// turns path traced or back to raster.
+		const bool path_traced = RSG::scene->camera_is_path_traced(p_viewport->camera, p_viewport->scenario);
+		if (path_traced != p_viewport->dlss_path_traced) {
+			p_viewport->dlss_path_traced = path_traced;
+			_configure_3d_render_buffers(p_viewport);
+		}
+	}
+	_update_dynamic_resolution(p_viewport);
 	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, &p_viewport->render_info);
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
@@ -420,7 +633,7 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 }
 
 void RendererViewport::_draw_viewport(Viewport *p_viewport) {
-	if (p_viewport->measure_render_time) {
+	if (p_viewport->measure_render_time || p_viewport->dynres.active) {
 		String rt_id = "vp_begin_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
@@ -484,11 +697,22 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		}
 	}
 
+	// DLSS Frame Generation UI inputs (HUD-less colour, UI colour + alpha) for the viewport shown in a window, drawn
+	// 1:1 into it. Only the plain 3D-then-canvas order has a HUD-less frame to take.
+	bool fg_ui_captured = false;
+	const bool fg_ui_candidate = p_viewport->frame_generation && p_viewport->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID && !p_viewport->transparent_bg &&
+			(p_viewport->viewport_to_screen_rect == Rect2() || (p_viewport->viewport_to_screen_rect.position == Vector2() && Size2i(p_viewport->viewport_to_screen_rect.size) == p_viewport->size));
+
 	if (!scenario_draw_canvas_bg && can_draw_3d) {
 		if (force_clear_render_target) {
 			RSG::texture_storage->render_target_do_clear_request(p_viewport->render_target);
 		}
 		_draw_3d(p_viewport);
+		if (fg_ui_candidate) {
+			fg_ui_captured = RSG::texture_storage->render_target_frame_generation_capture_hudless(p_viewport->render_target, p_viewport->viewport_to_screen);
+		} else if (p_viewport->frame_generation && p_viewport->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID) {
+			RSG::texture_storage->render_target_frame_generation_skip_ui(p_viewport->transparent_bg ? "transparent background" : "viewport stretched into the window");
+		}
 	}
 
 	if (can_draw_2d) {
@@ -841,7 +1065,11 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		RSG::texture_storage->render_target_do_msaa_resolve(p_viewport->render_target);
 	}
 
-	if (p_viewport->measure_render_time) {
+	if (fg_ui_captured) {
+		RSG::texture_storage->render_target_frame_generation_tag_ui(p_viewport->render_target);
+	}
+
+	if (p_viewport->measure_render_time || p_viewport->dynres.active) {
 		String rt_id = "vp_end_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
@@ -861,6 +1089,15 @@ DisplayServerEnums::WindowID RendererViewport::_get_containing_window(Viewport *
 	}
 
 	return DisplayServerEnums::INVALID_WINDOW_ID;
+}
+
+bool RendererViewport::has_3d_viewport(RID p_scenario) const {
+	for (const Viewport *vp : active_viewports) {
+		if (vp->update_mode != RSE::VIEWPORT_UPDATE_DISABLED && vp->render_target.is_valid() && !vp->disable_3d && vp->scenario.is_valid() && (p_scenario.is_null() || vp->scenario == p_scenario) && RSG::scene->is_camera(vp->camera)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void RendererViewport::draw_viewports(bool p_swap_buffers) {
@@ -936,6 +1173,20 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 
 		if (visible) {
 			vp->last_pass = draw_viewports_pass;
+		}
+	}
+
+	// Berlenga: OpenGL presents each window as soon as its viewport is blitted. When more than one viewport draws to
+	// the same window (the boot splash over the root window), only the last one may swap, and a transparent one
+	// composites over what the earlier ones drew instead of replacing it.
+	HashMap<DisplayServerEnums::WindowID, int> gl_last_blit;
+	HashSet<DisplayServerEnums::WindowID> gl_blitted;
+	if (RSG::rasterizer->is_opengl()) {
+		for (int i = 0; i < sorted_active_viewports.size(); i++) {
+			const Viewport *vp = sorted_active_viewports[i];
+			if (vp->last_pass == draw_viewports_pass && !vp->use_xr && vp->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID && (!vp->viewport_render_direct_to_screen || !RSG::rasterizer->is_low_end())) {
+				gl_last_blit[vp->viewport_to_screen] = i;
+			}
 		}
 	}
 
@@ -1025,13 +1276,21 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 				}
 
 				if (RSG::rasterizer->is_opengl()) {
+					blit.blend = vp->transparent_bg && gl_blitted.has(vp->viewport_to_screen);
+					gl_blitted.insert(vp->viewport_to_screen);
 					RSG::rasterizer->blit_render_targets_to_screen(vp->viewport_to_screen, &blit, 1);
-					RSG::rasterizer->gl_end_frame(p_swap_buffers);
+					const int *last = gl_last_blit.getptr(vp->viewport_to_screen);
+					if (last == nullptr || *last == i) {
+						RSG::rasterizer->gl_end_frame(p_swap_buffers);
+					}
 				} else {
 					Vector<RenderingServerTypes::BlitToScreen> *blits = blit_to_screen_list.getptr(vp->viewport_to_screen);
 					if (blits == nullptr) {
 						blits = &blit_to_screen_list.insert(vp->viewport_to_screen, Vector<RenderingServerTypes::BlitToScreen>())->value;
 					}
+					// Berlenga: a transparent viewport drawn over another on the same screen composites over it (the
+					// boot splash over the root window) instead of replacing it.
+					blit.blend = vp->transparent_bg && !blits->is_empty();
 					blits->push_back(blit);
 				}
 			}
@@ -1110,11 +1369,13 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
 	const String rendering_method = OS::get_singleton()->get_current_rendering_method();
+	// FSR 1 runs on the Mobile renderer too (docs/ideas/mobile-thermal-scaling.md): its passes write a texture of their
+	// own, not the render buffers.
+	if (rendering_method == "gl_compatibility" && p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
+		WARN_PRINT_ONCE_ED("FSR1 3D scaling is only available when using the Forward+ or Mobile renderer.");
+		return;
+	}
 	if (rendering_method != "forward_plus") {
-		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
-			WARN_PRINT_ONCE_ED("FSR1 3D scaling is only available when using the Forward+ renderer.");
-			return;
-		}
 		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2) {
 			WARN_PRINT_ONCE_ED("FSR2 3D scaling is only available when using the Forward+ renderer.");
 			return;
@@ -1152,6 +1413,9 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 
 	_configure_3d_render_buffers(viewport);
@@ -1581,6 +1845,9 @@ void RendererViewport::viewport_set_use_taa(RID p_viewport, bool p_use_taa) {
 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 
 	_configure_3d_render_buffers(viewport);
@@ -1616,6 +1883,9 @@ void RendererViewport::_viewport_set_force_motion_vectors(RendererViewport::View
 	bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 
 	_configure_3d_render_buffers(p_viewport);
@@ -1685,6 +1955,9 @@ void RendererViewport::viewport_set_debug_draw(RID p_viewport, RSE::ViewportDebu
 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 }
 

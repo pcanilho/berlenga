@@ -1,0 +1,31 @@
+{{ $cur := . }}
+{{ $chev := `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>` }}
+<ul>
+  <li><a href="{{ "" | relURL }}" {{ if $cur.IsHome }}class="on"{{ end }}>Overview</a></li>
+  {{ with site.GetPage "/getting-started" }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on"{{ end }}>{{ .Title }}</a></li>{{ end }}
+</ul>
+{{ with site.GetPage "/features" }}{{ $pages := .Pages.ByWeight }}
+<p class="navhead">Reference</p>
+{{ range site.Params.groups }}{{ $g := . }}
+{{ $in := where $pages "Params.group" $g }}{{ $here := false }}{{ range $in }}{{ if eq $cur . }}{{ $here = true }}{{ end }}{{ end }}{{ if and (eq $cur.Section "areas") (eq $cur.Params.group $g) }}{{ $here = true }}{{ end }}
+<details class="navgroup" data-group="{{ $g }}"{{ if $here }} open data-here{{ end }}>
+<summary class="group"><span>{{ $g }}</span><span class="n">{{ len $in }}</span>{{ $chev | safeHTML }}</summary>
+<ul>
+  {{ range where (where site.RegularPages "Section" "areas") "Params.group" $g }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>Overview</a></li>{{ end }}
+  {{ range $in }}<li{{ with .Params.parent }} class="sub"{{ end }}><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}
+</ul>
+</details>
+{{ end }}
+{{ end }}
+<div class="pf-side"><p class="navhead">Renderer</p><div class="pf" role="group" aria-label="Renderer" data-pf-pick><button data-pf="" aria-pressed="true">All</button><button data-pf="p" aria-pressed="false">Path traced</button><button data-pf="f" aria-pressed="false">Forward+</button><button data-pf="m" aria-pressed="false">Mobile</button><button data-pf="c" aria-pressed="false">Compatibility</button></div></div>
+<p class="navhead">Platforms</p>
+<ul>{{ with site.GetPage "/mobile" }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}</ul>
+{{ with site.GetPage "/tech" }}<p class="navhead">Technology</p>
+<ul>
+  {{ range .Pages.ByWeight }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}
+</ul>
+{{ end }}
+<p class="navhead">Lookup</p>
+<ul>
+  {{ range slice "/settings" "/comparisons" "/whats-new" "/references" "/license" }}{{ with site.GetPage . }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}{{ end }}
+</ul>

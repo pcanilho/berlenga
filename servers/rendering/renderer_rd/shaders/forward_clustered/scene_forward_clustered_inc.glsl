@@ -1,3 +1,7 @@
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
+
 #define M_PI 3.14159265359
 #define M_TAU 6.28318530718
 #define ROUGHNESS_MAX_LOD 5
@@ -23,16 +27,46 @@
 #define TANGENT_USED
 #endif
 
+// IN_CLUSTER_PAGES: this draw takes streamed page clusters (geometry streaming step 4, the paged mesh variants), whose
+// simplification already keeps a foliage surface's covered area (docs/ideas/cluster-blas-main.md, "Leaves").
+#ifdef MESH_PAGES
+#define in_cluster_pages true
+#else
+#define in_cluster_pages false
+#endif
+
 layout(push_constant, std430) uniform DrawCall {
 	uint instance_index;
 	uint uv_offset;
 	uint multimesh_motion_vectors_current_offset;
 	uint multimesh_motion_vectors_previous_offset;
+	// Mesh parts (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md): bits 0-23 the part records drawn per
+	// MultiMesh record (0: not a part under MultiMesh records), 24-26 vec4s per part record, 27 part records with
+	// colour, 28 with custom data, 29 a part of a single instance's mesh (its transform is the assembly's), 30-31 the
+	// parts' thinning step.
+	uint assembly;
+	// A mesh part under records (RenderForwardClustered::assembly_thin_parts()): bits 30-31 of assembly the thinning
+	// step; the draw's first record slot (its LOD band's list start) and the part records each record draws.
+	uint assembly_band_base;
+	uint assembly_band_parts;
 #ifdef UBERSHADER
 	uint sc_packed_0;
 	uint sc_packed_1;
 	uint sc_packed_2;
 	uint uc_packed_0;
+#endif
+#ifdef USE_MESH_SHADING
+	uvec2 meshlet_address; // The surface's meshlet buffer (scene_forward_clustered_mesh_inc.glsl).
+	uint meshlet_first;
+	uint meshlet_count;
+	uint mesh_flags;
+	uint mesh_recheck_offset; // Prepass phase 2: the draw's first entry in mesh_recheck_list, its mesh_recheck_args record.
+	uint mesh_recheck_slot;
+	uint mesh_instance_count; // Copies drawn: task lanes walk meshlet_count x mesh_instance_count (meshlet fastest).
+	float mesh_cull_margin; // Model-space reach of the vertex code past the rest pose (a declared bound): grows every sphere.
+	uint mesh_pad_0;
+	uint mesh_pad_1;
+	uint mesh_pad_2;
 #endif
 }
 draw_call;
@@ -156,6 +190,40 @@ uint sc_volumetric_fog_sampling() {
 	return (sc_packed_1() >> 11) & 3U;
 }
 
+bool sc_material_feedback() {
+	return ((sc_packed_1() >> 13) & 1U) != 0;
+}
+
+// The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
+bool sc_camera_cutout_off() {
+	return ((sc_packed_1() >> 14) & 1U) != 0;
+}
+
+// Set in the normal-roughness prepass that writes triangle IDs (docs/ideas/visibility-buffer.md); the output itself is
+// its own shader version (MODE_VISIBILITY_IDS), so this only keeps those pipelines apart in the key.
+bool sc_visibility_ids() {
+	return ((sc_packed_1() >> 15) & 1U) != 0;
+}
+
+// Colour pass (depth EQUAL, no depth writes) of a surface the depth prepass drew with the same cut-outs: its alpha test
+// and record crossfade already decided which pixels hold its depth, so the colour pass skips them (UE 5.8's "masked
+// materials only in early Z" default). docs/ideas/gpu-driven-plants.md, step 5l.
+bool sc_color_after_prepass() {
+	return ((sc_packed_1() >> 18) & 1U) != 0;
+}
+
+// The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
+// so early depth tests stay for every other draw).
+bool sc_dither_fade() {
+	return ((sc_packed_1() >> 17) & 1U) != 0;
+}
+
+// A directional light's cascades drawn in one pass over the atlas (docs/ideas/shadow-caching.md, single-pass
+// cascades): each instance takes its cascade's scene data from ShadowViews and is placed in that cascade's rectangle.
+bool sc_shadow_views() {
+	return ((sc_packed_1() >> 16) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
@@ -194,6 +262,15 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_USE_SH_LIGHTMAP (1 << 9)
 #define INSTANCE_FLAGS_USE_VOXEL_GI (1 << 10)
 #define INSTANCE_FLAGS_PARTICLES (1 << 11)
+// Single-pass cascades: the cascade of an instance (bits 0-1, free since the stride left the flags), or for a GPU-culled
+// MultiMesh draw (bit 16, as particle trails only use those bits for particles) its records' cascades in CullListViews.
+#define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
+#define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
+#define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
+// A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): each cluster's draw
+// carries its first triangle as its first instance (multimesh_cull.glsl, MODE_CLUSTER_FILL), not an instance offset.
+// Bit 17, as particle trails only use bits 16-23 for MultiMeshes and particles.
+#define INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE (1 << 17)
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
 #define INSTANCE_FLAGS_FADE_SHIFT 24
 //3 bits of stride
@@ -271,42 +348,9 @@ layout(set = 0, binding = 13, std430) restrict readonly buffer GlobalShaderUnifo
 }
 global_shader_uniforms;
 
-struct SDFVoxelGICascadeData {
-	vec3 position;
-	float to_probe;
-	ivec3 probe_world_offset;
-	float to_cell; // 1/bounds * grid_size
-	vec3 pad;
-	float exposure_normalization;
-};
-
-layout(set = 0, binding = 14, std140) uniform SDFGI {
-	vec3 grid_size;
-	uint max_cascades;
-
-	bool use_occlusion;
-	int probe_axis_size;
-	float probe_to_uvw;
-	float normal_bias;
-
-	vec3 lightprobe_tex_pixel_size;
-	float energy;
-
-	vec3 lightprobe_uv_offset;
-	float y_mult;
-
-	vec3 occlusion_clamp;
-	uint pad3;
-
-	vec3 occlusion_renormalize;
-	uint pad4;
-
-	vec3 cascade_probe_size;
-	uint pad5;
-
-	SDFVoxelGICascadeData cascades[SDFGI_MAX_CASCADES];
-}
-sdfgi;
+#define SDFGI_DATA_SET 0
+#define SDFGI_DATA_BINDING 14
+#include "../scene_forward_sdfgi_data_inc.glsl"
 
 layout(set = 0, binding = 15) uniform sampler DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP;
 
@@ -321,6 +365,28 @@ layout(set = 0, binding = 19) uniform sampler2D ltc_lut2;
 layout(set = 0, binding = 20) uniform texture2D area_light_atlas;
 
 layout(set = 0, binding = 21) uniform texture2DArray volumetric_fog_noise;
+
+// A directional light's shadow through participating media (LightStorage::VolumeShadow): the optical depth
+// from the light's side over the medium's box (u, v across the light, depth along it).
+layout(set = 0, binding = 22) uniform texture3D volume_shadow_texture;
+// The light gas scatters onto the surfaces around it (see gas_glow in scene_forward_clustered.glsl).
+layout(set = 0, binding = 23) uniform texture3D gas_glow_texture;
+layout(set = 0, binding = 24, std140) uniform GasGlowDataBlock {
+	GasGlowData data;
+}
+gas_glow_data;
+// The clouds' sky visibility (WeatherMap3D's cloud sky map): red the clear sky's share reaching the ground through
+// the clouds, green the column's optical depth, blue its height, alpha its transmission straight up (mipmapped);
+// see cloud_sky_light and cloud_far_sun in scene_forward_clustered.glsl.
+layout(set = 0, binding = 25) uniform texture2D cloud_sky_texture;
+layout(set = 0, binding = 26, std140) uniform CloudSkyDataBlock {
+	vec4 rect; // corner x, z, 1 / size, the followed point's height
+	vec4 info; // x: 1 when on
+}
+cloud_sky_data;
+// The particle smoke's transmittance map along the sun (LightStorage::SmokeShadow; smoke_shadow_inc.glsl).
+layout(set = 0, binding = 27) uniform texture2D smoke_shadow_a;
+layout(set = 0, binding = 28) uniform texture2D smoke_shadow_b;
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
@@ -328,6 +394,14 @@ layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
 	SceneData prev_data;
 }
 scene_data_block;
+
+// Single-pass cascades (sc_shadow_views()): per cascade, its scene data and its rectangle of the atlas in clip space
+// (xy: scale, zw: offset). Bound to a one-element dummy otherwise.
+layout(set = 1, binding = 49, std140) restrict readonly buffer ShadowViews {
+	vec4 rect[4];
+	SceneData data[];
+}
+shadow_views;
 
 struct ImplementationData {
 	uint cluster_shift;
@@ -371,7 +445,8 @@ implementation_data_block;
 struct InstanceData {
 	mat3x4 transform;
 	vec4 compressed_aabb_position_pad; // Only .xyz is used. .w is padding.
-	vec4 compressed_aabb_size_pad; // Only .xyz is used. .w is padding.
+	vec3 compressed_aabb_size_pad; // Only .xyz is used. .w is padding.
+	uint material_feedback_index; // Index into the material feedback buffer.
 	vec4 uv_scale;
 	uint flags;
 	uint instance_uniforms_ofs; //base offset in global buffer for instance variables
@@ -482,6 +557,9 @@ struct VoxelGIData {
 	float exposure_normalization; // 4 - 112
 };
 
+// Screen-space sun shadows for directional light 0 (Bend Studio; white when not made this frame).
+layout(set = 1, binding = 50) uniform texture2D screen_space_shadow;
+
 layout(set = 1, binding = 32, std140) uniform VoxelGIs {
 	VoxelGIData data[MAX_VOXEL_GI_INSTANCES];
 }
@@ -503,6 +581,24 @@ layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 // plight_update): irradiance and its luminance-weighted direction, a froxel grid.
 layout(set = 1, binding = 37) uniform texture3D pt_light_cache_irradiance;
 layout(set = 1, binding = 38) uniform texture3D pt_light_cache_direction;
+// Two-layer refraction: the front screen-reading surfaces' depth (reverse Z; 0 where none), for the second-layer pass.
+layout(set = 1, binding = 39) uniform texture2D peel_depth;
+// The screen copy with the second layer in it (see peel_screen_ok()).
+layout(set = 1, binding = 40) uniform texture2D color_buffer_peel;
+// Two-layer refraction: the second layer's depth (reverse Z; 0 where none), for the transparent pass.
+layout(set = 1, binding = 41) uniform texture2D peel_depth_second;
+// Mesh shading occlusion: the depth prepass's farthest-depth pyramid (depth_pyramid.glsl, shared with the GPU-driven culling; black when not built; texels past the screen hold 0).
+layout(set = 1, binding = 51) uniform texture2D mesh_hiz; // 43-46 GPU-driven plants, 47 terrain VT, 48-49 single-pass cascades, 50 grass shadow LOD.
+// Two-phase prepass occlusion: meshlets phase 1 skipped (instance offset, meshlet), and per draw the mesh task
+// group counts (x, y, z) then the number listed.
+layout(set = 1, binding = 52, std430) restrict buffer MeshRecheckList {
+	uvec2 data[];
+}
+mesh_recheck_list;
+layout(set = 1, binding = 53, std430) restrict buffer MeshRecheckArgs {
+	uint data[];
+}
+mesh_recheck_args;
 
 #endif
 
@@ -527,11 +623,47 @@ vec3 get_energy_compensation(vec3 f0, float env) {
 	return 1.0 + f0 * (1.0 / env - 1.0);
 }
 
+#ifdef TEXTURE_STREAMING
+// Texture streaming material feedback buffer access
+layout(set = 1, binding = 42, std430) buffer restrict MaterialFeedbackBuffer {
+	uint data[];
+}
+material_feedback;
+#endif
+
+// Page feedback (PAGE_FEEDBACK, PageFeedbackRD): one request per 8 x 8 pixel cell, up to 3840 x 2160.
+#define PAGE_FEEDBACK_CELLS (480u * 270u)
+layout(set = 1, binding = 47, std430) buffer restrict writeonly PageFeedbackBuffer {
+	uvec2 data[];
+}
+page_feedback_buffer;
+
 /* Set 2 Skeleton & Instancing (can change per item) */
 
 layout(set = 2, binding = 0, std430) restrict readonly buffer Transforms {
 	vec4 data[];
 }
 transforms;
+
+// Instance state (docs/ideas/gpu-driven-plants.md): written by the material's instance_state() in compute once a frame.
+// data[0]: vec4s per record, records, previous half's time stamp, current half's time stamp (0 records: none).
+// Then the current half (records x vec4s), then the previous half.
+layout(set = 2, binding = 1, std430) restrict readonly buffer InstanceStates {
+	vec4 data[];
+}
+instance_states;
+
+// The part records (owner space) of a mesh part drawn under MultiMesh records (draw_call.assembly): each record's
+// instance draws every part record, record r's part k at instance r x parts + k.
+layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
+	vec4 data[];
+}
+assembly_parts;
+
+#define ASSEMBLY_PART_COUNT (draw_call.assembly & 0xFFFFFFu)
+#define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)
+#define ASSEMBLY_PART_HAS_COLOR ((draw_call.assembly & (1u << 27u)) != 0u)
+#define ASSEMBLY_PART_HAS_CUSTOM ((draw_call.assembly & (1u << 28u)) != 0u)
+#define ASSEMBLY_OWNER_SINGLE ((draw_call.assembly & (1u << 29u)) != 0u)
 
 /* Set 3 User Material */

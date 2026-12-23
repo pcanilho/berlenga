@@ -31,6 +31,7 @@
 #include "godot_physx_server_3d.h"
 
 #include "godot_physx_conversions.h"
+#include "godot_physx_cpu_cores.h"
 #include "godot_physx_project_settings.h"
 #include "joints/godot_physx_joint_3d.h"
 #include "objects/godot_physx_area_3d.h"
@@ -38,6 +39,7 @@
 #include "objects/godot_physx_cloth_3d.h"
 #include "objects/godot_physx_particle_fluid_3d.h"
 #include "objects/godot_physx_soft_body_3d.h"
+#include "shapes/godot_physx_cook_cache.h"
 #include "shapes/godot_physx_shape_3d.h"
 #include "spaces/godot_physx_direct_state_3d.h"
 #include "spaces/godot_physx_space_3d.h"
@@ -150,6 +152,10 @@ RID GodotPhysXServer3D::heightmap_shape_create() {
 
 RID GodotPhysXServer3D::custom_shape_create() {
 	return _shape_create(SHAPE_CUSTOM);
+}
+
+void GodotPhysXServer3D::shape_prepare_data(const Variant &p_data) {
+	GodotPhysXCookCache::prepare(px_physics, p_data);
 }
 
 void GodotPhysXServer3D::shape_set_data(RID p_shape, const Variant &p_data) {
@@ -1157,6 +1163,13 @@ void GodotPhysXServer3D::cloth_apply_wind(RID p_cloth, const Vector3 &p_wind, re
 	cloth->apply_wind(p_wind, p_drag, p_lift, p_dt);
 }
 
+void GodotPhysXServer3D::cloth_set_air(RID p_cloth, const Vector<Vector3> &p_air) {
+	QUEUE_UNLESS_SAFE(cloth_set_air(p_cloth, p_air))
+	GodotPhysXCloth3D *cloth = cloth_owner.get_or_null(p_cloth);
+	ERR_FAIL_NULL(cloth);
+	cloth->set_air(p_air);
+}
+
 bool GodotPhysXServer3D::cloth_is_ready(RID p_cloth) const {
 	GodotPhysXCloth3D *cloth = cloth_owner.get_or_null(p_cloth);
 	return cloth && cloth->is_ready();
@@ -1554,6 +1567,12 @@ void GodotPhysXServer3D::init() {
 	uint32_t worker_threads;
 	if (GodotPhysXProjectSettings::cpu_worker_threads > 0) {
 		worker_threads = (uint32_t)GodotPhysXProjectSettings::cpu_worker_threads;
+	} else if (const int fast_cores = godot_physx_performance_core_count(); fast_cores > 0) {
+		// Phones (the count is only known there): one worker per fast core, less one
+		// for the main thread, capped at 4 since the main and render threads want
+		// the same cores. At least 2, so a 2 + 4 core phone still spreads a step.
+		// See godot_physx_cpu_cores.h and docs/ideas/physx-mobile.md.
+		worker_threads = (uint32_t)CLAMP(fast_cores - 1, 2, 4);
 	} else {
 		worker_threads = px_cuda
 				? (uint32_t)CLAMP(cpu_count / 4, 2, 4)
@@ -1588,6 +1607,7 @@ void GodotPhysXServer3D::step(real_t p_step) {
 
 void GodotPhysXServer3D::sync() {
 	syncing = true; // the physics thread is parked until end_sync()
+	GodotPhysXSpace3D::refresh_stream_views();
 }
 
 void GodotPhysXServer3D::end_sync() {
@@ -1612,10 +1632,13 @@ void GodotPhysXServer3D::finish() {
 		dispatch_body = RID();
 	}
 	GodotPhysXSpace3D::flush_material_releases(); // (bodies freed since the last step)
+	GodotPhysXCookCache::clear(); // its meshes go before the SDK
+#ifdef GODOT_PHYSX_GPU // The class is only declared where PhysX supports CUDA (not on Apple).
 	if (px_cuda) {
 		px_cuda->release();
 		px_cuda = nullptr;
 	}
+#endif
 	if (px_dispatcher) {
 		px_dispatcher->release();
 		px_dispatcher = nullptr;

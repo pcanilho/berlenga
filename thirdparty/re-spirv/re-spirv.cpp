@@ -11,6 +11,8 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <unordered_set>
 #include <unordered_map>
 
 #define SPV_ENABLE_UTILITY_CODE
@@ -49,6 +51,7 @@ namespace respv {
         case SpvOpTypeRuntimeArray:
         case SpvOpTypeStruct:
         case SpvOpTypePointer:
+        case SpvOpTypeForwardPointer:
         case SpvOpTypeFunction:
         case SpvOpConstantTrue:
         case SpvOpConstantFalse:
@@ -294,6 +297,14 @@ namespace respv {
         case SpvOpControlBarrier:
             rOperandWordStart = 1;
             rOperandWordCount = 3;
+            rOperandWordStride = 1;
+            rOperandWordSkip = UINT32_MAX;
+            rOperandWordSkipString = false;
+            return true;
+        case SpvOpTypeForwardPointer:
+            // The pointer type it declares ahead (defined later): a use, so that type stays while this does.
+            rOperandWordStart = 1;
+            rOperandWordCount = 1;
             rOperandWordStride = 1;
             rOperandWordSkip = UINT32_MAX;
             rOperandWordSkipString = false;
@@ -1365,6 +1376,7 @@ namespace respv {
         uint32_t dstInlinedDecorationWordIndexMax = UINT32_MAX;
         uint32_t dstInlinedVariableWordIndex = UINT32_MAX;
         uint32_t dstInlinedVariableWordIndexMax = UINT32_MAX;
+        bool functionFirstLabelCopied = false;
         callStack.emplace_back(SpvStartWordIndex);
         while (!callStack.empty()) {
             uint32_t callWordIndex = callStack.back().wordIndex;
@@ -1374,6 +1386,7 @@ namespace respv {
 
             bool copyWords = true;
             bool copyWordsToVariables = false;
+            bool reserveInlinedVariables = false;
             SpvOp opCode = SpvOp(dataWords[callWordIndex] & 0xFFFFU);
             uint32_t wordCount = (dataWords[callWordIndex] >> 16U) & 0xFFFFU;
             if (wordCount == 0) {
@@ -1396,6 +1409,14 @@ namespace respv {
                 sameBlockOperations.resize(sameBlockOperations.size() - callStack.back().sameBlockOperationsCount);
                 callStack.back().blockId = dataWords[callWordIndex + 1];
                 callStack.back().sameBlockOperationsCount = 0;
+
+                // Reserve the space for the variables of inlined functions right after the first label of a function
+                // that isn't inlined, as it may hold no variables of its own (a main() that only calls a function).
+                if ((callStack.back().functionId < UINT32_MAX) && !callStack.back().functionInlined && !functionFirstLabelCopied) {
+                    functionFirstLabelCopied = true;
+                    reserveInlinedVariables = true;
+                }
+
                 break;
             case SpvOpFunction: {
                 uint32_t functionId = dataWords[callWordIndex + 2];
@@ -1451,6 +1472,7 @@ namespace respv {
 
                     dstInlinedVariableWordIndex = UINT32_MAX;
                     dstInlinedVariableWordIndexMax = UINT32_MAX;
+                    functionFirstLabelCopied = false;
                 }
                 else {
                     // Insert a label for the continue block that connects back to the start along with a branch.
@@ -1719,6 +1741,18 @@ namespace respv {
                 copyDecorations(copyDecorationIndex, dstInlinedDecorationWordIndex);
             }
 
+            if (reserveInlinedVariables && (dstInlinedVariableWordIndex == UINT32_MAX)) {
+                FunctionDefinitionIterator functionIt = std::lower_bound(functionDefinitions.begin(), functionDefinitions.end(), callStack.back().functionId);
+                if (functionIt == functionDefinitions.end()) {
+                    fprintf(stderr, "Unable to find function %d.\n", callStack.back().functionId);
+                    return false;
+                }
+
+                dstInlinedVariableWordIndex = dstWordIndex;
+                dstWordIndex += functionIt->inlinedVariableWordCount;
+                dstInlinedVariableWordIndexMax = dstWordIndex;
+            }
+
             if (!callStack.empty()) {
                 callStack.back().wordIndex += wordCount;
             }
@@ -1742,6 +1776,14 @@ namespace respv {
                     labelId = phiMap[labelId];
                 }
             }
+        }
+
+        // Space was reserved for the decorations of every function result, but a parameter of an inlined function is
+        // replaced by its argument and never written (glslang decorates a parameter that points to a
+        // PhysicalStorageBuffer pointer with AliasedPointer): drop the words left unused, or the module holds zero
+        // words where an instruction should start.
+        if ((dstInlinedDecorationWordIndex != UINT32_MAX) && (dstInlinedDecorationWordIndex < dstInlinedDecorationWordIndexMax)) {
+            inlinedSpirvWords.erase(inlinedSpirvWords.begin() + dstInlinedDecorationWordIndex, inlinedSpirvWords.begin() + dstInlinedDecorationWordIndexMax);
         }
 
         return true;
@@ -1843,6 +1885,9 @@ namespace respv {
         thread_local std::vector<uint32_t> loopMergeInstructionStack;
         thread_local std::vector<bool> preOrderVisitedBlocks;
         thread_local std::vector<bool> postOrderVisitedBlocks;
+        thread_local std::vector<bool> forwardPointerIds;
+        forwardPointerIds.clear();
+        forwardPointerIds.resize(results.size(), false);
         loopMergeBlockStack.clear();
         loopMergeInstructionStack.clear();
         preOrderVisitedBlocks.clear();
@@ -1916,6 +1961,17 @@ namespace respv {
                     }
 
                     uint32_t resultIndex = results[operandId].instructionIndex;
+                    if (opCode == SpvOpTypeForwardPointer) {
+                        forwardPointerIds[operandId] = true;
+                    }
+                    else if (forwardPointerIds[operandId] && (resultIndex > i)) {
+                        // A use of a pointer type declared ahead by OpTypeForwardPointer (a struct holding a
+                        // PhysicalStorageBuffer pointer to itself): the pointer type depends on this instruction,
+                        // so this edge would close a cycle. The OpTypeForwardPointer keeps the pointer type alive.
+                        operandWordIndex += operandWordStride;
+                        continue;
+                    }
+
                     instructionAdjacentListIndices[resultIndex] = addToList(i, instructionAdjacentListIndices[resultIndex], listNodes);
                     operandWordIndex += operandWordStride;
                 }
@@ -2235,6 +2291,33 @@ namespace respv {
         extSpirvWords = reinterpret_cast<const uint32_t *>(pData);
         extSpirvWordCount = pSize / sizeof(uint32_t);
 
+        // Reject a module holding an instruction that process() would refuse before inlining and parsing it: the
+        // inliner only removes calls, parameters and returns (all supported), so the answer is the same, and a mesh or
+        // task stage (OpEmitMeshTasksEXT, OpSetMeshOutputsEXT) or a ray query costs one pass over its words instead.
+        // Each opcode is reported once per process rather than once per shader.
+        for (size_t wordIndex = SpvStartWordIndex; wordIndex < extSpirvWordCount;) {
+            const uint32_t word = extSpirvWords[wordIndex];
+            const SpvOp opCode = SpvOp(word & 0xFFFFU);
+            const uint32_t wordCount = (word >> 16U) & 0xFFFFU;
+            if (wordCount == 0) {
+                break; // parseData() reports the malformed module
+            }
+
+            if (!SpvIsSupported(opCode)) {
+                static std::mutex reportedMutex;
+                static std::unordered_set<uint32_t> reportedOpCodes;
+                std::lock_guard<std::mutex> lock(reportedMutex);
+                if (reportedOpCodes.insert(uint32_t(opCode)).second) {
+                    fprintf(stderr, "%s is not supported yet (shaders holding it are left to the driver).\n", SpvOpToString(opCode));
+                }
+
+                clear();
+                return false;
+            }
+
+            wordIndex += wordCount;
+        }
+
         if (pInlineFunctions && !inlineData(pData, pSize)) {
             clear();
             return false;
@@ -2419,6 +2502,18 @@ namespace respv {
         else {
             c.optimizedData.resize(c.shader.inlinedSpirvWords.size() * sizeof(uint32_t));
             memcpy(c.optimizedData.data(), c.shader.inlinedSpirvWords.data(), c.optimizedData.size());
+        }
+
+        // A pointer type declared ahead by OpTypeForwardPointer is used (by its struct) before the instruction that
+        // defines it is evaluated: it is a type, never a constant.
+        const uint32_t *words = reinterpret_cast<const uint32_t *>(c.optimizedData.data());
+        for (const Instruction &instruction : c.shader.instructions) {
+            if (SpvOp(words[instruction.wordIndex] & 0xFFFFU) == SpvOpTypeForwardPointer) {
+                const uint32_t pointerId = words[instruction.wordIndex + 1];
+                if (pointerId < c.resolutions.size()) {
+                    c.resolutions[pointerId].type = Resolution::Type::Variable;
+                }
+            }
         }
 
         return true;

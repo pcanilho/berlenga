@@ -65,6 +65,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 
 StreamlineContext &StreamlineContext::get() {
 	static StreamlineContext _context;
@@ -75,6 +76,12 @@ void StreamlineContext::load_functions(bool d3d12) {
 #ifdef _WIN32
 	HMODULE streamline = LoadLibraryA("sl.interposer.dll");
 	if (streamline == nullptr) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_MOD_NOT_FOUND) {
+			print_verbose("Streamline: sl.interposer.dll not found, DLSS/Reflex disabled.");
+		} else {
+			WARN_PRINT(vformat("Streamline: failed to load sl.interposer.dll (error %d), DLSS/Reflex disabled.", (int64_t)error));
+		}
 		return;
 	}
 #define SL_GETPROC(type, name) (type *)(void *)GetProcAddress(streamline, name)
@@ -82,6 +89,7 @@ void StreamlineContext::load_functions(bool d3d12) {
 	this->slShutdown = SL_GETPROC(PFun_slShutdown, "slShutdown");
 	this->slIsFeatureSupported = SL_GETPROC(PFun_slIsFeatureSupported, "slIsFeatureSupported");
 	this->slGetFeatureFunction = SL_GETPROC(PFun_slGetFeatureFunction, "slGetFeatureFunction");
+	this->slGetFeatureVersion = SL_GETPROC(PFun_slGetFeatureVersion, "slGetFeatureVersion");
 	this->slGetNewFrameToken = SL_GETPROC(PFun_slGetNewFrameToken, "slGetNewFrameToken");
 	this->slSetFeatureLoaded = SL_GETPROC(PFun_slSetFeatureLoaded, "slSetFeatureLoaded");
 	this->slSetD3DDevice = SL_GETPROC(PFun_slSetD3DDevice, "slSetD3DDevice");
@@ -129,16 +137,55 @@ void StreamlineContext::load_functions_post_init() {
 
 		slGetFeatureFunction(sl::kFeatureNIS, "slNISSetOptions", (void *&)this->slNISSetOptions);
 	}
+
+	// The DLLs are the user's own: report which versions loaded, so a run shows whether they match the headers
+	// (SL_VERSION_*). Streamline structs are versioned, so older DLLs keep working with newer headers.
+	if (slGetFeatureVersion) {
+		static const struct {
+			sl::Feature feature;
+			const char *name;
+		} features[] = {
+			{ sl::kFeatureDLSS, "dlss" },
+			{ sl::kFeatureDLSS_RR, "dlss_rr" },
+			{ sl::kFeatureDLSS_G, "dlss_g" },
+			{ sl::kFeatureReflex, "reflex" },
+			{ sl::kFeaturePCL, "pcl" },
+		};
+		plugin_versions = "";
+		for (const auto &f : features) {
+			sl::FeatureVersion version;
+			if (slGetFeatureVersion(f.feature, version) != sl::Result::eOk) {
+				continue;
+			}
+			if (f.feature == sl::kFeatureDLSS_G) {
+				dlssg_plugin_version = version.versionSL;
+			}
+			String line = vformat("%s %d.%d.%d", f.name, version.versionSL.major, version.versionSL.minor, version.versionSL.build);
+			if (version.versionNGX) {
+				line += vformat(" (ngx %d.%d.%d)", version.versionNGX.major, version.versionNGX.minor, version.versionNGX.build);
+			}
+			plugin_versions += (plugin_versions.is_empty() ? "" : ", ") + line;
+		}
+		if (!plugin_versions.is_empty()) {
+			print_line(vformat("Streamline headers %d.%d.%d, plugins: %s.", SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH, plugin_versions));
+		}
+	}
+}
+
+static bool _is_feature_supported(StreamlineContext *self, sl::Feature feature, const char *name, sl::AdapterInfo &adapterInfo) {
+	const sl::Result result = self->slIsFeatureSupported(feature, adapterInfo);
+	print_verbose(vformat("Streamline: %s %s.", name, result == sl::Result::eOk ? "supported" : StreamlineContext::result_to_string(result)));
+	return result == sl::Result::eOk;
 }
 
 static void _enumerate_support(StreamlineContext *self, sl::AdapterInfo &adapterInfo, StreamlineCapabilities &outSupport) {
 	if (self->slIsFeatureSupported) {
-		outSupport.dlss_available = self->slIsFeatureSupported(sl::kFeatureDLSS, adapterInfo) == sl::Result::eOk;
-		outSupport.dlss_g_available = self->slIsFeatureSupported(sl::kFeatureDLSS_G, adapterInfo) == sl::Result::eOk;
-		outSupport.dlss_rr_available = self->slIsFeatureSupported(sl::kFeatureDLSS_RR, adapterInfo) == sl::Result::eOk;
-		outSupport.reflex_available = self->slIsFeatureSupported(sl::kFeatureReflex, adapterInfo) == sl::Result::eOk;
-		outSupport.pcl_available = self->slIsFeatureSupported(sl::kFeaturePCL, adapterInfo) == sl::Result::eOk;
-		outSupport.nis_available = self->slIsFeatureSupported(sl::kFeatureNIS, adapterInfo) == sl::Result::eOk;
+		outSupport.dlss_available = _is_feature_supported(self, sl::kFeatureDLSS, "DLSS", adapterInfo);
+		outSupport.dlss_g_available = _is_feature_supported(self, sl::kFeatureDLSS_G, "DLSS-G", adapterInfo);
+		outSupport.dlss_rr_available = _is_feature_supported(self, sl::kFeatureDLSS_RR, "DLSS-RR", adapterInfo);
+		outSupport.reflex_available = _is_feature_supported(self, sl::kFeatureReflex, "Reflex", adapterInfo);
+		outSupport.pcl_available = _is_feature_supported(self, sl::kFeaturePCL, "PCL", adapterInfo);
+		outSupport.nis_available = _is_feature_supported(self, sl::kFeatureNIS, "NIS", adapterInfo);
 	}
 }
 
@@ -175,7 +222,67 @@ void StreamlineContext::init_device_d3d12(void *d3d12_device) {
 	if (!is_game) \
 		return;
 
-bool StreamlineContext::dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height) {
+Vector2i StreamlineContext::dlss_min_render_size(int p_target_width, int p_target_height, int p_render_width, int p_render_height, bool p_path_traced) {
+	// The query is cheap but runs per frame under dynamic resolution: keep the last answer.
+	static Vector4i last_key;
+	static bool last_pt = false;
+	static Vector2i last_min;
+	const Vector4i key(p_target_width, p_target_height, p_render_width, p_render_height);
+	if (key == last_key && p_path_traced == last_pt) {
+		return last_min;
+	}
+	const sl::DLSSMode modes[] = { sl::DLSSMode::eDLAA, sl::DLSSMode::eMaxQuality, sl::DLSSMode::eBalanced, sl::DLSSMode::eMaxPerformance, sl::DLSSMode::eUltraPerformance };
+	const bool rr = p_path_traced && slDLSSDGetOptimalSettings != nullptr && streamline_capabilities.dlss_rr_available;
+	if (!rr && (slDLSSGetOptimalSettings == nullptr || !streamline_capabilities.dlss_available)) {
+		return Vector2i();
+	}
+	// As DLSSContextInner::find_optimal_mode: of the modes whose range holds the size, the one whose optimal size is
+	// nearest.
+	Vector2i best;
+	float best_distance = 1e30f;
+	for (sl::DLSSMode mode : modes) {
+		uint32_t min_w = 0, min_h = 0, max_w = 0, max_h = 0, opt_w = 0, opt_h = 0;
+		if (rr) {
+			sl::DLSSDOptions options = {};
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			options.mode = mode;
+			sl::DLSSDOptimalSettings s;
+			if (slDLSSDGetOptimalSettings(options, s) != sl::Result::eOk) {
+				continue;
+			}
+			min_w = s.renderWidthMin, min_h = s.renderHeightMin, max_w = s.renderWidthMax, max_h = s.renderHeightMax;
+			opt_w = s.optimalRenderWidth, opt_h = s.optimalRenderHeight;
+		} else {
+			sl::DLSSOptions options = {};
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			options.mode = mode;
+			sl::DLSSOptimalSettings s;
+			if (slDLSSGetOptimalSettings(options, s) != sl::Result::eOk) {
+				continue;
+			}
+			min_w = s.renderWidthMin, min_h = s.renderHeightMin, max_w = s.renderWidthMax, max_h = s.renderHeightMax;
+			opt_w = s.optimalRenderWidth, opt_h = s.optimalRenderHeight;
+		}
+		if (uint32_t(p_render_width) < min_w || uint32_t(p_render_width) > max_w || uint32_t(p_render_height) < min_h || uint32_t(p_render_height) > max_h) {
+			continue;
+		}
+		const float dx = float(opt_w) - float(p_render_width);
+		const float dy = float(opt_h) - float(p_render_height);
+		const float distance = dx * dx + dy * dy;
+		if (distance < best_distance) {
+			best_distance = distance;
+			best = Vector2i(min_w, min_h);
+		}
+	}
+	last_key = key;
+	last_pt = p_path_traced;
+	last_min = best;
+	return best;
+}
+
+bool StreamlineContext::dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced) {
 	if (slDLSSGetOptimalSettings == nullptr || !streamline_capabilities.dlss_available) {
 		return false;
 	}
@@ -188,9 +295,10 @@ bool StreamlineContext::dlss_clamp_render_size(int p_target_width, int p_target_
 	bool valid[mode_count] = {};
 
 	// A driver override (the NVIDIA app's) can pin Super Resolution's sizes but not Ray
-	// Reconstruction's, and a path-traced view upscales with Ray Reconstruction: a size a
-	// Ray Reconstruction mode accepts is left alone, as DLSSEffect::create_context picks it.
-	if (slDLSSDGetOptimalSettings != nullptr && streamline_capabilities.dlss_rr_available) {
+	// Reconstruction's, and a path-traced view upscales with Ray Reconstruction: there a size a
+	// Ray Reconstruction mode accepts is left alone, as DLSSEffect::create_context picks it. A
+	// raster view upscales with Super Resolution, so it must render at a size Super Resolution takes.
+	if (p_path_traced && slDLSSDGetOptimalSettings != nullptr && streamline_capabilities.dlss_rr_available) {
 		for (int i = 0; i < mode_count; i++) {
 			sl::DLSSDOptions rr_options = {};
 			rr_options.outputWidth = p_target_width;
@@ -264,6 +372,7 @@ void StreamlineContext::dlssg_disable() {
 		slDLSSGSetOptions(dlssg_viewport, dlssGOptions);
 
 		dlssg_viewport = sl::ViewportHandle(-1);
+		dlssg_frames_active = 0;
 	}
 }
 
@@ -331,6 +440,10 @@ void StreamlineContext::dlssg_report_status(const sl::ViewportHandle &p_viewport
 	if (slDLSSGGetState(p_viewport, state, nullptr) != sl::Result::eOk) {
 		return;
 	}
+	// numFramesActuallyPresented counts presents since the previous call (2.10 to 2.14 headers), and this runs once a
+	// rendered frame: the running totals give shown frames per rendered frame over any span.
+	dlssg_presented_total += state.numFramesActuallyPresented;
+	dlssg_polled_total++;
 
 	uint32_t status = (uint32_t)state.status;
 	if (status == dlssg_last_status) {
@@ -552,8 +665,11 @@ void StreamlineContext::initialize(bool d3d12) {
 	// Bundled plugins only: OTA plugins can mismatch the interposer.
 	pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 
-	if (bool(GLOBAL_GET("rendering/streamline/streamline_log"))) {
-		pref.logLevel = sl::LogLevel::eVerbose;
+	// BERLENGA_SL_LOG=1 logs Streamline's info, warnings and errors without the project setting (PC runs of a bench);
+	// 2 is verbose, as the setting.
+	const String sl_log_env = OS::get_singleton()->get_environment("BERLENGA_SL_LOG");
+	if (bool(GLOBAL_GET("rendering/streamline/streamline_log")) || sl_log_env.to_int() > 0) {
+		pref.logLevel = sl_log_env.to_int() == 1 ? sl::LogLevel::eDefault : sl::LogLevel::eVerbose;
 		pref.showConsole = false;
 		pref.logMessageCallback = [](sl::LogType type, const char *msg) { fprintf(stderr, "[sl] %s", msg); };
 	} else {
