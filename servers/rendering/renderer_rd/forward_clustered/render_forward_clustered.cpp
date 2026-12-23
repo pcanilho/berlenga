@@ -5865,6 +5865,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	p_render_data->cluster_max_elements = current_cluster_builder->get_max_cluster_elements();
 
 	_update_vrs(rb);
+	const Size2i vrs_render_size = rb.is_valid() ? rb->get_render_size() : Size2i(); // _dynamic_render_size_hold() may change it below.
 
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
@@ -6531,6 +6532,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		const RenderSceneDataRD *sd = p_render_data->scene_data;
 		Projection reprojection = (correction * sd->prev_cam_projection) * sd->prev_cam_transform.affine_inverse() * sd->cam_transform * (correction * sd->cam_projection).inverse();
 		vrs->adaptive_rate(rb, rb->get_depth_texture(), reprojection);
+	} else if (vrs && !is_reflection_probe && rb->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && rb->get_render_size() != vrs_render_size) {
+		// A feature held dynamic resolution at the internal size after _update_vrs() wrote the rates for the smaller part.
+		vrs->adaptive_rate(rb, RID(), Projection());
 	}
 
 	// The motion pass's MultiMeshes against the prepass's depth (docs/ideas/gpu-driven-plants.md, step 2b). Always

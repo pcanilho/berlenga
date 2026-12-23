@@ -72,7 +72,7 @@ private:
 	};
 
 	struct AdaptiveAnalysePushConstant {
-		int32_t internal_size[2];
+		int32_t render_size[2];
 		int32_t tile_size[2];
 		float source_scale[2];
 		uint32_t decode_srgb;
@@ -83,11 +83,12 @@ private:
 		float reprojection[16];
 		int32_t tiles[2];
 		int32_t tile_size[2];
-		int32_t internal_size[2];
+		int32_t render_size[2];
 		float sensitivity;
 		float environment_luminance;
 		uint32_t flags;
-		uint32_t pad[3];
+		uint32_t pad;
+		int32_t analysed_size[2];
 	};
 
 	enum {
@@ -121,7 +122,8 @@ public:
 	// viewport in Adaptive mode gets no rate attachment.
 	void set_adaptive_available(bool p_available) { adaptive_available = p_available; }
 	bool is_adaptive_available() const;
-	// End of frame N: per rate tile, the estimated error of half-rate shading from the tonemapped image.
+	// End of frame N: per rate tile, the estimated error of half-rate shading from the tonemapped image. p_source_size is
+	// the size, at the source's origin, over which it shows the part drawn this frame (get_render_size()).
 	void adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_source_texture, const Size2i &p_source_size, bool p_decode_srgb);
 	// Frame N+1, before the colour pass: the shading rate image from frame N's analysis. p_depth (this frame's depth
 	// after the prepass) and p_reprojection (this frame's clip space to frame N's) reproject it; without a depth the

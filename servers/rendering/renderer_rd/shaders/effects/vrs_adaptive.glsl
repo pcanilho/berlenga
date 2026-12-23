@@ -24,9 +24,9 @@ layout(set = 0, binding = 0) uniform sampler2D source_image;
 layout(rgba16f, set = 0, binding = 1) uniform restrict writeonly image2D tile_stats;
 
 layout(push_constant, std430) uniform Params {
-	ivec2 internal_size; // Render resolution: the grid the shading rates apply to.
+	ivec2 render_size; // The part of the internal-size buffers drawn this frame, at the origin (dynamic resolution).
 	ivec2 tile_size; // The rate image's texel, in internal pixels.
-	vec2 source_scale; // Source pixels per internal pixel (an upscaled output is measured at the internal pixels' stride).
+	vec2 source_scale; // Source pixels per rendered pixel (an upscaled output is measured at the rendered pixels' stride).
 	uint decode_srgb; // The source holds sRGB-encoded colour (the tonemapper's output for an SDR target).
 	uint pad;
 }
@@ -53,8 +53,8 @@ void main() {
 	for (int y = int(gl_LocalInvocationID.y); y < ts.y; y += 8) {
 		for (int x = int(gl_LocalInvocationID.x); x < ts.x; x += 8) {
 			ivec2 p = base + ivec2(x, y);
-			float l = -1.0; // outside the image
-			if (all(lessThan(p, params.internal_size))) {
+			float l = -1.0; // outside the drawn part
+			if (all(lessThan(p, params.render_size))) {
 				ivec2 sp = min(ivec2((vec2(p) + 0.5) * params.source_scale), src_max);
 				vec3 c = texelFetch(source_image, sp, 0).rgb;
 				if (params.decode_srgb != 0) {
@@ -142,13 +142,12 @@ layout(push_constant, std430) uniform Params {
 	mat4 reprojection; // This frame's clip space to frame N's (debug_effects.cpp's motion vector reprojection).
 	ivec2 tiles; // The rate image's size.
 	ivec2 tile_size;
-	ivec2 internal_size;
+	ivec2 render_size; // The part of the internal-size buffers this frame draws, at the origin (dynamic resolution).
 	float sensitivity; // t (Yang et al. eq. 15)
 	float environment_luminance; // l
 	uint flags;
-	uint pad0;
-	uint pad1;
-	uint pad2;
+	uint pad;
+	ivec2 analysed_size; // The part frame N drew: tile_stats' grid.
 }
 params;
 
@@ -185,6 +184,10 @@ void main() {
 	if (any(greaterThanEqual(tile, params.tiles))) {
 		return;
 	}
+	if (any(greaterThanEqual(tile * params.tile_size, params.render_size))) {
+		imageStore(rate_image, tile, uvec4(0)); // Past the drawn part: full rate, not counted.
+		return;
+	}
 	int lx = 0;
 	int ly = 0;
 	vec2 worst = vec2(1e6);
@@ -192,13 +195,13 @@ void main() {
 		// Five samples: the tile's centre and four inset corners, each reprojected into frame N (camera motion; a
 		// disocclusion or a sample off the previous screen keeps the tile at full rate, as Yang et al. section 4).
 		const vec2 offs[5] = vec2[](vec2(0.5, 0.5), vec2(0.2, 0.2), vec2(0.8, 0.2), vec2(0.2, 0.8), vec2(0.8, 0.8));
-		vec2 internal = vec2(params.internal_size);
+		vec2 rendered = vec2(params.render_size);
 		bool ok = true;
 		worst = vec2(0.0);
-		ivec2 centre_prev = tile;
+		ivec2 centre_prev = tile; // In frame N's grid, which another render size lays out differently.
 		for (int i = 0; i < 5 && ok; i++) {
-			vec2 px = min((vec2(tile) + offs[i]) * vec2(params.tile_size), internal - 0.5);
-			vec2 uv = px / internal;
+			vec2 px = min((vec2(tile) + offs[i]) * vec2(params.tile_size), rendered - 0.5);
+			vec2 uv = px / rendered;
 			vec2 prev_uv = uv;
 			if ((params.flags & FLAG_REPROJECT) != 0u) {
 				// The sky lies at depth 0 (reverse Z): a far point instead, so the reprojection stays finite.
@@ -209,7 +212,7 @@ void main() {
 				ok = false;
 				break;
 			}
-			ivec2 prev_tile = ivec2(floor(prev_uv * internal / vec2(params.tile_size)));
+			ivec2 prev_tile = ivec2(floor(prev_uv * vec2(params.analysed_size) / vec2(params.tile_size)));
 			if (i == 0) {
 				centre_prev = prev_tile;
 			}

@@ -531,6 +531,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 	RSE::ViewportScaling3DMode scale_mode = rb->get_scaling_3d_mode();
 	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS);
+	const bool temporal_upscaler_ran = use_upscaled_texture; // Its output shows the drawn part alone (dynamic resolution).
 	SpatialUpscaler *spatial_upscaler = nullptr;
 	if (can_use_effects) {
 		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
@@ -981,9 +982,15 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		// the next frame shades at full rate.
 		if (vrs && !using_hdr && !dest_is_msaa_2d && rb->get_view_count() == 1 && texture_storage->render_target_get_vrs_mode(render_target) == RSE::VIEWPORT_VRS_ADAPTIVE) {
 			if (using_scaling_pass || use_smaa) {
-				vrs->adaptive_analyse(rb, rb->get_texture(SNAME("Tonemapper"), SNAME("destination")), rb->get_internal_size(), true);
+				// Pixel for pixel the internal buffer, so the drawn part has its render size here too.
+				vrs->adaptive_analyse(rb, rb->get_texture(SNAME("Tonemapper"), SNAME("destination")), rb->get_render_size(), true);
 			} else {
-				vrs->adaptive_analyse(rb, texture_storage->render_target_get_rd_texture(render_target), texture_storage->render_target_get_size(render_target), true);
+				Size2i shown = texture_storage->render_target_get_size(render_target);
+				if (!temporal_upscaler_ran && rb->get_render_size() != rb->get_internal_size()) {
+					// The whole internal buffer was stretched over the output: the drawn part is a corner of it.
+					shown = Size2i((Vector2(shown) * Vector2(rb->get_render_size()) / Vector2(rb->get_internal_size())).round());
+				}
+				vrs->adaptive_analyse(rb, texture_storage->render_target_get_rd_texture(render_target), shown, true);
 			}
 		}
 	}

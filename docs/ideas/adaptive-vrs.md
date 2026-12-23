@@ -81,6 +81,15 @@ pixel against the front layer's depth and refract the screen copy per pixel: 1x1
 22 Dec merge: the visibility buffer resolve (one draw per material that keeps its own pixels and builds 2x2 quads
 per pixel for derivatives) and the software raster's visibility id emit are created at 1x1 as well.
 
+Dynamic resolution (23 Dec): the buffers and the rate image keep the internal size and a frame draws only the render
+size's part of them, at the origin. Both passes work on that part: the analysis steps over the output at the rendered
+pixels' stride and the render size it measured is kept with its tiles, so the next frame, at another size, looks each
+sample up in that grid. Tiles past the part stay 1x1 and are not counted in VRS_STATS. When a feature holds the frame
+at the internal size after the first rate image was written, the rates are written again. Checked on lavapipe with the
+two shaders alone: at 0.75 and 0.6 scale the rates equal those of buffers of that size, and across a size change they
+equal an independent port except where a sample falls exactly on a tile edge. Before, about a quarter of the drawn tiles
+had another tile's rate and 11 to 15% were coarser than their content allows.
+
 ## Cloud check (8 Dec, lavapipe)
 
 Lavapipe (Mesa 25/26) does not expose VK_KHR_fragment_shading_rate, so the cloud cannot draw coarse pixels. The two

@@ -116,18 +116,19 @@ void VRS::adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RI
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	ERR_FAIL_NULL(material_storage);
 
-	const Size2i internal_size = p_render_buffers->get_internal_size();
+	// The rate image covers the internal size; dynamic resolution draws the render size's part of it, at the origin.
+	const Size2i render_size = p_render_buffers->get_render_size();
 	const Size2i texel = RD::get_singleton()->vrs_get_texel_size();
-	const Size2i tiles = get_vrs_texture_size(internal_size);
+	const Size2i tiles = get_vrs_texture_size(p_render_buffers->get_internal_size());
 	RID tile_stats = p_render_buffers->get_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_TILES);
 
 	AdaptiveAnalysePushConstant push_constant = {};
-	push_constant.internal_size[0] = internal_size.x;
-	push_constant.internal_size[1] = internal_size.y;
+	push_constant.render_size[0] = render_size.x;
+	push_constant.render_size[1] = render_size.y;
 	push_constant.tile_size[0] = texel.x;
 	push_constant.tile_size[1] = texel.y;
-	push_constant.source_scale[0] = float(p_source_size.x) / float(MAX(1, internal_size.x));
-	push_constant.source_scale[1] = float(p_source_size.y) / float(MAX(1, internal_size.y));
+	push_constant.source_scale[0] = float(p_source_size.x) / float(MAX(1, render_size.x));
+	push_constant.source_scale[1] = float(p_source_size.y) / float(MAX(1, render_size.y));
 	push_constant.decode_srgb = p_decode_srgb ? 1 : 0;
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -146,7 +147,7 @@ void VRS::adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RI
 	RD::get_singleton()->compute_list_end();
 	RD::get_singleton()->draw_command_end_label();
 
-	p_render_buffers->set_vrs_adaptive_analysed_frame(RD::get_singleton()->get_frames_drawn());
+	p_render_buffers->set_vrs_adaptive_analysed(RD::get_singleton()->get_frames_drawn(), render_size);
 }
 
 void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate) {
@@ -161,9 +162,10 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	ERR_FAIL_NULL(material_storage);
 
-	const Size2i internal_size = p_render_buffers->get_internal_size();
+	// The rate image covers the internal size; dynamic resolution draws the render size's part of it, at the origin.
+	const Size2i render_size = p_render_buffers->get_render_size();
 	const Size2i texel = RD::get_singleton()->vrs_get_texel_size();
-	const Size2i tiles = get_vrs_texture_size(internal_size);
+	const Size2i tiles = get_vrs_texture_size(p_render_buffers->get_internal_size());
 	const uint64_t frame = RD::get_singleton()->get_frames_drawn();
 
 	// Read every frame, so a shot can switch adaptive shading off (sensitivity 0) without a restart.
@@ -176,10 +178,13 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	push_constant.tiles[1] = tiles.y;
 	push_constant.tile_size[0] = texel.x;
 	push_constant.tile_size[1] = texel.y;
-	push_constant.internal_size[0] = internal_size.x;
-	push_constant.internal_size[1] = internal_size.y;
+	push_constant.render_size[0] = render_size.x;
+	push_constant.render_size[1] = render_size.y;
 	push_constant.sensitivity = sensitivity;
 	push_constant.environment_luminance = environment_luminance;
+	const Size2i analysed_size = p_render_buffers->get_vrs_adaptive_analysed_size();
+	push_constant.analysed_size[0] = analysed_size.x;
+	push_constant.analysed_size[1] = analysed_size.y;
 	uint32_t flags = 0;
 	// Frame N's analysis must be the last frame's (a resize, a skipped frame or a first frame shades at full rate).
 	const uint64_t analysed = p_render_buffers->get_vrs_adaptive_analysed_frame();
