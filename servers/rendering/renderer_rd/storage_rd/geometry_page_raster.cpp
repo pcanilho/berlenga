@@ -166,6 +166,7 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 	last_stats = stats;
 	stats = Stats();
 
+
 	// Requests and touches the traversal wrote a frame or two ago.
 	for (const PackedByteArray &data : readbacks) {
 		if (!p_streaming || data.size() < 16) {
@@ -322,7 +323,7 @@ void GeometryPageRaster::set_multimesh_buffers(RID p_lists, RID p_counters) {
 	cull_counters_buffer = p_counters;
 }
 
-uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_transform, const MultiMeshSource *p_multimesh) {
+uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_transform, float p_lod_bias, const MultiMeshSource *p_multimesh) {
 	if (!view.valid || !pipeline.is_valid()) {
 		return 0;
 	}
@@ -385,7 +386,8 @@ uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_
 	job.camera_threshold[0] = view.camera[0];
 	job.camera_threshold[1] = view.camera[1];
 	job.camera_threshold[2] = view.camera[2];
-	job.camera_threshold[3] = view.per_pixel * (view.pixel_error * streaming->quality_scale());
+	// A bias over 1 asks for finer detail, as in the discrete LODs and the resident cluster LOD.
+	job.camera_threshold[3] = view.per_pixel * (view.pixel_error * streaming->quality_scale()) / MAX(p_lod_bias, 1e-4f);
 	job.table = t->offset;
 	job.row_count = t->row_count;
 	job.words_offset = words_offset;

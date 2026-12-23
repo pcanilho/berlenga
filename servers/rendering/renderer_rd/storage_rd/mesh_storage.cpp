@@ -1849,6 +1849,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 	s->format = new_surface.format;
 	s->primitive = new_surface.primitive;
+	s->cluster_lod_asked = mesh->cluster_lod_asked;
 
 	const bool use_as_storage = (new_surface.skin_data.size() || mesh->blend_shape_count > 0);
 	const bool requested_storage_buffer = (new_surface.format & RSE::ARRAY_FLAG_USE_STORAGE_BUFFER);
@@ -2287,6 +2288,10 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	mesh->cluster_lod_off = !p_enable;
+	mesh->cluster_lod_asked = p_enable;
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		mesh->surfaces[i]->cluster_lod_asked = p_enable;
+	}
 	if (p_enable) {
 		return; // Surfaces added from now on; those built without one keep their discrete levels.
 	}
