@@ -447,6 +447,34 @@ bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, 
 	return true;
 }
 
+// Thin casters (RT_BLEND_CLASS_THIN: grass blades, herb leaves) let a few percent of the light through. They carry the
+// opaque geometry flag, so every ray meets them in hardware, with no any-hit. Only this share of the light's shadow
+// rays (rendering/pathtracing/thin_shadow_ray_share, RT_PARAM_THIN_SHADOW_SHARE) traces with NoOpaque and filters
+// through them, and what it finds past one is divided by the share (rt_thin_shadow_weight()); the rest stop at the
+// first blade. A ray that meets no thin caster answers alike either way, so the mean is exact and only the light let
+// through is sampled: Russian roulette (Arvo and Kirk 1990) played before the ray, on the one term that needs a shader.
+// docs/ideas/thin-shadow-casters.md. The draw hashes the ray and p_rng without advancing it: a traced ray and its
+// inline query decide alike, and the other random numbers do not move.
+// Set around a shadow ray that only asks whether the segment is clear (a ReSTIR reconnection): thin casters are solid.
+bool rt_shadow_clear_only = false;
+
+bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
+	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+	if (rt_shadow_clear_only || !(share > 0.0)) {
+		return false; // Off: thin casters are not flagged opaque, and every ray filters through them.
+	}
+	const uvec3 o = floatBitsToUint(p_origin);
+	const uvec3 d = floatBitsToUint(p_direction);
+	uint h = pcg_hash(o.x ^ pcg_hash(o.y ^ pcg_hash(o.z ^ pcg_hash(d.x ^ pcg_hash(d.y ^ pcg_hash(d.z ^ uint(get_rt_param(RT_PARAM_FRAME_INDEX))))))));
+	h = pcg_hash(h ^ pcg_hash(p_rng ^ 0x7468696eu));
+	return float(h >> 8u) * (1.0 / 16777216.0) < share;
+}
+
+// The weight of the light a ray that rt_thin_shadow_filters() chose found, p_passed: past at least one thin caster.
+float rt_thin_shadow_weight(bool p_filters, bool p_passed) {
+	return p_filters && p_passed ? 1.0 / get_rt_param(RT_PARAM_THIN_SHADOW_SHARE) : 1.0;
+}
+
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.
 uint rt_tiny_bit() {
 	return (uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) >> 8u) & 0xFFu;

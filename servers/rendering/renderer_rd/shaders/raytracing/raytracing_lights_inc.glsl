@@ -750,6 +750,8 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	// pass (raygen), which traces it here with the same rays. Never reached: the hit only queues (RT_SHADOW_DEFER_NEE).
 	return vec3(0.0);
 #elif defined(USE_SER)
+	const bool thin_filters = rt_thin_shadow_filters(origin, direction, rng_state);
+	const uint opacity_flags = thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS;
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -764,18 +766,20 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | opacity_flags,
 			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	shadow_ps = path_unpack(payload);
 	rng_state = shadow_ps.rng_state;
 	payload = saved_payload;
-	return hitObjectIsHitEXT(hitObject) ? vec3(0.0) : shadow_ps.throughput;
+	return hitObjectIsHitEXT(hitObject) ? vec3(0.0) : shadow_ps.throughput * rt_thin_shadow_weight(thin_filters, (shadow_ps.packed_bounces_flags & SHADOW_THIN_PASSED_FLAG) != 0u);
 #else
 	// The miss shader copies accumulated transmittance to radiance.
 	// If an opaque hit occurs, miss is never called and radiance stays vec3(0.0).
 	// Save full payload, set up shadow ray, then restore after trace.
+	const bool thin_filters = rt_thin_shadow_filters(origin, direction, rng_state);
+	const uint opacity_flags = thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS;
 	PathPayload saved_payload = payload;
 
 	PathState shadow_ps;
@@ -790,13 +794,13 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	path_pack(payload, shadow_ps);
 
 	traceRayEXT(tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | opacity_flags,
 			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	// Unpack the colored visibility written by the miss shader.
 	shadow_ps = path_unpack(payload);
-	vec3 transmittance = shadow_ps.radiance;
+	vec3 transmittance = shadow_ps.radiance * rt_thin_shadow_weight(thin_filters, (shadow_ps.packed_bounces_flags & SHADOW_THIN_PASSED_FLAG) != 0u);
 	rng_state = shadow_ps.rng_state;
 
 	payload = saved_payload;
@@ -811,7 +815,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
 #if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
 	vec3 inline_transmittance;
-	if (rt_inline_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, inline_transmittance)) {
+	if (rt_inline_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, rt_thin_shadow_filters(origin, direction, rng_state), inline_transmittance)) {
 		return inline_transmittance;
 	}
 #if defined(RT_INLINE_SHADOW_CALLABLES) && !defined(RT_LSS)

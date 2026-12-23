@@ -378,6 +378,9 @@ public:
 	static constexpr int RT_PARAM_GROUND_BEACH_HEIGHT = 121;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_HEIGHT = 122;
 	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_HEIGHT = 123;
+	// rendering/pathtracing/thin_shadow_ray_share: the share of the light shadow rays that filter through thin casters,
+	// which carry the opaque geometry flag (0 = off).
+	static constexpr int RT_PARAM_THIN_SHADOW_SHARE = 124;
 	// The render buffers' sampler mipmap bias (bindings 16-27): what the hit shaders' texture reads add to their level.
 	static constexpr int RT_PARAM_TEXTURE_MIPMAP_BIAS = 125;
 	// rendering/pathtracing/curved_mirror_motion: Ray Reconstruction's specular motion and primary surface replacement
@@ -648,6 +651,9 @@ public:
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
 	static bool opaque_shadow_traversal();
+	// Thin casters keep the opaque geometry flag and only a share of the light shadow rays filters through them
+	// (rendering/pathtracing/thin_shadow_ray_share above 0 at start-up, with opaque shadow traversal).
+	static bool thin_casters_opaque();
 	static bool raster_only_discards_ignored();
 	static bool _discards_only_raster_passes(const String &p_code);
 
