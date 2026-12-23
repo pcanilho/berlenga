@@ -688,6 +688,7 @@ protected:
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	// Per-record visibility ranges (RendererSceneCull) follow the MultiMesh cull (docs/ideas/mobile-multimesh-culling.md).
 	virtual bool supports_multimesh_record_ranges() const override { return _mm_cull_enabled(); }
+	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) override;
 	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) override;
@@ -781,6 +782,7 @@ public:
 				uint32_t use_separate_post_pass : 1;
 				uint32_t use_hdr_render_target : 1;
 				uint32_t use_ldr_render_target : 1;
+				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
 			};
 		};
@@ -838,6 +840,10 @@ public:
 		Plane view_planes[6];
 		uint32_t view_plane_count = 0;
 		Vector3 view_eye; // the main camera: LOD and ranges go by it, in shadow views too
+		// A shadow layer drawn for a cache (lod_distance_multiplier 0): what it draws must not depend on the camera.
+		bool view_camera_free = false;
+		bool view_ranges = true; // the records' visibility ranges, from view_eye
+		Vector3 shadow_record_eye; // view_eye in a directional light's kept shadow layers
 		float view_lod_multiplier = 1.0f;
 		float view_lod_threshold = 0.0f;
 		float view_lod_floor = 0.0f; // a shadow view's LOD floor

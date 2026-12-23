@@ -27,7 +27,7 @@
 #                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
-#                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
+#                       shader, far cascades, fog, a fog volume, MSAA, SSAO, SSAO behind glass, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
@@ -390,17 +390,21 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated
 	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
 	BAD_XR='SCRIPT ERROR|XR_SMOKE FAIL|Error compiling|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|needs to have the same|never supplied|ERROR: .*(pipeline|shader|uniform|binding|texture)'
-	bench_snapshot docs/bench/xr_smoke
-	launch_watched 900 300 "$OUT/smoke_xr.log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke --rendering-driver vulkan --resolution 320x180 -- \
-		--frames=6 --out="$OUT/smoke_xr"
-	rc=$?
-	bench_restore docs/bench/xr_smoke
-	hits=$(grep -E "$BAD_XR" "$OUT/smoke_xr.log" | sort | uniq -c | sort -rn | head -12)
-	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$OUT/smoke_xr.log"; then
-		echo "$hits"; result FAIL "smoke XR multiview (rc=$rc; see $OUT/smoke_xr.log)"
-	else
-		result PASS "smoke XR multiview ($(ls "$OUT"/smoke_xr_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
-	fi
+	# 23 Dec: Mobile's lit shader hadn't compiled under multiview since its volumetric fog; only Forward+ ran here.
+	for method in forward_plus mobile; do
+		log="$OUT/smoke_xr_$method.log"
+		bench_snapshot docs/bench/xr_smoke
+		launch_watched 900 300 "$log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke \
+			--rendering-driver vulkan --rendering-method $method --resolution 320x180 -- --frames=6 --out="$OUT/smoke_xr_$method"
+		rc=$?
+		bench_restore docs/bench/xr_smoke
+		hits=$(grep -E "$BAD_XR" "$log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$log"; then
+			echo "$hits"; result FAIL "smoke XR multiview $method (rc=$rc; see $log)"
+		else
+			result PASS "smoke XR multiview $method ($(ls "$OUT"/smoke_xr_${method}_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
+		fi
+	done
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_smoke/project.godot ]; then
@@ -411,7 +415,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,fog,msaa,ssao|" "mobile|sdfgi|nopt" "forward_plus|lit,fog,msaa,ssao|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass|" "mobile|sdfgi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -424,13 +428,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		fi
 	done
 	bench_restore docs/bench/mobile_smoke
-	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog msaa ssao sdfgi --min-psnr 26)
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi --min-psnr 26)
+	# Plain sun shadows, where the two agree closely: the far ones gone still leave 32 dB, all of them 44.
+	cmp_out="$cmp_out
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far --min-psnr 38)"
 	echo "$cmp_out"
 	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (5 stills against Forward+, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (8 stills against Forward+, Compatibility drew, no shader or graph errors)"
 	fi
 fi
 

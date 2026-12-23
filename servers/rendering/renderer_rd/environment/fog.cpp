@@ -697,7 +697,7 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 	// Per-pixel fog volumes are drawn over the opaque scene after it is rasterised or traced (the path tracer composites
 	// them over its output, so they keep their detail there too).
-	const bool pixel_allowed = true;
+	const bool pixel_allowed = p_settings.pixel_volumes;
 	fog->pixel_volumes.clear();
 	fog->pixel_reach = 0.0f;
 

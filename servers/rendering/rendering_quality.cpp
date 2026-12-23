@@ -430,6 +430,9 @@ void RenderingQuality::_set_thermal_step(int p_step, int p_state, float p_headro
 		max_scale = CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/quality/thermal/fair_max_scale")), 0.1f, 1.0f);
 	}
 	thermal_max_scale.store(max_scale, std::memory_order_relaxed);
+	if (max_scale < 1.0f && !GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) {
+		print_line("THERMAL steps 1 and 2 change nothing: they cap rendering/scaling_3d/dynamic_resolution, which is off.");
+	}
 
 	// Steps 3 and 4: the frame rate cap at 0.75 and 0.5 of the target, never under thermal/min_fps.
 	Engine *engine = Engine::get_singleton();

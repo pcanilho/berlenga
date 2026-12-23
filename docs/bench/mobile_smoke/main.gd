@@ -2,8 +2,13 @@
 # lavapipe, fails on any shader or engine error, and compares each Mobile still with the Forward+ one. Each shot turns
 # on one group of features over the same lit scene: a sky background (the radiance map and its slice in one pass, #597),
 # sun, omni and spot shadows, a decal, a MultiMesh with visibility ranges fading itself (#609), a shader reading
-# PREV_TIME (#614), then volumetric fog, 4x MSAA, SSAO and SDFGI. Arguments (after --):
-#   --shots=a,b,...  shots to draw (default lit,fog,msaa,ssao; sdfgi wants GALLIVM_PERF=nopt on lavapipe)
+# PREV_TIME (#614), then volumetric fog, 4x MSAA, SSAO and SDFGI. Three more cover what the plain ones can't show:
+#   far    a sun whose far cascades are kept every other frame (far_cascades_every_other_frame), on a frame
+#          keeping them, without cached shadows
+#   mist   a FogVolume with pixel_distance: Forward+ marches it per pixel, Mobile's froxels must draw it whole
+#   glass  SSAO with 4x MSAA and a transparent surface, which takes no occlusion from what is behind it
+# Arguments (after --):
+#   --shots=a,b,...  shots to draw (default lit,far,fog,mist,msaa,ssao,glass; sdfgi wants GALLIVM_PERF=nopt on lavapipe)
 #   --frames=N       frames per shot before its still (default 24)
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 extends Node3D
@@ -13,6 +18,11 @@ var _env: Environment
 var _shots: PackedStringArray
 var _shot := -1
 var _frame := 0
+var _sun: DirectionalLight3D
+var _omni: OmniLight3D
+var _spot: SpotLight3D
+var _mist: FogVolume
+var _glass: MeshInstance3D
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -21,7 +31,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
-	_shots = _arg("shots", "lit,fog,msaa,ssao").split(",", false)
+	_shots = _arg("shots", "lit,far,fog,mist,msaa,ssao,glass").split(",", false)
 
 	var cam := Camera3D.new()
 	cam.position = Vector3(0, 2.0, 5.5)
@@ -40,23 +50,23 @@ func _ready() -> void:
 	we.environment = _env
 	add_child(we)
 
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-50, -30, 0)
-	sun.shadow_enabled = true
-	add_child(sun)
-	var omni := OmniLight3D.new()
-	omni.position = Vector3(-2.5, 1.5, 1.5)
-	omni.light_color = Color(1.0, 0.6, 0.3)
-	omni.light_energy = 3.0
-	omni.shadow_enabled = true
-	add_child(omni)
-	var spot := SpotLight3D.new()
-	spot.position = Vector3(2.5, 3.0, 2.0)
-	spot.rotation_degrees = Vector3(-70, 20, 0)
-	spot.light_color = Color(0.4, 0.7, 1.0)
-	spot.light_energy = 4.0
-	spot.shadow_enabled = true
-	add_child(spot)
+	_sun = DirectionalLight3D.new()
+	_sun.rotation_degrees = Vector3(-50, -30, 0)
+	_sun.shadow_enabled = true
+	add_child(_sun)
+	_omni = OmniLight3D.new()
+	_omni.position = Vector3(-2.5, 1.5, 1.5)
+	_omni.light_color = Color(1.0, 0.6, 0.3)
+	_omni.light_energy = 3.0
+	_omni.shadow_enabled = true
+	add_child(_omni)
+	_spot = SpotLight3D.new()
+	_spot.position = Vector3(2.5, 3.0, 2.0)
+	_spot.rotation_degrees = Vector3(-70, 20, 0)
+	_spot.light_color = Color(0.4, 0.7, 1.0)
+	_spot.light_energy = 4.0
+	_spot.shadow_enabled = true
+	add_child(_spot)
 
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
@@ -115,7 +125,33 @@ func _ready() -> void:
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi)
 
+	_add_mist()
+	_add_glass()
 	_next_shot()
+
+func _add_mist() -> void:
+	_mist = FogVolume.new()
+	_mist.shape = RenderingServer.FOG_VOLUME_SHAPE_BOX
+	_mist.size = Vector3(12, 2.4, 6)
+	_mist.position = Vector3(0, 0.6, -1.5)
+	_mist.pixel_distance = 50.0
+	var fm := FogMaterial.new()
+	fm.density = 0.8
+	fm.edge_fade = 0.3
+	_mist.material = fm
+	add_child(_mist)
+
+func _add_glass() -> void:
+	# A pale disc over the boxes' corners: any occlusion on it is that of the surfaces behind.
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.9, 0.8, 0.2, 0.9)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_glass = MeshInstance3D.new()
+	_glass.mesh = SphereMesh.new()
+	_glass.scale = Vector3(1.6, 1.6, 0.05)
+	_glass.material_override = mat
+	_glass.position = Vector3(-0.9, 1.0, 3.2)
+	add_child(_glass)
 
 func _next_shot() -> void:
 	_shot += 1
@@ -125,17 +161,28 @@ func _next_shot() -> void:
 		get_tree().quit()
 		return
 	var s := _shots[_shot]
-	_env.volumetric_fog_enabled = s == "fog"
-	_env.volumetric_fog_density = 0.03
-	_env.ssao_enabled = s == "ssao"
+	_env.volumetric_fog_enabled = s in ["fog", "mist"]
+	_env.volumetric_fog_density = 0.0 if s == "mist" else 0.03
+	# A low sun alone: casters in the near cascades, and the boxes' shadows in the far ones.
+	_sun.rotation_degrees.x = -20.0 if s == "far" else -50.0
+	_sun.directional_shadow_max_distance = 25.0 if s == "far" else 100.0
+	ProjectSettings.set_setting("rendering/lights_and_shadows/mobile/cached_shadows", s != "far")
+	_omni.visible = s != "far"
+	_spot.visible = s != "far"
+	_mist.visible = s == "mist"
+	_glass.visible = s == "glass"
+	_env.ssao_enabled = s in ["ssao", "glass"]
 	_env.sdfgi_enabled = s == "sdfgi"
-	get_viewport().msaa_3d = Viewport.MSAA_4X if s == "msaa" else Viewport.MSAA_DISABLED
+	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass"] else Viewport.MSAA_DISABLED
 
 func _process(_delta: float) -> void:
 	if _shot < 0 or _shot >= _shots.size():
 		return
 	_frame += 1
 	if _frame < int(_arg("frames", "24")):
+		return
+	# The still is of the frame before this one: an odd one, which keeps the far cascades of the frame before it.
+	if Engine.get_frames_drawn() % 2 == 1:
 		return
 	var path := "%s_%s.png" % [_arg("out", "user://mobile_smoke"), _shots[_shot]]
 	get_viewport().get_texture().get_image().save_png(path)

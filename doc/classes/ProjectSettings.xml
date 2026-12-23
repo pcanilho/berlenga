@@ -4143,7 +4143,7 @@
 			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
 		</member>
 		<member name="rendering/quality/thermal/enabled" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], [RenderingQuality] follows [method OS.get_thermal_state] and [method OS.get_thermal_headroom] in steps, in the order a 2025 mobile case study found best: first the largest dynamic resolution scale comes down, then the frame rate. Going hotter applies at once; cooling down goes back one step per [member rendering/quality/thermal/recover_seconds]. Takes effect only on platforms that report a thermal state (Android, iOS, macOS).
+			If [code]true[/code], [RenderingQuality] follows [method OS.get_thermal_state] and [method OS.get_thermal_headroom] in steps, in the order a 2025 mobile case study found best: first the largest dynamic resolution scale comes down, then the frame rate. Going hotter applies at once; cooling down goes back one step per [member rendering/quality/thermal/recover_seconds]. Takes effect only on platforms that report a thermal state (Android, iOS, macOS). The first two steps need [member rendering/scaling_3d/dynamic_resolution]; without it only the frame rate steps act.
 		</member>
 		<member name="rendering/quality/thermal/fair_max_scale" type="float" setter="" getter="" default="0.85">
 			With [member rendering/quality/thermal/enabled], the largest dynamic resolution scale while the device is warm (thermal step [code]1[/code]).
@@ -4401,7 +4401,7 @@
 			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], a path-traced view upscaled by DLSS, or a Mobile renderer view upscaled by FSR 1 or [constant Viewport.SCALING_3D_MODE_GSR], lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
+			If [code]true[/code], a path-traced view upscaled by DLSS, or a Mobile renderer view upscaled by FSR 1 or [constant Viewport.SCALING_3D_MODE_GSR], lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size. The Mobile renderer also does so with glow, FXAA or SMAA, SDFGI, variable rate shading, a canvas background, or motion vectors; the log names the reason once ([code]DYNRES held[/code]).
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution_headroom" type="float" setter="" getter="" default="0.05">
 			The share of the frame time budget kept free by [member rendering/scaling_3d/dynamic_resolution].
