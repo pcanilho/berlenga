@@ -6122,6 +6122,7 @@ struct FloodShared {
 	int row = -1; // -1: none in the making
 	int col = 0; // the next cell of that row
 	bool pending_any = false;
+	bool refresh = false; // the same ground again: no hurry
 	Vector2i pending_origin;
 	float pending_y = 0.0f;
 };
@@ -6181,6 +6182,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			fs.row = -1; // the camera left the map in the making: start again round it
 		}
 		if (fs.row < 0 && (p_force || fs.usec == 0 || moved || now - fs.usec >= FLOOD_REFRESH_USEC)) {
+			fs.refresh = fs.usec != 0 && !moved;
 			fs.usec = MAX(now, uint64_t(1));
 			fs.pending_origin = want;
 			fs.pending_y = p_center.y;
@@ -6192,7 +6194,8 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 		if (fs.row >= 0) {
 			// A forced map is made whole at once; the rest within a time budget a frame (a cell can cost some 80 us
 			// where the sea reads the ground four times for the beach's slope: four rows a frame were 20 ms frames).
-			const uint64_t budget_end = OS::get_singleton()->get_ticks_usec() + FLOOD_BUDGET_USEC;
+			const uint64_t budget_usec = fs.refresh ? FLOOD_REFRESH_BUDGET_USEC : FLOOD_BUDGET_USEC;
+			const uint64_t budget_end = OS::get_singleton()->get_ticks_usec() + budget_usec;
 			int done = 0;
 			// BERLENGA_SLOW_TICK_MS: the slowest single water read of a step over a fifth of it is printed with its cell.
 			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
@@ -6244,8 +6247,8 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			}
 			if (slow_ms > 0.0f) {
 				const uint64_t end_t = OS::get_singleton()->get_ticks_usec();
-				if (float(end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f > 0.2f * slow_ms) {
-					print_line(vformat("GRASS_FLOOD_SLOW frame %d: %.1f ms (cpu %.1f), %d cells, slowest read %.1f ms (cpu %.1f) at %s, finish %.1f ms", int64_t(frame), (end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f, (thread_cpu_usec() - cpu_t) * 0.001f, done, slow_us * 0.001f, slow_cpu_us * 0.001f, slow_pos, (end_t - finish_t) * 0.001f));
+				if (float(end_t - (budget_end - budget_usec)) * 0.001f > 0.2f * slow_ms) {
+					print_line(vformat("GRASS_FLOOD_SLOW frame %d: %.1f ms (cpu %.1f), %d cells, slowest read %.1f ms (cpu %.1f) at %s, finish %.1f ms", int64_t(frame), (end_t - (budget_end - budget_usec)) * 0.001f, (thread_cpu_usec() - cpu_t) * 0.001f, done, slow_us * 0.001f, slow_cpu_us * 0.001f, slow_pos, (end_t - finish_t) * 0.001f));
 				}
 			}
 		}
@@ -8026,6 +8029,7 @@ void GrassField3D::_bake_ground(TerrainDataMap3D *p_map) {
 	const Vector3 c = p_map->get_global_position();
 	j.rect = Vector4(c.x - size * 0.5f, c.z - size * 0.5f, size, size);
 	j.row = 0;
+	j.col = 0;
 	j.any_litter = false;
 	j.data.resize(j.res * j.res * 2); // r: the sward's cover, g: the tread of worn paths.
 	j.ldata.resize(_get_undergrowth() ? j.res * j.res * 4 : 0);
@@ -8058,11 +8062,23 @@ void GrassField3D::_ground_bake_rows(TerrainDataMap3D *p_map, uint64_t p_budget_
 	// The undergrowth's litter where its stands have shaded the sward out (bracken's dead
 	// fronds), as premultiplied colour stored as its square root (the shader squares it back).
 	uint8_t *lw = (under && j.ldata.size() == res * res * 4) ? j.ldata.ptrw() : nullptr;
+	const bool under_same_map = under && under->get_node_or_null(under->get_data_map()) == p_map;
+	VegetationField3D::SwardRead under_read;
+	if (lw) {
+		under->sward_begin(under_read);
+		under_read.site_read = under_same_map;
+	}
+	PlantSpecies::Site &site = under_read.site; // Read once for the sward and every undergrowth species.
 	while (j.row < res) {
 		const int z = j.row;
-		for (int x = 0; x < res; x++) {
+		for (int x = j.col; x < res; x++) {
+			if (p_budget_usec > 0 && x > j.col && (x % GROUND_BAKE_MIN_TEXELS) == 0 && OS::get_singleton()->get_ticks_usec() - t0 >= p_budget_usec) {
+				j.col = x;
+				return;
+			}
 			const Vector3 p(j.rect.x + (x + 0.5f) * size / res, 0.0f, j.rect.y + (z + 0.5f) * size / res);
-			float suit = crop_mask.contains(Vector2(p.x, p.z)) ? 0.0f : r->get_suitability(p_map, p);
+			PlantSpecies::read_site(p_map, p, site);
+			float suit = crop_mask.contains(Vector2(p.x, p.z)) ? 0.0f : r->get_site_suitability(site);
 			if (canopy && suit > 0.0f) {
 				suit *= r->rule_weight(PlantSpecies::RULE_SHADE, canopy->get_stand_shade_at(p));
 			}
@@ -8074,7 +8090,7 @@ void GrassField3D::_ground_bake_rows(TerrainDataMap3D *p_map, uint64_t p_budget_
 			}
 			if (lw) {
 				Color lc;
-				const float sh = under->sward_at(p, &lc);
+				const float sh = under->sward_at(p, &lc, &under_read);
 				suit *= 1.0f - sh;
 				uint8_t *o = lw + (z * res + x) * 4;
 				o[0] = uint8_t(CLAMP(Math::sqrt(lc.r * lc.a), 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -8095,9 +8111,7 @@ void GrassField3D::_ground_bake_rows(TerrainDataMap3D *p_map, uint64_t p_budget_
 			w[(z * res + x) * 2 + 1] = uint8_t(CLAMP(tread, 0.0f, 1.0f) * 255.0f + 0.5f);
 		}
 		j.row++;
-		if (p_budget_usec > 0 && OS::get_singleton()->get_ticks_usec() - t0 >= p_budget_usec) {
-			return;
-		}
+		j.col = 0;
 	}
 	j.active = false;
 	const Ref<Image> litter = j.any_litter ? Image::create_from_data(res, res, false, Image::FORMAT_RGBA8, j.ldata) : Ref<Image>();

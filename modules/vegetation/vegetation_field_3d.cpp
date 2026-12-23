@@ -4174,7 +4174,12 @@ int64_t VegetationField3D::_mesh_triangles(const Ref<Mesh> &p_mesh) {
 // tiles off. Powers of two, so a tile is cut again only when its distance band changes (each cell is a draw and a
 // MultiMesh: cutting every tile in range finely cost about 1 GB on the showcase meadow, trees 30 Nov).
 float VegetationField3D::_heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const {
-	if (p_species.meshes.is_empty() || _mesh_triangles(p_species.meshes[0]) <= HEAVY_TRIANGLES) {
+	const uint64_t frame = Engine::get_singleton()->get_process_frames();
+	if (p_species.heavy_frame != frame) {
+		p_species.heavy_frame = frame;
+		p_species.heavy = !p_species.meshes.is_empty() && _mesh_triangles(p_species.meshes[0]) > HEAVY_TRIANGLES;
+	}
+	if (!p_species.heavy) {
 		return 0.0f;
 	}
 	float d = 0.0f;
@@ -8717,7 +8722,22 @@ Color VegetationField3D::get_sward_litter_at(const Vector3 &p_global_position) c
 
 // The undergrowth's shade on the sward at a point and, if asked, its litter on the ground there:
 // the species' litter colours weighed by how much each covers, the cover adding as transmissions.
-float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_litter) const {
+void VegetationField3D::sward_begin(SwardRead &r_read) const {
+	r_read.species.clear();
+	r_read.site_read = false;
+	if (biome.is_null()) {
+		return;
+	}
+	const TypedArray<PlantSpecies> species = biome->get_species();
+	for (int i = 0; i < species.size(); i++) {
+		const PlantSpecies *sp = Object::cast_to<PlantSpecies>(species[i]);
+		if (sp && sp->get_density() > 0.0f && (sp->get_sward_shade() > 0.0f || sp->get_litter_color().a > 0.0f)) {
+			r_read.species.push_back(sp);
+		}
+	}
+}
+
+float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_litter, const SwardRead *p_read) const {
 	if (r_litter) {
 		*r_litter = Color(0, 0, 0, 0);
 	}
@@ -8736,7 +8756,11 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 			return 1.0f;
 		}
 	}
-	const TypedArray<PlantSpecies> species = biome->get_species();
+	SwardRead own_read;
+	if (!p_read) {
+		sward_begin(own_read);
+		p_read = &own_read;
+	}
 	float transmit = 1.0f;
 	float bare = 1.0f;
 	Color litter_sum(0, 0, 0, 0);
@@ -8747,19 +8771,22 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 	// Litter on faces past the ground's rock slope slides off, as on the forest floor (soil and sward to 40
 	// degrees, rock past 50).
 	float slope_keep = -1.0f;
-	for (int i = 0; i < species.size(); i++) {
-		const Ref<PlantSpecies> sp = species[i];
-		if (sp.is_null() || sp->get_density() <= 0.0f) {
-			continue;
-		}
+	// The ground's fields are the same for every species: read once.
+	PlantSpecies::Site own_site;
+	const PlantSpecies::Site *site = p_read->site_read ? &p_read->site : nullptr;
+	for (const PlantSpecies *sp : p_read->species) {
 		const float lit = r_litter ? sp->get_litter_color().a : 0.0f;
 		if (sp->get_sward_shade() <= 0.0f && lit <= 0.0f) {
 			continue;
 		}
-		float v = sp->get_density() * sp->get_suitability(map, p_global_position);
-		if (v > 0.0f && _context_only(sp.ptr())) {
+		if (!site) {
+			PlantSpecies::read_site(map, p_global_position, own_site);
+			site = &own_site;
+		}
+		float v = sp->get_density() * sp->get_site_suitability(*site);
+		if (v > 0.0f && _context_only(sp)) {
 			// Edge brambles, clearing raspberry, burn regrowth: only where their context holds (the last setup's grids).
-			v *= _context_weight(sp.ptr(), Vector2(p_global_position.x, p_global_position.z));
+			v *= _context_weight(sp, Vector2(p_global_position.x, p_global_position.z));
 		}
 		if (v > 0.0f && sp->uses_shade()) {
 			if (shade < 0.0f) {

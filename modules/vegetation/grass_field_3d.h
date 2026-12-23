@@ -463,6 +463,8 @@ private:
 	// A map in the making takes FLOOD_BUDGET_USEC of a frame, checked every FLOOD_MIN_CELLS cells (at least that
 	// many a frame); the shown map stays until the new one is whole.
 	static constexpr uint64_t FLOOD_BUDGET_USEC = 2000;
+	// A refresh with the camera still has 30 s to come: a quarter of that a frame.
+	static constexpr uint64_t FLOOD_REFRESH_BUDGET_USEC = 500;
 	static constexpr int FLOOD_MIN_CELLS = 16;
 	// The map again with the camera still: the high water moves with the tide and the sea state (minutes), so every
 	// 30 s (each cell may read the ground four times for the beach's slope).
@@ -704,18 +706,21 @@ private:
 	void _update_fade(const Vector2 &p_center);
 	void _update_tiles(const Vector3 &p_center);
 	void _bake_ground(TerrainDataMap3D *p_map);
-	// The ground tint's map is baked a few rows a frame after a change (a 1024 map is a million
+	// The ground tint's map is baked a few texels a frame after a change (a 1024 map is a million
 	// suitability samples), the old one shown until the new one is done; the first bake is whole.
 	struct GroundJob {
 		bool active = false;
 		int res = 0;
 		int row = 0;
+		int col = 0; // the next texel of that row
 		Vector4 rect;
 		Vector<uint8_t> data;
 		Vector<uint8_t> ldata;
 		bool any_litter = false;
 	} ground_job;
+	// Checked every GROUND_BAKE_MIN_TEXELS texels: a whole row of 1024 can cost several milliseconds.
 	static constexpr uint64_t GROUND_BAKE_BUDGET_USEC = 1500;
+	static constexpr int GROUND_BAKE_MIN_TEXELS = 32;
 	void _ground_bake_rows(TerrainDataMap3D *p_map, uint64_t p_budget_usec);
 	void _ground_bake_publish(const Vector4 &p_rect, const Ref<Image> &p_img, const Ref<Image> &p_litter);
 	void _trample_recenter(const Vector3 &p_center);
