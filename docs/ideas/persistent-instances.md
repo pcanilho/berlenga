@@ -409,6 +409,23 @@ GPU day's split says which kind dominates (lesson 33).
   Before the fix, the still at frame 300 differed from slots off in 1 pixel. With it, the still is 0 px at frame 300
   (past the caches' 120-frame lifetimes).
 
+### C3 as built (23 Dec): merged and captured surfaces
+
+- A slot also holds a MultiMesh's merged surfaces, static or captured: the TLAS entry, its row, and what the bake needs
+  to run again (`MergedInfo`). Transparent ones, record splits, mesh parts, particles, camera-facing billboards and
+  surfaces with records diced on their own stay per frame.
+- The bake still runs every frame, through the same code as the gather's (`_resolve_merged_jobs()`,
+  `_build_merged_mm_blas()`), with this frame's capture, level and micromap. `patch_merged()` then writes the entry
+  only if the BLAS changed, and the row only where the bake's words changed (a capture frame's previous positions, a
+  new level's indices).
+- Captures are still planned for a kept instance (`CLEAN_KEPT_PLANNED`), so it keeps its plan range. Once they are
+  recorded, `slot_captures_hold()` checks that each captured surface has a capture and no other surface got one. If
+  not, the instance is gathered again in the same frame.
+- An edited material: MultiMesh rows had no material slot, so a kept MultiMesh went on with the old parameters after an
+  edit (since stage A, for expanded ones). The rows name their material now, and `can_keep()` refuses them that frame.
+- `docs/bench/persistent_mm` covers these in about a minute: merged, expanded and captured MultiMeshes with edited
+  materials, one hidden and shown again, and a moved camera. 0 px against slots off, 0 mismatches.
+
 ### Captured merges are copies (22 Dec)
 
 The `RT_TLAS_MERGE` line splits `_build_merged_mm_blas()`. On the grass bench (wind, settled, lavapipe), there are
