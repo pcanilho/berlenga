@@ -57,6 +57,9 @@ void initialize_water_module(ModuleInitializationLevel p_level) {
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_gpu_splash"), false); // with breakers_gpu; on once judged
 	// Metres between the lips' cross-sections along a crest (finer: smoother lips, more rings to build).
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/water/breakers_crest_spacing", PROPERTY_HINT_RANGE, "0.05,0.5,0.01"), 0.2);
+	// Water that no view sees, nobody reads and nothing stirs takes one full step in eight; a view that does see it
+	// gets the waves of its own frame. Forward+, per-frame stepping. Off: every frame.
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/rest_when_unseen"), true);
 	// PhysXLiveWater3D solves its pipes on the GPU (live_water.glsl) and reads the water back a tick behind; off =
 	// on the CPU. The same water either way. Streaming areas stay on the CPU.
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/live_water_gpu"), true);

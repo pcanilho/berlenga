@@ -74,6 +74,7 @@ protected:
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
 	RendererRD::SmokeShadow *smoke_shadow = nullptr; // docs/ideas/smoke-shadows-six-way.md
+	RID render_scenario; // set_render_scenario()
 	const SmokeShadowCaster *smoke_shadow_casters = nullptr; // set_smoke_shadow_casters(), for the next render_scene()
 	uint32_t smoke_shadow_caster_count = 0;
 	RendererRD::Resolve *resolve_effects = nullptr;
@@ -268,6 +269,7 @@ public:
 
 	virtual void base_uniforms_changed() = 0;
 
+	virtual void set_render_scenario(RID p_scenario) override { render_scenario = p_scenario; }
 	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) override {
 		smoke_shadow_casters = p_casters;
 		smoke_shadow_caster_count = p_count;

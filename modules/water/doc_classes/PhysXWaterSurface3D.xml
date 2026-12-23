@@ -47,6 +47,12 @@
 				Removes a previously-submitted sphere proxy (see [method submit_sphere]) by its owner id. Call this when a floating body leaves the water or is freed; a proxy left in place otherwise keeps disturbing the ripple layer at its last submitted position.
 			</description>
 		</method>
+		<method name="get_awake_reason" qualifiers="const">
+			<return type="String" />
+			<description>
+				What keeps the water from resting (see [member ProjectSettings.physics/physx_3d/water/rest_when_unseen]), or an empty string while it rests: [code]"off"[/code] (the setting is off, or the renderer or [member step_mode] can't), [code]"starting"[/code], [code]"textures shared"[/code] ([method get_caustics_texture] or [method get_live_flow_texture] was called), [code]"seen"[/code], [code]"read"[/code] ([method sample_height] and the like, a floating body), [code]"stirred"[/code] or [code]"breaking"[/code] (waves breaking near the camera).
+			</description>
+		</method>
 		<method name="get_breaker_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
@@ -80,7 +86,7 @@
 		<method name="get_caustics_texture" qualifiers="const">
 			<return type="Texture2D" />
 			<description>
-				The zero-copy caustics light-pattern texture. Project a receiving surface's world position onto [method get_caustics_light_right] and [method get_caustics_light_up], relative to [method get_caustics_origin], and map the result through [method get_caustics_half_extent] to sample the texture. A half-float texture. Red is the sun's irradiance at [member caustics_reference_depth] over what a flat surface lets through (1 even light, 0 none, above 1 at a focus, up to 64), already multiplied by green; green is 1 where the sun ray through that spot crossed the water's surface over water and 0 where it didn't. Use [code]red + (1 - green)[/code] as the factor on the sun's light, so the outside of a pool's wall, which lines up with lit spots inside the pool, stays evenly lit. Past the simulated square, light counts as coming through water only when the surface is rendered out there ([member render_extent]). Null until [member caustics_enabled] is true and the node has built.
+				The zero-copy caustics light-pattern texture. Project a receiving surface's world position onto [method get_caustics_light_right] and [method get_caustics_light_up], relative to [method get_caustics_origin], and map the result through [method get_caustics_half_extent] to sample the texture. A half-float texture. Red is the sun's irradiance at [member caustics_reference_depth] over what a flat surface lets through (1 even light, 0 none, above 1 at a focus, up to 64), already multiplied by green; green is 1 where the sun ray through that spot crossed the water's surface over water and 0 where it didn't. Use [code]red + (1 - green)[/code] as the factor on the sun's light, so the outside of a pool's wall, which lines up with lit spots inside the pool, stays evenly lit. Past the simulated square, light counts as coming through water only when the surface is rendered out there ([member render_extent]). Null until [member caustics_enabled] is true and the node has built. In the Forward+ renderer the map is drawn only in views that see water it lights; once this method has been called it is drawn every step, whoever reads it.
 			</description>
 		</method>
 		<method name="get_caustics_tile_size" qualifiers="const">
@@ -245,6 +251,12 @@
 			<return type="bool" />
 			<description>
 				True once the contact map has been measured and the water shows its contact foam, including the second measure shortly after the start (for bodies built late) and with no measure in progress.
+			</description>
+		</method>
+		<method name="is_resting" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] while the water rests: no view has seen it lately, nothing outside has read it and nothing has stirred it, so it takes one full step in eight (see [member ProjectSettings.physics/physx_3d/water/rest_when_unseen]). See also [method get_awake_reason].
 			</description>
 		</method>
 		<method name="is_ripple_resting" qualifiers="const">
@@ -441,7 +453,7 @@
 			With [member level_from_flows]: water reaching the lake besides the rivers flowing in (rain and springs of its catchment), m³/s.
 		</member>
 		<member name="caustics_enabled" type="bool" setter="set_caustics_enabled" getter="get_caustics_enabled" default="true">
-			Enables the light-space caustics draw pass and its render target. When disabled, the extra GPU buffers and draw are skipped. Clear water ([code]clear_water[/code] in the material) lights the bed it shows with it in the rasterizer: the sun's share of the bed's light is scaled by the map's ratio (the path tracer finds its own caustics). See [method get_caustics_texture]. Off by default: the pass draws every frame, and caustics only show over a floor seen through fairly shallow water (a pool, a beach, a lake shore), so turn it on where you have one.
+			Enables the light-space caustics draw pass and its render target. When disabled, the extra GPU buffers and draw are skipped. Clear water ([code]clear_water[/code] in the material) lights the bed it shows with it in the rasterizer: the sun's share of the bed's light is scaled by the map's ratio (the path tracer finds its own caustics). See [method get_caustics_texture]. Caustics only show over a floor seen through fairly shallow water (a pool, a beach, a lake shore). In the Forward+ renderer the pass draws only in views that see such water; in the Mobile renderer it draws every step.
 		</member>
 		<member name="caustics_reference_depth" type="float" setter="set_caustics_reference_depth" getter="get_caustics_reference_depth" default="2.5">
 			Distance along the refracted light below the surface at which the caustics map is drawn: the depth where the pattern is sharpest (as HDRP's virtual plane distance). Beds much deeper than this fade to even light.
