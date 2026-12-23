@@ -1790,13 +1790,19 @@ struct RTViewportState {
 	// it out and write their throughput to RB_TEX_RT_SKY_WEIGHT; sky_after_trace_composite() adds sky x weight.
 	bool sky_after_trace = false;
 	Color default_bg_color; // The viewport clear color (ENV_BG_CLEAR_COLOR), from update_scene_ubo().
-	// The transparent pass's traced light cache (#72): two image pairs, written in turn.
-	RID light_cache[4];
+	// The transparent pass's traced light cache (#72): two image pairs, written in turn, and this frame's sky and bounce
+	// rays, one a block of light_cache_block^3 cells (rendering/pathtracing/transparent_lighting/bounce_block).
+	RID light_cache[5];
 	Vector3i light_cache_size;
+	int light_cache_block = 1;
 	uint32_t light_cache_write = 0;
 	bool light_cache_history = false;
 	bool light_cache_active = false;
-	bool light_cache_wanted = false; // This frame draws transparents that read it, and its passes' pipeline is built.
+	bool light_cache_wanted = false; // Transparents that read it are drawn, or were lately, and its passes' pipeline is built.
+	// Frames since a transparent was drawn. The grid is kept up for LIGHT_CACHE_KEPT_FRAMES, so a puff of smoke or a pane
+	// that leaves the view for a moment comes back to settled cells.
+	static constexpr uint32_t LIGHT_CACHE_KEPT_FRAMES = 30;
+	uint32_t light_cache_idle_frames = LIGHT_CACHE_KEPT_FRAMES;
 	float light_cache_near = 0.5;
 	float light_cache_far = 150.0;
 };
@@ -3279,9 +3285,6 @@ public:
 	// flight. 256 Ki paths (1080p in 8 pools) is several times what a 4090 keeps resident at the raygen's registers, and
 	// keeps the queue inside the frame's pt_state budget: 60 MB with Form A, 144 MB with Form B.
 	static constexpr uint32_t RT_PATH_POOL_PATHS = 1u << 18;
-	// The transparents' light grid (rendering/pathtracing/transparent_lighting): on, and the transparents are rasterised
-	// (with traced transparency nothing reads it).
-	static bool light_grid_wanted();
 	// RT_PATH_POOL_PATHS, or the environment's BERLENGA_PT_PATH_POOL (paths, at least a row; for tests and memory A/Bs).
 	static uint32_t path_pool_paths();
 	// The sort of one band's recorded hits (raytracing_path_sort.glsl), then its shade kernels (p_band: the launch
