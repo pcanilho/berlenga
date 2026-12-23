@@ -807,6 +807,7 @@ protected:
 		uint32_t surface_index = 0;
 		uint32_t color_pass_inclusion_mask = 0;
 		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
+		bool in_opaque_list = false; // The last colour fill put it in the opaque list, so in the depth prepass too.
 
 		void *surface = nullptr;
 		RID material_uniform_set;
@@ -886,6 +887,10 @@ protected:
 		uint32_t assembly = 0;
 		bool assembly_single_owner = false; // set_assembly_single_owner()
 		RID assembly_owner_mesh; // set_assembly_owner_mesh()
+		// A mesh's part (mesh_set_parts()), under its records or beside a single instance: many copies of a small mesh. It
+		// draws by its discrete levels, never by a cluster hierarchy: that one's error bounds hold per copy, and a leaf
+		// shoot a few pixels wide may lose all its area inside them (a spruce past about 250 m lost every needle).
+		_FORCE_INLINE_ bool is_mesh_part() const { return (assembly & ASSEMBLY_PART_COUNT_MASK) != 0 || assembly_single_owner; }
 		bool ray_only = false; // set_ray_only(): the path tracer's only, never in a raster list
 		uint32_t assembly_group = 0; // set_assembly_group()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
@@ -981,6 +986,8 @@ protected:
 	// which draw the camera's dice meshes. Set by RenderForwardClusteredPT::_prepare_raster_dicing().
 	float raster_dice_spacing_per_metre = 0.0f;
 	float raster_dice_spacing = 0.0f;
+	float raster_dice_fade[4] = {}; // RenderSceneDataRD::dice_fade, likewise.
+	float raster_dice_off_view[5] = {}; // RenderSceneDataRD::dice_off_view, likewise.
 	uint32_t geometry_instance_rt_index_count = 0;
 	uint64_t geometry_instance_rt_surfaces_version = 0;
 	PagedAllocator<GeometryInstanceLightmapSH> geometry_instance_lightmap_sh;
@@ -1597,6 +1604,7 @@ protected:
 	// p_paged: the surface draws from its geometry pages (_pages_wanted()): one band, and no occlusion of whole records
 	// (the list must be final when the page traversal reads it; the task stage tests each cluster against the pyramid).
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged = false);
+	bool _mm_clusters_allowed(const GeometryInstanceSurfaceDataCache *p_surface) const;
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);

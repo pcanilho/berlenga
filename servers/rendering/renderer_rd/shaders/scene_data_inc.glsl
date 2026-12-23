@@ -116,6 +116,34 @@ struct SceneData {
 	// camera, plus a flat term for orthogonal views; 0 when nothing is diced.
 	float dice_spacing_per_metre;
 	float dice_spacing;
-	float dice_pad0;
-	float dice_pad1;
+	// Displacement fade (displacement_fade()): scale and bias on the relief's height in pixels, and the metres a pixel
+	// spans, per metre of distance and flat (orthogonal views). Scale 0: no fade.
+	float dice_fade_scale;
+	float dice_fade_bias;
+	float dice_pixel_per_metre;
+	float dice_pixel;
+	// The dicing outside the view (dice_off_view()): how much coarser at most (1 or less: no change), and the tangents
+	// between the view axis and its left, top, right and bottom sides.
+	float dice_off_view_scale;
+	float dice_pad;
+	vec4 dice_view_sides;
 };
+
+// How much of a displacement of at most p_bound metres is kept at p_distance from the camera: all while the bound spans
+// rendering/pathtracing/displacement_fade_start_pixels or more on screen, none from displacement_fade_end_pixels down.
+float displacement_fade(float p_bound, float p_distance, vec2 p_pixel, vec2 p_fade) {
+	float pixel = p_pixel.x * p_distance + p_pixel.y;
+	return p_fade.x > 0.0 && pixel > 0.0 ? clamp(p_bound / pixel * p_fade.x + p_fade.y, 0.0, 1.0) : 1.0;
+}
+
+// How much coarser than the dice rate the ground at p_point (view space) is split for lying outside the view, for
+// DISPLACEMENT_SPACING: edge_off_view() in raytracing_dice.glsl for an edge of no length. At least the edges' own
+// factor around the point, so the relief is never filtered finer than it is sampled.
+float dice_off_view(vec3 p_point, vec4 p_sides, float p_scale) {
+	if (p_scale <= 1.0) {
+		return 1.0;
+	}
+	vec4 past = (vec4(-p_point.x, p_point.y, p_point.x, -p_point.y) + p_sides * p_point.z) * inversesqrt(1.0 + p_sides * p_sides);
+	float most = max(max(max(past.x, past.y), max(past.z, past.w)), p_point.z);
+	return mix(1.0, p_scale, smoothstep(0.1, 0.4, most / max(length(p_point), 1e-4)));
+}
