@@ -2099,9 +2099,12 @@ const TreeGenerator::CrownFit *TreeGenerator::_crown_fit() const {
 		{ PRESET_HOLM_OAK, 0.4142f, 0.3115f, -1.3220f, 0.8163f, 0.543f, 0.020f, 0.0f, 0.0f, 0.0f, 1.5791f, 0.2214f, 0.6511f, 0.3480f }, // n 22746.
 		{ PRESET_MARITIME_PINE, -0.3705f, 0.6822f, -1.5877f, 0.8176f, 0.287f, 0.117f, 0.0f, 0.0f, 0.0f, 0.9504f, 0.5861f, -0.1068f, 0.7493f }, // n 11761.
 		{ PRESET_HOLLY, -0.6356f, 0.9835f, -0.1928f, 0.4658f, 0.500f, 0.011f, 0.0f, 0.0f, 0.0f, 2.7081f, 0.0f }, // n 25, 8-19 cm; the tallest 15 m.
-		// No crown measured: holm oak's stands in. Tallest of 19 felled in Spain: 12.9 m on 43 cm (Ruiz-Peinado et al. 2012,
-		// For. Syst. 21: 42, Table 1).
-		{ PRESET_CAROB, 0.4142f, 0.3115f, -1.3220f, 0.8163f, 0.543f, 0.020f, 0.0f, 0.0f, 0.0f, 2.5572f, 0.0f },
+		// 360 carobs in Algarve orchards (Correia et al. 2017, Agrofor. Syst. 91: 295, Tables 2 and 3, the 300 of the pure
+		// orchards): crown 7.3 m wide (2.4-13.5) and 6.4 m tall (2.6-12.9) on a 45.1 cm trunk (9.8-115.8). Power laws
+		// through the means, their slope from the smallest to the largest. Orchard trees stand open, so the mean crown is the
+		// open-grown one, and the mean stem stands in for the stockiest. In a stand no taller than 12.9 m, also the tallest of
+		// 19 felled in Spain (Ruiz-Peinado et al. 2012, For. Syst. 21: 42, Table 1).
+		{ PRESET_CAROB, -0.6142f, 0.6486f, -1.3693f, 0.6994f, 0.543f, 0.020f, 0.0f, 0.0f, 0.0f, 2.5572f, 0.0f, -0.6142f, 0.6486f },
 	};
 	for (const CrownFit &t : table) {
 		if (t.preset == preset) {
@@ -2120,8 +2123,9 @@ float TreeGenerator::_stand_room() const {
 		case PRESET_CORK_OAK:
 			return 0.90f;
 		case PRESET_HOLM_OAK:
-		case PRESET_CAROB:
 			return 1.13f;
+		case PRESET_CAROB:
+			return 1.14f; // Mean width over mean height, orchards (_crown_fit).
 		case PRESET_MARITIME_PINE:
 			return 0.43f;
 		default:
@@ -2471,10 +2475,10 @@ void TreeGenerator::_grow_year(int p_year) {
 			}
 		}
 	}
-	// The maritime pine's bole leans and winds: its outline stands round the stem at each height, not over the root, where
+	// The maritime pine's bole leans and winds, and a stand-grown carob's: the outline stands round the stem at each height, not over the root, where
 	// the leader left the crown to one side.
 	LocalVector<Vector3> bole;
-	if (outline && preset == PRESET_MARITIME_PINE) {
+	if (outline && (preset == PRESET_MARITIME_PINE || (preset == PRESET_CAROB && forest_shade > 0.0f))) {
 		for (const Node &n : nodes) {
 			if (n.order == 0 && n.stem_level == 0 && !n.removed && !n.dead && n.length > 0.0f) {
 				bole.push_back(n.end());
@@ -2564,7 +2568,9 @@ void TreeGenerator::_grow_year(int p_year) {
 			const bool at_root = buds[bi].node == 0;
 			// The side shoots of a forked stem clothe it wherever it stands; past the outline the stem itself only creeps on
 			// (`past`): it stood out of the crown as a bare pole.
-			const bool forked = outline && on.order == 0 && on.stem_level > 0;
+			// So do the buds that open the fork: they stand at the crown's very top, where the outline has no width, and on a
+			// leaning trunk they waited for ever, the tree a stump.
+			const bool forked = outline && (buds[bi].fork || (on.order == 0 && on.stem_level > 0));
 			if (forked && buds[bi].terminal) {
 				past = Vector2(on.end().x - root.x, on.end().z - root.z).length() > _crown_reach(MAX(top - on.end().y, 0.0f), top - root.y, p_year);
 			}
@@ -2609,6 +2615,7 @@ void TreeGenerator::_grow_year(int p_year) {
 		// shoots stay short inside the crown instead of reaching out at full length.
 		const Node &from = nodes[bud.node];
 		const bool from_root = bud.node == 0;
+		const int from_level = from.stem_level; // `from` moves when the shoot's first internode is added.
 		const int order = (bud.terminal || bud.sprout || bud.fork || from_root) ? from.order : from.order + 1;
 		// Lateral extension (Wilson 2000; Kantola and Makela 2004): in excurrent conifers the
 		// branches lengthen far more slowly than the leader, which sets the narrow cone. Scaling the
@@ -2771,7 +2778,7 @@ void TreeGenerator::_grow_year(int p_year) {
 			}
 			const int idx = _add_node(parent, pos, dir, len, order, p_year, main);
 			if (k == 0 && bud.fork) {
-				nodes[idx].stem_level = from.stem_level + 1;
+				nodes[idx].stem_level = from_level + 1;
 				nodes[idx].stem_born = p_year;
 			}
 			nodes[idx].pole = pole;

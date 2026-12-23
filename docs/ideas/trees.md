@@ -4939,22 +4939,40 @@ with stem diameter, height and crown radius. Its Mediterranean trees are nearly 
 
 **Model.** The six take 8n's light and outline, and:
 - Height growth fades out towards the tallest tree on the stem its years allow: the 95% quantile in a stand, the median in the
-  open, where trees are stockier. Carob: 12.9 m, the tallest of 19 felled in Spain (Ruiz-Peinado, Montero and del Rio 2012,
-  Forest Systems 21:42).
+  open, where trees are stockier.
 - Stands stay open: spacing by height is the median crown width over the median height at 40 cm (0.43 to 1.13), not 8n's quarter.
 - A forked stem's side shoots open wherever it stands, and past the outline the stem only creeps on (it stood out bare).
-- Maritime pine's outline follows its winding bole.
+- Maritime pine's outline follows its winding bole, and the stand-grown carob's.
+- The buds that open a fork take the whole crown's width: at the very top the outline has none, and on a leaning trunk they
+  waited for ever (one open carob in 24 stayed a 2 m stump).
+
+**Carob.** Tallo has none. Correia et al. 2017 (Agroforestry Systems 91:295, Tables 2 and 3) measured 360 in Algarve orchards; the
+300 of the pure orchards, at 45 to the hectare:
+
+| | Smallest | Mean | Largest |
+|---|---|---|---|
+| Trunk diameter | 9.8 cm | 45.1 cm | 115.8 cm |
+| Crown width | 2.4 m | 7.3 m | 13.5 m |
+| Height | 2.6 m | 6.4 m | 12.9 m |
+
+Power laws through the means, their slope from the smallest to the largest (taking these to be the same trees; the line between the
+ends passes the mean stem at 7.0 m wide and 7.0 m tall): crown radius = e^-1.369 d^0.699, height = e^-0.614 d^0.649. Orchard trees
+stand open, so the mean is the open tree. No spread by diameter is published, so the mean stem also stands in for the stockiest. Stand
+trees reach 12.9 m, also the tallest of 19 felled in Spain (Ruiz-Peinado, Montero and del Rio 2012, Forest Systems 21:42).
+Also checked, no crown sizes: Forests 13:285 (plantations in Spain, height and stem only), Batlle and Tous 1997 (IPGRI), Murcia's forest
+growth models, Forests 15:1423. The USDA Urban Tree Database lists carob in Santa Monica (PSW-GTR-253); its data could not be downloaded, nor the
+species monograph opened (J. Ecol. 2024, doi 10.1111/1365-2745.14325).
 
 | Seeds 1-3 | Before, open | Now, open | Before, stand | Now, stand |
 |---|---|---|---|---|
-| Stone pine, height x width | 15-16 x 15-16 m | 14-15 x 14-15 m | 22 x 12-14 m | 16-17 x 11 m |
-| Cork oak | 15-16 x 19-20 m | 8-9 x 13-14 m | 23 x 6 m | 15-16 x 9 m |
-| Holm oak | 13 x 18-19 m | 8 x 12-14 m | 23 x 6 m | 12 x 8 m |
+| Stone pine, height x width | 15-16 x 15-16 m | 15-16 x 13-14 m | 22 x 12-14 m | 16-17 x 11 m |
+| Cork oak | 15-16 x 19-20 m | 9 x 12-14 m | 23 x 6 m | 15-16 x 9 m |
+| Holm oak | 13 x 18-19 m | 8 x 12-13 m | 23 x 6 m | 12 x 8 m |
 | Maritime pine | 29-30 x 20-23 m | 17 x 10-12 m | 29-30 x 13-14 m | 23 x 7-9 m |
-| Carob | 11-12 x 15-16 m | 7 x 10-12 m | 17 x 5 m | 12 x 8-9 m |
+| Carob | 11-12 x 15-16 m | 6-7 x 7-8 m | 17 x 5 m | 12 x 7 m |
 | Holly | 14 x 15-17 m | 14 x 6-8 m | 16 x 5-6 m | 14 x 3-4 m |
 
-**Stand-ins.** Carob's width is holm oak's (no measured crowns found). Holly rests on 25 trees of 8-19 cm: the
+**Stand-ins.** Holly rests on 25 trees of 8-19 cm: the
 tallest (15 m) bounds its height, its width is extrapolated. The lowest
 leaves' light is Scots pine's for both pines, oak's for cork oak and the old bud light for holm oak and carob; crown bases (0.2-0.38
 of the height for the oaks and carob in the open, 0.55 for the pines) are chosen, not measured. Wild olive (7 trees in Tallo) and yew

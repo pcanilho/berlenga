@@ -330,8 +330,8 @@ func _test_crowns() -> void:
 				var want: float = [0.78, 0.70, 0.80][p]
 				_check(absf(f.median - want) < 0.2, "%s seed %d stand-grown half its leaves above %.2f of the height (measured most at %.2f)" % [NAMES[p], s, f.median, want])
 
-	# Tallest and widest measured on the stem their years allow (trees.md 8o; carob's width is holm oak's).
-	var most := {37: Vector2(23.6, 15.4), 38: Vector2(16.2, 17.5), 39: Vector2(12.5, 17.5), 41: Vector2(26.7, 10.7), 42: Vector2(12.9, 15.1), 17: Vector2(15.0, 10.0)} # Width from the root: a leaning bole adds to it.
+	# Tallest and widest measured on the stem their years allow (trees.md 8o; carob the mean open crown).
+	var most := {37: Vector2(23.6, 15.4), 38: Vector2(16.2, 17.5), 39: Vector2(12.5, 17.5), 41: Vector2(26.7, 10.7), 42: Vector2(12.9, 8.3), 17: Vector2(15.0, 10.0)} # Width from the root: a leaning bole adds to it.
 	for p in most:
 		if not pick.is_empty() and not p in pick:
 			continue
