@@ -4906,9 +4906,9 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
-	_follow_vrs_mode()
 		if String(sv[0]).ends_with("sky/specialized_compute"):
 			_sky_switched = true # it compiles on first use
+	_follow_vrs_mode()
 	_shot_hide(String(p_shot.get("hide", "")))
 	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	if realtime > 0.0:
