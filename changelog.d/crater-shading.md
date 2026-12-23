@@ -1,4 +1,4 @@
 ### Fixed
 - Path tracing: hollow ground and other hollow meshes no longer show whole black triangles where the light grazes them.
 - `Landscape3D`: a crater's lip shades as a rounded crest instead of a zigzag along the grid.
-- `TerrainMaterial3D`: soil turned by a height edit covers the crater's bowl and walls (no grass patches left on them), and its scorch is soot without a wood fire's white ash.
+- `TerrainMaterial3D`: soil turned by a height edit covers the crater's bowl and walls (no grass patches left on them), and its scorch is soot without a wood fire's white ash. Grazing terracettes and rain gullies stay off it.

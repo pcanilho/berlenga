@@ -6781,6 +6781,8 @@ Vector2 Landscape3D::_relief_at_local(const Vector3 &p, bool p_steps, Vector3 *r
 		if (gen) {
 			tc_share *= WorldContracts::terracette_soil_share(gen->get_material_geology_at(Vector3(p.x, h, p.z)));
 		}
+		// None on soil an edit turned over, as the material's (tm_unturned).
+		tc_share *= 1.0 - Math::smoothstep(real_t(0.0), real_t(0.5), _marks_at_local(fx, fz).x);
 	}
 	const real_t tc = p_steps ? real_t(WorldContracts::terracette_step(Vector3(p.x, h, p.z), Vector2(-n.x, -n.z) / n.y, 0.5f, float(tc_share)).x) : real_t(0.0);
 	const Vector2 w = _relief_weights_at(fx, fz);

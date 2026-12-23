@@ -1257,6 +1257,18 @@ vec3 tm_cured_cover(vec3 p, float fp, vec3 soil) {
 	// read too), gated to open soil by the generator's geology.
 	c += WorldContracts::terracette_shader_code();
 	c += R"(
+// The share of the ground at p that a height edit did not turn over (the stand map's a): what years of grazing and rain cut
+// into a slope is gone from a fresh crater or spoil heap.
+float tm_unturned(vec3 p) {
+	if (terrain_stand_rect.z <= 0.0) {
+		return 1.0;
+	}
+	vec2 uv = (p.xz - terrain_stand_rect.xy) / terrain_stand_rect.zw;
+	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+		return 1.0;
+	}
+	return 1.0 - smoothstep(0.0, 0.5, textureLod(terrain_stand_map, uv, 0.0).a);
+}
 // At p (world, the undisplaced ground's height in y) on ground of gradient grad: x the steps' height over the ground
 // (m), y the change of the slope's steepness, box-filtered over width metres along the fall line. Its share is
 // terrain_bank_relief.y (Landscape3D.terracette_relief).
@@ -1273,6 +1285,9 @@ vec2 tm_terracette(vec3 p, vec2 grad, float width) {
 	if (share > 0.0 && tm_geology && terrain_geology_rect.z > 0.0) {
 		share *= wc_terracette_soil(terrain_geology(p));
 	}
+	if (share > 0.0) {
+		share *= tm_unturned(p);
+	}
 	float eta = tm_terracette_eta(grad, width);
 	return eta > 0.0 ? wc_terracette_step(p, grad, width, share * eta) : vec2(0.0);
 }
@@ -1286,6 +1301,7 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 	if (tm_geology && terrain_geology_rect.z > 0.0) {
 		share *= wc_terracette_soil(terrain_geology(p));
 	}
+	share *= tm_unturned(p);
 	float sl = length(grad) * wc_terracette_step(p, grad, 0.25 / max(length(grad), 0.05), share).y;
 	return sl * sl * (1.0 - eta * eta);
 }
@@ -3530,7 +3546,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// The detail's gullies run by the surface's own slope, not by the layers' fine bump (procedural clods or a scan's
 	// normal map): fed those, the gullies' direction turned every few centimetres and drew blobs with hard rims, a
 	// melted-wax look over any bare ground. Its tilt then goes on top of the bumped normal.
-	sn = normalize(sn + terrain_detail_normal(wp, tm_macro_n, tm_detail_octaves, footprint) - tm_macro_n);
+	// None on soil a height edit turned over: no rain has cut it yet.
+	sn = normalize(sn + (terrain_detail_normal(wp, tm_macro_n, tm_detail_octaves, footprint) - tm_macro_n) * tm_unturned(wp));
 )";
 	}
 	if (rock_detail_enabled) {
