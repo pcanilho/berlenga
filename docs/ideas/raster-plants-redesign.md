@@ -87,6 +87,10 @@ Each step ships alone, on by default, with the same picture, and is kept only if
    - Work, built: the CPU knows per draw whether a MultiMesh changed since last frame, so an unchanged one draws with a
      pipeline that has no test and no second call (`rendering/gpu_driven/motion_specialization`): twigs 4,226 to 2,739
      instructions, grown leaves 3,862 to 2,530, memory reads per vertex 53 to 29 and 55 to 30.
+   - Work, built: what presses a plant (trample map, ruts, snow) sits under one branch, and the trample map is read only
+     in the area that holds any press (`grass_trample_live`, exact: outside it every read is zero). The path of a vertex
+     nothing presses, motion prepass: twigs 2,739 to 2,145 instructions, grown leaves 2,530 to 1,948, four memory reads
+     fewer. The whole shader grows by about 5 percent.
    - Outputs: clip distances only in the shadow cascades' version (built: the others also lose a second copy of the
      vertex function, half the leaf depth shader's SPIR-V); tangent and binormal packed; per-plant values read by
      instance in the fragment stage, not interpolated.

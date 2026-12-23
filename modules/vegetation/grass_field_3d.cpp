@@ -9237,6 +9237,7 @@ void GrassField3D::_trample_upload() {
 	if (!trample_enabled || (int)trample.size() != res * res) {
 		material->set_shader_parameter("trample_rect", Vector4());
 		rs->global_shader_parameter_set("grass_trample_rect", Vector4());
+		rs->global_shader_parameter_set("grass_trample_live", Vector4());
 		return;
 	}
 	Vector<uint8_t> data;
@@ -9274,6 +9275,7 @@ void GrassField3D::_trample_upload() {
 	// The same field for every other plant (PlantGenerator's shader): one trample for the ground cover.
 	rs->global_shader_parameter_set("grass_trample_map", trample_texture->get_rid());
 	rs->global_shader_parameter_set("grass_trample_rect", trect);
+	rs->global_shader_parameter_set("grass_trample_live", VegetationMotionBound::bend_map_live_rect(trample, trample_origin, res, texel));
 }
 
 void GrassField3D::set_trample_enabled(bool p_enabled) {
