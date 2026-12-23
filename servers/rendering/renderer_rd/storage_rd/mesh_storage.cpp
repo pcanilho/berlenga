@@ -3637,6 +3637,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		multimesh->state_buffer = RID();
 		multimesh->state_per = 0;
 		multimesh->state_frame = UINT64_MAX;
+		multimesh->state_written_frame = UINT64_MAX;
 		multimesh->state_compute_set = RID(); // Cleared by dependency.
 	}
 
@@ -3719,6 +3720,7 @@ void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, 
 	}
 	multimesh->state_per = p_per;
 	multimesh->state_frame = UINT64_MAX;
+	multimesh->state_written_frame = UINT64_MAX;
 	multimesh->state_compute_set = RID(); // Cleared by dependency.
 	if (multimesh->cull_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->cull_compute_set)) {
 		RD::get_singleton()->free_rid(multimesh->cull_compute_set); // It binds the state buffer (or the dummy).
@@ -3760,9 +3762,15 @@ bool MeshStorage::multimesh_claim_instance_state(RID p_multimesh, uint64_t p_fra
 	return true;
 }
 
+void MeshStorage::multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	multimesh->state_written_frame = p_frame;
+}
+
 bool MeshStorage::multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const {
 	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
-	return multimesh != nullptr && multimesh->state_frame == p_frame;
+	return multimesh != nullptr && multimesh->state_written_frame == p_frame;
 }
 
 bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout) {
