@@ -347,6 +347,10 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 // grid through a shadow ray, the sky and one bounce off the traced scene. As the froxel
 // radiance cache RTX Remix lights its particles with (Wronski 2014, Hillaire 2015 for the
 // grid; Talbot et al. 2005 for the resampled light choice).
+// It runs after the trace in a dispatch and a variant of its own (RT_LIGHT_GRID_VARIANT): a cell takes up to three rays
+// from points in the air, and one per pixel at the end of the paths, whose threads reordering has scattered, cost more
+// than the paths (docs/ideas/pt-light-grid-pass.md). Cells behind everything the camera sees are left out: nothing drawn
+// there passes the depth test.
 //
 // The grid is the internal size / 8 across (a coarser tile past 240 cells) and PLIGHT_SLICES slices deep, log-spaced from
 // the near to the far distance; every pixel's thread refreshes one cell: the 8x8 block's
@@ -356,6 +360,9 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 #define PLIGHT_SLICES 64u
 #define PLIGHT_CANDIDATES 8u
 layout(set = 0, binding = 43, rgba16f) uniform image3D plight_images[4];
+// The images' fourth channels: the irradiance's holds how many updates its mean is made of (0: none, the cell was left
+// out), the direction's, in slice 0, the last slice a transparent in front of the tile can read (plight_reach()).
+#define PLIGHT_MEAN_UPDATES 10.0
 
 float plight_luma(vec3 c) {
 	return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -402,6 +409,33 @@ vec3 plight_view_point(vec2 p_uv, float p_z, bool p_ortho) {
 	return v * (p_z / max(-v.z, 1e-6));
 }
 
+// The deepest slice that something drawn over tile p_tile can read: the slice of the farthest surface in the pixels
+// that sample the tile, one more for the filter between slices, and one of margin so that a cell has a mean before it
+// comes into view. The tile's pixels: the grid is stretched over the frame, so a cell covers size / grid of them.
+float plight_reach(uvec2 p_tile, uvec2 p_grid) {
+	if (rt_launch_band.sample_begin != 0u) {
+		return float(PLIGHT_SLICES); // something is drawn without the depth test (render_forward_clustered_pt.cpp)
+	}
+	uvec2 size = RT_LAUNCH_SIZE.xy;
+	uvec2 from = (p_tile * size) / p_grid;
+	uvec2 to = min(((p_tile + 1u) * size + p_grid - 1u) / p_grid, size);
+	float z_near = get_rt_param(RT_PARAM_PLIGHT_NEAR);
+	float log_ratio = log(get_rt_param(RT_PARAM_PLIGHT_FAR) / z_near);
+	float z = z_near;
+	[[dont_unroll]] for (uint y = from.y; y < to.y; y++) {
+		[[dont_unroll]] for (uint x = from.x; x < to.x; x++) {
+			float depth = imageLoad(rt_depth_image, ivec2(x, y)).r;
+			if (!(depth > 0.0)) {
+				return float(PLIGHT_SLICES); // the sky: every slice
+			}
+			vec2 ndc = (vec2(x, y) + 0.5) / vec2(size) * 2.0 - 1.0;
+			vec4 v = scene_data_block.data.inv_projection_matrix * vec4(ndc, depth, 1.0);
+			z = max(z, -v.z / v.w);
+		}
+	}
+	return floor(log(z / z_near) / log_ratio * float(PLIGHT_SLICES)) + 2.0;
+}
+
 void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 	uint state = uint(get_rt_param(RT_PARAM_PLIGHT_STATE));
 	uint write = state & 1u;
@@ -415,6 +449,24 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 	}
 	uvec3 cell = uvec3(p_pixel / tile, in_tile.x + 8u * in_tile.y);
 	if (any(greaterThanEqual(cell.xy, grid_xy))) {
+		return;
+	}
+	// The tile's own reach, kept in slice 0, and the deepest of it and its neighbours', which the filter between tiles reads.
+	float own_reach = cell.z == 0u ? imageLoad(plight_images[write * 2u + 1u], ivec3(cell)).a : 0.0;
+	if (rt_launch_band.pass == RT_PASS_GRID_REACH) {
+		if (cell.z == 0u) {
+			imageStore(plight_images[write * 2u + 1u], ivec3(cell), vec4(0.0, 0.0, 0.0, plight_reach(cell.xy, grid_xy)));
+		}
+		return;
+	}
+	float reach = 0.0;
+	[[dont_unroll]] for (int i = 0; i < 9; i++) {
+		ivec2 t = clamp(ivec2(cell.xy) + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(grid_xy) - 1);
+		reach = max(reach, imageLoad(plight_images[write * 2u + 1u], ivec3(t, 0)).a);
+	}
+	if (float(cell.z) > reach) {
+		imageStore(plight_images[write * 2u], ivec3(cell), vec4(0.0));
+		imageStore(plight_images[write * 2u + 1u], ivec3(cell), vec4(0.0));
 		return;
 	}
 	float z_near = get_rt_param(RT_PARAM_PLIGHT_NEAR);
@@ -515,7 +567,15 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 		ps.rng_state = init_rng(p_pixel, p_frame, 1237u);
 		ps.hit_t = -1.0;
 		path_pack(payload, ps);
+#ifdef USE_SER
+		// The directions are random, so neighbours hit unrelated materials: shade them sorted.
+		hitObjectEXT hit_object;
+		hitObjectTraceRayEXT(hit_object, tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
+		reorderThreadEXT(hit_object);
+		hitObjectExecuteShaderEXT(hit_object, 0);
+#else
 		traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
+#endif
 		ps = path_unpack(payload);
 		// a uniform sphere sample of radiance, as irradiance: L * 4 pi
 		vec3 e = clamp(ps.radiance, vec3(0.0), vec3(1000.0)) * (4.0 * PI);
@@ -523,7 +583,7 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 		dir_sum += plight_luma(e) * dir;
 	}
 
-	// blend into last frame's cell where this point was (an exponential moving average)
+	// blend into last frame's cell where this point was: the mean of the first updates, then an exponential moving average
 	vec4 prev_a = vec4(0.0);
 	vec4 prev_b = vec4(0.0);
 	float alpha = 1.0;
@@ -540,12 +600,12 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 				uint read = 1u - write;
 				prev_a = imageLoad(plight_images[read * 2u], pc);
 				prev_b = imageLoad(plight_images[read * 2u + 1u], pc);
-				alpha = 0.1;
+				alpha = 1.0 / min(prev_a.a + 1.0, PLIGHT_MEAN_UPDATES);
 			}
 		}
 	}
-	vec4 a = mix(prev_a, vec4(e_sum, 1.0), alpha);
-	vec4 b = mix(prev_b, vec4(dir_sum, 1.0), alpha);
+	vec4 a = vec4(mix(prev_a.rgb, e_sum, alpha), 1.0 / alpha);
+	vec4 b = vec4(mix(prev_b.rgb, dir_sum, alpha), own_reach);
 	imageStore(plight_images[write * 2u], ivec3(cell), a);
 	imageStore(plight_images[write * 2u + 1u], ivec3(cell), b);
 }
@@ -1778,6 +1838,11 @@ void main() {
 		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		return;
 	}
+	// The transparents' light grid after the trace, in its own variant (render_forward_clustered_pt.cpp).
+	if (RT_LIGHT_GRID_VARIANT) {
+		plight_update(RT_LAUNCH_ID.xy, rt_inv_view(), uint(get_rt_param(RT_PARAM_FRAME_INDEX)));
+		return;
+	}
 	// The reuse passes after the trace (render_forward_clustered_pt.cpp), in their own variant (RT_FLAG_IR_PASSES).
 	if (!RT_IN_TRACE) {
 		if (rt_ir_enabled()) {
@@ -2922,9 +2987,6 @@ void main() {
 		imageStore(rt_sky_weight_image, ivec2(pixel), vec4(final_sky_weight, any(greaterThan(final_sky_weight, vec3(0.0))) ? 0.0 : 1.0));
 	}
 
-	if (last_run && get_rt_param(RT_PARAM_PLIGHT_ENABLED) > 0.5) {
-		plight_update(pixel, rt_inv_view(), frame_index);
-	}
 #ifdef RT_TIMING_ENABLED
 	store_path_timing(ivec2(pixel), start_clock);
 #endif
