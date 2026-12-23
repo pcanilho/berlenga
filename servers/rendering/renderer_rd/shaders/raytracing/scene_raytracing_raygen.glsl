@@ -2098,7 +2098,7 @@ void main() {
 			// The camera cut-out round the player (rt_cutout_tmin()): a camera ray passes the surfaces that open in
 			// the cut short of where it ends, as raster discards them, and stops at the first that keeps out of it (a
 			// character: BaseMaterial3D camera_cutout off). The closest hit reports such a surface unshaded
-			// (payload hit_t below CUTOUT_REPORTED) and the ray goes on past it, a few layers at most.
+			// (payload hit_t below -CUTOUT_REPORTED) and the ray goes on past it, CUTOUT_MAX_LAYERS at most.
 			float t_min = 0.001;
 			float t_cut = (camera_segment) ? rt_cutout_tmin(ray_origin, ray_dir, ps.rng_state) : 0.001;
 			bool cut_probe = t_cut > 0.0011;
@@ -2177,9 +2177,9 @@ void main() {
 					if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 						break;
 					}
-					// Past the surface that opened; after a few, past the whole cut as before.
-					t_min = (-payload.hit_t - CUTOUT_REPORTED) + 0.002;
-					if (cut_layer >= 3u) {
+					// Past the surface that opened; after CUTOUT_MAX_LAYERS, past the whole cut.
+					t_min = -payload.hit_t / CUTOUT_REPORT_SCALE + 0.002;
+					if (cut_layer + 1u >= CUTOUT_MAX_LAYERS) {
 						t_min = max(t_min, t_cut);
 						cut_probe = false;
 					}
@@ -4752,7 +4752,7 @@ void main() {
 	// its distance unshaded so the ray goes on past it, as raster discards it.
 	if (payload.hit_t <= -CUTOUT_PROBE_BASE && payload.hit_t > -CUTOUT_REPORTED && gl_HitTEXT < -payload.hit_t - CUTOUT_PROBE_BASE &&
 			rt_material_camera_cutout(rt_entry_material(RT_HIT_GEOMETRY_IDX))) {
-		payload.hit_t = -(CUTOUT_REPORTED + gl_HitTEXT);
+		payload.hit_t = -CUTOUT_REPORT_SCALE * gl_HitTEXT;
 		return;
 	}
 #ifndef RT_STAGE_SHADE
