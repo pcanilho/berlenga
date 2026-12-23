@@ -432,8 +432,13 @@ GPU day's split says which kind dominates (lesson 33).
   the 320 variants themselves.
 - An edited material: MultiMesh rows had no material slot, so a kept MultiMesh went on with the old parameters after an
   edit (since stage A, for expanded ones). The rows name their material now, and `can_keep()` refuses them that frame.
+- Found after C4 was pushed (0c00d1b7): slots that held cage jobs and no GPU record job never queued them again
+  (`_persistent_queue_jobs()` returned first), so every caged copy left the path tracer after its first frame. Every
+  bench had both kinds, and validation mode writes each slot again, so neither saw it. `docs/bench/persistent_mm
+  --scene=cages` has caged copies alone.
 - `docs/bench/persistent_mm` covers these in about a minute: merged, expanded and captured MultiMeshes with edited
-  materials, one hidden and shown again, and a moved camera. 0 px against slots off, 0 mismatches.
+  materials, one hidden and shown again, and a moved camera. 0 px against slots off, 0 mismatches. The Precheck's smoke
+  stage runs both scenes with the slots on and off and fails on any differing pixel.
 
 ### Captured merges are copies (22 Dec)
 

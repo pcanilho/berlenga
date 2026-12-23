@@ -372,6 +372,39 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/persistent_mm/project.godot ]; then
+	echo "== smoke: persistent MultiMesh slots, on against off (lavapipe)"
+	# 23 Dec: slots that held tet cage jobs alone never queued them again, so every caged copy left the path tracer after
+	# the first frame; and an edited material never reached a kept slot. Each scene's still must match slots off exactly.
+	# A launch each, both scenes at once.
+	BAD_PMM="SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
+	bench_snapshot docs/bench/persistent_mm
+	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
+	p_fail=""
+	for slots in off on; do
+		pids=""
+		for scene in mixed cages; do
+			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
+			timeout 900 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
+				--scene=$scene --slots=$slots --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
+			pids="$pids $!"
+		done
+		wait $pids
+	done
+	bench_restore docs/bench/persistent_mm
+	for scene in mixed cages; do
+		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
+		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
+		echo "${line:-$scene: no comparison}"
+		echo "$line" | grep -q 'differing_pixels=0$' || p_fail="$p_fail $scene:$(echo "${line:-no still}" | grep -oE 'differing_pixels=[0-9]+|no still')"
+	done
+	if [ -n "$p_fail" ]; then
+		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
+	else
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies: slots on = off, 0 px)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/terrain_shader_smoke/project.godot ]; then
 	echo "== smoke: terrain ground shader with every overlay scan (lavapipe)"
 	# 21 Dec: tm_ov_snow's call missed the scans' new relief argument; any terrain with a snow scan failed to compile, and

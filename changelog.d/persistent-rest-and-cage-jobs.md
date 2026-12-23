@@ -8,4 +8,5 @@
 
 ### Fixed
 
+- Path tracing persistent instances: tet-caged copies vanished after the first frame in scenes where no other MultiMesh copies were expanded.
 - Path tracing persistent instances: a MultiMesh whose rested surface was still waiting for its tet cage could keep a slot that went on tracing the plain mesh after the cage landed.
