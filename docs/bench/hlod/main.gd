@@ -32,6 +32,7 @@ extends Node3D
 #     --impostors=0     HLOD3D.impostors off (the forest merged per cell, as before impostors)
 #     --fade=0          HLOD3D.impostor_fade off (originals pop to impostors at the switch; margin only hysteresis)
 #     --dither=0        rendering/visibility_range/dithered_fade off (the fade goes through the transparent pass)
+#     --sun-range=M     how far the sun's shadows reach (8000); with a long lens (--fov) a short range gives fine texels
 #     --skip-off        no "off" views (only after the bake)
 #     --no-bake         only the "off" views (for one-config-per-launch A/Bs with tools/perf_gate.py)
 #   Each shot prints "RESULT frame_median_ms=... frame_p95_ms=..." over its measured frames (perf_gate reads the last).
@@ -341,7 +342,7 @@ func _env() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-35, 150, 0)
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 8000.0
+	sun.directional_shadow_max_distance = float(args.get("sun-range", "8000"))
 	add_child(sun)
 	var env := WorldEnvironment.new()
 	var e := Environment.new()
