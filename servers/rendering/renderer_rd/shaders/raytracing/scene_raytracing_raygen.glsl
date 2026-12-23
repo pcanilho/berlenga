@@ -1719,7 +1719,7 @@ float rt_hgi_roughness(float p_w) {
 // cache's resolve and the light visibility memory's fold, as main()'s RT_LAUNCH_RC_RESOLVE dispatch does.
 void rt_hgi_fold_last_frame(uint p_thread, uint p_threads) {
 	if (rt_rc_enabled()) {
-		rt_rc_resolve(p_thread, p_threads);
+		rt_rc_resolve(p_thread, p_threads, RT_RC_HGI_SLOWER);
 	}
 	lights_vis_fold(p_thread, p_threads);
 }
@@ -1920,7 +1920,7 @@ void main() {
 	// The radiance cache's resolve, its own dispatch before the trace (render_forward_clustered_pt.cpp).
 	if (rt_launch_band.sample_end == RT_LAUNCH_RC_RESOLVE) {
 		if (rt_rc_enabled()) {
-			rt_rc_resolve(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+			rt_rc_resolve(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y, 1.0);
 		}
 		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		return;
