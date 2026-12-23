@@ -2283,7 +2283,8 @@ null device (navi31, final code; the number of instructions differs from NVIDIA'
 | `cloud_merged_march` | 119,572 | 0.66 MB | 16,400 in all, one copy |
 | `cloud_merged_march` + `specialized_compute` | 73,819 | 0.39 MB | 9,570 in all, one copy |
 
-The radiance band: 140,707 before, 114,909, 101,399, 64,148. (Without the showers the small version is 56,428 and 49,704, its loop 8,260: not worth losing it in every sky that has one.)
+The radiance band: 140,707 before, then 114,909, 101,399 and 64,148. Leaving the showers out as well would give 56,428
+and 49,704 (loop 8,260), but every sky with a shower would then lose the small version.
 
 Two techniques, both leaving the image as it is:
 - **One loop, one density read a turn** (`WeatherSkyMaterial.cloud_merged_march`). The march's step and the reads of a
@@ -2293,19 +2294,24 @@ Two techniques, both leaving the image as it is:
   Divergence in GPU Programs", 2011; the while-while against if-if traversal loops of Aila and Laine 2009; Damani et al.,
   "Speculative Reconvergence for Improved SIMT Efficiency", CGO 2020): rays marching and rays lighting also share the
   same instructions in the same turn instead of waiting for each other.
-- **A second version of the shader for the usual sky** (`rendering/environment/sky/specialized_compute` and the shading
-  language's `hint_specialize`). Close to half of the density's code serves storms, lake-effect bands, density effectors
-  and scud, which most skies do not have; branches skip it, but it sits between the parts that run. The engine compiles
-  the compute passes again with the hinted uniforms as constants at their defaults, so the driver drops it, and uses that
-  version while a material has them all there. A storm switches back to the general version by itself, with no
-  compilation to wait for. A passing shower stays in the small version: it has no tower, anvil or shelf, so what only
-  deep storms have is gated by its own uniform (`cloud_storm_deep_count`). With that, clear air between the clouds is also
-  passed before the shape noise under a shower, as it already was without one. Specialising shaders on the uniform values they mostly run with: Crawford and O'Boyle,
-  "Specialization Opportunities in Graphical Workloads", PACT 2019; the general version standing in until the small one
-  has compiled is how ubershaders are used (Godot 4.4's own, Dolphin 2017).
+- **A second version of the shader for the usual sky** (`rendering/environment/sky/specialized_compute` and the
+  shading language's `hint_specialize`). Close to half of the density's code serves storms, lake-effect bands, density
+  effectors and scud, which most skies do not have; branches skip it, but it sits between the parts that run. The
+  engine compiles the compute passes again with the hinted uniforms as constants at their defaults, so the driver
+  drops it, and uses that version while a material has them all there. A storm switches back to the general version by
+  itself, with no compilation to wait for. A passing shower stays in the small version: it has no tower, anvil or
+  shelf, so what only deep storms have is gated by its own uniform (`cloud_storm_deep_count`). With that, clear air
+  between the clouds is also passed before the shape noise under a shower, as it already was without one. Specialising
+  shaders on the uniform values they mostly run with: Crawford and O'Boyle, "Specialization Opportunities in Graphical
+  Workloads", PACT 2019; the general version standing in until the small one has compiled is how ubershaders are used
+  (Godot 4.4's own, Dolphin 2017).
 
 Looked for and not found: a newer shipped or published way to cut a cloud march's cost than those already here. The
 SIGGRAPH 2026 Advances course has one volume talk (Smolder, Mueller), used above for split lighting; the Unreal 5.8 and 5.9
 release notes have nothing on clouds.
+
+Image, lavapipe, raster, 480x270, 150 frames, both on: fair sky 70.7 dB against both off (largest difference 3 of 255),
+a deep storm with a light in the clouds 70.2 dB (2), a passing shower against main before the change 66.3 dB (4). Two
+runs of one build differ by about 75 dB. The path traced frame uses the same compute passes.
 
 Both are off until the 4090 has timed them.
