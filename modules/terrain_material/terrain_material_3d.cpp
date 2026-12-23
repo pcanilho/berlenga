@@ -2185,63 +2185,99 @@ vec3 tm_rd_hash3(vec3 p) {
 	v.z += v.x * v.y;
 	return vec3(v) * (1.0 / 4294967296.0);
 }
-// F1, F2 and the nearest cell's hash.
-vec3 tm_rd_worley(vec3 p) {
-	vec3 i = floor(p);
-	vec3 f = fract(p);
-	float f1 = 8.0, f2 = 8.0, id = 0.0;
-	[[dont_unroll]] for (int z = -1; z <= 1; z++) {
-		for (int y = -1; y <= 1; y++) {
-			for (int x = -1; x <= 1; x++) {
-				vec3 o = vec3(float(x), float(y), float(z));
-				vec3 hsh = tm_rd_hash3(i + o);
-				vec3 d = o + hsh * 0.8 + 0.1 - f;
-				float dd = dot(d, d);
-				if (dd < f1) {
-					f2 = f1;
-					f1 = dd;
-					id = hsh.x;
-				} else if (dd < f2) {
-					f2 = dd;
-				}
-			}
-		}
-	}
-	return vec3(sqrt(f1), sqrt(f2), id);
+// The four points nearest to q0 of a Worley field (one jittered point a cell), kept so that a march or the taps of a
+// normal search the 27 cells once and not at every sample: a neighbour list with a skin (Verlet 1967). c0 to c3 hold
+// the points from q0 and their cells' hashes, nearest first; reach is how near to q0 the fifth point can be. Moving by
+// m brings any other point at most m nearer, so the two nearest at q are among the four while the second of them is
+// within reach - m (tm_rd_near_pick).
+struct TmRdNear {
+	vec3 q0;
+	float reach;
+	vec4 c0;
+	vec4 c1;
+	vec4 c2;
+	vec4 c3;
+};
+// Holds nothing: the first pick asks for a search.
+TmRdNear tm_rd_near_none() {
+	TmRdNear n;
+	n.q0 = vec3(0.0);
+	n.reach = -1.0;
+	n.c0 = vec4(0.0);
+	n.c1 = vec4(0.0);
+	n.c2 = vec4(0.0);
+	n.c3 = vec4(0.0);
+	return n;
 }
-// Worley with both nearest cells: x, y = F1, F2; z, w = their hashes; n = the direction from the nearest cell's point
-// to the second's, the normal of the border between them; c and cb = from p to the nearest and second cells' points.
-vec4 tm_rd_worley2(vec3 p, out vec3 n, out vec3 c, out vec3 cb) {
+// The point of the cell numbered i (0 to 26, x fastest) around p, from p, and its hash; f = fract(p).
+vec4 tm_rd_near_cell(vec3 p, vec3 f, int i) {
+	vec3 o = vec3(float(i % 3), float((i / 3) % 3), float(i / 9)) - 1.0;
+	vec3 hsh = tm_rd_hash3(p + o);
+	return vec4(o + hsh * 0.8 + 0.1 - f, hsh.x);
+}
+TmRdNear tm_rd_near(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
-	float f1 = 8.0, f2 = 8.0, id1 = 0.0, id2 = 0.0;
-	vec3 c1 = vec3(0.0), c2 = vec3(0.0);
-	[[dont_unroll]] for (int z = -1; z <= 1; z++) {
-		for (int y = -1; y <= 1; y++) {
-			for (int x = -1; x <= 1; x++) {
-				vec3 o = vec3(float(x), float(y), float(z));
-				vec3 hsh = tm_rd_hash3(i + o);
-				vec3 d = o + hsh * 0.8 + 0.1 - f;
-				float dd = dot(d, d);
-				if (dd < f1) {
-					f2 = f1;
-					id2 = id1;
-					c2 = c1;
-					f1 = dd;
-					id1 = hsh.x;
-					c1 = d;
-				} else if (dd < f2) {
-					f2 = dd;
-					id2 = hsh.x;
-					c2 = d;
-				}
-			}
-		}
+	// The five nearest, sorted by keys: the squared distance with the cell's number in its last five bits, so the sort
+	// moves one word a point (min and max, no branch) and the four points kept are drawn again after it.
+	uvec4 k = uvec4(0x7f000000u);
+	uint k5 = 0x7f000000u;
+	[[dont_unroll]] for (int c = 0; c < 27; c++) {
+		vec4 a = tm_rd_near_cell(i, f, c);
+		uint key = (floatBitsToUint(dot(a.xyz, a.xyz)) & ~31u) | uint(c);
+		uint lo = min(k.x, key);
+		key = max(k.x, key);
+		k.x = lo;
+		lo = min(k.y, key);
+		key = max(k.y, key);
+		k.y = lo;
+		lo = min(k.z, key);
+		key = max(k.z, key);
+		k.z = lo;
+		lo = min(k.w, key);
+		key = max(k.w, key);
+		k.w = lo;
+		k5 = min(k5, key);
 	}
-	n = normalize(c2 - c1 + 1e-5);
-	c = c1;
-	cb = c2;
-	return vec4(sqrt(f1), sqrt(f2), id1, id2);
+	TmRdNear n;
+	n.q0 = p;
+	n.c0 = tm_rd_near_cell(i, f, int(k.x & 31u));
+	n.c1 = tm_rd_near_cell(i, f, int(k.y & 31u));
+	n.c2 = tm_rd_near_cell(i, f, int(k.z & 31u));
+	n.c3 = tm_rd_near_cell(i, f, int(k.w & 31u));
+	// Points outside the 27 cells: none nearer than a cell and its margin past the nearest border.
+	vec3 m = min(f, 1.0 - f);
+	n.reach = min(sqrt(uintBitsToFloat(k5 & ~31u)), 1.1 + min(m.x, min(m.y, m.z)));
+	return n;
+}
+// The nearest point to q (a) and the second (b), each from q, w its cell's hash. Negative: q is out of the list's
+// reach, search again there.
+float tm_rd_near_pick(TmRdNear n, vec3 q, out vec4 a, out vec4 b) {
+	vec4 o = vec4(q - n.q0, 0.0);
+	vec4 c0 = n.c0 - o, c1 = n.c1 - o, c2 = n.c2 - o, c3 = n.c3 - o;
+	vec4 dd = vec4(dot(c0.xyz, c0.xyz), dot(c1.xyz, c1.xyz), dot(c2.xyz, c2.xyz), dot(c3.xyz, c3.xyz));
+	bool sw = dd.y < dd.x;
+	a = sw ? c1 : c0;
+	b = sw ? c0 : c1;
+	float da = min(dd.x, dd.y), db = max(dd.x, dd.y);
+	bool n1 = dd.z < da, n2 = dd.z < db;
+	b = n1 ? a : (n2 ? c2 : b);
+	db = n1 ? da : (n2 ? dd.z : db);
+	a = n1 ? c2 : a;
+	da = min(da, dd.z);
+	n1 = dd.w < da;
+	n2 = dd.w < db;
+	b = n1 ? a : (n2 ? c3 : b);
+	db = n1 ? da : (n2 ? dd.w : db);
+	a = n1 ? c3 : a;
+	return n.reach - length(o.xyz) - sqrt(db);
+}
+// The same, searching first where the list does not reach.
+void tm_rd_near_get(inout TmRdNear n, vec3 q, out vec4 a, out vec4 b) {
+	if (tm_rd_near_pick(n, q, a, b) < 0.0) {
+		n = tm_rd_near(q);
+		tm_rd_near_pick(n, q, a, b);
+	}
 }
 float tm_rd_noise(vec3 p) {
 	vec3 i = floor(p);
@@ -2264,50 +2300,56 @@ float tm_rd_cracks(float x, float c, float w) {
 float tm_rd_clamp(float w, float per) {
 	return 1.0 - smoothstep(0.25, 0.5, w / per);
 }
-// One octave of scree stones at q (in cells): the stone's profile, 0 on the bed to 1 on the tallest tops; wv = the
-// Worley values (F1, F2, the cell's hash), se = the distance inside the stone's outline (negative in the gaps).
+// One octave of scree stones, a and b the nearest two cells' points (tm_rd_near_pick): the stone's profile, 0 on the
+// bed to 1 on the tallest tops; se = the distance inside the stone's outline (negative in the gaps).
 // Each cell's polygon (straight borders: the distance to the bisector of the two nearest points, not F2 - F1, which
 // bows the edges into rounded tiles) is inset by its own share of a cell, and only some cells hold a stone, so the
 // stones stand apart in the bed instead of tiling it. A stone is an angular block: two broken faces at their own
 // tilts meeting in a crest (the lower of two planes), steep sides, larger stones taller.
-float tm_rd_stone1(vec3 q, float fill, float side, out vec3 wv, out float se) {
-	vec3 n, c, cb;
-	vec4 w4 = tm_rd_worley2(q, n, c, cb);
-	wv = w4.xyz;
-	float h2 = fract(w4.z * 17.31), h4 = fract(w4.z * 41.37);
-	se = dot(0.5 * (c + cb), n) - mix(0.06, 0.24, h2 * h2);
+float tm_rd_stone1(vec4 a, vec4 b, float fill, float side, out float se) {
+	float h2 = fract(a.w * 17.31), h4 = fract(a.w * 41.37);
+	se = dot(0.5 * (a.xyz + b.xyz), normalize(b.xyz - a.xyz + 1e-5)) - mix(0.06, 0.24, h2 * h2);
 	if (h4 > fill) {
 		se = -0.5; // an empty cell: the bed
 		return 0.0;
 	}
 	// Tumbled at all angles: faces tilted up to some 50 degrees, so a block shows a tall side and reads chunky,
 	// not as a flat slab lying in the bed.
-	vec3 g1 = (vec3(fract(w4.z * 5.77), fract(w4.z * 9.13), fract(w4.z * 3.71)) - 0.5) * 3.4;
-	vec3 g2 = (vec3(fract(w4.z * 2.31), fract(w4.z * 6.53), fract(w4.z * 11.9)) - 0.5) * 3.4;
-	float top = 0.35 + 0.55 * (1.0 - h2) + min(dot(-c, g1), dot(-c, g2) + 0.12);
+	vec3 g1 = (vec3(fract(a.w * 5.77), fract(a.w * 9.13), fract(a.w * 3.71)) - 0.5) * 3.4;
+	vec3 g2 = (vec3(fract(a.w * 2.31), fract(a.w * 6.53), fract(a.w * 11.9)) - 0.5) * 3.4;
+	float top = 0.35 + 0.55 * (1.0 - h2) + min(dot(-a.xyz, g1), dot(-a.xyz, g2) + 0.12);
 	float sb = clamp(se / side, 0.0, 1.0);
 	return clamp(top, 0.15, 1.0) * sb * (2.0 - sb);
 }
+// The stones' cells warped so they fall in no rows: added to q, a point in cells of 0.45 m.
+vec3 tm_rd_stone_warp(vec3 q) {
+	return (vec3(tm_rd_noise(q * 0.37), tm_rd_noise(q * 0.41 + 5.0), tm_rd_noise(q * 0.33 + 9.0)) - 0.5) * 0.9;
+}
+// The chips' cells at q, a warped point in the blocks' cells.
+vec3 tm_rd_chip_cells(vec3 q) {
+	return q * 2.5 + 31.0;
+}
 // The scree's stones at p: blocks in cells of 0.45 m (about half the cells), chips in cells of 0.18 m between them
-// (a second size class, as talus is poorly sorted), standing up to half as tall. wv and se come from whichever
-// stone is on top (se in the large cells' units). kc fades the chips by frequency clamping (1 up close); side is the
-// width of the stones' sides in cells (0.05, steep; the shadow rays take wider ones, see tm_rd_pom_shadow).
-float tm_rd_stone(vec3 p, float kc, float side, out vec3 wv, out float se) {
+// (a second size class, as talus is poorly sorted), standing up to half as tall. id (the stone's hash) and se come from
+// whichever stone is on top (se in the large cells' units). kc fades the chips by frequency clamping (1 up close); side
+// is the width of the stones' sides in cells (0.05, steep; the shadow rays take wider ones, see tm_rd_pom). big and chip:
+// the cells around the last sample, kept from one call to the next.
+float tm_rd_stone(vec3 p, float kc, float side, inout TmRdNear big, inout TmRdNear chip, out float id, out float se) {
 	vec3 q = p / (0.45 * tm_rock_detail_scale);
-	// Warped so the cells fall in no rows.
-	q += (vec3(tm_rd_noise(q * 0.37), tm_rd_noise(q * 0.41 + 5.0), tm_rd_noise(q * 0.33 + 9.0)) - 0.5) * 0.9;
-	float big = tm_rd_stone1(q, 0.55, side, wv, se);
+	q += tm_rd_stone_warp(q);
+	vec4 a, b;
+	tm_rd_near_get(big, q, a, b);
+	id = a.w;
+	float top = tm_rd_stone1(a, b, 0.55, side, se);
 	if (se > 0.05 || kc <= 0.0) {
-		return big; // well inside a block (no chip can stand above it), or the chips are under a pixel
+		return top; // well inside a block (no chip can stand above it), or the chips are under a pixel
 	}
-	vec3 wv2;
+	tm_rd_near_get(chip, tm_rd_chip_cells(q), a, b);
 	float se2;
-	float small = 0.45 * kc * tm_rd_stone1(q * 2.5 + 31.0, 0.6, side, wv2, se2);
-	if (small > big) {
-		wv = wv2;
-	}
+	float small = 0.45 * kc * tm_rd_stone1(a, b, 0.6, side, se2);
+	id = small > top ? a.w : id;
 	se = max(se, se2 / 2.5);
-	return max(big, small);
+	return max(top, small);
 }
 // One block's relief (x, metres) and tone (y, 0 to 1) at q (metres over tm_rock_detail_scale), from its hash h and the
 // vector c from q to its point in the stretched block space.
@@ -2326,7 +2368,8 @@ const float TM_RD_STONE_H = 0.3;
 // Height (m) and shade (mean 1 over any area, so the detail never darkens the ground) at p. dx and dy are the axes of
 // the pixel's footprint on the ground: the filter widths are anisotropic, long along a face seen edge-on.
 // blocks: 0..1, the scree's stones (0 where real stones lie, only the gravel and fines bed left).
-vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 dy) {
+// face_n, big and chip: the joints', the blocks' and the chips' cells around the last sample (TmRdNear).
+vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear face_n, inout TmRdNear big, inout TmRdNear chip) {
 	float hgt = 0.0, shade = 1.0;
 	float wmax = max(length(dx), length(dy)) / tm_rock_detail_scale;
 	if (face > 0.0) {
@@ -2340,16 +2383,16 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 		const vec2 da = vec2(0.766, 0.643), db = vec2(-0.643, 0.766);
 		vec3 warp = vec3(tm_rd_noise(q * 0.21), tm_rd_noise(q * 0.23 + 3.0), tm_rd_noise(q * 0.19 + 7.0)) - 0.5;
 		vec3 bq = vec3(dot(q.xz, da) / 2.6, q.y / 1.3, dot(q.xz, db) / 3.4) + warp * vec3(0.35, 0.5, 0.35);
-		vec3 bn, bc, bc2;
-		vec4 bw4 = tm_rd_worley2(bq, bn, bc, bc2);
-		vec3 bw = bw4.xyz;
+		vec4 bc, bc2; // from bq to the nearest and second blocks' points, and their hashes
+		tm_rd_near_get(face_n, bq, bc, bc2);
+		vec3 bn = normalize(bc2.xyz - bc.xyz + 1e-5); // the normal of the border between them
 		// Distance to the block's border in metres (half of F2 - F1, times the cells' mean size).
-		float d = 0.5 * (bw.y - bw.x) * 2.2;
+		float d = 0.5 * (length(bc2.xyz) - length(bc.xyz)) * 2.2;
 		// Not every border is an open crack: bedding planes (borders facing up and down) run long and nearly all
 		// open, cross joints are discontinuous and end against the beds (Priest 1993, joint persistence), so each
 		// border between two blocks draws its own persistence from the pair; closed ones are hairlines or nothing,
 		// and neighbouring blocks read as one larger mass instead of a paving of polygons.
-		float pair = fract(sin(dot(vec2(min(bw4.z, bw4.w), max(bw4.z, bw4.w)), vec2(127.1, 311.7))) * 43758.5453);
+		float pair = fract(sin(dot(vec2(min(bc.w, bc2.w), max(bc.w, bc2.w)), vec2(127.1, 311.7))) * 43758.5453);
 		float bed = smoothstep(0.55, 0.85, abs(bn.y));
 		// Joints come in sets (Priest 1993): bedding planes and steep cross joints. A border between two Worley
 		// cells at neither attitude is an oblique cut no set makes; drawn open, those closed the cracks into rings
@@ -2377,8 +2420,8 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 		// Per-block relief and tone for the nearest block and its neighbour across the border. Each block is its own
 		// fracture face: a plane at its own tilt (up to some 4 degrees off the slope) through the block's point, so
 		// neighbours catch the light differently, as the facets of a broken wall do.
-		vec4 b1 = tm_rd_block(q, bw4.z, bc);
-		vec4 b2 = tm_rd_block(q, bw4.w, bc2);
+		vec4 b1 = tm_rd_block(q, bc.w, bc.xyz);
+		vec4 b2 = tm_rd_block(q, bc2.w, bc2.xyz);
 		// Height and tone stay continuous across every border, so no line appears where no crack is (a step there
 		// also drew broken dashed lines from the pixel quads' derivatives): across a tight joint the two blocks
 		// blend into each other over a crease some 0.25 m wide; on an open crack each block rounds down into it.
@@ -2399,15 +2442,17 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 		shade = mix(shade, crack_shade * (1.0 + kb * 0.14 * (tone - 0.5)), face);
 	}
 	if (scree > 0.0) {
-		vec3 wv;
-		float se;
-		float stone = blocks * tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, wv, se);
+		float id = 0.0, se = -0.5;
+		float stone = 0.0;
+		if (blocks > 0.0) {
+			stone = blocks * tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, big, chip, id, se);
+		}
 		float ks = tm_rd_clamp(wmax, 0.45);
 		hgt += scree * ks * stone * TM_RD_STONE_H * tm_rock_detail_scale;
 		// Each stone its own tone (fresher and older, lichened faces), mean 1; no darkened rim, which drew the
 		// stones' outlines as grooves (paving). The bed between them is shaded by the stones themselves (parallax
 		// shadows up close, the normal further off).
-		float st_shade = mix(1.0, mix(1.0, 0.8 + 0.4 * wv.z, step(0.0, se)), blocks);
+		float st_shade = mix(1.0, mix(1.0, 0.8 + 0.4 * id, step(0.0, se)), blocks);
 		// Between the stones, a matrix of gravel and fines (talus is poorly sorted: Fuller-like grading, each size
 		// filling the gaps of the next, so the clasts stand in a finer bed). Gravel: grit patches a few
 		// centimetres across in the bed; fines: grain roughness under a centimetre. Each fades by frequency
@@ -2439,7 +2484,7 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 	return vec2(hgt, shade);
 }
 // The perturbed normal (surface gradient of the height field) and the shade; past the clamps only the mean is left.
-vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float blocks, vec3 dx, vec3 dy, out float shade) {
+vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear big, inout TmRdNear chip, out float shade) {
 	shade = 1.0;
 	float wmax = max(length(dx), length(dy)) / tm_rock_detail_scale;
 	if (face + scree <= 1e-3 || wmax > 0.6) {
@@ -2452,9 +2497,10 @@ vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float bloc
 	// The four heights from one call site (see tm_cl_normal): four inlined copies of the joints, stones and gravel.
 	vec2 h0 = vec2(0.0);
 	vec3 hxyz = vec3(0.0);
+	TmRdNear face_n = tm_rd_near_none();
 	[[dont_unroll]] for (int i = 0; i < 4; i++) {
 		vec3 o = i == 1 ? vec3(1.0, 0.0, 0.0) : (i == 2 ? vec3(0.0, 1.0, 0.0) : (i == 3 ? vec3(0.0, 0.0, 1.0) : vec3(0.0)));
-		vec2 hh = tm_rd_height(p + o * e, face, scree, blocks, dx, dy);
+		vec2 hh = tm_rd_height(p + o * e, face, scree, blocks, dx, dy, face_n, big, chip);
 		h0 = i == 0 ? hh : h0;
 		hxyz += o * hh.x; // each axis's own sample (no vector indexed by the loop)
 	}
@@ -2474,14 +2520,13 @@ vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float bloc
 // rinds differ), some fresh, paler and cooler breaks, a grain of crystals and pores, and crustose lichen in spots on
 // the older blocks (grey-green, now and then yellow-green, as Rhizocarpon); the bed between them keeps its own
 // colour. Each feature fades to its mean as the pixel grows past it (wmax, in rock-detail scales).
-vec3 tm_rd_stone_color(vec3 p, float wmax) {
+vec3 tm_rd_stone_color(vec3 p, float wmax, inout TmRdNear big, inout TmRdNear chip) {
 	float ks = tm_rd_clamp(wmax, 0.45);
 	if (ks <= 0.0) {
 		return vec3(1.25);
 	}
-	vec3 wv;
-	float se;
-	float st = tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, wv, se);
+	float hid, se;
+	float st = tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, big, chip, hid, se);
 	// The bed: dry fines, paler and a little warmer than the blocks' weathered faces (dust); 1.25 is the mean
 	// over blocks and bed, which the far ground keeps once the stones fade.
 	const vec3 bed = vec3(1.3, 1.27, 1.2);
@@ -2490,7 +2535,6 @@ vec3 tm_rd_stone_color(vec3 p, float wmax) {
 	if (on <= 0.0) {
 		return mix(mean, bed, ks);
 	}
-	float hid = wv.z;
 	float fresh = step(fract(hid * 7.71), 0.2);
 	float tone = fract(hid * 3.37);
 	vec3 col = mix(0.75, 1.5, tone) * mix(vec3(1.04, 1.0, 0.94), vec3(0.97, 1.0, 1.04), fract(hid * 19.3));
@@ -2510,7 +2554,13 @@ vec3 tm_rd_stone_color(vec3 p, float wmax) {
 // the stones' tops; the gravel bed lies h below it. The view ray v steps down from p until it passes under a stone,
 // then refines linearly between the last two steps. Returns the hit's ground position (on the base plane) and its
 // depth below the mesh. j is a 0-1 jitter for the steps.
-vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, out float depth) {
+// Then the sun's visibility (sun) from there over the stones: l toward the sun (zero: not marched, 1), soft over a
+// penumbra or the pixel sun_e, whichever is wider.
+// Both marches, and the bisection between them, are one loop: the cells are searched only when the ray leaves the
+// reach of the last search (TmRdNear), in the outer loop, and the inner one steps on the points held, so neighbouring
+// rays search together (while-while traversal, Aila and Laine 2009) and the shader holds the stones once.
+vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec3 l, float sun_e, inout TmRdNear big, inout TmRdNear chip, out float depth, out float sun) {
+	float cells = 1.0 / (0.45 * tm_rock_detail_scale);
 	float down = max(-dot(v, n), 0.08); // metres of depth per metre along the ray
 	vec3 lat = v - n * dot(v, n); // the ray's drift across the plane per metre along it
 	// Long enough to reach the bed, but never drifting more than a stone and a half across the plane.
@@ -2518,83 +2568,127 @@ vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, out
 	// Steps of at most 3 mm across the ground (or a pixel's footprint, where that is wider) (more the more grazing the view, as Tatarchuk 2006 scales them): a
 	// step passing clean over a stone's corner or side drew the bed behind it, a comb of teeth along the stones'
 	// outlines, wherever a step spanned more than a side's width.
-	int STEPS = clamp(int(t_max * length(lat) / max(0.003 * tm_rock_detail_scale, fp)) + 8, 12, 96);
-	float t0 = 0.0, d0 = 0.0, s0 = 0.0;
-	vec3 wv;
-	float se;
-	for (int i = 1; i <= STEPS; i++) {
-		float t = t_max * (float(i) - 1.0 + j) / float(STEPS - 1);
-		float d = t * down; // the ray's depth
-		float s = h * (1.0 - tm_rd_stone(p + lat * t, kc, 0.05, wv, se)); // the surface's depth there
-		if (d >= s) {
-			// Between the previous step (above) and this one (below): a few bisections first (the stones' steep
-			// sides fall within one step, and a single linear guess drew them as stacked layers), then the linear
-			// guess between the last two.
-			float t1 = t;
-			for (int k = 0; k < 4; k++) {
-				float tm = 0.5 * (t0 + t1);
-				float dm = tm * down;
-				float sm = h * (1.0 - tm_rd_stone(p + lat * tm, kc, 0.05, wv, se));
-				if (dm >= sm) {
-					t1 = tm;
-					d = dm;
-					s = sm;
-				} else {
-					t0 = tm;
-					d0 = dm;
-					s0 = sm;
+	int steps = clamp(int(t_max * length(lat) / max(0.003 * tm_rock_detail_scale, fp)) + 8, 12, 96);
+	float side = 0.05;
+	float t0 = 0.0, d0 = 0.0, s0 = 0.0; // the last sample above the stones: along the ray, its depth, the surface's
+	float t1 = 0.0, d1 = 0.0, s1 = 0.0; // and the first below
+	float up = dot(l, n), latl = 1.0, st = 1.0, off = 0.0; // the sun's march
+	vec3 p0 = p;
+	vec3 hit = p;
+	depth = 0.0;
+	sun = 1.0;
+	// The cells' warp turns slowly (its noise spans more than two cells): taken at both ends and the middle of a march
+	// and a parabola between, under a pixel from its own value, where three noises a step were half the march's cost.
+	vec3 w0 = tm_rd_stone_warp(p * cells), wm = vec3(0.0), w1 = vec3(0.0);
+	bool fresh = true;
+	int mode = 0; // 0 down the view ray, 1 bisecting, 2 toward the sun, 3 done
+	int i = 1;
+	[[dont_unroll]] for (int k = 0; k < 160 && mode < 3; k++) {
+		if (fresh) {
+			fresh = false;
+			wm = tm_rd_stone_warp((p0 + lat * (0.5 * t_max)) * cells);
+			w1 = tm_rd_stone_warp((p0 + lat * t_max) * cells);
+		}
+		[[dont_unroll]] for (int m = 0; m < 160; m++) {
+			float t = mode == 0 ? t_max * (float(i) - 1.0 + j) / float(steps - 1) : (mode == 1 ? 0.5 * (t0 + t1) : min((float(i) - off + 0.5) * st / latl, t_max));
+			float u = t / t_max;
+			vec3 q = (p0 + lat * t) * cells + w0 * ((1.0 - u) * (1.0 - 2.0 * u)) + wm * (4.0 * u * (1.0 - u)) + w1 * (u * (2.0 * u - 1.0));
+			vec4 a, b;
+			if (m == 0) { // the first sample brings the lists here, later ones leave for the outer loop
+				tm_rd_near_get(big, q, a, b);
+				if (kc > 0.0) {
+					tm_rd_near_get(chip, tm_rd_chip_cells(q), a, b);
 				}
 			}
-			float a = (s0 - d0) / max((s0 - d0) - (s - d), 1e-5);
-			float th = mix(t0, t1, clamp(a, 0.0, 1.0));
+			if (tm_rd_near_pick(big, q, a, b) < 0.0 && m > 0) {
+				break;
+			}
+			// tm_rd_stone, on the lists held.
+			float se;
+			float top = tm_rd_stone1(a, b, 0.55, side, se);
+			if (se <= 0.05 && kc > 0.0) {
+				if (tm_rd_near_pick(chip, tm_rd_chip_cells(q), a, b) < 0.0 && m > 0) {
+					break;
+				}
+				top = max(top, 0.45 * kc * tm_rd_stone1(a, b, 0.6, side, se));
+			}
+			float s = h * (1.0 - top); // the surface's depth there
+			float d = mode == 2 ? depth - t * up : t * down; // the ray's
+			i++;
+			if (mode == 2) {
+				// A penumbra some three times the sun's disc: at the disc's own width a stone's edge falling between two
+				// steps cut the shadow's outline into saw teeth.
+				float w = max(t * 0.03, sun_e);
+				sun = min(sun, smoothstep(-w, w, s - d + 0.002 * tm_rock_detail_scale));
+				if (i > steps) {
+					mode = 3;
+					break;
+				}
+				continue;
+			}
+			if (d >= s) {
+				t1 = t;
+				d1 = d;
+				s1 = s;
+			} else {
+				t0 = t;
+				d0 = d;
+				s0 = s;
+			}
+			float th = t_max; // the bed, where no step passes under a stone
+			if (mode == 0) {
+				if (d >= s) {
+					// Between the previous step (above) and this one (below): a few bisections first (the stones' steep
+					// sides fall within one step, and a single linear guess drew them as stacked layers), then the linear
+					// guess between the last two.
+					mode = 1;
+					i = 0;
+					continue;
+				}
+				if (i <= steps) {
+					continue;
+				}
+			} else {
+				if (i < 4) {
+					continue;
+				}
+				th = mix(t0, t1, clamp((s0 - d0) / max((s0 - d0) - (s1 - d1), 1e-5), 0.0, 1.0));
+			}
+			hit = p + lat * th;
 			depth = th * down;
-			return p + lat * th;
+			// On toward the sun.
+			vec3 l_lat = l - n * up;
+			latl = length(l_lat);
+			if (dot(l, l) < 0.5 || up <= 0.02 || depth <= 1e-4 || latl < 1e-3) {
+				mode = 3; // no sun, or overhead: the stones shade nothing beside them
+				break;
+			}
+			mode = 2;
+			i = 1;
+			fresh = true;
+			u = th / t_max;
+			w0 = w0 * ((1.0 - u) * (1.0 - 2.0 * u)) + wm * (4.0 * u * (1.0 - u)) + w1 * (u * (2.0 * u - 1.0));
+			p0 = hit;
+			lat = l_lat;
+			t_max = min(depth / up, 0.5 * tm_rock_detail_scale / latl);
+			kc = 1.0;
+			side = 0.15; // sides some 7 cm wide for the shadow, which softens its outline a little more
+			// Steps on a lattice fixed in the world along the light (1 cm across the ground), not fractions of each
+			// pixel's own ray: neighbouring pixels then sample the stones at the same points, and the shadow's outline no
+			// longer breaks into a comb of teeth where a step lands just inside a stone for one pixel and just outside
+			// for the next. Half a step out at least: a first sample at the start point itself compared the surface with
+			// itself and shadowed it by half, drawing contour lines and a grid of dots wherever the lattice passed near.
+			st = 0.01 * tm_rock_detail_scale;
+			off = fract(dot(hit, l_lat / latl) / st);
+			steps = min(int(ceil(t_max * latl / st)) + 1, 32);
+			break;
 		}
-		t0 = t;
-		d0 = d;
-		s0 = s;
-	}
-	depth = t_max * down;
-	return p + lat * t_max;
-}
-// The sun's visibility from a parallax hit (ground position q, depth below the mesh) over the stones: l toward the
-// sun, soft over a penumbra or the pixel e, whichever is wider.
-float tm_rd_pom_shadow(vec3 q, float depth, vec3 n, vec3 l, float h, float e, float j) {
-	float up = dot(l, n);
-	if (up <= 0.02 || depth <= 1e-4) {
-		return 1.0;
-	}
-	vec3 lat = l - n * up;
-	float t_max = min(depth / up, 0.5 * tm_rock_detail_scale / max(length(lat), 1e-4));
-	float vis = 1.0;
-	vec3 wv;
-	float se;
-	// Steps on a lattice fixed in the world along the light (1 cm across the ground), not fractions of each pixel's
-	// own ray: neighbouring pixels then sample the stones at the same points, and the shadow's outline no longer
-	// breaks into a comb of teeth where a step lands just inside a stone for one pixel and just outside for the next.
-	float latl = length(lat);
-	if (latl < 1e-3) {
-		return 1.0; // the sun overhead: the stones shade nothing beside them
-	}
-	float st = 0.01 * tm_rock_detail_scale;
-	float off = fract(dot(q, lat / latl) / st);
-	int STEPS = min(int(ceil(t_max * latl / st)) + 1, 32);
-	for (int i = 1; i <= STEPS; i++) {
-		// Half a step out at least: a first sample at the start point itself compared the surface with itself and
-		// shadowed it by half, drawing contour lines and a grid of dots wherever the lattice passed near it.
-		float t = min((float(i) - off + 0.5) * st / latl, t_max);
-		float d = depth - t * up; // the ray's depth
-		// Sides some 7 cm wide for the shadow, which softens its outline a little more.
-		float s = h * (1.0 - tm_rd_stone(q + lat * t, 1.0, 0.15, wv, se)); // the surface's
-		// A penumbra some three times the sun's disc: at the disc's own width a stone's edge falling between two
-		// steps cut the shadow's outline into saw teeth.
-		float w = max(t * 0.03, e);
-		vis = min(vis, smoothstep(-w, w, s - d + 0.002 * tm_rock_detail_scale));
 	}
 	// Faded with the stones' height: where the scree thins into soil (a few per cent of a layer's weight) the stones
 	// are millimetres tall and show nothing, but their shadow test, whose penumbra and bias do not shrink with them,
 	// still cut full shadows into the soil: dark ovals a metre or two across in the raster and path-traced frames.
-	return mix(1.0, vis, smoothstep(0.1, 0.4, h / (TM_RD_STONE_H * tm_rock_detail_scale)));
+	sun = mix(1.0, sun, smoothstep(0.1, 0.4, h / (TM_RD_STONE_H * tm_rock_detail_scale)));
+	return hit;
 }
 )";
 	}
@@ -3662,6 +3756,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec3 rd_t2 = cross(wn, rd_t1);
 		vec3 rd_dx = rd_t1 * rd_cone, rd_dy = rd_t2 * rd_cone / max(abs(dot(rd_v, wn)), 0.05);
 		float rd_shade;
+		TmRdNear rd_big = tm_rd_near_none(), rd_chip = tm_rd_near_none(); // the stones' cells: the march leaves them to the normal and the colour
 		// Joints and beds on bare faces steeper than about 45 degrees (full past 57); gentler rock keeps the
 		// generator's own detail.
 		float rd_face = clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
@@ -3681,19 +3776,16 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			// No per-pixel jitter of the steps: the bisection finds the stones' sides without it, and jitter drew a
 			// dither over the stones and their shadows wherever no temporal filter averages it out.
 			const float rd_j = 0.5;
-			float rd_depth;
+			float rd_depth, rd_sun;
 			// The chips fade as in the normal (tm_rd_height): at full height past their clamp they beat into rings.
-			rd_p = tm_rd_pom(wp, wn, rd_v, rd_h, rd_j, tm_rd_clamp(rd_fp / tm_rock_detail_scale, 0.18), rd_fp, rd_depth);
 			// The stones shade the bed and each other from the sun, under the path tracer too (no faces to trace).
-			vec3 rd_l = relief_sun_direction();
-			if (dot(rd_l, rd_l) > 0.5) {
-				SUN_SHADOW *= tm_rd_pom_shadow(rd_p, rd_depth, wn, rd_l, rd_h, rd_cone, rd_j);
-			}
+			rd_p = tm_rd_pom(wp, wn, rd_v, rd_h, rd_j, tm_rd_clamp(rd_fp / tm_rock_detail_scale, 0.18), rd_fp, relief_sun_direction(), rd_cone, rd_big, rd_chip, rd_depth, rd_sun);
+			SUN_SHADOW *= rd_sun;
 		}
-		sn = tm_rock_detail(rd_p, wn, sn, rd_face, rd_scree, rd_blocks, rd_dx, rd_dy, rd_shade);
+		sn = tm_rock_detail(rd_p, wn, sn, rd_face, rd_scree, rd_blocks, rd_dx, rd_dy, rd_big, rd_chip, rd_shade);
 		albedo *= rd_shade;
 		if (rd_scree > 1e-3) {
-			albedo *= mix(vec3(1.0), tm_rd_stone_color(rd_p, max(length(rd_dx), length(rd_dy)) / tm_rock_detail_scale), rd_scree * rd_blocks);
+			albedo *= mix(vec3(1.0), tm_rd_stone_color(rd_p, max(length(rd_dx), length(rd_dy)) / tm_rock_detail_scale, rd_big, rd_chip), rd_scree * rd_blocks);
 		}
 	}
 )";

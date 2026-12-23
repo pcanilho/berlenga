@@ -669,3 +669,27 @@ cliff relief and drew a plain mesh black. The scene renderer now sets them to ze
 Next: layer textures beyond the budget (each set layer texture takes a unit) go into two texture arrays on
 Compatibility, as Terrain3D does; until then a warning names the shortfall.
 
+
+## The scree stones' march searches its cells once (23 Dec 2026)
+
+The parallax stones (`tm_rd_pom`) read a Worley field twice a step (blocks, chips), 27 cells each, plus three noises for
+the warp: up to 96 steps down the view ray and 32 toward the sun, then five more reads for the normal and the colour.
+On a near cliff in the software path tracer they covered 5% of the pixels and took 200 of 636 ms.
+
+- **A neighbour list with a skin** (Verlet 1967, molecular dynamics): a search keeps the four nearest points
+  (`TmRdNear`) and the fifth's distance. Having moved by m, any other point is at most m nearer, so the nearest two are
+  exact while the second is nearer than that distance less m. No step is left out and none is approximated.
+- **One loop for both marches and the bisection**, the searches in the outer loop and the steps in the inner one
+  (while-while traversal, Aila and Laine 2009): neighbouring rays then search together. Searching inside the step loop
+  took 1,018 ms where this takes 744.
+- **The warp** (noise over two cells and more) is taken at both ends and the middle of a march, a parabola between:
+  0.03% of the hits move by more than a pixel at 2 m, 0.08% at 6 m. The only approximation.
+- The normal's four taps and the colour start from the march's lists.
+
+The stones alone on a slope, 640 x 360 on llvmpipe (4 cores): 1,541 -> 744 ms at 2 m, 876 -> 541 ms at 8 m. The pixels
+that differ (under 2% by more than 8 of 255) lie on stones' sides, which flicker from pixel to pixel in both. Searches
+a pixel, counted: 109 -> 16 at 2 m, 49 -> 8.5 at 40 m. Not measured on a GPU yet.
+
+Looked at and left: projective displacement mapping (2025, arXiv 2502.02011) and the other recent displacement methods
+march a height texture; these stones have none, and baking them (a 3D field cut by the ground's slope) would change them.
+With RockField3D's scree the shader's stones start only past `scree_blocks_distance`; without it they reach the camera.
