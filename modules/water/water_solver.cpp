@@ -1135,7 +1135,7 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 	// GPU profile labels (--gpu-profile, the visual profiler): main device only.
 	auto stamp = [&](const char *p_name) {
 		if (!local) {
-			rd->capture_timestamp(p_name);
+			RENDER_TIMESTAMP(p_name);
 		}
 	};
 	stamp("Water ripples");
@@ -1685,7 +1685,7 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	Vector<Color> clear_colors;
 	clear_colors.push_back(Color(0, 0, 0, 1));
 	if (!local) {
-		rd->capture_timestamp("Water caustics");
+		RENDER_TIMESTAMP("Water caustics");
 	}
 	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer, RD::DRAW_CLEAR_COLOR_0, clear_colors);
 	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
@@ -1697,7 +1697,7 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	rd->draw_list_draw(draw_list, true, 2);
 	rd->draw_list_end();
 	if (!local) {
-		rd->capture_timestamp("< Water caustics");
+		RENDER_TIMESTAMP("< Water caustics");
 	}
 }
 
