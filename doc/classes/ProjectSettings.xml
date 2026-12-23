@@ -2892,8 +2892,8 @@
 		<member name="physics/physx_3d/water/breakers_crest_spacing" type="float" setter="" getter="" default="0.2">
 			Metres between the cross-sections of a [PhysXWaterSurface3D]'s plunging lips along a breaking crest. Finer spacing gives smoother lips and more rings to build each frame. Takes effect on the next frame.
 		</member>
-		<member name="physics/physx_3d/water/breakers_gpu" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], a [PhysXWaterSurface3D]'s plunging lips are shaped on the GPU: the CPU finds the breaking crests and writes one small record per ring of the lip, and the water's vertex shader (and the path tracer's dynamic vertex stage) bends a fixed mesh of ring slots into the curl. If [code]false[/code], the CPU builds the lip mesh each frame. The same lips either way. Off until it is timed on a GPU. Takes effect on the next frame.
+		<member name="physics/physx_3d/water/breakers_gpu" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s plunging lips are shaped on the GPU: the CPU finds the breaking crests and writes one small record per ring of the lip, and the water's vertex shader (and the path tracer's dynamic vertex stage) bends a fixed mesh of ring slots into the curl. If [code]false[/code], the CPU builds the lip mesh each frame. The same lips either way. Takes effect on the next frame.
 		</member>
 		<member name="physics/physx_3d/water/breakers_gpu_root" type="bool" setter="" getter="" default="false">
 			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip ring is moved so its root sits on the water surface as drawn this frame, instead of on crest heights read back from the GPU a frame or more behind. Takes effect on the next frame.
@@ -2907,8 +2907,8 @@
 		<member name="physics/physx_3d/water/breakers_thread" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [PhysXWaterSurface3D] builds its plunging lips on a thread of their own while the frame goes on, and applies them on the next frame. If [code]false[/code], they are built on the main thread. The same lips either way. Takes effect on the next frame.
 		</member>
-		<member name="physics/physx_3d/water/live_water_gpu" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], [PhysXLiveWater3D] solves its water on the GPU as a compute shader and reads the water back a few ticks behind for queries and the surface. If [code]false[/code], it solves on the CPU. The same water either way. Streaming areas, the editor and runs with no rendering device stay on the CPU. Off until it is timed on a GPU.
+		<member name="physics/physx_3d/water/live_water_gpu" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [PhysXLiveWater3D] solves its water on the GPU as a compute shader and reads the water back a few ticks behind for queries and the surface. If [code]false[/code], it solves on the CPU. The same water either way. Streaming areas, the editor and runs with no rendering device stay on the CPU.
 		</member>
 		<member name="physics/physx_3d/water/multigrid_flow" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the water flow bakes (sea and lake currents, rivers round rocks) solve with multigrid-preconditioned conjugate gradients. If [code]false[/code], they use the older SOR sweeps. The same flow either way.
@@ -3478,8 +3478,8 @@
 		<member name="rendering/lights_and_shadows/mobile/cached_shadow_restore" type="int" setter="" getter="" default="0">
 			How the Mobile renderer puts a cached shadow (see [member rendering/lights_and_shadows/mobile/cached_shadows]) back each frame before drawing what moves over it. Draw In Pass ([code]0[/code]): the cascade's or lamp's rectangle is opened without loading it, the cached depth written into it by a full-rectangle quad and the moving casters drawn in the same render pass, so a tile-based GPU reads the cache once and stores once. Copy ([code]1[/code]): the cache is copied into the shadow atlas first and the atlas then drawn over, as Forward+ does; about twice the memory traffic on a tile-based GPU. Both give the same shadow map. Omni lights drawn as cubes always copy.
 		</member>
-		<member name="rendering/lights_and_shadows/mobile/cached_shadows" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], the Mobile renderer keeps directional cascades and spot and omni (cube) light shadows in two parts as Forward+ does (see [member rendering/lights_and_shadows/directional_shadow/near_cascades_cached], [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] and [member rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse]): the still casters drawn into a cache of their own only where they change, what moves drawn over it each frame. Off by default until timed on phones. Forward+ ignores it.
+		<member name="rendering/lights_and_shadows/mobile/cached_shadows" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer keeps directional cascades and spot and omni (cube) light shadows in two parts as Forward+ does (see [member rendering/lights_and_shadows/directional_shadow/near_cascades_cached], [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] and [member rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse]): the still casters drawn into a cache of their own only where they change, what moves drawn over it each frame. Forward+ ignores it.
 		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the omni/spot shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
@@ -3742,7 +3742,7 @@
 		<member name="rendering/pathtracing/bounce_hit_groups" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each material's hit shaders are built a second time for the rays that leave a surface (bounces, shadow rays and the like), with [code]RAY_IS_PRIMARY[/code] fixed to [code]false[/code] and everything only the camera's hit does (guides, depth, light reuse) left out. The GPU then gives the bounce shader only the registers bounces need, so more rays run at once; a material can branch on [code]RAY_IS_PRIMARY[/code] to give bounces a cheaper look-up. The camera's hits keep the full shader. Takes effect for pipelines built after it changes; turning it off at run time sends every ray to the camera's hit shaders again. Doubles the hit shaders the driver compiles.
 		</member>
-		<member name="rendering/pathtracing/bounce_light_selection" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/bounce_light_selection" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a point a path reaches after a diffuse bounce traces one light ray instead of two: its light sample (the sun or a lamp) and its sky sample are both drawn and weighed as before, then one of them is kept with a probability in proportion to the light it would bring if nothing were in the way, and only its shadow ray is traced. The image's expectation is the same; the light that bounces is a little noisier, for one ray fewer at every bounce. The camera's own hit and points seen in mirrors keep both rays. Needs [member rendering/pathtracing/shadow_single_site]. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/caustics" type="bool" setter="" getter="" default="true">
@@ -3853,7 +3853,7 @@
 		<member name="rendering/pathtracing/ser_coherence_hints" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together. Reordering only regroups work, so the image is unchanged.
 		</member>
-		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is on, the path tracer also tells the reordering which bounce hits will likely end their path in [member rendering/pathtracing/radiance_cache] (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on. The image is the same. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/specular_filtering" type="bool" setter="" getter="" default="true">
@@ -4005,7 +4005,7 @@
 		<member name="rendering/pathtracing/opacity_micromap_2state_indirect" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromaps] is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there. Camera and shadow rays keep the exact alpha test. Takes effect on restart.
 		</member>
-		<member name="rendering/pathtracing/opacity_micromap_2state_sky_visibility" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/opacity_micromap_2state_sky_visibility" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromap_2state_indirect] is in effect, the sky's visibility ray (the shadow ray of the sky light's sample at each hit) reads opacity micromaps in their two-state form, as the bounce ray it stands in for does: the sky's sample and a bounce that finds the sky then see the same leaves, and alpha-tested foliage runs no any-hit shader for that ray. If [code]false[/code], that ray keeps the exact alpha test. Sun and light shadow rays are not affected.
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_budget_mb" type="int" setter="" getter="" default="512">
