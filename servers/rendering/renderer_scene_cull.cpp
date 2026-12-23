@@ -2305,16 +2305,17 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
-		//make sure lights are updated if it casts shadow
 
+		// Placed, not moved: the first updates after an instance enters the scene redraw the
+		// still casters' part, which it stays among.
+		const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+		const bool placing = frame - p_instance->placed_frame <= SHADOW_PLACED_FRAMES;
+		if (!placing && !shadow_kept) {
+			p_instance->shadow_moved_frame = frame; // Without a shadow too: a particle height field draws it.
+		}
+
+		//make sure lights are updated if it casts shadow
 		if (geom->can_cast_shadows) {
-			// Placed, not moved: the first updates after an instance enters the scene redraw the
-			// still casters' part, which it stays among.
-			const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
-			const bool placing = frame - p_instance->placed_frame <= SHADOW_PLACED_FRAMES;
-			if (!placing && !shadow_kept) {
-				p_instance->shadow_moved_frame = frame;
-			}
 			// Its mesh, materials or visibility changed, not (only) its transform: its shadow is not what was drawn,
 			// wherever it stands relative to a light.
 			const bool changed_not_moved = !shadow_kept && (p_instance->update_dependencies || !p_instance->update_aabb);
@@ -6153,6 +6154,10 @@ void RendererSceneCull::render_particle_colliders() {
 	// draws its world in 3D no particle there is seen, so the render waits (the collider stays in the list) and runs
 	// on the first frame that draws it, before the particles update.
 	LocalVector<Instance *> waiting;
+	// What stands still is kept in a layer of its own and only what moves is drawn over a copy of it, as the cached
+	// shadows do (docs/ideas/shadow-caching.md): a field updated every frame redrew all of its geometry.
+	const bool cached = GLOBAL_GET_CACHED(bool, "rendering/particles/cache_heightfield_colliders");
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
 	while (heightfield_particle_colliders_update_list.begin()) {
 		Instance *hfpc = *heightfield_particle_colliders_update_list.begin();
 		if (hfpc->scenario && !RSG::viewport->has_3d_viewport(hfpc->scenario->self)) {
@@ -6165,6 +6170,7 @@ void RendererSceneCull::render_particle_colliders() {
 			//update heightfield
 			instance_cull_result.clear();
 			scene_cull_result.geometry_instances.clear();
+			heightfield_moving_instances.clear();
 
 			struct CullAABB {
 				PagedArray<Instance *> *result;
@@ -6179,6 +6185,11 @@ void RendererSceneCull::render_particle_colliders() {
 			};
 
 			CullAABB cull_aabb;
+			InstanceParticlesCollisionData *collision = static_cast<InstanceParticlesCollisionData *>(hfpc->base_data);
+			InstanceParticlesCollisionData::HeightfieldView view;
+			view.transform = hfpc->transform;
+			view.aabb = hfpc->transformed_aabb;
+
 			cull_aabb.result = &instance_cull_result;
 			cull_aabb.heightfield_mask = RSG::particles_storage->particles_collision_get_height_field_mask(hfpc->base);
 			hfpc->scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(hfpc->transformed_aabb, cull_aabb);
@@ -6191,10 +6202,32 @@ void RendererSceneCull::render_particle_colliders() {
 				}
 				InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 				ERR_FAIL_NULL(geom->geometry_instance);
-				scene_cull_result.geometry_instances.push_back(geom->geometry_instance);
+				if (cached && _shadow_caster_moving(instance, frame)) {
+					heightfield_moving_instances.push_back(geom->geometry_instance);
+				} else {
+					scene_cull_result.geometry_instances.push_back(geom->geometry_instance);
+					// A sum: the order the culling meets them in does not count.
+					view.still_signature += hash_murmur3_one_64(instance->version, hash_murmur3_one_64((uint64_t)instance));
+				}
 			}
 
-			scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances);
+			// The still part is drawn into its layer once a second update in a row sees the same: a field that moves every
+			// frame, or is drawn once, is drawn whole and pays for no layer.
+			const bool same = view == collision->heightfield_view;
+			const bool had_moving = collision->heightfield_had_moving;
+			const bool still_valid = same && collision->heightfield_still_valid;
+			collision->heightfield_view = view;
+			collision->heightfield_still_valid = false;
+			collision->heightfield_had_moving = heightfield_moving_instances.size() > 0;
+			if (cached && same && scene_cull_result.geometry_instances.size() > 0) {
+				collision->heightfield_still_valid = scene_render->render_particle_collider_heightfield_cached(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances, !still_valid, heightfield_moving_instances, had_moving);
+			}
+			if (!collision->heightfield_still_valid) {
+				for (uint64_t i = 0; i < heightfield_moving_instances.size(); i++) {
+					scene_cull_result.geometry_instances.push_back(heightfield_moving_instances[i]);
+				}
+				scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances);
+			}
 		}
 		heightfield_particle_colliders_update_list.remove(heightfield_particle_colliders_update_list.begin());
 	}
@@ -6628,6 +6661,7 @@ RendererSceneCull::RendererSceneCull() {
 
 	instance_cull_result.set_page_pool(&instance_cull_page_pool);
 	instance_shadow_cull_result.set_page_pool(&instance_cull_page_pool);
+	heightfield_moving_instances.set_page_pool(&geometry_instance_cull_page_pool);
 
 	for (uint32_t i = 0; i < MAX_UPDATE_SHADOWS; i++) {
 		render_shadow_data[i].instances.set_page_pool(&geometry_instance_cull_page_pool);
@@ -6664,6 +6698,7 @@ RendererSceneCull::RendererSceneCull() {
 RendererSceneCull::~RendererSceneCull() {
 	instance_cull_result.reset();
 	instance_shadow_cull_result.reset();
+	heightfield_moving_instances.reset();
 
 	for (uint32_t i = 0; i < MAX_UPDATE_SHADOWS; i++) {
 		render_shadow_data[i].instances.reset();
