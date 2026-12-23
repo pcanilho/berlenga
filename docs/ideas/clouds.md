@@ -2312,7 +2312,7 @@ release notes have nothing on clouds.
 
 Image, lavapipe, raster, 480x270, 150 frames, both on: fair sky 70.7 dB against both off (largest difference 3 of 255),
 a deep storm with a light in the clouds 70.2 dB (2), a passing shower against main before the change 66.3 dB (4). Two
-runs of one build differ by about 75 dB. The path traced frame uses the same compute passes.
+runs of one build differ by about 75 dB. The path traced frame, 320x180: 90.5 dB (1).
 
 Both are off until the 4090 has timed them.
 
