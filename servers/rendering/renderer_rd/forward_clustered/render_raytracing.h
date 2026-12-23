@@ -2423,7 +2423,6 @@ private:
 		uint32_t copies = 0; // Copies the records hold.
 		uint32_t capacity = 0; // Copies the buffer holds.
 		uint32_t live = 0; // Copies on the live list, read back from the compaction.
-		float scale = 0.0f; // The longest axis of any of them under the node, read back too.
 		// The records of the latest record pass, until its live count is back: then they swap with the ones above, so a
 		// tile keeps tracing while its records are redone.
 		RID next_records;
@@ -2448,21 +2447,11 @@ private:
 		const void *surf = nullptr;
 		uint32_t request = 0;
 		uint32_t copies = 0;
-		RID mm_buffer; // Its MultiMesh records: the buffer, the first copy's word and the words a record takes.
-		uint32_t mm_first = 0;
-		uint32_t mm_stride = 0;
 		uint64_t set = 0;
 		uint32_t variant_count = 0;
 		RTVertexCapture::Stamps inputs;
 	};
 	LocalVector<RestRecordCopy> rest_record_copies;
-	// Which rays a tile of small copies is traced for this frame (docs/ideas/pt-grass-tile-cull.md).
-	enum TileView {
-		TILE_VIEW_ALL,
-		TILE_VIEW_CAMERA_ONLY, // On the tiny lane (rendering/pathtracing/tiny_far_cull).
-		TILE_VIEW_NONE, // Out of the TLAS (multimesh_set_rt_offscreen_cull()).
-	};
-	TileView tile_view(const RTViewportState *p_state, const AABB &p_bounds, float p_copy_radius, float p_offscreen_degrees, uint8_t p_mask) const;
 	// Live counts of the tiles compacted in one frame, read back a few frames later (_apply_rest_live_counts()).
 	struct RestLivePending {
 		LocalVector<const void *> tiles;
@@ -2500,7 +2489,6 @@ private:
 		RT_GeometryData geometry;
 		RTGeometrySources sources;
 		RID blas;
-		float radius = 0.0f; // Of its instance's box, metres.
 	};
 	HashMap<const void *, RestVariantGeometry> rest_variant_geometry;
 	LocalVector<uint32_t> rest_variant_table; // Per variant of a job: entry, mirrored entry, BLAS address (2 words).

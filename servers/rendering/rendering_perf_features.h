@@ -37,8 +37,6 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_TINY_TESTED,
 	PERF_RT_TINY_CULLED,
 	PERF_RT_GRASS_COPIES, // Copies resting on shared variants (GrassField3D's blades).
-	PERF_RT_GRASS_CULLED, // Of those, in tiles left out of the TLAS off screen.
-	PERF_RT_GRASS_CAMERA_ONLY, // Of those, in tiles only camera rays meet.
 	PERF_RT_INLINE_SHADOWS,
 	PERF_RT_OMM_SURFACES, // Surfaces with a live opacity micromap.
 	PERF_RT_OMM_KNOWN_PERCENT, // Micro-triangles that need no alpha test.
@@ -99,8 +97,6 @@ inline Dictionary perf_features_get() {
 		"rt_tiny_tested",
 		"rt_tiny_culled",
 		"rt_grass_copies",
-		"rt_grass_culled",
-		"rt_grass_camera_only",
 		"rt_inline_shadows",
 		"rt_omm_surfaces",
 		"rt_omm_known_percent",

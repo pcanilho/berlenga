@@ -1,5 +1,11 @@
 # Whole grass tiles out of the path tracer's way
 
+Status: **tried and dropped, 23 Dec 2026.** Grass bench on a horizon view, 336,381 resting blades: none left the TLAS off screen
+at 0.5 degrees, and 5,172 (1.5%) moved to the camera-only lane at 180 lines, where 4 pixels span eight times the angle they
+do at 1440. Most blades stand within 40 m, where a blade off screen still shades what is on it and shows in reflections, so a
+limit wide enough to matter would change the picture. One instance per tile ([mega-geometry-forest.md](mega-geometry-forest.md)) removes the same cost
+for every tile, near ones too. The code is in commit fb51f1e9ae.
+
 23 Dec 2026. Follows [pt-tiny-far-cull.md](pt-tiny-far-cull.md) and [grass-rest-variants.md](grass-rest-variants.md); found by
 [perf-feature-audit.md](perf-feature-audit.md).
 
@@ -37,5 +43,3 @@ live copies and returns it with their count. The variant's own bounds and the no
 
 A mask of 0 per blade would keep the instance in the TLAS build and in traversal; a tile left out costs nothing. Tiles stay
 listed and keep their records while they are out, so turning the camera brings them back in the same frame.
-
-Counters: `rt_grass_copies`, `rt_grass_culled`, `rt_grass_camera_only` in `PERF_FEATURES`.

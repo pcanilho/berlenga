@@ -28,7 +28,7 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
-| `rt_grass_copies` against `rt_grass_culled` | most culled when the field surrounds the camera | 0 culled |
+| `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
@@ -43,18 +43,23 @@ The radiance cache's two shares come from a sample of its table; they show that 
 | Persistent path tracing slots | meadow 51.2 ms without, 44.6 with. Valley: see below |
 | Shadow ray roulette 0.25 | meadow 49.7 without, 44.6 with. Valley: level |
 | Specialized sky compute, merged cloud march | meadow raster 73.8 without, 69.6 with; valley path traced GPU 94.3 against 90. One of two meadow path-traced runs showed no gain |
-| Tiny far cull (on since this audit) | valley path traced GPU 90 to 80.0 ms. Meadow: level, see below |
 | Shader reordering termination hint (on since this audit) | meadow 44.6 to 41.7 and 42.5 ms, valley 90 to 87.2 |
+
+## Measured, but on a fault
+
+**Tiny far cull** took the valley's path traced GPU time from 90 to 80.0 ms in that sweep, but it sized a merged MultiMesh as one
+of its copies: whole grass tiles and trees' merged leaves counted as tiny and threw no shadow. Fixed the same day
+([pt-tiny-far-cull.md](pt-tiny-far-cull.md)); its gain has to be measured again.
 
 ## On, but part of the content never reaches it
 
 1. **Tiny far cull skips every record the GPU writes.** `_apply_tiny_far_cull()` walks the entries the CPU sends;
    `multimesh_tlas_records.glsl` has no size test. The valley has about 901,000 such records (planted copies), the meadow
-   0.93 to 1.16 million. Testing only the 3,200 CPU entries already saves 10 ms in the valley. Nearly all of them are grass
-   blades, which reach 4 pixels only past about 150 m: [pt-grass-tile-cull.md](pt-grass-tile-cull.md).
+   0.93 to 1.16 million. Nearly all of them are grass blades. Built and dropped the same day: at limits that keep the picture
+   next to none of them qualify ([pt-grass-tile-cull.md](pt-grass-tile-cull.md)).
 2. **The off-screen record cull is asked for by rocks, ground lumps and bark only.** Grass and plants never call
    `multimesh_set_rt_offscreen_cull()`, and planted copies (`rest_variant` in the record shader) skip both this test and
-   the level pick even if they did.
+   the level pick even if they did. Dropped with 1, for the same reason.
 3. **One mesh rebuilt per frame resets every persistent slot.** The slots' key holds a counter that any mesh rebuild
    raises. The sea's and lake's breaker meshes rebuild 8 meshes a frame, so the valley keeps 0 of about 3,250 entries.
    Any scene with a script-built moving mesh loses the feature.

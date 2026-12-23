@@ -5316,9 +5316,6 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		float distance_squared = 0.0f;
 		uint64_t set = 0;
 		uint32_t variant_count = 0;
-		RID mm_buffer;
-		uint32_t mm_first = 0;
-		uint32_t mm_stride = 0;
 		bool refresh = false; // Has records already: after the tiles without, oldest first.
 		uint32_t recorded_frame = 0;
 		bool operator<(const Candidate &p_other) const {
@@ -5336,7 +5333,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			continue;
 		}
 		RTInstanceSource source;
-		if (!_rt_instance_source(inst->data->base_type, inst->data->base, source) || source.count == 0 || source.count > 65536 || source.world_space || !source.gpu_buffer.is_valid() || source.stride < 12) {
+		if (!_rt_instance_source(inst->data->base_type, inst->data->base, source) || source.count == 0 || source.count > 65536 || source.world_space) {
 			continue; // The record table holds a copy in 16 bits.
 		}
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
@@ -5376,8 +5373,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			}
 			const AABB &aabb = inst->transformed_aabb;
 			const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
-			candidates.push_back({ surf, layout, inputs, inst->transform, float(nearest.distance_squared_to(rest_view.camera)), tile.set, variant_count,
-					source.gpu_buffer, uint32_t(source.current_offset * source.stride), uint32_t(source.stride), tile.ready, tile.recorded_frame });
+			candidates.push_back({ surf, layout, inputs, inst->transform, float(nearest.distance_squared_to(rest_view.camera)), tile.set, variant_count, tile.ready, tile.recorded_frame });
 		}
 	}
 	candidates.sort();
@@ -5413,9 +5409,6 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		copy.surf = c.surf;
 		copy.request = r_requests.size();
 		copy.copies = c.layout.instance_count;
-		copy.mm_buffer = c.mm_buffer;
-		copy.mm_first = c.mm_first;
-		copy.mm_stride = c.mm_stride;
 		copy.set = c.set;
 		copy.variant_count = c.variant_count;
 		copy.inputs = c.inputs;
@@ -5430,7 +5423,6 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests) {
 	RD *rd = RD::get_singleton();
 	RestLivePending pending;
-	LocalVector<RestRecordCopy> copies; // Of pending's tiles.
 	for (const RestRecordCopy &copy : rest_record_copies) {
 		if (copy.request >= p_requests.size() || !p_requests[copy.request].recorded) {
 			continue;
@@ -5449,19 +5441,18 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 		tile->generation++;
 		pending.tiles.push_back(copy.surf);
 		pending.generations.push_back(tile->generation);
-		copies.push_back(copy);
 	}
 	rest_record_copies.clear();
 	if (pending.tiles.is_empty() || !rest_compact_shader.pipeline.is_valid()) {
 		return;
 	}
 
-	// Each tile's live list, then their counts and largest scales, read back.
+	// Each tile's live list, then their counts, read back.
 	const uint32_t count = pending.tiles.size();
 	if (count > rest_live_count_capacity || !rest_live_count_buffer.is_valid()) {
 		_free_rid_if_valid(rest_live_count_buffer);
 		rest_live_count_capacity = MAX(count, 64u);
-		rest_live_count_buffer = rd->storage_buffer_create(uint64_t(rest_live_count_capacity) * 16u);
+		rest_live_count_buffer = rd->storage_buffer_create(uint64_t(rest_live_count_capacity) * 4u);
 		rd->set_resource_name(rest_live_count_buffer, "RT grass rest live counts");
 	}
 	RD::ComputeListID list = rd->compute_list_begin();
@@ -5471,10 +5462,9 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 		Vector<RD::Uniform> uniforms;
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, tile.next_records));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, rest_live_count_buffer));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, copies[i].mm_buffer));
 		RID uniform_set = rd->uniform_set_create(uniforms, rest_compact_shader.version_shader, 0, /*p_linear_pool=*/true);
 		ERR_CONTINUE(!uniform_set.is_valid());
-		const uint32_t push[8] = { tile.next_copies, tile.variant_count, i, copies[i].mm_first, copies[i].mm_stride, 0, 0, 0 };
+		const uint32_t push[4] = { tile.next_copies, tile.variant_count, i, 0 };
 		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
 		rd->compute_list_dispatch(list, 1, 1, 1);
@@ -5482,7 +5472,7 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 	}
 	rd->compute_list_end();
 	const uint64_t ticket = rest_live_next_ticket++;
-	if (rd->buffer_get_data_async(rest_live_count_buffer, callable_mp_static(&RenderRaytracing::_on_rest_live_counts_read).bind(ticket), 0, count * 16u) == OK) {
+	if (rd->buffer_get_data_async(rest_live_count_buffer, callable_mp_static(&RenderRaytracing::_on_rest_live_counts_read).bind(ticket), 0, count * 4u) == OK) {
 		_rt_rest_owner = this;
 		rest_live_pending.insert(ticket, pending);
 	} else {
@@ -5512,7 +5502,7 @@ void RenderRaytracing::_apply_rest_live_counts() {
 			continue;
 		}
 		const uint32_t *counts = reinterpret_cast<const uint32_t *>(readback.data.ptr());
-		const uint32_t count = MIN(pending->tiles.size(), uint32_t(readback.data.size() / 16));
+		const uint32_t count = MIN(pending->tiles.size(), uint32_t(readback.data.size() / 4));
 		for (uint32_t i = 0; i < count; i++) {
 			RestTile *tile = rest_tiles.getptr(pending->tiles[i]);
 			if (tile && tile->generation == pending->generations[i]) {
@@ -5523,8 +5513,7 @@ void RenderRaytracing::_apply_rest_live_counts() {
 				tile->copies = tile->next_copies;
 				tile->address = rd->buffer_get_device_address(tile->records);
 				tile->counting = false;
-				tile->live = MIN(counts[i * 4], tile->copies);
-				memcpy(&tile->scale, &counts[i * 4 + 3], sizeof(float));
+				tile->live = MIN(counts[i], tile->copies);
 				tile->ready = true;
 			}
 		}
@@ -6503,8 +6492,6 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 	if (!opened) {
 		_update_cull_band(p_state, p_render_data); // Before the slots are checked: a new band drops the culling instances' slots.
 		perf_feature_set(PERF_RT_GRASS_COPIES, 0);
-		perf_feature_set(PERF_RT_GRASS_CULLED, 0);
-		perf_feature_set(PERF_RT_GRASS_CAMERA_ONLY, 0);
 		_update_tiny_cull(p_state, p_render_data); // Before the shadow-caster groups are rebuilt: it reserves the tiny lane.
 		_persistent_open(p_state, p_render_data, p_ctx);
 		RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
@@ -13632,7 +13619,6 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		variant.geometry = merged_sd.geometry;
 		variant.sources = merged_sd.sources;
 		variant.blas = merged_sd.blas;
-		variant.radius = float(p_pending.aabb.size.length()) * 0.5f;
 		return true;
 	}
 	RT_GeometryData geom;
@@ -14195,30 +14181,13 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	if (tile->live == 0) {
 		return true; // Every blade of the tile is gone at rest.
 	}
-	// Its largest blade against the view: a tile no ray needs takes no entry, job or record.
-	float copy_radius = 0.0f;
-	for (const RenderGeometryInstance *variant : *variants) {
-		copy_radius = MAX(copy_radius, rt.rest_variant_geometry[variant].radius);
-	}
-	const Basis &node_basis = p_pending.instance_transform.basis;
-	copy_radius *= tile->scale * float(MAX(node_basis.get_column(0).length(), MAX(node_basis.get_column(1).length(), node_basis.get_column(2).length())));
-	const RenderRaytracing::TileView view = rt.tile_view(state, inst->transformed_aabb, copy_radius, source.offscreen_cull, p_pending.key.tlas_mask);
 	perf_feature_add(PERF_RT_GRASS_COPIES, tile->live);
-	if (view == RenderRaytracing::TILE_VIEW_NONE) {
-		perf_feature_add(PERF_RT_GRASS_CULLED, tile->live);
-		return true;
-	}
-	uint8_t tlas_mask = p_pending.key.tlas_mask;
-	if (view == RenderRaytracing::TILE_VIEW_CAMERA_ONLY) {
-		perf_feature_add(PERF_RT_GRASS_CAMERA_ONLY, tile->live);
-		tlas_mask = state->shadow_groups.tiny_bit;
-	}
 	const uint32_t tile_slot = rt.rest_tile_table.size() / 8;
 	RD *rd = RD::get_singleton();
 	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
 	const uint32_t address_word = record_size / 4 - 2;
 	uint32_t words[32] = {};
-	RD::AccelerationStructureInstance instance = _rt_rd_instance(Transform3D(), Vector3(), RID(), 0, 0, tlas_mask, p_pending.key.sbt_offset);
+	RD::AccelerationStructureInstance instance = _rt_rd_instance(Transform3D(), Vector3(), RID(), 0, 0, p_pending.key.tlas_mask, p_pending.key.sbt_offset);
 
 	MMRecordJob job;
 	Transform3D node = p_pending.instance_transform;
@@ -14699,38 +14668,6 @@ void RenderRaytracing::_update_tiny_cull(RTViewportState *p_state, const RenderD
 	p_state->tiny_cull_stretch = stretch;
 	p_state->tiny_cull_eye = scene_data->cam_transform.origin - trace_origin;
 	p_state->tiny_cull_valid = true;
-}
-
-// Which rays trace a tile whose copies are p_copy_radius at most, wholly inside p_bounds (world space). The tests of
-// multimesh_set_rt_offscreen_cull() and tiny_far_cull, on the bounds' nearest point, so no copy in it would fail them.
-RenderRaytracing::TileView RenderRaytracing::tile_view(const RTViewportState *p_state, const AABB &p_bounds, float p_copy_radius, float p_offscreen_degrees, uint8_t p_mask) const {
-	if (!p_state || !(p_copy_radius > 0.0f) || !Math::is_finite(p_copy_radius)) {
-		return TILE_VIEW_ALL;
-	}
-	if (p_offscreen_degrees > 0.0f && p_state->cull_band_valid) {
-		const Vector3 half = p_bounds.size * 0.5;
-		const Vector3 centre = p_bounds.position + half;
-		real_t outside = -Math::INF;
-		for (const Plane &plane : p_state->cull_band_planes) {
-			outside = MAX(outside, plane.distance_to(centre) - half.dot(plane.normal.abs()));
-		}
-		// As far out as the longest shadow a copy throws into view under the lowest sun (its height, two radii, by the
-		// stretch), and never less than the records' own margin.
-		const float margin = MAX(MAX(10.0f, p_state->tiny_cull_valid ? 2.0f * p_state->tiny_cull_stretch : 20.0f) * p_copy_radius, p_copy_radius + RT_CULL_BAND_MOVE);
-		const Vector3 eye = p_state->cull_band_camera.origin;
-		const real_t distance = eye.distance_to(eye.clamp(p_bounds.position, p_bounds.position + p_bounds.size));
-		if (outside > margin && p_copy_radius < Math::tan(Math::deg_to_rad(MIN(p_offscreen_degrees, 45.0f))) * distance) {
-			return TILE_VIEW_NONE;
-		}
-	}
-	if (p_state->tiny_cull_valid && p_state->shadow_groups.tiny_bit != 0 && (p_mask & RT_VIS_BIT) != 0 && (p_mask & RT_MASK_TRANSPARENT) == 0) {
-		const Vector3 eye = p_state->tiny_cull_eye + trace_origin;
-		const real_t distance = eye.distance_to(eye.clamp(p_bounds.position, p_bounds.position + p_bounds.size));
-		if (p_copy_radius * p_state->tiny_cull_stretch < p_state->tiny_cull_tan * distance) {
-			return TILE_VIEW_CAMERA_ONLY;
-		}
-	}
-	return TILE_VIEW_ALL;
 }
 
 void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent) {
