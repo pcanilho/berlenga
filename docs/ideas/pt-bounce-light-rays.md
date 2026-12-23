@@ -103,4 +103,4 @@ Same launch, per-frame settings, meadow PT at 0.75 as in next-batch-meadow-shots
 - `ser_termination_hint` 0/1 interleaved x2: PT trace pass ms; image must equal off within the run-to-run floor.
 - Both on, once, for the sum.
 
-Default-on for either needs Paulo's card with the 4090 numbers and crops.
+Both on by default since 23 Dec (merged first, timed after); a 4090 loss turns either off again.

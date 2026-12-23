@@ -3840,9 +3840,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius", PROPERTY_HINT_RANGE, "0.0,0.1,0.001"), 0.0);
 	// A light and casters that all moved together keep their cached shadow (docs/ideas/rigid-shadow-reuse.md).
 	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse", true);
-	// The Mobile renderer's cached sun and lamp shadows (docs/ideas/mobile-shadow-caching.md), off until timed on phones;
+	// The Mobile renderer's cached sun and lamp shadows (docs/ideas/mobile-shadow-caching.md);
 	// restore 0 writes a cached layer's depth inside the moving casters' render pass, 1 copies it in first as Forward+ does.
-	GLOBAL_DEF("rendering/lights_and_shadows/mobile/cached_shadows", false);
+	GLOBAL_DEF("rendering/lights_and_shadows/mobile/cached_shadows", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/cached_shadow_restore", PROPERTY_HINT_ENUM, "Draw In Pass,Copy"), 0);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/2d/shadow_atlas/size", PROPERTY_HINT_RANGE, "128,16384"), 2048);
@@ -4044,10 +4044,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_visibility_range", true);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
-	GLOBAL_DEF("rendering/pathtracing/ser_termination_hint", false);
+	GLOBAL_DEF("rendering/pathtracing/ser_termination_hint", true);
 	GLOBAL_DEF("rendering/pathtracing/specular_filtering", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
-	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
+	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", true);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
@@ -4118,7 +4118,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/displacement_dice_rate", PROPERTY_HINT_RANGE, "0.25,64,0.01,suffix:px"), 2.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_triangle_budget", PROPERTY_HINT_RANGE, "0,67108864,1,or_greater"), 4194304);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_multimesh_copies", PROPERTY_HINT_RANGE, "0,1024,1,or_greater"), 64);
-	GLOBAL_DEF("rendering/pathtracing/opacity_micromap_2state_sky_visibility", false);
+	GLOBAL_DEF("rendering/pathtracing/opacity_micromap_2state_sky_visibility", true);
 	GLOBAL_DEF("rendering/pathtracing/cluster_merged_multimesh", false);
 	GLOBAL_DEF("rendering/pathtracing/cluster_lod_static", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
