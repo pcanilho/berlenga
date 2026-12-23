@@ -8483,7 +8483,9 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			key.key2 = surface->sort.sort_key2;
 			key.index = list_from + i - render_list_from;
 			const RenderElementInfo &info = rl.element_info[list_from + i];
-			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && surface->owner->instance_count <= 1;
+			// What _fill_instance_data() never repeats stays apart here too: a diced surface's draw arguments hold one
+			// instance, so sharing its draw left it out of every cascade but the first.
+			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && info.page_job == 0 && surface->owner->instance_count <= 1 && !surface->is_raster_diced() && !surface->has_raster_dice_copies();
 			key.mirror = surface->owner->mirror;
 			keys.push_back(key);
 		}
@@ -8543,7 +8545,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			rl.element_info[render_list_from + i] = infos[i];
 			gpu[render_list_from + i] = capture[keys[i].index];
 			scene_state.secondary_mirror[render_list_from + i] = capture[keys[i].index];
-			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && elements[i]->material == elements[i - 1]->material && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
+			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && elements[i]->material == elements[i - 1]->material && elements[i]->region_off == elements[i - 1]->region_off && elements[i]->color_region_off == elements[i - 1]->color_region_off && elements[i]->is_color_split() == elements[i - 1]->is_color_split() && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
 			if (!same) {
 				for (uint32_t j = run_from; j < i; j++) {
 					rl.element_info[render_list_from + j].repeat = i - j;
