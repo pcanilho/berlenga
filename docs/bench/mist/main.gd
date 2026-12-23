@@ -276,7 +276,8 @@ func _checks() -> void:
 	cam.look_at(Vector3(0, 0, 0))
 	mist = _mist_node(1.0)
 	var flow_ok := mist.is_flow_available()
-	_check("Flow is in this build", flow_ok, flow_ok)
+	if DisplayServer.get_name() != "headless": # Headless, only what needs no fluid runs.
+		_check("Flow is in this build", flow_ok, flow_ok)
 	var ph := mist.get_propensity_at(Vector3(HOLLOW.x, 0, HOLLOW.y))
 	var pc := mist.get_propensity_at(Vector3(CREST.x, 0, CREST.y))
 	_check("mist: the hollow gathers more than the crest", ph > 1.2 and pc < 0.8, [ph, pc])
@@ -316,6 +317,23 @@ func _checks() -> void:
 	var own_day := mist.weather_mist_level()
 	_sun_at(3.0, 200.0)
 	_check("mist: the same dawn with the weather's ground mist off", absf(own_dawn - dawn) < 0.1 and own_day < 0.05, [own_dawn, own_day])
+	# The sun posed after the weather jumped, as by a clock or a script later in the tree: no mist left at noon.
+	wm.ground_mist = true
+	wm.snap_to_settings()
+	var early := mist.weather_mist_level()
+	_sun_at(60.0, 200.0)
+	await _wait(1.0)
+	var noon := mist.weather_mist_level()
+	_check("mist: gone when the sun is posed after the weather", early > 0.6 and noon < 0.05, [early, noon])
+	# Switched on after a jump, it grows: it does not appear at once.
+	_sun_at(3.0, 200.0)
+	wm.ground_mist = false
+	wm.snap_to_settings()
+	await _wait(1.0)
+	wm.ground_mist = true
+	await _wait(1.0)
+	var grown := wm.get_ground_mist_amount()
+	_check("mist: switched on later, it grows from none", grown < 0.05, grown)
 	mist.weather_map = NodePath("")
 	wm.queue_free()
 
