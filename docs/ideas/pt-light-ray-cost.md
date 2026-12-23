@@ -81,6 +81,38 @@ their centre), and micromapped cut-outs run no any-hit for that ray.
 Lavapipe has no opacity micromaps, so there the switch changes nothing and the proof is byte-identical images on and
 off; the cost and the image change can only be measured on the 4090.
 
+## Lever built: the sky's visibility ray at the end of the hit (23 Dec)
+
+Snag: in the 4090's valley (build 8ff0717f, 1920 x 1080, 81 ms trace) the pass that shades the camera's hits takes
+60 ms, and 45.5 with sky light sampling off: about 14 ms for one sample and one ray. The lights' shadow rays had
+already moved to the end of the closest hit (`shadow_resolve_at_end`, docs/ideas/inline-shadow-rays.md), but the sky's
+ray was still traced in the middle of `shade_local_surface()`, with the surface, its material and the queued light rays
+all live across it.
+
+Research: the technique is the same one, live state reduction (NVIDIA, "Path Tracing Optimization in Indiana Jones:
+Shader Execution Reordering and Live State Reductions", 2025: spilled bytes in TraceMain 222 to 84, that pass 15%
+faster). NVIDIA's ray tracing best practices (2023) give the rule: trace last, keep little across the call. SIGGRAPH
+2026's Advances course has nothing newer on it.
+
+Built: `rendering/pathtracing/sky_ray_at_end` (restart, on, needs `shadow_resolve_at_end`). The hit keeps the sky
+sample's unshadowed light, origin and direction; once the next ray is picked and the path is packed into the payload,
+it traces the sky's ray, then the queued light rays, and adds the light with the factor the queue already uses. As
+path_core 2's resume pass does it. Same rays, same weights; the random numbers move only where simulated gas is in the
+way.
+
+RADV null device (navi31), landscape_edits scene, switch off -> on, the frame's own flags:
+
+| closest hit | instructions | spilled VGPRs | scratch (B) | stack (B) |
+| --- | --- | --- | --- | --- |
+| plain surface | 59.9 k -> 54.6 k | 4305 -> 4050 | 33 024 -> 31 744 | 928 -> 640 |
+| terrain | 250.5 k -> 246.9 k | 24 151 -> 23 691 | 39 424 -> 37 632 | 912 -> 640 |
+
+The stack is what the hit keeps in memory across its rays: 30% less for both. Raygen, any hit and miss are unchanged.
+Lavapipe, landscape_edits, on against off at 1 sample a pixel, undenoised, launches on different frames: means 113.00 and
+112.95, and the difference averages out over 8 to 64 pixel blocks as fast as plain noise (0.40 against 0.38 at 32).
+Not known until the 4090 runs it: how much of the 14 ms goes, since the ray's own walk (10 km over open ground)
+stays.
+
 ## Next levers, in order
 
 1. **Shadow transmittance roulette default** (PR 551, built): A9 M1 -14 to -16 % trace. Its flip is the default-flips

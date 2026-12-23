@@ -1571,6 +1571,14 @@ vec3 rt_sh_lit_open = vec3(0.0);
 vec3 rt_sh_radiance_open = vec3(0.0);
 #endif
 
+#ifdef RT_SKY_RESOLVE_AT_END
+// rendering/pathtracing/sky_ray_at_end: the sky sample's visibility ray waits for the end of the hit, with the queued
+// shadow rays. rt_sky_req_light is the light it brings if nothing is in the way; 0 when there is no ray to trace.
+vec3 rt_sky_req_light = vec3(0.0);
+vec3 rt_sky_req_origin = vec3(0.0);
+vec3 rt_sky_req_dir = vec3(0.0, 0.0, 1.0);
+#endif
+
 vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, float p_bsdf_pdf, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
@@ -1636,6 +1644,10 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 				rt_sh_sky_rng = rng_state;
 				rt_sh_lit_open = lit + sky_light * vec3(1.0);
 				lit += sky_light * vec3(0.0);
+#elif defined(RT_SKY_RESOLVE_AT_END)
+				rt_sky_req_light = sky_light;
+				rt_sky_req_origin = sky_origin;
+				rt_sky_req_dir = sky_dir;
 #else
 				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
 #endif
@@ -2720,6 +2732,13 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 #else
 	vec3 resolved_radiance = ps.radiance;
 	uint resolve_rng = ps.rng_state;
+#ifdef RT_SKY_RESOLVE_AT_END
+	// Before the queue: its light, scaled, is all that stays of the sky's sample.
+	if (any(greaterThan(rt_sky_req_light, vec3(0.0)))) {
+		vec3 sky_scale = shadow_light_scale * rt_sky_req_light;
+		resolved_radiance += sky_scale * rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
+	}
+#endif
 	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
 	rt_pt_x1_light_resolved();
 	payload_set_radiance(payload, resolved_radiance);
