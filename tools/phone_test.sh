@@ -28,6 +28,7 @@ do_export() {
 	local apk=$1 work
 	shift
 	apk=$(realpath -m "$apk")
+	mkdir -p "$(dirname "$apk")"
 	work=$(mktemp -d)
 	cp -r "$root/docs/bench/mobile_smoke/." "$work"
 	printf '\ntextures/vram_compression/import_etc2_astc=true\n' >> "$work/project.godot"
