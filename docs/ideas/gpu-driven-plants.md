@@ -812,6 +812,11 @@ Setting `rendering/gpu_driven/instance_state_specialization`, on by default, rea
 A lone mesh's parts and the path tracer keep the fallback. With `BERLENGA_MM_CULL_STATS=1` the line
 `INSTANCE_STATE_DRAWS` counts the draws with and without a written state: a draw without one runs the long path.
 
+A bamboo meadow showed 4,428 of 10,651 camera draws without a state (and 3,600 of 7,566 shadow draws): seven tree species
+whose own mesh is plain wood, with the leaf shader only on their instanced shoots. A MultiMesh's state came only from a
+material of the mesh itself. It now comes from the parts' material when the mesh has none and the parts share one shader;
+the meadow then has no draw without a state. The tree leaf shader is 3,551 instructions with the fallback, 622 without.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
