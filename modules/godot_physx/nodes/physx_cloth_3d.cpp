@@ -98,6 +98,7 @@ void PhysXCloth3D::_rebuild() {
 	solver.reset(get_global_transform());
 
 	mesh = RenderingServer::get_singleton()->mesh_create();
+	drawn = RenderingServerTypes::SurfaceData();
 	set_base(mesh);
 
 	// Prefer the PhysX GPU deformable surface; fall back to the solver above.
@@ -684,6 +685,31 @@ void PhysXCloth3D::_couple_flow(double p_delta) {
 #endif
 }
 
+void PhysXCloth3D::_clear_mesh() {
+	drawn = RenderingServerTypes::SurfaceData();
+	RenderingServer::get_singleton()->mesh_clear(mesh);
+}
+
+// The same triangles as drawn last only move: their vertices are written into the surface that is there, which keeps
+// their last positions (motion vectors). A tear changes the triangles, and the surface is made anew.
+void PhysXCloth3D::_draw_mesh(const Array &p_arrays) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingServerTypes::SurfaceData surface;
+	const Error err = rs->mesh_create_surface_data_from_arrays(&surface, RSE::PRIMITIVE_TRIANGLES, p_arrays, Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE);
+	ERR_FAIL_COND(err != OK);
+	const bool same = drawn.vertex_count > 0 && surface.format == drawn.format && surface.vertex_count == drawn.vertex_count && surface.index_data == drawn.index_data && surface.attribute_data.size() == drawn.attribute_data.size();
+	if (same) {
+		rs->mesh_surface_update_vertex_region(mesh, 0, 0, surface.vertex_data);
+		if (surface.attribute_data != drawn.attribute_data) {
+			rs->mesh_surface_update_attribute_region(mesh, 0, 0, surface.attribute_data);
+		}
+	} else {
+		rs->mesh_clear(mesh);
+		rs->mesh_add_surface(mesh, surface);
+	}
+	drawn = surface;
+}
+
 void PhysXCloth3D::_update_gpu_mesh() {
 	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
 	if (!server || gpu_cloth.is_null() || mesh.is_null()) {
@@ -695,9 +721,8 @@ void PhysXCloth3D::_update_gpu_mesh() {
 	if (tris < 0) {
 		return; // unchanged
 	}
-	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
 	if (tris == 0 || wpos.size() < 3) {
+		_clear_mesh();
 		return;
 	}
 
@@ -737,13 +762,13 @@ void PhysXCloth3D::_update_gpu_mesh() {
 		arrays[RSE::ARRAY_TEX_UV] = render_uvs;
 	}
 	arrays[RSE::ARRAY_INDEX] = render_indices;
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_draw_mesh(arrays);
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {
 		box.expand_to(render_verts[i]);
 	}
-	rs->mesh_set_custom_aabb(mesh, box.grow(0.2));
+	RenderingServer::get_singleton()->mesh_set_custom_aabb(mesh, box.grow(0.2));
 }
 
 void PhysXCloth3D::_collide() {
@@ -850,13 +875,11 @@ void PhysXCloth3D::_update_mesh() {
 	if (mesh.is_null()) {
 		return;
 	}
-	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
-
 	const LocalVector<Vector3> &wpos = solver.get_positions();
 	const LocalVector<int> &tri = solver.get_indices();
 	const int n = wpos.size();
 	if (n < 3 || tri.size() < 3) {
+		_clear_mesh();
 		return;
 	}
 
@@ -909,17 +932,17 @@ void PhysXCloth3D::_update_mesh() {
 		const RID m = burn.get_material(get_material_override());
 		if (m != burn_override && m.is_valid()) {
 			burn_override = m;
-			rs->instance_geometry_set_material_override(get_instance(), m);
+			RenderingServer::get_singleton()->instance_geometry_set_material_override(get_instance(), m);
 		}
 	}
 #endif
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_draw_mesh(arrays);
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {
 		box.expand_to(render_verts[i]);
 	}
-	rs->mesh_set_custom_aabb(mesh, box.grow(solver.vertex_radius() * 4.0f));
+	RenderingServer::get_singleton()->mesh_set_custom_aabb(mesh, box.grow(solver.vertex_radius() * 4.0f));
 }
 
 // Lets pinned vertices go mid-simulation, without the reset that changing pin_mode or
