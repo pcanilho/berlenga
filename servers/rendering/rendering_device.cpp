@@ -7532,6 +7532,31 @@ void RenderingDevice::draw_list_bind_index_array(DrawListID p_list, RID p_index_
 	}
 }
 
+void RenderingDevice::draw_list_bind_index_buffer(DrawListID p_list, RID p_index_buffer, uint32_t p_first_index, uint32_t p_index_count) {
+	ERR_RENDER_THREAD_GUARD();
+
+	ERR_FAIL_COND(!draw_list.active);
+
+	IndexBuffer *index_buffer = index_buffer_owner.get_or_null(p_index_buffer);
+	ERR_FAIL_NULL(index_buffer);
+	ERR_FAIL_COND(p_index_count == 0 || uint64_t(p_first_index) + p_index_count > index_buffer->index_count);
+
+	_check_transfer_worker_buffer(index_buffer);
+
+	draw_list.state.index_array = RID();
+#ifdef DEBUG_ENABLED
+	draw_list.validation.index_array_max_index = index_buffer->max_index;
+#endif
+	draw_list.validation.index_array_count = p_index_count;
+
+	const uint64_t offset_bytes = p_first_index * (index_buffer->format == INDEX_BUFFER_FORMAT_UINT16 ? sizeof(uint16_t) : sizeof(uint32_t));
+	draw_graph.add_draw_list_bind_index_buffer(index_buffer->driver_id, index_buffer->format, offset_bytes);
+
+	if (index_buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(index_buffer->draw_tracker, RDG::RESOURCE_USAGE_INDEX_BUFFER_READ);
+	}
+}
+
 void RenderingDevice::draw_list_set_line_width(DrawListID p_list, float p_width) {
 	ERR_RENDER_THREAD_GUARD();
 

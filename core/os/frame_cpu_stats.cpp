@@ -85,6 +85,7 @@ const char *part_names[FrameCpuStats::PART_MAX] = {
 	"end_frame_wait",
 	"notifiers",
 	"post_steps",
+	"queued_calls",
 	"indexers",
 	"scene_render",
 	"dirty_instances",
@@ -142,6 +143,11 @@ void FrameCpuStats::init_from_environment() {
 
 void FrameCpuStats::add(Part p_part, uint64_t p_usec) {
 	parts[p_part].frame_usec.fetch_add(p_usec, std::memory_order_relaxed);
+}
+
+void FrameCpuStats::queue_run(uint64_t p_usec) {
+	const uint64_t draw = draw_usec.exchange(0, std::memory_order_relaxed);
+	add(RENDER_QUEUE, p_usec > draw ? p_usec - draw : 0);
 }
 
 void FrameCpuStats::count(Count p_count, uint64_t p_n) {
