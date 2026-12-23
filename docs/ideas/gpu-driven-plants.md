@@ -746,6 +746,26 @@ the way Unreal's GPU Scene and Frostbite keep per-primitive slots:
 
 Boned meshes (TreeWind3D rest records) are still built whole.
 
+### Step 5m: leaves leave the draw where the shader has shrunk them away (built, 23 Dec)
+
+A GPU trace of a bamboo meadow put most of the raster frame in the motion half of the depth prepass, with few vertex
+warps in flight and the rasterizer idle: vertex work. A culm holds about 180,000 leaf triangles and drew nearly all of
+them out to 90 m. The card reduction (SpeedTree's leaf reduction, Cook et al. 2007) shrinks a card of length L and rank r
+to nothing at L x 935 / 4 x 1.1 / r, but the level without those cards only started where its simplification error fell
+under a pixel, two to four times farther. In between, the shader worked out vertices of triangles with no area.
+
+Each leaf level now carries the distance by which every card it leaves out is gone
+(`RenderingServer.mesh_surface_set_lod_drop_distances()`), and Forward+ raster starts the level there. Levels in between
+(a share of 0.71, 0.35 and 0.1375 of the cards) follow the shrinking more closely. Leaf triangles a culm draws at 1440p:
+179,000 to 127,000 at 40 m, 98,000 at 50 m, 84,000 at 60 m, 59,000 at 80 m; nothing changes under about 30 m. A grove
+from 28 to 95 m drew 17.9 M camera triangles before and 10.1 M after, with every pixel the same. Its shadow views drew
+the same triangles either way: they use the shadow meshes, whose texel levels are already coarser.
+
+Setting `rendering/mesh_lod/lod_change/shader_dropped_triangles`, on by default. The path tracer and Mobile do not use it.
+
+Tried and dropped: tube levels for the twig stems (fewer sides and rings by error). The cluster hierarchy (step 5c) draws
+a culm's 35,584 stem triangles as 14,963 at 40 m and 3,129 at 80 m, fewer than the tube levels kept there.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom

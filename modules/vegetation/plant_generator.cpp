@@ -7419,32 +7419,64 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	// meshoptimizer: it collapses any blade narrower than the error, so at an error of a card length every narrow
 	// leaf (bamboo, 0.5 to 1.2 cm wide) vanished and far crowns went bare while the shader still grew the survivors
 	// to hold the area.
+	// Each such level also starts where the shader has shrunk every card it drops to nothing (plant_pose(): at
+	// length x 935 / 4 x 1.1 / rank, twice to four times nearer than its error allows), which changes no pixel
+	// (set_card_lod_distances()). The levels between (a share of 0.71 and 0.35, and all the shader ever keeps, 0.1375)
+	// only serve that: their error sits just under the next level's, so a pick by error passes them by.
 	LocalVector<int> src;
-	float e = MAX(mean_len * 0.125f, flat_error * 2.0f);
-	for (int level = 0; level < 10; level++, e *= 2.0f) {
-		const float keep = CLAMP(mean_len / (2.0f * e), 0.125f, 1.0f);
+	auto add_level = [&](float p_error, float p_keep) {
 		src.clear();
+		float drop = 0.0f;
 		for (int c = 0; c < cards; c++) {
-			if (keep >= 1.0f || rank[c] < keep) {
+			if (p_keep >= 1.0f || rank[c] < p_keep) {
 				for (int k = flat_start[c]; k < flat_start[c + 1]; k++) {
 					src.push_back(flat[k]);
 				}
+			} else {
+				// The shader's length is the one packed in CUSTOM0, in millimetres; a card ranked under its floor stays.
+				const float len = CLAMP(card_len[c] * 1000.0f, 1.0f, 100000.0f) * 0.001f;
+				drop = MAX(drop, rank[c] <= 0.125f * 1.1f ? 1e20f : len * 935.0f / 4.0f * 1.1f / rank[c] * 1.01f);
 			}
 		}
 		const int n = src.size();
 		if (n < 3) {
-			break;
+			return -1;
 		}
 		if (n > prev * 4 / 5) {
-			continue; // Not worth a level.
+			return 0; // Not worth a level.
 		}
 		PackedInt32Array lod;
 		lod.resize(n);
 		for (int k = 0; k < n; k++) {
 			lod.set(k, src[k]);
 		}
-		r_cards.lods[e] = lod;
+		r_cards.lods[p_error] = lod;
+		if (drop > 0.0f && drop < 1e20f) {
+			r_cards.drops.push_back(Vector3(p_error, drop, flat_error));
+		}
 		prev = n;
+		return n;
+	};
+	float e = MAX(mean_len * 0.125f, flat_error * 2.0f);
+	float last_keep = 1.0f;
+	for (int level = 0; level < 10; level++, e *= 2.0f) {
+		const float keep = CLAMP(mean_len / (2.0f * e), 0.125f, 1.0f);
+		if (keep < last_keep) {
+			const float between = keep <= 0.125f ? 0.125f * 1.1f : keep * float(Math::SQRT2);
+			if (between < last_keep && (keep <= 0.125f || keep > 0.2f)) {
+				add_level(e * 0.999f, between);
+			}
+			last_keep = keep;
+		}
+		const int before = prev;
+		const int n = add_level(e, keep);
+		if (n < 0) {
+			break;
+		}
+		if (n == 0) {
+			prev = before;
+			continue;
+		}
 		if (keep <= 0.125f && n < 36) {
 			break;
 		}
@@ -7747,6 +7779,9 @@ Ref<ArrayMesh> PlantGenerator::_shadow_texel_mesh(const Ref<ImporterMesh> &p_im,
 				int prev = ni;
 				LocalVector<Pair<float, int>> chain; // Error, index count.
 				for (int l = 0; l < p_im->get_surface_lod_count(s); l++) {
+					if (l + 1 < p_im->get_surface_lod_count(s) && p_im->get_surface_lod_size(s, l) > 0.998f * p_im->get_surface_lod_size(s, l + 1)) {
+						continue; // A level only for the drop distances (_card_lods()): the shadow mesh keeps to the coarser one.
+					}
 					lod_map[p_im->get_surface_lod_size(s, l)] = p_im->get_surface_lod_indices(s, l);
 					chain.push_back(Pair<float, int>(p_im->get_surface_lod_size(s, l), p_im->get_surface_lod_indices(s, l).size()));
 				}
@@ -7926,11 +7961,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v18"; // v18: tree crowns by measured light and outline (trees.md 8n); v17: bamboo twig parts read their owner record's instance state; v16 taken by a branch; v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v20"; // v20: leaf card levels carry the distance their cards are shrunk away by; v19 taken by a branch; v18: tree crowns by measured light and outline (trees.md 8n); v17: bamboo twig parts read their owner record's instance state; v16 taken by a branch; v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v15"; // v15: tree crowns by measured light and outline (trees.md 8n); v14: bamboo twig parts read their owner record's instance state; v13 taken by a branch; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v17"; // v17: leaf card levels carry the distance their cards are shrunk away by; v16 taken by a branch; v15: tree crowns by measured light and outline (trees.md 8n); v14: bamboo twig parts read their owner record's instance state; v13 taken by a branch; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8105,6 +8140,9 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 				}
 				if (ArrayMesh *am = Object::cast_to<ArrayMesh>(o)) {
 					set_share_shaders(am->get_shadow_mesh(), r_by_code, p_replace, r_seen);
+					if (p_replace) {
+						PlantGenerator::set_card_lod_distances(am); // A loaded mesh carries them; its renderer side does not.
+					}
 					// The far mesh's ray planes (their shader is one per process, like the plant shaders) and its
 					// instanced parts.
 					set_share_shaders(am->get_ray_planes(), r_by_code, p_replace, r_seen);
@@ -10781,6 +10819,18 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		if (shadow.is_valid()) {
 			mesh->set_shadow_mesh(shadow);
 		}
+	}
+	if (mesh.is_valid() && !card_surfaces.is_empty()) {
+		// Kept with the mesh: the world cache stores it, and the renderer has to be told again after a load.
+		Array drops;
+		drops.resize(mesh->get_surface_count());
+		for (const CardSurface &cs : card_surfaces) {
+			if (cs.surface < drops.size()) {
+				drops[cs.surface] = cs.drops;
+			}
+		}
+		mesh->set_meta(SNAME("card_lod_distances"), drops);
+		set_card_lod_distances(mesh);
 	}
 	for (Builder &b : builders) {
 		b = Builder();

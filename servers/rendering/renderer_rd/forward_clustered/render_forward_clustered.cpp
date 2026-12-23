@@ -1643,6 +1643,14 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
+
+// The scale mesh_surface_get_lod_start() takes a level's drop distance by (RenderingServer::
+// mesh_surface_set_lod_drop_distances()), 0 when the setting is off. The shader's own shrinking knows no LOD bias, so a
+// bias under 1 must not bring the distance nearer; over 1 it is also the largest scale among a MultiMesh's records.
+float RenderForwardClustered::_lod_drop_scale(const GeometryInstanceForwardClustered *p_instance) {
+	return GLOBAL_GET_CACHED(bool, "rendering/mesh_lod/lod_change/shader_dropped_triangles") ? p_instance->lod_model_scale * MAX(p_instance->lod_bias, 1.0f) : 0.0f;
+}
+
 void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_alpha_only, bool p_screen_overlays_only) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
@@ -1937,7 +1945,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			void *lod_surface = shadow_lods ? (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow) : surf->surface;
 			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, shadow_levels && shadow_lods);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, shadow_levels && shadow_lods, p_render_data->scene_data->cam_orthogonal ? 0.0f : _lod_drop_scale(inst), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -4377,6 +4385,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			far_point[a] = Math::abs(c.view_eye[a] - lo) > Math::abs(c.view_eye[a] - hi) ? lo : hi;
 		}
 		const float scale = inst->lod_model_scale * inst->lod_bias;
+		const float drop_scale = _lod_drop_scale(inst);
 		// mesh_surface_get_lod()'s pick at the farthest point. A level with a negative edge length is shadow-only
 		// (rendering/mesh_lod/lod_change/shadow_only_meshes: finer than every camera level, so first in the list):
 		// shadow views take it at its absolute error, camera views skip it, as _fill_render_list() does.
@@ -4388,7 +4397,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			if (edge < 0.0f && !c.view_shadow) {
 				continue;
 			}
-			if (Math::abs(edge) * scale / far_distance > c.view_lod_threshold) {
+			if (mesh_storage->mesh_surface_get_lod_start(lod_surface, l, scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
 				break;
 			}
 			far_lod = l;
@@ -4403,7 +4412,8 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			bands = MIN(far_lod - p_lod_index - band_skip + 1, MM_CULL_MAX_BANDS);
 			for (uint32_t b = 1; b < bands; b++) {
 				// LOD l is taken when |edge_length| x scale / distance <= threshold.
-				band_edge[b - 1] = Math::abs(mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, _mm_band_lod(p_lod_index, band_skip, b))) * scale / c.view_lod_threshold;
+				// Or where the shader draws none of what the level drops, if that is nearer.
+				band_edge[b - 1] = mesh_storage->mesh_surface_get_lod_start(lod_surface, _mm_band_lod(p_lod_index, band_skip, b), scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor);
 			}
 		} else {
 			band_skip = 0;
@@ -4649,7 +4659,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 				far_point[a] = Math::abs(p_views[v].eye[a] - lo) > Math::abs(p_views[v].eye[a] - hi) ? lo : hi;
 			}
 			uint32_t far_indices = 0;
-			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices);
+			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices, false, _lod_drop_scale(inst), p_views[v].lod_multiplier, p_views[v].lod_floor);
 			if (far_lod > p_lods[v]) {
 				last_lod[v] = p_lods[v] + MIN(far_lod - p_lods[v] + 1, MM_CULL_MAX_BANDS) - 1;
 			}
@@ -4703,7 +4713,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 		if (has_lod) {
 			for (uint32_t b = 1; b < bands; b++) {
 				// Shadow-only levels (negative edge lengths) are taken in order by every shadow view: their absolute error.
-				jv.lod_edge[b - 1] = Math::abs(mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, first_lod + b)) * scale / view.lod_threshold;
+				jv.lod_edge[b - 1] = mesh_storage->mesh_surface_get_lod_start(lod_surface, first_lod + b, scale, view.lod_threshold, _lod_drop_scale(inst), view.lod_multiplier, view.lod_floor);
 			}
 		}
 		jv.lod_edge[MM_CULL_MAX_BANDS - 1] = view.lod_floor;

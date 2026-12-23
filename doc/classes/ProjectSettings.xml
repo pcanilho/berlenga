@@ -3579,6 +3579,9 @@
 			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
 			[b]Note:[/b] This property is only read when the project starts.
 		</member>
+		<member name="rendering/mesh_lod/lod_change/shader_dropped_triangles" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a mesh whose shader shrinks some of its triangles to nothing with distance, such as a plant's leaf cards, stops sending them to the GPU from the distance they are gone (Forward+ raster and shadows only; see [method RenderingServer.mesh_surface_set_lod_drop_distances]). The image is the same with it off; only the vertex work changes. Read every frame.
+		</member>
 		<member name="rendering/mesh_lod/lod_change/threshold_pixels" type="float" setter="" getter="" default="1.0">
 			The automatic LOD bias to use for meshes rendered within the [ReflectionProbe]. Higher values will use less detailed versions of meshes that have LOD variations generated. If set to [code]0.0[/code], automatic LOD is disabled. Increase [member rendering/mesh_lod/lod_change/threshold_pixels] to improve performance at the cost of geometry detail.
 			[b]Note:[/b] Depending on the mesh's attributes (vertex colors, blend shapes, ...), a mesh may have fewer levels of LOD generated to avoid visible distortion of the mesh once it is affected by vertex colors or blend shapes. Meshes with a very low vertex count will also not have any LODs generated, which means this setting will not affect them at all. In general, this setting makes the largest impact on static meshes with a high vertex count.

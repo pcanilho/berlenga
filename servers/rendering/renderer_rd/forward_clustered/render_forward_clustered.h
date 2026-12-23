@@ -1551,6 +1551,7 @@ protected:
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
+	static float _lod_drop_scale(const GeometryInstanceForwardClustered *p_instance);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	// p_shadows: the shadow views' jobs (their own --gpu-profile label, "MultiMesh Cull (Shadows)").
 	void _mm_cull_dispatch(bool p_shadows = false);

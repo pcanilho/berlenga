@@ -240,6 +240,7 @@ public:
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) = 0;
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) = 0;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) = 0;
+	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) = 0;
 	// Editor export: the mesh's geometry page files, written into p_dir where missing (docs/ideas/geometry-streaming-pool.md).
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;

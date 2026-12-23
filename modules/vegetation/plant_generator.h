@@ -55,6 +55,9 @@ public:
 	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
 	// the simplification and dropped by the card reduction's own rule while the material runs it.
 	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);
+	// Tells the renderer from which distance the card reduction has shrunk away the cards each level of the mesh, its
+	// shadow mesh and its parts drops, so those levels draw from there on (RenderingServer.mesh_surface_set_lod_drop_distances()).
+	static void set_card_lod_distances(const Ref<Mesh> &p_mesh);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
 	// Single leaves of climbers for TreeGenerator's vines (CLIMBER_* or PRESET_IVY): each lies in
 	// local XZ, its base at the origin, pointing +Z, 1 m long, with the plant ShaderMaterial.
@@ -285,6 +288,7 @@ private:
 		Array arrays;
 		PackedFloat32Array custom; // Per vertex: card pivot xyz; w: length in mm + rank.
 		Dictionary lods; // Error (mesh units) to the kept triangles.
+		PackedVector3Array drops; // Per level that drops cards: its error, the distance the shader has shrunk them all by, the kept cards' error.
 		float last_card_error = 0.0f; // The last level that drops cards, and its index count.
 		int last_card_indices = 0;
 	};
