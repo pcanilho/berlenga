@@ -3139,6 +3139,8 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 	return 0.0;
 }
 )";
+	// Where the path tracer re-runs vertex() at a hit (IN_RAY_TRACING; its captures run it with that false) it keeps the
+	// varyings alone, VERTEX and NORMAL being the traced surface's own: whatever only displaces is left out there.
 	c += "\nvoid vertex() {\n\ttm_cl_p = CUSTOM0;\n\ttm_cl_n = CUSTOM1;\n\ttm_cl_kj = CUSTOM2.x;\n\ttm_proj_n = CUSTOM2.yzw;\n";
 	// The cliff and bank relief's displacement fades with distance as its normals do in the pixel stage (cl_eta: the
 	// thinnest spacing, 2.4 m, from 8 pixels down to 4): the vertex eases back to the undisplaced point Landscape3D
@@ -3168,9 +3170,11 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		vec2 tc_g = -tc_n.xz / max(tc_n.y, 0.05);
 		tm_tc_p = vec4(tc_p, 1.0);
 		tm_tc_g = tc_g;
-		float tc_w = 2.0 * max(terrain_cliff_relief.y > 0.0 ? terrain_cliff_relief.y : 1.0, (IN_BAKE_PASS ? 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y) * terrain_bank_relief.z : distance(tc_p, MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) / 64.0);
-		float tc_o = tm_terracette(tc_p, tc_g, tc_w).x;
-		VERTEX += inverse(mat3(MODEL_MATRIX)) * vec3(0.0, tc_o, 0.0);
+		if (!IN_RAY_TRACING) {
+			float tc_w = 2.0 * max(terrain_cliff_relief.y > 0.0 ? terrain_cliff_relief.y : 1.0, (IN_BAKE_PASS ? 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y) * terrain_bank_relief.z : distance(tc_p, MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) / 64.0);
+			float tc_o = tm_terracette(tc_p, tc_g, tc_w).x;
+			VERTEX += inverse(mat3(MODEL_MATRIX)) * vec3(0.0, tc_o, 0.0);
+		}
 	}
 )";
 	if (ground_deform_enabled) {
@@ -3188,8 +3192,10 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		vec2 tc_g = -tc_n.xz / max(tc_n.y, 0.05);
 		tm_tc_p = vec4(tc_p, 1.0);
 		tm_tc_g = tc_g;
-		float tc_o = tm_terracette(tc_p, tc_g, 2.0 * max(ground_deform_rect.w, 0.05)).x;
-		VERTEX += inverse(mat3(MODEL_MATRIX)) * vec3(0.0, tc_o, 0.0);
+		if (!IN_RAY_TRACING) {
+			float tc_o = tm_terracette(tc_p, tc_g, 2.0 * max(ground_deform_rect.w, 0.05)).x;
+			VERTEX += inverse(mat3(MODEL_MATRIX)) * vec3(0.0, tc_o, 0.0);
+		}
 	}
 )";
 		// The patch carries no relief data of its own, so it takes the landscape's here: the same face weight, scale
@@ -3199,7 +3205,7 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		// And the landscape under the patch steps back into the face as well as down: its relief is linear between
 		// vertices a metre or so apart while the patch follows it closely, so it stood out of the patch on the ledges
 		// and shaded the patch from the sun (dark faces near the camera).
-		c += R"(	if (!ground_deform_patch && CUSTOM0.w + CUSTOM1.w > 0.0 && ground_deform_rect.z > 0.0) {
+		c += R"(	if (!IN_RAY_TRACING && !ground_deform_patch && CUSTOM0.w + CUSTOM1.w > 0.0 && ground_deform_rect.z > 0.0) {
 		float cl_lw = ground_deform_lowered((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz);
 		vec2 cl_mh = CUSTOM1.xz;
 		if (cl_lw > 0.0 && dot(cl_mh, cl_mh) > 1e-8) {
@@ -3222,15 +3228,20 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		if (cl_ml > 1e-4 && (cl_wt > 0.0 || (cl_wb > 0.0 && terrain_bank_relief.x > 0.0))) {
 			vec3 cl_p = cl_w;
 			vec3 cl_m = vec3(cl_nw.x, 0.0, cl_nw.z) / cl_ml;
-			vec3 cl_k = vec3(tm_cl_scale(cl_p, vec2(terrain_cliff_relief.x * cl_wt, terrain_bank_relief.x * cl_wb), cl_ml / max(cl_nw.y, 1e-3), cl_m), terrain_cliff_relief.x * cl_wt);
+			vec3 cl_k = vec3(terrain_cliff_relief.x * cl_wt, terrain_bank_relief.x * cl_wb, terrain_cliff_relief.x * cl_wt);
+			if (!IN_RAY_TRACING) { // a hit eases them where it reads them, in the blend per pixel: eleven samples of the relief
+				cl_k.xy = tm_cl_scale(cl_p, cl_k.xy, cl_ml / max(cl_nw.y, 1e-3), cl_m);
+			}
 			tm_cl_p = vec4(cl_p, cl_k.x);
 			tm_cl_n = vec4(cl_nw, cl_k.y);
 			tm_cl_kj = cl_k.z;
-			mat4 cl_inv = inverse(MODEL_MATRIX);
-			VERTEX = (cl_inv * vec4(cl_w + cl_m * tm_cl_disp(cl_p, cl_k, cl_ml / max(cl_nw.y, 1e-3)), 1.0)).xyz;
-			// The vertex normal from the displaced surface around it, as the landscape's (the shadow map's normal
-			// bias and the triangles' own lighting go by it).
-			NORMAL = normalize(transpose(mat3(cl_inv)) * tm_cl_normal(cl_p, cl_nw, cl_k, 0.3));
+			if (!IN_RAY_TRACING) {
+				mat4 cl_inv = inverse(MODEL_MATRIX);
+				VERTEX = (cl_inv * vec4(cl_w + cl_m * tm_cl_disp(cl_p, cl_k, cl_ml / max(cl_nw.y, 1e-3)), 1.0)).xyz;
+				// The vertex normal from the displaced surface around it, as the landscape's (the shadow map's normal
+				// bias and the triangles' own lighting go by it).
+				NORMAL = normalize(transpose(mat3(cl_inv)) * tm_cl_normal(cl_p, cl_nw, cl_k, 0.3));
+			}
 		}
 	}
 )";
@@ -3786,8 +3797,16 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// times its own, goes into the roughness (alpha^2 = 2 sigma^2, Beckmann), as the mean of what the pixel holds.
 		float cl_eta = 1.0 - smoothstep(0.3, 0.6, cl_fp);
 		vec3 cl_k0 = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj);
-		vec3 cl_kk = cl_k0 * cl_eta * (1.0 - smoothstep(0.6, 1.2, cl_fp));
 		vec3 cl_nb = normalize(tm_cl_n.xyz);
+)";
+	if (ground_deform_enabled) {
+		c += R"(		if (IN_RAY_TRACING && ground_deform_patch) { // vertex() left the scales as the map gives them
+			float cl_ml = max(length(cl_nb.xz), 1e-4);
+			cl_k0.xy = tm_cl_scale(tm_cl_p.xyz, cl_k0.xy, cl_ml / max(cl_nb.y, 1e-3), vec3(cl_nb.x, 0.0, cl_nb.z) / cl_ml);
+		}
+)";
+	}
+	c += R"(		vec3 cl_kk = cl_k0 * cl_eta * (1.0 - smoothstep(0.6, 1.2, cl_fp));
 		vec3 cl_nf;
 		vec3 cl_n = tm_cl_normals(tm_cl_p.xyz, cl_nb, cl_k0, 0.6, cl_eta < 1.0, cl_kk, max(0.15, cl_fp), cl_nf);
 		if (cl_eta < 1.0) {
