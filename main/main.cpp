@@ -67,6 +67,7 @@
 #ifdef TOOLS_ENABLED
 #include "main/editor_icon.gen.h"
 #endif
+#include "core/object/callable_mp.h"
 #include "main/main_timer_sync.h"
 #include "main/performance.h"
 #include "main/splash.gen.h"
@@ -84,12 +85,11 @@
 #include "servers/display/display_server.h"
 #include "servers/movie_writer/movie_writer.h"
 #include "servers/register_server_types.h"
+#include "servers/rendering/renderer_rd/shader_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_quality.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
-#include "servers/rendering/rendering_quality.h"
-#include "servers/rendering/renderer_rd/shader_rd.h"
-#include "core/object/callable_mp.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -5389,6 +5389,11 @@ bool Main::iteration() {
 #ifdef TOOLS_ENABLED
 	if (wait_for_import && EditorFileSystem::get_singleton() && EditorFileSystem::get_singleton()->doing_first_scan()) {
 		exit = false;
+	}
+	if (exit && wait_for_import && EditorFileSystem::get_singleton() && EditorFileSystem::get_singleton()->get_import_write_failures() > 0) {
+		// --import, --export and the like: never a success with imported files missing.
+		ERR_PRINT(vformat("%d imports could not write their files (is the disk full?). Free some space and import again.", EditorFileSystem::get_singleton()->get_import_write_failures()));
+		OS::get_singleton()->set_exit_code(EXIT_FAILURE);
 	}
 #endif
 
