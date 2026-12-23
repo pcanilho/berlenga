@@ -1613,7 +1613,7 @@ public:
 		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning()
 		float shadow_thin_keep_min = 1.0f;
 		// Animated crowds: how far a baked pose reaches past the mesh's box placed by the first (root) bone record;
-		// the cull grows the box by at least this.
+		// the cull grows the box by this in the records' space.
 		float motion_margin = 0.0f;
 	};
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);

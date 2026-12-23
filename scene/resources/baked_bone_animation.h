@@ -31,14 +31,16 @@ class BakedBoneAnimation : public Resource {
 	int bone_count = 0;
 	PackedFloat32Array frames; // 12 floats (three rows of the 3x4 skin matrix) per bone per frame.
 	PackedStringArray clip_names;
-	PackedFloat32Array clips; // Per clip: first frame, frame count, frames per second, loop (1) or hold (0).
+	PackedFloat32Array clips; // Per clip: first frame, frame count, frames per second, loop (1), ping-pong cycle (2) or hold (0).
 	AABB bounds; // Every baked pose of the mesh, in the mesh's space.
 
 protected:
 	static void _bind_methods();
 
 public:
+#ifndef _3D_DISABLED
 	Error bake(MeshInstance3D *p_mesh_instance, AnimationPlayer *p_player, const PackedStringArray &p_clips, float p_fps = 30.0);
+#endif // _3D_DISABLED
 
 	void set_bone_count(int p_count);
 	int get_bone_count() const { return bone_count; }

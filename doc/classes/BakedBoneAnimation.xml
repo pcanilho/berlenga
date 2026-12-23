@@ -28,7 +28,7 @@
 			<param index="2" name="clips" type="PackedStringArray" />
 			<param index="3" name="fps" type="float" default="30.0" />
 			<description>
-				Bakes the named animations of [param player] as they pose the skeleton of [param mesh_instance], [param fps] frames per second. The [MeshInstance3D] must be in the scene tree. Each frame stores, per bind of the mesh's [Skin] (or per bone with no skin), the matrix Godot's skinning applies, in the mesh's own space, so a live skeleton playing the same clip at a baked frame shows the same pose. Looping clips take [code]round(length * fps)[/code] frames and wrap from the last to the first; other clips take one more, ending on the clip's last pose. Also fills [member bounds].
+				Bakes the named animations of [param player] as they pose the skeleton of [param mesh_instance], [param fps] frames per second. The [MeshInstance3D] must be in the scene tree. Each frame stores, per bind of the mesh's [Skin] (or per bone with no skin), the matrix Godot's skinning applies, in the mesh's own space, so a live skeleton playing the same clip at a baked frame shows the same pose. Looping clips take [code]round(length * fps)[/code] frames and wrap from the last to the first; ping-pong clips are baked forward then backward, twice as many frames; other clips take one more, ending on the clip's last pose. Also fills [member bounds]. No blend times, method calls or audio of the player take part, and an inactive player is turned on for the bake; afterwards it goes back to what it was playing.
 			</description>
 		</method>
 		<method name="find_clip" qualifiers="const">
@@ -48,7 +48,7 @@
 			<return type="float" />
 			<param index="0" name="clip" type="int" />
 			<description>
-				Returns the length of a clip in seconds.
+				Returns the length of a clip in seconds. For a ping-pong clip that is the whole cycle, forward and backward.
 			</description>
 		</method>
 		<method name="get_clip_time" qualifiers="const">
@@ -56,7 +56,7 @@
 			<param index="0" name="clip" type="int" />
 			<param index="1" name="time" type="float" />
 			<description>
-				Returns the seconds into [param clip] that a playback time maps to: wrapped for looping clips, clamped for the others.
+				Returns the seconds into [param clip] that a playback time maps to: wrapped for looping clips, clamped for the others. For a ping-pong clip this is the position in the source animation, which runs backward in the second half of [method get_clip_length].
 			</description>
 		</method>
 		<method name="get_frame_count" qualifiers="const">
@@ -84,7 +84,7 @@
 			The animation each clip was baked from.
 		</member>
 		<member name="clips" type="PackedFloat32Array" setter="set_clips" getter="get_clips" default="PackedFloat32Array()">
-			Four floats per clip: first frame, frame count, frames per second, and [code]1[/code] if it loops ([code]0[/code] holds its last frame).
+			Four floats per clip: first frame, frame count, frames per second, and [code]1[/code] if it loops, [code]2[/code] if it was baked from a ping-pong loop or [code]0[/code] if it holds its last frame.
 		</member>
 		<member name="frames" type="PackedFloat32Array" setter="set_frames" getter="get_frames" default="PackedFloat32Array()">
 			Twelve floats per bone per frame: the three rows of the bone's 3x4 skin matrix (basis row, then origin).

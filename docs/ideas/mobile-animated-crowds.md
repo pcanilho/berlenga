@@ -109,6 +109,11 @@ So the only new GPU code is the provider pass; everything downstream is shared a
   by the most a baked pose reaches past the mesh's box placed by the first bone (measured from the bake's bounds and
   that bone's matrices), since that bone moves with the animation.
 
+- The box grows in the record's own space, so a scaled figure's margin scales with it. Forward+'s per-cluster cull is
+  skipped for instance bones: its cluster spheres and backface cones are the rest pose's.
+- Ping-pong clips are baked forward then backward and wrap like any loop. The bake uses no blend times, method calls or
+  audio of the player, and leaves it as it found it.
+
 ## Results (bench `docs/bench/crowds`, CPU Vulkan (lavapipe), 640x360, sun with 4 shadow splits)
 
 A nine-bone, 1.75 m figure with three looping clips (walk 1.0 s, run 0.64 s, idle 2.4 s): 121 baked frames, 13,068
