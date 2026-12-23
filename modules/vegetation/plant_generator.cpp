@@ -7591,10 +7591,14 @@ bool PlantGenerator::_card_triangle(const Builder &p_builder, const LocalVector<
 		// triangles, drawn by area, so a plant's many pieces together show what they did from every side.
 		float left = p_roll * area;
 		for (int t : p_tris) {
+			const Vector3 way = (vr[ix[t + 1]] - vr[ix[t]]).cross(vr[ix[t + 2]] - vr[ix[t]]) * 0.5f;
+			if (way.length() < area * 1e-4f) {
+				continue; // No area to face with (a blade's rows meet at its tip in such triangles).
+			}
+			facing = way;
 			facing_normal = p_builder.normals[ix[t]] + p_builder.normals[ix[t + 1]] + p_builder.normals[ix[t + 2]];
-			facing = (vr[ix[t + 1]] - vr[ix[t]]).cross(vr[ix[t + 2]] - vr[ix[t]]) * 0.5f;
-			left -= facing.length();
-			if (left <= 0.0f && facing.length_squared() > 0.0f) {
+			left -= way.length();
+			if (left <= 0.0f) {
 				break;
 			}
 		}
@@ -7629,7 +7633,8 @@ bool PlantGenerator::_card_triangle(const Builder &p_builder, const LocalVector<
 	side.normalize();
 	// A body shows, over all directions, a quarter of its surface on average and a sheet half of its one side (Cauchy's
 	// formula): the triangle takes half a closed body's surface, three quarters of a bowl's, all of a sheet's.
-	const float shown = open < 0.9f ? 0.5f + 0.5f * open : 1.0f;
+	// A leaf (p_roll below 0) keeps its area however it is folded.
+	const float shown = open < 0.9f && p_roll >= 0.0f ? 0.5f + 0.5f * open : 1.0f;
 	// Means and spreads over the leaf, along (x) and across (y).
 	float mx = 0.0f, my = 0.0f;
 	for (const KeyValue<int, float> &E : weight) {
@@ -11688,9 +11693,9 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 	}
 	// Pieces the rest is made of (petals, spikelets, a few leaves), welded copies together. Edge contraction stalls on them:
 	// a hair-grass's 5,000 spikelets kept all 39,984 triangles at any distance. Each becomes one triangle of the same shown
-	// area once the outline moves by less than the level's error (_card_triangle()); and where they are smaller than the
-	// error, a share of them stays, grown to hold the area of all (stochastic simplification of aggregate detail, Cook et
-	// al. 2007): what is grown is then about a pixel, so no piece larger than that is dropped.
+	// area once the outline moves by less than the level's error (_card_triangle()); and of those no longer than the error, a
+	// share stays, grown to hold the area of all of them (stochastic simplification of aggregate detail, Cook et al. 2007):
+	// what is grown is then about a pixel, and a piece longer than that is never dropped.
 	struct Piece {
 		LocalVector<int> tris; // First index of each in rest, then the stems'.
 		LocalVector<int> verts;
@@ -11832,19 +11837,26 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			}
 		}
 		// The pieces that are one triangle at this error, and the share of them that stays.
-		uint32_t ones = 0;
+		uint32_t ones = 0, small = 0;
 		float size2 = 0.0f;
 		for (const Piece &p : pieces) {
 			if (p.one >= 0 && p.error <= error) {
 				ones++;
-				size2 += p.size * p.size;
+				if (p.size <= error) {
+					small++;
+					size2 += p.size * p.size;
+				}
 			}
 		}
-		const float share = ones >= 24 ? CLAMP(size2 / float(ones) / (error * error), 8.0f / float(ones), 1.0f) : 1.0f;
+		const float share = small >= 24 ? CLAMP(size2 / float(small) / (error * error), 8.0f / float(small), 1.0f) : 1.0f;
 		LocalVector<int> stay;
 		float all_area = 0.0f, stay_area = 0.0f;
 		for (uint32_t p = 0; p < pieces.size(); p++) {
 			if (pieces[p].one >= 0 && pieces[p].error <= error) {
+				if (pieces[p].size > error) {
+					stay.push_back(p);
+					continue;
+				}
 				all_area += pieces[p].area;
 				if (pieces[p].rank < share) {
 					stay.push_back(p);
@@ -11900,10 +11912,11 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 		}
 		const int tris = level.size() / 3 + stay.size();
 		if (tris * 4 <= last * 3) {
-			const float grow = stay_area > 0.0f ? Math::sqrt(all_area / stay_area) : 1.0f;
-			const bool shared = grow < 1.0001f; // Every piece at its own size: one set of vertices for all such levels.
+			const float grow_small = stay_area > 0.0f ? Math::sqrt(all_area / stay_area) : 1.0f;
 			for (int p : stay) {
 				Piece &piece = pieces[p];
+				const float grow = piece.size > error ? 1.0f : grow_small;
+				const bool shared = grow < 1.0001f; // At its own size: one set of vertices for all such levels.
 				if (shared && piece.first >= 0) {
 					level.append_array(PackedInt32Array({ piece.first, piece.first + 1, piece.first + 2 }));
 					continue;
