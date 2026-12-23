@@ -847,7 +847,7 @@ void vertex_stage_main() {
 		// A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): the draw's first
 		// instance is the cluster's first triangle in the cluster index buffer, so the triangle IDs name the surface's
 		// triangle (bit 30: add gl_PrimitiveID); the instance is the draw's own.
-		if (!sc_multimesh() && bool(instances.data[draw_call.instance_index].flags & INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE)) {
+		if (!sc_multimesh() && bool(instances.data[draw_instance].flags & INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE)) {
 #ifdef MODE_VISIBILITY_IDS
 			visibility_key = 0x40000000u | (uint(vertex_instance_index) & 0x3FFFFFFFu);
 #endif

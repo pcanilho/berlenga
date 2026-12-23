@@ -2208,7 +2208,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			}
 
 			// A shadow keeps the nearest depth in any order, and the layer would only keep one mesh's copies from joining.
-			surf->sort.depth_layer = p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP ? 0 : depth_layer;
+			// Its place holds what must keep them apart: a surface whose shadow is double-sided draws without culling.
+			const bool shadow_pass = p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP;
+			surf->sort.depth_layer = shadow_pass ? uint32_t(bool(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) : depth_layer;
 
 			surf = surf->next;
 		}
@@ -8446,6 +8448,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		uint64_t key2;
 		uint64_t key1;
 		uint64_t skin; // A mesh of its own (skinned, blended): only its own copies join.
+		uint64_t material; // The key may hold another material's id (a colour material's).
 		GeometryInstanceSurfaceDataCache *surface;
 		uint32_t record;
 		bool mirror;
@@ -8459,12 +8462,15 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 			if (skin != p_other.skin) {
 				return skin < p_other.skin;
 			}
+			if (material != p_other.material) {
+				return material < p_other.material;
+			}
 			if (mirror != p_other.mirror) {
 				return p_other.mirror;
 			}
 			return record < p_other.record;
 		}
-		_FORCE_INLINE_ bool draws_as(const LampElement &p_other) const { return key2 == p_other.key2 && key1 == p_other.key1 && skin == p_other.skin && mirror == p_other.mirror; }
+		_FORCE_INLINE_ bool draws_as(const LampElement &p_other) const { return key2 == p_other.key2 && key1 == p_other.key1 && skin == p_other.skin && material == p_other.material && mirror == p_other.mirror; }
 	};
 	thread_local LocalVector<LampElement> plain;
 	thread_local LocalVector<GeometryInstanceSurfaceDataCache *> objects; // Whose data the pass writes, in order.
@@ -8549,7 +8555,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 				object_flags.push_back(inst->flags_cache);
 				mesh_storage->mesh_surface_use_buffers(surface->surface);
 			}
-			plain.push_back({ surface->sort.sort_key2, surface->sort.sort_key1, inst->mesh_instance.get_id(), surface, (v << 24) | surface->shadow_object, inst->mirror });
+			plain.push_back({ surface->sort.sort_key2, surface->sort.sort_key1, inst->mesh_instance.get_id(), uint64_t(uintptr_t(surface->material)), surface, (v << 24) | surface->shadow_object, inst->mirror });
 		}
 		rl.elements.resize(view_to);
 		if (page_raster) {

@@ -6,7 +6,7 @@
 # Arguments (after --):
 #   --lamps=N         lamps of each kind (6)
 #   --side=N          the field's casters per side (12)
-#   --kinds=A,B       only these casters: plain, mirror, shader, cutout, double, blend, multimesh, heavy, fade (all)
+#   --kinds=A,B       only these casters: plain, mirror, shader, cutout, quad, double, blend, multimesh, heavy, fade (all)
 #   --lights=A,B      only these: spot, omni, reverse (casters' back faces swapped), moving (never kept) (all)
 #   --view=wide|close (wide)
 #   --atlas=N         positional shadow atlas size (4096)
@@ -56,7 +56,7 @@ func _ready() -> void:
 	# Every lamp draws its movers every frame, so each still is of this frame's shadows.
 	ProjectSettings.set_setting("rendering/lights_and_shadows/positional_shadow/moving_caster_update", 0)
 	get_viewport().positional_shadow_atlas_size = int(_arg("atlas", "4096"))
-	var kinds := _arg("kinds", "plain,mirror,shader,cutout,double,blend,multimesh,heavy,fade").split(",")
+	var kinds := _arg("kinds", "plain,mirror,shader,cutout,quad,double,blend,multimesh,heavy,fade").split(",")
 	var lights := _arg("lights", "spot,omni,reverse,moving").split(",")
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11
@@ -138,6 +138,8 @@ void fragment() { ALBEDO = vec3(0.6, 0.35, 0.3); }"""
 				"cutout":
 					mi.mesh = quad
 					mi.material_override = cutout
+				"quad": # The double kind's mesh and materials, one-sided: the two must not join.
+					mi.mesh = quad
 				"double":
 					mi.mesh = quad
 					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
