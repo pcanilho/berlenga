@@ -33,6 +33,7 @@ public:
 	static constexpr uint32_t EMPTY_PAGE_FRAMES = 120;
 	// Ranges written this close together go in one copy: that many bytes cost less than another copy.
 	static constexpr uint32_t JOIN_BYTES = 1024;
+	static constexpr uint32_t MAX_SPANS = 1024; // A page's list of written ranges is joined at this length.
 
 	struct Allocation {
 		uint32_t page = UINT32_MAX;
