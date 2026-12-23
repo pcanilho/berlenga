@@ -43,6 +43,7 @@
 #include "core/io/file_access.h"
 #include "servers/rendering/storage/geometry_page_file.h"
 #include "core/object/callable_mp.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
@@ -5075,9 +5076,11 @@ void MeshStorage::_update_dirty_multimeshes() {
 				uint32_t visible_region_count = visible_instances == 0 ? 0 : Math::division_round_up(visible_instances, (uint32_t)MULTIMESH_DIRTY_REGION_SIZE);
 
 				uint32_t region_size = multimesh->stride_cache * MULTIMESH_DIRTY_REGION_SIZE * sizeof(float);
+				FrameCpuStats::count(FrameCpuStats::MULTIMESHES_UPLOADED);
 				if (total_dirty_regions > 32 || total_dirty_regions > visible_region_count / 2) {
 					//if there too many dirty regions, or represent the majority of regions, just copy all, else transfer cost piles up too much
 					RD::get_singleton()->buffer_update(multimesh->buffer, buffer_offset * sizeof(float), MIN(visible_region_count * region_size, multimesh->instances * (uint32_t)multimesh->stride_cache * (uint32_t)sizeof(float)), data);
+					FrameCpuStats::count(FrameCpuStats::MULTIMESH_UPLOAD_KB, MIN(visible_region_count * region_size, multimesh->instances * (uint32_t)multimesh->stride_cache * (uint32_t)sizeof(float)) / 1024);
 				} else {
 					//not that many regions? update them all
 					for (uint32_t i = 0; i < visible_region_count; i++) {
@@ -5086,6 +5089,7 @@ void MeshStorage::_update_dirty_multimeshes() {
 							uint32_t size = multimesh->stride_cache * (uint32_t)multimesh->instances * (uint32_t)sizeof(float);
 							uint32_t region_start_index = multimesh->stride_cache * MULTIMESH_DIRTY_REGION_SIZE * i;
 							RD::get_singleton()->buffer_update(multimesh->buffer, buffer_offset * sizeof(float) + offset, MIN(region_size, size - offset), &data[region_start_index]);
+							FrameCpuStats::count(FrameCpuStats::MULTIMESH_UPLOAD_KB, MIN(region_size, size - offset) / 1024);
 						}
 					}
 				}
@@ -5103,6 +5107,8 @@ void MeshStorage::_update_dirty_multimeshes() {
 				//aabb is dirty..
 				multimesh->aabb_dirty = false;
 				if (multimesh->custom_aabb == AABB()) {
+					FrameCpuStats::count(FrameCpuStats::MULTIMESH_AABB_REBUILDS);
+					FrameCpuStats::count(FrameCpuStats::MULTIMESH_AABB_INSTANCES, visible_instances);
 					_multimesh_re_create_aabb(multimesh, data, visible_instances);
 					multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 				}
