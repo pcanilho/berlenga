@@ -1196,6 +1196,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 		}
 	}
+	// The traced depth's jitter, over the part of the buffers rendered this frame: what is tested against it at the output
+	// size is drawn without.
+	const Vector2 transparency_jitter_uv = p_render_data->scene_data->taa_jitter * 0.5f * (render_uv.has_area() ? render_uv.size : Size2(1, 1));
 	if (transparency_layer) {
 		Vector<Color> layer_clear;
 		layer_clear.push_back(Color(0, 0, 0, 0));
@@ -1203,7 +1206,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		RD::get_singleton()->draw_list_end();
 		if (particles_at_output) {
 			Size2i target = rb->get_target_size();
-			copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv);
+			copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv, true, transparency_jitter_uv);
 			RD::get_singleton()->draw_list_begin(_transparency_layer_fb(rb.ptr(), true), RD::DRAW_CLEAR_COLOR_0, layer_clear);
 			RD::get_singleton()->draw_list_end();
 		}
@@ -1326,7 +1329,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			Size2i target = rb->get_target_size();
 			if (!particles_at_output) {
 				// The traced depth at the output size (the particles' pass made it already).
-				copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv);
+				copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv, true, transparency_jitter_uv);
 			}
 			RID output_depth = rb->get_texture(RB_SCOPE_DLSS_RR, RB_TEX_TRANSPARENCY_DEPTH_OUTPUT);
 			RID multiply_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(1, rb->get_upscaled_texture(), RID(), RID(), output_depth);
