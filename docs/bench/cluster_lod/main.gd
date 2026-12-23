@@ -87,6 +87,7 @@ func _ready() -> void:
 	var meshes: Array[ArrayMesh] = []
 	for m in maxi(int(_arg("meshes", "1")), 1):
 		meshes.append(_rock(int(_arg("segments", "384")), 3 + m))
+		RenderingServer.mesh_set_cluster_lod(meshes[m].get_rid(), true) # The material only sways it: its LODs hold.
 	var mat := _material()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11

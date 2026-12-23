@@ -12621,7 +12621,10 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	if (captured && rt.omm_enabled && source.lod == 0 && !source.swept_spheres && !source.dice_surface) {
 		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
 	}
-	if (captured && cluster_lod_view.threshold > 0.0f) {
+	// The hierarchy's errors are the rest shape's, so where the shader makes the shape the copy traces every triangle
+	// (as the raster views draw it: mesh_surface_cluster_lod_holds()).
+	const bool lod_holds = !(surf->shader && surf->shader->uses_vertex) || mesh_storage->mesh_surface_cluster_lod_holds(surf->surface);
+	if (captured && lod_holds && cluster_lod_view.threshold > 0.0f) {
 		// Its micromap over the hierarchy's triangles, once the surface has a hierarchy and a LOD 0 micromap would be
 		// baked for it (the same material rules).
 		if (rt.omm_enabled && !source.swept_spheres && mesh_storage->mesh_surface_has_cluster_dag(surf->surface) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {

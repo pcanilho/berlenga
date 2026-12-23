@@ -241,6 +241,7 @@ private:
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
+			bool cluster_lod_asked = false; // Mesh::cluster_lod_asked.
 			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
 			bool cluster_index_16 = false; // the cluster index buffers' format
 			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
@@ -321,6 +322,9 @@ private:
 		bool clusters_off = false;
 		// Bone parts for the path tracer on every skinned surface (mesh_set_rt_bone_parts()).
 		bool rt_bone_parts = false;
+		// mesh_set_cluster_lod(true) was called: the hierarchy holds for materials that move the vertices too
+		// (mesh_surface_cluster_lod_holds()).
+		bool cluster_lod_asked = false;
 		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
 		bool cluster_foliage = false;
 		ClusterCards cluster_cards; // mesh_set_cluster_foliage_cards()
@@ -885,6 +889,16 @@ public:
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
+	}
+
+	// Whether the surface's cluster hierarchy may stand in for it under a material that moves its vertices. The errors are
+	// measured on the rest shape, which says nothing of a surface the shader builds (a flat grid raised to a heightfield, a
+	// water surface, a cloth read from a texture): simplified there, it draws another shape. It holds where the mesh brings
+	// LODs of its own (made on the rest shape as well), where its owner asked for it (mesh_set_cluster_lod()), and for the
+	// foliage hierarchies, whose errors are measured with their shader in mind.
+	_FORCE_INLINE_ bool mesh_surface_cluster_lod_holds(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return s->lod_count > 0 || s->cluster_lod_asked || (s->cluster_pages && s->cluster_pages->foliage);
 	}
 
 	// The cluster LOD hierarchy (level 0 when cluster_dag), for the path tracer: its cluster-ordered index buffer and the
