@@ -1,10 +1,10 @@
 """Build site/data/whatsnew.json for the What's new page.
 
 Compares the feature lines in site/content/features between releases (git
-tags build-<sha>): a bold feature name that appears is new, one whose line
+tags v1.2.3): a bold feature name that appears is new, one whose line
 text changed is updated. The first entry covers main since the latest release.
 Release tags and dates come from site/data/releases.json (written by the docs
-workflow from the GitHub API) or, without it, from the local build-* tags.
+workflow from the GitHub API) or, without it, from the local v* tags.
 Needs the tags' history (fetch-depth 0). Run from anywhere:
     python3 site/tools/whatsnew.py
 """
@@ -14,9 +14,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 FEAT = 'site/content/features'
 OUT = ROOT / 'site/data/whatsnew.json'
 KEEP = 12
+VERSION = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
+# The last build published under its commit id, before version tags: the first version is compared with it.
+BEFORE_VERSIONS = 'a7f97b69d06666ba1c47072c20e1485743760a1a'
 
 def git(*a):
     return subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True).stdout
+
+def newest_first(rel):
+    return sorted(rel, key=lambda r: [int(n) for n in VERSION.match(r[0]).groups()], reverse=True)
 
 def releases():
     p = ROOT / 'site/data/releases.json'
@@ -24,13 +30,12 @@ def releases():
         try:
             rel = json.loads(p.read_text())
             out = [(r['tag_name'], (r.get('published_at') or '')[:10]) for r in rel
-                   if r.get('tag_name', '').startswith('build-') and not r.get('draft')]
-            if out:
-                return out
+                   if VERSION.match(r.get('tag_name', '')) and not r.get('draft')]
+            return newest_first(out)
         except (ValueError, KeyError, TypeError):
             pass
-    rows = git('for-each-ref', '--sort=-creatordate', '--format=%(refname:short) %(creatordate:short)', 'refs/tags/build-*')
-    return [tuple(l.split()) for l in rows.splitlines() if l.strip()]
+    rows = git('for-each-ref', '--sort=-creatordate', '--format=%(refname:short) %(creatordate:short)', 'refs/tags/v*')
+    return newest_first([tuple(l.split()) for l in rows.splitlines() if VERSION.match(l.split()[0])])
 
 RENAMED = {'other': 'quality-and-performance'}  # old page names, so a rename is not news
 
@@ -86,6 +91,7 @@ def diff(old, new):
 
 def main():
     rel = [r for r in releases() if git('rev-parse', '-q', '--verify', r[0] + '^{commit}').strip()]
+    rel.append((BEFORE_VERSIONS, ''))
     entries = []
     head = features(None)
     newer, newer_ref = head, None

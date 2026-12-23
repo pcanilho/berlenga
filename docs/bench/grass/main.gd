@@ -27,6 +27,8 @@ extends Node3D
 #                    --hide=A,B on a later shot hides the nodes named or of class A, B for that shot (a pass's cost by
 #                    what it draws; GRASS_HIDE lists what matched).
 #                    tools/split_shot_log.py LOG cuts the launch's log into one log per shot for tools/perf_gate.py
+#                    --parts-thin=K on a later shot sets every vegetation mesh's parts thinning (keep K of its part
+#                    records per level of detail) for that shot: the parts' share of a pass (GRASS_PARTS_THIN).
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
@@ -334,7 +336,7 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
@@ -4896,6 +4898,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		if String(sv[0]).ends_with("sky/specialized_compute"):
 			_sky_switched = true # it compiles on first use
 	_shot_hide(String(p_shot.get("hide", "")))
+	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
@@ -4924,6 +4927,57 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 # ... are hidden for that shot, so a pass's cost splits by what it draws (each shot against a shot hiding nothing).
 # Names and classes are matched over the whole scene, internal children included (fields' own MultiMeshes follow
 # their parent). Prints GRASS_HIDE with what it hid, so a name that matched nothing shows.
+# --parts-thin=K on a later shot: every vegetation mesh with instanced parts (bamboo twigs, tree shoots) keeps K of its
+# part records per level of detail for that shot (RenderingServer.mesh_set_parts_thinning; the mesh's own value is put
+# back after). For the parts' share of a pass's cost on the GPU, which the visible-primitive count does not show.
+# --parts-off: the same meshes draw no parts at all for that shot (their own surfaces only: the culms without twigs).
+var _parts_thin_saved := {} # mesh RID -> its own keep per level
+var _parts_off_saved := {} # ArrayMesh -> its parts
+func _shot_parts_thin(p_keep: float, p_off := false) -> void:
+	for rid in _parts_thin_saved:
+		RenderingServer.mesh_set_parts_thinning(rid, _parts_thin_saved[rid])
+	_parts_thin_saved.clear()
+	for am: ArrayMesh in _parts_off_saved:
+		am.set_parts(_parts_off_saved[am])
+	_parts_off_saved.clear()
+	if p_off:
+		for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+			var bo: Biome = f.get("biome")
+			if bo == null:
+				continue
+			for sp: PlantSpecies in bo.species:
+				if sp == null:
+					continue
+				for m in sp.get_meshes() + sp.get_near_meshes():
+					var am := m as ArrayMesh
+					if am != null and not am.get_parts().is_empty() and not _parts_off_saved.has(am):
+						_parts_off_saved[am] = am.get_parts()
+						am.set_parts(Array([], TYPE_OBJECT, &"MultiMesh", null))
+		print("GRASS_PARTS_OFF meshes=%d" % _parts_off_saved.size())
+	if p_keep < 0.0:
+		return
+	var meshes := 0
+	var records := 0
+	for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+		var b: Biome = f.get("biome")
+		if b == null:
+			continue
+		for sp: PlantSpecies in b.species:
+			if sp == null:
+				continue
+			var all: Array = sp.get_meshes() + sp.get_near_meshes()
+			for m in all:
+				var am := m as ArrayMesh
+				if am == null or am.get_parts().is_empty() or _parts_thin_saved.has(am.get_rid()):
+					continue
+				_parts_thin_saved[am.get_rid()] = am.get_parts_thinning()
+				RenderingServer.mesh_set_parts_thinning(am.get_rid(), p_keep)
+				meshes += 1
+				for mm: MultiMesh in am.get_parts():
+					records += mm.instance_count
+	print("GRASS_PARTS_THIN keep=%.3f meshes=%d part_records=%d" % [p_keep, meshes, records])
+
+
 func _shot_hide(p_list: String) -> void:
 	for n in _shot_hidden:
 		if is_instance_valid(n):

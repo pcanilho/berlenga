@@ -559,6 +559,9 @@ of a 1440p view at 160x90. The Precheck runs it ("smoke cluster dry run"); judge
 resident > 0, built_levels and held_levels past frame 180, and registered > 0 for swaying copies only (still copies
 trace cached levels, never hit streaming).
 
+The still run reads its pages from page files, as the default `geometry_page_cache` does; cold and warm runs load the same
+pages and levels as one from system memory.
+
 What it found:
 - Cached levels that only persistent instance slots trace expired after 120 frames, plain or cluster. The caches now ask
   the slots, and a slot is told when its level goes.
