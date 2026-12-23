@@ -26969,8 +26969,11 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		int shape = 0;
 		float error = 0.0f;
 		int triangles = 0; // Of the sample.
+		int corners = 0; // The same, its vertices,
+		int vertices = 0; // and those it adds to the mesh in a level that keeps every leaf.
 	};
 	LocalVector<Drawing> drawings;
+	LocalVector<int> drawn_as; // Per level: its drawing, or -1 for the cheapest within its error.
 	if (p_twins && !far_leaves && !brushes) {
 		LocalVector<uint32_t> sample;
 		for (uint32_t i = 0; i < count && sample.size() < 48; i += MAX(1u, count / 48u)) {
@@ -26993,6 +26996,8 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 				Builder drawn;
 				_reduce_blades(src, twin ? *twin : (flat ? *flat : r_leaves.parts[i]), drawing.shape, false, drawn);
 				drawing.triangles += drawn.parts[0].y / 3;
+				drawing.corners += drawn.parts[0].w;
+				drawing.vertices += drawing.shape == 1 && !drawing.twin && leaf_flat_of.is_empty() ? 0 : drawn.parts[0].w; // On the leaf's own.
 				moved.push_back(_blade_distance(r_leaves, r_leaves.parts[i], drawn, drawn.parts[0]));
 			}
 			moved.sort();
@@ -27003,47 +27008,63 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		for (uint32_t i : sample) {
 			drawn += r_leaves.parts[i].y / 3;
 		}
-		// The cheapest within each error, and only where it saves a third or more.
 		struct ByError {
-			bool operator()(const Drawing &p_a, const Drawing &p_b) const { return p_a.error == p_b.error ? p_a.triangles < p_b.triangles : p_a.error < p_b.error; }
+			bool operator()(const Drawing &p_a, const Drawing &p_b) const { return p_a.error == p_b.error ? p_a.triangles > p_b.triangles : p_a.error < p_b.error; }
 		};
 		drawings.sort_custom<ByError>();
-		LocalVector<Drawing> useful;
-		for (const Drawing &drawing : drawings) {
-			if (drawing.triangles * 3 <= drawn * 2) {
-				if (!useful.is_empty() && useful[useful.size() - 1].error * 1.5f > drawing.error) {
-					useful[useful.size() - 1] = drawing; // Too near the one before to be a level of its own.
-				} else {
-					useful.push_back(drawing);
-				}
-				drawn = drawing.triangles;
+		// A level of its own where it leaves out a third of the triangles or more, and one for every two vertices it adds: a
+		// rowan's leaflets as diamonds would double its vertices (57 MB) to go from 1.3 to 0.8 million triangles.
+		LocalVector<int> own_levels;
+		for (uint32_t d = 0; d < drawings.size(); d++) {
+			const Drawing &drawing = drawings[d];
+			if (drawing.triangles * 3 > drawn * 2 || (drawn - drawing.triangles) * 2 < drawing.vertices) {
+				continue;
 			}
+			if (!own_levels.is_empty() && drawings[own_levels[own_levels.size() - 1]].error * 1.5f > drawing.error) {
+				own_levels[own_levels.size() - 1] = d; // Too near the one before to be a level of its own.
+			} else {
+				own_levels.push_back(d);
+			}
+			drawn = drawing.triangles;
 		}
-		drawings = useful;
 		const uint32_t thinned_from = levels.size() - tree_lods(is_shrub(preset), preset == PRESET_GORSE).size();
 		LocalVector<TreeLod> with;
 		for (uint32_t li = 0; li < levels.size(); li++) {
-			for (const Drawing &drawing : drawings) {
+			for (int d : own_levels) {
+				const float error = drawings[d].error;
 				const float after = li > 0 ? levels[li - 1].error : 0.0f;
-				if (drawing.error > after && drawing.error < levels[li].error * 0.8f && (li == thinned_from || (li < 2 && is_shrub(preset)))) {
+				if (error > after && error < levels[li].error * 0.8f && (li == thinned_from || (li < 2 && is_shrub(preset)))) {
 					TreeLod all;
-					all.error = drawing.error;
+					all.error = error;
 					all.keep = li > thinned_from ? levels[li - 1].keep : 1.0f;
 					all.min_radius = 0.0f;
 					with.push_back(all);
+					drawn_as.push_back(d);
 				}
 			}
 			with.push_back(levels[li]);
+			drawn_as.push_back(-1);
 		}
 		levels = with;
 	}
 	Builder reduced;
 	int reduced_as = -1;
-	for (const TreeLod &level : levels) {
-		// The cheapest drawing of a leaf within this level's error.
-		int use = -1;
-		for (uint32_t d = 0; d < drawings.size() && !level.flat_only; d++) {
-			use = drawings[d].error <= level.error ? int(d) : use;
+	for (uint32_t li = 0; li < levels.size(); li++) {
+		const TreeLod &level = levels[li];
+		int use = li < drawn_as.size() ? drawn_as[li] : -1;
+		if (use < 0 && !level.flat_only) {
+			// Against the whole twin (or the leaf itself), which a level that drops leaves draws otherwise.
+			const Drawing *best = nullptr;
+			for (const Drawing &drawing : drawings) {
+				best = drawing.shape == 0 && drawing.twin == !leaf_twin_of.is_empty() ? &drawing : best;
+			}
+			for (uint32_t d = 0; d < drawings.size() && best; d++) {
+				const Drawing &drawing = drawings[d];
+				if (drawing.error <= level.error && drawing.triangles < best->triangles && drawing.corners <= best->corners) {
+					best = &drawing;
+					use = d;
+				}
+			}
 		}
 		const bool in_place = use >= 0 && drawings[use].shape == 1 && !drawings[use].twin && level.keep >= 1.0f && leaf_flat_of.is_empty();
 		if (use >= 0 && (use != reduced_as || !in_place)) {

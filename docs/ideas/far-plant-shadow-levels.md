@@ -70,7 +70,9 @@ aggregates only where the pieces are at a pixel. So no leaf is dropped before 5 
 - **Leaves.** A leaf can be drawn from its own blade, its flat copy or its simple twin, each whole, without midribs (half
   the triangles) or as a diamond of the same area. The error of each is measured: the farthest any corner of one drawing
   lies from the other's surface, on 48 leaves of the tree, the 90th percentile. Each error takes the cheapest drawing
-  within it. A level is made where it saves a third or more and lies 1.5 times farther out than the one before.
+  within it. A level is made where it saves a third or more, lies 1.5 times farther out than the one before, and leaves
+  out a triangle for every two vertices it adds. Without the last a rowan's leaflets as diamonds doubled its vertices
+  (57 to 112 MB). A level that drops leaves takes another drawing only if it has no more vertices than the leaf's twin.
 - **Wood.** The two errors of the shadow levels (1.2 and 2.5 cm), its relief and every twig kept. The sun's shadows take
   the same levels, so a near tree has no shadow-only ones.
 - **Buds.** The two crossed diamonds above, where a bud is no longer than the level's error.
@@ -90,8 +92,11 @@ Four trees of a species at 7, 13, 26 and 44 m, 1080p, lavapipe, million triangle
 | Oak | 31.1 to 15.3 | 31.6 to 5.9 | 9.3% | 0.2 |
 | Beech | 20.5 to 12.9 | 14.6 to 8.9 | 4.6% | 0.1 |
 | Birch | 12.6 to 6.8 | 8.2 to 4.4 | 3.2% | 0.1 |
-| Rowan | 11.4 to 5.2 | 11.1 to 7.1 | 6.6% | 0.3 |
+| Rowan | 11.4 to 7.1 | 11.1 to 6.7 | 1.5% | 0.1 |
 | Scots pine | 10.2 to 9.9 | 9.6 to 9.7 | 0.3% | 0.1 |
 
 The pixels that differ are leaf edges a pixel wide; at a 100% crop the trees are the same. A pine's needles are sprays of
 two triangles, which have nothing to leave out before thinning. No GPU time is measured yet.
+
+Memory of the leaves' vertices, before and after: oak 112 and 111 MB, rowan 57 and 57, beech 75 and 74, hawthorn 187 and
+188. Their index buffers grow: oak 10 to 34 MB, rowan 2 to 17, hawthorn 44 to 62.
