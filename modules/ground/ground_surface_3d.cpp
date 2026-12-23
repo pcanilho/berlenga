@@ -4500,6 +4500,7 @@ void GroundSurface3D::_update_patch_material() {
 	patch_material = src->duplicate();
 	const ShaderMaterial *src_sm = Object::cast_to<ShaderMaterial>(src.ptr());
 	patch_source_shader = src_sm ? src_sm->get_shader() : Ref<Shader>();
+	patch_source_code = patch_source_shader.is_valid() ? patch_source_shader->get_code() : String();
 	patch_params_stale = false;
 	if (BaseMaterial3D *bm = Object::cast_to<BaseMaterial3D>(patch_material.ptr())) {
 		bm->set_feature(BaseMaterial3D::FEATURE_GROUND_DEFORM, true);
@@ -11137,7 +11138,7 @@ void GroundSurface3D::set_outer_spacing(float p_spacing) {
 // The near patch draws a copy of the material (with the ground_deform_patch switch on), so a parameter set on the
 // material afterwards (TerrainMaterial3D.scree_blocks_distance from RockField3D, weather) has to reach the copy:
 // the source's changed signal marks it, and once a physics frame the copy takes the source's shader parameters
-// (a new copy only when the source's shader itself was replaced).
+// (a new copy only when the source's shader or its code was replaced).
 void GroundSurface3D::_sync_patch_params() {
 	patch_params_stale = false;
 	ShaderMaterial *src = Object::cast_to<ShaderMaterial>(material.ptr());
@@ -11147,6 +11148,11 @@ void GroundSurface3D::_sync_patch_params() {
 	}
 	ShaderMaterial *dst = Object::cast_to<ShaderMaterial>(patch_material.ptr());
 	if (!dst || src->get_shader() != patch_source_shader || src->get_shader().is_null()) {
+		_update_patch_material();
+		return;
+	}
+	const String code = src->get_shader()->get_code();
+	if (code.ptr() != patch_source_code.ptr() && code != patch_source_code) { // the same buffer until it is set again
 		_update_patch_material();
 		return;
 	}
