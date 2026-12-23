@@ -1249,10 +1249,26 @@ void SceneShaderRaytracing::_precompile_recorded_variants() {
 	}
 	const uint32_t max_variants = (uint32_t)MAX(0, (int)GLOBAL_GET("rendering/pathtracing/precompile/max_variants"));
 	LocalVector<uint32_t> chosen;
+	// A trace with indirect light reuse draws nothing without its passes' variant, so they are chosen together or not at
+	// all, and a passes' variant is never chosen by itself.
+	const auto choose = [&](uint32_t p_flags) {
+		const uint32_t passes = _needs_passes(p_flags) ? ir_pass_flags(p_flags) : p_flags;
+		const uint32_t added = (chosen.has(p_flags) ? 0 : 1) + (passes != p_flags && !chosen.has(passes) ? 1 : 0);
+		if (chosen.size() + added > max_variants) {
+			return false;
+		}
+		if (!chosen.has(p_flags)) {
+			chosen.push_back(p_flags);
+		}
+		if (!chosen.has(passes)) {
+			chosen.push_back(passes);
+		}
+		return true;
+	};
 	for (const RecordedVariant &rv : recorded_variants) {
 		const uint32_t flags = _fit_recorded_variant(rv.rt_flags);
-		if (flags != UINT32_MAX && !chosen.has(flags) && chosen.size() < max_variants) {
-			chosen.push_back(flags);
+		if (flags != UINT32_MAX && !(flags & RT_FLAG_IR_PASSES)) {
+			choose(flags);
 		}
 	}
 	// Then from the project's list, the fewest that draw everything it traced: each time the one that stands in for the
@@ -1261,7 +1277,7 @@ void SceneShaderRaytracing::_precompile_recorded_variants() {
 	LocalVector<uint32_t> left;
 	for (const RecordedVariant &rv : listed_variants) {
 		const uint32_t flags = _fit_recorded_variant(rv.rt_flags);
-		if (flags != UINT32_MAX && !left.has(flags)) {
+		if (flags != UINT32_MAX && !(flags & RT_FLAG_IR_PASSES) && !left.has(flags)) {
 			left.push_back(flags);
 		}
 	}
@@ -1294,8 +1310,11 @@ void SceneShaderRaytracing::_precompile_recorded_variants() {
 			}
 		}
 		const uint32_t flags = left[best];
-		chosen.push_back(flags);
-		drop_covered(flags);
+		if (choose(flags)) {
+			drop_covered(flags);
+		} else {
+			left.remove_at(best); // One without passes may still fit.
+		}
 	}
 
 	HashSet<uint32_t> context_keys;
@@ -1375,9 +1394,9 @@ void SceneShaderRaytracing::_load_pipeline_list() {
 	}
 	const Array variants = list.get("variants", Array());
 	for (const Variant &vv : variants) {
-		const Dictionary d = vv;
+		const Dictionary d = vv.get_type() == Variant::DICTIONARY ? Dictionary(vv) : Dictionary();
 		uint32_t flags = 0;
-		bool known = true;
+		bool known = d.has("features");
 		const PackedStringArray features = d.get("features", PackedStringArray());
 		for (const String &name : features) {
 			bool found = false;
@@ -1475,6 +1494,15 @@ void SceneShaderRaytracing::_save_pipeline_list() {
 		Ref<FileAccess> f = FileAccess::open_compressed(tmp_path, FileAccess::WRITE, FileAccess::COMPRESSION_ZSTD);
 		ERR_FAIL_COND_MSG(f.is_null(), vformat("--record-pathtracing-pipelines: can't write '%s'.", path));
 		f->store_var(list);
+	}
+	{
+		// Read back first: a full disk cuts the file without an error, and the list it replaces is still good.
+		Ref<FileAccess> f = FileAccess::open_compressed(tmp_path, FileAccess::READ, FileAccess::COMPRESSION_ZSTD);
+		if (f.is_null() || f->get_var() != Variant(list)) {
+			f.unref();
+			DirAccess::remove_absolute(tmp_path);
+			ERR_FAIL_MSG(vformat("--record-pathtracing-pipelines: '%s' could not be written in full; the list there is kept.", path));
+		}
 	}
 	Ref<DirAccess> da = DirAccess::create_for_path(path);
 	if (da.is_null() || da->rename(tmp_path, path) != OK) {
@@ -1776,7 +1804,7 @@ bool SceneShaderRaytracing::is_precompiling() const {
 
 bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) const {
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
-	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty) {
+	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty || it->value.link_failed) {
 		return false;
 	}
 	MutexLock lock(compile_lane.mutex);
@@ -1822,8 +1850,27 @@ uint32_t SceneShaderRaytracing::_stand_in_cost(uint32_t p_flags, uint32_t p_rt_f
 	return 64 * (_bit_count(missing) + (other_counts ? 1 : 0)) + _bit_count((p_flags ^ p_rt_flags) & (feature_mask | elision_mask));
 }
 
+bool SceneShaderRaytracing::_needs_passes(uint32_t p_rt_flags) {
+	return (p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) && !(p_rt_flags & (RT_FLAG_IR_PASSES | RT_FLAG_PATH_CORE));
+}
+
+uint32_t SceneShaderRaytracing::_ready_materials(uint32_t p_rt_flags) const {
+	uint32_t count = UINT32_MAX;
+	if (!is_pipeline_bundle_complete(p_rt_flags)) {
+		count = 0;
+		HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+		if (it != pipeline_bundles.end()) {
+			for (bool ready : it->value.live_ready_mask) {
+				count += ready ? 1 : 0;
+			}
+		}
+	}
+	// Reused light is shaded by the passes: a material they lack is missing as much as one the trace lacks.
+	return _needs_passes(p_rt_flags) ? MIN(count, _ready_materials(ir_pass_flags(p_rt_flags))) : count;
+}
+
 uint32_t SceneShaderRaytracing::find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready) const {
-	if (p_own_ready && is_pipeline_bundle_complete(p_rt_flags)) {
+	if (p_own_ready && _ready_materials(p_rt_flags) == UINT32_MAX) {
 		return p_rt_flags;
 	}
 	// Those that hold every material first, the best stand-in among them. While none does (a material has just arrived, or
@@ -1841,17 +1888,11 @@ uint32_t SceneShaderRaytracing::find_variant_to_trace(uint32_t p_rt_flags, uint3
 		} else {
 			cost = kv.value.initial_pipeline_built ? _stand_in_cost(flags, p_rt_flags, flags == p_last_flags, true) : UINT32_MAX;
 			// Traced with reuse, it needs the passes' variant beside it.
-			if (cost == UINT32_MAX || ((flags & RT_FLAG_INDIRECT_REUSE_ENABLED) && !is_pipeline_bundle_ready(ir_pass_flags(flags)))) {
+			if (cost == UINT32_MAX || (_needs_passes(flags) && !is_pipeline_bundle_ready(ir_pass_flags(flags)))) {
 				continue;
 			}
 		}
-		uint32_t materials = UINT32_MAX;
-		if (!is_pipeline_bundle_complete(flags)) {
-			materials = 0;
-			for (bool ready : kv.value.live_ready_mask) {
-				materials += ready ? 1 : 0;
-			}
-		}
+		const uint32_t materials = _ready_materials(flags);
 		if (best == UINT32_MAX || materials > best_materials || (materials == best_materials && (cost < best_cost || (cost == best_cost && flags < best)))) {
 			best = flags;
 			best_cost = cost;
@@ -1874,8 +1915,29 @@ uint32_t SceneShaderRaytracing::find_standby_variant(uint32_t p_full_flags) cons
 }
 
 bool SceneShaderRaytracing::_is_covered(uint32_t p_rt_flags) const {
+	if (p_rt_flags & RT_FLAG_IR_PASSES) {
+		// Wanted for as long as a trace that runs with them is, also one still on its way.
+		const auto runs_with = [&](uint32_t p_trace) {
+			return _needs_passes(p_trace) && ir_pass_flags(p_trace) == p_rt_flags;
+		};
+		for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+			if (runs_with(kv.key) && !_is_covered(kv.key)) {
+				return false;
+			}
+		}
+		for (const VariantBuildTask *task : variant_tasks) {
+			if (!task->ctx_only && runs_with(task->rt_flags)) {
+				return false;
+			}
+		}
+		for (const Pair<uint32_t, uint32_t> &pending : pending_precompiles) {
+			if (runs_with(pending.first)) {
+				return false;
+			}
+		}
+	}
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (kv.key != p_rt_flags && _stand_in_cost(kv.key, p_rt_flags, false, false) != UINT32_MAX && is_pipeline_bundle_complete(kv.key)) {
+		if (kv.key != p_rt_flags && _stand_in_cost(kv.key, p_rt_flags, false, false) != UINT32_MAX && _ready_materials(kv.key) == UINT32_MAX) {
 			return true;
 		}
 	}
@@ -3820,6 +3882,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		WARN_PRINT(vformat("RT: pipeline rebuild failed for variant 0x%x: %s",
 				p_task->rt_flags, p_task->error));
 		_release_build_shaders(p_task);
+		bundle.link_failed = true;
 		return;
 	}
 
@@ -3848,6 +3911,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	if (new_sbt.is_null()) {
 		WARN_PRINT(vformat("RT: hit_sbt_create failed for variant 0x%x.", p_task->rt_flags));
 		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		bundle.link_failed = true;
 		return;
 	}
 	RD::get_singleton()->set_resource_name(new_sbt, String("RT Hit SBT [flags=") + itos(p_task->rt_flags) + "]");
@@ -3857,6 +3921,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		WARN_PRINT(vformat("RT: hit_sbt_range_alloc failed for variant 0x%x.", p_task->rt_flags));
 		RD::get_singleton()->free_rid(new_sbt);
 		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		bundle.link_failed = true;
 		return;
 	}
 
@@ -3967,6 +4032,7 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 			task->start_usec = OS::get_singleton()->get_ticks_usec();
 			_pt_pipeline_log("rebuilding", kv.key, vformat("slots %d", (int)task->slots.size()));
 			kv.value.dirty = false;
+			kv.value.link_failed = false;
 			compile_lane.to_be_built = task;
 			if (async_compilation_enabled) {
 				task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(

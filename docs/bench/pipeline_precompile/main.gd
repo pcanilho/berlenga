@@ -36,6 +36,9 @@
 #   --list-age        rewrite that list as one from another PC and engine, and quit: ray reordering and light reuse on in its
 #                     variants, a variant with a feature this engine doesn't know, a shader that no longer compiles.
 #                     --list-check must still pass with it, with "1 no longer compile"
+#   --reuse           rendering/pathtracing/indirect_reuse: its passes are a pipeline variant beside the trace's. Record with
+#                     --spp=4, and --list-age --reuse adds the same at 1 sample per pixel with one feature more compiled in,
+#                     whose passes could stand in for the 4 sample ones: --list-check --reuse --spp=4 must still find both
 #   --out=path.png    save the last frame
 #   --raster          raster only, with the passes the fork adds over Godot's: blended OIT surfaces, two refracting
 #                     (screen-reading) surfaces for the refraction second layer, plain alpha. Run on lavapipe with
@@ -58,6 +61,7 @@ var fog_off := 0
 var no_fog := false
 var fog_off_snow := false
 var snow := false
+var reuse := false
 var pending_nodes: Array = [] # Nodes, or "snow": its material is made on arrival (a material counts once it exists).
 var raster := false
 var list_check := false
@@ -109,6 +113,9 @@ func _ready() -> void:
 			return
 		elif a.begins_with("--list="):
 			ProjectSettings.set_setting("rendering/pathtracing/precompile/project_list", a.substr(7))
+		elif a == "--reuse":
+			reuse = true
+			ProjectSettings.set_setting("rendering/pathtracing/indirect_reuse", true)
 		elif a == "--raster":
 			raster = true
 		elif a.begins_with("--out="):
@@ -349,6 +356,12 @@ func _age_list() -> void:
 	var f := FileAccess.open_compressed(path, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
 	var list: Dictionary = f.get_var()
 	f = null
+	if reuse:
+		for v in list.variants.duplicate(true):
+			var with_mud := PackedStringArray(v.features)
+			assert(with_mud.has("no_mud"))
+			with_mud.remove_at(with_mud.find("no_mud"))
+			list.variants.append({"features": with_mud, "samples": 1, "bounces": v.bounces, "frames": 1000})
 	for v in list.variants:
 		var features := PackedStringArray(v.features)
 		features.append_array(["reordering", "light_reuse", "no_feature_left_out_since"])
