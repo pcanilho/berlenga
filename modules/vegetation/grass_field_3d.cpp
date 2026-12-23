@@ -4771,6 +4771,9 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 					if (v > 0.0f) {
 						v *= _burn_cover(r.ptr(), x, z);
 					}
+					if (v > 0.0f) {
+						v *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
+					}
 					if (under && v > 0.0f) {
 						v *= 1.0f - under->get_sward_shade_at(p);
 					}
@@ -4881,6 +4884,9 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 				}
 				if (suit > 0.0f) {
 					suit *= _burn_cover(r.ptr(), x, z);
+				}
+				if (suit > 0.0f) {
+					suit *= WorldContracts::ground()->plant_share_at(p);
 				}
 				if (under && suit > 0.0f) {
 					suit *= 1.0f - under->get_sward_shade_at(p);
@@ -5091,7 +5097,11 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 		if (!p_map->get_map_rect().has_point(q)) {
 			return 0.0f;
 		}
-		suit = p_rules->get_suitability(p_map, Vector3(x, get_global_position().y, z)) * _burn_cover(p_rules, x, z);
+		const Vector3 p(x, get_global_position().y, z);
+		suit = p_rules->get_suitability(p_map, p) * _burn_cover(p_rules, x, z);
+		if (suit > 0.0f) {
+			suit *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
+		}
 	}
 	if ((!crop_mask.is_empty() || !crop_mask.hedges.is_empty()) && crop_mask.contains(q)) {
 		suit = 0.0f;
