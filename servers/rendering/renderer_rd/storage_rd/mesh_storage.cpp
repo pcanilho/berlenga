@@ -2249,6 +2249,13 @@ RID MeshStorage::mesh_surface_get_material(RID p_mesh, int p_surface) const {
 	return mesh->surfaces[p_surface]->material;
 }
 
+// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
+static void _trim_vertex_padding(RenderingServerTypes::SurfaceData &r_data) {
+	if (!(r_data.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (r_data.format & RSE::ARRAY_FORMAT_NORMAL) && !(r_data.format & RSE::ARRAY_FORMAT_TANGENT)) {
+		r_data.vertex_data.resize(r_data.vertex_data.size() - sizeof(uint16_t) * 2);
+	}
+}
+
 RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RenderingServerTypes::SurfaceData());
@@ -2261,43 +2268,96 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	if (s.buffers_released) {
 		const_cast<MeshStorage *>(this)->_buffers_restore(&s); // Read back what the host copy makes again (rare: editor, tools).
 	}
-	if (s.vertex_buffer.is_valid()) {
-		sd.vertex_data = RD::get_singleton()->buffer_get_data(s.vertex_buffer);
-		// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
-		if (!(s.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (s.format & RSE::ARRAY_FORMAT_NORMAL) && !(s.format & RSE::ARRAY_FORMAT_TANGENT)) {
-			sd.vertex_data.resize(sd.vertex_data.size() - sizeof(uint16_t) * 2);
+	// Every buffer for one wait: a plant generator or a cut mesh reads hundreds of surfaces in a row.
+	LocalVector<RID> buffers;
+	LocalVector<Vector<uint8_t> *> targets;
+	const auto read = [&](const RID &p_buffer, Vector<uint8_t> &r_target) {
+		if (p_buffer.is_valid()) {
+			buffers.push_back(p_buffer);
+			targets.push_back(&r_target);
 		}
-	}
-	if (s.attribute_buffer.is_valid()) {
-		sd.attribute_data = RD::get_singleton()->buffer_get_data(s.attribute_buffer);
-	}
-	if (s.skin_buffer.is_valid()) {
-		sd.skin_data = RD::get_singleton()->buffer_get_data(s.skin_buffer);
-	}
+	};
+	read(s.vertex_buffer, sd.vertex_data);
+	read(s.attribute_buffer, sd.attribute_data);
+	read(s.skin_buffer, sd.skin_data);
 	sd.vertex_count = s.vertex_count;
 	sd.index_count = s.index_count;
 	sd.primitive = s.primitive;
-
 	if (sd.index_count) {
-		sd.index_data = RD::get_singleton()->buffer_get_data(s.index_buffer);
+		read(s.index_buffer, sd.index_data);
 	}
 	sd.aabb = s.aabb;
 	sd.uv_scale = s.uv_scale;
+	sd.lods.resize(s.lod_count);
 	for (uint32_t i = 0; i < s.lod_count; i++) {
-		RenderingServerTypes::SurfaceData::LOD lod;
+		RenderingServerTypes::SurfaceData::LOD &lod = sd.lods.write[i];
 		lod.edge_length = s.lods[i].edge_length;
-		lod.index_data = RD::get_singleton()->buffer_get_data(s.lods[i].index_buffer);
-		sd.lods.push_back(lod);
+		read(s.lods[i].index_buffer, lod.index_data);
 	}
-
 	sd.bone_aabbs = s.bone_aabbs;
 	sd.mesh_to_skeleton_xform = s.mesh_to_skeleton_xform;
+	read(s.blend_shape_buffer, sd.blend_shape_data);
 
-	if (s.blend_shape_buffer.is_valid()) {
-		sd.blend_shape_data = RD::get_singleton()->buffer_get_data(s.blend_shape_buffer);
+	LocalVector<Vector<uint8_t>> data;
+	RD::get_singleton()->buffers_get_data(buffers, data);
+	for (uint32_t i = 0; i < data.size(); i++) {
+		*targets[i] = data[i];
+	}
+	if (!sd.vertex_data.is_empty()) {
+		_trim_vertex_padding(sd);
 	}
 
 	return sd;
+}
+
+uint32_t MeshStorage::mesh_surface_read_async(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData &r_data, const Callable &p_callback) const {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL_V(mesh, 0);
+	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, 0);
+	const Mesh::Surface &s = *mesh->surfaces[p_surface];
+	if (s.buffers_released || !s.vertex_buffer.is_valid()) {
+		return 0;
+	}
+	r_data = RenderingServerTypes::SurfaceData();
+	r_data.format = s.format;
+	r_data.primitive = s.primitive;
+	r_data.vertex_count = s.vertex_count;
+	r_data.index_count = s.index_count;
+	r_data.aabb = s.aabb;
+	r_data.uv_scale = s.uv_scale;
+	r_data.bone_aabbs = s.bone_aabbs;
+	r_data.mesh_to_skeleton_xform = s.mesh_to_skeleton_xform;
+
+	const RID buffers[] = { s.vertex_buffer, s.attribute_buffer, s.skin_buffer, s.index_count ? s.index_buffer : RID() };
+	uint32_t parts = 0;
+	for (uint32_t part = 0; part < 4; part++) {
+		if (!buffers[part].is_valid()) {
+			continue;
+		}
+		if (RD::get_singleton()->buffer_get_data_async(buffers[part], p_callback.bind(part)) != OK) {
+			return 0;
+		}
+		parts |= 1u << part;
+	}
+	return parts;
+}
+
+void MeshStorage::mesh_surface_read_part(RenderingServerTypes::SurfaceData &r_data, SurfaceReadPart p_part, const PackedByteArray &p_bytes) {
+	switch (p_part) {
+		case SURFACE_READ_VERTEX: {
+			r_data.vertex_data = p_bytes;
+			_trim_vertex_padding(r_data);
+		} break;
+		case SURFACE_READ_ATTRIBUTE: {
+			r_data.attribute_data = p_bytes;
+		} break;
+		case SURFACE_READ_SKIN: {
+			r_data.skin_data = p_bytes;
+		} break;
+		case SURFACE_READ_INDEX: {
+			r_data.index_data = p_bytes;
+		} break;
+	}
 }
 
 int MeshStorage::mesh_get_surface_count(RID p_mesh) const {
@@ -2450,6 +2510,8 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 		Mesh::Surface *s = mesh->surfaces[i];
 		if (s->cluster_dag || s->cluster_build) {
 			_surface_free_clusters(*s, true);
+			// The path tracer may hold levels of it, over index buffers that just went.
+			s->rt_invalidation_counter = _next_rt_invalidation_counter();
 		}
 	}
 }
@@ -2471,6 +2533,8 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			memdelete(s->cluster_pages);
 			s->cluster_pages = nullptr;
 			_surface_drop_streaming(*s);
+			// The path tracer may hold levels traced from those pages.
+			s->rt_invalidation_counter = _next_rt_invalidation_counter();
 		}
 		for (ClusterBuild *build : cluster_builds) {
 			if (s->cluster_pages_build && build->id == s->cluster_pages_build) {

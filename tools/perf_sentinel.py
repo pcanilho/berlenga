@@ -14,7 +14,8 @@ come back as SENT_<name>.log anywhere under RUN_DIR (meadow_raster, meadow_pt, v
 
 check: each sentinel log against DIR/<name>.log with tools/perf_gate.py's parser (settled profile blocks, per-pass
 medians). A pass fails when it is slower by more than --tol-pct percent AND --tol-ms ms (wider than perf_gate's A/B
-defaults: these are separate launches, days apart); the GPU total and the timing line's median fail past --total-pct.
+defaults: these are separate launches, days apart); the GPU total and the frame time fail past --total-pct
+(the mean of the even and the odd frames' medians where the log lists its frames, else the timing line's median).
 Geometry counts (GRASS_SHADOW_PRIMS visible/shadow/draws) more than --count-pct over the baseline fail too.
 A pass that is new (absent from the baseline) and above --tol-ms is reported as NEW, and fails: a new pass is a cost
 someone must have meant. Exit 1 on any failure, 2 when a sentinel log or its baseline is missing or could not be parsed, 0 otherwise.
@@ -36,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -95,6 +97,20 @@ def check_budget(name, cur, budget):
     return lines, fails
 
 
+def pair_ms(path):
+    """Mean of the even and the odd frames' medians, from the bench's REALTIME_FRAMES line. Far shadow cascades draw every
+    second frame, so frames alternate between two times and the median of all of them lands on either side by chance (meadow
+    raster, 23 Dec: 1.75 ms of "loss" between two builds 0.8 ms apart)."""
+    out = {}
+    with open(path, errors="replace") as f:
+        for m in re.finditer(r"^(\w*REALTIME)_FRAMES ([\d. ]+)", f.read(), re.M):
+            v = [float(x) for x in m.group(2).split()]
+            v = v[len(v) // 3:]  # the first third still settles
+            if len(v) >= 40:
+                out[m.group(1)] = (statistics.median(v[0::2]) + statistics.median(v[1::2])) / 2.0
+    return out
+
+
 def check_one(name, base, cur, a):
     tb, pb, rb, nb = perf_gate.parse(base)
     tc, pc, rc, nc = perf_gate.parse(cur)
@@ -112,9 +128,12 @@ def check_one(name, base, cur, a):
 
     if tb and tc:
         total_row("GPU total", tb, tc)
-    for k in ("GRASS_REALTIME.median_ms", "REALTIME.median_ms"):
-        if k in rb and k in rc:
-            total_row(k, rb[k], rc[k])
+    vb, vc = pair_ms(base), pair_ms(cur)
+    for k in ("GRASS_REALTIME", "REALTIME"):
+        if k in vb and k in vc:
+            total_row(k + ".pair_ms", vb[k], vc[k])
+        elif k + ".median_ms" in rb and k + ".median_ms" in rc:
+            total_row(k + ".median_ms", rb[k + ".median_ms"], rc[k + ".median_ms"])
     # Geometry counts: more than --count-pct over the baseline fails (the same view draws the same scene).
     cb, cc = counts(base), counts(cur)
     for k in sorted(set(cb) & set(cc)):

@@ -4625,7 +4625,9 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		bool operator<(const Want &o) const { return d < o.d; }
 	};
 	LocalVector<Want> want;
-	HashSet<Vector3i> wanted;
+	// Kept tiles carry this update's stamp: no set to fill and free again every frame.
+	const uint64_t stamp = ++tile_stamp;
+	int missing = 0; // Wanted tiles with none of this generation yet.
 	const float top_size = RING_TILE * float(1 << top);
 	const Vector2i lo(int(Math::floor((p_center.x - far_ring_range) / top_size)), int(Math::floor((p_center.y - far_ring_range) / top_size)));
 	const Vector2i hi(int(Math::floor((p_center.x + far_ring_range) / top_size)), int(Math::floor((p_center.y + far_ring_range) / top_size)));
@@ -4652,9 +4654,13 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 			}
 			continue;
 		}
-		wanted.insert(k);
-		const RingTile *existing = ring_tiles.getptr(k);
-		if (!existing || existing->generation != generation || d_near < existing->built_near) {
+		RingTile *existing = ring_tiles.getptr(k);
+		if (existing) {
+			existing->wanted = stamp;
+		}
+		const bool stale = !existing || existing->generation != generation;
+		missing += stale ? 1 : 0;
+		if (stale || d_near < existing->built_near) {
 			want.push_back({ k, d_near });
 		}
 	}
@@ -4668,6 +4674,9 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 			break;
 		}
 		RingTile *existing = ring_tiles.getptr(w.key);
+		if (!existing || existing->generation != generation) {
+			missing--;
+		}
 		if (existing) {
 			_free_ring_tile(*existing);
 			ring_tiles.erase(w.key);
@@ -4678,6 +4687,7 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
 		tile_builds.y++;
 		_build_ring_tile(w.key, MAX(w.d - 0.25f * RING_TILE * float(1 << w.key.z), 0.0f), p_map, tile);
+		tile.wanted = stamp;
 		ring_tiles.insert(w.key, tile);
 	}
 	const uint64_t t1 = OS::get_singleton()->get_ticks_usec();
@@ -4685,18 +4695,10 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		ring_build_msec = double(t1 - t0) / 1000.0;
 	}
 	// Tiles no longer wanted go once every wanted one is built, so a split or a merge never leaves a hole.
-	bool complete = true;
-	for (const Vector3i &k : wanted) {
-		const RingTile *t = ring_tiles.getptr(k);
-		if (!t || t->generation != generation) {
-			complete = false;
-			break;
-		}
-	}
-	if (complete) {
+	if (missing == 0) {
 		LocalVector<Vector3i> drop;
 		for (const KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
-			if (!wanted.has(kv.key)) {
+			if (kv.value.wanted != stamp) {
 				drop.push_back(kv.key);
 			}
 		}
@@ -5389,7 +5391,7 @@ void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_ma
 	shell_material->set_shader_parameter("shell_center", p_center);
 	shell_material->set_shader_parameter("shell_band", Vector4(in_end, in_band, out_end, out_band));
 	const float start = in_end - in_band;
-	HashSet<Vector2i> wanted;
+	const uint64_t stamp = ++tile_stamp;
 	struct Want {
 		Vector2i key;
 		int cells;
@@ -5411,8 +5413,10 @@ void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_ma
 			// Columns about 1.5 m wide, 3 m past 300 m (a few pixels at 1080p either way).
 			const int cells = d_near < 300.0f ? 42 : 21;
 			const Vector2i k(x, z);
-			wanted.insert(k);
-			const ShellTile *existing = shell_tiles.getptr(k);
+			ShellTile *existing = shell_tiles.getptr(k);
+			if (existing) {
+				existing->wanted = stamp;
+			}
 			if (!existing || existing->generation != generation || existing->cells != cells) {
 				want.push_back({ k, cells, d_near });
 			}
@@ -5434,11 +5438,12 @@ void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		ShellTile tile;
 		tile_builds.z++;
 		_build_shell_tile(w.key, w.cells, p_map, tile);
+		tile.wanted = stamp;
 		shell_tiles.insert(w.key, tile);
 	}
 	LocalVector<Vector2i> drop;
 	for (const KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
-		if (!wanted.has(kv.key)) {
+		if (kv.value.wanted != stamp) {
 			drop.push_back(kv.key);
 		}
 	}

@@ -1465,8 +1465,9 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(rt_capture_framebuffer);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
+	RTCaptureRecordState record_state;
 	for (uint32_t i = 0; i < rt_capture_requests.size(); i++) {
-		rt_capture_requests[i].recorded = _record_rt_capture(draw_list, i);
+		rt_capture_requests[i].recorded = _record_rt_capture(draw_list, i, record_state);
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
@@ -1548,17 +1549,26 @@ void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(
 // Records the capture draw of request p_element: a non-indexed point draw of every vertex of every instance (of vertex
 // 0 of every instance for a rest record pass).
 // False while its shader variant or pipeline is still compiling; the surface is then skipped for this frame.
-bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element) {
+bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element, RTCaptureRecordState &r_state) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RTCaptureRequest &request = rt_capture_requests[p_element];
 	const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
 	SceneShaderForwardClustered::ShaderData *shader = surf->shader;
 	const SceneShaderForwardClustered::PipelineVersion version = SceneShaderForwardClustered::PIPELINE_VERSION_RT_CAPTURE;
-	if (!_rt_capture_variant_ready(shader)) {
+	if (r_state.shader != shader) {
+		r_state.shader = shader;
+		r_state.shader_ready = _rt_capture_variant_ready(shader);
+		r_state.multimesh_flags = UINT32_MAX;
+		if (r_state.shader_ready) {
+			r_state.input_mask = _rt_capture_input_mask(shader);
+			r_state.shader_rid = shader->get_shader_variant(version, 0, false);
+		}
+	}
+	if (!r_state.shader_ready) {
 		return false;
 	}
 
-	const uint64_t input_mask = _rt_capture_input_mask(shader);
+	const uint64_t input_mask = r_state.input_mask;
 	RID vertex_array;
 	RD::VertexFormatID vertex_format = 0;
 	RID dice_args;
@@ -1578,24 +1588,44 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(surf->surface, input_mask, false, false, vertex_array, vertex_format);
 	}
 
-	const SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key = _rt_capture_pipeline_key(surf, vertex_format);
-	const RID pipeline = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), false, RSE::PIPELINE_SOURCE_SPECIALIZATION);
-	if (pipeline.is_null()) {
+	// The instance flags _rt_capture_pipeline_key() reads.
+	const uint32_t multimesh_flags = surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+	if (r_state.multimesh_flags != multimesh_flags || r_state.vertex_format != vertex_format) {
+		const SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key = _rt_capture_pipeline_key(surf, vertex_format);
+		r_state.pipeline = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), false, RSE::PIPELINE_SOURCE_SPECIALIZATION);
+		r_state.multimesh_flags = multimesh_flags;
+		r_state.vertex_format = vertex_format;
+	}
+	if (r_state.pipeline.is_null()) {
 		return false;
 	}
 
 	RD *rd = RD::get_singleton();
-	rd->draw_list_bind_render_pipeline(p_draw_list, pipeline);
+	rd->draw_list_bind_render_pipeline(p_draw_list, r_state.pipeline);
 	rd->draw_list_bind_vertex_array(p_draw_list, vertex_array);
-	rd->draw_list_bind_uniform_set(p_draw_list, surf->owner->transforms_uniform_set.is_valid() ? surf->owner->transforms_uniform_set : scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
-	if (surf->material_uniform_set.is_valid() && rd->uniform_set_is_valid(surf->material_uniform_set)) {
+	// A set bound twice in a row is bound again for the driver at the next draw: only changed ones.
+	const RID transforms_set = surf->owner->transforms_uniform_set.is_valid() ? surf->owner->transforms_uniform_set : scene_shader.default_vec4_xform_uniform_set;
+	if (r_state.bound_transforms != transforms_set) {
+		r_state.bound_transforms = transforms_set;
+		rd->draw_list_bind_uniform_set(p_draw_list, transforms_set, TRANSFORMS_UNIFORM_SET);
+	}
+	if (surf->material_uniform_set.is_valid() && r_state.bound_material != surf->material_uniform_set && rd->uniform_set_is_valid(surf->material_uniform_set)) {
+		r_state.bound_material = surf->material_uniform_set;
 		rd->draw_list_bind_uniform_set(p_draw_list, surf->material_uniform_set, MATERIAL_UNIFORM_SET);
 	}
-	const RID capture_uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader->get_shader_variant(version, 0, false), RT_CAPTURE_UNIFORM_SET,
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, request.output.is_valid() ? request.output : raytracing->get_capture_arena()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
-	rd->draw_list_bind_uniform_set(p_draw_list, capture_uniform_set, RT_CAPTURE_UNIFORM_SET);
+	const RID output = request.output.is_valid() ? request.output : raytracing->get_capture_arena();
+	if (r_state.capture_shader != r_state.shader_rid || r_state.output != output) {
+		r_state.capture_shader = r_state.shader_rid;
+		r_state.output = output;
+		r_state.capture_set = UniformSetCacheRD::get_singleton()->get_cache(r_state.shader_rid, RT_CAPTURE_UNIFORM_SET,
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, output),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
+	}
+	if (r_state.bound_capture != r_state.capture_set) {
+		r_state.bound_capture = r_state.capture_set;
+		rd->draw_list_bind_uniform_set(p_draw_list, r_state.capture_set, RT_CAPTURE_UNIFORM_SET);
+	}
 
 	SceneState::PushConstant push_constant = {};
 	push_constant.base_index = p_element;

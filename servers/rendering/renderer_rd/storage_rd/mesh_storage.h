@@ -686,6 +686,17 @@ public:
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const override;
 
 	virtual RenderingServerTypes::SurfaceData mesh_get_surface(RID p_mesh, int p_surface) const override;
+	// The same surface without waiting for the GPU, without its LOD indices and blend shapes: r_data gets everything
+	// but the arrays, and p_callback(data, part) one of them in a later frame, for each part returned (a bit per
+	// SurfaceReadPart; 0: not possible, use mesh_get_surface()). mesh_surface_read_part() puts it in r_data.
+	enum SurfaceReadPart {
+		SURFACE_READ_VERTEX,
+		SURFACE_READ_ATTRIBUTE,
+		SURFACE_READ_SKIN,
+		SURFACE_READ_INDEX,
+	};
+	uint32_t mesh_surface_read_async(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData &r_data, const Callable &p_callback) const;
+	static void mesh_surface_read_part(RenderingServerTypes::SurfaceData &r_data, SurfaceReadPart p_part, const PackedByteArray &p_bytes);
 
 	virtual RID mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface) const override;
 	virtual RID mesh_surface_get_attribute_buffer_rd_rid(RID p_mesh, int p_surface) const override;

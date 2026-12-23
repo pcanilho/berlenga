@@ -847,6 +847,9 @@ enum {
 	// (ASSEMBLY_CUSTOM). The copy index (primitive / instance_data_primitive_divisor) is the part record, or with
 	// RTAssemblyRecords::parts the owner record x parts + the part record (a capture of every record's parts).
 	RT_GEOM_FLAG_ASSEMBLY = 16384u, // 4096 = REST_VARIANT (PR 536), 8192 = streamed hierarchy (geometry streaming).
+	// A dice mesh (RTDisplacementDicer): prev_vertex_buffer_address holds each triangle's base triangle (uint32), not
+	// previous positions, which its points do not have.
+	RT_GEOM_FLAG_DICED = 65536u, // 32768 = REST_PATCH (grass patches, on its branch).
 };
 
 // Must match the hit shaders' read of an RT_GEOM_FLAG_ASSEMBLY entry (raytracing_hit_inc.glsl, assembly_records()).
@@ -1182,6 +1185,7 @@ struct RTDeformedCacheEntry {
 	uint32_t cached_full_size = 0;
 	bool prev_pos_seeded = false; // False until the first owned->prev copy has run.
 	bool prev_pos_current = false; // prev_pos_vb already equals the positions in owned_vb_full.
+	bool diced = false; // prev_pos_vb holds a dice mesh's base triangles instead (RT_GEOM_FLAG_DICED).
 
 	RTCaptureState capture; // Vertex capture held by this entry, for captured mesh surfaces.
 
@@ -2190,8 +2194,13 @@ private:
 		CageRequest request;
 		uint32_t rid_version = 0;
 		uint32_t surface_counter = 0;
+		// The source mesh, read back over the next frames without waiting for the GPU (rendering/pathtracing/
+		// tet_cage_async_build): the parts still to come, and its key in _rt_cage_reads. The task starts once none is.
+		RenderingServerTypes::SurfaceData source;
+		uint32_t reading = 0;
+		uint64_t read_ticket = 0;
 		// Inputs, owned by the task while it runs.
-		Array arrays;
+		Array arrays; // The task's own, from source.
 		uint64_t format = 0;
 		uint64_t flags = 0; // The pieces' format flags.
 		PackedInt32Array indices;
@@ -2522,10 +2531,12 @@ private:
 	static void _rt_ir_pairing_tables(uint32_t *r_dst);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
-	bool _start_cage_build(const CageRequest &p_request, const RTCageSurface &p_cage);
+	bool _start_cage_build(const CageRequest &p_request, const RTCageSurface &p_cage, bool p_async);
 	static void _cage_build_task(void *p_build);
 	void _finish_cage_surface(CageBuild &p_build, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
 	void _wait_cage_builds();
+	static void _on_cage_source_read(const PackedByteArray &p_data, uint32_t p_part, uint64_t p_ticket);
+	void _run_cage_build(CageBuild *p_build);
 	void _free_cage_build(CageBuild *p_build);
 	bool _step_cage_build(CageBuild *p_build, LocalVector<RID> &r_dirty_blas_list, bool p_all);
 	static uint64_t _cage_level_bytes(const CageBuildLevel &p_level);

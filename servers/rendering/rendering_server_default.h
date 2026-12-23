@@ -89,6 +89,11 @@ class RenderingServerDefault : public RenderingServer {
 	bool exit = false;
 	bool create_thread = false;
 	mutable MaterialParamMirror material_param_mirror;
+	// get_rendering_not_ready_reasons() off the render thread: the last answer (0: ready, or never asked), and whether
+	// a new one is on its way.
+	std::atomic<uint32_t> not_ready_answer{ 0 };
+	std::atomic<bool> not_ready_asked{ false };
+	void _answer_not_ready();
 
 	void _assign_mt_ids(WorkerThreadPool::TaskID p_pump_task_id);
 	void _thread_exit();

@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--time=20]
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -156,7 +156,9 @@ func _initialize() -> void:
 	cam.make_current()
 	print("camera at %s looking at %s (ground %.1f under it)" % [cam.global_position, at, land.get_height(cam.global_position)])
 	land.camera = land.get_path_to(cam)
-	sun.look_at_from_position(at + Vector3(-300, 300, -120), at)
+	# --sun=X:Y:Z: where the sun stands, from the view's centre.
+	var sf: PackedStringArray = args.get("sun", "-300:300:-120").split(":")
+	sun.look_at_from_position(at + Vector3(float(sf[0]), float(sf[1]), float(sf[2])), at)
 
 	# --snow=MM: a snow cover over the ground (MM of water, new snow at 100 kg/m3) before the crater.
 	if args.has("snow"):
@@ -219,6 +221,17 @@ func _initialize() -> void:
 		print("VT pages baked in 120 frames: %d with nothing changing, %d after the edit" % [idle, after])
 	await _settle("after")
 	get_root().get_texture().get_image().save_png("%s/crater_after_%s.png" % [out, tag])
+	# --sun-turn=DEG: the sun goes round by DEG in steps of --sun-step a frame, a still as it stops (ledge shadows baked
+	# for an earlier sun), then one settled.
+	if args.has("sun-turn"):
+		var step := float(args.get("sun-step", "0.2"))
+		for i in int(float(args["sun-turn"]) / step):
+			sun.rotate_y(deg_to_rad(step))
+			land.update_lods_from_camera()
+			await RenderingServer.frame_post_draw
+		get_root().get_texture().get_image().save_png("%s/sun_moving_%s.png" % [out, tag])
+		await _settle("sun still")
+		get_root().get_texture().get_image().save_png("%s/sun_still_%s.png" % [out, tag])
 	# --time=N: the still view's GPU time over N frames, for A/Bs of the ground's shader (--mset).
 	if args.has("time"):
 		var vp := get_root().get_viewport_rid()

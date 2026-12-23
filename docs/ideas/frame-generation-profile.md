@@ -70,7 +70,7 @@ facts for a game's settings menu. When the driver refuses the write, the warning
 **OpenGL backend.** It looked its profile up by the project's name. It now uses the profile the driver applies to the
 executable when there is one, or its settings would land in a second profile that a full path entry overrules.
 
-## 23 Dec, after the 4090 run: the window was not in front
+## 23 Dec, after the 4090 run: is the window in front? (open)
 
 Three launches (restore, on, on) showed 1.00. Smooth Motion read 0 before and after, so it does not explain them. The
 bench window was behind another program's all along, because the PC is driven remotely.
@@ -86,11 +86,16 @@ bench window was behind another program's all along, because the PC is driven re
 - The PC has the **2.10.0** plugins. They log nothing about focus at the default level. That they follow the same rule
   is likely, not shown.
 
-So 1.00 behind another window is expected, and the good run on 9 Dec may have been good because the window was in front.
+So 1.00 behind another window is likely, and the good run on 9 Dec may have been good because the window was in front.
+Neither is shown on our PC yet. Two launches of a small test project the same day also gave 1.00, but read the engine's
+own focus flag, which can be true while another program is in front: they do not settle it. The other suspect is the
+2.10.0 plugins themselves (2.12 fixed "VSync was incorrectly detected on Vulkan swap chains"). A frame rate cap does not
+explain the meadow, which gave 1.00 uncapped at 9 and at 30 fps.
+
 The engine now tells the two cases apart: behind, it says so once and does not judge; in front, it warns as before.
 `window_in_front` is in the state and in FG_REPORT. A frame generation measurement counts only with `in_front=true`.
 
-Read against the guide and NVIDIA's sample (Streamline_Sample, 2.14.16), nothing else explains 1.00: the plugin's hooks
+Read against the guide and NVIDIA's sample (Streamline_Sample, 2.14.16), we found nothing else in our code that explains 1.00: the plugin's hooks
 on present, acquire and swap chain creation are in place, options and presents come from one thread, and constants, tags
 and present markers share a frame (one missing frame in a launch, where the bench turns frame generation off). One fault
 was found that this bench does not reach: with a separate render thread the render and present markers named the main
@@ -98,8 +103,8 @@ thread's next frame. They now name the frame being drawn.
 
 ## Open until the 4090 run
 
-- Whether the same launch goes from 1.00 behind to 2.00 in front.
-
+- Whether the same launch goes from 1.00 behind to 2.00 in front, judged by Windows' foreground window.
+- If not, whether Streamline 2.14.16's plugins change it.
 - Whether the driver uses a profile written in the same start, before it loads, or only from the next start.
 - That Smooth Motion alone explains 1.00 (strict mode separates the multiplier override).
 - Whether a normal user account may save driver settings on this driver.
