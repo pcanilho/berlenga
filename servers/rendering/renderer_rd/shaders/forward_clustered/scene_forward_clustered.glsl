@@ -2471,7 +2471,7 @@ void fragment_shader(in SceneData scene_data) {
 
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
-#ifndef USE_MULTIVIEW
+#if !defined(USE_MULTIVIEW) && !defined(SCREEN_SPACE_SHADOWS_DISABLED)
 					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
 #endif
 				}

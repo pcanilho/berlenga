@@ -799,7 +799,7 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 	// Block compression where this build has an encoder (editor builds: BC7 by cvtt): a quarter of RGBA8's memory.
 	// The atlases already carry their mips (the albedo's keep their coverage), which compress() keeps.
 	if (im.is_valid() && Image::_image_compress_bptc_func) {
-		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade", "impostor_sun" };
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade", "impostor_sun", "impostor_sun_facing" };
 		for (const char *name : atlases) {
 			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
 			Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
@@ -817,7 +817,7 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 	// kinds keep only the mips they draw, so many species cost what the screen shows, not 16 MB each.
 	// The .stex holds the same mips and blocks, so a settled frame matches the resident one.
 	if (im.is_valid() && !bake_path.is_empty() && bool(GLOBAL_GET("rendering/textures/streaming/enabled"))) {
-		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade", "impostor_sun" };
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade", "impostor_sun", "impostor_sun_facing" };
 		DirAccess::make_dir_recursive_absolute(ProjectSettings::get_singleton()->globalize_path(bake_path));
 		for (const char *name : atlases) {
 			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
