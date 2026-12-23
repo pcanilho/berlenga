@@ -635,6 +635,57 @@ struct RenderStateBase {
 	BitField<DirtyFlag> dirty = DIRTY_NONE;
 };
 
+#pragma mark - Timestamps
+
+/// The timestamps of a frame. Metal has no timestamp command: Apple GPUs sample their clock only where the stages of a
+/// pass start and end (`MTLCounterSamplingPointAtStageBoundary`). Every pass encoded while a pool is in use has these
+/// sampled, and a timestamp is the time by which all passes encoded before it had ended. Passes overlap on these GPUs
+/// (one's vertices run beside the last one's fragments), so a pass counts for what it adds.
+///
+/// Where the GPU can't sample there, timestamps take the start and end time of their command buffer: the time of the
+/// whole frame, and none per pass.
+class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0), visionos(2.0)) MDTimestampPool {
+public:
+	/// Start and end of the vertex and fragment stages; compute and blit passes use the first and last.
+	static constexpr uint32_t SAMPLES_PER_PASS = 4;
+
+private:
+	/// A sample buffer holds 32 KiB at most.
+	static constexpr uint32_t PASSES_PER_BUFFER = 32768 / sizeof(MTL::CounterResultTimestamp) / SAMPLES_PER_PASS;
+	static constexpr uint32_t MAX_BUFFERS = 8;
+
+	struct Query {
+		uint32_t passes_before = 0;
+		NS::SharedPtr<MTL::CommandBuffer> command_buffer;
+	};
+
+	MTL::Device *device = nullptr;
+	NS::SharedPtr<MTL::CounterSet> counter_set; // Null: command buffer times.
+	LocalVector<NS::SharedPtr<MTL::CounterSampleBuffer>> buffers;
+	LocalVector<Query> queries;
+	uint32_t pass_count = 0;
+	uint64_t last_end = 0; // GPU ticks; samples up to here are left from an earlier frame.
+
+	// GPU ticks to nanoseconds.
+	MTL::Timestamp cpu_base = 0;
+	MTL::Timestamp gpu_base = 0;
+	double nanoseconds_per_tick = 1.0;
+	bool calibrated = false;
+
+	void _calibrate();
+	void _get_command_buffer_times(uint32_t p_count, uint64_t *r_nanoseconds) const;
+
+public:
+	/// Counts a pass; returns the buffer it samples into, from sample `r_first`, or null when it samples none.
+	MTL::CounterSampleBuffer *add_pass(NS::UInteger &r_first);
+	void write(uint32_t p_index, MTL::CommandBuffer *p_command_buffer);
+	void reset();
+	/// Once the GPU has finished the command buffers.
+	void get_results(uint32_t p_count, uint64_t *r_nanoseconds);
+
+	MDTimestampPool(MTL::Device *p_device, uint32_t p_query_count);
+};
+
 /// Abstract base class for Metal command buffers, shared between MTL3 and MTL4 implementations.
 class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0), visionos(2.0)) MDCommandBufferBase {
 	LocalVector<CFTypeRef> _retained_resources;
@@ -681,6 +732,8 @@ public:
 	virtual void begin() = 0;
 	virtual void commit() = 0;
 	virtual void end() = 0;
+
+	virtual void write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) = 0;
 
 	virtual void bind_pipeline(RDD::PipelineID p_pipeline) = 0;
 	void encode_push_constant_data(RDD::ShaderID p_shader, VectorView<uint32_t> p_data);

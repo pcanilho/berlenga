@@ -506,6 +506,8 @@ public:
 	void commit() override;
 	void end() override;
 
+	void write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) override;
+
 	void bind_pipeline(RDD::PipelineID p_pipeline) override;
 
 #pragma mark - Render Commands
@@ -547,6 +549,11 @@ public:
 #pragma mark - Transfer
 
 private:
+	// Every encoder is made here, and has its times sampled while timestamps are taken.
+	MDTimestampPool *timestamp_pool = nullptr; // Since the first timestamp written to this command buffer.
+	MTL::RenderCommandEncoder *_make_render_encoder(MTL::RenderPassDescriptor *p_desc);
+	MTL::ComputeCommandEncoder *_make_compute_encoder();
+	MTL::BlitCommandEncoder *_make_blit_encoder();
 	MTL::RenderCommandEncoder *get_new_render_encoder_with_descriptor(MTL::RenderPassDescriptor *p_desc);
 
 public:

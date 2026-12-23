@@ -38,6 +38,150 @@
 #include <shared_mutex>
 #include <string>
 
+#pragma mark - Timestamps
+
+MDTimestampPool::MDTimestampPool(MTL::Device *p_device, uint32_t p_query_count) :
+		device(p_device) {
+	queries.resize(p_query_count);
+
+	if (!device->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary)) {
+		return;
+	}
+	NS::Array *sets = device->counterSets();
+	for (NS::UInteger i = 0; sets && i < sets->count(); i++) {
+		MTL::CounterSet *set = sets->object<MTL::CounterSet>(i);
+		if (set->name()->isEqualToString(MTL::CommonCounterSetTimestamp)) {
+			counter_set = NS::RetainPtr(set);
+			break;
+		}
+	}
+	if (counter_set) {
+		device->sampleTimestamps(&cpu_base, &gpu_base);
+	}
+}
+
+MTL::CounterSampleBuffer *MDTimestampPool::add_pass(NS::UInteger &r_first) {
+	const uint32_t buffer = pass_count / PASSES_PER_BUFFER;
+	r_first = (pass_count % PASSES_PER_BUFFER) * SAMPLES_PER_PASS;
+	if (!counter_set) {
+		pass_count++;
+		return nullptr;
+	}
+	if (buffer >= MAX_BUFFERS) {
+		return nullptr; // Its time shows with the last pass that has samples.
+	}
+	if (buffer == buffers.size()) {
+		NS::SharedPtr<MTL::CounterSampleBufferDescriptor> desc = NS::TransferPtr(MTL::CounterSampleBufferDescriptor::alloc()->init());
+		desc->setCounterSet(counter_set.get());
+		desc->setStorageMode(MTL::StorageModeShared);
+		desc->setSampleCount(PASSES_PER_BUFFER * SAMPLES_PER_PASS);
+		NS::Error *error = nullptr;
+		NS::SharedPtr<MTL::CounterSampleBuffer> sample_buffer = NS::TransferPtr(device->newCounterSampleBuffer(desc.get(), &error));
+		if (!sample_buffer) {
+			WARN_PRINT_ONCE(vformat("Metal: no buffer for GPU timestamps (%s).", error ? String(error->localizedDescription()->utf8String()) : String("unknown error")));
+			return nullptr;
+		}
+		buffers.push_back(sample_buffer);
+	}
+	pass_count++;
+	return buffers[buffer].get();
+}
+
+void MDTimestampPool::write(uint32_t p_index, MTL::CommandBuffer *p_command_buffer) {
+	ERR_FAIL_UNSIGNED_INDEX(p_index, queries.size());
+	queries[p_index].passes_before = pass_count;
+	queries[p_index].command_buffer = NS::RetainPtr(p_command_buffer);
+}
+
+void MDTimestampPool::reset() {
+	pass_count = 0;
+	for (Query &query : queries) {
+		query.passes_before = 0;
+		query.command_buffer.reset();
+	}
+}
+
+void MDTimestampPool::_calibrate() {
+	// Both clocks are read together at two moments. Reading them can be slow, so not again once the moments are a
+	// second apart.
+	if (calibrated) {
+		return;
+	}
+	MTL::Timestamp cpu = 0;
+	MTL::Timestamp gpu = 0;
+	device->sampleTimestamps(&cpu, &gpu);
+	if (gpu > gpu_base && cpu > cpu_base) {
+		nanoseconds_per_tick = double(cpu - cpu_base) / double(gpu - gpu_base);
+		calibrated = cpu - cpu_base > 1000000000;
+	}
+}
+
+void MDTimestampPool::_get_command_buffer_times(uint32_t p_count, uint64_t *r_nanoseconds) const {
+	for (uint32_t i = 0; i < p_count; i++) {
+		const Query &query = queries[i];
+		if (query.command_buffer) {
+			const CFTimeInterval seconds = query.passes_before == 0 ? query.command_buffer->GPUStartTime() : query.command_buffer->GPUEndTime();
+			r_nanoseconds[i] = uint64_t(seconds * 1e9);
+		}
+	}
+}
+
+void MDTimestampPool::get_results(uint32_t p_count, uint64_t *r_nanoseconds) {
+	bzero(r_nanoseconds, p_count * sizeof(uint64_t));
+	p_count = MIN(p_count, queries.size());
+	if (!counter_set) {
+		_get_command_buffer_times(p_count, r_nanoseconds);
+		return;
+	}
+	if (pass_count == 0) {
+		return;
+	}
+	_calibrate();
+
+	// For each pass, the time by which it and all before it had ended.
+	LocalVector<uint64_t> ended;
+	ended.resize(pass_count);
+	uint64_t first_start = 0;
+	uint64_t end = 0;
+	{
+		NS::SharedPtr<NS::AutoreleasePool> autorelease = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+		// A stage that didn't run leaves its samples as they were.
+		const auto is_sampled = [&](uint64_t p_ticks) { return p_ticks > last_end && p_ticks != uint64_t(MTL::CounterErrorValue); };
+		for (uint32_t pass = 0; pass < pass_count;) {
+			const uint32_t passes = MIN(pass_count - pass, PASSES_PER_BUFFER);
+			NS::Data *data = buffers[pass / PASSES_PER_BUFFER]->resolveCounterRange(NS::Range::Make(0, passes * SAMPLES_PER_PASS));
+			const bool resolved = data && data->length() >= passes * SAMPLES_PER_PASS * sizeof(MTL::CounterResultTimestamp);
+			const MTL::CounterResultTimestamp *samples = resolved ? static_cast<const MTL::CounterResultTimestamp *>(data->bytes()) : nullptr;
+			for (uint32_t i = 0; i < passes; i++, pass++) {
+				for (uint32_t j = 0; samples && j < SAMPLES_PER_PASS; j++) {
+					const uint64_t ticks = samples[i * SAMPLES_PER_PASS + j].timestamp;
+					if (!is_sampled(ticks)) {
+						continue;
+					}
+					if (first_start == 0) {
+						first_start = ticks;
+					}
+					end = MAX(end, ticks);
+				}
+				ended[pass] = end;
+			}
+		}
+	}
+	if (first_start == 0) {
+		return;
+	}
+	last_end = end;
+
+	for (uint32_t i = 0; i < p_count; i++) {
+		const Query &query = queries[i];
+		if (!query.command_buffer) {
+			continue;
+		}
+		const uint64_t ticks = query.passes_before == 0 ? first_start : MAX(ended[query.passes_before - 1], first_start);
+		r_nanoseconds[i] = cpu_base + int64_t(double(int64_t(ticks - gpu_base)) * nanoseconds_per_tick);
+	}
+}
+
 #pragma mark - Resource Factory
 
 NS::SharedPtr<MTL::Function> MDResourceFactory::new_func(NS::String *p_source, NS::String *p_name, NS::Error **p_error) {
