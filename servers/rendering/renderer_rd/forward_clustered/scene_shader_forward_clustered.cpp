@@ -2074,7 +2074,7 @@ void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecial
 	default_specialization = p_specialization;
 
 	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
-	// it; the shaders here are only freed on this thread.
+	// it; shaders are freed on this thread, but for one whose code changes its type.
 	LocalVector<ShaderData *> shaders;
 	{
 		MutexLock lock(singleton_mutex);
