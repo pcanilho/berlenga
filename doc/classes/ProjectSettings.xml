@@ -3520,6 +3520,9 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_size.mobile" type="int" setter="" getter="" default="2048">
 			Lower-end override for [member rendering/lights_and_shadows/positional_shadow/atlas_size] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/single_pass_lamps" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], spot and omni (cube) lights draw what moves in their shadows in one pass over all of their faces instead of one pass per face: a mesh that several faces see is recorded once, as an instanced draw, and its data is written once. This saves processor time where many lamps light many objects. The shadows are the same. Forward+ only.
+		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality" type="int" setter="" getter="" default="2">
 			Quality setting for shadows cast by [OmniLight3D]s and [SpotLight3D]s. Higher quality settings use more samples when reading from shadow maps and are thus slower. Low quality settings may result in shadows looking grainy.
 			[b]Note:[/b] The Soft Very Low setting will automatically multiply [i]constant[/i] shadow blur by 0.75x to reduce the amount of noise visible. This automatic blur change only affects the constant blur factor defined in [member Light3D.shadow_blur], not the variable blur performed by [DirectionalLight3D]s' [member Light3D.light_angular_distance].
@@ -3582,8 +3585,8 @@
 			[b]Note:[/b] This property is only read when the project starts.
 		</member>
 		<member name="rendering/mesh_lod/lod_change/shadow_texel_lod" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
-			[b]Note:[/b] This property is only read when the project starts.
+			If [code]true[/code], a mesh drawn into a shadow map uses the coarser of the camera's LOD and the LOD whose error fits that map's own texels, since detail finer than a texel cannot show in the shadow. For a [DirectionalLight3D] that is the texel of each cascade; for an [OmniLight3D] or a [SpotLight3D], the texel at the mesh's distance from the light (at most half a texel of error). It also holds where [member Viewport.mesh_lod_threshold] is [code]0[/code], so the camera draws full meshes while their shadows draw far fewer primitives with no visible change. Forward+ only.
+			[b]Note:[/b] Forward+ reads this setting every frame, but shadows kept from earlier frames keep the detail they were drawn with until something in them changes. Mobile reads it when the project starts.
 		</member>
 		<member name="rendering/mesh_lod/lod_change/shader_dropped_triangles" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a mesh whose shader shrinks some of its triangles to nothing with distance, such as a plant's leaf cards, stops sending them to the GPU from the distance they are gone (Forward+ raster and shadows only; see [method RenderingServer.mesh_surface_set_lod_drop_distances]). The image is the same with it off; only the vertex work changes. Read every frame.

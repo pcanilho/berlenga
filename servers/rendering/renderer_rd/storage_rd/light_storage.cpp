@@ -84,6 +84,9 @@ LightStorage::~LightStorage() {
 	for (const KeyValue<int, ShadowCubemap> &E : shadow_cubemaps) {
 		RD::get_singleton()->free_rid(E.value.cubemap);
 	}
+	if (lamp_faces.texture.is_valid()) {
+		RD::get_singleton()->free_rid(lamp_faces.texture);
+	}
 
 	singleton = nullptr;
 }
@@ -3271,12 +3274,44 @@ RID LightStorage::get_cubemap_fb(int p_size, int p_pass) {
 	return cubemap->side_fb[p_pass];
 }
 
+void LightStorage::get_lamp_faces(const Size2i &p_size, RID &r_texture, RID &r_framebuffer) {
+	const Size2i size = lamp_faces.size.max(p_size);
+	if (size != lamp_faces.size) {
+		if (lamp_faces.texture.is_valid()) {
+			RD::get_singleton()->free_rid(lamp_faces.texture); // And its framebuffer.
+		}
+		RD::TextureFormat tf;
+		tf.format = get_cubemap_depth_format();
+		tf.width = size.x;
+		tf.height = size.y;
+		tf.usage_bits = get_cubemap_depth_usage_bits();
+		lamp_faces.texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(lamp_faces.texture, "Lamp Shadow Faces");
+		lamp_faces.framebuffer = RD::get_singleton()->framebuffer_create({ lamp_faces.texture });
+		lamp_faces.size = size;
+	}
+	r_texture = lamp_faces.texture;
+	r_framebuffer = lamp_faces.framebuffer;
+}
+
+int LightStorage::shadow_atlas_get_light_instance_size(RID p_atlas, RID p_light_instance) {
+	const ShadowAtlas *atlas = shadow_atlas_owner.get_or_null(p_atlas);
+	ERR_FAIL_NULL_V(atlas, 0);
+	const uint32_t *key = atlas->shadow_owners.getptr(p_light_instance);
+	if (!key) {
+		return 0;
+	}
+	const uint32_t quadrant = (*key >> QUADRANT_SHIFT) & 0x3;
+	return (atlas->size >> 1) / MAX(atlas->quadrants[quadrant].subdivision, 1u);
+}
+
 RD::DataFormat LightStorage::get_cubemap_depth_format() {
 	return RD::get_singleton()->texture_is_format_supported_for_usage(RD::DATA_FORMAT_D32_SFLOAT, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) ? RD::DATA_FORMAT_D32_SFLOAT : RD::DATA_FORMAT_X8_D24_UNORM_PACK32;
 }
 
 uint32_t LightStorage::get_cubemap_depth_usage_bits() {
-	return RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	// Copied from: get_lamp_faces(). Usage is part of a framebuffer's format, so the cubes take the same bits.
+	return RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
 }
 
 bool LightStorage::get_shadow_cubemaps_used() const {

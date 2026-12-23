@@ -340,7 +340,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	}
 
 	uniform_buffer = p_uniform_buffer;
-	RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	if (uniform_buffer.is_valid()) { // Not for a shadow view that only wants scene_data_out.
+		RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	}
 	if (scene_data_out) {
 		memcpy(scene_data_out, &ubo, sizeof(UBO));
 	}
