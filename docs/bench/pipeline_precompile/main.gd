@@ -24,6 +24,9 @@
 #                     saves <out>_after.png and prints PRECOMPILE_FOG_OFF with the frames not ready since the switch. The
 #                     picture has to be path traced (the variant without fog may still be building, the one with fog
 #                     stands in) and match a run with --no-fog but for the noise
+#   --fog-off-snow    with --fog-off: a snowy box comes in with the switch, a feature the traced pipeline leaves out. Only
+#                     the standby pipeline that leaves nothing out holds it, and that one was built with fog. The bench
+#                     waits for the standby first (none is built on a CPU device)
 #   --no-fog          with --fog-off: no fog from the start, the reference for its picture
 #   --out=path.png    save the last frame
 #   --raster          raster only, with the passes the fork adds over Godot's: blended OIT surfaces, two refracting
@@ -45,6 +48,7 @@ var load_frames := 0
 var stagger := 0
 var fog_off := 0
 var no_fog := false
+var fog_off_snow := false
 var snow := false
 var pending_nodes: Array = [] # Nodes, or "snow": its material is made on arrival (a material counts once it exists).
 var raster := false
@@ -83,6 +87,8 @@ func _ready() -> void:
 			max_frames = int(a.substr(13))
 		elif a.begins_with("--fog-off="):
 			fog_off = int(a.substr(10))
+		elif a == "--fog-off-snow":
+			fog_off_snow = true
 		elif a == "--no-fog":
 			no_fog = true
 		elif a.begins_with("--load-frames="):
@@ -374,6 +380,12 @@ func _run() -> void:
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
 	if fog_off > 0:
+		if fog_off_snow:
+			for i in max_frames:
+				await RenderingServer.frame_post_draw
+				if i >= 2 and (_reasons() & waiting) == 0:
+					break
+			add_child(_snow_box())
 		_set_fog(false)
 		var unready := 0
 		for i in fog_off:

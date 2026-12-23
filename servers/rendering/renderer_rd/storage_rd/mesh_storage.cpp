@@ -1511,6 +1511,7 @@ void MeshStorage::process_cluster_builds() {
 		Mesh *mesh = mesh_owner.get_or_null(build->mesh);
 		// The surface may have gone (or been rebuilt, or its vertices moved) while the worker ran.
 		Mesh::Surface *s = (mesh && build->surface < mesh->surface_count) ? mesh->surfaces[build->surface] : nullptr;
+		bool landed = false;
 		if (s && build->pages_only) {
 			if (s->cluster_pages_build == build->id && build->pages) {
 				if (s->cluster_pages) {
@@ -1521,6 +1522,7 @@ void MeshStorage::process_cluster_builds() {
 				_surface_attach_streaming(*s, build);
 				build->pages = nullptr;
 				_print_cluster_pages(*s->cluster_pages);
+				landed = true;
 			}
 			if (s->cluster_pages_build == build->id) {
 				s->cluster_pages_build = 0;
@@ -1568,6 +1570,7 @@ void MeshStorage::process_cluster_builds() {
 			}
 			s->cluster_dag = build->dag;
 			s->cluster_build = 0;
+			landed = true;
 			// A foliage hierarchy for the pages wins over the resident one (it keeps the area the resident one loses).
 			if (build->pages && !(s->cluster_pages && s->cluster_pages->foliage)) {
 				if (s->cluster_pages) {
@@ -1579,6 +1582,11 @@ void MeshStorage::process_cluster_builds() {
 				build->pages = nullptr;
 				_print_cluster_pages(*s->cluster_pages);
 			}
+		}
+		if (landed) {
+			// The path tracer picks a copy's level from the hierarchy: a persistent slot written before it landed holds
+			// full detail, and would keep it. Only this mesh's instances write their slots again.
+			mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
 		}
 		memdelete(build);
 		cluster_builds.remove_at_unordered(i);
@@ -2634,6 +2642,13 @@ void MeshStorage::mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multime
 		mesh->parts.push_back(part);
 	}
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH); // Its MultiMeshes' instance state may come from a part.
+}
+
+const LocalVector<RID> &MeshStorage::mesh_get_parts(RID p_mesh) const {
+	static const LocalVector<RID> none;
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh ? mesh->parts : none;
 }
 
 AABB MeshStorage::multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level) {
@@ -3743,6 +3758,11 @@ bool MeshStorage::multimesh_claim_instance_state(RID p_multimesh, uint64_t p_fra
 	}
 	multimesh->state_frame = p_frame;
 	return true;
+}
+
+bool MeshStorage::multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh != nullptr && multimesh->state_frame == p_frame;
 }
 
 bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout) {

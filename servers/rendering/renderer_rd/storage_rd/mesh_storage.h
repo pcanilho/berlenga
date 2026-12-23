@@ -746,6 +746,8 @@ public:
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
 	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
 	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
+	// The part MultiMeshes drawn under the mesh (mesh_set_parts_bounds()).
+	const LocalVector<RID> &mesh_get_parts(RID p_mesh) const;
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
 	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
 	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
@@ -1643,6 +1645,8 @@ public:
 	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
 	// True once per frame: the caller writes the state for p_frame.
 	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	// The state of every record is written this frame, before anything draws them.
+	bool multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const;
 	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
 	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 

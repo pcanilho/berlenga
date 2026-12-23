@@ -212,6 +212,12 @@ bool sc_color_after_prepass() {
 	return ((sc_packed_1() >> 18) & 1U) != 0;
 }
 
+// Every record's instance state was written this frame, for both of its halves (docs/ideas/gpu-driven-plants.md, step 5n):
+// INSTANCE_STATE_VALID is a constant and what vertex() does without a state compiles out.
+bool sc_instance_state_valid() {
+	return ((sc_packed_1() >> 19) & 1U) != 0;
+}
+
 // The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
 // so early depth tests stay for every other draw).
 bool sc_dither_fade() {
