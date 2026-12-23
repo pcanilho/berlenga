@@ -145,6 +145,7 @@
 "open-worlds#streamed-placement": "YYYY",
 "open-worlds#streaming-sources": "YYYY",
 "open-worlds#texture-streaming": "YYYN",
+"open-worlds#two-state-micromaps-for-sky-rays": "YNNN",
 "open-worlds#world-cache": "YYYY",
 "open-worlds#world-partition": "YYYY",
 "physics#blast-materials": "YYYY",

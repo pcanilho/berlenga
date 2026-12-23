@@ -4096,6 +4096,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_budget_mb", PROPERTY_HINT_RANGE, "0,8192,1,or_greater"), 512);
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
+	GLOBAL_DEF("rendering/pathtracing/opacity_micromap_2state_sky_visibility", false);
 	GLOBAL_DEF("rendering/pathtracing/cluster_merged_multimesh", false);
 	GLOBAL_DEF("rendering/pathtracing/cluster_lod_static", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
@@ -4183,7 +4184,8 @@ void RenderingServer::init() {
 	// The raster draws streamed surfaces from their resident pages (step 4, mesh shading path); read every frame. Off
 	// until a 4090 A/B. Pixel error: a group's simplification may span that many pixels of the view's height.
 	GLOBAL_DEF("rendering/streaming/raster_pages", false);
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/streaming/raster_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05"), 1.0);
+	// The resident cluster LOD's: rendering/gpu_driven/cluster_lod_threshold_scale times the default mesh LOD threshold.
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/streaming/raster_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05"), 0.25);
 	GLOBAL_DEF_RST("rendering/streaming/hit_streaming", false);
 	// Path traced cached LOD levels build their CLAS from resident pages (step 5b). Off until a 4090 A/B.
 	GLOBAL_DEF_RST("rendering/streaming/path_traced_pages", false);
