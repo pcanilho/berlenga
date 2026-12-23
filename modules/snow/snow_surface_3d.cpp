@@ -115,6 +115,7 @@ vec4 snow_pack(vec2 p) {
 		return vec4(0.0, 0.84, 0.0, 0.1);
 	}
 	vec4 v = textureLod(snow_tex, uv, 0.0);
+	v.r = max(v.r, 0.0); // negative on the bare side of an edge (SnowCover3D)
 	// Under a roof the pack lies on the roof (the cover's catch map): none on the ground here.
 	if (has_catch) {
 		vec4 c = textureLod(catch_tex, uv, 0.0);
@@ -187,7 +188,7 @@ vec3 snow_depth_cover_grad(vec2 p) {
 	for (int j = 0; j < 4; j++) {
 		for (int i = 0; i < 4; i++) {
 			ivec2 c = clamp(ivec2(b) + ivec2(i - 1, j - 1), ivec2(0), size - 1);
-			float v = texelFetch(snow_tex, c, 0).r;
+			float v = max(texelFetch(snow_tex, c, 0).r, 0.0); // negative on the bare side of an edge (SnowCover3D)
 			sum += v * wx[i] * wz[j];
 			g += v * vec2(dx[i] * wz[j], wx[i] * dz[j]);
 			if (i >= 1 && i <= 2 && j >= 1 && j <= 2) {

@@ -51,7 +51,9 @@ func _bush(rng: RandomNumberGenerator, cards: int) -> ArrayMesh:
 			st.set_uv(uvs[k])
 			st.add_vertex(centre + basis * corners[k])
 	st.index()
-	return st.commit()
+	var mesh := st.commit()
+	RenderingServer.mesh_set_cluster_lod(mesh.get_rid(), true) # --mode=wind only sways it: its LODs hold.
+	return mesh
 
 func _material(mode: String, tex: Texture2D) -> Material:
 	if mode == "standard":

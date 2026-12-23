@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "scene/resources/baked_bone_animation.h"
 #include "scene/resources/mesh.h"
 #include "servers/rendering/rendering_server_enums.h"
 
@@ -60,6 +61,16 @@ private:
 	int visible_instance_count = -1;
 	int bones_per_instance = 1;
 	PhysicsInterpolationQuality _physics_interpolation_quality = INTERP_QUALITY_FAST;
+
+	// Animated crowds (docs/ideas/mobile-animated-crowds.md): each animated instance is bone_count records, written
+	// on the GPU every frame from its clip, rate, offset and blend.
+	Ref<BakedBoneAnimation> baked_animation;
+	PackedFloat32Array animated_instances; // 24 floats per instance, as RenderingServer.multimesh_set_animated_instances().
+	float animation_speed = 1.0;
+	bool animated_instances_dirty = false;
+	void _baked_animation_changed();
+	void _queue_animated_instances();
+	void _flush_animated_instances();
 
 protected:
 	static void _bind_methods();
@@ -125,6 +136,24 @@ public:
 	void reset_instances_physics_interpolation();
 
 	void set_physics_interpolated(bool p_interpolated);
+
+	void set_baked_animation(const Ref<BakedBoneAnimation> &p_animation);
+	Ref<BakedBoneAnimation> get_baked_animation() const { return baked_animation; }
+	void set_animated_instance_count(int p_count);
+	int get_animated_instance_count() const { return animated_instances.size() / 24; }
+	void set_animated_instance(int p_instance, const Transform3D &p_transform, int p_clip, float p_offset = 0.0, float p_rate = 1.0, int p_blend_clip = -1, float p_blend = 0.0);
+	void set_animated_instance_transform(int p_instance, const Transform3D &p_transform);
+	Transform3D get_animated_instance_transform(int p_instance) const;
+	void set_animated_instance_color(int p_instance, const Color &p_color);
+	void set_animated_instance_custom_data(int p_instance, const Color &p_custom_data);
+	float get_animated_instance_clip_time(int p_instance) const;
+	int get_animated_instance_clip(int p_instance) const;
+	void set_animated_instances_buffer(const PackedFloat32Array &p_buffer);
+	PackedFloat32Array get_animated_instances_buffer() const { return animated_instances; }
+	void set_animation_time(double p_time);
+	double get_animation_time() const;
+	void set_animation_speed(float p_speed);
+	float get_animation_speed() const { return animation_speed; }
 
 	void set_custom_aabb(const AABB &p_custom);
 	AABB get_custom_aabb() const;
