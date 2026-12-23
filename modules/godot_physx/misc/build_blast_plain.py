@@ -114,7 +114,8 @@ def main():
             results = list(pool.map(compile_one, sources))
         errors = [e for _, e in results if e]
         if errors:
-            print(errors[0])
+            for e in errors:  # all of them: one slow (hosted Mac) run should show every failure
+                print(e)
             sys.exit("Blast: %s failed to compile (%d files)" % (name, len(errors)))
 
         if args.static:
