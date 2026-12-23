@@ -6196,6 +6196,10 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 			RSG::material_storage->material_update_dependency(p_instance->color_material, &p_instance->dependency_tracker);
 		}
 
+		if (p_instance->pick_material.is_valid()) {
+			RSG::material_storage->material_update_dependency(p_instance->pick_material, &p_instance->dependency_tracker);
+		}
+
 		if (p_instance->base_type == RSE::INSTANCE_MESH) {
 			//remove materials no longer used and un-own them
 

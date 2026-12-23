@@ -6,11 +6,14 @@ extends Node3D
 # false (red) on the one out of it.
 # --stencil: a stencil user in view as well, so the split must give way to the quad's own material, whole.
 #
-# godot --path docs/bench/color_split --rendering-driver vulkan --resolution 80x40 -- [--stencil]
+# --diced: the split quad is diced (tessellated displacement), so it is drawn once, with its own material.
+#
+# godot --path docs/bench/color_split --rendering-driver vulkan --resolution 80x40 -- [--stencil | --diced]
 const UNSHADED := "shader_type spatial;\nrender_mode unshaded, shadows_disabled;\n"
 
 var frames := 0
 var stencil := false
+var diced := false
 var shaders: Array[Shader] = [] # a material's shader has to outlive this script's locals
 
 
@@ -34,11 +37,18 @@ func _quad(p_at: Vector3, p_material: Material, p_size := Vector2(1.8, 1.8)) -> 
 
 func _ready() -> void:
 	stencil = OS.get_cmdline_user_args().has("--stencil")
+	diced = OS.get_cmdline_user_args().has("--diced")
 	var red := _material("void fragment() { ALBEDO = vec3(1.0, 0.0, 0.0); }")
 	var green := _material("void fragment() { ALBEDO = vec3(0.0, 1.0, 0.0); }")
 	var blue := _material("void fragment() { ALBEDO = vec3(0.0, 0.0, 1.0); }")
 	var pick := _material("void fragment() { if (UV.x < 0.5) { discard; } }")
 	var pick_other := _material("void fragment() { if (UV.x > 0.5) { discard; } }")
+	if diced:
+		# White, not red, if it was not diced.
+		const RAISE := "varying float dice;\nvoid vertex() { DISPLACEMENT = 0.05 * sin(VERTEX.x * 6.0); dice = DISPLACEMENT_SPACING; }\n"
+		red = _material(RAISE + "void fragment() { ALBEDO = dice > 0.0 ? vec3(1.0, 0.0, 0.0) : vec3(1.0); }")
+		green = _material(RAISE + "void fragment() { ALBEDO = vec3(0.0, 1.0, 0.0); }")
+		pick = _material(RAISE + "void fragment() { if (UV.x < 0.5) { discard; } }")
 	set_meta("keep", [red, green, blue, pick, pick_other])
 	RenderingServer.instance_geometry_set_color_material(_quad(Vector3(-1, 0, 0), red).get_instance(), green.get_rid(), pick.get_rid())
 	RenderingServer.instance_geometry_set_color_material(_quad(Vector3(-1, 0, -1), blue).get_instance(), blue.get_rid(), pick_other.get_rid())
@@ -68,7 +78,7 @@ func _process(_d: float) -> void:
 	var wrong := 0
 	for w: Array in [
 			["split, own", Vector3(-1.45, 0, 0), Color.RED],
-			["split, picked", Vector3(-0.55, 0, 0), Color.RED if stencil else Color.GREEN],
+			["split, picked", Vector3(-0.55, 0, 0), Color.RED if stencil or diced else Color.GREEN],
 			["gate, in reach", Vector3(1, 0, 0), Color.GREEN],
 			["gate, out of reach", Vector3(6, 0, 0), Color.RED]]:
 		var c := img.get_pixelv(Vector2i(cam.unproject_position(w[1])))

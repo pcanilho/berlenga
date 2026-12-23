@@ -552,7 +552,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		// The colour pass draws the surface with its colour material, or with the one that picks its pixels, or its own.
 		bool color_own = false;
 		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
-			if (surf->is_color_split()) {
+			if (surf->is_color_split() && surf->is_raster_diced()) {
+				// Three draws of its millions of small triangles would cost more than the full shader saves on their pixels.
+				if (p_params->color_split != SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
+					continue;
+				}
+				color_own = true;
+			} else if (surf->is_color_split()) {
 				if (p_params->split_colors && p_params->color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
 					continue; // in the rounds after this one
 				}
@@ -2177,7 +2183,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) {
 					scene_state.used_stencil = true;
 				}
-				scene_state.color_splits += surf->is_color_split() ? 1 : 0;
+				scene_state.color_splits += surf->is_color_split() && !surf->is_raster_diced() ? 1 : 0;
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
 				}

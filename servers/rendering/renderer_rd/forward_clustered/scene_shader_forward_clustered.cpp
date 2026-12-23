@@ -827,7 +827,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	}
 
 	if (p_pipeline_key.color_split != COLOR_SPLIT_NONE) {
-		// Kept out of the views whose materials use the stencil (_color_split_allowed()).
+		// Kept out of the views whose materials use the stencil (SceneState::used_stencil).
 		RD::PipelineDepthStencilState::StencilOperationState op;
 		op.fail = RD::STENCIL_OP_KEEP;
 		op.depth_fail = RD::STENCIL_OP_KEEP;
