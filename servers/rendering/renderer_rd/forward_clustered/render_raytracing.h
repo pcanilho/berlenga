@@ -2443,6 +2443,7 @@ private:
 		uint32_t variant_count = 0;
 		uint32_t frame = 0; // Last frame it was listed.
 		uint32_t recorded_frame = 0; // Frame of the latest record pass: refreshes go oldest first.
+		Vector3 record_camera; // The main camera's position vertex() read in it (RT_REST_VIEW_ERROR).
 		bool ready = false; // It has records with their live count.
 		bool counting = false; // The latest record pass's live count is on its way back.
 		// What places the live copies (rest_records_compact.glsl's hash) and the MultiMesh's last_change they were
@@ -2451,6 +2452,11 @@ private:
 		uint64_t mm_change = 0;
 		uint64_t next_mm_change = 0;
 		uint32_t changed_frame = 0; // Frame its traced records last changed (kept ones don't count).
+		// The next records are counted and differ, but place the same copies: the patch is traced with the records it was
+		// baked from until the new ones are baked (_rest_tile_patch()), then both change in one frame.
+		bool next_ready = false;
+		uint32_t next_live = 0;
+		uint64_t next_hash = 0;
 		// Its grass patch (rendering/pathtracing/grass_patches; docs/ideas/grass-patches.md): the live copies of the
 		// traced records baked into one BLAS. Traced only while patch_current and made of the set's variants as they are.
 		RID patch_vertices; // float3 a vertex, vertices_per_blade a live copy.
@@ -2459,6 +2465,9 @@ private:
 		RID patch_blas;
 		uint64_t patch_variants = 0; // RestPatchSet::version it was baked from.
 		uint32_t patch_blades = 0;
+		uint32_t patch_frame = 0; // Frame it was baked.
+		Vector3i patch_origin; // In the node's space, whole metres: its vertices are relative to it (_rest_patch_origin()).
+		bool patch_transient = false; // Baked while the view moved: not compacted.
 		bool patch_current = false;
 	};
 	HashMap<const void *, RestTile> rest_tiles; // By surface cache.
@@ -2473,6 +2482,7 @@ private:
 		uint64_t set = 0;
 		uint32_t variant_count = 0;
 		RTVertexCapture::Stamps inputs;
+		Vector3 camera;
 		RID mm_buffer; // The MultiMesh's records, hashed with the rest records.
 		uint32_t mm_first = 0;
 		uint32_t mm_stride = 0;
@@ -2510,6 +2520,7 @@ private:
 	} rest_compact_shader;
 	static void _on_rest_live_counts_read(const PackedByteArray &p_data, uint64_t p_ticket);
 	void _apply_rest_live_counts();
+	static void _take_next_rest_records(RestTile &r_tile);
 	// Per variant's geometry instance this frame: its captured entry, the BLAS rested copies trace.
 	struct RestVariantGeometry {
 		RT_GeometryData geometry;
@@ -2549,13 +2560,19 @@ private:
 		RID output; // The patch's positions, or (without records) a blade mesh's shared indices.
 		RID records;
 		RID mm_buffer;
-		uint32_t push[12] = {};
+		uint32_t push[16] = {};
 	};
 	LocalVector<RestPatchBake> rest_patch_bakes; // This frame's.
 	LocalVector<uint32_t> rest_patch_variants; // Addresses of the variants' positions, 2 words each.
 	RID rest_patch_variant_buffer;
 	uint32_t rest_patch_variant_capacity = 0;
 	uint64_t rest_patch_triangles = 0; // Queued this frame (RT_REST_PATCH_TRIANGLES_PER_FRAME).
+	// Tiles whose new records waited for that budget this frame, and in the last one: while any waits, no tile's records
+	// are refreshed again, so every tile gets its turn.
+	uint32_t rest_patches_waiting = 0;
+	uint32_t rest_patches_waited = 0;
+	Vector3 rest_still_camera; // Where the view last stood still, and since which frame (RT_REST_PATCH_STILL_FRAMES).
+	uint32_t rest_still_frame = 0;
 	struct RestPatchShader {
 		enum Mode {
 			MODE_VERTICES,

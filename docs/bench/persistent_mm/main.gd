@@ -12,7 +12,11 @@ extends Node3D
 #                   rest: tiles of blades with rest variants (rt_vertex_rest_variants), the far ones resting. One is walked
 #                   through (its blades drop over ten frames), one is hidden and shown, one is moved and one mirrored, the
 #                   material is edited, the camera walks in and back out: five stills side by side.
-#   --patches=on|off  rest: rendering/pathtracing/grass_patches
+#                   walk: rest's tiles, 5 km from their nodes' origins, their blades turned towards the camera and thinned with
+#                   the distance from it, as a grass field's are. The camera walks past them, leaves and comes back: two
+#                   stills, before and after. Between "walking" and "walked" every tile must stay one BLAS
+#                   (BERLENGA_TLAS_CPU_STATS, RT_GRASS_PATCHES).
+#   --patches=on|off  rest, walk: rendering/pathtracing/grass_patches
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
@@ -31,6 +35,11 @@ const PARTS_NEAR := 4.0
 const PARTS_SHOTS := [20, 36, 52, 64]
 const REST_SHOTS := [20, 48, 72, 84, 104]
 const REST_BLADES := 1200
+const WALK_SHOTS := [20, 150]
+const WALK_FROM := 21
+const WALK_TO := 100
+const WALK_STEP := 0.05
+const WALK_OFFSET := Vector3(5000, 0, 0)
 const REST_FAR := Vector3(0, 1.6, 7.5)
 const REST_NEAR := Vector3(0.4, 0.9, 1.0)
 
@@ -70,9 +79,9 @@ func _init() -> void:
 	if scene == "parts" and lod:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
-	if scene == "cages" or scene == "rest":
+	if scene == "cages" or scene == "rest" or scene == "walk":
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
-	if scene == "rest":
+	if scene == "rest" or scene == "walk":
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1) # Rests tiles in view.
 
 
@@ -123,7 +132,7 @@ func _ready() -> void:
 		camera.position = Vector3(0, 1.5, PARTS_FAR)
 		_add_parts()
 		return
-	if scene == "rest":
+	if scene == "rest" or scene == "walk":
 		sun.rotation_degrees = Vector3(-35, 40, 0)
 		camera.fov = 40.0
 		camera.look_at_from_position(REST_FAR, Vector3(0, 0, -1))
@@ -295,6 +304,8 @@ func _add_rest_tiles() -> void:
 	sh.code = """shader_type spatial;
 render_mode cull_disabled, rt_vertex_rest_variants;
 uniform vec3 col : source_color = vec3(0.2, 0.6, 0.25);
+uniform float facing = 0.0;
+uniform vec4 band; // The eye's xz, the distance the blades are gone at and the run they shrink over (0: none).
 varying vec3 tint;
 vec3 blade(vec2 p, float lean) { return vec3(p.x * (1.0 - 0.8 * p.y), p.y * cos(lean * p.y), p.y * sin(lean * p.y)); }
 void vertex() {
@@ -310,7 +321,13 @@ void vertex() {
 		int variant = int(INSTANCE_CUSTOM.y);
 		float lean = float(variant) * 0.45;
 		float h = INSTANCE_CUSTOM.z * (1.0 - INSTANCE_CUSTOM.x);
-		mat4 rest = mat4(vec4(0.05, 0.0, 0.0, 0.0), vec4(0.0, h, 0.0, 0.0), vec4(0.0, 0.0, h, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+		vec3 base = MODEL_MATRIX[3].xyz;
+		if (band.w > 0.0) {
+			h *= clamp((band.z - length(base.xz - band.xy)) / band.w, 0.0, 1.0);
+		}
+		vec2 cam = normalize((inverse(mat3(MODEL_MATRIX)) * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base)).xz);
+		vec2 across = vec2(1.0, 0.0) + vec2(-cam.y, cam.x) * sign(cam.x + 1e-6) * (1.0 - abs(cam.y)) * facing;
+		mat4 rest = mat4(vec4(across.x * 0.05, 0.0, across.y * 0.05, 0.0), vec4(0.0, h, 0.0, 0.0), vec4(0.0, 0.0, h, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
 		VERTEX = (rest * vec4(blade(p, lean), 1.0)).xyz;
 		NORMAL = vec3(0.0, -sin(lean * p.y), cos(lean * p.y));
 		if (IN_RT_REST) {
@@ -326,6 +343,10 @@ void fragment() { ALBEDO = col * (0.4 + tint); }"""
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
 	mats.push_back(mat)
+	var offset := Vector3()
+	if scene == "walk":
+		mat.set_shader_parameter("facing", 0.6)
+		offset = WALK_OFFSET
 	var strip := PlaneMesh.new()
 	strip.orientation = PlaneMesh.FACE_Z
 	strip.size = Vector2.ONE
@@ -355,12 +376,12 @@ void fragment() { ALBEDO = col * (0.4 + tint); }"""
 		mm.mesh = strip
 		mm.instance_count = REST_BLADES
 		for i in REST_BLADES:
-			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1))))
+			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), offset + Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1))))
 			mm.set_instance_custom_data(i, Color(1.0 if rng.randf() < 0.1 else 0.0, rng.randi() % 3, rng.randf_range(0.2, 0.5), rng.randf()))
 		var mi := MultiMeshInstance3D.new()
 		mi.multimesh = mm
-		mi.custom_aabb = AABB(Vector3(-1.2, 0, -1.2), Vector3(2.4, 0.6, 2.4))
-		mi.position = Vector3((t % 3 - 1) * 2.0, 0, 1.0 - (t / 3) * 2.0)
+		mi.custom_aabb = AABB(offset + Vector3(-1.2, 0, -1.2), Vector3(2.4, 0.6, 2.4))
+		mi.position = Vector3((t % 3 - 1) * 2.0, 0, 1.0 - (t / 3) * 2.0) - offset
 		add_child(mi)
 		RenderingServer.instance_set_rt_rest_variants(mi.get_instance(), variants)
 		rest_tiles.push_back(mi)
@@ -385,6 +406,20 @@ func _rest_step() -> void:
 		camera.look_at_from_position(REST_NEAR, Vector3(0, 0, -2))
 	elif n == 85:
 		camera.look_at_from_position(REST_FAR, Vector3(0, 0, -1))
+
+
+# The camera past the tiles, a walking pace; then away and back, so both runs last made their blades from the same place.
+func _walk_step() -> void:
+	if n == WALK_FROM:
+		print("PERSISTENT_MM walking")
+	elif n == WALK_TO + 1:
+		print("PERSISTENT_MM walked")
+		camera.position = REST_FAR + Vector3(0, 0, 6)
+	elif n == WALK_TO + 24:
+		camera.position = REST_FAR
+	if n >= WALK_FROM and n <= WALK_TO:
+		camera.position.x += WALK_STEP * (1.0 if n < 41 or n > 80 else -1.0)
+	mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
 
 
 # How many frames shader compiles take depends on the shader cache. The scene starts once they are done, from the same
@@ -440,6 +475,12 @@ func _process(_delta: float) -> void:
 			shots.push_back(get_viewport().get_texture().get_image())
 			shots[-1].convert(Image.FORMAT_RGB8)
 		_rest_step()
+	if scene == "walk":
+		if n in WALK_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		_walk_step()
 	if scene == "parts":
 		if n in PARTS_SHOTS:
 			await RenderingServer.frame_post_draw
@@ -452,7 +493,7 @@ func _process(_delta: float) -> void:
 			elif shots.size() == 3:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
-	if n == (REST_SHOTS[-1] + 1 if scene == "rest" else 65):
+	if n == ({"rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1}.get(scene, 65)):
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)

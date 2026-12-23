@@ -31,7 +31,10 @@ void rt_rest_patch_resolve() {
 	mm.instance_data_address = uint64_t(tile.v[1]) << 32ul | uint64_t(tile.v[0]);
 	mm.instance_data_layout = tile.v[2];
 
-	const mat4x3 world = mat4x3(mat4(RT_OBJECT_TO_WORLD) * fetch_record_transform(mm, copy) * shape);
+	mat4 record = fetch_record_transform(mm, copy);
+	// The patch's instance is moved to the patch's origin (RenderRaytracing::RestTile::patch_origin).
+	record[3].xyz -= vec3(bitfieldExtract(int(tile.v[5]), 0, 16), bitfieldExtract(int(tile.v[5]), 16, 16), int(tile.v[7]));
+	const mat4x3 world = mat4x3(mat4(RT_OBJECT_TO_WORLD) * record * shape);
 	const mat3 inverse_linear = inverse(mat3(world));
 	RT_REST_SET_ENTRY(entry - patch_geom.rest_byte_offset + rest.v[12] * 2u);
 	RT_REST_HIT_PRIMITIVE = RT_REST_PRIMITIVE_TYPE(triangle % patch_geom.instance_data_primitive_divisor);
