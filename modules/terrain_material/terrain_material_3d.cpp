@@ -29,6 +29,7 @@
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
 
+#include "modules/terrain_deform/landscape_3d.h"
 #include "modules/terrain_deform/scan_texture_bc7.h"
 #include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/vegetation/grass_field_3d.h"
@@ -277,6 +278,92 @@ void TerrainMaterial3D::_surface_class_code(String &r_code, int p_used) const {
 	r_code = r_code.replace("TM_SC_EVAL", eval).replace("TM_SC_MEAN", mean).replace("TM_SC_BLEND", blend).replace("TM_SC_TINT", tintc).replace("TM_SC_SGROUND", sground);
 }
 
+// The Compatibility renderer's tier (docs/ideas/terrain-material.md, "Compatibility"). OpenGL ES 3.0 promises 16
+// fragment texture units and the GLES3 renderer keeps the top 11 for its own (shadows, sky, reflections: the
+// max_texture_image_units - N binds in rasterizer_scene_gles3.cpp), so a material has five. The full material reads
+// about sixty, and only samplers a program actually reads count, so the tier compiles systems out instead of binding
+// fewer: after each system's presence global (its rect, z 0 = none) a #define under CURRENT_RENDERER pins it to
+// "none", and the system's code folds away with its samplers, as Unreal's feature-level switches and Unity's
+// shader_feature keywords build a lower tier from one source. The units left after the material's own textures go
+// to the systems below in order (the ground's look first); the rest stay out on Compatibility. The other renderers
+// are unchanged.
+static const int TM_COMPAT_MATERIAL_UNITS = 5;
+static void _compatibility_tier_code(String &r_code) {
+	struct System {
+		const char *global; // presence global, pinned to vec4(0.0) when out
+		int units; // samplers it reads
+	};
+	// Kept while units are left, in this order.
+	static const System ranked[] = {
+		{ "terrain_climate_rect", 1 }, // bare soil and cured cover by climate
+		{ "terrain_geology_rect", 1 }, // rock types
+		{ "terrain_cliff_rect", 2 }, // cliff faces and their foot
+	};
+	// Always out on Compatibility: their data come from compute passes the renderer lacks (deformation, snow,
+	// weather, ripples, scans, page cache), or they cost more units than the tier has.
+	static const char *out[] = {
+		"crop_ground_rect", "forest_floor_rect", "grass_graze_rect", "grass_ground_params", "grass_ground_rect", "grass_mow_rect",
+		"ground_beach_band", "ground_beach_scan_params", "ground_deform_height_rect", "ground_deform_land_rect", "ground_deform_near_rect",
+		"ground_deform_rect", "ground_mud_params", "ground_ripple_rect", "ground_sand_scan_params", "ground_wear_rect", "rock_contact_rect",
+		"rock_far_cover_rect", "snow_map_rect", "snow_world_rect", "terrain_bank_relief", "terrain_canopy_rect", "terrain_cliff_relief",
+		"terrain_cover_rect", "terrain_dune_cover_rect", "terrain_frost_rect", "terrain_sand_interdune_rect", "terrain_sky_near_rect",
+		"terrain_sky_rect", "terrain_stand_rect", "terrain_tile_flow_rect", "terrain_vt_params", "vegetation_far_rect", "weather_contact_rect",
+		"weather_map_rect", "weather_spray_rect"
+	};
+	// The material's own textures (layer and overlay scans) come first.
+	int units = TM_COMPAT_MATERIAL_UNITS;
+	for (int at = r_code.find("\nuniform sampler"); at >= 0; at = r_code.find("\nuniform sampler", at + 1)) {
+		units--;
+	}
+	units += 2; // tm_gc_near and tm_gc_far, counted above, are pinned off below
+	// The pore water map (GroundSurface3D, written on the CPU) keeps its unit: wetness, cracks, ice, salt and sand
+	// shares all read it, and its rect rides in its own last row, so it has no presence global to pin.
+	if (r_code.contains("global uniform sampler2D ground_wet_map")) {
+		units--;
+	}
+	Vector<String> pinned;
+	for (const System &sys : ranked) {
+		if (sys.units <= units) {
+			units -= sys.units;
+		} else {
+			pinned.push_back(sys.global);
+		}
+	}
+	for (const char *g : out) {
+		pinned.push_back(g);
+	}
+	if (units < 0) {
+		WARN_PRINT_ONCE(vformat("TerrainMaterial3D: on Compatibility the material's own textures need %d texture units more than the %d a material has on OpenGL ES 3.0; devices with only 16 may draw it wrong.", -units, TM_COMPAT_MATERIAL_UNITS));
+	}
+	for (const String &g : pinned) {
+		const int at = r_code.find("global uniform vec4 " + g + ";");
+		if (at < 0) {
+			continue; // that system's code is not in this material
+		}
+		const int eol = r_code.find("\n", at);
+		r_code = r_code.insert(eol + 1, vformat("#if CURRENT_RENDERER == RENDERER_COMPATIBILITY\n#define %s vec4(0.0)\n#endif\n", g));
+	}
+	// Systems without a presence global: the rock field's ground cover (a material switch) and the forest litter scans
+	// (read wherever the litter is). Each call or switch is pinned after its declaration.
+	struct After {
+		const char *decl;
+		const char *define;
+	};
+	static const After afters[] = {
+		{ "uniform bool tm_gc_on = false;", "#define tm_gc_on false" },
+		{ "vec3 forest_floor(vec3 world_pos, vec3 albedo) {", "#define forest_floor(m_world_pos, m_albedo) (m_albedo)" },
+	};
+	for (const After &a : afters) {
+		const int at = r_code.find(a.decl);
+		if (at < 0) {
+			continue;
+		}
+		// After the declaration line, or after the function's closing brace.
+		const int eol = String(a.decl).ends_with("{") ? r_code.find("\n}\n", at) + 2 : r_code.find("\n", at);
+		r_code = r_code.insert(eol + 1, vformat("#if CURRENT_RENDERER == RENDERER_COMPATIBILITY\n%s\n#endif\n", a.define));
+	}
+}
+
 String TerrainMaterial3D::_generate_shader_code() const {
 	String c;
 	c += "// TerrainMaterial3D (docs/ideas/terrain-material.md). Generated: edit the material, not this code.\n";
@@ -420,8 +507,17 @@ uniform vec4 tm_tundra_cover_color : source_color = vec4(0.33, 0.31, 0.22, 1.0);
 	if (ground_deform_enabled) {
 		c += BaseMaterial3D::get_ground_deform_shader_code();
 	}
-	if (far_blend_enabled) {
-		// The plant cover seen from afar (vegetation publishes it; rect width 0 = none: the ground stays as it is).
+	// What Landscape3D publishes (relief for the far relief filter and the terracettes, the stand map for trails and
+	// burns), read with or without far_blend.
+	c += R"(
+global uniform sampler2D terrain_stand_map : hint_default_black, filter_linear; // Landscape3D: r trail wear, g fresh rooting, b burn (1 - years / 10.2, 0 never)
+global uniform vec4 terrain_stand_rect;
+global uniform vec4 terrain_cliff_relief; // Landscape3D: cliff_relief (m), grid spacing (m), grid origin (x, z); x 0 = none
+global uniform vec4 terrain_bank_relief; // Landscape3D: bank_relief (m) in x (0 = none), terracette_relief (share) in y
+)";
+	// The plant cover seen from afar (vegetation publishes it; rect width 0 = none: the ground stays as it is) and the
+	// rock field's maps. Declared with or without far_blend: the frost sorting and contact rings read them near too.
+	{
 		c += R"(
 global uniform sampler2D terrain_cover_map : hint_default_black, filter_linear; // rgb sRGB cover colour, a cover share
 global uniform vec4 terrain_cover_rect;
@@ -432,14 +528,10 @@ global uniform sampler2D terrain_frost_map : hint_default_black, filter_linear; 
 global uniform vec4 terrain_frost_rect; // its origin (x, z) and size (m); size 0 = none
 global uniform vec4 rock_far_cover_rect;
 global uniform vec4 rock_contact_rect;
-global uniform sampler2D terrain_stand_map : hint_default_black, filter_linear; // Landscape3D: r trail wear, g fresh rooting, b burn (1 - years / 10.2, 0 never)
-global uniform vec4 terrain_stand_rect;
-global uniform vec4 terrain_cliff_relief; // Landscape3D: cliff_relief (m), grid spacing (m), grid origin (x, z); x 0 = none
-global uniform vec4 terrain_bank_relief; // Landscape3D: bank_relief (m) in x (0 = none), terracette_relief (share) in y
 uniform float tm_far_start = 300.0;
 uniform float tm_far_fade = 150.0;
 )";
-		if (far_start_from_vegetation) {
+		if (far_blend_enabled && far_start_from_vegetation) {
 			// Where a streaming VegetationField3D's placed plants end (0: none streams).
 			c += "global uniform float vegetation_near_radius;\n";
 		}
@@ -4408,6 +4500,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && !TM_VT_ANY) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
 	_surface_class_code(c, sf_used);
+	_compatibility_tier_code(c);
 	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left
 	// to the compiler, which may unroll them (the size before, for A/B).
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/compact_shader_loops", true))) {
@@ -5357,16 +5450,21 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 		}
 		return finish(c / total);
 	}
-	const float y = gen->get_height(p_position);
+	// The landscape drawing this generator may hold run-time edits (craters, trenches): their heights and marks.
+	const Vector3 ed = Landscape3D::edits_for_source_at(gen, p_position);
+	auto edited = [&](const Vector3 &p_at) {
+		return ed == Vector3() ? 0.0f : float(Landscape3D::edits_for_source_at(gen, p_at).x);
+	};
+	const float y = gen->get_height(p_position) + ed.x;
 	if (Math::is_nan(y)) {
 		return Color(0, 0, 0, -1);
 	}
 	// The heightfield's normal over 2 m.
 	const float e = 2.0f;
-	const float hx0 = gen->get_height(p_position + Vector3(-e, 0, 0));
-	const float hx1 = gen->get_height(p_position + Vector3(e, 0, 0));
-	const float hz0 = gen->get_height(p_position + Vector3(0, 0, -e));
-	const float hz1 = gen->get_height(p_position + Vector3(0, 0, e));
+	const float hx0 = gen->get_height(p_position + Vector3(-e, 0, 0)) + edited(p_position + Vector3(-e, 0, 0));
+	const float hx1 = gen->get_height(p_position + Vector3(e, 0, 0)) + edited(p_position + Vector3(e, 0, 0));
+	const float hz0 = gen->get_height(p_position + Vector3(0, 0, -e)) + edited(p_position + Vector3(0, 0, -e));
+	const float hz1 = gen->get_height(p_position + Vector3(0, 0, e)) + edited(p_position + Vector3(0, 0, e));
 	float ny = 1.0f;
 	if (!Math::is_nan(hx0 + hx1 + hz0 + hz1)) {
 		ny = Vector3(hx0 - hx1, 2.0f * e, hz0 - hz1).normalized().y;
@@ -5466,7 +5564,25 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	if (total <= 1e-6f) {
 		return Color(0, 0, 0, -1);
 	}
-	return finish(Color(c.r / total, c.g / total, c.b / total, c.a / total));
+	// The classes, tint and paint first: an edit's turned soil and scorch lie over all of them.
+	Color out = finish(Color(c.r / total, c.g / total, c.b / total, c.a / total));
+	if (ed.y > 0.0f || ed.z > 0.0f) {
+		// The edits' marks as the shader draws them from the stand map, as means over a few metres: disturbed soil as
+		// fresh turned humus (its clods' mean, 0.086 0.066 0.047, over the patches it covers at full freshness, about
+		// 0.9 of the ground), scorch as a fresh burn's char (0.052 0.047 0.042) with its ash drifts (0.32 0.31 0.29 over
+		// about 0.42 of the ground in the first weeks).
+		const float soil = (1.0f - w[LAYER_ROCK]) * (1.0f - w[LAYER_SAND] * 0.5f);
+		const float dk = CLAMP(float(ed.y), 0.0f, 1.0f) * 0.9f * soil;
+		out.r = Math::lerp(out.r, 0.086f, dk);
+		out.g = Math::lerp(out.g, 0.066f, dk);
+		out.b = Math::lerp(out.b, 0.047f, dk);
+		const float sk = CLAMP(float(ed.z), 0.0f, 1.0f) * soil;
+		const float ash = 0.42f;
+		out.r = Math::lerp(out.r, Math::lerp(0.052f, 0.32f, ash), sk);
+		out.g = Math::lerp(out.g, Math::lerp(0.047f, 0.31f, ash), sk);
+		out.b = Math::lerp(out.b, Math::lerp(0.042f, 0.29f, ash), sk);
+	}
+	return out;
 }
 
 void TerrainMaterial3D::_bind_methods() {

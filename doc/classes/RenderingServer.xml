@@ -2058,6 +2058,14 @@
 				Sets the renderers that draw this geometry instance's shadow while its cast shadows setting is not [constant SHADOW_CASTING_SETTING_OFF]. Equivalent to [member GeometryInstance3D.shadow_renderers].
 			</description>
 		</method>
+		<method name="instance_geometry_set_transmittance_shadow_density">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="density" type="float" />
+			<description>
+				Sets how much the instance's particles darken the sun through the smoke shadow map. Equivalent to [member GeometryInstance3D.transmittance_shadow_density].
+			</description>
+		</method>
 		<method name="instance_geometry_set_transparency">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />

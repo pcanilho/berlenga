@@ -24,6 +24,8 @@ extends Node3D
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out and any --set=<setting>:<value> (e.g. a raster and a path traced pair,
 #                    or realtime A/Bs of per-frame settings); the scene args stay on the command line.
+#                    --hide=A,B on a later shot hides the nodes named or of class A, B for that shot (a pass's cost by
+#                    what it draws; GRASS_HIDE lists what matched).
 #                    tools/split_shot_log.py LOG cuts the launch's log into one log per shot for tools/perf_gate.py
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
@@ -59,8 +61,8 @@ extends Node3D
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
 #   --no-cell-mask   the weather sky's cloud search walks every neighbouring cell
-#   --cell-table     the weather sky's cloud cells read from a table baked once a frame (WeatherMap3D.cloud_cell_table)
-#   --sky-vis        the weather sky's cloud sky light probes baked round the camera (WeatherMap3D.cloud_sky_vis)
+#   --no-cell-table  the weather sky draws each cloud cell per sample instead of reading the table baked once a frame (WeatherMap3D.cloud_cell_table, on by default; --cell-table is accepted and changes nothing)
+#   --no-sky-vis     the weather sky computes its cloud sky light probes per sample instead of the bake round the camera (WeatherMap3D.cloud_sky_vis, on by default; --sky-vis is accepted and changes nothing)
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
 #   --crop=NAME      a field of wheat, barley, oats or rye instead of the meadow (GrassField3D.crop),
@@ -332,13 +334,14 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "fg", "reflex", "pt-scale"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
 var _sky_settled := false # the weather sky's first settle done (_time_realtime)
 var _shot_cover_saved := -1.0 # the weather map's cloud_cover before a shot's sky-params cloud_cover
 var _shot_set_saved := {} # setting path -> the launch's value, while a shot overrides it
+var _shot_hidden: Array[Node3D] = [] # nodes a shot's --hide hid, shown again before the next shot
 var _shots: Array = []
 var _shot_i := 0
 var _shot_cmd := {} # the render arguments as the command line gave them
@@ -1076,8 +1079,8 @@ func _ready() -> void:
 		wm.cloud_cover_map = not OS.get_cmdline_user_args().has("--no-cover-map")
 		wm.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 		wm.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
-		wm.cloud_sky_vis = OS.get_cmdline_user_args().has("--sky-vis")
-		wm.cloud_cell_table = OS.get_cmdline_user_args().has("--cell-table")
+		wm.cloud_sky_vis = not OS.get_cmdline_user_args().has("--no-sky-vis")
+		wm.cloud_cell_table = not OS.get_cmdline_user_args().has("--no-cell-table")
 		_shot_wm = wm
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
@@ -4886,6 +4889,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+	_shot_hide(String(p_shot.get("hide", "")))
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
@@ -4908,6 +4912,40 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
 	_pt_scaling()
+
+
+# --hide=A,B,... on a shot line (not the first: the scene is built after it): the nodes named A, B, ... or of class A, B,
+# ... are hidden for that shot, so a pass's cost splits by what it draws (each shot against a shot hiding nothing).
+# Names and classes are matched over the whole scene, internal children included (fields' own MultiMeshes follow
+# their parent). Prints GRASS_HIDE with what it hid, so a name that matched nothing shows.
+func _shot_hide(p_list: String) -> void:
+	for n in _shot_hidden:
+		if is_instance_valid(n):
+			n.visible = true
+	_shot_hidden.clear()
+	if p_list.is_empty():
+		return
+	var want := p_list.split(",", false)
+	var stack: Array[Node] = [get_tree().root]
+	var hit := {}
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		var key := ""
+		if want.has(String(n.name)):
+			key = String(n.name)
+		elif want.has(n.get_class()):
+			key = n.get_class()
+		if key != "" and n is Node3D and (n as Node3D).visible:
+			(n as Node3D).visible = false
+			_shot_hidden.append(n)
+			hit[key] = int(hit.get(key, 0)) + 1
+			continue # its children follow it
+		for c in n.get_children(true):
+			stack.push_back(c)
+	var parts: PackedStringArray = []
+	for w in want:
+		parts.append("%s:%d" % [w, int(hit.get(w, 0))])
+	print("GRASS_HIDE ", " ".join(parts))
 
 
 # The shot's sky, weather map and DLSS presets (objects built with the scene, so from the second shot on).
@@ -4941,8 +4979,8 @@ func _apply_shot_scene(p_shot: Dictionary) -> void:
 			_shot_wm.snap_to_settings()
 		_shot_wm.sky_view_table = not (p_shot.has("no-sky-view-table") or args.has("--no-sky-view-table"))
 		_shot_wm.cloud_cell_mask = not (p_shot.has("no-cell-mask") or args.has("--no-cell-mask"))
-		_shot_wm.cloud_sky_vis = p_shot.has("sky-vis") or args.has("--sky-vis")
-		_shot_wm.cloud_cell_table = p_shot.has("cell-table") or args.has("--cell-table")
+		_shot_wm.cloud_sky_vis = not (p_shot.has("no-sky-vis") or args.has("--no-sky-vis"))
+		_shot_wm.cloud_cell_table = not (p_shot.has("no-cell-table") or args.has("--no-cell-table"))
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:

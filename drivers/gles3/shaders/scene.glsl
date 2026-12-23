@@ -2280,6 +2280,9 @@ void main() {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	vec4 custom_irradiance = vec4(0.0);
 #endif
+	// Six-way smoke maps (SIX_WAY_RTB/LBF): Compatibility lights the billboard as a plain diffuse surface.
+	vec3 six_way_rtb = vec3(0.0);
+	vec3 six_way_lbf = vec3(0.0);
 
 	float ao = 1.0;
 	float ao_light_affect = 0.0;

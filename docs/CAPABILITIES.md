@@ -15,6 +15,7 @@ in the scene.
 - **Rivers, lakes and meanders** (`meander_age`, `river_runoff`): depressions fill and spill into lakes, rivers meander and leave oxbows.
 - **Coasts and beaches** (`TerrainGuide3D` Coast, Beach): drawn bays, shores and islands with beaches toward their natural profile.
 - **Guides and touch-ups** (`TerrainGuide3D`, `TerrainBrush3D`): draw ridges, valleys and rock bars before erosion; brush edits re-solve lakes and rivers.
+- **Run-time edits** (`Landscape3D.add_crater`, `edit_heights`; `WorldGround.ground_edited`): craters and trenches cut while the game runs and saved with the scene; collision, plants, snow, weather and water follow.
 - **Imported heightmaps** (`base_height_map`): another tool's heightmap becomes the ground, with rivers, rock, soil and detail worked out on it.
 - **Climate maps** (`TerrainDataMap3D.bake_climate()`): temperature, rain and snow lines from height, slope and the prevailing wind, read by every system.
 - **Terrain material** (`TerrainMaterial3D`): rock, soil, scree and sand from the generator's maps, scanned textures, erosion detail below the vertex spacing, kept under path tracing.
@@ -141,7 +142,7 @@ in the scene.
 ## Tools and platforms
 - **Editor tools**: generate, sculpt, paint masks, draw rivers, World Map, shot lists; long builds show progress.
 - **Boot splash** (`application/boot_splash/show_progress`): the splash draws while the main scene loads, with progress through warm-up.
-- **Platforms**: editor on Windows and Linux (x86_64, arm64), macOS raster only; export templates for Windows, Linux, Web, Android, macOS and iOS (Jolt off desktop).
+- **Platforms**: editor on Windows and Linux (x86_64, arm64), macOS raster only; export templates for Windows, Linux, Web, Android, macOS and iOS (PhysX on Windows, Linux, Android and iOS; Jolt on Web and macOS).
 - **C++ and Rust** (GDExtension): the fork's API file ships with each release, single and double precision.
 - **Quality levels** (`rendering/quality/level`): Low to Ultra, with a first-run pick.
 - **Phone haptics** (`Haptics`, `HapticPattern`, `.ahap` loader; settings `input_devices/haptics/enabled`, `intensity`, `min_interval_ms`, `low_power_scale`, `debug_log`): presets, transients, continuous events and patterns with intensity and sharpness curves; capability queries and a tier. iOS: Core Haptics and UIKit feedback generators, everything (live parameter changes too). Android, richest first: primitive compositions (API 31+, transients only; sharpness picks the primitive), basic envelopes (API 36, sharpness kept, transients become 2 shortest ramps), amplitude waveforms (sharpness dropped, transients become 12 ms pulses, curves in 20 ms steps), on/off waveforms (strength dropped, 20 ms pulses); attack, decay and release are dropped. Presets below API 33 use View haptic feedback. Web: `navigator.vibrate()` on/off timings. Desktop, editor and headless: silent no-ops. `Input.vibrate_handheld()` keeps its platform calls behind the same switches.

@@ -1,2 +1,0 @@
-### Fixed
-- Path tracing: emissive surfaces traced at a cached cluster LOD level (`rendering/pathtracing/cluster_lod_static`) are light-sampled on that level's own triangles, read from their geometry pages when the level streams, instead of on the full-detail triangles under it, so light samples land on the surface rays hit and streamed surfaces' emissive sampling no longer reads the mesh buffers.

@@ -5,7 +5,7 @@ blocks: true
 summary: "Android and iOS: the Mobile renderer, display, device and builds."
 ---
 
-Android and iOS run the Mobile renderer with Jolt Physics. Pick Mobile in the renderer switch at the top to see every line it draws; this page gathers the ones made for phones.
+Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. Pick Mobile in the renderer switch at the top to see every line it draws; this page gathers the ones made for phones.
 
 ## Rendering
 

@@ -459,6 +459,16 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
 			!rb->is_dynamic_render_size_blocked() && (force || subrect_upscaler) &&
 			p_viewport->view_count == 1 && internal.x > 0 && internal.y > 0;
 	if (!wanted) {
+		// Asked for and not running: say why, once per reason (a held frame says so in the renderer's own line).
+		static const char *last_off = nullptr;
+		const char *off = nullptr;
+		if (!force && GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && !rb->is_dynamic_render_size_blocked()) {
+			off = !rb->supports_dynamic_render_size() ? "the renderer can't draw a part of its buffers" : (!subrect_upscaler ? "the upscaler is not DLSS (Mobile: FSR 1 or GSR 1)" : (p_viewport->view_count != 1 ? "more than one view" : nullptr));
+		}
+		if (off && off != last_off) {
+			print_line(vformat("DYNRES off: %s.", off));
+		}
+		last_off = off;
 		if (d.active) {
 			d = Viewport::DynamicResolution();
 		}

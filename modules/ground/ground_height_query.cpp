@@ -20,6 +20,7 @@
 
 #include "modules/world/world_contracts.h"
 
+#include "modules/terrain_deform/landscape_3d.h"
 #include "modules/terrain_deform/terrain_data_map_3d.h"
 #include "modules/terrain_deform/terrain_deformer_3d.h"
 #include "modules/terrain_deform/terrain_generator_3d.h"
@@ -37,6 +38,7 @@ GroundHeightQuery GroundHeightQuery::make(const Node3D *p_from, const NodePath &
 		q.data_map = nullptr;
 	}
 	q.generator = Object::cast_to<TerrainGenerator3D>(src);
+	q.edited_source = Object::cast_to<Landscape3D>(src) != nullptr || (q.deformer && q.deformer->get_backend() == TerrainDeformer3D::BACKEND_LANDSCAPE);
 	if (src && !q.deformer && !q.generator && !Object::cast_to<TerrainDataMap3D>(src)) {
 		if (src->has_method("get_height")) {
 			q.getter = src;
@@ -59,6 +61,7 @@ GroundHeightQuery GroundHeightQuery::make(const Node3D *p_from, const NodePath &
 float GroundHeightQuery::height(Vector3 p_position) const {
 	const Vector3 p(p_position.x, y0, p_position.z);
 	float h = Math::NaN;
+	bool edited = edited_source;
 	if (deformer) {
 		h = deformer->get_height(p);
 	} else if (data_map && data_map->get_map_rect().has_point(Vector2(p.x, p.z))) {
@@ -76,11 +79,17 @@ float GroundHeightQuery::height(Vector3 p_position) const {
 		PhysicsDirectSpaceState3D::RayResult rr;
 		if (space->intersect_ray(rp, rr)) {
 			h = rr.position.y;
+			edited = true; // the collision is the edited ground's (Landscape3D builds it with the edit layer)
 		}
 	}
-	if (relief && Math::is_finite(h)) {
+	if (Math::is_finite(h)) {
 		if (const WorldGround *wg = WorldContracts::ground()) {
-			h += (float)wg->relief_at(p).x;
+			// relief_at's x carries the run-time edits (Landscape3D.edit_heights) over the generated heightfield.
+			if (relief) {
+				h += (float)wg->relief_at(p).x - (edited ? wg->edit_at(p) : 0.0f);
+			} else if (!edited) {
+				h += wg->edit_at(p);
+			}
 		}
 	}
 	return h;

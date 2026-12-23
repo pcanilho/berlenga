@@ -243,6 +243,13 @@
 				How far the ground is pressed down at [param position] (ruts, prints), in metres. Default 0.
 			</description>
 		</method>
+		<method name="edit_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				Returns how far run-time edits (such as [method Landscape3D.edit_heights]) moved the ground at [param position], in metres; 0 where nothing was edited. [method relief_at] already includes it.
+			</description>
+		</method>
 		<method name="frost_at" qualifiers="const">
 			<return type="Vector3" />
 			<param index="0" name="position" type="Vector3" />
@@ -308,6 +315,13 @@
 			<return type="bool" />
 			<description>
 				Whether a recess producer is registered or a stub overrides [method _recess_at]. Without one the drawn face is unchanged.
+			</description>
+		</method>
+		<method name="notify_ground_edited">
+			<return type="void" />
+			<param index="0" name="area" type="Rect2" />
+			<description>
+				Emits [signal ground_edited] for [param area]; called by ground providers when run-time edits change the ground.
 			</description>
 		</method>
 		<method name="notify_recess_changed">
@@ -422,6 +436,12 @@
 			<param index="0" name="event" type="Dictionary" />
 			<description>
 				A post-fire debris flow started on the runoff's drainage (WeatherRunoff3D), for the ground and physics to run it; [param event] as [signal WeatherRunoff3D.debris_flow] gives it.
+			</description>
+		</signal>
+		<signal name="ground_edited">
+			<param index="0" name="area" type="Rect2" />
+			<description>
+				Emitted when run-time edits changed the ground in [param area] (global X and Z). Systems that cache ground heights refresh that area.
 			</description>
 		</signal>
 		<signal name="recess_changed">

@@ -2916,8 +2916,8 @@
 		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
 		</member>
-		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way. Off until it is timed on a GPU.
+		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way.
 		</member>
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
@@ -3437,7 +3437,7 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_cached" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a layer of their own and kept, and those that move (moved lately, skinned, particles, or with a material whose vertices move with [code]TIME[/code]) are drawn over a copy of it each frame. The layer scrolls with the camera by whole texels; only its 128-texel pages that come into view or whose still casters changed are drawn again, and their casters take their mesh LOD from the cascade's texel size. Forward+, and Mobile with [member rendering/lights_and_shadows/mobile/cached_shadows].
 		</member>
-		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame" type="bool" setter="" getter="" default="false">
+		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are culled and drawn on every other frame only, the last frame's kept between, while the light has not turned (by 0.03 degrees) and the camera has not moved more than 2 m since they were drawn. What moves in them lags a frame. Saves the far cascades' culling and drawing on half the frames.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_from" type="int" setter="" getter="" default="2">
@@ -3445,6 +3445,9 @@
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/near_cascades_cached" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+, and Mobile with [member rendering/lights_and_shadows/mobile/cached_shadows].
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/receiver_plane_bias" type="bool" setter="" getter="" default="false">
+			Forward+ only. When [code]true[/code], each soft-shadow tap of the [DirectionalLight3D] shadow compares at the depth of the receiving surface's plane under that tap (receiver plane depth bias), so surfaces turned away from the light do not shadow themselves in a fine speckle. The plane is clamped to a 10:1 slope so faces edge-on to the light do not let light through nearby casters.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the first shadow-casting [DirectionalLight3D] also gets screen-space shadows in the Forward+ renderer: short rays marched towards the light through the depth pre-pass add the contact detail the shadow maps lose (small stones, creases). On by default: in grass it brings the near sward closer to the path-traced image, at the cost of some backlit leaves a high-resolution shadow map leaves lit. Not used with MSAA or multiview. Override with the [code]BERLENGA_SCREEN_SPACE_SHADOWS[/code] environment variable ([code]0[/code] or [code]1[/code]).
@@ -3515,6 +3518,15 @@
 		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality] on mobile devices, due to performance concerns or driver support.
+		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/max_distance" type="float" setter="" getter="" default="32.0">
+			How far from the camera, in metres, the smoke shadow map reaches: it covers twice this distance across, around the camera, along the first directional light with shadows.
+		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/mode" type="int" setter="" getter="" default="0">
+			Soft shadows from particle smoke onto the scene and onto the smoke itself, from the instances with a [member GeometryInstance3D.transmittance_shadow_density], for the first directional light with shadows (Forward+ and Mobile). [b]One Layer[/b] stores the smoke's optical depth and its spread along the light per texel: cheap, and right for surfaces in front of or behind the smoke. [b]Fourier[/b] stores the optical depth along the light as a short Fourier series (Fourier opacity mapping) in a second texture: better for surfaces inside the smoke, including the smoke's own shading.
+		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/size" type="int" setter="" getter="" default="512">
+			The smoke shadow map's width and height in texels.
 		</member>
 		<member name="rendering/lights_and_shadows/tighter_shadow_caster_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], items that cannot cast shadows into the view frustum will not be rendered into shadow maps.
@@ -3736,6 +3748,9 @@
 		<member name="rendering/pathtracing/caustics_cascades" type="int" setter="" getter="" default="3">
 			How many caustics maps cover the water, as shadow cascades do: each is 4 times wider than the one before around the same centre ([member rendering/pathtracing/caustics_area], then 4 and 16 times it: 16, 64 and 256 m by default). The first is 512 texels across and takes one photon from every pixel; the outer two are 256 texels across and take one more photon from a quarter of the pixels each, so near water keeps its sharp lines while the swell's broad bands reach far out. A point reads the finest map that covers it, blended into the next one across its border. [code]1[/code] is the single map.
 		</member>
+		<member name="rendering/pathtracing/caustics_volume" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [member rendering/pathtracing/caustics] also lights the water itself: the sun focused by the waves runs down through it in shafts, seen from under the surface. A second map over the first caustics square holds the focusing 2 m below the surface (or on a floor nearer than that), and a point in the water reads it with the beam's area changing linearly in its depth, so open sea with no floor gets shafts too. The shafts fade out from 6 to 16 m down, where the sun's disc blurs the pattern. No rays are added; the map takes 3 MiB, allocated with the caustics buffer. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/clearcoat" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces the clear coat of materials ([member BaseMaterial3D.clearcoat_enabled], or [code]CLEARCOAT[/code] in a shader) as the rasterizer shades it: a thin glossy dielectric layer over the surface, reflecting about 4% of light head-on and more at grazing angles, on the mesh's normal without the normal map. Its reflections, lights and bounce rays are all traced, and the surface under it receives the light it lets through. [member BaseMaterial3D.clearcoat_texture] scales the coat by its red channel and its roughness by its green channel, as the rasterizer does. When disabled, coats are ignored, as Godot's path tracer did before.
 		</member>
@@ -3835,6 +3850,9 @@
 		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="false">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is on, the path tracer also tells the reordering which bounce hits will likely end their path in [member rendering/pathtracing/radiance_cache] (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on. The image is the same. Read every frame.
 		</member>
+		<member name="rendering/pathtracing/specular_filtering" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's [member rendering/anti_aliasing/screen_space_roughness_limiter/enabled] does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing). Mirror-like objects smaller than a pixel, such as air bubbles or drops, then show their reflection of the sun as a sparkle with the right average brightness instead of losing it to samples too rare to find. Large or near curved surfaces keep their sharp reflections. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/tessellated_displacement" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], surfaces whose shader writes [code]DISPLACEMENT[/code] in [code]vertex()[/code] are traced finely tessellated: every frame their triangles are split to [member rendering/pathtracing/displacement_dice_rate] on screen (the tessellation pattern of Karis, "How to tessellate", 2026) and the material's own [code]vertex()[/code] displaces every generated point, so the path tracer sees the displaced relief rather than only the mesh's vertices. Raster draws the same dice meshes (an indexed indirect draw in every pass, shadows included), so both show the same relief. Crack-free across shared edges. Applies to mesh instances and to the nearest copies of a [MultiMesh] (see [member rendering/pathtracing/displacement_multimesh_copies]); other copies, particles and skinned surfaces displace at their own vertices. Needs a device with ray tracing (buffer device addresses on mesh buffers).
 		</member>
@@ -3904,7 +3922,7 @@
 		<member name="rendering/pathtracing/shadow_resolve_at_end" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/shadow_single_site] is on, the closest hit shader traces its queued shadow rays at its very end, after it has picked the next ray, rather than straight after the light samples. Only the path's own state then has to be kept across the shadow rays, not the surface and its material. The rays are the same; only the order of the random numbers changes. Changing this setting requires a restart.
 		</member>
-		<member name="rendering/pathtracing/shadow_transmittance_roulette" type="float" setter="" getter="" default="0.0">
+		<member name="rendering/pathtracing/shadow_transmittance_roulette" type="float" setter="" getter="" default="0.25">
 			Above [code]0[/code], a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability [i]light / threshold[/i] and divides its light by that probability, or stops it there. The shadows keep their expected value (unbiased), and deep stacks of thin casters, such as a meadow between a shaded point and the sun, run fewer any-hit and shadow callable invocations per ray, at the price of noise in shadows already darker than the threshold. At [code]0[/code], the light is filtered through every caster until less than [code]0.001[/code] of it is left. Takes effect on the next frame.
 		</member>
 		<member name="rendering/pathtracing/sky_light_sampling" type="bool" setter="" getter="" default="true">
@@ -3956,10 +3974,9 @@
 		<member name="rendering/pathtracing/multimesh_capture_resident_budget_mb" type="int" setter="" getter="" default="1024">
 			Soft memory budget, in megabytes, of the path tracer's merged and captured MultiMesh geometry (vertex buffers and BLASes). Over the budget, entries that no ray has reached for 30 frames are freed, least recently traced first, before [member rendering/pathtracing/multimesh_blas_cache_ttl_frames] runs out. Entries traced in the last 30 frames are never freed, so the budget can be passed. [code]-1[/code] keeps entries for the whole TTL.
 		</member>
-		<member name="rendering/pathtracing/multimesh_cache_cpu_transforms" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/multimesh_cache_cpu_transforms" type="bool" setter="" getter="" default="true">
 			When enabled, setting [member MultiMesh.buffer] keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer. This allows the path tracer to read per-instance transforms without performing a GPU-to-CPU readback on first access, eliminating the one-time stall that occurs otherwise.
-			[b]Warning:[/b] Enabling this setting increases CPU memory usage. Every [MultiMesh] that assigns [member MultiMesh.buffer] will maintain a full duplicate of its transform data in RAM.
-			Enable this only when [MultiMesh] nodes with frequently updated transforms are present in path-traced scenes and the GPU readback stall is measurable.
+			[b]Note:[/b] Every [MultiMesh] that assigns [member MultiMesh.buffer] keeps a duplicate of its transform data in RAM. Disable this to save that memory in projects that never path trace.
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
 		<member name="rendering/pathtracing/linear_swept_spheres" type="bool" setter="" getter="" default="false">

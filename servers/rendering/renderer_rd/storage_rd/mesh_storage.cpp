@@ -283,9 +283,7 @@ MeshStorage::~MeshStorage() {
 	for (ClusterBuild *build : cluster_builds) {
 		build->cancelled.set();
 	}
-	while (meshlet_pending.size()) {
-		_meshlets_drop(meshlet_pending[meshlet_pending.size() - 1]);
-	}
+	_meshlets_free_all();
 
 	for (ClusterBuild *build : cluster_builds) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);

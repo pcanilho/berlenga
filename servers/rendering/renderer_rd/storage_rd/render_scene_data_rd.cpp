@@ -184,6 +184,7 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.flags |= (stochastic_filtering && !shadow_pass) ? SCENE_DATA_FLAGS_STOCHASTIC_FILTERING : 0;
 	ubo.flags |= peel_flags;
 	ubo.flags |= GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_previous_vertex") ? SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX : 0;
+	ubo.flags |= GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/receiver_plane_bias") ? SCENE_DATA_FLAGS_RECEIVER_PLANE_BIAS : 0;
 
 	if (p_debug_mode == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 		ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;

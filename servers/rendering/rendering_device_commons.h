@@ -1253,6 +1253,10 @@ public:
 		// Indirect draws whose commands start past instance 0 (Vulkan drawIndirectFirstInstance): the Mobile
 		// MultiMesh cull's LOD bands (docs/ideas/mobile-multimesh-culling.md). Missing on Adreno 5xx.
 		SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE,
+		// Storage images read and written without a format in the shader (Vulkan shaderStorageImageReadWithoutFormat +
+		// shaderStorageImageWriteWithoutFormat, Metal read-write texture tier 2): shaders written for desktop GPUs, such as
+		// PhysX Flow's, need it on phones.
+		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
 	};
 
 	enum SubgroupOperations {

@@ -261,6 +261,14 @@
    "title": "Water"
   },
   {
+   "name": "rendering/pathtracing/caustics_volume",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, `rendering/pathtracing/caustics` also lights the water itself: the sun focused by the waves runs down through it in shafts, seen from under the surface.",
+   "page": "water",
+   "title": "Water"
+  },
+  {
    "name": "rendering/pathtracing/clearcoat",
    "type": "bool",
    "default": "true",
@@ -453,6 +461,14 @@
    "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is on, the path tracer also tells the reordering which bounce hits will likely end their path in `rendering/pathtracing/radiance_cache` (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on."
   },
   {
+   "name": "rendering/pathtracing/specular_filtering",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's `rendering/anti_aliasing/screen_space_roughness_limiter/enabled` does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing).",
+   "page": "materials",
+   "title": "Materials"
+  },
+  {
    "name": "rendering/pathtracing/tet_cage_async_build",
    "type": "bool",
    "default": "true",
@@ -585,7 +601,7 @@
   {
    "name": "rendering/pathtracing/shadow_transmittance_roulette",
    "type": "float",
-   "default": "0.0",
+   "default": "0.25",
    "about": "Above `0`, a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability light / threshold and divides its light by that probability, or stops it there.",
    "page": "lighting",
    "title": "Lighting"
@@ -699,7 +715,7 @@
   {
    "name": "rendering/pathtracing/multimesh_cache_cpu_transforms",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "When enabled, setting `MultiMesh.buffer` keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer."
   },
   {
@@ -1102,7 +1118,7 @@
     "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1115,6 +1131,20 @@
    ],
    "note": "",
    "what": "the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Smoke shadows",
+   "settings": [
+    "rendering/lights_and_shadows/smoke_shadows/mode",
+    "size",
+    "max_distance",
+    "GeometryInstance3D.transmittance_shadow_density"
+   ],
+   "note": "",
+   "what": "particle and billboard smoke casts soft sun shadows on the ground, walls and smoke behind it; Fourier keeps shading through a plume's depth.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1210,6 +1240,28 @@
    "topic": ""
   },
   {
+   "name": "Glints on tiny curved surfaces",
+   "settings": [
+    "rendering/pathtracing/specular_filtering"
+   ],
+   "note": "",
+   "what": "bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Six-way lit smoke",
+   "settings": [
+    "SmokeMaterial3D"
+   ],
+   "note": "",
+   "what": "flipbook smoke baked from six light directions lights from the sun, lamps and sky as a volume does, with emission for fire.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
    "name": "Subsurface scattering",
    "settings": [
     "rendering/pathtracing/subsurface_scattering",
@@ -1230,6 +1282,18 @@
    ],
    "note": "",
    "what": "porous surfaces darken and turn glossier as the weather map gets wet, raster and path traced; walls run with wind-driven rain in streaks that lean with the wind while lee walls stay drier, and moving bodies such as vehicles blow their water back; `get_wetness_shader_code()` for ShaderMaterials.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Wet skin",
+   "settings": [
+    "wetness_body",
+    "PhysXSkinWetness3D"
+   ],
+   "note": "",
+   "what": "skin darkens and beads where rain or wading wets it, then dries, raster and path traced.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -1362,18 +1426,6 @@
    ],
    "note": "",
    "what": "changing them after generation rebuilds the ground and its water.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Generation"
-  },
-  {
-   "name": "Imported heightmaps",
-   "settings": [
-    "base_height_map",
-    "base_height_range"
-   ],
-   "note": "",
-   "what": "a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Generation"
@@ -1554,6 +1606,69 @@
    "topic": "Generation"
   },
   {
+   "name": "Imported heightmaps",
+   "settings": [
+    "base_height_map",
+    "base_height_range"
+   ],
+   "note": "",
+   "what": "a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Surface class maps",
+   "settings": [
+    "TerrainMaterial3D.surface_class_map",
+    "surface_classes",
+    "surface_tint_map",
+    "asphalt_surface",
+    "paving_surface",
+    "gravel_surface",
+    "concrete_surface"
+   ],
+   "note": "",
+   "what": "a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Breaklines",
+   "settings": [
+    "Landscape3D.breaklines",
+    "breakline_levels",
+    "TerrainBreakline",
+    "top",
+    "bottom",
+    "closed",
+    "material"
+   ],
+   "note": "",
+   "what": "quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Road markings",
+   "settings": [
+    "TerrainMaterial3D.markings",
+    "marking_texel",
+    "TerrainMarking",
+    "width",
+    "dash",
+    "dash_offset",
+    "color"
+   ],
+   "note": "",
+   "what": "painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
    "name": "River deposition",
    "settings": [
     "deposition"
@@ -1732,12 +1847,32 @@
    "topic": "Ground"
   },
   {
+   "name": "Ground material on Compatibility",
+   "settings": [],
+   "note": "",
+   "what": "fits the texture units OpenGL ES 3.0 guarantees; the layers, climate, geology and cliffs draw, and the other ground systems compile out on that renderer only.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Ground page cache",
    "settings": [
     "rendering/terrain/virtual_texture/enabled"
    ],
    "note": "",
    "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground pages by view",
+   "settings": [
+    "rendering/terrain/virtual_texture/feedback"
+   ],
+   "note": "",
+   "what": "on Forward+, the pixels drawn each frame name the ground pages they read, and those pages load first.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -1874,52 +2009,26 @@
    "topic": "Ground"
   },
   {
-   "name": "Surface class maps",
+   "name": "Run-time edits",
    "settings": [
-    "TerrainMaterial3D.surface_class_map",
-    "surface_classes",
-    "surface_tint_map",
-    "asphalt_surface",
-    "paving_surface",
-    "gravel_surface",
-    "concrete_surface"
+    "Landscape3D.edit_heights",
+    "add_crater",
+    "clear_edits",
+    "height_edits"
    ],
    "note": "",
-   "what": "a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.",
+   "what": "craters and trenches cut into the drawn ground while the game runs and are saved with the scene; collision, paths, rocks and plants follow. A crater takes the bowl, lip and ejecta of a surface burst, with turned soil and scorch on the ground.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
   },
   {
-   "name": "Breaklines",
+   "name": "Edits other systems follow",
    "settings": [
-    "Landscape3D.breaklines",
-    "breakline_levels",
-    "TerrainBreakline",
-    "top",
-    "bottom",
-    "closed",
-    "material"
+    "WorldGround.ground_edited"
    ],
    "note": "",
-   "what": "quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
-  },
-  {
-   "name": "Road markings",
-   "settings": [
-    "TerrainMaterial3D.markings",
-    "marking_texel",
-    "TerrainMarking",
-    "width",
-    "dash",
-    "dash_offset",
-    "color"
-   ],
-   "note": "",
-   "what": "painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.",
+   "what": "snow, weather, ground puddles, lakes and rivers read again only the edited area. Snow over a crater is thrown out or buried, a crater on a stream fills to its sill, and drifts fill the bowl over later storms.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -2355,6 +2464,18 @@
    "page": "ground",
    "title": "Prints, mud and sand",
    "topic": "Sand"
+  },
+  {
+   "name": "Street decals",
+   "settings": [
+    "GroundDecalScatter3D",
+    "GroundDecalSet"
+   ],
+   "note": "",
+   "what": "oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.",
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Street marks"
   },
   {
    "name": "Rock generator",
@@ -4767,6 +4888,17 @@
    "topic": "Light in water"
   },
   {
+   "name": "Water types",
+   "settings": [
+    "water_type"
+   ],
+   "note": "",
+   "what": "measured water from clear open ocean through coastal and turbid water to clear springs, tannin rivers and blackwater swamps, raster and path traced; `get_water_sighting_range()`.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Scattering cap",
    "settings": [
     "rendering/pathtracing/medium_max_scatter_events"
@@ -4859,6 +4991,17 @@
    ],
    "note": "",
    "what": "Donelan-Banner spreading as Horvath (2015) fits it, with swell; slopes at 14 m/s match Cox and Munk's measurements.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "One-pass ocean transform",
+   "settings": [
+    "physics/physx_3d/water/shared_memory_fft"
+   ],
+   "note": "",
+   "what": "each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.",
    "page": "water",
    "title": "Water",
    "topic": "Sea and lakes"
@@ -5151,6 +5294,29 @@
    ],
    "note": "",
    "what": "fog, scattering, Snell's window, image split at the water line. In raster, omni and spot lights glow and scatter in the water, as under path tracing.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Under water"
+  },
+  {
+   "name": "Bubbles",
+   "settings": [
+    "PhysXWaterBubbles3D"
+   ],
+   "note": "",
+   "what": "air bubbles from moving bodies, entries, propellers and breath, sized and rising as measured, growing toward the surface, reflecting the water's light and catching the sun.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Under water"
+  },
+  {
+   "name": "Light shafts",
+   "settings": [
+    "rendering/pathtracing/caustics_volume",
+    "underwater_caustic_shafts"
+   ],
+   "note": "",
+   "what": "sunlight focused by the waves runs down through the water in shafts, seen from below.",
    "page": "water",
    "title": "Water",
    "topic": "Under water"
@@ -6605,7 +6771,7 @@
     "surface_glow"
    ],
    "note": "",
-   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges.",
+   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges; `cast_shadows` also draws on Mobile.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""

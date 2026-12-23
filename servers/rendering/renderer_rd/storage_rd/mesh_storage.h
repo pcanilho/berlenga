@@ -379,9 +379,14 @@ private:
 	/* MESHLETS */
 
 	bool meshlets_enabled = false;
-	LocalVector<Mesh::Surface *> meshlet_pending;
+	// A surface's build starts after it has lived this many frames (surfaces replaced sooner never build).
+	static constexpr uint32_t MESHLET_SETTLE_FRAMES = 8;
+	LocalVector<Mesh::Surface *> meshlet_queue; // Not started, oldest first.
+	LocalVector<Mesh::Surface *> meshlet_pending; // Running.
+	LocalVector<MeshletJob *> meshlet_orphans; // Running, surface dropped: freed when done.
 	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
 	void _meshlets_drop(Mesh::Surface *p_surface);
+	void _meshlets_free_all();
 	static void _meshlets_build_job(void *p_job);
 
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }

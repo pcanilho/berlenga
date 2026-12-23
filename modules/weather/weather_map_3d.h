@@ -745,7 +745,7 @@ private:
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
 	// The cell table (weather_cloud_cell_mask.cpp): each cell's draw in the mask's window, 7 texels a cell.
-	bool cloud_cell_table = false;
+	bool cloud_cell_table = true;
 	class SubViewport *cell_table_viewport = nullptr;
 	Ref<ShaderMaterial> cell_table_material;
 	LocalVector<StringName> cell_table_params;
@@ -755,7 +755,7 @@ private:
 	static constexpr int kSkyVisResolution = 192; // texels across
 	static constexpr int kSkyVisLevels = 32; // texels up
 	static constexpr float kSkyVisTexel = 64.0f; // m
-	bool cloud_sky_vis = false;
+	bool cloud_sky_vis = true;
 	class SubViewport *sky_vis_viewports[2] = {};
 	Ref<ShaderMaterial> sky_vis_materials[2];
 	Vector4 sky_vis_box[2];
@@ -862,6 +862,10 @@ private:
 	Vector2i oro_origin = Vector2i(INT32_MAX, INT32_MAX);
 	double oro_age = 1e9;
 	void _update_orography(double p_weather_dt);
+	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
+	// edits"): the terrain wind's heights and the cells' terrain heights under the edit are read again.
+	void _on_ground_edited(const Rect2 &p_area);
+	uint64_t ground_edit_reads = 0;
 	// Cold air pools in hollows on clear calm nights (cold_pools).
 	static constexpr float COLD_POOL_RADIUS = 600.0f; // m, the topographic position index's box
 	bool cold_pools = true;
@@ -1306,6 +1310,7 @@ public:
 	float get_terrain_floor() const { return terrain_wind.floor; }
 	// Rebuild the terrain wind now (after the terrain changed), sampling every height at once.
 	void rebake_terrain_wind();
+	int64_t get_ground_edit_reads() const { return int64_t(ground_edit_reads); }
 	bool is_terrain_wind_ready() const { return terrain_wind.valid; }
 	float get_terrain_wind_derive_time() const { return terrain_wind.derive_ms; }
 	Rect2 get_terrain_wind_rect() const { return terrain_wind.valid ? terrain_wind.rect() : Rect2(); }

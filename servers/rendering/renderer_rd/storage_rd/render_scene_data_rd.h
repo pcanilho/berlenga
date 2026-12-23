@@ -162,6 +162,8 @@ private:
 		// One-call motion vectors (docs/ideas/gpu-driven-plants.md, step 3g): materials writing PREVIOUS_VERTEX skip
 		// the previous-frame vertex() call (rendering/gpu_driven/motion_previous_vertex, read every frame).
 		SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX = 1 << 17, // 16: STF (coordinator allocation)
+		// Sun PCF taps compare at the receiver's plane (scene_forward_lights_inc.glsl, directional_receiver_plane()).
+		SCENE_DATA_FLAGS_RECEIVER_PLANE_BIAS = 1 << 18,
 		SCENE_DATA_FLAGS_MAX
 	};
 

@@ -207,6 +207,14 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	// lit correctly. Half floats are reported missing there, so Mobile builds its FP32 variants (what Forward+ uses).
 	// BERLENGA_LAVAPIPE_FP16=1 keeps them on, to recheck a newer Mesa.
 	bool lavapipe_fp16_miscompile = false;
+	// MoltenVK 1.4.0 and later translate SPIR-V for MSL 3.2 whenever the OS offers it, and SPIRV-Cross then writes a
+	// memory barrier with no execution scope (GLSL memoryBarrier*(), groupMemoryBarrier()) as atomic_thread_fence and a
+	// Coherent variable as coherent(device) / memory_coherence_device. The MSL specification (3.2, sections 6.16.3 and 2.9)
+	// gives both to Apple silicon only: on Intel and AMD Macs the Metal compiler stops with "AIR builtin function was
+	// called but no definition was found" and every compute pipeline with such a barrier fails. On those GPUs the SPIR-V is
+	// rewritten to what SPIRV-Cross emitted before MSL 3.2 (_spirv_lower_msl32_memory_ops()).
+	// BERLENGA_MVK_KEEP_MSL32_FENCES=1 keeps the SPIR-V as it is, to recheck a newer MoltenVK.
+	bool moltenvk_msl32_fences_unsupported = false;
 	BufferID lavapipe_count_ones;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
@@ -575,14 +583,17 @@ private:
 		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
+		uint64_t spirv_hash = 0; // BERLENGA_RT_LIBRARY_LOG: all stages' SPIR-V, to tell a changed shader from a cache miss
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
+	bool rt_library_log_enabled = false; // BERLENGA_RT_LIBRARY_LOG
 	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
 	static void _respv_parse_cache_release_idle();
 
 public:
 	static void _spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv);
+	static void _spirv_lower_msl32_memory_ops(Vector<uint8_t> &r_spirv, bool p_compute);
 
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;
 	virtual void shader_free(ShaderID p_shader) override final;
