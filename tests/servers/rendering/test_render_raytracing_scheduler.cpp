@@ -359,6 +359,80 @@ TEST_CASE("[RTDynamicScheduler] Rebuild-only items never refit") {
 			CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
 		}
 	}
+	SUBCASE("with a known travel, still ones are left alone and first builds don't wait") {
+		Harness h;
+		RTSchedulerBudgets budgets;
+		budgets.build_triangles = 100;
+		budgets.max_operations = 2;
+		h.scheduler.set_budgets(budgets);
+		h.context.pixels_per_metre = 1000.0f;
+		LocalVector<RTSchedulerItem> items = make_items_with(4, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
+		for (RTSchedulerItem &item : items) {
+			item.aabb = AABB(Vector3(-0.5, -0.5, -10.5), Vector3(1, 1, 1));
+			item.travel = 0.0;
+		}
+		// A camera cut to four new heads: none is traced unplaced.
+		CHECK(count_actions(h.frame(items), RT_SCHEDULER_REBUILD) == 4);
+		CHECK(h.scheduler.get_stats().unbuilt == 0);
+		for (uint32_t f = 0; f < 100; f++) {
+			CHECK(count_actions(h.frame(items), RT_SCHEDULER_HOLD) == 4);
+			CHECK(h.scheduler.get_stats().overdue == 0);
+		}
+		// Behind others that use up the frame's operations, too.
+		LocalVector<RTSchedulerItem> mixed = make_items_with(8, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
+		for (uint32_t i = 0; i < 8; i++) {
+			mixed[i].slot += 100;
+			mixed[i].aabb = AABB(Vector3(-0.5, -0.5, i < 6 ? -2.5 : -50.5), Vector3(1, 1, 1));
+			mixed[i].travel = i < 6 ? -1.0 : 0.0;
+		}
+		const LocalVector<RTSchedulerAction> &first = h.frame(mixed);
+		CHECK(first[6] == RT_SCHEDULER_REBUILD);
+		CHECK(first[7] == RT_SCHEDULER_REBUILD);
+		CHECK(h.scheduler.get_stats().unbuilt > 0);
+		// Over a pixel at its near side (about 9.1 m): the next frame.
+		items[2].travel += 0.02;
+		CHECK(h.frame(items)[2] == RT_SCHEDULER_REBUILD);
+		CHECK(h.frame(items)[2] == RT_SCHEDULER_HOLD);
+		// Under one: nothing to see, until the moves add up. Out of view (a mirror may show it): at the budget's pace.
+		items[2].travel += 0.005;
+		for (uint32_t f = 0; f < 50; f++) {
+			CHECK(h.frame(items)[2] == RT_SCHEDULER_HOLD);
+		}
+		items[2].travel += 0.005;
+		CHECK(h.frame(items)[2] == RT_SCHEDULER_REBUILD);
+		items[2].in_frustum = false;
+		items[2].travel += 0.005;
+		for (uint32_t f = 1; f <= 10; f++) {
+			CHECK(h.frame(items)[2] == (f == 10 ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_HOLD));
+		}
+	}
+	SUBCASE("those over the build budget share it by how far each is behind on screen") {
+		Harness h;
+		RTSchedulerBudgets budgets;
+		budgets.build_triangles = 100;
+		h.scheduler.set_budgets(budgets);
+		h.context.pixels_per_metre = 1000.0f;
+		LocalVector<RTSchedulerItem> items = make_items_with(3, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
+		for (uint32_t i = 0; i < 3; i++) {
+			items[i].aabb = AABB(Vector3(-0.5, -0.5, i == 0 ? -3.5 : -12.5), Vector3(1, 1, 1));
+			items[i].travel = 0.0;
+		}
+		h.frame(items);
+		uint32_t updates[3] = {};
+		for (uint32_t f = 0; f < 60; f++) {
+			for (RTSchedulerItem &item : items) {
+				item.travel += 0.05; // All turn alike.
+			}
+			const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+			CHECK(count_actions(actions, RT_SCHEDULER_REBUILD) == 1);
+			for (uint32_t i = 0; i < 3; i++) {
+				updates[i] += actions[i] == RT_SCHEDULER_REBUILD;
+			}
+		}
+		CHECK(updates[0] > updates[1] * 2); // Near, so large on screen.
+		CHECK(updates[1] >= 5);
+		CHECK(updates[2] >= 5);
+	}
 	SUBCASE("one over the build budget and the budget's own builds don't hold each other") {
 		Harness h;
 		RTSchedulerBudgets budgets;
@@ -378,8 +452,9 @@ TEST_CASE("[RTDynamicScheduler] Rebuild-only items never refit") {
 			updates[0] += actions[1] == RT_SCHEDULER_REBUILD;
 			updates[1] += actions[3] == RT_SCHEDULER_REBUILD;
 		}
-		CHECK(updates[0] == 3);
-		CHECK(updates[1] == 3);
+		CHECK(updates[0] + updates[1] == 6);
+		CHECK(updates[0] >= 2);
+		CHECK(updates[1] >= 2);
 	}
 	SUBCASE("a huge one still updates within the staleness bound") {
 		Harness h;

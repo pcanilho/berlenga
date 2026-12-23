@@ -2061,6 +2061,7 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 			frame_context.pixels_per_metre = 0.5f * p_render_data->render_buffers->get_target_size().y * Math::abs(p_render_data->scene_data->cam_projection.columns[1][1]);
 		}
 		frame_context.orthogonal = p_render_data->scene_data->cam_orthogonal;
+		frame_context.delta = p_render_data->scene_data->time_step;
 	}
 	dynamic_scheduler.schedule(cpu_visibility_estimator, frame_context, dynamic_items, dynamic_actions);
 	const RTSchedulerStats &stats = dynamic_scheduler.get_stats();
@@ -2089,6 +2090,20 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED] += stats.budget_limited - stats_before.budget_limited;
 	}
 	static const bool refit_log = OS::get_singleton()->get_environment("BERLENGA_PT_REFIT_LOG").to_int() != 0;
+	if (refit_log) {
+		// Strand hair and the like: which were updated, to see that a still one is left alone.
+		String updated;
+		uint32_t known = 0;
+		for (uint32_t i = 0; i < dynamic_items.size(); i++) {
+			known += dynamic_items[i].travel >= 0.0 ? 1 : 0;
+			if (dynamic_items[i].travel >= 0.0 && dynamic_actions[i] != RT_SCHEDULER_HOLD) {
+				updated += vformat(" %s slot %d%s (%d triangles, travel %.4f m)", dynamic_actions[i] == RT_SCHEDULER_REBUILD ? "rebuilt" : "refit", dynamic_items[i].slot, dynamic_items[i].needs_build ? " anew" : "", dynamic_items[i].triangle_count, dynamic_items[i].travel);
+			}
+		}
+		if (known > 0) {
+			print_line(vformat("PT_REFIT frame %d: of %d with a known travel:%s", frame_context.frame, known, updated.is_empty() ? String(" none updated") : updated));
+		}
+	}
 	if (refit_log && stats.measured_rebuilds > stats_before.measured_rebuilds) {
 		print_line(vformat("PT_REFIT frame %d: %d BLASes rebuilt as their measured bounds grew past dynamic_refit_area_ratio", frame_context.frame, stats.measured_rebuilds - stats_before.measured_rebuilds));
 	}
@@ -7477,6 +7492,8 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
 		item.particles = source.particles;
+		// The points' own space to world: held, the BLAS still follows its instance's transform.
+		item.travel = inst->rt_travel < 0.0 ? -1.0 : inst->rt_travel * inst->transform.basis.get_scale_abs()[inst->transform.basis.get_scale_abs().max_axis_index()];
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
 		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale. Not captured merges unless
@@ -7631,7 +7648,8 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		_apply_capture_instance(ctx, state, rt_instances[i], arena, i);
 	}
 
-	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback), and so
+	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback; never for
+	// geometry with a known travel, RTSchedulerItem::travel), and so
 	// does a held rebuild, unless only its set of owner records changed (traced on its last capture until then).
 	_schedule_dynamic_items(p_render_data, state);
 	const bool avoid_inactive_primitives = RD::get_singleton()->get_driver_workarounds().avoid_inactive_primitives;

@@ -54,6 +54,11 @@ public:
 	RID buf_render_points; // per strand the points drawn: (first, count), then the indices
 	RID buf_coll_cells, buf_coll_delta, buf_point_strand; // strand-strand collision: spatial hash, corrections, each point's strand
 	RID buf_ranked; // the strands in the order the draw drops them, last first; their places in it; the guides' points
+	RID buf_moved; // how far the drawn points are from their anchors, a histogram, then the anchors
+	SafeNumeric<uint64_t> travel_um; // how far the drawn points have moved in all (micrometres), two or three frames old
+	uint64_t anchored_um = 0; // of it, up to the last anchors
+	bool anchor_wanted = true;
+	int anchor_wait = 0; // over 0: new anchors are on their way, distances read back are still from the old ones
 	RID tex_cloth; // a cloth's simulated positions (not owned), or tex_cloth_dummy
 	RID tex_cloth_dummy, buf_cloth_tris; // the cloth's triangles (three particles each)
 	// The skinning binding: per strand its root triangle's slots and barycentrics, per slot its
@@ -83,6 +88,7 @@ public:
 	void rt_compile(Ref<HairStrandSolverGPU> p_self);
 	void rt_build(Ref<HairStrandSolverGPU> p_self, PackedFloat32Array p_rest, PackedInt32Array p_strands, PackedFloat32Array p_follow, int p_slot_points, PackedInt32Array p_render_points, PackedFloat32Array p_vol_rest, int p_vol_cells, int p_card_first);
 	void rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArray p_params, int p_substeps, PackedFloat32Array p_tris, PackedFloat32Array p_bind_pose, int p_active, bool p_sorted);
+	void rt_on_moved(const Vector<uint8_t> &p_data, bool p_anchored, Ref<HairStrandSolverGPU> p_self);
 	void rt_make_uniform_set();
 	void rt_reset(Ref<HairStrandSolverGPU> p_self);
 	void rt_hold(Ref<HairStrandSolverGPU> p_self);
@@ -105,6 +111,9 @@ class HairStrandSolver {
 	int bind_slots = 0; // the skinning binding's vertices (0: none)
 	PackedVector3Array bind_last; // their world positions last frame
 	double time = 0.0;
+	PackedVector3Array root_anchors; // the bound roots, in the render copy's space
+	double root_travel = 0.0; // how far they moved in all, up to the anchors
+	double root_moved = 0.0; // and since
 	// The hair volume grid, groom space: its corner, cell and the groom's mean density.
 	Vector3 vol_origin;
 	float vol_cell = 0.0f;
@@ -189,6 +198,9 @@ public:
 	// p_xform: groom space -> world this frame.
 	void step(const Transform3D &p_xform, double p_delta, int p_substeps, const Settings &p_settings);
 	void reset();
+	// How far the strands have moved in all, in the render copy's space (metres): the bound roots as of the last step,
+	// and nearly all the simulated points as they are read back. A tremble around one pose doesn't add up.
+	double get_travel() const;
 	// The hair stops moving (the simulation is paused): last frame's positions become this
 	// frame's, so the motion vectors fall to zero.
 	void hold();
