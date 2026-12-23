@@ -163,7 +163,10 @@ void SeedDown3D::_release(const Vector3 &p_camera, float p_delta, const WorldWea
 		float expect = rate * p_delta;
 		while (expect > 0.0f) {
 			if (rng.randf() < MIN(expect, 1.0f)) {
-				release_at(s.p + Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 0.05f, s.kind, 1);
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float draw_3 = rng.randf();
+				release_at(s.p + Vector3(draw_3 - 0.5f, draw_2 - 0.5f, draw_1 - 0.5f) * 0.05f, s.kind, 1);
 			}
 			expect -= 1.0f;
 		}

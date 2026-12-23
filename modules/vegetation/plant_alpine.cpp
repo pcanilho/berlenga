@@ -109,7 +109,8 @@ void PlantGenerator::_build_moss_campion() {
 			continue;
 		}
 		Vector3 nrm;
-		const Vector3 at = surface(Math::sqrt(_rand(0.0f, 0.92f)), a, nrm) + nrm * 0.004f;
+		const Vector3 foot = surface(Math::sqrt(_rand(0.0f, 0.92f)), a, nrm);
+		const Vector3 at = foot + nrm * 0.004f;
 		const Basis fb = alp_frame(nrm, Vector3(1, 0, 0));
 		if (bloom == BLOOM_SEED) {
 			_add_head(SURFACE_STEM, Transform3D(fb, at), 0.0018f, 0.004f, Color(0.8f, 0.7f, 0.5f), 2, 6);
@@ -151,7 +152,10 @@ void PlantGenerator::_build_purple_saxifrage() {
 		const float az = spin + s * ALP_GOLDEN;
 		const float len = _rand(0.03f, 0.075f);
 		// Prostrate: out along the ground, the tip rising a little.
-		const Transform3D base(alp_frame(alp_dir(az, _rand(0.0f, 0.15f)), Vector3(0, 1, 0)), Vector3(_rand(-0.03f, 0.03f), 0.003f, _rand(-0.03f, 0.03f)));
+		const float draw_1 = _rand(-0.03f, 0.03f);
+		const float draw_2 = _rand(-0.03f, 0.03f);
+		const float draw_3 = _rand(0.0f, 0.15f);
+		const Transform3D base(alp_frame(alp_dir(az, draw_3), Vector3(0, 1, 0)), Vector3(draw_2, 0.003f, draw_1));
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, _rand(-0.3f, -0.05f), 6);
 		_add_stem_along(frames, 0.0008f, 0.0006f, 0.0f);
 		// Leaves overlap like tiles and hide the stem.
@@ -269,7 +273,11 @@ void PlantGenerator::_build_mountain_avens() {
 		}
 		const Wither wither(this, dead * 0.4f); // The plumes stay silvery.
 		const float az = spin + s * 2.1f;
-		const Transform3D top = _add_stem(Transform3D(alp_frame(alp_dir(az, _rand(1.3f, 1.5f)), Vector3(0, 1, 0)), Vector3(Math::cos(az), 0.0f, Math::sin(az)) * _rand(0.01f, 0.04f)), _rand(0.04f, 0.09f), 0.0009f, 0.0007f, _rand(0.0f, 0.3f), 5, 0.0f);
+		const float draw_1 = _rand(0.0f, 0.3f);
+		const float draw_2 = _rand(0.04f, 0.09f);
+		const float draw_3 = _rand(0.01f, 0.04f);
+		const float draw_4 = _rand(1.3f, 1.5f);
+		const Transform3D top = _add_stem(Transform3D(alp_frame(alp_dir(az, draw_4), Vector3(0, 1, 0)), Vector3(Math::cos(az), 0.0f, Math::sin(az)) * draw_3), draw_2, 0.0009f, 0.0007f, draw_1, 5, 0.0f);
 		const Vector3 face = (top.basis.get_column(2) * 0.3f + Vector3(0, 1, 0)).normalized();
 		const Basis fb = alp_frame(face, Vector3(1, 0, 0));
 		if (bloom == BLOOM_SEED) {
@@ -312,7 +320,9 @@ void PlantGenerator::_build_alpine_sedge() {
 	l.segments = 6;
 	for (int i = 0; i < blades; i++) {
 		const float az = lean + _rand(-1.2f, 1.2f);
-		const Vector3 at(_rand(-0.012f, 0.012f), 0.0f, _rand(-0.012f, 0.012f));
+		const float draw_1 = _rand(-0.012f, 0.012f);
+		const float draw_2 = _rand(-0.012f, 0.012f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		l.length = _rand(0.05f, 0.13f);
 		l.width = _rand(0.0012f, 0.002f);
 		l.bend = _rand(0.8f, 1.8f);
@@ -329,7 +339,10 @@ void PlantGenerator::_build_alpine_sedge() {
 			continue;
 		}
 		const Wither wither(this, dead);
-		const Transform3D top = _add_stem(Transform3D(alp_frame(alp_dir(_rand(0.0f, Math::TAU), _rand(1.4f, 1.55f)), Vector3(0, 1, 0)), Vector3()), _rand(0.04f, 0.1f), 0.0006f, 0.0005f, 0.2f, 4, 0.0f);
+		const float draw_3 = _rand(0.04f, 0.1f);
+		const float draw_4 = _rand(1.4f, 1.55f);
+		const float draw_5 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(Transform3D(alp_frame(alp_dir(draw_5, draw_4), Vector3(0, 1, 0)), Vector3()), draw_3, 0.0006f, 0.0005f, 0.2f, 4, 0.0f);
 		_add_head(SURFACE_CENTRE, top, 0.002f, 0.009f, Color(1, 1, 1), 3, 6);
 	}
 }
@@ -352,7 +365,10 @@ void PlantGenerator::_build_dwarf_willow() {
 	for (int s = 0; s < shoots; s++) {
 		const float a = _rand(0.0f, Math::TAU);
 		const Vector3 at = Vector3(Math::cos(a), 0.0f, Math::sin(a)) * Math::sqrt(_rand(0.0f, 1.0f)) * 0.08f;
-		const Transform3D top = _add_stem(Transform3D(alp_frame(alp_dir(_rand(0.0f, Math::TAU), _rand(0.6f, 1.2f)), Vector3(0, 1, 0)), at), _rand(0.004f, 0.012f), 0.0012f, 0.0009f, 0.2f, 3, 0.0f);
+		const float draw_1 = _rand(0.004f, 0.012f);
+		const float draw_2 = _rand(0.6f, 1.2f);
+		const float draw_3 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(Transform3D(alp_frame(alp_dir(draw_3, draw_2), Vector3(0, 1, 0)), at), draw_1, 0.0012f, 0.0009f, 0.2f, 3, 0.0f);
 		const int leaves = int(_rand(2.0f, 4.99f));
 		const float spin = _rand(0.0f, Math::TAU);
 		for (int k = 0; k < leaves; k++) {

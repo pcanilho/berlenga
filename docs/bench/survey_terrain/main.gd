@@ -138,6 +138,7 @@ func _ready() -> void:
 # grows by its rules, and the complete survey keeps it out too.
 const FOREST := 2000.0
 const FOREST_TREES := 4000
+const STAND := Rect2(300, 0, 160, 160) # a closed stand inside it: crowns of 4 m radius side by side, 8 m apart
 
 func _forest() -> void:
 	var tree := PlantSpecies.new()
@@ -163,10 +164,16 @@ func _forest() -> void:
 		var z := rng.randf_range(-FOREST * 0.5, FOREST * 0.5)
 		if z < -FOREST * 0.5 + 300.0 and absf(x) < 200.0:
 			continue
+		if STAND.has_point(Vector2(x, z)):
+			continue
 		var h := rng.randf_range(6.0, 18.0)
 		survey.add_plant(Vector3(x, 0, z), h, 0.0, 0)
 		var at := survey.get_position(survey.get_count() - 1) # as stored
 		truth[Vector2(at.x, at.z).snapped(Vector2(0.01, 0.01))] = survey.get_height(survey.get_count() - 1)
+	for i in 400:
+		survey.add_plant(Vector3(STAND.position.x + 4.0 + (i % 20) * 8.0, 0, STAND.position.y + 4.0 + (i / 20) * 8.0), 12.0, 4.0, 0)
+		var at := survey.get_position(survey.get_count() - 1)
+		truth[Vector2(at.x, at.z).snapped(Vector2(0.01, 0.01))] = 12.0
 	survey.complete = true
 	var all: bool = kv["forest"] == "all"
 	if all:
@@ -270,6 +277,12 @@ func _forest_test(truth: Dictionary) -> void:
 				drawn += 1 if far.has(at) else 0
 		missing += there - drawn if d >= 400 else 0
 		print("INFO %4d-%4d m: %d surveyed, %d far trees" % [d, d + 200, there, drawn])
+	# Crowns side by side close the sum of their areas (pi / 4 of the ground, times the species' opacity of 0.9).
+	var closure := 0.0
+	for i in 25:
+		var q := STAND.position + STAND.size * (Vector2(i % 5, i / 5) * 0.1 + Vector2(0.3, 0.3))
+		closure += float(field.get_canopy_at(Vector3(q.x, 0, q.y)).get("closure", 0.0)) / 25.0
+	check(absf(closure - PI / 4.0 * 0.9) < 0.05, "a closed stand closes %.2f of the canopy map (surveyed %.2f)" % [closure, PI / 4.0 * 0.9])
 	check(missing == 0, "every surveyed tree past 400 m has its far tree (%d missing)" % missing)
 
 # A cone crown on a stem, its foot at the origin.

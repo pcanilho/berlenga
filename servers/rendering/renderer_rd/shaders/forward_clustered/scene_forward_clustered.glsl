@@ -82,7 +82,7 @@ void main() {
 #define SHADER_IN_PATH_TRACER false
 #endif
 #define SHADER_IN_RT_REST false
-// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..4 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
 #define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
 #else
@@ -143,24 +143,25 @@ bool vs_front_facing;
 
 /* Varyings */
 
-#if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
-// Since material feedback writes to a ssbo buffer, early fragment tests likely get disabled by the
-// driver so unless we want really bad performance, we need to force enable it again.
+#if !defined(MODE_RENDER_DEPTH) && (defined(PAGE_FEEDBACK_USED) || (defined(TEXTURE_STREAMING) && (defined(UV_USED) || defined(STREAMING_UV_USED))))
+// Since material and page feedback write to a ssbo buffer, early fragment tests get disabled by the
+// driver, and every hidden layer of the surface is shaded in full, so we need to force enable it again.
 //
 // To Early-Z, or Not To Early-Z
 //  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
-#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
-#define TEXTURE_STREAMING_MAY_DISCARD
+// SCREEN_TEXTURE_USED: the two-layer refraction passes discard by layer (SCENE_DATA_FLAGS_PEEL_*).
+#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED) || defined(SCREEN_TEXTURE_USED)
+#define FEEDBACK_MAY_DISCARD
 #endif
 
-#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED) || (defined(TEXTURE_STREAMING_DEPTH_PREPASS) && !defined(DEPTH_DRAW_ALWAYS_USED))
-#define TEXTURE_STREAMING_NO_DEPTH_WRITE
+#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED) || (defined(OPAQUE_DEPTH_PREPASS) && !defined(DEPTH_DRAW_ALWAYS_USED))
+#define FEEDBACK_NO_DEPTH_WRITE
 #endif
 
-#if !defined(DEPTH_USED) && (!defined(TEXTURE_STREAMING_MAY_DISCARD) || (defined(TEXTURE_STREAMING_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
+#if !defined(FEEDBACK_LATE_DEPTH_TESTS) && !defined(DEPTH_USED) && (!defined(FEEDBACK_MAY_DISCARD) || (defined(FEEDBACK_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
 layout(early_fragment_tests) in;
 #endif
-#endif // TEXTURE_STREAMING
+#endif // PAGE_FEEDBACK_USED || TEXTURE_STREAMING
 
 FS_IN(0, vec3, vertex_interp)
 
@@ -446,10 +447,10 @@ vec3 relief_sun_direction() {
 
 // Two-layer refraction (depth peeling). color_buffer_peel holds, per pixel, the second screen-reading layer where
 // there is one, else the front one, else the opaque scene; peel_depth and peel_depth_second hold the front and second
-// layers' depths (reverse Z, 0 where none). A screen texture lookup reads it only where the layer it shows there is
-// another sheet clearly behind this surface: the pool under or beside the falling stream, a second pane of glass.
-// Elsewhere it reads the opaque copy, as without peeling, so a surface never refracts its own image. The shader
-// compiler wraps screen texture lookups with this.
+// layers' depths (reverse Z) where they are nearer than the opaque scene, and its depth elsewhere. A screen texture
+// lookup reads it only where the layer it shows there is another sheet clearly behind this surface: the pool under or
+// beside the falling stream, a second pane of glass. Elsewhere it reads the opaque copy, as without peeling, so a
+// surface never refracts its own image. The shader compiler wraps screen texture lookups with this.
 #if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
 #define color_buffer_peel color_buffer
 #endif
@@ -457,6 +458,15 @@ float peel_linear_depth(float z) {
 	// inv_projection_matrix is a macro needing a local scene_data here; view 0 is the same matrix.
 	vec4 v = scene_data_block.data.inv_projection_matrix_view[0] * vec4(0.0, 0.0, z, 1.0);
 	return -v.z / v.w;
+}
+// The depths of the texels that show a peeled surface, 0 where the opaque scene shows.
+vec4 peel_visible(vec4 peel, vec4 opaque) {
+	return mix(vec4(0.0), peel, greaterThan(peel, opaque));
+}
+// Whether the layer (nearest depth: nearest) ends among the texels: one shows the scene behind it. Where a nearer opaque
+// surface covers the layer, it may go on behind.
+bool peel_gap(vec4 layer, vec4 opaque, float nearest) {
+	return any(lessThan(mix(opaque, vec4(nearest), greaterThan(layer, vec4(0.0))), vec4(nearest)));
 }
 // The depth (reverse Z) of the layer color_buffer_peel shows at uv when this surface may refract it, else 0.
 float peel_layer_depth(vec2 uv) {
@@ -469,11 +479,12 @@ float peel_layer_depth(vec2 uv) {
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
 	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
-	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
-	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
+	vec4 opaque4 = textureGather(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
+	vec4 second4 = peel_visible(textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0), opaque4);
+	vec4 front4 = peel_visible(textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0), opaque4);
 	float second = max(max(second4.x, second4.y), max(second4.z, second4.w));
 	float front = max(max(front4.x, front4.y), max(front4.z, front4.w));
-	if (second > 0.0 && min(min(second4.x, second4.y), min(second4.z, second4.w)) <= 0.0) {
+	if (second > 0.0 && peel_gap(second4, opaque4, second)) {
 		return 0.0; // the edge of the second layer
 	}
 	float own_lin = peel_linear_depth(FS_FRAG_COORD.z);
@@ -486,7 +497,7 @@ float peel_layer_depth(vec2 uv) {
 	if (front <= 0.0) {
 		return 0.0; // nothing screen-reading there: both copies match
 	}
-	if (min(min(front4.x, front4.y), min(front4.z, front4.w)) <= 0.0) {
+	if (peel_gap(front4, opaque4, front)) {
 		return 0.0; // the edge of the front layer
 	}
 	// The front layer: it must lie clearly behind this surface and be another sheet, not this one curving away. Walk
@@ -498,18 +509,28 @@ float peel_layer_depth(vec2 uv) {
 	// A jump: a step well beyond the last one (a curved surface's slope grows smoothly, even toward its rim).
 	float prev = own_lin;
 	float prev_step = 0.01 + 0.01 * own_lin;
+	float steps = 1.0; // since the last sample that showed a screen-reading surface
 	for (int i = 1; i <= 8; i++) {
-		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(mix(start, uv, float(i) * 0.125)), 0.0).r;
-		if (d <= 0.0) {
+		vec2 at = multiview_uv(mix(start, uv, float(i) * 0.125));
+		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), at, 0.0).r;
+		float opaque = textureLod(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), at, 0.0).r;
+		if (d <= opaque) {
+			// The opaque scene: a gap, unless it is nearer than a jump of this surface (below) and may only cover it.
+			if (opaque > 0.0 && peel_linear_depth(opaque) < prev + 3.0 * steps * max(prev_step, 0.0) + 0.005 + 0.005 * prev) {
+				steps += 1.0;
+				continue;
+			}
 			return front;
 		}
 		float l = peel_linear_depth(d);
-		float step = l - prev;
-		float jump = 3.0 * abs(prev_step) + 0.005 + 0.005 * l;
+		float step = (l - prev) / steps;
+		float margin = (0.005 + 0.005 * l) / steps;
+		steps = 1.0;
+		float jump = 3.0 * abs(prev_step) + margin;
 		if (step < -jump) {
 			return 0.0; // another surface in front on the way: can't tell, keep the opaque copy
 		}
-		if (step > 3.0 * max(prev_step, 0.0) + 0.005 + 0.005 * l) {
+		if (step > 3.0 * max(prev_step, 0.0) + margin) {
 			return front;
 		}
 		prev = l;
@@ -948,6 +969,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output1 = vec4(0.0);
 	vec4 bake_output2 = vec4(0.0);
 	vec4 bake_output3 = vec4(0.0);
+	float bake_output4 = 0.0; // to the fifth attachment (R32F), where depth goes outside the bake pass
 	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
@@ -2968,7 +2990,7 @@ void fragment_shader(in SceneData scene_data) {
 		normal_output_buffer = bake_output1;
 		orm_output_buffer = bake_output2;
 		emission_output_buffer = bake_output3;
-		depth_output_buffer.r = -vertex.z;
+		depth_output_buffer.r = bake_output4;
 		return;
 	}
 

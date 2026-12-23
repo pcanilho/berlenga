@@ -114,7 +114,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_climate_map", "sampler2D" },
 		{ "terrain_climate_rect", "vec4" },
 		{ "weather_climate", "vec4" },
-		// The ground's virtual texture (Landscape3D's TerrainVirtualTexture publishes it): seven page atlases, the
+		// The ground's virtual texture (Landscape3D's TerrainVirtualTexture publishes it): eight page atlases, the
 		// clipmap's indirection and its levels' windows, the side pages' hash table; params w 0 = none (the blend per
 		// pixel).
 		{ "terrain_vt_atlas0", "sampler2D" },
@@ -124,6 +124,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_vt_atlas4", "sampler2D" },
 		{ "terrain_vt_atlas5", "sampler2D" },
 		{ "terrain_vt_atlas6", "sampler2D" },
+		{ "terrain_vt_atlas7", "sampler2D" }, // the layer blend's relief (TerrainVirtualTexture::RELIEF_ATLAS)
 		{ "terrain_vt_side_hash", "sampler2D" },
 		{ "terrain_vt_indirection", "sampler2D" },
 		{ "terrain_vt_levels", "sampler2D" },

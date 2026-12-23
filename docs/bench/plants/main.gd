@@ -16,6 +16,7 @@ extends Node3D
 #   --top            with --close: straight down on the middle plant (leaf outlines)
 #   --wide           with --close: from 2.5 m, a little above (spreading or lodged plants)
 #   --patch          with --close: a stand of the preset, 14 x 10 m on beech litter, from 8 m with the sun from the side
+#   --far=D          with --patch: the same view from D metres (distance LODs: stems and petals at their levels)
 #   --multimesh      with --patch: the stand as one MultiMesh per variant (as VegetationField3D draws it)
 #   --no-instance-state  rendering/gpu_driven/instance_state off: every vertex() works its wind out itself (A/B)
 #   --no-mm-cull     rendering/gpu_driven/multimesh_culling off: MultiMeshes draw every instance in every view (A/B)
@@ -56,6 +57,7 @@ var raster := false
 var spp := 16
 var close := -1
 var patch := false
+var far := 0.0 # --far=D
 var multimesh := false
 var turf := false
 var stand := -1
@@ -135,6 +137,7 @@ func _ready() -> void:
 		elif a == "--head": head = true
 		elif a == "--wide": wide = true
 		elif a == "--patch": patch = true
+		elif a.begins_with("--far="): far = float(a.substr(6))
 		elif a == "--multimesh": multimesh = true
 		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
@@ -352,7 +355,7 @@ func _ready() -> void:
 	if close >= 0:
 		# Close views: the shadow map over the few metres in view, so plant shadows are sharp and not
 		# soft blobs from the default 100 m cascades.
-		sun.directional_shadow_max_distance = 20.0 if patch else 12.0
+		sun.directional_shadow_max_distance = (max(20.0, far + 12.0) if patch else 12.0)
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		if macro:
 			# A hand span away: the map over 2 m and a small normal bias, so a stalk's shadow starts
@@ -413,6 +416,8 @@ func _ready() -> void:
 		cam.look_at(Vector3(0, 0.0, -0.35))
 	elif close >= 0 and patch:
 		cam.position = Vector3(0, 3.3, 7.5)
+		if far > 0.0:
+			cam.position = Vector3(0, 0.2, -0.5) + (cam.position - Vector3(0, 0.2, -0.5)).normalized() * far
 		cam.look_at(Vector3(0, 0.2, -0.5))
 	elif close >= 0 and wide:
 		cam.position = Vector3(0, 1.3, 2.4)

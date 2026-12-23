@@ -273,6 +273,52 @@ void rt_geometry_hit_report(in GeometryData geom, uint p_primitive, float p_worl
 	atomicMax(rt_geometry_hits.data[entries + entry * 2u + 1u], packed);
 }
 #endif
+// Primary-hit coverage per plant record (NVIDIA's forest demo, updatePixelCounter(); docs/ideas/mega-geometry-forest.md
+// item 8): a camera ray's first hit, or its first bounce's (a plant seen in a reflection or lighting what is seen), on
+// an entry the CPU counts (RenderRaytracing::coverage_register()) adds four pixels to its record's slot, on a quarter
+// pixel grid, as the demo counts both. Read back, it rests plants in view that are hidden. Header: the first
+// counted geometry row, the entry count, the slot count, a pad word, per entry its first slot (0xFFFFFFFF: none) and
+// copy divisor, then the counters. The stand-in holds no entries.
+layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
+	uint data[];
+}
+rt_coverage;
+
+// Page feedback for virtual textures (PageFeedbackRD), the buffer the raster colour pass writes: one request per 8 x 8
+// pixel cell, up to 3840 x 2160. Only materials that write PAGE_FEEDBACK store to it (raytracing_custom_fragment_inc.glsl);
+// declared here so the default hit group, whose layout every pipeline takes, holds the binding.
+#define RT_PAGE_FEEDBACK_CELLS (480u * 270u)
+layout(set = 0, binding = 63, std430) buffer restrict writeonly RTPageFeedback {
+	uvec2 data[RT_PAGE_FEEDBACK_CELLS];
+}
+rt_page_feedback;
+
+void rt_count_primary_coverage(uint p_geometry_idx, uint p_primitive) {
+	if (rt_hit_bounces(payload.packed_bounces_flags) > 1u || !is_sample_zero(payload.packed_bounces_flags) ||
+			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || ((RT_LAUNCH_ID.x | RT_LAUNCH_ID.y) & 1u) != 0u) {
+		return;
+	}
+	const uint first = rt_coverage.data[0];
+	const uint entries = rt_coverage.data[1];
+	if (p_geometry_idx < first || p_geometry_idx - first >= entries) {
+		return;
+	}
+	const uint e = 4u + (p_geometry_idx - first) * 2u;
+	const uint base = rt_coverage.data[e];
+	if (base == 0xFFFFFFFFu) {
+		return;
+	}
+	const uint divisor = rt_coverage.data[e + 1u];
+	const uint slot = base + instance_record(geometries[p_geometry_idx], p_primitive) / max(divisor, 1u);
+	const uint slots = rt_coverage.data[2];
+	if (slot >= slots) {
+		return;
+	}
+	const uint counter = 4u + entries * 2u + slot;
+	if (rt_coverage.data[counter] < 0xFFFFu) {
+		atomicAdd(rt_coverage.data[counter], 4u);
+	}
+}
 
 // Fetch vertex attributes and transform to world space.
 // Requires hitAttributeEXT HitAttribs and GeometryBuffer/MaterialBuffer bindings.
@@ -1415,6 +1461,14 @@ vec3 rt_sh_lit_open = vec3(0.0);
 vec3 rt_sh_radiance_open = vec3(0.0);
 #endif
 
+#ifdef RT_SKY_RESOLVE_AT_END
+// rendering/pathtracing/sky_ray_at_end: the sky sample's visibility ray waits for the end of the hit, with the queued
+// shadow rays. rt_sky_req_light is the light it brings if nothing is in the way; 0 when there is no ray to trace.
+vec3 rt_sky_req_light = vec3(0.0);
+vec3 rt_sky_req_origin = vec3(0.0);
+vec3 rt_sky_req_dir = vec3(0.0, 0.0, 1.0);
+#endif
+
 vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, float p_bsdf_pdf, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
@@ -1480,6 +1534,10 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 				rt_sh_sky_rng = rng_state;
 				rt_sh_lit_open = lit + sky_light * vec3(1.0);
 				lit += sky_light * vec3(0.0);
+#elif defined(RT_SKY_RESOLVE_AT_END)
+				rt_sky_req_light = sky_light;
+				rt_sky_req_origin = sky_origin;
+				rt_sky_req_dir = sky_dir;
 #else
 				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
 #endif
@@ -2564,6 +2622,13 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 #else
 	vec3 resolved_radiance = ps.radiance;
 	uint resolve_rng = ps.rng_state;
+#ifdef RT_SKY_RESOLVE_AT_END
+	// Before the queue: its light, scaled, is all that stays of the sky's sample.
+	if (any(greaterThan(rt_sky_req_light, vec3(0.0)))) {
+		vec3 sky_scale = shadow_light_scale * rt_sky_req_light;
+		resolved_radiance += sky_scale * rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
+	}
+#endif
 	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
 	rt_pt_x1_light_resolved();
 	payload_set_radiance(payload, resolved_radiance);

@@ -1,0 +1,2 @@
+### Added
+- Path tracing: plant ray cards, a level between a plant's parts and its three far planes. `PlantGenerator.add_ray_cards` cuts the parts into a tree of oriented boxes (NVIDIA's ommlod, from the RTX Mega Geometry forest demo) and bakes each box's leaves onto three crossed cards; trees build them by default. `ArrayMesh.ray_cards`, `RenderingServer.mesh_set_parts_ray_cards`, `rendering/pathtracing/mesh_lod_ray_cards`. Acts with `rendering/pathtracing/mesh_lod`.

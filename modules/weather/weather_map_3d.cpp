@@ -225,7 +225,10 @@ float eddy_norm() {
 		double sum = 0.0;
 		const int n = 8192;
 		for (int i = 0; i < n; i++) {
-			const Vector3 q(rng.randf() * 64.0f, rng.randf() * 64.0f, rng.randf() * 64.0f);
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			const float draw_3 = rng.randf();
+			const Vector3 q(draw_3 * 64.0f, draw_2 * 64.0f, draw_1 * 64.0f);
 			const Vector3 c = eddy_raw_curl(q, 1.0f, 0.0f);
 			sum += double(c.x) * c.x + double(c.z) * c.z;
 		}
