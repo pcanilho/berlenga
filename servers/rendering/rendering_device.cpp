@@ -889,6 +889,30 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 		_check_transfer_worker_buffer(dst_sizes);
 		build.dst_sizes = driver->buffer_get_device_address(dst_sizes->driver_id) + p_build.dst_sizes_offset;
 	}
+	if (caps.dry_run) {
+		// What the build would report: consecutive structures in the implicit block, each of the worst-case size.
+		uint64_t size = 0;
+		uint64_t scratch_size = 0;
+		driver->cluster_get_build_sizes(p_build.limits, size, scratch_size);
+		const uint64_t one = implicit ? size / p_build.limits.max_count : size;
+		if (implicit) {
+			LocalVector<uint64_t> addresses;
+			addresses.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				addresses[i] = implicit_data + i * one;
+			}
+			buffer_update(p_build.dst_addresses, uint32_t(p_build.dst_addresses_offset), addresses.size() * sizeof(uint64_t), addresses.ptr());
+		}
+		if (p_build.dst_sizes.is_valid()) {
+			LocalVector<uint32_t> sizes;
+			sizes.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				sizes[i] = uint32_t(one);
+			}
+			buffer_update(p_build.dst_sizes, uint32_t(p_build.dst_sizes_offset), sizes.size() * sizeof(uint32_t), sizes.ptr());
+		}
+		return OK;
+	}
 	draw_graph.add_cluster_build(build);
 	return OK;
 }

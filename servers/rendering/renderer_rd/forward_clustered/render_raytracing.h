@@ -2478,6 +2478,7 @@ private:
 	uint64_t omm_processed_frame = UINT64_MAX;
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
+	bool dag_level_pending = false; // Set by process_surface_dag_level() while the level asked for is not built yet.
 	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
 	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
 	RID omm_sampler;
@@ -2750,6 +2751,7 @@ private:
 			LocalVector<RID> &r_dirty_blas_list);
 	// The cached levels of a static surface's cluster LOD hierarchy, or nullptr when it has none (or none coarser).
 	const RTDagLevels *get_dag_levels(void *p_mesh_surface, uint32_t p_cache_key);
+	float _streamed_level_error_scale() const;
 	// A static surface at a cached cut of its hierarchy (level 1 and up), shared by the instances tracing it.
 	RTSurfaceData *process_surface_dag_level(
 			const void *p_surf,
