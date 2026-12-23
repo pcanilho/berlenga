@@ -48,6 +48,11 @@ func _check(ok: bool, what: String) -> void:
 	if not ok:
 		fails += 1
 
+# The one line tools/precheck.sh reads.
+func _finish() -> void:
+	print("STORM_RESULT " + ("PASS" if fails == 0 else "FAIL"))
+	get_tree().quit(1 if fails > 0 else 0)
+
 func _on_damage(pos: Vector3, radius: float, uprooted: bool, pit: Dictionary) -> void:
 	events.append({"pos": pos, "radius": radius, "uprooted": uprooted, "pit": pit, "t": wind.get_time()})
 	print("storm: %s r=%.3f at (%.1f, %.1f, %.1f) t=%.2f %s" % ["thrown" if uprooted else "break", radius, pos.x, pos.y, pos.z, wind.get_time(), str(pit) if uprooted else ""])
@@ -142,22 +147,21 @@ func run(args: Dictionary) -> void:
 	if args.has("glaze-test"):
 		await _glaze_test()
 		_release_stubs()
-		get_tree().quit(1 if fails > 0 else 0)
+		_finish()
 		return
 	if args.has("snow-test"):
 		await _snow_test()
 		_release_stubs()
-		get_tree().quit(1 if fails > 0 else 0)
+		_finish()
 		return
 	if args.has("avalanche-test"):
 		await _avalanche_test()
 		_release_stubs()
-		get_tree().quit(1 if fails > 0 else 0)
+		_finish()
 		return
 	if args.has("test"):
 		await _test()
-		print("STORM_RESULT ", "FAIL" if fails > 0 else "PASS")
-		get_tree().quit(1 if fails > 0 else 0)
+		_finish()
 		return
 	_world(args.has("pt"), int(args.get("spp", "16")))
 	var snow: WorldSnow = null
@@ -564,7 +568,7 @@ func _snow_test() -> void:
 	for e in events:
 		if not e.uprooted and e.radius >= 0.05:
 			thick += 1
-	_check(full > light[0] * 1.5 and full >= 8.0 and full <= 35.0 and thick == 0 and wind.get_storm_throw_count() == 0, "15 kg/m2 (a full canopy): spruce laterals bow %.1f deg (10-30 measured); no top or stem breaks (%d thin limbs)" % [full, wind.get_snow_break_count()])
+	_check(full > light[0] * 1.5 and full >= 8.0 and full <= 35.0 and thick == 0 and wind.get_storm_throw_count() == 0, "15 kg/m2 (a full canopy): spruce laterals bow %.1f deg (trees.md 5al); no top or stem breaks (%d thin limbs)" % [full, wind.get_snow_break_count()])
 	# The wood creeps on under a held load (Ray and Bret-Harte 2019: softwoods about a third more over hours).
 	wind.snow_creep_hours = 0.002
 	for f in 300:
