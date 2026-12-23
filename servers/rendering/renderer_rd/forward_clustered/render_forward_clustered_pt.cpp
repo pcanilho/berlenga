@@ -2144,7 +2144,7 @@ RTDisplacementDicer *RenderForwardClusteredPT::_get_dicer() {
 // displaces its points (the DISPLACEMENT output), so raster and path tracing show the same relief. Like Nanite
 // tessellation, dicing follows the camera; shadow views draw the camera's dice.
 void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_render_data) {
-	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/tessellated_displacement")) && bool(GLOBAL_GET("rendering/pathtracing/raster_tessellated_displacement"));
 	raster_dice_spacing_per_metre = 0.0f;
 	raster_dice_spacing = 0.0f;
 	if (p_render_data && p_render_data->scene_data) {
