@@ -682,6 +682,12 @@ tile once no pixel of it needs the blend, switched 1 tile of 64. So the choice i
   own hit group. With SER the second trace has its own reorder, so those few rays run together.
 - Bounces, peels, probes and shadow rays never see the cheap group.
 
+Measured in the cloud: on against off differs as much as on against on (29.6 to 29.7 dB at the bench's noise, block
+means within 0.5 of 255). RADV, offline, the frame's variant: the ground's closest hit is 189,500 instructions, the cheap
+one 148,000 (bounces: 138,400). What is left is the overlays after the blend (wetness, snow, trails, frost, stones, ...)
+and the hit's own set-up and lights (48,400 on a plain material). If the 4090 shows the smaller code to be worth it, the
+overlays are next: each keeps its test in the cheap build and asks for the whole shader where it is active.
+
 `rendering/pathtracing/cheap_camera_hits` (on), switchable at run time. `view.gd --page-ab=N` draws on, off, on, off in
 one launch.
 
