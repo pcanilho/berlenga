@@ -55,6 +55,8 @@
 
 // Set for a material that reads RAY_CHEAP_HIT (usage define, kept in its render_mode_defines).
 #define RT_CHEAP_HIT_USED_DEFINE "#define RAY_CHEAP_HIT_USED"
+// The same for RAY_IS_DIFFUSE.
+#define RT_DIFFUSE_HIT_USED_DEFINE "#define RAY_IS_DIFFUSE_USED"
 
 using namespace RendererSceneRenderImplementation;
 
@@ -609,6 +611,8 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	bool base_any_hit_valid = false;
 	bool bounce_hit_groups = false; // rendering/pathtracing/bounce_hit_groups when the build started.
 	bool cheap_camera_hits = false; // rendering/pathtracing/cheap_camera_hits when the build started.
+	bool diffuse_hit_groups = false; // rendering/pathtracing/diffuse_hit_groups when the build started.
+	LocalVector<uint32_t> diffuse_hg; // As bounce_hg: its diffuse hit group (materials that read RAY_IS_DIFFUSE).
 	LocalVector<uint32_t> cheap_hg; // As bounce_hg: its cheap hit group (materials that read RAY_CHEAP_HIT).
 	LocalVector<uint32_t> bounce_hg; // Slot -> its bounce hit group in the pipeline, UINT32_MAX: none.
 	bool has_callables = false; // Every hit group gets a shadow callable (VariantCompileContext::call_template).
@@ -619,6 +623,7 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 		bool uses_alpha_clip = false;
 		bool has_custom_any_hit = false; // Module carries its own AH stage.
 		bool reads_cheap_hit = false; // Reads RAY_CHEAP_HIT: gets a cheap hit group too.
+		bool reads_ray_is_diffuse = false; // Reads RAY_IS_DIFFUSE: gets a diffuse hit group too.
 		bool is_procedural = false;
 		String ch_src;
 		String ah_src;
@@ -1347,7 +1352,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", RT_CHEAP_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	for (const String &define : gen_code.defines) {
 		for (const char *rt_define : rt_render_mode_defines) {
 			if (define.strip_edges() == rt_define) {
@@ -2706,6 +2711,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->base_any_hit_valid = ctx.base_any_hit_valid;
 	task->bounce_hit_groups = GLOBAL_GET("rendering/pathtracing/bounce_hit_groups");
 	task->cheap_camera_hits = GLOBAL_GET("rendering/pathtracing/cheap_camera_hits");
+	task->diffuse_hit_groups = GLOBAL_GET("rendering/pathtracing/diffuse_hit_groups");
 	task->has_callables = ctx.has_callables;
 	{
 		RD::PipelineSpecializationConstant sc;
@@ -2727,6 +2733,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 
 		si.uses_alpha_clip = slot.entry.uses_alpha_clip;
 		si.reads_cheap_hit = slot.entry.render_mode_defines.contains(RT_CHEAP_HIT_USED_DEFINE);
+		si.reads_ray_is_diffuse = slot.entry.render_mode_defines.contains(RT_DIFFUSE_HIT_USED_DEFINE);
 		si.is_procedural = slot.entry.is_procedural;
 		si.has_custom_any_hit = slot.entry.uses_alpha_clip ||
 				(slot.entry.needs_full_any_hit && !slot.entry.is_procedural && !slot.entry.fragment_code.is_empty());
@@ -3324,8 +3331,28 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		}
 	}
 
+	// Diffuse hit groups (rendering/pathtracing/diffuse_hit_groups): the bounce group of a material that reads
+	// RAY_IS_DIFFUSE again, its closest hit built with RT_DIFFUSE_HIT_GROUP true, so the detail the material leaves out
+	// after a diffuse scatter leaves its code and registers too. Mirror and glossy rays keep the bounce group.
+	LocalVector<uint32_t> &diffuse_hg = p_task->diffuse_hg;
+	diffuse_hg.resize(n);
+	for (uint32_t i = 0; i < n; i++) {
+		diffuse_hg[i] = bounce_hg[i];
+		if (!p_task->diffuse_hit_groups || !p_task->slots[i].reads_ray_is_diffuse || bounce_hg[i] == UINT32_MAX) {
+			continue;
+		}
+		RD::HitGroup hg = hit_groups[bounce_hg[i]];
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = RT_DIFFUSE_HIT_GROUP_CONSTANT_ID;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		sc.bool_value = true;
+		hg.closest_hit_shader.specialization_constants.push_back(sc);
+		diffuse_hg[i] = hit_groups.size();
+		hit_groups.push_back(hg);
+	}
+
 	// Cheap hit groups (rendering/pathtracing/cheap_camera_hits): a material that reads RAY_CHEAP_HIT again, its closest
-	// hit built with RT_CHEAP_HIT_GROUP true. The camera segment tries these first, record 3 i + RT_SBT_RAY_TYPE_CHEAP.
+	// hit built with RT_CHEAP_HIT_GROUP true. The camera segment tries these first, record RT_SBT_RAY_TYPES * i + RT_SBT_RAY_TYPE_CHEAP.
 	LocalVector<uint32_t> &cheap_hg = p_task->cheap_hg;
 	cheap_hg.resize(n);
 	for (uint32_t i = 0; i < n; i++) {
@@ -3433,7 +3460,18 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 			continue;
 		}
 		const uint32_t ray_type = i % RT_SBT_RAY_TYPES;
-		const LocalVector<uint32_t> *own = ray_type == RT_SBT_RAY_TYPE_BOUNCE ? &p_task->bounce_hg : (ray_type == RT_SBT_RAY_TYPE_CHEAP ? &p_task->cheap_hg : nullptr);
+		const LocalVector<uint32_t> *own = nullptr;
+		switch (ray_type) {
+			case RT_SBT_RAY_TYPE_BOUNCE: {
+				own = &p_task->bounce_hg;
+			} break;
+			case RT_SBT_RAY_TYPE_CHEAP: {
+				own = &p_task->cheap_hg;
+			} break;
+			case RT_SBT_RAY_TYPE_DIFFUSE: {
+				own = &p_task->diffuse_hg; // the bounce group where the material has none of its own
+			} break;
+		}
 		indices[i] = own && slot < own->size() && (*own)[slot] != UINT32_MAX ? (*own)[slot] : slot;
 	}
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
@@ -3859,7 +3897,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";
-		actions.renames["RAY_IS_DIFFUSE"] = "rt_ray_is_diffuse(payload.packed_bounces_flags)";
+		actions.renames["RAY_IS_DIFFUSE"] = "rt_hit_ray_is_diffuse(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SPECULAR"] = "rt_ray_is_specular(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SINGULAR"] = "rt_ray_is_singular(payload.packed_bounces_flags)";
 		actions.renames["RAY_BOUNCES"] = "int(get_total_bounces(payload.packed_bounces_flags))";
@@ -3986,6 +4024,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.usage_defines["IRRADIANCE"] = "#define CUSTOM_IRRADIANCE_USED\n";
 
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
+		actions.usage_defines["RAY_IS_DIFFUSE"] = String(RT_DIFFUSE_HIT_USED_DEFINE) + "\n"; // Gets a diffuse hit group.
 		actions.usage_defines["RAY_CHEAP_HIT"] = String(RT_CHEAP_HIT_USED_DEFINE) + "\n"; // Gets a cheap hit group.
 		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n"; // Virtual textures: the camera's hits ask for pages.
 

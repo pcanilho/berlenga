@@ -16376,7 +16376,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_termination_hint") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_TERMINATION_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/specular_filtering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SPECULAR_FILTERING : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/opacity_micromap_2state_sky_visibility") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE : 0u) |
-				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cheap_camera_hits") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS : 0u));
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cheap_camera_hits") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/diffuse_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS : 0u));
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {

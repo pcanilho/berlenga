@@ -4473,8 +4473,7 @@ void GroundSurface3D::_build_mesh() {
 	arrays[Mesh::ARRAY_VERTEX] = verts;
 	arrays[Mesh::ARRAY_NORMAL] = normals;
 	// A terrain material reads neither (its vertex stage sets the tangents from the surface; its textures are mapped
-	// in world space): left out, the patch's vertex layout is the landscape's, so it draws with the pipelines
-	// compiled for the landscape, where its own (the same large shader again) took lavapipe minutes more to compile.
+	// in world space).
 	if (!(material.is_valid() && material->is_class("TerrainMaterial3D"))) {
 		arrays[Mesh::ARRAY_TANGENT] = tangents;
 		arrays[Mesh::ARRAY_TEX_UV] = uvs;

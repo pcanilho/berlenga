@@ -224,6 +224,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_SPECULAR_FILTERING 2048u // rendering/pathtracing/specular_filtering: footprint NDF filtering (shade_and_bounce())
 #define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 #define RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS 8192u // rendering/pathtracing/cheap_camera_hits
+#define RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS 16384u // rendering/pathtracing/diffuse_hit_groups
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -645,19 +646,34 @@ layout(constant_id = 2) const bool RT_CHEAP_HIT_GROUP = false;
 const bool RT_CHEAP_HIT_GROUP = false;
 #endif
 
+// Diffuse hit groups (rendering/pathtracing/diffuse_hit_groups): a material that reads RAY_IS_DIFFUSE gets its bounce
+// group once more with this constant true too, and rays past a diffuse scatter go there (rt_sbt_ray_type()), so
+// rt_hit_ray_is_diffuse() is true at compile time and what the material draws only for sharper rays leaves the shader.
+#ifdef RT_STAGE_CLOSEST_HIT
+layout(constant_id = 3) const bool RT_DIFFUSE_HIT_GROUP = false;
+#else
+const bool RT_DIFFUSE_HIT_GROUP = false;
+#endif
+
 // RAY_* shader built-ins. Shadow rays start from zeroed bounce state, so every query but RAY_IS_SHADOW excludes them.
 // Peel rays report the segment they peel: transparent layers seen by the camera are primary.
 bool rt_ray_is_primary(uint packed) {
 	return !RT_BOUNCE_HIT_GROUP && !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
 }
 
-// The hit SBT holds three records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
-// sbtRecordOffset, with stride 0. Rays that are not primary take the bounce hit groups when the setting is on.
+// The hit SBT holds four records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
+// sbtRecordOffset, with stride 0. Rays that are not primary take the bounce hit groups when the setting is on,
+// past a diffuse scatter the diffuse ones (the bounce group again where a material has none).
 #define RT_SBT_RAY_TYPE_BOUNCE 1u
 #define RT_SBT_RAY_TYPE_CHEAP 2u // the camera segment's first try; the camera's own hit group where a material has no cheap one
-#define rt_sbt_ray_type(m_packed) ((rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS) && !rt_ray_is_primary(m_packed)) ? RT_SBT_RAY_TYPE_BOUNCE : 0u)
+#define RT_SBT_RAY_TYPE_DIFFUSE 3u
+#define rt_sbt_ray_type(m_packed) ((rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS) && !rt_ray_is_primary(m_packed)) ? (rt_material_feature(RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS) && rt_ray_is_diffuse(m_packed) ? RT_SBT_RAY_TYPE_DIFFUSE : RT_SBT_RAY_TYPE_BOUNCE) : 0u)
 bool rt_ray_is_diffuse(uint packed) {
 	return (packed & LAST_BOUNCE_DIFFUSE_FLAG) != 0u;
+}
+// The ray that made this hit (its payload's flags), for the material: never for a ray the hit sends on.
+bool rt_hit_ray_is_diffuse(uint packed) {
+	return RT_DIFFUSE_HIT_GROUP || rt_ray_is_diffuse(packed);
 }
 bool rt_ray_is_specular(uint packed) {
 	return get_total_bounces(packed) > 0u && !rt_ray_is_diffuse(packed);

@@ -230,15 +230,21 @@ public:
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE = 4096;
 	// rendering/pathtracing/cheap_camera_hits: camera hits take the cheap hit groups first.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS = 8192;
-	// Hit SBT layout: three records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
-	// group, the bounce one and the cheap one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
-	static constexpr uint32_t RT_SBT_RAY_TYPES = 3;
+	// rendering/pathtracing/diffuse_hit_groups: rays past a diffuse scatter take the diffuse hit groups.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS = 16384;
+	// Hit SBT layout: four records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
+	// group, the bounce one, the cheap one and the diffuse one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must
+	// match raytracing_inc.glsl.
+	static constexpr uint32_t RT_SBT_RAY_TYPES = 4;
 	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
 	static constexpr uint32_t RT_SBT_RAY_TYPE_CHEAP = 2;
+	static constexpr uint32_t RT_SBT_RAY_TYPE_DIFFUSE = 3;
 	// Specialization constant RT_BOUNCE_HIT_GROUP (raytracing_common_inc.glsl): true in the bounce hit groups.
 	static constexpr uint32_t RT_BOUNCE_HIT_GROUP_CONSTANT_ID = 1;
 	// RT_CHEAP_HIT_GROUP (raytracing_inc.glsl): true in the cheap hit groups.
 	static constexpr uint32_t RT_CHEAP_HIT_GROUP_CONSTANT_ID = 2;
+	// RT_DIFFUSE_HIT_GROUP (raytracing_inc.glsl): true in the diffuse hit groups, with RT_BOUNCE_HIT_GROUP.
+	static constexpr uint32_t RT_DIFFUSE_HIT_GROUP_CONSTANT_ID = 3;
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
