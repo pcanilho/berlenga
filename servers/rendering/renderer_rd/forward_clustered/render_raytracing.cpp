@@ -13413,8 +13413,8 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 					sources.instance_data = p_instance_data->source;
 				}
 				RT_GeometryData geom = p_cage.tet_geometry[t];
-				if (shared_records) {
-					geom.instance_data_address = 0;
+				if (shared && p_instance_data->address != 0) {
+					geom.instance_data_address = shared_records ? 0 : p_instance_data->address;
 					geom.instance_data_layout = p_instance_data->layout;
 					geom.flags |= RT_GEOM_FLAG_CAGE_RECORD;
 				} else if (p_instance_data_address != 0) {
