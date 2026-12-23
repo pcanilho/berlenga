@@ -3999,6 +3999,9 @@
 		<member name="rendering/pathtracing/opacity_micromap_2state_indirect" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromaps] is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there. Camera and shadow rays keep the exact alpha test. Takes effect on restart.
 		</member>
+		<member name="rendering/pathtracing/opacity_micromap_2state_sky_visibility" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] and [member rendering/pathtracing/opacity_micromap_2state_indirect] is in effect, the sky's visibility ray (the shadow ray of the sky light's sample at each hit) reads opacity micromaps in their two-state form, as the bounce ray it stands in for does: the sky's sample and a bounce that finds the sky then see the same leaves, and alpha-tested foliage runs no any-hit shader for that ray. If [code]false[/code], that ray keeps the exact alpha test. Sun and light shadow rays are not affected.
+		</member>
 		<member name="rendering/pathtracing/opacity_micromap_budget_mb" type="int" setter="" getter="" default="512">
 			The video memory, in megabytes, that the scene's opacity micromaps may take together. A surface whose micromap would pass it keeps the any-hit test alone, which gives the same image at more trace cost. [code]0[/code] sets no cap. See [member rendering/pathtracing/opacity_micromaps].
 		</member>

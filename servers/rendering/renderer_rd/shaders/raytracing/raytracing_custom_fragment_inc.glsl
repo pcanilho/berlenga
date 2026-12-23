@@ -27,8 +27,17 @@ GeometryData rt_geom = geometries[rt_geometry_idx];
 rt_resolve_streamed(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 uint rt_instance_record = instance_record(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
-	Uint32Buffer rt_cage_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z) * 4ul);
+	uint64_t rt_cage_base = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
+	uint rt_cage_row = uint(RT_INSTANCE_ID) - rt_cage_records.z;
+	Uint32Buffer rt_cage_table = Uint32Buffer(rt_cage_base + uint64_t(rt_cage_row) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
+	// Tet entries shared across MultiMeshes hold no record address: the copy's MultiMesh comes from its source slot,
+	// whose address follows the per-record sources.
+	if (rt_geom.instance_data_address == 0ul && rt_cage_records.w != 0u) {
+		uint rt_cage_source = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) + uint64_t(rt_cage_row)) * 4ul).v[0];
+		Uint32Buffer rt_cage_address = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) * 2ul + uint64_t(rt_cage_source) * 2ul) * 4ul);
+		rt_geom.instance_data_address = uint64_t(rt_cage_address.v[1]) << 32ul | uint64_t(rt_cage_address.v[0]);
+	}
 }
 // A rested grass copy: its variant's entry is shared by every tile, so the copy's own record and RT_REST_TRANSFORM come
 // from its tile's slot. vertex() then runs on that record at rest (IN_RT_REST), with MODEL_MATRIX = node x record as

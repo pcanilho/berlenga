@@ -222,6 +222,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION 512u // rendering/pathtracing/bounce_light_selection
 #define RT_MATERIAL_FEATURE_SER_TERMINATION_HINT 1024u // rendering/pathtracing/ser_termination_hint
 #define RT_MATERIAL_FEATURE_SPECULAR_FILTERING 2048u // rendering/pathtracing/specular_filtering: footprint NDF filtering (shade_and_bounce())
+#define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -672,7 +673,8 @@ const uint FLAG_SELF_SHADOWING = 128u;
 const uint FLAG_REST = 256u;
 // A merged MultiMesh whose instance records start with the 3x4 transform baked into its BLAS (fetch_instance_transform()).
 const uint FLAG_INSTANCE_XFORM = 512u;
-// A cage tet entry shared by a MultiMesh's records: the record comes from the cage record table (rt_cage_records).
+// A cage tet entry shared by a MultiMesh's records: the record comes from the cage record table (rt_cage_records),
+// and with no record address of its own (shared across MultiMeshes) the record buffer too.
 const uint FLAG_CAGE_RECORD = 1024u;
 // A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
 const uint FLAG_SHARED_ATTRIBUTES = 2048u;
