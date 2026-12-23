@@ -340,6 +340,7 @@ var t_frames := 0
 # many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
 const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "hold"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
+var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
 var _sky_settled := false # the weather sky's first settle done (_time_realtime)
@@ -1235,7 +1236,10 @@ void fragment() {
 			if a.begins_with("--sky-params="):
 				for pair in a.substr(13).split(","):
 					var nv := pair.split(":")
-					ws.set_shader_parameter(nv[0], float(nv[1]))
+					if nv[0] == "cloud_merged_march": # the material's own property
+						ws.set(nv[0], bool(float(nv[1])))
+					else:
+						ws.set_shader_parameter(nv[0], float(nv[1]))
 		sky.sky_material = ws
 		_shot_sky = ws
 		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
@@ -4895,6 +4899,8 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+		if String(sv[0]).ends_with("sky/specialized_compute"):
+			_sky_switched = true # it compiles on first use
 	_shot_hide(String(p_shot.get("hide", "")))
 	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	if realtime > 0.0:
@@ -5006,18 +5012,44 @@ func _shot_hide(p_list: String) -> void:
 	print("GRASS_HIDE ", " ".join(parts))
 
 
+# A sky-params name: a shader parameter, or a property of the material itself (cloud_merged_march, which picks another shader).
+func _sky_param(p_name: String) -> Variant:
+	return _shot_sky.get(p_name) if p_name == "cloud_merged_march" else _shot_sky.get_shader_parameter(p_name)
+
+
+func _set_sky_param(p_name: String, p_value: Variant) -> void:
+	if p_name == "cloud_merged_march":
+		if bool(_shot_sky.get(p_name)) != bool(p_value):
+			_shot_sky.set(p_name, bool(p_value))
+			_sky_switched = true
+	else:
+		_shot_sky.set_shader_parameter(p_name, p_value)
+
+
+# After a switch to another sky shader: its pipelines compile on workers while the sky draws without them, so nothing is
+# timed until they are in (600 s at most).
+func _sky_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	for i in 4: # the switch reaches the renderer and asks for its pipelines
+		await RenderingServer.frame_post_draw
+	while (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) != 0 and Time.get_ticks_msec() - t0 < 600000:
+		await RenderingServer.frame_post_draw
+	print("GRASS_SKY_SHADER ready after %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
+
+
 # The shot's sky, weather map and DLSS presets (objects built with the scene, so from the second shot on).
 func _apply_shot_scene(p_shot: Dictionary) -> void:
 	var args := OS.get_cmdline_user_args()
 	if _shot_sky:
 		for k in _shot_sky_saved:
-			_shot_sky.set_shader_parameter(k, _shot_sky_saved[k])
+			_set_sky_param(k, _shot_sky_saved[k])
 		_shot_sky_saved.clear()
 		if p_shot.has("sky-params"):
 			for pair in String(p_shot["sky-params"]).split(","):
 				var nv := pair.split(":")
-				_shot_sky_saved[nv[0]] = _shot_sky.get_shader_parameter(nv[0])
-				_shot_sky.set_shader_parameter(nv[0], float(nv[1]))
+				_shot_sky_saved[nv[0]] = _sky_param(nv[0])
+				_set_sky_param(nv[0], float(nv[1]))
 	if _shot_wm:
 		# cloud_cover is the weather map's (it pushes its own to the sky every update, and eases toward a new value):
 		# set there and snapped, put back the same way for the next shot.
@@ -5085,6 +5117,10 @@ static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
 
 
 func _time_realtime() -> void:
+	if _sky_switched:
+		await _sky_shader_wait()
+		_sky_switched = false
+		_sky_settled = false
 	# The weather sky's bakes first (WeatherMap3D.get_sky_not_ready_reasons(): without them the clouds cost about twice
 	# as much, which put a warm-up into the first ~20 s of every timed window), then 64 frames for its reprojection
 	# (16 at the 4x4 block, 64 at 8x8) and the radiance map's 16 bands to fill.
