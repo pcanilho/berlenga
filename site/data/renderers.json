@@ -498,6 +498,7 @@
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
 "physics#gas-steps-by-need": "YYYN",
+"physics#smoke-without-flow": "NYYY",
 "physics#phone-limits-for-gas": "YYYN",
 "physics#gas-pushes-bodies": "YYYN",
 "physics#spreading-fire": "YYYN",
@@ -4023,6 +4024,13 @@
 "name": "Gas steps by need",
 "id": "gas-steps-by-need",
 "r": "YYYN"
+},
+{
+"page": "physics",
+"title": "Physics (PhysX 5)",
+"name": "Smoke without Flow",
+"id": "smoke-without-flow",
+"r": "NYYY"
 },
 {
 "page": "physics",
