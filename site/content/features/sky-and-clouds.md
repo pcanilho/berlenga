@@ -44,8 +44,8 @@ share: "sky-clouds.jpg"
 
 - **Evolving clouds** (`cloud_evolution`; `cloud_lifetime`, `cloud_churn`): clouds form, clear and reshape over time instead of only drifting.
 - **Cloud reprojection** (`WeatherSkyMaterial.cloud_reprojection`): clouds draw a sixteenth of their pixels each frame and reproject the rest (Nubis), still full resolution.
-- **Merged cloud march** (`WeatherSkyMaterial.cloud_merged_march`, on by default): the cloud march and its lighting share one loop and one copy of the density code; the image is the same.
-- **Specialized sky shaders** (`rendering/environment/sky/specialized_compute`, on by default; `hint_specialize` in shaders): with `rendering/environment/sky/async_compute`, sky shaders compile a second, smaller version for uniforms left at their defaults and use it while a material keeps them there; the image is the same.
+- **Merged cloud march** (`WeatherSkyMaterial.cloud_merged_march`): the cloud march and its lighting share one loop and one copy of the density code; the image is the same.
+- **Specialized sky shaders** (`rendering/environment/sky/specialized_compute`; `hint_specialize` in shaders): with `rendering/environment/sky/async_compute`, sky shaders compile a second, smaller version for uniforms left at their defaults and use it while a material keeps them there; the image is the same.
 - **Cloud shadows** (`sun_light`; `cloud_light_grid_enabled`): the clouds' shadow is baked into the sun's projector, matching in raster and path tracing, and clouds shade each other across the whole layer, with long shadows at low sun.
 - **Sky light under clouds** (`WeatherMap3D.cloud_sky_occlusion`): surfaces under thick cloud lose the sky light the cloud hides, matching in raster and path tracing.
 
