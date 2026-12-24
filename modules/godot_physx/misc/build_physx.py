@@ -139,9 +139,17 @@ def main():
         src = os.path.join(os.path.dirname(repo_root), "physx-sdk")
     src = os.path.abspath(src)
 
-    if not os.path.isdir(os.path.join(src, ".git")):
-        os.makedirs(os.path.dirname(src), exist_ok=True)
-        run(["git", "clone", "--depth", "1", "--branch", args.ref, PHYSX_REPO, src], cwd=os.path.dirname(src) or ".")
+    # A download that broke off leaves .git without a commit: start over.
+    if (
+        not os.path.isdir(os.path.join(src, ".git"))
+        or subprocess.call(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=src, stdout=subprocess.DEVNULL) != 0
+    ):
+        # Not "git clone": the folder can already hold another platform's finished libraries (CI restores them from its
+        # cache), and clone refuses a folder that isn't empty. Those stay; source files are put back as they were.
+        os.makedirs(src, exist_ok=True)
+        run(["git", "init", "-q"], cwd=src)
+        run(["git", "fetch", "--depth", "1", PHYSX_REPO, args.ref], cwd=src)
+        run(["git", "checkout", "-q", "-f", "--detach", "FETCH_HEAD"], cwd=src)
     else:
         print("using existing PhysX checkout: " + src)
 

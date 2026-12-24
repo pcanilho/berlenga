@@ -51,8 +51,17 @@ runs:
         # Blast's fracture authoring needs Boost.Multiprecision headers; only those go on the
         # include path, so the cross compiler never sees the rest of the host's /usr/include.
         if [ "$RUNNER_OS" = "macOS" ]; then
-          brew install boost ninja > /dev/null
-          boost="$(brew --prefix boost)/include/boost"
+          command -v ninja > /dev/null || brew install ninja > /dev/null
+          # Not from Homebrew: it has no ready-made packages for Intel Macs any more and compiled Boost, ICU and
+          # CMake for about an hour. Blast needs only the headers.
+          boost="$RUNNER_TEMP/boost_1_92_0/boost"
+          if [ ! -d "$boost" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/boost.tar.gz" \
+              https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.gz
+            echo "c4a3b310ddd2472416e091067166b0713be97c63f38c212c484ada022fd296ce  $RUNNER_TEMP/boost.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$RUNNER_TEMP/boost.tar.gz" -C "$RUNNER_TEMP" boost_1_92_0/boost
+            rm "$RUNNER_TEMP/boost.tar.gz"
+          fi
         else
           sudo apt-get update -q > /dev/null
           sudo apt-get install -y libboost-dev ninja-build > /dev/null
