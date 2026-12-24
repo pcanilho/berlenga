@@ -5696,8 +5696,19 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	RTCageSurface **found = cage_surfaces.getptr(cache_key);
 	RTCageSurface *cage = found ? *found : nullptr;
+	const auto want = [&]() {
+		const AABB &aabb = surf->owner->transformed_aabb;
+		const float distance_squared = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size).distance_squared_to(rest_view.camera);
+		if (cage->wanted_frame != frame || distance_squared < cage->wanted_distance_squared) {
+			cage->wanted_distance_squared = distance_squared;
+			cage->wanted_frame = frame;
+		}
+	};
 	if (cage && cage->rid_version == mesh_rid_version && cage->surface_counter == p_surface_counter) {
 		cage->last_used_frame = frame;
+		if (!cage->tried || cage->building) {
+			want();
+		}
 		r_pending = !cage->tried || cage->building;
 		return cage->built ? cage : nullptr;
 	}
@@ -5713,6 +5724,7 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	cage->rid_version = mesh_rid_version;
 	cage->surface_counter = p_surface_counter;
 	cage->last_used_frame = frame;
+	want();
 	// Built at the start of the next view: reading the mesh back stalls the GPU, which can't happen inside a pass.
 	CageRequest request;
 	request.cache_key = cache_key;
@@ -5724,6 +5736,13 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	cage_requests.push_back(request);
 	r_pending = true;
 	return nullptr;
+}
+
+float RenderRaytracing::_cage_wait_rank(const CageRequest &p_request) const {
+	RTCageSurface *const *cage = cage_surfaces.getptr(p_request.cache_key);
+	// Not asked for lately (the camera went elsewhere): after those that are.
+	const bool wanted = cage && uint32_t(RSG::rasterizer->get_frame_number()) - (*cage)->wanted_frame <= 4;
+	return wanted ? (*cage)->wanted_distance_squared : float(Math::INF);
 }
 
 // Cage builds run in two halves. The render thread reads the mesh and starts a worker task for the CPU half (the cages
@@ -5743,15 +5762,24 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 	// whole there, one a view, as before 13 Dec, so launches repeat frame for frame (pixel gates).
 	const bool async = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cage_async_build");
 
-	// Steps of done builds, oldest first, under a per-view upload budget: upload one level's piece mesh, or, once all
-	// are up, make the BLASes and tables (counted at the bytes of all its levels, which those builds read). A grove's
-	// level is tens of MB of vertices, so the view's first step always runs; a grass blade's cage is a few hundred KB,
+	// Steps of done builds, the nearest plants' first (of equals the oldest), under a per-view upload budget: upload one
+	// level's piece mesh, or, once all are up, make the BLASes and tables (counted at the bytes of all its levels, which
+	// those builds read). A grove's level is tens of MB of vertices, so the view's first step always runs; a grass blade's cage is a few hundred KB,
 	// so a meadow's 144 cages land together instead of one step a view each (580 views, 15 Dec). Budget 0: one step a
 	// view, as before. The geometry pool is paced the same way (streaming/max_page_uploads: 64 pages of 128 KB, 8 MB). A build
 	// whose surface went, or changed, is dropped.
 	const uint64_t step_budget = uint64_t(MAX(GLOBAL_GET_CACHED(int, "rendering/pathtracing/tet_cage_upload_budget_mb"), 0)) * 1024 * 1024;
 	uint64_t step_spent = 0;
 	uint32_t steps = 0;
+	for (uint32_t i = 1; async && i < cage_builds.size(); i++) { // A few dozen at most, nearly in order already.
+		CageBuild *build = cage_builds[i];
+		const float rank = _cage_wait_rank(build->request);
+		uint32_t at = i;
+		for (; at > 0 && _cage_wait_rank(cage_builds[at - 1]->request) > rank; at--) {
+			cage_builds[at] = cage_builds[at - 1];
+		}
+		cage_builds[at] = build;
+	}
 	for (uint32_t i = 0; i < cage_builds.size();) {
 		CageBuild *build = cage_builds[i];
 		if (build->task < 0) {
@@ -5778,16 +5806,22 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 		}
 	}
 
-	// Start queued builds while fewer than two run: each holds its source mesh and its cages until finished. A few
-	// more read their source mesh meanwhile, which takes a few frames.
-	static constexpr uint32_t MAX_RUNNING = 2;
-	static constexpr uint32_t MAX_READING = 6;
+	// Start queued builds: each holds its source mesh and its cages until finished, so they are held to a sum of source
+	// bytes, not to a number. Reading a mesh back takes a few frames whatever its size: eight at a time let a meadow's
+	// small plants through at two a frame at best. The one that passes the sum still starts, however large.
+	static constexpr uint64_t MAX_SOURCE_BYTES = 32 * 1024 * 1024;
+	static constexpr uint32_t MAX_BUILDS = 32;
+	// At most half of the threads the pool gives to low priority tasks: a large plant takes one for a third of a second,
+	// and terrain, streaming and plant tiles wait for the same threads.
+	static const float low_priority_ratio = GLOBAL_GET("threading/worker_pool/low_priority_thread_ratio");
+	const uint32_t max_running = CLAMP(uint32_t(pool->get_thread_count() * low_priority_ratio * 0.5f), 2u, 8u);
 	uint32_t running = 0;
 	for (const CageBuild *build : cage_builds) {
-		running += build->task >= 0 ? 1 : 0;
+		// One that is done and waits for its upload holds no thread.
+		running += build->task >= 0 && !build->waited && !pool->is_task_completed(build->task) ? 1 : 0;
 	}
 	for (CageBuild *build : cage_builds) {
-		if (running >= MAX_RUNNING) {
+		if (running >= max_running) {
 			break;
 		}
 		if (build->task < 0 && build->reading == 0) {
@@ -5795,15 +5829,24 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 			running++;
 		}
 	}
-	while (!cage_requests.is_empty() && cage_builds.size() < (async ? MAX_RUNNING + MAX_READING : 1u)) {
-		const CageRequest request = cage_requests[0];
-		cage_requests.remove_at(0);
+	uint64_t source_bytes = 0;
+	for (const CageBuild *build : cage_builds) {
+		source_bytes += build->source_bytes;
+	}
+	while (!cage_requests.is_empty() && cage_builds.size() < (async ? MAX_BUILDS : 1u) && source_bytes < MAX_SOURCE_BYTES) {
+		uint32_t next = 0;
+		for (uint32_t i = 1; async && i < cage_requests.size(); i++) {
+			next = _cage_wait_rank(cage_requests[i]) < _cage_wait_rank(cage_requests[next]) ? i : next;
+		}
+		const CageRequest request = cage_requests[next];
+		cage_requests.remove_at(next);
 		RTCageSurface **cage = cage_surfaces.getptr(request.cache_key);
 		if (!cage || (*cage)->tried) {
 			continue;
 		}
 		(*cage)->tried = true;
 		(*cage)->building = _start_cage_build(request, **cage, async);
+		source_bytes += (*cage)->building ? cage_builds[cage_builds.size() - 1]->source_bytes : 0;
 		if ((*cage)->building && !async) {
 			CageBuild *build = cage_builds[cage_builds.size() - 1];
 			_run_cage_build(build);
@@ -6156,6 +6199,10 @@ bool RenderRaytracing::_start_cage_build(const CageRequest &p_request, const RTC
 		_free_cage_build(build);
 		return false;
 	}
+	// Counted from the format: the arrays of a source still being read are empty.
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const uint32_t vertex_bytes = rs->mesh_surface_get_format_vertex_stride(source.format, source.vertex_count) + rs->mesh_surface_get_format_normal_tangent_stride(source.format, source.vertex_count) + rs->mesh_surface_get_format_attribute_stride(source.format, source.vertex_count) + rs->mesh_surface_get_format_skin_stride(source.format, source.vertex_count);
+	build->source_bytes = uint64_t(source.vertex_count) * vertex_bytes + uint64_t(source.index_count) * rs->mesh_surface_get_format_index_stride(source.format, source.vertex_count);
 	build->format = source.format;
 	// Uncompressed: every tet's BLAS reads the same positions with no decode transform.
 	build->flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
