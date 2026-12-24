@@ -3689,7 +3689,7 @@
 		<member name="rendering/pathtracing/dynamic_blas_build_triangle_budget" type="int" setter="" getter="" default="500000">
 			Maximum number of triangles in full BLAS builds of dynamic geometry (GPU particles, camera-facing MultiMeshes) per frame, shared by all viewports. Items that need a periodic rebuild fall back to a refit once this budget is spent.
 		</member>
-		<member name="rendering/pathtracing/dynamic_blas_fast_trace" type="bool" setter="" getter="" default="true">
+		<member name="rendering/pathtracing/dynamic_blas_fast_trace" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the acceleration structures of deformed geometry that is refitted rather than rebuilt (plants in the wind, skinned characters) are built for tracing speed instead of build speed. They are built once and refitted for as long as they move, so their build costs little and its quality is what every ray pays for. Needs [member rendering/rendering_device/acceleration_structure/dynamic_compaction]; without it they are rebuilt every few updates and keep fast builds. Particles, camera-facing MultiMeshes and [code]render_mode rt_blas_rebuild[/code] always do. Traced frames are the same either way. Read when a structure is made.
 		</member>
 		<member name="rendering/pathtracing/dynamic_blas_max_operations" type="int" setter="" getter="" default="2000">
