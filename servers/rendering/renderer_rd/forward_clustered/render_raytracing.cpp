@@ -12302,7 +12302,6 @@ private:
 	void _persistent_move_copies(const Instance &p_inst, const RenderRaytracing::RTInstanceBounds &p_bounds);
 	uint16_t _copies_flags(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask) const;
 	LocalVector<RTPersistentInstances::CopyPlace> copy_places; // Of the MultiMesh being written, one per entry.
-	void _restore_own_mask(uint32_t p_entry);
 	int32_t _push_motion_transform(const Transform3D &p_prev_transform);
 
 	DirtyMark _dirty_mark() const { return { dirty_blas_list.size(), dirty_blas_update_list.size() }; }
@@ -12699,7 +12698,6 @@ void RTTlasBuilder::_persistent_move(const Instance &p_inst) {
 		return;
 	}
 	for (uint32_t i = slot.tlas.begin; i < slot.tlas.begin + slot.tlas.count; i++) {
-		_restore_own_mask(i);
 		p.tlas[i].transform = transform;
 		p.tlas_bounds[i] = bounds;
 		p.changed_tlas.push_back(i);
@@ -12740,7 +12738,6 @@ void RTTlasBuilder::_persistent_move_copies(const Instance &p_inst, const Render
 		const RTPersistentInstances::CopyPlace &place = places[i];
 		const uint32_t entry = slot.tlas.begin + i;
 		const uint32_t row = slot.rows.begin + i;
-		_restore_own_mask(entry);
 		const Transform3D world = place.on_node ? p_inst.transform : p_inst.transform * place.record;
 		p.tlas[entry].transform = world;
 		p.tlas[entry].transform.origin -= rt.trace_origin;
@@ -12784,15 +12781,6 @@ uint16_t RTTlasBuilder::_copies_flags(const Instance &p_inst, const RTPersistent
 		}
 	}
 	return RTPersistentInstances::SLOT_PLAIN | RTPersistentInstances::SLOT_COPIES | (merged_infos.size() == entries ? 0 : RTPersistentInstances::SLOT_APART) | (p_inst.mirror ? RTPersistentInstances::SLOT_MIRROR : 0);
-}
-
-// A changed entry is measured afresh for the tiny lane, from its own mask (_apply_tiny_far_cull()): one moved in place while
-// on the lane takes it back first.
-void RTTlasBuilder::_restore_own_mask(uint32_t p_entry) {
-	const LocalVector<uint8_t> &own = state->tiny_base_masks;
-	if (!persistent->changed_all && p_entry < own.size() && own[p_entry] != 0) {
-		persistent->tlas[p_entry].mask = own[p_entry];
-	}
 }
 
 bool RTTlasBuilder::_persistent_listed_twice(const Instance &p_inst) const {
@@ -12953,9 +12941,6 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		}
 		if (p.generations[index] != p_inst.rt_generation || (p.flags[index] & RTPersistentInstances::SLOT_MOVED)) {
 			_persistent_move(p_inst); // Would have been moved in place.
-		}
-		for (uint32_t i = 0; i < p.slots[index].tlas.count; i++) {
-			_restore_own_mask(p.slots[index].tlas.begin + i); // Not where the size on screen put it.
 		}
 		_persistent_validate(p_inst, p_mark, p_rest_mask, p_cage_mask);
 	}
@@ -15684,7 +15669,7 @@ void RTTlasBuilder::ensure_mm_record_view() {
 	view.lod_camera[1] = camera.y;
 	view.lod_camera[2] = camera.z;
 	view.lod_camera[3] = lod_orthogonal ? 0.0f : 1.0f;
-	if (state && state->tiny_cull_valid) {
+	if (state && state->tiny_cull_valid && state->shadow_groups.tiny_bit != 0) { // Kept jobs may name a lane the casters' groups took.
 		view.tiny_eye[0] = state->tiny_cull_eye.x;
 		view.tiny_eye[1] = state->tiny_cull_eye.y;
 		view.tiny_eye[2] = state->tiny_cull_eye.z;
