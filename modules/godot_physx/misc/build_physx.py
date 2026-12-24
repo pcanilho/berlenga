@@ -103,7 +103,8 @@ def main():
     ap.add_argument(
         "--src",
         metavar="DIR",
-        help="PhysX checkout to build in; cloned here if absent (default: a 'physx-sdk' directory beside the Godot repo)",
+        help="PhysX checkout to build in (default: a 'physx-sdk' directory beside the Godot repo). Without a .git in it "
+        "the sources are downloaded, over any that are there",
     )
     ap.add_argument("--ref", default=PHYSX_REF, help="git ref to check out when cloning (default: %(default)s)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4, help="parallel build jobs")
@@ -139,9 +140,17 @@ def main():
         src = os.path.join(os.path.dirname(repo_root), "physx-sdk")
     src = os.path.abspath(src)
 
-    if not os.path.isdir(os.path.join(src, ".git")):
-        os.makedirs(os.path.dirname(src), exist_ok=True)
-        run(["git", "clone", "--depth", "1", "--branch", args.ref, PHYSX_REPO, src], cwd=os.path.dirname(src) or ".")
+    # A download that broke off leaves .git without a commit: start over.
+    if (
+        not os.path.exists(os.path.join(src, ".git"))
+        or subprocess.call(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=src, stdout=subprocess.DEVNULL) != 0
+    ):
+        # Not "git clone": the folder can already hold another platform's finished libraries (CI restores them from its
+        # cache), and clone refuses a folder that isn't empty. Those stay; source files are put back as they were.
+        os.makedirs(src, exist_ok=True)
+        run(["git", "init", "-q"], cwd=src)
+        run(["git", "fetch", "--depth", "1", PHYSX_REPO, args.ref], cwd=src)
+        run(["git", "checkout", "-q", "-f", "--detach", "FETCH_HEAD"], cwd=src)
     else:
         print("using existing PhysX checkout: " + src)
 
