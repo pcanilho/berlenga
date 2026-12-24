@@ -108,6 +108,7 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 	vec2 hidden_mask_scale; // the screen's size over the hidden mask's block
 	uint reprojection_block_height;
 	float pad_hidden_mask;
+	vec4 reproject_uv; // the half resolution pass's uv to the screen's: scale, offset
 }
 sky_scene_data;
 
@@ -362,6 +363,12 @@ void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_nor
 
 void main() {
 	vec2 uv = uv_interp * 0.5 + 0.5;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+	// Reprojected, the pass draws one screen pixel of each block. The projection turns the ray to it, so what is read at
+	// the screen's uv (the quarter resolution pass, fog, SCREEN_UV) is read there too, not at the block's center: that
+	// gave a whole block one color.
+	uv = uv * sky_scene_data.reproject_uv.xy + sky_scene_data.reproject_uv.zw;
+#endif
 	vec3 cube_normal;
 #if defined(USE_PANORAMA_PASS)
 	{
