@@ -27598,6 +27598,21 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		}
 		elem_len = n > 0 ? elem_len / n : 0.0f;
 	}
+	// Small leaves fall under a pixel well before the ladder's 5 cm level: halfway levels before it, down to where half the leaves
+	// would stay. A cliff yew (leaves of 2 cm) drew all its 575 thousand triangles to 62 m at 1440p. A far mesh starts at 5 cm.
+	uint32_t small_levels = 0;
+	if (elem_len > 0.0f && !(far_leaves && far_lod1)) {
+		for (float error = 0.5f * TREE_LODS[0].error; leaf_keep(error, elem_len) <= 0.5f && (levels.is_empty() || error > 1.5f * levels[0].error || levels[0].error >= TREE_LODS[0].error); error *= 0.5f) {
+			TreeLod level = TREE_LODS[0];
+			level.error = error;
+			uint32_t at = 0;
+			while (at < levels.size() && levels[at].error < error) {
+				at++;
+			}
+			levels.insert(at, level);
+			small_levels++;
+		}
+	}
 	for (TreeLod &level : levels) {
 		if (elem_len > 0.0f && !level.flat_only) {
 			// A light far mesh draws its 0.2 level from the near range on, nearer than that error is a pixel (_promote_lod1()):
@@ -27674,7 +27689,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 			}
 			drawn = drawing.triangles;
 		}
-		const uint32_t thinned_from = levels.size() - tree_lods(is_shrub(preset), preset == PRESET_GORSE).size();
+		const uint32_t thinned_from = levels.size() - small_levels - tree_lods(is_shrub(preset), preset == PRESET_GORSE).size();
 		LocalVector<TreeLod> with;
 		for (uint32_t li = 0; li < levels.size(); li++) {
 			for (int d : own_levels) {

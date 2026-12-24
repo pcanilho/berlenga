@@ -5163,9 +5163,10 @@ size of the leaf on screen, not from the level.
 - `leaf_keep()`: a level of error e keeps 1 / (1 + e / L)^2 of leaves L long. The kept leaf grows by 1 + e / L, so its edge moves by e,
   one pixel where the level is drawn. The same for flowers, pods and mistletoe. A light far mesh starts from its 0.2 level nearer than
   that error is a pixel, so up to there it keeps at least the old share.
+- Halfway levels before 5 cm (2.5 and 1.25 cm) where a level would drop half the leaves or more: yews, needles, heath.
 - `_shoot_levels()`: the kept shoots thin leaf by leaf to the share the records leave over, as diamonds, the area kept exactly. The
   leaves are taken in an order that keeps the shoot's mean colour, tilt and place, and stay within its box.
-- `_small_levels()`: broken wood, a root plate's soil and fungi simplified within each level's error; pieces under it go.
+- `_small_levels()`: broken wood, a root plate's soil and fungi simplified within each level's error; pieces under it go. Two more levels, at 0.54 and 2 cm.
 
 **Triangles of a whole tree** at the levels' errors, before and after:
 
@@ -5181,6 +5182,15 @@ size of the leaf on screen, not from the level.
 | Beech stick | 1271, 72 | 1271, 72 | 1271, 72 | 1271, 72 | 1271, 72 |
 
 `BERLENGA_MM_CULL_STATS=1` now also lists the heaviest cluster draws (`MM_CLUSTERS_HEAVY`).
+
+**In the valley** (its trees alone, bench camera, 2560x1440, cloud count; before the halfway levels):
+
+| Camera triangles | Before | After |
+|---|---|---|
+| MultiMesh draws | 5.23M | 1.17M |
+| of them shoots | 2.90M | 0.64M |
+| Cluster draws | 6.43M | 4.53M |
+| Together | 11.66M | 5.70M |
 
 **Pictures.** Twelve trees at 60, 110, 220 and 400 m, 2560x1440, no anti-aliasing: old levels, new levels and full detail. Cover is
 within 3 % of the old levels' everywhere (4 % on the beech at 400 m, 291 pixels) and mean colour within 3 of 255 to 220 m.
