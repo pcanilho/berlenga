@@ -12,8 +12,8 @@ only a run on the 4090 told). For every commit of the previous tree that main do
 
 Commits that lost most of that, or most of it in one file, are listed: LOST, or LEFT OUT when an open pull request holds
 those lines, with its number (the mist was in one, but not on the list). The others were carried over, some of them
-reworded since. A commit that was rewritten looks like a lost one: read it, and pass it with --known, as a pull request
-that waits on purpose.
+reworded since. A merge commit counts with what was changed by hand while it was resolved. A commit that was rewritten
+looks like a lost one: read it, and pass it with --known, as a pull request that waits on purpose.
 
     python3 tools/tree_lost_work.py PREVIOUS NEW [--main=origin/main] [--known=COMMIT,PR,...] [--no-prs] [--verbose]
 
@@ -35,6 +35,7 @@ SKIP = re.compile(r"\.(png|jpg|webp|import|uid|svg|res|bin)$|^changelog\.d/")
 MIN_LINE = 10  # Characters without spaces: braces and "return;" are in every file.
 MIN_LINES = 3  # A commit or file losing fewer was reworded.
 SHARE = 0.6
+MARKERS = ("<<<<<<< ", "||||||| ", "=======", ">>>>>>> ")
 
 
 def git(*args):
@@ -45,6 +46,8 @@ def git(*args):
 
 
 def key(line):
+    if line.startswith(MARKERS):
+        return ""
     line = re.sub(r"\s+", "", line)
     return line if len(line) >= MIN_LINE else ""
 
@@ -71,11 +74,14 @@ class Tree:
 
 
 def changes(commit):
-    """{path: (lines added, lines removed)}, moved lines in neither, and the lines as written."""
+    """{path: (lines added, lines removed)}, moved lines in neither, and the lines as written.
+
+    A merge is compared with what git makes of it alone (--remerge-diff, git 2.36): the rest is its commits' own.
+    """
     out = {}
     written = {}
     path = None
-    for line in git("show", "--format=", "-U0", "--no-renames", "--no-ext-diff", commit).splitlines():
+    for line in git("show", "--format=", "-U0", "--no-renames", "--no-ext-diff", "--remerge-diff", commit).splitlines():
         if line.startswith("diff --git "):
             path = line.split(" b/", 1)[-1].strip('"')
             out[path] = (set(), set())
@@ -121,10 +127,7 @@ def main():
     args = parser.parse_args()
     known = [k for k in args.known.split(",") if k]
     previous, new = Tree(args.previous), Tree(args.new)
-    commits = [
-        c.split(" ", 2)
-        for c in git("log", "--no-merges", "--format=%H %cs %s", f"{args.main}..{args.previous}").splitlines()
-    ]
+    commits = [c.split(" ", 2) for c in git("log", "--format=%H %cs %s", f"{args.main}..{args.previous}").splitlines()]
     pull_requests = {} if args.no_prs else open_pull_requests(args.new)
 
     def judge(commit):
