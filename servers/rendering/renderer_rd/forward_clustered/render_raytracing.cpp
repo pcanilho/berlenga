@@ -12144,6 +12144,7 @@ private:
 	bool _persistent_listed_twice(const Instance &p_inst) const;
 	void _persistent_store(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask = 0, uint32_t p_cage_mask = 0, uint16_t p_slot_flags = 0);
 	void _persistent_validate(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask, uint32_t p_cage_mask) const;
+	void _restore_own_mask(uint32_t p_entry);
 	int32_t _push_motion_transform(const Transform3D &p_prev_transform);
 
 	DirtyMark _dirty_mark() const { return { dirty_blas_list.size(), dirty_blas_update_list.size() }; }
@@ -12528,6 +12529,7 @@ void RTTlasBuilder::_persistent_move(const Instance &p_inst) {
 		lod.w -= p.tlas_bounds[slot.tlas.begin].center.distance_to(bounds.center);
 	}
 	for (uint32_t i = slot.tlas.begin; i < slot.tlas.begin + slot.tlas.count; i++) {
+		_restore_own_mask(i);
 		p.tlas[i].transform = transform;
 		p.tlas_bounds[i] = bounds;
 		p.changed_tlas.push_back(i);
@@ -12553,6 +12555,15 @@ void RTTlasBuilder::_persistent_move(const Instance &p_inst) {
 	p.flags[index] = (p.flags[index] & ~uint16_t(RTPersistentInstances::SLOT_MOVED)) | (motion_index >= 0 ? RTPersistentInstances::SLOT_MOVED : 0);
 	p.generations[index] = p_inst.rt_generation;
 	p.moved++;
+}
+
+// A changed entry is measured afresh for the tiny lane, from its own mask (_apply_tiny_far_cull()): one moved in place while
+// on the lane takes it back first.
+void RTTlasBuilder::_restore_own_mask(uint32_t p_entry) {
+	const LocalVector<uint8_t> &own = state->tiny_base_masks;
+	if (!persistent->changed_all && p_entry < own.size() && own[p_entry] != 0) {
+		persistent->tlas[p_entry].mask = own[p_entry];
+	}
 }
 
 bool RTTlasBuilder::_persistent_listed_twice(const Instance &p_inst) const {
@@ -12713,6 +12724,9 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		}
 		if (p.generations[index] != p_inst.rt_generation || (p.flags[index] & RTPersistentInstances::SLOT_MOVED)) {
 			_persistent_move(p_inst); // Would have been moved in place.
+		}
+		for (uint32_t i = 0; i < p.slots[index].tlas.count; i++) {
+			_restore_own_mask(p.slots[index].tlas.begin + i); // Not where the size on screen put it.
 		}
 		_persistent_validate(p_inst, p_mark, p_rest_mask, p_cage_mask);
 	}
