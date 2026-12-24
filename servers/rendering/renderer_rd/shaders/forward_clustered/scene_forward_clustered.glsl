@@ -32,12 +32,31 @@
 #define VS_BASE_VERTEX gl_BaseVertex
 
 #ifdef MODE_VISIBILITY_RESOLVE
-// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws one full-screen triangle per material; its
+// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws each material over the screen tiles that hold
+// it (visibility_resolve_tiles.glsl), a square point per tile, so no quad is shaded twice along a tile's diagonal. Its
 // fragment stage runs this vertex stage's body per triangle corner (scene_forward_clustered_vertex_inc.glsl).
+// In every variant, as they share one uniform set (visibility_resolve_default_shader_rd).
+layout(set = 1, binding = 57, std430) restrict readonly buffer VisibilityResolveTiles {
+	uint data[]; // Per material, its tiles: column, row in the high half.
+}
+visibility_resolve_tiles;
+
+#ifdef MODE_RENDER_NORMAL_ROUGHNESS
 void main() {
 	vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
 	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
+#else
+void main() {
+	const float TILE = 8.0;
+	uint tile = visibility_resolve_tiles.data[gl_VertexIndex];
+	vec2 size = vec2(float(draw_call.uv_offset & 0xFFFFu), float(draw_call.uv_offset >> 16u)); // The viewport's.
+	// A point whose centre is outside the view is clipped whole: the last row and column's tiles move inwards.
+	vec2 corner = max(min(vec2(float(tile & 0xFFFFu), float(tile >> 16u)) * TILE, size - TILE), vec2(0.0));
+	gl_Position = vec4((corner + 0.5 * TILE) / size * 2.0 - 1.0, 0.0, 1.0);
+	gl_PointSize = TILE;
+}
+#endif
 #else
 
 #ifdef USE_MESH_SHADING
@@ -82,6 +101,7 @@ void main() {
 #define SHADER_IN_PATH_TRACER false
 #endif
 #define SHADER_IN_RT_REST false
+#define SHADER_IN_RT_CAGE false
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..4 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
 #define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
@@ -117,13 +137,14 @@ void main() {
 #define VS_OUT(m_location, m_type, m_name) m_type m_name;
 #define VS_OUT_FLAT(m_location, m_type, m_name) m_type m_name;
 #define VS_INVARIANT_POSITION
-vec4 vs_position;
+precise vec4 vs_position; // As the prepass drew it: a small triangle's barycentrics magnify the last bits.
 int vs_vertex_index;
+int vs_instance_index = 0;
 float vs_point_size;
 float vs_clip_distance[8];
 #define VS_POSITION vs_position
 #define VS_VERTEX_INDEX vs_vertex_index
-#define VS_INSTANCE_INDEX 0
+#define VS_INSTANCE_INDEX vs_instance_index
 #define VS_POINT_SIZE vs_point_size
 #define VS_CLIP_DISTANCE vs_clip_distance
 #define VS_BASE_INSTANCE 0
@@ -133,9 +154,28 @@ float vs_clip_distance[8];
 #define FS_IN_FLAT(m_location, m_type, m_name)
 vec4 vs_frag_coord;
 bool vs_front_facing;
+// The prepass cut the pixels already. A lane that shades its neighbour's triangle past that triangle's edge must stay
+// for its own.
+bool visibility_resolve_cut;
+#define discard visibility_resolve_cut = true
 #define FS_FRAG_COORD vs_frag_coord
+#define FS_FRAGMENT_SIZE uvec2(1u) // always full rate
 #define FS_FRONT_FACING vs_front_facing
+// The forward draw's push constants, per element here (draw_call.instance_index is the resolve's material key).
+struct VisibilityResolveDrawCall {
+	uint instance_index;
+	uint uv_offset;
+	uint multimesh_motion_vectors_current_offset;
+	uint multimesh_motion_vectors_previous_offset;
+	uint assembly;
+	uint assembly_band_base;
+	uint assembly_band_parts;
+};
+VisibilityResolveDrawCall visibility_resolve_draw_call;
+// The declarations' functions read it too (assembly_part_rows()).
+#define draw_call visibility_resolve_draw_call
 #include "scene_forward_clustered_vertex_decls_inc.glsl"
+#undef draw_call
 #else
 #define FS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
 #define FS_IN_FLAT(m_location, m_type, m_name) layout(location = m_location) in flat m_type m_name;
@@ -146,6 +186,7 @@ vec4 fs_frag_coord;
 #else
 #define FS_FRAG_COORD gl_FragCoord
 #endif
+#define FS_FRAGMENT_SIZE uvec2(max(round(abs(vec2(dFdx(gl_FragCoord.x), dFdy(gl_FragCoord.y)))), vec2(1.0))) // in pixels
 #define FS_FRONT_FACING gl_FrontFacing
 #endif
 
@@ -381,60 +422,7 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 /* clang-format on */
 #endif
 
-// The sun through the clouds past the cloud shadow map (WeatherMap3D bakes that map over 6 km round the camera; past
-// it the ground lay in full sun under any overcast): from the cloud sky map's columns (32 km, the clouds' optical
-// depth straight up in green and its height in blue), the column where the sun's ray from p_world reaches the
-// clouds' height, its slant depth tau / sun.y, and the cloud's diffuse transmission 1 / (1 + 3/4 (1 - g) tau)
-// (two-stream, g 0.85) as the near map stores it. A coarse far cloud shadow, as engines extend a cloud shadow map
-// over a large extent at a low resolution. p_to_sun: world, toward the sun.
-float cloud_far_sun(vec3 p_world, vec3 p_to_sun) {
-	if (cloud_sky_data.info.x < 0.5 || p_to_sun.y < 0.02) {
-		return 1.0;
-	}
-	vec2 uv = (p_world.xz - cloud_sky_data.rect.xy) * cloud_sky_data.rect.z;
-	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-		// Past the map (16 km out): the clouds' mean, from the map's last level (its alpha, the transmission straight
-		// up, averaged; the depth averaged would darken scattered cloud as a deck).
-		int last = textureQueryLevels(sampler2D(cloud_sky_texture, SAMPLER_LINEAR_CLAMP)) - 1;
-		float t_up = texelFetch(sampler2D(cloud_sky_texture, SAMPLER_LINEAR_CLAMP), ivec2(0), last).a;
-		return 1.0 / (1.0 + (1.0 / max(t_up, 1e-3) - 1.0) / p_to_sun.y);
-	}
-	float h = textureLod(sampler2D(cloud_sky_texture, SAMPLER_LINEAR_CLAMP), uv, 0.0).b;
-	if (p_world.y >= h) {
-		return 1.0;
-	}
-	vec2 q = (p_world.xz + p_to_sun.xz / p_to_sun.y * (h - p_world.y) - cloud_sky_data.rect.xy) * cloud_sky_data.rect.z;
-	float tau = textureLod(sampler2D(cloud_sky_texture, SAMPLER_LINEAR_CLAMP), clamp(q, vec2(0.0), vec2(1.0)), 0.0).g;
-	return 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * tau / p_to_sun.y);
-}
-
-// A directional light's projector at the view-space point p_vertex (directional_projector_color()), and for the
-// weather's cloud map (alpha 254) the far cloud shadow past it: blended over the map's outer tenth, so the near
-// map's detail holds where it reaches and no seam rings the camera.
-vec3 directional_cloud_projector(uint p_index, vec3 p_vertex) {
-	vec4 rect = directional_lights.data[p_index].projector_rect;
-	if (rect == vec4(0.0)) {
-		return vec3(1.0);
-	}
-	vec2 uv = vec2(dot(vec4(p_vertex, 1.0), directional_lights.data[p_index].projector_u), dot(vec4(p_vertex, 1.0), directional_lights.data[p_index].projector_v));
-	// Clamped a little inside the rect: at its very edge the filter reads the atlas's neighbouring texels.
-	vec4 proj = textureLod(sampler2D(decal_atlas_srgb, light_projector_sampler), clamp(uv, vec2(0.005), vec2(0.995)) * rect.zw + rect.xy, 0.0);
-	bool inside = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
-	if (abs(proj.a * 255.0 - 254.0) >= 0.25) {
-		return inside ? proj.rgb * proj.a : vec3(1.0); // not a cloud map
-	}
-	vec2 e = abs(uv * 2.0 - 1.0);
-	float far_w = inside ? smoothstep(0.8, 1.0, max(e.x, e.y)) : 1.0;
-	vec3 near = proj.rgb * proj.a;
-	if (far_w <= 0.0) {
-		return near;
-	}
-	vec4 v = vec4(p_vertex, 1.0);
-	vec3 world = vec3(dot(scene_data_block.data.inv_view_matrix[0], v), dot(scene_data_block.data.inv_view_matrix[1], v), dot(scene_data_block.data.inv_view_matrix[2], v));
-	vec3 d = directional_lights.data[p_index].direction;
-	vec3 to_sun = normalize(vec3(dot(scene_data_block.data.inv_view_matrix[0].xyz, d), dot(scene_data_block.data.inv_view_matrix[1].xyz, d), dot(scene_data_block.data.inv_view_matrix[2].xyz, d)));
-	return mix(near, vec3(cloud_far_sun(world, to_sun) * proj.a), far_w);
-}
+#include "../cloud_sky_inc.glsl"
 
 // sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
 // with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
@@ -508,13 +496,10 @@ bool peel_gap(vec4 layer, vec4 opaque, float nearest) {
 	return any(lessThan(mix(opaque, vec4(nearest), greaterThan(layer, vec4(0.0))), vec4(nearest)));
 }
 // The depth (reverse Z) of the layer color_buffer_peel shows at uv when this surface may refract it, else 0.
-float peel_layer_depth(vec2 uv) {
+float peel_find_layer_depth(vec2 uv) {
 #if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
 	return 0.0;
 #else
-	if (!bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE)) {
-		return 0.0;
-	}
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
 	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
@@ -577,6 +562,20 @@ float peel_layer_depth(vec2 uv) {
 	}
 	return 0.0;
 #endif
+}
+// The front layer's own draw (PEEL_FRONT_COLOR with PEEL_ACTIVE) reads the opaque copy only, and notes here whether any of
+// its lookups would have seen the peeled one: where none does, the transparent pass reuses what it shaded.
+bool peel_layer_seen = false;
+float peel_layer_depth(vec2 uv) {
+	if (peel_layer_seen || !bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE)) {
+		return 0.0;
+	}
+	float depth = peel_find_layer_depth(uv);
+	if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
+		peel_layer_seen = depth > 0.0;
+		return 0.0;
+	}
+	return depth;
 }
 bool peel_screen_ok(vec2 uv) {
 	return peel_layer_depth(uv) > 0.0;
@@ -847,29 +846,6 @@ vec3 encode24(vec3 v) {
 // p_ambient: the surface's ambient light (a mean radiance over its hemisphere), p_albedo its albedo, p_up the world's up
 // (view space). Returns the ambient light with the gas's: as the path tracer's surfaces see a sunlit cloud beside them
 // glow and dark smoke hide the sky.
-// The share of the clear sky's diffuse light reaching p_world through the clouds (WeatherMap3D's cloud sky map, a
-// cloud ambient occlusion map): its hemisphere visibility, eased to 1 from p_ground (the height it is for: the
-// camera's, as the path tracer takes it) up to the clouds'.
-float cloud_sky_visibility(vec3 p_world, float p_ground) {
-	vec2 uv = (p_world.xz - cloud_sky_data.rect.xy) * cloud_sky_data.rect.z;
-	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-		return 1.0;
-	}
-	vec4 m = textureLod(sampler2D(cloud_sky_texture, SAMPLER_LINEAR_CLAMP), uv, 0.0);
-	return mix(1.0, m.r, clamp((m.b - p_world.y) / max(m.b - p_ground, 1.0), 0.0, 1.0));
-}
-
-// The sky light's factor at p_world: the radiance map is the sky the camera sees, with the clouds over the camera
-// already in it, so a surface takes its own visibility against the camera's (at most 1: a clear spot seen from under a
-// cloud keeps the map's light). Under a cluster that the camera sees from the sun, the ground loses the blue sky light
-// the cloud hides, as its sun is cut by the cloud shadow.
-float cloud_sky_light(vec3 p_world, vec3 p_cam) {
-	if (cloud_sky_data.info.x < 0.5) {
-		return 1.0;
-	}
-	return min(cloud_sky_visibility(p_world, p_cam.y) / max(cloud_sky_visibility(p_cam, p_cam.y), 0.02), 1.0);
-}
-
 vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_ambient, vec3 p_albedo, vec3 p_up) {
 	vec4 gu = gas_glow_data.data.u;
 	if (gu != vec4(0.0)) {
@@ -1167,10 +1143,13 @@ void fragment_shader(in SceneData scene_data) {
 	// Page feedback (id Tech 5; Call of Duty's terrain, Advances 2023): one pixel of each 8 x 8 cell, a different one
 	// each frame, stores the page it wanted; the CPU reads the buffer back a few frames later. Unsynchronised like
 	// Call of Duty's: overlapping fragments of that pixel may leave either request.
+	// A coarse fragment (variable rate shading) stores for the pixel if it covers it: its coordinate is its centre's.
+	uvec2 fb_size = FS_FRAGMENT_SIZE;
 	if (page_feedback != uvec2(0u) && !SHADER_IN_BAKE_PASS && !gl_HelperInvocation) {
 		uvec2 fb_px = uvec2(FS_FRAG_COORD.xy);
 		uint fb_pick = (scene_data.frame_number * 37u) & 63u;
-		if (((fb_px.x & 7u) | ((fb_px.y & 7u) << 3u)) == fb_pick) {
+		uvec2 fb_target = (fb_px & ~7u) + uvec2(fb_pick & 7u, fb_pick >> 3u);
+		if (all(equal(fb_target / fb_size, fb_px / fb_size))) {
 			uvec2 fb_cell = fb_px >> 3u;
 			uint fb_w = (uint(scene_data.viewport_size.x) + 7u) >> 3u;
 			uint fb_i = fb_cell.y * fb_w + fb_cell.x;
@@ -1764,7 +1743,7 @@ void fragment_shader(in SceneData scene_data) {
 		vec3 clearcoat_light = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, roughness_lod).rgb;
 
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		cc_specular_light += clearcoat_light * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a;
+		cc_specular_light += clearcoat_light * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a;
 	}
 #endif // LIGHT_CLEARCOAT_USED
 #endif // !AMBIENT_LIGHT_DISABLED
@@ -3111,6 +3090,9 @@ void fragment_shader(in SceneData scene_data) {
 	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
 	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
 	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
+	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
+		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
+	}
 #endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
@@ -3233,6 +3215,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_RESOLVE
 #include "visibility_resolve_inc.glsl"
 #else
+#if defined(SCREEN_TEXTURE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_SDF) && !defined(MODE_SEPARATE_SPECULAR) && !defined(MODE_OIT) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW) && !defined(DEPTH_USED)
+#define PEEL_REUSES_SHADING
+#endif
 void main() {
 #ifdef SHADOW_VIEWS_USED
 	fs_frag_coord = gl_FragCoord;
@@ -3255,6 +3240,7 @@ void main() {
 	}
 #endif
 
+	bool peel_dropped = false;
 #ifndef MODE_RENDER_SDF
 	// Two-layer refraction (depth peeling, Everitt 2001): the front-depth and second-layer passes draw only
 	// screen-reading surfaces (water, glass), and the second layer only the nearest of them behind the front one,
@@ -3276,12 +3262,34 @@ void main() {
 			}
 		} else if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
 			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
-			if (FS_FRAG_COORD.z < front * (1.0 - 1.0e-3)) {
-				discard; // behind the front layer
+			// Behind the front layer. Where the quad has pixels on it, they need this one's derivatives, as they get them
+			// in the transparent pass, which reuses their shading: it goes after the material then (peel_dropped).
+			// A kept layer (PEEL_ACTIVE) holds the one sheet that pass may reuse, not those close behind it as well.
+			peel_dropped = FS_FRAG_COORD.z < front * (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE) ? 1.0 - 1.0e-5 : 1.0 - 1.0e-3);
+			float stays = peel_dropped || gl_HelperInvocation ? 0.0 : 1.0;
+			stays = max(stays, abs(dFdxFine(stays)));
+			if (peel_dropped && max(stays, abs(dFdyFine(stays))) == 0.0) {
+				discard;
 			}
 		}
 #endif
 	}
+#ifdef PEEL_REUSES_SHADING
+	if ((scene_data_block.data.flags & (SCENE_DATA_FLAGS_PEEL_ACTIVE | SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) == SCENE_DATA_FLAGS_PEEL_ACTIVE) {
+		// The front layer was shaded in full a moment ago, with the same inputs (peel_layer_seen): not again. Whole quads
+		// only, or the neighbours that go on would take derivatives from a pixel that has left.
+		float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
+		vec4 shaded = texelFetch(sampler2D(peel_front_shade, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0);
+		// One draw's value (see the end of main()), its colour not marked.
+		bool reuse = shaded.a < 0.0 && shaded.a > -1.9 && all(lessThanEqual(shaded.rgb, vec3(0.0))) && abs(FS_FRAG_COORD.z - front) <= front * 1.0e-5;
+		float row = reuse || gl_HelperInvocation ? 0.0 : 1.0;
+		row = max(row, abs(dFdxFine(row)));
+		if (max(row, abs(dFdyFine(row))) == 0.0) {
+			frag_color = vec4(shaded.rgb / shaded.a, max(-shaded.a - 0.75, 0.0));
+			return;
+		}
+	}
+#endif
 #endif
 #ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
@@ -3291,5 +3299,22 @@ void main() {
 	{
 		fragment_shader(scene_data_block.data);
 	}
+	if (peel_dropped) {
+		discard;
+	}
+#ifdef PEEL_REUSES_SHADING
+	const uint peel_kept = SCENE_DATA_FLAGS_PEEL_ACTIVE | SCENE_DATA_FLAGS_PEEL_FRONT_COLOR;
+	if ((scene_data_block.data.flags & peel_kept) == peel_kept) {
+		// The front layer as the transparent pass reads it back. The alpha is written as -(alpha + 0.75), which the blend
+		// over the cleared target keeps: 1 minus the target's alpha is the product of (alpha + 1.75) over the draws, so one
+		// draw leaves -1.75 to -0.75 and more leave under -2, and a texel that sheets at one depth share is known. A
+		// negative colour marks shading that is not to be reused.
+		float alpha = clamp(frag_color.a, 0.0, 1.0);
+		if (peel_layer_seen || alpha != frag_color.a || any(lessThan(frag_color.rgb, vec3(0.0)))) {
+			frag_color.rgb = -max(frag_color.rgb, vec3(1.0e-4));
+		}
+		frag_color.a = -(alpha + 0.75);
+	}
+#endif
 }
 #endif // !MODE_VISIBILITY_RESOLVE

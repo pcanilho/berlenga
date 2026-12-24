@@ -127,7 +127,7 @@ private:
 
 		uint32_t frame;
 		float amount_ratio;
-		uint32_t pad1;
+		uint32_t woken_from; // Slots from here on start anew (see Particles::active_amount).
 		uint32_t pad2;
 
 		uint32_t random_seed;
@@ -250,6 +250,13 @@ private:
 		float interp_to_end = 0.0;
 		float amount_ratio = 1.0;
 
+		// Only the first active_amount slots are simulated, drawn and traced; 0 for all of them. The rest are asleep,
+		// and start anew when it rises.
+		int active_amount = 0;
+		// Slots the last step simulated: what is copied, drawn and traced. All of them until the first step.
+		int processed_amount = INT32_MAX;
+		uint32_t woken_from = UINT32_MAX; // First slot that woke up since the last frame's instances.
+
 		Vector<uint8_t> emission_buffer_data;
 
 		ParticleEmissionBuffer *emission_buffer = nullptr;
@@ -279,6 +286,7 @@ private:
 	void _particles_ensure_unused_trail_buffer(Particles *particles);
 	void _particles_free_data(Particles *particles);
 	void _particles_update_buffers(Particles *particles);
+	static int _particles_get_active_amount(const Particles *p_particles);
 
 	struct ParticlesShader {
 		struct PushConstant {
@@ -327,8 +335,8 @@ private:
 
 			uint32_t align_src;
 			uint32_t align_axis;
-			uint32_t pad1;
-			uint32_t pad2;
+			uint32_t woken_from;
+			uint32_t motion_vectors_previous_offset;
 		};
 
 		enum {
@@ -459,6 +467,7 @@ public:
 	virtual void particles_set_emitting(RID p_particles, bool p_emitting) override;
 	virtual void particles_set_amount(RID p_particles, int p_amount) override;
 	virtual void particles_set_amount_ratio(RID p_particles, float p_amount_ratio) override;
+	virtual void particles_set_active_amount(RID p_particles, int p_amount) override;
 	virtual void particles_set_lifetime(RID p_particles, double p_lifetime) override;
 	virtual void particles_set_one_shot(RID p_particles, bool p_one_shot) override;
 	virtual void particles_set_pre_process_time(RID p_particles, double p_time) override;
@@ -533,7 +542,7 @@ public:
 			r_trail_divisor = 1;
 		}
 
-		return particles->amount * r_trail_divisor;
+		return MIN(particles->amount, particles->processed_amount) * r_trail_divisor;
 	}
 
 	_FORCE_INLINE_ bool particles_has_collision(RID p_particles) {

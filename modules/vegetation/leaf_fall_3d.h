@@ -89,6 +89,24 @@ private:
 	bool enabled = true;
 	int max_leaves = 3000;
 	Vector3 spawn_cam; // The camera this step, for _spawn's choice of a leaf to give up when full.
+	// The leaves in the order _spawn gives them up, as heaps made at a step's first spawn over the budget: a strong wind
+	// sheds hundreds of leaves a step, each of which went over every leaf.
+	struct GiveUp {
+		float key = 0.0f; // seconds lain, or squared distance to the camera
+		int index = 0;
+	};
+	struct GiveUpLater {
+		_FORCE_INLINE_ bool operator()(const GiveUp &p_a, const GiveUp &p_b) const {
+			return p_a.key != p_b.key ? p_a.key < p_b.key : p_a.index > p_b.index; // the most first, then the lowest index
+		}
+	};
+	LocalVector<GiveUp> longest_lying;
+	LocalVector<GiveUp> farthest;
+	bool longest_made = false;
+	bool farthest_made = false;
+	void _forget_give_up(); // the leaves moved, settled or lifted: the heaps are out of date
+	static void _give_up_push(LocalVector<GiveUp> &r_heap, float p_key, int p_index);
+	int _leaf_to_give_up(const Vector3 &p_p); // for a new leaf at p_p; -1: none
 	float range = 60.0f; // m from the camera that leaves are kept and crowns shed
 	float shed_rate = 0.002f; // share of a crown's leaves a day that the season alone sheds (autumn peak)
 	float wind_shed = 1.0f; // extra shedding at 10 m/s, as a multiple of the season's (grows with the wind squared)
@@ -144,6 +162,9 @@ private:
 	// A leaf's step worked out ahead on the worker threads (_step_ahead).
 	struct StepAhead {
 		Vector3 at; // where air was sampled
+		float ground = 0.0f; // _surface_at() there, once surface is set
+		uint8_t on = 0;
+		bool surface = false;
 		Vector3 air;
 		Vector3 p, v;
 		Basis b;
@@ -158,6 +179,9 @@ private:
 	static constexpr uint32_t STEP_AHEAD_CHUNK = 128;
 	LocalVector<StepAhead> step_ahead;
 	void _step_ahead(uint32_t p_chunk, StepAheadPass *p_pass);
+	LocalVector<Vector3> water_at; // _surfaces_ahead(): where the water is asked for, and its answers
+	LocalVector<float> water_height;
+	void _surfaces_ahead();
 	void _fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const;
 	void _step_leaf(Leaf &p_leaf, float p_delta, const class WorldWeather *p_weather, const StepAhead *p_ahead);
 	LocalVector<Vector<float>> upload_buffers; // per kind
@@ -171,6 +195,15 @@ private:
 	bool _small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
 	bool upload_pending = false;
 	void _rebuild_draws();
+	struct UploadPass {
+		const LocalVector<int> *at = nullptr; // the draw's places
+		uint32_t draw = 0; // the kind, or that and kinds.size() for its small ones
+		Transform3D camera;
+		float least = 0.0f;
+		float *buffer = nullptr;
+	};
+	static constexpr uint32_t UPLOAD_CHUNK = 512;
+	void _upload_places(uint32_t p_chunk, UploadPass *p_pass);
 	void _upload();
 	void _refresh_auto_crowns(const class WorldWeather *p_weather, const Vector3 &p_camera);
 

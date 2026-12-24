@@ -40,6 +40,7 @@
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/vulkan_hooks.h"
+#include "servers/rendering/rendering_server_enums.h"
 
 #include <thirdparty/misc/smolv.h>
 
@@ -675,6 +676,11 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, false);
 	// The driver's per-heap budget and the whole process's usage (VMA reads them).
 	_register_requested_device_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, false);
+	if (GLOBAL_GET("rendering/rendering_device/vulkan/memory_priorities")) {
+		// Which memory the system moves out of video memory first when it runs short (MEMORY_POOL_KEEP_RESIDENT).
+		_register_requested_device_extension(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, false);
+		_register_requested_device_extension(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME, false);
+	}
 
 	{
 		// Debug marker extensions.
@@ -1043,6 +1049,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
 		VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
 		VkPhysicalDeviceFaultFeaturesEXT device_fault_features = {};
+		VkPhysicalDeviceMemoryPriorityFeaturesEXT memory_priority_features = {};
+		VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable_memory_features = {};
 		VkPhysicalDeviceOpacityMicromapFeaturesEXT opacity_micromap_features = {};
 		VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss_features = {};
 		VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5_features = {};
@@ -1209,6 +1217,18 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &device_fault_features;
 		}
 
+		if (enabled_device_extension_names.has(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME)) {
+			memory_priority_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT;
+			memory_priority_features.pNext = next_features;
+			next_features = &memory_priority_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME)) {
+			pageable_memory_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT;
+			pageable_memory_features.pNext = next_features;
+			next_features = &pageable_memory_features;
+		}
+
 		VkPhysicalDeviceFeatures2 device_features_2 = {};
 		device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		device_features_2.pNext = next_features;
@@ -1294,6 +1314,12 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			// about what collecting it costs while the game runs.
 			device_fault_vendor_binary_support = device_fault_support && device_fault_features.deviceFaultVendorBinary &&
 					OS::get_singleton()->get_environment("GODOT_VULKAN_FAULT_DUMP") == "1";
+		}
+		if (enabled_device_extension_names.has(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME)) {
+			memory_priority_support = memory_priority_features.memoryPriority;
+		}
+		if (memory_priority_support && enabled_device_extension_names.has(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME)) {
+			pageable_memory_support = pageable_memory_features.pageableDeviceLocalMemory;
 		}
 #if defined(VK_TRACK_DEVICE_MEMORY)
 		if (enabled_device_extension_names.has(VK_EXT_DEVICE_MEMORY_REPORT_EXTENSION_NAME)) {
@@ -1698,7 +1724,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 }
 
 void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
-	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM;
+	// Adaptive rates (Viewport.VRS_ADAPTIVE) go by tile, as the shading rate attachment does; the density map is read
+	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
+	// SceneTree defines the setting, off by default, after the device exists: until then only a project that sets it has it.
+	const bool adaptive = VulkanHooks::get_singleton() == nullptr && ProjectSettings::get_singleton()->has_setting("rendering/vrs/mode") && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
+	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using
 		// this technique. Performance as a result is higher than when using fragment shading rate.
@@ -1824,6 +1854,22 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		pipeline_cache_control_features.pNext = create_info_next;
 		pipeline_cache_control_features.pipelineCreationCacheControl = pipeline_cache_control_support;
 		create_info_next = &pipeline_cache_control_features;
+	}
+
+	VkPhysicalDeviceMemoryPriorityFeaturesEXT memory_priority_features = {};
+	if (memory_priority_support) {
+		memory_priority_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT;
+		memory_priority_features.pNext = create_info_next;
+		memory_priority_features.memoryPriority = VK_TRUE;
+		create_info_next = &memory_priority_features;
+	}
+
+	VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable_memory_features = {};
+	if (pageable_memory_support) {
+		pageable_memory_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT;
+		pageable_memory_features.pNext = create_info_next;
+		pageable_memory_features.pageableDeviceLocalMemory = VK_TRUE;
+		create_info_next = &pageable_memory_features;
 	}
 
 	VkPhysicalDeviceFaultFeaturesEXT device_fault_features = {};
@@ -2122,11 +2168,16 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	return OK;
 }
 
+// VMA's own is 256 MB. For what no pool of _find_or_create_memory_pool() takes.
+static const uint64_t DEFAULT_BLOCK_SIZE = 32 * 1024 * 1024;
+
 Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 	VmaAllocatorCreateInfo allocator_info = {};
 	allocator_info.physicalDevice = physical_device;
 	allocator_info.device = vk_device;
 	allocator_info.instance = context_driver->instance_get();
+	memory_by_size = GLOBAL_GET("rendering/rendering_device/vulkan/memory_by_size");
+	allocator_info.preferredLargeHeapBlockSize = memory_by_size ? DEFAULT_BLOCK_SIZE : 0;
 	const bool use_1_3_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_3;
 	if (use_1_3_features) {
 		allocator_info.flags |= VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
@@ -2148,6 +2199,10 @@ Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 			memory_budget_support = true;
 		}
 	}
+	if (memory_priority_support) {
+		allocator_info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
+	}
+	print_verbose(vformat("- Vulkan memory priorities %s", !memory_priority_support ? "not used" : (pageable_memory_support ? "used, with pageable video memory" : "used")));
 	VkResult err = vmaCreateAllocator(&allocator_info, &allocator);
 	ERR_FAIL_COND_V_MSG(err, ERR_CANT_CREATE, vformat("Couldn't create Vulkan memory allocator (VkResult error %d).", err));
 
@@ -2499,33 +2554,62 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 /**** MEMORY ****/
 /****************/
 
-static const uint32_t SMALL_ALLOCATION_MAX_SIZE = 4096;
+// Where a device-local resource's memory comes from, by its size (docs/ideas/gpu-memory-holes.md). In a streamed world
+// resources of every size and lifetime come and go. Mixed in 256 MB blocks, one small resource that stays keeps a whole
+// block, so the holes left by the large ones only grow. Hence segregated fits, as in jemalloc and Unreal's buffer pools:
+// - over OWN_MEMORY_MIN_SIZE: memory of its own, given back when the resource goes. Few resources hold most of the memory.
+// - the rest in small blocks, the smallest apart, so that a block empties soon.
+static const uint64_t SMALL_ALLOCATION_MAX_SIZE = 64 * 1024;
+static const uint64_t OWN_MEMORY_MIN_SIZE = 2 * 1024 * 1024;
+static const uint64_t POOL_BLOCK_SIZE = 16 * 1024 * 1024;
 
-VmaPool RenderingDeviceDriverVulkan::_find_or_create_small_allocs_pool(uint32_t p_mem_type_index) {
+VmaPool RenderingDeviceDriverVulkan::_find_or_create_memory_pool(MemoryPool p_pool, uint32_t p_mem_type_index) {
 	static BinaryMutex pools_mutex; // Buffers are created on loading threads too.
 	MutexLock lock(pools_mutex);
 
-	if (small_allocs_pools.has(p_mem_type_index)) {
-		return small_allocs_pools[p_mem_type_index];
+	HashMap<uint32_t, VmaPool> &pools = memory_pools[p_pool];
+	if (pools.has(p_mem_type_index)) {
+		return pools[p_mem_type_index];
 	}
-
-	print_verbose("Creating VMA small objects pool for memory type index " + itos(p_mem_type_index));
 
 	VmaPoolCreateInfo pci = {};
 	pci.memoryTypeIndex = p_mem_type_index;
-	pci.flags = 0;
-	pci.blockSize = 0;
-	pci.minBlockCount = 0;
+	pci.blockSize = p_pool == MEMORY_POOL_AS_BUILD || !memory_by_size ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small and takes any size.
 	pci.maxBlockCount = SIZE_MAX;
-	pci.priority = 0.5f;
-	pci.minAllocationAlignment = 0;
-	pci.pMemoryAllocateNext = nullptr;
+	pci.priority = p_pool == MEMORY_POOL_AS_BUILD || p_pool == MEMORY_POOL_KEEP_RESIDENT ? 1.0f : 0.5f; // Ignored without memory_priority_support.
 	VmaPool pool = VK_NULL_HANDLE;
 	VkResult res = vmaCreatePool(allocator, &pci, &pool);
-	small_allocs_pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
+	pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
 	ERR_FAIL_COND_V_MSG(res, pool, vformat("Couldn't create Vulkan memory allocator pool (VkResult error %d)", res));
-
 	return pool;
+}
+
+bool RenderingDeviceDriverVulkan::_can_have_own_memory() {
+	if (!memory_by_size) {
+		return false;
+	}
+	// NVIDIA's drivers allow 4,096 memory objects. Half is for resources; blocks, imports and other libraries have the rest.
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS];
+	vmaGetHeapBudgets(allocator, budgets);
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		count += budgets[i].statistics.blockCount;
+	}
+	return count < MIN(physical_device_properties.limits.maxMemoryAllocationCount, 4096u) / 2;
+}
+
+// A pool holds one type of memory, and memory of its own must be new: neither falls back on what else there is, as VMA
+// does by itself (system memory when video memory is full, a block when there are too many memory objects). True after a
+// failure that is worth another try without them.
+static bool _allocate_anywhere(VkResult p_err, VmaAllocationCreateInfo &r_info) {
+	if (p_err == VK_SUCCESS || (r_info.pool == VK_NULL_HANDLE && !(r_info.flags & VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT))) {
+		return false;
+	}
+	r_info.pool = VK_NULL_HANDLE;
+	r_info.flags &= ~VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+	return true;
 }
 
 /*****************/
@@ -2568,21 +2652,156 @@ void RenderingDeviceDriverVulkan::texture_set_sharing_queue_families(VectorView<
 	}
 }
 
-VmaPool RenderingDeviceDriverVulkan::_find_or_create_as_build_pool(uint32_t p_mem_type_index) {
-	if (as_build_pools.has(p_mem_type_index)) {
-		return as_build_pools[p_mem_type_index];
+bool RenderingDeviceDriverVulkan::_buffer_can_share(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type) {
+	if (p_size == 0 || p_size > SHARED_BUFFER_RANGE_MAX_SIZE || p_allocation_type != MEMORY_ALLOCATION_TYPE_GPU) {
+		return false;
 	}
-	VmaPoolCreateInfo pci = {};
-	pci.memoryTypeIndex = p_mem_type_index;
-	pci.blockSize = 0; // VMA's default (256 MB on large heaps); empty blocks are released.
-	pci.minBlockCount = 0;
-	pci.maxBlockCount = SIZE_MAX;
-	pci.priority = 0.5f;
-	VmaPool pool = VK_NULL_HANDLE;
-	VkResult res = vmaCreatePool(allocator, &pci, &pool);
-	as_build_pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
-	ERR_FAIL_COND_V_MSG(res, pool, vformat("Couldn't create Vulkan memory allocator pool (VkResult error %d)", res));
-	return pool;
+	if (Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
+		return false; // Every buffer is tracked by its own handle.
+	}
+	// Mapped, viewed by format, or aligned by rules of their own.
+	return (uint64_t(p_usage) & (BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT | BUFFER_USAGE_TEXEL_BIT | BUFFER_USAGE_SHADER_BINDING_TABLE_BIT | BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT | BUFFER_USAGE_MICROMAP_STORAGE_BIT)) == 0;
+}
+
+#ifdef DEBUG_ENABLED
+void RenderingDeviceDriverVulkan::_addressed_buffer_add(uint64_t p_address, uint64_t p_size) {
+	MutexLock lock(addressed_buffers_mutex);
+	AddressedBuffer &addressed = addressed_buffers[p_address];
+	addressed = AddressedBuffer();
+	addressed.address = p_address;
+	addressed.size = p_size;
+	addressed.created_frame = addressed_buffers_frame;
+}
+#endif
+
+RDD::BufferID RenderingDeviceDriverVulkan::_shared_buffer_range_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, uint64_t p_alignment) {
+	if (p_usage.has_flag(BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+		// Acceleration structures live at multiples of 256, and what reads a buffer by address can ask as much of it.
+		p_alignment = MAX(p_alignment, uint64_t(256));
+	}
+
+	MutexLock lock(shared_buffers_mutex);
+	SharedBufferPool *&pool = shared_buffer_pools[uint32_t(p_usage)];
+	if (pool == nullptr) {
+		pool = memnew(SharedBufferPool);
+	}
+
+	VmaVirtualAllocationCreateInfo range_info = {};
+	range_info.size = p_size;
+	range_info.alignment = p_alignment;
+	VmaVirtualAllocation range = VK_NULL_HANDLE;
+	VkDeviceSize offset = 0;
+	SharedBuffer *shared = nullptr;
+	for (SharedBuffer *candidate : pool->buffers) {
+		if (p_size >= candidate->refused_size || candidate->used + p_size > candidate->buffer->size) {
+			continue;
+		}
+		if (vmaVirtualAllocate(candidate->ranges, &range_info, &range, &offset) == VK_SUCCESS) {
+			shared = candidate;
+			break;
+		}
+		candidate->refused_size = p_size;
+	}
+
+	if (shared == nullptr) {
+		// As large as the pool so far: a few hundred KB where little is made, and few buffers where much is.
+		const uint64_t shared_size = CLAMP(pool->size, SHARED_BUFFER_MIN_SIZE, SHARED_BUFFER_MAX_SIZE);
+		const BufferID buffer = _buffer_create(shared_size, p_usage, MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX, false);
+		if (!buffer) {
+			return BufferID(); // The caller tries an allocation of just its size.
+		}
+		VmaVirtualBlockCreateInfo block_info = {};
+		block_info.size = shared_size;
+		VmaVirtualBlock ranges = VK_NULL_HANDLE;
+		VkResult err = vmaCreateVirtualBlock(&block_info, &ranges);
+		if (err == VK_SUCCESS) {
+			err = vmaVirtualAllocate(ranges, &range_info, &range, &offset);
+		}
+		if (err != VK_SUCCESS) {
+			if (ranges != VK_NULL_HANDLE) {
+				vmaDestroyVirtualBlock(ranges);
+			}
+			buffer_free(buffer);
+			ERR_FAIL_V_MSG(BufferID(), vformat("Can't divide a shared buffer (VkResult error %d).", err));
+		}
+		shared = memnew(SharedBuffer);
+#ifdef DEBUG_ENABLED
+		if (((const BufferInfo *)buffer.id)->device_address != 0) {
+			// An address names the range it falls in, not the shared buffer.
+			MutexLock addressed_lock(addressed_buffers_mutex);
+			addressed_buffers.erase(((const BufferInfo *)buffer.id)->device_address);
+		}
+#endif
+		shared->pool = pool;
+		shared->buffer = (BufferInfo *)buffer.id;
+		shared->ranges = ranges;
+		pool->buffers.push_back(shared);
+		pool->size += shared_size;
+		shared_buffers_size += shared_size;
+		shared_buffers_count++;
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+		_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)shared->buffer->vk_buffer, vformat("Shared small buffers (usage 0x%x)", uint32_t(p_usage)));
+#endif
+	}
+	shared->used += p_size;
+	shared_buffers_used += p_size;
+	shared_buffers_range_count++;
+
+	BufferInfo *buf_info = VersatileResource::allocate<BufferInfo>(resources_allocator);
+	buf_info->vk_buffer = shared->buffer->vk_buffer;
+	buf_info->offset = offset;
+	buf_info->allocation.size = p_size;
+	buf_info->size = p_size;
+	if (p_usage.has_flag(BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+		buf_info->device_address = shared->buffer->device_address + offset;
+#ifdef DEBUG_ENABLED
+		_addressed_buffer_add(buf_info->device_address, p_size);
+#endif
+	}
+	buf_info->shared = shared;
+	buf_info->shared_range = range;
+	return BufferID(buf_info);
+}
+
+void RenderingDeviceDriverVulkan::_shared_buffer_range_free(BufferInfo *p_buf_info) {
+	MutexLock lock(shared_buffers_mutex);
+	SharedBuffer *shared = p_buf_info->shared;
+	vmaVirtualFree(shared->ranges, p_buf_info->shared_range);
+	shared->used -= p_buf_info->size;
+	shared->refused_size = UINT64_MAX;
+	shared_buffers_used -= p_buf_info->size;
+	shared_buffers_range_count--;
+	if (shared->used > 0) {
+		return;
+	}
+	// One empty buffer stays per pool, for what comes next.
+	for (SharedBuffer *other : shared->pool->buffers) {
+		if (other != shared && other->used == 0) {
+			shared->pool->buffers.erase(shared);
+			_shared_buffer_destroy(shared);
+			break;
+		}
+	}
+}
+
+void RenderingDeviceDriverVulkan::_shared_buffer_destroy(SharedBuffer *p_shared) {
+	p_shared->pool->size -= p_shared->buffer->size;
+	shared_buffers_size -= p_shared->buffer->size;
+	shared_buffers_count--;
+	vmaDestroyVirtualBlock(p_shared->ranges);
+	buffer_free(BufferID(p_shared->buffer));
+	memdelete(p_shared);
+}
+
+void RenderingDeviceDriverVulkan::_shared_buffer_pools_finalize() {
+	for (const KeyValue<uint32_t, SharedBufferPool *> &E : shared_buffer_pools) {
+		for (SharedBuffer *shared : E.value->buffers) {
+			vmaClearVirtualBlock(shared->ranges); // Of buffers never freed.
+			_shared_buffer_destroy(shared);
+		}
+		memdelete(E.value);
+	}
+	shared_buffer_pools.clear();
 }
 
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
@@ -2606,6 +2825,13 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	// (VUID-vkCmdBuildMicromapsEXT-pInfos-07515), which the memory requirements don't carry.
 	const VkDeviceSize min_address_alignment = p_usage.has_flag(BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT) ? 256 : 0;
 
+	if (!p_as_build_pool && _buffer_can_share(p_size, p_usage, p_allocation_type)) {
+		const BufferID range = _shared_buffer_range_create(p_size, p_usage, alignment);
+		if (range) {
+			return range;
+		}
+	}
+
 	const size_t original_size = p_size;
 	if (p_usage.has_flag(BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
 		p_size = p_size * frame_count;
@@ -2613,7 +2839,7 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	VkBufferCreateInfo create_info = {};
 	create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	create_info.size = p_size;
-	create_info.usage = p_usage & ~BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT;
+	create_info.usage = p_usage & ~(uint64_t(BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT) | uint64_t(BUFFER_USAGE_KEEP_RESIDENT_BIT));
 	if (buffer_sharing_queue_family_indices.size() > 1) {
 		// Used by the async compute queue's family as well (RenderingDevice async compute).
 		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
@@ -2627,6 +2853,7 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	uint32_t vma_flags_to_remove = 0;
 
 	VmaAllocationCreateInfo alloc_create_info = {};
+	alloc_create_info.priority = 0.5f; // Of a dedicated allocation; the shared blocks have VMA's default, the same.
 	switch (p_allocation_type) {
 		case MEMORY_ALLOCATION_TYPE_CPU: {
 			bool is_src = p_usage.has_flag(BUFFER_USAGE_TRANSFER_FROM_BIT);
@@ -2656,14 +2883,22 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 				alloc_create_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
 			}
 			alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-			if (p_size <= SMALL_ALLOCATION_MAX_SIZE) {
+			const bool own_memory = !p_as_build_pool && p_size > OWN_MEMORY_MIN_SIZE && _can_have_own_memory();
+			const bool keep_resident = memory_priority_support && (p_usage.has_flag(BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT) || p_usage.has_flag(BUFFER_USAGE_MICROMAP_STORAGE_BIT) || p_usage.has_flag(BUFFER_USAGE_KEEP_RESIDENT_BIT));
+			alloc_create_info.priority = keep_resident ? 1.0f : 0.5f; // In a pool, its blocks' priority counts instead.
+			if (own_memory) {
+				alloc_create_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+			} else if (p_as_build_pool || keep_resident || p_size <= OWN_MEMORY_MIN_SIZE) {
 				uint32_t mem_type_index = 0;
 				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
-				alloc_create_info.pool = _find_or_create_small_allocs_pool(mem_type_index);
-			} else if (p_as_build_pool) {
-				uint32_t mem_type_index = 0;
-				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
-				alloc_create_info.pool = _find_or_create_as_build_pool(mem_type_index);
+				MemoryPool pool = p_size <= SMALL_ALLOCATION_MAX_SIZE ? MEMORY_POOL_SMALL : MEMORY_POOL_MEDIUM;
+				if (p_as_build_pool) {
+					pool = MEMORY_POOL_AS_BUILD;
+				} else if (keep_resident) {
+					// One too large for the small blocks that couldn't have memory of its own goes where any size fits.
+					pool = memory_by_size && p_size > OWN_MEMORY_MIN_SIZE ? MEMORY_POOL_AS_BUILD : MEMORY_POOL_KEEP_RESIDENT;
+				}
+				alloc_create_info.pool = _find_or_create_memory_pool(pool, mem_type_index);
 			}
 		} break;
 	}
@@ -2675,7 +2910,10 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	if (!Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
 		alloc_create_info.preferredFlags &= ~vma_flags_to_remove;
 		alloc_create_info.usage = vma_usage;
-		VkResult err = min_address_alignment ? vmaCreateBufferWithAlignment(allocator, &create_info, &alloc_create_info, min_address_alignment, &vk_buffer, &allocation, &alloc_info) : vmaCreateBuffer(allocator, &create_info, &alloc_create_info, &vk_buffer, &allocation, &alloc_info);
+		VkResult err = VK_SUCCESS;
+		do {
+			err = min_address_alignment ? vmaCreateBufferWithAlignment(allocator, &create_info, &alloc_create_info, min_address_alignment, &vk_buffer, &allocation, &alloc_info) : vmaCreateBuffer(allocator, &create_info, &alloc_create_info, &vk_buffer, &allocation, &alloc_info);
+		} while (_allocate_anywhere(err, alloc_create_info));
 		ERR_FAIL_COND_V_MSG(err, BufferID(), vformat("Can't create buffer of size: %d (VkResult error %d).", p_size, err));
 	} else {
 		VkResult err = vkCreateBuffer(vk_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER), &vk_buffer);
@@ -2684,9 +2922,13 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 			VkMemoryRequirements requirements = {};
 			vkGetBufferMemoryRequirements(vk_device, vk_buffer, &requirements);
 			requirements.alignment = MAX(requirements.alignment, min_address_alignment);
-			err = vmaAllocateMemory(allocator, &requirements, &alloc_create_info, &allocation, &alloc_info);
+			do {
+				err = vmaAllocateMemory(allocator, &requirements, &alloc_create_info, &allocation, &alloc_info);
+			} while (_allocate_anywhere(err, alloc_create_info));
 		} else {
-			err = vmaAllocateMemoryForBuffer(allocator, vk_buffer, &alloc_create_info, &allocation, &alloc_info);
+			do {
+				err = vmaAllocateMemoryForBuffer(allocator, vk_buffer, &alloc_create_info, &allocation, &alloc_info);
+			} while (_allocate_anywhere(err, alloc_create_info));
 		}
 		ERR_FAIL_COND_V_MSG(err, BufferID(), vformat("Can't allocate memory for buffer of size: %d (VkResult error %d).", p_size, err));
 		err = vmaBindBufferMemory2(allocator, allocation, 0, vk_buffer, nullptr);
@@ -2721,12 +2963,7 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 		address_info.buffer = vk_buffer;
 		buf_info->device_address = vkGetBufferDeviceAddress(vk_device, &address_info);
 #ifdef DEBUG_ENABLED
-		MutexLock lock(addressed_buffers_mutex);
-		AddressedBuffer &addressed = addressed_buffers[buf_info->device_address];
-		addressed = AddressedBuffer();
-		addressed.address = buf_info->device_address;
-		addressed.size = p_size;
-		addressed.created_frame = addressed_buffers_frame;
+		_addressed_buffer_add(buf_info->device_address, p_size);
 #endif
 	}
 
@@ -2737,6 +2974,7 @@ bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, Dat
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
 
 	DEV_ASSERT(!buf_info->vk_view);
+	DEV_ASSERT(buf_info->shared == nullptr); // Texel buffers are never ranges of a shared buffer.
 
 	VkBufferViewCreateInfo view_create_info = {};
 	view_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
@@ -2768,6 +3006,11 @@ void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 		}
 	}
 #endif
+	if (buf_info->shared != nullptr) {
+		_shared_buffer_range_free(buf_info);
+		VersatileResource::free(resources_allocator, buf_info);
+		return;
+	}
 	if (buf_info->vk_view) {
 		vkDestroyBufferView(vk_device, buf_info->vk_view, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER_VIEW));
 	}
@@ -3072,6 +3315,8 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 
 	VmaAllocationCreateInfo alloc_create_info = {};
 	alloc_create_info.flags = (p_format.usage_bits & TEXTURE_USAGE_CPU_READ_BIT) ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT : 0;
+	// Of a dedicated allocation, which drivers ask for with render targets: the frame writes those, so they stay longest.
+	alloc_create_info.priority = (p_format.usage_bits & (TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_STORAGE_BIT)) ? 1.0f : 0.5f;
 
 	if (p_format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT) {
 		uint32_t memory_type_index = 0;
@@ -3095,10 +3340,18 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 		alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	}
 
-	if (image_size <= SMALL_ALLOCATION_MAX_SIZE) {
+	const uint64_t memory_size = uint64_t(image_size) * create_info.arrayLayers * create_info.samples;
+	if (p_format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT) {
+		// Often no memory at all: left to the allocator.
+	} else if (memory_size <= OWN_MEMORY_MIN_SIZE && (create_info.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT))) {
+		// Left to the allocator too: drivers ask for memory of its own for what the GPU draws or writes to, which VMA
+		// passes over in a pool of fixed blocks. These images are few, and don't come and go with the camera.
+	} else if (memory_size <= OWN_MEMORY_MIN_SIZE) {
 		uint32_t mem_type_index = 0;
 		vmaFindMemoryTypeIndexForImageInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
-		alloc_create_info.pool = _find_or_create_small_allocs_pool(mem_type_index);
+		alloc_create_info.pool = _find_or_create_memory_pool(memory_size <= SMALL_ALLOCATION_MAX_SIZE ? MEMORY_POOL_SMALL : MEMORY_POOL_MEDIUM, mem_type_index);
+	} else if (_can_have_own_memory()) {
+		alloc_create_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 	}
 
 	// Create.
@@ -3109,12 +3362,17 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 
 	if (!Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
 		alloc_create_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-		VkResult err = vmaCreateImage(allocator, &create_info, &alloc_create_info, &vk_image, &allocation, &alloc_info);
+		VkResult err = VK_SUCCESS;
+		do {
+			err = vmaCreateImage(allocator, &create_info, &alloc_create_info, &vk_image, &allocation, &alloc_info);
+		} while (_allocate_anywhere(err, alloc_create_info));
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't create Vulkan image in memory for use with extra GPU memory tracking (VkResult error %d).", err));
 	} else {
 		VkResult err = vkCreateImage(vk_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_IMAGE), &vk_image);
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't create Vulkan image (VkResult error %d).", err));
-		err = vmaAllocateMemoryForImage(allocator, vk_image, &alloc_create_info, &allocation, &alloc_info);
+		do {
+			err = vmaAllocateMemoryForImage(allocator, vk_image, &alloc_create_info, &allocation, &alloc_info);
+		} while (_allocate_anywhere(err, alloc_create_info));
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't allocate memory for Vulkan image (VkResult error %d).", err));
 		err = vmaBindImageMemory2(allocator, allocation, 0, vk_image, nullptr);
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't bind memory to Vulkan image (VkResult error %d).", err));
@@ -3671,9 +3929,10 @@ void RenderingDeviceDriverVulkan::command_pipeline_barrier(
 		vk_buffer_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		vk_buffer_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].src_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
 		vk_buffer_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].dst_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-		vk_buffer_barriers[i].buffer = ((const BufferInfo *)p_buffer_barriers[i].buffer.id)->vk_buffer;
-		vk_buffer_barriers[i].offset = p_buffer_barriers[i].offset;
-		vk_buffer_barriers[i].size = p_buffer_barriers[i].size;
+		const BufferInfo *buf_info = (const BufferInfo *)p_buffer_barriers[i].buffer.id;
+		vk_buffer_barriers[i].buffer = buf_info->vk_buffer;
+		vk_buffer_barriers[i].offset = buf_info->offset + p_buffer_barriers[i].offset;
+		vk_buffer_barriers[i].size = _buffer_range_size(buf_info, p_buffer_barriers[i].offset, p_buffer_barriers[i].size);
 	}
 
 	VkImageMemoryBarrier *vk_image_barriers = ALLOCA_ARRAY(VkImageMemoryBarrier, p_texture_barriers.size());
@@ -3728,9 +3987,10 @@ void RenderingDeviceDriverVulkan::command_pipeline_barrier(
 		vk_accel_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		vk_accel_barriers[i].srcAccessMask = src_access;
 		vk_accel_barriers[i].dstAccessMask = dst_access;
-		vk_accel_barriers[i].buffer = ((const BufferInfo *)accel_info->buffer.id)->vk_buffer;
-		vk_accel_barriers[i].offset = p_acceleration_structure_barriers[i].offset;
-		vk_accel_barriers[i].size = p_acceleration_structure_barriers[i].size;
+		const BufferInfo *buf_info = (const BufferInfo *)accel_info->buffer.id;
+		vk_accel_barriers[i].buffer = buf_info->vk_buffer;
+		vk_accel_barriers[i].offset = buf_info->offset + p_acceleration_structure_barriers[i].offset;
+		vk_accel_barriers[i].size = _buffer_range_size(buf_info, p_acceleration_structure_barriers[i].offset, p_acceleration_structure_barriers[i].size);
 	}
 
 #if PRINT_NATIVE_COMMANDS
@@ -5228,7 +5488,8 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	shader_info.name = p_shader_container->shader_name.get_data();
 
 	// Raster visibility is reflected as vertex + fragment for every raster stage (rendering_shader_container.cpp), so
-	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh.
+	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh, and in
+	// uniform sets compute too (SUPPORTS_RASTER_SETS_IN_COMPUTE).
 	VkShaderStageFlags vertex_visibility = VK_SHADER_STAGE_VERTEX_BIT;
 	if (mesh_shader_capabilities.supported) {
 		vertex_visibility |= VK_SHADER_STAGE_MESH_BIT_EXT;
@@ -5255,7 +5516,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			layout_binding.descriptorCount = 1;
 			for (uint32_t k = 0; k < SHADER_STAGE_MAX; k++) {
 				if ((uniform.stages.has_flag(ShaderStage(1U << k)))) {
-					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
+					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? (vertex_visibility | VK_SHADER_STAGE_COMPUTE_BIT) : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
 				}
 			}
 
@@ -5914,6 +6175,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(buf_info->is_dynamic(), UniformSetID(),
@@ -5927,6 +6189,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(!buf_info->is_dynamic(), UniformSetID(),
@@ -5943,6 +6206,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(buf_info->is_dynamic(), UniformSetID(),
@@ -5956,6 +6220,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(!buf_info->is_dynamic(), UniformSetID(),
@@ -6232,14 +6497,24 @@ static void _texture_copy_region_to_vk(const RDD::TextureCopyRegion &p_copy_regi
 void RenderingDeviceDriverVulkan::command_clear_buffer(CommandBufferID p_cmd_buffer, BufferID p_buffer, uint64_t p_offset, uint64_t p_size) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_buffer.id;
-	vkCmdFillBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_size, 0);
+	vkCmdFillBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, _buffer_range_size(buf_info, p_offset, p_size), 0);
 }
 
 void RenderingDeviceDriverVulkan::command_copy_buffer(CommandBufferID p_cmd_buffer, BufferID p_src_buffer, BufferID p_dst_buffer, VectorView<BufferCopyRegion> p_regions) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *src_buf_info = (const BufferInfo *)p_src_buffer.id;
 	const BufferInfo *dst_buf_info = (const BufferInfo *)p_dst_buffer.id;
-	vkCmdCopyBuffer(command_buffer->vk_command_buffer, src_buf_info->vk_buffer, dst_buf_info->vk_buffer, p_regions.size(), (const VkBufferCopy *)p_regions.ptr());
+	const VkBufferCopy *vk_regions = (const VkBufferCopy *)p_regions.ptr();
+	if (src_buf_info->offset != 0 || dst_buf_info->offset != 0) {
+		VkBufferCopy *moved_regions = ALLOCA_ARRAY(VkBufferCopy, p_regions.size());
+		for (uint32_t i = 0; i < p_regions.size(); i++) {
+			moved_regions[i] = vk_regions[i];
+			moved_regions[i].srcOffset += src_buf_info->offset;
+			moved_regions[i].dstOffset += dst_buf_info->offset;
+		}
+		vk_regions = moved_regions;
+	}
+	vkCmdCopyBuffer(command_buffer->vk_command_buffer, src_buf_info->vk_buffer, dst_buf_info->vk_buffer, p_regions.size(), vk_regions);
 }
 
 void RenderingDeviceDriverVulkan::command_copy_texture(CommandBufferID p_cmd_buffer, TextureID p_src_texture, TextureLayout p_src_texture_layout, TextureID p_dst_texture, TextureLayout p_dst_texture_layout, VectorView<TextureCopyRegion> p_regions) {
@@ -6354,6 +6629,9 @@ void RenderingDeviceDriverVulkan::command_copy_buffer_to_texture(CommandBufferID
 		ERR_PRINT("TEXTURE_USAGE_TRANSIENT_BIT p_dst_texture must not be used in command_copy_buffer_to_texture.");
 	}
 #endif
+	for (uint32_t i = 0; i < p_regions.size(); i++) {
+		vk_copy_regions[i].bufferOffset += buf_info->offset;
+	}
 	vkCmdCopyBufferToImage(command_buffer->vk_command_buffer, buf_info->vk_buffer, tex_info->vk_view_create_info.image, RD_TO_VK_LAYOUT[p_dst_texture_layout], p_regions.size(), vk_copy_regions);
 }
 
@@ -6377,6 +6655,9 @@ void RenderingDeviceDriverVulkan::command_copy_texture_to_buffer(CommandBufferID
 		ERR_PRINT("TEXTURE_USAGE_TRANSIENT_BIT p_src_texture must not be used in command_copy_texture_to_buffer.");
 	}
 #endif
+	for (uint32_t i = 0; i < p_regions.size(); i++) {
+		vk_copy_regions[i].bufferOffset += buf_info->offset;
+	}
 	vkCmdCopyImageToBuffer(command_buffer->vk_command_buffer, tex_info->vk_view_create_info.image, RD_TO_VK_LAYOUT[p_src_texture_layout], buf_info->vk_buffer, p_regions.size(), vk_copy_regions);
 }
 
@@ -6891,68 +7172,104 @@ void RenderingDeviceDriverVulkan::command_bind_render_uniform_sets(CommandBuffer
 	vkCmdBindDescriptorSets(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader_info->vk_pipeline_layout, p_first_set_index, p_set_count, &sets[0], curr_dynamic_offset, dynamic_offsets);
 }
 
+// BERLENGA_SKIP_GPU=1: raster draws are left out; 2: compute dispatches, traces and acceleration structure
+// builds too (records and vertices that a dispatch would write hold nothing valid). The scene's processor work stays (its
+// culling, lists and recording), but for these calls, for profiling where a software Vulkan driver would draw a frame
+// a minute. Pictures are empty, and with 2 so is all that is read back.
+static bool _skip_gpu(int p_level) {
+	static const int level = OS::get_singleton()->get_environment("BERLENGA_SKIP_GPU").to_int();
+	return level >= p_level;
+}
+
 void RenderingDeviceDriverVulkan::command_render_draw(CommandBufferID p_cmd_buffer, uint32_t p_vertex_count, uint32_t p_instance_count, uint32_t p_base_vertex, uint32_t p_first_instance) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdDraw(command_buffer->vk_command_buffer, p_vertex_count, p_instance_count, p_base_vertex, p_first_instance);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indexed(CommandBufferID p_cmd_buffer, uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index, int32_t p_vertex_offset, uint32_t p_first_instance) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdDrawIndexed(command_buffer->vk_command_buffer, p_index_count, p_instance_count, p_first_index, p_vertex_offset, p_first_instance);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	if (lavapipe_count_ones) {
 		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
-		vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndexedIndirectCommand))));
+		vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, ones_info->vk_buffer, ones_info->offset, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndexedIndirectCommand))));
 		return;
 	}
-	vkCmdDrawIndexedIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	vkCmdDrawIndexedIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, indirect_buf_info->offset + p_offset, count_buf_info->vk_buffer, count_buf_info->offset + p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	if (lavapipe_count_ones) {
 		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
-		vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndirectCommand))));
+		vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, ones_info->vk_buffer, ones_info->offset, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndirectCommand))));
 		return;
 	}
-	vkCmdDrawIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	vkCmdDrawIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, indirect_buf_info->offset + p_offset, count_buf_info->vk_buffer, count_buf_info->offset + p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	device_functions.CmdDrawMeshTasksEXT(command_buffer->vk_command_buffer, p_x, p_y, p_z);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
-	device_functions.CmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	if (_skip_gpu(1)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	device_functions.CmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, indirect_buf_info->offset + p_offset, count_buf_info->vk_buffer, count_buf_info->offset + p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 const RDD::MeshShaderCapabilities &RenderingDeviceDriverVulkan::get_mesh_shader_capabilities() {
@@ -6965,13 +7282,13 @@ void RenderingDeviceDriverVulkan::command_render_bind_vertex_buffers(CommandBuff
 	uint64_t *vk_offsets = ALLOCA_ARRAY(uint64_t, p_binding_count);
 	for (uint32_t i = 0; i < p_binding_count; i++) {
 		const BufferInfo *buf_info = (const BufferInfo *)p_buffers[i].id;
-		uint64_t offset = p_offsets[i];
+		uint64_t offset = buf_info->offset + p_offsets[i];
 		if (buf_info->is_dynamic()) {
 			uint64_t frame_idx = p_dynamic_offsets & 0x3; // Assuming max 4 frames.
 			p_dynamic_offsets >>= 2;
 			offset += frame_idx * buf_info->size;
 		}
-		vk_buffers[i] = ((const BufferInfo *)p_buffers[i].id)->vk_buffer;
+		vk_buffers[i] = buf_info->vk_buffer;
 		vk_offsets[i] = offset;
 	}
 	vkCmdBindVertexBuffers(command_buffer->vk_command_buffer, 0, p_binding_count, vk_buffers, vk_offsets);
@@ -6980,7 +7297,7 @@ void RenderingDeviceDriverVulkan::command_render_bind_vertex_buffers(CommandBuff
 void RenderingDeviceDriverVulkan::command_render_bind_index_buffer(CommandBufferID p_cmd_buffer, BufferID p_buffer, IndexBufferFormat p_format, uint64_t p_offset) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_buffer.id;
-	vkCmdBindIndexBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_format == INDEX_BUFFER_FORMAT_UINT16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+	vkCmdBindIndexBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_format == INDEX_BUFFER_FORMAT_UINT16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
 }
 
 void RenderingDeviceDriverVulkan::command_render_set_blend_constants(CommandBufferID p_cmd_buffer, const Color &p_constants) {
@@ -7338,6 +7655,12 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		fsr_create_info->fragmentSize = { 4, 4 };
 		fsr_create_info->combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR; // We don't use pipeline/primitive FSR so this really doesn't matter.
 		fsr_create_info->combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR; // Always use the outcome of attachment FSR if enabled.
+		if (p_rasterization_state.full_rate_shading) {
+			// Berlenga: the pipeline's own 1x1 kept over the attachment (KEEP needs no non-trivial combiner support; with
+			// no pipeline shading rate support the fragment size is ignored and the draw shades at 1x1 anyway).
+			fsr_create_info->fragmentSize = { 1, 1 };
+			fsr_create_info->combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+		}
 
 		graphics_pipeline_nextptr = fsr_create_info;
 	}
@@ -7484,6 +7807,17 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 			vk_pipeline_stages[i].module = shader_module;
 			respv_shader_modules.push_back(shader_module);
 		}
+	}
+
+	if (p_rasterization_state.discard_primitives) {
+		// Nothing is rasterized: a pipeline without fragment state may not have a fragment stage (VUID 06894).
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < pipeline_create_info.stageCount; i++) {
+			if (vk_pipeline_stages[i].stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+				vk_pipeline_stages[kept++] = vk_pipeline_stages[i];
+			}
+		}
+		pipeline_create_info.stageCount = kept;
 	}
 
 	const RenderPassInfo *render_pass = (const RenderPassInfo *)(p_render_pass.id);
@@ -7854,7 +8188,7 @@ bool RenderingDeviceDriverVulkan::_acceleration_structure_create(VkAccelerationS
 }
 
 // Creates the buffer and the structure in it, and points the build at them.
-// p_to_compact: the full-size storage of a structure built to be compacted, in the build pool (as_build_pools).
+// p_to_compact: the full-size storage of a structure built to be compacted, in the build pool (MEMORY_POOL_AS_BUILD).
 bool RenderingDeviceDriverVulkan::_acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact) {
 #if VULKAN_RAYTRACING_ENABLED
 	RDD::BufferID buffer = _buffer_create(p_size, RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX, p_to_compact);
@@ -7865,6 +8199,7 @@ bool RenderingDeviceDriverVulkan::_acceleration_structure_create_storage(VkAccel
 	accel_create_info.type = p_type;
 	accel_create_info.size = p_size;
 	accel_create_info.buffer = ((const BufferInfo *)buffer.id)->vk_buffer;
+	accel_create_info.offset = ((const BufferInfo *)buffer.id)->offset;
 	VkAccelerationStructureKHR vk_acceleration_structure = VK_NULL_HANDLE;
 	VkResult err = device_functions.CreateAccelerationStructureKHR(vk_device, &accel_create_info, nullptr, &vk_acceleration_structure);
 	if (err) {
@@ -8030,6 +8365,9 @@ VkStridedDeviceAddressRegionKHR RenderingDeviceDriverVulkan::_sbt_to_vk_strided_
 
 void RenderingDeviceDriverVulkan::command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) {
 #if VULKAN_RAYTRACING_ENABLED
+	if (_skip_gpu(2)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 
@@ -8048,6 +8386,9 @@ void RenderingDeviceDriverVulkan::command_build_blas(CommandBufferID p_cmd_buffe
 
 void RenderingDeviceDriverVulkan::command_update_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) {
 #if VULKAN_RAYTRACING_ENABLED
+	if (_skip_gpu(2)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 
@@ -8079,6 +8420,9 @@ void RenderingDeviceDriverVulkan::command_acceleration_structure_write_compacted
 
 void RenderingDeviceDriverVulkan::command_copy_acceleration_structure_compact(CommandBufferID p_cmd_buffer, AccelerationStructureID p_src, AccelerationStructureID p_dst) {
 #if VULKAN_RAYTRACING_ENABLED
+	if (_skip_gpu(2)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	VkCopyAccelerationStructureInfoKHR copy_info = {};
 	copy_info.sType = VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR;
@@ -8153,7 +8497,7 @@ RDD::MicromapID RenderingDeviceDriverVulkan::micromap_create(BufferID p_storage,
 	VkMicromapCreateInfoEXT create_info = {};
 	create_info.sType = VK_STRUCTURE_TYPE_MICROMAP_CREATE_INFO_EXT;
 	create_info.buffer = ((const BufferInfo *)p_storage.id)->vk_buffer;
-	create_info.offset = 0;
+	create_info.offset = ((const BufferInfo *)p_storage.id)->offset;
 	create_info.size = size_info.micromapSize;
 	create_info.type = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT;
 	const VkResult err = vkCreateMicromapEXT(vk_device, &create_info, nullptr, &micromap_info->vk_micromap);
@@ -8652,6 +8996,9 @@ void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_b
 
 void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) {
 #if VULKAN_RAYTRACING_ENABLED
+	if (_skip_gpu(2)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 
@@ -8700,6 +9047,9 @@ void RenderingDeviceDriverVulkan::command_bind_raytracing_uniform_set(CommandBuf
 
 void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, const ShaderBindingTable &p_callable_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) {
 #if VULKAN_RAYTRACING_ENABLED
+	if (_skip_gpu(2)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	VkStridedDeviceAddressRegionKHR raygen_sbt = _sbt_to_vk_strided_device_address_region(p_raygen_sbt);
 	VkStridedDeviceAddressRegionKHR miss_sbt = _sbt_to_vk_strided_device_address_region(p_miss_sbt);
@@ -9599,14 +9949,20 @@ void RenderingDeviceDriverVulkan::command_bind_compute_uniform_sets(CommandBuffe
 }
 
 void RenderingDeviceDriverVulkan::command_compute_dispatch(CommandBufferID p_cmd_buffer, uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
+	if (_skip_gpu(2)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdDispatch(command_buffer->vk_command_buffer, p_x_groups, p_y_groups, p_z_groups);
 }
 
 void RenderingDeviceDriverVulkan::command_compute_dispatch_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset) {
+	if (_skip_gpu(2)) {
+		return;
+	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
-	vkCmdDispatchIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset);
+	vkCmdDispatchIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset);
 }
 
 // ----- PIPELINE -----
@@ -10329,7 +10685,6 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_BUFFER: {
 			const BufferInfo *buf_info = (const BufferInfo *)p_driver_id.id;
-			_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
 #ifdef DEBUG_ENABLED
 			if (buf_info->device_address != 0) {
 				MutexLock lock(addressed_buffers_mutex);
@@ -10339,6 +10694,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 				}
 			}
 #endif
+			if (buf_info->shared == nullptr) {
+				_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
+			}
 			if (buf_info->vk_view) {
 				_set_object_name(VK_OBJECT_TYPE_BUFFER_VIEW, (uint64_t)buf_info->vk_view, p_name + " View");
 			}
@@ -10491,6 +10849,14 @@ void RenderingDeviceDriverVulkan::get_allocator_free_ranges(uint32_t &r_range_co
 		r_range_count += stats.memoryHeap[i].unusedRangeCount;
 		r_largest_range = MAX(r_largest_range, uint64_t(stats.memoryHeap[i].unusedRangeSizeMax));
 	}
+}
+
+void RenderingDeviceDriverVulkan::get_shared_buffer_info(uint64_t &r_used_bytes, uint32_t &r_range_count, uint64_t &r_shared_bytes, uint32_t &r_shared_count) {
+	MutexLock lock(shared_buffers_mutex);
+	r_used_bytes = shared_buffers_used;
+	r_range_count = shared_buffers_range_count;
+	r_shared_bytes = shared_buffers_size;
+	r_shared_count = shared_buffers_count;
 }
 
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
@@ -10667,6 +11033,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return draw_indirect_count_support;
 		case SUPPORTS_BUFFER_INT64_ATOMICS:
 			return buffer_int64_atomics_support;
+		case SUPPORTS_RASTER_SETS_IN_COMPUTE:
+			return true;
 		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
 			return physical_device_features.drawIndirectFirstInstance;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
@@ -10704,6 +11072,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return physical_device_features.fragmentStoresAndAtomics;
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
 			return raytracing_capabilities.raytracing_pipeline_support && (raytracing_capabilities.invocation_reorder_support || raytracing_capabilities.invocation_reorder_nv_support);
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV:
@@ -10787,15 +11157,12 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 		buffer_free(lavapipe_count_ones);
 	}
 
-	while (as_build_pools.size()) {
-		HashMap<uint32_t, VmaPool>::Iterator E = as_build_pools.begin();
-		vmaDestroyPool(allocator, E->value);
-		as_build_pools.remove(E);
-	}
-	while (small_allocs_pools.size()) {
-		HashMap<uint32_t, VmaPool>::Iterator E = small_allocs_pools.begin();
-		vmaDestroyPool(allocator, E->value);
-		small_allocs_pools.remove(E);
+	_shared_buffer_pools_finalize();
+	for (HashMap<uint32_t, VmaPool> &pools : memory_pools) {
+		for (const KeyValue<uint32_t, VmaPool> &E : pools) {
+			vmaDestroyPool(allocator, E.value);
+		}
+		pools.clear();
 	}
 	vmaDestroyAllocator(allocator);
 

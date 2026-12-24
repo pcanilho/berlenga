@@ -2364,6 +2364,7 @@ void RenderingServer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("material_create"), &RenderingServer::material_create);
 	ClassDB::bind_method(D_METHOD("material_set_shader", "shader_material", "shader"), &RenderingServer::material_set_shader);
+	ClassDB::bind_method(D_METHOD("shader_prepare_replacement", "shader", "replaced_shader", "callback"), &RenderingServer::shader_prepare_replacement);
 	ClassDB::bind_method(D_METHOD("material_set_param", "material", "parameter", "value"), &RenderingServer::material_set_param);
 	ClassDB::bind_method(D_METHOD("material_get_param", "material", "parameter"), &RenderingServer::material_get_param);
 	ClassDB::bind_method(D_METHOD("material_set_render_priority", "material", "priority"), &RenderingServer::material_set_render_priority);
@@ -2402,6 +2403,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage", "mesh", "enable"), &RenderingServer::mesh_set_cluster_foliage);
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage_cards", "mesh", "reach", "min_rank"), &RenderingServer::mesh_set_cluster_foliage_cards);
 	ClassDB::bind_method(D_METHOD("mesh_set_motion_bounds", "mesh", "near_aabb", "near_distance", "displacement", "lift"), &RenderingServer::mesh_set_motion_bounds, DEFVAL(Vector2()));
+	ClassDB::bind_method(D_METHOD("mesh_set_part_lean", "mesh", "max_angle", "card_length"), &RenderingServer::mesh_set_part_lean);
 	ClassDB::bind_method(D_METHOD("mesh_surface_set_lod_drop_distances", "mesh", "surface", "levels"), &RenderingServer::mesh_surface_set_lod_drop_distances);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);
@@ -2776,6 +2778,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("particles_get_emitting", "particles"), &RenderingServer::particles_get_emitting);
 	ClassDB::bind_method(D_METHOD("particles_set_amount", "particles", "amount"), &RenderingServer::particles_set_amount);
 	ClassDB::bind_method(D_METHOD("particles_set_amount_ratio", "particles", "ratio"), &RenderingServer::particles_set_amount_ratio);
+	ClassDB::bind_method(D_METHOD("particles_set_active_amount", "particles", "amount"), &RenderingServer::particles_set_active_amount);
 	ClassDB::bind_method(D_METHOD("particles_set_lifetime", "particles", "lifetime"), &RenderingServer::particles_set_lifetime);
 	ClassDB::bind_method(D_METHOD("particles_set_one_shot", "particles", "one_shot"), &RenderingServer::particles_set_one_shot);
 	ClassDB::bind_method(D_METHOD("particles_set_pre_process_time", "particles", "time"), &RenderingServer::particles_set_pre_process_time);
@@ -3103,6 +3106,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_DISABLED);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_TEXTURE);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_XR);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_ADAPTIVE);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_UPDATE_DISABLED);
@@ -3972,6 +3976,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/smaa_edge_detection_threshold", PROPERTY_HINT_RANGE, "0.01,0.2,0.01"), 0.05);
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
+	// Berlenga: adaptive VRS's just-noticeable difference (docs/ideas/adaptive-vrs.md), read every frame.
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_sensitivity", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.025);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_environment_luminance", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.05);
 	GLOBAL_DEF("rendering/transparency/refraction_second_layer", true);
 
 	{
@@ -4050,6 +4057,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/software_raster_max_edge_px", PROPERTY_HINT_RANGE, "0.25,16,0.05"), 2.0);
 	GLOBAL_DEF_RST("rendering/gpu_driven/software_raster_vertex_reuse", false);
 	GLOBAL_DEF("rendering/gpu_driven/software_raster_edge_bound", false);
+	GLOBAL_DEF_RST("rendering/gpu_driven/shadow_compute_raster", true);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_foliage_coverage_error", PROPERTY_HINT_RANGE, "0,256,0.5,suffix:px²"), 16.0);
@@ -4064,8 +4072,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/multimesh_culling_min_triangles", PROPERTY_HINT_RANGE, "0,1000000,1,or_greater"), 4096);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling_mobile", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_motion_vectors", true);
+	GLOBAL_DEF("rendering/gpu_driven/color_pass_motion_vectors", true);
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/occlusion_footprint_texels", PROPERTY_HINT_RANGE, "2,16,1"), 8);
+	GLOBAL_DEF("rendering/gpu_driven/part_culling", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
 	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
@@ -4074,18 +4084,21 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_termination_hint", true);
+	GLOBAL_DEF("rendering/pathtracing/ser_thin_shadow_hint", true);
+	GLOBAL_DEF("rendering/pathtracing/thin_shadow_share_by_throughput", true);
 	GLOBAL_DEF("rendering/pathtracing/specular_filtering", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/cheap_camera_hits", true);
 	GLOBAL_DEF("rendering/pathtracing/diffuse_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/bounce_ray_rate", PROPERTY_HINT_RANGE, "0.125,1,0.015625"), 1.0);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/emissive_light_pool", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/curved_mirror_motion", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/shadow_transmittance_roulette", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/thin_shadow_ray_share", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/thin_shadow_ray_share", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.1);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_guiding", false);
@@ -4138,6 +4151,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/gpu_tlas_records", true);
 	GLOBAL_DEF("rendering/pathtracing/grass_patches", true);
 	GLOBAL_DEF("rendering/pathtracing/merge_plant_parts", true);
+	GLOBAL_DEF("rendering/pathtracing/sway_resting_parts", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/rr_albedo_guide_flatten", PROPERTY_HINT_RANGE, "0,1,0.05"), 0.0);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
@@ -4225,6 +4239,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);
 	// Soft budget of the merged MultiMesh capture pool: idle entries go, least recently traced first (multimesh-capture-residency.md).
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_capture_resident_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 1024);
+	// Memory new ray tracing geometry may take a frame, nearest first (pt-build-memory-budget.md).
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/blas_build_memory_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_merged_blas_max_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 256);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/max_samples_per_dispatch", PROPERTY_HINT_RANGE, "65536,268435456,1"), 4194304);
 	// The camera's sky drawn after the trace, which no longer waits for the sky's passes (pt-sky-after-trace.md).
@@ -4267,6 +4283,12 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/streaming/level_blas_pool_mb", PROPERTY_HINT_RANGE, "0,4096,1"), 0);
 	// Streamed static surfaces drop their GPU mesh buffers while everything draws and traces them from pages (step 5c).
 	GLOBAL_DEF_RST("rendering/streaming/release_mesh_buffers", false);
+	// Mobile: heavy meshes' near detail levels wait in files (docs/ideas/mobile-mesh-streaming.md). Budget 0 = auto (a
+	// sixteenth of the device's memory, 128 MB to 1 GB).
+	GLOBAL_DEF_RST("rendering/streaming/mesh_levels", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/mesh_level_budget_mb", PROPERTY_HINT_RANGE, "0,4096,1,suffix:MB"), 0);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::STRING, "rendering/streaming/mesh_level_cache", PROPERTY_HINT_DIR), "");
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/streaming/mesh_level_cache_limit_mb", PROPERTY_HINT_RANGE, "64,16384,1,suffix:MB"), 2048);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);

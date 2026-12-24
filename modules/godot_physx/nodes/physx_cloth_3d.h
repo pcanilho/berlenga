@@ -161,7 +161,8 @@ private:
 	RenderingServerTypes::SurfaceData drawn; // what the mesh holds
 
 	RID collision_sphere; // PhysicsServer sphere shape reused for the collision pass
-	RID collision_box; // round the whole cloth: is anything near it?
+	RID collision_box; // round the cloth, or a run of its vertices: is anything near it?
+	int near_rest = 0; // steps left in which the runs are not asked, only the whole cloth
 
 	void _rebuild();
 	void _destroy();
@@ -171,7 +172,7 @@ private:
 	void _step(double p_delta);
 	void _collide();
 	LocalVector<Vector3> pre_step_positions; // world, before the solver step, for swept collision
-	void _update_mesh(); // CPU: from the solver
+	void _update_mesh(bool p_draw = true); // CPU: from the solver
 	void _draw_mesh(const Array &p_arrays);
 	void _clear_mesh();
 	bool _fill_uvs(int p_count);

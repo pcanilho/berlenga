@@ -322,6 +322,9 @@ public:
 		// semaphores. async_order lists the groups used this frame in the order they go to the async queue.
 		RDD::CommandPoolID async_pool;
 		RDD::CommandBufferID async_buffers[ASYNC_GROUP_MAX];
+		// The later pieces of the acceleration structure batch's group, each its own submission after async_buffers'.
+		LocalVector<RDD::CommandBufferID> async_batch_buffers;
+		uint32_t async_batch_buffers_used = 0;
 		RDD::SemaphoreID async_fork_semaphores[ASYNC_GROUP_MAX];
 		RDD::SemaphoreID async_join_semaphores[ASYNC_GROUP_MAX];
 		uint8_t async_order[ASYNC_GROUP_MAX] = {};
@@ -455,6 +458,8 @@ private:
 	struct RecordedAccelerationStructureBuildBatchCommand : RecordedCommand {
 		uint32_t build_count = 0;
 		bool async_compute = false; // May run on the async compute queue (see set_async_compute).
+		bool new_submission = false; // The next piece of the batch before it: it begins a queue submission of its own.
+		bool divided = false; // A piece of a divided batch, the first one included.
 
 		_FORCE_INLINE_ RecordedAccelerationStructureBuild *builds() {
 			return reinterpret_cast<RecordedAccelerationStructureBuild *>(&this[1]);
@@ -992,6 +997,7 @@ private:
 	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
 	bool engine_order = true; // Order each level's commands for the fewest engine class changes (set_engine_order).
 	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
+	bool async_builds_beside_draws = false; // Structure builds with no draw beside them stay on the main queue (set_async_builds_beside_draws).
 	bool async_quiet = false; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
 	// Frame overlap (async-frame-overlap.md): async groups with no main queue producer start at the previous frame's
 	// tail (mark_frame_tail: before the upscale and Ray Reconstruction), beside that tail, when they touch nothing it
@@ -999,6 +1005,8 @@ private:
 	// group's commands.
 	bool frame_overlap = false;
 	int32_t frame_tail_command_index = -1;
+	uint32_t batch_pieces = 0; // Commands of this frame with RecordedAccelerationStructureBuildBatchCommand::new_submission.
+	uint32_t divided_batches = 0; // Recorded in this frame.
 	uint32_t tracker_set_current = 0;
 	HashSet<ResourceTracker *> tail_trackers[2];
 	HashSet<ResourceTracker *> group_trackers[2][ASYNC_GROUP_MAX];
@@ -1088,6 +1096,7 @@ private:
 	uint64_t stats_async_scope_missed = 0; // Frames with an async scope whose group stayed on the main queue.
 	uint64_t stats_async_scope_levels = 0; // Main queue levels between the scope group's fork and join, summed.
 	uint64_t stats_levels = 0; // Main queue levels of the frames with the scope group, summed.
+	uint64_t stats_builds_kept = 0; // Frames whose structure builds stayed on the main queue (async_builds_beside_draws).
 	uint64_t stats_quiet_levels = 0; // Main queue levels a fork was moved past (async_quiet), summed.
 	uint64_t stats_fill_moved = 0; // Main queue commands moved beside an async group (async_fill), summed.
 	uint64_t stats_lighting_frames = 0; // Frames whose fog or screen-space group ran on the async queue.
@@ -1204,6 +1213,8 @@ public:
 	// dispatch work as few times as it can (each change is a wait for idle on NVIDIA before Blackwell).
 	void set_engine_order(bool p_enabled) { engine_order = p_enabled; }
 	void set_async_quiet(bool p_enabled) { async_quiet = p_enabled; }
+	// Structure builds go to the async queue only in a frame whose main queue has draws to run beside them (frame-graph.md).
+	void set_async_builds_beside_draws(bool p_enabled) { async_builds_beside_draws = p_enabled; }
 	void set_frame_overlap(bool p_enabled) { frame_overlap = p_enabled; }
 	bool is_frame_overlap_enabled() const { return frame_overlap; }
 	// Where the frame's tail begins (the first call of a frame counts).
@@ -1239,7 +1250,9 @@ public:
 	void add_blas_build(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_blas_update(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_tlas_build(RDD::AccelerationStructureID p_tlas, RDD::BufferID p_scratch_buffer, RDD::BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
-	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute = false);
+	// p_piece_starts: where to divide the builds, in order. Each piece goes to its queue as a submission of its own, so that
+	// an operating system that limits how long one may run (2 s on Windows) counts each by itself.
+	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute = false, VectorView<uint32_t> p_piece_starts = VectorView<uint32_t>());
 	void add_full_barrier();
 	// The inputs are read and the micromap's storage written; the driver adds the barriers the micromap stage needs.
 	void add_micromap_build(const RDD::MicromapBuild &p_build, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);

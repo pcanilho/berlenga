@@ -157,7 +157,7 @@ bool SceneShaderRaytracing::_shadow_callables_enabled() {
 	return enabled;
 }
 
-// rendering/pathtracing/ignore_raster_only_discards (restart, on): see _discards_only_raster_passes().
+// rendering/pathtracing/ignore_raster_only_discards (restart, on): see discards_only_raster_passes().
 bool SceneShaderRaytracing::raster_only_discards_ignored() {
 	static const bool on = bool(GLOBAL_GET("rendering/pathtracing/ignore_raster_only_discards"));
 	return on;
@@ -171,7 +171,7 @@ bool SceneShaderRaytracing::raster_only_discards_ignored() {
 // ground, the most-hit surface, ran a 133k-instruction any-hit on every ray and its shadow callable on every
 // shadow ray (tools/rt_shader_stats, RDNA3). Conservative: any other discard, an || in a guard, or a guard that
 // cannot be read keeps the any-hit.
-bool SceneShaderRaytracing::_discards_only_raster_passes(const String &p_code) {
+bool SceneShaderRaytracing::discards_only_raster_passes(const String &p_code) {
 	// Comments blanked, same length.
 	String code = p_code;
 	{
@@ -565,6 +565,11 @@ SceneShaderRaytracing::SceneShaderRaytracing() {
 }
 
 SceneShaderRaytracing::~SceneShaderRaytracing() {
+	for (KeyValue<SourceHash128, PreparedEntry *> &E : prepared_entries) {
+		_wait_for_prepared_entry(E.value);
+		memdelete(E.value);
+	}
+	prepared_entries.clear();
 	if (slot_order_dirty) {
 		_save_slot_order();
 	}
@@ -739,19 +744,24 @@ void SceneShaderRaytracing::_finalize_uniforms_with_textures(
 
 // Slot table: append-only by 128-bit source hash (stable across reloads).
 
+static SceneShaderRaytracing::SourceHash128 _material_source_hash(RID p_material) {
+	const RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	SceneShaderRaytracing::SourceHash128 hash;
+	hash.a = material_storage->material_get_shader_code_rt_hash(p_material);
+	hash.b = material_storage->material_get_shader_code_rt_hash_b(p_material);
+	return hash;
+}
+
 uint32_t SceneShaderRaytracing::register_custom_shader(uint32_t /*p_shader_id*/, RID p_material) {
-	return _register_slot(/*p_shader_id*/ 0, p_material, /*p_is_procedural=*/false);
+	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/false);
 }
 
 uint32_t SceneShaderRaytracing::register_procedural_shader(uint32_t /*p_shader_id*/, RID p_material) {
-	return _register_slot(/*p_shader_id*/ 0, p_material, /*p_is_procedural=*/true);
+	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/true);
 }
 
-uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_material, bool p_is_procedural) {
-	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-	SourceHash128 hash;
-	hash.a = material_storage->material_get_shader_code_rt_hash(p_material);
-	hash.b = material_storage->material_get_shader_code_rt_hash_b(p_material);
+uint32_t SceneShaderRaytracing::_register_slot(const SourceHash128 &p_hash, const String &p_code, bool p_is_procedural) {
+	const SourceHash128 &hash = p_hash;
 	if (hash.is_zero()) {
 		return 0;
 	}
@@ -769,11 +779,20 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	// New slot: preprocess here; heavy compile is on worker.
 	CustomShaderEntry entry;
 	entry.is_procedural = p_is_procedural;
-	const String code = material_storage->material_get_shader_code_rt(p_material);
-	const bool preprocessed = _preprocess_shader(code, p_is_procedural, entry);
+	bool preprocessed = false;
+	HashMap<SourceHash128, PreparedEntry *, SourceHash128Hasher>::Iterator prepared = p_is_procedural ? prepared_entries.end() : prepared_entries.find(hash);
+	if (prepared != prepared_entries.end()) {
+		_wait_for_prepared_entry(prepared->value);
+		preprocessed = prepared->value->valid;
+		entry = prepared->value->entry;
+		memdelete(prepared->value);
+		prepared_entries.remove(prepared);
+	} else {
+		preprocessed = _preprocess_shader(p_code, p_is_procedural, entry);
+	}
 	if (recording_list && preprocessed && !(p_is_procedural ? entry.intersection_code.is_empty() : (entry.fragment_code.is_empty() && entry.vertex_code.is_empty()))) {
 		ListedMaterial &listed = listed_materials[hash];
-		listed.code = code;
+		listed.code = p_code;
 		listed.procedural = p_is_procedural;
 	}
 	if (preprocessed && reserved_index != UINT32_MAX && hit_group_slots[reserved_index].preloaded) {
@@ -1373,7 +1392,7 @@ static const struct {
 	{ "hybrid_gi", SceneShaderRaytracing::RT_FLAG_HYBRID_GI },
 	{ "path_core", SceneShaderRaytracing::RT_FLAG_PATH_CORE },
 	{ "no_snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
-	{ "no_glaze", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GLAZE },
+	{ "no_local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "no_ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
 	{ "no_mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
 	{ "no_canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
@@ -1605,6 +1624,51 @@ void SceneShaderRaytracing::poll_precompiles() {
 	}
 }
 
+void SceneShaderRaytracing::_prepare_entry(PreparedEntry *p_prepared) {
+	p_prepared->valid = _preprocess_shader(p_prepared->code, /*p_is_procedural=*/false, p_prepared->entry);
+	p_prepared->done.set();
+}
+
+void SceneShaderRaytracing::_wait_for_prepared_entry(PreparedEntry *p_prepared) {
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(p_prepared->task);
+}
+
+bool SceneShaderRaytracing::prepare_hit_group(RID p_shader) {
+	HashMap<uint32_t, PipelineBundle>::ConstIterator bundle = pipeline_bundles.find(traced_rt_flags);
+	if (bundle == pipeline_bundles.end() || bundle->value.last_used_frame + 2 < RSG::rasterizer->get_frame_number()) {
+		return true;
+	}
+	SourceHash128 hash;
+	const String code = RendererRD::MaterialStorage::get_singleton()->shader_get_code_rt(p_shader, hash.a, hash.b);
+	if (hash.is_zero()) {
+		return true;
+	}
+	HashMap<SourceHash128, uint32_t, SourceHash128Hasher>::ConstIterator it = source_hash_to_slot.find(hash);
+	if (it == source_hash_to_slot.end() || hit_group_slots[it->value].reserved) {
+		PreparedEntry **prepared = prepared_entries.getptr(hash);
+		if (!prepared) {
+			PreparedEntry *p = memnew(PreparedEntry);
+			p->code = code;
+			prepared_entries.insert(hash, p);
+			p->task = WorkerThreadPool::get_singleton()->add_template_task(this, &SceneShaderRaytracing::_prepare_entry, p, false, "RTHitGroupPrepare");
+			return false;
+		}
+		if (!(*prepared)->done.is_set()) {
+			return false;
+		}
+		if (_register_slot(hash, code, /*p_is_procedural=*/false) == 0) {
+			return true; // It draws with the standard hit group.
+		}
+		it = source_hash_to_slot.find(hash);
+		ERR_FAIL_COND_V(it == source_hash_to_slot.end(), true);
+	}
+	const uint32_t slot = it->value;
+	if (hit_group_slots[slot].state == HGState::Failed || (slot < bundle->value.per_hg_states.size() && bundle->value.per_hg_states[slot] == HGState::Failed)) {
+		return true;
+	}
+	return is_hg_ready_in_bundle(slot, traced_rt_flags);
+}
+
 bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_procedural, CustomShaderEntry &r_entry) {
 	if (p_code.is_empty()) {
 		return false;
@@ -1680,7 +1744,11 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	actions.uniforms = &uniform_sink;
 
 	ShaderCompiler::GeneratedCode gen_code;
-	Error err = compiler.compile(RSE::SHADER_SPATIAL, p_code, &actions, String(), gen_code);
+	Error err;
+	{
+		MutexLock lock(compiler_mutex);
+		err = compiler.compile(RSE::SHADER_SPATIAL, p_code, &actions, String(), gen_code);
+	}
 	if (err != OK) {
 		WARN_PRINT(vformat("RT: Failed to preprocess %s shader; falling back to default material.",
 				p_is_procedural ? String("procedural") : String("custom")));
@@ -1690,7 +1758,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.is_procedural = p_is_procedural;
 	// The camera cut-out's discard is raygen's to do (camera rays start past the cut, rt_cutout_tmin()): a shader whose
 	// only discards are that cut-out stays opaque, with no any-hit, as its shadow maps keep the shared material.
-	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code) && !(raster_only_discards_ignored() && _discards_only_raster_passes(p_code)));
+	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code) && !(raster_only_discards_ignored() && discards_only_raster_passes(p_code)));
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.albedo_opacity = opacity_albedo && detected_alpha_clip && !r_entry.bounds_medium && !p_is_procedural && !hair_strands &&
@@ -1711,7 +1779,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	for (const String &define : gen_code.defines) {
 		for (const char *rt_define : rt_render_mode_defines) {
 			if (define.strip_edges() == rt_define) {
@@ -1752,7 +1820,7 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 	if (p_slot_index == 0) {
 		return true;
 	}
-	if (p_slot_index >= hit_group_slots.size()) {
+	if (p_slot_index >= hit_group_slots.size() || p_slot_index >= RT_SBT_SLOTS) {
 		return false;
 	}
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
@@ -2005,7 +2073,7 @@ static const struct {
 	uint32_t flag;
 } RT_SCENE_FEATURE_NAMES[] = {
 	{ "snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
-	{ "glaze", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GLAZE },
+	{ "local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
 	{ "mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
@@ -2213,11 +2281,8 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	}
 	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
 	uint32_t flags = 0;
-	if (!used.snow) {
+	if (!used.snow && !used.glaze) { // Both are winter's: they share a bit.
 		flags |= RT_FLAG_SCENE_NO_SNOW;
-	}
-	if (!used.glaze) {
-		flags |= RT_FLAG_SCENE_NO_GLAZE;
 	}
 	if (!used.ground_deform_patch && !used.ground_deform_terrain) {
 		flags |= RT_FLAG_SCENE_NO_GROUND;
@@ -3182,12 +3247,92 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	return new_pipeline;
 }
 
+// The hit groups of the records of p_count slots from the p_first-th on, in the table's order (RT_SBT_DEFAULT_RUN). A slot
+// the pipeline does not have yet maps to its sentinel, hit group live_hg_count.
+void SceneShaderRaytracing::_fill_sbt_records(const PipelineBundle &p_bundle, uint32_t p_first, uint32_t p_count, LocalVector<uint32_t> &r_hit_groups) const {
+	r_hit_groups.resize(p_count * RT_SBT_RAY_TYPES);
+	for (uint32_t i = 0; i < p_count; i++) {
+		uint32_t slot = rt_sbt_slot((p_first + i) * RT_SBT_RAY_TYPES);
+		if (slot >= RT_SBT_SLOTS) {
+			const uint32_t run_slot = slot - RT_SBT_SLOTS;
+			slot = run_slot < sbt_run_slots.size() ? sbt_run_slots[run_slot] : UINT32_MAX;
+		}
+		for (uint32_t t = 0; t < RT_SBT_RAY_TYPES; t++) {
+			r_hit_groups[i * RT_SBT_RAY_TYPES + t] = slot < p_bundle.live_hg_count ? p_bundle.slot_hit_groups[slot * RT_SBT_RAY_TYPES + t] : p_bundle.live_hg_count;
+		}
+	}
+}
+
+uint32_t SceneShaderRaytracing::get_sbt_run(Span<uint32_t> p_slots) {
+	ERR_FAIL_COND_V(p_slots.is_empty(), UINT32_MAX);
+	uint32_t count = p_slots.size();
+	if (count == 1) {
+		return p_slots[0];
+	}
+	bool same = true;
+	for (uint32_t slot : p_slots) {
+		same = same && slot == p_slots[0];
+	}
+	if (same) {
+		if (p_slots[0] == 0 && count <= RT_SBT_DEFAULT_RUN) {
+			return 0;
+		}
+		count = Math::next_power_of_2(count); // One run serves shorter lists of the slot too.
+	}
+	const auto slot_at = [&](uint32_t p_index) { return same ? p_slots[0] : p_slots[p_index]; };
+	uint32_t hash = hash_murmur3_one_32(count);
+	uint32_t check = hash_djb2_one_32(count);
+	for (uint32_t i = 0; i < count; i++) {
+		hash = hash_murmur3_one_32(slot_at(i), hash);
+		check = hash_djb2_one_32(slot_at(i), check);
+	}
+	const uint64_t key = (uint64_t(hash) << 32) | check;
+	if (const SBTRun *found = sbt_runs.getptr(key)) {
+		bool equal = found->count == count;
+		for (uint32_t i = 0; equal && i < count; i++) {
+			equal = sbt_run_slots[found->begin + i] == slot_at(i);
+		}
+		return equal ? RT_SBT_SLOTS + found->begin : UINT32_MAX;
+	}
+	if (sbt_run_slots.size() + count > RT_SBT_RUN_SLOTS) {
+		WARN_PRINT_ONCE(vformat("Path tracing: the hit table has no room for more mixes of materials in one object (%d lists). New ones are traced as an object a part, which is slower.", sbt_runs.size()));
+		return UINT32_MAX;
+	}
+	SBTRun run;
+	run.begin = sbt_run_slots.size();
+	run.count = count;
+	for (uint32_t i = 0; i < count; i++) {
+		sbt_run_slots.push_back(slot_at(i));
+	}
+	sbt_runs.insert(key, run);
+	const uint32_t record = rt_sbt_record(RT_SBT_SLOTS + run.begin);
+	LocalVector<uint32_t> hit_groups_of_run;
+	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		if (kv.value.hit_sbt.is_valid()) {
+			_fill_sbt_records(kv.value, record / RT_SBT_RAY_TYPES, count, hit_groups_of_run);
+			RD::get_singleton()->hit_sbt_range_update(kv.value.hit_sbt, kv.value.hit_sbt_range, record, hit_groups_of_run);
+		}
+	}
+	return RT_SBT_SLOTS + run.begin;
+}
+
+uint32_t SceneShaderRaytracing::get_sbt_run(uint32_t p_slot, uint32_t p_count) {
+	if (p_count == 1 || (p_slot == 0 && p_count <= RT_SBT_DEFAULT_RUN)) {
+		return p_slot;
+	}
+	LocalVector<uint32_t> slots;
+	slots.resize(p_count);
+	for (uint32_t &slot : slots) {
+		slot = p_slot;
+	}
+	return get_sbt_run(slots);
+}
+
 // Render thread: the hit SBT for a pipeline from _create_initial_pipeline().
 bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, PipelineBundle &r_bundle, RID p_pipeline) {
 	RID new_pipeline = p_pipeline;
 
-	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = HIT_SBT_CAPACITY * RT_SBT_RAY_TYPES;
+	const uint32_t sbt_size = RT_SBT_RECORDS;
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -3203,17 +3348,19 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 		return false;
 	}
 
-	// Instance slot i maps to HG min(i,1) until full rebuild (custom TLAS-skipped meanwhile), for both ray types.
-	LocalVector<uint32_t> indices;
-	indices.resize(sbt_size);
-	for (uint32_t i = 0; i < sbt_size; i++) {
-		indices[i] = (i / RT_SBT_RAY_TYPES == 0) ? 0 : 1;
+	// Slot i maps to HG min(i,1) until full rebuild (custom TLAS-skipped meanwhile), for every ray type.
+	r_bundle.slot_hit_groups.resize(RT_SBT_RAY_TYPES);
+	for (uint32_t &hit_group : r_bundle.slot_hit_groups) {
+		hit_group = 0;
 	}
+	r_bundle.live_hg_count = 1;
+	LocalVector<uint32_t> indices;
+	_fill_sbt_records(r_bundle, 0, sbt_size / RT_SBT_RAY_TYPES, indices);
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	r_bundle.pipeline = new_pipeline;
 	r_bundle.hit_sbt = new_sbt;
-	r_bundle.live_hg_count = 1;
+	r_bundle.hit_sbt_range = sbt_range;
 	r_bundle.live_ready_mask.clear();
 	r_bundle.live_ready_mask.push_back(true);
 	ready_version++;
@@ -3971,8 +4118,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		}
 	}
 
-	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = MAX(n, HIT_SBT_CAPACITY) * RT_SBT_RAY_TYPES;
+	const uint32_t sbt_size = RT_SBT_RECORDS;
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(p_task->new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -3992,19 +4138,13 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		return;
 	}
 
-	// Record RT_SBT_RAY_TYPES * slot + ray type; slots >= n map to sentinel HG n. A slot without a bounce hit group
-	// (the setting off, or not built) answers bounces with its camera one, which is still exact; the same without a cheap one.
-	LocalVector<uint32_t> indices;
-	indices.resize(sbt_size);
-	for (uint32_t i = 0; i < sbt_size; i++) {
+	// A slot without a bounce hit group (the setting off, or not built) answers bounces with its camera one, which is still
+	// exact; the same without a cheap one.
+	bundle.slot_hit_groups.resize(n * RT_SBT_RAY_TYPES);
+	for (uint32_t i = 0; i < bundle.slot_hit_groups.size(); i++) {
 		const uint32_t slot = i / RT_SBT_RAY_TYPES;
-		if (slot >= n) {
-			indices[i] = n;
-			continue;
-		}
-		const uint32_t ray_type = i % RT_SBT_RAY_TYPES;
 		const LocalVector<uint32_t> *own = nullptr;
-		switch (ray_type) {
+		switch (i % RT_SBT_RAY_TYPES) {
 			case RT_SBT_RAY_TYPE_BOUNCE: {
 				own = &p_task->bounce_hg;
 			} break;
@@ -4015,8 +4155,11 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 				own = &p_task->diffuse_hg; // the bounce group where the material has none of its own
 			} break;
 		}
-		indices[i] = own && slot < own->size() && (*own)[slot] != UINT32_MAX ? (*own)[slot] : slot;
+		bundle.slot_hit_groups[i] = own && slot < own->size() && (*own)[slot] != UINT32_MAX ? (*own)[slot] : slot;
 	}
+	bundle.live_hg_count = n;
+	LocalVector<uint32_t> indices;
+	_fill_sbt_records(bundle, 0, sbt_size / RT_SBT_RAY_TYPES, indices);
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	if (bundle.hit_sbt.is_valid()) {
@@ -4028,7 +4171,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	RD::get_singleton()->set_resource_name(p_task->new_pipeline, String("RT Pipeline [flags=") + itos(p_task->rt_flags) + "]");
 	bundle.pipeline = p_task->new_pipeline;
 	bundle.hit_sbt = new_sbt;
-	bundle.live_hg_count = n;
+	bundle.hit_sbt_range = sbt_range;
 	bundle.live_ready_mask = p_task->new_ready_mask;
 	ready_version++;
 
@@ -4409,6 +4552,12 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["POINT_SIZE"] = "rt_point_size";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant"; // raytracing_custom_globals_inc.glsl
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.renames["DISPLACEMENT"] = "rt_displacement";
 		actions.renames["DISPLACEMENT_SPACING"] = "0.0"; // Hits re-run vertex() for varyings only; the capture displaced the point.
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";
@@ -4474,6 +4623,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// texture choice is one more dimension of it. Read once, when the shaders are built.
 		actions.renames["STOCHASTIC_FILTERING"] = bool(GLOBAL_GET("rendering/textures/stochastic_filtering")) ? "true" : "false";
 		actions.renames["STOCHASTIC_RANDOM"] = "rt_stochastic_random"; // raytracing_custom_globals_inc.glsl
+		actions.renames["IN_SHAPED_HIT"] = "rt_shaped_hit"; // A captured surface's hit: vertex() only fills the varyings.
+		actions.renames["IN_RT_CAGE"] = "false"; // A hit is on the mesh, never on a cage corner.
 		actions.renames["IN_RT_REST"] = "rt_in_rest"; // A rested copy's hit runs vertex() on its own record at rest.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
@@ -4661,7 +4812,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// No raster instance SSBO in RT stages; the offset rides GeometryData.
 		actions.instance_uniform_index_variable = "geometries[RT_HIT_GEOMETRY_IDX].instance_uniforms_ofs";
 
-		actions.check_multiview_samplers = RendererCompositorRD::get_singleton()->is_xr_enabled(); // Make sure we check sampling multiview textures.
+		// Screen and depth textures are plain stand-ins in ray tracing stages (raytracing_custom_globals_inc.glsl), with XR too.
+		actions.check_multiview_samplers = false;
 
 		// Intersection stage built-in renames (must match locals in the GLSL template).
 		actions.renames["ORIGIN"] = "m_ORIGIN";

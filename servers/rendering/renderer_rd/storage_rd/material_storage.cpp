@@ -649,6 +649,7 @@ void MaterialStorage::ShaderData::get_instance_param_list(List<RendererMaterialS
 		p.info.name = E.key; //supply name
 		p.index = E.value.instance_index;
 		p.default_value = ShaderLanguage::constant_value_to_variant(E.value.default_value, E.value.type, E.value.array_size, E.value.hint);
+		p.shapes_shadow = shadow_inputs.has(E.key) && !is_animated(); // an animated caster is drawn again every frame already
 		p_param_list->push_back(p);
 	}
 }
@@ -1604,6 +1605,7 @@ MaterialStorage::MaterialStorage() {
 	global_shader_uniforms.buffer_dirty_regions = memnew_arr(bool, 1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE));
 	memset(global_shader_uniforms.buffer_dirty_regions, 0, sizeof(bool) * (1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE)));
 	global_shader_uniforms.buffer = RD::get_singleton()->storage_buffer_create(sizeof(GlobalShaderUniforms::Value) * global_shader_uniforms.buffer_size);
+	RD::get_singleton()->set_resource_name(global_shader_uniforms.buffer, "Global shader uniforms");
 }
 
 MaterialStorage::~MaterialStorage() {
@@ -2392,7 +2394,7 @@ void MaterialStorage::shader_free(RID p_rid) {
 
 void MaterialStorage::Shader::update_rt_hashes() {
 	const String &source = code_rt.is_empty() ? code : code_rt;
-	rt_named_features = (source.contains("TRANSMISSION") && source.contains("IOR") ? RT_NAMED_MEDIUM : 0u) | (source.contains("SSS_STRENGTH") ? RT_NAMED_SUBSURFACE : 0u);
+	rt_named_features = (source.contains("TRANSMISSION") && source.contains("IOR") ? RT_NAMED_MEDIUM : 0u) | (source.contains("SSS_STRENGTH") ? RT_NAMED_SUBSURFACE : 0u) | (source.contains("rt_thin_caster") ? RT_NAMED_THIN_CASTER : 0u);
 	if (source.is_empty()) {
 		code_rt_hash = 0;
 		code_rt_hash_b = 0;
@@ -2437,6 +2439,8 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 	MutexLock lock(*shader->mutex);
 
 	shader->code = p_code;
+	const int cutout = p_code.find("camera_cutout_discard(");
+	shader->calls_camera_cutout = cutout >= 0 && p_code.find("camera_cutout_discard(", cutout + 1) >= 0;
 	shader->update_rt_hashes();
 	_shader_update_rt_named(shader);
 	String mode_string = ShaderLanguage::get_shader_type(p_code);
@@ -2547,6 +2551,91 @@ void MaterialStorage::shader_set_code_rt(RID p_shader, const String &p_code_rt) 
 			_material_queue_update(material, false, false);
 		}
 	}
+}
+
+// The compiled data changes hands instead of the text, so a shader whose new code was compiled elsewhere first
+// (ShaderReplacement) switches without compiling anything.
+void MaterialStorage::shader_take_code(RID p_shader, RID p_from) {
+	Shader *shader = shader_owner.get_or_null(p_shader);
+	ERR_FAIL_NULL(shader);
+	Shader *from = shader_owner.get_or_null(p_from);
+	ERR_FAIL_NULL(from);
+	ERR_FAIL_COND(shader == from);
+
+	MutexLock lock(*shader->mutex);
+	MutexLock from_lock(*from->mutex);
+	ERR_FAIL_COND_MSG(!from->owners.is_empty(), "A shader still used by a material can't give its code away.");
+
+	// The materials' data points into the shader's.
+	for (Material *E : shader->owners) {
+		if (E->data) {
+			memdelete(E->data);
+			E->data = nullptr;
+		}
+	}
+
+	SWAP(shader->data, from->data);
+	SWAP(shader->type, from->type);
+	SWAP(shader->code, from->code);
+	SWAP(shader->code_rt, from->code_rt);
+	SWAP(shader->code_rt_hash, from->code_rt_hash);
+	SWAP(shader->code_rt_hash_b, from->code_rt_hash_b);
+	SWAP(shader->rt_named_features, from->rt_named_features);
+	SWAP(shader->calls_camera_cutout, from->calls_camera_cutout);
+	_shader_update_rt_named(from);
+	_shader_update_rt_named(shader);
+	_shadow_globals_update(p_from, from->data);
+	_shadow_globals_update(p_shader, shader->data);
+
+	if (shader->data) {
+		shader->data->set_path_hint(shader->path_hint);
+		for (const KeyValue<StringName, HashMap<int, RID>> &E : shader->default_texture_parameter) {
+			for (const KeyValue<int, RID> &E2 : E.value) {
+				shader->data->set_default_texture_parameter(E.key, E2.value, E2.key);
+			}
+		}
+		for (const KeyValue<int, PackedStringArray> &E : shader->region_gates) {
+			shader->data->set_region_gate(E.key, E.value);
+		}
+	}
+
+	for (Material *E : shader->owners) {
+		Material *material = E;
+		material->shader_type = shader->type;
+		if (shader->data) {
+			material->data = material_get_data_request_function(shader->type)(shader->data);
+			material->data->self = material->self;
+			material->data->set_next_pass(material->next_pass);
+			material->data->set_render_priority(material->priority);
+		}
+		_material_rt_invalidate(material);
+		material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MATERIAL);
+		_material_queue_update(material, true, true);
+	}
+}
+
+MaterialStorage::ShaderData *MaterialStorage::shader_get_data(RID p_shader, ShaderType *r_type) {
+	const Shader *shader = shader_owner.get_or_null(p_shader);
+	if (!shader) {
+		return nullptr;
+	}
+	if (r_type) {
+		*r_type = shader->type;
+	}
+	return shader->data;
+}
+
+String MaterialStorage::shader_get_code_rt(RID p_shader, uint64_t &r_hash, uint64_t &r_hash_b) const {
+	const Shader *shader = shader_owner.get_or_null(p_shader);
+	ERR_FAIL_NULL_V(shader, String());
+	r_hash = shader->code_rt_hash;
+	r_hash_b = shader->code_rt_hash_b;
+	return shader->code_rt.is_empty() ? shader->code : shader->code_rt;
+}
+
+bool MaterialStorage::shader_uses_custom_rt_hit_group(RID p_shader) const {
+	const Shader *shader = shader_owner.get_or_null(p_shader);
+	return shader && shader->type == SHADER_TYPE_3D && shader->data && (!shader->builtin_standard_3d || shader->data->requires_custom_rt_hit_group());
 }
 
 void MaterialStorage::shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) {

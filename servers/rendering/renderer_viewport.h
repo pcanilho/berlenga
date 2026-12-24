@@ -66,6 +66,7 @@ public:
 		// DLSS sizes the render for the upscaler that runs: Ray Reconstruction for a path traced view, Super
 		// Resolution for a raster one (their accepted sizes differ under a driver override).
 		bool dlss_path_traced = false;
+		bool dynres_configured = false; // rendering/scaling_3d/dynamic_resolution when the 3D buffers were configured.
 		bool frame_generation = false;
 		uint32_t jitter_phase_count = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;

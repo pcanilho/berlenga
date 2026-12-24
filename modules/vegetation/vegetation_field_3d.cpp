@@ -4089,6 +4089,23 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 	}
 	if (first) {
 		PlantGenerator::set_card_lod_distances(am); // A mesh from the world cache: its leaf levels' distances, parts too.
+		// A shoot moves by its leaves' flutter alone, so the GPU tests each on its own (rendering/gpu_driven/part_culling).
+		// Read once: a material made to flutter more after this outgrows its shoot's box.
+		const TypedArray<MultiMesh> parts = am->get_parts();
+		for (int i = 0; i < parts.size(); i++) {
+			const Ref<MultiMesh> part = parts[i];
+			const Ref<Mesh> shoot = part.is_valid() ? part->get_mesh() : Ref<Mesh>();
+			const float displacement = TreeGenerator::get_shoot_displacement(shoot);
+			if (displacement >= 0.0f) {
+				RS::get_singleton()->mesh_set_motion_bounds(shoot->get_rid(), AABB(), 0.0f, displacement, Vector2());
+			}
+			// A bamboo's twig leans with its culm.
+			const float card = PlantGenerator::get_part_lean(shoot);
+			if (card >= 0.0f) {
+				RS::get_singleton()->mesh_set_motion_bounds(shoot->get_rid(), AABB(), 0.0f, 0.0f, Vector2());
+				RS::get_singleton()->mesh_set_part_lean(shoot->get_rid(), PlantGenerator::LEAN_MAX, card);
+			}
+		}
 	}
 	if (am->get_custom_aabb() != AABB()) {
 		return;
@@ -4100,6 +4117,19 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 			return;
 		}
 		declared.insert(am->get_instance_id());
+	}
+	bool rigged = false;
+#ifdef VEGETATION_HAS_TREE_WIND
+	rigged = TreeWind3D::get_mesh_bone_count(am) > 0;
+#endif
+	const float flutter = rigged ? -1.0f : TreeGenerator::get_shoot_displacement(am);
+	if (flutter >= 0.0f) {
+		// A shrub or a tree without bones moves by its leaves' flutter alone: a box and clusters no larger than that.
+		const AABB still = am->get_aabb();
+		am->set_meta(SNAME("vertex_rest_aabb"), still);
+		am->set_custom_aabb(still.grow(flutter));
+		RS::get_singleton()->mesh_set_motion_bounds(am->get_rid(), AABB(), 0.0f, flutter, Vector2());
+		return;
 	}
 	const Ref<ShaderMaterial> mat = am->surface_get_material(0);
 	if (mat.is_null()) {
@@ -10858,7 +10888,7 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		}
 		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
 		if (!offset) {
-			// Crown hulls (TreeGenerator's hull_material, a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
+			// Crown hulls (TreeGenerator::_crown_hull(), a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
 			// would give them the defaults' bend (no ShaderMaterial to read), larger than needed but never too small.
 			// Impostor cells lean (VegetationMotionBound::mesh_offset()).
 			const bool still = name.begins_with("PlantsHull");

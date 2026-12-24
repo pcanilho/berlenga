@@ -4872,6 +4872,7 @@ int Main::start() {
 					minimum_time_msec = 0; // The splash holds itself for the minimum time.
 					sml->get_root()->add_child(splash, false, Node::INTERNAL_MODE_BACK);
 					sml->set_boot_splash(splash);
+					splash->set_fixed_rate(fixed_fps != -1);
 					Error err = splash->start_scene_load(local_game_path);
 					ERR_FAIL_COND_V_MSG(err != OK, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
 				} else {
@@ -5067,6 +5068,7 @@ bool Main::iteration() {
 	Engine::get_singleton()->_frame_ticks = ticks;
 	main_timer_sync.set_cpu_ticks_usec(ticks);
 	main_timer_sync.set_fixed_fps(fixed_fps);
+	Engine::get_singleton()->_fixed_frame_rate = fixed_fps != -1;
 
 	const uint64_t ticks_elapsed = ticks - last_ticks;
 
@@ -5110,6 +5112,7 @@ bool Main::iteration() {
 	GodotProfileZoneGrouped(_profile_zone, "physics");
 	for (int iters = 0; iters < advance.physics_steps; ++iters) {
 		GodotProfileZone("Physics Step");
+		Engine::get_singleton()->last_physics_step = iters + 1 >= advance.physics_steps;
 		GodotProfileZoneGroupedFirst(_physics_zone, "setup");
 		if (Input::get_singleton()->is_agile_input_event_flushing()) {
 			Input::get_singleton()->flush_buffered_events();
@@ -5210,6 +5213,7 @@ bool Main::iteration() {
 
 		Engine::get_singleton()->_in_physics = false;
 	}
+	Engine::get_singleton()->last_physics_step = true;
 
 	if (Input::get_singleton()->is_agile_input_event_flushing()) {
 		Input::get_singleton()->flush_buffered_events();

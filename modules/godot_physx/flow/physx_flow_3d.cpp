@@ -98,6 +98,13 @@ FlowBackend::Emitter make_solid(const Transform3D &p_xform, const Vector3 &p_vel
 	return e;
 }
 
+// How fast an emitter's gas or solid moves, m/s.
+float _emitter_speed(const FlowBackend::Emitter &p_emitter) {
+	const Vector3 gas(p_emitter.velocity[0], p_emitter.velocity[1], p_emitter.velocity[2]);
+	const Vector3 body(p_emitter.body_velocity[0], p_emitter.body_velocity[1], p_emitter.body_velocity[2]);
+	return MAX(gas.length(), body.length());
+}
+
 } // namespace
 
 // One queued step: what the main thread gathered, for the render thread to
@@ -393,6 +400,10 @@ bool PhysXFlow3D::prepare_traced() {
 	}
 	v.albedo = scattering_albedo;
 	v.density_majorant = 2.0f;
+	{
+		MutexLock lock(step_mutex);
+		v.version = hash_murmur3_one_64(stat_steps, uint32_t(uint64_t(get_instance_id()))) | (stat_steps << 32); // a step changes the gas, nothing else does
+	}
 	RTVolumes::set_volume(v);
 	return true;
 }
@@ -502,6 +513,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		return; // neither the gas nor its shadow or glow reaches this view
 	}
 	seen_frame.set(Engine::get_singleton()->get_frames_drawn());
+	RENDER_TIMESTAMP("Gas drawing");
 	LocalVector<FlowScatterRD::Light> lights;
 	if (light_scattering) {
 		MutexLock lock(scatter_mutex);
@@ -583,6 +595,8 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		params.resolution_divisor = scattering_resolution == SCATTERING_RESOLUTION_FULL ? 1 : (scattering_resolution == SCATTERING_RESOLUTION_HALF ? 2 : 4);
 		params.temporal = scattering_temporal;
 		params.background = background;
+		params.gas = get_instance_id();
+		params.gas_steps = (uint64_t)stat_steps;
 		params.diffuse_transmission = diffuse_transmission;
 		if (ambient_scattering) {
 			_fill_scatter_ambient(params, p_environment);
@@ -639,6 +653,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	if (p_last_view) {
 		FlowBackend::grid_render_rd_finish(grid);
 	}
+	RENDER_TIMESTAMP("< Gas drawing");
 }
 
 void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds, LocalVector<ObjectID> *r_ids) {
@@ -1635,6 +1650,23 @@ void PhysXFlow3D::_step(double p_delta) {
 		transient_solids.clear();
 		return;
 	}
+	double slow_step = 0.0; // s between steps while the gas is slow; 0: every frame
+	if (!unseen && slow_interval > 0.0f && !want_readback && !Engine::get_singleton()->is_editor_hint() && emitters.size() == unseen_emitters && transient_solids.is_empty()) {
+		// The solids and the wind are the last step's (a fast body arriving is met within slow_interval); the sources
+		// are this frame's. Hot, burning or spraying gas makes its own speed, which nothing here knows: every frame.
+		float speed = slow_speed;
+		bool own_speed = false;
+		for (const FlowBackend::Emitter &e : emitters) {
+			own_speed = own_speed || e.temperature > 0.0f || (combustion && e.fuel > 0.0f) || e.divergence != 0.0f;
+			speed = MAX(speed, _emitter_speed(e));
+		}
+		if (!own_speed) {
+			slow_step = MIN((double)slow_interval, 0.5 * cell_size / MAX(speed, 0.01f));
+		}
+	}
+	if (slow_step > 0.0 && unseen_time + 0.5 * p_delta < slow_step) {
+		return; // the last step's gas is drawn again
+	}
 	p_delta = unseen_time;
 	unseen_time = 0.0;
 	unseen_emitters = emitters.size();
@@ -1679,6 +1711,10 @@ void PhysXFlow3D::_step(double p_delta) {
 	transient_solids.clear();
 	_gather_terrain_floor(region, emitters);
 	_gather_weather_wind(region, source_regions, emitters);
+	slow_speed = 0.0f;
+	for (const FlowBackend::Emitter &e : emitters) {
+		slow_speed = MAX(slow_speed, _emitter_speed(e));
+	}
 	_update_world_ground(region, p_delta);
 	_gather_scatter_lights();
 	if (floor_enabled) {
@@ -1699,6 +1735,9 @@ void PhysXFlow3D::_step(double p_delta) {
 	settings.smoke_threshold = allocation_smoke;
 	settings.auto_cell_size = auto_cell_size;
 	settings.max_step = unseen ? MAX(max_step, unseen_interval) : max_step;
+	if (slow_step > 0.0) {
+		settings.max_step = MAX(settings.max_step, (float)p_delta); // one step, though the frames don't divide its interval
+	}
 	if (step_rate > 0) {
 		settings.max_step = MAX(settings.max_step, 2.0f / step_rate); // one step, though the frames don't divide its interval
 	}
@@ -1821,9 +1860,11 @@ void PhysXFlow3D::set_max_blocks(int p_v) {
 	if (p_v == max_blocks) {
 		return;
 	}
+	const int budget = _get_block_budget();
 	max_blocks = p_v;
-	// The budget is fixed when the grid is made: start over with the new one.
-	if (grid != nullptr) {
+	// The budget is fixed when the grid is made: start over with the new one, where max_blocks_limit (phones) does
+	// not leave it as it was.
+	if (grid != nullptr && _get_block_budget() != budget) {
 		_stop();
 		_start();
 	}
@@ -2298,6 +2339,8 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_max_step"), &PhysXFlow3D::get_max_step);
 	ClassDB::bind_method(D_METHOD("set_unseen_interval", "seconds"), &PhysXFlow3D::set_unseen_interval);
 	ClassDB::bind_method(D_METHOD("get_unseen_interval"), &PhysXFlow3D::get_unseen_interval);
+	ClassDB::bind_method(D_METHOD("set_slow_interval", "seconds"), &PhysXFlow3D::set_slow_interval);
+	ClassDB::bind_method(D_METHOD("get_slow_interval"), &PhysXFlow3D::get_slow_interval);
 	ClassDB::bind_method(D_METHOD("set_idle_release", "seconds"), &PhysXFlow3D::set_idle_release);
 	ClassDB::bind_method(D_METHOD("get_idle_release"), &PhysXFlow3D::get_idle_release);
 	ClassDB::bind_method(D_METHOD("set_max_blocks", "blocks"), &PhysXFlow3D::set_max_blocks);
@@ -2321,6 +2364,7 @@ void PhysXFlow3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_blocks", PROPERTY_HINT_RANGE, "64,16384,1,or_greater"), "set_max_blocks", "get_max_blocks");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_step", PROPERTY_HINT_RANGE, "0.0166667,0.1,0.0001,suffix:s"), "set_max_step", "get_max_step");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "unseen_interval", PROPERTY_HINT_RANGE, "0,0.5,0.01,suffix:s"), "set_unseen_interval", "get_unseen_interval");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "slow_interval", PROPERTY_HINT_RANGE, "0,0.2,0.01,suffix:s"), "set_slow_interval", "get_slow_interval");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "idle_release", PROPERTY_HINT_RANGE, "0,120,0.1,or_greater,suffix:s"), "set_idle_release", "get_idle_release");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "buoyancy", PROPERTY_HINT_RANGE, "-10,10,0.01"), "set_buoyancy", "get_buoyancy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke_buoyancy", PROPERTY_HINT_RANGE, "-20,20,0.01,or_less,or_greater"), "set_smoke_buoyancy", "get_smoke_buoyancy");

@@ -205,16 +205,17 @@ public:
 	RID sampler_linear;
 	RID sampler_linear_repeat; // the periodic ocean textures, where they're tiled (caustics)
 	RID buf_caustics_params;
-	RID caustics_vertex_buffer, caustics_index_buffer;
-	int64_t caustics_vertex_format = -1;
-	RID caustics_vertex_array, caustics_index_array;
-	RID tex_caustics; // R8_UNORM, wrapped by Texture2DRD on the caller side, same as tex_ripple_height/tex_ocean_height
+	RID caustics_index_buffer;
+	RID caustics_index_array;
+	RID tex_caustics; // CAUSTICS_FORMAT, wrapped by Texture2DRD on the caller side, same as tex_ripple_height/tex_ocean_height
 	RID caustics_framebuffer;
 	RID uset_caustics;
-	int caustics_index_count = 0;
+	int caustics_patches = 0; // a side of the grid
+	int caustics_quads = 0; // a side of the grid
 	static constexpr int CAUSTICS_MAP_SIZE = 2048; // what CAUSTICS_GRID_MIN_RESOLUTION and the grid's 4 cells an ocean texel are for
 	int caustics_map_size = CAUSTICS_MAP_SIZE; // physics/physx_3d/water/caustics_map_size, read as the water is built
 	static constexpr int CAUSTICS_GRID_MIN_RESOLUTION = 256;
+	static constexpr int CAUSTICS_PATCH_QUADS = 32; // a side of the patch the grid is drawn from
 	// The caustics grid spans this much more than one ocean tile, so light
 	// refracted in from beyond the tile's edge is in the map too and a
 	// receiver folding its position into the tile (get_caustics_tile_size())

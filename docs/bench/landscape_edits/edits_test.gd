@@ -160,6 +160,16 @@ func _initialize() -> void:
 	land = _landscape("Land")
 	land.material = TerrainMaterial3D.new()
 	check(land.material.get_page_material(false).is_valid() and land.material.get_page_pick_material().is_valid(), "the ground's page shader and the one that picks its pixels are made")
+	# The patch GroundSurface3D draws round a character: a copy that reads pages, and tries the small hit shader first.
+	var patch_ground := TerrainMaterial3D.new()
+	patch_ground.ground_deform_enabled = true
+	var patch_copy: TerrainMaterial3D = patch_ground.duplicate()
+	patch_copy.set_vt_driven(true)
+	patch_copy.set_shader_parameter("ground_deform_patch", true)
+	await process_frame
+	var patch_code := patch_copy.shader.code
+	check(patch_code.contains("tm_patch_touched(wp.xz)") and patch_code.contains("if (RAY_CHEAP_HIT || !ground_deform_patch"), "the ground round a character reads pages where nothing marked it")
+	check(patch_copy.get_page_material(false).is_valid() and patch_copy.get_page_pick_material().is_valid(), "in raster it has a page shader and a pick of its own")
 	var target := Node3D.new()
 	world.add_child(target)
 	land.collision_target = land.get_path_to(target)

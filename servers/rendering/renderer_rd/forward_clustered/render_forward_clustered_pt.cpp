@@ -190,7 +190,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
-		rt_flags |= raytracing->scene_elision_flags();
+		rt_flags |= raytracing->scene_elision_flags(p_render_data);
 		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
@@ -224,7 +224,17 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// 25 s on the 4090), and a returning feature builds its variant then.
 			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
 			if (own_rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(own_rt_flags)) {
-				rt_shader->request_pipeline_bundle(rt_shader->find_standby_variant(full_rt_flags));
+				const uint32_t standby_rt_flags = rt_shader->find_standby_variant(full_rt_flags);
+				// With what runs beside it (below), one after the other: a lamp or water that comes back would else take the
+				// transparents' light grid away, or the reuse passes, until their variants are built.
+				if (rt_shader->request_pipeline_bundle(standby_rt_flags)) {
+					if (standby_rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) {
+						rt_shader->request_pipeline_bundle(SceneShaderRaytracing::ir_pass_flags(standby_rt_flags));
+					}
+					if (SceneShaderRaytracing::light_grid_wanted()) {
+						rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(standby_rt_flags));
+					}
+				}
 			}
 		}
 		// Indirect light reuse's passes run in a variant of their own (RT_FLAG_IR_PASSES), so the trace's raygen holds
@@ -301,7 +311,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	p_render_data->cluster_size = current_cluster_builder->get_cluster_size();
 	p_render_data->cluster_max_elements = current_cluster_builder->get_max_cluster_elements();
 
-	_update_vrs(rb);
+	_update_vrs(rb, true); // Berlenga: adaptive VRS keeps path traced frames' raster overlays at full rate.
 
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
@@ -416,7 +426,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	const Size2i vrs_render_size = rb->get_render_size();
 	_dynamic_render_size_hold(rb, p_render_data, nullptr);
 	if (rb->get_render_size() != vrs_render_size) {
-		_update_vrs(rb); // The shading rates were laid out for the smaller part.
+		_update_vrs(rb, true); // The shading rates were laid out for the smaller part.
 	}
 
 	const Size2i render_size = rb->get_render_size();
@@ -1453,6 +1463,7 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	// The instance data index of request i is i: it selects the request's draw parameters in the capture shader.
 	RenderList &capture_list = render_list[RENDER_LIST_SECONDARY];
 	capture_list.clear();
+	secondary_list_frame = RD::get_singleton()->get_frames_drawn();
 	// _fill_instance_data copies flags_cache, which only the raster list fill refreshes. With path tracing the
 	// opaque raster list skips most instances, so the flags a capture's vertex() reads are taken from base_flags:
 	// trail records per instance (particle trails, MultiMesh instance bones), particles, non-uniform scale.
@@ -1577,6 +1588,15 @@ void RenderForwardClusteredPT::_update_rt_capture_preloads() {
 	if (complete) {
 		rt_capture_preload_version = mode_version;
 	}
+}
+
+// Both ask on every call, so the hit group builds while the raster pipelines do.
+bool RenderForwardClusteredPT::_shader_replacement_ready(RID p_shader, RID p_replaced_shader) {
+	const bool raster_ready = RenderForwardClustered::_shader_replacement_ready(p_shader, p_replaced_shader);
+	if (!raytracing || !RendererRD::MaterialStorage::get_singleton()->shader_uses_custom_rt_hit_group(p_shader)) {
+		return raster_ready;
+	}
+	return SceneShaderRaytracing::get_singleton()->prepare_hit_group(p_shader) && raster_ready;
 }
 
 void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) {
@@ -1897,9 +1917,9 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// ready the raster ambient stays.
 	SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 	const uint32_t full_flags = _rt_gi_flags(p_render_data->environment);
-	// Gas and water stay compiled in: no variant stands by here, so either arriving would leave the raster ambient on
+	// Gas, water and local lights stay compiled in: no variant stands by here, so any of them arriving would leave the raster ambient on
 	// screen until its variant is built.
-	uint32_t flags = full_flags | (raytracing->scene_elision_flags() & ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA));
+	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data) & ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA | SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS));
 	if (rt_shader->request_pipeline_bundle(flags)) {
 		if (!rt_shader->is_pipeline_bundle_complete(flags) && full_flags != flags && rt_shader->is_pipeline_bundle_complete(full_flags)) {
 			flags = full_flags;

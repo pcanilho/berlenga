@@ -558,6 +558,7 @@ func _physics_process(_d: float) -> void:
 		await _lazy_near_checks()
 		await _tree_block_draws_check()
 		await _leaf_facing_check()
+		_crown_shade_check()
 		_deadwood_checks()
 		await _place_form_checks()
 		await _species_mix_check()
@@ -4979,6 +4980,32 @@ func _leaf_facing_check() -> void:
 						worst = float(right) / count
 						at = "preset %d%s" % [preset, " near" if m != meshes[0] else ""]
 	_check("a leaf's front face is the side of its normal", seen >= 12 and worst > 0.97, "%d leaf surfaces, worst %.2f %s" % [seen, worst, at])
+
+# A far crown keeps the shade its leaves give each other from the sky (trees.md 9b): the baked picture of a tree whose
+# shoots are instanced, its crown hull, and the hull's own picture. The first was lost for a month, and nothing showed it.
+func _crown_shade_check() -> void:
+	var tg := TreeGenerator.new()
+	tg.preset = TreeGenerator.PRESET_BIRCH
+	var tree: ArrayMesh = tg.make_species(false, 1).meshes[0]
+	var hull: ArrayMesh = tree.get_meta("tree_far_hull")
+	var open := []
+	for m in [tree, hull]:
+		var mat: ShaderMaterial = PlantGenerator.make_impostor(m, 4, 32).surface_get_material(0)
+		var shade: Texture2D = mat.get_shader_parameter("impostor_shade")
+		if shade == null:
+			open.push_back(1.0)
+			continue
+		var cover := (mat.get_shader_parameter("impostor_albedo") as Texture2D).get_image()
+		var img := shade.get_image()
+		var sum := 0.0
+		var n := 0
+		for y in img.get_height():
+			for x in img.get_width():
+				if cover.get_pixel(x, y).a > 0.0:
+					sum += img.get_pixel(x, y).r
+					n += 1
+		open.push_back(sum / maxi(n, 1))
+	_check("a far crown's baked picture keeps its leaves' shade of the sky", open[0] < 0.9 and open[1] < 0.95 and open[0] > 0.1 and open[1] > 0.1, "sky left open: the tree's %.2f, its hull's %.2f" % open)
 
 # Trees in draw blocks (VegetationField3D.draw_block_size, docs/ideas/tree-draw-blocks.md): the draw-count gate. Four
 # species with near meshes, tile by tile (the reference) and in blocks: the same plants in a quarter of the draws or

@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--ab=shading/region_gates,...] [--vt-truth]
+#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--patch] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--split-view] [--ab=shading/region_gates,...] [--vt-truth]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -220,6 +220,32 @@ func _initialize() -> void:
 			world.add_child(grass)
 			grasses.push_back(grass)
 			await process_frame
+	# --patch: the ground a character stands on (GroundSurface3D, 32 m round the camera), a dozen footprints ahead of it.
+	# --patch=coarse: with a sixteenth of its triangles, for a software driver (one thread runs its vertices).
+	var prints: GroundSurface3D
+	if args.has("patch"):
+		var walker := Node3D.new()
+		world.add_child(walker)
+		walker.position = Vector3(eye.x, land.get_height(eye), eye.z)
+		prints = GroundSurface3D.new()
+		prints.light_budget = true
+		prints.keep_ruts = false
+		prints.ground_type = GroundSurface3D.GROUND_SOIL
+		prints.material = land.material
+		if args["patch"] == "coarse":
+			prints.near_field = false
+			prints.wind_ripples = false
+			prints.detail_spacing = 0.125
+			prints.outer_spacing = 0.5
+		world.add_child(prints)
+		prints.follow_target = prints.get_path_to(walker)
+		prints.height_source = prints.get_path_to(land)
+		for i in 8:
+			await physics_frame
+		for i in 12:
+			var step := eye + Vector3(0.12 if i % 2 == 0 else -0.12, 0, -2.0 - 0.7 * i)
+			prints.press(step, 0.13, land.get_height(step) - 0.06)
+			await physics_frame
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
 	var out: String = args.get("out", "/tmp")
 	var tag := "raster" if raster else "pt"
@@ -299,19 +325,46 @@ func _initialize() -> void:
 				if turn < 2:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
 			ProjectSettings.set_setting(setting, true)
+	# --split-view: which pixels of the patch the page shader draws: grey in split_view.png, where its pick chooses them, and
+	# in split_flat.png, where it draws the whole patch (raster_flat_test).
+	if args.has("split-view") and prints:
+		var vt_setting := "rendering/terrain/virtual_texture/"
+		ProjectSettings.set_setting(vt_setting + "patch_page_shader", false)
+		await RenderingServer.frame_post_draw
+		for child in prints.get_children(true):
+			if child is MeshInstance3D and child.material_override is TerrainMaterial3D:
+				var ground: TerrainMaterial3D = child.material_override
+				RenderingServer.instance_geometry_set_color_material(child.get_instance(), ground.get_page_material(true), ground.get_page_pick_material())
+		for i in 12:
+			await RenderingServer.frame_post_draw
+		get_root().get_texture().get_image().save_png("%s/split_view.png" % out)
+		ProjectSettings.set_setting(vt_setting + "patch_page_shader", true)
+		ProjectSettings.set_setting(vt_setting + "raster_flat_test", true)
+		for i in 12:
+			await RenderingServer.frame_post_draw
+		get_root().get_texture().get_image().save_png("%s/split_flat.png" % out)
+		ProjectSettings.set_setting(vt_setting + "raster_flat_test", false)
 	# --vt-truth: what the pages do to the picture. The view with the pages read (vt_pages.png), with the blend per pixel
-	# (vt_blend.png), both through TAA, and the blend at 4 x 4 the pixels (vt_truth.png, to be averaged down).
+	# (vt_blend.png), both through TAA, and the blend at 4 x 4 the pixels (vt_truth.png, to be averaged down). vt_missing.png:
+	# the pages read, with the blend where one is missing instead of the next coarser page (virtual_texture/next_coarser off).
 	if args.has("vt-truth"):
 		var reads := "rendering/terrain/virtual_texture/reads"
 		var base := get_root().size
-		for shot in [["vt_pages", true, 1], ["vt_blend", false, 1], ["vt_truth", false, 4]]:
+		var next := "rendering/terrain/virtual_texture/next_coarser"
+		var short := {} # the share of the pixels missing a page, per shot
+		for shot in [["vt_pages", true, 1], ["vt_missing", true, 1], ["vt_blend", false, 1], ["vt_truth", false, 4]]:
 			ProjectSettings.set_setting(reads, shot[1])
+			ProjectSettings.set_setting(next, shot[0] != "vt_missing")
 			get_root().size = base * int(shot[2])
 			get_root().use_taa = int(shot[2]) == 1
 			for i in 40 if int(shot[2]) == 1 else 12:
 				await RenderingServer.frame_post_draw
 			get_root().get_texture().get_image().save_png("%s/%s.png" % [out, shot[0]])
-			print("VT_TRUTH %s %s" % [shot[0], get_root().get_texture().get_size()])
+			var needs: Vector3i = land.get_stats().get("page_reports", Vector3i())
+			short[shot[0]] = float(needs.y) / maxi(needs.x + needs.y + needs.z, 1)
+			print("VT_TRUTH %s %s pixels served, missing a page, on the blend: %s" % [shot[0], get_root().get_texture().get_size(), needs])
+		if short["vt_missing"] > 0.01: # a cache too small for the view (cache_pages in override.cfg)
+			print("VT_NEXT %s: %.1f%% of the pixels miss a page with the next coarser one read, %.1f%% without" % ["PASS" if short["vt_pages"] < short["vt_missing"] else "FAIL", short["vt_pages"] * 100.0, short["vt_missing"] * 100.0])
 		ProjectSettings.set_setting(reads, true)
 	# --time=N: the still view's GPU time over N frames, for A/Bs of the ground's shader (--mset).
 	if args.has("time"):
@@ -328,16 +381,20 @@ func _initialize() -> void:
 	# shader), with the draws on the page shader at each.
 	if args.has("move"):
 		var draws := PackedInt32Array()
+		var missing := 0.0 # the share of the pixels left to the full shader for a page not held
 		var shadow_tris := 0 # drawn into the sun's cached shadows on the way: a tile changing shader must add none
 		for i in 40:
 			cam.global_position -= cam.global_basis.z * float(args["move"]) / 40.0
 			land.update_lods_from_camera()
 			await RenderingServer.frame_post_draw
 			draws.append(land.get_stats()["page_shader_draws"])
+			var reports: Vector3i = land.get_stats().get("page_reports", Vector3i())
+			missing += float(reports.y) / maxi(reports.x + reports.y + reports.z, 1) / 40.0
 			shadow_tris += RenderingServer.viewport_get_render_info(get_root().get_viewport_rid(), RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
 			if i % 4 == 3:
 				get_root().get_texture().get_image().save_png("%s/move_%02d_%s.png" % [out, i, tag])
 		print("MOVE page shader draws per frame: ", draws)
+		print("MOVE pixels missing a page: %.2f%%" % (missing * 100.0))
 		print("MOVE shadow triangles drawn: ", shadow_tris)
 	if args.has("both"):
 		raster = false

@@ -40,6 +40,7 @@
 #include "core/os/os.h"
 #include "core/version.h"
 #include "scene/main/scene_tree.h"
+#include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture.h"
 #include "servers/rendering/rain_ripples_glsl.gen.h"
 #include "servers/rendering/rendering_rt_material_state.h"
@@ -387,7 +388,32 @@ bool ShaderMaterial::_property_get_revert(const StringName &p_name, Variant &r_p
 	return false;
 }
 
+void ShaderMaterial::set_shader_when_ready(const Ref<Shader> &p_shader) {
+	if (shader_replacement.is_valid() && shader_replacement->is_pending() && shader_replacement->get_shader(0) == p_shader) {
+		return;
+	}
+	if (p_shader.is_null() || p_shader == shader || shader.is_null() || _get_material().is_null() || !ShaderReplacement::is_wanted()) {
+		set_shader(p_shader);
+		return;
+	}
+	if (shader_replacement.is_valid()) {
+		shader_replacement->cancel();
+	}
+	shader_replacement.instantiate();
+	shader_replacement->add(p_shader, shader->get_rid());
+	shader_replacement->start(callable_mp(this, &ShaderMaterial::_shader_replacement_ready));
+}
+
+void ShaderMaterial::_shader_replacement_ready() {
+	set_shader(Ref<Shader>(shader_replacement->get_shader(0)));
+}
+
 void ShaderMaterial::set_shader(const Ref<Shader> &p_shader) {
+	if (shader_replacement.is_valid()) {
+		shader_replacement->cancel();
+		shader_replacement.unref();
+	}
+
 	// Only connect/disconnect the signal when running in the editor.
 	// This can be a slow operation, and `notify_property_list_changed()` (which is called by `_shader_changed()`)
 	// does nothing in non-editor builds anyway. See GH-34741 for details.
@@ -494,6 +520,7 @@ void ShaderMaterial::_check_material_rid() const {
 
 void ShaderMaterial::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_shader", "shader"), &ShaderMaterial::set_shader);
+	ClassDB::bind_method(D_METHOD("set_shader_when_ready", "shader"), &ShaderMaterial::set_shader_when_ready);
 	ClassDB::bind_method(D_METHOD("get_shader"), &ShaderMaterial::get_shader);
 	ClassDB::bind_method(D_METHOD("set_shader_parameter", "param", "value"), &ShaderMaterial::set_shader_parameter);
 	ClassDB::bind_method(D_METHOD("get_shader_parameter", "param"), &ShaderMaterial::get_shader_parameter);

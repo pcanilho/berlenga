@@ -12,20 +12,23 @@ inputs:
     default: ""
 
 # The SDK revision and the build presets/patches are pinned in modules/godot_physx/misc,
-# so the cache key is the hash of that directory and this file plus the runner OS and arch.
+# so the cache key is the hash of that directory and this file plus the runner's image and arch. The image counts
+# because libraries built on Ubuntu 24.04 need its newer glibc and don't link on the 22.04 the releases build on.
 
 runs:
   using: composite
   steps:
     # The SDKs are built next to the checkout. actions/cache rejects a path with ".." in it with only a warning,
     # and saves nothing, so it gets the folder's real path (with a drive letter on Windows).
-    - name: Find the SDK folder
+    - name: Find the SDK folder and the runner's image
       id: root
       shell: bash
       run: |
         cd "$GITHUB_WORKSPACE/.."
         if [ "$RUNNER_OS" = "Windows" ]; then dir=$(pwd -W); else dir=$(pwd); fi
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        # Hosted runners name their image in ImageOS (ubuntu22, ubuntu24, win25); a self-hosted one has none.
+        echo "image=${ImageOS:-self-hosted}" >> "$GITHUB_OUTPUT"
 
     - name: Restore PhysX SDK cache
       id: cache
@@ -37,7 +40,7 @@ runs:
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/include
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_build/*/release
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_generated/*/release
-        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
+        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}-{2}', runner.os, steps.root.outputs.image, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
 
     - uses: ./.github/actions/apt-update
       if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
@@ -103,7 +106,7 @@ runs:
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/include
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_build/*/release
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_generated/*/release
-        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
+        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}-{2}', runner.os, steps.root.outputs.image, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
       continue-on-error: true
 
     - name: Export scons arguments

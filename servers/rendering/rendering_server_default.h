@@ -332,7 +332,7 @@ public:
 		return ret;
 	}
 
-	virtual RID shader_create_from_code(const String &p_code, const String &p_path_hint = String()) override {
+	virtual RID shader_create_from_code(const String &p_code, const String &p_path_hint = String(), const String &p_code_rt = String()) override {
 		RID shader = RSG::material_storage->shader_allocate();
 		bool using_server_thread = Thread::get_caller_id() == server_thread;
 		if (using_server_thread || RSG::rasterizer->can_create_resources_async()) {
@@ -343,10 +343,18 @@ public:
 			RSG::material_storage->shader_initialize(shader, false);
 			RSG::material_storage->shader_set_path_hint(shader, p_path_hint);
 			RSG::material_storage->shader_set_code(shader, p_code);
+			// Here, not in a call of its own: from a loading thread that one would wait for the render thread, which
+			// then compiled the code a second time in the middle of a frame.
+			if (!p_code_rt.is_empty()) {
+				RSG::material_storage->shader_set_code_rt(shader, p_code_rt);
+			}
 		} else {
 			command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_initialize, shader, false);
 			command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_set_code, shader, p_code);
 			command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_set_path_hint, shader, p_path_hint);
+			if (!p_code_rt.is_empty()) {
+				command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_set_code_rt, shader, p_code_rt);
+			}
 		}
 
 		return shader;
@@ -354,6 +362,7 @@ public:
 
 	FUNC2(shader_set_code, RID, const String &)
 	FUNC2(shader_set_code_rt, RID, const String &)
+	FUNC2(shader_take_code, RID, RID)
 	FUNC2(shader_set_builtin_standard_3d, RID, bool)
 	FUNC2(shader_set_path_hint, RID, const String &)
 	FUNC3(shader_set_region_gate, RID, int, const PackedStringArray &)
@@ -498,6 +507,7 @@ public:
 	FUNC2(mesh_set_cluster_foliage, RID, bool)
 	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
 	FUNC5(mesh_set_motion_bounds, RID, const AABB &, float, float, const Vector2 &)
+	FUNC3(mesh_set_part_lean, RID, float, float)
 	FUNC3(mesh_surface_set_lod_drop_distances, RID, int, const Vector<Vector3> &)
 	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
@@ -766,6 +776,7 @@ public:
 	FUNC1R(bool, particles_get_emitting, RID)
 	FUNC2(particles_set_amount, RID, int)
 	FUNC2(particles_set_amount_ratio, RID, float)
+	FUNC2(particles_set_active_amount, RID, int)
 	FUNC2(particles_set_lifetime, RID, double)
 	FUNC2(particles_set_one_shot, RID, bool)
 	FUNC2(particles_set_pre_process_time, RID, double)
@@ -1009,6 +1020,7 @@ public:
 	FUNC3(sky_set_reprojection_layer, RID, const Vector3 &, float)
 	FUNC4R(Ref<Image>, sky_bake_panorama, RID, float, bool, const Size2i &)
 	FUNC5(sky_bake_panorama_async, RID, float, bool, const Size2i &, const Callable &)
+	FUNC3(shader_prepare_replacement, RID, RID, const Callable &)
 
 	/* ENVIRONMENT */
 

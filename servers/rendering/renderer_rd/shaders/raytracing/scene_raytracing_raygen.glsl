@@ -135,9 +135,9 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 // kernel shaded (scene_raytracing_raygen.glsl #[closest_hit], RT_STAGE_SHADE) and traces what the closest hit would have
 // traced at its end and a compute shader cannot: the sky's visibility ray (rt_sky_visibility()), then the hit's queued
 // shadow rays (rt_shadow_resolve()), with the same rays, flags and random numbers. Only where the wavefront runs
-// (RenderRaytracing::path_wavefront_ok()): shadow rays through the pipeline, no simulated gas (so the sky's ray sees 0
-// or 1 and rt_volume_transmittance() is 1 without a random number), no indirect light reuse.
-bool rt_wf_sky_blocked(vec3 p_origin, vec3 p_dir, uint p_rng) {
+// (RenderRaytracing::path_wavefront_ok()): shadow rays through the pipeline, no simulated gas (so
+// rt_volume_transmittance() is 1 without a random number), no indirect light reuse.
+vec3 rt_wf_sky_visibility(vec3 p_origin, vec3 p_dir, uint p_rng) {
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -152,14 +152,14 @@ bool rt_wf_sky_blocked(vec3 p_origin, vec3 p_dir, uint p_rng) {
 	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
 #ifdef USE_SER
 	hitObjectEXT hitObject;
-	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	bool blocked = hitObjectIsHitEXT(hitObject);
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
 #else
-	traceRayEXT(tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	bool blocked = path_unpack(payload).radiance.r <= 0.0;
+	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = path_unpack(payload).radiance;
 #endif
 	payload = saved_payload;
-	return blocked;
+	return visibility;
 }
 
 void rt_wf_resume_hit(uint p_local) {
@@ -177,8 +177,10 @@ void rt_wf_resume_hit(uint p_local) {
 		return; // the hit ended before its light (an early return in the closest hit): nothing left to trace
 	}
 	vec3 radiance = rt_wf_load3(RT_WF_RADIANCE, p_local);
-	if ((tail & 4u) != 0u && !rt_wf_sky_blocked(rt_wf_load3(RT_WF_SKY_ORIGIN, p_local), rt_wf_load3(RT_WF_SKY_DIR, p_local), rt_wf_load(RT_WF_SKY_RNG, p_local))) {
-		radiance = rt_wf_load3(RT_WF_RADIANCE_OPEN, p_local); // the hit's light with the sky's sample through
+	if ((tail & 4u) != 0u) {
+		// Between the hit's light without the sky's sample and with all of it.
+		const vec3 visibility = rt_wf_sky_visibility(rt_wf_load3(RT_WF_SKY_ORIGIN, p_local), rt_wf_load3(RT_WF_SKY_DIR, p_local), rt_wf_load(RT_WF_SKY_RNG, p_local));
+		radiance = mix(radiance, rt_wf_load3(RT_WF_RADIANCE_OPEN, p_local), visibility);
 	}
 	// As rt_shadow_resolve(), from the queue the kernel stored; the closest hit's own shadow input flags (none).
 	uint rng = rt_wf_load(RT_WF_RNG, p_local);
@@ -300,6 +302,28 @@ bool russian_roulette_survives(uint p_next_bounce, inout PathState ps) {
 	return true;
 }
 
+// rendering/pathtracing/bounce_ray_rate: how many of every 64 samples light what their first bounce hits (64: all).
+uint rt_bounce_rate_window() {
+	return uint(get_rt_param(RT_PARAM_BOUNCE_RATE) * 64.0 + 0.5);
+}
+
+// Whether this pixel's path goes on past what its first bounce hits this frame. The pixels of an 8x8 block are ranked along a
+// quadtree whose every level is shuffled (Owen scrambling of a Z order; Ahmed and Wonka, "Screen-Space Blue-Noise
+// Diffusion of Monte Carlo Sampling Error via Hierarchical Ordering of Pixels", SIGGRAPH Asia 2020), and a window over
+// the ranks moves on by its own length each frame. So a rate of 3/4 leaves out one pixel of every 2x2, 1/2 traces one of
+// its diagonals, and at a rate in eighths every pixel is traced at it exactly over 8 frames, after which the shuffle changes.
+bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
+	uint rank = 0u;
+	for (uint level = 0u; level < 3u; level++) {
+		const uvec2 cell = p_pixel >> level;
+		const uint key = pcg_hash(pcg_hash(pcg_hash((cell.x >> 1u) + level * 0x9e3779b9u) + (cell.y >> 1u)) + (p_index >> 3u));
+		const uint diagonal = ((cell.x ^ cell.y) & 1u) ^ (key & 1u);
+		const uint side = (cell.y & 1u) ^ ((key >> (1u + diagonal)) & 1u);
+		rank = (rank << 2u) | (diagonal << 1u) | side;
+	}
+	return ((rank + (p_index & 7u) * (64u - p_window)) & 63u) < p_window;
+}
+
 #ifdef DLSS_RR_ENABLED
 // Maximum number of mirrors followed, including the primary one.
 #define DLSS_RR_REPLACEMENT_MAX_MIRRORS 2u
@@ -328,7 +352,7 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 				(mirrors == DLSS_RR_REPLACEMENT_MAX_MIRRORS ? GUIDE_LAST_FLAG : 0u);
 		gs.hit_t = -1.0;
 		path_pack(payload, gs);
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, rt_sbt_ray_type(gs.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, rt_sbt_ray_type(gs.packed_bounces_flags), RT_SBT_STRIDE, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
 		if (payload.hit_t < 0.0 || (payload.packed_bounces_flags & GUIDE_RESULT_FLAG) == 0u) {
 			return;
 		}
@@ -550,11 +574,11 @@ void plight_bounce(uint p_thread, mat4 p_inv_view, uint p_frame) {
 #ifdef USE_SER
 	// The directions are random, so neighbours hit unrelated materials: shade them sorted.
 	hitObjectEXT hit_object;
-	hitObjectTraceRayEXT(hit_object, tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, x, 0.001, dir, 10000.0, 0);
+	hitObjectTraceRayEXT(hit_object, tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), RT_SBT_STRIDE, 0, x, 0.001, dir, 10000.0, 0);
 	reorderThreadEXT(hit_object);
 	hitObjectExecuteShaderEXT(hit_object, 0);
 #else
-	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, x, 0.001, dir, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), RT_SBT_STRIDE, 0, x, 0.001, dir, 10000.0, 0);
 #endif
 	ps = path_unpack(payload);
 	// a uniform sphere sample of radiance, as irradiance: L * 4 pi
@@ -1012,7 +1036,7 @@ bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rn
 	r_ps.next_ray_dir = p_dir;
 	path_pack(payload, r_ps);
 	payload_set_cone_width(payload, p_width);
-	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(r_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(r_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	r_ps = path_unpack(payload);
 	return r_ps.hit_t >= 0.0;
 }
@@ -1083,13 +1107,13 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 #ifdef RT_MEDIUM_PROBE_LIGHT
 	// Only a miss counts, so the air leg is a visibility ray (NVIDIA's best practices: end on the first hit, no closest
 	// hit): any accepted hit blocks it as the nearest one would, and only the miss shader, which ends the path, runs.
-	traceRayEXT(tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), RT_SBT_STRIDE, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
 	sky = path_unpack(payload);
 	if ((sky.packed_bounces_flags & PATH_TERMINATED_FLAG) == 0u) {
 		return vec3(0.0);
 	}
 #else
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), RT_SBT_STRIDE, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
 	sky = path_unpack(payload);
 	if (sky.hit_t >= 0.0) {
 		return vec3(0.0);
@@ -1125,7 +1149,7 @@ vec3 rt_medium_gap_start(vec3 p_hit, vec3 p_start) {
 	// From 2 mm past the start (a surface just beyond it is still skipped by the next trace's 1 mm minimum
 	// distance), back faces too: from a start under the floor the floor is met from behind.
 	const float past = 0.002;
-	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, p_start - g * (past / d), 0.0, g / d, d * 0.98 + past, 0);
+	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_start - g * (past / d), 0.0, g / d, d * 0.98 + past, 0);
 	ps = path_unpack(payload);
 	return ps.hit_t >= 0.0 ? p_hit - g * (0.5 * max(d + past - ps.hit_t, 0.0) / d) : p_start;
 }
@@ -1152,7 +1176,7 @@ float rt_sss_probe(vec3 p_origin, vec3 p_dir, out bool r_back_face, out vec3 r_n
 	payload.oct_offset_nrm = 0u;
 	payload.oct_next_dir = 0u;
 	payload.bsdf_pdf = 0.0;
-	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.0, p_dir, 10000.0, 0);
+	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, 0, RT_SBT_STRIDE, 0, p_origin, 0.0, p_dir, 10000.0, 0);
 	r_back_face = (payload.packed_bounces_flags & SSS_PROBE_BACK_FACE_FLAG) != 0u;
 	r_normal = oct_to_vec3(unpackUnorm2x16(payload.oct_offset_nrm) * 2.0 - 1.0);
 	r_geometry = payload.oct_next_dir;
@@ -1653,7 +1677,7 @@ bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_d
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = -V;
 	path_pack(payload, ps);
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, o, max(eye * 0.99 - 0.01, 0.0), -V, eye * 1.01 + 0.01, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), RT_SBT_STRIDE, 0, o, max(eye * 0.99 - 0.01, 0.0), -V, eye * 1.01 + 0.01, 0);
 	ps = path_unpack(payload);
 	if (!(ps.hit_t > 0.0) || is_path_terminated(ps.packed_bounces_flags) || !(ps.bsdf_pdf > 0.0)) {
 		return false;
@@ -1676,7 +1700,7 @@ bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_d
 	ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
 	ps.next_ray_dir = sky ? r.dir : normalize(x3 - ro);
 	path_pack(payload, ps);
-	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ro, 0.001, w1, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), RT_SBT_STRIDE, 0, ro, 0.001, w1, 10000.0, 0);
 	ps = path_unpack(payload);
 	if (!(ps.hit_t > 0.0) || (ps.packed_bounces_flags & RT_IR_SURFACE_FLAG) == 0u) {
 		return false;
@@ -1715,6 +1739,57 @@ uvec2 rt_fp16_pack(vec3 v) {
 
 vec3 rt_fp16_unpack(uvec2 p) {
 	return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+}
+
+// The radiance cache training records of a path (RT_RC_MAX_RECORDS at most). In the path core's variants they are the
+// path's own planes in the queue; in the trace's own variant, whose queue is unused, a ring of slots in the same buffer
+// (RenderRaytracing::RT_RC_RECORD_SLOTS). A path takes a slot with its first record and is done with it when it ends. The
+// ring wraps, and holds more slots than a GPU keeps training paths in flight, so no slot is taken twice at a time: one path in
+// RT_RC_TRAIN_EVERY_ALL trains, but in ORCA's sparse pass every one does, so the ring is four times as large with it.
+#define RT_RCR_HEADER 4u
+#define RT_RCR_SLOT_WORDS 32u // RT_RC_RECORD_SLOT_WORDS: 4 records of RT_PQ_RECORD_WORDS, then ORCA's point and direction
+#define RT_RCR_POINT 24u
+
+uint rt_rcr_take_slot() {
+	// The largest power of two that fits: the counter may then wrap at any time.
+	const uint slots = 1u << uint(findMSB((uint(rt_path_queue.data.length()) - RT_RCR_HEADER) / RT_RCR_SLOT_WORDS));
+	return atomicAdd(rt_path_queue.data[0], 1u) & (slots - 1u);
+}
+
+uint rt_rcr(uint p_slot, uint p_record, uint p_word) {
+	return RT_PATH_CORE_VARIANT ? rt_pq(RT_PQ_RC + p_record * RT_PQ_RECORD_WORDS + p_word, p_slot)
+								: RT_RCR_HEADER + p_slot * RT_RCR_SLOT_WORDS + p_record * RT_PQ_RECORD_WORDS + p_word;
+}
+
+void rt_rcr_store(uint p_slot, uint p_record, uint p_key, vec3 p_radiance, uvec2 p_throughput) {
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 0u)] = p_key;
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 1u)] = floatBitsToUint(p_radiance.x);
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 2u)] = floatBitsToUint(p_radiance.y);
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 3u)] = floatBitsToUint(p_radiance.z);
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 4u)] = p_throughput.x;
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 5u)] = p_throughput.y;
+	memoryBarrierBuffer(); // Before the next reorder (rt_path_queue).
+}
+
+void rt_rcr_load(uint p_slot, uint p_record, out uint r_key, out vec3 r_radiance, out uvec2 r_throughput) {
+	r_key = rt_path_queue.data[rt_rcr(p_slot, p_record, 0u)];
+	r_radiance = uintBitsToFloat(uvec3(rt_path_queue.data[rt_rcr(p_slot, p_record, 1u)], rt_path_queue.data[rt_rcr(p_slot, p_record, 2u)], rt_path_queue.data[rt_rcr(p_slot, p_record, 3u)]));
+	r_throughput = uvec2(rt_path_queue.data[rt_rcr(p_slot, p_record, 4u)], rt_path_queue.data[rt_rcr(p_slot, p_record, 5u)]);
+}
+
+// ORCA's sparse pass only, which the path core does not run.
+void rt_rcr_store_point(uint p_slot, vec3 p_pos, vec3 p_dir) {
+	const uint at = RT_RCR_HEADER + p_slot * RT_RCR_SLOT_WORDS + RT_RCR_POINT;
+	for (uint i = 0u; i < 3u; i++) {
+		rt_path_queue.data[at + i] = floatBitsToUint(p_pos[i]);
+		rt_path_queue.data[at + 3u + i] = floatBitsToUint(p_dir[i]);
+	}
+}
+
+void rt_rcr_load_point(uint p_slot, out vec3 r_pos, out vec3 r_dir) {
+	const uint at = RT_RCR_HEADER + p_slot * RT_RCR_SLOT_WORDS + RT_RCR_POINT;
+	r_pos = uintBitsToFloat(uvec3(rt_path_queue.data[at], rt_path_queue.data[at + 1u], rt_path_queue.data[at + 2u]));
+	r_dir = uintBitsToFloat(uvec3(rt_path_queue.data[at + 3u], rt_path_queue.data[at + 4u], rt_path_queue.data[at + 5u]));
 }
 
 // The view's inverse and the pixel centre's camera ray, rebuilt from the scene data wherever the trace needs them:
@@ -1819,7 +1894,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 		ps.hit_t = -1.0;
 		path_pack(payload, ps);
 		payload_set_cone_width(payload, cone_width);
-		traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), RT_SBT_STRIDE, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
 		ps = path_unpack(payload);
 		if (bounce == 1u) {
 			r_first_hit_t = ps.hit_t;
@@ -2191,14 +2266,10 @@ void main() {
 		// The first bounce's surface, or with every bounce (rt_rc_every_bounce()) up to RT_RC_MAX_RECORDS rough vertices.
 		uint rc_records = rt_rc_every_bounce() ? RT_RC_MAX_RECORDS : 1u;
 		// Each record keeps its cell's key, as SHaRC keeps a cache index per vertex (SharcState), rather than the
-		// position and normal the key comes from: these arrays stay live across every trace of the path. 0: a vertex
-		// too fogged to train, which still takes its record.
-		uint rc_key[RT_RC_MAX_RECORDS];
-		vec3 rc_radiance[RT_RC_MAX_RECORDS];
-		uvec2 rc_throughput[RT_RC_MAX_RECORDS]; // fp16 (rt_fp16_pack()), as SHaRC keeps its sample weights
-		// ORCA keys the first record on where it is and the direction the ray reached it (rt_orca_insert()).
-		vec3 rc_pos0 = vec3(0.0);
-		vec3 rc_dir0 = vec3(0.0);
+		// position and normal the key comes from. 0: a vertex too fogged to train, which still takes its record. The records
+		// wait in memory (rt_rcr_store()), not in registers live across every trace of a path: only one pixel in
+		// RT_RC_TRAIN_EVERY_ALL ever has any.
+		uint rc_slot = 0u; // The records' place, taken with the first one.
 
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
@@ -2287,12 +2358,7 @@ void main() {
 			medium_scatters = rt_pq_load(RT_PQ_MEDIUM_SCATTERS, pq_path);
 #endif
 			rc_count = min(rt_pq_load(RT_PQ_RC_COUNT, pq_path), rc_records);
-			for (uint i = 0u; i < rc_count; i++) {
-				const uint f = RT_PQ_RC + i * RT_PQ_RECORD_WORDS;
-				rc_key[i] = rt_pq_load(f, pq_path);
-				rc_radiance[i] = rt_pq_load3(f + 1u, pq_path);
-				rc_throughput[i] = uvec2(rt_pq_load(f + 4u, pq_path), rt_pq_load(f + 5u, pq_path));
-			}
+			rc_slot = pq_path; // The records stay in the queue, where rt_rcr_store() put them.
 		} else if (rt_path_pass == RT_PASS_PATH_CAMERA) {
 			bounce_last = 0u;
 		}
@@ -2356,6 +2422,19 @@ void main() {
 				}
 			}
 #endif
+			// rendering/pathtracing/bounce_ray_rate: only a share of the samples light what their first bounce hits, and
+			// that light is divided by the share; the others stop at the hit, without its shader. The ray itself goes out
+			// from every pixel, since what it finds in the open, the sky, costs no shading and is the light most shaded
+			// ground lives on: that light keeps every sample (Russian roulette after the visibility test, on the one
+			// outcome that needs a shader). Only for rays that left by the diffuse lobe: what mirrors, glass and wet or
+			// varnished surfaces show has detail of its own. Not in the radiance cache's training pixels, which keep the
+			// light they find for others, nor with the indirect light reuse, which has a rate of its own (rt_ir_rate()).
+			const uint rate_window = rt_bounce_rate_window();
+			const bool rate_applies = rate_window < 64u && !camera_segment && bounce == 1u && !ir_allowed && (flags_entry & LAST_BOUNCE_DIFFUSE_FLAG) != 0u &&
+					!(rt_rc_enabled() && rt_rc_is_training_pixel(pixel));
+			const bool stops_at_hit = rate_applies && !rt_bounce_traced(pixel, frame_index * samples_per_pixel + sample_idx, rate_window);
+			const uint trace_flags = camera_segment ? RT_RAY_FLAGS
+													: (RT_INDIRECT_RAY_FLAGS | (stops_at_hit ? (gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT) : 0u));
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -2386,7 +2465,10 @@ void main() {
 				for (uint cut_layer = 0u;;) {
 #ifdef USE_SER
 					hitObjectEXT hitObject;
-					hitObjectTraceRayEXT(hitObject, tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+					hitObjectTraceRayEXT(hitObject, tlas, trace_flags, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+					if (stops_at_hit && hitObjectIsHitEXT(hitObject)) {
+						break; // before the reordering: these threads leave their places to the paths that go on
+					}
 					// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 					// surfaces share the default material's, whose shading then branches on the material. Two bits for
 					// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -2396,16 +2478,27 @@ void main() {
 						uint hint_flags = rt_entry_material_flags(hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject));
 						ser_hint = ((hint_flags & (RT_MAT_FLAG_TRANSMISSIVE | RT_MAT_FLAG_VOLUME)) != 0u ? 1u : 0u) | ((hint_flags & RT_MAT_FLAG_HAIR) != 0u ? 2u : 0u);
 					}
-					// Third and most significant bit: the hit will likely end the path in the radiance cache (above).
+					uint ser_hint_bits = 2u;
+					// Next bit: the hit's shadow rays will filter through thin casters (rt_thin_shadow_vertex_filters()).
+					// Those rays run a shader at every blade they cross, and a group of threads waits for its slowest.
+					// The payload's random state and throughput are the ones the hit draws with.
+					if (rt_material_feature(RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT)) {
+						ser_hint |= hitObjectIsHitEXT(hitObject) && rt_thin_shadow_vertex_filters(payload.rng_state, rt_thin_shadow_vertex_share(path_unpack(payload).throughput, ps.packed_bounces_flags)) ? 4u : 0u;
+						ser_hint_bits = 3u;
+					}
+					// The most significant bit: the hit will likely end the path in the radiance cache (above), without
+					// a shadow ray.
 					const bool end_hint = rt_material_feature(RT_MATERIAL_FEATURE_SER_TERMINATION_HINT);
 					if (end_hint && !camera_segment && hitObjectIsHitEXT(hitObject)) {
 						float hit_t = hitObjectGetRayTMaxEXT(hitObject);
-						ser_hint |= rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t) ? 4u : 0u;
+						if (rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t)) {
+							ser_hint = (ser_hint & 3u) | (1u << ser_hint_bits);
+						}
 					}
-					reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
+					reorderThreadEXT(hitObject, ser_hint, end_hint ? ser_hint_bits + 1u : ser_hint_bits);
 					hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-					traceRayEXT(tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+					traceRayEXT(tlas, trace_flags, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 					if (sbt_ray_type == RT_SBT_RAY_TYPE_CHEAP && payload.hit_t < -FULL_HIT_ASKED) {
 						// From just short of the hit, so nothing in front of it is met twice. A trace and a reorder of its
@@ -2444,6 +2537,15 @@ void main() {
 			}
 
 			ps = path_unpack(payload);
+			if (stops_at_hit && !is_path_terminated(ps.packed_bounces_flags)) {
+				break; // a hit, whose shader did not run: the payload is as the trace took it (a miss ends the path)
+			}
+			if (rate_applies && ps.hit_t > 0.0) {
+				const float rate_weight = 64.0 / float(rate_window);
+				ps.radiance = radiance_pre + (ps.radiance - radiance_pre) * rate_weight;
+				ps.throughput *= rate_weight;
+				throughput_entry *= rate_weight; // what lies on the way to the hit counts with it
+			}
 			// The miss left the screen sky out (sky after the trace): the path's throughput there is the pixel's sky weight.
 			if (sky_after_trace && get_total_bounces(flags_entry) == 0u && !is_primary_miss(flags_entry) && is_primary_miss(ps.packed_bounces_flags)) {
 				sky_weight += ps.throughput;
@@ -2711,24 +2813,29 @@ void main() {
 				ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
 				if (rc_count < rc_records && ps.hit_t > 0.0) {
 					vec3 rc_p = ray_origin + ray_dir * ps.hit_t;
-					rc_key[rc_count] = rt_rc_key(rc_p, ps.offset_normal);
-					rc_pos0 = rc_count == 0u ? rc_p : rc_pos0;
-					rc_dir0 = rc_count == 0u ? ray_dir : rc_dir0;
-					rc_radiance[rc_count] = radiance_pre;
+					uint rc_key = rt_rc_key(rc_p, ps.offset_normal);
+					vec3 rc_radiance = radiance_pre;
 					// The light it sent back reached the path through the medium, so it is read before that.
 					vec3 rc_t = throughput_entry * medium_transmittance;
 					if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
 						// The cell keeps the surface's light without the fog the bounce segment laid over it, l = (L - fog) / a:
 						// folded into the record now (the radiance before it gains throughput * fog, the throughput takes a).
 						vec4 fog = rt_env_fog_at(rc_p);
-						rc_key[rc_count] = fog.a < RT_RC_FOG_MIN_TRANSMITTANCE ? 0u : rc_key[rc_count];
-						rc_radiance[rc_count] += rc_t * fog.rgb;
+						rc_key = fog.a < RT_RC_FOG_MIN_TRANSMITTANCE ? 0u : rc_key;
+						rc_radiance += rc_t * fog.rgb;
 						rc_t *= fog.a;
 					}
 					// A path too faint for fp16 (under its smallest normal value) does not train: the division below would
 					// amplify the rounding.
-					rc_key[rc_count] = max(rc_t.r, max(rc_t.g, rc_t.b)) < RT_FP16_MIN_NORMAL ? 0u : rc_key[rc_count];
-					rc_throughput[rc_count] = rt_fp16_pack(rc_t);
+					rc_key = max(rc_t.r, max(rc_t.g, rc_t.b)) < RT_FP16_MIN_NORMAL ? 0u : rc_key;
+					if (rc_count == 0u) {
+						rc_slot = RT_PATH_CORE_VARIANT ? pq_path : rt_rcr_take_slot();
+						if (orca_phase == 1u) {
+							// ORCA keys the first record on where it is and the direction the ray reached it (rt_orca_insert()).
+							rt_rcr_store_point(rc_slot, rc_p, ray_dir);
+						}
+					}
+					rt_rcr_store(rc_slot, rc_count, rc_key, rc_radiance, rt_fp16_pack(rc_t)); // fp16, as SHaRC keeps its sample weights
 					rc_count++;
 					rc_recorded = true;
 				}
@@ -2807,7 +2914,7 @@ void main() {
 					vec3 radiance_before_layer = ps.radiance;
 					path_pack_peel(payload, ps, scene_depth);
 					traceRayEXT(tlas_transparent, RT_RAY_FLAGS, RT_TMASK_TRANSPARENT,
-							rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, peel_tmin, ray_dir, seg_end, 0);
+							rt_sbt_ray_type(ps.packed_bounces_flags), RT_SBT_STRIDE, 0, ray_origin, peel_tmin, ray_dir, seg_end, 0);
 					ps = path_unpack(payload);
 					if (ps.hit_t < 0.0) {
 						break;
@@ -2929,7 +3036,7 @@ void main() {
 					break;
 				}
 				uint layers = 0xFFFFFFFFu;
-				uint shadow_mask = ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
+				uint shadow_mask = ~(rt_self_shadow_bit() | rt_tiny_bit()) & RT_ANY_CASTER_MASK;
 				float exit_t = ps.hit_t;
 				if (walk == RT_SSS_THIN) {
 					exit_pos = hit_pos;
@@ -2938,7 +3045,7 @@ void main() {
 				} else {
 					layers = geometries[exit_geometry].layers;
 					if ((geometries[exit_geometry].flags & FLAG_SELF_SHADOWING) != 0u) {
-						shadow_mask = ~rt_tiny_bit() & 0xFFu;
+						shadow_mask = ~rt_tiny_bit() & RT_ANY_CASTER_MASK;
 					}
 					exit_t = max(exit_t, distance(hit_pos, exit_pos));
 				}
@@ -2985,13 +3092,6 @@ void main() {
 			rt_pq_store(RT_PQ_MEDIUM_SCATTERS, pq_path, medium_scatters);
 #endif
 			rt_pq_store(RT_PQ_RC_COUNT, pq_path, rc_count);
-			for (uint i = 0u; i < rc_count; i++) {
-				const uint f = RT_PQ_RC + i * RT_PQ_RECORD_WORDS;
-				rt_pq_store(f, pq_path, rc_key[i]);
-				rt_pq_store3(f + 1u, pq_path, rc_radiance[i]);
-				rt_pq_store(f + 4u, pq_path, rc_throughput[i].x);
-				rt_pq_store(f + 5u, pq_path, rc_throughput[i].y);
-			}
 			return;
 		}
 #ifdef DLSS_RR_ENABLED
@@ -3005,20 +3105,27 @@ void main() {
 		if (rc_count > 0u) {
 			uint rc_rng = init_rng(pixel, frame_index, 7919u + sample_idx);
 			for (uint i = 0u; i < rc_count; i++) {
-				if (rc_key[i] == 0u) {
+				uint rc_key;
+				vec3 rc_radiance;
+				uvec2 rc_throughput;
+				rt_rcr_load(rc_slot, i, rc_key, rc_radiance, rc_throughput);
+				if (rc_key == 0u) {
 					continue;
 				}
-				vec3 t = rt_fp16_unpack(rc_throughput[i]);
-				vec3 past = ps.radiance - rc_radiance[i];
+				vec3 t = rt_fp16_unpack(rc_throughput);
+				vec3 past = ps.radiance - rc_radiance;
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 				// ORCA's sparse pass: record 0 goes into this frame's map, keyed on its point and ray direction (rc_pos0,
 				// rc_dir0; not rt_rc_key's normal axis). The records also train the history cache, whose training pixels
 				// are the sparse pixels while ORCA is on.
 				if (orca_phase == 1u && i == 0u) {
+					vec3 rc_pos0;
+					vec3 rc_dir0;
+					rt_rcr_load_point(rc_slot, rc_pos0, rc_dir0);
 					rt_orca_insert(rc_pos0, rc_dir0, l, rc_rng);
 				}
 				if (rt_rc_enabled()) {
-					rt_rc_write_key(rc_key[i], max(l, vec3(0.0)), rc_rng);
+					rt_rc_write_key(rc_key, max(l, vec3(0.0)), rc_rng);
 				}
 			}
 		}
@@ -6943,7 +7050,7 @@ void rt_shadow_any_hit() {
 #ifdef RT_SHADOW_CALL_BATCH
 // One candidate of the batch, as a pipeline any-hit would see it: its built-ins, then the any-hit's code on the light
 // let through so far. True when it blocks the ray.
-bool rt_shadow_call_candidate(uint p_index) {
+bool rt_shadow_call_candidate(uint p_index, float p_thin_share) {
 	rt_call_geometry_idx = rt_shadow_call.candidates[p_index].geometry_idx;
 	rt_call_primitive = rt_shadow_call.candidates[p_index].primitive;
 	rt_call_instance_id = rt_shadow_call.candidates[p_index].instance_id;
@@ -6963,7 +7070,7 @@ bool rt_shadow_call_candidate(uint p_index) {
 	ps.throughput = rt_shadow_call.throughput;
 	ps.packed_bounces_flags = set_shadow_ray(rt_shadow_call.ray_flags);
 	ps.rng_state = 0u;
-	ps.hit_t = 0.0;
+	ps.hit_t = p_thin_share;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, ps);
@@ -6991,9 +7098,10 @@ bool rt_shadow_call_candidate(uint p_index) {
 }
 
 void main() {
+	const float thin_share = rt_thin_shadow_share_decode(rt_shadow_call.flags >> RT_SHADOW_CALL_SHARE_SHIFT);
 	rt_shadow_call.flags = RT_SHADOW_CALL_IGNORE;
 	for (uint i = 0u; i < RT_SHADOW_CALL_BATCH_MAX; i++) {
-		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i)) {
+		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i, thin_share)) {
 			rt_shadow_call.flags = RT_SHADOW_CALL_ACCEPT;
 			return;
 		}
@@ -7022,9 +7130,10 @@ void main() {
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = rt_shadow_call.throughput;
-	ps.packed_bounces_flags = set_shadow_ray((rt_shadow_call.flags & RT_SHADOW_CALL_SIMILAR_MEDIUM) != 0u ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u);
+	ps.packed_bounces_flags = set_shadow_ray((rt_shadow_call.flags & RT_SHADOW_CALL_SIMILAR_MEDIUM) != 0u ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u) |
+			((rt_shadow_call.flags & RT_SHADOW_CALL_THIN_PASSED) != 0u ? SHADOW_THIN_PASSED_FLAG : 0u);
 	ps.rng_state = 0u;
-	ps.hit_t = 0.0;
+	ps.hit_t = rt_thin_shadow_share_decode(rt_shadow_call.flags >> RT_SHADOW_CALL_SHARE_SHIFT);
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, ps);

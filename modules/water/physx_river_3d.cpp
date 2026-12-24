@@ -2690,6 +2690,115 @@ void PhysXRiver3D::_build() {
 	}
 }
 
+// The places _locate_compute() can say yes to, stretch by stretch, so that a place nowhere near the river is refused
+// without the search for the nearest point of its curve. A place q answered yes has its nearest curve point c in the
+// stretch, |rel . side| <= half there, and q - c square to the curve (or in a bend's wedge between two such planes). In
+// plan, with d the angle between the curve and the section's own tangent and S the curve's slope, that leaves q at most
+// half + (|dy| S + half sin d) / cos d from c. Each is taken at every point where either the curve or the sections turn,
+// between which they run straight, so the bound holds everywhere; where cos d is small the stretch refuses nothing.
+void PhysXRiver3D::_reach_of(ReadBuild &r_build) {
+	const LocalVector<Section> &secs = r_build.sections;
+	const int count = int(secs.size());
+	const Vector<Vector3> points = r_build.curve->get_baked_points();
+	const Vector<real_t> offsets = r_build.curve->get_baked_dist_cache();
+	r_build.reaches.clear();
+	r_build.reach = Reach();
+	const float ds = secs[1].s - secs[0].s;
+	if (points.size() < 2 || offsets.size() != points.size() || !(ds > 0.0f)) {
+		r_build.reach.base = INFINITY;
+		return;
+	}
+	struct Stretch {
+		float half = 0.0f;
+		float apart = 0.0f; // the curve from the sections' centres
+		float slope = 0.0f;
+		float cosine = 1.0f;
+	};
+	LocalVector<Stretch> stretches;
+	stretches.resize((count - 2) / REACH_SECTIONS + 1);
+	r_build.reaches.resize(stretches.size());
+	int segment = 0;
+	float s = 0.0f;
+	const float length = float(offsets[offsets.size() - 1]);
+	while (true) {
+		// The piece from s to the next turn of either line: one section pair, one curve segment.
+		while (segment < points.size() - 2 && float(offsets[segment + 1]) <= s) {
+			segment++;
+		}
+		const int i = CLAMP(int(Math::floor(s / ds)), 0, count - 2);
+		float to = MIN(float(offsets[segment + 1]), length);
+		if (i < count - 2) {
+			to = MIN(to, MAX((i + 1) * ds, std::nextafter(s, INFINITY)));
+		}
+		const Vector3 along = points[segment + 1] - points[segment];
+		const float run = Math::sqrt(float(along.x * along.x + along.z * along.z));
+		const float interval = MAX(float(offsets[segment + 1] - offsets[segment]), 1e-9f);
+		Stretch &st = stretches[i / REACH_SECTIONS];
+		Reach &r = r_build.reaches[i / REACH_SECTIONS];
+		for (const float at : { s, to }) {
+			const float t = CLAMP(at / ds - i, 0.0f, 1.0f);
+			const Vector3 centre = secs[i].centre.lerp(secs[i + 1].centre, t);
+			const Vector3 side = secs[i].side.lerp(secs[i + 1].side, t).normalized();
+			const Vector3 c = points[segment] + along * CLAMP((at - float(offsets[segment])) / interval, 0.0f, 1.0f);
+			const float cosine = run > 1e-6f ? float(along.x * -side.z + along.z * side.x) / run : 0.0f;
+			st.half = MAX(st.half, 0.5f * MAX(secs[i].width, secs[i + 1].width) + r_build.bank_margin);
+			st.apart = MAX(st.apart, Vector2(c.x - centre.x, c.z - centre.z).length());
+			st.slope = MAX(st.slope, run > 1e-6f ? Math::abs(float(along.y)) / run : 0.0f);
+			st.cosine = MIN(st.cosine, cosine);
+			r.x0 = MIN(r.x0, float(c.x));
+			r.x1 = MAX(r.x1, float(c.x));
+			r.y0 = MIN(r.y0, float(c.y));
+			r.y1 = MAX(r.y1, float(c.y));
+			r.z0 = MIN(r.z0, float(c.z));
+			r.z1 = MAX(r.z1, float(c.z));
+		}
+		if (to >= length || to <= s) {
+			break;
+		}
+		s = to;
+	}
+	Reach &whole = r_build.reach;
+	for (uint32_t k = 0; k < stretches.size(); k++) {
+		const Stretch &st = stretches[k];
+		Reach &r = r_build.reaches[k];
+		if (!(r.x0 <= r.x1)) {
+			continue; // no curve in it
+		}
+		if (st.cosine > 0.3f) {
+			const float half = st.half + st.apart;
+			r.rise = st.slope / st.cosine;
+			r.base = half + half * Math::sqrt(1.0f - st.cosine * st.cosine) / st.cosine;
+			if (k == 0 || k == stretches.size() - 1) {
+				r.base += 0.5f * ds; // so far past its ends the river still answers
+			}
+			r.base += 0.01f + 1e-5f * (r.base + MAX(MAX(Math::abs(r.x0), Math::abs(r.x1)), MAX(Math::abs(r.z0), Math::abs(r.z1)))); // rounding
+		} else {
+			r.base = INFINITY;
+		}
+		whole.x0 = MIN(whole.x0, r.x0);
+		whole.x1 = MAX(whole.x1, r.x1);
+		whole.y0 = MIN(whole.y0, r.y0);
+		whole.y1 = MAX(whole.y1, r.y1);
+		whole.z0 = MIN(whole.z0, r.z0);
+		whole.z1 = MAX(whole.z1, r.z1);
+		whole.base = MAX(whole.base, r.base);
+		whole.rise = MAX(whole.rise, r.rise);
+	}
+}
+
+bool PhysXRiver3D::_may_hold(const ReadBuild &p_build, const Vector3 &p_local) {
+	const float x = float(p_local.x), y = float(p_local.y), z = float(p_local.z);
+	if (!p_build.reach.holds(x, y, z)) {
+		return false;
+	}
+	for (const Reach &r : p_build.reaches) {
+		if (r.holds(x, y, z)) {
+			return true;
+		}
+	}
+	return p_build.reaches.is_empty();
+}
+
 void PhysXRiver3D::_publish_build() {
 	std::shared_ptr<ReadBuild> b;
 	const Ref<Curve3D> c = get_curve();
@@ -2705,6 +2814,7 @@ void PhysXRiver3D::_publish_build() {
 		b->flood_season = flood_season;
 		b->flood_storm = flood_storm;
 		b->flood_storm_t = flood_storm_t;
+		_reach_of(*b);
 	}
 	MutexLock lock(read_mutex);
 	if (b) {
@@ -4955,11 +5065,15 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 		return false;
 	}
 	const ReadBuild &rb = *p_frame.build;
+	const Vector3 local = p_frame.inv.xform(p_world);
+	if (!_may_hold(rb, local)) {
+		return false; // most places are nowhere near this river
+	}
 	const uint64_t gen = rb.generation; // the memo holds one snapshot's answers (its sections, curve, margin, transform)
 	const float fx = (float)p_world.x, fy = (float)p_world.y, fz = (float)p_world.z;
 	if ((real_t)fx != p_world.x || (real_t)fy != p_world.y || (real_t)fz != p_world.z) {
 		// Double builds: the key holds float bits, so only points a float holds exactly use the memo.
-		return _locate_compute(rb, p_frame.inv.xform(p_world), r_section, r_t, r_n);
+		return _locate_compute(rb, local, r_section, r_t, r_n);
 	}
 	LocateKey key;
 	memcpy(&key.x, &fx, sizeof(float));
@@ -4971,7 +5085,7 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 		if (shard.generation != gen) {
 			if (shard.generation > gen) {
 				// A reader still on an older snapshot: its answer is computed, not kept.
-				return _locate_compute(rb, p_frame.inv.xform(p_world), r_section, r_t, r_n);
+				return _locate_compute(rb, local, r_section, r_t, r_n);
 			}
 			shard.hits.clear();
 			shard.generation = gen;
@@ -4986,7 +5100,7 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 		}
 	}
 	LocateHit hit;
-	const bool inside = _locate_compute(rb, p_frame.inv.xform(p_world), hit.section, hit.t, hit.n);
+	const bool inside = _locate_compute(rb, local, hit.section, hit.t, hit.n);
 	if (!inside) {
 		hit = LocateHit();
 	}

@@ -326,6 +326,7 @@ private:
 			ROLE_ALL,
 			ROLE_RELIEF,
 			ROLE_PLAIN,
+			ROLE_SPRAYED, // A thin shoot inside its own needle sprays, whose image shows the twig too.
 		};
 		LocalVector<uint8_t> part_role;
 		uint8_t role = ROLE_ALL;
@@ -476,7 +477,16 @@ private:
 	bool climber_plant_leaves = true;
 	float leaf_flutter = 1.0f; // Leaf flutter amount (trees.md 3b); 0 keeps the plain material.
 	float crown_occlusion = 1.0f; // Raster sky occlusion inside the crown, baked per leaf (trees.md 5bl); 0 off.
-	PackedByteArray _crown_occlusion(const Builder &p_b, const LocalVector<Vector4> *p_extra = nullptr, const LocalVector<Vector3> *p_points = nullptr, LocalVector<float> *r_points = nullptr) const;
+	// The crown's sky visibility on a grid of cells, as _crown_occlusion() finds it; empty: all of the sky.
+	struct CrownSky {
+		LocalVector<float> vis;
+		Vector3 origin;
+		float cell = 1.0f;
+		int dx = 0, dy = 0, dz = 0;
+		float at(const Vector3 &p_point) const;
+	};
+	PackedByteArray _crown_occlusion(const Builder &p_b, const LocalVector<Vector4> *p_extra = nullptr, const LocalVector<Vector3> *p_points = nullptr, LocalVector<float> *r_points = nullptr, CrownSky *r_sky = nullptr) const;
+	CrownSky crown_sky; // The built crown's, for its far hull (_crown_hull()).
 	// Instanced shoots (trees.md 9j): the twigs the crown loop asked for, placed after it from prototypes.
 	struct ShootSite {
 		Vector3 base;
@@ -495,6 +505,7 @@ private:
 	static constexpr int SHOOT_LENGTHS = 2;
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
+	bool _leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const;
 	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();
@@ -987,7 +998,7 @@ public:
 	// meta far_widen: the field widens the survivors (the crown across, its height less) so the canopy keeps its cover as
 	// the ranks thin. Off: no range set.
 	bool far_thinning = true;
-	mutable Ref<StandardMaterial3D> hull_material; // _crown_hull()'s: vertex colour, rough.
+	mutable Ref<Texture2D> hull_sky; // _crown_hull()'s ambient occlusion: 0 to 1 over its two texels.
 	bool near_build = false; // generate() on a near-mesh worker: no hull (the far mesh carries it; no texture readback off the main thread).
 	// One Shader per distinct code (trees.md 8g): every species' bark, leaf and needle materials built their own Shader
 	// of the same few codes, and the renderer compiles each Shader object apart (110 for 4 codes in a woodland: 2.4 GB
@@ -1010,6 +1021,7 @@ public:
 	};
 	// p_loose: the mesh's own leaf surface, measured as it was built. Reading it back took gigabytes on a stone pine (6.6
 	// million needle triangles).
+	float _leaf_underside() const; // How far a leaf's underside is paler and greyer than its top.
 	Ref<ArrayMesh> _crown_hull(const Ref<ArrayMesh> &p_mesh, const FoliageSurface &p_loose) const;
 	float stand_forest_shade = 0.6f; // _stand_species: the shade a stand-grown tree grows in (make_stand may lower it). // While a beetle stand grows its species: 1 the red front, 2 the grey core.
 	void _grow_beetle_signs(Builder &p_bark, Builder &r_parts);
@@ -1552,6 +1564,9 @@ public:
 	static Dictionary get_leaf_season(Preset p_preset, const Dictionary &p_season);
 	// One detached leaf (or needle fascicle) at true size with the canopy's leaf material, for
 	// falling and blown leaves; and its flight figures.
+	// The most a shoot's shaders (a part's mesh, ArrayMesh.parts) can move a vertex, in the mesh's units: its leaves'
+	// flutter. Negative: a material here is not TreeGenerator's, so not known.
+	static float get_shoot_displacement(const Ref<Mesh> &p_mesh);
 	static Ref<ArrayMesh> make_leaf_mesh(Preset p_preset, const Dictionary &p_season = Dictionary(), int p_variant = 0);
 	static Dictionary get_leaf_physics(Preset p_preset);
 	void set_season(const Dictionary &p_season) {

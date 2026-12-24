@@ -68,6 +68,7 @@ private:
 
 	Vector<RD::PipelineImmutableSampler> immutable_samplers;
 	Vector<uint64_t> dynamic_buffers;
+	bool raster_set_layouts = false;
 
 	struct Version {
 		Mutex *mutex = nullptr;
@@ -262,6 +263,8 @@ public:
 
 	bool version_is_valid(RID p_version);
 	bool version_is_group_compiled(RID p_version, int p_group);
+	// Whether every enabled group's compiles are over (well or not), so nothing waits for them any more. Never waits.
+	bool version_is_compile_finished(RID p_version);
 
 	bool version_free(RID p_version);
 
@@ -280,6 +283,9 @@ public:
 	const String &get_name() const;
 
 	const Vector<uint64_t> &get_dynamic_buffers() const;
+	// Compute shaders that bind a raster shader's uniform sets (RD::ShaderStageSPIRVData): call before initialize().
+	void set_raster_set_layouts(bool p_enable) { raster_set_layouts = p_enable; }
+	bool has_raster_set_layouts() const { return raster_set_layouts; }
 
 	static void shaders_embedded_set_lock();
 	static const ShaderVersionPairSet &shaders_embedded_set_get();
@@ -305,6 +311,7 @@ public:
 		String label; // Shader, variant and defines, for the report.
 		Vector<String> sources; // Indexed by RD::ShaderStage; empty strings for absent stages.
 		Vector<uint64_t> dynamic_buffers;
+		bool raster_set_layouts = false;
 		bool container = true; // Also build the driver container (all stages of one pipeline together).
 	};
 	typedef void (*CheckJobProvider)(LocalVector<CheckJob> &r_jobs);
@@ -314,7 +321,7 @@ public:
 	void set_checked_by_provider(bool p_enable) { checked_by_provider = p_enable; }
 	static int check_all_variants(const String &p_dump_dir = String());
 
-	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers);
+	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts = false);
 	static PackedByteArray save_shader_cache_bytes(const LocalVector<int> &p_variants, const Vector<Vector<uint8_t>> &p_variant_data);
 
 	Vector<String> version_build_variant_stage_sources(RID p_version, int p_variant);

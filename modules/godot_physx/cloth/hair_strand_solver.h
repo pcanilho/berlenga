@@ -45,15 +45,15 @@ public:
 
 	RID shader, pipeline;
 	bool owns_shader = false;
-	RID buf_params, buf_rest, buf_strands, buf_pos, buf_prev, buf_follow, buf_order, tex_out;
+	RID buf_params, buf_pos, buf_prev, buf_order, tex_out;
+	RID buf_groom; // the groom as built, seven arrays (hair_strands.glsl's Groom)
+	int32_t groom_starts[6] = {}; // where each after the first starts, in vec4: groom_starts and groom_starts2 in the shader
 	RID tex_out_prev, buf_last; // last frame's output (motion vectors) and where each point was
 	RID buf_dom_depth, buf_dom_accum, tex_dom; // the deep opacity map
 	bool history = false; // buf_last holds last frame's output
 	RID buf_tris, buf_sdf; // the collision body's triangles and its distance field
-	RID buf_vol, buf_vol_rest; // the hair volume grid (density, momentum) and the groom's own density
-	RID buf_render_points; // per strand the points drawn: (first, count), then the indices
-	RID buf_coll_cells, buf_coll_delta, buf_point_strand; // strand-strand collision: spatial hash, corrections, each point's strand
-	RID buf_ranked; // the strands in the order the draw drops them, last first; their places in it; the guides' points
+	RID buf_vol; // the hair volume grid (density, momentum)
+	RID buf_coll_cells, buf_coll_delta; // strand-strand collision: spatial hash, corrections
 	RID buf_moved; // how far the drawn points are from their anchors, a histogram, then the anchors
 	SafeNumeric<uint64_t> travel_um; // how far the drawn points have moved in all (micrometres), two or three frames old
 	uint64_t anchored_um = 0; // of it, up to the last anchors
@@ -63,7 +63,8 @@ public:
 	RID tex_cloth_dummy, buf_cloth_tris; // the cloth's triangles (three particles each)
 	// The skinning binding: per strand its root triangle's slots and barycentrics, per slot its
 	// vertex at rest (groom space) and its pose last frame and this frame (world). Stand-ins: none.
-	RID buf_bind_slots, buf_bind_bary, buf_bind_rest, buf_bind_pose;
+	RID buf_binding;
+	uint32_t bind_pose_offset = 0; // bytes
 	int bind_slot_count = 0;
 	int cloth_tri_count = 0;
 	int coll_buckets = 0;
@@ -77,7 +78,7 @@ public:
 	int tex_height = 0;
 	int slot_points = 0; // > 0: the output is in draw order, this many texels per strand
 	int sort_size = 1;
-	int card_count = 0; // the hair cards' strands, buf_ranked's first
+	int card_count = 0; // the hair cards' strands, the first ranked
 	int guide_count = 0; // then the guides
 	int guide_point_count = 0;
 	int active_last = 0; // strands drawn last frame

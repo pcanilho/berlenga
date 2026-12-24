@@ -45,6 +45,7 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h" // ShaderMaterial: get_water_material() returns it by Ref inline
 #include "scene/resources/mesh.h" // Mesh: get_surface_mesh() returns it by Ref inline
+#include "scene/resources/shader_replacement.h"
 #include "servers/rendering/rendering_server_types.h"
 
 #include "modules/world/world_contracts.h"
@@ -1068,7 +1069,8 @@ private:
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
 	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
 	void _seed_shader_features();
-	String _water_src() const;
+	String _water_src() const { return _water_src(shader_features); }
+	String _water_src(uint32_t p_features) const;
 	// Whether water_material still draws with this node's own shader. Asked every frame: the sources (hundreds of
 	// kilobytes) are put together and compared again only when the material's code or the variant changed.
 	bool _water_shader_is_own() const;
@@ -1076,6 +1078,18 @@ private:
 	mutable uint32_t own_shader_features = 0;
 	mutable bool own_shader = false;
 	void _set_shader_feature(uint32_t p_feature, bool p_on);
+	// A feature that joins while the surface is drawn waits for its variant to compile on the workers, with the old
+	// variant on screen (ShaderReplacement).
+	struct VariantMaterial {
+		Ref<ShaderMaterial> material;
+		String defines;
+	};
+	void _variant_materials(LocalVector<VariantMaterial> &r_materials) const;
+	Ref<ShaderReplacement> variant_replacement;
+	LocalVector<String> variant_replacement_defines; // of the materials it was started for, in order
+	uint32_t shader_features_pending = 0;
+	void _prepare_variant();
+	void _variant_ready();
 	Vector2 current;
 	float flow_period = 2.0f;
 	// Solved flow per ripple cell (x, z m/s), empty = the uniform current.
@@ -1219,6 +1233,7 @@ private:
 	// Water clip capsules from the "water_clippers" group (each has get_water_clip_capsules()), polled.
 	double water_clip_poll = 0.0;
 	PackedFloat32Array water_clip_last;
+	Vector2 water_clip_eye; // where the camera was when they were last picked
 	Ref<ImageTexture> water_clip_texture; // 32 x 2 RGBA float: the capsules (see the shader's water_clip_tex)
 	void _update_water_clips(double p_delta);
 	bool caustics_enabled = true; // a draw pass every frame (the desktop measures and trims it)

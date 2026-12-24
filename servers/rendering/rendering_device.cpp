@@ -44,6 +44,7 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/version.h"
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -319,7 +320,7 @@ Error RenderingDevice::_acceleration_structure_scratch_buffer_create(Acceleratio
 	}
 
 	if (!p_acceleration_structure->scratch_buffer) {
-		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_KEEP_RESIDENT_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 		ERR_FAIL_COND_V(!p_acceleration_structure->scratch_buffer, ERR_CANT_CREATE);
 
 		buffer_memory.add(scratch_size);
@@ -1324,13 +1325,10 @@ Error RenderingDevice::_tlas_write_keyed(AccelerationStructure *p_tlas, Span<Acc
 
 	// Stage the touched records still in use, coalesced into runs of positions.
 	const uint32_t count = keyed.keys.size();
-	keyed.touched.sort();
-	uint32_t staged = 0;
-	for (uint32_t i = 0; i < keyed.touched.size(); i++) {
-		const uint32_t position = keyed.touched[i];
-		if (position < count && (staged == 0 || keyed.touched[staged - 1] != position)) {
-			keyed.touched[staged++] = position;
-		}
+	sort_unique_indices(keyed.touched);
+	uint32_t staged = keyed.touched.size();
+	while (staged > 0 && keyed.touched[staged - 1] >= count) {
+		staged--; // Of records gone since.
 	}
 	keyed.touched.resize(staged);
 
@@ -1417,7 +1415,7 @@ Error RenderingDevice::_acceleration_structure_scratch_reallocate(uint64_t p_siz
 		scratch.size = 0;
 	}
 
-	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_KEEP_RESIDENT_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!scratch.buffer, ERR_CANT_CREATE);
 	scratch.size = p_size;
 	scratch.used = 0;
@@ -1648,10 +1646,61 @@ Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_build
 	if (!acceleration_structure_batch.builds.is_empty()) {
 		// Also covers the scratch memory and structures still used by earlier batches.
 		draw_graph.add_full_barrier();
-		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute);
+		_acceleration_structure_batch_divide();
+		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute, acceleration_structure_batch.piece_starts);
 	}
 	acceleration_structure_scratch.sizer.record_peak(acceleration_structure_scratch.batch_peak, OS::get_singleton()->get_ticks_msec());
 	return first_err;
+}
+
+// Divides a large batch into pieces the graph submits one by one. Windows resets a GPU whose current submission doesn't end
+// within about 2 s of being asked to yield, and a camera cut can bring enough builds for that once video memory runs short.
+// The scratch memory of a build stands for its work.
+void RenderingDevice::_acceleration_structure_batch_divide() {
+	LocalVector<uint32_t> &piece_starts = acceleration_structure_batch.piece_starts;
+	piece_starts.clear();
+	// RD_AS_SUBMISSION_SCRATCH_KB overrides the setting, in kilobytes: the test scenes' batches are far below a megabyte.
+	static const uint64_t env_size = uint64_t(MAX(int64_t(0), OS::get_singleton()->get_environment("RD_AS_SUBMISSION_SCRATCH_KB").to_int())) * 1000;
+	const uint64_t piece_size = env_size > 0 ? env_size : uint64_t(MAX(0, int(GLOBAL_GET_CACHED(int, "rendering/rendering_device/acceleration_structure/submission_scratch_size_mb")))) * 1000 * 1000;
+	if (piece_size == 0) {
+		return;
+	}
+	const LocalVector<RDG::RecordedAccelerationStructureBuild> &builds = acceleration_structure_batch.builds;
+	const auto work_of = [&](const RDG::RecordedAccelerationStructureBuild &p_build) -> uint64_t {
+		switch (p_build.type) {
+			case RDG::RecordedAccelerationStructureBuild::TYPE_BLAS_BUILD:
+			case RDG::RecordedAccelerationStructureBuild::TYPE_BLAS_UPDATE:
+			case RDG::RecordedAccelerationStructureBuild::TYPE_TLAS_BUILD:
+				return driver->acceleration_structure_get_scratch_size_bytes(p_build.acceleration_structure);
+			default:
+				return 0;
+		}
+	};
+	uint64_t total = 0;
+	for (const RDG::RecordedAccelerationStructureBuild &build : builds) {
+		total += work_of(build);
+	}
+	if (total <= piece_size) {
+		return;
+	}
+	// Each piece aims at an even share of what is left, so that what doesn't fit in one doesn't pile up in the last.
+	uint64_t left = total;
+	uint64_t target = MAX(piece_size, Math::division_round_up(left, uint64_t(ACCELERATION_STRUCTURE_BATCH_PIECES_MAX)));
+	uint64_t piece = 0;
+	for (uint32_t i = 0; i < builds.size(); i++) {
+		const uint64_t work = work_of(builds[i]);
+		// A build larger than a piece gets one of its own.
+		if (piece > 0 && work > 0 && piece + work > target && piece_starts.size() + 1 < ACCELERATION_STRUCTURE_BATCH_PIECES_MAX) {
+			piece_starts.push_back(i);
+			left -= piece;
+			target = MAX(piece_size, Math::division_round_up(left, uint64_t(ACCELERATION_STRUCTURE_BATCH_PIECES_MAX - piece_starts.size())));
+			piece = 0;
+		}
+		piece += work;
+	}
+	if (!piece_starts.is_empty()) {
+		print_verbose(vformat("Acceleration structure builds: %d in %d submissions, %.1f MB of scratch.", builds.size(), piece_starts.size() + 1, total / 1000000.0));
+	}
 }
 
 RenderingDevice::AccelerationStructureScratchUsage RenderingDevice::acceleration_structure_get_scratch_usage() const {
@@ -2930,7 +2979,7 @@ void RenderingDevice::buffer_flush(RID p_buffer) {
 	driver->buffer_flush(buffer->driver_id);
 }
 
-RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<StorageBufferUsage> p_usage, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<StorageBufferUsage> p_usage, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
 	Buffer buffer;
@@ -2986,6 +3035,7 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 
 	buffer_memory.add(buffer.size);
 
+	buffer.creation_site = p_site;
 	RID id = storage_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -2993,7 +3043,7 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	return id;
 }
 
-RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data) {
+RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data, CreationSite p_site) {
 	uint32_t element_size = get_format_vertex_size(p_format);
 	ERR_FAIL_COND_V_MSG(element_size == 0, RID(), "Format requested is not supported for texture buffers");
 	uint64_t size_bytes = uint64_t(element_size) * p_size_elements;
@@ -3024,6 +3074,7 @@ RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat 
 
 	buffer_memory.add(size_bytes);
 
+	texture_buffer.creation_site = p_site;
 	RID id = texture_buffer_owner.make_rid(texture_buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -3035,7 +3086,7 @@ RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat 
 /**** TEXTURE ****/
 /*****************/
 
-RID RenderingDevice::texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data) {
+RID RenderingDevice::texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data, CreationSite p_site) {
 	// Some adjustments will happen.
 	TextureFormat format = p_format;
 
@@ -3241,6 +3292,7 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 
 	texture_memory.add(driver->texture_get_allocation_size(texture.driver_id));
 
+	texture.creation_site = p_site;
 	RID id = texture_owner.make_rid(texture);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -4961,7 +5013,9 @@ void RenderingDevice::_vrs_detect_method() {
 	switch (vrs_method) {
 		case VRS_METHOD_FRAGMENT_SHADING_RATE:
 			vrs_format = DATA_FORMAT_R8_UINT;
-			vrs_texel_size = Vector2i(16, 16).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
+			// Arm asks for 8x8 tiles, the finer grid being faster in the colour pass (Arm GPU Best Practices, 7.11).
+			vrs_texel_size = (device.vendor == RenderingContextDriver::Vendor::VENDOR_ARM ? Vector2i(8, 8) : Vector2i(16, 16)).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
+			vrs_max_fragment_size = fsr_capabilities.max_fragment_size.max(Size2i(1, 1));
 			break;
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
 			vrs_format = DATA_FORMAT_R8G8_UNORM;
@@ -5330,7 +5384,7 @@ bool RenderingDevice::sampler_is_format_supported_for_filter(DataFormat p_format
 /**** VERTEX BUFFER ****/
 /***********************/
 
-RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
 	Buffer buffer;
@@ -5366,6 +5420,7 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 
 	buffer_memory.add(buffer.size);
 
+	buffer.creation_site = p_site;
 	RID id = vertex_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -5518,7 +5573,7 @@ RID RenderingDevice::vertex_array_create(uint32_t p_vertex_count, VertexFormatID
 	return id;
 }
 
-RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data, bool p_use_restart_indices, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data, bool p_use_restart_indices, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_index_count == 0, RID());
 
 	IndexBuffer index_buffer;
@@ -5581,6 +5636,7 @@ RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferForm
 
 	buffer_memory.add(index_buffer.size);
 
+	index_buffer.creation_site = p_site;
 	RID id = index_buffer_owner.make_rid(index_buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -5807,7 +5863,7 @@ uint64_t RenderingDevice::shader_get_vertex_input_attribute_mask(RID p_shader) {
 /**** UNIFORMS ****/
 /******************/
 
-RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
 	Buffer buffer;
@@ -5840,6 +5896,7 @@ RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 
 	buffer_memory.add(buffer.size);
 
+	buffer.creation_site = p_site;
 	RID id = uniform_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -10103,6 +10160,17 @@ uint64_t RenderingDevice::get_memory_usage(MemoryType p_type) const {
 	}
 }
 
+// The name a resource goes by in the memory report: its own, or the place in the code that made it.
+static String _report_name(const String &p_debug_name, const RenderingDevice::CreationSite &p_site) {
+	if (!p_debug_name.is_empty()) {
+		return p_debug_name;
+	}
+	if (p_site.file == nullptr) {
+		return "(unnamed) from a script or extension";
+	}
+	return vformat("(unnamed) %s:%d", String::utf8(p_site.file).replace_char('\\', '/').get_file(), p_site.line);
+}
+
 void RenderingDevice::_log_memory_report() {
 	_THREAD_SAFE_METHOD_
 
@@ -10137,7 +10205,7 @@ void RenderingDevice::_log_memory_report() {
 		}
 		Entry entry;
 		entry.size = size;
-		entry.name = texture->debug_name.is_empty() ? String("(unnamed)") : texture->debug_name;
+		entry.name = _report_name(texture->debug_name, texture->creation_site);
 		entry.width = texture->width;
 		entry.height = texture->height;
 		entry.layers = texture->layers;
@@ -10182,6 +10250,14 @@ void RenderingDevice::_log_memory_report() {
 			print_line(vformat("  free inside blocks: %d ranges, largest %.1f MB, mean %.2f MB.", free_ranges, largest_free * mb,
 					free_bytes > 0 ? double(free_bytes) / free_ranges * mb : 0.0));
 		}
+		uint64_t shared_used = 0;
+		uint32_t shared_ranges = 0;
+		uint64_t shared_bytes = 0;
+		uint32_t shared_count = 0;
+		driver->get_shared_buffer_info(shared_used, shared_ranges, shared_bytes, shared_count);
+		if (shared_count > 0) {
+			print_line(vformat("  small buffers: %d, %.1f MB, in %d shared buffers of %.1f MB.", shared_ranges, shared_used * mb, shared_count, shared_bytes * mb));
+		}
 	}
 	const uint32_t shown = MIN(entries.size(), 32u);
 	for (uint32_t i = 0; i < shown; i++) {
@@ -10202,7 +10278,7 @@ void RenderingDevice::_log_memory_report() {
 			}
 			Entry entry;
 			entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
-			entry.name = String(buffer_kinds[k]) + " " + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+			entry.name = String(buffer_kinds[k]) + " " + _report_name(buffer->debug_name, buffer->creation_site);
 			entries.push_back(entry);
 		}
 	}
@@ -10213,7 +10289,7 @@ void RenderingDevice::_log_memory_report() {
 		}
 		Entry entry;
 		entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
-		entry.name = String("index ") + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+		entry.name = String("index ") + _report_name(buffer->debug_name, buffer->creation_site);
 		entries.push_back(entry);
 	}
 	entries.sort();
@@ -10409,6 +10485,9 @@ void RenderingDevice::_update_recording_settings() {
 	}
 	if (async_fill_settings_follow) {
 		draw_graph.set_async_fill(GLOBAL_GET("rendering/rendering_device/async_compute_fill"));
+	}
+	if (async_builds_settings_follow) {
+		draw_graph.set_async_builds_beside_draws(GLOBAL_GET("rendering/rendering_device/async_compute_builds_beside_draws"));
 	}
 	if (async_quiet_settings_follow) {
 		draw_graph.set_async_quiet(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue"));
@@ -10607,6 +10686,16 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 	// it was signalled; the first main submission waits for it.
 	const int8_t prefix_group = buffer_pool.submissions.is_empty() ? int8_t(-1) : buffer_pool.prefix_group;
 	const bool previous_tail = previous_pool && previous_pool->tail_signalled;
+	// An async group's submissions: one, or one per piece of a divided acceleration structure batch.
+	const auto execute_async_group = [&](uint32_t p_group, RDD::SemaphoreID p_wait) {
+		const uint32_t later_pieces = p_group == RDG::ASYNC_GROUP_AS_BATCH ? buffer_pool.async_batch_buffers_used : 0;
+		for (uint32_t p = 0; p <= later_pieces; p++) {
+			driver->command_queue_execute_and_present(async_compute_group_queues[p_group],
+					p == 0 ? VectorView<RDD::SemaphoreID>(p_wait) : VectorView<RDD::SemaphoreID>(),
+					p == 0 ? buffer_pool.async_buffers[p_group] : buffer_pool.async_batch_buffers[p - 1],
+					p == later_pieces ? VectorView<RDD::SemaphoreID>(buffer_pool.async_join_semaphores[p_group]) : VectorView<RDD::SemaphoreID>(), RDD::FenceID(), {});
+		}
+	};
 	if (prefix_group >= 0) {
 		const RDD::SemaphoreID prefix_wait = previous_tail ? previous_pool->tail_semaphores[RDG::ASYNC_GROUP_MAX] : RDD::SemaphoreID();
 		driver->command_queue_execute_and_present(async_compute_group_queues[prefix_group], prefix_wait ? VectorView<RDD::SemaphoreID>(prefix_wait) : VectorView<RDD::SemaphoreID>(), buffer_pool.prefix_buffer, buffer_pool.prefix_semaphore, RDD::FenceID(), {});
@@ -10617,7 +10706,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 	if (previous_tail) {
 		for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
 			if (early_groups & (1u << g)) {
-				driver->command_queue_execute_and_present(async_compute_group_queues[g], previous_pool->tail_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+				execute_async_group(g, previous_pool->tail_semaphores[g]);
 			} else {
 				wait_semaphores.push_back(previous_pool->tail_semaphores[g]);
 			}
@@ -10669,7 +10758,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			for (uint32_t k = 0; k < buffer_pool.async_order_count; k++) {
 				const uint32_t g = buffer_pool.async_order[k];
 				if (signal_forks & (1u << g)) {
-					driver->command_queue_execute_and_present(async_compute_group_queues[g], buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+					execute_async_group(g, buffer_pool.async_fork_semaphores[g]);
 				}
 			}
 		}
@@ -11211,6 +11300,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String quiet_env = OS::get_singleton()->get_environment("RD_ASYNC_QUIET");
 		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
 		async_quiet_settings_follow = quiet_env.is_empty();
+		// Structure builds with no draw beside them on the main queue (frame-graph.md): RD_ASYNC_BUILDS_BESIDE_DRAWS=0/1
+		// overrides the setting.
+		const String builds_env = OS::get_singleton()->get_environment("RD_ASYNC_BUILDS_BESIDE_DRAWS");
+		draw_graph.set_async_builds_beside_draws(builds_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_builds_beside_draws")) : builds_env.to_int() != 0);
+		async_builds_settings_follow = builds_env.is_empty();
 		// Async groups beside the previous frame's tail (async-frame-overlap.md): RD_FRAME_OVERLAP=0/1 overrides the setting.
 		// GPU markers on: name what is recorded outside every label (unlabelled compute and copies).
 		draw_graph.set_list_names(context->is_debug_utils_enabled());
@@ -11225,7 +11319,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
 		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
-		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow || frame_overlap_settings_follow) && ProjectSettings::get_singleton()) {
+		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow || async_builds_settings_follow || frame_overlap_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
 		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
@@ -11791,6 +11885,7 @@ void RenderingDevice::finalize() {
 				driver->semaphore_free(buffer_pool.async_join_semaphores[g]);
 			}
 			buffer_pool.async_pool = RDD::CommandPoolID();
+			buffer_pool.async_batch_buffers.clear();
 		}
 		if (buffer_pool.tail_semaphores[0]) {
 			for (uint32_t g = 0; g <= RDG::ASYNC_GROUP_MAX; g++) {
@@ -12667,6 +12762,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
 	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
+	BIND_ENUM_CONSTANT(SUPPORTS_FRAGMENT_PIPELINE_STORES);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);

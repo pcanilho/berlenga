@@ -180,6 +180,7 @@ public:
 	float get_water_depth_at(const Vector3 &p_global_position) const;
 	// The water contract (WorldWater): the baked lakes and streams, -INF where dry.
 	float contract_water_height_at(const Vector3 &p_position) const override;
+	bool contract_water_parallel_height_reads() const override { return true; } // reads the baked maps, nothing else
 	float get_water_distance_at(const Vector3 &p_global_position) const;
 	float get_soil_depth_at(const Vector3 &p_global_position) const;
 	float get_rock_at(const Vector3 &p_global_position) const;

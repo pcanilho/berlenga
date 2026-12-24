@@ -189,3 +189,40 @@ raster profile on the 4090, and 1.7 to 4.7 ms a frame on the main thread. Now th
 cell over 0.002 (0.6% of the light across the whole patch), which couples a dense layer down to it at 0.5 a second,
 and then the emitters go off: Flow frees the blocks and the grid idles. Check: mist bench `--test`. The GPU time after
 the change is not measured yet.
+
+## The pool, measured (24 Dec)
+
+In the valley's 12 views on the 4090 the mist's grid went from 1,168 to 4,096 blocks (0.8 GB more) under a cliff, and
+kept them in every view after it: the budget above took the mean number of block rows under a cell times the whole patch,
+three times over, and the pool never shrank.
+
+Mist bench, `--pool` (three grounds, the camera jumping between them, the node's own 24 m range, 240 frames, lavapipe),
+blocks used at most:
+
+| Ground | Calm | Wind 3 m/s | Old pool | Pool now |
+|---|---|---|---|---|
+| Flat | 234 | 413 | 547 | 547 |
+| 45 degree slope | 284 | 628 | 1,064 | 805 |
+| Cliff, 60 m | 490 | | 1,064 | |
+| Cliff, 200 m | | 676 | about 2,600, by its formula | 1,560 |
+
+- **Three times is for the flat layer's drift**, and wind needs it. The rows along a face are filled once: the rise adds
+  one and a half times its own rows, no multiple of the patch.
+- **Strong wind on a slope.** Radiation mist is gone by 4 m/s, but a ridge in the cloud keeps its mist at any wind
+  (hill fog). There the wind carries the gas off the falling ground into rows of air, about 58 blocks more for each m/s
+  on the 45 degree slope: 809 used at 6 m/s, 1,333 at 15 (measured with room to spare, `--pool --places=slope
+  --blocks=2400 --wind=V`). Past 3 m/s a face's share grows with the mean wind where the camera stands (which is faster
+  over a slope than the weather's own). Flat ground takes 511 at 10 m/s and keeps its 547. A wind that has risen by 2 m/s
+  sizes the pool again where the walker stands; it restarts only for a quarter more.
+
+  | Weather's wind | Slope: used | Slope: pool | 60 m cliff: used | 60 m cliff: pool |
+  |---|---|---|---|---|
+  | 6 m/s | 809 | 1,032 | 934 | 1,032 |
+  | 10 m/s | 1,037 | 1,287 | 1,046 | 1,287 |
+  | 15 m/s | 1,333 | 1,605 | 1,185 | 1,605 |
+
+- **Phones** cap the budget (`max_blocks_limit`, 64). A size that leaves the cap as it was no longer restarts the grid.
+- **A pool goes back at a jump.** A new size restarts the grid, which would blink the mist a walker stands in, so there it
+  still only grows. Where the camera jumps a whole patch, or there was no mist to see, none of the gas in the grid is in
+  view: the pool takes the new ground's size, larger or smaller.
+- Should the gas need more than this, Flow's cells grow coarser until it fits (`auto_cell_size`); none is cut off.

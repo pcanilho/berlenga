@@ -101,6 +101,9 @@ public:
 	static OptimizeVertexCacheFunc optimize_vertex_cache_func;
 	typedef size_t (*OptimizeVertexFetchRemapFunc)(unsigned int *destination, const unsigned int *indices, size_t index_count, size_t vertex_count);
 	static OptimizeVertexFetchRemapFunc optimize_vertex_fetch_remap_func;
+	// Triangles rewritten in cluster order (servers/rendering/storage/cluster_order.h).
+	typedef bool (*ClusterOrderFunc)(unsigned int *destination, const unsigned int *indices, size_t index_count, const float *vertex_positions, size_t vertex_count, size_t vertex_positions_stride);
+	static ClusterOrderFunc cluster_order_func;
 	typedef size_t (*SimplifyFunc)(unsigned int *destination, const unsigned int *indices, size_t index_count, const float *vertex_positions, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float *r_error);
 	static SimplifyFunc simplify_func;
 	typedef size_t (*SimplifyWithAttribFunc)(unsigned int *destination, const unsigned int *indices, size_t index_count, const float *vertex_data, size_t vertex_count, size_t vertex_stride, const float *attributes, size_t attribute_stride, const float *attribute_weights, size_t attribute_count, const unsigned char *vertex_lock, size_t target_index_count, float target_error, unsigned int options, float *result_error);
@@ -223,6 +226,9 @@ public:
 	void generate_tangents();
 
 	void optimize_indices_for_cache();
+	// The last step for a heavy static mesh's arrays and levels (as add_surface_from_arrays() takes them): puts the
+	// triangles in cluster order, so the renderer's clusters draw from the mesh's own indices and keep no copy of them.
+	static void order_arrays_for_clusters(Array &r_arrays, Dictionary &r_lods);
 	AABB get_aabb() const;
 	Vector<int> generate_lod(float p_threshold, int p_target_index_count = 3);
 

@@ -1303,6 +1303,9 @@ void RendererSceneCull::instance_geometry_set_transparency(RID p_instance, float
 		instance_geometry_set_transparency(part, p_transparency);
 	}
 
+	if (instance->transparency == p_transparency) {
+		return;
+	}
 	instance->transparency = p_transparency;
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -1368,6 +1371,7 @@ void RendererSceneCull::instance_set_surface_override_material(RID p_instance, i
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
+	const int surfaces = instance->materials.size();
 	if (instance->base_type == RSE::INSTANCE_MESH) {
 		//may not have been updated yet, may also have not been set yet. When updated will be correcte, worst case
 		instance->materials.resize(MAX(p_surface + 1, RSG::mesh_storage->mesh_get_surface_count(instance->base)));
@@ -1375,6 +1379,9 @@ void RendererSceneCull::instance_set_surface_override_material(RID p_instance, i
 
 	ERR_FAIL_INDEX(p_surface, instance->materials.size());
 
+	if (surfaces == instance->materials.size() && instance->materials[p_surface] == p_material) {
+		return;
+	}
 	instance->materials.write[p_surface] = p_material;
 
 	_instance_queue_update(instance, false, true);
@@ -1519,6 +1526,9 @@ void RendererSceneCull::instance_set_extra_visibility_margin(RID p_instance, rea
 		instance_set_extra_visibility_margin(part, p_margin);
 	}
 
+	if (instance->extra_margin == p_margin) {
+		return;
+	}
 	instance->extra_margin = p_margin;
 	_instance_queue_update(instance, true, false);
 }
@@ -1624,6 +1634,9 @@ void RendererSceneCull::instance_geometry_set_flag(RID p_instance, RSE::Instance
 
 	switch (p_flags) {
 		case RSE::INSTANCE_FLAG_USE_BAKED_LIGHT: {
+			if (p_enabled == instance->baked_light) {
+				return;
+			}
 			instance->baked_light = p_enabled;
 
 			if (instance->scenario && instance->array_index >= 0) {
@@ -1700,6 +1713,10 @@ void RendererSceneCull::instance_geometry_set_cast_shadows_setting(RID p_instanc
 		instance_geometry_set_cast_shadows_setting(part, p_shadow_casting_setting);
 	}
 
+	// The same again changes nothing: an update would redraw every shadow the instance is in (as below).
+	if (instance->cast_shadows == p_shadow_casting_setting) {
+		return;
+	}
 	instance->cast_shadows = p_shadow_casting_setting;
 	_instance_update_shadow_casting(instance);
 }
@@ -1711,7 +1728,11 @@ void RendererSceneCull::instance_geometry_set_shadow_renderers(RID p_instance, B
 		instance_geometry_set_shadow_renderers(part, p_renderers);
 	}
 
-	instance->shadow_renderers = uint32_t(p_renderers) & RSE::SHADOW_RENDERER_ALL;
+	const uint32_t renderers = uint32_t(p_renderers) & RSE::SHADOW_RENDERER_ALL;
+	if (instance->shadow_renderers == renderers) {
+		return;
+	}
+	instance->shadow_renderers = renderers;
 	_instance_update_shadow_casting(instance);
 }
 
@@ -1844,6 +1865,9 @@ void RendererSceneCull::instance_geometry_set_material_override(RID p_instance, 
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
+	if (instance->material_override == p_material) {
+		return;
+	}
 	instance->material_override = p_material;
 	_instance_queue_update(instance, false, true);
 
@@ -1876,6 +1900,9 @@ void RendererSceneCull::instance_geometry_set_material_overlay(RID p_instance, R
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
+	if (instance->material_overlay == p_material) {
+		return;
+	}
 	instance->material_overlay = p_material;
 	_instance_queue_update(instance, false, true);
 
@@ -2078,6 +2105,9 @@ void RendererSceneCull::instance_geometry_set_motion_bound(RID p_instance, float
 	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
 		instance_geometry_set_motion_bound(part, p_metres);
 	}
+	if (instance->vertex_motion_bound == p_metres) {
+		return;
+	}
 	instance->vertex_motion_bound = p_metres;
 	instance->version++;
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -2136,6 +2166,9 @@ void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_l
 		instance_geometry_set_lod_bias(part, p_lod_bias);
 	}
 
+	if (instance->lod_bias == p_lod_bias) {
+		return;
+	}
 	instance->lod_bias = p_lod_bias;
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -2152,6 +2185,9 @@ void RendererSceneCull::instance_geometry_set_lod_record_scale(RID p_instance, f
 		instance_geometry_set_lod_record_scale(part, p_scale);
 	}
 
+	if (instance->lod_record_scale == p_scale) {
+		return;
+	}
 	instance->lod_record_scale = p_scale;
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -2164,14 +2200,22 @@ void RendererSceneCull::instance_geometry_set_lod_record_scale(RID p_instance, f
 void RendererSceneCull::instance_geometry_set_shader_parameter(RID p_instance, const StringName &p_parameter, const Variant &p_value) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
+	const Variant *was = instance->part_shader_parameters.getptr(p_parameter);
+	const bool unchanged = was && was->get_type() == p_value.get_type() && *was == p_value;
 	instance->part_shader_parameters[p_parameter] = p_value;
 	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
 		instance_geometry_set_shader_parameter(part, p_parameter, p_value);
 	}
 
-	instance->instance_uniforms.set(instance->self, p_parameter, p_value);
-	// A parameter may shape the caster (vertex code reads it): its cached shadow pages redraw.
-	instance->version++;
+	// A parameter may shape the caster (vertex code reads it): its cached shadows redraw, the lamps' and the sun's pages.
+	// The same value again leaves them be. As a material's own parameter (DEPENDENCY_CHANGED_SHADOW_SHAPE).
+	const bool shapes_shadow = instance->instance_uniforms.set(instance->self, p_parameter, p_value);
+	if (!unchanged) {
+		instance->version++;
+	}
+	if (shapes_shadow && instance->vertex_motion_bound < 0.0f) {
+		_instance_queue_update(instance, false, false);
+	}
 }
 
 Variant RendererSceneCull::instance_geometry_get_shader_parameter(RID p_instance, const StringName &p_parameter) const {
@@ -3616,7 +3660,7 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 	const bool moving = p_rigid ? _rigid_caster_moving(*p_rigid, p_instance, first_in_pass) : _shadow_caster_moving(p_instance, Engine::get_singleton()->get_frames_drawn());
 	if (moving) {
 		// a sum, so the order the culling meets them in (it changes as they move) does not count
-		r_moving_signature += hash_murmur3_one_64((uint64_t)p_instance);
+		r_moving_signature += hash_murmur3_one_64(p_instance->self.get_id());
 		if (!_small_moving_caster(p_instance)) {
 			p_shadow_data.dynamic_instances.push_back(geom->geometry_instance);
 		}
@@ -3628,7 +3672,7 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 		// Once per update: which of a cube's faces a still caster falls in can flicker with rounding where its box
 		// touches a face's edge (where it adds nothing to that face), so the set of still casters is the light's.
 		if (p_rigid && first_in_pass) {
-			p_rigid->still_signature += hash_murmur3_one_64((uint64_t)p_instance);
+			p_rigid->still_signature += hash_murmur3_one_64(p_instance->self.get_id());
 		}
 	}
 }
@@ -4678,7 +4722,7 @@ uint32_t RendererSceneCull::_lamp_record_signature(const InstanceLightData *p_li
 			const float d = shadow_record_eye.distance_to(vd.position);
 			state = (vd.range_begin > 0.0f && d < vd.range_begin) || (vd.range_end > 0.0f && d > vd.range_end) ? 1 : 2;
 		}
-		signature += hash_murmur3_one_32(state, hash_murmur3_one_64((uint64_t)E.key)); // A sum: in any order.
+		signature += hash_murmur3_one_32(state, hash_murmur3_one_64(E.key->self.get_id())); // A sum: in any order.
 	}
 	return signature;
 }
@@ -5366,7 +5410,8 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 								} else {
 									// The instance and its update version (it counts every change to it or its base),
 									// so a page redraws when a still caster over it comes, goes or changes.
-									const uint32_t id_hash = hash_murmur3_one_64((uint64_t)idata.instance);
+									// By its RID, not its address: one freed and another placed in the same frame can share that.
+									const uint32_t id_hash = hash_murmur3_one_64(idata.instance->self.get_id());
 									const uint32_t record_eye = idata.visibility_index == -1 ? 0 : _shadow_record_signature(cull_data.scenario->instance_visibility[idata.visibility_index]);
 									const AABB bounds = _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]);
 									const uint32_t camera = _shadow_camera_signature(idata.instance, bounds);
@@ -6669,7 +6714,7 @@ void RendererSceneCull::render_particle_colliders() {
 				} else {
 					scene_cull_result.geometry_instances.push_back(geom->geometry_instance);
 					// A sum: the order the culling meets them in does not count.
-					view.still_signature += hash_murmur3_one_64(instance->version, hash_murmur3_one_64((uint64_t)instance));
+					view.still_signature += hash_murmur3_one_64(instance->version, hash_murmur3_one_64(instance->self.get_id()));
 				}
 			}
 
@@ -6688,7 +6733,10 @@ void RendererSceneCull::render_particle_colliders() {
 				for (uint64_t i = 0; i < heightfield_moving_instances.size(); i++) {
 					scene_cull_result.geometry_instances.push_back(heightfield_moving_instances[i]);
 				}
-				scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances);
+				if (!scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances)) {
+					// A mesh in it was still loading. A collider that updates only when it moves would keep the hole.
+					waiting.push_back(hfpc);
+				}
 			}
 		}
 		heightfield_particle_colliders_update_list.remove(heightfield_particle_colliders_update_list.begin());
@@ -7042,8 +7090,8 @@ void RendererSceneCull::_update_moved_instances(uint32_t p_chunk, void *) const 
 
 		instance->version++;
 		instance->transformed_aabb = instance->transform.xform(instance->aabb);
+		instance->shadow_moved_frame = frame; // Without a shadow too: a particle height field draws it.
 		if (geom->can_cast_shadows) {
-			instance->shadow_moved_frame = frame;
 			for (const Instance *E : geom->lights) {
 				InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
 				const InstanceLightData *&seen = seen_lights[hash_murmur3_one_64(uint64_t(light)) % SEEN_LIGHTS];
@@ -7229,9 +7277,17 @@ bool RendererSceneCull::free(RID p_rid) {
 	} else if (instance_owner.owns(p_rid)) {
 		// delete the instance
 
-		update_dirty_instances();
-
 		Instance *instance = instance_owner.get_or_null(p_rid);
+
+		// Only this instance is settled here, not every dirty instance, material and MultiMesh: with many instances
+		// freed in a frame (streamed tiles), what several systems publish in turn (a global texture) was applied after
+		// each of them and rebuilt every material that reads it. The rest is updated once, before it is drawn.
+		auto settle = [&]() {
+			while (instance->update_item.in_list()) {
+				_update_dirty_instance(instance);
+			}
+		};
+		settle();
 
 		// Out of the visibility tree both ways: a parent keeps raw pointers to its dependencies, so an instance freed
 		// while hung on one (or with instances hung on it) would leave a dangling pointer the next base change reads.
@@ -7254,7 +7310,7 @@ bool RendererSceneCull::free(RID p_rid) {
 
 		instance->instance_uniforms.free(instance->self);
 		smoke_shadow_instances.erase(instance);
-		update_dirty_instances(); //in case something changed this
+		settle(); //in case something changed this
 
 		instance_owner.free(p_rid);
 	} else {
