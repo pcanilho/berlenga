@@ -38,10 +38,19 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 	return bary.x * p0 + bary.y * p1 + bary.z * p2;
 }
 
+// A plant's pose moves its parts and its cage's tets on the GPU (plant_poses.glsl), so their entries name the pose, as
+// -2 - pose: how it moved since last frame is a trace space matrix, counted from the motion transforms' end.
+vec3 rt_posed_prev_world_pos(int p_motion_idx, vec3 p_world_pos) {
+	return (decode_prev_object_to_world(motion_transforms.length() + p_motion_idx + 1) * vec4(p_world_pos, 1.0)).xyz;
+}
+
 // Previous model matrix: compact motion entry if the instance moved, current transform otherwise. Copies written on the
 // GPU share their entry (multimesh_tlas_records.glsl): it holds the node's, and the next one finds the copies' records.
 vec3 rt_prev_world_pos(uint p_geometry_idx, uint p_instance_id, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
 	int mi = motion_indices[p_geometry_idx];
+	if (mi <= -2) {
+		return rt_posed_prev_world_pos(mi, (p_object_to_world * vec4(p_prev_obj_pos, 1.0)).xyz);
+	}
 	mat4 prev_model = (mi >= 0) ? decode_prev_object_to_world(mi) : p_object_to_world;
 	if (mi >= 0 && (geometries[p_geometry_idx].flags & FLAG_CAGE_RECORD) != 0u) {
 		uint64_t table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
