@@ -12047,11 +12047,14 @@ bool RenderForwardClustered::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bo
 	return !shader->pipeline_hash_map.is_compiling();
 }
 
-void RenderForwardClustered::_update_dirty_geometry_instances() {
+void RenderForwardClustered::_update_dirty_geometry_surfaces() {
 	while (geometry_instance_dirty_list.first()) {
 		_geometry_instance_update(geometry_instance_dirty_list.first()->self());
 	}
+}
 
+void RenderForwardClustered::_update_dirty_geometry_instances() {
+	_update_dirty_geometry_surfaces();
 	_update_dirty_geometry_pipelines();
 }
 

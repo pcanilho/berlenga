@@ -267,7 +267,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(rt_flags));
 		}
 		// Raster draws every material, a trace only those whose hit shaders are linked.
-		_update_dirty_geometry_instances(); // The surfaces that came since the last frame.
+		// The surfaces that came since the last frame; their raster pipelines wait until the frame has said what it needs.
+		_update_dirty_geometry_surfaces();
 		if (raytracing->holds_for_materials(p_render_data, use_rt ? rt_flags : own_rt_flags, rb_data->rt_material_hold)) {
 			use_rt = false;
 			rt_shader->set_traced_variant(rt_flags); // Its build goes first all the same.
@@ -290,6 +291,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (rb_data.is_valid()) {
 			if (raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
 				raytracing->dlss_rr_free_buffers(rb.ptr());
+			}
+			if (raytracing) {
+				raytracing->forget_last_trace(p_render_data);
 			}
 			rb->set_depth_reconstruct_requested(false);
 		}

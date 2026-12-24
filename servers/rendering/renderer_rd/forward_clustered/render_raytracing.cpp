@@ -9994,7 +9994,7 @@ bool RenderRaytracing::holds_for_materials(const RenderDataRD *p_render_data, ui
 	const uint64_t new_surfaces = shader->get_new_material_surfaces();
 	const bool new_materials = r_hold.new_surfaces_seen != new_surfaces;
 	r_hold.new_surfaces_seen = new_surfaces;
-	if (!new_materials && !r_hold.is_holding() && shader->holds_every_material(p_rt_flags)) {
+	if (!new_materials && !r_hold.is_holding() && shader->is_linking_done(p_rt_flags)) {
 		return r_hold.update(count, 0, 0, slot_count, now);
 	}
 
@@ -10044,8 +10044,23 @@ bool RenderRaytracing::holds_for_materials(const RenderDataRD *p_render_data, ui
 	}
 	if (hold) {
 		shader->poll_builds();
+		// Nothing is traced, so nothing else tells what waits for the traced picture.
+		_flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
+		if (p_render_data->render_info) {
+			p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_RT_PENDING_SURFACES] += waiting;
+		}
 	}
 	return hold;
+}
+
+void RenderRaytracing::forget_last_trace(const RenderDataRD *p_render_data) {
+	RTViewportState *state = _get_viewport_state(p_render_data);
+	if (state) {
+		state->light_reuse_history = false;
+		state->indirect_reuse_history = false;
+		state->caustics_history = false;
+		state->light_cache_history = false;
+	}
 }
 
 uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data) {

@@ -879,8 +879,9 @@ public:
 	// Whether a view traced with the variant leaves this hit group's surfaces out, or shows a stand-in's look, until a
 	// build lands: false once it is linked, and when it won't be (its shader or the last link failed).
 	bool is_hit_group_awaited(uint32_t p_slot_index, uint32_t p_rt_flags) const;
-	// Every material that has arrived is in the variant's pipeline, and in its light reuse passes'.
-	bool holds_every_material(uint32_t p_rt_flags) const { return _ready_materials(p_rt_flags) == UINT32_MAX; }
+	// No build for the materials that have arrived is due or running, for the variant or its light reuse passes': they
+	// are linked, or the link failed.
+	bool is_linking_done(uint32_t p_rt_flags) const;
 	// Hit groups are linked in the background while frames are drawn: views may show the scene without them.
 	bool traces_before_linked() const;
 	// A frame that isn't traced: installs the builds that finished and starts the next.

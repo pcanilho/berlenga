@@ -1946,6 +1946,21 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) con
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
 }
 
+bool SceneShaderRaytracing::is_linking_done(uint32_t p_rt_flags) const {
+	if (_needs_passes(p_rt_flags) && !is_linking_done(ir_pass_flags(p_rt_flags))) {
+		return false;
+	}
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end()) {
+		return failed_async_variants.has(p_rt_flags);
+	}
+	if (!it->value.initial_pipeline_built || it->value.dirty) {
+		return false;
+	}
+	MutexLock lock(compile_lane.mutex);
+	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
 bool SceneShaderRaytracing::holds_first_trace(uint32_t p_rt_flags) const {
 	if (!_before_first_cpu_trace()) {
 		return false;
@@ -4348,6 +4363,10 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 						"RT Pipeline Build");
 			}
 			// If async is disabled, the task is parked here unstarted; _drain_lane_inline_main_thread() runs it.
+		} else {
+			// Its base stages don't compile, and asking again each frame won't change that.
+			kv.value.dirty = false;
+			kv.value.link_failed = true;
 		}
 	}
 }

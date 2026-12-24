@@ -1120,6 +1120,7 @@ protected:
 	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) override;
 	void _mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardClustered::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _update_dirty_geometry_instances();
+	void _update_dirty_geometry_surfaces(); // Its first half: the surfaces, without compiling their pipelines.
 	void _update_dirty_geometry_pipelines();
 
 	// Global data about the scene that can be used to pre-allocate resources without relying on culling.

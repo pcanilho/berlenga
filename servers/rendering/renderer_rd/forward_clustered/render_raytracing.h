@@ -3867,6 +3867,10 @@ public:
 	// (RTMaterialHold). Registers the materials it finds, so they compile while nothing is traced yet.
 	bool holds_for_materials(const RenderDataRD *p_render_data, uint32_t p_rt_flags, RTMaterialHold &r_hold);
 
+	// A frame that isn't traced: what the next trace would reuse from the last one (reservoirs, caustics, the light grid)
+	// is no longer last frame's, and may be another scene's.
+	void forget_last_trace(const RenderDataRD *p_render_data);
+
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }
 	RID get_mat_ubo_pool_buffer() const { return mat_ubo_pool_buffer; }

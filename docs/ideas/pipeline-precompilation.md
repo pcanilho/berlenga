@@ -510,6 +510,11 @@ rest: raster draws every material right, so it draws the view until the traced p
   Once whole, it walks the instances again only after a surface came whose hit shader nothing has asked for yet
   (`SceneShaderRaytracing::note_surface_material()`), so a swapped scene is raster from its first frame.
 - A hit group that fails to compile or link is not waited for.
+- While a view is held, its waiting instances count as `RENDER_INFO_RT_PENDING_SURFACES` and
+  `RENDERING_NOT_READY_RT_PENDING_SURFACES` is set, so what waits for the traced picture (a loading screen, a capture)
+  still does.
+- After any frame that isn't traced, the next trace starts without last frame's reservoirs, caustics and transparents'
+  light grid: they may be another scene's (`RenderRaytracing::forget_last_trace()`).
 - Not with `async_shader_compilation` off (each build holds its frame) nor on a CPU device, which holds its first trace
   instead (below). `BERLENGA_PT_ASYNC_ON_CPU=1` treats a CPU device as a GPU, to test this without one.
 - The log says "Path tracing: drawn raster meanwhile, N of M instances wait for their hit shaders." and "traced from here
@@ -522,6 +527,7 @@ Checked on lavapipe with a floor and an opaque, a cut-out and a blended material
 | First launch, 39 s of hit shader compiles | the cut-out and the blended box missing, the opaque one pale | all three, raster, then all three traced |
 | The scene swapped for one with two new materials | not run | raster from its first frame, traced when both are linked |
 | One material arrives during play | traced | traced, never raster; it shows when linked (21 s) |
+| A scene under red lamps swapped for one under blue lamps, light reuse on | first traced frame: 17 of 57,600 px still red | none |
 
 The cost: a first launch also compiles the raster pipelines of what is in view, and the light changes once, when the trace
 takes over. Not timed on a GPU.
