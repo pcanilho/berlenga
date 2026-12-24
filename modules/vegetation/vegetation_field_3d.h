@@ -238,7 +238,8 @@ private:
 		float reach = 0.0f; // Streaming: where its thinned tail ends (range times far_reach); otherwise the range.
 		LocalVector<Ref<Mesh>> meshes;
 		LocalVector<Ref<Mesh>> near_meshes;
-		// Whether its first mesh is over HEAVY_TRIANGLES, counted once a frame (_heavy_cell() asks for every tile).
+		// Whether its first mesh is over HEAVY_TRIANGLES, counted every HEAVY_COUNT_FRAMES (_heavy_cell()): a tree of
+		// many parts takes longer to count than all the tiles to look over, and changes with the season at most.
 		mutable bool heavy = false;
 		mutable uint64_t heavy_frame = UINT64_MAX;
 		Pattern pattern;
@@ -510,6 +511,7 @@ private:
 	bool _place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const;
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
+	bool _rocks_ready(const PlaceSetup &p_setup, const Rect2 &p_core); // Whether _rocks_for() answers without the frame waiting.
 	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
 	// Draw blocks (raster): a streamed tile's records join one MultiMesh per species, variant and form for a block of
 	// draw_block_size metres, which the GPU culls, LODs and fades per record (docs/ideas/gpu-driven-plants.md,
@@ -938,14 +940,21 @@ private:
 	float stream_radius = 200.0f;
 	float stream_budget_msec = 2.0f;
 	float stream_maps_radius = 96.0f;
+	struct TileSpecies { // One species in a tile. Side by side, as every tile's are looked over each frame.
+		int species = 0;
+		bool committed = false;
+		float keep = 1.0f; // The share of its plants (by rank) the tile's cells hold.
+		float cell = 0.0f; // The heavy-mesh cell size its cells were cut at (0: not heavy).
+		Vector3 eye; // The stream centre its skyline trees were judged from (trees.md 9c).
+		LocalVector<MultiMeshInstance3D *> nodes;
+		LocalVector<BlockRef> blocks; // Its records in draw blocks.
+	};
 	struct StreamTile {
 		TileOut out;
-		LocalVector<LocalVector<MultiMeshInstance3D *>> nodes; // Per species.
-		LocalVector<LocalVector<BlockRef>> blocks; // Per species: its records in draw blocks.
-		LocalVector<bool> committed;
-		LocalVector<float> committed_keep; // Per species: the share of its plants (by rank) the tile's cells hold.
-		LocalVector<Vector3> committed_eye; // Per species: the stream centre its skyline trees were judged from (trees.md 9c).
-		LocalVector<float> committed_cell; // Per species: the heavy-mesh cell size its cells were cut at (0: not heavy).
+		// The species with plants here, and those with crowns (_streamed_draws() asks for them wherever the tile is in
+		// their reach): some 15 of a biome's 130. The others have nothing to add, thin out or free.
+		LocalVector<TileSpecies> held;
+		bool shows(int p_species) const;
 		bool stale = false; // Placed before the ground (holes) or burn ages changed: its replacement is on the way.
 		bool preview = false; // Placed at the edit preview's density: placed again in full once the edit stops.
 		uint64_t flood_key = 0; // The flood marks over it when placed (_flood_key), for species that read them.
@@ -957,7 +966,7 @@ private:
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
 		LocalVector<TileOut> out;
-		PlaceRun run; // Where the placement stopped between slices.
+		PlaceRun *run = nullptr; // Where the placement stopped between slices; made and freed on the workers.
 		Mutex mutex; // Guards task and prev_task.
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // The slice the main thread waits for last.
 		WorkerThreadPool::TaskID prev_task = WorkerThreadPool::INVALID_TASK_ID; // The slice that queued it, waited for by it.
@@ -1001,7 +1010,7 @@ private:
 	static void _stream_maps_job(void *p_job);
 	void _stream_maps_finish();
 	void _stream_update(double p_delta);
-	void _stream_free_species(StreamTile *p_tile, int p_species);
+	void _stream_free_species(TileSpecies &r_held);
 	void _stream_clear();
 	void _stream_publish(const Vector2 &p_centre);
 	Vector3 _stream_centre() const;
@@ -1052,6 +1061,7 @@ private:
 	// Species whose mesh has more triangles than this are drawn in cells of HEAVY_CELL metres near the camera, so
 	// each cell picks its own mesh LOD, coarser with the tile's distance (_heavy_cell(); _commit_species()).
 	static constexpr int64_t HEAVY_TRIANGLES = 50000;
+	static constexpr uint64_t HEAVY_COUNT_FRAMES = 64;
 	static constexpr float HEAVY_CELL = 16.0f;
 	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);

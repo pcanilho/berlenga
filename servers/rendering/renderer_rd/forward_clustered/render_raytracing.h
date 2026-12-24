@@ -40,6 +40,7 @@
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_build_budget.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_material_hold.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
@@ -90,9 +91,11 @@
 #define RB_TEX_RT_GI_RAW_RADIANCE SNAME("raw_radiance")
 #define RB_TEX_RT_GI_RAW_DIRECTION SNAME("raw_direction")
 #define RB_TEX_RT_GI_HISTORY_0A SNAME("history_0a") // L0 radiance SH (rgb), history length
-#define RB_TEX_RT_GI_HISTORY_1A SNAME("history_1a") // luma L1 SH (xyz), mean hit distance
+#define RB_TEX_RT_GI_HISTORY_1A SNAME("history_1a") // luma L1 SH (xyz), the surface plane's offset from the camera
 #define RB_TEX_RT_GI_HISTORY_0B SNAME("history_0b")
 #define RB_TEX_RT_GI_HISTORY_1B SNAME("history_1b")
+#define RB_TEX_RT_GI_NORMAL_A SNAME("normal_a") // the history's surface normal, octahedral, view space
+#define RB_TEX_RT_GI_NORMAL_B SNAME("normal_b")
 #define RB_TEX_RT_GI_TEMP_0 SNAME("temp_0")
 #define RB_TEX_RT_GI_TEMP_1 SNAME("temp_1")
 
@@ -708,7 +711,9 @@ enum {
 	// (raytracing_caustics_inc.glsl).
 	RT_CAUSTICS_LAMPS = 4,
 	RT_CAUSTICS_LAMP_RES = 256,
-	RT_CAUSTICS_UINTS = RT_CAUSTICS_RES * RT_CAUSTICS_RES * 3 * 3 + (RT_CAUSTICS_CASCADES - 1) * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 3 * 3 + 12 + 3 * RT_CAUSTICS_LAMPS * RT_CAUSTICS_LAMP_RES * RT_CAUSTICS_LAMP_RES * 3 + 3 * RT_CAUSTICS_LAMPS * 4,
+	// Then three slots of the tiles that met water, 16 x 16 a cascade (rendering/pathtracing/caustics_by_need).
+	RT_CAUSTICS_TILES = 16,
+	RT_CAUSTICS_UINTS = RT_CAUSTICS_RES * RT_CAUSTICS_RES * 3 * 3 + (RT_CAUSTICS_CASCADES - 1) * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 3 * 3 + 12 + 3 * RT_CAUSTICS_LAMPS * RT_CAUSTICS_LAMP_RES * RT_CAUSTICS_LAMP_RES * 3 + 3 * RT_CAUSTICS_LAMPS * 4 + 3 * RT_CAUSTICS_CASCADES * RT_CAUSTICS_TILES * RT_CAUSTICS_TILES,
 	// Then the column map for light shafts in the water (rendering/pathtracing/caustics_volume): three slots of
 	// VOLUME_RES x VOLUME_RES texels, 4 uints a texel (3 MiB, allocated with the rest so the setting can turn at run time).
 	RT_CAUSTICS_VOLUME_RES = 256,
@@ -2226,8 +2231,9 @@ private:
 		uint32_t frame = UINT32_MAX;
 		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
 		float grow_distance_squared = Math::INF; // Where the captures fit with the hysteresis margin to spare.
+		float fit_distance_squared = Math::INF; // Last frame's distance as found, before the hysteresis.
 		float held_distance_squared = Math::INF; // Last frame's distance, kept within the hysteresis band.
-		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take, of those weighed.
 		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
 		uint64_t reserved_near = 0; // Far-rest surfaces within the rest distance: budgeted nearest first, not reserved (printed only).
 		uint64_t reserved_never = 0; // Of which surfaces whose shader never rests.
@@ -2275,6 +2281,7 @@ private:
 	};
 	LocalVector<CaptureBudgetCopies> capture_budget_copies;
 	LocalVector<CaptureBudgetRecords> capture_budget_records;
+	AHashMap<uint64_t, uint64_t> capture_budget_part_triangles; // By MultiMesh RID id, of its plants' parts.
 	LocalVector<CaptureBudgetCopy> capture_budget_pool;
 	// What a run of instances adds to the budget (_update_capture_budget_records()).
 	struct CaptureBudgetChunk {
@@ -2283,6 +2290,8 @@ private:
 			uint64_t reserved = 0;
 			uint64_t reserved_near = 0;
 			uint64_t reserved_never = 0;
+			uint32_t left_out = 0;
+			uint32_t past_limit = 0;
 		} sums;
 		LocalVector<CaptureBudgetCandidate> candidates;
 		LocalVector<CaptureBudgetCopies> copies;
@@ -2301,7 +2310,7 @@ private:
 	LocalVector<CaptureBudgetChunk> capture_budget_chunks;
 	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
 	void _update_capture_budget(const RenderDataRD *p_render_data);
-	void _update_capture_budget_records(const RenderDataRD *p_render_data);
+	bool _update_capture_budget_records(const RenderDataRD *p_render_data, float p_limit_squared, bool p_read_all = false);
 	bool _copies_have_cages(const void *p_inst, uint32_t p_mode, bool &r_waits) const;
 	void _budget_copies(uint64_t p_triangle_budget);
 	void _measure_capture_memory(uint32_t p_frame);
@@ -2655,7 +2664,21 @@ private:
 		uint32_t pad = 0;
 	};
 	static_assert(sizeof(CageJob) == 112, "Must match Job in tet_cage_transforms.glsl.");
+	// What the kept jobs of one MultiMesh surface share in a frame (RTPersistentInstances::CageRun). A kept job on the GPU
+	// holds its place in it: corner_word is its drawn instance, record_first counts from the group's, mm_source is the group.
+	struct CageGroup {
+		uint32_t corner_word = 0;
+		uint32_t corner_stride = 0; // Floats a copy.
+		uint32_t level_first = 0;
+		uint32_t record_first = 0;
+		uint32_t mm_source = 0;
+		uint32_t pose = 0; // Its first plant's pose plus one, 0 without.
+		uint32_t live = 0; // 0: its jobs write nothing this frame.
+		uint32_t pad = 0;
+	};
+	static_assert(sizeof(CageGroup) == 32, "Must match Group in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
+	RTPersistentInstances *kept_cages = nullptr; // This view's slots, when the cage pass runs their kept jobs from the GPU.
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
 	uint32_t cage_record_count_last = 0; // The last TLAS build's cage tet records (RT_CAGE_LOD_STATS).
 	uint64_t cage_jobs_by_level[4] = {}; // RT_CAGE_LOD_STATS: cage jobs and their tet records per level since the last line.
@@ -2758,7 +2781,9 @@ private:
 		PackedByteArray data;
 	};
 	struct CageLodPending {
-		LocalVector<uint64_t> keys;
+		Vector<uint64_t> kept_keys; // Of the jobs kept on the GPU, whose errors come first (0: not live).
+		Vector<float> kept_scales;
+		LocalVector<uint64_t> keys; // Of the frame's own.
 		LocalVector<float> scales; // Per job: its tolerance factor (tet_cage_lod_off_view_scale when off view, else 1).
 		float tolerance = 0.0f;
 	};
@@ -2773,6 +2798,7 @@ private:
 	RID cage_rest_buffer;
 	RID cage_blas_buffer;
 	RID cage_job_buffer;
+	RID cage_no_groups_buffer; // Bound for the frame's own jobs.
 	RID cage_records_buffer; // The cage block, in the driver's record layout.
 	RID cage_record_table_buffer; // Per cage block record, its job's mm_record (device address).
 	uint64_t cage_record_table_address = 0;
@@ -3287,6 +3313,8 @@ private:
 	void _persistent_finish(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 	void _persistent_queue_jobs(RTPersistentInstances &p);
 	void _persistent_queue_cage_jobs(RTPersistentInstances &p);
+	void _persistent_run_kept_cages(RTPersistentInstances &p, bool p_view_moved);
+	void _persistent_send_kept_cages(RTPersistentInstances &p);
 	void _persistent_free(RTViewportState *p_state);
 	void _persistent_blas_freed(RID p_blas);
 	bool _persistent_blas_referenced(RID p_blas) const;
@@ -4011,6 +4039,14 @@ public:
 	// without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface, and plus RT_FLAG_SCENE_NO_LOCAL_LIGHTS
 	// while only directional lights and the sky light the view: the traced variants' spec-constant elision bits.
 	uint32_t scene_elision_flags(const RenderDataRD *p_render_data);
+
+	// Whether to draw this frame raster because hit shaders of the view's materials are still being linked
+	// (RTMaterialHold). Registers the materials it finds, so they compile while nothing is traced yet.
+	bool holds_for_materials(const RenderDataRD *p_render_data, uint32_t p_rt_flags, RTMaterialHold &r_hold);
+
+	// A frame that isn't traced: what the next trace would reuse from the last one (reservoirs, caustics, the light grid)
+	// is no longer last frame's, and may be another scene's.
+	void forget_last_trace(const RenderDataRD *p_render_data);
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }

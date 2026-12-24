@@ -490,7 +490,9 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 	}
 	constexpr int CHUNK = 64;
 	const int chunks = (p_count + CHUNK - 1) / CHUNK;
+	const bool glance = WorldWaterGlance::is_active(); // the workers read for the caller
 	auto job = [&](uint32_t p_chunk) {
+		const WorldWaterGlance as_caller(glance);
 		const int first = int(p_chunk) * CHUNK;
 		const int last = MIN(first + CHUNK, p_count);
 		float h[CHUNK];
@@ -1371,6 +1373,7 @@ void WorldGround::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("surface_class_at", "position"), &WorldGround::surface_class_at);
 	GDVIRTUAL_BIND(_surface_class_at, "position");
 	ClassDB::bind_method(D_METHOD("relief_at", "position", "steps", "recess"), &WorldGround::relief_at, DEFVAL(true), DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("cliff_share_at", "position"), &WorldGround::cliff_share_at);
 	GDVIRTUAL_BIND(_relief_at, "position");
 	ClassDB::bind_method(D_METHOD("recess_at", "position"), &WorldGround::recess_at);
 	ClassDB::bind_method(D_METHOD("has_recess"), &WorldGround::has_recess);
@@ -2044,6 +2047,22 @@ float WorldGround::edit_at(const Vector3 &p_position) const {
 			const float e = p->contract_relief_edit_at(p_position);
 			if (e != 0.0f && Math::is_finite(e)) {
 				return e;
+			}
+		}
+	}
+	return 0.0f;
+}
+
+float WorldGround::cliff_share_at(const Vector3 &p_position) const {
+	if (get_script_instance()) {
+		return (float)relief_at(p_position).y; // a script stub answers relief_at whole
+	}
+	const LocalVector<WorldReliefProvider *> *list = WorldContracts::relief_providers_list();
+	if (list) {
+		for (const WorldReliefProvider *p : *list) {
+			const float share = p->contract_cliff_share_at(p_position);
+			if (Math::is_finite(share)) {
+				return CLAMP(share, 0.0f, 1.0f);
 			}
 		}
 	}

@@ -359,6 +359,8 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 		perf_feature_add_render(PERF_STATE_RECORDS, 0, p_frame);
 		perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, 0, p_frame);
 		perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left, p_frame);
+		perf_feature_add_render(PERF_STATE_JOBS, 0, p_frame);
+		perf_feature_add_render(PERF_STATE_JOBS_BATCHED, 0, p_frame);
 		if (stats) {
 			print_held("jobs=0");
 		}
@@ -478,6 +480,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 	static const bool skip_all = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_SKIP") == "1";
 	uint32_t stat_dispatches = 0;
 	uint32_t stat_batched = 0;
+	uint32_t stat_alone = 0;
 	uint64_t records = 0;
 	uint64_t records_whole = 0; // Those with every vec4 in use: a grass blade keeps its pose and its colour's inputs.
 	for (const Dispatch &d : dispatches) {
@@ -547,12 +550,15 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 		records += d.count;
 		records_whole += program.per == MAX_PER ? d.count : 0;
 		stat_dispatches++;
+		stat_alone++;
 		i = end;
 	}
 	rd->compute_list_end();
 	perf_feature_add_render(PERF_STATE_RECORDS, records, p_frame);
 	perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, records_whole, p_frame);
 	perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left - records, p_frame);
+	perf_feature_add_render(PERF_STATE_JOBS, stat_batched + stat_alone, p_frame);
+	perf_feature_add_render(PERF_STATE_JOBS_BATCHED, stat_batched, p_frame);
 	if (stats) {
 		print_held(vformat("jobs=%d batched=%d dispatches=%d records=%d left=%d", dispatches.size(), stat_batched, stat_dispatches, records, uint64_t(records_left) - records));
 	}

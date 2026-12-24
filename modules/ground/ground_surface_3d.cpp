@@ -438,7 +438,7 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	_ahead_finish();
 	const GroundHeightQuery q = _height_query();
 	LocalVector<float> next;
-	LocalVector<float> next_relief;
+	LocalVector<Vector2> next_relief;
 	next.resize(p_n * p_n);
 	next_relief.resize(p_n * p_n);
 	const bool keep = ground_valid && ground_n == p_n;
@@ -459,11 +459,11 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 			const int sx = x + d.x;
 			const int sz = z + d.y;
 			float h;
-			float rl = 0.0f;
+			Vector2 rl;
 			uint8_t none = 0;
 			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n && !(keep_lack && ground_lack[sz * p_n + sx])) {
 				h = ground[sz * p_n + sx];
-				rl = keep_relief ? ground_relief[sz * p_n + sx] : 0.0f;
+				rl = keep_relief ? ground_relief[sz * p_n + sx] : Vector2();
 				fresh[z * p_n + x] = 0;
 			} else {
 				fresh[z * p_n + x] = 1;
@@ -479,7 +479,7 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 				}
 				if (!Math::is_finite(h)) {
 					h = fallback;
-					rl = 0.0f;
+					rl = Vector2();
 					none = 1;
 				}
 			}
@@ -656,6 +656,7 @@ void GroundSurface3D::_ground_changed() {
 		ground_min = MIN(ground_min, h);
 		ground_max = MAX(ground_max, h);
 	}
+	_find_ground_boxes();
 	_update_patch_bounds();
 	Vector<uint8_t> bytes;
 	bytes.resize(p_n * p_n * 4);
@@ -666,7 +667,7 @@ void GroundSurface3D::_ground_changed() {
 	if (material.is_valid() && material->is_class("TerrainMaterial3D") && (int)ground_relief.size() == p_n * p_n) {
 		float *hp = reinterpret_cast<float *>(bytes.ptrw());
 		for (int i = 0; i < p_n * p_n; i++) {
-			hp[i] -= ground_relief[i];
+			hp[i] -= ground_relief[i].x;
 		}
 	}
 	if (height_image.is_null() || height_image->get_width() != p_n) {
@@ -4989,7 +4990,7 @@ void GroundSurface3D::_update_fine_tiles() {
 			}
 		}
 	}
-	if (!all && m.tiles > 0 && ground_valid && (cliff.x > 0.0f || bank.x > 0.0f)) {
+	if (!all && m.tiles > 0 && ground_valid && (int)ground_relief.size() == ground_n * ground_n && cliff.x > 0.0f) {
 		// The ledges go by the ground alone: found again when it, the patch's place or the relief changes, kept otherwise.
 		if (!m.ledges_found || m.ledges_merge != merge) {
 			m.ledges_found = true;
@@ -5001,21 +5002,21 @@ void GroundSurface3D::_update_fine_tiles() {
 			mark_fine = m.ledges.ptr();
 			mark_merged = m.ledge_free.ptr();
 			perf_feature_add(PERF_GROUND_LEDGE_SEARCHES, 1);
-			// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
-			const float reach = MAX(5.25f * MAX(cliff.x, bank.x), MAX(ground_spacing, cliff.y)); // and the landscape's grid
-			const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
+			// Cliffs only: their beds and joints have sharp lips. The banks' slumps are a metre across or more (tm_bk_offset()),
+			// and the grid's quads of a few centimetres follow them within 2 mm. Where the cliffs' share is 0 at the lattice's
+			// points no ledge moves a vertex: the drawn weights are the same ones,
+			// filtered over metres (tm_cl_weights_at(), Landscape3D::_relief_weights_at()). The ground's own slope can't tell:
+			// it holds the terracettes, whose risers are as steep as a ledge on any grazed slope.
+			const float reach = ground_spacing;
 			const float width = size * m.tiles + 2.0f * reach;
 			const int x0 = MAX((int)Math::floor((origin.x - reach) / ground_spacing) - ground_origin.x, 0);
 			const int z0 = MAX((int)Math::floor((origin.y - reach) / ground_spacing) - ground_origin.y, 0);
-			const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 2);
-			const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 2);
+			const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 1);
+			const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 1);
 			for (int z = z0; z <= z1; z++) {
 				for (int x = x0; x <= x1; x++) {
-					const float *h = &ground[z * ground_n + x];
-					const float dx = MAX(Math::abs(h[1] - h[0]), Math::abs(h[ground_n + 1] - h[ground_n]));
-					const float dz = MAX(Math::abs(h[ground_n] - h[0]), Math::abs(h[ground_n + 1] - h[1]));
-					if (dx * dx + dz * dz > steepest) {
-						mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2(ground_spacing, ground_spacing)).grow(reach));
+					if (ground_relief[z * ground_n + x].y > 0.0) {
+						mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2()).grow(reach));
 					}
 				}
 			}
@@ -5030,6 +5031,14 @@ void GroundSurface3D::_update_fine_tiles() {
 		}
 		for (uint32_t i = 0; i < merged.size(); i++) {
 			merged[i] &= m.ledge_free[i];
+		}
+	}
+	// A tile whose grid triangles are two pixels wide or less needs no finer ones, whatever lies on it: the pixel's normal
+	// holds the rest. Two pixels is the size Unreal's Nanite tessellation dices to (r.Nanite.DicingRate).
+	for (int i = 0; i < count && !all; i++) {
+		if (want[i]) {
+			const float scale = _get_view_scale(Rect2(origin + Vector2(i % m.tiles, i / m.tiles) * size, Vector2(size, size)));
+			want[i] = scale < 0.0f || detail_spacing * scale > DICED;
 		}
 	}
 	if (center != m.center) {
@@ -5118,6 +5127,23 @@ int GroundSurface3D::get_patch_triangle_count() const {
 	return fine_mesh.n > 0 ? fine_mesh.count / 3 : patch_triangles;
 }
 
+// Whether the camera's view meets the box the patch is culled by: "shown" alone did not tell of a box left at the wrong height.
+bool GroundSurface3D::_is_patch_in_view() const {
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	if (!cam || !mesh_instance || !mesh_instance->is_visible_in_tree()) {
+		return false;
+	}
+	const AABB own = mesh_instance->get_custom_aabb();
+	const AABB box = mesh_instance->get_global_transform().xform(own.has_surface() ? own : mesh_instance->get_aabb());
+	for (const Plane &plane : cam->get_frustum()) { // (the planes face out: a box wholly over one is culled)
+		if (plane.is_point_over(box.get_support(-plane.normal))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 Dictionary GroundSurface3D::get_patch_stats() const {
 	const FineMesh &m = fine_mesh;
 	int merged = 0;
@@ -5126,6 +5152,7 @@ Dictionary GroundSurface3D::get_patch_stats() const {
 	}
 	Dictionary d;
 	d["shown"] = int(mesh_instance && mesh_instance->is_visible()); // hidden far from the camera and where no ground has loaded
+	d["in_view"] = int(_is_patch_in_view());
 	d["triangles"] = get_patch_triangle_count();
 	d["triangles_all_fine"] = m.n > 0 ? m.capacity / 3 : patch_triangles;
 	d["fine_tiles"] = get_fine_tile_count();
@@ -5194,9 +5221,10 @@ void GroundSurface3D::_update_patch_material() {
 void GroundSurface3D::_update_patch_page_shader() {
 	RID page;
 	RID pick;
-	if (mesh_instance && patch_material.is_valid() && material.is_valid() && material->has_method(SNAME("get_page_draw")) && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/patch_page_shader")) {
+	if (mesh_instance && patch_material.is_valid() && material.is_valid() && material->has_method(SNAME("get_page_draw"))) {
+		// Every pixel from a page (always_pages) needs no pick, so no setting of its own: the patch follows the landscape.
 		const int mode = material->call(SNAME("get_page_draw")); // TerrainMaterial3D::PageDraw
-		if (mode == 1) {
+		if (mode == 1 && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/patch_page_shader")) {
 			pick = patch_material->call(SNAME("get_page_pick_material"));
 		}
 		if (mode > 1 || pick.is_valid()) {
@@ -5285,7 +5313,7 @@ void GroundSurface3D::_look_ahead(const Vector3 &p_at, float p_delta) {
 	if (!ahead_valid || ahead_origin != go || ahead_n != an || ahead_way != way || ahead_from != ground_origin) {
 		// What was foretold already and is wanted here too stays.
 		LocalVector<float> was_ground;
-		LocalVector<float> was_relief;
+		LocalVector<Vector2> was_relief;
 		LocalVector<uint8_t> was_have;
 		const int was_n = ahead_valid ? ahead_n : 0;
 		const Vector2i was = go - ahead_origin;
@@ -5480,29 +5508,64 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	}
 }
 
+void GroundSurface3D::_find_ground_boxes() {
+	ground_boxes_n = MAX((ground_n - 2) / GROUND_BOX + 1, 0);
+	ground_boxes.resize(ground_boxes_n * ground_boxes_n);
+	for (int bz = 0; bz < ground_boxes_n; bz++) {
+		for (int bx = 0; bx < ground_boxes_n; bx++) {
+			Vector2 span(1e20f, -1e20f);
+			for (int z = bz * GROUND_BOX; z <= MIN((bz + 1) * GROUND_BOX, ground_n - 1); z++) {
+				for (int x = bx * GROUND_BOX; x <= MIN((bx + 1) * GROUND_BOX, ground_n - 1); x++) {
+					const float h = ground[z * ground_n + x];
+					span.x = MIN(span.x, h);
+					span.y = MAX(span.y, h);
+				}
+			}
+			ground_boxes[bz * ground_boxes_n + bx] = span;
+		}
+	}
+}
+
+float GroundSurface3D::_get_view_scale(const Rect2 &p_rect) const {
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	// (A viewport under 16 pixels gives nothing to judge by.)
+	if (!cam || !ground_valid || ground_boxes.is_empty() || vp->get_visible_rect().size.y < 16.0) {
+		return -1.0f;
+	}
+	const real_t px = vp->get_visible_rect().size.y;
+	if (cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
+		return px / MAX(cam->get_size(), (real_t)1e-3);
+	}
+	const Vector3 p = cam->get_global_position();
+	const float side = GROUND_BOX * ground_spacing;
+	const Vector2 at = Vector2(ground_origin) * ground_spacing;
+	const int x0 = CLAMP((int)Math::floor((p_rect.position.x - at.x) / side), 0, ground_boxes_n - 1);
+	const int z0 = CLAMP((int)Math::floor((p_rect.position.y - at.y) / side), 0, ground_boxes_n - 1);
+	const int x1 = CLAMP((int)Math::floor((p_rect.get_end().x - at.x) / side), 0, ground_boxes_n - 1);
+	const int z1 = CLAMP((int)Math::floor((p_rect.get_end().y - at.y) / side), 0, ground_boxes_n - 1);
+	real_t nearest = 1e20;
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			const Vector2 span = ground_boxes[z * ground_boxes_n + x];
+			const Vector3 lo(at.x + x * side, span.x - 1.0f, at.y + z * side); // a metre for what lies on it
+			const Vector3 hi(at.x + (x + 1) * side, span.y + 1.0f, at.y + (z + 1) * side);
+			nearest = MIN(nearest, p.distance_squared_to(p.clamp(lo, hi)));
+		}
+	}
+	return px / (2.0 * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5) * MAX(Math::sqrt(nearest), (real_t)1e-3));
+}
+
 // The patch is drawn only where what it adds to the terrain can show: past the distance at which its finest grid
 // (detail_spacing) spans half a pixel of the drawing camera, nothing it draws over the terrain (prints, ripples, their
 // relief) is resolved, and its fine mesh (about a million triangles at the default spacing) cost a frame for nothing,
-// as from a camera high over the ground. Measured from the nearest point of the patch's ground. The field goes on.
+// as from a camera high over the ground. Measured from the patch's nearest ground, box by box: on a cliff one box round all
+// of it held the air beside the wall too, and a camera there drew every fine triangle from 130 m. The field goes on.
 void GroundSurface3D::_update_far() {
 	bool far = false;
-	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
-	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
-	// (A viewport under 16 pixels gives nothing to judge by: the patch stays.)
-	if (cam && field.valid && ground_valid && vp->get_visible_rect().size.y >= 16.0) {
-		const Rect2 r = field.rect();
-		const Vector3 p = cam->get_global_position();
-		const AABB box(Vector3(r.position.x, ground_min - 1.0f, r.position.y), Vector3(r.size.x, ground_max - ground_min + 2.0f, r.size.y));
-		const Vector3 q = p.clamp(box.position, box.position + box.size);
-		const real_t d = p.distance_to(q);
-		const real_t px = vp->get_visible_rect().size.y;
-		real_t ppm; // pixels per metre at d
-		if (cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
-			ppm = px / MAX(cam->get_size(), (real_t)1e-3);
-		} else {
-			ppm = px / (2.0 * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5) * MAX(d, (real_t)1e-3));
-		}
-		far = detail_spacing * ppm < 0.5;
+	if (field.valid) {
+		const float scale = _get_view_scale(field.rect());
+		far = scale >= 0.0f && detail_spacing * scale < RESOLVED;
 	}
 	if (far == patch_far) {
 		return;
@@ -6202,13 +6265,14 @@ void GroundSurface3D::_water_sample(float p_share) {
 		water_g_speed.resize(gn * gn);
 		water_g_contact.resize(gn * gn);
 		water_g_origin = ground_origin;
-		water_silt_row = MAX(water_silt_row, water_row); // these have laid this half second's silt
+		water_silt_row = MAX(water_silt_row, water_row); // these have laid this period's silt
 		water_row = 0;
 	}
 	const int rows = MIN((int)Math::ceil(p_share * gn), gn);
 	if (water_row >= rows) {
 		return;
 	}
+	const WorldWaterGlance glance; // a map drawn over half a second
 	const WorldWeather *wm = _weather();
 	LocalVector<Node *> sources;
 	_water_source_nodes(sources);
@@ -6260,7 +6324,7 @@ void GroundSurface3D::_water_sample(float p_share) {
 					}
 					// A river keeps its own record of what settles on its bed: the ground lays that (below) instead.
 					if (gz >= water_silt_row && ww->sediment_deposit_at(p).length_squared() <= 0.0f) {
-						_flood_silt(p, d, v, sed, 0.5f);
+						_flood_silt(p, d, v, sed, float(water_period));
 					}
 				}
 				if (flood_silt) {
@@ -6289,6 +6353,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 	const int sampled = water_row;
 	water_row = 0;
 	water_silt_row = 0;
+	water_period = p_delta;
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const int step = MAX(1, (int)Math::round(1.0f / ground_spacing));
 	const int gn = (n - 1) / step + 2;

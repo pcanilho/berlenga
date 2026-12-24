@@ -86,6 +86,7 @@ struct RTPersistentInstances {
 		// slot holds only while each stays rested and uncaptured (RenderRaytracing::slot_rests_hold()).
 		uint32_t rest_mask = 0;
 		Range cage_jobs; // Tet cage jobs of its animated cages (stage C4).
+		Range cage_runs; // In cage_runs: those jobs by surface.
 		uint32_t cage_mask = 0; // Of rest_mask, the surfaces whose cage corners are captured (animated cages).
 		// Of rest_mask, the surfaces traced from a merged BLAS of their copies, which takes no cage (stage C3): whether
 		// their corners are captured doesn't matter.
@@ -183,8 +184,10 @@ struct RTPersistentInstances {
 	LocalVector<uint8_t> job_live;
 	uint32_t jobs_end = 0;
 	uint64_t job_relocation_serial = 0;
-	// Tet cage jobs of the slots' animated cages (stage C4), queued again every frame by
-	// RenderRaytracing::_persistent_queue_jobs() with this frame's corner words, levels and record offsets. Their
+	// Tet cage jobs of the slots' animated cages (stage C4). They stay on the GPU (cage_job_buffer), where only the ones
+	// whose level changed or whose slot was written are sent again; what moves every frame (corner words, record offsets)
+	// is per run of them (CageRun). With partitioned TLASes RenderRaytracing::_persistent_queue_cage_jobs() queues them
+	// again every frame. Their
 	// entry_base is a persistent row: a kept cage holds every level's tet rows, so a level switch only changes the job.
 	struct CageJobInfo {
 		const void *surf = nullptr; // Its surface cache: the cage capture and level key.
@@ -195,12 +198,50 @@ struct RTPersistentInstances {
 		float scale = 1.0f; // Tolerance factor (tet_cage_lod_off_view_scale off view).
 		uint64_t record_address = 0; // Its MultiMesh's records, when it reads a shared row block (CageJob::persistent_rows).
 		uint32_t owner = 0;
+		uint32_t run = 0; // Its CageRun.
+		uint32_t record_offset = 0; // Its first record, from its run's.
 		bool live = false;
 		bool fixed_level = false; // Own entries of the picked level only (a moving copy): no level switch.
 	};
 	LocalVector<RenderRaytracing::CageJob> cage_jobs;
 	LocalVector<CageJobInfo> cage_infos;
 	uint32_t cage_jobs_end = 0;
+	// Neighbouring jobs of one slot and surface: one cage, one capture, one record address.
+	struct CageRun {
+		const void *surf = nullptr;
+		RenderRaytracing::RTCageSurface *cage = nullptr;
+		uint64_t record_address = 0;
+		AABB box; // Of its copies' boxes.
+		uint32_t begin = 0; // In cage_jobs.
+		uint32_t count = 0;
+		uint32_t owner = 0;
+		uint32_t records = 0; // Tet records of its jobs' levels.
+		bool live = false;
+		bool changed = false; // In changed_cage_runs.
+	};
+	LocalVector<CageRun> cage_runs;
+	uint32_t cage_runs_end = 0;
+	// Runs whose jobs' levels changed or were written: their record offsets are worked out again and their jobs sent.
+	LocalVector<uint32_t> changed_cage_runs;
+	void cage_run_changed(uint32_t p_run) {
+		if (!cage_runs[p_run].changed) {
+			cage_runs[p_run].changed = true;
+			changed_cage_runs.push_back(p_run);
+		}
+	}
+	// Per job its level key (0: not live) and tolerance factor, as the read-backs of its errors need them a few frames
+	// later. Copy on write: a pending read-back holds the ones it was asked with.
+	Vector<uint64_t> cage_keys;
+	Vector<float> cage_scales;
+	// The jobs as the cage pass reads them, and what every run's jobs share this frame (tet_cage_transforms.glsl).
+	LocalVector<RenderRaytracing::CageGroup> cage_groups;
+	LocalVector<Range> cage_job_ranges; // Of cage_jobs, to send again.
+	bool cage_jobs_upload_all = true;
+	LocalVector<RenderRaytracing::CageJob> cage_jobs_sent; // BERLENGA_CAGE_JOBS_VALIDATE: the GPU's copy.
+	RID cage_job_buffer;
+	RID cage_group_buffer;
+	uint32_t cage_job_capacity = 0;
+	uint32_t cage_group_capacity = 0;
 	HashMap<uint64_t, uint32_t> cage_job_by_key; // Live kept cage jobs by level key.
 	uint64_t cage_view_hash = 0; // The rest view the kept cage jobs' off-view scales were worked out for.
 	uint64_t cage_lod_cursor = 0; // RenderRaytracing::cage_lod_changed entries taken (absolute).
@@ -522,6 +563,11 @@ struct RTPersistentInstances {
 		clear_row_blocks();
 		if (part_records_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(part_records_buffer);
+		}
+		for (const RID &buffer : { cage_job_buffer, cage_group_buffer }) {
+			if (buffer.is_valid()) {
+				RD::get_singleton()->free_rid(buffer);
+			}
 		}
 	}
 
@@ -899,9 +945,11 @@ struct RTPersistentInstances {
 	}
 
 	void disable_cage_jobs(const Range &p_range) {
+		uint64_t *keys = p_range.count > 0 ? cage_keys.ptrw() : nullptr;
 		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
 			if (cage_infos[i].live) {
 				cage_infos[i].live = false;
+				keys[i] = 0;
 				const uint32_t *index = cage_job_by_key.getptr(cage_infos[i].key);
 				if (index && *index == i) {
 					cage_job_by_key.erase(cage_infos[i].key);
@@ -917,6 +965,9 @@ struct RTPersistentInstances {
 		disable_entries(transparent, slot.transparent, true);
 		disable_jobs(slot.jobs);
 		disable_cage_jobs(slot.cage_jobs);
+		for (uint32_t i = slot.cage_runs.begin; i < slot.cage_runs.begin + slot.cage_runs.count; i++) {
+			cage_runs[i].live = false;
+		}
 		unref_row_blocks(slot.blocks);
 		disable_parts(slot.parts);
 		if (flags[p_rt_index] & SLOT_ENABLED) {
@@ -935,7 +986,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity + slot.places.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.cage_runs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity + slot.places.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -966,6 +1017,13 @@ struct RTPersistentInstances {
 		cage_jobs.clear();
 		cage_infos.clear();
 		cage_job_by_key.clear();
+		cage_runs.clear();
+		cage_runs_end = 0;
+		changed_cage_runs.clear();
+		cage_job_ranges.clear();
+		cage_keys.clear();
+		cage_scales.clear();
+		cage_jobs_upload_all = true;
 		merged.clear();
 		part_merges.clear();
 		free_part_merges.clear();

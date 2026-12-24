@@ -42,7 +42,7 @@ class RenderingShaderContainer : public RefCounted {
 
 public:
 	static const uint32_t CONTAINER_MAGIC_NUMBER = 0x43535247;
-	static const uint32_t CONTAINER_VERSION = 6; // Bumped for raster uniform visibility (exactly vertex + fragment, for mesh shading variants)
+	static const uint32_t CONTAINER_VERSION = 7; // Bumped for which uniforms the vertex work names.
 
 protected:
 	using RDC = RenderingDeviceCommons;
@@ -79,6 +79,7 @@ protected:
 		uint32_t unbounded = 0; // 1 if runtime-sized array (e.g., sampler2D textures[])
 		RDC::TextureType texture_type = RDC::TEXTURE_TYPE_MAX;
 		RDC::DataFormat texture_format = RDC::DATA_FORMAT_MAX;
+		uint32_t pre_raster = 1;
 
 		bool operator<(const ReflectionBindingData &p_other) const {
 			return binding < p_other.binding;
@@ -172,6 +173,7 @@ protected:
 		uint32_t length = 0; // Size of arrays (in total elements), or ubos (in bytes * total elements). 0 if unbounded.
 		bool writable = false;
 		bool unbounded = false; // True for runtime-sized arrays (e.g., sampler2D textures[])
+		bool pre_raster = true; // See ShaderUniform.
 		RDC::TextureType texture_type = RDC::TEXTURE_TYPE_MAX;
 		RDC::DataFormat texture_format = RDC::DATA_FORMAT_MAX;
 
@@ -302,7 +304,7 @@ public:
 	bool from_bytes(const PackedByteArray &p_bytes);
 	PackedByteArray to_bytes() const;
 	bool compress_code(const uint8_t *p_decompressed_bytes, uint32_t p_decompressed_size, uint8_t *p_compressed_bytes, uint32_t *r_compressed_size, uint32_t *r_compressed_flags) const;
-	bool decompress_code(const uint8_t *p_compressed_bytes, uint32_t p_compressed_size, uint32_t p_compressed_flags, uint8_t *p_decompressed_bytes, uint32_t p_decompressed_size) const;
+	static bool decompress_code(const uint8_t *p_compressed_bytes, uint32_t p_compressed_size, uint32_t p_compressed_flags, uint8_t *p_decompressed_bytes, uint32_t p_decompressed_size);
 	RenderingShaderContainer();
 	virtual ~RenderingShaderContainer();
 };

@@ -2039,7 +2039,7 @@
 			<param index="1" name="material" type="RID" />
 			<param index="2" name="pick_material" type="RID" default="RID()" />
 			<description>
-				Sets a material the opaque color pass draws the instance's surfaces with, in place of their own. Their depth, shadows, material bakes and the path tracer keep their own material. Meant for a cheaper shader that gives the same picture: it has to place the vertices exactly as the instance's own material does. Until its pipelines are compiled the instance's own material is drawn. An empty [RID] removes it.
+				Sets a material the opaque color pass draws the instance's surfaces with, in place of their own. Their depth, shadows, material bakes and the path tracer keep their own material, but a depth pass that also writes normals and roughness (for ambient occlusion, reflections or GI) draws with [param material] too, unless there is a [param pick_material]. Meant for a cheaper shader that gives the same picture: it has to place the vertices exactly as the instance's own material does. Until its pipelines are compiled the instance's own material is drawn. An empty [RID] removes it.
 				With [param pick_material], [param material] draws only the pixels [param pick_material] does not discard, and the instance's own material draws the rest. The pick is a depth-only draw that marks the highest bit of the stencil buffer. In a view with a depth prepass off, or with any material that uses the stencil, the instance's own material draws everything.
 				[b]Note:[/b] Only used by the Forward+ renderer, for opaque materials.
 			</description>
@@ -2783,6 +2783,14 @@
 				Sets a mesh's custom aabb.
 			</description>
 		</method>
+		<method name="mesh_set_lod_aabb">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="aabb" type="AABB" />
+			<description>
+				Sets the box to which the distance of each [MultiMesh] copy of the mesh is measured when its level of detail is picked on the GPU (Forward+ and Mobile). By default that is the box of all the mesh's vertices. Set it to the box of the most detailed level when coarser levels use vertices of their own that reach further out, so that copies do not count as nearer than they are. It has no effect on culling. An [AABB] without a size returns to the default.
+			</description>
+		</method>
 		<method name="mesh_set_motion_bounds">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -2835,6 +2843,14 @@
 			<param index="1" name="enable" type="bool" />
 			<description>
 				If [param enable] is [code]true[/code], the path tracer may trace the mesh's skinned surfaces as rigid bone parts: each triangle goes to the bone carrying most of its vertices' weight, every part is traced from one acceleration structure in the bind pose shared by all instances, and a [MultiMesh] instance with bones ([member MultiMesh.bones_per_instance]) places each part at its bone's pose, so a swaying instance needs no per-frame capture. The nearest instances, where a rigid joint could open by a pixel, are still captured skinned. Raster drawing is unchanged.
+			</description>
+		</method>
+		<method name="mesh_set_part_thinning_error">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="error" type="float" />
+			<description>
+				For a [param mesh] drawn as a part of another (see [method mesh_set_parts]): its levels of detail with an error (edge length) below [param error] draw every part instance, so they only change the part's shape, and the owner's thinning ([method mesh_set_parts_thinning]) counts from the first level of that error or more. With 0.0, the default, every level thins.
 			</description>
 		</method>
 		<method name="mesh_set_parts_thinning">

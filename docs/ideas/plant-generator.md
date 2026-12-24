@@ -127,6 +127,12 @@ How the generator builds them (`textures`, `texture_size`, default 256):
   veins (reddish for dandelion), dry yellowed margins that vary along the edge, a few spots,
   white clover's pale chevron, and a warmer base on petals.
 - **Normal map** from a height field: veins sunk, the blade raised between them.
+  Its tangents follow the UVs (Lengyel 2001), with green pointing up in the image as everywhere in the engine
+  (MikkTSpace's sign, `SurfaceTool.generate_tangents()`). Until 24 Dec 2026 the meshes had none: the engine made some up
+  from the normals alone, which seldom followed the texture (mean cosine between a tangent and its U direction over
+  the 128 presets: 0.09, now 0.97; `docs/bench/plants -- --test` checks each), and green pointed down, so veins could look
+  raised as well as sunk. One set of tangents a vertex, shared by every distance level.
+  Seen from below the relief turns over: a vein sunk into the upper side stands out of the underside, as in a real leaf.
 - **Translucency** into the material's back light texture: the blade glows and the veins block
   it (Sousa, "Vegetation procedural animation and shading in Crysis", GPU Gems 3 ch. 16). The
   path tracer reads the same texture.
@@ -493,6 +499,39 @@ pixels):
 - Bamboo crowns, whose sprays are parts: 183 pixels, 11 by more than 4. With the twist forced to 0 it is 13,149 and 7,850, so
   the sprays do read their culm's values.
 - The plant pose bench passes: resting plants are off raster by 3% of the wind's sway, as before.
+
+## One shader for textured and plain leaves (24 Dec 2026)
+
+A plant's leaves carry textures, its stems, petals and fruit do not, and the two had a shader each that differed in one
+line. In raster that costs a few pipeline switches. For a path tracer it splits the hits: a graphics card shades 32 rays
+together only when they hit the same shader.
+
+What others do:
+
+- **What reordering sorts by.** NVIDIA's [Shader Execution Reordering whitepaper](https://d29g4g2dyqv443.cloudfront.net/sites/default/files/akamai/gameworks%2Fser-whitepaper.pdf):
+  the shader first, then the application's hint, then where the hit is. It also warns of one large shader with
+  many different cases, so only shaders that do the same work should become one.
+- **Few shaders.** id Software and NVIDIA on [Doom: The Dark Ages](https://developer.nvidia.com/blog/how-id-software-used-neural-rendering-and-path-tracing-in-doom-the-dark-ages):
+  "Keep your total shader count and complexity as low as possible for the best performance."
+- **One set for both renderers.** Capcom's [RE Engine path tracer](https://www.docswell.com/s/CAPCOM_RandD/5DM2NL-gdc2026-implementing-real-time-path-tracing-in-re-engine)
+  (GDC 2026) shades its hits with one set of material shaders, shared with raster, that find their textures by index.
+
+So the plants have one shader with a `textured` switch in the material. A plain surface asks no texture, and its normal map
+is the flat one, which gives back the vertex normal exactly. Instanced parts and spider silk keep shaders of their own:
+they place or cut their surface another way.
+
+Counted with rays traced offline through a grassy, planted slope (15,325 plants, 531,285 blades), for each 8 x 4 pixels:
+
+| Different hit shaders | Two plant shaders | One |
+|---|---|---|
+| Camera ray's hit | 2.39 | 1.92 |
+| First bounce | 3.71 | 3.17 |
+| Second bounce | 3.06 | 2.64 |
+
+The rest are the ground, the blades and the far shells, which do different work. The hit shader itself stays as large as the
+textured one was (25,950 to 26,107 instructions and 185 registers, RADV offline); a plain surface skips the texture part. The
+time on a graphics card is not measured yet. `rt_moving_shaders` in the `PERF_FEATURES` line counts the shaders of the moving plants in a real scene
+([perf-feature-audit.md](perf-feature-audit.md)).
 
 ## References
 

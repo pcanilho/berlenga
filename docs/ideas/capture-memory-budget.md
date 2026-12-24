@@ -139,6 +139,12 @@ So the copies of a MultiMesh are budgeted one by one, by the triangles that have
   keeps the shape continuous, as the geomorphs of terrain levels do (Hoppe 1998), where a dithered crossfade would trace two plants.
 - The motion vectors of a captured plant follow the plant, not its place in the list: when the set changes, last frame's points are
   copied to where each one is now, and a newcomer has no motion that frame.
+- Cost on the CPU: a MultiMesh of which only some copies are captured keeps no slot in the ray tracing structure
+  ([persistent-instances.md](persistent-instances.md)), so its captured surfaces are entered and their copies' records packed
+  again every frame. In the grass bench that is 115 surfaces of 52 MultiMeshes with 319 copies captured, and `tools/tlas_cpu_budget.json`
+  went from 172 to 253 instances written a frame for it. The triangle budget bounds the captured surfaces, not the copies on
+  cages of the same MultiMeshes, which are walked again too. The entries themselves seldom change: with the camera still the
+  chosen copies stay the same. So a slot can hold while the set does (next: then the limit goes back to 172).
 - What stays as before: a MultiMesh without cages (skinned, transparent, displaced, moving records), one whose cages are not
   built yet (it is captured whole and counts as pending), and a scene whose plants all fit.
 
@@ -170,3 +176,30 @@ three, over every lean the wind gives it, is 2 to 3% of its height: for a 0.6 m 
 in their HPG 2026 foliage paper) only from 10 to 17 m on. The tiles captured lie within 6 m, where it is 2 to 4 pixels.
 `RT_MEM_STATS=N` prints these counts: `RT_COPY_SPLIT` (MultiMeshes by state) and `RT_CAPTURE_REACH` (captures drawn and held
 back, by why they are captured), with `cages_queued` beside the cages.
+
+## Read only where it can matter (24 Dec)
+
+Both budgets are worked out once a frame from every instance in the ray list, on workers, and that is bound by cache
+misses. Most instances have no say in it. What an instance could ask is now read once and kept on it (`rt_budget_kind`)
+until its `rt_generation` changes, and `_update_capture_budget_records()` leaves out:
+
+- instances without a surface to capture;
+- those out of view and past the rest distance whose captures may all rest: they rest already;
+- past the memory budget's distance, those that rest as a whole. The limit is a quarter past last frame's distance. What was
+  left out sorts behind it, so the result is the same while the distance found lies within it; when it does not (a camera
+  cut, plants removed), the frame reads everything after all (`rt_budget_whole`).
+
+A MultiMesh in view is listed at any distance under the triangle budget, to rest on its cages or to wait for them. Surfaces
+that never rest are always read, since they take room first. The instances are also fetched ahead of their turn.
+
+`BERLENGA_PERSISTENT_VALIDATE=1` works the budget out again from every instance each frame and prints an error where a
+distance, the number of MultiMeshes by copy or by record, or of those waiting for cages differs.
+
+Grass bench, path traced, clocks running, camera walking, lavapipe without GPU work (counts and processor shares only):
+
+- 7,372 of 26,602 instances read a frame. The step went from 6.5% to 5.0% of the main thread's samples. No difference with
+  the check on while the scene settled and in a walk of 300 timed frames.
+- With `vertex_capture_triangle_budget` 0 the memory budget decides alone, and the limit does most: 3,780 of 26,604
+  read, 6.0% to 2.2% (measured before the triangle budget was joined). With the triangle budget on, that meadow stays within its
+  memory, so there is no limit to use.
+- No frame needed the second pass, not even with the camera jumping 40 m a frame inside the meadow. Not timed on a GPU.

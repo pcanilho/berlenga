@@ -628,7 +628,9 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 layout(location = 1) out uvec2 visibility_id_output;
 #endif
 
-#endif //MODE_RENDER_NORMAL
+#elif defined(MODE_VISIBILITY_IDS)
+layout(location = 0) out uvec2 visibility_id_output; // The same IDs with no normals beside them.
+#endif //MODE_RENDER_NORMAL_ROUGHNESS
 #else // RENDER DEPTH
 
 #ifdef MODE_SEPARATE_SPECULAR
@@ -1704,6 +1706,7 @@ void fragment_shader(in SceneData scene_data) {
 		}
 	}
 #endif // USE_LIGHTMAP
+	bool traced_reflection = false; // the ray traced GI tier gathered the reflected light (a bool: no vector register held)
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif
@@ -2011,6 +2014,7 @@ void fragment_shader(in SceneData scene_data) {
 		indirect_specular_light *= mix(1.0, sky_visibility, buffer_ambient.a);
 #endif
 		indirect_specular_light = mix(indirect_specular_light, buffer_reflection.rgb, buffer_reflection.a);
+		traced_reflection = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_RAYTRACED_GI) && buffer_reflection.a > 0.5;
 	}
 #endif // !USE_LIGHTMAP
 
@@ -2189,6 +2193,13 @@ void fragment_shader(in SceneData scene_data) {
 		// 10.0 is a magic number, it gives the intended effect in most scenarios.
 		// Low enough for occlusion, high enough for reaction to lights and shadows.
 		specular_occlusion = max(min(reflective_f * specular_occlusion * 10.0, 1.0), specular_occlusion);
+		if (traced_reflection) {
+			// Light the gather's rays brought is what reaches the surface: dimming it again by how dark the surface is
+			// halved the reflections under blocks. The material's own occlusion, finer than any ray, still hides it
+			// (Lagarde and de Rousiers, "Moving Frostbite to Physically Based Rendering 3.0", 2014, listing 26).
+			float n_dot_v = clamp(dot(normal, view), 0.0, 1.0);
+			specular_occlusion = clamp(pow(n_dot_v + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+		}
 		indirect_specular_light *= specular_occlusion;
 #endif // BENT_NORMAL_MAP_USED
 #endif // SPECULAR_OCCLUSION_DISABLED
@@ -2568,7 +2579,7 @@ void fragment_shader(in SceneData scene_data) {
 
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
-#ifndef USE_MULTIVIEW
+#if !defined(USE_MULTIVIEW) && !defined(SCREEN_SPACE_SHADOWS_DISABLED)
 					// Screen-space sun shadows (the 1x1 white stand-in when off). They are the depth pre-pass's surface's: in the
 					// transparent pass (opaque_prepass_threshold above 0) only what the pre-pass drew takes them, or a
 					// snowflake or a pane would stand in the shadow of whatever is behind it.
@@ -3134,16 +3145,6 @@ void fragment_shader(in SceneData scene_data) {
 	}
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
 
-#ifdef MODE_VISIBILITY_IDS
-	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
-	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
-	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
-	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
-	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
-	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
-		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
-	}
-#endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;
@@ -3157,6 +3158,17 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 #endif //MODE_RENDER_NORMAL_ROUGHNESS
+
+#ifdef MODE_VISIBILITY_IDS
+	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
+	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
+	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
+	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
+	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
+		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
+	}
+#endif
 
 //nothing happens, so a tree-ssa optimizer will result in no fragment shader :)
 #else

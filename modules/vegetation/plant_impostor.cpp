@@ -216,6 +216,13 @@ PackedFloat32Array custom0_red(const Ref<Mesh> &p_mesh, int p_surface, const Arr
 	return out;
 }
 
+// Where a part stands in its plant (ArrayMesh.parts): one MultiMesh record.
+struct BakeRecord {
+	Transform3D transform;
+	Vector3 lean; // The way a tree's shoot leans its leaves' normals out, or zero.
+	float occlusion = 0.0f; // Its crown's shade of the sky.
+};
+
 struct BakeSurface {
 	PackedVector3Array verts;
 	PackedVector3Array normals;
@@ -239,19 +246,74 @@ struct BakeSurface {
 	bool wear = true; // the plant shader's wear in vertex alpha (yellow, then brown); not BaseMaterial3D's
 	Vector2 uv_scale = Vector2(1, 1);
 	Vector2 uv_offset;
+	Vector3 under = Vector3(1, 1, 1); // Its leaf_under: a measured lower face's albedo over the upper's (then no leaf_underside).
 	float underside = 0.0f; // The tree leaf shader's leaf_underside: a leaf's back is paler (the BACK of the card).
 	float tint = 0.0f; // The tree leaf shader's crown_tint_variation: how much of each tree's hashed crown tone this surface takes.
+	float specular = 0.5f;
+	float occlusion_on = 0.0f; // The tree leaf shader's crown_occlusion_on.
+	Vector<BakeRecord> records; // A part's surface: once at each (for_each_posed()). Empty: as it is.
+	int first_index = 0; // Of the record's triangles, counted on through all of them.
 };
+
+// Each surface as it stands in the plant: a part's once at every record, posed in a copy of its own. Laid out as one mesh
+// (PlantGenerator::flatten_parts()) a 35 m spruce is twelve million triangles, several gigabytes while it is baked.
+template <typename F>
+void for_each_posed(const LocalVector<BakeSurface> &p_surfaces, F p_function) {
+	for (const BakeSurface &s : p_surfaces) {
+		if (s.records.is_empty()) {
+			p_function(s);
+			continue;
+		}
+		BakeSurface posed = s;
+		posed.records.clear();
+		const int count = s.verts.size();
+		posed.normals.resize(count);
+		const Vector3 *v = s.verts.ptr();
+		const Vector3 *n = s.normals.size() == count ? s.normals.ptr() : nullptr;
+		Vector3 *pv = posed.verts.ptrw();
+		Vector3 *pn = posed.normals.ptrw();
+		float *po = posed.occlusion.size() ? posed.occlusion.ptrw() : nullptr;
+		for (const BakeRecord &record : s.records) {
+			const bool leans = record.lean.length_squared() > 0.25f;
+			const Vector3 out = leans ? record.lean.normalized() : Vector3();
+			for (int i = 0; i < count; i++) {
+				pv[i] = record.transform.xform(v[i]);
+				Vector3 local = n ? n[i] : Vector3(0, 1, 0);
+				if (leans) {
+					local = local.lerp(local.dot(out) < 0.0f ? -out : out, 0.55f);
+				}
+				pn[i] = n ? record.transform.basis.xform(local).normalized() : local;
+				if (po) {
+					po[i] = record.occlusion;
+				}
+			}
+			p_function(posed);
+			posed.first_index += s.indices.size();
+		}
+	}
+}
+
+// The ray planes' and cards' back light (light through over the albedo) as their texture holds it: over this. A thin leaf
+// passes more red than its upper face reflects (aspen 2.4 times), and the crown's shade can raise it further.
+constexpr float RAY_BACK_MAX = 4.0f;
 
 // One shaded point of the plant, as the plant shader colours it (no lighting).
 struct BakeSample {
 	Vector3 albedo; // Linear.
 	Vector3 normal; // Object space, towards the viewer.
-	float back = 0.0f; // Back light over albedo luminance.
+	Vector3 back; // Light through over the albedo, as the material's BACKLIGHT.
 	float visibility = 1.0f; // Sky visibility (1 - crown occlusion): the material's AO.
 	float tint = 0.0f; // The share of the per-tree crown tone (BakeSurface::tint).
 	float depth = -1e30f; // Towards the viewer, from the centre.
 };
+
+// A sample's dither in triangle p_t: the pixel's noise turned by the golden ratio per triangle, so that cards lying over
+// each other are cut independently, as the hash cuts them when drawn. With one value a pixel, the leaves behind showed
+// through only where the front card's alpha was the lower one, and a crown of many layers lost a tenth of its cover.
+float layer_dither(float p_noise, int p_t) {
+	const float x = (p_noise - Math::floor(p_noise)) + float((p_t / 3) & 1023) * 0.61803399f;
+	return x - Math::floor(x);
+}
 
 // False where the surface is cut out (no leaf there).
 bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, int p_i2, const Vector3 &p_view, float p_dither, BakeSample &r_out) {
@@ -298,6 +360,8 @@ bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, in
 	n.normalize();
 	if (n.dot(p_view) < 0.0f) {
 		n = -n; // Two sided, as the plant shader draws it.
+		albedo *= p_s.under;
+		back /= p_s.under; // Light through is the leaf's, whatever face is seen.
 		if (p_s.underside > 0.0f) {
 			// The tree leaf shader's !FRONT_FACING: a leaf's underside is paler and greyer.
 			const float l = albedo.dot(Vector3(0.299f, 0.587f, 0.114f));
@@ -308,10 +372,9 @@ bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, in
 	if (p_s.occlusion.size()) {
 		r_out.visibility = 1.0f - CLAMP(p_s.occlusion[p_i0] * p_bary.x + p_s.occlusion[p_i1] * p_bary.y + p_s.occlusion[p_i2] * p_bary.z, 0.0f, 1.0f);
 	}
-	const float luma = MAX(albedo.dot(Vector3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
 	r_out.albedo = albedo;
 	r_out.normal = n;
-	r_out.back = back.dot(Vector3(0.2126f, 0.7152f, 0.0722f)) / luma;
+	r_out.back = back;
 	return true;
 }
 
@@ -413,6 +476,8 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 			const Variant cut = param_value(mat, SNAME("alpha_scissor_threshold"));
 			if (cut.get_type() == Variant::FLOAT && mat->get_shader()->get_code().contains("ALPHA_SCISSOR_THRESHOLD")) {
 				s.cut = cut;
+			} else if (mat->get_shader()->get_code().contains("ALPHA_HASH_SCALE")) {
+				s.hashed = true; // the trees' needle sprays: without it each spray's whole card counted as needles
 			}
 			if (!mat->get_shader()->get_code().contains("albedo_tex *= COLOR")) {
 				s.colors = PackedColorArray();
@@ -434,13 +499,17 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 			// underside is paler, and each tree's crown takes a tone hashed from its position, which the impostor
 			// shader hashes alike from the instance's (the bake keeps where it applies).
 			const float occ_on = shader_declares(mat, "crown_occlusion_on") ? param_float(mat, SNAME("crown_occlusion_on"), 0.0f) : 0.0f;
+			s.occlusion_on = occ_on;
 			if (occ_on > 0.0f) {
 				s.occlusion = custom0_red(p_mesh, i, arrays);
 				for (float &o : s.occlusion) {
 					o *= occ_on;
 				}
 			}
-			if (shader_declares(mat, "leaf_underside") && code.contains("!FRONT_FACING")) {
+			const Variant under = mat->get_shader_parameter(SNAME("leaf_under"));
+			if (under.get_type() == Variant::VECTOR3) {
+				s.under = Vector3(under).maxf(1e-3f);
+			} else if (shader_declares(mat, "leaf_underside") && code.contains("!FRONT_FACING")) {
 				s.underside = param_float(mat, SNAME("leaf_underside"), 0.0f);
 			}
 			if (shader_declares(mat, "crown_tint_variation") && code.contains("ALBEDO *= crown_tone")) {
@@ -456,8 +525,105 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 		if (s.backlight.is_null()) {
 			s.backlight = param_image(mat, SNAME("backlight_tex"));
 		}
+		s.specular = std_mat.is_valid() ? float(std_mat->get_specular()) : param_float(mat, SNAME("specular"), 0.5f);
 		r_surfaces.push_back(s);
 	}
+}
+
+// What a four-number fit of a crown's light by the sun's direction misses, over the whole crown. Leaves seen with the sun
+// behind the camera are the ones it reaches (the hot spot), and round to the far side the share falls ever slower: a curve
+// in the cosine between camera and sun, where the fit is a line. Drawn by the line alone, a birch had 0.87 of its light with
+// the sun behind the camera, 0.73 with the sun behind the tree, and 1.0 between. This is the mean of the baked over the
+// fitted light as 1, c, c^2 and the sun's height squared, by least squares over every view and direction.
+struct SunCurve {
+	double m[4][5] = {};
+	void add(double p_true, double p_fitted, double p_cos, double p_height, double p_weight) {
+		const double b[4] = { p_fitted, p_fitted * p_cos, p_fitted * p_cos * p_cos, p_fitted * p_height * p_height };
+		for (int i = 0; i < 4; i++) {
+			for (int j = 0; j < 4; j++) {
+				m[i][j] += p_weight * b[i] * b[j];
+			}
+			m[i][4] += p_weight * b[i] * p_true;
+		}
+	}
+	Vector4 solve() const {
+		double a[4][5];
+		memcpy(a, m, sizeof(a));
+		for (int i = 0; i < 4; i++) {
+			a[i][i] *= 1.0 + 1e-6;
+			if (a[i][i] < 1e-12) {
+				return Vector4(1, 0, 0, 0);
+			}
+			for (int k = i + 1; k < 4; k++) {
+				const double f = a[k][i] / a[i][i];
+				for (int j = i; j < 5; j++) {
+					a[k][j] -= f * a[i][j];
+				}
+			}
+		}
+		double x[4];
+		for (int i = 3; i >= 0; i--) {
+			x[i] = a[i][4];
+			for (int j = i + 1; j < 4; j++) {
+				x[i] -= a[i][j] * x[j];
+			}
+			x[i] /= a[i][i];
+		}
+		return Vector4(x[0], x[1], x[2], x[3]);
+	}
+};
+
+// The surfaces of a tree's instanced shoots (ArrayMesh.parts), each with the records it stands at. False for parts the
+// plant shader draws, whose records and pivots say more than where a part stands: flatten_parts() lays those out.
+bool gather_part_surfaces(const Ref<ArrayMesh> &p_mesh, LocalVector<BakeSurface> &r_surfaces) {
+	const TypedArray<MultiMesh> parts = p_mesh->get_parts();
+	LocalVector<BakeSurface> found;
+	for (int k = 0; k < parts.size(); k++) {
+		const Ref<MultiMesh> mm = parts[k];
+		const Ref<ArrayMesh> part = mm.is_valid() ? Ref<ArrayMesh>(mm->get_mesh()) : Ref<ArrayMesh>();
+		if (part.is_null() || mm->get_transform_format() != MultiMesh::TRANSFORM_3D) {
+			return false;
+		}
+		const PackedFloat32Array buffer = RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
+		const int stride = 12 + (mm->is_using_colors() ? 4 : 0) + (mm->is_using_custom_data() ? 4 : 0);
+		const float *b = buffer.ptr();
+		for (int i = 0; i < part->get_surface_count(); i++) {
+			const Ref<ShaderMaterial> mat = part->surface_get_material(i);
+			if ((part->surface_get_format(i) & Mesh::ARRAY_FORMAT_CUSTOM0) || (mat.is_valid() && mat->get_shader().is_valid() && int(mat->get_shader()->get_meta(SNAME("_plant_shader_key"), -1)) >= 0)) {
+				return false;
+			}
+		}
+		LocalVector<BakeSurface> surfaces;
+		gather_bake_surfaces(part, surfaces);
+		if (int(surfaces.size()) != part->get_surface_count()) {
+			return false;
+		}
+		for (uint32_t i = 0; i < surfaces.size(); i++) {
+			BakeSurface &s = surfaces[i];
+			// A tree's shoots carry per record their crown's shade of the sky (w) and the way they lean (rgb).
+			const bool shaded = mm->is_using_custom_data() && param_float(part->surface_get_material(i), SNAME("shoot_parts"), 0.0f) > 0.5f;
+			s.records.resize(buffer.size() / stride);
+			BakeRecord *records = s.records.ptrw();
+			for (int n = 0; n < s.records.size(); n++) {
+				const float *f = b + int64_t(n) * stride;
+				records[n].transform = Transform3D(f[0], f[1], f[2], f[4], f[5], f[6], f[8], f[9], f[10], f[3], f[7], f[11]);
+				if (shaded) {
+					records[n].lean = Vector3(f[stride - 4], f[stride - 3], f[stride - 2]);
+					records[n].occlusion = CLAMP(f[stride - 1], 0.0f, 1.0f) * s.occlusion_on;
+				}
+			}
+			if (shaded && s.occlusion_on > 0.0f) {
+				s.occlusion.resize(s.verts.size());
+			}
+			if (s.records.size()) {
+				found.push_back(s);
+			}
+		}
+	}
+	for (const BakeSurface &s : found) {
+		r_surfaces.push_back(s);
+	}
+	return true;
 }
 
 // Mips of the normal atlas for filtered light: each texel the coverage-weighted mean of its four children's mean
@@ -553,6 +719,38 @@ void filter_colour_mips(Ref<Image> &r_albedo, Ref<Image> &r_shade) {
 	}
 }
 
+// Mips of the sun atlas: its coefficients are linear, so each texel is the coverage-weighted mean of its four children.
+void filter_sun_mips(const Ref<Image> &p_albedo, Ref<Image> &r_sun) {
+	const uint8_t *ad = p_albedo->ptr();
+	uint8_t *sd = r_sun->ptrw();
+	for (int l = 1; l <= p_albedo->get_mipmap_count(); l++) {
+		int64_t po = 0, ps = 0, co = 0, cs = 0;
+		int pw = 0, ph = 0, cw = 0, ch = 0;
+		p_albedo->get_mipmap_offset_size_and_dimensions(l - 1, po, ps, pw, ph);
+		p_albedo->get_mipmap_offset_size_and_dimensions(l, co, cs, cw, ch);
+		for (int y = 0; y < ch; y++) {
+			for (int x = 0; x < cw; x++) {
+				float sum[4] = {};
+				float w_sum = 0.0f;
+				for (int k = 0; k < 4; k++) {
+					const int sx = MIN(x * 2 + (k & 1), pw - 1);
+					const int sy = MIN(y * 2 + (k >> 1), ph - 1);
+					const int64_t q = po + (int64_t(sy) * pw + sx) * 4;
+					const float w = ad[q + 3] / 255.0f + 1e-3f;
+					for (int c = 0; c < 4; c++) {
+						sum[c] += sd[q + c] * w;
+					}
+					w_sum += w;
+				}
+				const int64_t o = co + (int64_t(y) * cw + x) * 4;
+				for (int c = 0; c < 4; c++) {
+					sd[o + c] = uint8_t(Math::round(sum[c] / w_sum));
+				}
+			}
+		}
+	}
+}
+
 // Rescales each mip's coverage so that as many texels pass the alpha test as at the top level
 // (Castaño, "Computing Alpha Mipmaps", 2010): otherwise thin stems and leaves fade away with
 // distance.
@@ -604,18 +802,33 @@ void call_frame(void *p_userdata, uint32_t p_index) {
 // from each (a shadow map, as bakers take ambient occlusion), a leaf lit along one where nothing of the parts lies above.
 struct CrownLight {
 	static constexpr int DIRS = 13;
-	static constexpr int SM = 1024; // 3 cm texels on a 30 m tree: visibilities settle (512 lit leaves 3-10% more)
+	// The texels of a direction's depth map, squared, fitted to the plant's outline: leaves and needles shade each other
+	// within a few centimetres (8 mm texels on a 30 m spruce; 3 cm ones lit an aspen's cards a tenth too much).
+	static constexpr int sm = 2048;
+	int sm_w[DIRS];
+	int sm_h[DIRS];
+	float sm_texel[DIRS];
+	float sm_bias[DIRS]; // lit within two texels of the top (the depth map's slope over a texel, a leaf's own card)
 	Vector3 dirs[DIRS];
 	float wts[DIRS];
 	Vector3 sm_r[DIRS];
 	Vector3 sm_u[DIRS];
 	Vector3 centre;
-	float sm_radius = 1.0f;
-	float sm_bias = 0.0f;
-	LocalVector<float> sm_depth;
+	float sm_far[DIRS]; // Half the plant's depth along the direction: a map's 16 bits span it (0.5 mm on a 35 m tree).
+	LocalVector<uint16_t> sm_depth; // level() of what the light meets first.
+	// With p_through: level() of where the light ends, on the second leaf it meets or the first thing that lets nothing
+	// through, and what a leaf passes on of it.
+	LocalVector<uint16_t> sm_end;
+	Vector3 passed;
 
-	void build(const LocalVector<BakeSurface> &p_surfaces, const Vector3 &p_centre, const Vector3 &p_half, const StringName &p_task) {
+	void build(const LocalVector<BakeSurface> &p_surfaces, const Vector3 &p_centre, const Vector3 &p_half, const StringName &p_task, bool p_through = false) {
 		centre = p_centre;
+		if (p_through) {
+			p_through = false;
+			for (const BakeSurface &s : p_surfaces) {
+				p_through = p_through || s.back != Vector3() || s.backlight.is_valid();
+			}
+		}
 		int nd = 0;
 		dirs[nd] = Vector3(0, 1, 0);
 		wts[nd++] = 0.12f;
@@ -636,21 +849,35 @@ struct CrownLight {
 		for (int d = 0; d < DIRS; d++) {
 			wts[d] /= wsum;
 		}
-		sm_radius = MAX(p_half.length(), 0.01f);
-		const float sm_texel = 2.0f * sm_radius / SM;
-		// Lit along a direction within two texels of the top (the depth map's slope over a texel, a leaf's own card).
-		sm_bias = 2.0f * sm_texel;
-		sm_depth.resize(DIRS * SM * SM);
+		sm_depth.resize(DIRS * sm * sm);
 		for (int d = 0; d < DIRS; d++) {
 			sm_r[d] = Math::abs(dirs[d].y) > 0.999f ? Vector3(1, 0, 0) : Vector3(0, 1, 0).cross(dirs[d]).normalized();
 			sm_u[d] = dirs[d].cross(sm_r[d]);
+			// As many texels, spent on the box as seen along the direction: a spruce is ten times as high as wide.
+			const float half_r = MAX(sm_r[d].abs().dot(p_half), 0.01f);
+			const float half_u = MAX(sm_u[d].abs().dot(p_half), 0.01f);
+			sm_texel[d] = 2.0f * Math::sqrt(half_r * half_u) / sm;
+			do {
+				sm_texel[d] *= 1.01f;
+				sm_w[d] = int(Math::ceil(2.0f * half_r / sm_texel[d])) + 2;
+				sm_h[d] = int(Math::ceil(2.0f * half_u / sm_texel[d])) + 2;
+			} while (int64_t(sm_w[d]) * sm_h[d] > int64_t(sm) * sm);
+			sm_bias[d] = 2.0f * sm_texel[d];
+			sm_far[d] = dirs[d].abs().dot(p_half) + 0.01f;
 		}
+		sm_end.resize(p_through ? sm_depth.size() : 0);
+		Vector3 passed_sum[DIRS];
+		int64_t passed_count[DIRS] = {};
 		auto draw_shadow = [&](uint32_t p_d) {
-			float *depth = sm_depth.ptr() + p_d * SM * SM;
-			for (int i = 0; i < SM * SM; i++) {
-				depth[i] = -1e30f;
+			uint16_t *depth = map(sm_depth, p_d);
+			uint16_t *end = p_through ? map(sm_end, p_d) : nullptr;
+			const int w = sm_w[p_d];
+			const int h = sm_h[p_d];
+			memset(depth, 0, sizeof(uint16_t) * w * h);
+			if (end) {
+				memset(end, 0, sizeof(uint16_t) * w * h);
 			}
-			for (const BakeSurface &s : p_surfaces) {
+			for_each_posed(p_surfaces, [&](const BakeSurface &s) {
 				for (int t = 0; t + 2 < s.indices.size(); t += 3) {
 					const int i0 = s.indices[t];
 					const int i1 = s.indices[t + 1];
@@ -663,9 +890,9 @@ struct CrownLight {
 						continue;
 					}
 					const int x0 = MAX(int(Math::floor(MIN(a.x, MIN(b.x, c.x)))), 0);
-					const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), SM - 1);
+					const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), w - 1);
 					const int y0 = MAX(int(Math::floor(MIN(a.y, MIN(b.y, c.y)))), 0);
-					const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), SM - 1);
+					const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), h - 1);
 					for (int y = y0; y <= y1; y++) {
 						for (int x = x0; x <= x1; x++) {
 							const float px = x + 0.5f;
@@ -676,43 +903,167 @@ struct CrownLight {
 							if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
 								continue;
 							}
-							const float z = a.z * w0 + b.z * w1 + c.z * w2;
-							float &out = depth[y * SM + x];
-							if (z <= out) {
+							const uint16_t z = level(a.z * w0 + b.z * w1 + c.z * w2, p_d);
+							uint16_t &out = depth[y * w + x];
+							if (z <= (end ? end[y * w + x] : out)) {
 								continue;
 							}
 							const float ign = 0.06711056f * px + 0.00583715f * py;
 							const float ign2 = 52.9829189f * (ign - Math::floor(ign));
-							BakeSample unused;
-							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, dirs[p_d], ign2 - Math::floor(ign2), unused)) {
+							BakeSample hit;
+							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, dirs[p_d], layer_dither(ign2, s.first_index + t), hit)) {
 								continue;
 							}
-							out = z;
+							if (end) {
+								const Vector3 through = hit.albedo * hit.back;
+								if (through == Vector3()) {
+									end[y * w + x] = z;
+								} else {
+									end[y * w + x] = MIN(MAX(end[y * w + x], out), z);
+									passed_sum[p_d] += through;
+									passed_count[p_d]++;
+								}
+							}
+							out = MAX(out, z);
 						}
 					}
 				}
-			}
+			});
 		};
 		WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(draw_shadow)>, &draw_shadow, DIRS, -1, true, p_task);
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+		int64_t count = 0;
+		passed = Vector3();
+		for (int d = 0; d < DIRS; d++) {
+			passed += passed_sum[d];
+			count += passed_count[d];
+		}
+		passed = (passed / float(MAX(count, int64_t(1)))).clampf(0.0f, 1.0f);
 	}
 	// p_v: object space. x, y: depth map texels; z: along the direction (towards the light).
 	Vector3 project(const Vector3 &p_v, int p_d) const {
 		const Vector3 q = p_v - centre;
-		return Vector3((q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM, (q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM, q.dot(dirs[p_d]));
+		return Vector3(q.dot(sm_r[p_d]) / sm_texel[p_d] + 0.5f * sm_w[p_d], q.dot(sm_u[p_d]) / sm_texel[p_d] + 0.5f * sm_h[p_d], q.dot(dirs[p_d]));
+	}
+	// A height along a direction (project()'s z) as a map holds it: 0 where nothing is.
+	uint16_t level(float p_z, int p_d) const {
+		return uint16_t(1.5f + CLAMP(p_z / sm_far[p_d] * 0.5f + 0.5f, 0.0f, 1.0f) * 65534.0f);
+	}
+	float height(uint16_t p_level, int p_d) const {
+		return p_level ? ((p_level - 1) / 65534.0f * 2.0f - 1.0f) * sm_far[p_d] : -1e30f;
+	}
+	uint16_t *map(LocalVector<uint16_t> &r_maps, int p_d) const {
+		return r_maps.ptr() + int64_t(p_d) * sm * sm;
+	}
+	// The highest of what is drawn into p_maps along a direction, over p_p (project()).
+	float top(const LocalVector<uint16_t> &p_maps, const Vector3 &p_p, int p_d) const {
+		const int x = CLAMP(int(p_p.x), 0, sm_w[p_d] - 1);
+		const int y = CLAMP(int(p_p.y), 0, sm_h[p_d] - 1);
+		return height(p_maps[int64_t(p_d) * sm * sm + int64_t(y) * sm_w[p_d] + x], p_d);
 	}
 	// p_q: from the centre.
 	bool leaf_lit(const Vector3 &p_q, int p_d) const {
-		const int x = CLAMP(int((p_q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
-		const int y = CLAMP(int((p_q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
-		return p_q.dot(dirs[p_d]) >= sm_depth[p_d * SM * SM + y * SM + x] - sm_bias;
+		const Vector3 p = project(p_q + centre, p_d);
+		return p.z >= top(sm_depth, p, p_d) - sm_bias[p_d];
+	}
+	// The share of a direction's light that gets there: all of it, what one leaf passes on, or none. The path tracer's
+	// shadow rays are filtered by each leaf they cross; the second one of a green crown leaves 1 to 2%, taken as none.
+	// Without the first a birch, whose leaves pass a tenth of the light, had a sixth too little light through its leaves.
+	// p_n: the leaf's normal. A map's texel holds the leaf's height at its middle, off by the leaf's slope over half a texel
+	// (slope-scaled bias); two texels for every leaf lit needles that stand right behind others.
+	Vector3 light_at(const Vector3 &p_q, const Vector3 &p_n, int p_d) const {
+		const Vector3 p = project(p_q + centre, p_d);
+		const float c = MAX(Math::abs(p_n.dot(dirs[p_d])), 0.1f);
+		const float bias = sm_texel[p_d] * MIN(0.25f + 0.75f * Math::sqrt(MAX(1.0f - c * c, 0.0f)) / c, 4.0f);
+		if (p.z >= top(sm_depth, p, p_d) - bias) {
+			return Vector3(1, 1, 1);
+		}
+		return !sm_end.is_empty() && p.z >= top(sm_end, p, p_d) - bias ? passed : Vector3();
 	}
 	// A direction's weight on a side facing p_n: the sky's (its cosine to the zenith, wts) times Lambert's to the side.
 	// Zero for a direction behind the side.
 	float side_weight(int p_d, const Vector3 &p_n) const {
 		return wts[p_d] * MAX(dirs[p_d].dot(p_n), 0.0f);
 	}
+	// A direction's weight in the light through a leaf seen on its side facing p_n, as the material's BACKLIGHT draws it:
+	// whole from behind, and 1 - N.L of it from the front (raster's and the path tracer's formula alike).
+	float through_weight(int p_d, const Vector3 &p_n) const {
+		return wts[p_d] * (1.0f - MAX(dirs[p_d].dot(p_n), 0.0f));
+	}
+	// The sun's height as the fit counts it: a crown keeps its light until the sun stands high, then loses it fast.
+	static constexpr float SUN_HIGH = 0.4f; // the directions' mean of y^4
+	// How much of the sun leaves facing every way, seen from p_view, turn to it: the phase function of Lambert flakes
+	// (Heitz et al. 2015), 1 with the sun behind the camera. Never quite 0, so what is fitted over it stays bounded.
+	static float turned(float p_cos) {
+		const float c = CLAMP(p_cos, -1.0f, 1.0f);
+		const float angle = Math::acos(c);
+		return (Math::sin(angle) + (float(Math::PI) - angle) * c) / float(Math::PI) + 0.03f;
+	}
+	// The directions' least-squares fit by 1, x, y^4 - SUN_HIGH, z: r_fit[c][d] weighs direction d's value in coefficient
+	// c. With p_view, of the values over turned().
+	void sun_fit(float (&r_fit)[4][DIRS], const Vector3 *p_view = nullptr) const {
+		double m[4][4 + DIRS] = {};
+		for (int d = 0; d < DIRS; d++) {
+			const double w = p_view ? turned(dirs[d].dot(*p_view)) : 1.0f;
+			const double y2 = dirs[d].y * dirs[d].y;
+			const double b[4] = { w, w * dirs[d].x, w * (y2 * y2 - SUN_HIGH), w * dirs[d].z };
+			for (int i = 0; i < 4; i++) {
+				for (int j = 0; j < 4; j++) {
+					m[i][j] += b[i] * b[j];
+				}
+				m[i][4 + d] = b[i];
+			}
+		}
+		// Gauss-Jordan; the normal matrix is positive definite, so no pivoting.
+		for (int i = 0; i < 4; i++) {
+			const double inv = 1.0 / m[i][i];
+			for (int j = 0; j < 4 + DIRS; j++) {
+				m[i][j] *= inv;
+			}
+			for (int k = 0; k < 4; k++) {
+				const double f = m[k][i];
+				for (int j = 0; j < 4 + DIRS && k != i; j++) {
+					m[k][j] -= f * m[i][j];
+				}
+			}
+		}
+		for (int c = 0; c < 4; c++) {
+			for (int d = 0; d < DIRS; d++) {
+				r_fit[c][d] = float(m[c][4 + d]);
+			}
+		}
+	}
 };
+
+// How a crown glints: which way its leaves face, and their materials' gloss, each by its leaves' area.
+struct LeafGloss {
+	Vector2 facing = Vector2(0.5f, 0.5f); // the leaves' area seen from the side and from above, over their area
+	float specular = 0.5f;
+};
+
+LeafGloss leaf_gloss(const LocalVector<BakeSurface> &p_surfaces) {
+	double area = 0.0, side = 0.0, above = 0.0, specular = 0.0;
+	for_each_posed(p_surfaces, [&](const BakeSurface &s) {
+		for (int t = 0; t + 2 < s.indices.size(); t += 3) {
+			const int i0 = s.indices[t];
+			const int i1 = s.indices[t + 1];
+			const int i2 = s.indices[t + 2];
+			const Vector3 cross = (s.verts[i1] - s.verts[i0]).cross(s.verts[i2] - s.verts[i0]);
+			const double a = cross.length();
+			const Vector3 n = (s.normals.size() ? s.normals[i0] + s.normals[i1] + s.normals[i2] : cross).normalized();
+			area += a;
+			side += a * 0.5 * (Math::abs(n.x) + Math::abs(n.z));
+			above += a * Math::abs(n.y);
+			specular += a * s.specular;
+		}
+	});
+	LeafGloss g;
+	if (area > 0.0) {
+		g.facing = Vector2(side / area, above / area);
+		g.specular = specular / area;
+	}
+	return g;
+}
 
 } // namespace
 
@@ -744,9 +1095,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_fram
 
 Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), Ref<ArrayMesh>());
+	LocalVector<BakeSurface> part_surfaces;
+	bool parts_posed = false;
 	if (Ref<ArrayMesh>(p_mesh).is_valid() && !Ref<ArrayMesh>(p_mesh)->get_parts().is_empty()) {
 		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
-		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
+		parts_posed = p_mesh->get_surface_count() > 0 && gather_part_surfaces(p_mesh, part_surfaces);
+		const Ref<ArrayMesh> flat = parts_posed ? Ref<ArrayMesh>() : flatten_parts(p_mesh);
 		if (flat.is_valid() && flat != p_mesh) {
 			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light, p_compressed);
 			if (impostor.is_valid()) {
@@ -764,6 +1118,9 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 
 	LocalVector<BakeSurface> surfaces;
 	gather_bake_surfaces(p_mesh, surfaces);
+	for (const BakeSurface &s : part_surfaces) {
+		surfaces.push_back(s);
+	}
 	ERR_FAIL_COND_V(surfaces.is_empty(), Ref<ArrayMesh>());
 	// Coverage raised by half only for the plant shader, whose leaf cards grow with distance to keep their area; a
 	// mesh drawn as it is (a tree's far mesh, a rock) keeps its true coverage, or its far crowns read fuller and darker,
@@ -779,7 +1136,18 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		}
 	}
 
-	const AABB box = p_mesh->get_aabb();
+	AABB box = p_mesh->get_aabb();
+	if (parts_posed) {
+		Vector3 lo(1e30f, 1e30f, 1e30f);
+		Vector3 hi_v = -lo;
+		for_each_posed(surfaces, [&](const BakeSurface &s) {
+			for (const Vector3 &v : s.verts) {
+				lo = lo.min(v);
+				hi_v = hi_v.max(v);
+			}
+		});
+		box = AABB(lo, hi_v - lo);
+	}
 	const Vector3 centre = box.get_center();
 	const float radius = MAX(box.size.length() * 0.5f, 0.01f);
 
@@ -804,6 +1172,28 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		memset(shade_data.ptrw(), 255, shade_data.size());
 	}
 
+	// The sun's own light in the crown: the share of a texel's visible leaves that no other leaf hides from the sun, for
+	// every way the sun can stand (docs/ideas/impostors-hlod.md, "Sun in the crown"). A far tree's shadow map holds only
+	// its impostor's one smooth surface, so without this every leaf on the sunny side stood in full sun. Only for
+	// crowns: a solid's own form is in its normals.
+	bool leafy = false;
+	for (const BakeSurface &s : surfaces) {
+		leafy = leafy || s.occlusion.size() || s.cut >= 0.0f || s.hashed || s.tint > 0.0f;
+	}
+	const bool has_sun = p_filtered_light && leafy;
+	CrownLight crown;
+	float lit_fit[4][CrownLight::DIRS] = {};
+	// The leaves in the sun, and those weighed by their cosine to it (what a Lambert leaf reflects).
+	Vector<uint8_t> sun_data[2];
+	if (has_sun) {
+		crown.build(surfaces, centre, box.size * 0.5f, SNAME("Bake plant impostor sun"), true);
+		crown.sun_fit(lit_fit);
+		for (Vector<uint8_t> &v : sun_data) {
+			v.resize(atlas * atlas * 4);
+			memset(v.ptrw(), 0, v.size());
+		}
+	}
+
 	Vector<Color> rects; // Per frame: centre and half size in the frame's right and up axes.
 	rects.resize(frames * frames);
 	LocalVector<uint8_t> filled; // Texels with colour: covered, or bled into.
@@ -812,7 +1202,19 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	uint8_t *ad_ptr = albedo_data.ptrw();
 	uint8_t *nd_ptr = normal_data.ptrw();
 	uint8_t *sd_ptr = has_shade ? shade_data.ptrw() : nullptr;
+	uint8_t *su_ptr[2] = { has_sun ? sun_data[0].ptrw() : nullptr, has_sun ? sun_data[1].ptrw() : nullptr };
 	Color *rect_ptr = rects.ptrw();
+	// The atlas holds how much light the leaves let through over what they reflect; its colour is one for the plant.
+	const Vector3 LUMA(0.2126f, 0.7152f, 0.0722f);
+	LocalVector<Vector3> frame_reflected, frame_through;
+	frame_reflected.resize_initialized(frames * frames);
+	frame_through.resize_initialized(frames * frames);
+	struct FrameSun {
+		double baked[2][CrownLight::DIRS] = {};
+		double fitted[2][CrownLight::DIRS] = {};
+	};
+	LocalVector<FrameSun> frame_sun; // The light of each frame's leaves by direction, and as the shader reads it: SunCurve.
+	frame_sun.resize(has_sun ? frames * frames : 0);
 	// Each frame on its own worker: they write disjoint parts of the atlas.
 	auto bake_frame = [&](uint32_t p_index) {
 		const int fx = int(p_index) % frames;
@@ -825,6 +1227,10 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		Vector3 right;
 		Vector3 up;
 		frame_basis(d, right, up);
+		float facing_fit[4][CrownLight::DIRS] = {};
+		if (has_sun) {
+			crown.sun_fit(facing_fit, &d);
+		}
 		for (BakeSample &b : samples) {
 			b = BakeSample();
 		}
@@ -832,14 +1238,14 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		// margin), so a low wide plant fills its side views.
 		Vector2 lo(1e30f, 1e30f);
 		Vector2 hi_b(-1e30f, -1e30f);
-		for (const BakeSurface &s : surfaces) {
+		for_each_posed(surfaces, [&](const BakeSurface &s) {
 			for (int k = 0; k < s.verts.size(); k++) {
 				const Vector3 q = s.verts[k] - centre;
 				const Vector2 e(q.dot(right), q.dot(up));
 				lo = lo.min(e);
 				hi_b = hi_b.max(e);
 			}
-		}
+		});
 		Vector2 half = (hi_b - lo) * 0.5f;
 		half = half.max(Vector2(radius, radius) * 0.02f) * (1.0f + 2.0f / size);
 		const Vector2 mid = (hi_b + lo) * 0.5f;
@@ -848,7 +1254,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 			const Vector3 q = p_v - centre;
 			return Vector3(((q.dot(right) - mid.x) / half.x * 0.5f + 0.5f) * hi, (0.5f - (q.dot(up) - mid.y) / half.y * 0.5f) * hi, q.dot(d));
 		};
-		for (const BakeSurface &s : surfaces) {
+		for_each_posed(surfaces, [&](const BakeSurface &s) {
 			for (int t = 0; t + 2 < s.indices.size(); t += 3) {
 				const int i0 = s.indices[t];
 				const int i1 = s.indices[t + 1];
@@ -883,7 +1289,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 						// An ordered dither per sample (interleaved gradient noise, Jimenez 2014) for alpha-hashed cut-outs.
 						const float ign = 0.06711056f * px + 0.00583715f * py;
 						const float ign2 = 52.9829189f * (ign - Math::floor(ign));
-						const float dither = ign2 - Math::floor(ign2);
+						const float dither = layer_dither(ign2, s.first_index + t);
 						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, d, dither, hit)) {
 							continue; // cut out: what lies behind shows through
 						}
@@ -892,27 +1298,47 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					}
 				}
 			}
-		}
+		});
 		// Down to the frame's texels: coverage, and the mean of the covered samples.
 		for (int y = 0; y < size; y++) {
 			for (int x = 0; x < size; x++) {
 				Vector3 alb;
+				float alb_w = 0.0f;
 				Vector3 n;
-				float back = 0.0f;
+				Vector3 through; // Albedo times back light: what the leaves let through.
 				float depth = 0.0f;
 				float vis = 0.0f;
 				float tint = 0.0f;
+				float lit[2][CrownLight::DIRS] = {};
 				int hits = 0;
 				for (int sy = 0; sy < SS; sy++) {
 					for (int sx = 0; sx < SS; sx++) {
 						const BakeSample &b = samples[(y * SS + sy) * hi + x * SS + sx];
 						if (b.depth > -1e29f) {
-							alb += b.albedo;
+							Vector3 w(1, 1, 1);
+							if (has_sun) {
+								const float qr = ((x * SS + sx + 0.5f) / hi * 2.0f - 1.0f) * half.x + mid.x;
+								const float qu = (1.0f - (y * SS + sy + 0.5f) / hi * 2.0f) * half.y + mid.y;
+								const Vector3 q = right * qr + up * qu + d * b.depth;
+								// The colour is that of the light leaving the texel: each sample weighed by the light it gets
+								// (over the sky). A birch's white limbs stand in the shade of its leaves; a plain mean of colour
+								// times a mean of light made its far crowns grey.
+								w = Vector3(0.02f, 0.02f, 0.02f);
+								for (int k = 0; k < CrownLight::DIRS; k++) {
+									const Vector3 light = crown.light_at(q, b.normal, k);
+									const float amount = light.dot(LUMA);
+									w += light * crown.wts[k];
+									lit[0][k] += amount;
+									lit[1][k] += amount * MAX(b.normal.dot(crown.dirs[k]), 0.0f);
+								}
+							}
+							alb += b.albedo * w;
+							alb_w += w.dot(LUMA);
 							n += b.normal;
-							back += b.back;
+							through += b.albedo * b.back * w;
 							depth += b.depth;
 							vis += b.visibility;
-							tint += b.tint;
+							tint += b.tint * w.dot(LUMA);
 							hits++;
 						}
 					}
@@ -922,7 +1348,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					continue;
 				}
 				filled[o / 4] = 1;
-				alb /= float(hits);
+				const float back_r = CLAMP(through.dot(LUMA) / MAX(alb.dot(LUMA), 1e-6f), 0.0f, p_filtered_light ? 1e6f : 2.0f);
+				// As the shader draws it, colour times amount: white bark, which lets nothing through, has no say in the
+				// colour of what the leaves let through.
+				frame_reflected[p_index] += alb * back_r;
+				frame_through[p_index] += through;
+				alb = (alb / alb_w).minf(1.0f); // The light may be greener than white: leaves filter it.
 				const float spread = MIN(n.length() / float(hits), 1.0f);
 				n = n.length_squared() > 1e-12f ? n.normalized() : d;
 				const Vector2 on = oct_encode(n);
@@ -937,12 +1368,31 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				nd[0] = uint8_t(Math::round(CLAMP(on.x, 0.0f, 1.0f) * 255.0f));
 				nd[1] = uint8_t(Math::round(CLAMP(on.y, 0.0f, 1.0f) * 255.0f));
 				nd[2] = uint8_t(Math::round(CLAMP(depth / float(hits) / radius * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-				const float back_r = CLAMP(back / float(hits), 0.0f, p_filtered_light ? 1e6f : 2.0f);
-				nd[3] = uint8_t(Math::round(CLAMP(back_r / (back_r + 1.0f), 0.0f, 1.0f) * 255.0f));
+				// The light let through itself, which means over texels and views keep; its ratio to the albedo they do not
+				// (white bark beside leaves that let through ten times what they reflect).
+				nd[3] = uint8_t(Math::round(CLAMP(back_r * alb.dot(LUMA), 0.0f, 1.0f) * 255.0f));
 				if (sd_ptr) {
 					sd_ptr[o] = uint8_t(Math::round(CLAMP(vis / float(hits), 0.0f, 1.0f) * 255.0f));
-					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP(tint / float(hits), 0.0f, 1.0f) * 255.0f));
+					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP(tint / alb_w, 0.0f, 1.0f) * 255.0f));
 					sd_ptr[o + 2] = uint8_t(Math::round((p_filtered_light ? spread : 1.0f) * 255.0f));
+				}
+				for (int c = 0; c < 8 && has_sun; c++) {
+					float v = 0.0f;
+					for (int k = 0; k < CrownLight::DIRS; k++) {
+						v += (c < 4 ? lit_fit : facing_fit)[c & 3][k] * lit[c >> 2][k] / float(hits);
+					}
+					su_ptr[c >> 2][o + (c & 3)] = uint8_t(Math::round(CLAMP((c & 3) == 0 ? v : v * 0.25f + 0.5f, 0.0f, 1.0f) * 255.0f));
+				}
+				for (int k = 0; k < CrownLight::DIRS && has_sun; k++) {
+					const Vector3 &l = crown.dirs[k];
+					const float high = l.y * l.y * l.y * l.y - CrownLight::SUN_HIGH;
+					for (int i = 0; i < 2; i++) {
+						const uint8_t *u = su_ptr[i] + o;
+						float v = u[0] / 255.0f + (u[1] / 255.0f * 4.0f - 2.0f) * l.x + (u[2] / 255.0f * 4.0f - 2.0f) * high + (u[3] / 255.0f * 4.0f - 2.0f) * l.z;
+						v *= i ? CrownLight::turned(l.dot(d)) : 1.0f;
+						frame_sun[p_index].fitted[i][k] += CLAMP(v, 0.0f, 1.0f) * hits;
+						frame_sun[p_index].baked[i][k] += lit[i][k];
+					}
 				}
 			}
 		}
@@ -962,7 +1412,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					if (was[y * size + x]) {
 						continue;
 					}
-					int sum[10] = {};
+					int sum[18] = {};
 					int count = 0;
 					for (int k = 0; k < 4; k++) {
 						const int nx = x + (k == 0 ? -1 : (k == 1 ? 1 : 0));
@@ -982,6 +1432,9 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 							sum[8] += sd_ptr[q * 4 + 1];
 							sum[9] += sd_ptr[q * 4 + 2];
 						}
+						for (int ch = 0; ch < 8 && has_sun; ch++) {
+							sum[10 + ch] += su_ptr[ch >> 2][q * 4 + (ch & 3)];
+						}
 						count++;
 					}
 					if (count) {
@@ -996,13 +1449,16 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 							sd_ptr[t * 4 + 1] = uint8_t(sum[8] / count);
 							sd_ptr[t * 4 + 2] = uint8_t(sum[9] / count);
 						}
+						for (int ch = 0; ch < 8 && has_sun; ch++) {
+							su_ptr[ch >> 2][t * 4 + (ch & 3)] = uint8_t(sum[10 + ch] / count);
+						}
 						filled[t] = 1;
 					}
 				}
 			}
 		}
 		// The rest of the frame takes the plant's mean: coarse mips and their bilinear neighbours reach past the bleed.
-		int64_t mean[11] = {};
+		int64_t mean[19] = {};
 		int64_t covered = 0;
 		for (int y = 0; y < size; y++) {
 			for (int x = 0; x < size; x++) {
@@ -1015,6 +1471,8 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					mean[ch] += ch < 3 ? ad_ptr[t * 4 + ch] * a : 0;
 					mean[4 + ch] += nd_ptr[t * 4 + ch] * a;
 					mean[8 + MIN(ch, 2)] += sd_ptr && ch < 3 ? sd_ptr[t * 4 + ch] * a : 0;
+					mean[11 + ch] += has_sun ? su_ptr[0][t * 4 + ch] * a : 0;
+					mean[15 + ch] += has_sun ? su_ptr[1][t * 4 + ch] * a : 0;
 				}
 				covered += a;
 			}
@@ -1027,6 +1485,10 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				}
 				for (int ch = 0; ch < 4; ch++) {
 					nd_ptr[t * 4 + ch] = uint8_t(mean[4 + ch] / covered);
+					if (has_sun) {
+						su_ptr[0][t * 4 + ch] = uint8_t(mean[11 + ch] / covered);
+						su_ptr[1][t * 4 + ch] = uint8_t(mean[15 + ch] / covered);
+					}
 					if (ch < 3) {
 						ad_ptr[t * 4 + ch] = uint8_t(mean[ch] / covered);
 						if (sd_ptr) {
@@ -1051,6 +1513,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		if (p_filtered_light) {
 			filter_normal_mips(albedo_img, normal_img, shade_img);
 		}
+	}
+	Ref<Image> sun_img[2];
+	for (int i = 0; i < 2 && has_sun; i++) {
+		sun_img[i] = Image::create_from_data(atlas, atlas, false, Image::FORMAT_RGBA8, sun_data[i]);
+		sun_img[i]->generate_mipmaps();
+		filter_sun_mips(albedo_img, sun_img[i]);
 	}
 	filter_colour_mips(albedo_img, shade_img);
 	if (!hashed_cut) {
@@ -1079,6 +1547,36 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 			tinted = tinted || s.tinted;
 		}
 		mat->set_shader_parameter("instance_tint", tinted);
+	}
+	if (has_sun) {
+		mat->set_shader_parameter("impostor_sun", ImageTexture::create_from_image(sun_img[0]));
+		mat->set_shader_parameter("impostor_sun_facing", ImageTexture::create_from_image(sun_img[1]));
+		mat->set_shader_parameter("has_sun", true);
+		mat->set_shader_parameter("half_size", box.size * 0.5f);
+		const LeafGloss gloss = leaf_gloss(surfaces);
+		mat->set_shader_parameter("leaf_facing", gloss.facing);
+		mat->set_shader_parameter("leaf_specular", gloss.specular);
+		SunCurve curve[2];
+		for (int k = 0; k < frames * frames; k++) {
+			const Vector3 d = hemi_decode((Vector2(k % frames, k / frames) + Vector2(0.5f, 0.5f)) / float(frames) * 2.0f - Vector2(1, 1));
+			for (int l = 0; l < CrownLight::DIRS; l++) {
+				for (int i = 0; i < 2; i++) {
+					// A far tree is seen from the side: those views count most.
+					curve[i].add(frame_sun[k].baked[i][l], frame_sun[k].fitted[i][l], d.dot(crown.dirs[l]), crown.dirs[l].y, 1.0 - 0.9 * d.y * d.y);
+				}
+			}
+		}
+		mat->set_shader_parameter("sun_curve", curve[0].solve());
+		mat->set_shader_parameter("facing_curve", curve[1].solve());
+	}
+	Vector3 reflected, let_through;
+	for (int k = 0; k < frames * frames; k++) {
+		reflected += frame_reflected[k];
+		let_through += frame_through[k];
+	}
+	if (let_through.dot(LUMA) > 1e-6f) {
+		const Vector3 ratio = let_through / reflected.maxf(1e-6f);
+		mat->set_shader_parameter("back_tint", ratio * (reflected.dot(LUMA) / let_through.dot(LUMA)));
 	}
 	mat->set_shader_parameter("frames", float(frames));
 	Ref<Image> rect_img = Image::create_empty(frames, frames, false, Image::FORMAT_RGBAF);
@@ -1208,7 +1706,7 @@ void fragment() {
 	NORMAL_MAP = texture(texture_normal, uv).rgb;
 	ROUGHNESS = roughness;
 	if (has_backlight) {
-		BACKLIGHT = texture(texture_backlight, uv).rgb * crown_tone;
+		BACKLIGHT = texture(texture_backlight, uv).rgb * 4.0; // RAY_BACK_MAX; over the albedo, which has the crown's tone
 	}
 }
 )");
@@ -1225,12 +1723,14 @@ Ref<Shader> PlantGenerator::_impostor_shader(bool p_filtered_light) {
 	}
 	String code = "shader_type spatial;\nrender_mode cull_disabled;\n\n";
 	if (p_filtered_light) {
+		// The rebuilt surface is a mean of leaves, not a relief: the screen's own march for sun shadows drew blocks on it.
+		code = code.replace("cull_disabled;", "cull_disabled, screen_space_shadows_disabled;");
 		code += "#define FILTERED_LIGHT\n";
 	}
 	code += shader_common_code();
 	code += R"(
 uniform sampler2D impostor_albedo : source_color, filter_linear_mipmap, repeat_disable;
-uniform sampler2D impostor_normal : filter_linear_mipmap, repeat_disable; // xy: octahedral normal, z: depth, w: back light.
+uniform sampler2D impostor_normal : filter_linear_mipmap, repeat_disable; // xy: octahedral normal, z: depth, w: the light let through (luminance).
 uniform float frames = 8.0;
 uniform sampler2D frame_rects : filter_nearest; // Per frame: centre and half size in its right and up axes.
 uniform vec3 centre;
@@ -1243,36 +1743,56 @@ uniform float wind_lin = 0.0;
 uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it cuts into the ground).
 // A tree's leaves (TreeGenerator): r the sky visibility of the crown's inside (its AO), g the share of the per-tree
 // crown tone the texel takes (leaves, not bark).
+uniform vec3 back_tint = vec3(1.0); // the colour of the light let through, over the albedo (the atlas has its amount)
 uniform sampler2D impostor_shade : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool has_shade = false;
 uniform bool instance_tint = false; // the instance colour tints the albedo, as it does the source's
+#ifdef FILTERED_LIGHT
+// The share of the texel's leaves in the sun (the rest are in the shade of other leaves), by the direction to it in the
+// plant's space: r + 4 (gba - 0.5) . (x, y^4 - 0.4, z) (CrownLight::sun_fit()).
+uniform sampler2D impostor_sun : hint_default_white, filter_linear_mipmap, repeat_disable;
+// The same, each leaf weighed by its cosine to the sun: what the texel's leaves reflect of it, over leaves_turned().
+uniform sampler2D impostor_sun_facing : hint_default_white, filter_linear_mipmap, repeat_disable;
+uniform bool has_sun = false;
+uniform vec3 half_size = vec3(1.0); // of the plant's box, about centre
+// What the four numbers miss over the whole crown: over 1, c, c^2 (c the cosine between camera and sun) and the sun's height
+// squared.
+uniform vec4 sun_curve = vec4(1.0, 0.0, 0.0, 0.0);
+uniform vec4 facing_curve = vec4(1.0, 0.0, 0.0, 0.0);
+uniform vec2 leaf_facing = vec2(0.5); // the leaves' area seen from the side and from above, over their area
+uniform float leaf_specular = 0.5;
+#endif
 uniform bool hashed_cut = false; // cut by a stable hash, each pixel kept with the chance of its coverage, not at half
 
 // Packed: a material has 32 varyings with the engine's own.
 varying vec4 v_quad_uv0; // xy: metres on the quad, in the plant's space; zw: the point in frame 0
 varying vec4 v_uv12; // the point in frames 1 and 2
-varying flat vec4 v_f01; // the three nearest frames
-varying flat vec2 v_f2;
+varying flat vec4 v_f01; // the three nearest frames, with v_d0.w and v_d1.w
 varying flat vec4 v_w; // the three frames' weights; w: vegetation_light_of()
-varying flat vec3 v_d0; // the frames' directions, turned as the plant is (world, unnormalised)
-varying flat vec3 v_d1;
+varying flat vec4 v_d0; // the frames' directions, turned as the plant is (world, unnormalised); w: the third frame's x
+varying flat vec4 v_d1; // w: its y
 varying flat vec3 v_d2;
 varying vec3 v_world;
 // The plant's own transform, from vertex(): in a MultiMesh the MODEL_MATRIX of fragment() is the node's alone, so read
 // there it lit every plant as if it had never been turned.
 varying flat vec4 v_root; // the root (world); w: metres to a metre of the plant's space, with its far scale
-varying flat vec3 v_nx; // the plant's normals to the world's (the inverse transpose, for a crown stretched to a surveyed one)
-varying flat vec3 v_ny;
-varying flat vec3 v_nz;
-varying flat vec3 v_tone;
+varying flat vec4 v_nx; // the plant's normals to the world's (the inverse transpose, for a crown stretched to a surveyed one); w: the crown's tone
+varying flat vec4 v_ny;
+varying flat vec4 v_nz;
 varying flat vec3 v_tint;
 #ifdef FILTERED_LIGHT
 varying float v_spread; // the length of the mean normal (fragment to light)
+varying vec4 v_sun; // the leaves in the sun: w + xyz . the direction to it, y^4 for its height, in view space (fragment to light)
+varying vec4 v_facing; // the same, weighed by their cosine to it
 #endif
 
 vec3 hemi_decode(vec2 g) {
 	vec2 p = vec2(g.x + g.y, g.x - g.y) * 0.5;
 	return normalize(vec3(p.x, 1.0 - abs(p.x) - abs(p.y), p.y));
+}
+
+vec3 frame_dir(vec2 f) {
+	return hemi_decode((f + 0.5) / frames * 2.0 - 1.0);
 }
 
 vec2 hemi_encode(vec3 d) {
@@ -1288,7 +1808,7 @@ void frame_basis(vec3 d, out vec3 r, out vec3 u) {
 
 // Where the view ray through a point of the quad crosses frame f's plane, in the frame's UV.
 vec2 frame_uv(vec2 f, vec3 p, vec3 ray, out vec3 d) {
-	d = hemi_decode((f + 0.5) / frames * 2.0 - 1.0);
+	d = frame_dir(f);
 	vec3 r;
 	vec3 u;
 	frame_basis(d, r, u);
@@ -1336,15 +1856,16 @@ void vertex() {
 	vec2 g = (hemi_encode(view_d) * 0.5 + 0.5) * frames - 0.5;
 	vec2 base = clamp(floor(g), vec2(0.0), vec2(frames - 2.0));
 	vec2 f = clamp(g - base, 0.0, 1.0);
+	vec2 f2;
 	if (f.x + f.y <= 1.0) {
 		v_f01.xy = base;
 		v_f01.zw = base + vec2(1.0, 0.0);
-		v_f2 = base + vec2(0.0, 1.0);
+		f2 = base + vec2(0.0, 1.0);
 		v_w.xyz = vec3(1.0 - f.x - f.y, f.x, f.y);
 	} else {
 		v_f01.xy = base + vec2(1.0, 1.0);
 		v_f01.zw = base + vec2(1.0, 0.0);
-		v_f2 = base + vec2(0.0, 1.0);
+		f2 = base + vec2(0.0, 1.0);
 		v_w.xyz = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
 	}
 	vec3 d0;
@@ -1352,14 +1873,14 @@ void vertex() {
 	vec3 d2;
 	v_quad_uv0.zw = frame_uv(v_f01.xy, p, ray, d0);
 	v_uv12.xy = frame_uv(v_f01.zw, p, ray, d1);
-	v_uv12.zw = frame_uv(v_f2, p, ray, d2);
-	v_d0 = mat3(MODEL_MATRIX) * d0;
-	v_d1 = mat3(MODEL_MATRIX) * d1;
+	v_uv12.zw = frame_uv(f2, p, ray, d2);
+	v_d0 = vec4(mat3(MODEL_MATRIX) * d0, f2.x);
+	v_d1 = vec4(mat3(MODEL_MATRIX) * d1, f2.y);
 	v_d2 = mat3(MODEL_MATRIX) * d2;
 	mat3 to_normal = transpose(to_local);
-	v_nx = to_normal[0];
-	v_ny = to_normal[1];
-	v_nz = to_normal[2];
+	v_nx.xyz = to_normal[0];
+	v_ny.xyz = to_normal[1];
+	v_nz.xyz = to_normal[2];
 
 	// The plant's mean lean in the wind, as its mesh leans: the source's measured bend (PlantGenerator's plant_lean()),
 	// each point turned about the root by the lean times its share of the height, as the mesh's parts are.
@@ -1389,15 +1910,20 @@ void vertex() {
 	crown_h ^= crown_h >> 13u;
 	float crown_v = float(crown_h & 1023u) / 1023.0;
 	float crown_u = float((crown_h >> 10u) & 1023u) / 1023.0;
-	v_tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
+	vec3 crown = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
+	v_nx.w = crown.x;
+	v_ny.w = crown.y;
+	v_nz.w = crown.z;
 	v_tint = instance_tint ? COLOR.rgb : vec3(1.0);
 }
 
-vec4 frame_tex(sampler2D tex, vec2 f, vec2 uv, vec2 dx, vec2 dy) {
+// edge: half a texel of the coarser mip read, in the frame's uv. The frames touch, so a sample nearer to a frame's border
+// took the next frame's leaves with it: a trunk's foot showed as dark specks over the crown's tip.
+vec4 frame_tex(sampler2D tex, vec2 f, vec2 uv, vec2 dx, vec2 dy, float edge) {
 	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
 		return vec4(0.0);
 	}
-	return textureGrad(tex, (f + uv) / frames, dx / frames, dy / frames);
+	return textureGrad(tex, (f + clamp(uv, vec2(edge), vec2(1.0 - edge))) / frames, dx / frames, dy / frames);
 }
 
 float hash_unit(uvec3 q) {
@@ -1431,31 +1957,34 @@ float hashed_threshold(vec2 q, float p_size, uint p_seed) {
 }
 
 void fragment() {
+	vec2 f2 = vec2(v_d0.w, v_d1.w);
 	// One set of derivatives for all three frames: they map the quad alike.
 	vec2 dx = dFdx(v_quad_uv0.zw);
 	vec2 dy = dFdy(v_quad_uv0.zw);
+	float frame_texels = float(textureSize(impostor_albedo, 0).x) / frames;
+	float edge = min(0.5 * exp2(ceil(log2(max(max(length(dx), length(dy)) * frame_texels, 1.0)))) / frame_texels, 0.5);
 	// Texture streaming's mip feedback: the nearest frame's atlas coordinates (all three atlases share them).
 	STREAMING_UV = (v_f01.xy + v_quad_uv0.zw) / frames;
-	vec4 a0 = frame_tex(impostor_albedo, v_f01.xy, v_quad_uv0.zw, dx, dy);
-	vec4 a1 = frame_tex(impostor_albedo, v_f01.zw, v_uv12.xy, dx, dy);
-	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv12.zw, dx, dy);
+	vec4 a0 = frame_tex(impostor_albedo, v_f01.xy, v_quad_uv0.zw, dx, dy, edge);
+	vec4 a1 = frame_tex(impostor_albedo, v_f01.zw, v_uv12.xy, dx, dy, edge);
+	vec4 a2 = frame_tex(impostor_albedo, f2, v_uv12.zw, dx, dy, edge);
 	vec3 cw = v_w.xyz * vec3(a0.a, a1.a, a2.a);
 	float cover = cw.x + cw.y + cw.z;
 	vec3 wn = cw / max(cover, 1e-4);
-	vec4 b0 = frame_tex(impostor_normal, v_f01.xy, v_quad_uv0.zw, dx, dy);
-	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv12.xy, dx, dy);
-	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv12.zw, dx, dy);
+	vec4 b0 = frame_tex(impostor_normal, v_f01.xy, v_quad_uv0.zw, dx, dy, edge);
+	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv12.xy, dx, dy, edge);
+	vec4 b2 = frame_tex(impostor_normal, f2, v_uv12.zw, dx, dy, edge);
 	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
-	vec3 back_albedo = albedo; // the leaf shader's back light takes no crown tone
+	vec3 albedo_baked = albedo;
 	float sky_vis = 1.0;
 	vec3 spread = vec3(1.0);
 	if (has_shade) {
-		vec3 s0 = frame_tex(impostor_shade, v_f01.xy, v_quad_uv0.zw, dx, dy).rgb;
-		vec3 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv12.xy, dx, dy).rgb;
-		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv12.zw, dx, dy).rgb;
+		vec3 s0 = frame_tex(impostor_shade, v_f01.xy, v_quad_uv0.zw, dx, dy, edge).rgb;
+		vec3 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv12.xy, dx, dy, edge).rgb;
+		vec3 s2 = frame_tex(impostor_shade, f2, v_uv12.zw, dx, dy, edge).rgb;
 		vec2 shade_s = s0.rg * wn.x + s1.rg * wn.y + s2.rg * wn.z;
 		sky_vis = shade_s.x;
-		albedo *= mix(vec3(1.0), v_tone, vec3(shade_s.y));
+		albedo *= mix(vec3(1.0), vec3(v_nx.w, v_ny.w, v_nz.w), vec3(shade_s.y));
 		spread = vec3(s0.b, s1.b, s2.b);
 	}
 	albedo = vegetation_light_tint(albedo * v_tint, v_w.w);
@@ -1464,11 +1993,20 @@ void fragment() {
 	vec3 n_local = normalize(n_mean);
 #ifdef FILTERED_LIGHT
 	v_spread = clamp(length(n_mean), 0.0, 1.0);
+	v_sun = vec4(0.0);
+	v_facing = vec4(0.0);
+	if (has_sun) {
+		vec4 u = frame_tex(impostor_sun, v_f01.xy, v_quad_uv0.zw, dx, dy, edge) * wn.x + frame_tex(impostor_sun, v_f01.zw, v_uv12.xy, dx, dy, edge) * wn.y + frame_tex(impostor_sun, f2, v_uv12.zw, dx, dy, edge) * wn.z;
+		vec4 c = frame_tex(impostor_sun_facing, v_f01.xy, v_quad_uv0.zw, dx, dy, edge) * wn.x + frame_tex(impostor_sun_facing, v_f01.zw, v_uv12.xy, dx, dy, edge) * wn.y + frame_tex(impostor_sun_facing, f2, v_uv12.zw, dx, dy, edge) * wn.z;
+		mat3 to_view = mat3(VIEW_MATRIX) * mat3(v_nx.xyz, v_ny.xyz, v_nz.xyz) / length(v_nx.xyz);
+		vec3 g = u.gba * 4.0 - 2.0;
+		v_sun = vec4(to_view * g, u.r - 0.4 * g.y);
+		g = c.gba * 4.0 - 2.0;
+		v_facing = vec4(to_view * g, c.r - 0.4 * g.y);
+	}
 #endif
-	// Back light over albedo, stored as r / (r + 1) so a leaf whose translucency is far brighter than its albedo (a
-	// tree's absolute backlight colour) is not clipped.
-	float back_s = b0.w * wn.x + b1.w * wn.y + b2.w * wn.z;
-	float back = back_s / max(1.0 - back_s, 1.0 / 255.0);
+	// Light let through, over the albedo of the same texels: what BACKLIGHT is.
+	float back = (b0.w * wn.x + b1.w * wn.y + b2.w * wn.z) / max(dot(albedo_baked, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
 	// Pixel depth offset: the baked depth moves the fragment to the plant's surface, so the quad
 	// meets the ground and the grass as the mesh would.
 	float depth_local = ((b0.z * wn.x + b1.z * wn.y + b2.z * wn.z) * 2.0 - 1.0) * radius * v_root.w;
@@ -1479,20 +2017,35 @@ void fragment() {
 	}
 	bool ortho = PROJECTION_MATRIX[3][3] == 1.0;
 	vec3 ray = ortho ? vec3(0.0, 0.0, -1.0) : normalize(VERTEX);
-	vec3 d_view = normalize((VIEW_MATRIX * vec4(v_d0 * wn.x + v_d1 * wn.y + v_d2 * wn.z, 0.0)).xyz);
+	vec3 d_view = normalize((VIEW_MATRIX * vec4(v_d0.xyz * wn.x + v_d1.xyz * wn.y + v_d2 * wn.z, 0.0)).xyz);
 	float along = max(dot(-ray, d_view), 0.2);
 	vec3 surface = VERTEX - ray * depth_local / along;
+#ifdef FILTERED_LIGHT
+	if (IN_SHADOW_PASS && has_sun) {
+		// A crown's own shade is in impostor_sun: it casts from where the light leaves its box, so on the ground (the
+		// box's floor) and on what stands behind, never on itself.
+		mat3 to_plant = mat3(v_nx.xyz, v_ny.xyz, v_nz.xyz) / max(v_root.w * length(v_nx.xyz), 1e-6); // the far scale out too
+		vec3 q = ((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz - v_root.xyz) * to_plant - centre;
+		vec3 l = (mat3(INV_VIEW_MATRIX) * ray) * to_plant; // plant units a metre along the ray
+		l = mix(l, vec3(1e-6), lessThan(abs(l), vec3(1e-6)));
+		vec3 t = (sign(l) * half_size - q) / l;
+		surface = VERTEX + ray * min(t.x, min(t.y, t.z));
+	}
+#endif
 	vec4 clip = PROJECTION_MATRIX * vec4(surface, 1.0);
 	DEPTH = depth_offset ? clip.z / clip.w : FRAGCOORD.z;
 	// Light and shadows at the plant's surface too, not at the quad (which lies inside the plant
 	// and would be in its own shadow).
 	LIGHT_VERTEX = depth_offset ? surface : VERTEX;
 
-	vec3 n_world = normalize(v_nx * n_local.x + v_ny * n_local.y + v_nz * n_local.z);
+	vec3 n_world = normalize(v_nx.xyz * n_local.x + v_ny.xyz * n_local.y + v_nz.xyz * n_local.z);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 	float rough = roughness;
 	float metallic = 0.0;
 	float specular = 0.35;
+#ifdef FILTERED_LIGHT
+	specular = has_sun ? leaf_specular : specular;
+#endif
 	vec3 fire_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float burnt = fire_foliage_apply(fire_state_at(fire_w.xz), clamp(fire_w.y - v_root.y, 0.0, 2.0 * radius), fract(v_quad_uv0.z * 37.0 + v_quad_uv0.w * 11.0), albedo, rough);
 	back *= 1.0 - burnt;
@@ -1525,7 +2078,7 @@ void fragment() {
 	ROUGHNESS = rough;
 	METALLIC = metallic;
 	SPECULAR = specular;
-	BACKLIGHT = back_albedo * back * (1.0 - snow);
+	BACKLIGHT = back_tint * (back * (1.0 - snow));
 }
 
 #ifdef FILTERED_LIGHT
@@ -1537,6 +2090,12 @@ void fragment() {
 // Banerjee et al. 2005, which makes it 2 k^2 / (3 - k^2)). Only the filtering's change is added to the exact cosine,
 // so a texel of one facing (k = 1) shades exactly as the engine's Lambert. Back light as the engine's
 // ((1 / pi - diffuse) times BACKLIGHT); specular GGX with the roughness widened by the spread (Toksvig 2005).
+float leaves_turned(float c) { // CrownLight::turned()
+	c = clamp(c, -1.0, 1.0);
+	float angle = acos(c);
+	return (sin(angle) + (PI - angle) * c) / PI + 0.03;
+}
+
 void light() {
 	float k = v_spread;
 	float x = dot(NORMAL, LIGHT);
@@ -1545,20 +2104,52 @@ void light() {
 	float filtered = 0.5 * (k - 1.0) * x + 0.3125 * (band2 - 1.0) * p2;
 	float nl = clamp(max(x, 0.0) + filtered, 0.0, 1.0);
 	vec3 lc = LIGHT_COLOR * ATTENUATION;
-	DIFFUSE_LIGHT += lc * (nl / PI);
-	DIFFUSE_LIGHT += lc * ((1.0 - nl) / PI) * BACKLIGHT;
-	float a2 = ROUGHNESS * ROUGHNESS;
-	a2 = min(a2 * a2 + (1.0 - k) / max(k, 1e-3), 1.0);
-	vec3 h = normalize(VIEW + LIGHT);
-	float nh = max(dot(NORMAL, h), 0.0);
-	float nv = max(dot(NORMAL, VIEW), 1e-4);
-	float cnl = max(x, 0.0);
-	float dd = nh * nh * (a2 - 1.0) + 1.0;
-	float d = a2 / (PI * dd * dd);
-	float vis = 0.5 / max(cnl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(cnl * cnl * (1.0 - a2) + a2), 1e-5);
-	float f0 = 0.16 * 0.35 * 0.35; // the fragment's SPECULAR
-	float f = f0 + (1.0 - f0) * pow(1.0 - max(dot(LIGHT, h), 0.0), 5.0);
-	SPECULAR_LIGHT += lc * SPECULAR_AMOUNT * d * vis * f * cnl;
+	if (has_sun && LIGHT_IS_DIRECTIONAL) {
+		// The crown's leaves as baked: those in the sun, and what they reflect of it; the rest passes through them.
+		vec3 up = normalize(VIEW_MATRIX[1].xyz); // plants stand upright
+		float ly = dot(LIGHT, up);
+		vec3 sun = LIGHT + up * (ly * ly * ly * ly - ly);
+		float vl = dot(VIEW, LIGHT);
+		vec4 curve = vec4(1.0, vl, vl * vl, ly * ly);
+		float lit = clamp(clamp(v_sun.w + dot(v_sun.xyz, sun), 0.0, 1.0) * dot(sun_curve, curve), 0.0, 1.0);
+		nl = clamp((v_facing.w + dot(v_facing.xyz, sun)) * leaves_turned(vl) * dot(facing_curve, curve), 0.0, lit);
+		DIFFUSE_LIGHT += lc * (nl / PI);
+		DIFFUSE_LIGHT += lc * ((lit - nl) / PI) * BACKLIGHT;
+		// The glint of leaves facing every way, on whichever side the sun strikes them: a single reflection off SGGX
+		// microflakes (Heitz et al., "The SGGX Microflake Distribution", SIGGRAPH 2015), F D(h) / (4 sigma(view)), whose
+		// matrix is the leaves' own facing, turned about the vertical, widened by their roughness.
+		float alpha2 = ROUGHNESS * ROUGHNESS * ROUGHNESS * ROUGHNESS;
+		vec2 s2 = mix(leaf_facing * leaf_facing, vec2(1.0), alpha2);
+		vec3 half_way = normalize(VIEW + LIGHT);
+		float hu = dot(half_way, up);
+		float vu = dot(VIEW, up);
+		float q = mix(1.0 / s2.x, 1.0 / s2.y, hu * hu);
+		float flakes = 1.0 / (PI * s2.x * sqrt(s2.y) * q * q);
+		float seen = sqrt(mix(s2.x, s2.y, vu * vu));
+		float leaf_f0 = 0.16 * leaf_specular * leaf_specular;
+		float lh = clamp(dot(LIGHT, half_way), 0.0, 1.0);
+		float fresnel = leaf_f0 + (1.0 - leaf_f0) * pow(1.0 - lh, 5.0);
+		// A rough leaf hides its own glint at a grazing angle (Smith's masking and shadowing, GGX), here on the leaves that
+		// turn it to the camera, struck and seen at the same angle.
+		float kept = lh / sqrt(mix(alpha2, 1.0, lh * lh));
+		SPECULAR_LIGHT += lc * (lit * SPECULAR_AMOUNT * fresnel * flakes * kept / (4.0 * seen));
+	} else {
+		DIFFUSE_LIGHT += lc * (nl / PI);
+		DIFFUSE_LIGHT += lc * ((1.0 - nl) / PI) * BACKLIGHT;
+
+		float a2 = ROUGHNESS * ROUGHNESS;
+		a2 = min(a2 * a2 + (1.0 - k) / max(k, 1e-3), 1.0);
+		vec3 h = normalize(VIEW + LIGHT);
+		float nh = max(dot(NORMAL, h), 0.0);
+		float nv = max(dot(NORMAL, VIEW), 1e-4);
+		float cnl = max(x, 0.0);
+		float dd = nh * nh * (a2 - 1.0) + 1.0;
+		float d = a2 / (PI * dd * dd);
+		float vis = 0.5 / max(cnl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(cnl * cnl * (1.0 - a2) + a2), 1e-5);
+		float f0 = 0.16 * 0.35 * 0.35; // the fragment's SPECULAR
+		float f = f0 + (1.0 - f0) * pow(1.0 - max(dot(LIGHT, h), 0.0), 5.0);
+		SPECULAR_LIGHT += lc * SPECULAR_AMOUNT * d * vis * f * cnl;
+	}
 }
 #endif
 )";
@@ -1711,9 +2302,6 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 		r_hr = MAX(Math::abs(half.dot(axes_r[p_k])), 1e-4f);
 		r_hu = MAX(Math::abs(half.dot(axes_u[p_k])), 1e-4f);
 	};
-	auto side_weight = [&](int p_d, const Vector3 &p_n) {
-		return crown.side_weight(p_d, p_n);
-	};
 
 	auto bake_plane = [&](uint32_t p_k) {
 		const Vector3 r = axes_r[p_k];
@@ -1768,12 +2356,12 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 							const float ign = 0.06711056f * px + 0.00583715f * py;
 							const float ign2 = 52.9829189f * (ign - Math::floor(ign));
 							BakeSample hit;
-							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, n, ign2 - Math::floor(ign2), hit)) {
+							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, n, layer_dither(ign2, t), hit)) {
 								continue;
 							}
 							hit.depth = z;
 							out = hit;
-							back_samples[y * hi + x] = hit.albedo * hit.back;
+							back_samples[y * hi + x] = hit.albedo * hit.back; // light through; over the albedo below, as BACKLIGHT is
 						}
 					}
 				}
@@ -1804,8 +2392,8 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 								if (!leaf_lit(q, d)) {
 									continue;
 								}
-								lit_refl += side_weight(d, n);
-								lit_trans += side_weight(d, -n);
+								lit_refl += crown.side_weight(d, b.normal);
+								lit_trans += crown.through_weight(d, b.normal);
 							}
 							hits++;
 						}
@@ -1815,7 +2403,7 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 					}
 					const int ti = (side * 3 + p_k) * texels + y * size + x;
 					t_albedo[ti] = alb / float(hits);
-					t_back[ti] = back / float(hits);
+					t_back[ti] = back / alb.maxf(1e-6f);
 					t_normal[ti] = nrm;
 					t_vis_refl[ti] = lit_refl / float(hits);
 					t_vis_trans[ti] = lit_trans / float(hits);
@@ -1896,35 +2484,32 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 				const float qr = ((x + 0.5f) / size - 0.5f) * 2.0f * hr;
 				const float qu = (0.5f - (y + 0.5f) / size) * 2.0f * hu;
 				const Vector3 q = r * qr + u * qu;
-				float own[2] = { 0.0f, 0.0f }; // the planes' visibility on the +n and -n sides
-				float sky[2] = { 0.0f, 0.0f }; // the same weights unoccluded
-				for (int d = 0; d < 13; d++) {
-					const float tr = planes_trans(k, q, d);
-					for (int side = 0; side < 2; side++) {
-						const float w = side_weight(d, side == 0 ? axes_n[k] : -axes_n[k]);
-						own[side] += w * tr;
-						sky[side] += w;
-					}
+				float trans[CrownLight::DIRS]; // the planes' visibility along each direction
+				for (int d = 0; d < CrownLight::DIRS; d++) {
+					trans[d] = planes_trans(k, q, d);
 				}
 				const float threshold = (bayer[(y & 3) * 4 + (x & 3)] + 0.5f) / 16.0f;
 				for (int side = 0; side < 2; side++) {
 					const int ti = (side * 3 + k) * texels + y * size + x;
-					// The side's reflection takes the lights on its own side, its back light those on the other side. A
-					// half with no sky (a horizontal plane's underside) keeps the leaves as they are.
-					const int refl = side;
-					const int trans = 1 - side;
-					const float ratio_refl = sky[refl] > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own[refl], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					const float ratio_trans = sky[trans] > 1e-6f ? CLAMP(t_vis_trans[ti] / MAX(own[trans], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					// What the leaves pass on by reflection and transmission comes back as light (Goudriaan 1977: a canopy
-					// of leaves scattering sigma of what they intercept passes light as one of extinction k sqrt(1 - sigma)),
-					// so the visibilities' ratio is taken to that power, per channel with the leaves' own sigma.
-					const Vector3 sigma = (t_albedo[ti] + t_back[ti]).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
-					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
-					auto scatter = [&](float p_ratio) {
-						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
-					};
-					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
-					const Vector3 back = t_back[ti] * scatter(ratio_trans);
+					const Vector3 n = side == 0 ? axes_n[k] : -axes_n[k];
+					const Vector3 nt = t_normal[ti].length_squared() > 1e-12f ? t_normal[ti].normalized() : n;
+					// The light the side reflects and the light through it, each over the directions the material takes it
+					// from, about the normal it is drawn with. A side with no sky (a horizontal plane's underside) keeps
+					// the leaves as they are.
+					float own_refl = 0.0f;
+					float own_trans = 0.0f;
+					float sky_refl = 0.0f;
+					for (int d = 0; d < CrownLight::DIRS; d++) {
+						own_refl += crown.side_weight(d, nt) * trans[d];
+						own_trans += crown.through_weight(d, nt) * trans[d];
+						sky_refl += crown.side_weight(d, nt);
+					}
+					const float ratio_refl = sky_refl > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own_refl, 1e-3f), 0.0f, 4.0f) : 1.0f;
+					const float ratio_trans = CLAMP(t_vis_trans[ti] / MAX(own_trans, 1e-3f), 0.0f, 4.0f);
+					// Plain ratios: the light the leaves pass on to each other is traced between the planes, as between leaves.
+					const Vector3 alb = t_albedo[ti] * ratio_refl;
+					// Over the albedo written above, whose own ratio comes out again: the light through takes its side's alone.
+					const Vector3 back = t_back[ti] * (ratio_trans / MAX(ratio_refl, 1e-3f) / RAY_BACK_MAX);
 					const int64_t o = (int64_t(side * size + y) * atlas_w + k * size + x) * 4;
 					uint8_t *ad = ad_ptr + o;
 					ad[0] = to_srgb8(alb.x);
@@ -1932,9 +2517,6 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 					ad[2] = to_srgb8(alb.z);
 					ad[3] = coverage > threshold ? 255 : 0;
 					// Tangent space of the face seen: the back face's normal is -n, its tangent and binormal stay.
-					const Vector3 n = side == 0 ? axes_n[k] : -axes_n[k];
-					const Vector3 nrm = t_normal[ti];
-					const Vector3 nt = nrm.length_squared() > 1e-12f ? nrm.normalized() : n;
 					uint8_t *nd = nd_ptr + o;
 					nd[0] = uint8_t(Math::round(CLAMP(nt.dot(r) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
 					nd[1] = uint8_t(Math::round(CLAMP(nt.dot(u) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
@@ -2379,12 +2961,12 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 						const float ign = 0.06711056f * px + 0.00583715f * py;
 						const float ign2 = 52.9829189f * (ign - Math::floor(ign));
 						BakeSample hit;
-						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, n, ign2 - Math::floor(ign2), hit)) {
+						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, n, layer_dither(ign2, tri.y), hit)) {
 							continue;
 						}
 						hit.depth = z;
 						out = hit;
-						back_samples[y * hw + x] = hit.albedo * hit.back;
+						back_samples[y * hw + x] = hit.albedo * hit.back; // light through; over the albedo below, as BACKLIGHT is
 					}
 				}
 			}
@@ -2413,8 +2995,8 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 								if (!crown.leaf_lit(q, d)) {
 									continue;
 								}
-								lit_refl += crown.side_weight(d, n);
-								lit_trans += crown.side_weight(d, -n);
+								lit_refl += crown.side_weight(d, b.normal);
+								lit_trans += crown.through_weight(d, b.normal);
 							}
 							hits++;
 						}
@@ -2429,7 +3011,7 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 						continue;
 					}
 					t_albedo[ti] = alb / float(hits);
-					t_back[ti] = back / float(hits);
+					t_back[ti] = back / alb.maxf(1e-6f);
 					t_normal[ti] = nrm;
 					t_vis_refl[ti] = lit_refl / float(hits);
 					t_vis_trans[ti] = lit_trans / float(hits);
@@ -2452,14 +3034,13 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 	};
 	// The cards' own shade among themselves, as traced: every card's opaque texels drawn into a depth map along each
 	// direction (the crown's maps' projection), and a card texel lit along one where no card lies above it.
-	LocalVector<float> own_depth;
-	own_depth.resize(CrownLight::DIRS * CrownLight::SM * CrownLight::SM);
+	LocalVector<uint16_t> own_depth;
+	own_depth.resize(crown.sm_depth.size());
 	auto draw_cards = [&](uint32_t p_d) {
-		constexpr int SM = CrownLight::SM;
-		float *depth = own_depth.ptr() + p_d * SM * SM;
-		for (int i = 0; i < SM * SM; i++) {
-			depth[i] = -1e30f;
-		}
+		const int sm_w = crown.sm_w[p_d];
+		const int sm_h = crown.sm_h[p_d];
+		uint16_t *depth = crown.map(own_depth, p_d);
+		memset(depth, 0, sizeof(uint16_t) * sm_w * sm_h);
 		for (uint32_t i = 0; i < cards.size(); i++) {
 			const Card &c = cards[i];
 			const Vector3 centre = leaves[c.leaf].centre;
@@ -2478,9 +3059,9 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 				hi = hi.max(v);
 			}
 			const int x0 = MAX(int(Math::floor(lo.x)), 0);
-			const int x1 = MIN(int(Math::ceil(hi.x)), SM - 1);
+			const int x1 = MIN(int(Math::ceil(hi.x)), sm_w - 1);
 			const int y0 = MAX(int(Math::floor(lo.y)), 0);
-			const int y1 = MIN(int(Math::ceil(hi.y)), SM - 1);
+			const int y1 = MIN(int(Math::ceil(hi.y)), sm_h - 1);
 			for (int y = y0; y <= y1; y++) {
 				for (int x = x0; x <= x1; x++) {
 					const float px = x + 0.5f - corner.x;
@@ -2492,8 +3073,8 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 					if (tx < 0 || ty < 0 || tx >= c.w || ty >= c.h || !opaque(i, tx, ty)) {
 						continue;
 					}
-					const float z = corner.z + step_x.z * fx + step_y.z * fy;
-					float &out = depth[y * SM + x];
+					const uint16_t z = crown.level(corner.z + step_x.z * fx + step_y.z * fy, p_d);
+					uint16_t &out = depth[y * sm_w + x];
 					out = MAX(out, z);
 				}
 			}
@@ -2502,11 +3083,8 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 	group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(draw_cards)>, &draw_cards, CrownLight::DIRS, -1, true, SNAME("Bake plant ray cards"));
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
 	auto card_lit = [&](const Vector3 &p_q, int p_d) {
-		constexpr int SM = CrownLight::SM;
 		const Vector3 p = crown.project(p_q + crown.centre, p_d);
-		const int x = CLAMP(int(p.x), 0, SM - 1);
-		const int y = CLAMP(int(p.y), 0, SM - 1);
-		return p.z >= own_depth[p_d * SM * SM + y * SM + x] - crown.sm_bias;
+		return p.z >= crown.top(own_depth, p, p_d) - crown.sm_bias[p_d];
 	};
 
 	// The atlas, as add_ray_planes()' (the faces seen from +n over those seen from -n), each tile's gutter its edge's
@@ -2541,43 +3119,56 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 		const Card &card = cards[p_i];
 		const Vector3 centre = leaves[card.leaf].centre - crown.centre;
 		const int face = card.w * card.h;
+		// Each side's light over what the traced cards leave it, reflected and through: as add_ray_planes(), but one
+		// ratio of the sums a side. A texel's own swings with the few directions, and the mean of such ratios lies above
+		// the ratio of the means: single texels passed twice a leaf's light, and the crown half as much again.
+		float card_ratio[2][2];
+		for (int side = 0; side < 2; side++) {
+			const Vector3 n = side == 0 ? card.n : -card.n;
+			float leaf_refl = 0.0f;
+			float leaf_trans = 0.0f;
+			float own_refl = 0.0f;
+			float own_trans = 0.0f;
+			for (int y = 0; y < card.h; y++) {
+				for (int x = 0; x < card.w; x++) {
+					const float coverage = t_cov[card_first[p_i] / 2 + y * card.w + x];
+					if (coverage <= 0.0f) {
+						continue;
+					}
+					const uint32_t ti = card_first[p_i] + side * face + y * card.w + x;
+					const Vector3 nt = t_normal[ti].length_squared() > 1e-12f ? t_normal[ti].normalized() : n;
+					const float qr = ((x + 0.5f) / card.w - 0.5f) * 2.0f * card.hr;
+					const float qu = (0.5f - (y + 0.5f) / card.h) * 2.0f * card.hu;
+					const Vector3 q = centre + card.r * qr + card.u * qu;
+					leaf_refl += coverage * t_vis_refl[ti];
+					leaf_trans += coverage * t_vis_trans[ti];
+					for (int d = 0; d < CrownLight::DIRS; d++) {
+						if (card_lit(q, d)) {
+							own_refl += coverage * crown.side_weight(d, nt);
+							own_trans += coverage * crown.through_weight(d, nt);
+						}
+					}
+				}
+			}
+			// Unlit both ways (a side facing down): the leaves as they are.
+			card_ratio[side][0] = own_refl > 1e-6f ? CLAMP(leaf_refl / own_refl, 0.0f, 4.0f) : 1.0f;
+			card_ratio[side][1] = own_trans > 1e-6f ? CLAMP(leaf_trans / own_trans, 0.0f, 4.0f) : 1.0f;
+		}
 		for (int y = 0; y < card.h; y++) {
 			for (int x = 0; x < card.w; x++) {
 				const float coverage = t_cov[card_first[p_i] / 2 + y * card.w + x];
 				if (coverage <= 0.0f) {
 					continue;
 				}
-				const float qr = ((x + 0.5f) / card.w - 0.5f) * 2.0f * card.hr;
-				const float qu = (0.5f - (y + 0.5f) / card.h) * 2.0f * card.hu;
-				const Vector3 q = centre + card.r * qr + card.u * qu;
-				float own[2] = { 0.0f, 0.0f };
-				float sky[2] = { 0.0f, 0.0f };
-				for (int d = 0; d < CrownLight::DIRS; d++) {
-					const bool lit = card_lit(q, d);
-					for (int side = 0; side < 2; side++) {
-						const float w = crown.side_weight(d, side == 0 ? card.n : -card.n);
-						own[side] += lit ? w : 0.0f;
-						sky[side] += w;
-					}
-				}
 				const bool alpha = opaque(p_i, x, y);
 				for (int side = 0; side < 2; side++) {
 					const uint32_t ti = card_first[p_i] + side * face + y * card.w + x;
-					const int refl = side;
-					const int trans = 1 - side;
-					const float ratio_refl = sky[refl] > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own[refl], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					const float ratio_trans = sky[trans] > 1e-6f ? CLAMP(t_vis_trans[ti] / MAX(own[trans], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					// Goudriaan 1977's scattering exponent, as add_ray_planes() takes it.
-					const Vector3 sigma = (t_albedo[ti] + t_back[ti]).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
-					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
-					auto scatter = [&](float p_ratio) {
-						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
-					};
-					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
-					const Vector3 back = t_back[ti] * scatter(ratio_trans);
 					const Vector3 n = side == 0 ? card.n : -card.n;
 					const Vector3 nrm = t_normal[ti];
 					const Vector3 nt = nrm.length_squared() > 1e-12f ? nrm.normalized() : n;
+					const Vector3 alb = t_albedo[ti] * card_ratio[side][0];
+					// Over the albedo written above, whose own ratio comes out again: the light through takes its side's alone.
+					const Vector3 back = t_back[ti] * (card_ratio[side][1] / MAX(card_ratio[side][0], 1e-3f) / RAY_BACK_MAX);
 					const uint8_t albedo8[4] = { to_srgb8(alb.x), to_srgb8(alb.y), to_srgb8(alb.z), uint8_t(alpha ? 255 : 0) };
 					const uint8_t normal8[4] = { uint8_t(Math::round(CLAMP(nt.dot(card.r) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), uint8_t(Math::round(CLAMP(nt.dot(card.u) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), uint8_t(Math::round(CLAMP(nt.dot(n) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), 255 };
 					const uint8_t back8[4] = { to_srgb8(back.x), to_srgb8(back.y), to_srgb8(back.z), 255 };

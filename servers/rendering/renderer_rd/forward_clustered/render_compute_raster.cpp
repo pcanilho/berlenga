@@ -152,7 +152,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 	const uint32_t bands = info.cull_bands;
 	RendererRD::MeshStorage::MeshletLevel levels[MM_CULL_MAX_BANDS];
 	for (uint32_t b = 0; b < MIN(bands, uint32_t(info.cluster_bands)); b++) {
-		if (mm_cull.cluster_job_group[info.cluster_job - 1 + b] != 1 || !mesh_storage->mesh_surface_get_cluster_meshlets(surf->surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b])) {
+		if (mm_cull.cluster_job_group[info.cluster_job - 1 + b] != 1 || !mesh_storage->mesh_surface_get_cluster_meshlets(surf->surface, _mm_band_lod(info.lod_index, info.cull_band_levels, b), levels[b])) {
 			mesh_storage->mesh_surface_want_cluster_meshlets(surf->surface);
 			r_work.stat_refused[3]++;
 			left = ComputeRaster::LEFT_CLUSTERS;
@@ -161,7 +161,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 	}
 	const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[info.cull_command - 1] / MM_CULL_MAX_BANDS];
 	for (uint32_t b = info.cluster_bands; b < bands; b++) {
-		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
+		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_levels, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
 			mesh_storage->mesh_surface_want_meshlets(mesh_surface);
 			r_work.stat_refused[1]++;
 			left = levels[b].address != 0 ? ComputeRaster::LEFT_HEAVY : ComputeRaster::LEFT_MESH;
@@ -264,7 +264,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 			draw.command = cj.command_offset / 5;
 			draw.clusters = cj.cluster_count;
 			draw.count_slot = cj.count_slot;
-			draw.triangles = uint64_t(inst->instance_count) * mesh_storage->mesh_surface_get_index_count(surf->surface, info.lod_index) / 3;
+			draw.triangles = uint64_t(inst->instance_count) * mesh_storage->mesh_surface_get_index_count(mesh_surface, info.lod_index) / 3;
 		} else {
 			draw.command = info.cull_command - 1 + b;
 			draw.triangles = uint64_t(inst->instance_count) * ((inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? MAX(push.assembly_band_parts, 1u) : 1u) * mm_cull.commands[draw.command * 5] / 3;
@@ -522,7 +522,8 @@ void RenderForwardClustered::_compute_raster_tally(const ComputeRaster::Work &p_
 		if (info.cull_command == 0) {
 			// Not culled, so it has no place in a list compute could read.
 			const uint8_t left = p_work.left[e] == ComputeRaster::LEFT_PAGES || info.page_job != 0 ? ComputeRaster::LEFT_PAGES : ComputeRaster::LEFT_UNCUT;
-			sums[left] += int64_t(mesh_storage->mesh_surface_get_index_count(surf->surface, info.lod_index) / 3) * MAX(surf->owner->instance_count, 1u) * MAX(info.repeat, 1u);
+			void *drawn = p_camera ? surf->surface : (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow); // Whose levels lod_index counts.
+			sums[left] += int64_t(mesh_storage->mesh_surface_get_index_count(drawn, info.lod_index) / 3) * MAX(surf->owner->instance_count, 1u) * MAX(info.repeat, 1u);
 			continue;
 		}
 		const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[info.cull_command - 1] / MM_CULL_MAX_BANDS];

@@ -346,6 +346,24 @@ public:
 	virtual ~WorldWaterProvider() {}
 };
 
+// A reader that only draws a slow map from the water (wet ground, bent grass, spray) glances: while no view sees that
+// water, it may answer with heights and a flow a few frames old, instead of being kept in full motion for the
+// reader. What floats, swims or is moved by the water must not: it needs every step.
+class WorldWaterGlance {
+	static inline thread_local int depth = 0;
+
+public:
+	static bool is_active() { return depth > 0; }
+	explicit WorldWaterGlance(bool p_on = true) :
+			on(p_on) { depth += on; }
+	~WorldWaterGlance() { depth -= on; }
+	WorldWaterGlance(const WorldWaterGlance &) = delete;
+	WorldWaterGlance &operator=(const WorldWaterGlance &) = delete;
+
+private:
+	bool on;
+};
+
 class WorldWater : public RefCounted {
 	GDCLASS(WorldWater, RefCounted);
 
@@ -761,6 +779,9 @@ public:
 	// contract_relief_at includes it, so readers adding x stand on the edited ground; readers that add x only where
 	// the share y is over 0 add this instead where it is not. Thread-safe.
 	virtual float contract_relief_edit_at(const Vector3 &p_position) const { return 0.0f; }
+	// The cliffs' part of contract_relief_at's share y: beds and joints with sharp lips. The rest is the banks', slumps and
+	// hummocks a metre across or more. NAN where the producer does not reach. Thread-safe.
+	virtual float contract_cliff_share_at(const Vector3 &p_position) const { return (float)contract_relief_at(p_position).y; }
 	virtual ~WorldReliefProvider() {}
 };
 
@@ -916,6 +937,8 @@ public:
 	// The run-time height edits at the point's xz (m, + raised; 0 none): the part of relief_at's x the ground's edits
 	// make (Landscape3D.edit_heights). For readers that add relief_at's x only where its share is over 0.
 	float edit_at(const Vector3 &p_position) const;
+	// The cliffs' part of relief_at's y: 0 where only bank relief moves the ground, whose features are a metre across or more.
+	float cliff_share_at(const Vector3 &p_position) const;
 	// An edit producer reports that the ground's surface moved over an area at run time (a crater, a trench): signal
 	// ground_edited(area). Placers lay what sits there again on exclusions_changed, which the producer emits too.
 	void notify_ground_edited(const Rect2 &p_area);

@@ -629,6 +629,8 @@ public:
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) override;
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const override;
+	// The texture a material draws with: its own, or the one its shader has as the default (invalid with neither).
+	RID material_get_texture_param(RID p_material, const StringName &p_param) const;
 
 	virtual void material_set_next_pass(RID p_material, RID p_next_material) override;
 	virtual void material_set_render_priority(RID p_material, int priority) override;

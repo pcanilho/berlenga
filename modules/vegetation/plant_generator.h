@@ -337,9 +337,22 @@ private:
 	static bool _card_triangle(const Builder &p_builder, const LocalVector<int> &p_tris, const LocalVector<int> &p_verts, int p_pivot, float p_max_error, float p_roll, CardSurface::Added &r_added, float &r_error);
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
 	struct CardBlades;
-	static int _card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards);
+	// One way to draw every card of a surface, card by card, and how far each then lies from the card itself.
+	struct CardDrawings {
+		LocalVector<int> indices;
+		LocalVector<int> start; // Each card's first index, and the end.
+		LocalVector<float> errors; // Empty: no level draws them.
+		void draw(uint32_t p_card, LocalVector<int> &r_out) const {
+			for (int k = start[p_card]; k < start[p_card + 1]; k++) {
+				r_out.push_back(indices[k]);
+			}
+		}
+	};
+	static int _card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const CardDrawings &p_flat, float p_flat_from, const CardDrawings &p_one, CardSurface &r_cards);
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
 	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean);
+	static void _texture_tangents(Array &r_arrays, const Dictionary &p_lods = Dictionary());
+	static bool _has_normal_map(const Ref<Material> &p_material);
 	Vector2 _wind_bend() const;
 	float _stiffness() const;
 	float _level_lean() const;
@@ -607,14 +620,14 @@ private:
 	void _add_mushroom(const Transform3D &p_base, const MushroomForm &p_form, float p_tilt, float p_tilt_dir);
 	void _add_lathe(Surface p_surface, const LocalVector<Transform3D> &p_frames, const LocalVector<Vector2> &p_rz, const LocalVector<Color> &p_tint, int p_sectors, float p_wave, int p_wave_k, float p_wave_phase, float p_wave_from);
 
-	static Ref<Shader> shaders[5]; // Plain, textured and silk, shared by every generated plant; plain and textured instanced parts (made when used).
+	static Ref<Shader> shaders[3]; // Plants (textured or plain) and silk, shared by every generated plant; instanced parts (made when used).
 	static Ref<Shader> impostor_shader; // plant_impostor.cpp.
 	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
 	static Ref<Shader> ray_planes_shader; // plant_impostor.cpp: add_ray_planes()' material.
 	static Ref<Shader> _ray_planes_shader();
 	static Ref<ShaderMaterial> _ray_proxy_material(const Ref<Mesh> &p_leaves, float p_tint, bool p_back, int p_width, int p_height, const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_normal, const Vector<uint8_t> &p_back_data);
 	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
-	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false, bool p_parts = false);
+	static Ref<Shader> _plant_shader(bool p_silk = false, bool p_parts = false);
 	Ref<ShaderMaterial> _silk_material() const;
 	Ref<ShaderMaterial> _material(const Color &p_color, float p_roughness, bool p_backlight) const;
 	Ref<ShaderMaterial> _textured_material(const TextureSet &p_set, float p_roughness) const;

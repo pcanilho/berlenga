@@ -38,6 +38,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/storage/light_storage.h"
+#include "servers/rendering/storage/shadow_view_slots.h"
 #include "servers/rendering/storage/utilities.h"
 
 class RenderDataRD;
@@ -103,7 +104,6 @@ private:
 			float bias_scale = 0.0;
 			float shadow_texel_size = 0.0;
 			float range_begin = 0.0;
-			Rect2 atlas_rect;
 			Vector2 uv_scale;
 		};
 
@@ -128,6 +128,9 @@ private:
 		uint32_t light_directional_index = 0;
 
 		Rect2 directional_rect;
+		// Where its cascades lie in each view's atlas. A cascade kept for a view stays where it was drawn, whatever number of
+		// suns another view sees.
+		Rect2 cascade_rects[ShadowViewSlots::MAX][RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 
 		HashSet<RID> shadow_atlases; //shadow atlases where this light is registered
 
@@ -137,18 +140,23 @@ private:
 		// redraw draws only what moves over a copy of it.
 		RID shadow_cache;
 		RID shadow_cache_fb[6];
-		// A directional light's cascades (`shadow_cache_pair`): a pool of single textures, any of which a cascade
+		// A directional light's cascades: a pool of single textures, any of which a cascade
 		// may hold (the scene cull hands them out: one per cached cascade, and one more while a layer is made ahead
 		// for a turned light), each made the first time it is drawn into, plus one scratch texture a cascade scrolls
 		// through. The pool's slots that are made but not drawn whole yet (one bit each): a cascade must not scroll
 		// within, or take over, a layer that holds nothing.
 		static constexpr int SHADOW_CACHE_POOL = 8;
-		RID shadow_cache_pair_tex[SHADOW_CACHE_POOL];
-		RID shadow_cache_pair_fb[SHADOW_CACHE_POOL];
-		RID shadow_cache_scratch;
-		// A cascade kept for some frames, as drawn without what goes places (RenderShadowData::mover_save).
-		RID shadow_cache_movers[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
-		bool shadow_cache_pair = false;
+		struct CascadeCache {
+			RID tex[SHADOW_CACHE_POOL];
+			RID fb[SHADOW_CACHE_POOL];
+			RID scratch;
+			// A cascade kept for some frames, as drawn without what goes places (RenderShadowData::mover_save).
+			RID movers[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+			uint32_t fresh = 0;
+			Size2i size;
+			RD::DataFormat format = RD::DATA_FORMAT_MAX;
+		};
+		CascadeCache *cascade_caches[ShadowViewSlots::MAX] = {}; // One for each view the light keeps cascades for.
 		uint32_t shadow_cache_fresh = 0;
 		Size2i shadow_cache_size;
 		RD::DataFormat shadow_cache_format = RD::DATA_FORMAT_MAX;
@@ -533,14 +541,20 @@ private:
 	/* DIRECTIONAL SHADOW */
 
 	struct DirectionalShadow {
-		RID depth;
-		RID fb; //when renderign direct
+		// One for each view that keeps its shadows (ShadowViewSlots), all of one size and format.
+		struct Atlas {
+			RID depth;
+			RID fb; //when renderign direct
+		} atlases[ShadowViewSlots::MAX];
+		int view = ShadowViewSlots::SHARED; // The one being drawn.
 
 		int light_count = 0;
 		int size = 0;
 		bool use_16_bits = true;
 		int current_light = 0;
 	} directional_shadow;
+
+	void _free_directional_shadow_atlas(int p_view);
 
 	/* SHADOW CUBEMAPS */
 
@@ -888,6 +902,8 @@ public:
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 		return li->shadow_transform[p_index].bias_scale;
 	}
+	// A directional cascade's depth and normal bias together (m), as update_light_buffers() gives them to its receivers.
+	float light_instance_get_directional_shadow_bias(RID p_light_instance, int p_index) const;
 	_FORCE_INLINE_ float light_instance_get_shadow_range(RID p_light_instance, int p_index) {
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 		return li->shadow_transform[p_index].farplane;
@@ -904,12 +920,12 @@ public:
 
 	_FORCE_INLINE_ void light_instance_set_directional_shadow_atlas_rect(RID p_light_instance, int p_index, const Rect2 p_atlas_rect) {
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
-		li->shadow_transform[p_index].atlas_rect = p_atlas_rect;
+		li->cascade_rects[directional_shadow.view][p_index] = p_atlas_rect;
 	}
 
 	_FORCE_INLINE_ Rect2 light_instance_get_directional_shadow_atlas_rect(RID p_light_instance, int p_index) {
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
-		return li->shadow_transform[p_index].atlas_rect;
+		return li->cascade_rects[directional_shadow.view][p_index];
 	}
 
 	_FORCE_INLINE_ float light_instance_get_directional_shadow_split(RID p_light_instance, int p_index) {
@@ -1278,21 +1294,26 @@ public:
 	int shadow_atlas_get_light_instance_size(RID p_atlas, RID p_light_instance);
 
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
-	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: a pool of
-	// single textures made as they are first used instead of one array (light_instance_get_shadow_cache_pair).
-	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false);
-	bool light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_slot);
+	// p_layers: that many layers, when not a cube.
+	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1);
+	bool light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_face);
 	RID light_instance_get_shadow_cache(RID p_light_instance) const;
 	RID light_instance_get_shadow_cache_fb(RID p_light_instance, int p_face) const;
-	RID light_instance_get_shadow_cache_pair(RID p_light_instance, int p_slot);
-	RID light_instance_get_shadow_cache_pair_fb(RID p_light_instance, int p_slot);
-	RID light_instance_get_shadow_cache_scratch(RID p_light_instance);
-	RID light_instance_get_shadow_cache_movers(RID p_light_instance, int p_cascade);
+	// The same for a directional light's cascades, for the view being drawn (set_directional_shadow_view): a pool of single
+	// textures made as they are first used.
+	void light_instance_ensure_cascade_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format);
+	bool light_instance_take_cascade_cache_fresh(RID p_light_instance, int p_slot);
+	RID light_instance_get_cascade_cache(RID p_light_instance, int p_slot);
+	RID light_instance_get_cascade_cache_fb(RID p_light_instance, int p_slot);
+	RID light_instance_get_cascade_cache_scratch(RID p_light_instance);
+	RID light_instance_get_cascade_cache_movers(RID p_light_instance, int p_cascade);
 	void light_instance_free_shadow_cache(RID p_light_instance);
 
 private:
-	RID _shadow_cache_pair_make(LightInstance *p_li, const char *p_name, bool p_framebuffer, RID *r_fb);
-	void _shadow_cache_pair_ensure_slot(LightInstance *p_li, int p_slot);
+	LightInstance::CascadeCache *_cascade_cache(RID p_light_instance);
+	RID _cascade_cache_make(const LightInstance::CascadeCache *p_cache, const char *p_name, RID *r_fb = nullptr);
+	void _cascade_cache_ensure_slot(LightInstance::CascadeCache *p_cache, int p_slot);
+	void _cascade_cache_free(LightInstance *p_light, int p_view);
 
 public:
 	_FORCE_INLINE_ RID shadow_atlas_get_texture(RID p_atlas) {
@@ -1349,6 +1370,9 @@ public:
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) override;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) override;
 	virtual Size2i get_directional_light_cascade_size(RID p_light_instance) override;
+	virtual int get_directional_shadow_view_count() const override { return ShadowViewSlots::MAX; }
+	virtual void set_directional_shadow_view(int p_view) override;
+	virtual void free_directional_shadow_view(int p_view) override;
 	virtual void set_directional_shadow_count(int p_count) override;
 
 	Rect2i get_directional_shadow_rect();
@@ -1367,7 +1391,7 @@ public:
 	RID gas_glow_get_buffer();
 
 	_FORCE_INLINE_ RID directional_shadow_get_texture() {
-		return directional_shadow.depth;
+		return directional_shadow.atlases[directional_shadow.view].depth;
 	}
 
 	RD::DataFormat directional_shadow_get_depth_format() { return get_shadow_atlas_depth_format(directional_shadow.use_16_bits); }
@@ -1377,7 +1401,7 @@ public:
 	}
 
 	_FORCE_INLINE_ RID direction_shadow_get_fb() {
-		return directional_shadow.fb;
+		return directional_shadow.atlases[directional_shadow.view].fb;
 	}
 
 	_FORCE_INLINE_ void directional_shadow_increase_current_light() {

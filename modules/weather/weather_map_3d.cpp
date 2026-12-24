@@ -599,6 +599,24 @@ float WeatherMap3D::get_terrain_lee_at(Vector3 p_position) const {
 	return terrain_wind.sample_lee(Vector2(p_position.x, p_position.z));
 }
 
+// Whether the obstacles of the next bake are there: a rock field (RockField3D.request_obstacles) places the stones of a
+// new square on workers, and the old map serves until it is done.
+bool WeatherMap3D::_shelter_ready() const {
+	if (!shelter.valid || !shelter_enabled || !is_inside_tree()) {
+		return true;
+	}
+	const Vector3 c = _follow_position();
+	const Rect2 square(Vector2(c.x, c.z) - Vector2(shelter.extent, shelter.extent) * 0.5f, Vector2(shelter.extent, shelter.extent));
+	bool ready = true;
+	const Vector<Node *> nodes = get_tree()->get_nodes_in_group(SNAME("weather_shelter"));
+	for (Node *node : nodes) {
+		if (node->has_method(SNAME("request_obstacles"))) {
+			ready = bool(node->call(SNAME("request_obstacles"), square)) && ready;
+		}
+	}
+	return ready;
+}
+
 void WeatherMap3D::_bake_shelter() {
 	shelter.ground_height = ground_height;
 	LocalVector<AABB> extra;
@@ -2108,7 +2126,7 @@ void WeatherMap3D::_notification(int p_what) {
 					shelter_mover_timer = 0.0f;
 					WEATHER_TIMED("check_shelter_movers", _check_shelter_movers());
 				}
-				if (shelter.needs_bake(Vector2(c.x, c.z), cur_wind_direction)) {
+				if (shelter.needs_bake(Vector2(c.x, c.z), cur_wind_direction) && _shelter_ready()) {
 					WEATHER_TIMED("bake_shelter", _bake_shelter());
 				}
 			}
@@ -2148,6 +2166,20 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			WEATHER_TIMED("step_cover_map", _step_cover_map());
 			WEATHER_TIMED("apply_near_ground", _apply_near_ground(float(dt)));
+			// Before what is baked from the sky's clouds below (the cells' mask and table, the sky's visibility): it moves them on
+			// in their evolution. After them, the sky was drawn with a table of the step before in that frame, a few times a second.
+			if (update_clock >= period) {
+				WEATHER_TIMED("update_cells", _update_cells(update_accum));
+				update_accum = 0.0;
+				update_clock = 0.0;
+				WEATHER_TIMED("upload", _upload());
+				WEATHER_TIMED("push_sky", _push_sky());
+			} else if (gust_texture.is_valid() && drawn_next) {
+				// The gust phases move every tick; the cells only at update_rate.
+				WEATHER_TIMED("fill_gust_image", _fill_gust_image());
+				gust_texture->update(gust_image);
+				WEATHER_TIMED("publish_globals", _publish_globals());
+			}
 			sky_vis_timer += dt;
 			haze_due += float(dt);
 			if (drawn_next) {
@@ -2161,18 +2193,6 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			WEATHER_TIMED("update_contact", _update_contact(wdt));
 			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
-			if (update_clock >= period) {
-				WEATHER_TIMED("update_cells", _update_cells(update_accum));
-				update_accum = 0.0;
-				update_clock = 0.0;
-				WEATHER_TIMED("upload", _upload());
-				WEATHER_TIMED("push_sky", _push_sky());
-			} else if (gust_texture.is_valid() && drawn_next) {
-				// The gust phases move every tick; the cells only at update_rate.
-				WEATHER_TIMED("fill_gust_image", _fill_gust_image());
-				gust_texture->update(gust_image);
-				WEATHER_TIMED("publish_globals", _publish_globals());
-			}
 		} break;
 	}
 }
@@ -3939,6 +3959,7 @@ void WeatherMap3D::_update_lake_effect(float p_dt) {
 		le.begin_water(center);
 	}
 	if (le.is_sampling()) {
+		const WorldWaterGlance glance;
 		const WorldWater *water = WorldContracts::water();
 		const int n = le.resolution;
 		const int rows = MAX(1, 2048 / n);

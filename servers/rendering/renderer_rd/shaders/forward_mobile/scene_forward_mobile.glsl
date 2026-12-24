@@ -813,6 +813,10 @@ void vertex_shader(in vec3 vertex,
 	gl_Position.z = mix(gl_Position.w, gl_Position.z, z_clip_scale);
 #endif
 
+#if defined(MODE_RENDER_DEPTH) && defined(THIN_SHADOW_CASTER)
+	// Towards a directional shadow pass's light (orthogonal, so nothing moves sideways); 0 in every other pass.
+	gl_Position.z += projection_matrix[2][2] * scene_data_block.data.thin_caster_push;
+#endif
 #ifdef MODE_RENDER_DEPTH
 	if (bool(scene_flags & SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS)) {
 		if (gl_Position.z >= 0.9999) {
@@ -2698,6 +2702,7 @@ void main() {
 				if (i == 0u) {
 					shadow *= half(sun_shadow); // SUN_SHADOW
 #ifndef USE_MULTIVIEW
+#ifndef SCREEN_SPACE_SHADOWS_DISABLED
 					if (sc_use_screen_space_shadows()) {
 						half contact_shadow = half(texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r);
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2708,6 +2713,7 @@ void main() {
 #endif
 						shadow *= contact_shadow;
 					}
+#endif
 #endif
 				}
 				shadows[i] = shadow;

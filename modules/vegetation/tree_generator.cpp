@@ -11154,7 +11154,7 @@ float TreeGenerator::get_bloom(Preset p_preset, float p_day) {
 	}
 }
 
-static Dictionary gorse_shoot_levels(const PackedInt32Array &p_indices, bool p_far);
+static LocalVector<float> gorse_shoot_errors(bool p_far);
 
 int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_units) {
 	r_b = Builder();
@@ -12020,6 +12020,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					pod(Vector3(), out, up, 1.0f);
 				}
 				close_part(part, -0.02f);
+				// The records thin (mesh_set_parts_thinning), in random order; the shape only changes.
+				Dictionary lods;
+				const float thin_from = _solid_levels(r_b, gorse_shoot_errors(gorse_far), gorse_far, lods);
 				Array arrays;
 				arrays.resize(Mesh::ARRAY_MAX);
 				arrays[Mesh::ARRAY_VERTEX] = r_b.verts;
@@ -12027,13 +12030,12 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				arrays[Mesh::ARRAY_TEX_UV] = r_b.uvs;
 				arrays[Mesh::ARRAY_COLOR] = r_b.colors;
 				arrays[Mesh::ARRAY_INDEX] = r_b.indices;
-				// Whole at every level: the records thin (mesh_set_parts_thinning), in random order.
-				const Dictionary lods = gorse_shoot_levels(r_b.indices, gorse_far);
 				r_b = grown;
 				Ref<ArrayMesh> proto;
 				proto.instantiate();
 				proto->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, 0);
 				proto->surface_set_name(0, "crown_parts");
+				proto->set_part_thinning_error(thin_from);
 				RandomPCG shuffle(uint64_t(seed) * 7919u + uint64_t(k) * 104729u + 5u);
 				for (uint32_t j = placed[k].size(); j > 1; j--) {
 					SWAP(placed[k][j - 1], placed[k][shuffle.rand() % j]);
@@ -18702,13 +18704,12 @@ static Span<TreeLod> gorse_shoot_lods(bool p_far) {
 	const int first = p_far ? 1 : 0;
 	return Span<TreeLod>(GORSE_SHOOT_LODS + first, sizeof(GORSE_SHOOT_LODS) / sizeof(TreeLod) - first);
 }
-// A part's levels at those errors, whole at each.
-static Dictionary gorse_shoot_levels(const PackedInt32Array &p_indices, bool p_far) {
-	Dictionary lods;
+static LocalVector<float> gorse_shoot_errors(bool p_far) {
+	LocalVector<float> errors;
 	for (const TreeLod &level : gorse_shoot_lods(p_far)) {
-		lods[level.error] = p_indices;
+		errors.push_back(level.error);
 	}
-	return lods;
+	return errors;
 }
 static Span<TreeLod> tree_lods(bool p_shrub, bool p_gorse = false) {
 	if (p_shrub && p_gorse) {
@@ -23854,7 +23855,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				}
 			}
 			Dictionary kept;
-			if (far_shoots) {
+			float thin_from = 0.0f;
+			if (gorse_shoots) {
+				thin_from = _solid_levels(pb, gorse_shoot_errors(gorse_far), gorse_far, kept);
+			} else if (far_shoots) {
 				// A far mesh's shoots thin by record (stochastic simplification, Cook et al. 2007; mesh_set_parts_thinning
 				// halves them per level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15, 0.08, 0.04 does a grown far mesh's), so
 				// each prototype keeps all its leaves at every level of the tree's ladder: the levels set where.
@@ -23891,6 +23895,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, 0);
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
+			p.mesh->set_part_thinning_error(thin_from);
 			const float proto_r = float(p.r / p.count);
 			Array twig_shadow;
 			Dictionary twig_shadow_lods;
@@ -24611,10 +24616,64 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
 						// parts before big_end stay whole, those after it are LOD 0 only.
 						const int full = b.indices.size();
+						// Each kind of flower or pod (told by how its triangles share corners) in its fewest faces once that moves it by no more than
+						// the level's error, measured on a sample.
+						Builder simple;
+						simple.parts.reserve(b.parts.size());
+						HashMap<uint32_t, LocalVector<float>> moved;
+						HashMap<uint32_t, LocalVector<float>> widths; // Of the first of a kind, for all.
+						const uint32_t part_count = b.parts.size();
+						LocalVector<uint32_t> kinds;
+						kinds.resize_initialized(part_count);
+						for (uint32_t i = 0; i < part_count; i++) {
+							const bool small = b.part_size[i] < 0.0f && b.parts[i].x < crown_big_end;
+							if (small) {
+								uint32_t kind = hash_murmur3_one_32(b.parts[i].y);
+								for (int k = 0; k < b.parts[i].y; k++) {
+									kind = hash_murmur3_one_32(b.indices[b.parts[i].x + k] - b.parts[i].z, kind);
+								}
+								kinds[i] = kind;
+								if (!widths.has(kind)) {
+									widths[kind] = _solid_widths(b, b.parts[i]);
+								}
+							}
+							_reduce_solids(b, small ? b.parts[i] : Vector4i(b.parts[i].x, 0, b.parts[i].z, 0), simple, small ? &widths[kinds[i]] : nullptr);
+							LocalVector<float> *of = small ? &moved[kinds[i]] : nullptr;
+							if (of && of->size() < 24) {
+								of->push_back(_blade_distance(b, b.parts[i], simple, simple.parts[i]));
+							}
+						}
+						LocalVector<TreeLod> levels;
 						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+							levels.push_back(level);
+						}
+						HashMap<uint32_t, float> simple_from;
+						for (KeyValue<uint32_t, LocalVector<float>> &kv : moved) {
+							kv.value.sort();
+							const float error = MAX(kv.value[kv.value.size() * 9 / 10], 0.002f);
+							simple_from[kv.key] = error;
+							// A level of its own, as many kept as in the level before, unless one stands near it already.
+							uint32_t at = 0;
+							while (at < levels.size() && levels[at].error < error) {
+								at++;
+							}
+							if (at > 0 && levels[at - 1].error * 1.05f > error) {
+								simple_from[kv.key] = levels[at - 1].error; // As good as there.
+								continue;
+							}
+							if (far_leaves || at == levels.size() || levels[at].error * 0.8f < error) {
+								continue;
+							}
+							TreeLod own;
+							own.error = error;
+							own.keep = at > 0 ? levels[at - 1].keep : 1.0f;
+							own.min_radius = 0.0f;
+							levels.insert(at, own);
+						}
+						for (const TreeLod &level : levels) {
 							const float grow = 1.0f / Math::sqrt(level.keep);
 							PackedInt32Array idx;
-							for (uint32_t i = 0; i < b.parts.size(); i++) {
+							for (uint32_t i = 0; i < part_count; i++) {
 								const Vector4i pt = b.parts[i];
 								if (pt.x >= crown_big_end) {
 									continue;
@@ -24629,20 +24688,37 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								if (u >= level.keep) {
 									continue;
 								}
+								const float *from = simple_from.getptr(kinds[i]);
+								const bool simpler = from && *from <= level.error;
+								if (!simpler && level.keep >= 1.0f) {
+									for (int k = 0; k < pt.y; k++) {
+										idx.push_back(b.indices[pt.x + k]);
+									}
+									continue;
+								}
+								const Builder &src = simpler ? simple : b;
+								const Vector4i sp = simpler ? simple.parts[i] : pt;
 								const int v0 = b.verts.size();
 								const Vector3 pivot = b.verts[pt.z];
-								for (int v = 0; v < pt.w; v++) {
-									b.verts.push_back(pivot + (b.verts[pt.z + v] - pivot) * grow);
-									b.normals.push_back(b.normals[pt.z + v]);
-									b.uvs.push_back(b.uvs[pt.z + v]);
-									b.colors.push_back(b.colors[pt.z + v]);
+								for (int v = 0; v < sp.w; v++) {
+									// By value: src may be b, whose arrays move as they grow.
+									const Vector3 at = src.verts[sp.z + v], normal = src.normals[sp.z + v];
+									const Vector2 uv = src.uvs[sp.z + v];
+									const Color colour = src.colors[sp.z + v];
+									b.verts.push_back(pivot + (at - pivot) * grow);
+									b.normals.push_back(normal);
+									b.uvs.push_back(uv);
+									b.colors.push_back(colour);
+									// The part's own skin, from its first vertex.
 									for (int k = 0; k < 4; k++) {
-										b.bones.push_back(b.bones[(pt.z + v) * 4 + k]);
-										b.weights.push_back(b.weights[(pt.z + v) * 4 + k]);
+										const int32_t bone = b.bones[pt.z * 4 + k];
+										const float weight = b.weights[pt.z * 4 + k];
+										b.bones.push_back(bone);
+										b.weights.push_back(weight);
 									}
 								}
-								for (int k = 0; k < pt.y; k++) {
-									idx.push_back(b.indices[pt.x + k] - pt.z + v0);
+								for (int k = 0; k < sp.y; k++) {
+									idx.push_back(src.indices[sp.x + k] - sp.z + v0);
 								}
 							}
 							if (idx.size() >= full) {
@@ -26429,15 +26505,15 @@ vec3 plant_wind(vec3 wp, float h) {
 	LeafOptics optics;
 	if (al >= 0 && measured_leaf_optics(preset, optics)) {
 		// Measured lower face over upper (trees.md 5bq).
-		code = code.insert(al + albedo_line.length(), vformat(R"(
+		code = code.insert(al + albedo_line.length(), R"(
 	if (!FRONT_FACING) {
-		ALBEDO *= vec3(%.3f, %.3f, %.3f);
-	})", optics.under.r, optics.under.g, optics.under.b));
+		ALBEDO *= leaf_under;
+	})");
 		// Light through is the leaf's whatever face is seen: over the lower face's albedo there.
 		const String under_back = "	BACKLIGHT = (backlight.rgb + backlight_tex);\n";
 		const int ub = code.find(under_back);
 		if (ub >= 0) {
-			code = code.insert(ub + under_back.length(), vformat("	if (!FRONT_FACING) {\n		BACKLIGHT /= vec3(%.3f, %.3f, %.3f);\n	}\n", optics.under.r, optics.under.g, optics.under.b));
+			code = code.insert(ub + under_back.length(), "	if (!FRONT_FACING) {\n		BACKLIGHT /= leaf_under;\n	}\n");
 		}
 	} else if (al >= 0 && leaf_underside > 0.0f) {
 		code = code.insert(al + albedo_line.length(), R"(
@@ -26522,7 +26598,7 @@ float tree_wind_speed(vec4 s, float h) {
 	return i < 0.5 ? mix(s.x, s.y, t) : (i < 1.5 ? mix(s.y, s.z, t) : mix(s.z, s.w, t));
 }
 )";
-	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
+	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform vec3 leaf_under = vec3(1.0);\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
 	// The path tracer: flutter is a raster motion of millimetres; the traced leaves keep their
 	// shape and follow the bones. A static tree is traced from its rest mesh (no capture), a
 	// rigged one is captured only when its bones move (as the plain material was), never because
@@ -26574,6 +26650,9 @@ float tree_wind_speed(vec4 s, float h) {
 		m->set_shader_parameter("leaf_cols", float(leaf_scan_cols[preset] + (leaf_scan_aspect[preset] > 0.0f ? 1 : 0)));
 	}
 	m->set_shader_parameter("leaf_underside", leaf_underside);
+	if (measured_leaf_optics(preset, optics)) {
+		m->set_shader_parameter("leaf_under", Vector3(optics.under.r, optics.under.g, optics.under.b)); // the bakes read it too
+	}
 	if (_leaves_are_thin_casters(p_base)) {
 		m->set_shader_parameter("rt_thin_caster_light", _leaf_mean_light(p_base));
 	}
@@ -27209,6 +27288,10 @@ float TreeGenerator::_brush_coverage(const Builder &p_leaves, const LocalVector<
 // Other pieces (a rachis, a needle) are copied. The indices count from r_out's first vertex of the leaf where p_own is
 // false; where it is true (shape 1) they are p_src's own.
 void TreeGenerator::_reduce_blades(const Builder &p_src, const Vector4i &p_part, int p_shape, bool p_own, Builder &r_out) {
+	if (p_shape == 3) {
+		_reduce_solids(p_src, p_part, r_out);
+		return;
+	}
 	const int32_t *idx = p_src.indices.ptr() + p_part.x;
 	const int v_start = r_out.verts.size(), i_start = r_out.indices.size();
 	const auto put = [&](int p_v) {
@@ -27321,6 +27404,337 @@ void TreeGenerator::_reduce_blades(const Builder &p_src, const Vector4i &p_part,
 	r_out.parts.push_back(Vector4i(i_start, r_out.indices.size() - i_start, v_start, r_out.verts.size() - v_start));
 }
 
+// Small solid parts (a gorse pod: 60 triangles for 16 mm; a spine: a three-faced prism 2 mm thick) with the fewest faces that
+// cover what they covered. A convex body's mean projected area is a quarter of its surface, a flat face's half its own (Cauchy), and
+// two sides of a triangular tube hide the third from everywhere. So a spine becomes one triangle as wide as covers the same,
+// a rounded part two sides of a three-sided tube with its surface, and an open blade (a petal) a diamond of its area, each then sized by what is seen of it (_solid_widths()). How far
+// that moved the outline is measured (_blade_distance()), and it is drawn only where that is under the level's error.
+// p_widths: how much wider each piece is drawn than that (_solid_widths()). r_pieces: each piece's first index and how many,
+// in p_src and in r_out.
+void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part, Builder &r_out, const LocalVector<float> *p_widths, LocalVector<Vector4i> *r_pieces) {
+	const int32_t *idx = p_src.indices.ptr() + p_part.x;
+	const Vector3 *verts = p_src.verts.ptr();
+	const int v_start = r_out.verts.size(), i_start = r_out.indices.size();
+	const auto touches = [&](int p_from, int p_to, int p_tri) {
+		for (int k = p_from; k < p_to; k++) {
+			for (int c = 0; c < 3; c++) {
+				if (verts[idx[k]] == verts[idx[p_tri + c]]) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	int from = 0;
+	uint32_t piece = 0;
+	int drawn = i_start;
+	const auto next_piece = [&](int p_to) {
+		if (r_pieces) {
+			r_pieces->push_back(Vector4i(p_part.x + from, p_to - from, drawn, r_out.indices.size() - drawn));
+		}
+		drawn = r_out.indices.size();
+		from = p_to;
+		piece++;
+	};
+	while (from < p_part.y) {
+		// Each piece is grown whole; the faces of a spine have vertices of their own but meet at its tip.
+		int to = from, v0 = idx[from], v1 = v0;
+		float surface = 0.0f;
+		Vector3 facing; // Outward, by area.
+		for (; to + 2 < p_part.y; to += 3) {
+			const int lo = MIN(idx[to], MIN(idx[to + 1], idx[to + 2]));
+			if (to > from && lo > v1 && !touches(from, to, to)) {
+				break;
+			}
+			v0 = MIN(v0, lo);
+			v1 = MAX(v1, MAX(idx[to], MAX(idx[to + 1], idx[to + 2])));
+			const Vector3 face = (verts[idx[to + 2]] - verts[idx[to]]).cross(verts[idx[to + 1]] - verts[idx[to]]) * 0.5f;
+			surface += float(face.length());
+			facing += face;
+		}
+		to = MAX(to, from + 3);
+		const int triangles = (to - from) / 3;
+
+		// Its axis, between the middles of its two ends.
+		int far[2] = { v0, v0 };
+		for (int e = 0; e < 2; e++) {
+			const Vector3 at = verts[e == 0 ? v0 : far[0]];
+			for (int v = v0; v <= v1; v++) {
+				far[e] = verts[v].distance_squared_to(at) > verts[far[e]].distance_squared_to(at) ? v : far[e];
+			}
+		}
+		// The end nearest the part's first vertex, about which a kept part grows, comes first.
+		const Vector3 rough = verts[far[0]] - verts[far[1]];
+		const float rough_len = rough.length();
+		Vector3 ends[2];
+		int end_count[2] = { 0, 0 };
+		for (int v = v0; v <= v1 && rough_len > 1e-6f; v++) {
+			const float t = float((verts[v] - verts[far[1]]).dot(rough)) / (rough_len * rough_len);
+			if (t < 0.15f || t > 0.85f) {
+				ends[t > 0.85f] += verts[v];
+				end_count[t > 0.85f]++;
+			}
+		}
+		const bool open = float(facing.length()) > 0.3f * surface;
+		const bool shaped = triangles >= 3 && (open || triangles == 3 || triangles > 6) && end_count[0] > 0 && end_count[1] > 0 && surface > 1e-12f;
+		const Vector3 base = shaped ? ends[0] / end_count[0] : Vector3();
+		const Vector3 tip = shaped ? ends[1] / end_count[1] : Vector3();
+		const float length = base.distance_to(tip);
+		if (!shaped || length < 1e-5f) {
+			for (int v = v0; v <= v1; v++) {
+				r_out.verts.push_back(verts[v]);
+				r_out.normals.push_back(p_src.normals[v]);
+				r_out.uvs.push_back(p_src.uvs[v]);
+				r_out.colors.push_back(p_src.colors[v]);
+			}
+			const int at = r_out.verts.size() - (v1 - v0 + 1) - v0;
+			for (int k = from; k < to; k++) {
+				r_out.indices.push_back(idx[k] + at);
+			}
+			next_piece(to);
+			continue;
+		}
+		const float width = p_widths && piece < p_widths->size() ? (*p_widths)[piece] : 1.0f;
+		const Vector3 dir = (tip - base) / length;
+		const auto off_axis = [&](const Vector3 &p_at) {
+			return p_at - base - dir * (p_at - base).dot(dir);
+		};
+		// Its widest place, and how thick its ends are.
+		Vector3 wide;
+		float thick[2] = { 0.0f, 0.0f };
+		for (int v = v0; v <= v1; v++) {
+			const Vector3 off = off_axis(verts[v]);
+			wide = off.length_squared() > wide.length_squared() ? off : wide;
+			const float t = float((verts[v] - base).dot(dir)) / length;
+			if (t < 0.15f || t > 0.85f) {
+				thick[t > 0.85f] = MAX(thick[t > 0.85f], float(off.length()));
+			}
+		}
+		const float radius = wide.length();
+		if (radius < 1e-7f) {
+			wide = dir.cross(Math::abs(dir.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0));
+		}
+		wide.normalize();
+		const Vector3 deep = dir.cross(wide);
+		// A vertex takes the colour of the part at its height, and the texture of the nearest vertex.
+		const auto put = [&](const Vector3 &p_at, const Vector3 &p_normal) {
+			const float t = float((p_at - base).dot(dir)) / length;
+			Color sum(0, 0, 0, 0);
+			int summed = 0, near = v0;
+			for (int v = v0; v <= v1; v++) {
+				near = verts[v].distance_squared_to(p_at) < verts[near].distance_squared_to(p_at) ? v : near;
+				if (Math::abs(float((verts[v] - base).dot(dir)) / length - t) < 0.2f) {
+					sum += p_src.colors[v];
+					summed++;
+				}
+			}
+			r_out.verts.push_back(p_at);
+			r_out.normals.push_back(p_normal.normalized());
+			r_out.uvs.push_back(p_src.uvs[near]);
+			r_out.colors.push_back(summed > 0 ? sum / float(summed) : p_src.colors[near]);
+			return int(r_out.verts.size()) - 1;
+		};
+		// Wound to face p_out, as the sources' faces are.
+		const auto tri = [&](int p_a, int p_b, int p_c, const Vector3 &p_out) {
+			const Vector3 a = r_out.verts[p_a];
+			const bool turn = (r_out.verts[p_c] - a).cross(r_out.verts[p_b] - a).dot(p_out) < 0.0f;
+			r_out.indices.push_back(p_a);
+			r_out.indices.push_back(turn ? p_c : p_b);
+			r_out.indices.push_back(turn ? p_b : p_c);
+		};
+		if (open) {
+			const Vector3 n = facing.normalized();
+			const float half = width * surface / length; // Of a diamond with the blade's own area.
+			const Vector3 middle = (base + tip) * 0.5f;
+			const Vector3 across = n.cross(dir).normalized() * half;
+			const int a = put(base, n), b = put(middle + across, n), c = put(tip, n), d = put(middle - across, n);
+			tri(a, b, c, n);
+			tri(a, c, d, n);
+		} else if (triangles == 3) {
+			// Whichever end is the point stays it.
+			const bool turned = thick[0] < thick[1];
+			const Vector3 at = turned ? tip : base;
+			const Vector3 side = wide * (width * 0.5f * surface / length);
+			const int a = put(at - side, deep - wide * 0.6f), b = put(at + side, deep + wide * 0.6f), c = put(turned ? base : tip, deep);
+			tri(a, b, c, deep);
+		} else {
+			// Three corners round the axis; the side between the last and the first is left out.
+			const bool pointed[2] = { thick[0] < 0.25f * radius, thick[1] < 0.25f * radius };
+			const bool blunt = !pointed[0] && !pointed[1];
+			const float corner = width * surface / (length * (blunt ? 3.0f : 1.5f)) / Math::sqrt(3.0f);
+			Vector3 around[3];
+			for (int k = 0; k < 3; k++) {
+				const float angle = float(Math::TAU) * k / 3.0f;
+				around[k] = wide * Math::cos(angle) + deep * Math::sin(angle);
+			}
+			// The rings the corners stand on: both ends, or one place between a point and the other end.
+			const float at = blunt ? 0.0f : (pointed[0] && pointed[1] ? 0.5f : (pointed[0] ? 1.0f : 0.0f));
+			int ring[2][3];
+			for (int r = 0; r < (blunt ? 2 : 1); r++) {
+				for (int k = 0; k < 3; k++) {
+					ring[r][k] = put(base + dir * (length * (r ? 1.0f : at)) + around[k] * corner, around[k]);
+				}
+			}
+			const int first = !blunt && at > 0.0f ? put(base, -dir) : -1;
+			const int last = !blunt && at < 1.0f ? put(tip, dir) : -1;
+			for (int k = 0; k < 2; k++) {
+				const Vector3 out = around[k] + around[k + 1];
+				if (blunt) {
+					tri(ring[0][k], ring[0][k + 1], ring[1][k], out);
+					tri(ring[0][k + 1], ring[1][k + 1], ring[1][k], out);
+				}
+				if (first >= 0) {
+					tri(first, ring[0][k], ring[0][k + 1], out);
+				}
+				if (last >= 0) {
+					tri(ring[0][k], last, ring[0][k + 1], out);
+				}
+			}
+		}
+		next_piece(to);
+	}
+	r_out.parts.push_back(Vector4i(i_start, r_out.indices.size() - i_start, v_start, r_out.verts.size() - v_start));
+}
+
+// How much wider than its own surface asks each piece of a part is drawn by _reduce_solids(): the pieces of a flower hide each
+// other and a cupped petal hides itself, so each is sized by what is seen of it. That is counted on a grid from 26 sides
+// (the faces, edges and corners of a cube), nearest piece first, in the part as it is and in its fewest faces.
+LocalVector<float> TreeGenerator::_solid_widths(const Builder &p_src, const Vector4i &p_part) {
+	static constexpr int GRID = 96;
+	static constexpr int ROUNDS = 4;
+	Vector3 centre;
+	for (int k = 0; k < p_part.y; k++) {
+		centre += p_src.verts[p_src.indices[p_part.x + k]] / p_part.y;
+	}
+	float radius = 1e-6f;
+	for (int k = 0; k < p_part.y; k++) {
+		radius = MAX(radius, float(p_src.verts[p_src.indices[p_part.x + k]].distance_to(centre)));
+	}
+	const float cell = radius * 2.2f / GRID;
+	LocalVector<int32_t> nearest;
+	LocalVector<float> depth;
+	nearest.resize(GRID * GRID);
+	depth.resize(GRID * GRID);
+	// The cells each piece shows, over all sides.
+	const auto seen = [&](const Builder &p_from, const LocalVector<Vector4i> &p_pieces, bool p_reduced, LocalVector<double> &r_cells) {
+		r_cells.clear();
+		r_cells.resize_initialized(p_pieces.size());
+		for (int side = 0; side < 27; side++) {
+			const Vector3 to_eye(side % 3 - 1, side / 3 % 3 - 1, side / 9 - 1);
+			if (side == 13) {
+				continue;
+			}
+			const Vector3 z = to_eye.normalized();
+			const Vector3 x = z.cross(Math::abs(z.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+			const Vector3 y = z.cross(x);
+			for (int c = 0; c < GRID * GRID; c++) {
+				nearest[c] = -1;
+				depth[c] = -1e20f;
+			}
+			for (uint32_t i = 0; i < p_pieces.size(); i++) {
+				const int first = p_reduced ? p_pieces[i].z : p_pieces[i].x;
+				const int count = p_reduced ? p_pieces[i].w : p_pieces[i].y;
+				for (int t = first; t + 2 < first + count; t += 3) {
+					Vector3 q[3];
+					for (int k = 0; k < 3; k++) {
+						const Vector3 at = p_from.verts[p_from.indices[t + k]] - centre;
+						q[k] = Vector3(at.dot(x) / cell + GRID * 0.5f, at.dot(y) / cell + GRID * 0.5f, at.dot(z));
+					}
+					const float area = float((q[1].x - q[0].x) * (q[2].y - q[0].y) - (q[1].y - q[0].y) * (q[2].x - q[0].x));
+					if (Math::abs(area) < 1e-8f) {
+						continue;
+					}
+					const int x0 = MAX(int(MIN(q[0].x, MIN(q[1].x, q[2].x))), 0), x1 = MIN(int(MAX(q[0].x, MAX(q[1].x, q[2].x))), GRID - 1);
+					const int y0 = MAX(int(MIN(q[0].y, MIN(q[1].y, q[2].y))), 0), y1 = MIN(int(MAX(q[0].y, MAX(q[1].y, q[2].y))), GRID - 1);
+					for (int cy = y0; cy <= y1; cy++) {
+						for (int cx = x0; cx <= x1; cx++) {
+							const float px = cx + 0.5f, py = cy + 0.5f;
+							const float w1 = float((px - q[0].x) * (q[2].y - q[0].y) - (py - q[0].y) * (q[2].x - q[0].x)) / area;
+							const float w2 = float((q[1].x - q[0].x) * (py - q[0].y) - (q[1].y - q[0].y) * (px - q[0].x)) / area;
+							if (w1 < 0.0f || w2 < 0.0f || w1 + w2 > 1.0f) {
+								continue;
+							}
+							const float d = float(q[0].z + (q[1].z - q[0].z) * w1 + (q[2].z - q[0].z) * w2);
+							const int c = cy * GRID + cx;
+							if (d > depth[c]) {
+								depth[c] = d;
+								nearest[c] = i;
+							}
+						}
+					}
+				}
+			}
+			for (int32_t i : nearest) {
+				if (i >= 0) {
+					r_cells[i] += 1.0;
+				}
+			}
+		}
+	};
+	LocalVector<float> widths;
+	LocalVector<double> whole, fewer;
+	for (int round = 0; round < ROUNDS; round++) {
+		Builder simple;
+		LocalVector<Vector4i> pieces;
+		_reduce_solids(p_src, p_part, simple, round > 0 ? &widths : nullptr, &pieces);
+		if (round == 0) {
+			widths.resize(pieces.size());
+			for (float &w : widths) {
+				w = 1.0f;
+			}
+			seen(p_src, pieces, false, whole);
+		}
+		seen(simple, pieces, true, fewer);
+		for (uint32_t i = 0; i < widths.size(); i++) {
+			if (whole[i] > 0.0 && fewer[i] > 0.0) {
+				widths[i] = CLAMP(widths[i] * float(whole[i] / fewer[i]), 0.25f, 2.0f);
+			}
+		}
+	}
+	return widths;
+}
+
+// The levels of a shared part made of small solids (gorse's spines, a flower, a pod): at p_errors its records thin
+// (mesh_set_parts_thinning()), and a level of its own before them draws every record in its fewest faces (_reduce_solids()).
+// A far mesh, whose records start thinned, has those faces only. Returns the error its records thin from
+// (mesh_set_part_thinning_error()).
+float TreeGenerator::_solid_levels(Builder &r_part, const LocalVector<float> &p_errors, bool p_far, Dictionary &r_lods) {
+	Builder simple;
+	LocalVector<float> moved;
+	for (const Vector4i &part : r_part.parts) {
+		const LocalVector<float> widths = _solid_widths(r_part, part);
+		_reduce_solids(r_part, part, simple, &widths);
+		moved.push_back(_blade_distance(r_part, part, simple, simple.parts[simple.parts.size() - 1]));
+	}
+	if (moved.is_empty() || p_errors.is_empty()) {
+		return 0.0f;
+	}
+	moved.sort();
+	const float error = MAX(moved[moved.size() * 9 / 10], 0.002f) * 1.15f; // The records' own sizes go up to 1.15.
+	const PackedInt32Array whole = r_part.indices;
+	PackedInt32Array fewer = simple.indices;
+	if (p_far && error <= p_errors[0]) {
+		simple.part_size = r_part.part_size;
+		r_part = simple;
+	} else {
+		const int base = r_part.verts.size();
+		r_part.verts.append_array(simple.verts);
+		r_part.normals.append_array(simple.normals);
+		r_part.uvs.append_array(simple.uvs);
+		r_part.colors.append_array(simple.colors);
+		for (int32_t &index : fewer) {
+			index += base;
+		}
+		if (error < p_errors[0]) {
+			r_lods[error] = fewer;
+		}
+	}
+	for (float level : p_errors) {
+		r_lods[level] = error <= level ? fewer : whole;
+	}
+	return p_errors[0];
+}
+
 // The farthest any corner of one leaf's drawing lies from the other's surface, both ways.
 float TreeGenerator::_blade_distance(const Builder &p_a, const Vector4i &p_pa, const Builder &p_b, const Vector4i &p_pb) {
 	float far = 0.0f;
@@ -27406,19 +27820,22 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 	};
 	LocalVector<Drawing> drawings;
 	LocalVector<int> drawn_as; // Per level: its drawing, or -1 for the cheapest within its error.
-	if (p_twins && !far_leaves && !brushes) {
+	// Gorse's spines and calligonum's twiglets are solids, not blades: no leaf outline to reduce, so a drawing of their own. A far
+	// mesh's too, whose leaves start past the distance where a spine is a pixel thick.
+	const bool spines = p_twins && !brushes && (preset == PRESET_GORSE || preset == PRESET_CALLIGONUM);
+	if (p_twins && (!far_leaves || spines) && !brushes) {
 		LocalVector<uint32_t> sample;
 		for (uint32_t i = 0; i < count && sample.size() < 48; i += MAX(1u, count / 48u)) {
 			if (i >= r_leaves.part_size.size() || r_leaves.part_size[i] == 0.0f) {
 				sample.push_back(i);
 			}
 		}
-		for (int d = 0; d < 6 && !sample.is_empty(); d++) {
+		for (int d = 0; d < (spines ? 7 : 6) && !sample.is_empty(); d++) {
 			Drawing drawing;
-			drawing.twin = d >= 3;
-			drawing.shape = d % 3;
+			drawing.twin = d >= 3 && d < 6;
+			drawing.shape = d == 6 ? 3 : d % 3;
 			if (drawing.twin && leaf_twin_of.is_empty()) {
-				break;
+				continue;
 			}
 			LocalVector<float> moved;
 			for (uint32_t i : sample) {
@@ -27447,7 +27864,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		// A level of its own where it leaves out a third of the triangles or more, and one for every two vertices it adds: a
 		// rowan's leaflets as diamonds would double its vertices (57 MB) to go from 1.3 to 0.8 million triangles.
 		LocalVector<int> own_levels;
-		for (uint32_t d = 0; d < drawings.size(); d++) {
+		for (uint32_t d = 0; d < drawings.size() && !far_leaves; d++) { // A far mesh starts at its first thinned level.
 			const Drawing &drawing = drawings[d];
 			if (drawing.triangles * 3 > drawn * 2 || (drawn - drawing.triangles) * 2 < drawing.vertices) {
 				continue;
@@ -27459,7 +27876,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 			}
 			drawn = drawing.triangles;
 		}
-		const uint32_t thinned_from = levels.size() - tree_lods(is_shrub(preset), preset == PRESET_GORSE).size();
+		const uint32_t thinned_from = levels.size() - MIN(levels.size(), uint32_t(tree_lods(is_shrub(preset), preset == PRESET_GORSE).size()));
 		LocalVector<TreeLod> with;
 		for (uint32_t li = 0; li < levels.size(); li++) {
 			for (int d : own_levels) {

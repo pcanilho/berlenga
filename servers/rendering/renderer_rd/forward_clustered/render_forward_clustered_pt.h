@@ -68,6 +68,9 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	uint32_t rt_capture_preload_version = 0;
 	// Pipeline flags of the last path-traced frame; traced with while a new variant builds on a worker.
 	uint32_t last_traced_rt_flags = UINT32_MAX;
+	uint32_t last_rt_gi_flags = UINT32_MAX; // the ray traced GI tier's
+	uint32_t rt_gi_warm_up_frames = 0; // frames gathered and not shown; UINT32_MAX: shown since
+	uint64_t rt_gi_warm_up_start = 0;
 
 	bool _setup_rt();
 	void _record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_traced_view);
@@ -79,6 +82,10 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		bool shader_ready = false;
 		uint64_t input_mask = 0;
 		RID shader_rid;
+		// The vertex array of mesh, a mesh surface the captures share.
+		const void *mesh = nullptr;
+		RID mesh_array;
+		RD::VertexFormatID mesh_format = 0;
 		// The pipeline of shader for this vertex format and these MultiMesh flags.
 		RD::VertexFormatID vertex_format = 0;
 		uint32_t multimesh_flags = UINT32_MAX;
@@ -87,11 +94,47 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		RID capture_shader;
 		RID output;
 		RID capture_set;
-		// Bound in the list.
-		RID bound_transforms;
-		RID bound_material;
-		RID bound_capture;
 	};
+	// What a capture's vertices read of their draw. Mirrors RTCaptureCall in rt_capture_inc.glsl.
+	struct RTCaptureCall {
+		uint32_t instance_index = 0;
+		uint32_t multimesh_motion_vectors_current_offset = 0;
+		uint32_t multimesh_motion_vectors_previous_offset = 0;
+		uint32_t assembly = 0;
+		uint32_t assembly_band_parts = 0;
+		uint32_t pad = 0;
+		uint64_t transforms_address = 0;
+		uint64_t states_address = 0;
+		uint64_t parts_address = 0;
+	};
+	static_assert(sizeof(RTCaptureCall) == 48, "Must match RTCaptureCall in rt_capture_inc.glsl.");
+	static constexpr uint32_t RT_CAPTURE_COPY_BITS = 18; // As in rt_capture_inc.glsl.
+	// VkDrawIndirectCommand
+	struct RTCaptureCommand {
+		uint32_t vertex_count = 0;
+		uint32_t instance_count = 0;
+		uint32_t first_vertex = 0;
+		uint32_t first_instance = 0;
+	};
+	// Captures drawn by one indirect call: neighbours in rt_capture_order with everything bound in common.
+	struct RTCaptureBatch {
+		RID pipeline;
+		RID vertex_array;
+		RID material_set;
+		RID capture_set;
+		RID dice_args; // A diced capture's own command, drawn alone.
+		uint32_t dice_args_offset = 0;
+		bool whole = false; // One capture of more copies than RT_CAPTURE_COPY_BITS count.
+		uint32_t first = 0; // In rt_capture_calls and rt_capture_commands.
+		uint32_t count = 0;
+	};
+	LocalVector<RTCaptureCall> rt_capture_calls;
+	LocalVector<RTCaptureCommand> rt_capture_commands;
+	LocalVector<RTCaptureBatch> rt_capture_batches;
+	LocalVector<RID> rt_capture_reads; // The buffers the calls name.
+	RID rt_capture_call_buffer;
+	RID rt_capture_command_buffer;
+	uint32_t rt_capture_call_capacity = 0;
 	// The order captures are recorded in.
 	struct RTCaptureOrder {
 		uint64_t shader = 0;
@@ -110,7 +153,8 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		}
 	};
 	LocalVector<RTCaptureOrder> rt_capture_order;
-	bool _record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element, RTCaptureRecordState &r_state);
+	bool _add_rt_capture(uint32_t p_element, RTCaptureRecordState &r_state);
+	void _reserve_rt_capture_calls(uint32_t p_count);
 	bool _rt_capture_variant_ready(const SceneShaderForwardClustered::ShaderData *p_shader);
 	uint64_t _rt_capture_input_mask(SceneShaderForwardClustered::ShaderData *p_shader);
 	SceneShaderForwardClustered::ShaderData::PipelineKey _rt_capture_pipeline_key(const GeometryInstanceSurfaceDataCache *p_surface_cache, RD::VertexFormatID p_vertex_format) const;
@@ -152,10 +196,13 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		bool valid = false;
 	};
 	HashMap<RID, RTGIHistory> rt_gi_history;
+	static inline bool rt_gi_gathers = false; // Some target has a history: a count read back after the last one went is dropped.
 
 	uint32_t _rt_gi_flags(RID p_environment) const;
+	void _rt_gi_forget(RID p_render_target);
 	void _rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient);
-	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size);
+	static void _rt_gi_history_read(const PackedByteArray &p_data, int64_t p_stride, const Size2i &p_blocks, int32_t p_spec_rows, int32_t p_max_frames);
+	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size, int32_t p_diffuse_rows);
 	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_buffers, const Size2i &p_full, int32_t p_spec_rows, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
 
 	RID _transparency_layer_fb(RenderSceneBuffersRD *p_render_buffers, bool p_output_size = false, bool p_depth_only = false);
@@ -176,6 +223,7 @@ public:
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_uses_raster_list() const override;
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const override;
+	virtual bool raytraced_gi_fits(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;
 
 	RenderForwardClusteredPT();

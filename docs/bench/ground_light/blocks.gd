@@ -2,7 +2,8 @@
 # sky (docs/ideas/terrain-material.md, "Light from the ground"), raster against path traced.
 # xvfb-run -a godot --path docs/bench/ground_light --rendering-driver vulkan --resolution 640x360 --script blocks.gd -- --valley=1
 #     --uplift=1.5 --sun=-120:260:-300 --out=/tmp/raster [--mode=pt --spp=8] [--snow=MM --exposure=0.4] [--occ=0] [--ssao=1] [--gi=sdfgi] [--frames=N] [--buffers=1]
-# Ray-traced GI: rendering/raytraced_gi/enabled=true in project.godot, and --ready=1 (waits for its shaders).
+# Ray-traced GI: rendering/raytraced_gi/enabled=true in project.godot, and --ready=1 --frames=80 (its shaders, then
+# frames enough for its history). --bg=black leaves out the sky: the ground's bounced light alone.
 extends SceneTree
 func arg(n: String, d: String) -> String:
 	for a in OS.get_cmdline_user_args():
@@ -45,6 +46,13 @@ func _initialize() -> void:
 		env.sdfgi_use_occlusion = true
 		env.sdfgi_min_cell_size = 0.2
 	env.ssao_enabled = arg("ssao", "0") == "1"
+	if arg("bg", "") == "black":
+		env.sky = null
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = Color.BLACK
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color.BLACK
+		env.ambient_light_energy = 0.0
 	var we := WorldEnvironment.new()
 	we.environment = env
 	world.add_child(we)
@@ -136,7 +144,8 @@ func _initialize() -> void:
 	while Time.get_ticks_msec() - t < 2000000:
 		land.update_lods_from_camera()
 		await RenderingServer.frame_post_draw
-		n += 1
+		# Traced light counts its frames from its shaders' first: those before it hold no history, or a stand-in's.
+		n = n + 1 if not raster or arg("ready", "0") == "0" or RenderingServer.is_pathtracing_ready() else 0
 		if n >= int(arg("frames", "14" if raster else "20")) and ((raster and arg("ready", "0") == "0") or RenderingServer.is_pathtracing_ready()):
 			break
 	for i in (2 if raster else 4):

@@ -3569,14 +3569,20 @@ void WeatherSkyMaterial::set_sun_smoke(const Vector3 &p_transmittance) {
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_sun_smoke", p_transmittance.clamp(Vector3(), Vector3(1, 1, 1)));
 }
 
+// Binds a texture to a sampler of the material, if it is another than the last one given, and holds it: the material
+// reads it until the next one comes. A freed texture reads as the sampler's white default.
+template <typename T>
+static void _hold_texture(const RID &p_material, const StringName &p_sampler, Ref<T> &r_held, const Ref<T> &p_texture) {
+	if (r_held != p_texture) {
+		RS::get_singleton()->material_set_param(p_material, p_sampler, p_texture.is_valid() ? Variant(p_texture->get_rid()) : Variant());
+		r_held = p_texture;
+	}
+}
+
 void WeatherSkyMaterial::set_cloud_shadow_map(const Ref<Texture2D> &p_map, const Vector3 &p_axis_u, const Vector3 &p_axis_v, const Vector2 &p_corner, float p_size) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	const RID map = p_map.is_valid() ? p_map->get_rid() : RID();
-	if (map != cloud_shadow_map) {
-		rs->material_set_param(m, "atmo_cloud_shadow_map", map.is_valid() ? Variant(map) : Variant());
-		cloud_shadow_map = map;
-	}
+	_hold_texture(m, "atmo_cloud_shadow_map", cloud_shadow_map, p_map);
 	rs->material_set_param(m, "atmo_cloud_shadow_u", Vector4(p_axis_u.x, p_axis_u.y, p_axis_u.z, p_corner.x));
 	rs->material_set_param(m, "atmo_cloud_shadow_v", Vector4(p_axis_v.x, p_axis_v.y, p_axis_v.z, p_corner.y));
 	rs->material_set_param(m, "atmo_cloud_shadow_size", p_map.is_valid() ? p_size : 0.0f);
@@ -3585,23 +3591,16 @@ void WeatherSkyMaterial::set_cloud_shadow_map(const Ref<Texture2D> &p_map, const
 void WeatherSkyMaterial::set_cloud_light_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_y0, float p_y1) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	const RID grid = p_grid.is_valid() ? p_grid->get_rid() : RID();
-	if (grid != cloud_light_grid) {
-		rs->material_set_param(m, "cloud_light_grid", grid.is_valid() ? Variant(grid) : Variant());
-		cloud_light_grid = grid;
-	}
-	rs->material_set_param(m, "cloud_light_grid_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? 1.0f : 0.0f));
+	_hold_texture(m, "cloud_light_grid", cloud_light_grid, p_grid);
+	rs->material_set_param(m, "cloud_light_grid_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), p_grid.is_valid() ? 1.0f : 0.0f));
 	rs->material_set_param(m, "cloud_light_grid_y", Vector2(p_y0, MAX(p_y1, p_y0 + 1.0f)));
 }
 
 void WeatherSkyMaterial::set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_weight) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	const RID grid = p_grid.is_valid() && p_weight > 0.0f ? p_grid->get_rid() : RID();
-	if (grid != cloud_light_grid_prev) {
-		rs->material_set_param(m, "cloud_light_grid_prev", grid.is_valid() ? Variant(grid) : Variant());
-		cloud_light_grid_prev = grid;
-	}
+	const Ref<Texture3D> grid = p_weight > 0.0f ? p_grid : Ref<Texture3D>();
+	_hold_texture(m, "cloud_light_grid_prev", cloud_light_grid_prev, grid);
 	rs->material_set_param(m, "cloud_light_grid_prev_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? CLAMP(p_weight, 0.0f, 1.0f) : 0.0f));
 }
 
@@ -3610,51 +3609,32 @@ void WeatherSkyMaterial::set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid,
 void WeatherSkyMaterial::set_cloud_skip_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_span) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	const RID grid = p_grid.is_valid() ? p_grid->get_rid() : RID();
-	if (grid != cloud_skip_grid) {
-		rs->material_set_param(m, "cloud_skip_grid", grid.is_valid() ? Variant(grid) : Variant());
-		cloud_skip_grid = grid;
-	}
-	rs->material_set_param(m, "cloud_skip_info", Vector3(p_span.x, p_span.y, grid.is_valid() ? 1.0f : 0.0f));
+	_hold_texture(m, "cloud_skip_grid", cloud_skip_grid, p_grid);
+	rs->material_set_param(m, "cloud_skip_info", Vector3(p_span.x, p_span.y, p_grid.is_valid() ? 1.0f : 0.0f));
 }
 
 void WeatherSkyMaterial::set_cloud_cover_map(const Ref<Texture2D> &p_a, const Vector4 &p_a_rect, const Ref<Texture2D> &p_b, const Vector4 &p_b_rect, float p_size, float p_blend) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	const RID a = p_a.is_valid() && p_b.is_valid() ? p_a->get_rid() : RID();
-	const RID b = a.is_valid() ? p_b->get_rid() : RID();
-	if (a != cloud_cover_map_a) {
-		rs->material_set_param(m, "cloud_cover_map_a", a.is_valid() ? Variant(a) : Variant());
-		cloud_cover_map_a = a;
-	}
-	if (b != cloud_cover_map_b) {
-		rs->material_set_param(m, "cloud_cover_map_b", b.is_valid() ? Variant(b) : Variant());
-		cloud_cover_map_b = b;
-	}
+	const bool on = p_a.is_valid() && p_b.is_valid();
+	_hold_texture(m, "cloud_cover_map_a", cloud_cover_map_a, on ? p_a : Ref<Texture2D>());
+	_hold_texture(m, "cloud_cover_map_b", cloud_cover_map_b, on ? p_b : Ref<Texture2D>());
 	rs->material_set_param(m, "cloud_cover_map_a_rect", p_a_rect);
 	rs->material_set_param(m, "cloud_cover_map_b_rect", p_b_rect);
-	rs->material_set_param(m, "cloud_cover_map_info", Vector3(MAX(p_size, 1.0f), CLAMP(p_blend, 0.0f, 1.0f), a.is_valid() ? 1.0f : 0.0f));
+	rs->material_set_param(m, "cloud_cover_map_info", Vector3(MAX(p_size, 1.0f), CLAMP(p_blend, 0.0f, 1.0f), on ? 1.0f : 0.0f));
 }
 
 void WeatherSkyMaterial::set_cloud_wave_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	const RID f = p_field.is_valid() ? p_field->get_rid() : RID();
-	if (f != cloud_wave_field) {
-		rs->material_set_param(m, "cloud_wave_field", f.is_valid() ? Variant(f) : Variant());
-		cloud_wave_field = f;
-	}
+	_hold_texture(m, "cloud_wave_field", cloud_wave_field, p_field);
 	rs->material_set_param(m, "cloud_wave_rect", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), float(p_texels)));
 }
 
 void WeatherSkyMaterial::set_cloud_lake_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	const RID f = p_field.is_valid() ? p_field->get_rid() : RID();
-	if (f != cloud_lake_field) {
-		rs->material_set_param(m, "cloud_lake_field", f.is_valid() ? Variant(f) : Variant());
-		cloud_lake_field = f;
-	}
+	_hold_texture(m, "cloud_lake_field", cloud_lake_field, p_field);
 	rs->material_set_param(m, "cloud_lake_rect", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), float(p_texels)));
 }
 

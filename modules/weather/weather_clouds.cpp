@@ -213,7 +213,6 @@ struct DetailJob {
 
 Mutex noise_mutex;
 Vector<float> shape_data;
-Vector<float> detail_data;
 Ref<ImageTexture3D> shape_tex;
 Ref<ImageTexture3D> detail_tex;
 
@@ -1697,14 +1696,6 @@ const Vector<float> &shape_noise() {
 	return shape_data;
 }
 
-const Vector<float> &detail_noise() {
-	MutexLock lock(noise_mutex);
-	if (detail_data.is_empty()) {
-		detail_data = cached_noise("cloud_detail_noise", DETAIL_SIZE, 4, [] { return make_detail(DETAIL_SIZE); });
-	}
-	return detail_data;
-}
-
 Ref<Texture3D> shape_texture() {
 	const Vector<float> &data = shape_noise();
 	MutexLock lock(noise_mutex);
@@ -1715,10 +1706,10 @@ Ref<Texture3D> shape_texture() {
 }
 
 Ref<Texture3D> detail_texture() {
-	const Vector<float> &data = detail_noise();
 	MutexLock lock(noise_mutex);
 	if (detail_tex.is_null()) {
-		detail_tex = make_texture(data, DETAIL_SIZE, 4);
+		// (Only the texture is kept: nothing on the CPU reads the detail, and its floats are 34 MB.)
+		detail_tex = make_texture(cached_noise("cloud_detail_noise", DETAIL_SIZE, 4, [] { return make_detail(DETAIL_SIZE); }), DETAIL_SIZE, 4);
 	}
 	return detail_tex;
 }

@@ -763,6 +763,7 @@ private:
 		float time = 0.0f;
 		Transform3D to_local;
 		float origin_y = 0.0f;
+		Vector3 eye; // the camera
 		float winding = 1.0f;
 		bool enabled = false;
 		bool pending = false; // a compute not yet applied
@@ -783,11 +784,15 @@ private:
 		int triangles = 0;
 		float compute_ms = 0.0f;
 		int slots = 0; // breakers_gpu: ring slots this tick's pieces take
+		float nearest = INFINITY; // m from the eye to the nearest ring
+		AABB box; // round all the rings and what they throw (local)
 		Vector<float> rings; // breakers_gpu: 16 floats a slot (see the lip shader's lip_rings_tex)
 	} breaker_job;
 	// The lips shaped on the GPU (physics/physx_3d/water/breakers_gpu, read every frame; docs/ideas/water.md "The
 	// plunging lips' CPU cost", step 2): the CPU writes one record per ring, the lip shader builds the ring.
 	bool breaker_gpu_on = false;
+	float breaker_nearest = INFINITY; // BreakerJob::nearest of the lips drawn, and the eye it was measured from
+	Vector3 breaker_nearest_from;
 	bool breaker_gpu_root = false; // physics/physx_3d/water/breakers_gpu_root: ring roots on the GPU's surface height
 	int breaker_gpu_samples = 8; // physics/physx_3d/water/breakers_gpu_samples: cross-section samples (the CPU's 8)
 	int breaker_gpu_capacity = 0; // ring slots of the GPU mesh (0: the CPU's mesh)
@@ -921,6 +926,7 @@ private:
 	float measured_sigma = -1.0f; // the simulated sea's rms height (m), from the CPU grids; < 0 until read
 	int sigma_countdown = 0;
 	float shore_baked_height = -1.0f; // the swell height the shore waves were last baked for (m)
+	float shore_crest = 0.0f; // the highest a shore wave can stand over the still water (m)
 	float shore_baked_period = 8.0f; // and their period (s)
 	void _configure_cascades(const WaterSolver::Settings &p_base);
 	void _clear_cascades();
@@ -1069,6 +1075,7 @@ private:
 		SHADER_FEATURE_CONTACT_FOAM = 4,
 		SHADER_FEATURE_FLOW = 8,
 		SHADER_FEATURE_SHORE_GROUND = 16,
+		SHADER_FEATURE_VERTEX_NORMALS = 32, // the normal and foam per vertex
 	};
 	// Kept beside them in the world cache: the camera went under this water, so the next run compiles for it at load.
 	static constexpr uint32_t SEEN_UNDERWATER = 1 << 16;
@@ -1188,6 +1195,7 @@ private:
 	Vector2 mesh_offset; // see _update_mesh_offset()
 	void _update_mesh_offset();
 	void _update_cull_box();
+	float _wave_room() const;
 	Ref<Texture2DRD> ripple_height_tex;
 	Ref<Texture2DRD> ocean_height_tex;
 	Ref<Texture2DRD> ocean_fade_tex;
@@ -1311,6 +1319,7 @@ private:
 	static constexpr int REST_UNREAD_FRAMES = 60;
 	static constexpr int REST_STEADY_FRAMES = 4; // two reads this close are one reader that goes on reading
 	mutable SafeFlag read_outside; // sample_height() and its kind were called from outside
+	void _note_read() const; // sets it, unless the reader only glances (WorldWaterGlance)
 	int unseen_frames = 0;
 	int unread_frames = 0;
 	int last_read_frames = REST_UNREAD_FRAMES;

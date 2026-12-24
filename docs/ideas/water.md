@@ -1136,13 +1136,35 @@ with the reflections cut along it.
 Real waves diffract there. Coastal models that carry rays rather than waves put that back by smoothing the wave field
 over a fraction of a wavelength: Holthuijsen, Herman and Booij, [Phase-decoupled refraction-diffraction for spectral wave
 models](https://repository.tudelft.nl/record/uuid:20b470ad-388c-47fa-9d5f-fcfe34b47369) (2003), used by
-[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html), about 1/5 to 2/5 of a wavelength wide. No newer
-method for a baked field was found; newer work in graphics carries the waves themselves, which costs a grid of
-amplitudes a frame.
+[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html).
 
-`_shore_diffract()` gives the phase one implicit diffusion step along each axis (a fifth of the local wavelength) before
-its gradient is taken. The phase's second difference is zero where the wave runs straight, so an open beach is unchanged
-and only turns are rounded. Beside land the step isn't taken. It is part of the bake: nothing more is done a frame.
+The first try did that to the phase, one implicit diffusion step along each axis, skipped beside land. It made a new fault:
+the grid column touching the pier's end stayed as it was and the next one was smoothed in full, which left a crease beside
+the pier. The surface folded there and drew a white thread that stood still in deep water. Per layout, neighbouring cells
+whose direction of travel differs by more than half of k (sheet 160 x 160 over 120 x 44 m, 7.5 s waves):
+
+| Layout | Ray theory alone | Diffusion step | Rounded fronts |
+|---|---|---|---|
+| Pier along the waves | 17 | 86 | 0 |
+| Breakwater across them | 1 | 81 | 0 |
+| Open beach | 0 | 0 | 0 |
+
+`_shore_round_fronts()` instead gives the eikonal equation a little viscosity, |grad phase|^2 - v laplacian(phase) = k^2,
+which rounds fronts into each other and leaves a straight wave climbing by k. With phase = -v ln(psi) (Hopf and Cole) it
+is the linear screened Poisson equation v^2 laplacian(psi) = k^2 psi: Gurumoorthy, Peter, Guan and Rangarajan, [A fast
+eikonal equation solver using the Schrodinger wave equation](https://arxiv.org/abs/1403.1937) (2014), and for distances
+Belyaev and Fayolle, [Accuracy improvements for convolutional and differential distance function
+approximations](https://arxiv.org/abs/2412.09200) (2024). psi runs out of a float's range a few wavelengths in, so each
+cell is solved relative to its own phase, in the eikonal's own sweep order. Where a neighbour is land the wave runs on as
+it goes there. Two rounds from ray theory's answer move the phase by up to 0.07 radians (1% of a wave) on this grid. With
+cells of 8 to 12 m the last few before the waterline move by about 2 radians: k times the cell passes 2 there, too coarse
+for either answer.
+
+The sweeps before it took the mean of a cell's two sides for both. On a grid of 0.75 x 0.28 m cells that made waves along
+x 47% too long, and as much too fast. They now take each side as it is.
+
+The bake takes 14 ms before and 18 ms after on a busy cloud core (160 x 160 cells), with its two wave trains on two
+threads. A tide or a new seabed baked it twice over; it does so once now, so those got cheaper.
 
 Not modelled: the lower waves right in the lee of a wide obstacle, and the crossing pattern where two fronts of equal
 height pass through each other.
@@ -2644,10 +2666,13 @@ waves, foam and wet sand of a sea and lakes that its view hardly shows. What new
 Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame stepping):
 - A surface rests once no view has seen it for 30 frames, nobody outside has read it steadily for 60 (`sample_height()`
   and its kind, the water contracts: a floating body keeps its water awake; a question about a dry place, or one look
-  now and then, does not), and what stirred it has faded: three time constants
+  now and then, does not, and a slow map drawn from the water, such as wet ground or bent grass, says that it only
+  glances: `WorldWaterGlance`), and what stirred it has faded: three time constants
   of the ripples' damping after the last body or splash, one second after a new level, bed, grid or spectrum. Breaking
   lips, crest sheets and impact spray are placed from the heights read back, so near the camera they keep it awake too
-  (lips as near as makes the lag more than a pixel).
+  (lips as near as makes the lag more than a pixel). The distance is measured to the lips' own crests, on the thread
+  that builds them. Until 24 Dec it was measured to their box, the whole simulated square, 4 km wide in the valley, so
+  the sea never rested there: its surf breaks 3 km from the walk.
 - At rest it takes one full step in eight, without the ripples, which stand still. Foam, wet sand and the
   readbacks then cover the eight frames' time. In the other seven only the clock moves.
 - The waves are a function of the clock alone. `VisibleDraws` takes them as indirect dispatches: if a pixel of the
@@ -2658,16 +2683,49 @@ Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame ste
 - A box that was seen is reported back some frames later, only to wake the water. Probes and stereo views count
   all water in view as seen. A traced view (path tracing, or a raster view with ray-traced effects) counts all of the
   world's water as seen, since its rays leave the view, and gets the waves before its acceleration structure is built.
-- `is_resting()` and `get_awake_reason()` say what a surface does.
+- `is_resting()` and `get_awake_reason()` say what a surface does. The performance counters `water_steps` and
+  `water_steps_rested` sum it over all bodies of water: in the valley's walk (24 Dec, cloud) the sea rests in every frame
+  (2 to 20 of 60 before) and the nearest lake in about half (none before; there spray breaks on rocks near the camera).
+  A resting sea saves the graphics card's work. The processor's part, 5% of the main thread there, is mostly the rest:
+  spray on rocks, the contact map's rays, the lips.
 - Checked on lavapipe (`docs/bench/water_visible -- --hidden=130`, against `--awake`): with foam off the first frame past
   the wall is the same bit for bit, plain, in a storm with three cascades, under water, with 4x MSAA and when path
   tracing starts in that frame; with foam 1.2% of the pixels differ. A floating box behind the wall moves the same.
-  The swash of a beach at rest (`swash.gd`, 10 s) keeps its film within 1%, its reach within 1% and its wetness within 4%.
+  The swash of a beach at rest (`swash.gd`, 10 s) keeps its film within 2%, its reach within 2% and its wetness within 6%.
+  Surf (`lips.gd`): lips within reach and a steady reader keep the sea awake, far lips and a glance do not. In the
+  first picture after turning to surf 119 m away the lips match a sea that never rested, and 0.1% of the pixels differ, in
+  the foam and in the film the waves leave on the sand.
   From 25 m down in 40 m of water (`--deep --shown=5`), looking at the floor, the water steps and the picture is the same
   bit for bit.
   In the landscape valley's usual view the sea and its three lakes all rest. 4090 times pending.
 - Known limits: in the first frame back foam and wet sand can be seven frames old, and so can the water's own
   shadow map, which is drawn before the test.
+
+**Water no pixel sees is not drawn (24 Dec 2026).** The refraction's two layers and the transparent pass draw every
+surface that reads the screen up to five times a view. In depth the water's pixel shader is short (251 instructions on
+RADV) and its `vertex()` long: 25,000 instructions, 66,000 in colour. So a sea or a lake behind a hill, every pixel of it
+hidden, still paid for all its vertices five times: on a 4090 the valley's slope, where the view shows no water, spent
+about 1 ms in those passes. What others do:
+- Unreal's water mesh is a quadtree of tiles, tested one by one with occlusion queries (`r.Water.WaterMesh.OcclusionCulling`).
+  Epic's own warning is that the answers come late, so tiles can pop in when the camera turns.
+- A published 4070 measurement of a displaced ocean mesh (rtryan98.github.io, "Ocean rendering, part 2", March 2026): most of the
+  time is vertices. Levels of detail took the depth pass from 1.47 to 0.16 ms. No occlusion test there.
+
+Here (`rendering/transparency/cull_hidden_refraction`, on, Forward+): `VisibleDraws`, which already tests the water's
+textures against the frame's own depth, also takes the view's screen-reading surfaces, with their bounds, and writes the
+arguments of their indirect draws. Bounds that no pixel's segment from the near plane to the opaque depth meets get an
+empty draw in all five passes of that frame. Nothing is late, and the picture cannot change: every pixel of such a
+surface fails the depth test. The test first leaves out, for each group of 8 x 8 pixels, the boxes its frustum
+cannot meet, so more boxes cost little.
+- Always drawn: MultiMeshes, particles, materials without a depth test, that write their own depth or the stencil, or that
+  place themselves on the screen (`POSITION`, a camera-facing billboard, a matrix of their own), instances that ignore
+  culling, stereo views, probes and a multisampled depth that nothing resolved.
+- So a surface's bounds must hold what its `vertex()` draws; before, bounds too small only showed at the edge of the view.
+  The river's box now holds its standing waves and its live water (twice the highest the last readback holds, at least
+  1 m). The sea's box stood at the node, not at the water: it now follows `water_level` and the tide, and has room for the
+  wind sea's and the swell's crests (1.25 significant heights: one crest in 270,000 is higher, Longuet-Higgins 1952) and for the surf's highest wave.
+- `BERLENGA_HIDDEN_DRAWS_STATS=N` logs every N frames how many draws and triangles were left out.
+- Checks: `docs/bench/water_visible`, with the setting on against off, and its `placed.gd` for the bounds.
 
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 
@@ -4528,6 +4586,15 @@ specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_H
 - The surface is held back (undrawn) until its first step has settled its features, at most four frames, so the
   first variant compiled is the one kept.
 - Off switch: physics/physx_3d/water/shader_feature_variants (on). Off compiles every feature, as before.
+- 24 Dec: the normal and foam per vertex (NORMAL_MODE_PER_VERTEX, and the editor's still sheet) are a feature too. The
+  path tracer runs vertex() in its hit shaders, so the any-hit held the whole foam for a branch the default never
+  takes. The rock and body foam is read once instead of twice, and both phases of the current go through one call of
+  the foam's pattern, which compilers inline at every call. Measured on a small sea, SPIR-V instructions after
+  spirv-opt with the variant's flags folded: the vertex part alone takes the any-hit from 86,190 to 39,464 and the
+  closest hit from 311,037 to 248,318, and that pipeline's build on lavapipe from 119 s to 88 s.
+- 24 Dec: Forward+ compiles the shore ground into every water. A sea over generated ground had it and a lake beside it
+  did not, so one scene built the largest hit shader twice for four texel fetches. It adds 1.1% to the lake's closest
+  hit (344,884 to 348,620 instructions, measured as above) and nothing runs while its uniform is off.
 - Measured (lavapipe, Mesa shader cache off, 320x180): a default sea's two pipelines 89 s and 92 s with every feature,
   29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
   waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
@@ -4600,6 +4667,28 @@ lips match (the remaining pixel differences are spray particles, which differ ru
   rates, not shape; a lead for the spray if it ever follows the splash sheet.
 - Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
 
+
+### The lip up close (24 Dec)
+
+From a few metres the lip was a flat white sheet with a straight end: its white water was a smooth number per vertex
+mixed straight to white, its normal had no detail, and it stopped dead on the line where two fronts meet.
+
+- Foam carried with the water. Water at a point of the sheet was thrown tau seconds ago, from where the crest stood
+  then: crest - c tau along the wave's travel. That place names the parcel for as long as it flies, so the foam
+  (`wf_structure()`, the pattern of the white water beside it) is read there and streams down the sheet while the crest
+  runs on. The ring's record carries c in its flag (1 + c).
+- Drawn out along the throw, with bubble relief and ridges across the crest, as a jet runs out in streaks.
+- The edge ends in tongues a few decimetres wide, of torn foam only (raster: the sheet's alpha; the path tracer, whose
+  lip writes no alpha, keeps the even edge apart from the mesh's own tongues before it lands).
+- The foam trailing behind the bore is counted back from the crest. It was counted from the phase's zero, but a steep
+  front puts the crest up to 0.4 of a wave ahead of that: clear water behind the bore, then foam from a hard line. Its
+  fall-off is gentler behind steep fronts (3 a wave, not 5), so it reaches as far as it did.
+- The end where two fronts meet needs nothing of its own. The straight cut went once the fronts round into each other (see
+  "Fronts that cross behind a pier"). A taper by |grad phase| / k was tried and taken out: it reached 0 of 23,063 slices of
+  the lip in the harbour.
+
+The shape itself is still the measured one above (Erinin, Liu, Wang and Duncan 2023). No newer talk on drawing a
+plunging lip was found than those already listed.
 
 ## River water is not pure water (22 Dec, the far shallow river read as land)
 
@@ -4679,3 +4768,85 @@ et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over m
 - A river set by `clarity` (black disc, so beam attenuation) keeps its clarity: the wash load behind it falls by about
   half, and its backscattering per unit attenuation rises about 1.3 times. A flood's load in kg/m3 is now about twice
   as opaque, as measured (a few centimetres of visibility at a few hundred mg/L).
+
+## What a phone pays for a water pixel, and the foam's noise (24 Dec)
+
+Arm's offline compiler (cycles on a Mali-G68, the phone tests' slower GPU) over every pass the ship demo draws in a
+frame put the sea's surface shader first, well ahead of the smoke, the fluid and the waves' own compute passes. With
+the demo's settings and every loop written out, a pixel without foam costs about 230 cycles; one with foam cost up to 690. The difference is
+`wf_structure()`: one call is a few hundred values of a hash (three layers of holes, each with four octave sums and
+nine cells of three values, then rafts, scum and grain), and a pixel can call it for the sea's foam and again for the
+shore's.
+
+**What others do.** Lattice noise reads its random numbers from a table (Perlin 1985; Olano 2005 for GPUs). Hashes
+took over in shaders to save a texture and to never repeat. Measured side by side, the table is still the faster one
+(Valdenegro-Toro and Pincheira 2019, "Implementing Noise with Hash Functions for Graphics Processing Units": 4.6 ms
+against 6.2 and 7.0 for the best hashes). No newer comparison on phone GPUs turned up.
+
+**Built.** `wf_lattice`, 256 x 256 cells of the same hash (red: the cell; green and blue: the two offsets the holes
+read), made once and shared by every water shader. A noise value is one gather of its four corners, blended in the
+shader with the same weights as before: the sampler's own filter has 8 bit weights, whose steps the foam's relief
+(the foam's screen derivatives) would show up close. Compatibility reads the four corners one by one. The pattern is
+the same as before over cells 0 to 255 and repeats from there (below 0 too), per octave; the octaves differ in size and
+angle, so their sum doesn't repeat with them.
+
+The table is each shader's default texture. The path tracer ignored those and read white, so a path traced river's foam
+came out as a flat sheet; it now falls back to the shader's default as rasterization does, for every custom shader.
+
+Parts multiplied by zero are skipped, which changes nothing: the bubble grain (past about 26 m from the camera), the
+rafts (18 m), the clumps (79 m), the strands and scum of thin foam, and every layer where the foam is too thin to pass its threshold.
+
+Inside a cell 16 bits are enough (`mediump`), which a phone does twice as many of.
+
+One call: about 220 cycles before, 70 after. The worst water pixel in the demo: 690 to 370. (The compiler counts a
+loop's body once: loops have to be written out before counting, `[[unroll]]` and spirv-opt's `--loop-unroll`.) Over one lattice the new
+noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 against 98.40 of 255.
+
+**Where it runs in the demo** (default settings, Mobile; share of the screen where the whole pattern is worked out,
+before and after): boat 13.1% and 10.7%, beach from above 20.6% and 14.2%, by the pier 45.8% and 26.0%. The water
+covers 41%, 59% and 54%.
+
+**Next.** The waves' shadows on the water (`wave_shadows`) look the whole surface up at six steps a pixel: about 60
+cycles in the demo, whose sea has one wave layer, and more with every layer. After them the clear water's look through
+the surface, about 70.
+
+## Caustic photons by need (path tracer, 24 Dec)
+
+**Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one
+into cascade 0 and one from a quarter of the pixels into each outer cascade, 1.5 rays a pixel. Each starts 2 km up and
+ends in the full material shader of whatever it meets, unsorted, whether water is within 256 m or not. On the valley's
+grassy slope nearly all of them met plants. The rays an image costs were counted there without these. No time on a
+graphics card yet: `rendering/pathtracing/caustics` off gives the most this can bring.
+
+**What others do.** Yang and Ouyang (Ray Tracing Gems II, ch. 30, 2021) steer the photons by feedback: textures in
+light space hold what the last frame's photons brought, a ray density is made from them, and each texel's is blended
+with its neighbours' so that emission spreads to where caustics move next. Gruen's ray-guided water caustics (Ray
+Tracing Gems, 2019) and Kougianos and Moustakas's cascaded caustic maps (Computers and Graphics 98, 2021) draw the water
+from the sun first and start photons only on it. A search on 24 Dec found nothing newer for real-time water. The lamps'
+maps here already did it a lamp at a time: one pixel in sixteen probes while the lamp's photons meet no water.
+
+**Built** (`rendering/pathtracing/caustics_by_need`, on, followed at run time).
+- Each cascade's square has 16 x 16 tiles beside its map. A photon entering water marks the tile it was aimed at for 16
+  frames; the marks move with the square.
+- A photon aimed at a marked tile, at one of the eight round it, or where last frame's square did not reach, goes as
+  before. In the rest one 4 x 4 cell's pixel sends it, another pixel each frame. These probes mark water and draw
+  nothing, so a dry tile's texels stay empty, and the lookup gives the plain sun there, as the dry photons' ratio of 1 did.
+- Each photon has random numbers of its own, so one left out does not change the next.
+
+**Checked** (docs/bench/caustics_by_need, lavapipe, 320 x 180, the same random numbers on and off; photons counted by
+`BERLENGA_PT_LEAF_COUNT`, line `RT_SUN_PHOTON_COUNT`):
+
+| view | photons left out | pixels that differ |
+| --- | --- | --- |
+| no water within 300 m | 93.7% | 0 |
+| pool, close | 66% | 0 |
+| pool's edge | 66% | 0 |
+| pond 90 m away | 53% | 0 |
+| walking up to the pool (3 stills) | 86, 80, 62% | 0, 7 (by 1 of 255), 0 |
+| a cut to the pool, 2 and 6 frames after | 69, 66% | 208, 1 |
+| the sun turned by 40 degrees, 2 and 20 frames after | 66, 68% | 213, 1 |
+| water appears in view, 2, 18 and 40 frames after | 74, 70, 69% | 2856, 0, 0 |
+
+**Limit.** Water that appears where the ground was dry has no caustics until a probe finds it (under 16 frames).
+Water that flows in from beside a wet tile has them at once. A puddle far smaller than a tile (1, 4 and 16 m) may be
+missed for a while; its share of the photons was too small to draw a line before.
