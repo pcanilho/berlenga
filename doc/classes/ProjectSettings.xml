@@ -4514,7 +4514,8 @@
 			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
 		<member name="rendering/rendering_device/vulkan/memory_by_size" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], buffers and textures over 2 MB have video memory of their own, given back as soon as they are freed, and smaller ones share small blocks by size. If [code]false[/code], all share large blocks, which a few small resources can keep from being given back in a large streamed world. Only effective with the Vulkan rendering driver. Changing this requires a restart.
+			If [code]true[/code], buffers and textures over 2 MB have video memory of their own, given back as soon as they are freed, and smaller ones share small blocks by size. If [code]false[/code], all share large blocks, which a few small resources can keep from being given back in a large streamed world. Only effective with the Vulkan rendering driver.
+			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
 		<member name="rendering/rendering_device/vulkan/memory_priorities" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], tells the system which data to move out of video memory first when it runs short: ray tracing acceleration structures, their build memory and render targets stay the longest. Without it, one frame's acceleration structure builds can take seconds while video memory is full. Needs a driver with [code]VK_EXT_memory_priority[/code].

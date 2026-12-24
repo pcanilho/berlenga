@@ -298,10 +298,10 @@ private:
 		// (NVIDIA RTXMU: build and compacted results apart). In blocks of their own, the holes they leave never split the
 		// blocks long-lived buffers and compacted structures live in.
 		MEMORY_POOL_AS_BUILD,
-		// When video memory runs short, the system moves the memory of the lowest priority out first. Acceleration
-		// structures and their scratch memory (BUFFER_USAGE_KEEP_RESIDENT_BIT) go last: builds read and write them so often
-		// that one frame's builds in system memory took over 2 s, which Windows ends as a hang. A priority belongs to a
-		// whole block, so they get blocks of their own. Only with memory_priority_support.
+		// When video memory runs short, the system moves the blocks of the lowest priority out first. Acceleration
+		// structures, opacity micromaps and scratch memory (BUFFER_USAGE_KEEP_RESIDENT_BIT) go last: builds read and write
+		// them so often that one frame's builds with memory short took over 2 s, about what Windows takes for a hang. A
+		// priority belongs to a whole block, so they get blocks of their own. Only with memory_priority_support.
 		MEMORY_POOL_KEEP_RESIDENT,
 		MEMORY_POOL_MAX,
 	};

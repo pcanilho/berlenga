@@ -2569,9 +2569,10 @@ VmaPool RenderingDeviceDriverVulkan::_find_or_create_memory_pool(MemoryPool p_po
 
 	VmaPoolCreateInfo pci = {};
 	pci.memoryTypeIndex = p_mem_type_index;
-	pci.blockSize = p_pool == MEMORY_POOL_AS_BUILD || !memory_by_size ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small.
+	const bool keep_resident = p_pool == MEMORY_POOL_AS_BUILD || p_pool == MEMORY_POOL_KEEP_RESIDENT;
+	pci.blockSize = keep_resident || !memory_by_size ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small and takes any size.
 	pci.maxBlockCount = SIZE_MAX;
-	pci.priority = p_pool == MEMORY_POOL_AS_BUILD || p_pool == MEMORY_POOL_KEEP_RESIDENT ? 1.0f : 0.5f; // Ignored without memory_priority_support.
+	pci.priority = keep_resident ? 1.0f : 0.5f; // Ignored without memory_priority_support.
 	VmaPool pool = VK_NULL_HANDLE;
 	VkResult res = vmaCreatePool(allocator, &pci, &pool);
 	pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
@@ -2879,11 +2880,11 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 			}
 			alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 			const bool own_memory = !p_as_build_pool && p_size > OWN_MEMORY_MIN_SIZE && _can_have_own_memory();
-			const bool keep_resident = memory_priority_support && (p_usage.has_flag(BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT) || p_usage.has_flag(BUFFER_USAGE_KEEP_RESIDENT_BIT));
+			const bool keep_resident = memory_priority_support && (p_usage.has_flag(BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT) || p_usage.has_flag(BUFFER_USAGE_MICROMAP_STORAGE_BIT) || p_usage.has_flag(BUFFER_USAGE_KEEP_RESIDENT_BIT));
+			alloc_create_info.priority = keep_resident ? 1.0f : 0.5f; // In a pool, its blocks' priority counts instead.
 			if (own_memory) {
-				alloc_create_info.priority = keep_resident ? 1.0f : 0.5f; // Blocks have their pool's.
 				alloc_create_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-			} else if (p_as_build_pool || p_size <= OWN_MEMORY_MIN_SIZE || (keep_resident && !memory_by_size)) {
+			} else if (p_as_build_pool || keep_resident || p_size <= OWN_MEMORY_MIN_SIZE) {
 				uint32_t mem_type_index = 0;
 				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
 				const MemoryPool pool = p_as_build_pool ? MEMORY_POOL_AS_BUILD : keep_resident ? MEMORY_POOL_KEEP_RESIDENT : (p_size <= SMALL_ALLOCATION_MAX_SIZE ? MEMORY_POOL_SMALL : MEMORY_POOL_MEDIUM);
