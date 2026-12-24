@@ -8792,8 +8792,78 @@ void RenderingDeviceDriverVulkan::_rt_parallel_for(uint32_t p_count, F &p_fn) {
 	memdelete_arr(helper_threads);
 }
 
+#if VULKAN_RAYTRACING_ENABLED
+// BERLENGA_EMPTY_TRACE=1: every ray tracing pipeline has its own groups, but of shaders that do nothing. The processor's
+// share of a path traced frame is all there (gathering, structure builds, bindings) and the picture is not. On a software
+// renderer that is the way to time a scene whose shaders take minutes to compile and more memory than there is.
+static VkPipeline _rt_create_empty_pipeline(VkDevice p_device, PFN_vkCreateRayTracingPipelinesKHR p_create, VkPipelineLayout p_layout, uint32_t p_raygens, uint32_t p_misses, uint32_t p_hit_groups, uint32_t p_callables, uint32_t p_max_recursion) {
+	constexpr uint32_t STAGES = 3;
+	const uint32_t models[STAGES] = { 5313, 5317, 5318 }; // RayGenerationKHR, MissKHR, CallableKHR.
+	const VkShaderStageFlagBits stage_bits[STAGES] = { VK_SHADER_STAGE_RAYGEN_BIT_KHR, VK_SHADER_STAGE_MISS_BIT_KHR, VK_SHADER_STAGE_CALLABLE_BIT_KHR };
+	VkPipelineShaderStageCreateInfo stages[STAGES] = {};
+	for (uint32_t i = 0; i < STAGES; i++) {
+		// void main() {}
+		const uint32_t code[] = {
+			0x07230203, 0x00010400, 0, 5, 0,
+			(2 << 16) | 17, 4479, // OpCapability RayTracingKHR
+			(6 << 16) | 10, 0x5f565053, 0x5f52484b, 0x5f796172, 0x63617274, 0x00676e69, // OpExtension "SPV_KHR_ray_tracing"
+			(3 << 16) | 14, 0, 1, // OpMemoryModel Logical GLSL450
+			(5 << 16) | 15, models[i], 1, 0x6e69616d, 0, // OpEntryPoint %1 "main"
+			(2 << 16) | 19, 2, // %2 = OpTypeVoid
+			(3 << 16) | 33, 3, 2, // %3 = OpTypeFunction %2
+			(5 << 16) | 54, 2, 1, 0, 3, // %1 = OpFunction %2 None %3
+			(2 << 16) | 248, 4, // %4 = OpLabel
+			(1 << 16) | 253, // OpReturn
+			(1 << 16) | 56, // OpFunctionEnd
+		};
+		VkShaderModuleCreateInfo module_info = {};
+		module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+		module_info.codeSize = sizeof(code);
+		module_info.pCode = code;
+		stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		stages[i].stage = stage_bits[i];
+		stages[i].pName = "main";
+		vkCreateShaderModule(p_device, &module_info, nullptr, &stages[i].module);
+	}
+	LocalVector<VkRayTracingShaderGroupCreateInfoKHR> groups;
+	const uint32_t counts[4] = { p_raygens, p_misses, p_hit_groups, p_callables };
+	const uint32_t general[4] = { 0, 1, VK_SHADER_UNUSED_KHR, 2 };
+	for (uint32_t kind = 0; kind < 4; kind++) {
+		for (uint32_t i = 0; i < counts[kind]; i++) {
+			VkRayTracingShaderGroupCreateInfoKHR group = {};
+			group.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
+			group.type = kind == 2 ? VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR : VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
+			group.generalShader = general[kind];
+			group.closestHitShader = VK_SHADER_UNUSED_KHR;
+			group.anyHitShader = VK_SHADER_UNUSED_KHR;
+			group.intersectionShader = VK_SHADER_UNUSED_KHR;
+			groups.push_back(group);
+		}
+	}
+	VkRayTracingPipelineCreateInfoKHR info = {};
+	info.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
+	info.layout = p_layout;
+	info.stageCount = STAGES;
+	info.pStages = stages;
+	info.groupCount = groups.size();
+	info.pGroups = groups.ptr();
+	info.maxPipelineRayRecursionDepth = p_max_recursion;
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	const VkResult err = p_create(p_device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+	for (VkPipelineShaderStageCreateInfo &stage : stages) {
+		vkDestroyShaderModule(p_device, stage.module, nullptr);
+	}
+	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, VK_NULL_HANDLE, vformat("Couldn't create an empty ray tracing pipeline (VkResult error %d).", err));
+	return pipeline;
+}
+#endif
+
 RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
+	static const bool empty_trace = OS::get_singleton()->get_environment("BERLENGA_EMPTY_TRACE") == "1";
+	if (empty_trace) {
+		return RaytracingPipelineID(_rt_create_empty_pipeline(vk_device, device_functions.CreateRaytracingPipelinesKHR, ((const ShaderInfo *)p_layout_defining_shader.id)->vk_pipeline_layout, p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size(), p_max_trace_recursion_depth));
+	}
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
 	// Hit groups never end up here directly — each is content-cached as its own library below,
 	// so an unchanged hit group across calls is a cache hit, not a recompile.
