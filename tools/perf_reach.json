@@ -384,7 +384,12 @@
 		"uncounted": "surfaces marked opaque, of those traced"
 	},
 	"rendering/pathtracing/parallel_planning": {
-		"uncounted": "BERLENGA_TLAS_CPU_STATS"
+		"meadow_pt": {
+			"rt_plans_on_workers/rt_plans": 0.95
+		},
+		"valley_pt": {
+			"rt_plans_on_workers/rt_plans": 0.95
+		}
 	},
 	"rendering/pathtracing/persistent_instances": {
 		"meadow_pt": {
@@ -603,10 +608,12 @@
 	},
 	"rendering/terrain/virtual_texture/enabled": {
 		"valley_raster": {
-			"ground_served_percent": 70
+			"ground_served_percent": 70,
+			"ground_searches_update": "<=2"
 		},
 		"valley_pt": {
-			"ground_served_percent": 70
+			"ground_served_percent": 70,
+			"ground_searches_update": "<=2"
 		}
 	},
 	"rendering/terrain/virtual_texture/feedback": {
