@@ -18,8 +18,8 @@
 
 #include "render_forward_mobile.h"
 
-#include "core/object/callable_mp.h"
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -665,7 +665,7 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 		const uint32_t all_part_groups = c.part_group_capacity + c.shadow_part_group_capacity;
 		const uint32_t header[MULTIMESH_CULL_PART_HEADER_UINTS] = { 0, 1, 1, 0, 0, p_shadows ? all_part_groups : c.part_group_capacity, c.list_capacity, c.list_capacity + all_part_groups, 0, 0, 0, 0 };
 		if (p0 == 0) {
-			rd->buffer_update(c.part_range_buffer, 0, sizeof(header), header);
+			rd->buffer_update(c.part_range_buffer, 0, sizeof(header) - sizeof(uint32_t), header); // shadow_groups_most stays.
 		} else if (p_shadows) {
 			rd->buffer_update(c.part_range_buffer, 5 * sizeof(uint32_t), sizeof(uint32_t), &header[5]);
 		}

@@ -97,7 +97,7 @@ static_assert(sizeof(MultiMeshCullPartJobRD) == 96);
 
 // The parts' ranges (PartRanges): a header, then a range per command and per phase 2 copy. A workgroup tests 64 parts and
 // has its range and its slots after the records' lists.
-static constexpr uint32_t MULTIMESH_CULL_PART_HEADER_UINTS = 12;
+static constexpr uint32_t MULTIMESH_CULL_PART_HEADER_UINTS = 13;
 static constexpr uint32_t MULTIMESH_CULL_PART_RANGE_UINTS = 8;
 static constexpr uint32_t MULTIMESH_CULL_PART_GROUP_UINTS = 65;
 static constexpr uint32_t MULTIMESH_CULL_PART_GROUPS_MAX = 32768; // 2 M parts, 8.5 MB; at most what one dispatch may hold

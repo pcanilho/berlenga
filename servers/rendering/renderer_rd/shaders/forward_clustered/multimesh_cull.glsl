@@ -344,6 +344,7 @@ layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
 	uint kept;
 	uint uncut;
 	uint shadow_groups; // workgroups the shadow views asked for (params.parts_shadow_after)
+	uint shadow_groups_most; // the most they did in a frame where some parts found no room; stays from frame to frame
 	PartRange ranges[]; // per command, then per phase 2 copy
 }
 part_ranges;
@@ -594,7 +595,7 @@ layout(push_constant, std430) uniform Params {
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
 	uint group_base; // MM_CULL_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries); MM_CULL_BASIC: the counters in a part of the counters buffer
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
-	uint parts_shadow_after; // MODE_PART_SETUP, MODE_PART_ARGS of shadow views: the camera's workgroups, of which as many as its first phase took stay free for its second (1: it has none; 0: the camera's pass)
+	uint parts_shadow_after; // MODE_PART_SETUP, MODE_PART_ARGS of shadow views: the camera's workgroups, of which as many as its first phase took stay free for its second (1: it has none; 0: the camera's pass). One such pass a frame
 }
 params;
 
@@ -1109,6 +1110,9 @@ void main() {
 		part_ranges.first = first;
 		part_ranges.used = used;
 		part_ranges.args[0] = used - first;
+		if (params.parts_shadow_after != 0u && part_ranges.uncut > 0u) {
+			part_ranges.shadow_groups_most = max(part_ranges.shadow_groups_most, part_ranges.shadow_groups);
+		}
 	}
 #endif
 #elif defined(MODE_PART_CULL)

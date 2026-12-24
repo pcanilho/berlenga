@@ -119,6 +119,7 @@ void RenderForwardMobile::_mm_parts_begin(bool p_remade) {
 			}
 			c.part_range_commands = c.command_capacity;
 			c.part_range_buffer = rd->storage_buffer_create((MULTIMESH_CULL_PART_HEADER_UINTS + 2 * c.part_range_commands * MULTIMESH_CULL_PART_RANGE_UINTS) * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+			rd->buffer_clear(c.part_range_buffer, 0, MULTIMESH_CULL_PART_HEADER_UINTS * sizeof(uint32_t));
 			rd->set_resource_name(c.part_range_buffer, "MM cull part ranges");
 			p_remade = true;
 		}
@@ -161,15 +162,14 @@ uint32_t RenderForwardMobile::_mm_cull_part_job(const GeometryInstanceForwardMob
 	return c.part_jobs.size();
 }
 
-// The shadow views' room grows to what they asked for once some of it did not fit.
+// The shadow views' room grows to what they asked for once some of it did not fit. Far cascades take turns, so the frame
+// read may be a light one: the header keeps the most of the frames between.
 void RenderForwardMobile::_mm_shadow_parts_read(const Vector<uint8_t> &p_header) {
 	if (!singleton || p_header.size() < int64_t(MULTIMESH_CULL_PART_HEADER_UINTS * sizeof(uint32_t))) {
 		return;
 	}
 	const uint32_t *header = reinterpret_cast<const uint32_t *>(p_header.ptr()); // multimesh_cull.glsl's PartRanges
-	if (header[10] > 0) {
-		singleton->mm_cull.shadow_part_groups_wanted = MAX(singleton->mm_cull.shadow_part_groups_wanted, header[11]);
-	}
+	singleton->mm_cull.shadow_part_groups_wanted = MAX(singleton->mm_cull.shadow_part_groups_wanted, header[MULTIMESH_CULL_PART_HEADER_UINTS - 1]);
 }
 
 // Whether some of a box may be out of the view: parts are worth a test of their own there even if nothing hides them.
