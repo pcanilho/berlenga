@@ -130,5 +130,11 @@ func run() -> void:
 	var steps_lake: int = await settle(lake)
 	check("the lake's map comes with the camera", lake.get_contact_foam_cells() > 100 and lake.get_contact_foam_rays() > 0, [steps_lake, lake.get_contact_foam_cells()])
 	check("over several steps", steps_lake > 8, steps_lake)
+
+	# Past the lake's ripple grid (48 m) and still over its drawn plane: measured like any other place.
+	lake.ocean_domain_size = Vector2(400.0, 400.0)
+	cam.position = LAKE + Vector3(120.0, 12.0, 0.0)
+	await settle(lake)
+	check("the drawn plane past the ripple grid has its map", shown(lake)[1] == Vector2(LAKE.x + 120.0, 0.0), shown(lake)[1])
 	print("RESULT %s" % ("PASS" if fails == 0 else "FAIL %d" % fails))
 	quit(1 if fails > 0 else 0)

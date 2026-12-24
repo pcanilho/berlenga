@@ -8019,7 +8019,7 @@ bool PhysXWaterSurface3D::_drawn_within(const Vector2 &p_center, float p_half) c
 	if (surface_mesh.is_null() && render_extent > MAX(ocean_domain_size.x, ocean_domain_size.y)) {
 		return true; // the open sea's mesh goes with the camera
 	}
-	const Vector2 drawn = _open_beyond() ? Vector2(render_extent, render_extent) : active_domain_size;
+	const Vector2 drawn = surface_mesh.is_null() ? ocean_domain_size : active_domain_size; // (as _build() sizes the mesh)
 	const Vector2 gap = (p_center - grid_center).abs() - drawn * 0.5f;
 	return MAX(gap.x, gap.y) < p_half;
 }
