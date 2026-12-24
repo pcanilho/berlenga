@@ -306,7 +306,7 @@ Design (`rendering/pathtracing/thin_shadow_light_by_material`, on, read every fr
 The mean is the product of the T, whichever leaf step 1 found, because step 3 starts over and divides by step 2's chance.
 Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace again with the shaders.
 
-- T lives in `RT_MaterialData::thin_light` (10 bits a colour, a spare word), so no blend class is needed for brighter
+- T lives in `RT_MaterialData::thin_light` (10 bits a colour, square roots so that a dark blade keeps its half a percent; a spare word), so no blend class is needed for brighter
   leaves; class 7, the last one, stays free.
 - A BaseMaterial3D without an albedo texture tells T by its colours. A shader does by the material parameter
   `rt_thin_caster_light`: GrassField3D averages the squared colour over a blade and over its fresh, dry and dead blades, TreeGenerator the leaf's colour with

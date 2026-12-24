@@ -713,7 +713,7 @@ constexpr float RT_THIN_CASTER_MAX = 0.25f;
 
 // RT_MaterialData::thin_light.
 static uint32_t rt_thin_light_code(float p_r, float p_g, float p_b) {
-	const auto unorm10 = [](float p_value) { return uint32_t(CLAMP(p_value, 0.0f, 1.0f) * 1023.0f + 0.5f); };
+	const auto unorm10 = [](float p_value) { return uint32_t(Math::sqrt(CLAMP(p_value, 0.0f, 1.0f)) * 1023.0f + 0.5f); };
 	return 0x80000000u | unorm10(p_r) | (unorm10(p_g) << 10) | (unorm10(p_b) << 20);
 }
 

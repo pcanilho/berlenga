@@ -10081,7 +10081,7 @@ void GrassField3D::_update_thin_light() {
 		}
 		area += width;
 	}
-	material->set_shader_parameter("rt_thin_caster_light", light * (0.7f * VEINS / area));
+	material->set_shader_parameter("rt_thin_caster_light", light * (0.7f * VEINS / area);
 }
 
 void GrassField3D::set_base_color(const Color &p_color) {
