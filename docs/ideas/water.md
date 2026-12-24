@@ -1156,7 +1156,9 @@ eikonal equation solver using the Schrodinger wave equation](https://arxiv.org/a
 Belyaev and Fayolle, [Accuracy improvements for convolutional and differential distance function
 approximations](https://arxiv.org/abs/2412.09200) (2024). psi runs out of a float's range a few wavelengths in, so each
 cell is solved relative to its own phase, in the eikonal's own sweep order. Where a neighbour is land the wave runs on as
-it goes there. Two rounds from ray theory's answer move the phase by up to 0.07 radians (1% of a wave).
+it goes there. Two rounds from ray theory's answer move the phase by up to 0.07 radians (1% of a wave) on this grid. With
+cells of 8 to 12 m the last few before the waterline move by about 2 radians: k times the cell passes 2 there, too coarse
+for either answer.
 
 The sweeps before it took the mean of a cell's two sides for both. On a grid of 0.75 x 0.28 m cells that made waves along
 x 47% too long, and as much too fast. They now take each side as it is.
