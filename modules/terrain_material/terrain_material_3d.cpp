@@ -567,6 +567,28 @@ bool tm_snow_here(vec3 p) {
 	}
 	if (ground_deform_enabled) {
 		c += BaseMaterial3D::get_ground_deform_shader_code();
+		// Whether anything pressed, dug, laid, wetted or cracked the ground here, or its sand carries real ripples: what no
+		// page holds. The field is read at the point and one texel to each side, as the patch's normal is. Untouched, the
+		// patch draws the ground the pages were baked from.
+		c += R"(
+bool tm_patch_touched(vec2 p_xz) {
+	if (ground_deform_rect.z <= 0.0) {
+		return false;
+	}
+	float e = max(mix(ground_deform_rect.w, ground_deform_near_rect.w, ground_deform_near_weight(p_xz)), 1e-3);
+	vec4 lo = vec4(1e3), hi = vec4(-1e3);
+	[[dont_unroll]] for (int i = 0; i < 5; i++) {
+		vec4 d = ground_deform_sample(p_xz + (i == 0 ? vec2(0.0) : (i < 3 ? vec2(float(i * 2 - 3) * e, 0.0) : vec2(0.0, float(i * 2 - 7) * e))));
+		lo = min(lo, d);
+		hi = max(hi, d);
+	}
+	if (any(greaterThan(max(hi - vec4(0.0, 0.0, 1.0, 1.0), vec4(0.0, 0.0, 1.0, 1.0) - lo), vec4(5e-4, 5e-4, 0.01, 0.01)))) {
+		return true;
+	}
+	vec4 cs = ground_crack_state(p_xz);
+	return (cs.x > 0.0 && cs.y > 0.0) || ground_deposit_state(p_xz).x > 0.0 || ground_sand_share(p_xz) > 0.0;
+}
+)";
 	}
 	// What Landscape3D publishes (relief for the far relief filter and the terracettes, the stand map for trails and
 	// burns), read with or without far_blend.
@@ -2959,7 +2981,9 @@ void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) 
 
 // The page shader's report on the ground under a pixel, in the same feedback (level field 15, no page's): its 16 m cell,
 // and p_need: 0 its page served it, 1 its page is missing for now, 2 it needs the blend for good (scree in parallax,
-// moraine stones, prints), 3 its page holds another face, 4 no ground baked there; + 8 from the path tracer.
+// moraine stones, prints), 3 its page holds another face, 4 no ground baked there; + 8 from the path tracer. With
+// TERRAIN_VT_STATS 2 is told apart: 2 scree or stones, 5 the patch round a character (patch_pages off), 6 pressed, dug or
+// wet ground on it, 7 too steep for a page from above.
 uvec2 tm_vt_report(int p_need, vec3 p_wp) {
 	ivec2 pg = ivec2(floor(p_wp.xz / 16.0));
 	uint x = uint(pg.x) & 0xFFFFFFFu;
@@ -3460,7 +3484,7 @@ TM_SC_VT			}
 	uint tm_vt_column = uint(FRAGCOORD.x / max(round(abs(dFdx(FRAGCOORD.x))), 1.0));
 	// The path tracer's camera hits say so too (+ 8), only for the statistics (params2.w + 4: TERRAIN_VT_STATS).
 	if (!IN_BAKE_PASS && RAY_IS_PRIMARY && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > (IN_RAY_TRACING ? 3.5 : 1.5) && (tm_vt_column & 1u) == 1u) {
-		PAGE_FEEDBACK = tm_vt_report((!tm_vt_may ? 2 : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0))) + (IN_RAY_TRACING ? 8 : 0), wp);
+		PAGE_FEEDBACK = tm_vt_report((!tm_vt_may ? (terrain_vt_params2.w > 3.5 ? TM_VT_NEED : 2) : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0))) + (IN_RAY_TRACING ? 8 : 0), wp);
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
 	// it folds away at compile time, and with it its registers. The pages-only diagnostic
@@ -4977,7 +5001,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c = c.replace(ask, "").replace(guard, "\tif (true) {\n");
 	}
 	_region_gate_code(c);
-	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
+	const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
+	c = c.replace("TM_VT_GATE", !ground_deform_enabled ? "" : (patch_pages ? "&& !(ground_deform_patch && tm_patch_touched(wp.xz))" : "&& !ground_deform_patch"));
+	// Why the pages do not hold it, for the statistics alone (tm_vt_report).
+	c = c.replace("TM_VT_NEED", ground_deform_enabled ? (patch_pages ? "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch && tm_patch_touched(wp.xz) ? 6 : 2))" : "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch ? (tm_patch_touched(wp.xz) ? 6 : 5) : 2))") : "(tm_pn.y <= terrain_vt_params2.y ? 7 : 2)");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && (TM_VT_PAGE || !TM_VT_ANY)) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\tvt_whole = vt_whole && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
 	c = c.replace("TM_VT_PAGE", p_page_shader ? "!IN_RAY_TRACING" : "false");
