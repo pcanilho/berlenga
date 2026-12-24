@@ -51,6 +51,8 @@
 #   --times=N        with --measure, once the stills are drawn: every shot again between two plain ones, N frames each and
 #                    without a still, whose times are steady enough to compare on a phone (rows marked timed)
 #   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
+#   --hints=SECONDS  then a plain shot and the costly one (rows hints_lit and hints_heat), each on, off, off, on for that
+#                    long with Android's performance hints (rows' hints), the first quarter of each not counted
 # tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
 
@@ -81,6 +83,7 @@ var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
 var _heat_from := 0
+var _hints := true
 var _timed_from := -1 # The first of --times' shots, which only measure.
 var _attributes: CameraAttributesPractical
 var _compositor: Compositor
@@ -109,6 +112,8 @@ func _ready() -> void:
 		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	if _args.has("heat"):
 		_shots.append("heat")
+	if _args.has("hints"):
+		_shots.append_array(["hints_lit", "hints_lit", "hints_lit", "hints_lit", "hints_heat", "hints_heat", "hints_heat", "hints_heat"])
 
 	var scaled := _arg("part", _arg("native", ""))
 	if not scaled.is_empty():
@@ -491,6 +496,12 @@ func _next_shot() -> void:
 		get_tree().quit()
 		return
 	var s := _shots[_shot]
+	if s.begins_with("hints"):
+		_heat_from = Time.get_ticks_msec()
+		_hints = (_shots.size() - _shot) % 4 in [0, 1]
+		ProjectSettings.set_setting("display/window/frame_pacing/android/performance_hints", _hints)
+		Engine.max_fps = 1000 if Engine.max_fps == 0 else 0 # The setting is read when this changes; both mean the screen's rate.
+		s = s.trim_prefix("hints_")
 	_cam.look_at_from_position(Vector3(0, 2.0, 5.5), Vector3(0, 0.6, -1.0))
 	_env.volumetric_fog_enabled = s in ["fog", "mist", "skyfog", "heat"]
 	_env.volumetric_fog_ambient_inject = 1.0 if s == "skyfog" else 0.0
@@ -571,7 +582,9 @@ func _end_measure(shot: String) -> void:
 	row.video_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0, 0.1)
 	row.texture_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED) / 1048576.0, 0.1)
 	row.buffer_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0, 0.1)
-	row.timed = _timed_from >= 0 and _shot >= _timed_from
+	row.timed = _timed_from >= 0 and _shot >= _timed_from and not shot.begins_with("hints")
+	if shot.begins_with("hints"):
+		row.hints = _hints
 	row.heat = OS.get_thermal_state() # OS.ThermalState: 0 nominal to 3 critical, -1 unknown
 	row.seconds = snappedf(Time.get_ticks_msec() / 1000.0, 0.1)
 	_measured.append(row)
@@ -609,6 +622,15 @@ func _process(_delta: float) -> void:
 			_next_shot()
 		elif int(_sample.frame_ms) >= 10000:
 			_end_measure(shot)
+		return
+	if shot.begins_with("hints"):
+		var length := int(_arg("hints", "20").to_float() * 1000.0)
+		var passed := Time.get_ticks_msec() - _heat_from
+		if passed >= length / 4:
+			_measure()
+		if passed >= length:
+			_end_measure(shot)
+			_next_shot()
 		return
 	var timed := _timed_from >= 0 and _shot >= _timed_from
 	var frames := int(_arg("times", "240") if timed else _arg("frames", "24"))

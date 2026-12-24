@@ -5,7 +5,7 @@
 phone_test_report.py OUT_DIR
 
 mobile_smoke: each feature's cost is its GPU time less the mean of the two plain shots around it, so heat building up over the run
-doesn't count as a cost. Reads mobile_smoke_report.json (--measure, --times, --heat).
+doesn't count as a cost. Reads mobile_smoke_report.json (--measure, --times, --heat, --hints).
 The phone_* scenes: each one's verdict, the lines it printed and the numbers of its <name>_report.json.
 Both: heat.csv from the test app.
 """
@@ -26,7 +26,8 @@ def table(p_head, p_rows):
 
 
 def features(p_shots):
-    timed = [s for s in p_shots if s.get("timed") and s["shot"] != "heat"] or [s for s in p_shots if s["shot"] != "heat"]
+    still = [s for s in p_shots if s["shot"] != "heat" and "hints" not in s]
+    timed = [s for s in still if s.get("timed")] or still
     rows = []
     for i, shot in enumerate(timed):
         cost = ""
@@ -97,6 +98,16 @@ def heat(p_shots, p_dir):
     return "\n\n".join(text)
 
 
+# --hints: the same shot with Android's performance hints on, off, off and on, and what the engine says it reported (--verbose).
+def hints(p_shots, p_dir):
+    rows = [[s["shot"].removeprefix("hints_"), "on" if s["hints"] else "off", "%.2f" % s["gpu_ms"], "%.2f" % s["cpu_ms"],
+             "%.1f" % s["frame_ms"], "%.1f" % s["slowest_ms"]] for s in p_shots if "hints" in s]
+    if not rows:
+        return ""
+    said = [line.split("Android performance hints: ", 1)[1].strip() for line in open(os.path.join(p_dir, "log.txt"), errors="replace") if "Android performance hints: " in line]
+    return table(["Shot", "Performance hints", "GPU ms", "CPU ms", "frame ms", "slowest ms"], rows) + "\n\nThe engine on its hints: " + (" ".join(said[:2] + said[-2:]) or "nothing")
+
+
 # What the driver allows, of vulkan.json, and decides which path a feature takes.
 LIMITS = ["maxPerStageDescriptorStorageBuffers", "maxPerStageDescriptorStorageImages", "maxComputeWorkGroupInvocations", "shaderFloat16",
           "storageBuffer16BitAccess", "shaderStorageImageReadWithoutFormat", "shaderStorageImageWriteWithoutFormat", "shaderInt64", "multiDrawIndirect",
@@ -165,7 +176,7 @@ def main():
     else:
         report = {"shots": []}
         print("### %s\n" % os.path.basename(os.path.abspath(folder)))
-    for text in (passes(folder), phone_scenes(folder), heat(report["shots"], folder), driver(folder), said_wrong(folder)):
+    for text in (passes(folder), phone_scenes(folder), heat(report["shots"], folder), hints(report["shots"], folder), driver(folder), said_wrong(folder)):
         if text:
             print(text + "\n")
 
