@@ -1855,6 +1855,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/vulkan/max_descriptors_per_pool", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 	// Read by the Vulkan driver as it creates the device: whether to ask for VK_EXT_memory_priority.
 	GLOBAL_DEF_RST("rendering/rendering_device/vulkan/memory_priorities", true);
+	GLOBAL_DEF_RST("rendering/rendering_device/vulkan/memory_by_size", true);
 
 	// Read by the Vulkan driver before the rendering server starts: whether to ask for VK_EXT_opacity_micromap.
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromaps", true);
