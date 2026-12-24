@@ -239,12 +239,18 @@
 				Triangles in the moss shells drawn now.
 			</description>
 		</method>
+		<method name="get_obstacle_memory" qualifiers="const">
+			<return type="int" />
+			<description>
+				The memory of the placement cells kept for [method get_obstacles] and [method get_wind_obstacles], in bytes: 16 MB at most between queries, unless the world cache is off.
+			</description>
+		</method>
 		<method name="get_obstacles">
 			<return type="PackedVector4Array" />
 			<param index="0" name="rect" type="Rect2" />
 			<param index="1" name="min_size" type="float" default="0.25" />
 			<description>
-				Stones in [param rect] of b-axis diameter at least [param min_size], as [code](x, ground y, z, footprint radius)[/code], for vegetation obstacles and water flow. Placement is deterministic, so this works for cells not built yet. Each placement cell is placed once and kept (16 bytes a stone) until [method rebuild], so repeated and overlapping queries are fast. Cliff blocks are left out.
+				Stones in [param rect] of b-axis diameter at least [param min_size], as [code](x, ground y, z, footprint radius)[/code], for vegetation obstacles and water flow. Placement is deterministic, so this works for cells not built yet. The placement cells asked for lately are kept until [method rebuild], so repeated and overlapping queries are fast: 16 MB of them where the world cache can give back the others, all of them where it is off. Cliff blocks are left out.
 			</description>
 		</method>
 		<method name="get_loose_count" qualifiers="const">

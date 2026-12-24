@@ -3389,6 +3389,7 @@ func _test() -> void:
 	var t2 := Time.get_ticks_msec()
 	var obs2: PackedVector4Array = rocks.get_obstacles(Rect2(scree_at.x - 128, scree_at.z - 128, 256, 256), 0.25)
 	check(obs2 == obs and Time.get_ticks_msec() - t2 < 100, "obstacles again from the cache: same %d stones in %d ms" % [obs2.size(), Time.get_ticks_msec() - t2])
+	check(rocks.get_obstacle_memory() > 0 and rocks.get_obstacle_memory() <= 16 * 1024 * 1024, "obstacles kept: %.1f MB of 16" % (rocks.get_obstacle_memory() / 1048576.0))
 	var t3 := Time.get_ticks_msec()
 	var wind: Array = rocks.get_wind_obstacles(Rect2(scree_at.x - 128, scree_at.z - 128, 256, 256))
 	var tall := 0
