@@ -962,6 +962,11 @@ bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
 	if (f.is_null()) {
 		const String &sha1 = _version_get_sha1(p_version);
 		print_verbose(vformat("Shader cache miss for %s", name.path_join(group_sha256[p_group]).path_join(sha1)));
+		// Not when a project runs from its sources, where the folder can be left from an export.
+		if (shader_cache_res_dir_valid && FileAccess::exists("res://project.binary")) {
+			// The first says that the export is incomplete. SHADER_COMPILE_LOG=1 lists every one.
+			WARN_PRINT_ONCE(vformat("This export has baked shaders, but not all that it uses (first one: %s). The device compiles them, which makes the first launch slower. Run the project with --record-shaders again, then export: shaders that the engine writes change with it, and a list from before misses them.", name));
+		}
 		return false;
 	}
 

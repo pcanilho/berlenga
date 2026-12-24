@@ -31,13 +31,16 @@ what the device compiles.
 ## Design
 
 - `--record-shaders` adds every shader source a launch uses to `rendering/shader_compiler/shader_cache/project_list`
-  (`res://shaders.bin`), merged with what is there and sorted. Source, not binaries: the list serves every platform and
-  survives an engine update. A shader that no longer compiles is left out of the bake. The file isn't exported.
+  (`res://shaders.bin`), merged with what is there and sorted. Source, not binaries: the list serves every platform. An
+  engine update can change the shaders that the engine writes, and the list then misses those: record it again. A shader that no longer compiles is left out of the bake. The file isn't exported.
 - The baker makes the listed shaders first, so what comes with them (an `instance_state()` pass, a sky's compute pass)
   is baked as well.
 - `ShaderRD::setting_define()` writes a define that follows a project setting, on a line that also names the setting. The
   baker asks for the preset's values (`EditorExportPreset::get_project_setting()`, feature overrides included) and swaps
   those lines in the source and in both cache keys. A new setting that becomes a define must go through it.
+- An export that has baked shaders but not all it uses says so once, with a warning. Found with this bench: its list was a
+  few hours older than the engine, 10 shaders had changed or were new, and each launch with an empty cache compiled 72 variants
+  without a word. Recorded again: none, and no warning.
 - Nothing changes for a launch: the lines hold the same defines as before, and a comment.
 
 ## Pipelines only for the formats a world draws with (24 Dec)
@@ -62,13 +65,20 @@ Those two rows were about half of all the time spent building pipelines.
   names the ones nobody uses as its cost: 30,000 compiled for 10,000 used in a Fortnite match (link in
   pipeline-precompilation.md). No engine was found that documents this split per world.
 
-`docs/bench/mobile_loading`, exported, driver cache empty, two launches each:
+`docs/bench/mobile_loading`, exported, software rendering on four cores, two launches each:
 
 | | before | after |
 | --- | --- | --- |
 | Pipelines built for surfaces before the world's first frame | 67 | 38 |
-| World's first frame, from launch | 37.0 and 37.2 s | 30.9 and 32.3 s |
-| Processor time of the launch | 243 and 238 s | 131 and 133 s |
+| First launch, every cache empty: processor time | 375 and 406 s | 268 and 237 s |
+| First launch: world's first frame, from launch | 135 and 143 s | 145 and 131 s |
+| Second launch, caches full: processor time | 285 and 262 s | 133 and 148 s |
+| Second launch: world's first frame, from launch | 47 and 44 s | 35 and 43 s |
+
+So it is a third to a half less work, but on a first launch here the wait is no shorter: the frame waits for something
+that runs alone, not for the number of pipelines. The longest single step is the world's first frame (121 to 134 s of a
+first launch, 29 to 39 s of a second). Empty means the driver's own cache too (`MESA_SHADER_CACHE_DIR` set to a new
+folder), which outlives the project's user folder.
 
 `docs/bench/pipeline_formats` checks it, and that a view, probe or material that comes in later makes no draw wait.
 
