@@ -330,6 +330,12 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			if (l1 == 15) {
 				// Which shader the ground there needs (tm_vt_report).
 				ground_needs[report_path_traced(v)][report_need(v)] += r.cells;
+				if (report_path_traced(v)) {
+					const bool patch = report_patch(v);
+					ground_hits[patch][report_need(v) == 0] += r.cells;
+					ground_reports.push_back({ patch ? v ^ (uint64_t(1) << 26) : v, r.cells });
+					continue;
+				}
 				ground_reports.push_back(r);
 				continue;
 			}
@@ -940,6 +946,16 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			for (int i = 0; i < 8; i++) {
 				n[i] = 0;
 			}
+		}
+		const int hits[2] = { ground_hits[0][0] + ground_hits[0][1], ground_hits[1][0] + ground_hits[1][1] };
+		if (hits[0] + hits[1] > 0) {
+			// What the camera's hits on the ground run: round a character vertex() works out the place alone, on the
+			// landscape all its varyings but the relief's fade; a hit no page serves runs the whole material after the
+			// small one. Bounces never do.
+			print_line(vformat("GROUND_HITS sampled=%d patch=%d landscape=%d patch_whole=%d landscape_whole=%d (path traced camera hits: round a character with the short vertex code, on the landscape without its fade; whole: of each, those no page served)", hits[0] + hits[1], hits[1], hits[0], ground_hits[1][0], ground_hits[0][0]));
+		}
+		for (int i = 0; i < 4; i++) {
+			ground_hits[i / 2][i % 2] = 0;
 		}
 		if (feedback_active) {
 			// The share of the asking pixels whose page is held, and how many pages, most asked for first, cover a share.
