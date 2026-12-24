@@ -68,8 +68,15 @@ time (nothing binary in the repository) and writes `heights.r32`, `classes.png`,
 - Roads: swissTLM3D carriageways only ("6m Road" class and wider), widths measured across each axis on the photo.
 - Paint: white and yellow parts of the 10 cm photo on the carriageway, thinned to centre lines; 0.08-0.6 m wide and at
   least 1 m long (VSS SN 640 850 line widths), which drops pale riprap stones and pedestrians.
-- Breaklines: ground steps over 0.8 m per sample, away from buildings and off the lake bed, traced along each
-  skeleton's longest path; at least 0.6 m between top and foot.
+- Breaklines: chains of samples steeper than 39 degrees, away from buildings and off the lake bed, traced along each
+  skeleton's longest path, kept only where they have a wall's shape. Walls are mapped from lidar as edges on a terrain
+  model with the ground's own slope taken out, then sorted by shape (Iglseder et al. 2026, Landscape Ecology 41, dry
+  stone walls of the Wachau). Here: a step of at least 0.6 m beyond the slope either side, most of it (0.62) within
+  1 m, and a top edge smooth to 0.28 m over 20 m stretches. The first version kept every steep chain, so at Lac de Joux slopes and cliffs
+  stood as concrete walls: 422 lines, 15.0 km. The rule keeps 53, 1.4 km, along the railway, roads, tracks and houses;
+  in the two parts compared with the 1:10,000 national map it keeps none of the cliffs drawn there. It can miss a wall
+  whose face the 0.5 m grid has smeared into a bank, and it still takes an even, upright rock face for one. Data
+  imported with the first version keeps its 422 lines until it is imported again.
 - Lawn: GrassField3D on the grass class only (sealed classes carry no plants), mown 4-10 cm.
 
 Open at Ouchy: species beyond lime (cedar, sequoia: the trees thread), swissBUILDINGS3D, the far ring (Copernicus DEM),

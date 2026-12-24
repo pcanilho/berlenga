@@ -1,10 +1,16 @@
 extends Node3D
 # PhysXFlow3D's cost on slow frames and out of view, and that the gas in view looks the same.
-#   --kind=fire|dust|pollen  a camp fire (default); a dust burst; thin pollen over 24 x 24 m of small ground boxes, as
+#   --kind=fire|dust|pollen|mist  a camp fire (default); a dust burst; thin pollen over 24 x 24 m of small ground boxes, as
 #                            terrain_floor lays them (the emitter box pass's worst case)
 #   --max-step=S   PhysXFlow3D.max_step (default 1/30; 0.0166667 is one step per sixtieth of a second, as before)
 #   --unseen=S     PhysXFlow3D.unseen_interval (default 0.1; 0 always steps and draws)
-#   --turn         from 2 s to 4 s the camera faces away (dust and pollen: a fire this near still lights the ground
+#                            mist: ground mist as VegetationMist3D sets it up, a post in it and a walker through it
+#   --slow=S       PhysXFlow3D.slow_interval (mist: default 0.1; 0 steps every frame)
+#   --wind=M       the mist's wind in m/s (default 1)
+#   --motion       prints how much each frame of the last second changes the picture (mean and largest frame-to-frame
+#                  difference, 0..255): the same with and without --slow=0, or the gas moves in jerks
+#   --pt           path traced
+#   --turn         from 2 s to 4 s the camera faces away (dust and pollen: a fire this near still lights the ground, and the mist's low sun throws its shadow there,
 #                  in view, so it keeps stepping). PASS when the gas took under half its steps then, drew
 #                  nothing, and is drawn again in the first frame back
 #   --secs=S       seconds simulated (default 6)
@@ -48,6 +54,9 @@ func _ready() -> void:
 		flow.max_step = float(args["max-step"])
 	if args.has("unseen"):
 		flow.unseen_interval = float(args["unseen"])
+	if args.has("slow"):
+		flow.set("slow_interval", float(args["slow"]))
+	var walker: PhysXFlowEmitter3D
 	var e := PhysXFlowEmitter3D.new()
 	flow.add_child(e)
 	e.flow = e.get_path_to(flow)
@@ -107,6 +116,56 @@ func _ready() -> void:
 					b.position = Vector3(x - 11.5, -0.4 + 0.3 * sin(x * 0.7) * cos(z * 0.5), z - 11.5)
 			cam.position = Vector3(0, 5, 26)
 			cam.look_at(Vector3(0, 3, 0))
+		"mist":
+			flow.cell_size = 0.25
+			flow.max_blocks = 512
+			flow.combustion = false
+			flow.buoyancy = 0.0
+			flow.smoke_buoyancy = -0.05
+			flow.smoke_fade = 0.03
+			flow.vorticity = 0.3
+			flow.emission_strength = 0.0
+			flow.smoke_density = 0.35
+			flow.scattering_anisotropy = 0.75
+			flow.floor_enabled = true
+			if not args.has("slow"):
+				flow.set("slow_interval", 0.1) # set by name: older builds run it too
+			for z in 4:
+				for x in 4:
+					var m := e if x + z == 0 else PhysXFlowEmitter3D.new()
+					if m != e:
+						flow.add_child(m)
+						m.flow = m.get_path_to(flow)
+					m.shape = PhysXFlowEmitter3D.SHAPE_BOX
+					m.size = Vector3(4, 0.8, 4)
+					m.smoke = float((x * 3 + z * 5) % 4) / 3.0 # patches with clear ground between them
+					m.temperature = 0.0
+					m.couple_rate = 0.5
+					m.velocity = Vector3(float(args.get("wind", "1")), 0, 0)
+					m.position = Vector3(x * 4.0 - 6.0, 0.4, z * 4.0 - 6.0)
+			for k in 2:
+				var b := PhysXFlowEmitter3D.new()
+				b.radius = 0.35
+				b.collision = true
+				b.smoke = 0.0
+				b.temperature = 0.0
+				b.couple_rate = 100.0
+				b.reserve_blocks = false
+				flow.add_child(b)
+				b.flow = b.get_path_to(flow)
+				b.position = Vector3(-1.5 + 3.0 * k, 0.4, 2)
+				var body := MeshInstance3D.new()
+				body.mesh = CapsuleMesh.new()
+				body.scale = Vector3(0.7, 0.9, 0.7)
+				b.add_child(body)
+				walker = b
+			sun.rotation_degrees = Vector3(-12, 160, 0)
+			var dark := StandardMaterial3D.new()
+			dark.albedo_color = Color(0.05, 0.06, 0.03)
+			ground.material_override = dark
+			cam.position = Vector3(0, 1.7, 10)
+			cam.look_at(Vector3(0, 0.6, 0))
+	env.pathtracing_enabled = args.has("pt")
 
 	for i in 3:
 		await get_tree().process_frame # the first frames' delta isn't the fixed one yet
@@ -118,12 +177,16 @@ func _ready() -> void:
 	var ok := true
 	var ms := 0.0
 	var images: Array[Image] = []
+	var previous := PackedByteArray()
+	var changes: Array[float] = []
 	var frames := int(secs * fps)
 	for f in frames:
 		var t := f / fps
 		if args.has("turn"):
 			var facing_away := t >= 2.0 and t < 4.0
 			cam.global_transform = home.rotated_local(Vector3.UP, PI) if facing_away else home
+		if walker != null:
+			walker.position = Vector3(1.5 + 1.2 * sin(t), 0.4, 2)
 		await RenderingServer.frame_post_draw
 		var s: Dictionary = flow.get_stats()
 		ms += float(s.get("step_ms", 0.0))
@@ -140,8 +203,23 @@ func _ready() -> void:
 			elif f == int(4.0 * fps):
 				ok = ok and int(s["scatter_passes"]) > int(last["scatter_passes"])
 				print("back: drawn in the first frame: ", int(s["scatter_passes"]) > int(last["scatter_passes"]))
+		if args.has("motion") and f >= frames - int(fps):
+			var im := get_viewport().get_texture().get_image()
+			im.convert(Image.FORMAT_L8)
+			var d := im.get_data()
+			if not previous.is_empty():
+				var total := 0
+				for k in d.size():
+					total += absi(d[k] - previous[k])
+				changes.append(float(total) / d.size())
+			previous = d
 		if args.has("shots") and f >= frames - int(fps) and (f - (frames - int(fps))) % maxi(int(fps) / 6, 1) == 0:
 			images.append(get_viewport().get_texture().get_image())
+	if args.has("motion"):
+		var sum := 0.0
+		for c in changes:
+			sum += c
+		print("motion: %.3f mean, %.3f largest change a frame over %d frames" % [sum / maxi(changes.size(), 1), changes.max(), changes.size()])
 	var st: Dictionary = flow.get_stats()
 	print("%s at %.0f fps: grid steps %d, Flow passes a step %.1f, blocks %d, CPU %.2f ms a step" % [kind, fps, int(st["steps"]), float(st.get("passes", 0)) / maxi(int(st["steps"]), 1), int(st.get("active_blocks", -1)), ms / frames])
 	if args.has("shots"):

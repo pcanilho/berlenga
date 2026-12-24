@@ -362,7 +362,7 @@
 "water#ocean-detail": "YYYN",
 "water#lake-ripples": "YYYN",
 "water#impulse-waves": "YYYN",
-"water#oasis-springs": "YYYY",
+"water#oasis-springs": "YYYN",
 "water#sea-caves": "YYYN",
 "water#cave-pools": "YYYN",
 "water#underground-reflections": "YYYN",
@@ -443,9 +443,11 @@
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#plant-culling-on-mobile": "NYYN",
 "open-worlds#mesh-clusters-on-mobile": "NNYN",
+"open-worlds#shared-cluster-geometry": "NYYN",
 "open-worlds#heavy-groups-culled-per-instance": "NYNN",
 "open-worlds#finer-occlusion-tests": "NYNN",
 "open-worlds#plants-culled-by-their-poses": "NYYN",
+"open-worlds#plant-parts-culled-one-by-one": "NYNN",
 "open-worlds#leaves-dropped-with-distance": "NYNN",
 "open-worlds#effects-only-where-they-reach": "NYNN",
 "open-worlds#texture-streaming": "YYYN",
@@ -468,6 +470,7 @@
 "open-worlds#plants-as-one-structure": "YNNN",
 "open-worlds#hidden-plants-rest": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
+"open-worlds#structure-memory-by-frame": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
 "open-worlds#partitioned-ray-tracing-structures": "YNNN",
 "open-worlds#path-traced-culling": "YNNN",
@@ -512,16 +515,20 @@
 "quality-and-performance#thermal-state": "YYYY",
 "quality-and-performance#thermal-quality-steps": "NNYN",
 "quality-and-performance#dynamic-resolution-on-mobile": "NNYN",
+"quality-and-performance#adaptive-shading-rate": "NYNN",
 "quality-and-performance#gsr-1-upscaling": "NYYN",
 "quality-and-performance#fsr-1-on-mobile": "NYYN",
 "quality-and-performance#phone-quality-rows": "NNYN",
 "quality-and-performance#shared-2d-shapes": "YYYN",
 "quality-and-performance#pipeline-list": "YNNN",
 "quality-and-performance#pipeline-cache-by-shader": "YYYN",
+"quality-and-performance#video-memory-by-size": "YYYN",
+"quality-and-performance#active-particles": "YYYN",
 "quality-and-performance#motion-of-rewritten-meshes": "YYNN",
 "quality-and-performance#reflection-probes-by-face": "NYNN",
 "quality-and-performance#cached-particle-height-fields": "YYYN",
 "quality-and-performance#leaner-plant-draws": "NYNN",
+"quality-and-performance#motion-vectors-in-the-colour-pass": "NYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
@@ -3113,7 +3120,7 @@
 "title": "Water",
 "name": "Oasis springs",
 "id": "oasis-springs",
-"r": "YYYY"
+"r": "YYYN"
 },
 {
 "page": "water",
@@ -3678,6 +3685,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Shared cluster geometry",
+"id": "shared-cluster-geometry",
+"r": "NYYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Heavy groups culled per instance",
 "id": "heavy-groups-culled-per-instance",
 "r": "NYNN"
@@ -3695,6 +3709,13 @@
 "name": "Plants culled by their poses",
 "id": "plants-culled-by-their-poses",
 "r": "NYYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Plant parts culled one by one",
+"id": "plant-parts-culled-one-by-one",
+"r": "NYNN"
 },
 {
 "page": "open-worlds",
@@ -3848,6 +3869,13 @@
 "title": "Open worlds",
 "name": "Compacted ray tracing structures",
 "id": "compacted-ray-tracing-structures",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Structure memory by frame",
+"id": "structure-memory-by-frame",
 "r": "YNNN"
 },
 {
@@ -4161,6 +4189,13 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Adaptive shading rate",
+"id": "adaptive-shading-rate",
+"r": "NYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "GSR 1 upscaling",
 "id": "gsr-1-upscaling",
 "r": "NYYN"
@@ -4203,6 +4238,20 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Video memory by size",
+"id": "video-memory-by-size",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Active particles",
+"id": "active-particles",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "Motion of rewritten meshes",
 "id": "motion-of-rewritten-meshes",
 "r": "YYNN"
@@ -4226,6 +4275,13 @@
 "title": "Quality and performance",
 "name": "Leaner plant draws",
 "id": "leaner-plant-draws",
+"r": "NYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Motion vectors in the colour pass",
+"id": "motion-vectors-in-the-colour-pass",
 "r": "NYNN"
 },
 {

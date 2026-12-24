@@ -220,11 +220,18 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	// VRS (note, our vrs object will only be set if VRS is supported)
 	RID vrs_texture;
+	vrs_adaptive_analysed_frame = UINT64_MAX;
 	if (vrs_render_size != Size2i()) {
 		vrs_render_size = Size2i(-1, -1); // The rates written so far go with the old image: no size matches, so they are laid out again.
 	}
-	if (vrs && vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
+	// Berlenga: Adaptive gets its rate image only where the renderer writes it every frame (Forward+, VK_KHR
+	// fragment shading rate) and for a single view; elsewhere the viewport renders as with VRS disabled.
+	const bool adaptive = vrs_mode == RSE::VIEWPORT_VRS_ADAPTIVE;
+	if (vrs && vrs_mode != RSE::VIEWPORT_VRS_DISABLED && (!adaptive || (vrs->is_adaptive_available() && view_count == 1))) {
 		vrs_texture = create_texture(RB_SCOPE_VRS, RB_TEXTURE, get_vrs_format(), get_vrs_usage_bits(), RD::TEXTURE_SAMPLES_1, vrs->get_vrs_texture_size(internal_size));
+		if (adaptive) {
+			create_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_TILES, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, vrs->get_vrs_texture_size(internal_size));
+		}
 	}
 
 	// (re-)configure any named buffers

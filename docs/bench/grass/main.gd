@@ -14,6 +14,7 @@ extends Node3D
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
 #   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
 #   --no-visible-record-filter  rendering/gpu_driven/visible_record_filter off: colour and motion passes draw every culled record the prepass drew, seen or not (A/B)
+#   --no-color-motion  rendering/gpu_driven/color_pass_motion_vectors off: the depth prepass writes the motion vectors of moving plants, for every record it draws (A/B)
 #   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
 #   --no-motion-previous-vertex  rendering/gpu_driven/motion_previous_vertex off: the motion pass runs vertex() twice (A/B)
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
@@ -346,11 +347,12 @@ var t_frames := 0
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
 # --walk=M: with --realtime, the camera goes M m a frame (0.05: a walk at 30 fps) 3 m ahead and back through the timed
 # frames, the same way in every shot: standing still leaves out all that a moving view makes new.
-# --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
-# many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
+# --hold: not the first two shots (the scene moves until the first still is taken): the same moment as the shot before (wind, water and sky stopped), for a
+# many-sample reference of a --pt-scale still, or with --realtime for a switch's on and off stills. Without it every shot starts at its own TIME, so the plants stand elsewhere.
 # Its samples a frame stop at HOLD_SPP_MAX and the rest become more frames, which Ray Reconstruction gathers: a held
 # frame of 32 samples at 2560x1440 is seconds of GPU work, and Windows resets a GPU that does not answer for 2 s.
 const HOLD_SPP_MAX := 8
+var _time_shot := 0 # the shot whose TIME this one uses: its own, or with --hold the last one without
 # --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
 # heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
 # where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
@@ -563,6 +565,7 @@ func _ready() -> void:
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
 			if kv[0] == "rendering/textures/default_filters/texture_mipmap_bias":
 				get_viewport().texture_mipmap_bias = float(kv[1]) # The window read the setting before this script ran.
+	_follow_vrs_mode()
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
@@ -588,6 +591,7 @@ func _ready() -> void:
 		elif a == "--no-color-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
 		elif a == "--no-prepass-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
 		elif a == "--no-visible-record-filter": ProjectSettings.set_setting("rendering/gpu_driven/visible_record_filter", false)
+		elif a == "--no-color-motion": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_motion_vectors", false)
 		elif a == "--no-shadow-receiver-mask": ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
 		elif a == "--no-motion-previous-vertex": ProjectSettings.set_setting("rendering/gpu_driven/motion_previous_vertex", false)
 		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
@@ -4947,11 +4951,22 @@ func _pt_scaling() -> void:
 		get_viewport().scaling_3d_scale = _raster_scale
 
 
+# rendering/vrs/mode is read once at startup for the root viewport; the bench follows a --set of it (launch or shot) so
+# Adaptive and Disabled (no rate attachment at all) can be compared in one launch. rendering/vrs/adaptive_sensitivity
+# is read every frame by the renderer (0 = all tiles at full rate, with the attachment still bound).
+func _follow_vrs_mode() -> void:
+	var m := int(ProjectSettings.get_setting("rendering/vrs/mode", 0))
+	if get_viewport().vrs_mode != m:
+		get_viewport().vrs_mode = m as Viewport.VRSMode
+		print("GRASS_VRS mode %d" % m)
+
+
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
 	# --hold keeps the TIME the last still stopped at, so the shot shows that still's moment.
 	if not p_shot.has("hold"):
+		_time_shot = _shot_i
 		_bench_time(100.0 * _shot_i)
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
@@ -4972,6 +4987,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
 		if String(sv[0]).ends_with("sky/specialized_compute"):
 			_sky_switched = true # it compiles on first use
+	_follow_vrs_mode()
 	_shot_hide(String(p_shot.get("hide", "")))
 	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	_shot_plant_shader(String(p_shot.get("plant-shader", "")))
@@ -5291,7 +5307,7 @@ func _time_realtime() -> void:
 			waited += 1
 			reasons = _shot_wm.get_sky_not_ready_reasons()
 		# The wait's length varies from launch to launch: the timed window's TIME starts at a fixed point after it.
-		_bench_time(100.0 * _shot_i + 50.0)
+		_bench_time(100.0 * _time_shot + 50.0)
 		if waited > 0 or not _sky_settled:
 			for i in 64:
 				await RenderingServer.frame_post_draw

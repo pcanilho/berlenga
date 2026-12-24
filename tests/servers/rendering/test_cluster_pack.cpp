@@ -126,6 +126,33 @@ TEST_CASE("[ClusterPack] 16-bit indices, shared groups and the cone") {
 	CHECK(cutoff / 127.0f < 0.53f);
 }
 
+TEST_CASE("[ClusterPack] Rows for plain indices") {
+	LocalVector<Row> table;
+	for (uint32_t c = 0; c < 3; c++) {
+		Row row;
+		row.range[0] = c * 384;
+		row.range[1] = c == 2 ? 3 : 384;
+		const float edges[3] = { 0.1f, 0.0f, 123.456f };
+		memcpy(&row.range[2], &edges[c], sizeof(float));
+		table.push_back(row);
+	}
+	const Vector<uint8_t> pack = ClusterPack::encode_rows(_bytes(table), table.size());
+	REQUIRE(uint64_t(pack.size()) == (ClusterPack::HEADER_WORDS + 3 * ClusterPack::ROW_WORDS + ClusterPack::GROUP_WORDS) * sizeof(uint32_t));
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(pack.ptr());
+	CHECK(words[0] == 3);
+	CHECK(words[1] == ClusterPack::HEADER_WORDS + 3 * ClusterPack::ROW_WORDS);
+	for (uint32_t c = 0; c < 3; c++) {
+		const uint32_t *row = words + ClusterPack::HEADER_WORDS + c * ClusterPack::ROW_WORDS;
+		CHECK(row[5] == table[c].range[0]);
+		CHECK(((row[6] & 0xFFFF) + 1) * 3 == table[c].range[1]);
+		float edge;
+		memcpy(&edge, &table[c].range[2], sizeof(float));
+		const float stored = Math::half_to_float(uint16_t(row[6] >> 16));
+		CHECK(stored >= edge); // The software rasterizer's split never takes it for smaller.
+		CHECK(stored <= edge * 1.002f);
+	}
+}
+
 TEST_CASE("[ClusterPack] A cluster over the limits is refused") {
 	LocalVector<uint32_t> indices;
 	for (uint32_t i = 0; i < ClusterPack::MAX_TRIANGLES * 3; i++) {
