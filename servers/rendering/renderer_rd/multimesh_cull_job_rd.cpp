@@ -48,3 +48,36 @@ void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB 
 	// A view that keeps its records whatever the camera does (a lamp's kept shadow layer) can't go by a distance to it.
 	r_job.near_position[3] = declared && !p_camera_free ? declared->near_distance : 0.0f;
 }
+
+uint32_t MultiMeshBandLevels::pick(uint32_t p_bands) {
+	uint32_t levels = 0;
+	uint32_t bands = 1;
+	for (uint32_t l = first + 1; l <= last; l++) {
+		if (usable[l]) {
+			levels |= 1u << l;
+			bands++;
+		}
+	}
+	while (bands > p_bands) {
+		uint32_t least = 0;
+		uint32_t least_before = 0;
+		double least_cost = 0.0;
+		uint32_t before = first;
+		for (uint32_t l = first + 1; l <= last; l++) {
+			if (!(levels & (1u << l))) {
+				continue;
+			}
+			const double cost = (double(triangles[before]) - double(triangles[l])) * ground[l];
+			if (least == 0 || cost < least_cost) {
+				least = l;
+				least_before = before;
+				least_cost = cost;
+			}
+			before = l;
+		}
+		levels &= ~(1u << least);
+		ground[least_before] += ground[least];
+		bands--;
+	}
+	return levels;
+}

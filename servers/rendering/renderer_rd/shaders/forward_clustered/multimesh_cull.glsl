@@ -578,7 +578,14 @@ uint assembly_thin_parts(uint word, uint level) {
 // The part records a command's band keeps of each record. Levels count past the surface's shadow-only ones: those thin
 // nothing (MeshStorage::parts_thin_level()).
 uint assembly_band_parts(uvec4 assembly, uint band) {
-	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
+	uint lod = assembly.y;
+	if (band > 0u) { // The band-th level of assembly.z (multimesh_band_lod()).
+		uint levels = assembly.z;
+		for (uint b = 1u; b < band; b++) {
+			levels &= levels - 1u;
+		}
+		lod = uint(findLSB(levels));
+	}
 	uint shadow_only = assembly.w & 0xFFu;
 	return max(assembly_thin_parts(assembly.x, lod > shadow_only ? lod - shadow_only : 0u), 1u);
 }

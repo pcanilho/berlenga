@@ -1230,7 +1230,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						continue;
 					}
 					if (b > 0 || element_info.cluster_bands > 0) {
-						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, element_info.cull_band_skip, b));
+						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, element_info.cull_band_levels, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
 					}
@@ -1800,7 +1800,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		uint32_t cull_bands = 1;
 		uint32_t cull_job = 0xFFFFFFFF;
 		mm_cull.element_multi_view = false;
-		uint32_t cull_band_skip = 0;
+		uint32_t cull_band_levels = 0;
 		// Step 4 of geometry streaming: a streamed surface draws from its pages (its own cluster LOD); a MultiMesh's copies
 		// walk the records its cull job keeps.
 		// Mesh parts under MultiMesh records (PR 537) stay on the vertex path: the page traversal does not decode records x
@@ -1808,7 +1808,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		// Dice meshes and the ranges of copies round them are drawn whole, by record: no cull list, pages or clusters.
 		const bool diced = raster_diced || surface->has_raster_dice_copies();
 		const bool paged = !diced && !inst->is_mesh_part() && _pages_wanted(surface);
-		uint32_t cull_command = diced ? 0 : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
+		uint32_t cull_command = diced ? 0 : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_levels, paged);
 		bool multi_view = cull_command && mm_cull.element_multi_view;
 		mm_cull.element_multi_view = false;
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
@@ -1819,9 +1819,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 			// the paged job (one band, no occlusion) only fed the traversal, and the vertex path draws from a cull job
 			// made for it, as for a surface that was never paged.
 			cull_bands = 1;
-			cull_band_skip = 0;
+			cull_band_levels = 0;
 			cull_job = 0xFFFFFFFF;
-			cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, false);
+			cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_levels, false);
 			multi_view = cull_command && mm_cull.element_multi_view;
 			mm_cull.element_multi_view = false;
 		}
@@ -1833,7 +1833,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 			// buffers, made again here (before any draw list) if they were released.
 			RendererRD::MeshStorage::get_singleton()->mesh_surface_use_buffers(surface->surface);
 		}
-		const uint32_t cluster_job = !diced && !page_job && (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cull_command ? cull_band_skip : 0, cluster_bands) : 0;
+		const uint32_t cluster_job = !diced && !page_job && (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cull_command ? cull_band_levels : 0, cluster_bands) : 0;
 		const uint32_t cull_list = cull_command ? cull_list_offset + 1 : 0;
 		// The camera's opaque list: a lone mesh's cluster draws for the visibility resolve and the software rasterizer.
 		if (cluster_job != 0 && cluster_bands == 1 && software_raster.view && p_render_list == RENDER_LIST_OPAQUE) {
@@ -1875,7 +1875,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		element_info.page_job = page_job;
 		element_info.cull_bands = cull_command ? cull_bands : 1;
 		element_info.cluster_bands = cluster_bands;
-		element_info.cull_band_skip = cull_command ? cull_band_skip : 0;
+		element_info.cull_band_levels = cull_command ? cull_band_levels : 0;
 
 		if (cant_repeat) {
 			prev_surface = nullptr;
@@ -4867,10 +4867,10 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	}
 }
 
-// The LOD a culled MultiMesh draw's band b draws: band 0 the instance's own, then one level per band, past the
-// shadow-only levels a camera view at full detail skips (_mm_cull_element()).
-uint32_t RenderForwardClustered::_mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band) {
-	return p_band == 0 ? p_lod_index : p_lod_index + p_skip + p_band;
+// The LOD a culled MultiMesh draw's band b draws: band 0 the instance's own, then the levels its job chose
+// (_mm_cull_element()).
+uint32_t RenderForwardClustered::_mm_band_lod(uint32_t p_lod_index, uint32_t p_levels, uint32_t p_band) {
+	return multimesh_band_lod(p_lod_index, p_levels, p_band);
 }
 
 bool RenderForwardClustered::_mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const {
@@ -4899,7 +4899,7 @@ bool RenderForwardClustered::_mm_cull_record_ranges(const GeometryInstanceForwar
 	return mm_cull.record_ranges && (p_instance->fade_near || p_instance->fade_far) && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && p_instance->mesh_instance.is_null() && p_instance->instance_count >= MM_CULL_MIN_INSTANCES;
 }
 
-uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged) {
+uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_levels, bool p_paged) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
 		return 0;
@@ -4941,7 +4941,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	// Per-record LOD (step 3b): _fill_render_list() gave the instance the LOD of its box's nearest point; the records
 	// span the LODs up to that of its farthest point. Each record goes to the band of its own distance.
 	uint32_t bands = 1;
-	uint32_t band_skip = 0;
+	uint32_t band_levels = 0; // The levels of the bands after the first (MultiMeshBandLevels).
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	float light_multiplier = 0.0f; // Job.lod_light.w
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
@@ -4991,21 +4991,34 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			}
 			far_lod = l;
 		}
+		uint32_t band_skip = 0;
 		// A camera view at full detail (LOD 0) steps from band 0 past the shadow-only levels to the first camera one.
 		if (!c.view_shadow && p_lod_index == 0) {
-			while (band_skip < lod_count && band_skip < 15 && mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, band_skip + 1) < 0.0f) {
+			while (band_skip < lod_count && mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, band_skip + 1) < 0.0f) {
 				band_skip++;
 			}
 		}
+		far_lod = MIN(far_lod, MultiMeshBandLevels::MAX_LEVEL);
 		if (far_lod > p_lod_index + band_skip) {
-			bands = MIN(far_lod - p_lod_index - band_skip + 1, MM_CULL_MAX_BANDS);
-			for (uint32_t b = 1; b < bands; b++) {
-				// LOD l is taken when |edge_length| x scale / distance <= threshold.
-				// Or where the shader draws none of what the level drops, if that is nearer.
-				band_edge[b - 1] = mesh_storage->mesh_surface_get_lod_start(lod_surface, _mm_band_lod(p_lod_index, band_skip, b), scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor);
+			MultiMeshBandLevels levels;
+			levels.first = p_lod_index;
+			levels.last = far_lod;
+			levels.triangles[p_lod_index] = index_count;
+			for (uint32_t l = p_lod_index + band_skip + 1; l <= levels.last; l++) {
+				levels.usable[l] = true;
+				levels.triangles[l] = mesh_storage->mesh_surface_get_index_count(lod_surface, l);
 			}
-		} else {
-			band_skip = 0;
+			// LOD l is taken when |edge_length| x scale / distance <= threshold.
+			// Or where the shader draws none of what the level drops, if that is nearer.
+			auto level_start = [&](uint32_t p_level) {
+				return mesh_storage->mesh_surface_get_lod_start(lod_surface, p_level, scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor);
+			};
+			levels.add_view(p_lod_index, levels.last, far_distance, level_start);
+			band_levels = levels.pick(MM_CULL_MAX_BANDS);
+			bands = multimesh_band_count(band_levels);
+			for (uint32_t b = 1; b < bands; b++) {
+				band_edge[b - 1] = level_start(_mm_band_lod(p_lod_index, band_levels, b));
+			}
 		}
 	}
 
@@ -5056,13 +5069,13 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 		// A mesh part's box: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
-		const AABB parts_box = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : AABB();
+		const AABB parts_box = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, band_levels, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : AABB();
 		const float room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
 		multimesh_cull_job_boxes(job, layout.mesh, parts ? &parts_box : nullptr, _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
 		const float part_displacement = parts && _part_poses_declared(inst) ? mesh_storage->multimesh_get_part_displacement(inst->assembly_part) : -1.0f;
 		if (part_displacement >= 0.0f) {
 			// Its parts declare how far they move: that, and the node's room, instead of a margin that fits any shader.
-			const float grown = part_displacement * Math::sqrt(float(parts) / float(MAX(assembly_thin_parts(inst->assembly, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface)), 1u)));
+			const float grown = part_displacement * Math::sqrt(float(parts) / float(MAX(assembly_thin_parts(inst->assembly, _mm_band_lod(p_lod_index, band_levels, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface)), 1u)));
 			for (int i = 0; i < 3; i++) {
 				job.aabb_position[i] -= grown;
 				job.aabb_size[i] += 2.0f * grown;
@@ -5109,7 +5122,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.visible_base = 0xFFFFFFFF; // step 5j, decided in _mm_cull_dispatch()
 		job.assembly[0] = parts ? inst->assembly : 0;
 		job.assembly[1] = p_lod_index;
-		job.assembly[2] = bands > 1 ? band_skip : 0;
+		job.assembly[2] = band_levels;
 		job.assembly[3] = parts ? mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface) : 0;
 		if (parts && !p_paged && !ordered && (occlusion || c.view_recull)) {
 			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin, room) << 8;
@@ -5154,7 +5167,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.part_groups_needed += (uint64_t(job.count) * (job.assembly[0] & ASSEMBLY_PART_COUNT_MASK) + 63) / 64 + bands;
 	}
 	for (uint32_t b = 0; b < bands; b++) {
-		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, _mm_band_lod(p_lod_index, band_skip, b)));
+		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, _mm_band_lod(p_lod_index, job.assembly[2], b)));
 		c.commands.push_back(0); // instance count, from the band's counter
 		c.commands.push_back(0);
 		c.commands.push_back(0);
@@ -5162,7 +5175,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.command_counters.push_back(job.counter + b);
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
-			const uint32_t part_records = (job.assembly[0] & ASSEMBLY_PART_COUNT_MASK) ? assembly_thin_parts(job.assembly[0], _mm_band_lod(p_lod_index, band_skip, b), job.assembly[3] & 0xFF) : 1; // drawn per kept record
+			const uint32_t part_records = (job.assembly[0] & ASSEMBLY_PART_COUNT_MASK) ? assembly_thin_parts(job.assembly[0], _mm_band_lod(p_lod_index, job.assembly[2], b), job.assembly[3] & 0xFF) : 1; // drawn per kept record
 			c.stat_command_tris.push_back(c.commands[c.commands.size() - 5] / 3 * part_records);
 			c.stat_command_alpha.push_back(p_surface->shader && (p_surface->shader->uses_alpha_clip || (p_surface->shader->uses_discard && !p_surface->shader->discard_only_camera_cutout)) ? 1 : 0);
 		}
@@ -5170,7 +5183,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	r_list_offset = job.list_offset;
 	r_bands = bands;
 	r_job = job_index;
-	r_band_skip = bands > 1 ? band_skip : 0;
+	r_band_levels = job.assembly[2];
 	return command + 1;
 }
 
@@ -5243,6 +5256,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	// Each view's LOD range, as _mm_cull_element() takes it for that view alone.
 	uint32_t first_lod = 0xFFFFFFFF;
 	uint32_t last_lod[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	float far_distance[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
 	for (uint32_t v = 0; v < view_count; v++) {
 		if (!(p_mask & (1u << v))) {
 			continue;
@@ -5260,18 +5274,46 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 			uint32_t far_indices = 0;
 			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices, false, _lod_drop_scale(inst), p_views[v].lod_multiplier, p_views[v].lod_floor);
 			if (far_lod > p_lods[v]) {
-				last_lod[v] = p_lods[v] + MIN(far_lod - p_lods[v] + 1, MM_CULL_MAX_BANDS) - 1;
+				last_lod[v] = MIN(far_lod, MultiMeshBandLevels::MAX_LEVEL);
 			}
+			far_distance[v] = MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor);
 		}
 	}
-	uint32_t bands = 1;
+	// The levels the views draw between them, as _mm_cull_element() chooses one view's.
+	MultiMeshBandLevels levels;
+	levels.first = first_lod;
 	for (uint32_t v = 0; v < view_count; v++) {
 		if (p_mask & (1u << v)) {
-			bands = MAX(bands, last_lod[v] - first_lod + 1);
+			levels.last = MAX(levels.last, last_lod[v]);
 		}
 	}
+	if (levels.last > MultiMeshBandLevels::MAX_LEVEL) {
+		return none;
+	}
+	auto level_start = [&](uint32_t p_view, uint32_t p_level) {
+		return mesh_storage->mesh_surface_get_lod_start(lod_surface, p_level, scale, p_views[p_view].lod_threshold, _lod_drop_scale(inst), p_views[p_view].lod_multiplier, p_views[p_view].lod_floor);
+	};
+	for (uint32_t l = first_lod; l <= levels.last; l++) {
+		levels.usable[l] = true;
+		levels.triangles[l] = mesh_storage->mesh_surface_get_index_count(lod_surface, l);
+	}
+	for (uint32_t v = 0; v < view_count; v++) {
+		if (p_mask & (1u << v)) {
+			levels.add_view(p_lods[v], last_lod[v], far_distance[v], [&](uint32_t p_level) { return level_start(v, p_level); });
+		}
+	}
+	const uint32_t band_levels = levels.pick(MM_CULL_MAX_BANDS);
+	const uint32_t bands = multimesh_band_count(band_levels);
+	// The last band whose level is no coarser than p_level.
+	auto band_of = [&](uint32_t p_level) {
+		uint32_t band = 0;
+		while (band + 1 < bands && _mm_band_lod(first_lod, band_levels, band + 1) <= p_level) {
+			band++;
+		}
+		return band;
+	};
 	const uint32_t first_index_count = mesh_storage->mesh_surface_get_index_count(lod_surface, first_lod);
-	if (bands > MM_CULL_MAX_BANDS || first_index_count == 0 || !_mm_cull_worth_job(inst, first_index_count)) {
+	if (first_index_count == 0 || !_mm_cull_worth_job(inst, first_index_count)) {
 		return none;
 	}
 
@@ -5288,7 +5330,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	uint32_t view_bands = 0;
 	for (uint32_t v = 0; v < view_count; v++) {
 		if (p_mask & (1u << v)) {
-			for (uint32_t b = p_lods[v] - first_lod; b <= last_lod[v] - first_lod; b++) {
+			for (uint32_t b = band_of(p_lods[v]); b <= band_of(last_lod[v]); b++) {
 				band_views += 1u << (b * 4);
 				view_bands++;
 			}
@@ -5324,13 +5366,13 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 		if (has_lod) {
 			for (uint32_t b = 1; b < bands; b++) {
 				// Shadow-only levels (negative edge lengths) are taken in order by every shadow view: their absolute error.
-				jv.lod_edge[b - 1] = mesh_storage->mesh_surface_get_lod_start(lod_surface, first_lod + b, scale, view.lod_threshold, _lod_drop_scale(inst), view.lod_multiplier, view.lod_floor);
+				jv.lod_edge[b - 1] = level_start(v, _mm_band_lod(first_lod, band_levels, b));
 			}
 		}
 		jv.lod_edge[MM_CULL_MAX_BANDS - 1] = view.lod_floor;
 		jv.receiver_mask = view.receiver_mask;
-		jv.pad0 = p_lods[v] - first_lod; // the view's bands, first and last
-		jv.pad1 = last_lod[v] - first_lod;
+		jv.pad0 = band_of(p_lods[v]); // the view's bands, first and last
+		jv.pad1 = band_of(last_lod[v]);
 		jv.texel[0] = view.shadow_texel; // shadow thinning per cascade (0: none in this view)
 	}
 	const uint32_t views = _mm_cull_job_views_add(job_views, view_count);
@@ -5358,6 +5400,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	job.state_time = c.frame_time;
 	job.lod_bands = bands;
 	job.lod_first = first_lod;
+	job.assembly[2] = band_levels;
 	job.lod_eye[0] = v0.eye.x;
 	job.lod_eye[1] = v0.eye.y;
 	job.lod_eye[2] = v0.eye.z;
@@ -5500,7 +5543,7 @@ bool RenderForwardClustered::_mm_cluster_job(const GeometryInstanceSurfaceDataCa
 // detail is drawn by the clusters that survive the view (frustum, backface cone, depth pyramid), each record x cluster
 // tested in compute and drawn by an indexed indirect draw whose count the GPU writes (Haar and Aaltonen 2015, the
 // cluster pass; Wihlidal 2016). A MultiMesh's records come from its instance job's band 0 list.
-uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands) {
+uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_levels, uint32_t &r_cluster_bands) {
 	MultiMeshCull &c = mm_cull;
 	r_cluster_bands = 0;
 	MultiMeshCull::ClusterJob job;
@@ -5518,7 +5561,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	for (uint32_t b = 0; b < bands; b++) {
 		RID index_array;
 		RID table;
-		const uint32_t cluster_count = mesh_storage->mesh_surface_get_clusters(p_surface->surface, _mm_band_lod(p_lod_index, p_band_skip, b), index_array, table);
+		const uint32_t cluster_count = mesh_storage->mesh_surface_get_clusters(p_surface->surface, _mm_band_lod(p_lod_index, p_band_levels, b), index_array, table);
 		if (cluster_count == 0) {
 			break;
 		}

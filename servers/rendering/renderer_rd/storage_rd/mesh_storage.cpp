@@ -2790,6 +2790,12 @@ void MeshStorage::mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card
 	mesh->motion_bounds.lean_card = MAX(p_card_length, 0.0f);
 }
 
+void MeshStorage::mesh_set_lod_aabb(RID p_mesh, const AABB &p_aabb) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->lod_aabb = p_aabb;
+}
+
 const MeshStorage::MotionBounds *MeshStorage::mesh_get_motion_bounds(RID p_mesh) const {
 	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	return mesh && mesh->motion_bounds.displacement >= 0.0f && mesh->custom_aabb != AABB() ? &mesh->motion_bounds : nullptr;
@@ -2954,10 +2960,14 @@ AABB MeshStorage::mesh_get_rest_aabb(RID p_mesh) const {
 
 // The box a record's level of detail is measured to: the vertices' own, not a custom AABB's. A level's error is of the
 // shape at rest, while a custom AABB holds the farthest any effect may move a vertex: measured to that, a grass within
-// some 25 m counted as at the camera and drew in full (docs/ideas/gpu-driven-plants.md).
+// some 25 m counted as at the camera and drew in full (docs/ideas/gpu-driven-plants.md). Nor the vertices that only far
+// levels use, where the mesh says what its full form takes (mesh_set_lod_aabb()).
 AABB MeshStorage::mesh_get_lod_aabb(RID p_mesh) const {
 	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, AABB());
+	if (mesh->lod_aabb.size != Vector3()) {
+		return mesh->lod_aabb;
+	}
 	return mesh->aabb.size == Vector3() ? mesh->custom_aabb : mesh->aabb; // No size: the shader places its vertices.
 }
 

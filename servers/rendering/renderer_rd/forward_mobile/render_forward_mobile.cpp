@@ -3156,8 +3156,8 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		if (mm_cull.view_valid) {
 			uint32_t list_offset = 0;
 			uint32_t bands = 0;
-			uint32_t band_skip = 0;
-			const uint32_t command = _mm_cull_element(surface, element_info.lod_index, list_offset, bands, band_skip);
+			uint32_t band_levels = 0;
+			const uint32_t command = _mm_cull_element(surface, element_info.lod_index, list_offset, bands, band_levels);
 			if (command != 0) {
 				element_info.cull_command = command;
 				element_info.cull_bands = bands;
@@ -3740,10 +3740,10 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				// Culled per record (docs/ideas/mobile-multimesh-culling.md): an indirect draw per LOD band, its instance
 				// count from the band's survivors, its first instance where the band's list starts.
 				const uint32_t first = element_info.cull_command - 1;
-				const uint32_t band_skip = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS].assembly[2];
+				const uint32_t band_levels = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS].assembly[2];
 				for (uint32_t b = 0; b < element_info.cull_bands; b++) {
 					if (b > 0) {
-						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_skip, b));
+						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_levels, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
 					}
