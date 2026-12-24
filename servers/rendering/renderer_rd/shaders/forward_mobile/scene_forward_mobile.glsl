@@ -168,11 +168,31 @@ float global_shadow_texel = 0.0;
 // 0-6 the share faded, 0 none.
 layout(location = 10) flat out uint record_fade_interp;
 
+#ifdef ASSEMBLY_PARTS_SUPPORTED
+// A mesh part under MultiMesh records: the part record this instance draws, and the scale its thinning gives it
+// (sqrt(part records / kept), MeshStorage::assembly_thin_parts()).
+uint vertex_assembly_part = 0u;
+float vertex_assembly_scale = 1.0;
+#endif
+
 // The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
 void cull_list_resolve() {
+	uint record_slot = uint(RAW_INSTANCE_INDEX);
+#ifdef ASSEMBLY_PARTS_SUPPORTED
+	uint parts = ASSEMBLY_PART_COUNT;
+	if (parts != 0u) {
+		// Records x part records instances: the record's slot, then the part. The draw's first instance is its band's first
+		// slot times every part record, each record drawing the first assembly_band_parts of them.
+		uint kept = max(draw_call.assembly_band_parts, 1u);
+		uint rel = record_slot - draw_call.assembly_band_base * parts;
+		record_slot = draw_call.assembly_band_base + rel / kept;
+		vertex_assembly_part = rel % kept;
+		vertex_assembly_scale = sqrt(float(parts) / float(kept));
+	}
+#endif
 	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
-	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
-	vertex_instance_index = cull_list != 0u ? int(entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
+	vertex_instance_index = int(cull_list != 0u ? entry & 0xFFFFFFu : record_slot);
 	record_fade_interp = entry >> 24u;
 	global_shadow_texel = cull_list != 0u ? scene_data_block.data.shadow_texel : 0.0;
 }
@@ -377,6 +397,13 @@ void vertex_shader(in vec3 vertex,
 
 	mat4 matrix;
 	mat4 read_model_matrix = model_matrix;
+	// ASSEMBLY_MATRIX, ASSEMBLY_CUSTOM: the plant (assembly) a vertex belongs to, in world space, and its custom data. A
+	// mesh part's are its owner's: the instance (a single instance's part), or the instance times the MultiMesh record it
+	// is drawn under. Any other draw is its own assembly: MODEL_MATRIX, INSTANCE_CUSTOM.
+	mat4 assembly_matrix = model_matrix;
+	// ASSEMBLY_PART_MATRIX: a part record's own transform, in its owner's space. Identity for any other draw.
+	mat4 assembly_part_matrix = mat4(1.0);
+	vec4 assembly_custom = vec4(0.0);
 
 	if (sc_multimesh()) {
 		//multimesh, instances are for it
@@ -428,6 +455,8 @@ void vertex_shader(in vec3 vertex,
 #endif
 
 		instance_custom = transforms.data[offset + 4];
+		assembly_matrix = model_matrix * transpose(matrix);
+		assembly_custom = instance_custom;
 
 #ifdef COLOR_USED
 		color_highp *= pcolor;
@@ -455,6 +484,32 @@ void vertex_shader(in vec3 vertex,
 		if (sc_multimesh_has_custom_data()) {
 			instance_custom = transforms.data[offset];
 		}
+
+		if (ASSEMBLY_OWNER_SINGLE) {
+			assembly_part_matrix = transpose(matrix);
+		} else {
+			assembly_matrix = model_matrix * transpose(matrix);
+			assembly_custom = instance_custom;
+		}
+#ifdef ASSEMBLY_PARTS_SUPPORTED
+		if (ASSEMBLY_PART_COUNT != 0u) {
+			// Under the record: owner space to the record's, then the part record's own colour and custom data. A thinned
+			// part grows about its own origin (the rows' w).
+			uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE;
+			vec4 k = vec4(vec3(vertex_assembly_scale), 1.0);
+			mat4 part_rows = mat4(assembly_parts.data[o + 0u] * k, assembly_parts.data[o + 1u] * k, assembly_parts.data[o + 2u] * k, vec4(0.0, 0.0, 0.0, 1.0));
+			assembly_part_matrix = transpose(part_rows);
+			matrix = part_rows * matrix;
+			o += 3u;
+			if (ASSEMBLY_PART_HAS_COLOR) {
+#ifdef COLOR_USED
+				color_highp *= assembly_parts.data[o];
+#endif
+				o += 1u;
+			}
+			instance_custom = ASSEMBLY_PART_HAS_CUSTOM ? assembly_parts.data[o] : vec4(0.0);
+		}
+#endif
 
 #endif
 		//transpose

@@ -923,6 +923,7 @@ private:
 	float _deposit_smooth_at(float p_x, float p_z, float *r_coloured = nullptr) const; // r_coloured: the share with a colour
 	bool _apply_deposits();
 	void _ground_changed();
+	void _update_patch_bounds();
 	LocalVector<float> sand_dep_pending; // m owed, written in 2 mm steps
 	LocalVector<int> wind_order; // the cells in downwind order
 	Vector2 wind_order_dir;
@@ -1060,6 +1061,24 @@ private:
 	};
 	FineMesh fine_mesh;
 	int patch_triangles = 0;
+	enum FineCause {
+		FINE_PRINTS,
+		FINE_RIPPLES,
+		FINE_CRACKS,
+		FINE_LEDGES,
+		FINE_SETTLING,
+		FINE_CAUSES,
+	};
+	int fine_causes[FINE_CAUSES] = {}; // the fine tiles by what asked for them, for get_patch_stats()
+	enum WaterCause {
+		WATER_RUNOFF,
+		WATER_RAIN,
+		WATER_STANDING,
+		WATER_SEEPING,
+		WATER_CAUSES,
+	};
+	int gpu_steps = 0; // the fields' steps in which water could have run
+	int gpu_water_causes[WATER_CAUSES] = {}; // gpu_water_steps by what kept the water running
 	int _patch_mesh_triangles(int *r_indices) const; // the indices written
 	void _find_even_blocks();
 	void _update_fine_tiles();
@@ -1328,6 +1347,7 @@ public:
 	float get_ripple_show_at(const Vector3 &p_position) const;
 	int get_fine_tile_count() const;
 	int get_patch_triangle_count() const;
+	Dictionary get_patch_stats() const;
 	// A dust devil's foot sweeps the ripples off a disc (Reiss et al. 2011): p_amount of the ripples gone at its middle,
 	// fading over its outer 30%. Saltation rebuilds them over some ten minutes of a 10 m/s wind.
 	void add_scour(const Vector3 &p_position, float p_radius, float p_amount);
@@ -1566,6 +1586,7 @@ public:
 	bool is_ripples_ready() const { return wind_ripples && ripples.tmpl_ready; }
 	int get_ripple_steps() const { return ripple_steps; }
 	int get_gpu_water_steps() const { return gpu_water_steps; }
+	Dictionary get_gpu_water_stats() const;
 	PackedFloat32Array get_ripple_heights() const;
 	Vector2 get_ripple_origin() const { return Vector2(ripples.origin) * ripples.cell; }
 	float get_ripple_cell() const { return ripples.cell; }

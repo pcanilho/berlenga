@@ -13,10 +13,24 @@ The grass and landscape benches print one line after their timed frames, from `R
 
 `PERF_FEATURES frames=N rt_slots_kept=… rt_tiny_culled=… cull_records=… cull_records_drawn=… …`
 
+A frame can draw more than one scene (the grass's far colour bake draws three small ones): the counts of one render are those of
+the largest, by pixels times instances.
+
+To count in the cloud, set `BERLENGA_SKIP_GPU=1` for raster (draws left out, culling still runs) or `=2` for path tracing
+(traces and structure builds left out too: what the GPU counts then reads 0). A path traced meadow on Mesa's software
+driver needs `sysctl -w vm.max_map_count=1048576`: each descriptor set there is a mapping of its own, and past the 65,530
+Linux allows the driver crashes.
+
+`tools/perf_reach.py check RUN_DIR` reads that line from the sentinel logs and fails when a speed-up reaches less than
+`tools/perf_reach.json` asks of it in that scene. The static checks of `tools/precheck.sh` fail when a speed-up is on by
+default and has no entry there: a counter with its least value, or the reason why nothing counts it.
+
 | Counter | Healthy | Broken when |
 |---|---|---|
 | `rt_slots_kept` / `rt_slots_written` | most entries kept | kept is 0 |
 | `rt_slot_resets` (over the timed frames) | 0 or a few | near `frames` |
+| `rt_plans_on_workers` against `rt_plans` (over the timed frames) | nearly all | far below: materials aren't checked before the workers start, and each instance of them is planned again on the render thread |
+| `rt_captures_settled` against `rt_captures` | nearly all in a still scene | far below: the render thread decides them one by one (RT_CAPTURE_PLAN says why) |
 | `rt_gpu_records` against `rt_tiny_tested` | tested covers both | records far above tested: the cull does not see them |
 | `rt_tiny_culled` | above 0 in open views | 0 |
 | `rt_inline_shadows` | 1 where no material needs a hit shader | |
@@ -24,14 +38,45 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `rt_light_memory` | 1 with lamps | 0 in a lamp-lit scene |
 | `cull_records` against `cull_records_drawn` | drawn well below | equal, or 0 records with MultiMeshes on screen |
 | `cull_uncut` | few | most MultiMesh draws |
+| `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
+| `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
+| `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
+| `shadow_views` against `shadow_cascades` | below: the rest of the sun's cascades are kept from earlier frames | equal in every frame with a still camera |
+| `rt_reordering` | 2 (NVIDIA's extension) or 1 | 0 on a card that has shader execution reordering |
+| `rt_omm_built` against `rt_omm_surfaces` | equal once settled | 0, or stuck below |
+| `rt_grass_patches` against `rt_grass_tiles` | most | few with a still camera: blades traced one by one |
+| `rt_plant_parts_merged` against `rt_plant_parts` | most | 0 with plants whose leaves are instanced |
+| `rt_parts_swayed` | above 0 with such plants in wind | 0 |
+| `shadow_thinned_records` | above 0 with grass in the shadows | 0 |
+| `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all | both 0: the full ground shader draws everything |
+| `ground_served_percent` | above 90 | low: ground pixels find no baked page |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
+| `rt_moving_shaped`, `rt_moving_kept` of `rt_moving_copies` | nearly all: a hit does not pose the plant or the blade again | low |
+| `rt_moving_posed_again` | 0 with plants and grass from the engine's generators | above 0: a shader without `rt_vertex_hit_no_inputs` |
+| `rt_moving_caged` | plants past `vertex_capture_memory_budget_mb` whose shader keeps nothing | plants of the engine's generators |
+| `rt_moving_still` | few: far plants whose sway is under a pixel | stays high once the cages are built |
+| `rt_moving_off_view` | plants out of view: they stand still by design (`vertex_capture_rest_distance`) | |
+| `rt_moving_waiting` | 0 once the scene has settled | stays above 0: missing from the picture |
+| `rt_thin_caster_copies`, `rt_thin_share_percent` | the blades and leaves; 10 | 0 copies, or 100 |
+| `ground_searches_worker`, `ground_searches_kept`, `ground_searches_update` (over the timed frames) | the first two add up to `frames` (kept when the camera stands still), the last 0 | `ground_searches_update` near `frames`: the search is back on the main thread |
+| `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
+
+Processor work has its own lines after the timed frames, `WORLD_STEP …`, with what the leaves', seeds' and river lookups'
+speed-ups did over those frames:
+
+| Count | Healthy | Broken when |
+|---|---|---|
+| `moves` against `physics_steps` | moves at most the frames, steps above it on slow frames | equal on frames of several steps |
+| `together` against `groups` (leaves) | near 4 leaves a group, `lanes` SSE or NEON | near 1, `lanes=none`, or many `alone` with no fire |
+| `rivers` against `with_outline` | equal | below: such a river searches its curve for every place |
+| `refused` of `lookups_per_frame` | most, and `searched` little above `found` | searched far above found, away from water |
 
 The radiance cache's two shares come from a sample of its table; they show that it is learning, not how many paths end in it.
 

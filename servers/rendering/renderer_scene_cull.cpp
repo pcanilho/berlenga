@@ -840,6 +840,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 
 				ERR_FAIL_NULL(geom->geometry_instance);
 
+				geom->geometry_instance->set_scenario(scenario ? scenario->self : RID());
 				geom->geometry_instance->set_skeleton(instance->skeleton);
 				geom->geometry_instance->set_material_override(instance->material_override);
 				geom->geometry_instance->set_material_overlay(instance->material_overlay);
@@ -991,12 +992,13 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	// (a placed tree under HLOD3D, say). Cards come under records only.
 	Vector<RID> drawn = *parts;
 	const int drawn_parts = drawn.size();
-	const RID *cards = under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
+	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
+	const bool ray_parts = scene_render->geometry_instance_supports_ray_only();
+	const RID *cards = ray_parts && under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
 	if (cards) {
 		drawn.push_back(*cards);
 	}
-	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
-	const RID *planes = scene_render->geometry_instance_supports_assembly_parts() ? mesh_ray_planes.getptr(mesh) : nullptr;
+	const RID *planes = ray_parts ? mesh_ray_planes.getptr(mesh) : nullptr;
 	if (planes) {
 		drawn.push_back(*planes);
 	}
@@ -1209,6 +1211,13 @@ void RendererSceneCull::instance_set_scenario(RID p_instance, RID p_scenario) {
 		}
 
 		instance->scenario = nullptr;
+	}
+
+	if (((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && instance->base_data) {
+		RenderGeometryInstance *geometry_instance = static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance;
+		if (geometry_instance) {
+			geometry_instance->set_scenario(p_scenario);
+		}
 	}
 
 	if (p_scenario.is_valid()) {
@@ -5696,6 +5705,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	ERR_FAIL_COND(p_render_buffers.is_null());
 
+	if (p_reflection_probe.is_null()) {
+		const Size2i perf_size = p_render_buffers->get_render_size();
+		perf_render_begin(RSG::rasterizer->get_frame_number(), int64_t(perf_size.x) * perf_size.y * int64_t(scenario->instance_data.size()));
+	} else {
+		perf_render_skip();
+	}
+
 	render_pass++;
 
 	scene_render->set_scene_pass(render_pass);
@@ -5922,11 +5938,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 		uint32_t shadow_views = 0;
 		uint32_t shadow_views_masked = 0;
+		uint32_t shadow_cascades = 0;
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
 			InstanceLightData *light = cull.shadows[i].light_data;
 			bool cached_drawn = false;
 			for (uint32_t j = 0; j < cull.shadows[i].cascade_count; j++) {
 				const Cull::Shadow::Cascade &c = cull.shadows[i].cascades[j];
+				shadow_cascades++;
 				//			print_line("shadow " + itos(i) + " cascade " + itos(j) + " elements: " + itos(c.cull_result.size()));
 				RSG::light_storage->light_instance_set_shadow_transform(cull.shadows[i].light_instance, c.projection, c.transform, c.zfar, c.split, j, c.shadow_texel_size, c.bias_scale, c.range_begin, c.uv_scale);
 				const bool movers_apart = c.movers_apart && light && !cull.rt_enabled;
@@ -5994,9 +6012,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				light->static_shadow_dirty = false;
 			}
 		}
-		if (p_reflection_probe.is_null()) {
-			perf_feature_set(PERF_SHADOW_VIEWS, shadow_views);
-			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, shadow_views_masked);
+		if (perf_render_counted()) {
+			// Path tracing plans the cascades but gathers no caster and draws none.
+			perf_feature_set(PERF_SHADOW_VIEWS, cull.rt_enabled ? 0 : shadow_views);
+			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, cull.rt_enabled ? 0 : shadow_views_masked);
+			perf_feature_set(PERF_SHADOW_CASCADES, cull.rt_enabled ? 0 : shadow_cascades);
 		}
 
 		// Positional Shadows, by importance (docs/ideas/engine-gaps-from-game.md, E): as Unreal's per-light shadow
@@ -6276,6 +6296,7 @@ void RendererSceneCull::render_empty_scene(const Ref<RenderSceneBuffers> &p_rend
 	RendererSceneRender::CameraData camera_data;
 	camera_data.set_camera(Transform3D(), Projection(), true, false);
 
+	scene_render->set_render_scenario(RID()); // Nothing of a scenario is drawn.
 	scene_render->render_scene(p_render_buffers, &camera_data, &camera_data, PagedArray<RenderGeometryInstance *>(), PagedArray<RID>(), PagedArray<RID>(), PagedArray<RID>(), PagedArray<RID>(), PagedArray<RID>(), PagedArray<RID>(), environment, RID(), compositor, p_shadow_atlas, RID(), scenario->reflection_atlas, RID(), 0, 0, nullptr, 0, nullptr, 0, p_window_output_max_value, nullptr);
 #endif
 }
@@ -7318,6 +7339,7 @@ bool RendererSceneCull::free(RID p_rid) {
 		RSG::light_storage->shadow_atlas_free(scenario->reflection_probe_shadow_atlas);
 		RSG::light_storage->reflection_atlas_free(scenario->reflection_atlas);
 		scenario_owner.free(p_rid);
+		scene_render->scenario_freed(p_rid);
 		RendererSceneOcclusionCull::get_singleton()->remove_scenario(p_rid);
 
 	} else if (RendererSceneOcclusionCull::get_singleton() && RendererSceneOcclusionCull::get_singleton()->is_occluder(p_rid)) {
