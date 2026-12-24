@@ -414,7 +414,7 @@ public:
 	// rendering/pathtracing/shadow_transmittance_roulette: the light a shadow ray carries through back-lit, glass and
 	// blended casters, below which Russian roulette decides whether it goes on (0 = off: filtered down to 1e-3).
 	static constexpr int RT_PARAM_SHADOW_ROULETTE = 127;
-	// rendering/pathtracing/bounce_ray_rate: the share of the samples whose path goes on past the camera's hit, in
+	// rendering/pathtracing/bounce_ray_rate: the share of the samples that light what their first bounce hits, in
 	// steps of 1/64 (1 = all of them, 0 is never written).
 	static constexpr int RT_PARAM_BOUNCE_RATE = 128;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
