@@ -1,0 +1,28 @@
+[gd_scene format=3]
+
+[ext_resource type="Material" path="res://materials/rope.tres" id="1_80xk1"]
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_o63mu"]
+height = 0.5
+radius = 0.05
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_sv5mh"]
+material = ExtResource("1_80xk1")
+top_radius = 0.05
+bottom_radius = 0.05
+height = 0.66
+radial_segments = 8
+rings = 1
+
+[node name="RopeLink" type="RigidBody3D" unique_id=1100966666]
+collision_layer = 2
+mass = 20.0
+inertia = Vector3(1.5, 1.5, 1.5)
+linear_damp = 0.2
+angular_damp = 1.0
+
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=1488404714]
+shape = SubResource("CylinderShape3D_o63mu")
+
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=761028426]
+mesh = SubResource("CylinderMesh_sv5mh")
