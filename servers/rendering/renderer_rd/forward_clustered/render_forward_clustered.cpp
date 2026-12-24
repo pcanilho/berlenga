@@ -1283,6 +1283,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					const uint32_t command = element_info.cull_command - 1 + b + (mm_cull.prepass_phase == 2 ? mm_cull.command_capacity : 0);
 					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, command * 5 * sizeof(uint32_t), 1, 0);
 				}
+			} else if (p_params->visible_args_offsets && p_params->visible_args_offsets[i] != 0) {
+				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), p_params->visible_args, p_params->visible_args_offsets[i], 1, 0);
 			} else {
 				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}
@@ -1436,6 +1438,49 @@ void RenderForwardClustered::_render_peel_depth(RenderListParameters *p_params, 
 	rd->draw_list_end();
 }
 
+// Asks for the draws of the alpha list's screen-reading surfaces in the view about to be tested. Whether there are any.
+// Unreal leaves out the tiles of its water mesh that occlusion queries of earlier frames found hidden
+// (r.Water.WaterMesh.OcclusionCulling); here the frame's own depth decides, so nothing comes in late.
+bool RenderForwardClustered::_request_visible_screen_readers() {
+	if (!GLOBAL_GET_CACHED(bool, "rendering/transparency/cull_hidden_refraction") || get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
+		return false;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RenderList &alpha = render_list[RENDER_LIST_ALPHA];
+	bool any = false;
+	for (uint32_t i = 0; i < alpha.elements.size(); i++) {
+		const GeometryInstanceSurfaceDataCache *surf = alpha.elements[i];
+		const RenderElementInfo &info = alpha.element_info[i];
+		const GeometryInstanceForwardClustered *inst = surf->owner;
+		const SceneShaderForwardClustered::ShaderData *shader = surf->shader;
+		// One mesh drawn once, inside its bounds (what the view's own culling trusts), and only in front of the scene.
+		if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) || info.repeat != 1 || info.cull_command || info.cluster_job || info.page_job || surf->is_raster_diced() || surf->has_raster_dice_copies() ||
+				(inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_PARTICLES)) || inst->instance_count > 1 || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || inst->ignore_culling ||
+				shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED || shader->uses_point_size || shader->writes_depth || shader->wireframe) {
+			continue;
+		}
+		const uint32_t indices = mesh_storage->mesh_surface_get_lod_index_count(surf->surface, info.lod_index);
+		const uint32_t count = indices ? indices : mesh_storage->mesh_surface_get_vertex_count(surf->surface);
+		const uint32_t offset = visible_draws->add_surface(inst->transformed_aabb, count, indices != 0);
+		if (offset == 0) {
+			continue;
+		}
+		if (!any) {
+			visible_screen_readers.resize_initialized(alpha.elements.size());
+			any = true;
+		}
+		visible_screen_readers[i] = offset;
+	}
+	return any;
+}
+
+void RenderForwardClustered::_draw_visible_screen_readers(RenderListParameters &r_params) const {
+	if (!visible_screen_readers.is_empty()) {
+		r_params.visible_args_offsets = visible_screen_readers.ptr();
+		r_params.visible_args = visible_draws->get_args_buffer();
+	}
+}
+
 void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color, float p_frag_coord_scale) {
 	RD *rd = RD::get_singleton();
 	RENDER_TIMESTAMP("Refraction Front Depth");
@@ -1473,6 +1518,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
 		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
+		_draw_visible_screen_readers(params);
 		_render_peel_depth(&params, peel_fb, opaque_depth, size, p_render_data->render_region);
 	}
 	peel_front_pass = false;
@@ -1496,6 +1542,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
 		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
+		_draw_visible_screen_readers(params);
 		_render_peel_depth(&params, FramebufferCacheRD::get_singleton()->get_cache(peel_second), opaque_depth, size, p_render_data->render_region);
 	}
 	peel_front_pass = false;
@@ -1544,6 +1591,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 		p_render_data->scene_data->peel_flags = 0;
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_COLOR, color_flags, false, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
 		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
+		_draw_visible_screen_readers(params);
 		if (!keep) {
 			_render_list_with_draw_list(&params, color_fb, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 			continue;
@@ -7805,10 +7853,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
-	if (visible_draws->has_requests(render_scenario)) {
-		// A multisampled depth that nothing resolved can't be tested.
+	// A multisampled depth that nothing resolved can't be tested.
+	{
 		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
-		_process_visible_draws(p_render_data, depth_resolved && !is_reflection_probe && rb_data.is_valid(), p_render_data->render_region);
+		const bool test_depth = depth_resolved && !is_reflection_probe && rb_data.is_valid();
+		visible_screen_readers.clear();
+		const bool surfaces = test_depth && scene_state.used_screen_texture && rb->get_view_count() == 1 && _request_visible_screen_readers();
+		if (surfaces || visible_draws->has_requests(render_scenario)) {
+			_process_visible_draws(p_render_data, test_depth, p_render_data->render_region);
+		}
 	}
 
 	{
@@ -7874,6 +7927,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID alpha_framebuffer = rb_data.is_valid() ? rb_data->get_color_pass_fb(transparent_color_pass_flags) : color_only_framebuffer;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		_draw_visible_screen_readers(render_list_params);
 		_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 	}
 
