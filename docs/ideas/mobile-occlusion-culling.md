@@ -72,8 +72,15 @@ drawn with their plant. The passes have a pipeline set of their own, as they too
 **Twigs outside the picture** need no depth, so no second round: every MultiMesh whose box crosses the edge of the view has
 its parts tested against it, in the one cull before the pass, whether anything is hidden or not. So this holds with MSAA,
 several views and a scene where occlusion rests, too. A plant close by is where most triangles are, and most of a tall one
-is above or beside the picture. A MultiMesh wholly in view has nothing to gain and is left out of it, blended ones keep
-their records' order and are drawn as before, and shadow views draw every part.
+is above or beside the picture. A MultiMesh wholly in view has nothing to gain and is left out of it, and blended ones keep
+their records' order and are drawn as before.
+
+**Twigs whose shadow can't be seen.** The shadow views' MultiMeshes have their parts tested too, as Nanite culls the
+clusters of an assembly in each virtual shadow map page (Unreal 5.6 on; Horizon Forbidden West culls casters by what
+receives them, after Bittner et al. 2011): against the view's box, and against the grid of what the camera sees
+(`shadow_receiver_mask`) that already takes whole plants. A kept cascade is drawn for later cameras as well, so a part's
+box has room there for its cards at any distance. The shadow views come between the camera's two phases and leave as much
+list room for the second as the first took; what does not fit is drawn with its plant.
 
 The compute reads no more storage buffers than before (8, which is all some phones allow): phase one's counts, the hidden
 ones and the lists' lengths are further parts of the counters buffer.
@@ -101,6 +108,10 @@ With the twigs outside the picture left out everywhere, not only in those 421, i
 687,729 parts tested, 155,254 drawn). With occlusion off the view alone takes it from 29.8 M to 26.3 M. Between the bamboos
 of `docs/bench/phone_meadow` (3 m apart, 640x360), where little is hidden: 12.1 M to 6.3 M.
 
+The sun's shadows, by the same line's `shadow_triangles`: 19.0 M to 15.5 M in the meadow (its parts 10.3 M to 6.8 M, with
+1903 MultiMeshes and 1.58 M parts tested in all, 26,208 of 32,768 workgroups). Between bamboos 4 m apart 11.3 M to between
+5.3 M and 6.5 M, by the cascades drawn that frame.
+
 The picture is the same to the last bit with plants tested whole, and with the leaves too but for two pixels, by at most 3 of
 255 (one of the two also changes between two runs). A hazel, a rowan and three bamboos (`docs/bench/mobile_parity
 --subject=planted`) are the same to the last bit with it on, off, and with the leaves off. So it is in a test scene (9000 instances behind walls, a camera that dollies, turns
@@ -111,8 +122,7 @@ rests 240.
 
 Not timed on a phone. The split costs more than the store and load: the second pass's vertices wait for the compute, and
 that for the first pass's fragments, a full stop between vertex and fragment work that otherwise overlap. So time the
-whole frame with the setting on and off, on a Mali and an Adreno, not the passes alone. `docs/bench/phone_meadow` does that. What stays: the
-sun's shadow cascades draw every leaf of the plants they keep.
+whole frame with the setting on and off, on a Mali and an Adreno, not the passes alone. `docs/bench/phone_meadow` does that.
 
 ## Code
 
