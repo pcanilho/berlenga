@@ -1397,11 +1397,18 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // did (PEEL_REUSES_SHADING, scene_forward_clustered.glsl): water is shaded once and composited, as Unreal's single layer
 // water is, and only the pixels that do see a second sheet are shaded again. BERLENGA_PEEL_SHADE_TWICE=1 shades all of
 // them again, to time and compare in one build.
+// Software drivers always do: Mesa's (lavapipe) runs a loop's body once more after the last pixel of its group has left, and
+// reads through an address that no pixel set where some of the group had left the shader early (peel_shades_twice()).
 // Back faces stay culled, so for a closed water mesh the second layer is the next body of water. Every other
 // transparent material would discard in these passes (SCREEN_TEXTURE_USED, scene_forward_clustered.glsl), so they
 // are not drawn in them at all (RenderListParameters::screen_readers_only).
 // 32 bit float, as the opaque depth it starts from: both are compared exactly.
 static constexpr RD::DataFormat PEEL_DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
+
+static bool peel_shades_twice() {
+	static const String asked = OS::get_singleton()->get_environment("BERLENGA_PEEL_SHADE_TWICE");
+	return asked.is_empty() ? RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU : asked.to_int() != 0;
+}
 
 // The depth pre-pass's own alpha threshold, given to the transparent colour passes (0 in the opaque one): their surfaces
 // read what belongs to the pre-pass's surface (the screen-space sun shadows) only where the pre-pass drew them.
@@ -1500,8 +1507,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	const RID color_fb = p_rb_data->get_color_pass_fb(color_flags);
 	// The front layer's shading on its own, for the transparent pass to reuse. Only what blend_mix draws over a cleared target
 	// can be put over the scene from there, and not a surface drawn twice at one depth (a next pass) or at a depth of its own.
-	static const bool shade_twice = OS::get_singleton()->get_environment("BERLENGA_PEEL_SHADE_TWICE").to_int() != 0;
-	bool reuse = !shade_twice && p_rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	bool reuse = !peel_shades_twice() && p_rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	for (uint32_t i = 0; reuse && i < alpha.elements.size(); i++) {
 		const GeometryInstanceSurfaceDataCache *surf = alpha.elements[i];
 		if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
@@ -12493,6 +12499,9 @@ RenderForwardClustered::RenderForwardClustered() {
 		if (OS::get_singleton()->has_environment("BERLENGA_LATE_DEPTH_TESTS")) {
 			// Diagnosis: leaves the materials that write feedback to the driver's late depth tests, to measure their cost.
 			defines += "\n#define FEEDBACK_LATE_DEPTH_TESTS\n";
+		}
+		if (peel_shades_twice()) {
+			defines += "\n#define PEEL_SHADES_TWICE\n";
 		}
 
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
