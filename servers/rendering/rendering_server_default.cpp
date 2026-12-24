@@ -246,7 +246,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 				if (close > 0) {
 					continue;
 				}
-				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", pass.substr(1).strip_edges());
+				// The shadow turns' marker ends in a slot number, a new one each frame: one line for all of them.
+				const String group = pass.begins_with("<vp_turns_end ") ? String("vp_turns_end") : pass.substr(1).strip_edges();
+				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", group);
 			}
 
 			double time = frame_profile[next_in_lane[i]].gpu_msec - frame_profile[i].gpu_msec;
