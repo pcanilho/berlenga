@@ -313,8 +313,10 @@ mediump vec2 vb_angle_over_sine(mediump vec2 p_cosine) {
 mediump vec2 vb_sectors(mediump vec2 p_sine, mediump vec2 p_cosine, mediump vec2 p_n, mediump vec2 p_scale) {
 	const mediump vec2 bracket = p_sine * p_n.y + p_n.x * (vb_angle_over_sine(p_cosine) - p_cosine);
 	const mediump vec2 inside = clamp(p_scale.x + p_scale.y * abs(p_sine) * bracket, 0.0, float(VB_SECTORS));
-	// Past the hemisphere's ends, the slice's own (behind the pixel) or the normal's.
-	const mediump vec2 outside = mix(vec2(0.0), vec2(float(VB_SECTORS)), greaterThan(p_sine, vec2(0.0)));
+	// Past the hemisphere's ends: the slice's own (behind the pixel, on the direction's side), else the normal's, which is on
+	// the side the normal leans away from.
+	const mediump vec2 end_side = mix(vec2(-p_n.x), p_sine, lessThanEqual(p_cosine, vec2(0.0)));
+	const mediump vec2 outside = mix(vec2(0.0), vec2(float(VB_SECTORS)), greaterThan(end_side, vec2(0.0)));
 	return mix(outside, inside, greaterThan(min(p_cosine, p_sine * p_n.x + p_cosine * p_n.y), vec2(0.0)));
 }
 
@@ -352,11 +354,14 @@ float vb_visibility(int p_quality_level, const vec2 p_screen_pos, const vec3 p_p
 			continue;
 		}
 		const vec2 n = vec2(dot(proj_n, tangent), dot(proj_n, view)) / proj_n_len;
-		// The integral's ends: at both, cos(2t - n) is -cos(n).
+		// The integral's ends: at both, cos(2t - n) is -cos(n). It takes the sign of its angle, which is an end's usual one
+		// unless the normal faces away from the view (a normal map at a grazing angle).
 		const float n_angle = atan(n.x, n.y);
-		const float arc_lo = -0.5 * (n.y + max(n_angle - 0.5 * M_PI, -0.5 * M_PI) * n.x);
-		const float arc_total = 0.5 * (n.y + min(n_angle + 0.5 * M_PI, 0.5 * M_PI) * n.x) - arc_lo;
-		if (arc_total <= 1e-6) {
+		const float lo = max(n_angle - 0.5 * M_PI, -0.5 * M_PI);
+		const float hi = min(n_angle + 0.5 * M_PI, 0.5 * M_PI);
+		const float arc_lo = (lo > 0.0 ? 0.5 : -0.5) * (n.y + lo * n.x);
+		const float arc_total = (hi < 0.0 ? -0.5 : 0.5) * (n.y + hi * n.x) - arc_lo;
+		if (arc_total <= 1e-3) { // Next to nothing to see, and the sectors' scale would outgrow 16 bits.
 			continue;
 		}
 		const vec2 sector_scale = vec2(-arc_lo, 0.5) * (float(VB_SECTORS) / arc_total);

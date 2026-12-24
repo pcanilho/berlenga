@@ -64,7 +64,8 @@ The sum, 16 ms, is close to the measured pass, so the counts can steer the work 
   closed form in the direction's own sine and cosine (`vb_sectors()`), with one polynomial for the angle. A sample stays in
   the slice's plane, so two coordinates replace three. The sector maths is marked `mediump`: Mali runs it two at a time.
 - The sky and everything past the fade-out skip the scan, and a far pixel doesn't take the same texel twice.
-- Half-size SSAO reads a quarter of the normals, so only those are rebuilt.
+- Half-size SSAO reads a quarter of the normals up to Medium quality, so only those are rebuilt. (High and above also read
+  the ones between, for edges.)
 
 The picture stays the same: 87 dB between the two in the `ssao` and `glass` shots, no channel off by more than 2 of 255.
 

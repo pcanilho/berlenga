@@ -561,7 +561,7 @@ RID SSEffects::normal_from_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	push_constant.pad = 0;
 	// Half-size SSAO gathers at a quarter of the pixels, the first two of every four each way (ssao.glsl, full_res_coord). Only
 	// the samples pattern's edges at High and above read more.
-	const bool quarter = ssao_half_size && (ssao_visibility_bitmask || ssao_quality <= RSE::ENV_SSAO_QUALITY_MEDIUM);
+	const bool quarter = ssao_half_size && ssao_quality <= RSE::ENV_SSAO_QUALITY_MEDIUM;
 	push_constant.quarter = quarter;
 	const Size2i threads = quarter ? Size2i(rendered.x / 4 * 2 + MIN(rendered.x % 4, 2), rendered.y / 4 * 2 + MIN(rendered.y % 4, 2)) : rendered;
 
