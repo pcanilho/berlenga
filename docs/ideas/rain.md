@@ -86,7 +86,9 @@ particles as degenerate triangles
 ([best practices](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)). Here the
 processor already knows the count, from the rain rate, so nothing is read back or sorted: the drops are numbered in
 the order they show, and `GPUParticles3D.active_amount` cuts the simulation, the draw and the BLAS to the first ones
-(`particle_share.h`, in 64 steps). SnowFall3D's flakes and blowing snow do the same; drips sleep when nothing drips. A
+(`particle_share.h`, in 64 steps). With no rain that is one drop. It
+grows with the rate only in the faintest drizzle, since above about 0.04 mm/h every drop shows and only their size and
+speed change; snow's flakes follow its rate throughout (0.3 mm/h draws 9,375 of 120,000). SnowFall3D's flakes and blowing snow do the same; drips sleep when nothing drips. A
 drop that wakes starts anew, spread between the ground and the top of the box, so a sudden downpour does not land all
 at once. One hidden particle always runs, which keeps the shaders, buffers and hit groups ready for the first drop.
 

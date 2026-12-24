@@ -263,13 +263,6 @@ void start() {
 	vec3 p;
 	vec3 v;
 	rain_spawn(c, p, v, s, false);
-	if (!drip_mode) {
-		// Above the ground, as it would be had it fallen all along: a sky full of drops waking at once must not land in
-		// one frame.
-		float top = box_center.y + 0.5 * box_size.y;
-		float low = clamp(rain_ground(p.xz).x, top - box_size.y, top);
-		p.y = mix(low, top, (p.y - top) / box_size.y + 1.0);
-	}
 	CUSTOM = c;
 	VELOCITY = v;
 	TRANSFORM = mat4(vec4(0.0), vec4(0.0), vec4(0.0), vec4(p, 1.0));
@@ -277,7 +270,7 @@ void start() {
 }
 
 // The step, as a function: a processor function cannot return early.
-void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec4 o_col, bool i_collided, vec3 i_cn, float i_cd, float i_dt, float i_time, uint i_index) {
+void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec4 o_col, bool i_collided, vec3 i_cn, float i_cd, float i_dt, float i_time, uint i_index, bool i_started) {
 	vec4 c = o_custom;
 	vec3 p = o_xf[3].xyz;
 	vec3 v = o_vel;
@@ -329,6 +322,15 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 	vec3 body_n;
 	bool on_body = body_count > 0 && rain_hit_body(p, body_q, body_n);
 	bool landed = i_collided || p.y < gr.x || on_body;
+	if (i_started && landed && !drip_mode) {
+		// Begun under the ground or a roof: somewhere above it instead, as had it fallen all along. A sky full of drops
+		// waking at once must not splash in one frame, nor all come down from the top of the box together.
+		float top = box_center.y + 0.5 * box_size.y;
+		float low = max(gr.x, i_collided ? p.y + max(i_cd, 0.0) / max(i_cn.y, 0.2) : p.y);
+		p.y = mix(min(low, top), top, rain_rand(s + 5u));
+		rel = p - box_center;
+		landed = false;
+	}
 	if (landed) {
 		if (p.y < gr.x) {
 			p.y = gr.x;
@@ -390,7 +392,7 @@ void process() {
 	mat4 xf = TRANSFORM;
 	vec3 v = VELOCITY;
 	vec4 col = COLOR;
-	rain_step(c, xf, v, col, COLLIDED, COLLISION_NORMAL, COLLISION_DEPTH, DELTA, TIME, INDEX);
+	rain_step(c, xf, v, col, COLLIDED, COLLISION_NORMAL, COLLISION_DEPTH, DELTA, TIME, INDEX, RESTART);
 	CUSTOM = c;
 	TRANSFORM = xf;
 	VELOCITY = v;

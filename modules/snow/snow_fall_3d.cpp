@@ -141,9 +141,6 @@ void start() {
 	uint s = snow_hash(INDEX * 7919u + RANDOM_SEED);
 	vec3 r = vec3(snow_rand(s), snow_rand(s + 1u), snow_rand(s + 2u));
 	vec3 p = box_center + (r - 0.5) * box_size;
-	// Above the ground, as it would be had it fallen all along.
-	float top = box_center.y + 0.5 * box_size.y;
-	p.y = mix(clamp(snow_ground(p.xz), top - box_size.y, top), top, r.y);
 	// Truncated at 3.2 mm melted (16 mm aggregates): the exponential tail beyond is rare and only
 	// paints blots across the lens.
 	float tail = 1.0 - exp(-lambda * max(3.2 - dm_min, 0.0));
@@ -176,7 +173,13 @@ void process() {
 	} else if (COLLIDED || p.y < g || rel.y < -0.5 * box_size.y) {
 		// Landed (the snowpack takes it) or sheltered: back in at the top.
 		rel.y = 0.5 * box_size.y - 0.5 * snow_rand(s + 3u);
-		rel.xz = (vec2(snow_rand(s), snow_rand(s + 1u)) - 0.5) * box_size.xz;
+		if (RESTART) {
+			// Begun under the ground or a roof: somewhere above it instead, as had it fallen all along.
+			float low = max(g, COLLIDED ? p.y + max(COLLISION_DEPTH, 0.0) / max(COLLISION_NORMAL.y, 0.2) : p.y) - box_center.y;
+			rel.y = mix(min(low, 0.5 * box_size.y), 0.5 * box_size.y, snow_rand(s + 4u));
+		} else {
+			rel.xz = (vec2(snow_rand(s), snow_rand(s + 1u)) - 0.5) * box_size.xz;
+		}
 	} else if (rel.y > 0.5 * box_size.y) {
 		rel.y -= box_size.y;
 	}
