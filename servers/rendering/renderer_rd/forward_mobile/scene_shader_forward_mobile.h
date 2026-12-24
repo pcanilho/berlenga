@@ -279,11 +279,6 @@ public:
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes.
 		bool discard_only_camera_cutout = false;
 		bool has_camera_cutout = false; // it calls camera_cutout_discard()
-		// Without the cut-out's discard, until one opens. This renderer's colour pass writes the depth: a shader that may
-		// discard can't ask for the depth test first, and one that writes to a buffer (texture streaming, PAGE_FEEDBACK)
-		// is then tested last. Tile GPUs also lose hidden surface removal to any discard.
-		bool camera_cutout_left_out = false;
-		virtual bool leaves_camera_cutout_out() const override { return camera_cutout_left_out; }
 		bool uses_page_feedback = false;
 		bool uses_roughness = false;
 		bool uses_normal = false;

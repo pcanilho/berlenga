@@ -941,7 +941,7 @@ uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 no
 /* Varyings */
 
 #if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
-// When texture streaming is enabled subgroupElect is needed to properly handle texture feedback.
+// When texture streaming is enabled subgroupMax is needed to properly handle texture feedback.
 #extension GL_KHR_shader_subgroup_basic : enable
 
 #extension GL_KHR_shader_subgroup_arithmetic : enable
@@ -952,26 +952,14 @@ uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 no
 #define PAGE_FEEDBACK_WRITES
 #endif
 
-#if defined(TEXTURE_STREAMING) || defined(PAGE_FEEDBACK_WRITES)
-// Since material and page feedback write to a ssbo buffer, early fragment tests likely get disabled by the
-// driver so unless we want bad performance, we need to force enable it again when we can.
-//
-// To Early-Z, or Not To Early-Z
-//  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
-#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || (defined(DISCARD_USED) && !defined(CAMERA_CUTOUT_LEFT_OUT))
-#define TEXTURE_STREAMING_MAY_DISCARD
-#endif
-
-#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED)
-#define TEXTURE_STREAMING_NO_DEPTH_WRITE
-#endif
-
-#if !defined(DEPTH_USED) && (!defined(TEXTURE_STREAMING_MAY_DISCARD) || (defined(TEXTURE_STREAMING_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
+// Early depth tests are forced only where the shader never writes depth. Forced on a draw that does, they would write the
+// depth of the pixels it discards, and any draw may discard: a MultiMesh's crossfade, the camera cut-out. Nor are they
+// needed: a draw writes its feedback in one frame of PAGE_FEEDBACK_TURNS, and out of its turn the write is compiled out
+// (sc_material_feedback(), sc_page_feedback()), as the discards that cannot reach it are, so the hardware tests early by
+// itself and a tile GPU keeps its hidden surface removal, which a write costs with forced early tests too.
+#if (defined(TEXTURE_STREAMING) || defined(PAGE_FEEDBACK_WRITES)) && !defined(MODE_RENDER_DEPTH) && !defined(DEPTH_USED) && (defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED)) && !defined(STENCIL_WRITE_USED)
 layout(early_fragment_tests) in;
-#define EARLY_Z_ON
-#endif // early fragment tests are safe
-
-#endif // TEXTURE_STREAMING || PAGE_FEEDBACK_WRITES
+#endif
 
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
 // checked for support. Devices with Adreno GPUs don't usually support this capability.
@@ -1673,7 +1661,7 @@ void main() {
 	// Pixels a fragment covers: more than one at a coarse shading rate, where gl_FragCoord is its centre. Derivatives want
 	// no branch around them.
 	uvec2 fb_rate = uvec2(max(round(abs(vec2(dFdx(gl_FragCoord.x), dFdy(gl_FragCoord.y)))), vec2(1.0)));
-	if (sc_page_feedback() && page_feedback != uvec2(0u) && !gl_HelperInvocation) {
+	if (sc_page_feedback() && page_feedback != uvec2(0u)) { // a helper pixel's write has no effect
 		uvec2 fb_px = uvec2(gl_FragCoord.xy);
 		uvec2 fb_size = uvec2(scene_data.viewport_size);
 		uint fb_shift = fb_size.x * fb_size.y > 1920u * 1080u ? 3u : 2u;
@@ -1683,8 +1671,14 @@ void main() {
 		uvec2 fb_target = (fb_cell << fb_shift) + uvec2(fb_pick & fb_mask, fb_pick >> fb_shift);
 		if (all(equal(fb_target / fb_rate, fb_px / fb_rate))) { // the fragment that covers it
 			uint fb_i = fb_cell.y * ((fb_size.x + fb_mask) >> fb_shift) + fb_cell.x;
+			// A draw that writes here is depth tested after its shader ran, so ground behind a ridge gets here too, and later
+			// than the ridge: the nearest pixel (reverse Z) keeps the cell. Two draws at once may still mix, for one readback.
 			if (fb_i < PAGE_FEEDBACK_CELLS) {
-				page_feedback_buffer.data[fb_i] = page_feedback;
+				uint fb_depth = floatBitsToUint(max(gl_FragCoord.z, 0.0));
+				if (atomicMax(page_feedback_buffer.data[2u * PAGE_FEEDBACK_CELLS + fb_i], fb_depth) <= fb_depth) {
+					page_feedback_buffer.data[2u * fb_i] = page_feedback.x;
+					page_feedback_buffer.data[2u * fb_i + 1u] = page_feedback.y;
+				}
 			}
 		}
 	}
@@ -1696,36 +1690,33 @@ void main() {
 #if !defined(STREAMING_UV_USED)
 		vec2 streaming_uv = uv_interp;
 #endif
-		vec2 uv_dx = dFdx(streaming_uv);
-		vec2 uv_dy = dFdy(streaming_uv);
+		vec2 uv_dx = dFdxCoarse(streaming_uv);
+		vec2 uv_dy = dFdyCoarse(streaming_uv);
 
-		if (!gl_HelperInvocation) {
-			// Calculate the mip level needed for the current fragment based on UV derivatives.
-			float px_sq = dot(uv_dx, uv_dx);
-			float py_sq = dot(uv_dy, uv_dy);
-			float min_sq = min(px_sq, py_sq);
-			float max_sq = max(px_sq, py_sq);
+		// Calculate the mip level needed for the current fragment based on UV derivatives.
+		float px_sq = dot(uv_dx, uv_dx);
+		float py_sq = dot(uv_dy, uv_dy);
+		float min_sq = min(px_sq, py_sq);
+		float max_sq = max(px_sq, py_sq);
 
-			// Anisotropic filtering allows using the mip level of the minor axis (min_sq),
-			// but limited by the max anisotropy (usually 16x).
-			// If the anisotropy ratio exceeds 16, we are forced to use a lower res mip.
-			const float MAX_ANISOTROPY = 16.0;
-			float lod_sq = max(min_sq, max_sq / (MAX_ANISOTROPY * MAX_ANISOTROPY));
+		// Anisotropic filtering allows using the mip level of the minor axis (min_sq),
+		// but limited by the max anisotropy (usually 16x).
+		// If the anisotropy ratio exceeds 16, we are forced to use a lower res mip.
+		const float MAX_ANISOTROPY = 16.0;
+		float lod_sq = max(min_sq, max_sq / (MAX_ANISOTROPY * MAX_ANISOTROPY));
 
-			// Bitwise NOT inverts the ordering so that smaller lod_sq (higher quality)
-			// maps to larger uint values, allowing atomicMax with a 0-cleared buffer.
-			uint required_mip = ~floatBitsToUint(lod_sq);
+		// Bitwise NOT inverts the ordering so that smaller lod_sq (higher quality)
+		// maps to larger uint values, allowing atomicMax with a 0-cleared buffer.
+		uint required_mip = ~floatBitsToUint(lod_sq);
 
-			// Reduce atomic contention using subgroup operations.
-			// Find maximum inverted mip level across all invocations in the subgroup, then only
-			// one invocation performs the atomic write.
-			// Right now this assumes all invocations will have the same instance index.
-			// If that is not true then probably need a subgroupAllEqual check first + fallback.
-			uint subgroup_max_mip = subgroupMax(required_mip);
-			if (subgroupElect()) {
-				const uint material_feedback_index = instances.data[draw_call.instance_index].material_feedback_index;
-				atomicMax(material_feedback.data[material_feedback_index], subgroup_max_mip);
-			}
+		// The subgroup's largest value is written by the pixels that hold it (all of a quad: the derivatives are coarse), so
+		// one of them is no helper pixel, whose write has no effect. Asking which pixels are helpers would end the
+		// fragment prepass of Arm's GPUs for the rest of the tile (Mali-G725 on).
+		// Right now this assumes all invocations will have the same instance index.
+		// If that is not true then probably need a subgroupAllEqual check first + fallback.
+		if (subgroupMax(required_mip) == required_mip) {
+			const uint material_feedback_index = instances.data[draw_call.instance_index].material_feedback_index;
+			atomicMax(material_feedback.data[material_feedback_index], required_mip);
 		}
 	}
 #endif //TEXTURE_STREAMING

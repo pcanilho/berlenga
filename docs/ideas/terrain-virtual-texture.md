@@ -861,7 +861,10 @@ tile ever drew with the page-only shader (0 of 64 in the landscape edit bench, a
   `BERLENGA_SCANS_MOBILE_FORMATS=1` picks the phone formats on a desktop GPU.
 - Pages by view: PageFeedbackRD in the Mobile colour pass. A fragment store costs a tile renderer hidden surface removal,
   so a draw writes in one frame of eight (is_turn()), one pixel of each 4 x 4 cell, and the buffer is read every eighth
-  frame. Needs fragmentStoresAndAtomics and 12 storage buffers a stage; without them the distance rule stays.
+  frame. Needs fragmentStoresAndAtomics and 12 storage buffers a stage; without them the distance rule stays. A draw that
+  writes is depth tested late, so the ground behind a ridge writes as well, and after it (draws go front to back): each
+  cell also keeps the nearest depth (atomicMax), and only a pixel as near as that writes. Without it two full-screen
+  sheets asked for the hidden one's page in 86% of the cells (`phone_ground --hidden`).
 - The page-only shader for whole tiles, compiled in the background as on Forward+. There is no per-pixel split and no
   pick pass: both need the depth prepass Mobile does not have.
 - The cache is 12, 14, 16 and 20 pages a side by quality level (67, 90, 118 and 185 MB), and 4 pages bake a frame.
@@ -869,13 +872,14 @@ tile ever drew with the page-only shader (0 of 64 in the landscape edit bench, a
   row and a column more off the page grid, that was up to 81 of the Low level's 144 pages, and a cache of 8 pages a side
   could never start. It takes a fifth of the cache at most now; from 22 pages a side nothing changes.
 
-- Hidden ground is depth tested before it is shaded. Mobile's colour pass writes the depth, so a shader that may discard
-  cannot ask for early tests, and one that also writes a buffer (page feedback, texture streaming) is then tested after
-  it ran. The only discard most materials have is the camera cut-out's, which few games open. The renderer compiles it
-  out until `camera_cutout` first has a radius, then compiles those shaders again before that frame draws. A game that
-  opens a cut-out sets a radius in the project's default for it, so that nothing is compiled twice.
-  `tools/early_depth_gate.py` reads the compiled shaders: 40 of 40 that write a buffer were tested late, now the 20 left
-  are ubershaders, which cull faces by discarding and draw only until a material's own pipeline is ready.
+- Hidden ground is depth tested before it is shaded. Mobile's colour pass writes the depth, so forced early tests would
+  write the depth of discarded pixels: a crossfading MultiMesh left holes in what was drawn after it. The shader does not
+  force them. Both feedback writes (page feedback, texture streaming) run when a draw comes into view and in one frame of
+  8, and the camera cut-out's discard only where it reaches; both are specialization constants, so any other draw has no
+  write and no discard and the hardware tests it early. Forced early tests would not bring back what a write costs: Arm's
+  fragment prepass (Mali-G725 on) stops at a draw that changes coverage and forces them, and at one that asks for helper
+  pixels ("Immortalis-G925: The Fragment Prepass", Arm 2024). `tools/early_depth_gate.py` checks it on the compiled
+  shaders. The gain is unmeasured until a phone runs it.
 
 `docs/bench/phone_ground` checks all of it and runs on a phone through tools/phone_test.sh.
 
