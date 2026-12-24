@@ -4,7 +4,7 @@ extends "res://phone_scene.gd"
 
 
 func _ready() -> void:
-	if not stage("phone_physics", 80.0):
+	if not stage("physics", 80.0):
 		return
 	cam.look_at_from_position(Vector3(0, 5, 12), Vector3(0, 0.8, 0))
 	number("workers", ProjectSettings.get_setting("physics/physx_3d/simulation/cpu_worker_threads"))

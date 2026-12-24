@@ -5,7 +5,7 @@ extends "res://phone_scene.gd"
 
 
 func _ready() -> void:
-	if not stage("phone_lens"):
+	if not stage("lens"):
 		return
 	sun.rotation_degrees = Vector3(-12, 180, 0) # low, ahead of the camera
 	sun.light_energy = 2.0
