@@ -1680,17 +1680,20 @@ struct RTTinyLane {
 
 	bool has(uint32_t p_entry) const { return p_entry < own_masks.size() && own_masks[p_entry] != 0; }
 
+	// Room for p_count entries: after it, move() of different ones may run on several threads.
+	void reserve(uint32_t p_count) {
+		const uint32_t old_size = own_masks.size();
+		if (p_count > old_size) {
+			own_masks.resize(p_count);
+			memset(own_masks.ptr() + old_size, 0, p_count - old_size);
+		}
+	}
+
 	// Returns true when the entry's mask is not the one the last build had.
 	bool move(uint32_t p_entry, uint8_t &r_mask, bool p_onto, uint8_t p_tiny_bit) {
 		const bool was_on = has(p_entry);
 		if (p_onto) {
-			if (p_entry >= own_masks.size()) {
-				const uint32_t old_size = own_masks.size();
-				own_masks.resize(p_entry + 1);
-				for (uint32_t i = old_size; i <= p_entry; i++) {
-					own_masks[i] = 0;
-				}
-			}
+			reserve(p_entry + 1);
 			own_masks[p_entry] = r_mask;
 			r_mask = p_tiny_bit;
 		} else if (was_on) {

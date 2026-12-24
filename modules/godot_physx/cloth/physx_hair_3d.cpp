@@ -1343,8 +1343,17 @@ void PhysXHair3D::_capture_poses(ObjectID p_skeleton) {
 		if (c.skeleton != p_skeleton || c.skin.is_null()) {
 			continue;
 		}
-		c.live = false; // read the bones, not the last capture
-		_skin_transforms(i, skeleton, c.bones);
+		bool taken = false;
+		for (int j = 0; j < i && !taken; j++) {
+			if (pose_captures[j].skeleton == p_skeleton && pose_captures[j].skin == c.skin) {
+				c.bones = pose_captures[j].bones; // The body and the binding are mostly the same mesh.
+				taken = true;
+			}
+		}
+		if (!taken) {
+			c.live = false; // read the bones, not the last capture
+			_skin_transforms(i, skeleton, c.bones);
+		}
 		c.live = true;
 	}
 }
@@ -1358,10 +1367,23 @@ void PhysXHair3D::_skin_transforms(int p_which, const Skeleton3D *p_skeleton, Lo
 	}
 	const int count = c.skin.is_valid() ? c.skin->get_bind_count() : 0;
 	r_bones.resize(count);
+	const ObjectID id = p_skeleton->get_instance_id();
+	if (c.found_on != id || c.found_version != p_skeleton->get_version() || c.found_names.size() != uint32_t(count)) {
+		c.found_on = id;
+		c.found_version = p_skeleton->get_version();
+		c.found_names.clear();
+		c.found_names.resize(count);
+		c.found_bones.resize(count);
+	}
 	for (int i = 0; i < count; i++) {
 		int bone = c.skin->get_bind_bone(i);
 		if (bone < 0) {
-			bone = p_skeleton->find_bone(c.skin->get_bind_name(i));
+			const StringName name = c.skin->get_bind_name(i);
+			if (name != c.found_names[i] || name == StringName()) {
+				c.found_names[i] = name;
+				c.found_bones[i] = p_skeleton->find_bone(name);
+			}
+			bone = c.found_bones[i];
 		}
 		r_bones[i] = bone < 0 ? Transform3D() : p_skeleton->get_bone_global_pose(bone) * c.skin->get_bind_pose(i);
 	}
