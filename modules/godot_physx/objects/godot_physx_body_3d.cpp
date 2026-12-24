@@ -1038,65 +1038,62 @@ void GodotPhysXBody3D::set_sleep_state(bool p_sleep) {
 	}
 }
 
+// The actor a force or an impulse can move. A kinematic body (a frozen one too) ignores them, as on the other backends;
+// PhysX would report an error for each.
+PxRigidDynamic *GodotPhysXBody3D::_pushable() const {
+	PxRigidDynamic *dyn = px_actor ? px_actor->is<PxRigidDynamic>() : nullptr;
+	return dyn && !(dyn->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC) ? dyn : nullptr;
+}
+
 void GodotPhysXBody3D::apply_impulse(const Vector3 &p_impulse, const Vector3 &p_position) {
-	if (px_actor) {
-		if (PxRigidDynamic *dyn = px_actor->is<PxRigidDynamic>()) {
-			// PhysicsDirectBodyState3D::apply_impulse's contract: p_position is
-			// the OFFSET from the body origin, in global-aligned axes (see its
-			// doc) -- not an absolute position, and not a local-frame one
-			// either. Neither PxRigidBodyExt overload matches that directly:
-			// addForceAtLocalPos wants pos in the actor's LOCAL frame (wrong at
-			// any real rotation -- confirmed as the actual cause of a real
-			// repro: VehicleBody3D, stock backend-agnostic Godot code driving
-			// wheel suspension/friction purely through this call, tumbled
-			// violently mid-turn on this backend at settings that ran clean on
-			// Jolt, the same generic scene code, same repro, backend swapped).
-			// addForceAtPos wants pos as an ABSOLUTE world position, not an
-			// offset -- passing the bare offset there instead (a first, also
-			// wrong attempt) put the effective application point near world
-			// origin regardless of where the body actually was, an even larger
-			// error. The actual fix: convert the offset to the absolute world
-			// position addForceAtPos wants by adding the body's current origin.
-			const PxVec3 world_pos = dyn->getGlobalPose().p + to_px(p_position);
-			PxRigidBodyExt::addForceAtPos(*dyn, to_px(p_impulse), world_pos, PxForceMode::eIMPULSE);
-		}
+	if (PxRigidDynamic *dyn = _pushable()) {
+		// PhysicsDirectBodyState3D::apply_impulse's contract: p_position is
+		// the OFFSET from the body origin, in global-aligned axes (see its
+		// doc) -- not an absolute position, and not a local-frame one
+		// either. Neither PxRigidBodyExt overload matches that directly:
+		// addForceAtLocalPos wants pos in the actor's LOCAL frame (wrong at
+		// any real rotation -- confirmed as the actual cause of a real
+		// repro: VehicleBody3D, stock backend-agnostic Godot code driving
+		// wheel suspension/friction purely through this call, tumbled
+		// violently mid-turn on this backend at settings that ran clean on
+		// Jolt, the same generic scene code, same repro, backend swapped).
+		// addForceAtPos wants pos as an ABSOLUTE world position, not an
+		// offset -- passing the bare offset there instead (a first, also
+		// wrong attempt) put the effective application point near world
+		// origin regardless of where the body actually was, an even larger
+		// error. The actual fix: convert the offset to the absolute world
+		// position addForceAtPos wants by adding the body's current origin.
+		const PxVec3 world_pos = dyn->getGlobalPose().p + to_px(p_position);
+		PxRigidBodyExt::addForceAtPos(*dyn, to_px(p_impulse), world_pos, PxForceMode::eIMPULSE);
 	}
 }
 
 void GodotPhysXBody3D::apply_central_impulse(const Vector3 &p_impulse) {
-	if (px_actor) {
-		if (PxRigidDynamic *dyn = px_actor->is<PxRigidDynamic>()) {
-			dyn->addForce(to_px(p_impulse), PxForceMode::eIMPULSE);
-		}
+	if (PxRigidDynamic *dyn = _pushable()) {
+		dyn->addForce(to_px(p_impulse), PxForceMode::eIMPULSE);
 	}
 }
 
 void GodotPhysXBody3D::apply_torque_impulse(const Vector3 &p_impulse) {
-	if (px_actor) {
-		if (PxRigidDynamic *dyn = px_actor->is<PxRigidDynamic>()) {
-			dyn->addTorque(to_px(p_impulse), PxForceMode::eIMPULSE);
-		}
+	if (PxRigidDynamic *dyn = _pushable()) {
+		dyn->addTorque(to_px(p_impulse), PxForceMode::eIMPULSE);
 	}
 }
 
 void GodotPhysXBody3D::apply_central_force(const Vector3 &p_force) {
-	if (px_actor) {
-		if (PxRigidDynamic *dyn = px_actor->is<PxRigidDynamic>()) {
-			dyn->addForce(to_px(p_force), PxForceMode::eFORCE);
-		}
+	if (PxRigidDynamic *dyn = _pushable()) {
+		dyn->addForce(to_px(p_force), PxForceMode::eFORCE);
 	}
 }
 
 void GodotPhysXBody3D::apply_force(const Vector3 &p_force, const Vector3 &p_position) {
-	if (px_actor) {
-		if (PxRigidDynamic *dyn = px_actor->is<PxRigidDynamic>()) {
-			// Same offset-position convention fix as apply_impulse() above:
-			// p_position is an offset from the body origin in global-aligned
-			// axes, and PxRigidBodyExt::addForceAtPos wants an absolute world
-			// position, so convert by adding the body's current origin.
-			const PxVec3 world_pos = dyn->getGlobalPose().p + to_px(p_position);
-			PxRigidBodyExt::addForceAtPos(*dyn, to_px(p_force), world_pos, PxForceMode::eFORCE);
-		}
+	if (PxRigidDynamic *dyn = _pushable()) {
+		// Same offset-position convention fix as apply_impulse() above:
+		// p_position is an offset from the body origin in global-aligned
+		// axes, and PxRigidBodyExt::addForceAtPos wants an absolute world
+		// position, so convert by adding the body's current origin.
+		const PxVec3 world_pos = dyn->getGlobalPose().p + to_px(p_position);
+		PxRigidBodyExt::addForceAtPos(*dyn, to_px(p_force), world_pos, PxForceMode::eFORCE);
 	}
 }
 
@@ -1116,10 +1113,8 @@ void GodotPhysXBody3D::_apply_solver_iterations() {
 }
 
 void GodotPhysXBody3D::apply_torque(const Vector3 &p_torque) {
-	if (px_actor) {
-		if (PxRigidDynamic *dyn = px_actor->is<PxRigidDynamic>()) {
-			dyn->addTorque(to_px(p_torque), PxForceMode::eFORCE);
-		}
+	if (PxRigidDynamic *dyn = _pushable()) {
+		dyn->addTorque(to_px(p_torque), PxForceMode::eFORCE);
 	}
 }
 
@@ -1227,7 +1222,7 @@ void GodotPhysXBody3D::apply_constant_forces() {
 	if (!px_actor || omit_force_integration || !_is_dynamic() || !px_actor->getScene()) {
 		return;
 	}
-	PxRigidDynamic *dyn = px_actor->is<PxRigidDynamic>();
+	PxRigidDynamic *dyn = _pushable();
 	// A sleeping body stays asleep until something wakes it, as on the other
 	// backends -- hence no autowake.
 	if (!dyn || dyn->isSleeping()) {
