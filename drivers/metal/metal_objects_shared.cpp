@@ -225,6 +225,35 @@ void MDTimestampPool::get_results(uint32_t p_count, uint64_t *r_nanoseconds) {
 			ended[i] = end;
 		}
 	}
+	{ // Metal device check only.
+		static uint32_t shown = 0;
+		if (shown++ < 700) {
+			MTL::Timestamp cpu = 0;
+			MTL::Timestamp gpu = 0;
+			device->sampleTimestamps(&cpu, &gpu);
+			const CFTimeInterval cb_start = queries.is_empty() ? 0.0 : queries[0].command_buffer->GPUStartTime();
+			const CFTimeInterval cb_end = queries.is_empty() ? 0.0 : queries[queries.size() - 1].command_buffer->GPUEndTime();
+			String line = vformat("TSDIAG %d pool %x passes %d blocks %d queries %d last_end %d first %d end %d now gpu %d cpu %d", shown, (uint64_t)this, passes.size(), block_count, queries.size(), last_end, first_start, end, gpu, cpu);
+			line += vformat(" bases gpu %d cpu %d ratio %f cal %s cb %f %f", gpu_base, cpu_base, nanoseconds_per_tick, calibrated ? "y" : "n", double(cb_start), double(cb_end));
+			for (const Query &query : queries) {
+				line += vformat(" q%d@%d", query.index, query.passes_before);
+			}
+			if (first_start == 0 || end > gpu || shown % 25 == 0) {
+				for (uint32_t i = 0; i < MIN(passes.size(), 40u); i++) {
+					if (passes[i] == NOT_SAMPLED) {
+						line += " | none";
+						continue;
+					}
+					NS::Data *data = buffers[passes[i] / PASSES_PER_BUFFER]->resolveCounterRange(NS::Range::Make((passes[i] % PASSES_PER_BUFFER) * SAMPLES_PER_PASS, SAMPLES_PER_PASS));
+					line += " |";
+					for (uint32_t j = 0; data && data->length() >= SAMPLES_PER_PASS * sizeof(MTL::CounterResultTimestamp) && j < SAMPLES_PER_PASS; j++) {
+						line += " " + itos(int64_t(static_cast<const MTL::CounterResultTimestamp *>(data->bytes())[j].timestamp) - int64_t(gpu));
+					}
+				}
+			}
+			print_line(line);
+		}
+	}
 	if (first_start == 0) {
 		return;
 	}
