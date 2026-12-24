@@ -89,6 +89,8 @@ index from the list. A command that finds no room draws every part, as before.
   turn by (`RenderingServer.mesh_set_part_lean()`). The box grows only by what its leaves do: turning about their own
   bases, and growing with distance. A plant that a body, a rut, snow or fire shapes draws all its twigs. With only the
   sway's envelope known, a twig 8 m up would need up to half a metre of room, more than its own size.
+- Counted in the meadow (1280x720, depth pass, million triangles): 17.3 with whole plants, 13.4 with shoots tested, 11.2 with
+  bamboo twigs too.
 - Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
 
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and
