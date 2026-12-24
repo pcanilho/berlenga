@@ -11874,7 +11874,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 			// last year's switches. One internode stands for a few of the real nodes.
 			const int per_node = gorse ? 28 : (retama ? 8 : 5);
 			const int depth = gorse ? 2 : 3;
-			const float budget = (gorse ? 60000.0f : (retama ? 16000.0f : 8000.0f)) * fruit_cover;
+			// Gorse: fewer on a bush of many shoots, which hide each other's flowers. The curve keeps the flowers to a shoot, so the
+			// gold seen, that thickets and mature and old bushes had when they grew half as many shoots again (trees.md 5u).
+			const float budget = (gorse ? 60000.0f / (1.0f + tips.size() / 35000.0f) : (retama ? 16000.0f : 8000.0f)) * fruit_cover;
 			const float want = float(tips.size() * per_node * depth);
 			const float p_flower = want > 0.0f ? MIN(1.0f, budget / want) : 0.0f;
 			static const float valve_prof[5] = { 0.3f, 0.9f, 1.0f, 0.9f, 0.3f };
