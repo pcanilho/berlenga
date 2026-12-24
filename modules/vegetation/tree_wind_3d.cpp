@@ -4266,11 +4266,15 @@ void TreeWind3D::set_weather_map(const NodePath &p_path) {
 
 void TreeWind3D::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			live.push_back(this);
+		} break;
 		case NOTIFICATION_READY: {
 			set_process_internal(true);
 			set_physics_process_internal(true);
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			live.erase(this);
 			for (Target &t : targets) {
 				_free_colliders(t);
 			}
@@ -4448,10 +4452,8 @@ void TreeWind3D::_bind_methods() {
 }
 
 TreeWind3D::TreeWind3D() {
-	live.push_back(this);
 }
 
 TreeWind3D::~TreeWind3D() {
-	live.erase(this);
 	_blast_wait_all();
 }

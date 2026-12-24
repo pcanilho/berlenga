@@ -374,7 +374,7 @@ private:
 	void _on_target_child(Node *p_child);
 	HashMap<uint64_t, Rig> rigs; // By mesh instance id.
 	LocalVector<Target> targets;
-	static LocalVector<const TreeWind3D *> live; // Every one there is (main thread).
+	static LocalVector<const TreeWind3D *> live; // Those in the scene tree (main thread).
 	LocalVector<Vector4> waves; // Gust waves (k along, k across, amplitude, phase).
 	Vector2 base_direction = Vector2(1, 0);
 	float base_speed = 0.0f;
