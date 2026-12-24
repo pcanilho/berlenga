@@ -70,17 +70,20 @@ void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_
 	r_job.aabb_position[3] = p_room;
 }
 
-// p_parts: the parts each kept record of a counter draws, 0 for a MultiMesh's own mesh.
-static void _multimesh_cull_counts_read(const Vector<uint8_t> &p_data, const PackedInt32Array &p_parts) {
+// p_parts: the parts each kept record of a counter draws, 0 for a MultiMesh's own mesh. p_max_bands: counters a job.
+static void _multimesh_cull_counts_read(const Vector<uint8_t> &p_data, const PackedInt32Array &p_parts, uint32_t p_max_bands) {
 	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
 	const int64_t size = MIN(p_data.size() / int64_t(sizeof(uint32_t)), p_parts.size());
 	int64_t drawn = 0;
+	int64_t coarser = 0;
 	int64_t parts = 0;
 	for (int64_t i = 0; i < size; i++) {
 		drawn += counts[i];
+		coarser += i % p_max_bands != 0 ? counts[i] : 0;
 		parts += int64_t(counts[i]) * p_parts[i];
 	}
 	perf_feature_set(PERF_CULL_RECORDS_DRAWN, drawn);
+	perf_feature_set(PERF_CULL_RECORDS_COARSER, coarser);
 	perf_feature_set(PERF_MESH_PARTS_DRAWN, parts);
 }
 
@@ -88,17 +91,25 @@ void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_
 	typedef RendererRD::MeshStorage MeshStorage;
 	int64_t records = 0;
 	int64_t thinned = 0;
+	int64_t ranged = 0;
 	int64_t parts = 0;
 	for (uint32_t i = 0; i < p_job_count; i++) {
 		records += p_jobs[i].count;
 		thinned += p_jobs[i].shadow_thin[0] > 0.0f ? p_jobs[i].count : 0;
+		ranged += p_jobs[i].flags & 6 ? p_jobs[i].count : 0;
 		parts += int64_t(p_jobs[i].count) * (p_jobs[i].assembly[0] & MeshStorage::ASSEMBLY_PART_COUNT_MASK);
 	}
 	perf_feature_set(PERF_CULL_RECORDS, records);
 	perf_feature_set(PERF_SHADOW_THINNED_RECORDS, thinned);
+	perf_feature_set(PERF_CULL_RECORDS_RANGED, ranged);
 	perf_feature_set(PERF_CULL_JOBS, p_job_count);
 	perf_feature_set(PERF_CULL_UNCUT, p_uncut_draws);
 	perf_feature_set(PERF_MESH_PARTS, parts);
+	if (p_job_count == 0) { // Nothing to read back: not the last frame's counts.
+		perf_feature_set(PERF_CULL_RECORDS_DRAWN, 0);
+		perf_feature_set(PERF_CULL_RECORDS_COARSER, 0);
+		perf_feature_set(PERF_MESH_PARTS_DRAWN, 0);
+	}
 	if (p_job_count == 0 || !perf_feature_take_readback(PERF_READBACK_CULL)) {
 		return;
 	}
@@ -115,5 +126,5 @@ void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_
 			w[i * p_max_bands + b] = MeshStorage::assembly_thin_parts(job.assembly[0], lod, job.assembly[3] & 0xFF);
 		}
 	}
-	RD::get_singleton()->buffer_get_data_async(p_counters, callable_mp_static(_multimesh_cull_counts_read).bind(band_parts), 0, p_job_count * p_max_bands * sizeof(uint32_t));
+	RD::get_singleton()->buffer_get_data_async(p_counters, callable_mp_static(_multimesh_cull_counts_read).bind(band_parts, p_max_bands), 0, p_job_count * p_max_bands * sizeof(uint32_t));
 }
