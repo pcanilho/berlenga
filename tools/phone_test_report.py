@@ -59,6 +59,12 @@ def heat(p_shots, p_dir):
             text.append("Battery %s to %s °C, thermal status at worst %s, headroom at worst %s (1 throttles), app memory at most %d MB." % (
                 samples[0]["battery_celsius"], samples[-1]["battery_celsius"], STATUS[min(status, len(STATUS) - 1)],
                 "%.2f" % max(headroom) if headroom else "not given", max(int(s["memory_kb"]) for s in samples) // 1024))
+            rates = [float(s["refresh_hz"]) for s in samples if s.get("refresh_hz")]
+            if rates:
+                share = {rate: sum(round(r) == rate for r in rates) for rate in sorted({round(r) for r in rates}, reverse=True)}
+                text.append("The screen ran at %s, and can do %d Hz. No frame time can be shorter than the screen's own." % (
+                    ", ".join("%d Hz (%d%% of the time)" % (rate, round(100 * n / len(rates))) for rate, n in share.items()),
+                    round(float(samples[-1]["fastest_hz"]))))
     return "\n\n".join(text)
 
 
