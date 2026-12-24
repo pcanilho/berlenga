@@ -178,6 +178,10 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    the leaves change by 0 to 2.4 dB, at 41 to 51 dB. Scans keep the medium search, on every thread. Basis Universal's
    own quick ASTC packer is six times faster again, but loses 6 dB of the stand-ins' coverage and 4 dB of their normals.
 
+   **Proof of use:** with `--verbose`, `PlantGenerator.make_sets()` walks what the sets' materials hold and prints
+   `PLANT_TEXTURES`: how many textures are block compressed and in which format, how many material parameters share
+   them, and each one left uncompressed by its parameter's name, with the reason when nothing can be compressed.
+
 ## Checks
 
 - Off (`--set=rendering/textures/scans/compress:false`) gives main's frame pixel for pixel.

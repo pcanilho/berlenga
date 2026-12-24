@@ -259,6 +259,8 @@ private:
 	uint64_t vt_heights_frame = 0;
 	bool vt_heights_dirty = true; // a chunk's height range may have changed since the pages last read them
 	Vector2 vt_heights_lift; // the node's height and the relief they were read with
+	Vector2 vt_ranges_lift; // the same, for vt_ranges_stale
+	bool vt_ranges_stale = true; // the same, for the ranges the pages keep of the heights under them
 	Vector3 vt_grid_origin; // the grid's first point in world xz, and the node's y
 	static void _vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo, float &r_hi, float *r_side_lo, float *r_side_hi, uint8_t &r_face);
 	Ref<Material> vt_material; // the material the pages were baked with
@@ -477,6 +479,17 @@ private:
 	uint64_t relief_gens = 0;
 	uint64_t relief_dirty_gens = 0;
 	Vector<uint8_t> relief_data; // RG16F texels, kept for the redraws
+	// The rows and columns of the next step, drawn over many frames while the map of the last step stays in use: their
+	// texels in the order of relief_next_areas. Good for relief_next_key alone.
+	static constexpr real_t RELIEF_STEP = 16.0;
+	static constexpr int RELIEF_FRAME_TEXELS = 256;
+	Vector2 relief_next_origin = Vector2(1e30, 1e30);
+	uint64_t relief_next_key = 0;
+	LocalVector<Rect2i> relief_next_areas;
+	LocalVector<uint16_t> relief_next;
+	int relief_next_done = 0;
+	void _relief_texel(const Vector2 &p_origin, int p_x, int p_z, uint16_t *r_texel) const;
+	bool _relief_step(const Vector2 &p_origin, const Vector2i &p_move, uint64_t p_key, const Vector2 &p_camera);
 	Vector<uint8_t> cliff_data; // R8 texels
 	Vector<float> cliff_foot;
 	Vector2 cliff_org = Vector2(1e30, 1e30);
