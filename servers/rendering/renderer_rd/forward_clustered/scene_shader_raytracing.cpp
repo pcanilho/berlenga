@@ -4655,6 +4655,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && GLOBAL_GET("rendering/pathtracing/opacity_micromap_2state_indirect") &&
 			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
 		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
+		perf_feature_set(PERF_RT_OMM_TWO_STATE, 1);
 	} else if (OS::get_singleton()->has_environment("BERLENGA_RT_OMM_2STATE_EMULATE")) {
 		// Debug: a device without micromaps draws what the two-state form would (raytracing_any_hit_body_inc.glsl), at the
 		// micro-triangle size the bake would take. Pictures only; it costs time rather than saving it.

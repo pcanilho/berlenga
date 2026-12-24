@@ -1,0 +1,8 @@
+# The valley's views that tools/perf_reach.py judges, in one launch: from high up, on foot by the river in the frames after
+# the camera jumped there, and there once everything has arrived. On foot is where a setting that was right in the meadow
+# doubled the frame (docs/ideas/perf-feature-audit.md).
+#   godot --path docs/bench/landscape -- <the valley's flags> --raster --realtime=0.75 --shots=reach_shots.txt
+#   python3 tools/perf_reach.py log valley_jump LOG --shot valley_jump
+--raster --time-frames=20 --out=user://valley_high.png --cam=389.7,349.6,-1439.6 --look=446.3,334.6,-1459.7
+--raster --time-frames=20 --out=user://valley_jump.png --cam=84,-1.7,-1282 --look=200,-20,-1400 --settle-max=1 --frames=1
+--raster --time-frames=20 --out=user://valley_floor.png --cam=84,-1.7,-1282 --look=200,-20,-1400 --settle-max=1200

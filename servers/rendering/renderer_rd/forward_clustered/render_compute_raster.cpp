@@ -264,7 +264,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 			draw.command = cj.command_offset / 5;
 			draw.clusters = cj.cluster_count;
 			draw.count_slot = cj.count_slot;
-			draw.triangles = uint64_t(inst->instance_count) * mesh_storage->mesh_surface_get_index_count(surf->surface, info.lod_index) / 3;
+			draw.triangles = uint64_t(inst->instance_count) * mesh_storage->mesh_surface_get_index_count(mesh_surface, info.lod_index) / 3;
 		} else {
 			draw.command = info.cull_command - 1 + b;
 			draw.triangles = uint64_t(inst->instance_count) * ((inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? MAX(push.assembly_band_parts, 1u) : 1u) * mm_cull.commands[draw.command * 5] / 3;
