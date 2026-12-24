@@ -525,6 +525,9 @@
 	"rendering/pathtracing/hair": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/haze_ray_by_share": {
+		"uncounted": "BERLENGA_PT_LEAF_COUNT prints the haze's light rays left out"
+	},
 	"rendering/pathtracing/ignore_raster_only_discards": {
 		"valley_pt": {
 			"rt_materials_discard_solid": 1

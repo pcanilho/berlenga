@@ -1524,24 +1524,11 @@ vec3 rt_sh_radiance_open = vec3(0.0);
 #endif
 
 #ifdef RT_SKY_RESOLVE_AT_END
-// Chance of the sky's ray per share of the light: 1 is the least that keeps the sum positive, more trades rays for noise.
-#define RT_SKY_RAY_SHARE_SCALE 2.0
-
 // rendering/pathtracing/sky_ray_at_end: the sky sample's visibility ray waits for the end of the hit, with the queued
 // shadow rays. rt_sky_req_light is the light it brings if nothing is in the way; 0 when there is no ray to trace.
 vec3 rt_sky_req_light = vec3(0.0);
 vec3 rt_sky_req_origin = vec3(0.0);
 vec3 rt_sky_req_dir = vec3(0.0, 0.0, 1.0);
-
-// rendering/pathtracing/sky_ray_by_share: the chance that the sky's visibility ray is traced at the camera's hit, from
-// the share of the point's light the ray decides on. The visibility's control variate is 1, open sky (Clarberg and
-// Akenine-Moller, "Exploiting Visibility Correlation in Direct Illumination", 2008): without the ray the sky's light
-// counts in full, with it what is blocked comes off, divided by the chance, so the mean is exact. A chance no smaller
-// than the share of every channel keeps the sum from going below 0.
-float rt_sky_ray_chance(vec3 p_sky_light, vec3 p_other_light) {
-	vec3 share = p_sky_light / max(p_sky_light + max(p_other_light, vec3(0.0)), vec3(1e-20));
-	return min(RT_SKY_RAY_SHARE_SCALE * max(share.r, max(share.g, share.b)), 1.0);
-}
 #endif
 
 vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, uint p_total_bounces, float p_bsdf_pdf, inout uint rng_state) {
@@ -2744,7 +2731,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		float trace_chance = 1.0;
 		if (total_bounces == 0u && !peel && rt_material_feature(RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE)) {
 			// Without the lamp's sample ReSTIR PT holds, which raygen takes back out of this radiance (rt_ir_take_light()).
-			trace_chance = rt_sky_ray_chance(sky_light, resolved_radiance - shadow_light_scale * rt_pt_cap_added);
+			trace_chance = rt_shadow_ray_chance(sky_light, resolved_radiance - shadow_light_scale * rt_pt_cap_added);
 		}
 		if (trace_chance >= 1.0 || rand(resolve_rng) < trace_chance) {
 			vec3 visibility = rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
