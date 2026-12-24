@@ -376,3 +376,51 @@ Left: the FIRST bake runs its levels at high priority on every worker for about 
 then takes 35-115 ms a tick. Leaving one worker free (oneTBB task_arena reserved slots) changed nothing on 4 cloud
 cores (cell steps 35-115 vs 27-98 ms), so it was not kept: there the main thread competes for the cores themselves.
 PR 483 (the waiter runs its group's items) and PR 484's SLOW GROUP WAIT trace cover the rest.
+
+## Physics steps outdoors (24 December 2026)
+
+On the 4090 the valley's slope view spends 14 to 41 ms a frame in physics, against 1 ms at the usual high view. The
+profile there counts two "Ground deform" passes a step and 6 a frame: once a frame is slow, three steps run in it (the
+bench's catch-up cap), each 8 to 11 ms, and those make the next frame slow too (Fiedler, "Fix Your Timestep!": the
+spiral of death). Headless shows none of it, because headless keeps the ground field on the CPU. What a step did with
+nobody touching the ground:
+
+- unpacked both ground fields (2 x 512 x 512 texels, 8 half floats each) from every read back, 15 a second;
+- compared the field under the wind ripples with the last one on every step, because every step counted as a write;
+- built the 320 x 897 RGBA32F ripple map and uploaded all 4.6 MB of it after every ripple step, up to three times a
+  frame, of which only the last was drawn;
+- ran the ripple automaton on the main thread, about 5 ms a step on a cloud core, several steps a second in a wind over
+  about 10 m/s;
+- four falling-leaf, pollen, seed and turf nodes searched the whole scene tree for the vegetation fields.
+
+What newer engines do, and what was taken:
+
+- Unreal's async physics runs the solver off the game thread at a fixed step; the game thread never waits, takes the
+  last finished result and interpolates by time stamp (Epic forums, "Is async physics tick really async" and "Async
+  physics slows down at low game thread FPS"). The catch-up is capped, and past the cap time slows.
+- Intel, "Decoupling non-critical workloads": work whose result may be a period or two old belongs in a task the main
+  thread never waits for, with the last finished result kept for reading.
+- Box3D (June 2026) splits large islands by graph colouring over the host's threads. Its gain is in the solver.
+- Ghost of Yotei keeps its ground simulation on the GPU and reads back only what the CPU needs.
+
+The PhysX solver step is 0.2 to 2 ms on the PC, so moving it beside rendering would buy little for a tick of latency on
+every contact. The time is in nodes that run in the step. So each heavy part goes beside rendering on its own, where a
+tick of latency cannot be seen, and the solver stays in the step.
+
+Built:
+1. Dirty tiles (GroundDeformGPUHost::take_field): a read back is compared with the last one per 64 x 64 tile, and only
+   the tiles that differ are unpacked, half floats without branches (Giesen, "half_to_float_fast5"). Anything else that
+   writes the field makes the next read back unpack in full. A print that goes to the GPU as a stamp is not such a
+   write; a scripted press(), which also writes the CPU copy, is.
+2. The field's write count moves only when a tile changed, so the ripples' scan rests.
+3. The ripple map is uploaded once a drawn frame, and only its heights and its last row are written again unless the
+   sand, the template or the window changed.
+4. ground/ripples/step_mode is Worker by default (round 10's double-buffered steps): they run beside rendering and land
+   on a later tick, and the main thread never waits for them.
+5. Vegetation fields join a group the four nodes read.
+
+Checked with both unpackings run on the same read backs in one process (lavapipe, sloped sand; still ground, wind, a
+gale, rolling bodies, scripted presses): every array, live tile, owed second and depth bit-identical, and the ripple map
+the same bytes as one built whole. Cloud CPU, ms a read back: still ground 2.4 to 0.6, rolling bodies 3.0 to 0.7,
+scripted presses 2.9 to 2.4. One map upload is about 1 ms, where building and uploading it took 2.2 for each step. The
+4090 numbers come with the next slope run.

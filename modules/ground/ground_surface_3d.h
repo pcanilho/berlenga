@@ -580,7 +580,8 @@ private:
 	LocalVector<GroundDeformField::WaterImpact> water_impact_events;
 	void _water_impacts_update(double p_delta);
 	double ripple_q_accum = 0.0;
-	bool ripple_dirty = false;
+	bool ripple_dirty = false; // the ripple map is built and uploaded again, once a drawn frame
+	bool ripple_heights_dirty = false; // only its heights changed
 	bool ripple_published = false;
 	double ripple_mask_accum = 1e9;
 	LocalVector<float> ripple_show; // sand share the ripples show on (the texture's second channel)
@@ -615,7 +616,7 @@ private:
 	int ripple_seen_resolution = 0;
 	bool ripple_seen_valid = false;
 	LocalVector<float> ripple_change; // its change this update (scratch)
-	Ref<Image> ripple_image;
+	Vector<uint8_t> ripple_map; // the ripple texture as last uploaded (RGBA32F), kept for the next frame's heights
 	Ref<ImageTexture> ripple_texture;
 	WorkerThreadPool::TaskID ripple_task = WorkerThreadPool::INVALID_TASK_ID;
 	LocalVector<float> ripple_grown;
@@ -623,7 +624,7 @@ private:
 	Vector2 ripple_grow_wind;
 	int ripple_steps = 0;
 	static void _ripple_grow_task(void *p_self);
-	// ground/ripples/step_mode: 0 the steps on the main thread (default), 1 on a worker over a copy, 2 on the GPU
+	// ground/ripples/step_mode: 0 the steps on the main thread, 1 on a worker over a copy (default), 2 on the GPU
 	// (GroundRipplesGPU). In 1 and 2 a step lands a tick or more after it is owed; plane-offs made meanwhile are
 	// carried into the result (ripple_job_factor), and a window that moves meanwhile drops it.
 	int ripple_step_mode = 0;
@@ -645,6 +646,7 @@ private:
 	void _ripple_job_launch(const LocalVector<float> &p_q, Vector2 p_wind);
 	void _ripple_job_drop();
 	void _ripples_update(double p_delta);
+	void _ripples_upload();
 	void _ripples_publish();
 	Vector2 _wind_10m() const;
 

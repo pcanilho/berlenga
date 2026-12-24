@@ -145,9 +145,9 @@ void PollenCloud3D::update_sources() {
 	// Conifer crowns: each sheds by the wind at its crown's middle (the gusts that shake it).
 	LocalVector<Cand> cones;
 	if (max_conifer_sources > 0 && cone_share > 0.0f) {
-		const TypedArray<Node> found = get_tree()->get_root()->find_children("*", "VegetationField3D", true, false);
+		const Vector<Node *> found = get_tree()->get_nodes_in_group(SNAME("_vegetation_fields"));
 		for (int f = 0; f < found.size(); f++) {
-			const VegetationField3D *vf = Object::cast_to<VegetationField3D>(found[f].operator Object *());
+			const VegetationField3D *vf = Object::cast_to<VegetationField3D>(found[f]);
 			if (!vf) {
 				continue;
 			}
