@@ -44,6 +44,9 @@
 #ifdef USE_COMPUTE_RASTER
 // scene_compute_raster.glsl: a dispatch holds many draws, so a workgroup finds its own and loads it here.
 struct DrawCall {
+#elif defined(MODE_RT_CAPTURE)
+// One call draws many captures: each vertex loads its own (rt_capture_load_call()).
+struct DrawCall {
 #else
 layout(push_constant, std430) uniform DrawCall {
 #endif
@@ -95,7 +98,7 @@ layout(push_constant, std430) uniform DrawCall {
 	uint raster_pad;
 #endif
 }
-#ifdef USE_COMPUTE_RASTER
+#if defined(USE_COMPUTE_RASTER) || defined(MODE_RT_CAPTURE)
 ;
 DrawCall draw_call;
 #else
@@ -721,12 +724,13 @@ RasterVectors transforms;
 RasterVectors instance_states;
 RasterVectors assembly_parts;
 
-#elif defined(MODE_VISIBILITY_RESOLVE)
+#elif defined(MODE_VISIBILITY_RESOLVE) || defined(MODE_RT_CAPTURE)
 
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 
-// One draw shades many MultiMeshes: each pixel sets its own (visibility_resolve_inc.glsl).
+// One draw shades many MultiMeshes: each pixel sets its own (visibility_resolve_inc.glsl). One call captures many:
+// each vertex sets its own (rt_capture_inc.glsl).
 // clang-format off
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VisibilityResolveVectors {
 	vec4 data[];
@@ -758,7 +762,7 @@ layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
 }
 assembly_parts;
 
-#endif // !USE_COMPUTE_RASTER && !MODE_VISIBILITY_RESOLVE
+#endif // !USE_COMPUTE_RASTER && !MODE_VISIBILITY_RESOLVE && !MODE_RT_CAPTURE
 
 #define ASSEMBLY_PART_COUNT (draw_call.assembly & 0xFFFFFFu)
 #define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)
