@@ -104,10 +104,11 @@ func _ready() -> void:
 	_attributes.dof_blur_near_transition = 1.0
 	_attributes.dof_blur_far_distance = 7.0
 	_attributes.dof_blur_far_transition = 2.0
-	var effect: CompositorEffect = load("res://part_effect.gd").new()
-	effect.supports_dynamic_resolution = not _args.has("undeclared")
-	_compositor = Compositor.new()
-	_compositor.compositor_effects = [effect]
+	if "effect" in _shots: # (an engine from before dynamic resolution's effects can't load the script)
+		var effect: CompositorEffect = load("res://part_effect.gd").new()
+		effect.set("supports_dynamic_resolution", not _args.has("undeclared"))
+		_compositor = Compositor.new()
+		_compositor.compositor_effects = [effect]
 	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
 		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
