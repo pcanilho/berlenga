@@ -95,7 +95,7 @@ Each step ships alone, on by default, with the same picture, and is kept only if
      two waves of a sway sum to one wave at their mean rate times that slow envelope, exactly, so an organ adds only its
      own phase. A leaf's twist turns its normal alone (every vertex lies on the axis it turned about, so that rotation
      moved nothing), and only where the pass shades. Depth passes, one pose, state valid: 1,308 to 1,189 instructions (RADV, navi31).
-   - Work, built: a leaf's own motion, on plants and trees, fades out below half a pixel, or half a texel of the sun's
+   - Work, built: a leaf's own motion, on plants and trees, fades out below a quarter of a pixel, or half a texel of the sun's
      shadow map being drawn (`SHADOW_TEXEL`), so last frame's pose and the shadow passes skip it.
      Unreal's Nanite Foliage stops a plant's animation by its size on screen (5.7: under a tenth of it). The normal keeps
      turning at any distance, or far leaves would stop twinkling.
