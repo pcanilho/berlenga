@@ -7,12 +7,14 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.display.DisplayManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Debug;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.view.Display;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -40,7 +42,8 @@ import java.util.regex.Pattern;
 /**
  * Starts the exported scene, waits for the line that ends it, and leaves its log, stills and report where a device lab
  * can read them: OUT, on the shared storage. Beside them heat.csv, every 5 s: the phone's own thermal status, how near it
- * is to throttling (1 is there), the battery's temperature and the app's memory. And vulkan.json, what its driver can do.
+ * is to throttling (1 is there), the battery's temperature, the app's memory, and the rate the app sees the screen run at
+ * beside the fastest it has. And vulkan.json, what its driver can do.
  *
  * Arguments: name (the scene's, as in tools/phone_test.sh; several joined by "+" for an app that plays them in turn) and
  * seconds (the limit). The scene must not quit: that would end this process too. Stills are copied as they appear, so an
@@ -81,7 +84,7 @@ public class SceneTest {
 
 		long start = SystemClock.elapsedRealtime();
 		try (PrintWriter heat = new PrintWriter(new File(out, "heat.csv"))) {
-			heat.println("seconds,thermal_status,headroom,battery_celsius,memory_kb");
+			heat.println("seconds,thermal_status,headroom,battery_celsius,memory_kb,refresh_hz,fastest_hz");
 			while (endLine == null && SystemClock.elapsedRealtime() - start < limit) {
 				heat.println(sample(context, SystemClock.elapsedRealtime() - start));
 				heat.flush();
@@ -136,7 +139,13 @@ public class SceneTest {
 		Intent battery = p_context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
 		float headroom = Build.VERSION.SDK_INT >= 30 ? power.getThermalHeadroom(0) : Float.NaN;
 		float celsius = battery == null ? Float.NaN : battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0f;
-		return String.format(Locale.ROOT, "%d,%d,%.3f,%.1f,%d", p_msec / 1000, power.getCurrentThermalStatus(), headroom, celsius, Debug.getPss());
+		Display display = p_context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+		float fastest = 0;
+		for (Display.Mode mode : display.getSupportedModes()) {
+			fastest = Math.max(fastest, mode.getRefreshRate());
+		}
+		return String.format(Locale.ROOT, "%d,%d,%.3f,%.1f,%d,%.1f,%.1f", p_msec / 1000, power.getCurrentThermalStatus(), headroom, celsius, Debug.getPss(),
+				display.getRefreshRate(), fastest);
 	}
 
 	private void copy(InputStream p_from, File p_to) throws IOException {

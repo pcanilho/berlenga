@@ -34,7 +34,7 @@ Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues
 phone is one test, 45 minutes at most (firebase.google.com/docs/test-lab/usage-quotas-pricing). It closes on 30 September
 2027. A lab takes an app and a test app and no commands, so `export-device` builds both: the scene as a release build,
 and `misc/dist/phone_test/device`, which starts it in its own process, waits for its last line and leaves the log, stills,
-report and `heat.csv` (thermal status, headroom, battery temperature, memory, every 5 s) where the lab can read them.
+report and `heat.csv` (thermal status, headroom, battery temperature, memory, the screen's refresh rate, every 5 s) where the lab can read them.
 `run-device` does the same on an attached phone, and the Android emulator's workflow rehearses it.
 
 `SCENE=phone_physx+phone_cloth` joins scenes in one app, which plays them one after the other in one test. The physics
