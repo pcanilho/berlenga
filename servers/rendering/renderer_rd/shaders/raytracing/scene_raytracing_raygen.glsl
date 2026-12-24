@@ -1720,14 +1720,16 @@ vec3 rt_fp16_unpack(uvec2 p) {
 // The radiance cache training records of a path (RT_RC_MAX_RECORDS at most). In the path core's variants they are the
 // path's own planes in the queue; in the trace's own variant, whose queue is unused, a ring of slots in the same buffer
 // (RenderRaytracing::RT_RC_RECORD_SLOTS). A path takes a slot with its first record and is done with it when it ends. The
-// ring wraps, and holds more slots than any GPU keeps training paths in flight, so no slot is taken twice at a time.
+// ring wraps, and holds more slots than a GPU keeps training paths in flight, so no slot is taken twice at a time: one path in
+// RT_RC_TRAIN_EVERY_ALL trains, but in ORCA's sparse pass every one does, so the ring is four times as large with it.
 #define RT_RCR_HEADER 4u
-#define RT_RCR_SLOTS 65536u // RT_RC_RECORD_SLOTS
 #define RT_RCR_SLOT_WORDS 32u // RT_RC_RECORD_SLOT_WORDS: 4 records of RT_PQ_RECORD_WORDS, then ORCA's point and direction
 #define RT_RCR_POINT 24u
 
 uint rt_rcr_take_slot() {
-	return atomicAdd(rt_path_queue.data[0], 1u) & (RT_RCR_SLOTS - 1u);
+	// The largest power of two that fits: the counter may then wrap at any time.
+	const uint slots = 1u << uint(findMSB((uint(rt_path_queue.data.length()) - RT_RCR_HEADER) / RT_RCR_SLOT_WORDS));
+	return atomicAdd(rt_path_queue.data[0], 1u) & (slots - 1u);
 }
 
 uint rt_rcr(uint p_slot, uint p_record, uint p_word) {

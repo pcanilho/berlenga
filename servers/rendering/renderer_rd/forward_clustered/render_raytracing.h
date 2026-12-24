@@ -3601,7 +3601,7 @@ public:
 	static constexpr uint32_t RT_PATH_QUEUE_BASE_WORDS = 33;
 	static constexpr uint32_t RT_PATH_QUEUE_RECORD_WORDS = 6;
 	// The radiance cache training records of the paths in flight, a ring in binding 60 while no path core uses it
-	// (scene_raytracing_raygen.glsl RT_RCR_*): 8 MB.
+	// (scene_raytracing_raygen.glsl RT_RCR_*): 8 MB, four times that with radiance_cache_per_frame.
 	static constexpr uint32_t RT_RC_RECORD_SLOTS = 65536;
 	static constexpr uint32_t RT_RC_RECORD_SLOT_WORDS = 32;
 	// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the bounce passes as a wavefront, each
