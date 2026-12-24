@@ -515,8 +515,9 @@ vec3 rt_prev_world_pos(uint p_geometry_idx, uint p_instance_id, vec3 p_prev_obj_
 		uint64_t table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
 		uint copy = Uint32Buffer(table + uint64_t(p_instance_id - rt_cage_records.z) * 4ul).v[0];
 		InstanceMotionData records = motion_transforms[mi + 1];
-		uint64_t first = uint64_t(floatBitsToUint(records.prev_xform[1])) << 32ul | uint64_t(floatBitsToUint(records.prev_xform[0]));
-		FloatBuffer record = FloatBuffer(first + uint64_t(copy) * uint64_t(floatBitsToUint(records.prev_xform[2])) * 4ul);
+		// The first record's address in three parts of 24 bits, then the floats a record.
+		uint64_t first = uint64_t(uint(records.prev_xform[0])) | uint64_t(uint(records.prev_xform[1])) << 24ul | uint64_t(uint(records.prev_xform[2])) << 48ul;
+		FloatBuffer record = FloatBuffer(first + uint64_t(copy) * uint64_t(uint(records.prev_xform[3])) * 4ul);
 		prev_model = prev_model * transpose(mat4(vec4(record.v[0], record.v[1], record.v[2], record.v[3]),
 										  vec4(record.v[4], record.v[5], record.v[6], record.v[7]),
 										  vec4(record.v[8], record.v[9], record.v[10], record.v[11]),

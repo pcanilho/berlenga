@@ -31,7 +31,7 @@ extends Node3D
 #   --group-light   moving: an expanded MultiMesh emits. Only for BERLENGA_PERSISTENT_VALIDATE=1: which light a ray samples
 #                   follows their order, so the still's noise differs with slots
 #   --fall          moving: every copy of the expanded MultiMeshes moves each frame, as falling leaves do
-#   --motion        show motion vectors (Viewport.DEBUG_DRAW_MOTION_VECTORS)
+#   --motion        the still also holds the frame's motion vectors, bit for bit (velocity_dump.gd)
 #   --gpu-records=on|off  rendering/pathtracing/gpu_tlas_records
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
@@ -64,6 +64,8 @@ const CAGES_EDIT := 190 # The first plant's mesh takes a blend shape, so it has 
 const CAGES_NEXT := 200 # A third plant's cage lands where the second's stood.
 const CAGES_STILL := 220
 
+const VelocityDump := preload("velocity_dump.gd")
+
 var scene := "mixed"
 var out := ""
 var compare := ""
@@ -83,6 +85,7 @@ var group_copies := 12
 var group_light := false
 var fall := false
 var motion := false
+var velocity: VelocityDump
 var lod := true
 var switch_plants := false
 var dolly := false
@@ -156,7 +159,12 @@ func _grid(p_count: int, p_x: float, p_y: float) -> Array[Transform3D]:
 
 
 func _ready() -> void:
-	if motion: get_viewport().debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS
+	if motion:
+		velocity = VelocityDump.new()
+		var compositor := Compositor.new()
+		var effects: Array[CompositorEffect] = [velocity]
+		compositor.compositor_effects = effects
+		world.compositor = compositor
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.4, 0.5, 0.7)
@@ -711,11 +719,15 @@ func _process(_delta: float) -> void:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
 	if n == ({"rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cages": CAGES_STILL}.get(scene, 65)):
+		if velocity:
+			velocity.armed = true
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)
+		if velocity:
+			shots = [image, velocity.image()]
 		if not shots.is_empty():
-			image = Image.create_empty(shots[0].get_width() * shots.size(), shots[0].get_height(), false, Image.FORMAT_RGB8)
+			image = Image.create_empty(shots[0].get_width() * shots.size(), shots.map(func(i: Image) -> int: return i.get_height()).max(), false, Image.FORMAT_RGB8)
 			for i in shots.size():
 				image.blit_rect(shots[i], Rect2i(Vector2i(), shots[i].get_size()), Vector2i(i * shots[i].get_width(), 0))
 		if not out.is_empty():

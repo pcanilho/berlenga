@@ -15664,9 +15664,12 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 		}
 		motion_index = _push_motion_transform(source.world_space ? Transform3D() : p_pending.prev_instance_transform);
 		const uint64_t previous = address + uint64_t(source.prev_offset) * source.stride * sizeof(float);
-		const uint32_t record_words[3] = { uint32_t(previous), uint32_t(previous >> 32), source.stride };
+		// The address in three 24-bit parts, which floats hold exactly: its bits as they are could make a denormal or NaN.
 		RT_InstanceMotionData records = {};
-		memcpy(records.prev_object_to_world, record_words, sizeof(record_words));
+		for (int i = 0; i < 3; i++) {
+			records.prev_object_to_world[i] = float((previous >> (24 * i)) & 0xFFFFFFu);
+		}
+		records.prev_object_to_world[3] = float(source.stride);
 		rt.motion_transforms.push_back(records);
 	}
 
