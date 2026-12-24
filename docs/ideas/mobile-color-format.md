@@ -39,5 +39,9 @@ glow around lamps and the sun was much weaker than on Forward+ (18.8 dB between 
 
 ## Open
 
+- Many thin transparent layers drift toward yellow: every blend is rounded in the target, and blue has the coarsest steps.
+  Measured on lavapipe: 30 grey layers at alpha 0.03 give sRGB 167, 167, 158 (Forward+ 174, 10 bits 172); 60 faint additive
+  layers give a blue of 99 instead of 121. Noise scaled by 1 / alpha helped little and made another case worse. A phone's
+  blending may round to the nearest and lose less, so it is on the phone list.
 - Time on a phone: Adreno names the 10-bit format as the one its hardware is tuned for.
 - The sky's radiance map is still cut off at 2, so a very bright sun reflects weaker than on Forward+.

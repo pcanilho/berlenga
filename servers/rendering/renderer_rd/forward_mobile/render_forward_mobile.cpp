@@ -519,7 +519,9 @@ RD::DataFormat RenderForwardMobile::_choose_color_format() {
 		// Mali before Valhall (up to 2019) can't compress the float format, so there it would cost bandwidth.
 		const String device = RD::get_singleton()->get_device_name();
 		for (const char *old_mali : { "Mali-T", "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G71", "Mali-G72", "Mali-G76" }) {
-			if (device.contains(old_mali)) {
+			const int at = device.find(old_mali);
+			// "Mali-G71", but not "Mali-G710": the newer ones have a digit more. (All of the T series are old.)
+			if (at >= 0 && (device[at + strlen(old_mali) - 1] == 'T' || !is_digit(device[at + strlen(old_mali)]))) {
 				return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
 			}
 		}
@@ -1743,7 +1745,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				RID texture = RendererRD::TextureStorage::get_singleton()->render_target_get_rd_texture(rb->get_render_target());
 				bool convert_to_linear = !hdr_render_target;
 
-				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, 2.0f);
+				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, rb->get_luminance_multiplier());
 			}
 		}
 
