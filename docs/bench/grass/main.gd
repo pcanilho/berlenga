@@ -2863,13 +2863,33 @@ func _ground_mesh() -> Mesh:
 	st.generate_normals()
 	return st.commit()
 
+# Updates a field until nothing has been built for 20 updates and a quarter of a second: tiles are filled on workers and come
+# when they are ready, the old ones drawn until then. Nothing is drawn meanwhile (a software renderer takes seconds a frame).
+func _grass_settle(field: GrassField3D) -> void:
+	var drawn := RenderingServer.render_loop_enabled
+	RenderingServer.render_loop_enabled = false
+	var builds := field.get_tile_builds()
+	var quiet := 0
+	var since := Time.get_ticks_msec()
+	while quiet < 20 or Time.get_ticks_msec() - since < 250:
+		field.update_at(cam.global_position)
+		await get_tree().process_frame
+		quiet += 1
+		if field.get_tile_builds() != builds:
+			builds = field.get_tile_builds()
+			quiet = 0
+			since = Time.get_ticks_msec()
+	RenderingServer.render_loop_enabled = drawn
+
 func _fill_compare(field: GrassField3D, label: String) -> void:
+	await _grass_settle(field)
 	var gpu_set := _blade_keys(field)
 	var t0 := Time.get_ticks_usec()
 	field.gpu_fill = false
 	for i in 20:
 		field.update_at(cam.global_position)
 	var cpu_ms := (Time.get_ticks_usec() - t0) / 1000.0
+	await _grass_settle(field)
 	var cpu_set := _blade_keys(field)
 	var same := 0
 	for k in gpu_set:
@@ -2881,6 +2901,7 @@ func _fill_compare(field: GrassField3D, label: String) -> void:
 	for i in 20:
 		field.update_at(cam.global_position)
 	print("GRASS_FILL_MS %s cpu=%.1f gpu=%.1f (main thread, whole field)" % [label, cpu_ms, (Time.get_ticks_usec() - t0) / 1000.0])
+	await _grass_settle(field)
 
 # Live blades of a field as keys (position to the millimetre, height and width to 0.1 mm).
 func _blade_keys(field: GrassField3D) -> Dictionary:
@@ -3052,8 +3073,7 @@ func _sward_shade_check(c: Vector2, open_density: float) -> void:
 	add_child(brk)
 	brk.data_map = brk.get_path_to(dm)
 	grass.undergrowth_field = grass.get_path_to(brk)
-	for i in 3:
-		grass.update_at(cam.global_position)
+	await _grass_settle(grass)
 	var tall: PlantSpecies = grass.rules
 	var under_n := 0
 	for ch in grass.get_children(true):
@@ -3098,11 +3118,10 @@ func _sward_shade_check(c: Vector2, open_density: float) -> void:
 	brk.queue_free()
 
 # --crop --test: tillers placed, in rows along the drill direction, the crop shader in use; then the
-# stage set before emergence (the next check, 30 frames on).
+# stage set before emergence.
 func _crop_checks() -> void:
 	# Every tile in range built first (the fields' radius holds hundreds of small tiles).
-	for i in 600:
-		grass.update_at(cam.global_position)
+	await _grass_settle(grass)
 	var count := grass.get_blade_count()
 	var off_row := 0
 	var total := 0
@@ -3140,6 +3159,14 @@ func _crop_checks() -> void:
 		_field_checks()
 	if not crop_fields:
 		grass.crop_stage = 5.0
+	# Not yet emerged (below BBCH 10): no tillers at all.
+	await _grass_settle(grass)
+	print("GRASS_CROP stage 5 tillers=%d" % grass.get_blade_count())
+	if grass.get_blade_count() != 0 and not crop_fields:
+		fails += 1
+		print("GRASS_FAIL crop tillers before emergence")
+	print("GRASS_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
+	get_tree().quit(1 if fails > 0 else 0)
 
 # --crop --fields --test: no tillers outside the fields, none in the tramline wheel tracks, headland
 # tillers on rows parallel to their edge.
@@ -3251,6 +3278,7 @@ func _run_checks() -> void:
 func _checks() -> void:
 	_season_checks()
 	_hay_checks()
+	await _grass_settle(grass)
 	var count := grass.get_blade_count()
 	_check("blades placed", count > 10000, count)
 	print("GRASS_STATS blades=%d tiles=%d last_build_ms=%.1f" % [count, grass.get_tile_count(), grass.get_build_time_msec()])
@@ -3300,8 +3328,7 @@ func _checks() -> void:
 	# Rocks (GrassField3D.obstacles): no blade roots inside a boulder, blades right up to its foot.
 	var rock := Vector4(c.x + 2.0, 0.0, c.y + 1.0, 0.7)
 	grass.obstacles = PackedVector4Array([rock])
-	for i in 3:
-		grass.update_at(cam.global_position)
+	await _grass_settle(grass)
 	var r_in := 0
 	var r_by := 0
 	for ch in grass.get_children(true):
@@ -3318,8 +3345,7 @@ func _checks() -> void:
 					r_by += 1
 	_check("no grass inside a rock, grass up to its foot (obstacles)", r_in == 0 and r_by > 10, [r_in, r_by])
 	grass.obstacles = PackedVector4Array()
-	for i in 20:
-		grass.update_at(cam.global_position)
+	await _grass_settle(grass)
 	await _mound_check(c)
 	_lodging_check(c)
 	_snowmelt_check()
@@ -3330,9 +3356,9 @@ func _checks() -> void:
 	_check("ground colour: the meadow's sward answers WorldGround.albedo_at in its far colour", ga.a > 0.5 and ga.g > ga.r and absf(ga.g - gfar.g) < 0.02, "%s (far %s)" % [ga, gfar])
 	# GPU tile fill (grass.md, stage 3a) against the CPU loop: the same blades but at rule edges.
 	if grass.gpu_fill and GrassField3D.is_gpu_fill_available():
-		_fill_compare(grass, "tall grass")
+		await _fill_compare(grass, "tall grass")
 		if under:
-			_fill_compare(under, "undercoat")
+			await _fill_compare(under, "undercoat")
 	if under:
 		var un := 0
 		var uwet := 0
@@ -3352,7 +3378,7 @@ func _checks() -> void:
 			if tall.get_patch_weight(q) > 0.9: in_tall += 1
 		_check("clover between the tall patches", clover.size() > 1000 and in_tall < clover.size() * 0.02, "%d of %d" % [in_tall, clover.size()])
 		_check("flowers placed", cover.get_placements(0).size() > 500, cover.get_placements(0).size())
-	_sward_shade_check(c, near_density)
+	await _sward_shade_check(c, near_density)
 	# A setting changes (rebuild): the old tiles stay drawn until their successors are built,
 	# nearest first, so the field never empties; time the first frame's work.
 	var tiles_before := grass.get_tile_count()
@@ -3363,8 +3389,7 @@ func _checks() -> void:
 	print("GRASS_REBUILD tiles_before=%d tiles_after_first_frame=%d first_frame_ms=%.1f" % [tiles_before, grass.get_tile_count(), first_ms])
 	_check("rebuild keeps the field drawn", grass.get_tile_count() >= tiles_before, [tiles_before, grass.get_tile_count()])
 	# Same camera, same field.
-	for i in 20:
-		grass.update_at(cam.global_position)
+	await _grass_settle(grass)
 	_check("deterministic", grass.get_blade_count() == count, grass.get_blade_count())
 	# The camera moves: tiles follow without rebuilding everything.
 	grass.update_at(cam.global_position + Vector3(30, 0, 0))
@@ -3400,10 +3425,10 @@ func _checks() -> void:
 						if cd.r < 0.0 or cd.r > 1.0 or absf(floorf(cd.g) - floorf(rng)) > 1e-3 or ch.visibility_range_end < rng * 1.05 - 1e-3 or ch.visibility_range_end > rng * 1.05 + 0.75 * span + 1e-3:
 							bad += 1
 		_check("plants carry rank and range for thinning", ranged > 1000 and bad == 0, "%d ranged, %d bad" % [ranged, bad])
-	_path_checks()
-	_burn_checks()
+	await _path_checks()
+	await _burn_checks()
 	await _burn_plants_check()
-	_radius_zero_check()
+	await _radius_zero_check()
 
 
 # A burn arriving after the plants were placed (a scar dropped in at run time, as the landscape bench does before its
@@ -3462,7 +3487,7 @@ func _burn_checks() -> void:
 	var centres := [mid - side * 5.0, mid + side * 5.0]
 	for gpu in [true, false]:
 		grass.gpu_fill = gpu
-		var before := _burn_count(c, centres)
+		var before := await _burn_count(c, centres)
 		var scars := []
 		for k in 2:
 			var scar := WorldBurnScar3D.new()
@@ -3471,7 +3496,7 @@ func _burn_checks() -> void:
 			scar.position = Vector3(centres[k].x, 0.0, centres[k].z)
 			add_child(scar)
 			scars.append(scar)
-		var after := _burn_count(c, centres)
+		var after := await _burn_count(c, centres)
 		for scar in scars:
 			scar.free()
 		var share := float(after[0][1]) / maxf(before[0][1], 1)
@@ -3479,7 +3504,7 @@ func _burn_checks() -> void:
 		var res := [before[0], after[0], snappedf(share, 0.01), snappedf(hr, 0.01)]
 		_check("burnt ground (%s fill): sward gone on a fresh burn, about half back and shorter at a year" % ("GPU" if gpu else "CPU"), before[0][0] > 20 and after[0][0] * 20 <= before[0][0] and share > 0.3 and share < 0.75 and hr < 0.95, res)
 	grass.gpu_fill = true
-	_burn_count(c, centres)
+	await _burn_count(c, centres)
 	# A fire burning ground after the grass was built (no rebuild): the scar's report (WorldFire.burn_changed)
 	# alone thins the tiles over it, and only those; then it ages to a year.
 	var far_tiles := grass.get_tile_count()
@@ -3493,16 +3518,14 @@ func _burn_checks() -> void:
 		var t0 := Time.get_ticks_msec()
 		while Time.get_ticks_msec() - t0 < 600:
 			OS.delay_msec(50)
-		for i in 3:
-			grass.update_at(c)
+		await _grass_settle(grass)
 		live.append(_burn_tally(centres[0]))
 		scar.age_years = 1.0
 	scar.free()
 	var t1 := Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t1 < 600:
 		OS.delay_msec(50)
-	for i in 3:
-		grass.update_at(c)
+	await _grass_settle(grass)
 	var back := _burn_tally(centres[0])
 	_check("burnt ground follows a live fire without a rebuild (burn_changed): gone, then half back, then whole", live[0] * 20 <= back and back > 20 and float(live[1]) / back > 0.3 and float(live[1]) / back < 0.75 and grass.get_tile_count() >= far_tiles, [live, back, far_tiles, grass.get_tile_count()])
 
@@ -3724,20 +3747,17 @@ func _radius_zero_check() -> void:
 	var c := cam.global_position
 	var r0: float = grass.radius
 	grass.radius = 0.0
-	for i in 3:
-		grass.update_at(c)
+	await _grass_settle(grass)
 	var res := [grass.get_tile_count(), grass.get_ring_tile_count(), grass.get_shell_tile_count()]
 	grass.radius = r0
-	for i in 3:
-		grass.update_at(c)
+	await _grass_settle(grass)
 	res.append(grass.get_tile_count())
 	_check("radius 0: no blades drawn (tiles, rings, shell), back with its radius", res[0] == 0 and res[1] == 0 and res[2] == 0 and res[3] > 0, res)
 
 # Blades and their summed heights in the middle 3 m of each burn scar's square, after a rebuild.
 func _burn_count(c: Vector3, centres: Array) -> Array:
 	grass.rebuild()
-	for i in 3:
-		grass.update_at(c)
+	await _grass_settle(grass)
 	var n := []
 	var h := []
 	for k in centres.size():
@@ -3769,8 +3789,7 @@ func _path_checks() -> void:
 	grass.paths = [{"points": PackedVector3Array([mid - side * 20.0, mid + side * 20.0]), "width": 1.5, "passes": 1500.0}]
 	for gpu in [true, false]:
 		grass.gpu_fill = gpu
-		for i in 3:
-			grass.update_at(c)
+		await _grass_settle(grass)
 		var on := [0, 0.0]
 		var off := [0, 0.0]
 		for ch in grass.get_children(true):
@@ -3797,8 +3816,7 @@ func _path_checks() -> void:
 		_check("worn path (%s fill): blades thinned on the trodden line and shorter there" % ("GPU" if gpu else "CPU"), on[0] * 3 < off[0] and off[0] > 50 and (on[0] == 0 or h_on < h_off * 0.8), [on[0], off[0], snappedf(h_on, 0.001), snappedf(h_off, 0.001)])
 	grass.gpu_fill = true
 	grass.paths = []
-	for i in 3:
-		grass.update_at(c)
+	await _grass_settle(grass)
 
 func _place(node: Node3D, x: float, z: float, lift: float) -> void:
 	node.global_position = Vector3(x, height(x, z) + lift, z)
@@ -4475,16 +4493,6 @@ func _process(dt: float) -> void:
 	if test and crop_name != "":
 		if n == frames:
 			_crop_checks()
-		elif n == frames + 30:
-			# Not yet emerged (below BBCH 10): no tillers at all.
-			for i in 600:
-				grass.update_at(cam.global_position)
-			print("GRASS_CROP stage 5 tillers=%d" % grass.get_blade_count())
-			if grass.get_blade_count() != 0 and not crop_fields:
-				fails += 1
-				print("GRASS_FAIL crop tillers before emergence")
-			print("GRASS_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
-			get_tree().quit(1 if fails > 0 else 0)
 		return
 	if test and n == frames:
 		_run_checks()

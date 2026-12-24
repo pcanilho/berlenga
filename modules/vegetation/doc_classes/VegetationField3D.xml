@@ -306,7 +306,7 @@
 		<method name="get_rock_chunk_count" qualifiers="const">
 			<return type="int" />
 			<description>
-				The chunks (32 m squares) of the [member rock_field]'s stones fetched so far.
+				The chunks (32 m squares) of the [member rock_field]'s stones fetched so far, by this field and those that share its list.
 			</description>
 		</method>
 		<method name="get_shade_at" qualifiers="const">
@@ -511,7 +511,7 @@
 			Known plants ([PlantSurvey]): each record is placed where it stands as the nearest variant of its species by height and crown form, scaled to its height, and the generated pattern keeps clear of it. A [member PlantSurvey.complete] survey stands in for the generated plants of crowned species inside its area. Mounds, colonnades and logs take no records. Taken at the next [method populate].
 		</member>
 		<member name="rock_field" type="NodePath" setter="set_rock_field" getter="get_rock_field" default="NodePath(&quot;&quot;)">
-			A [RockField3D] whose stones the plants keep out of, as [member obstacles] does, fetched with [method RockField3D.get_obstacles] round each tile just before it is placed and kept in 32 m chunks: no world-wide list of every stone is made, and only the rock cells near the tiles are placed. The placements are the same as with that rock field's stones given as [member obstacles]. Both can be set: the plants keep out of both. Setting it fetches the stones again.
+			A [RockField3D] whose stones the plants keep out of, as [member obstacles] does, fetched with [method RockField3D.get_obstacles] round each tile just before it is placed and kept in 32 m chunks: no world-wide list of every stone is made, and only the rock cells near the tiles are placed. The placements are the same as with that rock field's stones given as [member obstacles]. Both can be set: the plants keep out of both. Plant fields that read the same rock field with the same [member rock_obstacle_min] share one list of the stones. Setting it looks the stones up again.
 		</member>
 		<member name="rock_footprint_max" type="float" setter="set_rock_footprint_max" getter="get_rock_footprint_max" default="32.0">
 			The widest stone footprint (radius at the soil, metres) the [member rock_field] is expected to have: each tile fetches the stones this far past the reach of its plants. A warning is printed if a wider stone is fetched.

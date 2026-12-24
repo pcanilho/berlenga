@@ -131,6 +131,12 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADING_BARRIERS_VERTEX, // Of those, the ones that hold back vertex work too: no overlap between those passes.
 	PERF_MOBILE_OCCLUSION, // The camera's plants were drawn in two phases (0: resting, or off).
 	PERF_MOBILE_OCCLUSION_HIDDEN_KTRIS, // Thousands of triangles the last count found hidden behind others, and left out.
+	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
+	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
+	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_GRASS_TILES, // Tiles of blades built, near and far (GrassField3D).
+	PERF_GRASS_TILES_WORKER, // Of those, filled on a worker.
+	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
 	PERF_FEATURE_MAX,
 };
 
@@ -298,6 +304,12 @@ inline Dictionary perf_features_get() {
 		"shading_barriers_vertex",
 		"mobile_occlusion",
 		"mobile_occlusion_hidden_ktris",
+		"far_shell_tiles",
+		"far_shell_tiles_worker",
+		"far_shell_tiles_waited",
+		"grass_tiles",
+		"grass_tiles_worker",
+		"grass_tiles_waited",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

@@ -253,6 +253,12 @@
 				Stones in [param rect] of b-axis diameter at least [param min_size], as [code](x, ground y, z, footprint radius)[/code], for vegetation obstacles and water flow. Placement is deterministic, so this works for cells not built yet. The placement cells asked for lately are kept until [method rebuild], so repeated and overlapping queries are fast: 16 MB of them where the world cache can give back the others, all of them where it is off. Cliff blocks are left out.
 			</description>
 		</method>
+		<method name="get_obstacles_version" qualifiers="const">
+			<return type="int" />
+			<description>
+				Counts the times the stones of [method get_obstacles] were placed again (each [method rebuild]). While it stands still, the stones read before are still right: the plant fields of a scene share one list of them.
+			</description>
+		</method>
 		<method name="get_loose_count" qualifiers="const">
 			<return type="int" />
 			<description>
