@@ -742,7 +742,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		if [ $scene = parts ] && ! grep -qE '^RT_PLANT_BLAS a frame: [1-9][0-9]* entries \([1-9]' "$OUT/smoke_persistent_parts_on.log"; then
 			p_fail="$p_fail parts:no plant as one BLAS"
 		fi
-		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
+		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS persistent=' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
 			p_fail="$p_fail fall:copies entered by the CPU"
 		fi
 		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
