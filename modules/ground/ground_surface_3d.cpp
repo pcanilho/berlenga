@@ -4863,7 +4863,9 @@ void GroundSurface3D::_update_fine_tiles() {
 	want.resize(count);
 	LocalVector<uint8_t> cause; // the first FineCause that asks for each tile
 	cause.resize(count);
-	memset(cause.ptr(), FINE_PRINTS, count);
+	for (uint8_t &c : cause) {
+		c = FINE_PRINTS;
+	}
 	FineCause marking = FINE_PRINTS;
 	const bool all = !GLOBAL_GET_CACHED(bool, "ground/patch/fine_triangles_where_marked");
 	for (uint8_t &w : want) {
@@ -5082,6 +5084,7 @@ Dictionary GroundSurface3D::get_patch_stats() const {
 		merged += b;
 	}
 	Dictionary d;
+	d["shown"] = int(mesh_instance && mesh_instance->is_visible()); // hidden far from the camera and where no ground has loaded
 	d["triangles"] = get_patch_triangle_count();
 	d["triangles_all_fine"] = m.n > 0 ? m.capacity / 3 : patch_triangles;
 	d["fine_tiles"] = get_fine_tile_count();
