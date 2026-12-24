@@ -153,6 +153,10 @@ so raygen's own code is measured without hit groups):
 So where a driver compiles raygen like RADV, the valley's largest program grows by 10 registers; where it calls the hit
 shaders, the largest one shrinks by 12. Only a run on the card tells which it is.
 
+`rendering/pathtracing/reflection_motion_after_paths` (restart, on) turns it off: the hit then does the lookup itself, as on
+batch 6. The environment variable `BERLENGA_PT_REFLECTION_MOTION_LATE=0/1` overrides it, and the log says at start-up
+where the lookup runs. The replacement walk of mirrors stays after the paths in both.
+
 What the guides hold between the hit and raygen, on a pixel whose `DLSS_RR_SHARP_FLAG` is set (written by the camera ray's
 hit, or by the first layer in front of it, in `dlss_rr_hand_over_specular_motion()`): the specular motion's xy and the
 diffuse albedo's alpha are the surface's motion in trace space, the specular albedo's alpha is its curvature; on a metal the

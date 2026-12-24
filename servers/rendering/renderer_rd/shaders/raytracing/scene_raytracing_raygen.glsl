@@ -49,7 +49,10 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
 #define RT_RAYGEN_SHADOW_QUERIES
 #endif
-#if defined(RT_RAYGEN_SHADOW_QUERIES) || defined(DLSS_RR_ENABLED)
+#if defined(DLSS_RR_ENABLED) && defined(RT_REFLECTION_MOTION_LATE)
+#define RT_RAYGEN_REFLECTION_MOTION // dlss_rr_finish_specular_motion()
+#endif
+#if defined(RT_RAYGEN_SHADOW_QUERIES) || defined(RT_RAYGEN_REFLECTION_MOTION)
 #define RT_RAYGEN_READS_GEOMETRY
 #extension GL_EXT_ray_query : enable
 #ifdef RT_LSS
@@ -133,7 +136,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
 #endif
 #include "raytracing_lights_inc.glsl"
-#ifdef DLSS_RR_ENABLED
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 #include "raytracing_reflection_motion_inc.glsl"
 #endif
 #include "raytracing_emissive_pool_inc.glsl"
@@ -333,7 +336,7 @@ bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
 	return ((rank + (p_index & 7u) * (64u - p_window)) & 63u) < p_window;
 }
 
-#ifdef DLSS_RR_ENABLED
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 // A sharp surface that owes its specular motion (dlss_rr_hand_over_specular_motion()): the camera ray's hit distance (-1
 // for none), the payload's word for its normal, and whether it is a layer in front of the opaque surface.
 struct ReflectionOwed {
@@ -364,6 +367,9 @@ bool dlss_rr_finish_specular_motion(vec3 p_origin, vec3 p_dir, ReflectionOwed p_
 	imageStore(rt_velocity_image, pixel, vec4(specular_mv, 0.0, 0.0));
 	return dlss_rr_reflection_is_planar(velocity.x, spec_t);
 }
+#endif // RT_RAYGEN_REFLECTION_MOTION
+
+#ifdef DLSS_RR_ENABLED
 
 // Maximum number of mirrors followed, including the primary one.
 #define DLSS_RR_REPLACEMENT_MAX_MIRRORS 2u
@@ -2256,7 +2262,9 @@ void main() {
 	// a sharp surface's specular motion.
 	bool replace_pending = false;
 	float replace_hit_t = 0.0;
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 	ReflectionOwed reflection_owed = ReflectionOwed(-1.0, 0u, false);
+#endif
 #endif
 	[[dont_unroll]] for (uint sample_idx = sample_begin; sample_idx < sample_end; sample_idx++) {
 		// Every field must be defined: path_pack branches on the octahedral encodes,
@@ -2588,7 +2596,7 @@ void main() {
 				ps.throughput *= rate_weight;
 				throughput_entry *= rate_weight; // what lies on the way to the hit counts with it
 			}
-#ifdef DLSS_RR_ENABLED
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 			if (camera_segment && (ps.packed_bounces_flags & DLSS_RR_SHARP_FLAG) != 0u) {
 				reflection_owed = ReflectionOwed(ps.hit_t, payload.oct_offset_nrm, false);
 				ps.packed_bounces_flags &= ~DLSS_RR_SHARP_FLAG;
@@ -2648,7 +2656,9 @@ void main() {
 						imageStore(rt_velocity_image, ivec2(pixel), vec4(rt_motion_vector(x, x), 0.0, 0.0));
 #ifdef DLSS_RR_ENABLED
 						replace_pending = false;
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 						reflection_owed.hit_t = -1.0;
+#endif
 						dlss_rr_write_albedo_guides(albedo, vec3(0.0));
 						imageStore(dlss_rr_normal_roughness, ivec2(pixel), vec4(-ray_dir, 1.0));
 						dlss_rr_write_specular_motion_vector(rt_motion_vector(x, x));
@@ -2897,7 +2907,9 @@ void main() {
 				// The hit clears the flag once it wrote the replacement, the motion with it; a singular miss reflects the sky.
 				if ((ps.packed_bounces_flags & DLSS_RR_REPLACE_PENDING_FLAG) == 0u) {
 					replace_pending = false;
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 					reflection_owed.hit_t = -1.0;
+#endif
 				} else if (is_singular_path(flags_entry) && ps.hit_t < 0.0) {
 					replace_pending = false;
 				}
@@ -2972,7 +2984,7 @@ void main() {
 					if (ps.hit_t < 0.0) {
 						break;
 					}
-#ifdef DLSS_RR_ENABLED
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 					if (camera_segment && (ps.packed_bounces_flags & DLSS_RR_LAYER_MOTION_FLAG) != 0u) {
 						bool sharp = (ps.packed_bounces_flags & DLSS_RR_SHARP_FLAG) != 0u;
 						reflection_owed = ReflectionOwed(sharp ? ps.hit_t : -1.0, payload.oct_offset_nrm, true);
@@ -3128,7 +3140,7 @@ void main() {
 			// Park the path: alive while it left the loop at this dispatch's last segment with segments still to go.
 			const bool alive = bounce > bounce_last && bounce <= segment_limit + volume_scatters;
 			uint status = (alive ? 1u : 0u) | (min(bounce, 0xffu) << 1u) | (rt_sky_nee_open ? (1u << 9u) : 0u) | (min(RT_PQ_DEBUG_LAYERS, 0xffffu) << 16u);
-#ifdef DLSS_RR_ENABLED
+#ifdef RT_RAYGEN_REFLECTION_MOTION
 			if (reflection_owed.hit_t >= 0.0) {
 				// The camera's dispatch: the next ones know nothing of it.
 				vec3 eye, eye_dir, eye_start;
@@ -3138,6 +3150,8 @@ void main() {
 					ps.packed_bounces_flags &= ~DLSS_RR_REPLACE_PENDING_FLAG;
 				}
 			}
+#endif
+#ifdef DLSS_RR_ENABLED
 			status |= replace_pending ? (1u << 10u) : 0u;
 			rt_pq_store(RT_PQ_REPLACE_T, pq_path, floatBitsToUint(replace_hit_t));
 #endif
@@ -3264,12 +3278,19 @@ void main() {
 
 #ifdef DLSS_RR_ENABLED
 	// After the paths, with little else held across the query and the walk: a pipeline runs at its largest program's registers.
-	if (reflection_owed.hit_t >= 0.0 || replace_pending) {
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+	const bool motion_owed = reflection_owed.hit_t >= 0.0;
+#else
+	const bool motion_owed = false;
+#endif
+	if (motion_owed || replace_pending) {
 		vec3 eye, eye_dir, eye_start;
 		rt_camera_ray(pixel, eye, eye_dir, eye_start);
-		if (reflection_owed.hit_t >= 0.0) {
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+		if (motion_owed) {
 			replace_pending = dlss_rr_finish_specular_motion(eye_start, eye_dir, reflection_owed) && replace_pending;
 		}
+#endif
 		if (replace_pending) {
 			dlss_rr_replace_primary_surface(eye_start, eye_dir, replace_hit_t);
 		}

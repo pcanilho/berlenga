@@ -332,6 +332,9 @@
 			"valley_pt": "only the sun lights it: this is for lamps"
 		}
 	},
+	"rendering/pathtracing/reflection_motion_after_paths": {
+		"uncounted": "a compile-time switch, printed at start-up; only with Ray Reconstruction"
+	},
 	"rendering/pathtracing/medium_free_flight_first": {
 		"uncounted": "only in water and smoke"
 	},
