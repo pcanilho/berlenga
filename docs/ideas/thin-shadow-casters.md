@@ -359,3 +359,20 @@ Checked on lavapipe (no 4090 times yet):
   (mean 1 over a field, which one value leaves out) is divided out. Single kinds range from 0.65 to 1.2, and two with
   under 20 pixels of full shadow (cocksfoot, cattail) read up to 1.9 times, at 1 to 2% of the sunlight: not explained yet.
 - Every shader stage compiles, the ones with thread reordering included.
+
+### Herbs under snow, mud or after a fire
+
+PlantGenerator's `fragment()` lets no light through where a herb is burnt, muddy or under snow; the material's mean still
+does (up to 1.5 of 255 brighter on average, 10 in a 10 px block). So while one of those may lie on plants
+(`_plants_may_be_covered()`: a fire's char map, `ground_plant_mud`, `snow_lies`), entries that take the vertex colour, the
+herbs, tell no light and their rays run the shader at the share, as before this setting. GroundSurface3D and SnowCover3D
+publish the two flags with their maps, so a summer scene that carries a SnowCover3D keeps the material's light.
+
+- Counted, 134 herb materials: leaf shaders run a light ray with nothing on the plants 0, with a SnowCover3D without snow 0;
+  with 20 mm of snow water 0.0445, snow maps set by hand 0.0564, fire 0.0341, mud 0.0341, and none of the leaves answered by
+  the material in those four.
+- Under snow, 16 samples a pixel, share 1: 0 of 884,736 pixels differ from the setting turned off (15,829 by more than 2
+  before). With nothing on the plants the picture's difference is as it was.
+- The state is one for the scene: one patch of snow in the square round the camera sends every herb to its shader. Herbs
+  under the world tier's snow only, outside that square, keep the mean while the square itself is bare.
+- Grass blades keep the material's light: they let 0.02 to 0.07 through.

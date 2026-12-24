@@ -250,6 +250,7 @@ public:
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT = 65536;
 	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL = 262144; // rendering/pathtracing/thin_shadow_light_by_material.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED = 1048576; // Not a setting: fire, mud or snow may lie on herbs, so their shader tells their light.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
 	// rendering/pathtracing/radiance_cache_before_hit: with shader execution reordering, raygen ends bounces in the radiance
 	// cache before their hit program starts.
