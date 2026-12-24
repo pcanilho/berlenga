@@ -258,6 +258,7 @@ private:
 	uint64_t feedback_data_frame = 0; // the frame the last readback with requests arrived
 	int feedback_cells = 0; // requests in the last readback
 	int feedback_cells_held = 0; // of those, the ones whose page was resident
+	int feedback_cells_next = 0; // and the ones that read the next coarser page instead
 	HashMap<uint64_t, FeedbackEntry> feedback_keys;
 	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
 	LocalVector<uint64_t> ground_reports; // the last readback's reports on the shader the ground needs
