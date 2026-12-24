@@ -19,7 +19,7 @@ inline constexpr const char *WATER_FOAM_SHARED_GLSL = R"(
 uniform sampler2D wf_lattice : filter_nearest, repeat_enable;
 
 // The four corners of a cell: (x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1).
-vec4 wf_corners(vec2 i) {
+mediump vec4 wf_corners(vec2 i) {
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	ivec2 c = ivec2(i);
 	return vec4(texelFetch(wf_lattice, c & ivec2(255), 0).r, texelFetch(wf_lattice, (c + ivec2(1, 0)) & ivec2(255), 0).r,
@@ -30,12 +30,13 @@ vec4 wf_corners(vec2 i) {
 #endif
 }
 
-float wf_noise(vec2 p) {
+// Past the split into cell and place inside it, 16 bits are enough (a two-thousandth of a cell), and a phone does twice as many.
+mediump float wf_noise(vec2 p) {
 	vec2 i = floor(p);
-	vec2 f = p - i;
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	vec4 c = wf_corners(i);
-	vec2 m = mix(c.xz, c.yw, u.x);
+	mediump vec2 f = p - i;
+	mediump vec2 u = f * f * (3.0 - 2.0 * f);
+	mediump vec4 c = wf_corners(i);
+	mediump vec2 m = mix(c.xz, c.yw, u.x);
 	return mix(m.x, m.y, u.y);
 }
 
@@ -46,7 +47,7 @@ vec2 wf_rot(vec2 p) {
 	return vec2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y);
 }
 
-float wf_fbm(vec2 p) {
+mediump float wf_fbm(vec2 p) {
 	return 0.5 * wf_noise(p) + 0.3 * wf_noise(wf_rot(p) * 2.3 + 7.1) + 0.2 * wf_noise(wf_rot(wf_rot(p)) * 5.1 - 3.3);
 }
 
@@ -57,25 +58,25 @@ float wf_fbm(vec2 p) {
 // jit is the ragged tear added to the distance. Each layer tears at its own scale: the cell space is warped by noise a
 // few times finer than the cells (film rupture stretched by the surface's strain, so the walls between holes bend and
 // no border stays a straight segment), and each hole's edge wanders in lobes in proportion to its size.
-vec4 wf_holes(vec2 p, float open, float scale, float bias, float soft, float jit) {
+mediump vec4 wf_holes(vec2 p, float open, float scale, float bias, float soft, float jit) {
 	p += 0.22 * (vec2(wf_fbm(p * 2.3 + 1.3), wf_fbm(p * 2.3 - 4.1)) - 0.5);
-	float lobe = wf_fbm(p * 3.7 + 7.3) - 0.5;
-	float tear = wf_fbm(p * 9.1 - 2.6) - 0.5;
+	mediump float lobe = wf_fbm(p * 3.7 + 7.3) - 0.5;
+	mediump float tear = wf_fbm(p * 9.1 - 2.6) - 0.5;
 	vec2 i = floor(p);
-	vec2 f = fract(p);
-	float d1 = 8.0;
-	float d2 = 8.0;
-	float keep = 1.0;
-	float inside = 0.0;
+	mediump vec2 f = p - i;
+	mediump float d1 = 8.0;
+	mediump float d2 = 8.0;
+	mediump float keep = 1.0;
+	mediump float inside = 0.0;
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
-			vec2 g = vec2(float(x), float(y));
-			vec3 rnd = texelFetch(wf_lattice, ivec2(i + g) & ivec2(255), 0).rgb;
-			vec2 o = rnd.rg;
+			mediump vec2 g = vec2(float(x), float(y));
+			mediump vec3 rnd = texelFetch(wf_lattice, ivec2(i + g) & ivec2(255), 0).rgb;
+			mediump vec2 o = rnd.rg;
 			// Each feature anywhere in its cell: kept near the middle (0.15 to 0.85) the cells stayed nearly a square
 			// grid, and the strands along their borders ran as rows of short bars across and along the foam.
-			vec2 r = g + o - f;
-			float d = length(r);
+			mediump vec2 r = g + o - f;
+			mediump float d = length(r);
 			if (d < d1) {
 				d2 = d1;
 				d1 = d;
@@ -85,9 +86,9 @@ vec4 wf_holes(vec2 p, float open, float scale, float bias, float soft, float jit
 			// No feature outside the 3x3 neighbourhood is nearer than one cell, and a hole reaches its radius
 			// plus the tear and lobes (up to 0.16 + 0.43 of the radius) past it: at most 0.56 cells keeps every
 			// hole whole (a larger one was cut along a straight line where the search ended).
-			float rad = min(open * max(rnd.b * scale - bias, 0.0), 0.56);
+			mediump float rad = min(open * max(rnd.b * scale - bias, 0.0), 0.56);
 			if (rad > 0.0) {
-				float de = d + jit + rad * (0.6 * lobe + 0.25 * tear);
+				mediump float de = d + jit + rad * (0.6 * lobe + 0.25 * tear);
 				keep = min(keep, smoothstep(rad - soft, rad + soft, de));
 				inside = max(inside, (rad - de) / rad);
 			}

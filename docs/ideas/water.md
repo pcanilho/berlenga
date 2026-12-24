@@ -4684,7 +4684,10 @@ angle, so their sum doesn't repeat with them.
 Parts multiplied by zero are skipped, which changes nothing: the bubble grain (past about 26 m from the camera), the
 rafts (18 m), the clumps (79 m), the strands and scum of thin foam, and the whole pattern where there is no foam yet.
 
-One call: about 225 cycles before, 80 after. The worst water pixel in the demo: 580 to 285.
+Inside a cell 16 bits are enough (`mediump`), which a phone does twice as many of.
+
+One call: about 225 cycles before, 65 after. The worst water pixel in the demo: 580 to 255. Over one lattice the new
+noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 against 98.40 of 255.
 
 **Looked at and left.** The waves' shadows on the water (`wave_shadows`) march six steps a pixel over every wave
 layer: about 13 cycles in the demo, whose sea has one layer, but about 300 with all four. Not free on a phone with
