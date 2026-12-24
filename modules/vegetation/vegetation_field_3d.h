@@ -718,9 +718,12 @@ private:
 		PackedColorArray colors;
 		PackedInt32Array indices;
 		int columns = 0;
+		uint64_t due = 0; // The update (far_shell_clock) that takes it.
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
 	static constexpr uint32_t FAR_SHELL_JOBS = 4;
+	static constexpr uint64_t FAR_SHELL_DUE = 12; // Updates from a tile's start to its place, always as many, so a run repeats.
+	uint64_t far_shell_clock = 0;
 	LocalVector<FarShellJob *> far_shell_jobs;
 	void _far_shell_kinds(LocalVector<FarShellKind> &r_kinds) const;
 	static void _far_shell_build(void *p_job);
@@ -730,6 +733,7 @@ private:
 	static Color _mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays);
 	static Color _image_opaque_mean(const Ref<Image> &p_image);
 	static uint32_t _texture_look(const Ref<Texture2D> &p_texture);
+	void _drop_far_shell_jobs();
 	void _free_far_shell();
 	Ref<StandardMaterial3D> _far_volume_mat() const;
 	Ref<StandardMaterial3D> _far_leaf_mat() const; // Of _far_leaf_mesh().
