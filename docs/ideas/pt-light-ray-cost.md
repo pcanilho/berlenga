@@ -166,6 +166,8 @@ what it saves and whether the denoised picture shows it.
 - The pictures match: on against off is 44.7 to 45.0 dB, on against on 44.8 dB and off against off 45.0 dB. Fine noise in
   64-pixel tiles is 0.7% higher at the median. No blotches: averaged over 32 pixels, on and off differ by at most 1.3 of
   255, as two shots with it off do. It stays on.
+- Sunlit ground comes out about 0.12 of 255 brighter with it on, where two shots alike stay within 0.02. The means before
+  the denoiser match, so it likely drops a few of the rare dark samples. It can't be seen.
 - 5 to 6 ms of the 6.8 ms sky light sampling costs is left, more than the rays that are left should need. Two likely
   reasons, neither measured: much of this view is in shade, where every point keeps its ray, and pixels traced in one
   group wait for each other, so the group pays for a ray if any of its pixels traces one.
