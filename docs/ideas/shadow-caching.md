@@ -415,8 +415,10 @@ Two faults of kept cascades came up and are fixed for all renderers: another vie
 frames did not redraw them (GrassField3D's far colour bake does so on each of its frames after a scene loads), and a layer made ahead for a turning sun was spread over frames in which its cascade was not
 drawn, so it came too late. A layer that leads the sun no longer starts the next one at once.
 
-Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). Forward+ only: the
-Mobile renderer keeps its far cascades as before.
+Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). The Mobile renderer
+does the same since the evening of 24 Dec 2026 (docs/ideas/mobile-shadow-caching.md, "Kept cascades"). What goes places is now also left
+out where nobody sees its shadow, on both: it is tested against the receivers of the frame's own camera, whether the cascade is kept or
+drawn (`docs/bench/shadow_cache` with 60 boxes: 121 to 52 shadow objects a frame, the same picture).
 
 Counted in the same meadow at 60 fps, 1280x720 (million triangles, a line for each of four frames in a row):
 
