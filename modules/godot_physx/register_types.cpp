@@ -126,6 +126,10 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 	}
 
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+#ifdef TOOLS_ENABLED
+		LocalVector<StringName> before;
+		ClassDB::get_class_list(before);
+#endif
 		GDREGISTER_ABSTRACT_CLASS(PhysX);
 		GDREGISTER_CLASS(PhysXParticleFluid3D);
 		GDREGISTER_INTERNAL_CLASS(PhysXFluidRenderEffect);
@@ -183,6 +187,9 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PhysXFireSpread3D);
 		GDREGISTER_CLASS(PhysXBurnable3D);
 		GDREGISTER_CLASS(PhysXBuildingFire3D);
+#endif
+#ifdef TOOLS_ENABLED
+		PhysXExportPlugin::set_module_classes(before);
 #endif
 	}
 
