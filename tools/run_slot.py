@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+# This file is part of Berlenga. SPDX-License-Identifier: MPL-2.0
+"""Runs a list of GPU launches one after another, and checks the list beforehand without a GPU.
+
+    python tools/run_slot.py slot.json --check --exe main=PATH --repo main=PATH
+    python tools/run_slot.py slot.json --until 15:30Z --exe main=PATH --repo main=PATH --out DIR
+
+The list is read again before every launch, so rows can be added, moved or dropped while it runs. A row that has run is
+not run again (status.json in --out). What it holds against: a 25-minute timeout on a guess, arguments lost to quoting,
+a switch nobody could tell was on, minutes idle between launches (GPU slot of 24 December 2026).
+
+slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "rows": [{
+  "id": "VR", "question": "...", "exe": "main", "dir": "docs/bench/landscape",
+  "args": "$V --raster",            split at spaces; $NAME is a var, {out} the row's folder, {here} slot.json's folder
+  "shots": "valley.txt",            beside slot.json; {out} in it is filled in and the copy is what runs
+  "env": {"NAME": "1"},
+  "minutes": 8,                     what it took last time, or a guess; the limit is 1.3 times it plus 3
+  "limit": 20,                      instead of that limit
+  "quiet": 240,                     seconds without a new log byte before it is stopped (300)
+  "needs": ["regex"],               lines the log must hold, else the row is VOID: the proof that its switch was on
+  "may_lose": true,                 a crash test: a lost device is an answer, not a stop
+  "if": {"LC3": "lived"},           only if those rows ended so (lived, lost, void, failed, stopped)
+  "stop_on_fail": true              the list ends here if the row does not live
+}]}
+
+A program that is not there yet holds up only its own rows: they run as soon as its file appears (with --wait the script
+stays for them). Unpack it under another name and rename the folder when it is whole.
+
+Only programs this script started are ever stopped. If another godot is running, it does not start."""
+import argparse
+import datetime
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+LOST = re.compile(r"DEVICE_LOST|[Dd]evice (was )?lost|GPU crash dump written")
+FAIL = re.compile(r"Parse Error|Failed to load script|--shots: |OUT_OF_DEVICE_MEMORY|eWarnOutOfVRAM|SHADER ERROR|CrashHandlerException|Program crashed")
+MEMORY = re.compile(r"RD memory \(frame \d+\): total ([\d.]+) MB")
+MEMORY_LIMIT_MB = 22000
+WINDOWS = os.name == "nt"
+
+
+def load(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+def expand(text, slot, out, here):
+    for name in sorted(slot.get("vars", {}), key=len, reverse=True):
+        text = text.replace("$" + name, slot["vars"][name])
+    return text.replace("{out}", out).replace("{here}", here)
+
+
+def shot_lines(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return [(i + 1, line.strip()) for i, line in enumerate(f) if line.strip() and not line.strip().startswith("#")]
+
+
+def limit_minutes(row):
+    return float(row.get("limit", float(row["minutes"]) * 1.3 + 3))
+
+
+def slashed(path):
+    return os.path.abspath(path).replace("\\", "/")
+
+
+# --check: everything that can be known before the card is used.
+def source_text(repo, folders, suffixes):
+    parts = []
+    for folder in folders:
+        for root, _, files in os.walk(os.path.join(repo, folder)):
+            for name in files:
+                if name.endswith(suffixes):
+                    with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
+                        parts.append(f.read())
+    return "\n".join(parts)
+
+
+def check(slot, here, repos, exes):
+    bad = []
+    seen = set()
+    sources = {}
+    for name, repo in repos.items():
+        code = source_text(repo, ["core", "drivers", "main", "modules", "scene", "servers"], (".cpp", ".h", ".inc"))
+        with open(os.path.join(repo, "doc/classes/ProjectSettings.xml"), encoding="utf-8") as f:
+            code_settings = set(re.findall(r'<member name="([^"]+)"', f.read()))
+        code_settings |= set(re.findall(r'"([a-z_0-9]+(?:/[a-z_0-9.]+)+)"', code))
+        sources[name] = (code, code_settings)
+    for row in slot["rows"]:
+        rid = row.get("id", "?")
+
+        def say(text):
+            bad.append("%s: %s" % (rid, text))
+
+        if rid in seen:
+            say("two rows have this id")
+        for other in row.get("if", {}):
+            if other not in seen:
+                say("waits for %s, which does not come before it" % other)
+        seen.add(rid)
+        for key in ("question", "exe", "dir", "args", "minutes"):
+            if key not in row:
+                say("no %s" % key)
+        if not row.get("needs"):
+            say("no needs: nothing in its log would prove what it ran")
+        exe = row.get("exe", "main")
+        if exe not in repos:
+            say("no --repo for %s" % exe)
+            continue
+        code, settings = sources[exe]
+        folder = os.path.join(repos[exe], row.get("dir", ""))
+        script = os.path.join(folder, "main.gd")
+        if not os.path.isfile(script):
+            say("no main.gd in %s" % folder)
+            continue
+        with open(script, encoding="utf-8") as f:
+            bench = f.read()
+        args = expand(row.get("args", ""), slot, "OUT", "HERE")
+        if "$" in args or "{" in args:
+            say("an unknown name is left in its arguments: %s" % args)
+        user = args.split(" -- ", 1)[1].split() if " -- " in args else []
+        if not user:
+            say("no ' -- ' before the bench's own arguments")
+        for token in user:
+            key = token.lstrip("-").split("=", 1)[0]
+            if not token.startswith("--"):
+                say("'%s' is not an --argument" % token)
+            elif not re.search(r'["\-]%s\b' % re.escape(key), bench):
+                say("the bench does not know --%s" % key)
+        for name in list(slot.get("env", {})) + list(row.get("env", {})):
+            if name not in code and name not in bench:
+                say("nothing in the build reads the variable %s" % name)
+        for pattern in row.get("needs", []):
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                say("needs: %s: %s" % (pattern, e))
+        if row.get("shots"):
+            path = os.path.join(here, row["shots"])
+            if not os.path.isfile(path):
+                say("no such shot list: %s" % path)
+                continue
+            keys = re.search(r"SHOT_KEYS := \[(.*?)\]", bench, re.S)
+            known = set(re.findall(r'"([^"]+)"', keys.group(1))) if keys else set()
+            pictures = set()
+            for number, line in shot_lines(path):
+                for token in line.split():
+                    key, _, value = token.lstrip("-").partition("=")
+                    if key not in known and key != "set":
+                        say("shot line %d: the bench does not take --%s in a shot" % (number, key))
+                    if key == "set" and value.split(":")[0] not in settings:
+                        say("shot line %d: the build has no setting %s" % (number, value.split(":")[0]))
+                    if key == "out":
+                        if value in pictures:
+                            say("shot line %d: writes %s a second time" % (number, value))
+                        pictures.add(value)
+    return bad
+
+
+def godot_running():
+    if WINDOWS:
+        text = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout
+        return [line.split('"')[1] for line in text.splitlines() if line.lower().startswith('"godot')]
+    text = subprocess.run(["ps", "-eo", "comm"], capture_output=True, text=True).stdout
+    return [line for line in text.splitlines() if line.startswith("godot")]
+
+
+def stop(process):
+    """Stops the program this script started, with what it started itself."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/pid", str(process.pid), "/t", "/f"], capture_output=True)
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def run(row, slot, here, out, repos, exes, deadline):
+    folder = os.path.join(out, row["id"])
+    os.makedirs(folder, exist_ok=True)
+    outside = slashed(folder)
+    args = expand(row["args"], slot, outside, slashed(here)).split()
+    if row.get("shots"):
+        with open(os.path.join(here, row["shots"]), encoding="utf-8-sig") as f:
+            text = f.read().replace("{out}", outside)
+        with open(os.path.join(folder, "shots.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        args.append("--shots=" + outside + "/shots.txt")
+    env = dict(os.environ)
+    env.update({k: str(v) for k, v in slot.get("env", {}).items()})
+    env.update({k: str(v) for k, v in row.get("env", {}).items()})
+    log_path = os.path.join(folder, row["id"] + ".log")
+    limit = limit_minutes(row) * 60
+    if deadline:
+        limit = min(limit, deadline - time.time())
+    begin = time.time()
+    grown = begin
+    size = 0
+    tail = ""
+    why = ""
+    with open(log_path, "wb") as log:
+        options = {} if WINDOWS else {"start_new_session": True}
+        process = subprocess.Popen([exes[row["exe"]]] + args, cwd=os.path.join(repos[row["exe"]], row["dir"]), env=env, stdout=log, stderr=subprocess.STDOUT, **options)
+        with open(log_path, "rb") as reader:
+            while True:
+                ended = process.poll() is not None
+                new = reader.read()
+                now = time.time()
+                if new:
+                    grown = now
+                    size += len(new)
+                    tail = tail[-400:] + new.decode("utf-8", "replace")
+                    for sample in MEMORY.finditer(tail):
+                        if float(sample.group(1)) > MEMORY_LIMIT_MB:
+                            why = "stopped: %s MB of video memory" % sample.group(1)
+                if ended:
+                    break
+                if now - begin > limit:
+                    why = "stopped: over its %.0f minutes" % (limit / 60)
+                elif now - grown > float(row.get("quiet", 300)):
+                    why = "stopped: silent for %.0f s" % (now - grown)
+                if why:
+                    stop(process)
+                    break
+                time.sleep(0.5)
+    with open(log_path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    missing = [p for p in row.get("needs", []) if not re.search(p, text, re.M)]
+    lost = bool(LOST.search(text))
+    if lost:
+        result = "lost"
+    elif why:
+        result = "stopped"
+    elif FAIL.search(text) or process.returncode != 0:
+        result = "failed"
+        found = FAIL.search(text)
+        why = found.group(0) if found else "ended with %s" % process.returncode
+    else:
+        result = "lived"
+    if missing:
+        why = (why + "; " if why else "") + "no line like " + ", ".join(missing)
+        # A row that never showed its switch was on answers nothing, however it ended.
+        result = "void"
+    return {"result": result, "lost": lost, "why": why, "minutes": round((time.time() - begin) / 60, 1), "begin": datetime.datetime.fromtimestamp(begin, datetime.timezone.utc).strftime("%H:%M:%SZ")}
+
+
+def pairs(values):
+    return dict(v.split("=", 1) for v in values)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("slot")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--exe", action="append", default=[], metavar="NAME=PATH")
+    parser.add_argument("--repo", action="append", default=[], metavar="NAME=PATH")
+    parser.add_argument("--out", default="slot_out")
+    parser.add_argument("--until", default="", metavar="HH:MMZ", help="no launch runs past this time (UTC)")
+    parser.add_argument("--wait", action="store_true", help="stay while rows wait for a program that is not there yet")
+    parser.add_argument("--only", default="", help="row ids, with commas")
+    options = parser.parse_args()
+    here = os.path.dirname(os.path.abspath(options.slot))
+    repos, exes = pairs(options.repo), pairs(options.exe)
+    slot = load(options.slot)
+    bad = check(slot, here, repos, exes)
+    for line in bad:
+        print("BAD " + line)
+    print("SLOT_CHECK %s: %d rows, about %.0f minutes, %d things to put right" % ("FAIL" if bad else "PASS", len(slot["rows"]), sum(float(r.get("minutes", 0)) for r in slot["rows"]), len(bad)))
+    for name in sorted({r["exe"] for r in slot["rows"] if "exe" in r}):
+        if options.exe and not os.path.isfile(exes.get(name, "")):
+            print("SLOT_CHECK program %s is not there yet: %s" % (name, exes.get(name, "no --exe for it")))
+    if options.check or bad:
+        return 1 if bad else 0
+    deadline = 0.0
+    if options.until:
+        hour, minute = map(int, options.until.rstrip("Z").split(":"))
+        now = datetime.datetime.now(datetime.timezone.utc)
+        end = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        deadline = (end if end > now else end + datetime.timedelta(days=1)).timestamp()
+    os.makedirs(options.out, exist_ok=True)
+    status_path = os.path.join(options.out, "status.json")
+    status = load(status_path) if os.path.isfile(status_path) else {}
+    said = set()
+
+    def skip(row, text):
+        if (row["id"], text) not in said:
+            said.add((row["id"], text))
+            print("SLOT skip %s: %s" % (row["id"], text), flush=True)
+
+    while True:
+        try:
+            slot = load(options.slot)
+        except ValueError as e:
+            print("SLOT the list does not read (%s): going on with the last one" % e, flush=True)
+        row = None
+        waiting = False
+        for r in slot["rows"]:
+            if r["id"] in status or (options.only and r["id"] not in options.only.split(",")):
+                continue
+            wants = r.get("if", {})
+            if any(status.get(k, {}).get("result") != v for k, v in wants.items()):
+                skip(r, "waits for %s" % wants)
+                continue
+            if deadline and time.time() + float(r["minutes"]) * 60 > deadline:
+                skip(r, "its %s minutes would end after %s" % (r["minutes"], options.until))
+                continue
+            if not os.path.isfile(exes.get(r["exe"], "")):
+                skip(r, "its program is not there yet")
+                waiting = True
+                continue
+            row = r
+            break
+        if row is None and waiting and options.wait:
+            time.sleep(5)
+            continue
+        if row is None:
+            break
+        others = godot_running()
+        if others:
+            print("SLOT END: another godot runs (%s); nothing was stopped" % ", ".join(others))
+            return 3
+        # A list changed while running is checked as the first one was.
+        bad = check({**slot, "rows": [dict(row, **{"if": {}})]}, here, repos, exes)
+        if bad:
+            status[row["id"]] = {"result": "failed", "why": "; ".join(bad), "minutes": 0}
+        else:
+            print("SLOT start %s: %s" % (row["id"], row["question"]), flush=True)
+            status[row["id"]] = run(row, slot, here, options.out, repos, exes, deadline)
+        done = status[row["id"]]
+        with open(status_path + ".new", "w", encoding="utf-8") as f:
+            json.dump(status, f, indent=1)
+        os.replace(status_path + ".new", status_path)
+        print("SLOT %s %s after %s min %s" % (row["id"], done["result"].upper(), done["minutes"], done["why"]), flush=True)
+        lost = done.get("lost", False)
+        if lost:
+            time.sleep(float(slot.get("rest_after_loss", 20)))
+        if done["result"] != "lived" and (row.get("stop_on_fail") or (lost and not row.get("may_lose"))):
+            print("SLOT END: %s did not live; the rest waits for a decision" % row["id"])
+            return 2
+    print("SLOT END: nothing left to run")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
