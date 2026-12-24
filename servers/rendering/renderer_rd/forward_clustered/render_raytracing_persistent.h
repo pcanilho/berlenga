@@ -260,6 +260,8 @@ struct RTPersistentInstances {
 		float instance_alpha = 1.0f;
 		bool captured = false;
 		bool owns_velocity = false; // The capture keeps its last positions for motion vectors.
+		uint64_t split_hash = 0; // RTRecordSplit::hash of the copies its capture holds; 0: every copy.
+		bool caged = false; // Its cage's corners were captured when written: the other copies follow them.
 		uint32_t tlas = 0; // Its TLAS entry and row. While written: from the instance's first ones.
 		uint32_t row = 0;
 		RT_GeometryData geometry; // The row before its per-entry words (_push_tlas_entry()).
