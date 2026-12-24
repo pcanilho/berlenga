@@ -4623,6 +4623,28 @@ lips match (the remaining pixel differences are spray particles, which differ ru
 - Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
 
 
+### The lip up close (24 Dec)
+
+From a few metres the lip was a flat white sheet with a straight end: its white water was a smooth number per vertex
+mixed straight to white, its normal had no detail, and it stopped dead on the line where two fronts meet.
+
+- Foam carried with the water. Water at a point of the sheet was thrown tau seconds ago, from where the crest stood
+  then: crest - c tau along the wave's travel. That place names the parcel for as long as it flies, so the foam
+  (`wf_structure()`, the pattern of the white water beside it) is read there and streams down the sheet while the crest
+  runs on. The ring's record carries c in its flag (1 + c).
+- Drawn out along the throw, with bubble relief and ridges across the crest, as a jet runs out in streaks.
+- The edge ends in tongues a few decimetres wide, of torn foam only (raster: the sheet's alpha; the path tracer, whose
+  lip writes no alpha, keeps the even edge apart from the mesh's own tongues before it lands).
+- The foam trailing behind the bore is counted back from the crest. It was counted from the phase's zero, but a steep
+  front puts the crest up to 0.4 of a wave ahead of that: clear water behind the bore, then foam from a hard line. Its
+  fall-off is gentler behind steep fronts (3 a wave, not 5), so it reaches as far as it did.
+- The end where two fronts meet needs nothing of its own. The straight cut went once the fronts round into each other (see
+  "Fronts that cross behind a pier"). A taper by |grad phase| / k was tried and taken out: it reached 0 of 23,063 slices of
+  the lip in the harbour.
+
+The shape itself is still the measured one above (Erinin, Liu, Wang and Duncan 2023). No newer talk on drawing a
+plunging lip was found than those already listed.
+
 ## River water is not pure water (22 Dec, the far shallow river read as land)
 
 A smooth reach 0.5 m deep, seen 300 to 1000 m away at about 23 degrees, showed its bed (RGB 99, 91, 77) and read as

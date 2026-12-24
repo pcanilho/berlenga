@@ -439,6 +439,11 @@ varying vec2 v_rest_xz;
 varying vec2 v_drawn_xz; // world xz after the chop moved the vertex
 // 1 on the breaking lips' sheet (vertex colour alpha 0), whose vertices are already in place.
 varying float v_lip;
+#if defined(BREAKER_LIP)
+// xy: where the water at this point of the lip left the crest (world), zw: the way it was thrown, its length 1 at the
+// crest to 2 at the jet's edge.
+varying vec4 v_lip_sheet;
+#endif
 varying float v_roller; // the roller's raise at the vertex, as a share of its cap (0 off it)
 
 // The camera under water (raster; the path tracer starts its camera rays in the water instead). Set by
@@ -1159,13 +1164,16 @@ vec3 shore_wave(vec2 world_xz, out vec2 r_slope, out float r_white) {
 		float drop_x = (pc - 0.35) / 0.35;
 		off.y -= 1.6 * amp * drop_w * exp(-drop_x * drop_x);
 		// White water: the breaking crest, and the bore's foam trailing behind it.
-		float behind = fract(-th / 6.28318530718);
+		// Counted back from the crest, which a steep front puts well ahead of the phase's zero: counted from there, the
+		// foam began in a hard line half a wave behind the bore, with clear water between.
+		float crest_u = 3.14159265359 * (1.0 - 2.0 * front);
+		float behind = fract((crest_u - (th - skew * cos(th))) / 6.28318530718);
 		// A breaker spills in sections along its crest (each a few metres to tens of metres, from where the crest
 		// first peaks), not as one even white line down the beach; the bore's foam behind thins in patches, so it
 		// opens into lace rather than trailing as a smooth band.
 		float sect = flow_value_noise(world_xz * 0.09 + vec2(float(i) * 7.3, 0.0)) * 0.65 + flow_value_noise(world_xz * 0.31 - vec2(0.0, float(i) * 3.1)) * 0.35;
 		float spill = mix(0.3, 1.0, smoothstep(0.3, 0.62, sect));
-		float trail = 0.7 * exp(-behind * 5.0) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
+		float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
 		// The roller on the crest is torn too: its turbulence leaves dark streaks of clear water running with the
 		// wave (a metre or so across, several long), so even fresh white water opens in places rather than
 		// reading as an even white band from a few tens of metres.
@@ -1996,6 +2004,9 @@ void vertex() {
 			float f = float(jj) / float(k);
 			float u = r1.z;
 			float tau = r1.w * f;
+			// The jet's edge is never even: it runs out in tongues along the crest, until it lands.
+			vec2 tongue = vec2(dot(crest.xz - grid_center, vec2(-dir.z, dir.x)), 0.5);
+			tau *= 1.0 - 0.3 * (0.65 * foam_value_noise(tongue * vec2(1.1, 1.0)) + 0.35 * foam_value_noise(tongue * vec2(2.3, 1.0) + 9.0)) * (1.0 - smoothstep(0.75, 1.0, r2.w));
 			float hc = r2.x;
 			float sink = r2.y;
 			float th = max(r2.z * (1.0 - 0.75 * f), 0.02);
@@ -2023,7 +2034,13 @@ void vertex() {
 		TANGENT = normalize((inv_model * vec4(t, 0.0)).xyz);
 		BINORMAL = cross(NORMAL, TANGENT);
 		UV = vec2(white, 0.0);
+		// Thrown tau_v seconds ago, from where the crest stood then (r0.w - 1 is its speed): so the foam is carried
+		// with the water of the sheet, and the crest leaves it behind.
+		float out_v = splash || r0.w < 0.5 ? 0.0 : float(idx <= k ? idx : 2 * k + 1 - idx) / float(k);
+		v_lip_sheet = vec4(crest.xz - dir.xz * ((r0.w - 1.0) * r1.w * out_v), dir.xz * (1.0 + out_v));
 	}
+#elif defined(BREAKER_LIP)
+	v_lip_sheet = vec4((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz, 1.0, 0.0);
 #endif
 #if defined(BREAKER_LIP)
 	// UV.x is the lip's white water (UV.y unused); the vertex is where it is drawn.
@@ -2279,6 +2296,37 @@ void fragment() {
 	float contact_footprint = max(max(fw_drawn.x, fw_drawn.y), 1e-4);
 	float foam = max(v_foam, max(contact_foam_at(v_drawn_xz, contact_footprint), body_foam_at(v_drawn_xz, contact_footprint)));
 	float water_roughness = pathtraced_roughness;
+#if defined(BREAKER_LIP)
+	float lip_shown = 1.0;
+	{
+		// The lip's white water torn as the foam beside it is, drawn out the way the sheet is thrown, and the light
+		// catching its bubbles and the ridges a jet runs out in.
+		vec2 thrown = dot(v_lip_sheet.zw, v_lip_sheet.zw) > 1e-6 ? normalize(v_lip_sheet.zw) : vec2(1.0, 0.0);
+#if defined(RT)
+		float sheet_px = 0.002 * distance((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, CAMERA_POSITION_WORLD) + 0.002;
+#else
+		vec2 sheet_fw = fwidth(v_lip_sheet.xy);
+		float sheet_px = max(max(sheet_fw.x, sheet_fw.y), 1e-4);
+#endif
+		// Toward the edge the jet breaks up: its foam opens, and past the last of its water only torn foam is left.
+		float edge = smoothstep(0.55, 1.0, length(v_lip_sheet.zw) - 1.0);
+		foam = wf_structure(v_lip_sheet.xy, v_foam * mix(0.75, 0.45, edge), sheet_px, thrown, 1.5, foam_detail_scale, foam_crisp);
+		// The edge itself ends in tongues a few decimetres wide, each its own length.
+		float side = dot(v_lip_sheet.xy - grid_center, vec2(-thrown.y, thrown.x));
+		float run = dot(v_lip_sheet.xy - grid_center, thrown);
+		float reach = mix(0.5, 1.05, smoothstep(0.28, 0.72, wf_fbm(vec2(side * 1.9, run * 0.6))));
+		float past = length(v_lip_sheet.zw) - 1.0 - reach;
+		lip_shown = (1.0 - smoothstep(-0.03, 0.05, past)) * mix(1.0, foam, smoothstep(-0.3, 0.0, past));
+		vec3 across = vec3(-thrown.y, 0.0, thrown.x);
+		vec3 down = cross(across, world_normal);
+		vec2 bump = wf_bubble_slope(v_lip_sheet.xy, sheet_px) * foam;
+		vec3 tilt = across * dot(bump, vec2(-thrown.y, thrown.x)) + down * dot(bump, thrown);
+		float ridge = dot(v_lip_sheet.xy - grid_center, vec2(-thrown.y, thrown.x)) * 6.0;
+		float ridged = foam_value_noise(vec2(ridge + 0.1, 0.5)) - foam_value_noise(vec2(ridge - 0.1, 0.5));
+		tilt += across * (ridged * 1.2 * (1.0 - clamp(sheet_px * 12.0 - 0.2, 0.0, 1.0)));
+		world_normal = normalize(world_normal - tilt);
+	}
+#endif
 	if (per_pixel_normals && v_lip < 0.5) {
 		// The pixel's longer side (along the view at grazing angles), so no band aliases there.
 		float footprint_px = water_pixel_footprint(v_rest_xz, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, CAMERA_POSITION_WORLD, PROJECTION_MATRIX, VIEWPORT_SIZE);
@@ -2803,6 +2851,9 @@ void fragment() {
 	SPECULAR = 0.25 * lit_w;
 	METALLIC = 0.0;
 	ALPHA = refl.a * (1.0 - clip_w);
+#if defined(BREAKER_LIP)
+	ALPHA *= lip_shown;
+#endif
 #endif
 #endif // UNDERWATER_SURFACE
 #if defined(RT)
@@ -4865,12 +4916,12 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		const float inside = 1.0f - Math::smoothstep(0.46f, 0.5f, float(MAX(Math::abs(p_rel.x / dom.x), Math::abs(p_rel.y / dom.y))));
 		const float vary = vary_at(wx, wz);
 		const float s = CLAMP(stage - 0.95f, 0.0f, 1.0f);
+		Vector2 gv(_bilinear_read(shore_grad_x[p_t].ptr(), cell), _bilinear_read(shore_grad_z[p_t].ptr(), cell));
+		const float k = gv.length();
 		const float w = plunge_of(xi_w) * vary * inside;
 		const float grow = Math::smoothstep(0.0f, 0.45f, s);
 		const float sink = Math::smoothstep(0.5f, 0.85f, s);
 		const float alive = w * grow * (1.0f - Math::smoothstep(0.75f, 1.0f, s));
-		Vector2 gv(_bilinear_read(shore_grad_x[p_t].ptr(), cell), _bilinear_read(shore_grad_z[p_t].ptr(), cell));
-		const float k = gv.length();
 		const Vector3 dir = k > 1e-5f ? Vector3(gv.x / k, 0, gv.y / k) : Vector3(1, 0, 0);
 		r_dir = dir;
 		r_tangent = dir;
@@ -4979,7 +5030,7 @@ void PhysXWaterSurface3D::_breakers_compute() {
 				const float period = (float)Math::TAU / MAX(shore_omega[p_t], 1e-3f);
 				splash_th = 0.15f * hc * MIN(2.0f * w, 1.0f) * inside * (1.0f - Math::smoothstep(0.29f * period, 0.40f * period, splash_age));
 			}
-			const float vals[16] = { (float)crest.x, (float)crest.y, (float)crest.z, 1.0f, (float)dir.x, (float)dir.z, u, tau_max, hc, sink, thick, grow, face_w, face_q, splash_age, splash_th };
+			const float vals[16] = { (float)crest.x, (float)crest.y, (float)crest.z, 1.0f + MIN(c_phase, 50.0f), (float)dir.x, (float)dir.z, u, tau_max, hc, sink, thick, grow, face_w, face_q, splash_age, splash_th };
 			memcpy(rec, vals, sizeof(vals));
 		}
 		for (int j = 0; o.rings == nullptr && j <= K; j++) {
