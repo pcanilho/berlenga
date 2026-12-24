@@ -415,8 +415,10 @@ Two faults of kept cascades came up and are fixed for all renderers: another vie
 frames did not redraw them (GrassField3D's far colour bake does so on each of its frames after a scene loads), and a layer made ahead for a turning sun was spread over frames in which its cascade was not
 drawn, so it came too late. A layer that leads the sun no longer starts the next one at once.
 
-Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). Forward+ only: the
-Mobile renderer keeps its far cascades as before.
+Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). The Mobile renderer
+does the same since the evening of 24 Dec 2026 (docs/ideas/mobile-shadow-caching.md, "Kept cascades"). What goes places is now also left
+out where nobody sees its shadow, on both: it is tested against the receivers of the frame's own camera, whether the cascade is kept or
+drawn (`docs/bench/shadow_cache` with 60 boxes: 121 to 52 shadow objects a frame, the same picture).
 
 Counted in the same meadow at 60 fps, 1280x720 (million triangles, a line for each of four frames in a row):
 
@@ -438,6 +440,9 @@ motion changes 10 to 11 from one frame to the next, and the change from frame to
 128-pixel tile is at 52 to 58 dB at walking pace (`--speed=0.02 --sun-turn=0.0002`), and at 38 dB on the one frame on which
 its boxes start (`--mover-from`), whose old shadows stand beside the new. At the bench's own 9 m/s a masked cascade is kept
 for one frame only; there it is at 41.7 to 46.6 dB.
+
+Since 24 Dec 2026 each viewport has an atlas and kept layers of its own (docs/ideas/shadow-atlas-per-view.md), so another view
+no longer costs the main one its cascades. The rule below still guards the atlas that views share when there are many.
 
 What keeps a cascade valid is the light's last draw into the atlas: it must have been the atlas's last draw, for the same
 viewport, and the cascade's rectangle must follow from the same size, number of shadowed lights, place among them and number

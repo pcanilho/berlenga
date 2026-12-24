@@ -296,6 +296,8 @@ public:
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
 	// The GPU leaves out the MultiMesh records whose sun shadows fall only where nothing seen receives them.
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
+	// Those masks come from the culling (RenderShadowData::receiver_grid), not from a depth prepass of the renderer's own.
+	virtual bool shadow_receiver_masks_from_culling() const { return false; }
 
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
@@ -364,6 +366,10 @@ public:
 		float receiver_move = 0.0; // How far the camera may move while the cascade is kept (0: drawn every frame).
 		float receiver_grow = 0.0; // What the camera may move until a cascade kept for the next frame is drawn again.
 		float soft_expand = 0.0;
+		// With shadow_receiver_masks_from_culling(): RECEIVER_GRID x RECEIVER_GRID cells across the cascade, each the light
+		// depth of the deepest receiver there, -INF without any. Holds until the frame's shadows are set up.
+		static constexpr int RECEIVER_GRID = 64;
+		const float *receiver_grid = nullptr;
 		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
 		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.
 		LocalVector<Plane> caster_planes;

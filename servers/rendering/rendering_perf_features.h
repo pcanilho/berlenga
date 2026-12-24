@@ -129,6 +129,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
 	PERF_SHADING_BARRIERS, // Barriers that wait for fragments, since the start.
 	PERF_SHADING_BARRIERS_VERTEX, // Of those, the ones that hold back vertex work too: no overlap between those passes.
+	PERF_MOBILE_OCCLUSION, // The camera's plants were drawn in two phases (0: resting, or off).
+	PERF_MOBILE_OCCLUSION_HIDDEN_KTRIS, // Thousands of triangles the last count found hidden behind others, and left out.
 	PERF_FEATURE_MAX,
 };
 
@@ -294,6 +296,8 @@ inline Dictionary perf_features_get() {
 		"cloud_bake_us",
 		"shading_barriers",
 		"shading_barriers_vertex",
+		"mobile_occlusion",
+		"mobile_occlusion_hidden_ktris",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
