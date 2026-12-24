@@ -279,7 +279,7 @@ void vertex() {
 	strand_tangent = normalize(mat3(MODELVIEW_MATRIX) * t);
 	dom_trans = vec4(1.0);
 	dom_past = vec4(-1.0);
-	// The second strip draws nothing in raster (collapsed below), so it skips the lookups.
+	// A second strip draws nothing in raster (collapsed below), so it skips the lookups.
 	if (dom_maps > 0 && !IN_PATH_TRACER && !IN_SHADOW_PASS && !PREVIOUS_FRAME && CUSTOM1.w < 0.5) {
 		vec4 lt;
 		vec4 lp;
@@ -1424,6 +1424,8 @@ void PhysXHair3D::_clear() {
 		shadow_material.unref();
 	}
 	strand_meshes.clear();
+	mesh_points.clear();
+	mesh_counts.clear();
 	strand_mesh_level = 0;
 	strand_mesh_picked = false;
 	strand_mesh_shrink_waits = false;
@@ -1629,16 +1631,6 @@ void PhysXHair3D::_build() {
 		}
 	}
 
-	// Render mesh: two crossed strips per drawn point, as HairMesh, the positions rebuilt in
-	// vertex() from the solver's output, which holds the strands sorted far to near from the camera
-	// (for blending): slot_points texels per strand, padded past a short strand's end.
-	PackedVector3Array verts;
-	PackedVector3Array normals;
-	PackedFloat32Array tangents;
-	PackedVector2Array uvs;
-	PackedFloat32Array custom0;
-	PackedFloat32Array custom1;
-	PackedInt32Array indices;
 	AABB bounds(pts[0], Vector3());
 	float longest = 0.0f;
 	{
@@ -1656,94 +1648,17 @@ void PhysXHair3D::_build() {
 			start += MAX(n, 0);
 		}
 	}
-	const int strand_count = counts.size();
-	if (drawn_points >= 2) {
-		verts.resize(strand_count * drawn_points * 4);
-		uvs.resize(verts.size());
-		normals.resize(verts.size());
-		tangents.resize(verts.size() * 4);
-		Vector3 *nr = normals.ptrw();
-		float *tg = tangents.ptrw();
-		custom0.resize(verts.size() * 4);
-		custom1.resize(verts.size() * 4);
-		Vector3 *v = verts.ptrw();
-		Vector2 *uv = uvs.ptrw();
-		float *c0 = custom0.ptrw();
-		float *c1 = custom1.ptrw();
-		int start = 0;
-		for (int slot = 0; slot < strand_count; slot++) {
-			const int n = MAX(counts[slot], 1);
-			for (int k = 0; k < drawn_points; k++) {
-				const int t = slot * slot_points + k; // texel: the solver's slot stride
-				const int tm = slot * drawn_points + k; // vertex group
-				// Rest position: the groom in groom order (vertex() replaces it).
-				const Vector3 p = pts[MIN(start + MIN(k, n - 1), pts.size() - 1)];
-				for (int strip = 0; strip < 2; strip++) {
-					for (int side = 0; side < 2; side++) {
-						const int vi = tm * 4 + strip * 2 + side;
-						v[vi] = p;
-						nr[vi] = Vector3(0, 0, 1);
-						tg[vi * 4 + 0] = 1.0f;
-						tg[vi * 4 + 1] = 0.0f;
-						tg[vi * 4 + 2] = 0.0f;
-						tg[vi * 4 + 3] = 1.0f;
-						uv[vi] = Vector2(float(side), float(k) / float(MAX(drawn_points - 1, 1)));
-						c0[vi * 4 + 0] = float(t);
-						c0[vi * 4 + 1] = float(slot * slot_points + MAX(k - 1, 0));
-						c0[vi * 4 + 2] = float(slot * slot_points + MIN(k + 1, drawn_points - 1));
-						c0[vi * 4 + 3] = side == 0 ? -1.0f : 1.0f;
-						c1[vi * 4 + 0] = 0.0f;
-						c1[vi * 4 + 1] = 0.0f;
-						c1[vi * 4 + 2] = 0.0f;
-						c1[vi * 4 + 3] = float(strip);
-					}
-				}
-			}
-			for (int k = 0; k + 1 < drawn_points; k++) {
-				for (int strip = 0; strip < 2; strip++) {
-					const int v0 = (slot * drawn_points + k) * 4 + strip * 2;
-					const int v2 = v0 + 4;
-					indices.push_back(v0);
-					indices.push_back(v0 + 1);
-					indices.push_back(v2);
-					indices.push_back(v0 + 1);
-					indices.push_back(v2 + 1);
-					indices.push_back(v2);
-				}
-			}
-			start += MAX(counts[slot], 0);
-		}
-	}
-	if (verts.is_empty()) {
+	if (drawn_points < 2 || counts.is_empty()) {
 		render_instance->queue_free();
 		render_instance = nullptr;
 		return;
 	}
-
-	Array arrays;
-	arrays.resize(Mesh::ARRAY_MAX);
-	const uint64_t format = ((uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) |
-			((uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM1_SHIFT);
-	strand_meshes.clear();
-	strand_mesh_level = 0;
-	strand_mesh_picked = false;
-	strand_mesh_shrink_waits = false;
-	const int slots_min = LOD_STRANDS_MIN + strand_count - groom_strands;
-	for (int slots = strand_count; slots == strand_count || slots >= slots_min; slots /= 4) {
-		const int vertex_count = slots * drawn_points * 4;
-		arrays[Mesh::ARRAY_VERTEX] = verts.slice(0, vertex_count);
-		arrays[Mesh::ARRAY_NORMAL] = normals.slice(0, vertex_count);
-		arrays[Mesh::ARRAY_TANGENT] = tangents.slice(0, vertex_count * 4);
-		arrays[Mesh::ARRAY_TEX_UV] = uvs.slice(0, vertex_count);
-		arrays[Mesh::ARRAY_CUSTOM0] = custom0.slice(0, vertex_count * 4);
-		arrays[Mesh::ARRAY_CUSTOM1] = custom1.slice(0, vertex_count * 4);
-		arrays[Mesh::ARRAY_INDEX] = indices.slice(0, slots * (drawn_points - 1) * 12);
-		StrandMesh level;
-		level.slots = slots;
-		level.mesh.instantiate();
-		level.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), format);
-		strand_meshes.push_back(level);
-	}
+	mesh_points = pts;
+	mesh_counts = counts;
+	mesh_slot_points = slot_points;
+	mesh_drawn_points = drawn_points;
+	mesh_slots_min = LOD_STRANDS_MIN + counts.size() - groom_strands;
+	_make_strand_meshes(_traced() ? 2 : 1);
 	render_instance->set_mesh(strand_meshes[0].mesh);
 	// Strands swing up to their length away from where they were groomed.
 	rest_bounds = bounds;
@@ -2181,7 +2096,8 @@ void PhysXHair3D::_step(double p_delta) {
 		const Transform3D to_world = render_instance->get_global_transform();
 		const float diameter = MAX(to_world.xform(hair_bounds).size.length(), 1e-6f);
 		const float length_px = MAX(strand_mean_length * xform.basis.get_scale().x * hair_px / diameter, 1.0f);
-		const double wanted = lod_strands_per_pixel * 0.25 * Math::PI * hair_px * hair_px / length_px;
+		const float scale = MAX(GLOBAL_GET_CACHED(float, "physics/physx_3d/hair/strands_per_pixel_scale"), 0.0f);
+		const double wanted = scale * lod_strands_per_pixel * 0.25 * Math::PI * hair_px * hair_px / length_px;
 		const int least = MIN(LOD_STRANDS_MIN, groom_total);
 		const int keep = (int)CLAMP(wanted, (double)least, (double)groom_total);
 		const int cards = strand_total - groom_total;
@@ -2331,7 +2247,165 @@ void PhysXHair3D::_step(double p_delta) {
 // scene changes a frame and the others keep the mesh they have (and its strands) until their turn. Hair
 // that needs more strands goes first, as too few show and too many don't. The first mesh waits for nobody:
 // its structure is new at any size, and smallest at the right one.
+// The strands' render mesh: one ribbon a strand, or two crossed (as HairMesh) where rays meet them. The rasterizer turns
+// a ribbon to the camera and draws nothing of a second one, whose vertices would still run in every pass. The positions
+// are rebuilt in vertex() from the solver's output, which holds the strands sorted far to near from the camera (for
+// blending): mesh_slot_points texels per strand, padded past a short strand's end.
+void PhysXHair3D::_make_strand_meshes(int p_strips) {
+	const int strand_count = mesh_counts.size();
+	const int points = mesh_drawn_points;
+	const int ring = p_strips * 2; // vertices a point
+	PackedVector3Array verts;
+	PackedVector3Array normals;
+	PackedFloat32Array tangents;
+	PackedVector2Array uvs;
+	PackedFloat32Array custom0;
+	PackedFloat32Array custom1;
+	PackedInt32Array indices;
+	verts.resize(strand_count * points * ring);
+	uvs.resize(verts.size());
+	normals.resize(verts.size());
+	tangents.resize(verts.size() * 4);
+	custom0.resize(verts.size() * 4);
+	custom1.resize(verts.size() * 4);
+	indices.resize(strand_count * (points - 1) * p_strips * 6);
+	Vector3 *v = verts.ptrw();
+	Vector3 *nr = normals.ptrw();
+	float *tg = tangents.ptrw();
+	Vector2 *uv = uvs.ptrw();
+	float *c0 = custom0.ptrw();
+	float *c1 = custom1.ptrw();
+	int *index = indices.ptrw();
+	int start = 0;
+	for (int slot = 0; slot < strand_count; slot++) {
+		const int n = MAX(mesh_counts[slot], 1);
+		for (int k = 0; k < points; k++) {
+			// Rest position: the groom in groom order (vertex() replaces it).
+			const Vector3 p = mesh_points[MIN(start + MIN(k, n - 1), mesh_points.size() - 1)];
+			for (int strip = 0; strip < p_strips; strip++) {
+				for (int side = 0; side < 2; side++) {
+					const int vi = (slot * points + k) * ring + strip * 2 + side;
+					v[vi] = p;
+					nr[vi] = Vector3(0, 0, 1);
+					tg[vi * 4 + 0] = 1.0f;
+					tg[vi * 4 + 1] = 0.0f;
+					tg[vi * 4 + 2] = 0.0f;
+					tg[vi * 4 + 3] = 1.0f;
+					uv[vi] = Vector2(float(side), float(k) / float(points - 1));
+					c0[vi * 4 + 0] = float(slot * mesh_slot_points + k); // texel: the solver's slot stride
+					c0[vi * 4 + 1] = float(slot * mesh_slot_points + MAX(k - 1, 0));
+					c0[vi * 4 + 2] = float(slot * mesh_slot_points + MIN(k + 1, points - 1));
+					c0[vi * 4 + 3] = side == 0 ? -1.0f : 1.0f;
+					c1[vi * 4 + 0] = 0.0f;
+					c1[vi * 4 + 1] = 0.0f;
+					c1[vi * 4 + 2] = 0.0f;
+					c1[vi * 4 + 3] = float(strip);
+				}
+			}
+		}
+		for (int k = 0; k + 1 < points; k++) {
+			for (int strip = 0; strip < p_strips; strip++) {
+				const int v0 = (slot * points + k) * ring + strip * 2;
+				const int v2 = v0 + ring;
+				*index++ = v0;
+				*index++ = v0 + 1;
+				*index++ = v2;
+				*index++ = v0 + 1;
+				*index++ = v2 + 1;
+				*index++ = v2;
+			}
+		}
+		start += MAX(mesh_counts[slot], 0);
+	}
+
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	const uint64_t format = ((uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) |
+			((uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM1_SHIFT);
+	strand_meshes.clear();
+	strand_mesh_strips = p_strips;
+	strand_mesh_level = 0;
+	strand_mesh_picked = false;
+	strand_mesh_shrink_waits = false;
+	// A change of level costs the rasterizer nothing, so its levels are closer together: fewer vertices for empty slots.
+	const int step = p_strips > 1 ? 4 : 2;
+	for (int slots = strand_count; slots == strand_count || slots >= mesh_slots_min; slots /= step) {
+		const int vertex_count = slots * points * ring;
+		arrays[Mesh::ARRAY_VERTEX] = verts.slice(0, vertex_count);
+		arrays[Mesh::ARRAY_NORMAL] = normals.slice(0, vertex_count);
+		arrays[Mesh::ARRAY_TANGENT] = tangents.slice(0, vertex_count * 4);
+		arrays[Mesh::ARRAY_TEX_UV] = uvs.slice(0, vertex_count);
+		arrays[Mesh::ARRAY_CUSTOM0] = custom0.slice(0, vertex_count * 4);
+		arrays[Mesh::ARRAY_CUSTOM1] = custom1.slice(0, vertex_count * 4);
+		arrays[Mesh::ARRAY_INDEX] = indices.slice(0, slots * (points - 1) * p_strips * 6);
+		StrandMesh level;
+		level.slots = slots;
+		level.mesh.instantiate();
+		level.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), format);
+		strand_meshes.push_back(level);
+	}
+}
+
+// Whether rays meet the strands' render mesh: path tracing in a view that shows the hair, or ray traced GI. A shader of
+// the user's own keeps both ribbons too, as it may draw them.
+bool PhysXHair3D::_traced() const {
+	if (render_material.is_valid() && render_material->get_shader().is_valid()) {
+		return true;
+	}
+	if (!is_inside_tree() || OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
+		return false;
+	}
+	if (GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/enabled")) {
+		return true;
+	}
+	const Ref<World3D> world = get_world_3d();
+	Ref<Environment> shared;
+	if (world.is_valid()) {
+		shared = world->get_environment();
+		if (shared.is_null()) {
+			shared = world->get_fallback_environment();
+		}
+	}
+	bool traced = false;
+	const auto look = [&](const Camera3D *p_camera) {
+		const Ref<Environment> own = p_camera->get_environment();
+		const Ref<Environment> &env = own.is_valid() ? own : shared;
+		traced = traced || (env.is_valid() && env->is_pathtracing_enabled());
+	};
+	if (const Camera3D *camera = get_viewport()->get_camera_3d()) {
+		look(camera);
+	}
+	_for_each_view(look);
+	return traced;
+}
+
+// Path tracing went on or off. Asked every frame, also while the hair is held or its tree paused (a photo mode).
+void PhysXHair3D::_update_strips() {
+	if (render_instance == nullptr || strand_meshes.is_empty()) {
+		return;
+	}
+	const int strips = _traced() ? 2 : 1;
+	if (strips == strand_mesh_strips) {
+		return;
+	}
+	const int slots = strand_meshes[strand_mesh_level].slots;
+	_make_strand_meshes(strips);
+	// The smallest that holds the strands drawn now, until the next step picks.
+	while (strand_mesh_level + 1 < strand_meshes.size() && strand_meshes[strand_mesh_level + 1].slots >= slots) {
+		strand_mesh_level++;
+	}
+	_set_strand_mesh();
+}
+
+void PhysXHair3D::_set_strand_mesh() {
+	render_instance->set_mesh(strand_meshes[strand_mesh_level].mesh);
+	if (shadow_instance) {
+		shadow_instance->set_mesh(strand_meshes[strand_mesh_level].mesh);
+	}
+}
+
 void PhysXHair3D::_pick_strand_mesh(int p_slots, bool p_in_turn) {
+	_update_strips();
 	uint32_t level = 0;
 	while (level + 1 < strand_meshes.size()) {
 		const float room = level + 1 > strand_mesh_level ? 0.8f : 1.0f;
@@ -2365,10 +2439,7 @@ void PhysXHair3D::_pick_strand_mesh(int p_slots, bool p_in_turn) {
 	}
 	strand_mesh_shrink_waits = false;
 	strand_mesh_level = level;
-	render_instance->set_mesh(strand_meshes[level].mesh);
-	if (shadow_instance) {
-		shadow_instance->set_mesh(strand_meshes[level].mesh);
-	}
+	_set_strand_mesh();
 }
 
 // The strands cast into the shadow maps through a copy drawn only there (Godot leaves blended
@@ -2575,6 +2646,9 @@ void PhysXHair3D::_notification(int p_what) {
 		case NOTIFICATION_ENTER_TREE: {
 			set_process_internal(true);
 			build_pending = true;
+			if (OS::get_singleton()->get_current_rendering_method() == "forward_plus") {
+				get_tree()->connect(SNAME("process_frame"), callable_mp(this, &PhysXHair3D::_update_strips));
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			if (build_pending && _cards_ready()) {
@@ -2603,6 +2677,10 @@ void PhysXHair3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			const Callable update_strips = callable_mp(this, &PhysXHair3D::_update_strips);
+			if (get_tree()->is_connected(SNAME("process_frame"), update_strips)) {
+				get_tree()->disconnect(SNAME("process_frame"), update_strips);
+			}
 			_clear();
 		} break;
 	}
