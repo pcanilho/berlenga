@@ -2504,3 +2504,17 @@ longer every 90 frames (five shots, 13 of 13 such frames; none with the clock st
 - The texture a pair lets go of takes the next map, where each bake made a new one.
 
 The values are the same. `--verbose` prints each bake's time, its workers and whether the texture was kept.
+
+## The air in blocks under the reprojection (24 Dec 2026)
+
+Reprojected, the half resolution pass draws one screen pixel of each 8x8 block. The projection turned its ray to that pixel, but
+the uv stayed at the block's center, and the clear sky behind the clouds (`QUARTER_RES_COLOR`) is read by uv. So all 64 pixels of a
+block got the same air: flat blocks that no number of frames settled, seen where the air changes fast, round the sun. `SCREEN_UV` and
+volumetric fog in that pass had the same fault. The uv now goes to the drawn pixel (`reproject_uv`, sky.glsl).
+
+Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column to the next, of 255:
+
+| | at a block's edge | elsewhere |
+|---|---|---|
+| before, frame 200 | 6.9 | 0.3 |
+| after, frame 200 | 0.9 | 0.8 |

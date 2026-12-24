@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
@@ -115,6 +116,45 @@ private:
 
 		RendererRD::SSEffects::SSAORenderBuffers ssao;
 
+		// Two-phase occlusion of the camera's plants (docs/ideas/mobile-occlusion-culling.md): the depth pyramid of the last
+		// frame that drew in two passes, and whether the second pass is worth it here.
+		struct Occlusion {
+			bool built = false; // the pyramid holds a frame of this size
+			Projection view_projection; // as that frame drew
+			Vector2 screen_texels; // half the depth it was built from
+			float levels = 0.0f;
+			uint64_t last_frame = 0; // drawn
+			uint32_t frames_in_a_row = 0;
+			uint64_t listed_triangles = 0; // the most the last frame's culled plants could draw
+			bool paying = false; // the last count hid enough
+			uint32_t rest = 0; // frames of the last rest, longer each time in a row
+			uint64_t rest_until = 0;
+			// One frame in many is counted, once it pays. A count tells which MultiMeshes hide enough to be worth a second
+			// round of draws; a share of the others joins each counted frame, so every one gets its turn.
+			bool counted = false; // this frame
+			uint32_t count_turn = 0;
+			uint64_t read_frame = 0;
+			struct Member {
+				bool in = false;
+				uint64_t frame = 0; // of the last count
+			};
+			HashMap<uint64_t, Member> members;
+			struct Read { // a count on its way back
+				struct Job {
+					uint64_t key = 0;
+					uint32_t first_counter = 0;
+					uint32_t commands = 0;
+				};
+				LocalVector<Job> jobs;
+				LocalVector<uint32_t> triangles; // per counter, of one record
+				uint64_t enough = 0;
+				bool every = false; // every MultiMesh took part
+			};
+			HashMap<uint32_t, Read> reads;
+			uint32_t next_read = 0;
+		} occlusion;
+		void occlusion_read(const Vector<uint8_t> &p_counts, uint32_t p_read);
+
 		// The froxel fog's light clusters (lights only); made the first time this viewport draws volumetric fog.
 		ClusterBuilderRD *fog_cluster_builder = nullptr;
 		~RenderBufferDataForwardMobile();
@@ -149,6 +189,12 @@ private:
 
 	struct RenderElementInfo;
 
+	enum MultiMeshCullPhase {
+		MM_CULL_PHASE_ALL,
+		MM_CULL_PHASE_ONE,
+		MM_CULL_PHASE_TWO,
+	};
+
 	struct RenderListParameters {
 		GeometryInstanceSurfaceDataCache **elements = nullptr;
 		RenderElementInfo *element_info = nullptr;
@@ -169,6 +215,9 @@ private:
 		bool use_material_feedback = false;
 		bool sss_split = false; // PASS_MODE_COLOR: surfaces with split lighting draw their reflections only
 		bool sss_diffuse = false; // only those surfaces, and the rest of their light
+		// Two-phase occlusion: MM_CULL_PHASE_ONE draws all but the records it left to phase two, MM_CULL_PHASE_TWO only
+		// those that show, MM_CULL_PHASE_ALL both (a pass after them; the same as one where the frame has one phase).
+		MultiMeshCullPhase cull_phase = MM_CULL_PHASE_ALL;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set, SceneShaderForwardMobile::ShaderSpecialization p_base_specialization, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -415,6 +464,7 @@ private:
 			uint32_t copy_from_layer = 0;
 			bool copy_only = false;
 			bool restore_in_pass = false;
+			bool movers = false; // What goes places over a kept cascade, and the copies it needs: after everything else.
 		};
 		uint32_t shadow_uniform_count = 0;
 
@@ -887,12 +937,16 @@ public:
 
 	// Forward+'s cull, LOD bands and range fades per record, in the same shader (multimesh_cull.glsl, MODE_CULL then
 	// MODE_FILL): a job per large MultiMesh and view, an indirect draw per surface and band, the vertex stage reading
-	// its record through the job's list (set 1, binding 36). No occlusion, clusters, parts or multi-view jobs.
+	// its record through the job's list (set 1, binding 36). No clusters, parts or multi-view jobs.
 	static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 	static constexpr uint32_t MM_CULL_MAX_BANDS = 8; // multimesh_cull.glsl's lod_edge holds 7 band edges
 	static constexpr uint32_t MM_CULL_MAX_COMMANDS = (1u << 19) - 1; // RenderElementInfo::cull_command
 	// MODE_CULL: set 0's six, the records and their states. Many phones allow exactly 8 a stage: one more here turns the culling off there.
 	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 8;
+	// The counter buffer's parts, each job_capacity x MM_CULL_MAX_BANDS counters (multimesh_cull.glsl, MM_CULL_BASIC).
+	static constexpr uint32_t MM_CULL_COUNTER_PARTS = 4;
+	static constexpr uint32_t MM_CULL_HIDDEN_PART = 2;
+	static constexpr uint32_t MM_CULL_REJECT_PART = 3;
 
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
@@ -912,6 +966,20 @@ public:
 		RID occlusion_buffer; // set 2's UBO, enabled 0
 		RID occlusion_set;
 		RID frame_set;
+
+		// Two-phase occlusion (docs/ideas/mobile-occlusion-culling.md).
+		DepthPyramidShaderRD pyramid_shader;
+		RID pyramid_shader_version;
+		RID pipeline_pyramid_from_depth;
+		RID pipeline_pyramid_from_level;
+		RID occlusion_test_buffer; // set 2's UBO, for the pyramid tested against
+		bool two_phase = false; // this render's camera jobs keep what phase one hides; its commands have a phase two copy
+		bool two_phase_ran = false; // some job does: phase two must follow
+		bool two_phase_tested = false; // phase one had a pyramid to test against
+		uint32_t two_phase_jobs = 0; // the camera's jobs and commands
+		uint32_t two_phase_commands = 0;
+		LocalVector<uint64_t> job_occlusion_key; // which MultiMesh (and surface) a job is, from one frame to the next
+		RenderBufferDataForwardMobile *occlusion_data = nullptr; // while two_phase
 
 		uint32_t job_capacity = 0;
 		uint32_t list_capacity = 0; // uints
@@ -937,6 +1005,7 @@ public:
 		uint32_t commands_dispatched = 0;
 		bool perf_counted = false; // The jobs below are of the render the counters stand for (perf_render_counted()).
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job, or past the buffers' room.
+		uint32_t empty_draws = 0; // Draws left out: their level draws nothing.
 
 		// The view jobs are made for (_mm_cull_set_view()), invalid between views.
 		bool view_valid = false;
@@ -979,10 +1048,18 @@ public:
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
 	bool _mm_cull_worth_job(const GeometryInstanceForwardMobile *p_instance, uint32_t p_index_count) const;
 	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip);
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels);
 	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
-	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_levels, uint32_t p_band);
 	void _mm_cull_dispatch(bool p_shadows);
+	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer);
+	// Whether this render's opaque pass is drawn in two phases, before its jobs are made.
+	void _occlusion_begin(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, Ref<RenderBufferDataForwardMobile> p_data);
+	// Whether a job of the camera's keeps what phase one hides for phase two.
+	bool _occlusion_takes(uint64_t p_key, uint64_t p_triangles) const;
+	void _occlusion_listed(Ref<RenderBufferDataForwardMobile> p_data);
+	// After phase one's draws: the pyramid of their depth, and the records behind the last one tested against it.
+	void _occlusion_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, Ref<RenderBufferDataForwardMobile> p_data);
 	RID _mm_cull_list_buffer() const;
 
 	// Heavy meshes drawn by the clusters a view needs (docs/ideas/mobile-cluster-culling.md).
@@ -1062,6 +1139,7 @@ public:
 	virtual bool is_volumetric_supported() const override;
 	// Cached sun and lamp shadows, with rendering/lights_and_shadows/mobile/cached_shadows (docs/ideas/mobile-shadow-caching.md).
 	virtual bool supports_cached_shadows() const override { return _cached_shadows_enabled(); }
+	virtual bool supports_kept_cascade_movers() const override { return _cached_shadows_enabled(); }
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual bool shadow_receiver_masks_from_culling() const override { return true; }
 	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) override;

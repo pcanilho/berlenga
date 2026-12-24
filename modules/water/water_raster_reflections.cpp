@@ -53,10 +53,10 @@ bool WaterSkyReadback::take(Ref<Image> &r_image) {
 	return true;
 }
 
-// Every directional, omni and spot light in the tree, found by one walk of the whole tree shared by all water
-// nodes and done at most every 15 process frames. Each water node searched the tree itself (once a second for
-// the sun, twice a second for lamps), and with dozens of water nodes in a valley the walks were about a tenth of
-// the main thread's frame. A light added since the last walk is seen at the next one, within a quarter second.
+// Every directional, omni and spot light in the tree (the group Light3D adds itself to), listed for all water nodes
+// at once at most every 15 process frames. This was a walk of the whole tree: in the valley, with dozens of waters,
+// still about a tenth of the main thread's time on foot, in single frames 60 ms longer than the rest. A light
+// added since the last list is seen at the next one, within a quarter second.
 static struct {
 	SceneTree *tree = nullptr;
 	uint64_t frame = 0;
@@ -76,9 +76,8 @@ static void _shared_lights_refresh(Node *p_node) {
 	shared_lights.valid = true;
 	shared_lights.directional.clear();
 	shared_lights.local.clear();
-	TypedArray<Node> lights = tree->get_root()->find_children("*", "Light3D", true, false);
-	for (int i = 0; i < lights.size(); i++) {
-		Object *o = lights[i];
+	const Vector<Node *> lights = tree->get_nodes_in_group(SNAME("_lights_3d"));
+	for (Node *o : lights) {
 		if (Object::cast_to<DirectionalLight3D>(o) != nullptr) {
 			shared_lights.directional.push_back(o->get_instance_id());
 		} else if (Object::cast_to<OmniLight3D>(o) != nullptr || Object::cast_to<SpotLight3D>(o) != nullptr) {

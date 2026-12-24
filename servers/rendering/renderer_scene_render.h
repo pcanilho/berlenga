@@ -294,6 +294,7 @@ public:
 	// A raster frame that traces its diffuse GI (docs/ideas/raster-selective-rt-tier.md): the culler gathers the
 	// ray-traced instance lists for it but keeps the raster shadow work.
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
+	virtual bool raytraced_gi_fits(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
 	// The GPU leaves out the MultiMesh records whose sun shadows fall only where nothing seen receives them.
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
 	// Those masks come from the culling (RenderShadowData::receiver_grid), not from a depth prepass of the renderer's own.

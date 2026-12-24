@@ -2983,6 +2983,7 @@ void Landscape3D::_collision_tile(int p_chunk, bool p_relief) {
 	d["min_height"] = lo;
 	d["max_height"] = MAX(hi, lo + 0.001f);
 	d["fan_blocks"] = true;
+	d["keep_heights"] = false;
 	c.shape = ps->heightmap_shape_create();
 	ps->shape_set_data(c.shape, d);
 	c.body = ps->body_create();
@@ -6059,7 +6060,8 @@ bool Landscape3D::rebuild() {
 		if (WorldCache::is_enabled()) {
 			WorldCacheKey key("land_heights_base");
 			if (key.object(gen)) {
-				gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+				const CharString result = gen->get_result_key().utf8();
+				key.bytes(result.get_data(), result.length());
 				const double place[] = { double(origin.x), double(origin.y), double(spacing) };
 				key.bytes(place, sizeof(place));
 				const int32_t dims[] = { vw, vh, gw, gh, chunk_quads, COARSE_BLOCK, 256 };
@@ -6395,7 +6397,9 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	}
 	virtual_texture->walk_finish(); // it reads what is set here
 	virtual_texture->set_atlas_pages(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/cache_pages"));
-	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"));
+	// Fewer bakes while the view is served only where a page not held costs no more than a coarser one's look: with the
+	// blend as the way out, every pixel left to it costs more than its bake.
+	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"), GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/always_pages") ? GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/steady_bake_budget") : 0);
 	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
 	const bool side_pages = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/side_pages");
 	virtual_texture->set_side_pages(side_pages);
@@ -6502,7 +6506,9 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	static const uint64_t HOLD_MISS = 16 * RATE; // a page not held: baked within a few frames
 	static const uint64_t HOLD_BLEND = 120 * RATE; // small spots are not sampled each frame (one pixel in 64)
 	static const uint64_t UNSEEN = 60 * RATE;
-	const bool allowed = !p_path_traced && virtual_texture.is_valid() && virtual_texture->is_ready() && virtual_texture->is_ledge_shadow_ready() && virtual_texture->is_feedback() && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader") && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads");
+	// Every pixel from a page: nothing to pick, so nothing waits for reports. The page's horizon serves while the next sun's bakes.
+	const bool always = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/always_pages");
+	const bool allowed = !p_path_traced && virtual_texture.is_valid() && virtual_texture->is_ready() && (always || (virtual_texture->is_ledge_shadow_ready() && virtual_texture->is_feedback())) && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader") && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads");
 	auto report = [&](PageShade &r_s, int p_need) {
 		if (frame - r_s.seen > UNSEEN || r_s.seen == 0) {
 			r_s.since = frame;
@@ -6553,7 +6559,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	}
 	const bool flat = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_flat_test");
 	const RID page = allowed ? RID(material->call(SNAME("get_page_material"), flat)) : RID();
-	const bool force = flat || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
+	const bool force = flat || always || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
 	const bool changed = page != page_drawn;
 	page_drawn = page;
 	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
@@ -6565,7 +6571,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 		if (p_instance.is_null()) {
 			return;
 		}
-		const bool whole = page.is_valid() && r_s.seen > 0 && frame - r_s.seen <= UNSEEN && (force || (frame >= r_s.since + SETTLE && frame >= r_s.blend_until));
+		const bool whole = page.is_valid() && (force || (r_s.seen > 0 && frame - r_s.seen <= UNSEEN && frame >= r_s.since + SETTLE && frame >= r_s.blend_until));
 		const uint8_t on = whole ? 1 : (pick_mat.is_valid() ? 2 : 0);
 		if (on != r_s.on || (on && changed)) {
 			r_s.on = on;
@@ -6734,6 +6740,14 @@ Dictionary Landscape3D::get_stats() const {
 	d["page_shader_draws"] = page_shader_draws;
 	d["page_split_draws"] = page_split_draws;
 	d["page_reports"] = page_reports;
+	if (virtual_texture.is_valid()) {
+		const TerrainVirtualTexture::GroundDrawn &gd = virtual_texture->get_ground_drawn();
+		d["ground_full_material"] = int64_t(gd.by[TerrainVirtualTexture::GroundDrawn::FULL]);
+		d["ground_from_pages"] = int64_t(gd.by[TerrainVirtualTexture::GroundDrawn::PAGE]);
+		d["ground_without_page"] = int64_t(gd.by[TerrainVirtualTexture::GroundDrawn::NO_PAGE]);
+		d["ground_coarser_page"] = int64_t(gd.need[1]);
+		d["ground_other_face"] = int64_t(gd.need[3] + gd.need[4]);
+	}
 	d["instances"] = chunk_instances + int(tile_draws.size());
 	d["chunks"] = int(chunks.size());
 	d["triangles"] = tris;
@@ -7118,6 +7132,20 @@ Vector2 Landscape3D::contract_relief_at(const Vector3 &p_position, bool p_steps,
 	return r;
 }
 
+float Landscape3D::contract_cliff_share_at(const Vector3 &p_position) const {
+	const Transform3D xf = is_inside_tree() ? get_global_transform() : Transform3D();
+	RWLockRead hl(heights_lock);
+	if (!_has_heights()) {
+		return 0.0f;
+	}
+	const Vector3 p = xf.affine_inverse().xform(p_position);
+	const real_t fx = (p.x - origin.x) / spacing, fz = (p.z - origin.y) / spacing;
+	if (fx < 0.0 || fz < 0.0 || fx > real_t(gw - 1) || fz > real_t(gh - 1)) {
+		return NAN;
+	}
+	return cliff_relief > 0.0 ? (float)_relief_weights_at(fx, fz).x : 0.0f;
+}
+
 // What contract_relief_at reads besides the stored properties: the placement, the grid and its heights as read so far.
 void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const {
 	RWLockRead hl(heights_lock);
@@ -7138,7 +7166,8 @@ void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *
 		if (sg->has_result()) {
 			const int32_t streamed[] = { 1, vw, vh };
 			p_add(p_user, streamed, sizeof(streamed));
-			sg->hash_result([&](const void *p_data, size_t p_size) { p_add(p_user, p_data, p_size); });
+			const CharString result = sg->get_result_key().utf8();
+			p_add(p_user, result.get_data(), result.length());
 			return;
 		}
 	}

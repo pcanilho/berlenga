@@ -645,7 +645,7 @@ private:
 	int ahead_next = 0; // the next lattice point to look at
 	int ahead_left = 0; // points still to take
 	LocalVector<float> ahead_ground;
-	LocalVector<float> ahead_relief;
+	LocalVector<Vector2> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
 	// The points of this step (_ahead_start()): read on a worker while the step goes on, all there when it ends.
 	enum : uint32_t { AHEAD_IDLE, AHEAD_WAITING, AHEAD_RUNNING };
@@ -812,7 +812,8 @@ private:
 	uint64_t ground_retry_usec = 0;
 	// Of each ground height, the drawn ground's relief (WorldGround.relief_at, in it since mud round 23): a terrain
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
-	LocalVector<float> ground_relief;
+	// Its y is the cliffs' share there: where it is 0 no ledge moves the patch (_update_fine_tiles()).
+	LocalVector<Vector2> ground_relief;
 	LocalVector<Cell> cells;
 	// Each cell's inputs, so water can redo one cell without the type map and weather lookups.
 	struct CellInput {
@@ -899,6 +900,7 @@ private:
 	LocalVector<float> water_g_depth, water_g_speed, water_g_contact; // the lattice _water_sample() fills
 	Vector2i water_g_origin;
 	int water_row = 0; // its next row
+	double water_period = 0.5; // the last period's length: what this one lays its silt for, whose own is not known yet
 	int water_silt_row = 0; // rows before it have laid this period's flood silt (a move started the lattice again)
 	// The far pore water (docs/ideas/mud.md, stage 0): the same balance on a lattice FAR_STEP times coarser with as
 	// many cells, centred on the patch, so wet ground carries on past it over the terrain with no edge. A
@@ -1037,6 +1039,14 @@ private:
 	bool globals_published = false;
 	bool patch_far = false; // too far from the camera for anything it draws to show: hidden, nothing lowered
 	void _update_far();
+	static constexpr int GROUND_BOX = 4; // lattice cells a side
+	int ground_boxes_n = 0; // boxes a side
+	LocalVector<Vector2> ground_boxes; // the lowest and the highest ground in each
+	void _find_ground_boxes();
+	static constexpr float DICED = 2.0f; // pixels to a triangle of its grid: up to this no tile needs finer ones
+	static constexpr float RESOLVED = 0.5f; // pixels to the patch's finest spacing: under this nothing of it shows
+	bool _is_patch_in_view() const;
+	float _get_view_scale(const Rect2 &p_rect) const; // pixels to a metre at the nearest ground in p_rect; under 0: no view to judge by
 	// The patch's deformation was rewritten (a GPU blit or a CPU upload) since the patch material's
 	// ground_deform_serial was last bumped: the path tracer recaptures vertex() output when a material parameter
 	// changes, not when a texture it samples is rewritten in place (as SnowSurface3D's snow_serial).
