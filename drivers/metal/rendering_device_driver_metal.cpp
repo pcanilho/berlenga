@@ -1589,7 +1589,6 @@ void RenderingDeviceDriverMetal::pipeline_cache_save(uint64_t p_min_growth, bool
 	//     print_line(error->localizedDescription()->utf8String());
 	//     return;
 	// }
-	return;
 }
 
 #pragma mark - Rendering
