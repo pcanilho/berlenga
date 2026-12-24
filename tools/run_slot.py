@@ -9,7 +9,7 @@ The list is read again before every launch, so rows can be added, moved or dropp
 not run again (status.json in --out). What it holds against: a 25-minute timeout on a guess, arguments lost to quoting,
 a switch nobody could tell was on, minutes idle between launches (GPU slot of 24 December 2026).
 
-slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "rows": [{
+slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "errors_ok": [...for every row...], "rows": [{
   "id": "VR", "question": "...", "exe": "main", "dir": "docs/bench/landscape",
   "args": "$V --raster",            split at spaces; $NAME is a var, {out} the row's folder, {here} slot.json's folder
   "shots": "valley.txt",            beside slot.json; {out} in it is filled in and the copy is what runs
@@ -19,6 +19,7 @@ slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "rows":
   "limit": 20,                      instead of that limit
   "quiet": 240,                     seconds without a new log byte before it is stopped (300)
   "needs": ["regex"],               lines the log must hold, else the row is VOID: the proof that its switch was on
+  "errors_ok": ["regex"],           error lines that do not void the row; any other line starting with ERROR: does
   "may_lose": true,                 a crash test: a lost device is an answer, not a stop
   "if": {"LC3": "lived"},           only if those rows ended so (lived, lost, void, failed, stopped)
   "stop_on_fail": true              the list ends here if the row does not live
@@ -40,6 +41,7 @@ import time
 
 LOST = re.compile(r"DEVICE_LOST|[Dd]evice (was )?lost|GPU crash dump written")
 FAIL = re.compile(r"Parse Error|Failed to load script|--shots: |OUT_OF_DEVICE_MEMORY|eWarnOutOfVRAM|SHADER ERROR|CrashHandlerException|Program crashed")
+ERROR = re.compile(r"^(?:SCRIPT |USER )?ERROR: .*", re.M)
 MEMORY = re.compile(r"RD memory \(frame \d+\): total ([\d.]+) MB")
 MEMORY_LIMIT_MB = 22000
 WINDOWS = os.name == "nt"
@@ -65,6 +67,20 @@ def limit_minutes(row):
     return float(row.get("limit", float(row["minutes"]) * 1.3 + 3))
 
 
+def shape_faults(row):
+    """What must be right before anything else looks at a row: the list may be edited while it runs."""
+    if not isinstance(row, dict):
+        return ["a row is no {...}"]
+    faults = ["no %s, or not text" % key for key in ("id", "question", "exe", "dir", "args") if not isinstance(row.get(key), str)]
+    for key in ("minutes", "limit", "quiet"):
+        if (key in row or key == "minutes") and (not isinstance(row.get(key), (int, float)) or isinstance(row.get(key), bool)):
+            faults.append("%s is no number" % key)
+    for key, kind in (("needs", list), ("errors_ok", list), ("env", dict), ("settings", dict), ("if", dict)):
+        if key in row and not isinstance(row[key], kind):
+            faults.append("%s is no %s" % (key, "list" if kind is list else "{...}"))
+    return faults
+
+
 def slashed(path):
     return os.path.abspath(path).replace("\\", "/")
 
@@ -85,14 +101,23 @@ def check(slot, here, repos, exes):
     bad = []
     seen = set()
     sources = {}
+    games = {}  # A project that is no engine tree: its own scripts are what a row is checked against.
     for name, repo in repos.items():
+        if not os.path.isfile(os.path.join(repo, "doc/classes/ProjectSettings.xml")):
+            games[name] = source_text(repo, ["."], (".gd",))
+            continue
         code = source_text(repo, ["core", "drivers", "main", "modules", "scene", "servers"], (".cpp", ".h", ".inc"))
         with open(os.path.join(repo, "doc/classes/ProjectSettings.xml"), encoding="utf-8") as f:
             code_settings = set(re.findall(r'<member name="([^"]+)"', f.read()))
         code_settings |= set(re.findall(r'"([a-z_0-9]+(?:/[a-z_0-9.]+)+)"', code))
         sources[name] = (code, code_settings)
+    engines = ("\n".join(code for code, _ in sources.values()), set().union(*(known for _, known in sources.values())))
     for row in slot["rows"]:
-        rid = row.get("id", "?")
+        faults = shape_faults(row)
+        if faults:
+            bad += ["%s: %s" % (row.get("id", "?") if isinstance(row, dict) else "?", fault) for fault in faults]
+            continue
+        rid = row["id"]
 
         def say(text):
             bad.append("%s: %s" % (rid, text))
@@ -103,23 +128,20 @@ def check(slot, here, repos, exes):
             if other not in seen:
                 say("waits for %s, which does not come before it" % other)
         seen.add(rid)
-        for key in ("question", "exe", "dir", "args", "minutes"):
-            if key not in row:
-                say("no %s" % key)
         if not row.get("needs"):
             say("no needs: nothing in its log would prove what it ran")
         exe = row.get("exe", "main")
         if exe not in repos:
             say("no --repo for %s" % exe)
             continue
-        code, settings = sources[exe]
+        code, settings = sources.get(exe, engines)
         folder = os.path.join(repos[exe], row.get("dir", ""))
-        script = os.path.join(folder, "main.gd")
+        script = os.path.join(folder, "project.godot" if exe in games else "main.gd")
         if not os.path.isfile(script):
-            say("no main.gd in %s" % folder)
+            say("no %s in %s" % (os.path.basename(script), folder))
             continue
         with open(script, encoding="utf-8") as f:
-            bench = f.read()
+            bench = games.get(exe) or f.read()
         args = expand(row.get("args", ""), slot, "OUT", "HERE")
         if "$" in args or "{" in args:
             say("an unknown name is left in its arguments: %s" % args)
@@ -138,6 +160,11 @@ def check(slot, here, repos, exes):
         for name in row.get("settings", {}):
             if name not in settings:
                 say("the build has no setting %s" % name)
+        for pattern in row.get("errors_ok", []):
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                say("errors_ok: %s: %s" % (pattern, e))
         for pattern in row.get("needs", []):
             try:
                 re.compile(pattern)
@@ -279,11 +306,16 @@ def launch(row, slot, here, out, repos, exes, deadline):
         why = found.group(0) if found else "ended with %s" % process.returncode
     else:
         result = "lived"
+    errors = [line for line in ERROR.findall(text) if not any(re.search(p, line) for p in slot.get("errors_ok", []) + row.get("errors_ok", []))]
+    if errors and result == "lived":
+        # Its figures don't count, but the list goes on: stop_on_fail is for a row that did not live.
+        result = "void"
+        why = "%d error lines, the first: %s" % (len(errors), errors[0][:160])
     if missing:
         why = (why + "; " if why else "") + "no line like " + ", ".join(missing)
         # A row that never showed its switch was on answers nothing, however it ended.
         result = "void"
-    return {"result": result, "lost": lost, "why": why, "minutes": round((time.time() - begin) / 60, 1), "begin": datetime.datetime.fromtimestamp(begin, datetime.timezone.utc).strftime("%H:%M:%SZ")}
+    return {"result": result, "lost": lost, "ran": bool(errors) and not missing and result == "void", "why": why, "minutes": round((time.time() - begin) / 60, 1), "begin": datetime.datetime.fromtimestamp(begin, datetime.timezone.utc).strftime("%H:%M:%SZ")}
 
 
 def pairs(values):
@@ -307,8 +339,8 @@ def main():
     bad = check(slot, here, repos, exes)
     for line in bad:
         print("BAD " + line)
-    print("SLOT_CHECK %s: %d rows, about %.0f minutes, %d things to put right" % ("FAIL" if bad else "PASS", len(slot["rows"]), sum(float(r.get("minutes", 0)) for r in slot["rows"]), len(bad)))
-    for name in sorted({r["exe"] for r in slot["rows"] if "exe" in r}):
+    print("SLOT_CHECK %s: %d rows, about %.0f minutes, %d things to put right" % ("FAIL" if bad else "PASS", len(slot["rows"]), sum(float(r["minutes"]) for r in slot["rows"] if not shape_faults(r)), len(bad)))
+    for name in sorted({r["exe"] for r in slot["rows"] if not shape_faults(r)}):
         if options.exe and not os.path.isfile(exes.get(name, "")):
             print("SLOT_CHECK program %s is not there yet: %s" % (name, exes.get(name, "no --exe for it")))
     if options.check or bad:
@@ -331,12 +363,19 @@ def main():
 
     while True:
         try:
-            slot = load(options.slot)
-        except ValueError as e:
+            changed = load(options.slot)
+            if not isinstance(changed, dict) or not isinstance(changed.get("rows"), list):
+                raise ValueError("no {... \"rows\": [...]}")
+            slot = changed
+        except (OSError, ValueError) as e:
             print("SLOT the list does not read (%s): going on with the last one" % e, flush=True)
         row = None
         waiting = False
         for r in slot["rows"]:
+            faults = shape_faults(r)
+            if faults:
+                skip(r if isinstance(r, dict) and isinstance(r.get("id"), str) else {"id": "?"}, "; ".join(faults))
+                continue
             if r["id"] in status or (options.only and r["id"] not in options.only.split(",")):
                 continue
             wants = r.get("if", {})
@@ -376,7 +415,7 @@ def main():
         lost = done.get("lost", False)
         if lost:
             time.sleep(float(slot.get("rest_after_loss", 20)))
-        if done["result"] != "lived" and (row.get("stop_on_fail") or (lost and not row.get("may_lose"))):
+        if done["result"] != "lived" and ((row.get("stop_on_fail") and not done.get("ran")) or (lost and not row.get("may_lose"))):
             print("SLOT END: %s did not live; the rest waits for a decision" % row["id"])
             return 2
     print("SLOT END: nothing left to run")

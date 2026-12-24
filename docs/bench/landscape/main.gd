@@ -1237,6 +1237,11 @@ func _ready() -> void:
 				var k := nd.get_class()
 				cnt[k] = cnt.get(k, 0) + 1
 		_log("drawables %s" % str(cnt))
+	if args.has("particle-report"):
+		# --particle-report=x,y,z[;x,y,z]: from each point, what the particle systems within the far plane cost rays,
+		# which reach them wherever they stand: drops, triangles, distance and a drop's size in pixels of a 1440 line
+		# picture. After --particle-report-frames (300). Needs no picture (--headless).
+		await _particle_report(String(args["particle-report"]), int(args.get("particle-report-frames", "300")))
 	if args.has("snow-road") and snow != null:
 		await _snow_road_pick()
 	if args.has("buggy"):
@@ -2574,6 +2579,51 @@ func _ground_lods(p_scales: String) -> void:
 		var s: Dictionary = landscape.get_stats()
 		_log("GROUND_LODS scale %s, %d pixels high: %.2f px, %d triangles, %d in view, %d draws in all, chunks per level %s, settled %s" % [scale, int(get_viewport().get_visible_rect().size.y), s["lod_error_now"], s["triangles"], s["triangles_in_view"], s["instances"], s["chunks_per_level"], still >= 10])
 	ProjectSettings.set_setting(KEY, before)
+
+
+func _particle_report(p_points: String, p_frames: int) -> void:
+	for i in p_frames:
+		await get_tree().process_frame
+	var systems := get_tree().root.find_children("*", "GPUParticles3D", true, false)
+	var pixels_per_radian := 1440.0 / (2.0 * tan(deg_to_rad(cam.fov) * 0.5))
+	for point in p_points.split(";", false):
+		var c := point.split_floats(",")
+		var eye := Vector3(c[0], c[1] if c[1] > 0.0 else height_at(c[0], c[2]) - c[1], c[2])
+		var rows := []
+		var ended := 0
+		for p: GPUParticles3D in systems:
+			if not p.is_visible_in_tree() or not p.emitting:
+				continue
+			var middle := (p.global_transform * p.visibility_aabb).get_center()
+			if p.visibility_range_end > 0.0 and eye.distance_to(middle) > p.visibility_range_end + p.visibility_range_end_margin:
+				ended += 1
+				continue
+			var triangles := 0
+			var drop := 0.0
+			for d in p.draw_passes:
+				var mesh := p.get_draw_pass_mesh(d)
+				if mesh != null:
+					triangles += mesh.get_faces().size() / 3
+					drop = maxf(drop, mesh.get_aabb().get_longest_axis_size())
+			var process := p.process_material
+			if process is ParticleProcessMaterial:
+				drop *= process.scale_max
+			elif process is ShaderMaterial and process.get_shader_parameter("size_max") != null:
+				drop *= float(process.get_shader_parameter("size_max"))
+			var box := p.global_transform * p.visibility_aabb
+			var distance := maxf(eye.distance_to(eye.clamp(box.position, box.end)), 0.05)
+			var drops := mini(p.active_amount, p.amount) if p.active_amount > 0 else p.amount # The rest sleep.
+			rows.append([distance, String(p.name), drops, drops * triangles, drop, drop / distance * pixels_per_radian])
+		rows.sort_custom(func(a, b): return a[0] < b[0])
+		var total := 0
+		var small := [0, 0]
+		for r in rows:
+			total += r[3]
+			if r[5] < 1.0:
+				small[0] += 1
+				small[1] += r[3]
+			_log("PARTICLES %.0f m %s: %d drops, %d triangles, a drop up to %.2f m = %.2f px" % r)
+		_log("PARTICLES from %v: %d systems, %d triangles; under a pixel a drop: %d systems, %d triangles; %d more are past their visibility range" % [eye, rows.size(), total, small[0], small[1], ended])
 
 
 func _log(s: String) -> void:
@@ -11407,11 +11457,13 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft",
+		"still-shot"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
 # --time-walk=S walks that shot's timed frames at S m/s; --go lets the weather run through them.
+# A walk streams its plants and grass as play does; --still-shot=1 on its line walks with the stills' mode on.
 # DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
 var _shot_now := {}
 var _weather_scale := 1.0 # the weather's own time_scale, while a still holds it
@@ -11777,6 +11829,18 @@ func _time_realtime() -> void:
 	var walk_step := float(args.get("walk", "0"))
 	var walk_speed := float(args.get("time-walk", "0"))
 	var walk := walk_step > 0.0 or walk_speed > 0.0
+	# A walk streams as play does. The shots' still mode (settle, freeze) fills every grass tile in the frame that asks for
+	# it and builds the plants' draw blocks with no limit a frame. --still-shot=1 keeps it.
+	var stills: Array[Node] = []
+	if walk and args.get("still-shot", "0") != "1":
+		for n in find_children("*", "Node3D", true, false):
+			if "still_shot" in n and n.still_shot:
+				n.still_shot = false
+				stills.append(n)
+	var walk_cover := get_node_or_null("Cover")
+	var walk_tiles := [0, 0]
+	if walk and walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
+		walk_tiles[0] = walk_cover.get_stream_tile_count()
 	var walk_home := cam.position
 	var walk_dir := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
 	var walk_metres := 0.0
@@ -11865,7 +11929,12 @@ func _time_realtime() -> void:
 			slow += 1 if v > 2.0 * sorted[sorted.size() / 2] else 0
 		if walk_step > 0.0:
 			_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk_step, walk_metres, ms.size()])
-		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size()])
+		if walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
+			walk_tiles[1] = walk_cover.get_stream_tile_count()
+		# Plant tiles 0: the walk had no plants yet, and its times say nothing of them.
+		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d plant_tiles=%d-%d still_off=%d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size(), walk_tiles[0], walk_tiles[1], stills.size()])
+		for n in stills:
+			n.still_shot = true
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
 	_log(_ground_pixels_report(pixels_start))
@@ -11934,11 +12003,15 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early",
+const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept",
 		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
-		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
+		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
-		"height_field_draws", "height_field_ktris", "shelter_idle"]
+		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
+		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept",
+		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
+		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
+		"shadow_views_total", "shadow_cascades_total", "shadow_layers_total", "shadow_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_skipped"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
@@ -11999,7 +12072,7 @@ static func _world_step_report(root: Node, start: Dictionary, frames: int) -> Pa
 	var now := _world_step_counts(root)
 	for id in now:
 		var d: Dictionary = now[id].duplicate()
-		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found"]:
+		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found", "flood_asked", "flood_refused"]:
 			if d.has(k):
 				d[k] -= start.get(id, {}).get(k, 0)
 		if id is String:
@@ -12007,6 +12080,9 @@ static func _world_step_report(root: Node, start: Dictionary, frames: int) -> Pa
 			var outlined := rivers.filter(func(r): return r.has_lookup_outline()).size()
 			lines.append("WORLD_STEP rivers=%d with_outline=%d lookups_per_frame=%.0f refused=%.0f (%.1f%%) remembered=%.0f searched=%.0f found=%.0f" % [rivers.size(), outlined,
 					d.asked * per, d.refused * per, 100.0 * d.refused / maxf(1.0, d.asked), d.remembered * per, (d.asked - d.refused - d.remembered) * per, d.found * per])
+			if d.has("flood_asked"):
+				lines.append("WORLD_STEP rivers flood_lookups_per_frame=%.0f refused=%.0f (%.1f%%) total=%d total_refused=%d" % [d.flood_asked * per, d.flood_refused * per, 100.0 * d.flood_refused / maxf(1.0, d.flood_asked),
+						now[id].flood_asked, now[id].flood_refused])
 			continue
 		var n := instance_from_id(id)
 		var line := "WORLD_STEP %s frames=%d moves=%d physics_steps=%d ms_per_frame=%.3f ms_per_move=%.3f moved_aloft_per_move=%.0f aloft=%d lying=%d" % [n.get_class(), frames, d.moves, d.physics_steps,

@@ -44,6 +44,11 @@
 #endif
 	geometry_idx = RT_HIT_GEOMETRY_IDX;
 #endif
+#if defined(RT_LEAF_COUNT) && defined(RT_STAGE_ANY_HIT)
+	if (light_shadow) {
+		rt_leaf_count(alpha_scissor ? RT_LEAF_COUNT_CUT_SHADERS : (rt_is_thin_caster(entry_flags) ? RT_LEAF_COUNT_THIN_SHADERS : RT_LEAF_COUNT_OTHER_SHADERS));
+	}
+#endif
 	GeometryData geom = geometries[geometry_idx];
 	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	MaterialData mat = rt_entry_material(geometry_idx);

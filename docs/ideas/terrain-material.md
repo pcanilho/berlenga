@@ -120,7 +120,8 @@ What we build:
 - `TerrainMaterial3D.sky_occlusion_enabled` (default on), raster only (`#if !defined(RT)`): `AO` = irradiance of the
   seen sky over that of the whole sky, both on the shading normal (so the detail normal keeps its shading),
   `AO_LIGHT_AFFECT` 0 (direct light untouched), then the multi-bounce fit of Jimenez et al. 2016 (GTAO) on the
-  ground's albedo, since the hidden sky is replaced by lit ground, not black. `sky_occlusion` scales it.
+  ground's albedo, since the hidden sky is replaced by lit ground, not black (replaced on 24 Dec by "Light from the
+  ground"). `sky_occlusion` scales it.
   Small-scale occlusion stays with SSAO.
 
 Result (valley view, mean pixel value, raster without / with / path traced): dusk ground 1.42 / 1.00 / 1.07, the
@@ -129,6 +130,63 @@ slope under the west wall 2.60 / 1.82 / 1.06; afternoon ground 24.4 / 22.2 / 22.
 
 Cost: three bilinear fetches and two nine-term sums per ground pixel; the readback is a 64x32 copy every few
 seconds while the sky changes. GPU timings on the PC before merge are owed.
+
+## Light from the ground: faces that see no sky (24 Dec)
+
+The fault: on a valley floor in raster, the faces of large fallen blocks that lean over their own foot were pure black,
+about 1% of the picture. Path traced, the same faces are dark but show their rock. The seen sky above is exactly zero
+on such a face (nothing below the horizon is sky), and the multi-bounce fit of Jimenez et al. 2016 multiplies that
+zero. Its assumption, a hidden sky replaced by ground lit as this point is, holds for a crease in a lit wall and not
+for a face turned to the ground.
+
+How others do it:
+
+- Ghost of Tsushima (Patry 2021, "Real-Time Samurai Cinema", SIGGRAPH Advances) keeps the same data, sky visibility as
+  second-order harmonics, and met the same gap: sky light alone "is far from sufficient". It adds the sky's light
+  bounced once and the sun's light reflected in an imaginary ground plane, its shadowing taken as the sky visibility.
+- Assassin's Creed Shadows (SIGGRAPH Advances 2025) keeps sky visibility and sun and sky light per probe, relit as the
+  sun moves, where rays are not traced. Probes at the size of the gaps between blocks are more than the raster tier can
+  pay here, and ray-traced and probe GI in this engine bring their own bounce.
+
+What we build:
+
+- What is not sky in a face's hemisphere is ground. Over level ground the sky fills (1 + n.y) / 2, less the horizons'
+  share; the ground fills the rest.
+- The ground's light: the sky's and the sun's on level ground, both by the share of sky the place sees, the sun also by
+  the far sun shadows' horizon (`GROUND_SUN`), and the ground's own interreflection as a geometric series.
+- The ground's albedo is the level ground's round the place, from `WorldGroundColorProvider`, in a texture of at most
+  257 x 257 texels over the sky map's rectangle (`terrain_ground_albedo`). Snow on that ground takes its place by its
+  cover. TerrainGenerator3D fills it a slice a frame once a material answers, and again when a value its colours come
+  from changes. (First built in the sky map's empty channels, to save the fetch: writing them stalled a frame for up to
+  0.9 s on a 40 km world.)
+- The horizons hide the sky's light alone (`SKY_VISIBILITY`), not all ambient light as `AO` does: ray-traced GI, SDFGI,
+  lightmaps and probes find the hills and the ground themselves. Where their light fades out the sky's takes over, with
+  its horizons and the ground's light. Under SSAO the darker of the two counts, as before.
+- The renderer adds it (`GROUND_BOUNCE`, a spatial shader output on Forward+ and Mobile): under SSAO, and not where a
+  probe, lightmap or global illumination already holds the ground. The share of a reflection that meets the ground
+  shows the ground instead of the sky's lower half.
+
+What did not work: taking the face's own albedo for the ground's. A pale block (0.2) on dark turf (0.03) came out two
+to three times too bright, further from the path tracer than the black was.
+
+Measured on `docs/bench/ground_light` (26 blocks on a valley floor, sun behind them), linear luminance against path
+tracing:
+
+| | black pixels | shaded faces: mean, RMS error | faces turned down: mean, RMS error |
+|---|---|---|---|
+| before | 0.32% | 0.0107, 0.0105 | 0.0047, 0.0118 |
+| the face's own albedo | 0 | 0.0323, 0.0393 | 0.0343, 0.0432 |
+| built | 0 | 0.0135, 0.0087 | 0.0093, 0.0091 |
+| built, Mobile | 0 | 0.0137, 0.0091 | 0.0093, 0.0090 |
+| path traced | | 0.0172 | 0.0128 |
+
+The same view under snow, exposure 0.4: black pixels 1.2% before, none now; shaded faces 0.0341 before, 0.1302 now,
+0.1186 path traced (RMS error 0.108 to 0.050, the path tracer's noise in both); faces turned down 0.0022, 0.0657, 0.0509.
+
+Cost: the full ground shader on RDNA3 (`tools/rt_shader_stats`) goes from 45,562 to 46,005 instructions, the same
+registers. Near the camera the sun's horizon map is now read too (one or two fetches; it was read only far off).
+
+Limits: the light comes from level ground, so a block's own shadow on the ground beside it and the lit block opposite are not in it.
 
 ## Cost and quality
 

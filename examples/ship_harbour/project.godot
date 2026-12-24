@@ -1,0 +1,35 @@
+; Ship harbour: PhysX, Blast and Flow on a phone (README.md).
+config_version=5
+
+[application]
+
+config/name="Ship harbour"
+run/main_scene="res://main.tscn"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=4
+
+[input_devices]
+
+pointing/emulate_touch_from_mouse=true
+
+[physics]
+
+3d/physics_engine="PhysX"
+common/physics_ticks_per_second=60
+common/physics_interpolation=true
+
+[rendering]
+
+renderer/rendering_method="mobile"
+textures/vram_compression/import_etc2_astc=true
+anti_aliasing/quality/screen_space_aa=1
+lights_and_shadows/directional_shadow/size=2048
+scaling_3d/mode.mobile=7
+scaling_3d/dynamic_resolution.mobile=true
+scaling_3d/dynamic_resolution_target_fps=120.0

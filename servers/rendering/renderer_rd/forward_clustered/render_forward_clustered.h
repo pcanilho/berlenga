@@ -86,20 +86,16 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 
 protected:
 	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
-	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = RendererRD::MeshStorage::ASSEMBLY_PART_COUNT_MASK;
 	// PushConstant::assembly_band_base of a MultiMesh copy's dice mesh draw (as in scene_forward_clustered_inc.glsl).
 	static constexpr uint32_t ASSEMBLY_BAND_BASE_DICED = 0xFFFFFFFF;
-	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
-	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
+	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = RendererRD::MeshStorage::ASSEMBLY_SINGLE_OWNER;
+	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = RendererRD::MeshStorage::ASSEMBLY_THIN_SHIFT;
 	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
 	static constexpr uint32_t MM_CULL_MAX_JOB_VIEWS = 4;
 
-	// The part records kept at level of detail p_level (RendererRD::MeshStorage::parts_thinned(), from the assembly
-	// word's part count and thinning step; multimesh_cull.glsl and the scene shaders copy it bit for bit).
-	// p_lod is a level of the part mesh surface whose first p_shadow_only_levels levels are shadow-only
-	// (MeshStorage::mesh_surface_get_shadow_only_lod_count()): they don't thin, as camera views skip them.
 	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
-		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(p_lod, p_shadow_only_levels));
+		return RendererRD::MeshStorage::assembly_thin_parts(p_assembly, p_lod, p_shadow_only_levels);
 	}
 
 	enum {
@@ -133,7 +129,7 @@ protected:
 	PageFeedbackRD page_feedback; // PAGE_FEEDBACK requests (virtual textures), set 1 binding 47
 
 public:
-	virtual bool supports_cached_shadows() const override { return true; }
+	virtual bool supports_cached_shadows() const override { return RD::get_singleton()->has_feature(RD::SUPPORTS_PARTIAL_DEPTH_COPIES); }
 	virtual bool supports_kept_cascade_movers() const override { return true; }
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const override;
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
@@ -466,6 +462,8 @@ protected:
 		// Those of MultiMeshes whose vertex() moves them write their motion vectors in the opaque colour pass instead
 		// (rendering/gpu_driven/color_pass_motion_vectors, step 3i), once the prepass has told which records show.
 		bool color_motion = false;
+		uint32_t cutout_surfaces = 0; // The camera's opaque list: their shader cuts pixels out.
+		uint32_t cutout_surfaces_tested = 0; // Of those, tested in the colour pass whatever the prepass did: soft edges (prepass_cut_done()).
 		uint32_t motion_surfaces[2] = {}; // Written by the prepass, by the colour pass.
 		// This struct is loaded into Set 1 - Binding 1, populated at start of rendering a frame, must match with shader code
 		struct UBO {
@@ -944,6 +942,7 @@ protected:
 		bool in_camera_cutout = true;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
 		RID instance_state_material;
+		bool instance_state_refused = false; // Its parts have states of two shaders: none runs.
 		// A mesh part drawn under the base MultiMesh's records (RenderingServer.mesh_set_parts): the part MultiMesh, whose
 		// mesh this draws, and the push constant's assembly word (0: not drawn, the part can't be).
 		RID assembly_part;
@@ -1432,6 +1431,10 @@ protected:
 		LocalVector<BatchEntry> batch_entries;
 		uint32_t stat_cull_jobs = 0; // BERLENGA_MM_CULL_STATS=1: MM_CULL_DISPATCH line
 		uint32_t stat_cull_dispatches = 0;
+		uint32_t stat_cluster_dispatches = 0;
+		uint32_t cluster_jobs_tested = 0; // for the performance counters
+		uint32_t cluster_jobs_batched = 0;
+		uint64_t cluster_pairs = 0;
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job (_mm_cull_worth_job()).
 		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
 		struct CullRun {
@@ -1563,6 +1566,7 @@ protected:
 		// record no prepass pixel kept is left out of the colour and motion passes. Per job: whether it may be filtered
 		// (every element drawing from it is in the prepass and draws it whole), and the prepass job its marks come from.
 		bool visible_filter_view = false; // the camera's lists of this frame are being filled with the filter on
+		uint32_t shared_jobs = 0; // serve several sun cascades with one draw
 		bool perf_counted = false; // the jobs below are of the render the counters stand for (perf_render_counted())
 		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
@@ -1654,6 +1658,36 @@ protected:
 		static_assert(sizeof(ClusterJob) == 256);
 		RID pipeline_cluster;
 		RID pipeline_cluster_fill;
+		// A run's cluster jobs in one dispatch over the copies the instance cull kept (gpu_driven/cluster_culling_batched,
+		// multimesh_cull.glsl binding 11): a header the GPU fills with the indirect dispatch, then an entry per job.
+		struct ClusterBatchEntry {
+			uint32_t job;
+			uint32_t first_group; // and items: written by the GPU
+			uint32_t items;
+			uint32_t first_fill_group;
+			uint32_t records_address[2];
+			uint32_t clusters_address[2];
+			uint32_t records_size; // vec4s
+			uint32_t pad[3];
+		};
+		static_assert(sizeof(ClusterBatchEntry) == 48);
+		static constexpr uint32_t CLUSTER_BATCH_HEADER_BYTES = 32;
+		RID pipeline_cluster_setup; // these three invalid without buffer device addresses
+		RID pipeline_cluster_batched;
+		RID pipeline_cluster_fill_batched;
+		RID cluster_batch_buffer;
+		uint32_t cluster_batch_capacity = 0; // entries, over all runs of a render
+		uint32_t cluster_batch_needed = 0;
+		uint32_t cluster_batch_used = 0;
+		LocalVector<ClusterBatchEntry> cluster_batch_entries; // scratch
+		// One run's cluster jobs: those batched (entries first_entry onwards) and those dispatched alone.
+		struct ClusterRun {
+			uint32_t first_entry = 0;
+			uint32_t entry_count = 0;
+			uint32_t fill_groups = 0;
+			LocalVector<uint32_t> singles;
+			LocalVector<RID> buffers; // reached by address: the MultiMeshes' records and the clusters' tables
+		};
 		LocalVector<ClusterJob> cluster_jobs;
 		LocalVector<RID> cluster_job_multimesh; // null for a lone mesh
 		LocalVector<RID> cluster_job_table;
@@ -1696,10 +1730,11 @@ protected:
 	} mm_cull;
 
 	static bool _mm_cull_stats_enabled();
-	void _mm_cull_begin(const RenderDataRD *p_render_data);
+	void _mm_cull_begin(const RenderDataRD *p_render_data, bool p_scene = true);
 	void _mm_cull_perf_features();
-	static void _mm_cull_counts_read(const Vector<uint8_t> &p_data);
+	static void _mm_cull_prepass_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
+	static void _mm_cull_cluster_batch_read(const Vector<uint8_t> &p_data);
 	// Tests each part of the kept records on its own after a record cull (MultiMeshCull::PartJob): the commands in
 	// [p_from, p_to) for p_run (multimesh_cull.glsl's RUN_*). _mm_parts_reset() starts a prepass's or a re-cull's lists.
 	void _mm_parts_reset();
@@ -1781,7 +1816,10 @@ protected:
 	bool _mm_cluster_job(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_instance_job, MultiMeshCull::ClusterJob &r_job) const;
 	uint32_t _mm_cluster_join(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, const MultiMeshCull::ClusterJob *const *p_jobs, uint32_t p_count, uint32_t p_stat_view);
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
-	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
+	// The cluster jobs of one run from p_from on: _mm_cluster_prepare() (before the compute list) picks them and uploads
+	// the batch's table; _mm_cluster_dispatch() records them in p_list.
+	void _mm_cluster_prepare(uint32_t p_from, bool p_occlusion, uint32_t p_run, MultiMeshCull::ClusterRun &r_run);
+	void _mm_cluster_dispatch(RD::ComputeListID p_list, const MultiMeshCull::ClusterRun &p_jobs, RID p_occlusion_set, uint32_t p_run);
 	static float _lod_drop_scale(const GeometryInstanceForwardClustered *p_instance);
 	static bool _mm_cull_worth_job(const GeometryInstanceForwardClustered *p_instance, uint32_t p_index_count);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
@@ -1838,6 +1876,17 @@ protected:
 		uint32_t table_capacity = 0;
 		uint32_t resolved_elements = 0;
 		uint32_t resolved_multimeshes = 0;
+		// Why a MultiMesh surface is drawn forward, in the order of PERF_RESOLVE_LEFT_SURFACE and on.
+		enum LeftOut {
+			LEFT_SURFACE, // No depth draw, no triangles, or a surface the renderer splits or dices.
+			LEFT_INSTANCE, // Particles, skinning, an indirect draw, a mirror, a fade, a lightmap, a streamed page.
+			LEFT_MATERIAL, // Blending, a stencil, a depth test of its own, DEPTH written, light per vertex.
+			LEFT_WAITING, // Its shader or pipeline is not ready for this view's colour pass yet.
+			LEFT_BUFFERS, // No buffer address, or more triangles than an ID can name.
+			LEFT_MAX,
+		};
+		uint32_t offered_multimeshes = 0; // Of the camera's opaque list, while the resolve takes MultiMeshes.
+		uint32_t left_out[LEFT_MAX] = {};
 		VisibilityResolveTilesShaderRD tiles_shader;
 		RID tiles_version;
 		RID tiles_pipelines[3]; // Count, args, scatter (visibility_resolve_tiles.glsl).
@@ -1856,6 +1905,7 @@ protected:
 	bool _visibility_resolve_debug_draw_ok() const;
 	void _visibility_resolve_begin(bool p_wanted);
 	void _visibility_resolve_tiles(const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	void _visibility_resolve_count();
 	uint32_t _visibility_resolve_records(const GeometryInstanceSurfaceDataCache *p_surface, RenderElementInfo &r_info, uint32_t p_element);
 	uint64_t _visibility_resolve_bits(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_info, bool p_multimesh) const;
 	uint32_t _visibility_resolve_pass_key(RD::FramebufferFormatID p_framebuffer_format, uint32_t p_color_pass_flags, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_directional_soft_shadows) const;
@@ -1952,6 +2002,24 @@ protected:
 			uint32_t depth_offset = 0; // Its first word in depth_buffer.
 		};
 		// What one frame's shadow passes, or its camera's prepass, draw, and the buffers that takes.
+		enum Left : uint8_t {
+			LEFT_NOTHING, // Compute draws it.
+			LEFT_OTHER,
+			LEFT_UNCUT, // No GPU cull: a single mesh, or a MultiMesh too light for a job.
+			LEFT_PAGES, // Drawn from streamed pages.
+			LEFT_FORWARD, // The visibility resolve does not shade it.
+			LEFT_MATERIAL,
+			LEFT_MESH, // Its meshlets are being built, or have no room.
+			LEFT_HEAVY, // A level of too many triangles, without clusters either.
+			LEFT_LARGE, // Triangles too large for compute.
+			LEFT_CLUSTERS,
+			LEFT_NORMALS,
+			LEFT_WAITING, // Its pipeline is compiling.
+			LEFT_LIMIT, // No memory or names left.
+			LEFT_FEW, // Its pass had too few triangles for a dispatch.
+			LEFT_OFF, // The setting is off, or the device has no compute rasterizer.
+			LEFT_MAX,
+		};
 		struct Work {
 			LocalVector<Pass> passes;
 			LocalVector<Draw> draws;
@@ -1982,6 +2050,7 @@ protected:
 			uint32_t pass_capacity = 0;
 			uint32_t stat_waiting = 0; // Elements whose pipeline was still compiling.
 			uint32_t stat_refused[5] = {}; // Per reason: material, mesh, large triangles, clusters, normals.
+			LocalVector<uint8_t> left; // Per element, why the hardware draws it (Left).
 			uint32_t stat_over_limit = 0; // Left to the hardware for the memory or the names they would take.
 
 			void begin(uint32_t p_elements) {
@@ -1991,6 +2060,10 @@ protected:
 				drawn.resize(p_elements);
 				if (p_elements > 0) {
 					memset(drawn.ptr(), 0, p_elements);
+				}
+				left.resize(p_elements);
+				if (p_elements > 0) {
+					memset(left.ptr(), LEFT_OTHER, p_elements);
 				}
 				block_count = 0;
 				cluster_sums = 0;
@@ -2003,6 +2076,12 @@ protected:
 		};
 		Work shadows;
 		Work camera;
+		// For the perf counters, of the one render after they were read: how many triangles compute drew, and why the
+		// hardware drew the others: the shadows' and the camera's.
+		bool tally_asked = false; // The counters were read since the last tally.
+		bool tally_wanted = false; // In this render.
+		PackedInt32Array tally_rows[2]; // Per draw the GPU culls, its counter, its triangles a record and its Left.
+		PackedInt64Array tally_sums[2]; // The other draws' triangles, by Left.
 		bool camera_normals = false; // A pass reads the normals of what camera drew: the resolve writes them.
 		LocalVector<int> pass_of; // Per shadow pass, its entry in shadows.passes, -1: none.
 		SoftwareRasterShaderRD args_shader;
@@ -2019,6 +2098,10 @@ protected:
 	void _compute_raster_pass_batches(ComputeRaster::Work &r_work, uint32_t p_draw_from, ComputeRaster::Pass &r_pass);
 	void _compute_raster_shadows();
 	void _compute_raster_camera_begin(const RenderDataRD *p_render_data, bool p_wanted, const Size2i &p_size, RID p_rp_uniform_set, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, RID p_normal_roughness);
+	void _compute_raster_tally(const ComputeRaster::Work &p_work, RenderListType p_list, uint32_t p_from, uint32_t p_count, bool p_camera);
+	void _compute_raster_tally_shadows();
+	bool _compute_raster_tally_read_back(bool p_camera);
+	static void _compute_raster_tally_read(const Vector<uint8_t> &p_data, const PackedInt32Array &p_rows, const PackedInt64Array &p_sums, bool p_camera);
 	void _compute_raster_camera(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_phase);
 	void _compute_raster_print(const char *p_name, const ComputeRaster::Work &p_work);
 	void _compute_raster_upload(ComputeRaster::Work &r_work, uint32_t p_big_triangles);
@@ -2130,6 +2213,7 @@ public:
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
 	virtual bool geometry_instance_supports_assembly_parts() const override { return true; }
+	virtual bool geometry_instance_supports_ray_only() const override { return true; }
 
 	/* PIPELINES */
 

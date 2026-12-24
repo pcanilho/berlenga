@@ -837,10 +837,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["HAIR_ROUGHNESS"] = "hair_roughness";
 		actions.renames["POINT_COORD"] = "point_coord";
 		actions.renames["INSTANCE_CUSTOM"] = "instance_custom";
-		// No mesh parts under MultiMesh records here: a part's assembly is its own instance.
-		actions.renames["ASSEMBLY_MATRIX"] = "read_model_matrix";
-		actions.renames["ASSEMBLY_PART_MATRIX"] = "mat4(1.0)"; // ASSEMBLY_MATRIX is MODEL_MATRIX here.
-		actions.renames["ASSEMBLY_CUSTOM"] = "instance_custom";
+		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "assembly_part_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["SCREEN_UV"] = "screen_uv";
 		actions.renames["SCENE_DEPTH"] = "scene_depth_fetch()";
 		actions.renames["DEPTH"] = "gl_FragDepth";
@@ -861,6 +860,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
+		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
+		actions.renames["GROUND_SUN"] = "ground_sun";
+		actions.renames["SKY_VISIBILITY"] = "sky_visibility";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 
 		actions.renames["NODE_POSITION_WORLD"] = "read_model_matrix[3].xyz";
@@ -901,6 +903,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["ANISOTROPY_FLOW"] = "@ANISOTROPY";
 		actions.usage_defines["AO"] = "#define AO_USED\n";
 		actions.usage_defines["AO_LIGHT_AFFECT"] = "#define AO_USED\n";
+		actions.usage_defines["GROUND_BOUNCE"] = "#define GROUND_BOUNCE_USED\n";
+		actions.usage_defines["GROUND_SUN"] = "@GROUND_BOUNCE";
+		actions.usage_defines["SKY_VISIBILITY"] = "@GROUND_BOUNCE";
 		actions.usage_defines["UV"] = "#define UV_USED\n";
 		actions.usage_defines["STREAMING_UV"] = "#define STREAMING_UV_USED\n";
 		actions.usage_defines["UV2"] = "#define UV2_USED\n";
@@ -1110,6 +1115,11 @@ void fragment() {
 		us.binding = 1;
 		us.append_id(RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
 		uniforms.push_back(us);
+		RD::Uniform ua;
+		ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		ua.binding = 2; // Mesh parts' records (MeshStorage::multimesh_get_3d_assembly_uniform_set()).
+		ua.append_id(RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
+		uniforms.push_back(ua);
 
 		default_vec4_xform_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, default_shader_rd, RenderForwardMobile::TRANSFORMS_UNIFORM_SET);
 	}

@@ -232,6 +232,9 @@ public:
 	MeshInstance3D *get_source_mesh_instance() const;
 	PackedFloat32Array get_effective_max_distances() const;
 	PackedFloat32Array compute_height_ramp() const;
+	// The same from arrays already read: reading a mesh's back waits for the graphics card.
+	PackedFloat32Array _effective_max_distances(const Array &p_arrays) const;
+	PackedFloat32Array _height_ramp(const PackedVector3Array &p_verts) const;
 	void set_substeps(int p_substeps);
 	int get_substeps() const { return substeps; }
 	void set_stiffness(float p_stiffness);

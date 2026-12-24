@@ -1058,7 +1058,10 @@ SIGGRAPH 2026, Graphics Programming Conference 2025; no published ground times f
 - **Moraine stones over the turf:** where they show, the page's colour before the turf's tint is theirs.
 - **Prints, mud, water, cracks, laid soil:** the patch's page shader keeps their code; they always lay on top of the blend's result. The
   field's slope tilts the page's normal, on a print's wall too.
-- **Ledge shadows:** the page's horizon toward the sun, also while the pages of the next sun position bake.
+- **Ledge shadows:** the page's horizon toward the sun, also while the pages of the next sun position bake. Tried and dropped
+  (24 Dec), in the cliff view below: marching the ledge shadow where a page's depth is refused (8% more shader; of the 73
+  pixels it changed, 58 moved away from the blend's picture), and trying the page of the normal's second side first (22.0
+  to 21.2% of such pixels, with ragged pixels at the seam).
 
 Nothing is picked, so the depth-only pick, the stencil and the second draw go, as does the wait for reports before a tile
 changes shader. The blend stays for the bake and, in raster, until the first pages are ready.

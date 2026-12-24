@@ -374,6 +374,7 @@ private:
 	void _on_target_child(Node *p_child);
 	HashMap<uint64_t, Rig> rigs; // By mesh instance id.
 	LocalVector<Target> targets;
+	static LocalVector<const TreeWind3D *> live; // Those in the scene tree (main thread).
 	LocalVector<Vector4> waves; // Gust waves (k along, k across, amplitude, phase).
 	Vector2 base_direction = Vector2(1, 0);
 	float base_speed = 0.0f;
@@ -446,6 +447,8 @@ public:
 	static Ref<MultiMesh> make_multimesh(const Ref<Mesh> &p_mesh, const TypedArray<Transform3D> &p_transforms, const PackedColorArray &p_custom_data = PackedColorArray());
 	static void fill_rest(const Ref<MultiMesh> &p_multimesh, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_transforms, const LocalVector<Color> &p_custom_data);
 	static int get_mesh_bone_count(const Ref<Mesh> &p_mesh);
+	// The trees of p_multimesh as last drawn (their stems' feet: the first bone of each), if a TreeWind3D moves them.
+	static bool get_drawn_trees(const Ref<MultiMesh> &p_multimesh, LocalVector<Transform3D> &r_transforms);
 	static Dictionary get_mesh_frequencies(const Ref<Mesh> &p_mesh);
 
 	void set_target(const NodePath &p_path);

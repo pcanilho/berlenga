@@ -18,6 +18,8 @@
 
 #include "ground_ripples.h"
 
+#include "ground_shift.h"
+
 #include "core/math/math_funcs.h"
 #include "core/math/random_pcg.h"
 
@@ -260,28 +262,23 @@ void GroundRipples::move_to(Vector2i p_origin, const LocalVector<float> *p_fille
 	if (valid && p_origin == origin && (int)h.size() == nn) {
 		return;
 	}
-	LocalVector<float> out;
-	out.resize(nn);
-	LocalVector<float> out_mask;
-	out_mask.resize(nn);
+	const bool keep = valid && (int)h.size() == nn && (int)mask.size() == nn;
+	h.resize(nn);
+	mask.resize(nn);
+	const Vector2i move = keep ? p_origin - origin : Vector2i(n, n);
+	ground_shift_window(h.ptr(), n, move);
+	ground_shift_window(mask.ptr(), n, move, 1, 1.0f);
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
-			const int wx = p_origin.x + x;
-			const int wz = p_origin.y + z;
-			const int ox = wx - origin.x;
-			const int oz = wz - origin.y;
-			const int i = z * n + x;
-			if (valid && ox >= 0 && oz >= 0 && ox < n && oz < n && (int)h.size() == nn) {
-				out[i] = h[oz * n + ox];
-				out_mask[i] = mask[oz * n + ox];
-			} else {
-				out[i] = filled ? (*p_filled)[(z + in.y) * p_filled_n + x + in.x] : (tmpl_ready ? tmpl_at(wx, wz) : 0.0f);
-				out_mask[i] = 1.0f;
+			const int ox = x + move.x;
+			const int oz = z + move.y;
+			if (ox >= 0 && oz >= 0 && ox < n && oz < n) {
+				x = MIN(n, n - move.x) - 1; // past those that stay
+				continue;
 			}
+			h[z * n + x] = filled ? (*p_filled)[(z + in.y) * p_filled_n + x + in.x] : (tmpl_ready ? tmpl_at(p_origin.x + x, p_origin.y + z) : 0.0f);
 		}
 	}
-	h = out;
-	mask = out_mask;
 	origin = p_origin;
 	valid = true;
 }

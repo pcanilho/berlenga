@@ -1482,6 +1482,25 @@ void PhysXHair3D::_clear() {
 	built = false;
 }
 
+int PhysXHair3D::_card_samples(const PackedInt32Array &p_counts) const {
+	int most = 0; // the longest strand's points
+	for (const int c : p_counts) {
+		most = MAX(most, c);
+	}
+	return cards_enabled && most >= 2 ? CLAMP(most, 2, 16) : 0;
+}
+
+// False while a worker thread bakes this groom's cards: the hair is built (or built again) in the frame after they are
+// done. A run at a fixed frame rate has the same picture in every run, so its bake is waited for, in _build().
+bool PhysXHair3D::_cards_ready() const {
+	if (groom.is_null() || !groom->is_valid() || Engine::get_singleton()->is_editor_hint() || Engine::get_singleton()->is_frame_rate_fixed() || DisplayServer::get_singleton()->get_name() == "headless") {
+		return true;
+	}
+	const PackedInt32Array counts = groom->get_strand_point_counts();
+	const int samples = _card_samples(counts);
+	return samples == 0 || HairCardBake::start(groom->get_points(), counts, card_count, samples, root_width, tip_width);
+}
+
 void PhysXHair3D::_build() {
 	build_pending = false;
 	_clear();
@@ -1537,20 +1556,8 @@ void PhysXHair3D::_build() {
 	// follower of its nearest guides and drawn (from the first slots of the output) by the cards.
 	// The cards take the groomed points, not the drawn ones: a straight strand simplifies to its two
 	// ends, and a card through only those cuts through the head as the strand drapes around it.
-	int groom_points = 0;
-	for (int i = 0; i < groom_strands; i++) {
-		groom_points = MAX(groom_points, counts[i]);
-	}
-	if (cards_enabled && groom_points >= 2) {
-		const int samples = CLAMP(groom_points, 2, 16);
-		uint32_t h = hash_murmur3_one_64((uint64_t)pts.size());
-		h = hash_murmur3_one_32((uint32_t)(card_count * 64 + samples), h);
-		h = hash_murmur3_one_float(root_width, h);
-		h = hash_murmur3_one_float(tip_width, h);
-		h = hash_murmur3_one_float(pts[0].x, h);
-		h = hash_murmur3_one_float(pts[pts.size() - 1].y, h);
-		const uint64_t key = ((uint64_t)groom->get_instance_id()) ^ ((uint64_t)h << 32) ^ (uint64_t)h;
-		card_bake = HairCardBake::get_cached(key, pts, counts, card_count, samples, root_width, tip_width);
+	if (const int samples = _card_samples(counts)) {
+		card_bake = HairCardBake::get_cached(pts, counts, card_count, samples, root_width, tip_width);
 	}
 	if (card_bake.is_valid() && card_bake->card_count > 0) {
 		card_scalp = _fit_scalp(pts, counts);
@@ -2570,7 +2577,7 @@ void PhysXHair3D::_notification(int p_what) {
 			build_pending = true;
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
-			if (build_pending) {
+			if (build_pending && _cards_ready()) {
 				_build();
 			}
 			if (built) {

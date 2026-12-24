@@ -102,6 +102,9 @@ func _ready() -> void:
 		elif a == "--test=blowing":
 			test = true
 			only_blowing = true
+		elif a == "--test=trunks":
+			test = true
+			only_trunks = true
 		elif a == "--test=sod":
 			test = true
 			only_sod = true
@@ -489,6 +492,12 @@ func _physics_process(_d: float) -> void:
 	for s in mini(3, field.biome.species.size()):
 		counts.append(field.get_placements(s).size())
 	print("VEG_POPULATE err=%d plants=%d per_species=%s ms=%.1f" % [err, field.get_plant_count(), str(counts), field.get_populate_time_msec()])
+	if test and only_trunks:
+		_trunk_checks()
+		await _swaying_trunk_check()
+		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
+		return
 	if test and only_sod:
 		await _sod_fall_check()
 		await _sod_land_check()
@@ -564,6 +573,7 @@ func _physics_process(_d: float) -> void:
 		await _species_mix_check()
 		_setup_check()
 		_trunk_checks()
+		await _swaying_trunk_check()
 		await _blowing_checks()
 		_bamboo_check()
 		await _heavy_stream_check()
@@ -2330,6 +2340,7 @@ func _fairy_check() -> void:
 # Blowing leaves (LeafFall3D.creep_speed): lying leaves stay put in light air, slide downwind once the wind 10 cm up
 # passes the creep speed (2.5 m/s here, from 12 m/s at 10 m over short grass), and only a few lift below the lift speed.
 var only_blowing := false # --test=blowing: the blowing-leaves check alone
+var only_trunks := false # --test=trunks: the trunks near a point alone
 var only_sod := false # --test=sod: the sod lip checks alone
 var only_rocks := false # --test=rocks: the rock_field check alone
 var only_bare := false # --test=bare: the climate_bare check alone
@@ -3743,6 +3754,43 @@ func _trunk_checks() -> void:
 		var s := (t["radius_base"] as float) / 0.3
 		ok = ok and base.distance_to(at) <= 15.001 and absf(base.y - height(base.x, base.z)) < 0.05 and (t["segments"] as Array).size() == 2 and absf(t["height"] - 4.0 * s) < 0.01 and t["preset"] == 7 and (t["up"] as Vector3).y > 0.99
 	_check("trunks near a point: each tree once, its trunk's two capsules to the branch, in world space", ok, [trunks.size(), want])
+	f.queue_free()
+
+# The same with rigged trees in the wind, which draw one record a bone: still each tree once, where it stands.
+func _swaying_trunk_check() -> void:
+	var gen := TreeGenerator.new()
+	gen.rigged = true
+	gen.preset = 1
+	gen.seed = 3
+	var sp := PlantSpecies.new()
+	sp.meshes = [gen.generate()]
+	sp.spacing = 7.0
+	sp.density = 0.7
+	sp.set_meta("preset", 1)
+	var f := VegetationField3D.new()
+	f.far_volume = false
+	f.bark_detail = false
+	f.populate_on_ready = false
+	f.biome = Biome.new()
+	f.biome.species = [sp]
+	add_child(f)
+	f.data_map = f.get_path_to(dm)
+	f.populate()
+	var wind := TreeWind3D.new()
+	wind.fallback_wind = Vector2(14, 0)
+	wind.collision_enabled = false
+	add_child(wind)
+	wind.target = wind.get_path_to(f)
+	for i in 6:
+		await get_tree().process_frame
+	var at := Vector3(-20, height(-20, -20), -20)
+	var places: Array = Array(f.get_placements(0)).filter(func(p: Vector3) -> bool: return p.distance_to(at) <= 15.0)
+	var trunks := f.get_trunks_near(at, 15.0)
+	var off := 0.0
+	for t in trunks:
+		off = maxf(off, places.map(func(p: Vector3) -> float: return p.distance_to(t["base"])).min())
+	_check("trunks near a point in the wind: each rigged tree once, at its foot", trunks.size() == places.size() and places.size() > 0 and off < 0.05 and f.get_instances_near(0, at, 15.0).size() == places.size(), [trunks.size(), places.size(), off])
+	wind.free()
 	f.queue_free()
 
 # Mean and standard deviation of a cover map's alpha, inside its border.
@@ -5180,12 +5228,12 @@ func _streaming_source_check() -> void:
 	g.rules = PlantSpecies.new()
 	add_child(g)
 	g.data_map = g.get_path_to(dm)
-	for i in 6:
+	for i in 40: # Tiles are filled on workers.
 		g.update_at(Vector3(-70, 0, -70))
 		await get_tree().process_frame
 	var tiles_two := g.get_tile_count()
 	src.enabled = false
-	for i in 6:
+	for i in 40: # Tiles are filled on workers.
 		g.update_at(Vector3(-70, 0, -70))
 		await get_tree().process_frame
 	var tiles_one := g.get_tile_count()

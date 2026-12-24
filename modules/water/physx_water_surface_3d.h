@@ -1077,7 +1077,8 @@ private:
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
 	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
 	void _seed_shader_features();
-	void _store_shader_features() const;
+	void _store_shader_features();
+	int64_t features_store_task = -1; // writes the file on a worker thread
 	String _water_src() const { return _water_src(shader_features); }
 	String _water_src(uint32_t p_features) const;
 	// Whether water_material still draws with this node's own shader. Asked every frame: the sources (hundreds of
