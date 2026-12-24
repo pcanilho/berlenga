@@ -119,7 +119,7 @@ struct Job {
 	uint plane_count;
 	uint list_offset; // first uint of this job's index list
 	uint counter;
-	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED;
+	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED; 32: a shadow view's;
 	// bits 8-11: the first of the last bands whose levels draw nothing, 0: none
 	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
 	float state_time; // this frame's time, as the state's header holds it once written this frame
@@ -287,6 +287,7 @@ cluster_batch;
 // command whose range did not fit draws every part of its kept records, as with the setting off.
 #define PART_LIST_FLAG 0x80000000u
 #define PART_UNCUT 0xFFFFFFFFu
+#define PART_GROUP_ROW 1024u // workgroups along x (MODE_PART_ARGS)
 #define MM_BANDS 8u // MM_CULL_MAX_BANDS
 
 struct PartJob {
@@ -365,13 +366,13 @@ layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
 	uint args[3]; // the indirect dispatch of MODE_PART_CULL
 	uint used; // workgroups given out
 	uint first; // the pass's first workgroup
+	uint given; // and how many it has
 	uint capacity;
 	uint table_base; // in the list buffer: the range of each workgroup
 	uint region_base; // in the list buffer: 64 slots per workgroup
 	uint tested; // this frame's totals (RenderingServer.get_perf_feature_counters())
 	uint kept;
 	uint uncut;
-	uint pad;
 	PartRange ranges[]; // per command, then per phase 2 copy
 }
 part_ranges;
@@ -641,7 +642,7 @@ layout(push_constant, std430) uniform Params {
 	uint command_count;
 	uint run;
 	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
-	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
+	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j); MODE_PART_SETUP: 1 to leave out shadow views' commands
 	uint group_base; // MM_CULL_BATCHED, and MODE_CLUSTER_FILL with MM_CLUSTER_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries)
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
 	uint pad3;
@@ -681,9 +682,16 @@ uint assembly_thin_parts(uint word, uint level) {
 // The part records a command's band keeps of each record. Levels count past the surface's shadow-only ones: those thin
 // nothing (MeshStorage::parts_thin_level()).
 uint assembly_band_parts(uvec4 assembly, uint band) {
-	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
-	uint shadow_only = assembly.w & 0xFFu;
-	return max(assembly_thin_parts(assembly.x, lod > shadow_only ? lod - shadow_only : 0u), 1u);
+	uint lod = assembly.y;
+	if (band > 0u) { // The band-th level of assembly.z (multimesh_band_lod()).
+		uint levels = assembly.z;
+		for (uint b = 1u; b < band; b++) {
+			levels &= levels - 1u;
+		}
+		lod = uint(findLSB(levels));
+	}
+	uint whole = assembly.w & 0xFFu; // MeshStorage::mesh_surface_get_whole_lod_count()
+	return max(assembly_thin_parts(assembly.x, lod > whole ? lod - whole : 0u), 1u);
 }
 
 // Where a band's list starts, from the job's list_offset (RenderForwardClustered::_mm_job_band_start()). A record is in
@@ -1176,6 +1184,9 @@ void main() {
 	if ((assembly.w >> 8u) == 0u) {
 		return;
 	}
+	if (params.visible_filter != 0u && (jobs.data[k / MM_BANDS].flags & 32u) != 0u) {
+		return; // Drawn already, and what each drew stays for MODE_FILL.
+	}
 	PartRange r = PartRange(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 	uint at = c;
 	uint records_kept = counters.data[k];
@@ -1206,11 +1217,14 @@ void main() {
 	// One thread: the workgroups the setup before gave out.
 	if (gl_LocalInvocationID.x == 0u) {
 		// used is held at the capacity, where the passes of this frame's next phase carry on.
-		uint first = part_ranges.first + part_ranges.args[0];
+		uint first = part_ranges.first + part_ranges.given;
 		uint used = min(part_ranges.used, part_ranges.capacity);
 		part_ranges.first = first;
 		part_ranges.used = used;
-		part_ranges.args[0] = used - first;
+		part_ranges.given = used - first;
+		// In rows: a device may take no more than 65,535 workgroups along one axis.
+		part_ranges.args[0] = min(used - first, PART_GROUP_ROW);
+		part_ranges.args[1] = (used - first + PART_GROUP_ROW - 1u) / PART_GROUP_ROW;
 	}
 #elif defined(MODE_PART_CULL)
 	if (gl_LocalInvocationID.x == 0u) {
@@ -1218,8 +1232,8 @@ void main() {
 		part_hidden = 0u;
 	}
 	barrier();
-	const uint group = part_ranges.first + gl_WorkGroupID.x;
-	const uint at = lists.data[part_ranges.table_base + group];
+	const uint group = part_ranges.first + gl_WorkGroupID.y * PART_GROUP_ROW + gl_WorkGroupID.x;
+	const uint at = group < part_ranges.used ? lists.data[part_ranges.table_base + group] : PART_UNCUT;
 	// Every thread goes on to the barriers below; one with nothing to test keeps nothing.
 	const bool used = at != PART_UNCUT;
 	const PartRange r = part_ranges.ranges[used ? at : 0u];
@@ -1299,6 +1313,11 @@ void main() {
 		for (uint p = 0u; visible && p < plane_count; p++) {
 			vec4 pl = jobs.data[job].planes[p];
 			visible = dot(pl.xyz, centre) - pl.w <= dot(abs(pl.xyz), extent);
+		}
+		// A shadow view's part whose shadow lands on nothing the camera sees.
+		const uint mask = jobs.data[job].receiver_mask;
+		if (visible && known && mask != 0xFFFFFFFFu && !shadow_received(mask, centre, extent)) {
+			visible = false;
 		}
 		// As the records are (MODE_CULL).
 		const uint flags = jobs.data[job].flags;

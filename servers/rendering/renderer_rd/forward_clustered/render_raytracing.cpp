@@ -553,7 +553,7 @@ uint32_t RenderRaytracing::assembly_parts(const void *p_inst, const void *p_surf
 	}
 	// The level counts camera levels only: a part mesh's shadow-only levels thin nothing (MeshStorage::parts_thin_level()).
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache &surf = *static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	const uint32_t level = RendererRD::MeshStorage::parts_thin_level(surface_lod(p_inst, p_surf, p_lod), RendererRD::MeshStorage::get_singleton()->mesh_surface_get_shadow_only_lod_count(surf.surface));
+	const uint32_t level = RendererRD::MeshStorage::parts_thin_level(surface_lod(p_inst, p_surf, p_lod), RendererRD::MeshStorage::get_singleton()->mesh_surface_get_whole_lod_count(surf.surface));
 	return RendererRD::MeshStorage::parts_thinned(parts, inst.assembly >> RenderForwardClustered::ASSEMBLY_THIN_SHIFT, level);
 }
 
@@ -16580,7 +16580,7 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	const uint32_t parts = p_inst.assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK;
 	const uint32_t thin = p_inst.assembly >> RenderForwardClustered::ASSEMBLY_THIN_SHIFT;
 	void *surface = p_pending.mesh_surface;
-	const uint32_t shadow_only = mesh_storage->mesh_surface_get_shadow_only_lod_count(surface);
+	const uint32_t whole = mesh_storage->mesh_surface_get_whole_lod_count(surface);
 	const uint32_t max_level = MIN(mesh_storage->mesh_surface_get_lod_count(surface), RT_PART_LEVEL_KEYS - 1);
 	const uint32_t first_level = MIN(p_pending.bake.lod, max_level);
 	const bool per_record = lod_threshold > 0.0f && !lod_orthogonal && first_level < max_level && mesh_storage->mesh_surface_has_lod(surface);
@@ -16615,7 +16615,7 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	taken_groups.clear();
 	taken_multimeshes.clear();
 	RenderRaytracing::PlaneAggregates *aggregates = nullptr;
-	const uint32_t planes_kept = is_planes ? MIN(RendererRD::MeshStorage::parts_thinned(parts, thin, RendererRD::MeshStorage::parts_thin_level(first_level, shadow_only)), p_pending.source.count) : 0u;
+	const uint32_t planes_kept = is_planes ? MIN(RendererRD::MeshStorage::parts_thinned(parts, thin, RendererRD::MeshStorage::parts_thin_level(first_level, whole)), p_pending.source.count) : 0u;
 	if (is_planes && planes_kept > 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_plane_aggregates")) {
 		aggregates = rt.plane_aggregates(p_pending.owner_records, p_inst.assembly_part, plant_box);
 	}
@@ -16707,7 +16707,7 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 		if (counts[level] == 0) {
 			continue;
 		}
-		const uint32_t kept = MIN(RendererRD::MeshStorage::parts_thinned(parts, thin, RendererRD::MeshStorage::parts_thin_level(level, shadow_only)), p_pending.source.count);
+		const uint32_t kept = MIN(RendererRD::MeshStorage::parts_thinned(parts, thin, RendererRD::MeshStorage::parts_thin_level(level, whole)), p_pending.source.count);
 		if (kept == 0) {
 			continue;
 		}

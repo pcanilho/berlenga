@@ -4073,6 +4073,10 @@ static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms,
 // The mesh's own shape, not the box _declare_vertex_bound() grew for its sway: the field's shape stats (crown top,
 // spread, ground cover, far shell) read this, so they do not change with the declared bound.
 AABB VegetationField3D::_rest_aabb(const Ref<Mesh> &p_mesh) {
+	const Ref<ArrayMesh> plant = p_mesh;
+	if (plant.is_valid() && plant->has_meta(SNAME("plant_shape_aabb")) && plant->get_parts().is_empty()) {
+		return plant->get_meta(SNAME("plant_shape_aabb")); // Without the vertices that only its far levels use.
+	}
 	return p_mesh->has_meta(SNAME("vertex_rest_aabb")) ? AABB(p_mesh->get_meta(SNAME("vertex_rest_aabb"))) : p_mesh->get_aabb();
 }
 
