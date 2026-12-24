@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
+#include "core/os/os.h"
 #include "core/string/string_builder.h"
 #include "core/version.h"
 #include "editor/editor_node.h"
@@ -95,12 +96,25 @@ bool ShaderBakerExportPlugin::_initialize_cache_directory() {
 }
 
 bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportPlatform> &p_platform, const Vector<String> &p_features) {
+	const String target_renderer = get_export_preset()->get_project_setting("rendering/renderer/rendering_method");
+	if (!p_features.has("shader_baker") || target_renderer == "gl_compatibility") {
+		return false; // The Compatibility renderer has no shaders to bake.
+	}
+
+	// An export without its shaders runs, only with a much slower first launch: say so, or nobody notices.
+	const String category = TTR("Shader Baker");
 	if (!_is_active(p_features)) {
+		p_platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, category, vformat(TTR("No shaders were baked: this editor runs without a renderer that can (--headless, or Compatibility). Every device compiles them at its first launch instead. Export with \"--rendering-method %s\" and without --headless; a machine without a screen or a GPU can use a virtual display and a software Vulkan driver."), target_renderer));
 		return false;
 	}
 
 	if (!_initialize_container_format(p_platform, get_export_preset())) {
+		p_platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, category, vformat(TTR("No shaders were baked: this editor can't make them for the target's rendering driver (\"%s\"). Every device compiles them at its first launch instead."), shader_container_driver));
 		return false;
+	}
+
+	if (OS::get_singleton()->get_current_rendering_method() != target_renderer) {
+		p_platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, category, vformat(TTR("Most shaders were baked for the wrong renderer: this editor runs \"%s\", the target \"%s\". Every device compiles its own at its first launch instead. Switch the editor's renderer for the export, or export with \"--rendering-method %s\"."), OS::get_singleton()->get_current_rendering_method(), target_renderer, target_renderer));
 	}
 
 	if (Engine::get_singleton()->is_generate_spirv_debug_info_enabled()) {
