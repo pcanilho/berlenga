@@ -75,7 +75,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.ref || github.sha }}
-      - name: Shader preprocessor, flag and rt_params allocations, SBT offsets and record layouts, ray tracing stage built-ins, MSVC built-ins, order of random draws
+      - name: Shader preprocessor, flag and rt_params allocations, SBT offsets and record layouts, ray tracing stage built-ins, MSVC built-ins, order of random draws, instance transforms in fragment stages
         run: |
           python3 tools/check_shader_preprocessor.py .
           python3 tools/check_shader_allocations.py .
@@ -84,6 +84,8 @@ jobs:
           python3 tools/check_msvc_builtins.py .
           python3 tools/check_rng_order.py --self-test
           python3 tools/check_rng_order.py .
+          python3 tools/check_instance_matrix.py --self-test
+          python3 tools/check_instance_matrix.py .
 
   shaders:
     name: every shader variant + clang (linux, lavapipe)
