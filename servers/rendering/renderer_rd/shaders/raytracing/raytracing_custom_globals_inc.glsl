@@ -160,6 +160,11 @@ vec4 fog = vec4(0.0);
 #define color_buffer bindless_textures[0]
 #define normal_roughness_buffer bindless_textures[0]
 
+// The shader compiler wraps every normal-roughness lookup in this (scene_forward_clustered.glsl).
+vec4 normal_roughness_compatibility(vec4 p_normal_roughness) {
+	return p_normal_roughness;
+}
+
 // SCENE_DEPTH; far (0.0) except for primary transparent hits.
 float rt_scene_depth = 0.0;
 

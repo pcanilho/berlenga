@@ -447,10 +447,12 @@ layout(set = 1, binding = 6) uniform texture2DArray lightmap_textures[MAX_LIGHTM
 layout(set = 1, binding = 9) uniform texture2DArray depth_buffer;
 layout(set = 1, binding = 10) uniform texture2DArray color_buffer;
 #define multiviewSampler sampler2DArray
+#define multiviewTexture texture2DArray
 #else
 layout(set = 1, binding = 9) uniform texture2D depth_buffer;
 layout(set = 1, binding = 10) uniform texture2D color_buffer;
 #define multiviewSampler sampler2D
+#define multiviewTexture texture2D
 #endif // USE_MULTIVIEW
 
 // Screen-space ambient occlusion (Environment.ssao_enabled; docs/ideas/mobile-ssao-water.md), from the depth prepass.
