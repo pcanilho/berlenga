@@ -498,3 +498,26 @@ curve or the sections turn, and keeps one box for each stretch and one for the w
 Checked beside the full search at 500,000 places round 24 rivers from nearly flat to steeper than 45 degrees: none refused
 that the search accepts. `docs/bench/river/reach_test.gd` repeats the check against its own search and fails when the
 height term is left out.
+
+## Idle workers take background work (24 December 2026)
+
+Plant tiles, cloud shadow maps and terrain maps are low priority tasks of the WorkerThreadPool, held to 30% of its
+threads so that a frame's own tasks always find one. The rest stayed idle when no frame task came: on foot in the valley
+on four cores one tile ran while three workers slept, and the tiles queued behind the cloud shadows' bakes.
+
+Schedulers in use let background work have the idle threads. Unreal's task graph keeps two foreground workers and lets
+the others take both kinds, background workers at a lower thread priority. Godot's editor runs with a ratio of 0.75.
+A task that has begun is not taken off its thread, so some threads have to stay free.
+
+So a low priority task past the 30% may borrow a thread, up to 75% of them
+(threading/worker_pool/low_priority_idle_thread_ratio):
+
+- Only an idle thread decides it, after it found no other task. When every thread is busy the order is as before.
+- A share of a low priority group on a borrowed thread looks every 0.5 ms whether a frame task waits, and goes back to
+  the queue if one does. The next share carries on with the items left.
+- A task that is not split runs to its end. That is why a quarter of the threads is never lent. A thread that waits for a
+  task takes it over if it has not begun, so the main thread waits for no queue.
+
+More tiles at once means they arrive in another order. A picture taken after everything has arrived can differ by a few
+pixels where the order counts (optimisation.md, "Ground cover tiles"). docs/bench/worker_pool/borrow_test.gd counts the
+tasks that run at once, how long frame tasks wait beside a full group, and that every item runs once.

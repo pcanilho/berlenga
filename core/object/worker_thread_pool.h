@@ -178,7 +178,8 @@ private:
 			PagedAllocator<HashMapElement<GroupID, Group *>, false, GROUPS_PAGE_SIZE>>
 			groups;
 
-	uint32_t max_low_priority_threads = 0;
+	uint32_t max_low_priority_threads = 0; // Low priority tasks' own share.
+	uint32_t low_priority_threads_limit = 0; // With the threads they borrow: idle ones that find no other task.
 	uint32_t low_priority_threads_used = 0;
 	uint32_t notify_index = 0; // For rotating across threads, no help distributing load.
 
@@ -212,6 +213,7 @@ private:
 	bool _try_retract_task(Task *p_task, bool p_pool_caller); // Needs task_mutex held; removes it from its queue.
 	void _run_retracted_task(Task *p_task);
 	static constexpr uint64_t LOW_PRIORITY_SLICE_USEC = 10000; // A low priority group share's turn while others wait.
+	static constexpr uint64_t LOW_PRIORITY_YIELD_USEC = 500; // How often a share looks whether its turn is over.
 	void _slow_task_report(const Task *p_task, void *p_func, uint64_t p_begin, uint64_t p_usec, bool p_low_priority, int p_thread);
 	String _trace_workers_snapshot(uint64_t p_now); // Needs task_mutex held.
 
@@ -330,7 +332,7 @@ public:
 	static void thread_exit_unlock_allowance_zone(uint32_t p_zone_id) {}
 #endif
 
-	void init(int p_thread_count = -1, float p_low_priority_task_ratio = 0.3);
+	void init(int p_thread_count = -1, float p_low_priority_task_ratio = 0.3, float p_low_priority_idle_ratio = 0.75);
 	void exit_languages_threads();
 	void finish();
 	WorkerThreadPool(bool p_singleton = true);
