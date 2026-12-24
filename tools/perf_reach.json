@@ -392,7 +392,7 @@
 			"rt_slot_resets": "<=5"
 		},
 		"valley_pt": {
-			"rt_slots_kept": 1500,
+			"rt_slots_kept": 1000,
 			"rt_slot_resets": "<=5"
 		}
 	},
