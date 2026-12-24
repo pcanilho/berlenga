@@ -2355,8 +2355,11 @@ free of noise themselves):
 
 | blocks | before | after |
 |---|---|---|
-| 8x8 (default) | 35.5 dB, worst tile 23.6 | 45.1 dB, worst tile 38.7 |
-| 4x4 | 44.9 dB, worst tile 36.6 | 47.5 dB, worst tile 39.5 |
+| 8x8 (default) | 35.5 dB, worst tile 23.6 | 45.6 dB, worst tile 38.8 |
+| 4x4 | 44.9 dB, worst tile 36.6 | 47.6 dB, worst tile 39.5 |
+
+A distance is cleared when a sample meets no cloud. Kept, as before, the clear sky a cloud had left went on moving with it, and with the
+drift in fractions of a pixel a frame it showed as a darker patch behind the cloud (700 frames).
 
 Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
-average. Same picture (45.5 dB both ways); the dilation covers it.
+average. It did not cure the patch, and left the cloud's trailing edge ragged.
