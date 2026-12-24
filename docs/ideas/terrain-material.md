@@ -660,6 +660,28 @@ The landscape's own meshes carry their scales in CUSTOM0 and paid only the last;
 - A near cliff under GroundSurface3D's patch, 480 x 270, one sample, llvmpipe: the trace 3.5 -> 3.1 s a frame, the
   picture the same but for noise (over 13 x 13 pixel means at most a few of 255). Not measured on a GPU yet.
 
+Second round (24 Dec 2026), after the hits that read pages got shaders of their own (PRs 850, 868): what such a hit
+still did and does not need. Counted offline with RADV's compiler (instructions of the whole hit shader, one sun, no
+lamps), batch 4 against this change:
+
+| hit | ground round the player | the rest of the ground |
+|---|---|---|
+| past a diffuse bounce | 82,307 -> 55,577 | 55,934 -> 48,649 |
+| camera, pages | 111,285 -> 91,302 | 73,456 -> 70,774 |
+| camera, full material | 168,617 -> 145,970 | 126,435 -> 127,852 |
+
+- `ground_deform_vertex()` ran whole for the patch: its normal and tangents (central differences over the field, the
+  cracks and the ripples: four more heights each) and the inverse of the model matrix. The varyings need its place alone.
+- The patch has no CUSTOM data, and four attribute fetches read that. It now takes the zeros without them.
+- The relief's fade with distance only moves the vertex.
+- The snow read `MODEL_MATRIX` late in the fragment, which held nine registers through the whole shader; a hit now
+  keeps the normal made from it at the top. Registers before scheduling: 224 -> 209 (patch, camera), 181 -> 168 (patch,
+  bounce), 177 -> 166 (bounce), 291 -> 280 (full).
+- Not in it: lights. The ground considers the sun alone there and casts at most two shadow rays (sun, sky), as the
+  meadow does.
+- What is left has no single large part: plant cover 4,800 instructions, sand glitter 2,900, wetness 2,900, damp sand
+  2,500, salt crust 1,900 and so on. Not measured on a GPU yet.
+
 ## Compatibility (22 Dec, the material failed to link on GL)
 
 The material linked about sixty samplers on OpenGL ("Too many fragment shader texture samplers" on llvmpipe, 32 units).

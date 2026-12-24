@@ -3242,19 +3242,22 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 )";
 	// Where the path tracer re-runs vertex() at a hit (IN_RAY_TRACING; its captures run it with that false) it keeps the
 	// varyings alone, VERTEX and NORMAL being the traced surface's own: whatever only displaces is left out there.
-	c += "\nvoid vertex() {\n\ttm_cl_p = CUSTOM0;\n\ttm_cl_n = CUSTOM1;\n\ttm_cl_kj = CUSTOM2.x;\n\ttm_proj_n = CUSTOM2.yzw;\n";
+	// GroundSurface3D's patch has no CUSTOM data and takes the landscape's from its maps below: not reading it leaves its four
+	// fetches out of a path traced hit.
+	const String no_custom = ground_deform_enabled ? "ground_deform_patch ? vec4(0.0) : " : "";
+	c += "\nvoid vertex() {\n\tvec4 land_custom2 = " + no_custom + "CUSTOM2;\n\tvec4 land_custom3 = " + no_custom + "CUSTOM3;\n\ttm_cl_p = " + no_custom + "CUSTOM0;\n\ttm_cl_n = " + no_custom + "CUSTOM1;\n\ttm_cl_kj = land_custom2.x;\n\ttm_proj_n = land_custom2.yzw;\n";
 	// The cliff and bank relief's displacement fades with distance as its normals do in the pixel stage (cl_eta: the
 	// thinnest spacing, 2.4 m, from 8 pixels down to 4): the vertex eases back to the undisplaced point Landscape3D
 	// gives in CUSTOM3 (LEADR filtering of a displacement, Dupuy et al. 2013; vertex morphing as in Activision's
 	// Advances 2023 terrain). With the normals alone faded, the lips left in the mesh still drew a fine horizontal
 	// hatch on far faces through their shadows and occlusion. The distance is the camera's in every pass (shadow
 	// passes too: MAIN_CAM_INV_VIEW_MATRIX), its pixels per metre from Landscape3D (terrain_bank_relief.zw).
-	c += R"(	if (CUSTOM3.w > 0.5 && terrain_bank_relief.z > 0.0) {
+	c += R"(	if (!IN_RAY_TRACING && land_custom3.w > 0.5 && terrain_bank_relief.z > 0.0) {
 		vec3 rf_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float rf_fp = IN_BAKE_PASS ? 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y) : (terrain_bank_relief.w > 0.5 ? 1.0 / terrain_bank_relief.z : distance(rf_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / terrain_bank_relief.z);
 		float rf_eta = 1.0 - smoothstep(0.3, 0.6, rf_fp);
 		if (rf_eta < 1.0) {
-			VERTEX = mix(CUSTOM3.xyz, VERTEX, rf_eta);
+			VERTEX = mix(land_custom3.xyz, VERTEX, rf_eta);
 			NORMAL = normalize(mix(CUSTOM1.xyz, NORMAL, rf_eta));
 		}
 	}
@@ -3265,9 +3268,9 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 	// sampled each 3 m step at two or three vertices and drew them as a sawtooth along contours across its diagonals.
 	c += R"(	tm_tc_p = vec4(0.0);
 	tm_tc_g = vec2(0.0);
-	if (terrain_bank_relief.y > 0.0 && CUSTOM3.w > 0.5 && dot(CUSTOM1.xyz, CUSTOM1.xyz) > 0.5) {
-		vec3 tc_p = (MODEL_MATRIX * vec4(CUSTOM3.xyz, 1.0)).xyz;
-		vec3 tc_n = normalize(mat3(MODEL_MATRIX) * CUSTOM1.xyz);
+	if (terrain_bank_relief.y > 0.0 && land_custom3.w > 0.5 && dot(tm_cl_n.xyz, tm_cl_n.xyz) > 0.5) {
+		vec3 tc_p = (MODEL_MATRIX * vec4(land_custom3.xyz, 1.0)).xyz;
+		vec3 tc_n = normalize(mat3(MODEL_MATRIX) * tm_cl_n.xyz);
 		vec2 tc_g = -tc_n.xz / max(tc_n.y, 0.05);
 		tm_tc_p = vec4(tc_p, 1.0);
 		tm_tc_g = tc_g;
@@ -3283,14 +3286,26 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		// with a copy of this material, takes the printed surface.
 		// Not in the virtual texture's pages: they hold the ground where it lies, or every page baked near a character
 		// would hold ground sunk by the skirt, whose depth matches nothing there.
-		c += "\tif (!IN_BAKE_PASS) {\n\t\tground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL);\n\t}\n";
+		// At a path traced hit the landscape's varyings do not read VERTEX, and the patch's only its place in the world:
+		// as ground_deform_vertex() has it, without its normal and the inverse of MODEL_MATRIX.
+		c += R"(	if (!IN_BAKE_PASS && !IN_RAY_TRACING) {
+		ground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL);
+	}
+	vec3 gd_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	if (IN_RAY_TRACING && ground_deform_patch && ground_deform_rect.z > 0.0) {
+		gd_w.y = ground_deform_top(gd_w.xz) - 0.05 * (1.0 - ground_deform_lowered(gd_w.xz));
+		if (ground_ripple_rect.z > 0.0) {
+			gd_w.y += ground_ripple(gd_w.xz);
+		}
+	}
+)";
 		// Read, so the path tracer counts the parameter among what its capture depends on (GroundSurface3D bumps it
 		// when the field's texture is rewritten in place, which alone recaptures nothing).
 		c += "\tVERTEX.y += 0.0 * ground_deform_serial;\n";
 		// The near patch takes the terracettes at its own grid, from the landscape's heightfield normal as the
 		// landscape does (the patch's own follows prints).
 		c += R"(	if (ground_deform_patch && terrain_bank_relief.y > 0.0 && terrain_cliff_relief.y > 0.0 && ground_deform_rect.z > 0.0) {
-		vec3 tc_p = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		vec3 tc_p = gd_w;
 		vec3 tc_n = tm_cl_land_n(tc_p.xz);
 		vec2 tc_g = -tc_n.xz / max(tc_n.y, 0.05);
 		tm_tc_p = vec4(tc_p, 1.0);
@@ -3317,9 +3332,9 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 	}
 )";
 		c += R"(	if (ground_deform_patch && terrain_cliff_relief.x > 0.0 && ground_deform_rect.z > 0.0) {
-		vec3 cl_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		vec3 cl_w = IN_RAY_TRACING ? gd_w : (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; // with the terracettes
 		if (terrain_cliff_relief.y > 0.0) {
-			tm_proj_n = inverse(mat3(MODEL_MATRIX)) * tm_cl_land_cn(cl_w.xz);
+			tm_proj_n = tm_cl_land_cn(cl_w.xz); // as tm_cl_n: the patch is only moved, never turned or scaled
 		}
 		// The landscape's own heightfield normal (its grid's ENO normals): the patch's over one field texel is
 		// steeper next to a cliff's top and foot, so it put relief on faces the landscape leaves plain.
@@ -3386,8 +3401,10 @@ void fragment() {
 	// smears). Its central-difference normal (CUSTOM2.yzw) sees the wall; where it is steeper than the pixel's
 	// normal the projection turns to it. Meshes without it (zero) keep the pixel's normal.
 	vec3 tm_pn = wn;
+	vec3 tm_land_n = vec3(0.0, 2.0, 0.0); // that normal in the world, for the snow; above any normal where there is none
 	if (dot(tm_proj_n, tm_proj_n) > 0.25) {
 		vec3 pn = normalize(mat3(MODEL_MATRIX) * tm_proj_n);
+		tm_land_n = pn;
 		tm_pn = normalize(mix(wn, pn, smoothstep(0.0, 0.15, wn.y - pn.y)));
 	}
 	// A side page's bake (its camera's back is the side's normal) keeps only the faces that read that side's pages: the
@@ -4704,8 +4721,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// shed by the slope of the heightfield under it: on the drawn facets alone, every steep facet of the relief
 		// shed its snow through a metre of pack, an even mask of bare blotches over a wall whatever its slope.
 		vec3 snow_hf = tm_cn;
-		if (dot(tm_proj_n, tm_proj_n) > 0.25) {
-			vec3 snow_pn = normalize(mat3(MODEL_MATRIX) * tm_proj_n);
+		// A path traced hit keeps its normal from above: MODEL_MATRIX, read here, would hold nine registers through the
+		// whole shader. Raster reads both where they are used.
+		if (IN_RAY_TRACING || dot(tm_proj_n, tm_proj_n) > 0.25) {
+			vec3 snow_pn = IN_RAY_TRACING ? tm_land_n : normalize(mat3(MODEL_MATRIX) * tm_proj_n);
 			snow_hf = snow_pn.y < snow_hf.y ? snow_pn : snow_hf;
 		}
 		float snow_depth = snow_pack_at(wp).x;
