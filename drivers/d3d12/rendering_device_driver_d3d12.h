@@ -740,10 +740,9 @@ public:
 
 	// ----- CACHE -----
 
-	virtual bool pipeline_cache_create(const Vector<uint8_t> &p_data) override final;
+	virtual bool pipeline_cache_create(const String &p_directory, uint64_t p_max_size) override final;
+	virtual void pipeline_cache_save(uint64_t p_min_growth, bool p_closing) override final;
 	virtual void pipeline_cache_free() override final;
-	virtual size_t pipeline_cache_query_size() override final;
-	virtual Vector<uint8_t> pipeline_cache_serialize() override final;
 
 	/*******************/
 	/**** RENDERING ****/

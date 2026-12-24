@@ -1,0 +1,18 @@
+; Precheck smoke (tools/precheck.sh): see main.gd.
+config_version=5
+
+[application]
+
+config/name="Color split smoke"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+anti_aliasing/quality/use_debanding=false
+
+[shader_globals]
+
+smoke_region={
+"type": "vec4",
+"value": Vector4(0.1, -10, 1.8, 20)
+}

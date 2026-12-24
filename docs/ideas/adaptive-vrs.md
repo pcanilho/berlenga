@@ -47,8 +47,9 @@ still ship it or a cruder edge test.
 
 ## What the fork does (built)
 
-Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), default for the main viewport through
-`rendering/vrs/mode` = Adaptive. Forward+ and Mobile (what differs there: "Phones").
+Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), on the main viewport through `rendering/vrs/mode` =
+Adaptive. Off by default until stills from a card that draws coarse pixels match. Forward+ and Mobile (what differs
+there: "Phones").
 
 1. **Analyse** (end of frame N, right after tonemapping, before 2D): a compute pass reads the tonemapped image at the
    centre of every internal (render resolution) pixel, so with DLSS the error is measured as displayed at the
@@ -64,7 +65,7 @@ Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), default for the m
    (CAMERA_CUTOUT_REACH false), takes fragment size 1x1 with combiner KEEP, KEEP, so the attachment never coarsens
    it. Shadow, depth, sky-bake and probe passes have no rate attachment.
 
-Settings (read every frame): `rendering/vrs/adaptive_sensitivity` t, default **0.04** (see "Cloud check" below:
+Settings (read every frame): `rendering/vrs/adaptive_sensitivity` t, default **0.025** (see "A landscape's ground" and "Cloud check" below:
 NVIDIA's user-study 0.15, for 76 PPD, and even 0.10 soften leaf litter at a 100% crop here). 0 turns adaptive shading
 off at run time (all tiles 1x1, the A/B switch). `rendering/vrs/adaptive_environment_luminance`
 l, default 0.05 (NVIDIA, WoW). Restart setting `rendering/vrs/mode` (0 = upstream, no rate attachment at all).
@@ -100,6 +101,11 @@ mips one level blurrier, so fine detail that comes into view in a coarse tile ma
 Intel's VALAR, the Gears articles and NVIDIA's patent do not discuss it. The PC job compares the rates and the
 picture after a run at coarse rates with those after 1x1 frames at the same moment; if they differ, tiles need a regular
 full-rate frame to be measured on.
+Counting only the pairs that straddle two coarse pixels was looked at (24 Dec review) and left out. Inside a 2x2 block
+half the pairs are zero, so the error reads 1/sqrt(2) of the difference two pixels apart. In an image with the 1/f
+spectrum that the quarter rate's factor is fitted to, that is the difference one pixel apart: no bias. White noise reads
+0.71 of its true error, an even ramp 1.41. Straddling pairs alone would read a natural image 1.41 too high, so a tile just
+under the threshold would switch back and forth.
 
 ## Cloud check (8 Dec, lavapipe)
 
@@ -117,10 +123,45 @@ a surface, which is what VRS really loses. Plants bench, bracken patch on beech 
 | 0.04 | 30% | 45.6 dB |
 | 0.025 | 24% | 50.7 dB |
 
-0.04 is the default: the first value that passes perf_gate's 45 dB worst-tile bar on the pessimistic simulation. The
+0.04 was the default until 24 Dec: the first value that passes perf_gate's 45 dB worst-tile bar on the pessimistic simulation. The
 estimator's weakness shows here: E is an RMS over the 16x16 tile, so a few leaves on flat ground average down to a
 low error. The PC A/B times 0.04, 0.06 and 0.10 and compares crops, so the default can move up if the real coarse
 shading keeps the litter at 0.06 or 0.10.
+
+## A landscape's ground, DLSS, pages and leaves (24 Dec)
+
+- **The ground was never coarse.** Its shader discards for a side page's bake (IN_BAKE_PASS) besides the camera cut-out,
+  and the test for "only the cut-out discards" knew one form of guard only, so every ground pipeline was 1x1: the valley
+  would have gained nothing. `discards_only_raster_passes()`, which the path tracer uses for the same question, now
+  decides: a discard no colour pass can run keeps coarse rates. A unit test holds the ground's own shader to it.
+- **Ground pages.** The split's pick draw (depth only, discards the pixels without a page) stays 1x1, so each pixel is
+  sorted as before. The page shader and the blend take the tile's rate, with coverage and stencil per pixel. A coarse
+  fragment's centre can fall on a pixel of the other kind: the page shader then takes its second try (the nearest page
+  that holds the point, coarser or from above), the blend reads the page. Two pixels wide at most, and only where the
+  tile is below the threshold. The ground's footprint comes from the camera, not from derivatives, so its texture level
+  does not change with the rate.
+- **DLSS.** The rates are measured on DLSS's output, so its jittered detail counts. Below the output size a coarse pixel
+  shades one place where DLSS expects one per rendered pixel. Intel, who documented the same estimator with XeSS, found
+  flicker and corruption at quarter rates and offers a 2x2-only mode: with any temporal upscaler at work the rates now
+  stop at 2x2 (native resolution keeps 2x4 and 4x2). NVIDIA's DLSS guide says nothing on shading rates.
+- **Thin leaves.** Plants whose shaders discard (burnt foliage, impostors, the far sward) are 1x1. Grass blades and
+  leaves without a discard take the tile's rate: their outline stays per pixel, but a coarse centre can lie outside the
+  blade, where its colour is extrapolated. Only tiles under the threshold are affected. Lavapipe has no coarse rates, so
+  a 4090 still pair decides this one.
+- **How much there is to win.** The estimator and the pessimistic simulation on two 4090 stills (1920x1080 to
+  2560x1440), 2x2 at most:
+
+| still | t | fragments left | worst 256 px tile (simulated) |
+|---|---|---|---|
+| valley, usual view | 0.025 | 92% | 49 dB |
+| | 0.04 | 76% | 42 dB |
+| | 0.06 | 53% | 38 dB (blocks visible at 100%) |
+| meadow, storm | 0.025 | 44% | 48 dB |
+| | 0.04 | 41% | 41 dB (leaves against the sky; real coverage stays per pixel) |
+
+  Bare rock is detail nearly everywhere, so a valley has little to give at an invisible setting; the dark meadow and
+  its sky have much, though its colour pass is not its large cost. The default moved from 0.04 to 0.025, the first value
+  above 45 dB in both.
 
 ## Gate (no visual loss)
 
@@ -188,6 +229,9 @@ What Mobile does differently from Forward+:
 - **1x1 always**: Forward+'s rule (alpha clip, discard, DEPTH writers, screen readers), MultiMesh records fading by their
   own distance, and the tonemap subpass, which shares the colour pass's framebuffer and so its rate image: tonemapping
   one pixel in four would lose the edges that coarse shading keeps.
+- **The camera cut-out** (24 Dec). Mobile compiled its discard into every draw, so the ground, rocks and trees that carry
+  it stayed at 1x1, and a tiler tested their depth late. It now tests each draw's reach as Forward+ does
+  (`CameraCutoutReach`, shared) and drops the discard where the cut can't open. Several views keep it.
 - **Dynamic resolution** no longer holds at the full size for a rate image: it covers the part drawn.
 
 Pixels shaded on Mobile stills (1600x900, docs/bench/mobile_parity, 8x8 tiles, still camera), by the estimator alone: what is
@@ -251,6 +295,7 @@ Checked where else coarse shading could cut cost:
 - https://advances.realtimerendering.com/s2026/ (Olejnik, Variable Rate Ray Tracing in COD MW4)
 - https://developer.microsoft.com/games/articles/2026/04/variable-rate-compute-shaders-doom-the-dark-ages/
 - https://www.intel.com/content/www/us/en/developer/articles/technical/velocity-luminance-adaptive-rasterization.html
+- https://www.intel.com/content/www/us/en/developer/articles/technical/xess-velocity-and-luminance-adaptive-rasterization.html
 - https://indxzero.github.io/ue544cvarwiki/articles/r.vrs.contrastadaptiveshading.edgethreshold
 - https://devblogs.microsoft.com/directx/gears-vrs-tier2/
 - https://research.activision.com/publications/2020-09/software-based-variable-rate-shading-in-call-of-duty--modern-war

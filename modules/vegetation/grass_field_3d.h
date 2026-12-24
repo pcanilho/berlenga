@@ -358,8 +358,10 @@ private:
 		MultiMeshInstance3D *mmi = nullptr;
 		uint32_t generation = 0;
 		float built_near = 0.0f; // Holds every blade kept at this distance or farther.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
 	};
 	HashMap<Vector3i, RingTile> ring_tiles;
+	uint64_t tile_stamp = 0; // Counts ring and shell updates.
 	bool blade_shadows_on = true; // rendering/vegetation/grass_cast_shadows as last applied
 	int _blade_shadows(int p_level) const; // A GeometryInstance3D::ShadowCastingSetting
 	void _follow_blade_shadows();
@@ -442,7 +444,9 @@ private:
 	// the shader reads it as lodge_map (r, g: direction * 0.5 + 0.5, b: amount).
 	static constexpr int LODGE_N = 96;
 	static constexpr float LODGE_CELL = 4.0f;
-	static constexpr int LODGE_ROWS_PER_FRAME = 8;
+	static constexpr int LODGE_ROWS_PER_FRAME = 8; // at most (weather run fast)
+	// Weather seconds a sweep of the grid takes: a stand goes down over 90 s, so a step moves it a fiftieth of its way.
+	static constexpr double LODGE_SWEEP_S = 2.0;
 	bool lodging = true;
 	bool fairy_rings = true; // Meadow fairy rings (fairy_rings.h) in the blades; crops never.
 	bool deer_beds = true; // Deer beds (deer_beds.h) in the blades; crops never.
@@ -479,6 +483,7 @@ private:
 	LocalVector<float> lodge_amt;
 	LocalVector<Vector2> lodge_dir;
 	LocalVector<double> lodge_row_time; // lodge_clock the row was last stepped at.
+	double lodge_rows_due = 0.0;
 	double lodge_clock = 0.0; // Weather seconds since the grid was placed.
 	int lodge_row = 0;
 	int lodge_any = 0; // Cells lodged at the last sweep.
@@ -543,6 +548,8 @@ private:
 		MeshInstance3D *mi = nullptr;
 		uint32_t generation = 0;
 		int cells = 0; // Columns a side.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
+		int columns = 0; // Columns with sward.
 	};
 	HashMap<Vector2i, ShellTile> shell_tiles;
 	Ref<ShaderMaterial> shell_material;
@@ -559,9 +566,11 @@ private:
 	Ref<ShaderMaterial> ray_shell_material;
 	int ray_shell_triangles = 0;
 	struct RayShellArea {
-		MeshInstance3D *shell = nullptr; // A child of targets[0].
+		MeshInstance3D *shell = nullptr; // A child of one of targets; null while no sward stands there.
+		GrassField3D *builder = nullptr; // Whose map and rules it is built with; null once that field has left the tree.
 		LocalVector<MultiMeshInstance3D *> targets; // The layers' tiles linked to it.
-		int tris = 0;
+		int tris = 0; // Counted in the builder's ray_shell_triangles.
+		bool stale = false; // The sward under it changed (_ray_shells_changed()).
 		Transform3D world; // The building field's, whose space its vertices are in.
 	};
 	static HashMap<Vector2i, RayShellArea> ray_shell_areas;
@@ -578,6 +587,9 @@ private:
 	void _attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3D *p_map);
 	void _attach_ring_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map);
 	void _detach_ray_shell(MultiMeshInstance3D *p_mmi);
+	void _show_ray_shell(RayShellArea &r_area, const Ref<ArrayMesh> &p_mesh);
+	void _ray_shells_changed(const Rect2 &p_area);
+	void _update_stale_ray_shells(TerrainDataMap3D *p_map);
 	void _count_ray_shell_free(MultiMeshInstance3D *p_mmi);
 	void _free_shell_tile(ShellTile &p_tile);
 	void _free_shell();

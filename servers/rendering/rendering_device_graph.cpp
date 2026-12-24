@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/os/os.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
@@ -92,6 +93,45 @@ String RenderingDeviceGraph::_usage_to_string(ResourceUsage p_usage) {
 		default:
 			ERR_FAIL_V_MSG("Invalid", vformat("Invalid resource usage %d.", p_usage));
 	}
+}
+
+bool RenderingDeviceGraph::join_buffer_usages(ResourceUsage p_held, ResourceUsage p_usage, ResourceUsage &r_usage, BitField<RDD::BarrierAccessBits> &r_second_access) {
+	r_usage = p_held;
+	if (p_held == p_usage) {
+		return false;
+	}
+	// The write stays the tracked usage: what comes after the list has to wait for it.
+	const bool take_new = _is_write_usage(p_usage) && !_is_write_usage(p_held);
+	if (take_new) {
+		r_usage = p_usage;
+	}
+	r_second_access = r_second_access | _usage_to_access_bits(take_new ? p_held : p_usage);
+	return take_new;
+}
+
+void RenderingDeviceGraph::_add_list_second_usage(InstructionList &r_list, ResourceTracker *p_tracker, ResourceUsage &r_list_usage, ResourceUsage p_usage) {
+	if (p_tracker->buffer_driver_id.id == 0) {
+		// A texture has one layout during a list.
+#ifdef DEV_ENABLED
+		ERR_FAIL_MSG(vformat("A texture can't have more than one type of usage in the same list. Its usage is %s and the requested usage is %s.", _usage_to_string(r_list_usage), _usage_to_string(p_usage)));
+#else
+		return;
+#endif
+	}
+	if (join_buffer_usages(r_list_usage, p_usage, r_list_usage, r_list.second_access)) {
+		const int64_t index = r_list.command_trackers.find(p_tracker);
+		ERR_FAIL_COND(index < 0);
+		r_list.command_tracker_usages[index] = p_usage;
+	}
+}
+
+void RenderingDeviceGraph::_add_list_second_access(const InstructionList &p_list, RecordedCommand *r_command) {
+	if (p_list.second_access.is_empty()) {
+		return;
+	}
+	// The write may lie behind a barrier that made it visible to the tracked usage only, so it is named again.
+	r_command->memory_barrier.src_access = r_command->memory_barrier.src_access | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
+	r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | p_list.second_access;
 }
 
 bool RenderingDeviceGraph::_is_write_usage(ResourceUsage p_usage) {
@@ -552,14 +592,18 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 				resource_tracker->texture_slice_command_index = p_command_index;
 			}
 
-			if (resource_tracker->parent->usage == RESOURCE_USAGE_NONE) {
+			// A texture cleared or copied to whole, then used by slices alone, must not keep its copy layout: every slice would
+			// return to it, and wait on that copy, in every frame.
+			const bool parent_only_copied_to = resource_tracker->parent->usage == RESOURCE_USAGE_COPY_TO && new_resource_usage != RESOURCE_USAGE_COPY_TO && resource_tracker->parent->dirty_shared_list == nullptr;
+			if (resource_tracker->parent->usage == RESOURCE_USAGE_NONE || parent_only_copied_to) {
 				if (resource_tracker->parent->texture_driver_id.id != 0) {
 					// If the resource is a texture, we transition it entirely to the layout determined by the first slice that uses it.
-					_add_texture_barrier_to_command(resource_tracker->parent->texture_driver_id, RDD::BarrierAccessBits(0), new_usage_access, RDG::RESOURCE_USAGE_NONE, new_resource_usage, resource_tracker->parent->texture_subresources, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
+					_add_texture_barrier_to_command(resource_tracker->parent->texture_driver_id, resource_tracker->parent->usage_access, new_usage_access, resource_tracker->parent->usage, new_resource_usage, resource_tracker->parent->texture_subresources, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
 				}
 
 				// If the parent hasn't been used yet, we assign the usage of the slice to the entire resource.
 				resource_tracker->parent->usage = new_resource_usage;
+				resource_tracker->parent->usage_access.clear(); // The copy was waited for above.
 
 				// Also assign the usage to the slice and consider it a write operation. Consider the parent's current usage access as its own.
 				resource_tracker->usage = new_resource_usage;
@@ -2576,6 +2620,16 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	}
 	replay_allows_split = true;
 
+	for (uint32_t g = 0; any_group && g < ASYNC_GROUP_MAX; g++) {
+		if (group_used[g]) {
+			const uint32_t first = fork_index[g] < level_count ? r_level_starts[fork_index[g]] : r_sorted_commands.size();
+			const uint32_t last = join_index[g] < level_count ? r_level_starts[join_index[g]] : r_sorted_commands.size();
+			perf_feature_add(PERF_ASYNC_GROUPS, 1);
+			perf_feature_add(PERF_ASYNC_BESIDE, last > first ? last - first : 0);
+			perf_feature_add(PERF_ASYNC_EARLY, (early_mask >> g) & 1u);
+		}
+	}
+
 	if (stats_logging) {
 		stats_planned_frames++;
 		stats_segments += segment_count;
@@ -3506,12 +3560,9 @@ void RenderingDeviceGraph::add_raytracing_list_usage(ResourceTracker *p_tracker,
 		raytracing_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->raytracing_list_index = raytracing_instruction_list.index;
 		p_tracker->raytracing_list_usage = p_usage;
+	} else if (p_tracker->raytracing_list_usage != p_usage) {
+		_add_list_second_usage(raytracing_instruction_list, p_tracker, p_tracker->raytracing_list_usage, p_usage);
 	}
-#ifdef DEV_ENABLED
-	else if (p_tracker->raytracing_list_usage != p_usage) {
-		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same raytracing list. Raytracing list usage is %d and the requested usage is %d.", p_tracker->raytracing_list_usage, p_usage));
-	}
-#endif
 }
 
 void RenderingDeviceGraph::add_raytracing_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
@@ -3531,6 +3582,7 @@ void RenderingDeviceGraph::add_raytracing_list_end() {
 	command->self_stages = raytracing_instruction_list.stages;
 	command->instruction_data_size = instruction_data_size;
 	memcpy(command->instruction_data(), raytracing_instruction_list.data.ptr(), instruction_data_size);
+	_add_list_second_access(raytracing_instruction_list, command);
 	_add_command_to_graph(raytracing_instruction_list.command_trackers.ptr(), raytracing_instruction_list.command_tracker_usages.ptr(), raytracing_instruction_list.command_trackers.size(), command_index, command);
 }
 
@@ -3623,12 +3675,9 @@ void RenderingDeviceGraph::add_compute_list_usage(ResourceTracker *p_tracker, Re
 		compute_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->compute_list_index = compute_instruction_list.index;
 		p_tracker->compute_list_usage = p_usage;
+	} else if (p_tracker->compute_list_usage != p_usage) {
+		_add_list_second_usage(compute_instruction_list, p_tracker, p_tracker->compute_list_usage, p_usage);
 	}
-#ifdef DEV_ENABLED
-	else if (p_tracker->compute_list_usage != p_usage) {
-		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same compute list. Compute list usage is %s and the requested usage is %s.", _usage_to_string(p_tracker->compute_list_usage), _usage_to_string(p_usage)));
-	}
-#endif
 }
 
 void RenderingDeviceGraph::add_compute_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
@@ -3744,6 +3793,7 @@ void RenderingDeviceGraph::add_compute_list_end() {
 	command->self_stages = compute_instruction_list.stages;
 	command->instruction_data_size = instruction_data_size;
 	memcpy(command->instruction_data(), compute_instruction_list.data.ptr(), instruction_data_size);
+	_add_list_second_access(compute_instruction_list, command);
 	_add_command_to_graph(compute_instruction_list.command_trackers.ptr(), compute_instruction_list.command_tracker_usages.ptr(), compute_instruction_list.command_trackers.size(), command_index, command);
 	if (shader_label) {
 		end_label();
@@ -3969,12 +4019,9 @@ void RenderingDeviceGraph::add_draw_list_usage(ResourceTracker *p_tracker, Resou
 		draw_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->draw_list_index = draw_instruction_list.index;
 		p_tracker->draw_list_usage = p_usage;
+	} else if (p_tracker->draw_list_usage != p_usage) {
+		_add_list_second_usage(draw_instruction_list, p_tracker, p_tracker->draw_list_usage, p_usage);
 	}
-#ifdef DEV_ENABLED
-	else if (p_tracker->draw_list_usage != p_usage) {
-		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same draw list. Draw list usage is %s and the requested usage is %s.", _usage_to_string(p_tracker->draw_list_usage), _usage_to_string(p_usage)));
-	}
-#endif
 }
 
 void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
@@ -4050,6 +4097,7 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	}
 
 	memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
+	_add_list_second_access(draw_instruction_list, command);
 	_add_command_to_graph(draw_instruction_list.command_trackers.ptr(), draw_instruction_list.command_tracker_usages.ptr(), draw_instruction_list.command_trackers.size(), command_index, command);
 }
 

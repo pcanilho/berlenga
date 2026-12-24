@@ -1,7 +1,8 @@
 # Berlenga. Mozilla Public License 2.0 (see COPYRIGHT.txt).
 # Adaptive variable rate shading (docs/ideas/adaptive-vrs.md, "Phones"): what each pixel was really shaded at, and what
 # it does to the picture. A smooth wall, a floor of fine and coarse detail, a clear sky, and one surface of each kind that must stay at 1x1:
-# alpha scissor, discard, a DEPTH writer and a screen reader (the last with the pass split it brings).
+# alpha scissor, discard, a DEPTH writer and a screen reader (the last with the pass split it brings). The boxes and balls
+# carry the camera cut-out's discard as the ground does: coarse where the cut can't reach, 1x1 on the quad it can.
 #
 # Each shot runs the camera (still, turning, or moving) for some frames and saves the frame drawn with adaptive rates.
 # Then one more frame has every material write the size of its fragments, from the derivatives of FRAGCOORD, in place of
@@ -12,13 +13,23 @@
 # "PHONE_SCENE mobile_vrs PASS", FAIL (a full-rate surface shaded coarsely, or none coarse where --expect-coarse) or
 # UNSUPPORTED (no coarse pixel at all).
 # Arguments (after --):
-#   --shots=a,b,...    still,turn,move,msaa,ssao,glow,glass,part (default all; part wants BERLENGA_DYNRES_FORCE=S)
+#   --shots=a,b,...    still,turn,move,msaa,ssao,glow,glass,part,part_smaa,part_dof (default all; part* want BERLENGA_DYNRES_FORCE=S)
 #   --frames=N         frames per shot before its still (default 12)
-#   --expect-coarse    fail when nothing was shaded coarsely
+#   --expect-coarse    fail when nothing was shaded coarsely, or no cut-out surface the cut can't reach
 #   --out=PREFIX       PREFIX_<shot>.png and PREFIX_<shot>_rates.png (default user://mobile_vrs)
 # The full-rate picture to compare with: the same launch with rendering/vrs/adaptive_sensitivity = 0 (override.cfg).
 extends Node3D
 
+# The ground's own form of the cut-out (TerrainMaterial3D): two discards, neither of which a colour pass out of reach runs.
+const CUT_UNIFORMS := "global uniform vec4 camera_cutout;\nbool camera_cutout_discard(vec3 p) {\n	return CAMERA_CUTOUT_REACH && distance(p, camera_cutout.xyz) < 0.01;\n}\n"
+const CUT := """
+	if (!IN_SHADOW_PASS && !IN_BAKE_PASS && camera_cutout.w > 0.0 && camera_cutout_discard((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz)) {
+		discard;
+	}
+	if (IN_BAKE_PASS && UV.x > 0.5) {
+		discard;
+	}
+"""
 const RATE := "\nglobal uniform bool vrs_probe;\nvec3 rate(vec2 fc) { return vec3(abs(dFdx(fc.x)), abs(dFdy(fc.y)), 0.0) * 0.2; }\n"
 
 var _args := {}
@@ -28,17 +39,19 @@ var _frame := 0
 var _cam: Camera3D
 var _env: Environment
 var _glass: MeshInstance3D
+var _dof: CameraAttributesPractical
 var _probing := false
 var _failed: PackedStringArray
 var _coarse := false
+var _cut_coarse := false
 
 func _arg(p_name: String, p_fallback: String) -> String:
 	return _args.get(p_name, p_fallback)
 
-# A lit surface; p_body sets ALBEDO, p_keep marks (blue) a surface that has to stay at 1x1.
-func _material(p_body: String, p_keep := false, p_modes := "", p_uniforms := "") -> ShaderMaterial:
+# A lit surface; p_body sets ALBEDO, p_keep marks (blue) a surface that has to stay at 1x1, p_cut (half blue) one with the cut-out.
+func _material(p_body: String, p_keep := false, p_modes := "", p_uniforms := "", p_cut := false) -> ShaderMaterial:
 	var shader := Shader.new()
-	shader.code = "shader_type spatial;\n" + ("render_mode %s;\n" % p_modes if p_modes else "") + RATE + p_uniforms + """
+	shader.code = "shader_type spatial;\n" + ("render_mode %s;\n" % p_modes if p_modes else "") + RATE + p_uniforms + (CUT_UNIFORMS if p_cut else "") + """
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float noise(vec2 p) {
 	vec2 i = floor(p);
@@ -46,6 +59,7 @@ float noise(vec2 p) {
 	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0)), f.x), f.y);
 }
 void fragment() {
+""" + (CUT if p_cut else "") + """
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.0;
 """ + p_body + """
@@ -54,7 +68,7 @@ void fragment() {
 		EMISSION = rate(FRAGCOORD.xy) + vec3(0.0, 0.0, %s);
 	}
 }
-""" % ("0.8" if p_keep else "0.0")
+""" % ("0.8" if p_keep else ("0.4" if p_cut else "0.0"))
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	return material
@@ -71,7 +85,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
-	_shots = _arg("shots", "still,turn,move,msaa,ssao,glow,glass,part").split(",", false)
+	_shots = _arg("shots", "still,turn,move,msaa,ssao,glow,glass,part,part_smaa,part_dof").split(",", false)
 	RenderingServer.global_shader_parameter_add("vrs_probe", RenderingServer.GLOBAL_VAR_TYPE_BOOL, false)
 
 	_cam = Camera3D.new()
@@ -99,6 +113,10 @@ func _ready() -> void:
 
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(40, 40)
+	_dof = CameraAttributesPractical.new()
+	_dof.dof_blur_far_enabled = true
+	_dof.dof_blur_far_distance = 6.0
+	_dof.dof_blur_far_transition = 2.0
 	_add(floor_mesh, Vector3.ZERO, _material("""
 	vec3 at = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float fine = noise(at.xz * 60.0) * 0.5 + noise(at.xz * 23.0) * 0.5;
@@ -111,7 +129,7 @@ func _ready() -> void:
 	ALBEDO = vec3(0.75, 0.7, 0.62) * (0.97 + 0.06 * noise(UV * 24.0));"""))
 	for i in 4:
 		_add(SphereMesh.new() if i % 2 else BoxMesh.new(), Vector3(-3.6 + 1.3 * i, 0.5, -1.8 - 0.4 * (i % 3)), _material("""
-	ALBEDO = vec3(%f, 0.4, %f);""" % [0.2 + 0.2 * i, 0.7 - 0.15 * i]))
+	ALBEDO = vec3(%f, 0.4, %f);""" % [0.2 + 0.2 * i, 0.7 - 0.15 * i], false, "", "", true))
 
 	var quad := QuadMesh.new()
 	quad.size = Vector2(1.3, 1.6)
@@ -119,6 +137,9 @@ func _ready() -> void:
 	_add(quad, Vector3(1.6, 0.8, -1.6), _material(leaves + "	ALPHA = hole;\n	ALPHA_SCISSOR_THRESHOLD = 0.45;", true, "cull_disabled"))
 	_add(quad, Vector3(3.1, 0.8, -1.6), _material(leaves + "	if (hole < 0.45) {\n		discard;\n	}", true, "cull_disabled"))
 	_add(quad, Vector3(4.6, 0.8, -1.9), _material("\n	ALBEDO = vec3(0.5, 0.3, 0.3);\n	DEPTH = FRAGCOORD.z;", true))
+	# In the cut's reach, which lies between the camera and a point behind it.
+	RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(-6.5, 0.45, -2.5, 0.8))
+	_add(quad, Vector3(-4.2, 0.8, -0.6), _material("\n	ALBEDO = vec3(0.4, 0.45, 0.5);", true, "", "", true))
 	_glass = _add(quad, Vector3(0.3, 0.9, -0.6), _material("""
 	vec2 bend = vec2(noise(UV * 9.0), noise(UV * 9.0 + 5.0)) * 0.03;
 	ALBEDO = vec3(0.0);
@@ -132,8 +153,8 @@ func _next_shot() -> void:
 	_frame = 0
 	if _shot >= _shots.size():
 		var verdict := "PASS"
-		if not _failed.is_empty() or (_args.has("expect-coarse") and not _coarse):
-			verdict = "FAIL " + (", ".join(_failed) if not _failed.is_empty() else "nothing was shaded coarsely")
+		if not _failed.is_empty() or (_args.has("expect-coarse") and not (_coarse and _cut_coarse)):
+			verdict = "FAIL " + (", ".join(_failed) if not _failed.is_empty() else ("no surface with the cut-out was shaded coarsely" if _coarse else "nothing was shaded coarsely"))
 		elif not _coarse:
 			verdict = "UNSUPPORTED every pixel was shaded at full rate"
 		print("PHONE_SCENE mobile_vrs " + verdict)
@@ -144,8 +165,11 @@ func _next_shot() -> void:
 	_env.glow_enabled = s == "glow"
 	_env.ssao_enabled = s == "ssao"
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s == "msaa" else Viewport.MSAA_DISABLED
-	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR if s == "part" else Viewport.SCALING_3D_MODE_BILINEAR
-	ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", s == "part")
+	# The setting first: the upscaler stays on at scale 1 only when dynamic resolution was on as the buffers were made.
+	ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", s.begins_with("part"))
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR if s.begins_with("part") else Viewport.SCALING_3D_MODE_BILINEAR
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if s == "part_smaa" else Viewport.SCREEN_SPACE_AA_DISABLED
+	_cam.attributes = _dof if s == "part_dof" else null
 
 func _place_camera(p_shot: String, p_frame: int) -> void:
 	var at := Vector3(0.4, 1.5, 3.2)
@@ -194,6 +218,8 @@ func _judge(p_shot: String, p_rates: Image) -> void:
 		fragments += 1.0 / (w * h)
 		var key := "%dx%d" % [w, h]
 		count[key] = count.get(key, 0) + 1
+		if c.b > 0.3 and c.b < 0.5 and w * h > 1:
+			_cut_coarse = true
 		if c.b > 0.6:
 			kept += 1
 			kept_coarse += 1 if w * h > 1 else 0

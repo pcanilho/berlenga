@@ -14,6 +14,9 @@ layout(push_constant, std430) uniform Params {
 	vec2 pad;
 	float luminance_multiplier;
 	float brightness_multiplier;
+	float res_luminance_multiplier;
+	bool float_color_dither;
+	vec2 pad2;
 }
 params;
 
@@ -52,10 +55,14 @@ layout(push_constant, std430) uniform Params {
 	vec2 border_size;
 	float luminance_multiplier;
 	float brightness_multiplier;
+	float res_luminance_multiplier;
+	bool float_color_dither;
+	vec2 pad2;
 }
 params;
 
 #include "../samplers_inc.glsl"
+#include "../float_color_dither_inc.glsl"
 
 layout(set = 0, binding = 0) uniform texture2DArray volumetric_fog_noise;
 
@@ -97,6 +104,10 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 
 	vec4 far_panorama_origin; // where the far panorama was drawn from; w 1 if there is one
 	vec4 far_panorama_band; // its lowest and highest elevation (radians), height and width (texels)
+
+	vec2 hidden_mask_scale; // the screen's size over the hidden mask's block
+	uint reprojection_block_height;
+	float pad_hidden_mask;
 }
 sky_scene_data;
 
@@ -135,6 +146,10 @@ layout(set = 2, binding = 2) uniform texture2D quarter_res;
 // AT_PANORAMA_PASS round the horizon, premultiplied colour and transmittance, and the distance (REPROJECTION_DEPTH).
 layout(set = 2, binding = 3) uniform texture2D far_panorama_color;
 layout(set = 2, binding = 4) uniform texture2D far_panorama_depth;
+
+// The blocks of last frame's screen with no sky near them (sky_hidden_mask.glsl), for the reprojected half resolution
+// pass; black in the others.
+layout(set = 2, binding = 5) uniform texture2D hidden_mask;
 
 layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 
@@ -339,6 +354,10 @@ void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_nor
 #ifdef USE_DEBANDING
 	frag_color.rgb += interleaved_gradient_noise(gl_FragCoord.xy) * params.luminance_multiplier;
 #endif
+
+	if (params.float_color_dither) {
+		frag_color.rgb = float_color_dither(frag_color.rgb, float_color_dither_noise(gl_FragCoord.xy));
+	}
 }
 
 void main() {
@@ -386,6 +405,36 @@ void main() {
 		}
 	}
 #endif
+#if defined(USE_HALF_RES_PASS) || defined(USE_QUARTER_RES_PASS)
+	// rendering/environment/sky/skip_hidden: where last frame's opaque surfaces hid the sky, with none of it near, and
+	// the history there has had all its samples, it is kept (cleared here as above). After 256 frames all of
+	// it is drawn for 64 (sky.cpp), so the history is never missing where something moves aside, only older, and then bounded
+	// by the first samples drawn there. The quarter resolution pass leaves out the same, but is drawn whole more often. Whole 2 x 2 quads, so what is drawn has its derivatives.
+#ifdef USE_QUARTER_RES_PASS
+	const uint skip_hidden = 128u;
+#else
+	const uint skip_hidden = 64u;
+#endif
+	if ((sky_scene_data.reproject_tile & skip_hidden) != 0u) {
+		vec2 to_ndc = fwidth(uv_interp);
+		vec2 center = uv_interp + (vec2((ivec2(gl_FragCoord.xy) >> 1) * 2 + 1) - gl_FragCoord.xy) * to_ndc;
+		vec3 qv = vec3((center.x + params.projection.x) / params.projection.y, (center.y + params.projection.z) / params.projection.w, -1.0);
+		vec3 pv = mat3(sky_scene_data.reproject_to_prev[0].xyz, sky_scene_data.reproject_to_prev[1].xyz, sky_scene_data.reproject_to_prev[2].xyz) * qv;
+		if (pv.z < -1e-5) {
+			vec4 pp = sky_scene_data.reproject_prev_projection;
+			vec2 prev_ndc = vec2(pv.x / -pv.z * pp.y - pp.x, pv.y / -pv.z * pp.w - pp.z);
+			// Clear of the edge by two of the mask's blocks: the resolve must have seen all four pixels.
+			if (all(lessThanEqual(abs(prev_ndc), 1.0 - 4.0 / sky_scene_data.hidden_mask_scale))) {
+				ivec2 last = textureSize(sampler2D(hidden_mask, SAMPLER_NEAREST_CLAMP), 0) - 1;
+				ivec2 block = clamp(ivec2((prev_ndc * 0.5 + 0.5) * sky_scene_data.hidden_mask_scale), ivec2(0), last);
+				vec2 mask = texelFetch(sampler2D(hidden_mask, SAMPLER_NEAREST_CLAMP), block, 0).rg;
+				if (mask.r == 0.0 && mask.g * 255.0 > 192.5) {
+					discard;
+				}
+			}
+		}
+	}
+#endif
 #endif
 	cube_normal = mat3(params.orientation) * cube_normal;
 	cube_normal = normalize(cube_normal);
@@ -409,27 +458,27 @@ void main() {
 #ifdef USE_CUBEMAP_PASS
 
 #ifdef USES_HALF_RES_COLOR
-	half_res_color = texture(sampler2D(half_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size)) / params.luminance_multiplier;
+	half_res_color = texture(sampler2D(half_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size));
 #endif
 #ifdef USES_QUARTER_RES_COLOR
-	quarter_res_color = texture(sampler2D(quarter_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size)) / params.luminance_multiplier;
+	quarter_res_color = texture(sampler2D(quarter_res, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3_to_oct_with_border(cube_normal, params.border_size));
 #endif
 
 #else
 
 #ifdef USES_HALF_RES_COLOR
 #ifdef USE_MULTIVIEW
-	half_res_color = textureLod(sampler2DArray(half_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0) / params.luminance_multiplier;
+	half_res_color = textureLod(sampler2DArray(half_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0);
 #else
-	half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0) / params.luminance_multiplier;
+	half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0);
 #endif // USE_MULTIVIEW
 #endif // USES_HALF_RES_COLOR
 
 #ifdef USES_QUARTER_RES_COLOR
 #ifdef USE_MULTIVIEW
-	quarter_res_color = textureLod(sampler2DArray(quarter_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0) / params.luminance_multiplier;
+	quarter_res_color = textureLod(sampler2DArray(quarter_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0);
 #else
-	quarter_res_color = textureLod(sampler2D(quarter_res, SAMPLER_LINEAR_CLAMP), uv, 0.0) / params.luminance_multiplier;
+	quarter_res_color = textureLod(sampler2D(quarter_res, SAMPLER_LINEAR_CLAMP), uv, 0.0);
 #endif // USE_MULTIVIEW
 #endif // USES_QUARTER_RES_COLOR
 
@@ -439,8 +488,9 @@ void main() {
 	// luminance multiplier: undo it here, or a sky that adds them up takes the multiplier once per pass. Godot's
 	// camera exposure multiplier is a pre-exposure (it scales lights and the sky before the buffers).
 	float inv_brightness = params.brightness_multiplier > 0.0 ? 1.0 / params.brightness_multiplier : 0.0;
-	half_res_color.rgb *= inv_brightness;
-	quarter_res_color.rgb *= inv_brightness;
+	// Only the color was scaled for its buffer, not the alpha.
+	half_res_color.rgb *= inv_brightness / params.res_luminance_multiplier;
+	quarter_res_color.rgb *= inv_brightness / params.res_luminance_multiplier;
 
 	{
 #CODE : SKY

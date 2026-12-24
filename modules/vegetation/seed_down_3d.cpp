@@ -85,10 +85,10 @@ void SeedDown3D::_refresh_sources(const Vector3 &p_camera) {
 	if (!is_inside_tree()) {
 		return;
 	}
-	const TypedArray<Node> found = get_tree()->get_root()->find_children("*", "VegetationField3D", true, false);
+	const Vector<Node *> found = get_tree()->get_nodes_in_group(SNAME("_vegetation_fields"));
 	const float r2 = range * range;
 	for (int f = 0; f < found.size(); f++) {
-		VegetationField3D *vf = Object::cast_to<VegetationField3D>(found[f].operator Object *());
+		VegetationField3D *vf = Object::cast_to<VegetationField3D>(found[f]);
 		if (!vf || vf->get_biome().is_null()) {
 			continue;
 		}

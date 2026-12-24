@@ -27,9 +27,9 @@ PageFeedbackRD *PageFeedbackRD::singleton = nullptr;
 
 void PageFeedbackRD::_create(int p_index) {
 	RD *rd = RD::get_singleton();
-	buffers[p_index] = rd->storage_buffer_create(CELLS * 8);
+	buffers[p_index] = rd->storage_buffer_create(_get_size());
 	rd->set_resource_name(buffers[p_index], "PageFeedback_" + itos(p_index));
-	rd->buffer_clear(buffers[p_index], 0, CELLS * 8);
+	rd->buffer_clear(buffers[p_index], 0, _get_size());
 }
 
 RID PageFeedbackRD::get_uniform_rid() {
@@ -71,7 +71,7 @@ void PageFeedbackRD::swap() {
 	if (buffers[next].is_null()) {
 		_create(next);
 	} else {
-		rd->buffer_clear(buffers[next], 0, CELLS * 8);
+		rd->buffer_clear(buffers[next], 0, _get_size());
 	}
 	current = next;
 }
@@ -121,6 +121,9 @@ void PageFeedbackRD::begin_scene(uint64_t p_frame) {
 	if (asked == 0 || OS::get_singleton()->get_ticks_msec() - asked > 1000) {
 		return;
 	}
+	if (p_frame % turns != 0) {
+		return; // some draws have not had their turn yet
+	}
 	swapped_frame = p_frame;
 	swap();
 }
@@ -133,7 +136,8 @@ uint64_t PageFeedbackRD::take(uint64_t p_since, LocalVector<uint64_t> &r_keys) {
 	return serial;
 }
 
-PageFeedbackRD::PageFeedbackRD() {
+PageFeedbackRD::PageFeedbackRD(uint32_t p_turns) :
+		turns(p_turns) {
 	singleton = this;
 }
 

@@ -1556,6 +1556,7 @@ void Environment::_bind_methods() {
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_single_site", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_resolve_at_end", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/sky_ray_at_end", true);
+	GLOBAL_DEF("rendering/pathtracing/sky_ray_by_share", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shading_normal_adaptation", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_call_compact", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/inline_shadow_call_batch", PROPERTY_HINT_RANGE, "0,4,1"), 2);

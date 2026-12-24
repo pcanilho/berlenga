@@ -1,9 +1,9 @@
 name: Build the PhysX SDKs
-description: Builds (or restores from cache) the PhysX 5, Blast and Flow SDKs for modules/godot_physx and exports PHYSX_SCONS_ARGS for scons.
+description: Builds (or restores from cache) the PhysX 5, Blast and Flow SDKs for modules/godot_physx and exports PHYSX_SCONS_ARGS (PHYSX_SIMULATOR_SCONS_ARGS for ios-simulator) for scons.
 
 inputs:
   platform:
-    description: "Target platform: host (Windows/Linux, the default), android, ios (arm64) or macos (arm64 + x86_64); the last three are CPU only."
+    description: "Target platform: host (Windows/Linux, the default), android (arm64 + x86_64), ios (arm64 devices), ios-simulator or macos (arm64 + x86_64); all but host are CPU only."
     required: false
     default: host
   flow-generated:
@@ -118,15 +118,19 @@ runs:
           if [ -d "$d/include" ]; then blast="$d"; break; fi
         done
         if [ "${{ inputs.platform }}" != host ]; then
-          # build_physx.py's layout: <platform>-arm64 for phones, macos (both CPUs) for macOS.
-          if [ "${{ inputs.platform }}" = macos ]; then out=macos; preset=macos-godot; else out="${{ inputs.platform }}-arm64"; preset="$out-godot"; fi
+          # build_physx.py's layout: a folder per CPU for android and ios (SCsub finds x86_64's beside arm64's),
+          # one with both CPUs for macos and ios-simulator.
+          preset="${{ inputs.platform }}-godot"
+          case "${{ inputs.platform }}" in android|ios) out="${{ inputs.platform }}-arm64" ;; *) out="${{ inputs.platform }}" ;; esac
           physx="$root/physx/install/$preset/PhysX"
           blast="$root/blast/_build/$out/release/blast-sdk"
           args="physx_sdk=$physx"
           if [ -d "$blast/include" ]; then args="$args blast_sdk=$blast"; fi
           if [ -f "$root/flow/_build/$out/release/libnvflow_static.a" ]; then args="$args flow_sdk=$root/flow"; fi
           echo "PhysX scons arguments: $args"
-          echo "PHYSX_SCONS_ARGS=$args" >> "$GITHUB_ENV"
+          # The simulator's go beside the device's, for jobs that build both.
+          if [ "${{ inputs.platform }}" = ios-simulator ]; then name=PHYSX_SIMULATOR_SCONS_ARGS; else name=PHYSX_SCONS_ARGS; fi
+          echo "$name=$args" >> "$GITHUB_ENV"
           exit 0
         fi
         args="physx_sdk=$physx flow_sdk=$root/flow"

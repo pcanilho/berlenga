@@ -5,7 +5,7 @@ name: Shading rates (WARP)
 on:
   push:
     branches: ["claude/mobile-adaptive-vrs-*"]
-    paths: [".github/workflows/vrs-warp.yml", "docs/bench/mobile_vrs/**", "tools/vrs_compare.py", "servers/**", "drivers/d3d12/**"]
+    paths: [".github/workflows/vrs-warp.yml", "docs/bench/mobile_vrs/**", "docs/bench/phone_ground/**", "tools/vrs_compare.py", "servers/**", "drivers/d3d12/**"]
   workflow_dispatch:
 
 permissions:
@@ -105,6 +105,17 @@ jobs:
             BERLENGA_DYNRES_FORCE=0.75 draw ${method}_off $method 0 part
             python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } part || status=1
           done
+          # The virtual textured ground, which asks for its pages from the coarse fragments too.
+          ground=docs/bench/phone_ground
+          "$godot" --headless --path $ground --import > out/import_ground.log 2>&1 || true
+          for sensitivity in 0.04 0; do
+            name=$([ $sensitivity = 0 ] && echo ground_off || echo ground_on)
+            printf '[rendering]\n\nvrs/mode=3\nvrs/adaptive_sensitivity=%s\n' "$sensitivity" > $ground/override.cfg
+            BERLENGA_VRS_STATS=1 timeout 1500 "$godot" --verbose --path $ground --rendering-driver d3d12 --rendering-method mobile --audio-driver Dummy --resolution 960x540 --fixed-fps 30 \
+              -- --out="$(cygpath -m "$PWD")/out/$name" > "out/$name.log" 2>&1 || status=1
+            grep -E "PHONE_|VRS|SCRIPT ERROR|SHADER ERROR" "out/$name.log" | tail -30 || true
+          done
+          python tools/vrs_compare.py out/ground_on out/ground_off pages blend moved || status=1
           exit $status
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

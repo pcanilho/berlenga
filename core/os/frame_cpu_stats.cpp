@@ -39,6 +39,8 @@ struct OwnerCost {
 };
 Mutex owner_mutex;
 HashMap<ObjectID, OwnerCost> owner_costs;
+HashMap<ObjectID, OwnerCost> node_process_costs; // Nodes' process steps.
+HashMap<ObjectID, OwnerCost> node_physics_costs; // Nodes' physics steps.
 HashMap<String, OwnerCost> shader_costs; // Material updates by shader.
 HashMap<String, OwnerCost> param_costs; // material_set_param calls by parameter ("=" marks an unchanged value).
 
@@ -85,9 +87,11 @@ const char *part_names[FrameCpuStats::PART_MAX] = {
 	"end_frame_wait",
 	"notifiers",
 	"post_steps",
+	"queued_calls",
 	"indexers",
 	"scene_render",
 	"dirty_instances",
+	"pairing",
 	"globals",
 	"materials",
 	"multimeshes",
@@ -96,10 +100,16 @@ const char *part_names[FrameCpuStats::PART_MAX] = {
 	"parts_refresh",
 	"particle_colliders",
 	"canvas",
+	"list",
+	"sort",
+	"instances",
+	"sets",
+	"record",
 };
 
 const char *count_names[FrameCpuStats::COUNT_MAX] = {
 	"instances",
+	"pair_changes",
 	"aabb",
 	"dependencies",
 	"set_transform",
@@ -114,7 +124,27 @@ const char *count_names[FrameCpuStats::COUNT_MAX] = {
 	"multimesh_aabb",
 	"multimesh_aabb_instances",
 	"skeletons",
+	"passes",
+	"elements",
+	"draws",
 };
+// The dearest nodes of a map, named, with the sum of all of them in front; clears the map. Main thread only.
+String take_top_nodes(HashMap<ObjectID, OwnerCost> &r_map, double p_frames) {
+	HashMap<String, OwnerCost> named;
+	OwnerCost all;
+	{
+		MutexLock lock(owner_mutex);
+		for (const KeyValue<ObjectID, OwnerCost> &E : r_map) {
+			all.usec += E.value.usec;
+			all.count += E.value.count;
+			OwnerCost &c = named[FrameCpuStats::owner_name ? FrameCpuStats::owner_name(E.key) : itos(uint64_t(E.key))];
+			c.usec += E.value.usec; // Freed nodes share a name.
+			c.count += E.value.count;
+		}
+		r_map.clear();
+	}
+	return vformat(" all %.1f/%.3fms", double(all.count) / p_frames, double(all.usec) / p_frames / 1000.0) + take_top(named, p_frames, 24);
+}
 } // namespace
 
 void FrameCpuStats::init_from_environment() {
@@ -136,6 +166,11 @@ void FrameCpuStats::add(Part p_part, uint64_t p_usec) {
 	parts[p_part].frame_usec.fetch_add(p_usec, std::memory_order_relaxed);
 }
 
+void FrameCpuStats::queue_run(uint64_t p_usec) {
+	const uint64_t draw = draw_usec.exchange(0, std::memory_order_relaxed);
+	add(RENDER_QUEUE, p_usec > draw ? p_usec - draw : 0);
+}
+
 void FrameCpuStats::count(Count p_count, uint64_t p_n) {
 	if (!enabled()) {
 		return;
@@ -149,6 +184,13 @@ void FrameCpuStats::dirty_instance(int p_base_type, uint64_t p_usec, ObjectID p_
 	type_count[t].fetch_add(1, std::memory_order_relaxed);
 	MutexLock lock(owner_mutex);
 	OwnerCost &c = owner_costs[p_owner];
+	c.usec += p_usec;
+	c.count++;
+}
+
+void FrameCpuStats::node_step(ObjectID p_node, bool p_physics, uint64_t p_usec) {
+	MutexLock lock(owner_mutex);
+	OwnerCost &c = (p_physics ? node_physics_costs : node_process_costs)[p_node];
 	c.usec += p_usec;
 	c.count++;
 }
@@ -182,7 +224,8 @@ void FrameCpuStats::pass(const String &p_name) {
 		c.usec += now - pass_begin;
 		c.count++;
 	}
-	pass_name = p_name;
+	// A closing mark ("< X") times what runs after X, up to the next mark: commands and passes without a name of their own.
+	pass_name = p_name.begins_with("< ") ? "(after " + p_name.substr(2) + ")" : p_name;
 	pass_begin = now;
 }
 
@@ -213,10 +256,15 @@ void FrameCpuStats::end_frame() {
 	};
 	print_line(vformat("FRAME_CPU frames=%d (mean/max ms per frame)%s", frames, part_text(MAIN_PHYSICS, DRAW_BEGIN_FRAME) + part_text(DRAW_BEGIN_FRAME, SETUP_INDEXERS)));
 	String counts;
-	for (int i = 0; i < COUNT_MAX; i++) {
+	for (int i = 0; i < SHADOW_PASSES; i++) {
 		counts += vformat(" %s=%.1f", count_names[i], double(count_sums[i]) / n);
 	}
-	print_line(vformat("FRAME_CPU_SETUP frames=%d%s | per frame:%s", frames, part_text(SETUP_INDEXERS, PART_MAX), counts));
+	print_line(vformat("FRAME_CPU_SETUP frames=%d%s | per frame:%s", frames, part_text(SETUP_INDEXERS, SHADOW_LIST), counts));
+	String shadow_counts;
+	for (int i = SHADOW_PASSES; i < COUNT_MAX; i++) {
+		shadow_counts += vformat(" %s=%.1f", count_names[i], double(count_sums[i]) / n);
+	}
+	print_line(vformat("FRAME_CPU_SHADOWS frames=%d%s | per frame:%s", frames, part_text(SHADOW_LIST, PART_MAX), shadow_counts));
 
 	// Dirty instance cost by base type and by owner (the node that made the instance dirty most).
 	String types;
@@ -251,6 +299,10 @@ void FrameCpuStats::end_frame() {
 		const String name = top[i].id.is_null() ? String("<no node>") : (owner_name ? owner_name(top[i].id) : itos(uint64_t(top[i].id)));
 		owners += vformat(" [%s %.1f/%.3fms]", name, double(top[i].cost.count) / n, double(top[i].cost.usec) / n / 1000.0);
 	}
+	const String nodes_process = take_top_nodes(node_process_costs, n);
+	const String nodes_physics = take_top_nodes(node_physics_costs, n);
+	print_line(vformat("FRAME_CPU_NODES frames=%d (steps/ms per frame) process:%s | physics:%s", frames, nodes_process, nodes_physics));
+
 	print_line(vformat("FRAME_CPU_DIRTY frames=%d by type (count/ms per frame):%s | by owner:%s", frames, types, owners));
 
 	String shaders;

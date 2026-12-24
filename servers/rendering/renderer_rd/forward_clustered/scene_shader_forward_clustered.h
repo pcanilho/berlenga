@@ -31,8 +31,8 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
+#include "servers/rendering/renderer_rd/instance_state_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_state.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_billboard.h"
@@ -186,6 +186,9 @@ public:
 				uint32_t shadow_views : 1; // A light's cascades in one pass (ShadowViews; docs/ideas/shadow-caching.md).
 				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
+				uint32_t instance_state_valid : 1; // The MultiMesh's instance state was written this frame: vertex() needs no fallback.
+				uint32_t motion_one_call : 1; // Nothing but time and the camera changed since last frame: PREVIOUS_VERTEX is certain to hold.
+				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
 			};
 		};
 
@@ -261,6 +264,16 @@ public:
 			STENCIL_COMPARE_MAX // Not an actual operator, just the amount of operators.
 		};
 
+		// The colour pass's draws of an instance that shares its pixels between two materials
+		// (RenderingServer.instance_geometry_set_color_material()), told apart by the stencil's highest bit.
+		enum ColorSplit : uint32_t {
+			COLOR_SPLIT_NONE, // the draws of everything else
+			COLOR_SPLIT_PICK, // the pick material, depth only: marks what it does not discard
+			COLOR_SPLIT_PICKED, // the colour material, on the marked pixels
+			COLOR_SPLIT_REST, // the instance's own material, on the others
+		};
+		static constexpr uint32_t COLOR_SPLIT_STENCIL = 0x80;
+
 		struct PipelineKey {
 			RD::VertexFormatID vertex_format_id;
 			RD::FramebufferFormatID framebuffer_format_id;
@@ -272,7 +285,9 @@ public:
 			ShaderSpecialization shader_specialization = {};
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
+			uint32_t color_split = COLOR_SPLIT_NONE;
 			uint32_t mesh_shading = 0; // 1: the variant with task and mesh stages (vertex_format_id INVALID_ID); 2: its page variant.
+			uint32_t own_depth = 0; // An opaque colour pass without a depth prepass before it: tests and writes depth itself.
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -288,12 +303,20 @@ public:
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
 				h = hash_murmur3_one_32(mesh_shading, h);
+				h = hash_murmur3_one_32(own_depth, h);
+				h = hash_murmur3_one_32(color_split, h);
 				return hash_fmix32(h);
 			}
 		};
 
 		void _create_pipeline(PipelineKey p_pipeline_key);
 		PipelineHashMapRD<PipelineKey, ShaderData, void (ShaderData::*)(PipelineKey)> pipeline_hash_map;
+
+		// instance_geometry_set_color_material(): one log line when a shader first draws in place of a surface's own, with how
+		// long that waited for its pipelines. Timings taken before it are of the slower shader.
+		uint64_t color_wait_from = 0;
+		bool color_ready_logged = false;
+		void log_color_ready(bool p_ready, bool p_split);
 
 		RID version;
 
@@ -336,9 +359,14 @@ public:
 		// alpha_scissor_threshold) and anything else only cuts more, so opacity micromaps can be baked from those
 		// uniforms. Opaque micro-triangles are exact only when the camera cut-out is the shader's only discard.
 		bool rt_opacity_albedo = false;
+		// render_mode rt_thin_caster: BACKLIGHT passes only a small part of the light (a grass blade, a leaf), so the path
+		// tracer flags the uncut surface opaque and filters a share of the shadow rays through it.
+		bool rt_thin_caster = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;
+		// Every discard sits in a page bake or the camera cut-out: none runs in a colour pass the cut cannot reach.
+		bool discard_only_bake_or_cutout = false;
 		// The shader has the camera cut-out (BaseMaterial3D camera_cutout, get_camera_cutout_functions_code()).
 		bool has_camera_cutout = false;
 		bool uses_roughness = false;
@@ -372,6 +400,7 @@ public:
 		bool uses_depth_texture = false;
 		bool uses_normal_texture = false;
 		bool uses_time = false;
+		bool uses_previous_vertex = false;
 		bool uses_vertex_time = false;
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
@@ -423,20 +452,8 @@ public:
 		};
 		RTClassification *rt = nullptr;
 
-		// Instance state (docs/ideas/gpu-driven-plants.md): the shader's instance_state(), compiled for the compute pass
-		// that runs it once per MultiMesh record per frame. Not valid when the shader has none.
-		struct InstanceState {
-			bool valid = false;
-			RID version;
-			RID pipeline;
-			RID pipeline_batched; // INSTANCE_STATE_BATCHED: every MultiMesh of the material in one dispatch.
-			uint32_t per = 0; // STATE_n written: vec4s per record
-			bool cull = false; // writes CULL
-			uint32_t ubo_size = 0;
-			Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
-		} instance_state;
-		void _compile_instance_state();
-		void _free_instance_state();
+		// The shader's instance_state() (docs/ideas/gpu-driven-plants.md), for instance_state_pass.
+		RendererRD::InstanceStateRD::Program instance_state;
 
 		// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the same code compiled a second time with the
 		// vertex function run inside the fragment stage (varyings as plain globals), into the resolve shader's versions.
@@ -597,7 +614,6 @@ public:
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
 		// The material's uniforms and textures for the instance state pass (its set 3), made on first use.
 		RID instance_state_uniform_set;
-		RID get_instance_state_uniform_set();
 		// The same uniforms and textures for the visibility resolve version (stage visibility differs), made on first use.
 		RID visibility_resolve_uniform_set;
 		RID get_visibility_resolve_uniform_set();
@@ -630,20 +646,8 @@ public:
 	bool visibility_resolve_supported() const;
 	bool visibility_resolve_initialize(); // false: unsupported or failed; call on the render thread.
 
-	// Instance state pass (docs/ideas/gpu-driven-plants.md).
-	enum {
-		INSTANCE_STATE_SET_BASE = 0, // samplers, global shader uniforms
-		INSTANCE_STATE_SET_MULTIMESH = 1, // records, state
-		INSTANCE_STATE_SET_FRAME = 2, // dispatch parameters, frame
-		INSTANCE_STATE_SET_MATERIAL = 3,
-		INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX = 3,
-	};
-	InstanceStateShaderRD instance_state_shader;
-	ShaderCompiler instance_state_compiler;
-	RID instance_state_default_version;
-	RID instance_state_default_shader_rd;
-	RID instance_state_base_uniform_set;
-	RID get_instance_state_base_uniform_set();
+	RendererRD::InstanceStateRD instance_state_pass; // docs/ideas/gpu-driven-plants.md
+	static RendererRD::InstanceStateRD::Material _instance_state_material(RID p_material);
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
 

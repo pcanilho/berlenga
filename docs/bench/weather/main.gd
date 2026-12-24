@@ -109,6 +109,10 @@ extends Node3D
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
 #   --pan=D           clouds view: the camera turns D degrees a second (reprojection under motion)
 #   --fly=x,y,z       clouds view: the camera moves by x,y,z m a second (the far panorama's parallax and restarts)
+#   --sky-hidden=F    a board hides the sky but for a strip over the horizon until frame F, then goes: the sky behind it is hidden sky
+#                     (rendering/environment/sky/skip_hidden; compare with RD_SKY_SKIP_HIDDEN=0). Saves --out with
+#                     _hid0 (the last frame with the board), _hid1, _hid16 and _hid64 (frames after). The hidden
+#                     sky is oldest at F = 630 (64 frames drawn, 256 kept)
 #   --cloud-time=S    clouds views: the clouds have evolved S seconds (the drift stays), for time-lapse strips
 #   --frozen          clouds views: cloud_evolution off (shapes only slide, as before step 3e)
 #
@@ -169,6 +173,8 @@ var light_scale := 1.0
 var thunder_out := ""
 var reprojection := true
 var pan := 0.0
+var sky_hidden := 0 # --sky-hidden
+var _board: MeshInstance3D
 var fly := Vector3.ZERO
 var cloud_time := -1.0
 var frozen := false
@@ -222,6 +228,7 @@ func _ready() -> void:
 		elif a.begins_with("--fly="):
 			var fv := a.substr(6).split_floats(",")
 			fly = Vector3(fv[0], fv[1], fv[2])
+		elif a.begins_with("--sky-hidden="): sky_hidden = int(a.substr(13))
 		elif a.begins_with("--cloud-time="): cloud_time = float(a.substr(13))
 		elif a == "--frozen": frozen = true
 		elif a.begins_with("--sun-spin="): sun_spin = float(a.substr(11))
@@ -1990,6 +1997,8 @@ func _process(_delta: float) -> void:
 		pan_cam.rotate_y(deg_to_rad(pan) * _delta)
 	if fly != Vector3.ZERO and pan_cam:
 		pan_cam.position += fly * _delta
+	if sky_hidden > 0:
+		_sky_board()
 	if pt_from > 0 and n == pt_from:
 		env.pathtracing_enabled = not raster
 	if lightning and n == frames - strike_frames - 1:
@@ -2022,6 +2031,24 @@ func _process(_delta: float) -> void:
 					print("%s: %dx%d, %d sampled texels non-zero, max %.4f" % [c.name, ti.get_width(), ti.get_height(), nz, mx])
 		get_viewport().get_texture().get_image().save_png(out)
 		get_tree().quit()
+
+
+# --sky-hidden: the board, and the frames round its going.
+func _sky_board() -> void:
+	var c := get_viewport().get_camera_3d()
+	if c and not _board and n < sky_hidden:
+		_board = MeshInstance3D.new()
+		_board.mesh = QuadMesh.new()
+		_board.mesh.size = Vector2(40.0, 10.0)
+		_board.position = Vector3(0.0, 6.2, -5.0) # down to a strip over the horizon: cloud rays toward the ground cost nothing
+		_board.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		c.add_child(_board)
+	# _process() runs before the frame is drawn: the texture holds frame n - 1.
+	var since := n - 1 - sky_hidden
+	if since + 1 in [0, 1, 16, 64]:
+		get_viewport().get_texture().get_image().save_png(out.get_basename() + "_hid%d.png" % (since + 1))
+	if _board and n >= sky_hidden:
+		_board.visible = false
 
 
 func _terrain_tests() -> void:

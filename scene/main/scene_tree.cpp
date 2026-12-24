@@ -1267,6 +1267,8 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 		if (trace) {
 			SlowCallTrace::owner_id = (uint64_t)n->get_instance_id();
 		}
+		const ObjectID stats_id = unlikely(FrameCpuStats::enabled()) ? n->get_instance_id() : ObjectID();
+		const uint64_t stats_from = stats_id.is_valid() ? OS::get_singleton()->get_ticks_usec() : 0;
 		if (p_physics) {
 			if (n->is_physics_processing_internal()) {
 				n->notification(Node::NOTIFICATION_INTERNAL_PHYSICS_PROCESS);
@@ -1281,6 +1283,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 			if (n->is_processing()) {
 				n->notification(Node::NOTIFICATION_PROCESS);
 			}
+		}
+		if (unlikely(stats_id.is_valid())) {
+			FrameCpuStats::node_step(stats_id, p_physics, OS::get_singleton()->get_ticks_usec() - stats_from);
 		}
 		if (trace) {
 			SlowCallTrace::owner_id = 0;
@@ -2350,7 +2355,7 @@ SceneTree::SceneTree() {
 
 	float mesh_lod_threshold = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/threshold_pixels", PROPERTY_HINT_RANGE, "0,1024,0.1"), 1.0);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_texel_lod", true); // Read by the Forward+ shadow passes, and Mobile's with cached shadows.
-	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_only_meshes", true); // Read by the Forward+ shadow passes.
+	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_only_meshes", true); // Read by the shadow passes of Forward+ and Mobile.
 	root->set_mesh_lod_threshold(mesh_lod_threshold);
 
 	// DLSS Frame Generation for the window's own viewport only (Streamline, Windows). Off is upstream behaviour.
@@ -2366,7 +2371,7 @@ SceneTree::SceneTree() {
 
 	// We setup VRS for the main viewport here, in the editor this will have little effect.
 	// Berlenga: Adaptive (content-adaptive shading from the previous frame, docs/ideas/adaptive-vrs.md) by default.
-	const int vrs_mode = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/vrs/mode", PROPERTY_HINT_ENUM, String::utf8("Disabled,Texture,XR,Adaptive")), 3);
+	const int vrs_mode = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/vrs/mode", PROPERTY_HINT_ENUM, String::utf8("Disabled,Texture,XR,Adaptive")), 0);
 	root->set_vrs_mode(Viewport::VRSMode(vrs_mode));
 	const String vrs_texture_path = String(GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/vrs/texture", PROPERTY_HINT_FILE, "*.bmp,*.png,*.tga,*.webp"), String())).strip_edges();
 	if (vrs_mode == 1 && !vrs_texture_path.is_empty()) {

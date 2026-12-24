@@ -138,7 +138,7 @@ struct DirectionalLightData {
 	vec4 shadow_normal_bias;
 	vec4 shadow_transmittance_bias;
 	vec4 shadow_z_range;
-	vec4 shadow_range_begin;
+	vec4 shadow_soft_reach;
 	vec4 shadow_split_offsets;
 	mat4 shadow_matrix1;
 	mat4 shadow_matrix2;
@@ -1240,6 +1240,7 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 		tf.width = low.x;
 		tf.height = low.y;
 		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 		scatter_texture = p_rd->texture_create(tf, RD::TextureView());
 		ERR_FAIL_COND(!scatter_texture.is_valid());
 		scatter_size = low;
@@ -1260,6 +1261,7 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 				tf.width = low.x;
 				tf.height = low.y;
 				tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+				tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 				h = p_rd->texture_create(tf, RD::TextureView());
 				ERR_FAIL_COND(!h.is_valid());
 			}
@@ -1507,6 +1509,7 @@ RID FlowScatterRD::get_background_copy(RenderingDevice *p_rd, const Size2i &p_si
 		tf.width = p_size.x;
 		tf.height = p_size.y;
 		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 		background_copy = p_rd->texture_create(tf, RD::TextureView());
 		background_size = p_size;
 	}

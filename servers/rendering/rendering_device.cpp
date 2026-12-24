@@ -376,7 +376,7 @@ Error RenderingDevice::_tlas_validate_instances(const AccelerationStructure *p_t
 	return OK;
 }
 
-RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags) {
+RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags, bool p_compact) {
 	ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_RAYTRACING_PIPELINE) && !has_feature(SUPPORTS_RAY_QUERY), RID(), "The current rendering device has neither raytracing pipeline nor ray query support.");
 
 	LocalVector<RDD::AccelerationStructureGeometry> rdd_geometries;
@@ -570,7 +570,7 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 	BitField<AccelerationStructureFlagBits> flags = p_flags;
 	const bool updatable = flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
 	const bool static_compactable = !updatable && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT);
-	if (acceleration_structure_compaction.enabled && (static_compactable || (updatable && acceleration_structure_compaction.dynamic_enabled))) {
+	if (p_compact && acceleration_structure_compaction.enabled && (static_compactable || (updatable && acceleration_structure_compaction.dynamic_enabled))) {
 		flags.set_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 		acceleration_structure.compactable = true;
 	} else {
@@ -2178,20 +2178,21 @@ Error RenderingDevice::hit_sbt_range_update(RID p_hit_sbt, HitShaderBindingTable
 /***************************/
 
 RenderingDevice::Buffer *RenderingDevice::_get_buffer_from_owner(RID p_buffer) {
-	Buffer *buffer = nullptr;
-	if (vertex_buffer_owner.owns(p_buffer)) {
-		buffer = vertex_buffer_owner.get_or_null(p_buffer);
-	} else if (index_buffer_owner.owns(p_buffer)) {
-		buffer = index_buffer_owner.get_or_null(p_buffer);
-	} else if (uniform_buffer_owner.owns(p_buffer)) {
-		buffer = uniform_buffer_owner.get_or_null(p_buffer);
-	} else if (texture_buffer_owner.owns(p_buffer)) {
-		DEV_ASSERT(false && "FIXME: Broken.");
-		//buffer = texture_buffer_owner.get_or_null(p_buffer)->buffer;
-	} else if (storage_buffer_owner.owns(p_buffer)) {
-		buffer = storage_buffer_owner.get_or_null(p_buffer);
+	// Asked thousands of times a frame, mostly of storage buffers: one lookup an owner, theirs first.
+	if (Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
 	}
-	return buffer;
+	if (Buffer *buffer = vertex_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
+	}
+	if (Buffer *buffer = index_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
+	}
+	if (Buffer *buffer = uniform_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
+	}
+	DEV_ASSERT(!texture_buffer_owner.owns(p_buffer) && "FIXME: Broken.");
+	return nullptr;
 }
 
 Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data, uint32_t p_required_align) {
@@ -2442,12 +2443,21 @@ bool RenderingDevice::_unlabelled_copy_label_begin(const Buffer *p_buffer, RID p
 }
 
 Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data) {
-	copy_bytes_count += p_size;
+	const BufferUpdateRange range = { p_offset, p_size, p_data };
+	return _buffer_update_ranges(p_buffer, p_buffer_id, range);
+}
+
+Error RenderingDevice::_buffer_update_ranges(Buffer *p_buffer, RID p_buffer_id, VectorView<BufferUpdateRange> p_ranges) {
+	for (uint32_t i = 0; i < p_ranges.size(); i++) {
+		copy_bytes_count += p_ranges[i].size;
+	}
 
 	if (p_buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
 		uint8_t *dst_data = driver->buffer_persistent_map_advance(p_buffer->driver_id, frames_drawn);
 
-		memcpy(dst_data + p_offset, p_data, p_size);
+		for (uint32_t i = 0; i < p_ranges.size(); i++) {
+			memcpy(dst_data + p_ranges[i].offset, p_ranges[i].data, p_ranges[i].size);
+		}
 		direct_copy_count++;
 		buffer_flush(p_buffer_id);
 		return OK;
@@ -2455,59 +2465,61 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 
 	_check_transfer_worker_buffer(p_buffer);
 
-	// Submitting may get chunked for various reasons, so convert this to a task.
-	size_t to_submit = p_size;
-	size_t submit_from = 0;
-
 	thread_local LocalVector<RDG::RecordedBufferCopy> command_buffer_copies_vector;
 	command_buffer_copies_vector.clear();
 
-	const uint8_t *src_data = reinterpret_cast<const uint8_t *>(p_data);
 	const uint32_t required_align = 32;
-	while (to_submit > 0) {
-		uint32_t block_write_offset;
-		uint32_t block_write_amount;
-		StagingRequiredAction required_action;
+	for (uint32_t i = 0; i < p_ranges.size(); i++) {
+		const BufferUpdateRange &range = p_ranges[i];
+		const uint8_t *src_data = reinterpret_cast<const uint8_t *>(range.data);
+		// Submitting may get chunked for various reasons, so convert this to a task.
+		size_t to_submit = range.size;
+		size_t submit_from = 0;
+		while (to_submit > 0) {
+			uint32_t block_write_offset;
+			uint32_t block_write_amount;
+			StagingRequiredAction required_action;
 
-		Error err = _staging_buffer_allocate(upload_staging_buffers, MIN(to_submit, upload_staging_buffers.block_size), required_align, block_write_offset, block_write_amount, required_action);
-		if (err) {
-			return err;
-		}
-
-		if (!command_buffer_copies_vector.is_empty() && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL) {
-			if (_buffer_make_mutable(p_buffer, p_buffer_id)) {
-				// The buffer must be mutable to be used as a copy destination.
-				draw_graph.add_synchronization();
+			Error err = _staging_buffer_allocate(upload_staging_buffers, MIN(to_submit, upload_staging_buffers.block_size), required_align, block_write_offset, block_write_amount, required_action);
+			if (err) {
+				return err;
 			}
 
-			const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
-			draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
-			if (labelled) {
-				draw_graph.end_label();
+			if (!command_buffer_copies_vector.is_empty() && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL) {
+				if (_buffer_make_mutable(p_buffer, p_buffer_id)) {
+					// The buffer must be mutable to be used as a copy destination.
+					draw_graph.add_synchronization();
+				}
+
+				const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
+				draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+				if (labelled) {
+					draw_graph.end_label();
+				}
+				command_buffer_copies_vector.clear();
 			}
-			command_buffer_copies_vector.clear();
+
+			_staging_buffer_execute_required_action(upload_staging_buffers, required_action);
+
+			// Copy to staging buffer.
+			memcpy(upload_staging_buffers.blocks[upload_staging_buffers.current].data_ptr + block_write_offset, src_data + submit_from, block_write_amount);
+
+			// Insert a command to copy this.
+			RDD::BufferCopyRegion region;
+			region.src_offset = block_write_offset;
+			region.dst_offset = submit_from + range.offset;
+			region.size = block_write_amount;
+
+			RDG::RecordedBufferCopy buffer_copy;
+			buffer_copy.source = upload_staging_buffers.blocks[upload_staging_buffers.current].driver_id;
+			buffer_copy.region = region;
+			command_buffer_copies_vector.push_back(buffer_copy);
+
+			upload_staging_buffers.blocks.write[upload_staging_buffers.current].fill_amount = block_write_offset + block_write_amount;
+
+			to_submit -= block_write_amount;
+			submit_from += block_write_amount;
 		}
-
-		_staging_buffer_execute_required_action(upload_staging_buffers, required_action);
-
-		// Copy to staging buffer.
-		memcpy(upload_staging_buffers.blocks[upload_staging_buffers.current].data_ptr + block_write_offset, src_data + submit_from, block_write_amount);
-
-		// Insert a command to copy this.
-		RDD::BufferCopyRegion region;
-		region.src_offset = block_write_offset;
-		region.dst_offset = submit_from + p_offset;
-		region.size = block_write_amount;
-
-		RDG::RecordedBufferCopy buffer_copy;
-		buffer_copy.source = upload_staging_buffers.blocks[upload_staging_buffers.current].driver_id;
-		buffer_copy.region = region;
-		command_buffer_copies_vector.push_back(buffer_copy);
-
-		upload_staging_buffers.blocks.write[upload_staging_buffers.current].fill_amount = block_write_offset + block_write_amount;
-
-		to_submit -= block_write_amount;
-		submit_from += block_write_amount;
 	}
 
 	if (!command_buffer_copies_vector.is_empty()) {
@@ -2543,6 +2555,21 @@ Error RenderingDevice::buffer_update(RID p_buffer, uint32_t p_offset, uint32_t p
 	ERR_FAIL_COND_V_MSG(p_offset + p_size > buffer->size, ERR_INVALID_PARAMETER, "Attempted to write buffer (" + itos((p_offset + p_size) - buffer->size) + " bytes) past the end.");
 
 	return _buffer_update(buffer, p_buffer, p_offset, p_size, p_data);
+}
+
+Error RenderingDevice::buffer_update_ranges(RID p_buffer, VectorView<BufferUpdateRange> p_ranges) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+
+	ERR_FAIL_COND_V_MSG(draw_list.active || compute_list.active || raytracing_list.active, ERR_INVALID_PARAMETER,
+			"Updating buffers is forbidden during creation of a draw, compute or raytracing list.");
+
+	Buffer *buffer = _get_buffer_from_owner(p_buffer);
+	ERR_FAIL_NULL_V_MSG(buffer, ERR_INVALID_PARAMETER, "Buffer argument is not a valid buffer of any type.");
+	for (uint32_t i = 0; i < p_ranges.size(); i++) {
+		ERR_FAIL_COND_V_MSG((uint64_t)p_ranges[i].offset + p_ranges[i].size > buffer->size, ERR_INVALID_PARAMETER, "Attempted to write past the end of a buffer.");
+	}
+
+	return _buffer_update_ranges(buffer, p_buffer, p_ranges);
 }
 
 Error RenderingDevice::driver_callback_add(RDD::DriverCallback p_callback, void *p_userdata, VectorView<CallbackResource> p_resources, bool p_after_all_recorded) {
@@ -2707,6 +2734,61 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	return buffer_data;
 }
 
+void RenderingDevice::buffers_get_data(const LocalVector<RID> &p_buffers, LocalVector<Vector<uint8_t>> &r_data) {
+	r_data.clear();
+	r_data.resize(p_buffers.size());
+	ERR_RENDER_THREAD_GUARD();
+
+	constexpr uint64_t ALIGN = 16;
+	uint64_t total = 0;
+	for (const RID &rid : p_buffers) {
+		const Buffer *buffer = _get_buffer_from_owner(rid);
+		ERR_CONTINUE_MSG(!buffer, "Buffer is either invalid or this type of buffer can't be retrieved.");
+		total += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
+	}
+	if (total == 0) {
+		return;
+	}
+	const RDD::BufferID tmp_buffer = driver->buffer_create(total, RDD::BUFFER_USAGE_TRANSFER_TO_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+	ERR_FAIL_COND(!tmp_buffer);
+
+	uint64_t offset = 0;
+	for (const RID &rid : p_buffers) {
+		Buffer *buffer = _get_buffer_from_owner(rid);
+		if (!buffer) {
+			continue;
+		}
+		_check_transfer_worker_buffer(buffer);
+		RDD::BufferCopyRegion region;
+		region.dst_offset = offset;
+		region.size = buffer->size;
+		draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
+		offset += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
+	}
+
+	{
+		SlowGpuWait gpu_wait("buffers_get_data (synchronous readback)", total);
+		_flush_and_stall_for_all_frames();
+	}
+
+	const uint8_t *mem = driver->buffer_map(tmp_buffer);
+	if (mem) {
+		offset = 0;
+		for (uint32_t i = 0; i < p_buffers.size(); i++) {
+			const Buffer *buffer = _get_buffer_from_owner(p_buffers[i]);
+			if (!buffer) {
+				continue;
+			}
+			r_data[i].resize(buffer->size);
+			memcpy(r_data[i].ptrw(), mem + offset, buffer->size);
+			offset += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
+		}
+		driver->buffer_unmap(tmp_buffer);
+	}
+	driver->buffer_free(tmp_buffer);
+	ERR_FAIL_NULL(mem);
+}
+
 Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset, uint32_t p_size) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 
@@ -2805,7 +2887,11 @@ uint64_t RenderingDevice::buffer_get_device_address(RID p_buffer) {
 	return driver->buffer_get_device_address(buffer->driver_id);
 }
 
-#ifdef DEV_ENABLED
+String RenderingDevice::buffer_describe_device_address(uint64_t p_address) const {
+	return driver->buffer_describe_device_address(p_address);
+}
+
+#ifdef DEBUG_ENABLED
 void RenderingDevice::buffer_get_device_address_ranges(LocalVector<BufferAddressRange> &r_ranges) {
 	ERR_RENDER_THREAD_GUARD();
 
@@ -3102,6 +3188,11 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 
 	// Create.
 
+	const bool clear_on_first_use = format.clear_on_first_use && data.is_empty() && !(format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT);
+	if (clear_on_first_use && !(format.usage_bits & TEXTURE_USAGE_CAN_COPY_TO_BIT)) {
+		forced_usage_bits |= TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	}
+
 	Texture texture;
 	format.usage_bits |= forced_usage_bits;
 	texture.driver_id = driver->texture_create(format, tv);
@@ -3127,6 +3218,7 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 		// Check if a clear for this texture must be performed the first time it's used if the driver requires explicit clears after initialization.
 		texture.pending_clear = !texture.has_initial_data && (format.usage_bits & (TEXTURE_USAGE_STORAGE_BIT | TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
 	}
+	texture.pending_clear = texture.pending_clear || clear_on_first_use;
 
 	if ((format.usage_bits & (TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT))) {
 		texture.read_aspect_flags.set_flag(RDD::TEXTURE_ASPECT_DEPTH_BIT);
@@ -4015,7 +4107,7 @@ void RenderingDevice::_texture_check_pending_clear(RID p_texture_rid, Texture *p
 	}
 
 	if (p_texture != nullptr && clear) {
-		if (p_texture->usage_flags & TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+		if (p_texture->usage_flags & (TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT)) {
 			_texture_clear_depth_stencil(p_texture_rid, p_texture, 0.0f, 0, 0, p_texture->mipmaps, 0, p_texture->layers);
 		} else {
 			_texture_clear_color(p_texture_rid, p_texture, Color(), 0, p_texture->mipmaps, 0, p_texture->layers);
@@ -7539,6 +7631,31 @@ void RenderingDevice::draw_list_bind_index_array(DrawListID p_list, RID p_index_
 	}
 }
 
+void RenderingDevice::draw_list_bind_index_buffer(DrawListID p_list, RID p_index_buffer, uint32_t p_first_index, uint32_t p_index_count) {
+	ERR_RENDER_THREAD_GUARD();
+
+	ERR_FAIL_COND(!draw_list.active);
+
+	IndexBuffer *index_buffer = index_buffer_owner.get_or_null(p_index_buffer);
+	ERR_FAIL_NULL(index_buffer);
+	ERR_FAIL_COND(p_index_count == 0 || uint64_t(p_first_index) + p_index_count > index_buffer->index_count);
+
+	_check_transfer_worker_buffer(index_buffer);
+
+	draw_list.state.index_array = RID();
+#ifdef DEBUG_ENABLED
+	draw_list.validation.index_array_max_index = index_buffer->max_index;
+#endif
+	draw_list.validation.index_array_count = p_index_count;
+
+	const uint64_t offset_bytes = p_first_index * (index_buffer->format == INDEX_BUFFER_FORMAT_UINT16 ? sizeof(uint16_t) : sizeof(uint32_t));
+	draw_graph.add_draw_list_bind_index_buffer(index_buffer->driver_id, index_buffer->format, offset_bytes);
+
+	if (index_buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(index_buffer->draw_tracker, RDG::RESOURCE_USAGE_INDEX_BUFFER_READ);
+	}
+}
+
 void RenderingDevice::draw_list_set_line_width(DrawListID p_list, float p_width) {
 	ERR_RENDER_THREAD_GUARD();
 
@@ -7645,7 +7762,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 			// Batch contiguous descriptor sets in a single call.
 			if (descriptor_set_batching) {
 				// All good, see if this requires re-binding.
-				if (i - last_set_index > 1) {
+				if (valid_set_count > 0 && i - last_set_index > 1) {
 					// If the descriptor sets are not contiguous, bind the previous ones and start a new batch.
 					draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
 
@@ -8574,7 +8691,7 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 			// Descriptor set batching
 			if (descriptor_set_batching) {
 				// All good, see if this requires re-binding.
-				if (i - last_set_index > 1) {
+				if (valid_set_count > 0 && i - last_set_index > 1) {
 					// If the descriptor sets are not contiguous, bind the previous ones and start a new batch.
 					draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
 
@@ -8714,7 +8831,7 @@ void RenderingDevice::compute_list_dispatch_indirect(ComputeListID p_list, RID p
 
 		if (!compute_list.state.sets[i].bound) {
 			// All good, see if this requires re-binding.
-			if (i - last_set_index > 1) {
+			if (valid_set_count > 0 && i - last_set_index > 1) {
 				// If the descriptor sets are not contiguous, bind the previous ones and start a new batch.
 				draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
 
@@ -9419,10 +9536,13 @@ void RenderingDevice::_free_internal(RID p_id) {
 	} else if (uniform_set_owner.owns(p_id)) {
 		UniformSet *uniform_set = uniform_set_owner.get_or_null(p_id);
 		frames[_dispose_frame()].uniform_sets_to_dispose_of.push_back(*uniform_set);
+		// Kept here: once the set is freed, a loading thread can make another in its slot.
+		InvalidationCallback invalidated_callback = uniform_set->invalidated_callback;
+		void *invalidated_callback_userdata = uniform_set->invalidated_callback_userdata;
 		uniform_set_owner.free(p_id);
 
-		if (uniform_set->invalidated_callback != nullptr) {
-			uniform_set->invalidated_callback(uniform_set->invalidated_callback_userdata);
+		if (invalidated_callback != nullptr) {
+			invalidated_callback(invalidated_callback_userdata);
 		}
 	} else if (render_pipeline_owner.owns(p_id)) {
 		RenderPipeline *pipeline = render_pipeline_owner.get_or_null(p_id);
@@ -11200,105 +11320,31 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	bool project_pipeline_cache_enable = GLOBAL_GET("rendering/rendering_device/pipeline_cache/enable");
 	if (is_main_instance && project_pipeline_cache_enable) {
 		// Only the instance that is not a local device and is also the singleton is allowed to manage a pipeline cache.
-		pipeline_cache_file_path = vformat("user://vulkan/pipelines.%s.%s",
+		// Not keyed by engine build: the driver keeps one part per shader, keyed on its contents, so builds share the
+		// parts of the shaders they have in common, and the parts no build used for the longest go when it is full.
+		const String name = vformat("pipelines.%s.%s%s",
 				OS::get_singleton()->get_current_rendering_method(),
-				device.name.validate_filename().replace_char(' ', '_').to_lower());
-		if (Engine::get_singleton()->is_editor_hint()) {
-			pipeline_cache_file_path += ".editor";
-		}
-		// Keyed by engine build too. A VkPipelineCache is never pruned and its header only names the driver, so a
-		// file carried across builds kept every earlier build's pipelines (each build changes the shaders) until it
-		// reached max_size_mb, after which nothing new was saved. So each build has its own file, and only the newest
-		// few builds' files are kept (rendering/rendering_device/pipeline_cache/kept_builds): deleting every other
-		// build's file made two builds used in turn on one project (A/B runs) wipe each other's cache each launch.
-		// A build with no file yet starts from the newest other build's file while that is under half of
-		// max_size_mb (seed_from_previous_build): most shaders do not change between builds and the driver keys its
-		// entries on content, so they hit, and the size bound keeps carried entries from piling up.
-		const String build = String(GODOT_VERSION_HASH).substr(0, 12);
-		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
-		if (!build.is_empty()) {
-			const String prefix = pipeline_cache_file_path.get_file() + ".";
-			pipeline_cache_file_path += "." + build;
-			const String dir = pipeline_cache_file_path.get_base_dir();
-			DirAccess::make_dir_recursive_absolute(dir);
-			Ref<DirAccess> da = DirAccess::open(dir);
-			if (da.is_valid()) {
-				const String own = pipeline_cache_file_path.get_file() + ".cache";
-				const String unversioned = prefix + "cache";
-				struct OtherBuild {
-					String file;
-					uint64_t modified = 0;
-				};
-				LocalVector<OtherBuild> others;
-				for (const String &f : da->get_files()) {
-					// "<prefix><12 hex>.cache" from another build, or the unversioned file older engines wrote.
-					const bool other_build = f.begins_with(prefix) && f.ends_with(".cache") && f != own && f.length() == prefix.length() + 12 + 6 && f.substr(prefix.length(), 12).is_valid_hex_number(false);
-					if (f == unversioned) {
-						da->remove(f);
-					} else if (other_build) {
-						others.push_back({ f, FileAccess::get_modified_time(dir.path_join(f)) });
-					}
-				}
-				// Newest first.
-				for (uint32_t i = 1; i < others.size(); i++) {
-					for (uint32_t j = i; j > 0 && others[j].modified > others[j - 1].modified; j--) {
-						SWAP(others[j], others[j - 1]);
-					}
-				}
-				const int kept_builds = MAX(1, int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/kept_builds")));
-				for (uint32_t i = 0; i < others.size(); i++) {
-					if (int(i) >= kept_builds - 1) {
-						da->remove(others[i].file);
-					}
-				}
-				const String own_path = dir.path_join(own);
-				if (!FileAccess::exists(own_path) && !others.is_empty() && kept_builds > 1 && bool(GLOBAL_GET("rendering/rendering_device/pipeline_cache/seed_from_previous_build"))) {
-					const String seed_path = dir.path_join(others[0].file);
-					Ref<FileAccess> seed = FileAccess::open(seed_path, FileAccess::READ);
-					const uint64_t seed_size = seed.is_valid() ? seed->get_length() : 0;
-					seed.unref();
-					if (seed_size > 0 && seed_size <= pipeline_cache_max_size / 2) {
-						const Error copy_err = da->copy(seed_path, own_path);
-						print_verbose(vformat("PSO cache seeded from %s (%.1f MiB)%s", others[0].file, seed_size / (1024.0f * 1024.0f), copy_err == OK ? "" : " failed"));
-					}
+				device.name.validate_filename().replace_char(' ', '_').to_lower(),
+				Engine::get_singleton()->is_editor_hint() ? ".editor" : "");
+		const String base_directory = "user://vulkan";
+		Ref<DirAccess> da = DirAccess::open(base_directory);
+		if (da.is_valid()) {
+			// Older engines kept one "<name>[.<build>].cache" file per build. Once no such build ran for a while, it goes.
+			const uint64_t now = OS::get_singleton()->get_unix_time();
+			for (const String &file : da->get_files()) {
+				if (file.begins_with(name + ".") && file.ends_with(".cache") && now > FileAccess::get_modified_time(base_directory.path_join(file)) + 14 * 24 * 3600) {
+					da->remove(file);
 				}
 			}
 		}
-		pipeline_cache_file_path += ".cache";
-
-		Vector<uint8_t> cache_data = _load_pipeline_cache();
-		pipeline_cache_enabled = driver->pipeline_cache_create(cache_data);
-		if (pipeline_cache_enabled) {
-			pipeline_cache_size = driver->pipeline_cache_query_size();
-			print_verbose(vformat("Startup PSO cache (%.1f MiB)", pipeline_cache_size / (1024.0f * 1024.0f)));
-		}
+		const uint64_t max_size = uint64_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
+		pipeline_cache_enabled = driver->pipeline_cache_create(base_directory.path_join(name), max_size);
 	}
 
 	// Find the best method available for VRS on the current hardware.
 	_vrs_detect_method();
 
 	return OK;
-}
-
-Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
-	DirAccess::make_dir_recursive_absolute(pipeline_cache_file_path.get_base_dir());
-
-	if (FileAccess::exists(pipeline_cache_file_path)) {
-		Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::READ);
-		const uint64_t file_size = f.is_valid() ? f->get_length() : 0;
-		f.unref();
-		if (file_size > pipeline_cache_max_size) {
-			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; discarding it.", file_size / (1024.0f * 1024.0f)));
-			DirAccess::remove_absolute(pipeline_cache_file_path);
-			return Vector<uint8_t>();
-		}
-
-		Error file_error;
-		Vector<uint8_t> file_data = FileAccess::get_file_as_bytes(pipeline_cache_file_path, &file_error);
-		return file_data;
-	} else {
-		return Vector<uint8_t>();
-	}
 }
 
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
@@ -11315,14 +11361,11 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 		if (task != WorkerThreadPool::INVALID_TASK_ID) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
 		}
-		_update_pipeline_cache_now(true);
+		driver->pipeline_cache_save(0, true);
 		return;
 	}
 
 	MutexLock lock(pipeline_cache_mutex);
-	if (pipeline_cache_full) {
-		return;
-	}
 	if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
 		if (!WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
 			// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
@@ -11341,47 +11384,8 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 }
 
 void RenderingDevice::_save_pipeline_cache(void *p_data) {
-	static_cast<RenderingDevice *>(p_data)->_update_pipeline_cache_now(false);
-}
-
-void RenderingDevice::_update_pipeline_cache_now(bool p_closing) {
-	const size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
-	ERR_FAIL_COND(!new_pipelines_cache_size);
-	{
-		MutexLock lock(pipeline_cache_mutex);
-		if (pipeline_cache_full) {
-			return;
-		}
-		if (new_pipelines_cache_size > pipeline_cache_max_size) {
-			// The driver cache is never pruned; serializing past 2 GiB overflows the cache format.
-			pipeline_cache_full = true;
-			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", new_pipelines_cache_size / (1024.0f * 1024.0f)));
-			return;
-		}
-		const size_t difference = new_pipelines_cache_size > pipeline_cache_size ? new_pipelines_cache_size - pipeline_cache_size : 0;
-		bool must_save = false;
-		if (p_closing) {
-			must_save = difference > 0;
-		} else {
-			float save_interval = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
-			must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
-		}
-		if (!must_save) {
-			return;
-		}
-		pipeline_cache_size = new_pipelines_cache_size;
-	}
-
-	Vector<uint8_t> cache_blob = driver->pipeline_cache_serialize();
-	if (cache_blob.is_empty()) {
-		return;
-	}
-	print_verbose(vformat("Updated PSO cache (%.1f MiB)", cache_blob.size() / (1024.0f * 1024.0f)));
-
-	Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::WRITE, nullptr);
-	if (f.is_valid()) {
-		f->store_buffer(cache_blob);
-	}
+	const float save_chunk_size_mb = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
+	static_cast<RenderingDevice *>(p_data)->driver->pipeline_cache_save(uint64_t(save_chunk_size_mb * 1024.0f * 1024.0f), false);
 }
 
 template <typename T>
@@ -11630,6 +11634,16 @@ uint64_t RenderingDevice::get_device_memory_by_object_type(uint32_t type) const 
 
 uint64_t RenderingDevice::get_device_allocs_by_object_type(uint32_t type) const {
 	return context->get_device_allocs_by_object_type(type);
+}
+
+// For work of many small objects: one timestamp for all of it, where one each would make every object wait for the one
+// before it, and the profile show that wait.
+void RenderingDevice::capture_shared_timestamp(const String &p_name) {
+	ERR_RENDER_THREAD_GUARD();
+	const uint32_t count = frames[frame].timestamp_count;
+	if (count == 0 || frames[frame].timestamp_names[count - 1] != p_name) {
+		capture_timestamp(p_name);
+	}
 }
 
 uint32_t RenderingDevice::get_captured_timestamps_count() const {
@@ -12653,8 +12667,10 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_INVOCATION_REORDER);
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES);
 	BIND_ENUM_CONSTANT(SUPPORTS_COMPUTE_SHADER_DERIVATIVES);
+	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
 	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
+	BIND_ENUM_CONSTANT(SUPPORTS_FRAGMENT_PIPELINE_STORES);
 	BIND_ENUM_CONSTANT(SUPPORTS_PARTIAL_DEPTH_COPIES);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);

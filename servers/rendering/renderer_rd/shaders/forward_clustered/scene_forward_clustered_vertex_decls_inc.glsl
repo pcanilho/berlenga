@@ -212,6 +212,9 @@ bool instance_state_valid_half(bool p_previous, float p_time) {
 	if (!sc_multimesh()) {
 		return false;
 	}
+	if (sc_instance_state_valid()) {
+		return true; // Known when the draw was recorded.
+	}
 	vec4 h = instance_states.data[0];
 	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (p_previous ? h.z : h.w) == p_time;
 }
@@ -250,12 +253,10 @@ VS_OUT(9, float, dp_clip)
 #endif
 
 VS_OUT_FLAT(10, uint, instance_index_interp)
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+#ifdef SHADOW_VIEWS_USED
 // Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
 VS_OUT_FLAT(13, uint, shadow_view_interp) // 13 is vertex lighting's, never in depth; 15 on are varyings
-#ifndef VS_IN_FRAGMENT
 out float gl_ClipDistance[4];
-#endif
 #endif
 
 #ifdef MODE_VISIBILITY_IDS
