@@ -100,6 +100,107 @@ void RenderForwardMobile::_occlusion_begin(const RenderDataRD *p_render_data, Re
 	}
 }
 
+void RenderForwardMobile::_mm_parts_begin(bool p_remade) {
+	MultiMeshCull &c = mm_cull;
+	RD *rd = RD::get_singleton();
+	if (c.pipeline_part_cull.is_valid() && c.part_job_needed > 0) {
+		if (c.part_job_needed > c.part_job_capacity) {
+			if (c.part_job_buffer.is_valid()) {
+				rd->free_rid(c.part_job_buffer);
+			}
+			c.part_job_capacity = MAX(64u, c.part_job_needed * 5 / 4);
+			c.part_job_buffer = rd->storage_buffer_create(c.part_job_capacity * sizeof(MultiMeshCullPartJobRD));
+			rd->set_resource_name(c.part_job_buffer, "MM cull part jobs");
+			p_remade = true;
+		}
+		if (c.part_range_commands < c.command_capacity) {
+			if (c.part_range_buffer.is_valid()) {
+				rd->free_rid(c.part_range_buffer);
+			}
+			c.part_range_commands = c.command_capacity;
+			c.part_range_buffer = rd->storage_buffer_create((MULTIMESH_CULL_PART_HEADER_UINTS + 2 * c.part_range_commands * MULTIMESH_CULL_PART_RANGE_UINTS) * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+			rd->set_resource_name(c.part_range_buffer, "MM cull part ranges");
+			p_remade = true;
+		}
+	}
+	if (c.part_job_buffer.is_valid() && c.part_range_buffer.is_valid() && (p_remade || !rd->uniform_set_is_valid(c.parts_set))) {
+		Vector<RD::Uniform> uniforms;
+		const RID own[5] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer };
+		for (int i = 0; i < 5; i++) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, i, own[i]));
+		}
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, c.receiver_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 16, c.part_job_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 17, c.part_range_buffer));
+		c.parts_set = rd->uniform_set_create(uniforms, c.parts_shader.version_get_shader(c.parts_shader_version, 0), 0);
+	}
+	c.part_jobs.clear();
+	c.part_buffers.clear();
+	c.part_job_needed = 0;
+	c.part_groups_needed = 0;
+}
+
+uint32_t RenderForwardMobile::_mm_cull_part_job(const GeometryInstanceForwardMobile *p_instance, const MultiMeshCullJobRD &p_job, float p_motion_margin, float p_room) {
+	MultiMeshCull &c = mm_cull;
+	if (c.pipeline_part_cull.is_null() || p_job.format_2d || p_instance->data->material_override.is_valid() || p_instance->data->material_overlay.is_valid() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/part_culling") || !multimesh_cull_parts_testable(p_job, p_instance->data->base, p_instance->assembly_part, MM_CULL_MAX_BANDS)) {
+		return 0;
+	}
+	c.part_job_needed++;
+	if (c.part_jobs.size() >= c.part_job_capacity || c.part_range_commands < c.command_capacity || c.part_group_capacity == 0) {
+		// Nothing to test with yet: whole records this frame. Its commands ask for nothing then, so this does.
+		c.part_groups_needed += (uint64_t(p_job.count) * p_instance->get_part_count() + 63) / 64 + p_job.lod_bands;
+		return 0;
+	}
+	MultiMeshCullPartJobRD part;
+	if (!multimesh_cull_part_job(part, p_instance->data->base, p_instance->assembly_part, p_motion_margin, p_room, c.part_buffers)) {
+		return 0;
+	}
+	c.part_jobs.push_back(part);
+	return c.part_jobs.size();
+}
+
+// Whether some of a box may be out of the view: parts are worth a test of their own there even if nothing hides them.
+bool RenderForwardMobile::_mm_cull_view_cuts(const AABB &p_box) const {
+	for (uint32_t i = 0; i < mm_cull.view_plane_count; i++) {
+		if (mm_cull.view_planes[i].distance_to(p_box.get_support(mm_cull.view_planes[i].normal)) > 0.0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The parts of the records the camera's jobs kept, each on its own, after a record cull of p_run and before its fill.
+// p_commands: the camera's, which come first.
+void RenderForwardMobile::_mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_commands, RID p_occlusion_set) {
+	const MultiMeshCull &c = mm_cull;
+	if (c.part_jobs.is_empty()) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const uint32_t push[8] = { 0, p_commands, p_run, c.command_capacity, 0, c.job_capacity * MM_CULL_MAX_BANDS, 0, 0 };
+	const RID pipelines[3] = { c.pipeline_part_setup, c.pipeline_part_args, c.pipeline_part_cull };
+	for (int i = 0; i < 3; i++) {
+		rd->compute_list_add_barrier(p_list);
+		rd->compute_list_bind_compute_pipeline(p_list, pipelines[i]);
+		rd->compute_list_bind_uniform_set(p_list, c.parts_set, 0);
+		if (i == 2) {
+			rd->compute_list_bind_uniform_set(p_list, p_occlusion_set, 2);
+			for (const RID &b : c.part_buffers) {
+				rd->compute_list_add_buffer_usage(p_list, b, false); // Reached by address.
+			}
+		}
+		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
+		if (i == 0) {
+			rd->compute_list_dispatch_threads(p_list, p_commands, 1, 1);
+		} else if (i == 1) {
+			rd->compute_list_dispatch(p_list, 1, 1, 1);
+		} else {
+			rd->compute_list_dispatch_indirect(p_list, c.part_range_buffer, 0);
+		}
+	}
+	rd->compute_list_add_barrier(p_list);
+}
+
 bool RenderForwardMobile::_occlusion_takes(uint64_t p_key, uint64_t p_triangles) const {
 	if (p_triangles < OCCLUSION_MIN_LISTED) {
 		return false;
@@ -125,8 +226,18 @@ void RenderForwardMobile::_occlusion_listed(Ref<RenderBufferDataForwardMobile> p
 		}
 	}
 	p_data->occlusion.listed_triangles = triangles;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (!c.part_jobs.is_empty() && !c.two_phase_ran && frame >= p_data->occlusion.parts_read_frame + OCCLUSION_COUNT_EVERY) {
+		p_data->occlusion.parts_read_frame = frame; // (In two phases the second one asks.)
+		RD::get_singleton()->buffer_get_data_async(c.part_range_buffer, callable_mp(p_data.ptr(), &RenderBufferDataForwardMobile::parts_read), 0, MULTIMESH_CULL_PART_HEADER_UINTS * sizeof(uint32_t));
+	}
 	if (perf_render_counted()) {
 		perf_feature_set(PERF_MOBILE_OCCLUSION, c.two_phase_ran);
+		if (c.part_jobs.is_empty()) { // Else parts_read() says.
+			for (const RenderingPerfFeature f : { PERF_PARTS_TESTED, PERF_PARTS_DRAWN, PERF_PARTS_UNCUT }) {
+				perf_feature_set(f, 0);
+			}
+		}
 	}
 }
 
@@ -191,7 +302,7 @@ void RenderForwardMobile::_occlusion_phase_two(const RenderDataRD *p_render_data
 	rd->compute_list_bind_compute_pipeline(list, c.pipeline_cull);
 	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
 	rd->compute_list_bind_uniform_set(list, set, 2);
-	for (uint32_t i = 0; i < c.two_phase_jobs; i++) {
+	for (uint32_t i = 0; i < c.camera_jobs; i++) {
 		if (c.jobs[i].reject_offset == 0xFFFFFFFF) {
 			continue;
 		}
@@ -205,11 +316,13 @@ void RenderForwardMobile::_occlusion_phase_two(const RenderDataRD *p_render_data
 		rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
 	}
 	rd->compute_list_add_barrier(list);
-	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
-	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
-	const uint32_t push[8] = { 0, c.two_phase_commands, run, c.command_capacity, 0, part, 0, 0 };
+	_mm_parts_dispatch(list, run, c.camera_commands, set);
+	const bool part_lists = !c.part_jobs.is_empty();
+	rd->compute_list_bind_compute_pipeline(list, part_lists ? c.pipeline_part_fill : c.pipeline_fill);
+	rd->compute_list_bind_uniform_set(list, part_lists ? c.parts_set : c.frame_set, 0);
+	const uint32_t push[8] = { 0, c.camera_commands, run, c.command_capacity, 0, part, 0, 0 };
 	rd->compute_list_set_push_constant(list, push, sizeof(push));
-	rd->compute_list_dispatch_threads(list, c.two_phase_commands, 1, 1);
+	rd->compute_list_dispatch_threads(list, c.camera_commands, 1, 1);
 	rd->compute_list_end();
 	rd->draw_command_end_label();
 
@@ -218,25 +331,44 @@ void RenderForwardMobile::_occlusion_phase_two(const RenderDataRD *p_render_data
 		RenderBufferDataForwardMobile::Occlusion::Read read;
 		read.enough = uint64_t(double(internal_size.x) * internal_size.y * MAX(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/occlusion_culling_mobile_min_hidden"), 0.0f));
 		read.every = !o.paying;
-		read.triangles.resize_initialized(c.two_phase_jobs * MM_CULL_MAX_BANDS);
+		read.triangles.resize_initialized(c.camera_jobs * MM_CULL_MAX_BANDS);
+		read.part_triangles.resize_initialized(c.camera_jobs * MM_CULL_MAX_BANDS);
+		read.part_counts.resize_initialized(c.camera_jobs * MM_CULL_MAX_BANDS);
 		LocalVector<uint32_t> commands;
-		commands.resize_initialized(c.two_phase_jobs);
-		for (uint32_t i = 0; i < c.two_phase_commands; i++) {
+		commands.resize_initialized(c.camera_jobs);
+		for (uint32_t i = 0; i < c.camera_commands; i++) {
 			read.triangles[c.command_counters[i]] += c.commands[i * 5] / 3 * c.command_parts[i];
+			read.part_triangles[c.command_counters[i]] += c.commands[i * 5] / 3;
+			read.part_counts[c.command_counters[i]]++;
 			commands[c.command_counters[i] / MM_CULL_MAX_BANDS]++;
 		}
-		for (uint32_t i = 0; i < c.two_phase_jobs; i++) {
+		for (uint32_t i = 0; i < c.camera_jobs; i++) {
 			if (c.jobs[i].reject_offset != 0xFFFFFFFF) {
 				read.jobs.push_back({ c.job_occlusion_key[i], i * MM_CULL_MAX_BANDS, commands[i] });
 			}
 		}
 		const uint32_t id = o.next_read++;
-		const uint32_t bytes = read.triangles.size() * sizeof(uint32_t);
+		// From the hidden records' counters to the end of the hidden parts'.
+		read.parts_from = (MM_CULL_HIDDEN_PARTS_PART - MM_CULL_HIDDEN_PART) * part;
+		const uint32_t bytes = (read.parts_from + read.triangles.size()) * sizeof(uint32_t);
 		o.reads.insert(id, read);
 		if (rd->buffer_get_data_async(c.counter_buffer, callable_mp(p_data.ptr(), &RenderBufferDataForwardMobile::occlusion_read).bind(id), MM_CULL_HIDDEN_PART * part * sizeof(uint32_t), bytes) != OK) {
 			o.reads.erase(id);
 		}
+		if (!c.part_jobs.is_empty()) {
+			rd->buffer_get_data_async(c.part_range_buffer, callable_mp(p_data.ptr(), &RenderBufferDataForwardMobile::parts_read), 0, MULTIMESH_CULL_PART_HEADER_UINTS * sizeof(uint32_t));
+		}
 	}
+}
+
+void RenderForwardMobile::RenderBufferDataForwardMobile::parts_read(const Vector<uint8_t> &p_header) {
+	if (p_header.size() < int64_t(MULTIMESH_CULL_PART_HEADER_UINTS * sizeof(uint32_t))) {
+		return;
+	}
+	const uint32_t *header = reinterpret_cast<const uint32_t *>(p_header.ptr());
+	perf_feature_set(PERF_PARTS_TESTED, header[8]); // multimesh_cull.glsl's PartRanges
+	perf_feature_set(PERF_PARTS_DRAWN, header[9]);
+	perf_feature_set(PERF_PARTS_UNCUT, header[10]);
 }
 
 void RenderForwardMobile::RenderBufferDataForwardMobile::occlusion_read(const Vector<uint8_t> &p_counts, uint32_t p_read) {
@@ -247,12 +379,12 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::occlusion_read(const Ve
 	}
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	uint64_t hidden = 0; // by those that take part from here on: a scene where many hide a little each doesn't pay
-	if (p_counts.size() >= int64_t(read->triangles.size() * sizeof(uint32_t))) {
+	if (p_counts.size() >= int64_t((read->parts_from + read->triangles.size()) * sizeof(uint32_t))) {
 		const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_counts.ptr());
 		for (const Occlusion::Read::Job &job : read->jobs) {
 			uint64_t job_hidden = 0;
 			for (uint32_t k = job.first_counter; k < job.first_counter + MM_CULL_MAX_BANDS; k++) {
-				job_hidden += uint64_t(read->triangles[k]) * counts[k];
+				job_hidden += uint64_t(read->triangles[k]) * counts[k] + uint64_t(read->part_triangles[k]) * counts[read->parts_from + k] / MAX(read->part_counts[k], 1u);
 			}
 			Occlusion::Member &member = o.members[job.key];
 			// One that is in stays in down to half, here and for the whole below: no going back and forth at the line.

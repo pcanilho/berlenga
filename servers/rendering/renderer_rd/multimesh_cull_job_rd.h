@@ -19,6 +19,7 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/typedefs.h"
 
@@ -76,6 +77,36 @@ struct MultiMeshCullJobRD {
 	float lod_light[4];
 };
 static_assert(sizeof(MultiMeshCullJobRD) == 416); // multimesh_cull.glsl Job, std430
+
+// What the GPU reads to test a job's mesh parts one by one (multimesh_cull.glsl's MODE_PART_*, PartJob).
+struct MultiMeshCullPartJobRD {
+	uint32_t records_address[2];
+	uint32_t parts_address[2];
+	uint32_t records_size; // vec4s
+	uint32_t parts_size;
+	uint32_t custom_offset;
+	uint32_t state_base;
+	float box_centre[4]; // w: growth in the owner record's space (MultiMeshCullLayout::motion_margin)
+	float box_half[4]; // w: growth in the world's (the owner node's room)
+	uint32_t states_address[2]; // mesh_set_part_lean() only, with lean
+	uint32_t states_size;
+	uint32_t state_per;
+	float lean[4]; // x: the most it turns, y: its longest card
+};
+static_assert(sizeof(MultiMeshCullPartJobRD) == 96);
+
+// The parts' ranges (PartRanges): a header, then a range per command and per phase 2 copy. A workgroup tests 64 parts and
+// has its range and its slots after the records' lists.
+static constexpr uint32_t MULTIMESH_CULL_PART_HEADER_UINTS = 12;
+static constexpr uint32_t MULTIMESH_CULL_PART_RANGE_UINTS = 8;
+static constexpr uint32_t MULTIMESH_CULL_PART_GROUP_UINTS = 65;
+static constexpr uint32_t MULTIMESH_CULL_PART_GROUPS_MAX = 32768; // 2 M parts, 8.5 MB; at most what one dispatch may hold
+
+// Whether the parts p_part repeats under p_job's records (p_base's) can be tested one by one: their mesh declares how far
+// its shader moves it, and what they lean with is written this frame. No material override (they'd not be what it declares).
+bool multimesh_cull_parts_testable(const MultiMeshCullJobRD &p_job, RID p_base, RID p_part, uint32_t p_max_bands);
+// Fills r_part, and adds the buffers it reaches by address to r_buffers. False where one has no address.
+bool multimesh_cull_part_job(MultiMeshCullPartJobRD &r_part, RID p_base, RID p_part, float p_motion_margin, float p_room, LocalVector<RID> &r_buffers);
 
 // A job's boxes for culling and for the level of detail (multimesh_cull_job_rd.cpp). p_parts: a mesh part's records' box.
 // p_room: what the node leaves past the MultiMesh's own box, part of p_motion_bound too.

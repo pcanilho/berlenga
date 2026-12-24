@@ -71,7 +71,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
 	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
-	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
+	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass (Mobile: its last counted frame), both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
 	PERF_PREPASS_TWO_PHASE,
