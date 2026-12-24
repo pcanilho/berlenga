@@ -250,6 +250,9 @@ public:
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT = 65536;
 	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
+	// rendering/pathtracing/radiance_cache_before_hit: with shader execution reordering, raygen ends bounces in the radiance
+	// cache before their hit program starts.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT = 524288;
 	// Hit SBT layout: four records a hit group slot, the camera's hit group, the bounce one, the cheap one and the diffuse
 	// one, chosen by traceRayEXT's sbtRecordOffset. sbtRecordStride is four too, so geometry g of a BLAS takes the g-th
 	// slot after its TLAS instance's (rt_sbt_record()): the first RT_SBT_DEFAULT_RUN are all slot 0, for the usual mesh of
