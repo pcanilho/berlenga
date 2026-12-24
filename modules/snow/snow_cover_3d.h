@@ -268,6 +268,11 @@ private:
 	double update_accum = 0.0;
 	double update_msec = 0.0;
 	uint64_t update_count = 0;
+	bool bare = false; // nothing of the pack, the crowns' load or the ice was left after the last update
+	bool asleep = false; // this update is one of bare ground in warm air
+	bool salt_unseen = false; // salt may have fallen while the cover slept
+	bool _is_bare() const;
+	bool _too_warm_for_snow() const;
 	uint64_t ground_edit_cells = 0; // cells whose pack a ground edit took (_on_ground_edited)
 	float last_step_hours = 0.0f;
 	float last_drift = 0.0f;

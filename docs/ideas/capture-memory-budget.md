@@ -199,3 +199,19 @@ Grass bench, path traced, clocks running, camera walking, lavapipe without GPU w
   read, 6.0% to 2.2% (measured before the triangle budget was joined). With the triangle budget on, that meadow stays within its
   memory, so there is no limit to use.
 - No frame needed the second pass, not even with the camera jumping 40 m a frame inside the meadow. Not timed on a GPU.
+
+## The list the budget leaves behind (24 Dec)
+
+The budget reads every instance of the view once a frame. It now also lists those with a surface that could rest on an
+animated cage (`cage_instances`; a flag of the instance, found when its surfaces change), and `_collect_cage_captures()` asks
+only those, where it used to ask every instance again. On the valley's slope on a 4090 that was 200,000 instances for 3,632
+captured surfaces (batch 6, 24 Dec). It is the usual split of a scene into compact lists by what a pass needs, as Unreal's
+mesh passes have. When the budget did not run for a view (no cap, or a second view in the frame) every instance is asked.
+
+What each surface needs (its layout, draw parameters and pose) is now worked out on the worker pool too, as if at the start
+of the arena; the render thread only gives out the places, in the order of the instances.
+
+Path traced meadow, lavapipe on 4 cores with no GPU work: 2,059 of 26,549 instances asked (`rt_cages_asked`), 2,154 surfaces
+captured (`rt_cages_captured`). The step went from about 2.5 to
+1.05 ms a frame ("cage corners" in the `RT_CAPTURE_PLAN_USEC` line). Not timed on a 4090.
+`BERLENGA_PERSISTENT_VALIDATE=1` asks every instance as well and reports a list that lacks one.
