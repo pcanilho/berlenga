@@ -900,6 +900,7 @@ private:
 	LocalVector<float> water_g_depth, water_g_speed, water_g_contact; // the lattice _water_sample() fills
 	Vector2i water_g_origin;
 	int water_row = 0; // its next row
+	double water_period = 0.5; // the last period's length: what this one lays its silt for, whose own is not known yet
 	int water_silt_row = 0; // rows before it have laid this period's flood silt (a move started the lattice again)
 	// The far pore water (docs/ideas/mud.md, stage 0): the same balance on a lattice FAR_STEP times coarser with as
 	// many cells, centred on the patch, so wet ground carries on past it over the terrain with no edge. A
