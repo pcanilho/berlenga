@@ -130,7 +130,7 @@
 			}
 			shadow_ps.throughput *= exp(-(max(absorption, vec3(0.0)) + ah_scattering) * RT_HIT_T);
 		}
-		const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID));
+		const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID), rt_thin_share_passed(shadow_ps));
 		path_pack(payload, shadow_ps);
 		if (goes_on) {
 			RT_AH_IGNORE;
@@ -176,7 +176,7 @@
 			// taken straight, without the bend of refraction (transmit shadows).
 			shadow_ps.throughput *= rt_medium_transmittance(rt_material_medium(mat), RT_HIT_T);
 		}
-		const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID));
+		const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID), rt_thin_share_passed(shadow_ps));
 		path_pack(payload, shadow_ps);
 		if (goes_on) {
 			RT_AH_IGNORE;
@@ -221,7 +221,7 @@
 		if (shadow_alpha < 0.999) {
 			PathState shadow_ps = path_unpack(payload);
 			shadow_ps.throughput *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
-			const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID));
+			const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID), rt_thin_share_passed(shadow_ps));
 			path_pack(payload, shadow_ps);
 			if (goes_on) {
 				RT_AH_IGNORE;
