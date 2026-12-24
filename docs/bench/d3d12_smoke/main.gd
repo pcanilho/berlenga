@@ -8,6 +8,8 @@ extends Node3D
 # A box that stands and a box that moves over a floor, under a sun, a spot light and an omni light in turn: the floor behind each
 # box must be dark and the floor beside it lit, and dark where the moving box went and lit where it was. Then the floor shows how
 # many pixels wide its fragments are, under a texture that asks for 2x2. --expect-rates: the device has shading rate images.
+# That part draws without a depth test: WARP (1.0.13 to 1.0.23) stops in every draw that tests depth under a rate image, in a
+# program without the engine too (docs/bench/d3d12_rates).
 # Ends with "D3D12_SMOKE PASS" or FAIL and why.
 const FRAMES := 12
 const HEIGHT := 1.0 # of the boxes' tops
@@ -96,8 +98,11 @@ func _shadow(image: Image, light: Light3D, box: Vector3, dark: bool, what: Strin
 
 
 func _rates() -> void:
+	for node in get_children():
+		if node is MeshInstance3D and node != floor_mesh:
+			node.visible = false
 	var shader := Shader.new()
-	shader.code = "shader_type spatial; render_mode unshaded; void fragment() { ALBEDO = vec3(abs(dFdx(FRAGCOORD.x)) > 1.5 && abs(dFdy(FRAGCOORD.y)) > 1.5 ? 1.0 : 0.0, 1.0, 0.0); }"
+	shader.code = "shader_type spatial; render_mode unshaded, depth_test_disabled; void fragment() { ALBEDO = vec3(abs(dFdx(FRAGCOORD.x)) > 1.5 && abs(dFdy(FRAGCOORD.y)) > 1.5 ? 1.0 : 0.0, 1.0, 0.0); }"
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	floor_mesh.material_override = material
@@ -108,7 +113,7 @@ func _rates() -> void:
 	get_viewport().vrs_mode = Viewport.VRS_TEXTURE
 	var image := await _picture("rates")
 	var size := image.get_size()
-	# The floor in front of the boxes, in both halves.
+	# The floor in both halves.
 	var fine := image.get_pixel(size.x / 4, size.y * 7 / 8).r
 	var coarse := image.get_pixel(size.x * 3 / 4, size.y * 7 / 8).r
 	print("D3D12_SMOKE coarse fragments: left %.0f, right %.0f" % [fine, coarse])
