@@ -118,13 +118,26 @@ void write_pose(uint p_index) {
 	}
 }
 
+// False for a hidden plant, whose points fall together, and one with a point that is no number.
+bool has_basis(mat3 p_basis) {
+	float volume = abs(determinant(p_basis));
+	return volume > 1e-18 && volume < 1e18;
+}
+
 void write_record(uint p_index) {
 	Entry entry = entries[p_index];
 	uint row = params.now + entry.pose * 3u;
 	uint record = params.record_first + p_index;
 	uint w = record * params.record_words;
+	// A record's matrix must have an inverse: a plant without one is drawn too small to see, where it stood. (Leaving it out
+	// with a mask or a BLAS address of 0 crashes lavapipe.)
+	bool shown = has_basis(mat3(pose_rows[row].xyz, pose_rows[row + 1u].xyz, pose_rows[row + 2u].xyz));
 	for (uint k = 0u; k < 3u; k++) {
-		uvec4 bits = floatBitsToUint(pose_rows[row + k]);
+		vec4 pose = pose_rows[row + k];
+		if (!shown) {
+			pose = vec4(vec3(equal(uvec3(0u, 1u, 2u), uvec3(k))) * 1e-5, abs(pose.w) < 1e9 ? pose.w : 0.0);
+		}
+		uvec4 bits = floatBitsToUint(pose);
 		records.words[w + k * 4u] = bits.x;
 		records.words[w + k * 4u + 1u] = bits.y;
 		records.words[w + k * 4u + 2u] = bits.z;
@@ -163,11 +176,10 @@ void write_motion(uint p_index) {
 		b[k].w += params.origin_moved[k];
 	}
 	mat3 now_basis = transpose(mat3(n[0].xyz, n[1].xyz, n[2].xyz));
-	float volume = determinant(now_basis);
 	// A plant that stands still, one without a pose last frame and a hidden one (no basis) moved by nothing, exactly.
 	bool still = n[0] == b[0] && n[1] == b[1] && n[2] == b[2];
 	mat4 d = mat4(1.0);
-	if (g.has_history != 0u && !still && abs(volume) > 1e-18) {
+	if (g.has_history != 0u && !still && has_basis(now_basis)) {
 		mat3 basis = transpose(mat3(b[0].xyz, b[1].xyz, b[2].xyz)) * inverse(now_basis);
 		vec3 now_at = vec3(n[0].w, n[1].w, n[2].w);
 		vec3 before_at = vec3(b[0].w, b[1].w, b[2].w);

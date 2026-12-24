@@ -1726,6 +1726,7 @@ struct RTPlantPoses {
 	HashMap<const void *, Range> ranges; // By surface cache: its MultiMesh's poses, one a drawn instance, kept between frames.
 	uint32_t end = 0; // Of the ranges given out.
 	uint32_t frame = 0; // Frames with poses.
+	uint32_t written = 0; // The last whose poses the GPU was given to write.
 	LocalVector<Group> groups; // This frame's.
 	uint32_t count = 0; // Their poses.
 	HashMap<uint32_t, Range> by_assembly; // This frame's, by assembly group.
@@ -2442,7 +2443,7 @@ private:
 		RID version_shader;
 		RID pipeline;
 	} plant_poses_shader;
-	void _open_plant_poses(RTViewportState *p_state);
+	void _open_plant_poses(RTViewportState *p_state, const LocalVector<RTCaptureRequest> &p_requests);
 	void _gather_plant_poses(RTViewportState *p_state, RTPersistentInstances *p_persistent);
 	enum PlantPoseMode : uint32_t {
 		PLANT_POSE_POSES,

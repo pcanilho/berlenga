@@ -867,6 +867,7 @@ struct RTPersistentInstances {
 			changed_transparent.push_back(uint32_t(&r_entry - transparent.ptr()));
 		} else {
 			changed_tlas.push_back(uint32_t(&r_entry - tlas.ptr()));
+			poses_dirty = true; // The GPU may hold its BLAS address, about to go.
 		}
 		unref_blas(r_entry.blas);
 		r_entry.blas = RID();
