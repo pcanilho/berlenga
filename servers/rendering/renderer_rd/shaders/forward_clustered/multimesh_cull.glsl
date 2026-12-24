@@ -1100,7 +1100,7 @@ void main() {
 			float grow;
 			known = part_lean(pj, s0, s1, s2, weight, size, far, turn, grow);
 			mat3 posed = turn * mat3(part);
-			vec3 half_size = mat3(abs(posed[0]), abs(posed[1]), abs(posed[2])) * (pj.box_half.xyz * grown) + vec3(grow * part_size + 0.002);
+			vec3 half_size = mat3(abs(posed[0]), abs(posed[1]), abs(posed[2])) * (pj.box_half.xyz * grown) + vec3(grow * part_size + 0.003);
 			rest = turn * rest;
 			// Kept above the ground by the plant's shader.
 			const float top = max(rest.y + half_size.y, 0.01);
