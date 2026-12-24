@@ -1588,7 +1588,7 @@ void CopyEffects::octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_fr
 	RD::get_singleton()->draw_list_end();
 }
 
-void CopyEffects::add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_source, uint32_t p_view_count, const Size2i &p_size, const Rect2i &p_region) {
+void CopyEffects::add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_source, uint32_t p_view_count, const Size2i &p_size, const Rect2i &p_rect, const Rect2i &p_draw_region) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -1598,20 +1598,17 @@ void CopyEffects::add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFor
 	RID shader = specular_merge.shader.version_get_shader(specular_merge.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	if (p_region != Rect2i()) {
-		// The triangle over the whole target, as its UVs are the whole buffers', cut to the part.
-		RD::get_singleton()->draw_list_set_viewport(p_draw_list, Rect2(Point2(), p_size));
-		RD::get_singleton()->draw_list_enable_scissor(p_draw_list, p_region);
-	}
+	// The triangle over the whole target, as its UVs are the whole buffers', cut to the part.
+	RD::get_singleton()->draw_list_set_viewport(p_draw_list, Rect2(Point2(), p_size));
+	RD::get_singleton()->draw_list_enable_scissor(p_draw_list, p_rect);
 	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest_sampler, p_source }));
 	RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, specular_merge.add_pipelines[p_view_count > 1 ? 1 : 0].get_render_pipeline(RD::INVALID_ID, p_fb_format));
 	RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, uniform_set_cache->get_cache(shader, 0, u_source), 0);
 	RD::get_singleton()->draw_list_draw(p_draw_list, false, 1u, 3u);
-	if (p_region != Rect2i()) {
-		RD::get_singleton()->draw_list_set_viewport(p_draw_list, p_region);
-		RD::get_singleton()->draw_list_enable_scissor(p_draw_list, p_region);
-	}
+	const Rect2i draw_region = p_draw_region == Rect2i() ? Rect2i(Point2i(), p_size) : p_draw_region;
+	RD::get_singleton()->draw_list_set_viewport(p_draw_list, draw_region);
+	RD::get_singleton()->draw_list_enable_scissor(p_draw_list, draw_region);
 }
 
 void CopyEffects::merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count, const Rect2i &p_region) {

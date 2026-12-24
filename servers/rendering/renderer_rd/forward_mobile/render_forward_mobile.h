@@ -372,6 +372,7 @@ private:
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
 		bool used_sss = false; // an opaque surface with split lighting is in view
+		Rect2 sss_bounds; // where on the screen, 0 to 1, over all views
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -544,7 +545,7 @@ protected:
 		float depth_scale = 0.01;
 	} sss_settings;
 	void _ensure_ss_effects();
-	void _process_sss(RenderDataRD *p_render_data);
+	void _process_sss(RenderDataRD *p_render_data, const Rect2i &p_rect);
 
 	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;

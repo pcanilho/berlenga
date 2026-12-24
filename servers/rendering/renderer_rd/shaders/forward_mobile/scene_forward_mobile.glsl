@@ -1670,8 +1670,14 @@ void main() {
 		uvec2 fb_target = (fb_cell << fb_shift) + uvec2(fb_pick & fb_mask, fb_pick >> fb_shift);
 		if (all(equal(fb_target / fb_rate, fb_px / fb_rate))) { // the fragment that covers it
 			uint fb_i = fb_cell.y * ((fb_size.x + fb_mask) >> fb_shift) + fb_cell.x;
+			// A draw that writes here is depth tested after its shader ran, so ground behind a ridge gets here too, and later
+			// than the ridge: the nearest pixel (reverse Z) keeps the cell. Two draws at once may still mix, for one readback.
 			if (fb_i < PAGE_FEEDBACK_CELLS) {
-				page_feedback_buffer.data[fb_i] = page_feedback;
+				uint fb_depth = floatBitsToUint(max(gl_FragCoord.z, 0.0));
+				if (atomicMax(page_feedback_buffer.data[2u * PAGE_FEEDBACK_CELLS + fb_i], fb_depth) <= fb_depth) {
+					page_feedback_buffer.data[2u * fb_i] = page_feedback.x;
+					page_feedback_buffer.data[2u * fb_i + 1u] = page_feedback.y;
+				}
 			}
 		}
 	}
