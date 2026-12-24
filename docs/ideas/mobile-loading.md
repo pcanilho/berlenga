@@ -20,6 +20,29 @@ what the device compiles.
    compiled with the editor's values. A phone has its own defaults for `texture_array_reflections` (one layer) and
    `force_lambert_over_burley`, so no scene shader baked on a PC was ever found on a phone.
 
+## On by default, and not silent (24 Dec)
+
+The first run on a real mid-range phone (Samsung A35, `examples/ship_harbour`) took 85 s to its first picture. The app had
+been exported as most build servers do it: `--headless`, no `shader_baker/enabled` in the preset. The option was off by
+default, and a headless editor skips the baker without a word, since the renderers' shaders only exist while one runs.
+
+- `shader_baker/enabled` is on for new presets and for presets that don't name it.
+- The export warns when nothing could be baked (headless or Compatibility editor, or a rendering driver the exporting
+  machine can't make shaders for: Metal needs a Mac) and when the editor runs another renderer than the target's.
+
+What a first launch of the ship demo compiles, exported for Mobile with an engine without PhysX (its cloth and smoke are
+missing), first 12 frames in software rendering (`SHADER_COMPILE_LOG=1`):
+
+| Export | Shader variants compiled | Pack |
+| --- | --- | --- |
+| Headless | 269 | 0.25 MB |
+| Baked by an editor running Forward+ | 130 | 5.1 MB |
+| Baked by an editor running Mobile | 32 | 4.9 MB |
+| The same after `--record-shaders` | 0 | 6.0 MB |
+
+The whole export took 16 to 22 s on four cores, 4 s without baking. A build server without a GPU runs the export in `xvfb-run` with lavapipe
+(`mesa-vulkan-drivers`).
+
 ## Established methods
 
 - **A list from a play-through, shipped with the game**: Unreal's bundled PSO caches (`-logPSO`), Unity 6's

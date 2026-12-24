@@ -584,7 +584,7 @@
 			The reasons your app use user defaults API. See [url=https://developer.apple.com/documentation/bundleresources/privacy_manifest_files/describing_use_of_required_reason_api]Describing use of required reason API[/url].
 		</member>
 		<member name="shader_baker/enabled" type="bool" setter="" getter="">
-			If [code]true[/code], shaders will be compiled and embedded in the application. This option is only supported when using the Forward+ and Mobile renderers.
+			If [code]true[/code] (the default), shaders are compiled and embedded in the application, which shortens its first launch on every device. This option is only supported when using the Forward+ and Mobile renderers. The editor that exports must run the target's renderer (see [code]--rendering-method[/code]) and not [code]--headless[/code]; the export warns when it doesn't.
 			[b]Note:[/b] When exporting as a dedicated server, the shader baker is always disabled since no rendering is performed.
 		</member>
 		<member name="user_data/accessible_from_files_app" type="bool" setter="" getter="">
