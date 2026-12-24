@@ -18,13 +18,6 @@ func _enter_tree() -> void:
 	($Shoulders/Cloak as MeshInstance3D).mesh = _cloak
 
 
-## The strands stay out of the shadow maps: ShadowOfMane, ShadowOfBack and ShadowOfBeard cast for them.
-func _ready() -> void:
-	for child: Node in $Head/Hair.get_children(true):
-		if child is GeometryInstance3D:
-			(child as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-
 ## Makes the groom and the cloak once; every giant shares them. Call it while loading, so the first visit has no hitch.
 static func prepare() -> void:
 	if _hair == null:
