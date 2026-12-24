@@ -462,6 +462,7 @@ protected:
 		// Those of MultiMeshes whose vertex() moves them write their motion vectors in the opaque colour pass instead
 		// (rendering/gpu_driven/color_pass_motion_vectors, step 3i), once the prepass has told which records show.
 		bool color_motion = false;
+		uint32_t cutout_surfaces = 0; // The camera's opaque list: their shader cuts pixels out.
 		uint32_t motion_surfaces[2] = {}; // Written by the prepass, by the colour pass.
 		// This struct is loaded into Set 1 - Binding 1, populated at start of rendering a frame, must match with shader code
 		struct UBO {
@@ -1560,6 +1561,7 @@ protected:
 		// record no prepass pixel kept is left out of the colour and motion passes. Per job: whether it may be filtered
 		// (every element drawing from it is in the prepass and draws it whole), and the prepass job its marks come from.
 		bool visible_filter_view = false; // the camera's lists of this frame are being filled with the filter on
+		uint32_t shared_jobs = 0; // serve several sun cascades with one draw
 		bool perf_counted = false; // the jobs below are of the render the counters stand for (perf_render_counted())
 		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
@@ -1695,6 +1697,7 @@ protected:
 	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_perf_features();
+	static void _mm_cull_prepass_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
 	// Tests each part of the kept records on its own after a record cull (MultiMeshCull::PartJob): the commands in
 	// [p_from, p_to) for p_run (multimesh_cull.glsl's RUN_*). _mm_parts_reset() starts a prepass's or a re-cull's lists.

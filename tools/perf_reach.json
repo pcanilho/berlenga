@@ -1,6 +1,17 @@
 {
 	"rendering/environment/sky/alternate_frames": {
-		"uncounted": "sky passes drawn of frames"
+		"meadow_raster": {
+			"sky_frames_rested/sky_frames_total": 0.4
+		},
+		"valley_raster": {
+			"sky_frames_rested/sky_frames_total": 0.4
+		},
+		"meadow_mobile": {
+			"sky_frames_rested/sky_frames_total": 0.4
+		},
+		"meadow_pt": {
+			"sky_frames_rested/sky_frames_total": 0.4
+		}
 	},
 	"rendering/environment/sky/async_compute": {
 		"as_played": true,
@@ -27,7 +38,15 @@
 		"uncounted": "inside the sky shader"
 	},
 	"rendering/environment/sky/skip_hidden": {
-		"uncounted": "sky blocks skipped of all"
+		"meadow_raster": {
+			"sky_frames_hidden_skipped/sky_frames_total": 0.4
+		},
+		"valley_raster": {
+			"sky_frames_hidden_skipped/sky_frames_total": 0.4
+		},
+		"meadow_pt": {
+			"sky_frames_hidden_skipped/sky_frames_total": 0.4
+		}
 	},
 	"rendering/environment/sky/specialized_compute": {
 		"meadow_raster": {
@@ -52,7 +71,7 @@
 		}
 	},
 	"rendering/gpu_driven/cluster_culling_mobile": {
-		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
+		"uncounted": "Mobile: the clusters tested and drawn (BERLENGA_MM_CULL_STATS)"
 	},
 	"rendering/gpu_driven/cluster_lod": {
 		"uncounted": "clusters drawn from a coarser level, of those drawn"
@@ -66,10 +85,17 @@
 		}
 	},
 	"rendering/gpu_driven/color_pass_occlusion": {
-		"uncounted": "records the colour pass's second cull drops"
+		"meadow_raster": {
+			"cull_records_drawn/cull_records_prepass": "<=0.8"
+		}
 	},
 	"rendering/gpu_driven/color_pass_skip_cutout": {
-		"uncounted": "colour draws without their discard, of cut-out draws"
+		"meadow_raster": {
+			"cutout_surfaces_skipped/cutout_surfaces": 0.9
+		},
+		"valley_raster": {
+			"cutout_surfaces_skipped/cutout_surfaces": 0.9
+		}
 	},
 	"rendering/gpu_driven/instance_state": {
 		"meadow_raster": {
@@ -78,6 +104,10 @@
 		},
 		"valley_raster": {
 			"state_records": 1
+		},
+		"meadow_mobile": {
+			"state_records": 300000,
+			"state_records_whole": 250000
 		}
 	},
 	"rendering/gpu_driven/instance_state_batched": {
@@ -113,7 +143,11 @@
 		}
 	},
 	"rendering/gpu_driven/multimesh_culling_mobile": {
-		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
+		"meadow_mobile": {
+			"cull_records": 500000,
+			"cull_records_drawn/cull_records": "<=0.7",
+			"mesh_parts_drawn/mesh_parts": "<=0.3"
+		}
 	},
 	"rendering/gpu_driven/multimesh_lod": {
 		"uncounted": "records by level; the triangle counts of LANDSCAPE_PRIMS and GRASS_SHADOW_PRIMS show a loss"
@@ -200,14 +234,25 @@
 	},
 	"rendering/lights_and_shadows/directional_shadow/far_cascades_cached": {
 		"meadow_raster": {
-			"shadow_cascades": 1
+			"shadow_layers_total": 20
 		},
 		"valley_raster": {
-			"shadow_cascades": 1
+			"shadow_layers_total": 20
 		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame": {
-		"uncounted": "shadow_views of shadow_cascades over a cycle: one frame does not tell"
+		"meadow_raster": {
+			"shadow_views_total/shadow_cascades_total": "<=0.8"
+		},
+		"valley_raster": {
+			"shadow_views_total/shadow_cascades_total": "<=0.8"
+		},
+		"meadow_mobile": {
+			"shadow_views_total/shadow_cascades_total": "<=0.8"
+		},
+		"phone_test": {
+			"shadow_views_total/shadow_cascades_total": "<=0.8"
+		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns": {
 		"uncounted": "whether the turns were moved, and the longest frame before and after; --verbose prints \"Kept shadow cascades:\""
@@ -216,19 +261,35 @@
 		"uncounted": "cascades that drew movers alone"
 	},
 	"rendering/lights_and_shadows/directional_shadow/near_cascades_cached": {
-		"uncounted": "near cascades kept of those there are; --verbose prints them"
+		"meadow_raster": {
+			"shadow_layers_kept_total/shadow_layers_total": 0.9
+		},
+		"valley_raster": {
+			"shadow_layers_kept_total/shadow_layers_total": 0.9
+		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/screen_space_shadows": {
 		"picture": "part of the picture"
 	},
 	"rendering/lights_and_shadows/directional_shadow/single_pass_cascades": {
-		"uncounted": "casters drawn once for several cascades"
+		"meadow_raster": {
+			"shadow_shared_jobs": 100
+		},
+		"valley_raster": {
+			"shadow_shared_jobs": 1
+		}
 	},
 	"rendering/lights_and_shadows/group_shadow_cache_copies": {
 		"uncounted": "layout changes of the atlas a frame, in RD_GRAPH_STATS"
 	},
 	"rendering/lights_and_shadows/mobile/cached_shadows": {
-		"uncounted": "Mobile: no bench line yet"
+		"meadow_mobile": {
+			"shadow_layers_kept_total/shadow_layers_total": 0.9
+		},
+		"phone_test": {
+			"shadow_layers_kept_total/shadow_layers_total": 0.9,
+			"lamp_layers_kept_total/lamp_layers_total": 0.8
+		}
 	},
 	"rendering/lights_and_shadows/positional_shadow/atlas_16_bits": {
 		"uncounted": "RD_MEMORY_REPORT: the atlas is half the size"
@@ -270,7 +331,12 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/cheap_camera_hits": {
-		"uncounted": "materials that take it, of those traced"
+		"valley_pt": {
+			"rt_materials_cheap": 1
+		},
+		"none": {
+			"meadow_pt": "only the terrain's material has such a shader (RAY_CHEAP_HIT, RAY_IS_DIFFUSE)"
+		}
 	},
 	"rendering/pathtracing/clearcoat": {
 		"picture": "part of the picture"
@@ -285,7 +351,12 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/diffuse_hit_groups": {
-		"uncounted": "as cheap_camera_hits"
+		"valley_pt": {
+			"rt_materials_diffuse": 1
+		},
+		"none": {
+			"meadow_pt": "only the terrain's material has such a shader (RAY_CHEAP_HIT, RAY_IS_DIFFUSE)"
+		}
 	},
 	"rendering/pathtracing/emissive_light_pool": {
 		"uncounted": "no lamps in these scenes"
@@ -450,7 +521,12 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/scene_feature_elision": {
-		"uncounted": "features left out of the variant in use"
+		"meadow_pt": {
+			"rt_features_left_out": 3
+		},
+		"valley_pt": {
+			"rt_features_left_out": 3
+		}
 	},
 	"rendering/pathtracing/ser_coherence_hints": {
 		"meadow_pt": {
@@ -542,13 +618,19 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/tet_cage_async_build": {
-		"uncounted": "waits for tet_cages, which is off"
+		"uncounted": "cages built on a worker, of those built; as tet_cage_lod"
 	},
 	"rendering/pathtracing/tet_cage_lod": {
-		"uncounted": "waits for tet_cages, which is off"
+		"uncounted": "copies by cage level: RT_CAGE_LOD_STATS=1. Cages are built without tet_cages too, once captures pass vertex_capture_memory_budget_mb"
 	},
 	"rendering/pathtracing/thin_shadow_share_by_throughput": {
-		"uncounted": "the ray cost view"
+		"meadow_pt": {
+			"rt_thin_caster_copies": 100000,
+			"rt_thin_share_percent": "<=50"
+		},
+		"none": {
+			"valley_pt": "not measured there yet"
+		}
 	},
 	"rendering/pathtracing/tiny_far_cull": {
 		"meadow_pt": {

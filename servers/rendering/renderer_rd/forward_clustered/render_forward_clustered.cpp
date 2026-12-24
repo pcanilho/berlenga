@@ -2016,6 +2016,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	const bool cutout_fill = p_render_list == RENDER_LIST_OPAQUE && !p_append;
 	const bool cutout_test = cutout_fill && p_render_data->scene_data->view_count == 1;
 	uint32_t cutout_out_of_reach = 0;
+	uint32_t cutouts = 0;
+	uint32_t gated = 0;
+	uint32_t gated_off = 0;
 	const bool region_gates = GLOBAL_GET_CACHED(bool, "rendering/shading/region_gates");
 	const bool dithered_fade = GLOBAL_GET_CACHED(bool, "rendering/visibility_range/dithered_fade");
 
@@ -2235,6 +2238,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			if (p_render_list == RENDER_LIST_OPAQUE) {
 				surf->region_off = region_gates && surf->shader ? surf->shader->region_off(inst->transformed_aabb) : 0;
 				surf->color_region_off = surf->get_color_shader() == surf->shader ? surf->region_off : (region_gates ? surf->get_color_shader()->region_off(inst->transformed_aabb) : 0);
+				cutouts += surf->shader && (surf->shader->uses_alpha_clip || (surf->shader->uses_discard && !surf->shader->discard_only_camera_cutout));
+				gated += surf->shader && surf->get_color_shader()->region_gates != 0;
+				gated_off += surf->color_region_off != 0;
 			}
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
@@ -2389,6 +2395,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	if (p_render_list == RENDER_LIST_OPAQUE && lightmap_captures_used) {
 		RD::get_singleton()->buffer_update(scene_state.lightmap_capture_buffer, 0, sizeof(LightmapCaptureData) * lightmap_captures_used, scene_state.lightmap_captures);
+	}
+
+	if (cutout_fill) {
+		scene_state.cutout_surfaces = cutouts;
+		if (perf_render_counted()) {
+			perf_feature_set(PERF_GATED_SURFACES, gated);
+			perf_feature_set(PERF_GATED_SURFACES_OFF, gated_off);
+		}
 	}
 
 	// Once a run (and every 600 frames with --verbose): how many draws the camera cut-out reaches, for benches.
@@ -4296,6 +4310,16 @@ void RenderForwardClustered::_mm_cull_perf_features() {
 	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
 	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
 	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
+	perf_feature_set(PERF_SHADOW_SHARED_JOBS, c.shared_jobs);
+}
+
+void RenderForwardClustered::_mm_cull_prepass_read(const Vector<uint8_t> &p_data) {
+	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	int64_t drawn = 0;
+	for (int64_t i = 0; i < p_data.size() / int64_t(sizeof(uint32_t)); i++) {
+		drawn += counts[i];
+	}
+	perf_feature_set(PERF_CULL_RECORDS_PREPASS, drawn);
 }
 
 void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) {
@@ -4324,6 +4348,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		_mm_cull_perf_features();
 	}
 	c.perf_counted = perf_render_counted();
+	c.shared_jobs = 0;
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
@@ -6259,6 +6284,9 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	const bool recull = recull_jobs && pyramid.is_valid() && (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") || c.two_phase_ran);
 	ERR_FAIL_COND_MSG(c.two_phase_ran && recull_jobs && !recull, "Two-phase prepass without the colour pass's re-cull.");
 	if (recull) {
+		if (c.perf_counted && c.jobs_dispatched > 0 && perf_feature_take_readback(PERF_READBACK_PREPASS)) {
+			rd->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_prepass_read), 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		}
 		if (_mm_cull_stats_enabled() && c.jobs_dispatched > 0) {
 			// BERLENGA_MM_CULL_STATS=1: what the prepass drew (both phases), before the counts start over.
 			const uint32_t bytes = c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t);
@@ -7281,6 +7309,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// the prepass cut out fails the test without the alpha test or crossfade dither running again (UE 5.8 "masked
 	// materials only in early Z"; docs/ideas/gpu-driven-plants.md, step 5l).
 	scene_state.color_after_prepass = depth_pre_pass && scene_shader.depth_prepass_enabled && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_skip_cutout");
+	if (perf_render_counted()) {
+		perf_feature_set(PERF_CUTOUT_SURFACES, scene_state.cutout_surfaces);
+		perf_feature_set(PERF_CUTOUT_SURFACES_SKIPPED, scene_state.color_after_prepass ? scene_state.cutout_surfaces : 0);
+	}
 
 	const uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 	const RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
@@ -9048,6 +9080,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 		_mm_cull_clear_view();
 	}
+	mm_cull.shared_jobs += mm_cull.forced_job.size();
 	mm_cull.forced_job.clear();
 	mm_cull.forced_commands = 0;
 	render_list[RENDER_LIST_SECONDARY].elements.resize(write);

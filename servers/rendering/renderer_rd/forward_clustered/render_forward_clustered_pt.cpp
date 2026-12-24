@@ -105,6 +105,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
 
 #ifdef __GLIBC__
@@ -194,6 +195,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
+		uint32_t left_out = 0;
+		for (uint32_t bits = rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK; bits; bits &= bits - 1) {
+			left_out++;
+		}
+		perf_feature_set(PERF_RT_FEATURES_LEFT_OUT, left_out);
 
 		// A variant's first build runs on a worker thread instead of stalling this frame (seconds on a desktop GPU), and
 		// what it has just built holds no material's hit group yet: its surfaces would stay out of the scene until its

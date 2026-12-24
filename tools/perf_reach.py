@@ -4,7 +4,7 @@
 
     python3 tools/perf_reach.py static [ROOT]             every speed-up that is on by default has an entry
     python3 tools/perf_reach.py check RUN_DIR [--only NAME ...]   the sentinel logs under RUN_DIR
-    python3 tools/perf_reach.py log NAME FILE             one log, as scene NAME
+    python3 tools/perf_reach.py log NAME FILE [--cloud]   one log, as scene NAME; --cloud: from a software driver
 
 Why: a setting's value does not prove that its code runs, or that it runs on what it is for. By 24 Dec the ground's page
 cache was merged on correct pictures and held a tenth of the pages path tracing wanted, the persistent slots kept 210 of
@@ -33,7 +33,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCENES = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
+SENTINELS = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
+# With what no sentinel launch draws: the raster scenes on the Mobile renderer, and docs/bench/mobile_smoke with --measure.
+SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test")
 # Where speed-ups live. A new group of settings belongs here.
 GROUPS = (
     "rendering/environment/sky/",
@@ -48,6 +50,8 @@ GROUPS = (
     "rendering/textures/stochastic_filtering",
     "rendering/textures/streaming/",
 )
+# Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU).
+CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_tiny_culled", "ground_served_percent"}
 WORDS = ("none", "known", "as_played", "uncounted", "picture")
 DEFINED = re.compile(r'GLOBAL_DEF\w*\(\s*(?:PropertyInfo\(\s*Variant::BOOL,\s*)?"(rendering/[^"]+)"[^;]*?,\s*(true|false)\s*\)\s*;')
 KEY_VALUE = re.compile(r"(\w+)=(-?\d+)")
@@ -138,7 +142,7 @@ def limit_of(limit):
     return float(limit.removeprefix("<=") if most else limit), most
 
 
-def check_log(scene, path):
+def check_log(scene, path, cloud=False):
     counters, profiled = read_log(path)
     if counters is None:
         print("REACH %s: no PERF_FEATURES line in %s" % (scene, path))
@@ -151,6 +155,9 @@ def check_log(scene, path):
             print("REACH %s: not judged under --gpu-profile: %s" % (scene, setting))
             continue
         for rule, limit in entry[scene].items():
+            if cloud and CARD_ONLY.intersection(rule.split("/")):
+                print("REACH %s: needs a graphics card: %s %s" % (scene, setting, rule))
+                continue
             limit, most = limit_of(limit)
             value = measure(rule, counters)
             known = entry.get("known", {}).get(scene)
@@ -173,15 +180,16 @@ def main():
     p.add_argument("root", nargs="?", default=os.path.dirname(HERE))
     p = sub.add_parser("check")
     p.add_argument("run_dir")
-    p.add_argument("--only", nargs="*", default=SCENES, choices=SCENES)
+    p.add_argument("--only", nargs="*", default=SENTINELS, choices=SCENES)
     p = sub.add_parser("log")
     p.add_argument("scene", choices=SCENES)
     p.add_argument("file")
+    p.add_argument("--cloud", action="store_true")
     a = ap.parse_args()
     if a.mode == "static":
         return check_static(a.root)
     if a.mode == "log":
-        return check_log(a.scene, a.file)
+        return check_log(a.scene, a.file, a.cloud)
     results = []
     for scene in a.only:
         want = "SENT_%s.log" % scene
