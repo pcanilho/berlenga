@@ -32,12 +32,30 @@
 #define VS_BASE_VERTEX gl_BaseVertex
 
 #ifdef MODE_VISIBILITY_RESOLVE
-// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws one full-screen triangle per material; its
+// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws each material over the screen tiles that hold
+// it (visibility_resolve_tiles.glsl), a square point per tile, so no quad is shaded twice along a tile's diagonal. Its
 // fragment stage runs this vertex stage's body per triangle corner (scene_forward_clustered_vertex_inc.glsl).
+#ifdef MODE_RENDER_NORMAL_ROUGHNESS
 void main() {
 	vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
 	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
+#else
+layout(set = 1, binding = 57, std430) restrict readonly buffer VisibilityResolveTiles {
+	uint data[]; // Per material, its tiles: column, row in the high half.
+}
+visibility_resolve_tiles;
+
+void main() {
+	const float TILE = 8.0;
+	uint tile = visibility_resolve_tiles.data[gl_VertexIndex];
+	vec2 size = vec2(float(draw_call.uv_offset & 0xFFFFu), float(draw_call.uv_offset >> 16u)); // The viewport's.
+	// A point whose centre is outside the view is clipped whole: the last row and column's tiles move inwards.
+	vec2 corner = max(min(vec2(float(tile & 0xFFFFu), float(tile >> 16u)) * TILE, size - TILE), vec2(0.0));
+	gl_Position = vec4((corner + 0.5 * TILE) / size * 2.0 - 1.0, 0.0, 1.0);
+	gl_PointSize = TILE;
+}
+#endif
 #else
 
 #ifdef USE_MESH_SHADING
@@ -118,13 +136,14 @@ void main() {
 #define VS_OUT(m_location, m_type, m_name) m_type m_name;
 #define VS_OUT_FLAT(m_location, m_type, m_name) m_type m_name;
 #define VS_INVARIANT_POSITION
-vec4 vs_position;
+precise vec4 vs_position; // As the prepass drew it: a small triangle's barycentrics magnify the last bits.
 int vs_vertex_index;
+int vs_instance_index = 0;
 float vs_point_size;
 float vs_clip_distance[8];
 #define VS_POSITION vs_position
 #define VS_VERTEX_INDEX vs_vertex_index
-#define VS_INSTANCE_INDEX 0
+#define VS_INSTANCE_INDEX vs_instance_index
 #define VS_POINT_SIZE vs_point_size
 #define VS_CLIP_DISTANCE vs_clip_distance
 #define VS_BASE_INSTANCE 0
@@ -134,10 +153,28 @@ float vs_clip_distance[8];
 #define FS_IN_FLAT(m_location, m_type, m_name)
 vec4 vs_frag_coord;
 bool vs_front_facing;
+// The prepass cut the pixels already. A lane that shades its neighbour's triangle past that triangle's edge must stay
+// for its own.
+bool visibility_resolve_cut;
+#define discard visibility_resolve_cut = true
 #define FS_FRAG_COORD vs_frag_coord
 #define FS_FRAGMENT_SIZE uvec2(1u) // always full rate
 #define FS_FRONT_FACING vs_front_facing
+// The forward draw's push constants, per element here (draw_call.instance_index is the resolve's material key).
+struct VisibilityResolveDrawCall {
+	uint instance_index;
+	uint uv_offset;
+	uint multimesh_motion_vectors_current_offset;
+	uint multimesh_motion_vectors_previous_offset;
+	uint assembly;
+	uint assembly_band_base;
+	uint assembly_band_parts;
+};
+VisibilityResolveDrawCall visibility_resolve_draw_call;
+// The declarations' functions read it too (assembly_part_rows()).
+#define draw_call visibility_resolve_draw_call
 #include "scene_forward_clustered_vertex_decls_inc.glsl"
+#undef draw_call
 #else
 #define FS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
 #define FS_IN_FLAT(m_location, m_type, m_name) layout(location = m_location) in flat m_type m_name;
@@ -3052,6 +3089,9 @@ void fragment_shader(in SceneData scene_data) {
 	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
 	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
 	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
+	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
+		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
+	}
 #endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
