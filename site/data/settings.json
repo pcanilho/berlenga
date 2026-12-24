@@ -57,7 +57,7 @@
   {
    "name": "rendering/pathtracing/dynamic_blas_fast_trace",
    "type": "bool",
-   "default": "true",
+   "default": "false",
    "about": "Swaying plants and other refitted geometry get acceleration structures built for tracing speed."
   },
   {
