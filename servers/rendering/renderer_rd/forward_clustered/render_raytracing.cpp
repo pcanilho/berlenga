@@ -12908,19 +12908,6 @@ static RSE::CullMode _rt_cull_mode(const SceneShaderForwardClustered::ShaderData
 
 namespace RendererSceneRenderImplementation {
 
-// A surface's mask in the scene TLAS, from its lanes (InstanceMasks::for_surface()). Bit 1 is the bounce lane there: a
-// blended surface stays off it, so bounce rays pass it (raygen peels it from the transparent TLAS) while the shadow rays
-// of the lights it casts for still filter through it. 0, a blended surface that casts nothing: not in the scene TLAS.
-static uint8_t _rt_scene_tlas_mask(uint8_t p_lanes, bool p_transparent) {
-	// Env BERLENGA_BOUNCE_HITS_BLENDED=1: bounce rays stop at the blended surfaces that cast shadows, as they did, to time it.
-	static const bool hits_blended = OS::get_singleton()->get_environment("BERLENGA_BOUNCE_HITS_BLENDED") == "1";
-	if (!p_transparent) {
-		return p_lanes;
-	}
-	const uint8_t casts = p_lanes & ~RT_MASK_TRANSPARENT;
-	return hits_blended && casts != 0 ? uint8_t(casts | RT_BOUNCE_BIT) : casts;
-}
-
 // Gathers the TLAS instances of one view and their geometry and material entries, for RenderRaytracing::build_tlas.
 // Mesh instances are planned into the view's arena first, then every instance is applied in order: mesh and procedural
 // instances are added, MultiMesh and particle surfaces collected and added afterwards, so their merge dispatches share
@@ -12956,7 +12943,7 @@ private:
 		uint8_t opaque = 0;
 		uint8_t shadow = 0;
 
-		// Transparent surfaces use the transparent camera lane (of the transparent TLAS: see _rt_scene_tlas_mask()).
+		// Transparent surfaces use the transparent camera lane.
 		uint8_t for_surface(bool p_transparent) const {
 			return p_transparent ? uint8_t((camera_visible ? RT_MASK_TRANSPARENT : 0) | shadow) : opaque;
 		}
@@ -14555,9 +14542,6 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 		masks.shadow = state->shadow_groups.group_bits_for_layers(p_inst.layer_mask);
 	}
 	masks.opaque |= masks.shadow;
-	if (masks.opaque != 0) {
-		masks.opaque |= RT_BOUNCE_BIT;
-	}
 	if (p_inst.rt_rest_variant_source) {
 		// A rest variant (hidden, layers 0): gathered for its capture and BLAS only, never traced itself.
 		masks.camera_visible = true;
@@ -16826,7 +16810,7 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 	}
 	job.cull_tan = p_cull_tan;
 	// tiny_far_cull measures each copy, of the entries _apply_tiny_far_cull() measures: opaque ones the camera sees.
-	if (state && (p_pending.key.tlas_mask & RT_VIS_BIT) != 0) {
+	if (state && (p_pending.key.tlas_mask & RT_VIS_BIT) != 0 && (p_pending.key.tlas_mask & RT_MASK_TRANSPARENT) == 0) {
 		job.tiny_mask_word = uint32_t(state->shadow_groups.tiny_bit) << 24;
 	}
 
@@ -16856,7 +16840,7 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 	uint32_t words[32] = {};
 	// Encoded through _rt_rd_instance(), as the CPU's records are, so the hit group words always match theirs (the
 	// slot to SBT record mapping lives there).
-	RD::AccelerationStructureInstance instance = _rt_rd_instance(Transform3D(), Vector3(), RID(), 0, 0, _rt_scene_tlas_mask(p_pending.key.tlas_mask, p_pending.transparent), p_pending.key.sbt_offset);
+	RD::AccelerationStructureInstance instance = _rt_rd_instance(Transform3D(), Vector3(), RID(), 0, 0, p_pending.key.tlas_mask, p_pending.key.sbt_offset);
 	for (uint32_t l = 0; l < levels; l++) {
 		instance.blas = level_surfaces[l]->blas;
 		words[address_word] = words[address_word + 1] = 0;
@@ -16992,7 +16976,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
 	const uint32_t address_word = record_size / 4 - 2;
 	uint32_t words[32] = {};
-	RD::AccelerationStructureInstance instance = _rt_rd_instance(Transform3D(), Vector3(), RID(), 0, 0, _rt_scene_tlas_mask(p_pending.key.tlas_mask, p_pending.transparent), p_pending.key.sbt_offset);
+	RD::AccelerationStructureInstance instance = _rt_rd_instance(Transform3D(), Vector3(), RID(), 0, 0, p_pending.key.tlas_mask, p_pending.key.sbt_offset);
 
 	MMRecordJob job;
 	Transform3D node = p_pending.instance_transform;
@@ -17315,7 +17299,7 @@ uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID 
 	instances.bounds.push_back(p_bounds);
 	instances.sbt_offsets.push_back(p_key.sbt_offset);
 	instances.flags.push_back(_rt_tlas_flags(p_key, facing));
-	instances.masks.push_back(_rt_scene_tlas_mask(p_key.tlas_mask, p_transparent));
+	instances.masks.push_back(p_key.tlas_mask);
 	if (p_transparent && (p_key.tlas_mask & RT_MASK_TRANSPARENT) != 0) {
 		rt.tlas_transparent_instances.push_copy(instances, instances.blass.size() - 1, RT_MASK_TRANSPARENT);
 	}
@@ -17555,8 +17539,8 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 	for (uint32_t i = 0; i < count; i++) {
 		RD::AccelerationStructureInstance &e = entries[i];
 		bool want = false;
-		// Opaque camera-visible entries only: shadow-only casters and blended surfaces keep their masks.
-		if (e.blas.is_valid() && (e.mask & RT_VIS_BIT) != 0) {
+		// Opaque camera-visible entries only: shadow-only casters and transparent lanes keep their masks.
+		if (e.blas.is_valid() && (e.mask & RT_VIS_BIT) != 0 && (e.mask & RT_MASK_TRANSPARENT) == 0) {
 			// Of the entry's whole BLAS: a merged MultiMesh is as large as all its copies, not one.
 			const RTInstanceBounds &bounds = i < persistent_end ? p_persistent->tlas_bounds[i] : tlas_instances.bounds[i - persistent_end];
 			if (bounds.radius > 0.0f && Math::is_finite(bounds.radius)) {

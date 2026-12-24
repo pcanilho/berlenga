@@ -66,7 +66,7 @@ indirect ray and lights a hit with a soft, wide source.
 
 `rendering/pathtracing/opacity_micromap_2state_sky_visibility` (on since 23 Dec, per frame; the 4090 still has to time it). Where
 `opacity_micromap_2state_indirect` is in effect, the sky's visibility ray (`rt_sky_visibility()` in the megakernel
-and Form A, `rt_wf_sky_visibility()` in the Form B resume pass) traces with RT_INDIRECT_RAY_FLAGS instead of
+and Form A, `rt_wf_sky_blocked()` in the Form B resume pass) traces with RT_INDIRECT_RAY_FLAGS instead of
 RT_RAY_FLAGS: unknown micro-triangles take their promoted state (STATE_UNKNOWN_OPAQUE/TRANSPARENT by the alpha at
 their centre), and micromapped cut-outs run no any-hit for that ray.
 

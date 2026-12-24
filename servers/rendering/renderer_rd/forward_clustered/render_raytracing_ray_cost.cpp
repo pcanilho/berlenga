@@ -109,7 +109,7 @@ void RTRayCost::dispatch(RTViewportState *p_state, const RenderDataRD *p_render_
 	// The path tracer's masks (raytracing_common_inc.glsl, RT_VIS_MASK, RT_BOUNCE_MASK).
 	const uint32_t tiny = p_state->shadow_groups.tiny_bit;
 	push.mask_camera = 0x01u | tiny;
-	push.mask_bounce = RT_BOUNCE_BIT;
+	push.mask_bounce = (0x01u | RT_SHADOW_GROUPS_MASK) & ~tiny;
 	push.mask_shadow = p_state->first_sun_mask;
 	push.count = wanted() > 1 ? 1 : 0;
 
