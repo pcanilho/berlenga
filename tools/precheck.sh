@@ -768,9 +768,14 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	log="$OUT/smoke_pipeline_formats.log"
 	launch_watched 300 120 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/pipeline_formats \
 		--rendering-driver vulkan --rendering-method mobile --resolution 160x90 --fixed-fps 30
+	# Again with MSAA on the screen only: its small views differ from it in samples as well.
+	printf '[rendering]\n\nanti_aliasing/quality/msaa_3d=2\n' > docs/bench/pipeline_formats/override.cfg
+	launch_watched 300 120 "$log.msaa" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/pipeline_formats \
+		--rendering-driver vulkan --rendering-method mobile --resolution 160x90 --fixed-fps 30
+	cat "$log.msaa" >> "$log"
 	grep '^PIPELINE_FORMATS' "$log"
 	bench_restore docs/bench/pipeline_formats
-	if grep -q '^PIPELINE_FORMATS done failed=0' "$log" && ! grep -qE 'SCRIPT ERROR|failed to compile' "$log"; then
+	if [ "$(grep -c '^PIPELINE_FORMATS done failed=0' "$log")" = 2 ] && ! grep -qE 'SCRIPT ERROR|failed to compile' "$log"; then
 		result PASS "smoke pipelines per world (Mobile)"
 	else
 		result FAIL "smoke pipelines per world (Mobile) (see $log)"
