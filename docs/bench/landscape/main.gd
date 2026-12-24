@@ -11447,6 +11447,19 @@ func _sky_shader_wait() -> void:
 	_log("sky shader ready after %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
 
 
+# Nothing is timed while shaders still compile on workers: ground whose fast shader is not in yet draws with the full one,
+# at about twice the GPU time (24 Dec, a build's first launch). Eight clear frames in a row, since one shader's first use
+# can ask for the next; 300 s at most.
+func _timing_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	var clear := 0
+	while clear < 8 and Time.get_ticks_msec() - t0 < 300000:
+		await RenderingServer.frame_post_draw
+		clear = clear + 1 if (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) == 0 else 0
+	print("TIMING_SHADERS %s after %.1f s" % ["ready" if clear >= 8 else "NOT READY", (Time.get_ticks_msec() - t0) / 1000.0])
+
+
 # --shots=FILE: several pictures of one built world in one launch. Each non-empty line of FILE (# starts a comment)
 # holds one shot's arguments, e.g.
 #   --cam=200,-150,700 --look=-300,-20,-1800 --time=15 --taa --raster --frames=48 --out=heroes/hero_aerial.png
@@ -11855,6 +11868,7 @@ func _time_realtime() -> void:
 	var walk_tiles := [0, 0]
 	if walk and walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
 		walk_tiles[0] = walk_cover.get_stream_tile_count()
+	await _timing_shader_wait()
 	var walk_home := cam.position
 	var walk_dir := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
 	var walk_metres := 0.0

@@ -5345,6 +5345,18 @@ func _far_bake_wait() -> void:
 	print("GRASS_FAR_BAKE_READY waited=%d" % waited)
 
 
+# Nothing is timed while shaders still compile on workers: what waits for its fast shader draws with a slower one. Eight
+# clear frames in a row, since one shader's first use can ask for the next; 300 s at most.
+func _timing_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	var clear := 0
+	while clear < 8 and Time.get_ticks_msec() - t0 < 300000:
+		await RenderingServer.frame_post_draw
+		clear = clear + 1 if (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) == 0 else 0
+	print("TIMING_SHADERS %s after %.1f s" % ["ready" if clear >= 8 else "NOT READY", (Time.get_ticks_msec() - t0) / 1000.0])
+
+
 func _time_realtime() -> void:
 	if _go:
 		Engine.time_scale = 1.0
@@ -5353,6 +5365,7 @@ func _time_realtime() -> void:
 		_sky_switched = false
 		_sky_settled = false
 	await _far_bake_wait()
+	await _timing_shader_wait()
 	# The weather sky's bakes first (WeatherMap3D.get_sky_not_ready_reasons(): without them the clouds cost about twice
 	# as much, which put a warm-up into the first ~20 s of every timed window), then 64 frames for its reprojection
 	# (16 at the 4x4 block, 64 at 8x8) and the radiance map's 16 bands to fill.
