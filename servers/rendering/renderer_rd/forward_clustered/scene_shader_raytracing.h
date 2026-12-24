@@ -242,7 +242,7 @@ public:
 	// one, chosen by traceRayEXT's sbtRecordOffset. sbtRecordStride is four too, so geometry g of a BLAS takes the g-th
 	// slot after its TLAS instance's (rt_sbt_record()): the first RT_SBT_DEFAULT_RUN are all slot 0, for the usual mesh of
 	// several surfaces; then each other slot once, for a BLAS of one geometry; then the runs of get_sbt_run(), for the
-	// rest. Must match raytracing_common_inc.glsl.
+	// rest. Must match raytracing_inc.glsl.
 	static constexpr uint32_t RT_SBT_RAY_TYPES = 4;
 	static constexpr uint32_t RT_SBT_DEFAULT_RUN = 64;
 	static constexpr uint32_t RT_SBT_SLOTS = 4096;
