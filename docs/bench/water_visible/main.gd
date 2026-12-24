@@ -112,8 +112,15 @@ func _run() -> void:
 	add_child(water)
 	var cam := Camera3D.new()
 	add_child(cam)
-	cam.look_at_from_position(Vector3(0, 2, 110), Vector3(0, 2, 0))
 	cam.make_current()
+	if args.has("under") or args.has("deep"):
+		# One dive before it all: the underwater passes stay out of the picture until their shaders are compiled.
+		cam.position = Vector3(0, -1.2, 6)
+		for i in 30:
+			await get_tree().process_frame
+		while RenderingServer.get_rendering_not_ready_reasons() != 0:
+			await get_tree().process_frame
+	cam.look_at_from_position(Vector3(0, 2, 110), Vector3(0, 2, 0))
 	var probe: Node3D = null
 	if args.has("float"):
 		probe = _floating_box(water)

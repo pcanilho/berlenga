@@ -21,11 +21,13 @@
 #include "core/object/ref_counted.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
+#include "scene/resources/mesh.h"
 #include "scene/resources/shader.h"
 
 // Gives what is on screen another shader during play without a freeze: the new shader compiles on worker threads, the
 // renderer compiles the pipelines (and the path tracer's hit group) everything drawn with the old one needs, and only
-// then is the owner told to switch. The old shader stays on screen meanwhile. Several shaders added to one replacement
+// then is the owner told to switch. The old shader stays on screen meanwhile. For something that comes into play for the
+// first time (add_for_mesh()) nothing older is on screen: its owner holds it back until told. Several shaders added to one replacement
 // are ready together. Used once: cancel() and start another to ask for something else.
 // Docs: docs/ideas/pipeline-precompilation.md, "Shaders that change during play".
 class ShaderReplacement : public RefCounted {
@@ -35,6 +37,8 @@ class ShaderReplacement : public RefCounted {
 		Ref<Shader> shader;
 		String code; // given to the shader on the worker when not empty
 		RID replaced;
+		Ref<Mesh> mesh; // instead of replaced
+		bool traced = true;
 	};
 	LocalVector<Item> items;
 	Callable ready;
@@ -50,6 +54,9 @@ public:
 	// p_shader is to draw what the shader p_replaced draws now. With p_code, a new shader nobody else uses yet: it is
 	// given that code on the worker, as reading a long source takes a while too.
 	void add(const Ref<Shader> &p_shader, RID p_replaced, const String &p_code = String());
+	// p_shader is to draw this mesh, which is not on screen yet. p_traced: a path traced view traces it, and does not
+	// only draw it over (a next pass, a full screen pass).
+	void add_for_mesh(const Ref<Shader> &p_shader, const Ref<Mesh> &p_mesh, bool p_traced, const String &p_code = String());
 	// p_ready is called on the main thread, once, when all of them can be drawn with.
 	void start(const Callable &p_ready);
 	void cancel();
