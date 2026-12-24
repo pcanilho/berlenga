@@ -426,6 +426,9 @@ Built:
    a period old). The GPU takes the cells when the sweep is done. A cell is refreshed up to half a second later than
    before, a water point is read up to half a second before it is used. A move of the patch still reads all of it at once.
 
+The sweeps of item 7 in the valley's slope view, headless on a cloud core, physics steps over 8 ms in all: the ground was
+over 5 ms in 216 of 14,600 steps before and 53 of 18,300 after, over 10 ms in 90 and 5, the longest 28.1 and 17.2 ms.
+
 Checked with both unpackings run on the same read backs in one process (lavapipe, sloped sand; still ground, wind, a
 gale, rolling bodies, scripted presses): every array, live tile, owed second and depth bit-identical, and the ripple map
 the same bytes as one built whole. Cloud CPU, ms a read back: still ground 2.4 to 0.6, rolling bodies 3.0 to 0.7,
