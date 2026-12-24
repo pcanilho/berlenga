@@ -4204,7 +4204,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 						// The band's records start at band x the job's count, each drawing the parts the band's level keeps, by
 						// the job's levels, which its commands were filled by (multimesh_cull.glsl).
 						push_constant.assembly_band_base = b * job.count;
-						push_constant.assembly_band_parts = RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], band_levels, b), job.assembly[3]);
+						push_constant.assembly_band_parts = RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], band_levels, b), job.assembly[3] & 0xFF);
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					if (p_params->cull_phase != MM_CULL_PHASE_TWO) {

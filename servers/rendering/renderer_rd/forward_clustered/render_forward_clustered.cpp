@@ -6076,77 +6076,20 @@ uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForward
 	if (c.pipeline_part_cull.is_null() || p_job.format_2d || !_part_poses_declared(p_instance) || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/part_culling")) {
 		return 0;
 	}
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const RID mesh = mesh_storage->multimesh_get_mesh(p_instance->assembly_part);
-	const RendererRD::MeshStorage::MotionBounds *declared = mesh_storage->mesh_get_part_motion_bounds(mesh);
-	if (!declared) {
-		return 0; // How far its shader moves it is not known: its record's box, with the margin of a whole plant, stands.
-	}
-	RendererRD::MeshStorage::MultiMeshStateLayout state;
-	if (declared->lean_max > 0.0f && (!mesh_storage->multimesh_has_instance_state(p_instance->data->base, RSG::rasterizer->get_frame_number()) || !mesh_storage->multimesh_get_instance_state_layout(p_instance->data->base, state) || state.per < 3)) {
-		return 0; // It leans with its plant, whose state no pass wrote this frame.
-	}
-	const uint64_t parts = p_job.assembly[0] & ASSEMBLY_PART_COUNT_MASK;
-	if (uint64_t(p_job.count) * MM_CULL_MAX_BANDS * parts >= (uint64_t(1) << 31)) {
-		return 0; // The top bit of a first instance says which list it is in.
+	if (!multimesh_cull_parts_testable(p_job, p_instance->data->base, p_instance->assembly_part, MM_CULL_MAX_BANDS)) {
+		return 0;
 	}
 	c.part_job_needed++;
 	if (c.part_jobs.size() >= c.part_job_capacity || c.part_group_capacity == 0) {
 		// Nothing to test with yet: whole records this frame. Its commands ask for nothing then, so this does.
-		c.part_groups_needed += (uint64_t(p_job.count) * parts + 63) / 64 + p_job.lod_bands;
+		c.part_groups_needed += (uint64_t(p_job.count) * (p_job.assembly[0] & ASSEMBLY_PART_COUNT_MASK) + 63) / 64 + p_job.lod_bands;
 		return 0;
 	}
-	RD *rd = RD::get_singleton();
-	RID records, part_records, states;
-	uint32_t records_size = 0, parts_size = 0, states_size = 0;
-	RID part_states; // Parts have none of their own.
-	uint32_t part_states_size = 0;
-	if (!mesh_storage->multimesh_get_cull_buffers(p_instance->data->base, records, states, records_size, states_size) || !mesh_storage->multimesh_get_cull_buffers(p_instance->assembly_part, part_records, part_states, parts_size, part_states_size)) {
+	MultiMeshCull::PartJob pj;
+	if (!multimesh_cull_part_job(pj, p_instance->data->base, p_instance->assembly_part, p_motion_margin, p_room, c.part_buffers)) {
 		return 0;
-	}
-	const uint64_t records_address = rd->buffer_get_device_address(records);
-	const uint64_t parts_address = rd->buffer_get_device_address(part_records);
-	if (records_address == 0 || parts_address == 0) {
-		return 0;
-	}
-	const AABB box = mesh_storage->mesh_get_rest_aabb(mesh).grow(declared->displacement);
-	const Vector3 centre = box.get_center();
-	MultiMeshCull::PartJob pj = {};
-	pj.records_address[0] = uint32_t(records_address);
-	pj.records_address[1] = uint32_t(records_address >> 32);
-	pj.parts_address[0] = uint32_t(parts_address);
-	pj.parts_address[1] = uint32_t(parts_address >> 32);
-	pj.records_size = records_size;
-	pj.parts_size = parts_size;
-	for (int i = 0; i < 3; i++) {
-		pj.box_centre[i] = centre[i];
-		pj.box_half[i] = box.size[i] * 0.5f;
-	}
-	pj.box_centre[3] = p_motion_margin;
-	pj.box_half[3] = p_room;
-	if (declared->lean_max > 0.0f) {
-		const uint64_t states_address = rd->buffer_get_device_address(states);
-		if (states_address == 0) {
-			return 0;
-		}
-		pj.states_address[0] = uint32_t(states_address);
-		pj.states_address[1] = uint32_t(states_address >> 32);
-		pj.states_size = states_size;
-		pj.state_per = state.per;
-		pj.state_base = 1; // This frame's half, after the header (instance_state.glsl).
-		pj.custom_offset = mesh_storage->multimesh_get_custom_vec4(p_instance->assembly_part);
-		pj.lean[0] = declared->lean_max;
-		pj.lean[1] = declared->lean_card;
-		if (!c.part_buffers.has(states)) {
-			c.part_buffers.push_back(states);
-		}
 	}
 	c.part_jobs.push_back(pj);
-	for (const RID &b : { records, part_records }) {
-		if (!c.part_buffers.has(b)) {
-			c.part_buffers.push_back(b);
-		}
-	}
 	return c.part_jobs.size();
 }
 

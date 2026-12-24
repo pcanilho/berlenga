@@ -194,12 +194,18 @@ command_counters;
 // storage buffers a stage, where some phones allow 8 or 16 (docs/ideas/mobile-multimesh-culling.md). Its two-phase
 // occlusion (docs/ideas/mobile-occlusion-culling.md) keeps its counts in the counters buffer, in parts of
 // params.group_base counters each: the records kept, those phase 1 kept, those phase 2 left hidden, and per job, in its
-// first counter's place, how long its list of rejected records is.
+// first counter's place, how long its list of rejected records is; and the mesh parts phase 2 left hidden.
+// Its passes that test mesh parts one by one are a set of their own (MM_CULL_MOBILE_PARTS), for the same 8 buffers.
+#if !defined(MM_CULL_BASIC) || defined(MM_CULL_MOBILE_PARTS)
+#define MM_CULL_PARTS
+#endif
+
 #ifdef MM_CULL_BASIC
 #define PHASE_ONE_COUNT(m_counter) counters.data[params.group_base + (m_counter)]
 #define HIDDEN_COUNT(m_counter) counters.data[params.group_base * 2u + (m_counter)]
 #define REJECT_COUNT(m_job) counters.data[params.group_base * 3u + (m_job).counter]
 #define REJECT_RECORDS(m_job) ((m_job).reject_offset)
+#define HIDDEN_PART_COUNT(m_counter) counters.data[params.group_base * 4u + (m_counter)]
 #else
 #define PHASE_ONE_COUNT(m_counter) phase_one_counters.data[m_counter]
 #define REJECT_COUNT(m_job) lists.data[(m_job).reject_offset]
@@ -293,6 +299,10 @@ layout(set = 0, binding = 11, std430) restrict buffer ClusterBatch {
 }
 cluster_batch;
 
+#endif // MM_CULL_BASIC
+
+#ifdef MM_CULL_PARTS
+
 // Mesh parts tested one by one (docs/ideas/moving-plants-stages.md, stage C; Unreal's Nanite Assemblies cull their parts
 // the same way, 5.6 on): after a record cull, each kept record's part records against the view and the depth pyramid.
 // MODE_PART_SETUP gives each part command a range of workgroups and a region of the list buffer, MODE_PART_CULL fills the
@@ -316,7 +326,7 @@ struct PartJob {
 	uvec2 states_address;
 	uint states_size;
 	uint state_per;
-	vec4 lean; // x: the most a part turns about its plant's foot (0: it does not turn), y: its longest leaf card
+	vec4 lean; // x: the most a part turns about its plant's foot (0: it does not turn), y: its longest leaf card, z: 1: room for its cards at any distance
 };
 
 #ifdef MODE_PART_CULL
@@ -390,6 +400,10 @@ layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
 	PartRange ranges[]; // per command, then per phase 2 copy
 }
 part_ranges;
+
+#endif // MM_CULL_PARTS
+
+#ifndef MM_CULL_BASIC
 
 uint receiver_orderable(float p_value) {
 	uint b = floatBitsToUint(p_value);
@@ -659,7 +673,7 @@ layout(push_constant, std430) uniform Params {
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j); MODE_PART_SETUP: 1 to leave out shadow views' commands
 	uint group_base; // MM_CULL_BATCHED, and MODE_CLUSTER_FILL with MM_CLUSTER_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries); MM_CULL_BASIC: the counters in a part of the counters buffer
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
-	uint pad3;
+	uint parts_keep_back; // MODE_PART_SETUP, MODE_PART_ARGS: 1 leaves as many workgroups as the pass before took to one still to come
 }
 params;
 
@@ -1205,7 +1219,10 @@ void main() {
 			atomicOr(visible_marks.data[key >> 5u], bit);
 		}
 	}
-#elif defined(MODE_PART_SETUP)
+#elif defined(MODE_PART_SETUP) || defined(MODE_PART_ARGS)
+	// given holds the pass before until MODE_PART_ARGS writes this one's.
+	const uint capacity = part_ranges.capacity - (params.parts_keep_back != 0u ? min(part_ranges.given, part_ranges.capacity - part_ranges.first - part_ranges.given) : 0u);
+#ifdef MODE_PART_SETUP
 	// job: the first command of this dispatch; command_count: one past its last.
 	uint c = params.job + gl_GlobalInvocationID.x;
 	if (c >= params.command_count) {
@@ -1225,7 +1242,7 @@ void main() {
 	uint hidden = 0u;
 	if (params.run == RUN_PHASE_2) {
 		at = params.phase_two_commands + c;
-		r.first_record = phase_one_counters.data[k];
+		r.first_record = PHASE_ONE_COUNT(k);
 		records_kept -= r.first_record;
 		hidden = part_ranges.ranges[c].first_group != PART_UNCUT ? part_ranges.ranges[c].hidden : 0u;
 	}
@@ -1233,7 +1250,6 @@ void main() {
 	r.items = r.fresh + hidden;
 	uint groups = (r.items + 63u) / 64u;
 	if (groups > 0u) {
-		const uint capacity = part_ranges.capacity;
 		uint first = PART_UNCUT;
 		if (groups <= capacity && part_ranges.used < capacity) {
 			first = atomicAdd(part_ranges.used, groups);
@@ -1245,12 +1261,12 @@ void main() {
 		atomicAdd(part_ranges.uncut, r.first_group == PART_UNCUT ? r.items : 0u);
 	}
 	part_ranges.ranges[at] = r;
-#elif defined(MODE_PART_ARGS)
+#else // MODE_PART_ARGS
 	// One thread: the workgroups the setup before gave out.
 	if (gl_LocalInvocationID.x == 0u) {
 		// used is held at the capacity, where the passes of this frame's next phase carry on.
 		uint first = part_ranges.first + part_ranges.given;
-		uint used = min(part_ranges.used, part_ranges.capacity);
+		uint used = min(part_ranges.used, capacity);
 		part_ranges.first = first;
 		part_ranges.used = used;
 		part_ranges.given = used - first;
@@ -1258,6 +1274,7 @@ void main() {
 		part_ranges.args[0] = min(used - first, PART_GROUP_ROW);
 		part_ranges.args[1] = (used - first + PART_GROUP_ROW - 1u) / PART_GROUP_ROW;
 	}
+#endif
 #elif defined(MODE_PART_CULL)
 	if (gl_LocalInvocationID.x == 0u) {
 		part_visible = 0u;
@@ -1320,7 +1337,7 @@ void main() {
 			const float weight = pj.custom_offset != 0xFFFFFFFFu ? part_records.data[min((rel % per) * part_stride + pj.custom_offset, max(pj.parts_size, 1u) - 1u)].x : 1.0;
 			const float size = length(m[0].xyz);
 			const float part_size = length(part[0].xyz) * grown;
-			const float far = length(centre - jobs.data[job].lod_eye.xyz) + length(pj.box_half.xyz) * part_size * size;
+			const float far = pj.lean.z > 0.0 ? 1e6 : length(centre - jobs.data[job].lod_eye.xyz) + length(pj.box_half.xyz) * part_size * size;
 			mat3 turn;
 			float grow;
 			known = part_lean(pj, s0, s1, s2, weight, size, far, turn, grow);
@@ -1358,6 +1375,11 @@ void main() {
 		if (visible && known && ((flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
 			visible = false;
 			hide = params.run == RUN_PHASE_1 && two_phase;
+#ifdef MM_CULL_BASIC
+			if (params.run == RUN_PHASE_2) {
+				atomicAdd(part_hidden, 1u); // Only counted: nothing tests it again.
+			}
+#endif
 		}
 	}
 	uint slot = 0u;
@@ -1372,6 +1394,11 @@ void main() {
 		part_hidden_base = part_hidden > 0u ? atomicAdd(part_ranges.ranges[at].hidden, part_hidden) : 0u;
 		atomicAdd(part_ranges.tested, min(r.items - item, 64u));
 		atomicAdd(part_ranges.kept, part_visible);
+#ifdef MM_CULL_BASIC
+		if (params.run == RUN_PHASE_2) {
+			atomicAdd(HIDDEN_PART_COUNT(command_counters.data[at - params.phase_two_commands]), part_hidden);
+		}
+#endif
 	}
 	barrier();
 	const uint region = part_ranges.region_base + r.first_group * 64u;
@@ -1390,7 +1417,12 @@ void main() {
 	// A mesh part's command draws each kept record's part records (Job.assembly), as many as its band's level keeps.
 	uvec4 assembly = jobs.data[k / 8u].assembly; // a job's counters: job x MM_CULL_MAX_BANDS (8) + band
 	uint per = assembly_band_parts(assembly, k % 8u);
-#ifndef MM_CULL_BASIC
+#ifdef MM_CULL_BASIC
+	if (params.run == RUN_PHASE_1) {
+		PHASE_ONE_COUNT(k) = counters.data[k]; // Phase 2 appends after these.
+	}
+#endif
+#ifdef MM_CULL_PARTS
 	if ((assembly.w >> 8u) != 0u) {
 		// Its parts were tested one by one: draw the list of those that show.
 		const bool phase_2 = params.run == RUN_PHASE_2;
@@ -1400,7 +1432,7 @@ void main() {
 		uint first_instance = PART_LIST_FLAG | (part_ranges.region_base + r.first_group * 64u);
 		if (r.first_group == PART_UNCUT) {
 			// Did not fit: every part, and in phase 2 every record's again if phase 1 hid parts one by one.
-			uint first = phase_2 && part_ranges.ranges[c].first_group == PART_UNCUT ? phase_one_counters.data[k] : 0u;
+			uint first = phase_2 && part_ranges.ranges[c].first_group == PART_UNCUT ? PHASE_ONE_COUNT(k) : 0u;
 			count = (counters.data[k] - first) * per;
 			first_instance = (k % 8u) * jobs.data[k / 8u].count * (assembly.x & 0xFFFFFFu) + first * per;
 		}
@@ -1423,11 +1455,6 @@ void main() {
 		commands.data[at + 4u] = commands.data[c * 5u + 4u] + first * per;
 		return;
 	}
-#ifdef MM_CULL_BASIC
-	if (params.run == RUN_PHASE_1) {
-		PHASE_ONE_COUNT(k) = counters.data[k]; // Phase 2 appends after these.
-	}
-#endif
 	commands.data[c * 5u + 1u] = counters.data[k] * per;
 #endif
 }

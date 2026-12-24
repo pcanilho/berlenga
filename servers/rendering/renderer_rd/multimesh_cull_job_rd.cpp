@@ -86,6 +86,80 @@ uint32_t MultiMeshBandLevels::pick(uint32_t p_bands) {
 	return levels;
 }
 
+bool multimesh_cull_parts_testable(const MultiMeshCullJobRD &p_job, RID p_base, RID p_part, uint32_t p_max_bands) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RendererRD::MeshStorage::MotionBounds *declared = mesh_storage->mesh_get_part_motion_bounds(mesh_storage->multimesh_get_mesh(p_part));
+	if (!declared) {
+		return false; // How far its shader moves it is not known: its record's box, with the margin of a whole plant, stands.
+	}
+	RendererRD::MeshStorage::MultiMeshStateLayout state;
+	if (declared->lean_max > 0.0f && (!mesh_storage->multimesh_has_instance_state(p_base, RSG::rasterizer->get_frame_number()) || !mesh_storage->multimesh_get_instance_state_layout(p_base, state) || state.per < 3)) {
+		return false; // It leans with its plant, whose state no pass wrote this frame.
+	}
+	// The top bit of a first instance says which list it is in.
+	const uint64_t parts = p_job.assembly[0] & RendererRD::MeshStorage::ASSEMBLY_PART_COUNT_MASK;
+	return uint64_t(p_job.count) * p_max_bands * parts < (uint64_t(1) << 31);
+}
+
+bool multimesh_cull_part_job(MultiMeshCullPartJobRD &r_part, RID p_base, RID p_part, float p_motion_margin, float p_room, LocalVector<RID> &r_buffers) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	RD *rd = RD::get_singleton();
+	RID records, part_records, states;
+	uint32_t records_size = 0, parts_size = 0, states_size = 0;
+	RID part_states; // Parts have none of their own.
+	uint32_t part_states_size = 0;
+	if (!mesh_storage->multimesh_get_cull_buffers(p_base, records, states, records_size, states_size) || !mesh_storage->multimesh_get_cull_buffers(p_part, part_records, part_states, parts_size, part_states_size)) {
+		return false;
+	}
+	const uint64_t records_address = rd->buffer_get_device_address(records);
+	const uint64_t parts_address = rd->buffer_get_device_address(part_records);
+	if (records_address == 0 || parts_address == 0) {
+		return false;
+	}
+	const RID mesh = mesh_storage->multimesh_get_mesh(p_part);
+	const RendererRD::MeshStorage::MotionBounds *declared = mesh_storage->mesh_get_part_motion_bounds(mesh);
+	ERR_FAIL_NULL_V(declared, false); // multimesh_cull_parts_testable()
+	const AABB box = mesh_storage->mesh_get_rest_aabb(mesh).grow(declared->displacement);
+	const Vector3 centre = box.get_center();
+	r_part = {};
+	r_part.records_address[0] = uint32_t(records_address);
+	r_part.records_address[1] = uint32_t(records_address >> 32);
+	r_part.parts_address[0] = uint32_t(parts_address);
+	r_part.parts_address[1] = uint32_t(parts_address >> 32);
+	r_part.records_size = records_size;
+	r_part.parts_size = parts_size;
+	for (int i = 0; i < 3; i++) {
+		r_part.box_centre[i] = centre[i];
+		r_part.box_half[i] = box.size[i] * 0.5f;
+	}
+	r_part.box_centre[3] = p_motion_margin;
+	r_part.box_half[3] = p_room;
+	const auto reached = [&](RID p_buffer) {
+		if (!r_buffers.has(p_buffer)) {
+			r_buffers.push_back(p_buffer);
+		}
+	};
+	if (declared->lean_max > 0.0f) {
+		const uint64_t states_address = rd->buffer_get_device_address(states);
+		RendererRD::MeshStorage::MultiMeshStateLayout state;
+		if (states_address == 0 || !mesh_storage->multimesh_get_instance_state_layout(p_base, state)) {
+			return false;
+		}
+		r_part.states_address[0] = uint32_t(states_address);
+		r_part.states_address[1] = uint32_t(states_address >> 32);
+		r_part.states_size = states_size;
+		r_part.state_per = state.per;
+		r_part.state_base = 1; // This frame's half, after the header (instance_state.glsl).
+		r_part.custom_offset = mesh_storage->multimesh_get_custom_vec4(p_part);
+		r_part.lean[0] = declared->lean_max;
+		r_part.lean[1] = declared->lean_card;
+		reached(states);
+	}
+	reached(records);
+	reached(part_records);
+	return true;
+}
+
 void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_whole_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free) {
 	typedef RendererRD::MeshStorage MeshStorage;
 	MeshStorage *mesh_storage = MeshStorage::get_singleton();

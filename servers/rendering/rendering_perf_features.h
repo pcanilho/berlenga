@@ -98,7 +98,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CLUSTER_JOBS_BATCHED, // Of those, in a run's one dispatch (cluster_culling_batched); the others take one each.
 	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
 	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
-	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases, and in the shadow maps.
+	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases, and in the shadow maps. Mobile: in its last counted frame.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
 	PERF_SHADOW_PARTS, // Parts of the records offered to the shadow views' cull.
