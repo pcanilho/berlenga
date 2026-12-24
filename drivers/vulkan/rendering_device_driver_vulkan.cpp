@@ -4356,17 +4356,17 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 #endif
 
 		device_queue.submit_mutex.lock();
+		const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 		if (swappy_paced) {
-			const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
 			err = SwappyVk_queuePresent(device_queue.queue, &present_info);
-			OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start); // It waits for the frame's turn.
 		} else {
 			err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
 		}
 #else
 		err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
 #endif
+		OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start); // Swappy waits for the frame's turn, a driver may too.
 
 		device_queue.submit_mutex.unlock();
 

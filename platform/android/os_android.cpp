@@ -397,6 +397,17 @@ bool OS_Android::main_loop_iterate(bool *r_should_swap_buffers) {
 	DisplayServerAndroid::get_singleton()->reset_swap_buffers_flag();
 	DisplayServerAndroid::get_singleton()->process_events();
 	_update_preferred_frame_rate();
+	if (performance_hints_wanted) {
+		const DisplayServerEnums::VSyncMode vsync = DisplayServer::get_singleton()->window_get_vsync_mode(DisplayServerEnums::MAIN_WINDOW_ID);
+		int64_t longest = 0;
+		if (GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) {
+			// Dynamic resolution steers by the same GPU time. A target below its budget raises the clocks before it draws smaller.
+			const double rate = MIN(double(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_target_fps")), double(get_preferred_frame_rate()));
+			const double headroom = CLAMP(double(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_headroom")), 0.0, 0.9);
+			longest = rate > 0.0 ? int64_t(1000000000.0 / rate * (1.0 - headroom) * 0.95) : 0;
+		}
+		performance_hints.set_limits(vsync == DisplayServerEnums::VSYNC_ENABLED || vsync == DisplayServerEnums::VSYNC_ADAPTIVE, longest);
+	}
 	performance_hints.frame_begin();
 	uint64_t current_frames_drawn = Engine::get_singleton()->get_frames_drawn();
 	bool exit = Main::iteration();

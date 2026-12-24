@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "performance_hint_target.h"
+
 #include "core/os/mutex.h"
 
 #include <sys/types.h>
@@ -34,7 +36,11 @@ class PerformanceHintsAndroid {
 
 	APerformanceHintSession *session = nullptr;
 	AWorkDuration *work = nullptr;
-	int64_t target_nsec = 0;
+	PerformanceHintTarget target;
+	int64_t rate_nsec = 0; // The frame time at the rate the project is after, 0 for none.
+	int64_t longest_nsec = 0;
+	bool paced = true;
+	int64_t target_nsec = 0; // What the session was last told.
 	int64_t frame_start_nsec = 0;
 
 	static constexpr int REPORTS_PER_LINE = 1000;
@@ -53,17 +59,23 @@ class PerformanceHintsAndroid {
 
 	bool _look_up();
 	void _open_session(pid_t p_render_thread);
+	int64_t _get_target() const;
 
 public:
 	// The frames a second the project is after. 0: none in particular, no hints.
 	void set_frame_rate(float p_frame_rate);
+	// p_paced: frames wait for the screen. p_longest_nsec: never ask for a longer frame than this, 0 for no limit.
+	void set_limits(bool p_paced, int64_t p_longest_nsec) {
+		paced = p_paced;
+		longest_nsec = p_longest_nsec;
+	}
 
 	void frame_begin();
 	void frame_end();
 
 	// Time the frame spent waiting: for the GPU, for the screen or for its turn. Not work.
 	void add_wait(uint64_t p_usec);
-	// The latest frame the GPU has finished. Called on the thread that renders.
+	// Of a frame the GPU has finished. Called on the thread that renders.
 	void add_gpu_time(uint64_t p_nsec);
 
 	void close();

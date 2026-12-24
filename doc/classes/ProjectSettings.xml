@@ -1001,7 +1001,7 @@
 			[b]Note:[/b] This option will be forced off when using OpenXR.
 		</member>
 		<member name="display/window/frame_pacing/android/performance_hints" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a project on Android 13 or later tells the system how long each frame took on the processor, and on Android 15 or later on the GPU too, and how long it may take at the screen's fastest rate (or at [member Engine.max_fps]). The system can then raise the clocks when frames are late and lower them when there is time to spare; without this it only sees how busy the chip is. How much a phone makes of it is up to its maker. Has no effect in the editor and in low processor mode. The GPU's time is not measured with the Compatibility renderer.
+			If [code]true[/code], a project on Android 13 or later tells the system how long each frame took on the processor, and on Android 15 or later on the GPU too, and how long it may take. That is the time at the screen's fastest rate (or at [member Engine.max_fps]), or at the fastest steady rate below it that the project turns out to hold. The system can then raise the clocks when frames are late and lower them when there is time to spare; without this it only sees how busy the chip is. How much a phone makes of it is up to its maker. Has no effect in the editor and in low processor mode. The GPU's time is not measured with the Compatibility renderer.
 		</member>
 		<member name="display/window/frame_pacing/android/swappy_mode" type="int" setter="" getter="" default="2" keywords="pipeline">
 			Swappy mode to use. The options are:
