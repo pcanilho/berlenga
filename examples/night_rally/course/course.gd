@@ -48,6 +48,16 @@ func road_distance(at: Vector3) -> float:
 	return _read(_road, at)
 
 
+## A map for TerrainMaterial3D's surface classes: 1 on the road, 0 elsewhere.
+func road_map() -> Image:
+	_heights()
+	var data := PackedByteArray()
+	data.resize(_n * _n)
+	for i in data.size():
+		data[i] = 1 if _road[i] < road_width * 0.5 else 0
+	return Image.create_from_data(_n, _n, false, Image.FORMAT_R8, data)
+
+
 func stream_middle(x: float) -> float:
 	return stream_z + stream_bend * sin(x / 13.0)
 

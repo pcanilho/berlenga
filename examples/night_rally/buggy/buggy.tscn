@@ -137,7 +137,7 @@ width = 0.3
 blocks = 20
 block_height = 0.024
 
-[node name="Buggy" type="PhysXVehicle3D" unique_id=1073876800 node_paths=PackedStringArray("built")]
+[node name="Buggy" type="PhysXVehicle3D" unique_id=443398076 node_paths=PackedStringArray("built")]
 mass = 870.0
 moment_of_inertia = Vector3(700, 760, 230)
 center_of_mass_mode = 1
@@ -160,50 +160,50 @@ front_anti_roll_stiffness = 3000.0
 script = ExtResource("1_r5qjc")
 built = NodePath("Built")
 
-[node name="Built" type="Node3D" parent="." unique_id=1739473724]
+[node name="Built" type="Node3D" parent="." unique_id=527420918]
 
-[node name="Body" type="MeshInstance3D" parent="Built" unique_id=1616345039]
+[node name="Body" type="MeshInstance3D" parent="Built" unique_id=1502328435]
 mesh = SubResource("PrimitiveMesh_tr724")
 
-[node name="Windscreen" type="MeshInstance3D" parent="Built" unique_id=1004617798]
+[node name="Windscreen" type="MeshInstance3D" parent="Built" unique_id=909997099]
 cast_shadow = 0
 mesh = SubResource("PrimitiveMesh_cr865")
 
-[node name="Suspension" type="Node3D" parent="Built" unique_id=930963672 node_paths=PackedStringArray("rods", "springs", "wheels")]
+[node name="Suspension" type="Node3D" parent="Built" unique_id=61426880 node_paths=PackedStringArray("rods", "springs", "wheels")]
 script = ExtResource("5_8s1q2")
 rods = NodePath("Rods")
 springs = NodePath("Springs")
 wheels = [NodePath("../../WheelFL"), NodePath("../../WheelFR"), NodePath("../../WheelRL"), NodePath("../../WheelRR")]
 
-[node name="Rods" type="MultiMeshInstance3D" parent="Built/Suspension" unique_id=1027376911]
+[node name="Rods" type="MultiMeshInstance3D" parent="Built/Suspension" unique_id=753734179]
 custom_aabb = AABB(-1, 0, -1.6, 2, 1.2, 3.2)
 multimesh = SubResource("MultiMesh_atkdp")
 
-[node name="Springs" type="MultiMeshInstance3D" parent="Built/Suspension" unique_id=1004324701]
+[node name="Springs" type="MultiMeshInstance3D" parent="Built/Suspension" unique_id=827714131]
 custom_aabb = AABB(-1, 0, -1.6, 2, 1.2, 3.2)
 multimesh = SubResource("MultiMesh_rdwjd")
 
-[node name="Headlamps" type="MeshInstance3D" parent="." unique_id=233140098]
+[node name="Headlamps" type="MeshInstance3D" parent="." unique_id=457608439]
 cast_shadow = 0
 mesh = SubResource("PrimitiveMesh_yxp3m")
 
-[node name="TailLamps" type="MeshInstance3D" parent="." unique_id=1027938371]
+[node name="TailLamps" type="MeshInstance3D" parent="." unique_id=1850683718]
 cast_shadow = 0
 mesh = SubResource("PrimitiveMesh_ibh7n")
 
-[node name="Driver" type="MeshInstance3D" parent="." unique_id=900725963]
+[node name="Driver" type="MeshInstance3D" parent="." unique_id=1546579849]
 cast_shadow = 0
 mesh = SubResource("PrimitiveMesh_im2wt")
 
-[node name="Tub" type="CollisionShape3D" parent="." unique_id=399932530]
+[node name="Tub" type="CollisionShape3D" parent="." unique_id=1453643136]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.72, -0.03)
 shape = SubResource("BoxShape3D_vle17")
 
-[node name="Cage" type="CollisionShape3D" parent="." unique_id=748692124]
+[node name="Cage" type="CollisionShape3D" parent="." unique_id=1702753244]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.26, -0.12)
 shape = SubResource("BoxShape3D_jsprt")
 
-[node name="WheelFL" type="PhysXVehicleWheel3D" parent="." unique_id=2114846576]
+[node name="WheelFL" type="PhysXVehicleWheel3D" parent="." unique_id=1071018147]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.735, 0.33, 1.17)
 radius = 0.3146
 half_width = 0.097
@@ -214,10 +214,10 @@ tire_pressure = 60.0
 tread = 2
 use_as_steering = true
 
-[node name="Tyre" type="MeshInstance3D" parent="WheelFL" unique_id=1400602880]
+[node name="Tyre" type="MeshInstance3D" parent="WheelFL" unique_id=1562606628]
 mesh = SubResource("PrimitiveMesh_ijtpk")
 
-[node name="WheelFR" type="PhysXVehicleWheel3D" parent="." unique_id=2075613153]
+[node name="WheelFR" type="PhysXVehicleWheel3D" parent="." unique_id=1268686170]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.735, 0.33, 1.17)
 radius = 0.3146
 half_width = 0.097
@@ -228,11 +228,11 @@ tire_pressure = 60.0
 tread = 2
 use_as_steering = true
 
-[node name="Tyre" type="MeshInstance3D" parent="WheelFR" unique_id=1645513364]
+[node name="Tyre" type="MeshInstance3D" parent="WheelFR" unique_id=557076723]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0, 0)
 mesh = SubResource("PrimitiveMesh_ijtpk")
 
-[node name="WheelRL" type="PhysXVehicleWheel3D" parent="." unique_id=16567725]
+[node name="WheelRL" type="PhysXVehicleWheel3D" parent="." unique_id=1920068183]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.8, 0.42, -1.145)
 radius = 0.3876
 half_width = 0.143
@@ -242,10 +242,10 @@ suspension_damping = 2800.0
 tire_pressure = 45.0
 tread = 2
 
-[node name="Tyre" type="MeshInstance3D" parent="WheelRL" unique_id=283355610]
+[node name="Tyre" type="MeshInstance3D" parent="WheelRL" unique_id=1189949701]
 mesh = SubResource("PrimitiveMesh_w6oyi")
 
-[node name="WheelRR" type="PhysXVehicleWheel3D" parent="." unique_id=1042060759]
+[node name="WheelRR" type="PhysXVehicleWheel3D" parent="." unique_id=1826250298]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.8, 0.42, -1.145)
 radius = 0.3876
 half_width = 0.143
@@ -255,31 +255,31 @@ suspension_damping = 2800.0
 tire_pressure = 45.0
 tread = 2
 
-[node name="Tyre" type="MeshInstance3D" parent="WheelRR" unique_id=1040001143]
+[node name="Tyre" type="MeshInstance3D" parent="WheelRR" unique_id=142369475]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0, 0)
 mesh = SubResource("PrimitiveMesh_w6oyi")
 
-[node name="HeadlampL" type="SpotLight3D" parent="." unique_id=2116575174]
+[node name="HeadlampL" type="SpotLight3D" parent="." unique_id=623225119]
 transform = Transform3D(-0.99875027, 0.0034956883, -0.04985681, 0, 0.997551, 0.06994285, 0.04997921, 0.06985544, -0.99630433, 0.4, 0.8, 1.36)
 light_color = Color(1, 0.94, 0.82, 1)
-light_energy = 14.0
-light_volumetric_fog_energy = 2.2
+light_energy = 26.0
+light_volumetric_fog_energy = 3.0
 shadow_enabled = true
 spot_range = 42.0
 spot_angle = 24.0
 spot_angle_attenuation = 1.6
 
-[node name="HeadlampR" type="SpotLight3D" parent="." unique_id=39204529]
+[node name="HeadlampR" type="SpotLight3D" parent="." unique_id=991120515]
 transform = Transform3D(-0.99875027, -0.0034956927, 0.049856875, 0, 0.997551, 0.06994285, -0.049979273, 0.06985544, -0.99630433, -0.4, 0.8, 1.36)
 light_color = Color(1, 0.94, 0.82, 1)
-light_energy = 14.0
-light_volumetric_fog_energy = 2.2
+light_energy = 26.0
+light_volumetric_fog_energy = 3.0
 shadow_enabled = true
 spot_range = 42.0
 spot_angle = 24.0
 spot_angle_attenuation = 1.6
 
-[node name="TailGlow" type="OmniLight3D" parent="." unique_id=925823222]
+[node name="TailGlow" type="OmniLight3D" parent="." unique_id=1661948239]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, -1.75)
 light_color = Color(1, 0.08, 0.03, 1)
 light_energy = 0.5

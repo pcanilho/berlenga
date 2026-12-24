@@ -11,6 +11,7 @@ extends Node
 @export var rain: RainFall3D
 @export var spray: PhysXGroundGrains3D
 @export var smoke: PhysXFlow3D
+@export var splash: TyreSplash
 
 var _most := {}
 var _along := 0.0
@@ -28,6 +29,7 @@ func _physics_process(_delta: float) -> void:
 	_peak("mud and water grains in the air", spray.get_airborne_count())
 	_peak("rain drops drawn", rain.get_visible_drops())
 	_peak("water in the stream, m3", stream.get_total_volume())
+	_peak("water the tyres threw, m3", splash.get_thrown_volume())
 	_peak("mud line on the body, m", buggy.get_body_mud_line())
 	_peak("mud splats on the body", buggy.get_mud_splat_count())
 	_peak("smoke running", 1.0 if smoke.is_running() else 0.0)

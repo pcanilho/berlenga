@@ -1,218 +1,211 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://main.gd" id="1_w48qg"]
-[ext_resource type="Script" path="res://course/course.gd" id="2_vivmo"]
-[ext_resource type="PackedScene" path="res://buggy/buggy.tscn" id="3_2cqfq"]
-[ext_resource type="Script" path="res://buggy/buggy.gd" id="4_yaehf"]
-[ext_resource type="Script" path="res://course/mud.gd" id="5_074og"]
-[ext_resource type="Script" path="res://course/snow_banks.gd" id="6_cegan"]
-[ext_resource type="Script" path="res://props/stakes.gd" id="7_82xsv"]
-[ext_resource type="Script" path="res://light/flare.gd" id="8_getpj"]
-[ext_resource type="Script" path="res://camera/rally_camera.gd" id="9_ryguw"]
-[ext_resource type="Script" path="res://props/spruces.gd" id="10_d13ii"]
-[ext_resource type="Script" path="res://buggy/driver.gd" id="11_1u8w0"]
-[ext_resource type="Script" path="res://ui/touch_wheel.gd" id="12_0odxb"]
-[ext_resource type="Script" path="res://ui/frame_pace.gd" id="13_lswn8"]
-[ext_resource type="Script" path="res://ui/tally.gd" id="14_a6jrf"]
+[ext_resource type="Script" path="res://main.gd" id="1_vivmo"]
+[ext_resource type="Script" path="res://course/course.gd" id="2_2cqfq"]
+[ext_resource type="PackedScene" path="res://buggy/buggy.tscn" id="3_yaehf"]
+[ext_resource type="Script" path="res://buggy/buggy.gd" id="4_074og"]
+[ext_resource type="Script" path="res://course/mud.gd" id="5_cegan"]
+[ext_resource type="Script" path="res://course/snow_banks.gd" id="6_82xsv"]
+[ext_resource type="Script" path="res://props/stakes.gd" id="7_getpj"]
+[ext_resource type="Script" path="res://light/flare.gd" id="8_ryguw"]
+[ext_resource type="Script" path="res://buggy/splash.gd" id="9_d13ii"]
+[ext_resource type="Script" path="res://camera/rally_camera.gd" id="10_1u8w0"]
+[ext_resource type="Script" path="res://props/spruces.gd" id="11_0odxb"]
+[ext_resource type="Script" path="res://buggy/driver.gd" id="12_lswn8"]
+[ext_resource type="Script" path="res://ui/touch_wheel.gd" id="13_a6jrf"]
+[ext_resource type="Script" path="res://ui/frame_pace.gd" id="14_xuqvo"]
+[ext_resource type="Script" path="res://ui/tally.gd" id="15_qsp4k"]
 
-[sub_resource type="Curve3D" id="Curve3D_xuqvo"]
+[sub_resource type="Curve3D" id="Curve3D_kq58d"]
 _data = {
-"points": PackedVector3Array(-5.6666665, -0.28333333, -4, 5.6666665, 0.28333333, 4, -30, 0.9, 29, -8.666667, 0.01666666, -0.16666667, 8.666667, -0.01666666, 0.16666667, -5, 1, 33, -6.8333335, 0.29166666, 3.3333333, 6.8333335, -0.29166666, -3.3333333, 22, 0.8, 30, -2.1666667, 0, 5.8333335, 2.1666667, 0, -5.8333335, 36, -0.75, 13, 2.6666667, -0.55833334, 5.6666665, -2.6666667, 0.55833334, -5.6666665, 35, 1.2, -5, 5.1666665, -0.18333332, 1.5, -5.1666665, 0.18333332, -1.5, 20, 2.6, -21, 5.3333335, -0.05000003, -0.16666667, -5.3333335, 0.05000003, 0.16666667, 4, 2.3, -14, 5.8333335, 0.01666665, -0.16666667, -5.8333335, -0.01666665, 0.16666667, -12, 2.9, -20, 4.5, 0.6, -4.8333335, -4.5, -0.6, 4.8333335, -31, 2.2, -13, -0.16666667, 0, -7, 0.16666667, 0, 7, -39, -0.7, 9, -5.6666665, -0.28333333, -4, 5.6666665, 0.28333333, 4, -30, 0.9, 29),
+"points": PackedVector3Array(-5.6666665, -0.28333333, -4, 5.6666665, 0.28333333, 4, -30, 0.9, 29, -8.666667, 0.01666666, -0.16666667, 8.666667, -0.01666666, 0.16666667, -5, 1, 33, -6.8333335, 0.28, 3.3333333, 6.8333335, -0.28, -3.3333333, 22, 0.8, 30, -2.1666667, 0, 5.8333335, 2.1666667, 0, -5.8333335, 36, -0.68, 13, 2.6666667, -0.5466667, 5.6666665, -2.6666667, 0.5466667, -5.6666665, 35, 1.2, -5, 5.1666665, -0.18333332, 1.5, -5.1666665, 0.18333332, -1.5, 20, 2.6, -21, 5.3333335, -0.05000003, -0.16666667, -5.3333335, 0.05000003, 0.16666667, 4, 2.3, -14, 5.8333335, 0.01666665, -0.16666667, -5.8333335, -0.01666665, 0.16666667, -12, 2.9, -20, 4.5, 0.6, -4.8333335, -4.5, -0.6, 4.8333335, -31, 2.2, -13, -0.16666667, 0, -7, 0.16666667, 0, 7, -39, -0.7, 9, -5.6666665, -0.28333333, -4, 5.6666665, 0.28333333, 4, -30, 0.9, 29),
 "tilts": PackedFloat32Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 }
 point_count = 11
 
-[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_qsp4k"]
-sky_top_color = Color(0.012, 0.016, 0.028, 1)
-sky_horizon_color = Color(0.04, 0.045, 0.06, 1)
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_seu75"]
+sky_top_color = Color(0.03, 0.04, 0.065, 1)
+sky_horizon_color = Color(0.1, 0.115, 0.15, 1)
 ground_bottom_color = Color(0.005, 0.005, 0.006, 1)
-ground_horizon_color = Color(0.03, 0.034, 0.045, 1)
+ground_horizon_color = Color(0.07, 0.08, 0.1, 1)
 
-[sub_resource type="Sky" id="Sky_kq58d"]
-sky_material = SubResource("ProceduralSkyMaterial_qsp4k")
+[sub_resource type="Sky" id="Sky_htxhm"]
+sky_material = SubResource("ProceduralSkyMaterial_seu75")
 radiance_size = 1
 
-[sub_resource type="Environment" id="Environment_seu75"]
+[sub_resource type="Environment" id="Environment_jq2sk"]
 background_mode = 2
-sky = SubResource("Sky_kq58d")
+sky = SubResource("Sky_htxhm")
 ambient_light_source = 3
+ambient_light_energy = 1.4
 tonemap_mode = 4
-tonemap_exposure = 1.3
+tonemap_exposure = 1.6
 glow_enabled = true
 glow_intensity = 0.6
 volumetric_fog_enabled = true
 volumetric_fog_density = 0.012
 volumetric_fog_albedo = Color(0.8, 0.86, 0.95, 1)
 volumetric_fog_anisotropy = 0.55
-volumetric_fog_ambient_inject = 0.3
+volumetric_fog_ambient_inject = 0.5
 
-[sub_resource type="Gradient" id="Gradient_htxhm"]
+[sub_resource type="Gradient" id="Gradient_4k2k6"]
 colors = PackedColorArray(0.35, 0.35, 0.35, 1, 1, 1, 1, 1)
 
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_jq2sk"]
-seed = 4
-frequency = 0.02
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_0rl1p"]
+seed = 7
+frequency = 0.045
 
-[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_4k2k6"]
-noise = SubResource("FastNoiseLite_jq2sk")
-color_ramp = SubResource("Gradient_htxhm")
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_ok6jj"]
+noise = SubResource("FastNoiseLite_0rl1p")
+color_ramp = SubResource("Gradient_4k2k6")
 seamless = true
 
-[sub_resource type="Gradient" id="Gradient_0rl1p"]
-
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_ok6jj"]
-seed = 4
-frequency = 0.02
-
-[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_facbu"]
-noise = SubResource("FastNoiseLite_ok6jj")
-color_ramp = SubResource("Gradient_0rl1p")
-seamless = true
+[sub_resource type="Gradient" id="Gradient_facbu"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_b1qrp"]
-seed = 4
-frequency = 0.02
+seed = 7
+frequency = 0.045
 
 [sub_resource type="NoiseTexture2D" id="NoiseTexture2D_come4"]
 noise = SubResource("FastNoiseLite_b1qrp")
+color_ramp = SubResource("Gradient_facbu")
+seamless = true
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_h8e4i"]
+seed = 7
+frequency = 0.045
+
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_4lmeg"]
+noise = SubResource("FastNoiseLite_h8e4i")
 seamless = true
 as_normal_map = true
+bump_strength = 12.0
 
-[sub_resource type="TerrainMaterialLayer" id="TerrainMaterialLayer_h8e4i"]
-albedo_texture = SubResource("NoiseTexture2D_4k2k6")
-normal_texture = SubResource("NoiseTexture2D_come4")
-height_texture = SubResource("NoiseTexture2D_facbu")
-color = Color(0.3, 0.29, 0.28, 1)
-roughness = 0.85
-porosity = 0.4
+[sub_resource type="TerrainMaterialLayer" id="TerrainMaterialLayer_0cp0l"]
+albedo_texture = SubResource("NoiseTexture2D_ok6jj")
+normal_texture = SubResource("NoiseTexture2D_4lmeg")
+height_texture = SubResource("NoiseTexture2D_come4")
+color = Color(0.2, 0.175, 0.145, 1)
+roughness = 0.8
+tile_size = 1.6
+porosity = 0.6
 
-[sub_resource type="Gradient" id="Gradient_4lmeg"]
+[sub_resource type="Gradient" id="Gradient_d2t1y"]
 colors = PackedColorArray(0.35, 0.35, 0.35, 1, 1, 1, 1, 1)
 
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_0cp0l"]
-seed = 3
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_gngh3"]
+seed = 4
 frequency = 0.02
 
-[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_d2t1y"]
-noise = SubResource("FastNoiseLite_0cp0l")
-color_ramp = SubResource("Gradient_4lmeg")
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_0n3wm"]
+noise = SubResource("FastNoiseLite_gngh3")
+color_ramp = SubResource("Gradient_d2t1y")
 seamless = true
 
-[sub_resource type="Gradient" id="Gradient_gngh3"]
-
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_0n3wm"]
-seed = 3
-frequency = 0.02
-
-[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_qnost"]
-noise = SubResource("FastNoiseLite_0n3wm")
-color_ramp = SubResource("Gradient_gngh3")
-seamless = true
+[sub_resource type="Gradient" id="Gradient_qnost"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_wnkbs"]
-seed = 3
+seed = 4
 frequency = 0.02
 
 [sub_resource type="NoiseTexture2D" id="NoiseTexture2D_f6a44"]
 noise = SubResource("FastNoiseLite_wnkbs")
+color_ramp = SubResource("Gradient_qnost")
+seamless = true
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_0cbny"]
+seed = 4
+frequency = 0.02
+
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_hrvbo"]
+noise = SubResource("FastNoiseLite_0cbny")
 seamless = true
 as_normal_map = true
-bump_strength = 5.0
 
-[sub_resource type="TerrainMaterialLayer" id="TerrainMaterialLayer_0cbny"]
-albedo_texture = SubResource("NoiseTexture2D_d2t1y")
-normal_texture = SubResource("NoiseTexture2D_f6a44")
-height_texture = SubResource("NoiseTexture2D_qnost")
-color = Color(0.2, 0.15, 0.1, 1)
+[sub_resource type="TerrainMaterialLayer" id="TerrainMaterialLayer_uypp3"]
+albedo_texture = SubResource("NoiseTexture2D_0n3wm")
+normal_texture = SubResource("NoiseTexture2D_hrvbo")
+height_texture = SubResource("NoiseTexture2D_f6a44")
+color = Color(0.3, 0.29, 0.28, 1)
+roughness = 0.85
+porosity = 0.4
+
+[sub_resource type="Gradient" id="Gradient_blkrb"]
+colors = PackedColorArray(0.35, 0.35, 0.35, 1, 1, 1, 1, 1)
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_abqjc"]
+seed = 3
+frequency = 0.02
+
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_6iyjs"]
+noise = SubResource("FastNoiseLite_abqjc")
+color_ramp = SubResource("Gradient_blkrb")
+seamless = true
+
+[sub_resource type="Gradient" id="Gradient_4w656"]
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_e71vb"]
+seed = 3
+frequency = 0.02
+
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_rnkwl"]
+noise = SubResource("FastNoiseLite_e71vb")
+color_ramp = SubResource("Gradient_4w656")
+seamless = true
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_vke2r"]
+seed = 3
+frequency = 0.02
+
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_uit24"]
+noise = SubResource("FastNoiseLite_vke2r")
+seamless = true
+as_normal_map = true
+bump_strength = 9.0
+
+[sub_resource type="TerrainMaterialLayer" id="TerrainMaterialLayer_ruth0"]
+albedo_texture = SubResource("NoiseTexture2D_6iyjs")
+normal_texture = SubResource("NoiseTexture2D_uit24")
+height_texture = SubResource("NoiseTexture2D_rnkwl")
+color = Color(0.13, 0.1, 0.065, 1)
 roughness = 0.95
 tile_size = 3.0
 porosity = 0.9
 
-[sub_resource type="TerrainMaterial3D" id="TerrainMaterial3D_hrvbo"]
-rock_layer = SubResource("TerrainMaterialLayer_h8e4i")
-soil_layer = SubResource("TerrainMaterialLayer_0cbny")
+[sub_resource type="TerrainMaterial3D" id="TerrainMaterial3D_rm4vd"]
+rock_layer = SubResource("TerrainMaterialLayer_uypp3")
+soil_layer = SubResource("TerrainMaterialLayer_ruth0")
+gravel_surface = SubResource("TerrainMaterialLayer_0cp0l")
+sea_level = -100.0
 
 [sub_resource type="Curve" id="Curve_mjr8r"]
 _data = [Vector2(0, 0.8), 0.0, 0.0, 0, 0, Vector2(0.61, 1), 0.0, 0.0, 0, 0, Vector2(0.87, 0.83), 0.0, 0.0, 0, 0, Vector2(1, 0.6), 0.0, 0.0, 0, 0]
 point_count = 4
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_uypp3"]
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pjyto"]
 vertex_color_use_as_albedo = true
 vertex_color_is_srgb = true
 roughness = 0.4
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_blkrb"]
-material = SubResource("StandardMaterial3D_uypp3")
+[sub_resource type="CylinderMesh" id="CylinderMesh_sm6fg"]
+material = SubResource("StandardMaterial3D_pjyto")
 top_radius = 0.02
 bottom_radius = 0.025
 height = 1.5
 radial_segments = 6
 rings = 0
 
-[sub_resource type="MultiMesh" id="MultiMesh_abqjc"]
+[sub_resource type="MultiMesh" id="MultiMesh_b17eg"]
 transform_format = 1
 use_colors = true
-mesh = SubResource("CylinderMesh_blkrb")
+mesh = SubResource("CylinderMesh_sm6fg")
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_6iyjs"]
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ntx8l"]
 albedo_color = Color(0.25, 0.24, 0.2, 1)
 roughness = 0.6
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_4w656"]
-material = SubResource("StandardMaterial3D_6iyjs")
-top_radius = 0.05
-bottom_radius = 0.07
-height = 5.6
-radial_segments = 8
-rings = 0
-
-[sub_resource type="BoxMesh" id="BoxMesh_e71vb"]
-material = SubResource("StandardMaterial3D_6iyjs")
-size = Vector3(0.62, 0.42, 0.16)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_rnkwl"]
-emission_enabled = true
-emission = Color(1, 0.86, 0.62, 1)
-emission_energy_multiplier = 18.0
-
-[sub_resource type="QuadMesh" id="QuadMesh_vke2r"]
-material = SubResource("StandardMaterial3D_rnkwl")
-size = Vector2(0.54, 0.34)
-
-[sub_resource type="BoxMesh" id="BoxMesh_uit24"]
-material = SubResource("StandardMaterial3D_6iyjs")
-size = Vector3(0.62, 0.42, 0.16)
-
-[sub_resource type="QuadMesh" id="QuadMesh_ruth0"]
-material = SubResource("StandardMaterial3D_rnkwl")
-size = Vector2(0.54, 0.34)
-
-[sub_resource type="CylinderMesh" id="CylinderMesh_rm4vd"]
-material = SubResource("StandardMaterial3D_6iyjs")
-top_radius = 0.05
-bottom_radius = 0.07
-height = 5.6
-radial_segments = 8
-rings = 0
-
-[sub_resource type="BoxMesh" id="BoxMesh_pjyto"]
-material = SubResource("StandardMaterial3D_6iyjs")
-size = Vector3(0.62, 0.42, 0.16)
-
-[sub_resource type="QuadMesh" id="QuadMesh_sm6fg"]
-material = SubResource("StandardMaterial3D_rnkwl")
-size = Vector2(0.54, 0.34)
-
-[sub_resource type="BoxMesh" id="BoxMesh_b17eg"]
-material = SubResource("StandardMaterial3D_6iyjs")
-size = Vector3(0.62, 0.42, 0.16)
-
-[sub_resource type="QuadMesh" id="QuadMesh_ntx8l"]
-material = SubResource("StandardMaterial3D_rnkwl")
-size = Vector2(0.54, 0.34)
-
 [sub_resource type="CylinderMesh" id="CylinderMesh_uatky"]
-material = SubResource("StandardMaterial3D_6iyjs")
+material = SubResource("StandardMaterial3D_ntx8l")
 top_radius = 0.05
 bottom_radius = 0.07
 height = 5.6
@@ -220,55 +213,179 @@ radial_segments = 8
 rings = 0
 
 [sub_resource type="BoxMesh" id="BoxMesh_rqtf5"]
-material = SubResource("StandardMaterial3D_6iyjs")
+material = SubResource("StandardMaterial3D_ntx8l")
 size = Vector3(0.62, 0.42, 0.16)
 
-[sub_resource type="QuadMesh" id="QuadMesh_1vm84"]
-material = SubResource("StandardMaterial3D_rnkwl")
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_1vm84"]
+emission_enabled = true
+emission = Color(1, 0.86, 0.62, 1)
+emission_energy_multiplier = 18.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_wu3dr"]
+material = SubResource("StandardMaterial3D_1vm84")
 size = Vector2(0.54, 0.34)
 
-[sub_resource type="BoxMesh" id="BoxMesh_wu3dr"]
-material = SubResource("StandardMaterial3D_6iyjs")
+[sub_resource type="BoxMesh" id="BoxMesh_cyx1q"]
+material = SubResource("StandardMaterial3D_ntx8l")
 size = Vector3(0.62, 0.42, 0.16)
 
-[sub_resource type="QuadMesh" id="QuadMesh_cyx1q"]
-material = SubResource("StandardMaterial3D_rnkwl")
+[sub_resource type="QuadMesh" id="QuadMesh_0dhbp"]
+material = SubResource("StandardMaterial3D_1vm84")
 size = Vector2(0.54, 0.34)
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_0dhbp"]
+[sub_resource type="CylinderMesh" id="CylinderMesh_jx0wj"]
+material = SubResource("StandardMaterial3D_ntx8l")
+top_radius = 0.05
+bottom_radius = 0.07
+height = 5.6
+radial_segments = 8
+rings = 0
+
+[sub_resource type="BoxMesh" id="BoxMesh_kkkcx"]
+material = SubResource("StandardMaterial3D_ntx8l")
+size = Vector3(0.62, 0.42, 0.16)
+
+[sub_resource type="QuadMesh" id="QuadMesh_34ol3"]
+material = SubResource("StandardMaterial3D_1vm84")
+size = Vector2(0.54, 0.34)
+
+[sub_resource type="BoxMesh" id="BoxMesh_c2n8d"]
+material = SubResource("StandardMaterial3D_ntx8l")
+size = Vector3(0.62, 0.42, 0.16)
+
+[sub_resource type="QuadMesh" id="QuadMesh_wy5fy"]
+material = SubResource("StandardMaterial3D_1vm84")
+size = Vector2(0.54, 0.34)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_gx4rg"]
+material = SubResource("StandardMaterial3D_ntx8l")
+top_radius = 0.05
+bottom_radius = 0.07
+height = 5.6
+radial_segments = 8
+rings = 0
+
+[sub_resource type="BoxMesh" id="BoxMesh_5dllo"]
+material = SubResource("StandardMaterial3D_ntx8l")
+size = Vector3(0.62, 0.42, 0.16)
+
+[sub_resource type="QuadMesh" id="QuadMesh_phcyf"]
+material = SubResource("StandardMaterial3D_1vm84")
+size = Vector2(0.54, 0.34)
+
+[sub_resource type="BoxMesh" id="BoxMesh_birbe"]
+material = SubResource("StandardMaterial3D_ntx8l")
+size = Vector3(0.62, 0.42, 0.16)
+
+[sub_resource type="QuadMesh" id="QuadMesh_f1p13"]
+material = SubResource("StandardMaterial3D_1vm84")
+size = Vector2(0.54, 0.34)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_4obbf"]
 emission_enabled = true
 emission = Color(1, 0.12, 0.05, 1)
 emission_energy_multiplier = 30.0
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_jx0wj"]
-material = SubResource("StandardMaterial3D_0dhbp")
+[sub_resource type="CylinderMesh" id="CylinderMesh_ovcoh"]
+material = SubResource("StandardMaterial3D_4obbf")
 top_radius = 0.02
 bottom_radius = 0.02
 height = 0.35
 radial_segments = 6
 rings = 0
 
-[sub_resource type="FogMaterial" id="FogMaterial_kkkcx"]
+[sub_resource type="FogMaterial" id="FogMaterial_ppx11"]
 density = 0.05
 albedo = Color(0.85, 0.9, 1, 1)
 height_falloff = 1.4
 edge_fade = 0.4
 
-[node name="NightRally" type="Node3D" unique_id=662985041 node_paths=PackedStringArray("buggy", "course", "ground", "snow")]
-script = ExtResource("1_w48qg")
+[sub_resource type="Curve" id="Curve_1yv1y"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.15, 1), 0.0, 0.0, 0, 0, Vector2(1, 0.25), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_5yh34"]
+curve = SubResource("Curve_1yv1y")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_pjuso"]
+particle_flag_align_y = true
+emission_shape = 3
+emission_box_extents = Vector3(0.1, 0.02, 0.22)
+direction = Vector3(0.8, 0.75, 0.35)
+spread = 16.0
+damping_min = 0.4
+damping_max = 1.6
+scale_min = 0.4
+scale_max = 1.6
+scale_curve = SubResource("CurveTexture_5yh34")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_23xmf"]
+albedo_color = Color(0.75, 0.8, 0.85, 1)
+roughness = 0.15
+
+[sub_resource type="SphereMesh" id="SphereMesh_swlj1"]
+material = SubResource("StandardMaterial3D_23xmf")
+radius = 0.011
+height = 0.075
+radial_segments = 5
+rings = 2
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_yysqy"]
+particle_flag_align_y = true
+emission_shape = 3
+emission_box_extents = Vector3(0.1, 0.02, 0.22)
+direction = Vector3(-0.8, 0.75, 0.35)
+spread = 16.0
+damping_min = 0.4
+damping_max = 1.6
+scale_min = 0.4
+scale_max = 1.6
+scale_curve = SubResource("CurveTexture_5yh34")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_n5t1e"]
+particle_flag_align_y = true
+emission_shape = 3
+emission_box_extents = Vector3(0.1, 0.02, 0.22)
+direction = Vector3(0.8, 0.75, 0.35)
+spread = 16.0
+damping_min = 0.4
+damping_max = 1.6
+scale_min = 0.4
+scale_max = 1.6
+scale_curve = SubResource("CurveTexture_5yh34")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_h6isl"]
+particle_flag_align_y = true
+emission_shape = 3
+emission_box_extents = Vector3(0.1, 0.02, 0.22)
+direction = Vector3(-0.8, 0.75, 0.35)
+spread = 16.0
+damping_min = 0.4
+damping_max = 1.6
+scale_min = 0.4
+scale_max = 1.6
+scale_curve = SubResource("CurveTexture_5yh34")
+
+[sub_resource type="FogMaterial" id="FogMaterial_53bls"]
+density = 0.0
+albedo = Color(0.9, 0.95, 1, 1)
+edge_fade = 0.6
+
+[node name="NightRally" type="Node3D" unique_id=1007389869 node_paths=PackedStringArray("buggy", "course", "ground", "snow")]
+script = ExtResource("1_vivmo")
 buggy = NodePath("Buggy")
 course = NodePath("Course")
 ground = NodePath("Ground")
 snow = NodePath("Snow")
 
-[node name="Course" type="Path3D" parent="." unique_id=1687400297]
-curve = SubResource("Curve3D_xuqvo")
-script = ExtResource("2_vivmo")
+[node name="Course" type="Path3D" parent="." unique_id=1249852062]
+curve = SubResource("Curve3D_kq58d")
+script = ExtResource("2_2cqfq")
 
-[node name="Environment" type="WorldEnvironment" parent="." unique_id=1594587923]
-environment = SubResource("Environment_seu75")
+[node name="Environment" type="WorldEnvironment" parent="." unique_id=1028779730]
+environment = SubResource("Environment_jq2sk")
 
-[node name="Weather" type="WeatherMap3D" parent="." unique_id=786097043]
+[node name="Weather" type="WeatherMap3D" parent="." unique_id=1968189778]
 extent = 512.0
 resolution = 32
 transition_time = 0.0
@@ -278,14 +395,14 @@ rain_rate = 6.0
 temperature = 2.0
 humidity = 0.95
 
-[node name="Ground" type="Landscape3D" parent="." unique_id=1889270485]
+[node name="Ground" type="Landscape3D" parent="." unique_id=1665620064]
 source = NodePath("../Course")
 spacing = 0.5
-material = SubResource("TerrainMaterial3D_hrvbo")
+material = SubResource("TerrainMaterial3D_rm4vd")
 collision_radius = 48.0
 collision_target = NodePath("../Buggy")
 
-[node name="Buggy" type="PhysXVehicle3D" parent="." unique_id=1073876800 node_paths=PackedStringArray("built") instance=ExtResource("3_2cqfq")]
+[node name="Buggy" type="PhysXVehicle3D" parent="." unique_id=443398076 node_paths=PackedStringArray("built") instance=ExtResource("3_yaehf")]
 mass = 870.0
 moment_of_inertia = Vector3(700, 760, 230)
 center_of_mass_mode = 1
@@ -305,158 +422,86 @@ autobox_up_ratio = 0.87
 autobox_down_ratio = 0.4
 differential = 2
 front_anti_roll_stiffness = 3000.0
-script = ExtResource("4_yaehf")
+script = ExtResource("4_074og")
 built = NodePath("Built")
 
-[node name="Mud" type="GroundSurface3D" parent="." unique_id=1233892626 node_paths=PackedStringArray("course")]
+[node name="Mud" type="GroundSurface3D" parent="." unique_id=1293266764 node_paths=PackedStringArray("course")]
 follow_target = NodePath("../Buggy")
 height_source = NodePath("../Course")
 snow_cover = NodePath("../Snow")
 moisture = 0.6
+deform_extent = 24.0
+deform_resolution = 256
+near_resolution = 256
 mud_max_depth = 0.35
+max_cached_tiles = 256
 keep_ruts = false
-material = SubResource("TerrainMaterial3D_hrvbo")
-script = ExtResource("5_074og")
+material = SubResource("TerrainMaterial3D_rm4vd")
+script = ExtResource("5_cegan")
 course = NodePath("../Course")
-wallows = Array[Vector4]([Vector4(-5, 32, 11, 1), Vector4(31, 22, 7, 0.6), Vector4(-36, 20, 6, 0.5), Vector4(35, 2, 6, 0.5)])
+wallows = Array[Vector4]([Vector4(-5, 32, 11, 1), Vector4(-36, 20, 6, 0.5), Vector4(35, 2, 6, 0.5)])
 on_road = 0.15
 
-[node name="Snow" type="SnowCover3D" parent="." unique_id=2055517159 node_paths=PackedStringArray("course")]
+[node name="Snow" type="SnowCover3D" parent="." unique_id=355885468 node_paths=PackedStringArray("course")]
 extent = 128.0
 height_source = NodePath("../Course")
-script = ExtResource("6_cegan")
+script = ExtResource("6_82xsv")
 course = NodePath("../Course")
 
-[node name="SnowSurface" type="SnowSurface3D" parent="." unique_id=413913754]
+[node name="SnowSurface" type="SnowSurface3D" parent="." unique_id=638216866]
 snow_cover = NodePath("../Snow")
 follow_target = NodePath("../Buggy")
 
-[node name="Stream" type="PhysXLiveWater3D" parent="." unique_id=1735666818]
+[node name="Stream" type="PhysXLiveWater3D" parent="." unique_id=1895695588]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 14)
 size = Vector2(120, 16)
 fill_enabled = true
 fill_height = -0.4
 open_edges = false
 
-[node name="Rain" type="RainFall3D" parent="." unique_id=1536623988]
+[node name="Rain" type="RainFall3D" parent="." unique_id=725420719]
 max_drops = 12000
 
-[node name="Spray" type="PhysXGroundGrains3D" parent="." unique_id=1328552379]
+[node name="Spray" type="PhysXGroundGrains3D" parent="." unique_id=381853940]
 ground_surface = NodePath("../Mud")
 follow_target = NodePath("../Buggy")
 
-[node name="Stakes" type="MultiMeshInstance3D" parent="." unique_id=52722207 node_paths=PackedStringArray("course")]
-multimesh = SubResource("MultiMesh_abqjc")
-script = ExtResource("7_82xsv")
+[node name="Stakes" type="MultiMeshInstance3D" parent="." unique_id=1068060837 node_paths=PackedStringArray("course")]
+multimesh = SubResource("MultiMesh_b17eg")
+script = ExtResource("7_getpj")
 course = NodePath("../Course")
 
-[node name="Floodlights" type="Node3D" parent="." unique_id=898192]
+[node name="Floodlights" type="Node3D" parent="." unique_id=698374694]
 
-[node name="Hairpin" type="Node3D" parent="Floodlights" unique_id=1406117448]
+[node name="Hairpin" type="Node3D" parent="Floodlights" unique_id=1865544409]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 0.20299345, 23)
 
-[node name="Mast" type="MeshInstance3D" parent="Floodlights/Hairpin" unique_id=1993296360]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
-mesh = SubResource("CylinderMesh_4w656")
-
-[node name="Head" type="Node3D" parent="Floodlights/Hairpin" unique_id=722166780]
-transform = Transform3D(-0.70710677, 0.22739328, -0.66954637, 0, 0.94688153, 0.32158267, 0.70710677, 0.22739328, -0.66954637, 0, 5.6, 0)
-
-[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=170823731]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
-mesh = SubResource("BoxMesh_e71vb")
-
-[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=167539470]
-transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
-cast_shadow = 0
-mesh = SubResource("QuadMesh_vke2r")
-
-[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=91067037]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
-mesh = SubResource("BoxMesh_uit24")
-
-[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=2078849917]
-transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
-cast_shadow = 0
-mesh = SubResource("QuadMesh_ruth0")
-
-[node name="Light" type="SpotLight3D" parent="Floodlights/Hairpin/Head" unique_id=308756603]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
-light_color = Color(1, 0.86, 0.62, 1)
-light_energy = 16.0
-light_volumetric_fog_energy = 1.6
-shadow_enabled = true
-spot_range = 34.0
-spot_angle = 38.0
-spot_angle_attenuation = 1.2
-
-[node name="Ford" type="Node3D" parent="Floodlights" unique_id=405753003]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 26, 0.5333959, 5)
-
-[node name="Mast" type="MeshInstance3D" parent="Floodlights/Ford" unique_id=2045122734]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
-mesh = SubResource("CylinderMesh_rm4vd")
-
-[node name="Head" type="Node3D" parent="Floodlights/Ford" unique_id=612093532]
-transform = Transform3D(-0.624695, 0.37998894, -0.6821763, 0, 0.87361187, 0.48662332, 0.78086877, 0.30399117, -0.545741, 0, 5.6, 0)
-
-[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=2090017818]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
-mesh = SubResource("BoxMesh_pjyto")
-
-[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=1957001853]
-transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
-cast_shadow = 0
-mesh = SubResource("QuadMesh_sm6fg")
-
-[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=1868620767]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
-mesh = SubResource("BoxMesh_b17eg")
-
-[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=244900703]
-transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
-cast_shadow = 0
-mesh = SubResource("QuadMesh_ntx8l")
-
-[node name="Light" type="SpotLight3D" parent="Floodlights/Ford/Head" unique_id=701646764]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
-light_color = Color(1, 0.86, 0.62, 1)
-light_energy = 16.0
-light_volumetric_fog_energy = 1.6
-shadow_enabled = true
-spot_range = 34.0
-spot_angle = 38.0
-spot_angle_attenuation = 1.2
-
-[node name="SnowStretch" type="Node3D" parent="Floodlights" unique_id=1443144]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -24, 2.6540937, -26)
-
-[node name="Mast" type="MeshInstance3D" parent="Floodlights/SnowStretch" unique_id=361133003]
+[node name="Mast" type="MeshInstance3D" parent="Floodlights/Hairpin" unique_id=835286185]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
 mesh = SubResource("CylinderMesh_uatky")
 
-[node name="Head" type="Node3D" parent="Floodlights/SnowStretch" unique_id=139066729]
-transform = Transform3D(-0.5368755, 0.3356519, -0.77401716, 0, 0.9174499, 0.3978514, 0.8436615, 0.21359667, -0.49255636, 0, 5.6, 0)
+[node name="Head" type="Node3D" parent="Floodlights/Hairpin" unique_id=1901166231]
+transform = Transform3D(-0.70710677, 0.22739328, -0.66954637, 0, 0.94688153, 0.32158267, 0.70710677, 0.22739328, -0.66954637, 0, 5.6, 0)
 
-[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1945559983]
+[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=1284328794]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
 mesh = SubResource("BoxMesh_rqtf5")
 
-[node name="Glow0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1132917846]
+[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=135089368]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
 cast_shadow = 0
-mesh = SubResource("QuadMesh_1vm84")
+mesh = SubResource("QuadMesh_wu3dr")
 
-[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=390007655]
+[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=1140583232]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
-mesh = SubResource("BoxMesh_wu3dr")
+mesh = SubResource("BoxMesh_cyx1q")
 
-[node name="Glow1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1205788974]
+[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=1609403537]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
 cast_shadow = 0
-mesh = SubResource("QuadMesh_cyx1q")
+mesh = SubResource("QuadMesh_0dhbp")
 
-[node name="Light" type="SpotLight3D" parent="Floodlights/SnowStretch/Head" unique_id=266030999]
+[node name="Light" type="SpotLight3D" parent="Floodlights/Hairpin/Head" unique_id=1939456611]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
 light_color = Color(1, 0.86, 0.62, 1)
 light_energy = 16.0
@@ -466,9 +511,85 @@ spot_range = 34.0
 spot_angle = 38.0
 spot_angle_attenuation = 1.2
 
-[node name="Flares" type="Node3D" parent="." unique_id=1358661768]
+[node name="Ford" type="Node3D" parent="Floodlights" unique_id=744323354]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 26, 0.5333959, 5)
 
-[node name="Smoke" type="PhysXFlow3D" parent="Flares" unique_id=1193333579]
+[node name="Mast" type="MeshInstance3D" parent="Floodlights/Ford" unique_id=1438528006]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
+mesh = SubResource("CylinderMesh_jx0wj")
+
+[node name="Head" type="Node3D" parent="Floodlights/Ford" unique_id=1417652760]
+transform = Transform3D(-0.624695, 0.37998894, -0.6821763, 0, 0.87361187, 0.48662332, 0.78086877, 0.30399117, -0.545741, 0, 5.6, 0)
+
+[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=878890406]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
+mesh = SubResource("BoxMesh_kkkcx")
+
+[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=260222771]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
+cast_shadow = 0
+mesh = SubResource("QuadMesh_34ol3")
+
+[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=724423278]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
+mesh = SubResource("BoxMesh_c2n8d")
+
+[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=194686261]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
+cast_shadow = 0
+mesh = SubResource("QuadMesh_wy5fy")
+
+[node name="Light" type="SpotLight3D" parent="Floodlights/Ford/Head" unique_id=723204664]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
+light_color = Color(1, 0.86, 0.62, 1)
+light_energy = 16.0
+light_volumetric_fog_energy = 1.6
+shadow_enabled = true
+spot_range = 34.0
+spot_angle = 38.0
+spot_angle_attenuation = 1.2
+
+[node name="SnowStretch" type="Node3D" parent="Floodlights" unique_id=1705028461]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -24, 2.6540937, -26)
+
+[node name="Mast" type="MeshInstance3D" parent="Floodlights/SnowStretch" unique_id=2075339798]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
+mesh = SubResource("CylinderMesh_gx4rg")
+
+[node name="Head" type="Node3D" parent="Floodlights/SnowStretch" unique_id=1294817016]
+transform = Transform3D(-0.5368755, 0.3356519, -0.77401716, 0, 0.9174499, 0.3978514, 0.8436615, 0.21359667, -0.49255636, 0, 5.6, 0)
+
+[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1891036511]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
+mesh = SubResource("BoxMesh_5dllo")
+
+[node name="Glow0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=85175255]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
+cast_shadow = 0
+mesh = SubResource("QuadMesh_phcyf")
+
+[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1602597373]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
+mesh = SubResource("BoxMesh_birbe")
+
+[node name="Glow1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=326847173]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
+cast_shadow = 0
+mesh = SubResource("QuadMesh_f1p13")
+
+[node name="Light" type="SpotLight3D" parent="Floodlights/SnowStretch/Head" unique_id=997719517]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
+light_color = Color(1, 0.86, 0.62, 1)
+light_energy = 16.0
+light_volumetric_fog_energy = 1.6
+shadow_enabled = true
+spot_range = 34.0
+spot_angle = 38.0
+spot_angle_attenuation = 1.2
+
+[node name="Flares" type="Node3D" parent="." unique_id=497955496]
+
+[node name="Smoke" type="PhysXFlow3D" parent="Flares" unique_id=182564689]
 cell_size = 0.16
 max_blocks = 96
 buoyancy = 0.35
@@ -482,131 +603,185 @@ fire_light = false
 embers = false
 heat_shimmer = false
 
-[node name="Flare1" type="OmniLight3D" parent="Flares" unique_id=1945351797]
+[node name="Flare1" type="OmniLight3D" parent="Flares" unique_id=321810464]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 1.9050694, 37.2)
 light_color = Color(1, 0.13, 0.06, 1)
 light_volumetric_fog_energy = 3.0
 omni_range = 9.0
-script = ExtResource("8_getpj")
+script = ExtResource("8_ryguw")
 
-[node name="Stick" type="MeshInstance3D" parent="Flares/Flare1" unique_id=267041190]
+[node name="Stick" type="MeshInstance3D" parent="Flares/Flare1" unique_id=473086329]
 transform = Transform3D(0.9393727, -0.3428978, 0, 0.3428978, 0.9393727, 0, 0, 0, 1, 0, -0.12, 0)
 cast_shadow = 0
-mesh = SubResource("CylinderMesh_jx0wj")
+mesh = SubResource("CylinderMesh_ovcoh")
 
-[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare1" unique_id=1245243104]
+[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare1" unique_id=26643527]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 flow = NodePath("../../Smoke")
 radius = 0.2
 velocity = Vector3(0, 1.6, 0)
 
-[node name="Flare2" type="OmniLight3D" parent="Flares" unique_id=199275002]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 1.114729, 38.2)
+[node name="Flare2" type="OmniLight3D" parent="Flares" unique_id=1036827273]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 1.114623, 38.2)
 light_color = Color(1, 0.13, 0.06, 1)
 light_volumetric_fog_energy = 3.0
 omni_range = 9.0
-script = ExtResource("8_getpj")
+script = ExtResource("8_ryguw")
 
-[node name="Stick" type="MeshInstance3D" parent="Flares/Flare2" unique_id=2088268908]
+[node name="Stick" type="MeshInstance3D" parent="Flares/Flare2" unique_id=854662516]
 transform = Transform3D(0.9393727, -0.3428978, 0, 0.3428978, 0.9393727, 0, 0, 0, 1, 0, -0.12, 0)
 cast_shadow = 0
-mesh = SubResource("CylinderMesh_jx0wj")
+mesh = SubResource("CylinderMesh_ovcoh")
 
-[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare2" unique_id=1214491297]
+[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare2" unique_id=13922008]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 flow = NodePath("../../Smoke")
 radius = 0.2
 velocity = Vector3(0, 1.6, 0)
 
-[node name="Flare3" type="OmniLight3D" parent="Flares" unique_id=1730250301]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11, 1.3638852, 36.6)
+[node name="Flare3" type="OmniLight3D" parent="Flares" unique_id=393455440]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11, 1.3608513, 36.6)
 light_color = Color(1, 0.13, 0.06, 1)
 light_volumetric_fog_energy = 3.0
 omni_range = 9.0
-script = ExtResource("8_getpj")
+script = ExtResource("8_ryguw")
 
-[node name="Stick" type="MeshInstance3D" parent="Flares/Flare3" unique_id=859774517]
+[node name="Stick" type="MeshInstance3D" parent="Flares/Flare3" unique_id=769741850]
 transform = Transform3D(0.9393727, -0.3428978, 0, 0.3428978, 0.9393727, 0, 0, 0, 1, 0, -0.12, 0)
 cast_shadow = 0
-mesh = SubResource("CylinderMesh_jx0wj")
+mesh = SubResource("CylinderMesh_ovcoh")
 
-[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare3" unique_id=233406065]
+[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare3" unique_id=427450249]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 flow = NodePath("../../Smoke")
 radius = 0.2
 velocity = Vector3(0, 1.6, 0)
 
-[node name="StreamMist" type="FogVolume" parent="." unique_id=1711573512]
+[node name="StreamMist" type="FogVolume" parent="." unique_id=1886185977]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.4, 14)
 size = Vector3(110, 3, 13)
-material = SubResource("FogMaterial_kkkcx")
+material = SubResource("FogMaterial_ppx11")
 
-[node name="CameraPosts" type="Node3D" parent="." unique_id=278332949]
+[node name="Splash" type="Node3D" parent="." unique_id=1710677893 node_paths=PackedStringArray("buggy", "stream", "wheels", "sheets", "mist")]
+script = ExtResource("9_d13ii")
+buggy = NodePath("../Buggy")
+stream = NodePath("../Stream")
+wheels = [NodePath("../Buggy/WheelFL"), NodePath("../Buggy/WheelFR"), NodePath("../Buggy/WheelRL"), NodePath("../Buggy/WheelRR")]
+sheets = [NodePath("SheetFL"), NodePath("SheetFR"), NodePath("SheetRL"), NodePath("SheetRR")]
+mist = NodePath("Mist")
 
-[node name="SnowBank" type="Marker3D" parent="CameraPosts" unique_id=494197435]
+[node name="SheetFL" type="GPUParticles3D" parent="Splash" unique_id=599393028]
+cast_shadow = 0
+emitting = false
+amount = 900
+lifetime = 1.1
+randomness = 0.3
+visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
+process_material = SubResource("ParticleProcessMaterial_pjuso")
+draw_pass_1 = SubResource("SphereMesh_swlj1")
+
+[node name="SheetFR" type="GPUParticles3D" parent="Splash" unique_id=294450925]
+cast_shadow = 0
+emitting = false
+amount = 900
+lifetime = 1.1
+randomness = 0.3
+visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
+process_material = SubResource("ParticleProcessMaterial_yysqy")
+draw_pass_1 = SubResource("SphereMesh_swlj1")
+
+[node name="SheetRL" type="GPUParticles3D" parent="Splash" unique_id=413115521]
+cast_shadow = 0
+emitting = false
+amount = 350
+lifetime = 1.1
+randomness = 0.3
+visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
+process_material = SubResource("ParticleProcessMaterial_n5t1e")
+draw_pass_1 = SubResource("SphereMesh_swlj1")
+
+[node name="SheetRR" type="GPUParticles3D" parent="Splash" unique_id=364833480]
+cast_shadow = 0
+emitting = false
+amount = 350
+lifetime = 1.1
+randomness = 0.3
+visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
+process_material = SubResource("ParticleProcessMaterial_h6isl")
+draw_pass_1 = SubResource("SphereMesh_swlj1")
+
+[node name="Mist" type="FogVolume" parent="Splash" unique_id=1595130356]
+visible = false
+size = Vector3(6, 2.6, 7)
+shape = 0
+material = SubResource("FogMaterial_53bls")
+
+[node name="CameraPosts" type="Node3D" parent="." unique_id=759290829]
+
+[node name="SnowBank" type="Marker3D" parent="CameraPosts" unique_id=2084351781]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9, 3.583479, -14.5)
 
-[node name="Descent" type="Marker3D" parent="CameraPosts" unique_id=984680801]
+[node name="Descent" type="Marker3D" parent="CameraPosts" unique_id=1362266324]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -33, 1.8306148, 0)
 
-[node name="WestFord" type="Marker3D" parent="CameraPosts" unique_id=1261033015]
+[node name="WestFord" type="Marker3D" parent="CameraPosts" unique_id=591260534]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -33.5, 0.3, 15.5)
 
-[node name="MudClose" type="Marker3D" parent="CameraPosts" unique_id=443115320]
+[node name="MudClose" type="Marker3D" parent="CameraPosts" unique_id=1039727792]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -13, 1.3737243, 28.6)
 
-[node name="Hairpin" type="Marker3D" parent="CameraPosts" unique_id=1848915432]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 1.8828335, 28.5)
+[node name="Hairpin" type="Marker3D" parent="CameraPosts" unique_id=1145753200]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 1.8815037, 28.5)
 
-[node name="EastFord" type="Marker3D" parent="CameraPosts" unique_id=1290228802]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31.6, 0.5953028, 9.5)
+[node name="EastFord" type="Marker3D" parent="CameraPosts" unique_id=56646590]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31.6, 0.6035628, 9.5)
 
-[node name="Climb" type="Marker3D" parent="CameraPosts" unique_id=141773969]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 3.0650046, -13)
+[node name="Climb" type="Marker3D" parent="CameraPosts" unique_id=1329917231]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 3.0598464, -13)
 
-[node name="Crest" type="Marker3D" parent="CameraPosts" unique_id=87057927]
+[node name="Crest" type="Marker3D" parent="CameraPosts" unique_id=1874479507]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 3.1218736, -15.5)
 
-[node name="Camera" type="Camera3D" parent="." unique_id=1027941424 node_paths=PackedStringArray("buggy", "course", "posts")]
+[node name="Camera" type="Camera3D" parent="." unique_id=365414240 node_paths=PackedStringArray("buggy", "course", "posts")]
 current = true
 near = 0.1
 far = 220.0
-script = ExtResource("9_ryguw")
+script = ExtResource("10_1u8w0")
 buggy = NodePath("../Buggy")
 course = NodePath("../Course")
 posts = NodePath("../CameraPosts")
 
-[node name="Spruces" type="StaticBody3D" parent="." unique_id=260435965 node_paths=PackedStringArray("course", "keep_clear")]
-script = ExtResource("10_d13ii")
+[node name="Spruces" type="StaticBody3D" parent="." unique_id=513569360 node_paths=PackedStringArray("course", "keep_clear")]
+script = ExtResource("11_0odxb")
 course = NodePath("../Course")
 keep_clear = [NodePath("../CameraPosts"), NodePath("../Floodlights"), NodePath("../Flares")]
 
-[node name="Driver" type="Node" parent="." unique_id=785794866 node_paths=PackedStringArray("buggy", "course")]
-script = ExtResource("11_1u8w0")
+[node name="Driver" type="Node" parent="." unique_id=606668722 node_paths=PackedStringArray("buggy", "course")]
+script = ExtResource("12_lswn8")
 buggy = NodePath("../Buggy")
 course = NodePath("../Course")
 
-[node name="UI" type="CanvasLayer" parent="." unique_id=988552799]
+[node name="UI" type="CanvasLayer" parent="." unique_id=515380858]
 
-[node name="TouchWheel" type="Control" parent="UI" unique_id=1418379429 node_paths=PackedStringArray("driver")]
+[node name="TouchWheel" type="Control" parent="UI" unique_id=2003098921 node_paths=PackedStringArray("driver")]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 mouse_filter = 2
-script = ExtResource("12_0odxb")
+script = ExtResource("13_a6jrf")
 driver = NodePath("../../Driver")
 
-[node name="FramePace" type="Label" parent="UI" unique_id=424032160]
+[node name="FramePace" type="Label" parent="UI" unique_id=102461569]
 modulate = Color(1, 1, 1, 0.6)
 offset_left = 24.0
 offset_top = 16.0
 offset_right = 24.0
 offset_bottom = 16.0
-script = ExtResource("13_lswn8")
+script = ExtResource("14_xuqvo")
 
-[node name="Tally" type="Node" parent="." unique_id=688194294 node_paths=PackedStringArray("buggy", "course", "mud", "snow_surface", "stream", "rain", "spray", "smoke")]
-script = ExtResource("14_a6jrf")
+[node name="Tally" type="Node" parent="." unique_id=1986448385 node_paths=PackedStringArray("buggy", "course", "mud", "snow_surface", "stream", "rain", "spray", "smoke", "splash")]
+script = ExtResource("15_qsp4k")
 buggy = NodePath("../Buggy")
 course = NodePath("../Course")
 mud = NodePath("../Mud")
@@ -615,3 +790,4 @@ stream = NodePath("../Stream")
 rain = NodePath("../Rain")
 spray = NodePath("../Spray")
 smoke = NodePath("../Flares/Smoke")
+splash = NodePath("../Splash")

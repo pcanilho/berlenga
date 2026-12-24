@@ -42,7 +42,8 @@ and the arms, links and springs between them, paints them, opens the windscreen 
 | `Mud` | `GroundSurface3D`: wheels sink, push the mud aside and leave ruts, deepest where `wallows` says |
 | `Snow`, `SnowSurface` | `SnowCover3D` holds the banks and drifts; `SnowSurface3D` is the snow round the buggy that its wheels press down |
 | `Stream` | `PhysXLiveWater3D`: the buggy pushes a wave ahead of it through two fords |
-| `Spray` | `PhysXGroundGrains3D`: mud and water thrown by the wheels |
+| `Splash` | The sheets of water the tyres throw in the fords (`buggy/splash.gd`), as much as each wheel pushes aside |
+| `Spray` | `PhysXGroundGrains3D`: mud thrown by the wheels |
 | `Weather`, `Rain` | `WeatherMap3D` at 2 °C and `RainFall3D`. The same rain wets the ground |
 | `Buggy` | `PhysXVehicle3D` with four-wheel drive |
 | `Floodlights`, `Flares` | Spot and omni lights that light the fog. The flares' smoke is one `PhysXFlow3D` |
@@ -52,3 +53,27 @@ and the arms, links and springs between them, paints them, opens the windscreen 
 | `Tally` | Prints once a lap what every part really did, so that a feature that is off shows as 0 |
 
 To move a camera, drag its marker under `CameraPosts`. To move the road, drag the points of `Course`.
+
+## Kept small for a phone
+
+- The mud is worked out on two grids of 256 x 256 cells, 9 cm across the field and 3 cm beside the buggy. The defaults are
+  twice as fine and cost four times as much.
+- The scan is 177,000 triangles with its paint in the vertices, so it needs no textures. Only its body and wheels cast
+  shadows.
+- `ui/frame_pace.gd` runs at the screen's own rate, 120 where the phone has it, while dynamic resolution holds that rate.
+  If the phone still falls behind, it goes to an even 60. Tap the figure in the corner to change it by hand.
+
+## Not here
+
+- Real ground scans. The earth and gravel are noise textures made when the scene loads.
+- Path tracing and the effects built on it.
+
+## Techniques
+
+- Steering: pure pursuit, R. Craig Coulter, *Implementation of the Pure Pursuit Path Tracking Algorithm*, CMU-RI-TR-92-01,
+  1992.
+- Ruts: Sumner, O'Brien and Hodgins, *Animating Sand, Mud, and Snow*, Computer Graphics Forum 18(1), 1999.
+- Splash: the side wave of Weir, Strange and Heffley, 1978, as used in
+  [a splash and spray model from Virginia Tech](https://vtechworks.lib.vt.edu/bitstream/10919/50471/1/SURF2012_0090.pdf),
+  2012.
+- Fog: Wronski, *Volumetric Fog*, SIGGRAPH 2014.

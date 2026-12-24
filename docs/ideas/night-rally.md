@@ -10,6 +10,7 @@ one lap, at night, and counts each of them.
 | Ruts that slump and push up a lip | `GroundSurface3D` | Column height field that keeps its volume, Sumner, O'Brien and Hodgins 1999; [ground-deform.md](ground-deform.md) |
 | Tracks through drifts | `SnowCover3D`, `SnowSurface3D` | The same field with snow's numbers; [snow.md](snow.md) |
 | Bow wave and wash at the fords | `PhysXLiveWater3D` | Shallow water on a grid, pushed by the hull |
+| Splash at the fords | `buggy/splash.gd`, `GPUParticles3D`, `FogVolume` | The tyre's side wave, Weir, Strange and Heffley 1978 (below) |
 | Beams and flares in fog | `Environment` volumetric fog, `FogVolume` | Froxels, Wronski 2014 and Hillaire 2015; [mobile-volumetric-fog.md](mobile-volumetric-fog.md) |
 | Flare smoke | `PhysXFlow3D` | Sparse grid smoke, simulated |
 | Rain in the beams, wet ground | `RainFall3D`, `WeatherMap3D` | [rain.md](rain.md) |
@@ -33,6 +34,17 @@ one lap, at night, and counts each of them.
   cuts the download itself. The download has no parts and no colours. `parts.json` stores the part of each triangle as
   run lengths and the paint as one of 28 colours for each cell of a 2 cm grid, keyed by the way the surface faces, since a thin panel
   is sand outside and black inside.
+
+## The splash
+
+The engine throws two kinds of water already: a boat's spray (`PhysXWaterSpray3D`, for a `RigidBody3D`) and the ground's own
+puddles off a tyre (`PhysXGroundGrains3D`). Neither takes a stream's water off a car's wheel, so the example does it.
+
+Weir, Strange and Heffley (1978) split a tyre's spray into capillary adhesion, tread pickup, bow wave and side wave. A
+[model built on that](https://vtechworks.lib.vt.edu/bitstream/10919/50471/1/SURF2012_0090.pdf) (Virginia Tech, 2012) has
+the side wave leave 15 to 20 degrees to the side and 10 to 15 degrees up, for a film of rain on a road. The water here is
+axle deep and has nowhere to go but up, and no measurement of that was found, so the sheet's steeper angle and its speed
+(0.35 to 0.8 of the car's) are set by eye. How much is thrown is not: depth x tyre width x speed, for each wheel.
 
 ## Counted, not assumed
 

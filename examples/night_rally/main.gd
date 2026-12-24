@@ -10,6 +10,10 @@ extends Node3D
 
 
 func _ready() -> void:
+	var material: TerrainMaterial3D = ground.material
+	material.surface_class_map = course.road_map()
+	material.surface_class_rect = course.get_world_rect()
+	material.surface_classes = [TerrainMaterial3D.TARGET_NONE, TerrainMaterial3D.TARGET_GRAVEL]
 	ground.rebuild()
 	snow.lay()
 	var road := course.curve
