@@ -512,8 +512,9 @@ material_feedback;
 // Page feedback (PAGE_FEEDBACK, PageFeedbackRD): one request per 4 x 4 pixel cell, 8 x 8 in a view larger than 1920 x 1080.
 #define PAGE_FEEDBACK_CELLS (480u * 270u)
 #define PAGE_FEEDBACK_TURNS 8u
-layout(set = 1, binding = 37, std430) buffer restrict writeonly PageFeedbackBuffer {
-	uvec2 data[];
+// Two words a cell, the request; after all of them one word a cell, the depth of the pixel that made it.
+layout(set = 1, binding = 37, std430) buffer restrict PageFeedbackBuffer {
+	uint data[];
 }
 page_feedback_buffer;
 #endif
