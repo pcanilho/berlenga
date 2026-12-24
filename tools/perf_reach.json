@@ -621,6 +621,9 @@
 		"uncounted": "TERRAIN_VT_STATS=1, \"VT feedback\""
 	},
 	"rendering/terrain/virtual_texture/page_shader": {
+		"known": {
+			"valley_raster": "every ground draw is split (949 of 949): always_pages will draw them whole"
+		},
 		"valley_raster": {
 			"ground_draws_page": 1
 		},
