@@ -752,14 +752,20 @@ static uint64_t _rt_surface_triangles(const void *p_mesh_surface, uint32_t p_lod
 	return (indices > 0 ? indices : mesh_storage->mesh_surface_get_vertex_count(mesh_surface)) / 3;
 }
 
+// After geometry could not be made: whether that was for want of memory, which everything else this frame would meet too.
+bool RenderRaytracing::_note_memory_short() {
+	const uint64_t device_budget = RD::get_singleton()->get_video_memory_budget();
+	if (device_budget == 0 || RD::get_singleton()->get_video_memory_usage() <= device_budget - device_budget / 8) {
+		return false;
+	}
+	build_budget.set_exhausted();
+	return true;
+}
+
 // Counts a BLAS just made in the frame's memory for new geometry, or that there was no memory left for it.
 void RenderRaytracing::_count_new_blas(RID p_blas, Span<RD::AccelerationStructureGeometry> p_geometries) {
 	if (!p_blas.is_valid()) {
-		// Refused for its geometry, or because no memory was left, which every other one this frame would meet too.
-		const uint64_t device_budget = RD::get_singleton()->get_video_memory_budget();
-		if (device_budget > 0 && RD::get_singleton()->get_video_memory_usage() > device_budget - device_budget / 8) {
-			build_budget.set_exhausted();
-		}
+		_note_memory_short(); // Else refused for its geometry.
 		return;
 	}
 	uint64_t triangles = 0;
@@ -2602,7 +2608,7 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 
 	// Made anew in place of one that went out of date: no more memory than before. Anything else waits its turn.
 	const bool replaces = entry->ptr && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas);
-	if (!replaces && !_admit_surface(p_surf, 0)) {
+	if (!replaces && !_admit_cached(*entry, _rt_surface_triangles(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface))) {
 		return _built_surface_level(p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, 0);
 	}
 
@@ -2632,6 +2638,25 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 bool RenderRaytracing::_admit_surface(const void *p_surf, uint32_t p_lod) {
 	const void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
 	return build_budget.admit(build_distance, _rt_surface_triangles(mesh_surface, p_lod));
+}
+
+// As RTBuildMemoryBudget::admit(), for geometry its instances share: its bytes count once a frame, and again only for an
+// instance nearer than the ones before it.
+bool RenderRaytracing::_admit_cached(RTCacheEntry &r_entry, uint64_t p_triangles) {
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	if (r_entry.waited_frame == frame && build_distance >= r_entry.waited_distance) {
+		build_budget.add_waiting();
+		return false;
+	}
+	const uint32_t waiting = build_budget.get_waiting();
+	if (build_budget.admit(build_distance, p_triangles)) {
+		return true;
+	}
+	if (build_budget.get_waiting() != waiting) {
+		r_entry.waited_frame = frame;
+		r_entry.waited_distance = build_distance;
+	}
+	return false;
 }
 
 // The built level of a static surface nearest to p_lod, traced while that one waits for build_budget; null when none is.
@@ -2680,7 +2705,7 @@ RTSurfaceData *RenderRaytracing::process_surface_lod(
 		return entry->ptr;
 	}
 	const bool replaces = entry->ptr && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas); // As above.
-	if (!replaces && !_admit_surface(p_surf, p_lod)) {
+	if (!replaces && !_admit_cached(*entry, _rt_surface_triangles(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface, p_lod))) {
 		entry->last_used_frame = current_frame;
 		return _built_surface_level(p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, p_lod);
 	}
@@ -3122,7 +3147,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	}
 	const bool replaces = entry->cache.ptr && entry->cache.ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->cache.ptr->blas);
 	// The hierarchy's own count for level 0, halved a level: close enough to rank what waits.
-	if (!replaces && !build_budget.admit(build_distance, _rt_surface_triangles(mesh_surface) >> MIN(p_level, 31u))) {
+	if (!replaces && !_admit_cached(entry->cache, _rt_surface_triangles(mesh_surface) >> MIN(p_level, 31u))) {
 		// The nearest built level of the hierarchy stands in, else the mesh's own levels (the caller asks for those).
 		for (uint32_t away = 1; away <= levels->level_count; away++) {
 			for (const int64_t level : { int64_t(p_level) + away, int64_t(p_level) - away }) {
@@ -11761,6 +11786,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		const bool replaces = entry.blas_built_once && entry.blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry.blas);
 		const bool dynamic = p_inputs.captured || p_source.particles || billboarded;
 		if (dynamic ? (!entry.blas.is_valid() && build_budget.is_exhausted()) : (!replaces && !build_budget.admit(build_distance, uint64_t(instance_count) * prim_count, uint64_t(instance_count) * vertex_count * 20))) {
+			if (dynamic) {
+				build_budget.add_waiting();
+			}
 			return false;
 		}
 	}
@@ -11827,7 +11855,11 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		_free_rid_if_valid(entry.merged_vtx_buffer);
 		entry.vtx_capacity_bytes = merged_vtx_bytes;
 		entry.merged_vtx_buffer = rd->vertex_buffer_create(merged_vtx_bytes, {}, gpu_buf_flags);
-		ERR_FAIL_COND_V(!entry.merged_vtx_buffer.is_valid(), false);
+		if (!entry.merged_vtx_buffer.is_valid()) {
+			entry.vtx_capacity_bytes = 0;
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false; // Left out, and asked for again next frame.
+		}
 		rd->set_resource_name(entry.merged_vtx_buffer, "RT MM merged vtx [" + itos(cache_key) + "]");
 		build_budget.add_created(merged_vtx_bytes);
 	}
@@ -11842,13 +11874,19 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		release_blas();
 		const RTSharedIndicesKey key = { uint64_t(uintptr_t(p_mesh_surface)), p_surface_counter, lod, vertex_count, index_count };
 		entry.shared_indices = _rt_acquire_shared_indices(key, instance_count);
-		ERR_FAIL_NULL_V(entry.shared_indices, false);
+		if (!entry.shared_indices) {
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false;
+		}
 	}
 	if (omm && !entry.omm_indices) {
 		release_blas();
 		const RTSharedIndicesKey key = { omm->serial, 0, RT_SHARED_INDICES_OMM, 0, prim_count };
 		entry.omm_indices = _rt_acquire_shared_indices(key, instance_count);
-		ERR_FAIL_NULL_V(entry.omm_indices, false);
+		if (!entry.omm_indices) {
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false;
+		}
 	}
 
 	// Pre-validate source vertex buffer before opening the compute list.
@@ -11861,7 +11899,10 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	// Captured previous positions are snapshot before the compute list (_snapshot_captured_positions).
 	const bool bake_motion = needs_rebake && p_inputs.bake_motion && !p_inputs.captured;
 	if (bake_motion) {
-		ERR_FAIL_COND_V(!_rt_ensure_prev_pos_buffer(entry, instance_count * vertex_count * 12), false);
+		if (!_rt_ensure_prev_pos_buffer(entry, instance_count * vertex_count * 12)) {
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false;
+		}
 	}
 
 	// Vertex bakes use MODE_NON_INDEXED (positions-only ones, for motion vectors, with TBN off); MODE_INDEXED with
@@ -15210,9 +15251,17 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 				level_omm.entry = omm;
 			}
 		}
+		const uint32_t waiting = rt.build_budget.get_waiting();
 		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list, false, level_omm.serial ? &level_omm : nullptr);
 		if (level) {
 			return level;
+		}
+		if (rt.build_budget.get_waiting() != waiting) {
+			// The level waits: the mesh's own ones stand in where they are built, and none is built for this.
+			rt.build_budget.set_built_only(true);
+			RTSurfaceData *built = rt.process_surface_cached(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_inst.transform, dirty_blas_list);
+			rt.build_budget.set_built_only(false);
+			return built;
 		}
 		p_lod = 0;
 	}

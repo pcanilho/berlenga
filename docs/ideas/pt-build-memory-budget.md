@@ -28,17 +28,21 @@ Both read on 24 December 2026; no newer talk covers it.
 `RTBuildMemoryBudget` (`render_raytracing_build_budget.h`):
 
 - **The limit** is 1/64 of the memory the driver lets the process use, from 64 to 512 MB, and never more than a quarter
-  of what is free. It is charged with each structure's real size, its scratch memory and its merged buffers.
+  of what is free. It is charged with each structure's real size and its merged
+  vertices. Scratch memory is not: builds share one scratch buffer with a size limit of its own. Shared index buffers
+  aren't either.
 - **Nearest first.** The instances are walked once, in scene order. What has to wait is counted in 64 steps of distance
   (four to a doubling), and the next frame admits the distances that fit. In the last step that fits, nearer ones are
   not favoured, but it only gets what the nearer steps leave. After a camera cut nothing has been counted, so the
   instances in reach are counted ahead of the walk.
-- **At least one a frame**, so a structure larger than the limit is still built.
+- **At least one a frame**, so a structure larger than the limit is still built, and still geometry gets its turn beside
+  moving geometry, which counts but never waits for the limit.
 - **What waits** draws as the nearest level already built, a mesh group without its micromaps or its members alone, or
   not at all. `RenderingServer.get_rendering_not_ready_reasons()` reports `RENDERING_NOT_READY_RT_PENDING_SURFACES` until
   nothing waits, so screenshots and loading screens can hold.
 - **Out of memory.** When a structure can't be created and over 7/8 of the memory is in use, nothing more is made that
-  frame, structures nothing used for 8 frames go, and the rest is tried again on the next one. Any other failure is reported as
+  frame, structures nothing used for 8 frames go, and the rest is tried again on the next one. There the one that failed is
+  passed over, so that the ones after it get their turn, and asked again after them. Any other failure is reported as
   before.
 - `RT_BUILD_BUDGET_LOG=1` prints each frame's bytes, what waits and how far the frame reached; `RT_BUILD_BUDGET_MB`
   overrides the setting.
