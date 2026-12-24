@@ -734,6 +734,21 @@ with the grid; a glitter path toward the sun in both. All snow and ground checks
 **Cost.** One hash and a GGX sample per snow hit, the same BRDF work; GPU time and the look with Ray
 Reconstruction on the PC queue before it can be on by default.
 
+**In generated shaders (24 Dec 2026).** The code BaseMaterial3D hands to shader materials (tree leaves and bark are built
+from it) still called stage 5's grid at a hit, so every such hit shader carried the coat lobe and the grid's facet
+counting, in summer too. It now calls `snow_glint_apply_specular()`, which no longer reads `snow_exact_glints`: a grid the
+setting could still reach would keep the coat lobe compiled in. The setting still picks for StandardMaterial3D and
+`SnowSurface3D`. Raster is unchanged.
+
+| RADV, Ray Reconstruction on, before / after | Instructions | VGPRs | Scratch (bytes) | Memory reads |
+|---|---|---|---|---|
+| Tree leaf, camera (with the flutter out, trees.md) | 34499 / 24813 (-28%) | 212 / 204 | 21248 / 19456 | 5490 / 2908 (-47%) |
+| Tree leaf, bounces | 30415 / 21331 (-30%) | 212 / 204 | 20992 / 19200 | 4492 / 2209 (-51%) |
+| Tree bark, camera | 29636 / 27465 (-7%) | 205 / 195 | 19456 / 16896 | 4516 / 4040 (-11%) |
+
+Snowy spruces as shader materials, 16 samples: mean luminance 159.6 against StandardMaterial3D's 159.5, the grid's was
+158.7, and the same facets glint. Image: fork/pt-plant-hits/snowy-spruce-grid-exact-native.png.
+
 Sources: Jakob, Hasan, Yan, Lawrence, Ramamoorthi and Marschner, Discrete stochastic microfacet models,
 SIGGRAPH 2014. Yan, Hasan, Jakob, Lawrence, Marschner and Ramamoorthi, Rendering glints on
 high-resolution normal-mapped specular surfaces, SIGGRAPH 2014. Chermain, Sauvage, Dischler and

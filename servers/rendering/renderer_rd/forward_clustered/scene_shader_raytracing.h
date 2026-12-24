@@ -188,7 +188,7 @@ public:
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
-	static constexpr int RT_PARAM_COUNT = 128;
+	static constexpr int RT_PARAM_COUNT = 132;
 	static_assert(RT_PARAM_COUNT % 4 == 0, "rt_params is a std140 vec4 array.");
 
 	// Pathtracing parameter indices for the params buffer.
@@ -430,6 +430,9 @@ public:
 	// rendering/pathtracing/shadow_transmittance_roulette: the light a shadow ray carries through back-lit, glass and
 	// blended casters, below which Russian roulette decides whether it goes on (0 = off: filtered down to 1e-3).
 	static constexpr int RT_PARAM_SHADOW_ROULETTE = 127;
+	// rendering/pathtracing/bounce_ray_rate: the share of the samples that light what their first bounce hits, in
+	// steps of 1/64 (1 = all of them, 0 is never written).
+	static constexpr int RT_PARAM_BOUNCE_RATE = 128;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture
@@ -814,6 +817,7 @@ public:
 
 		bool dirty = false;
 		bool initial_pipeline_built = false;
+		uint64_t built_tick = 0; // The traced frame `pipeline` was built in.
 		bool link_failed = false; // The last rebuild: materials are missing until the next one, which a new material starts.
 		// Built at start-up (_precompile_recorded_variants(), its place there from 1; 0: not): linked with the materials
 		// known by then even if no frame has asked for it yet, unless another built variant already stands in for it.
@@ -857,6 +861,9 @@ public:
 
 	uint32_t register_custom_shader(uint32_t p_shader_id, RID p_material);
 	uint32_t register_procedural_shader(uint32_t p_shader_id, RID p_material);
+	// Whether the traced pipeline has the hit group of this custom shader, which nothing drawn uses yet. Starts its
+	// build when it has not, without the wait of a first use. True while nothing is path traced.
+	bool prepare_hit_group(RID p_shader);
 
 	const CustomShaderEntry *get_custom_shader_entry(uint32_t p_slot_index) const;
 	uint32_t get_hit_group_slot_count() const { return hit_group_slots.size(); }
@@ -877,6 +884,11 @@ public:
 	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags) const;
+	// On a CPU device, before anything has been traced: true while this variant's pipeline still lacks materials that
+	// have arrived. Its driver compiles the whole pipeline to machine code at the first trace, so a pipeline about to be
+	// replaced costs as much as the last one (minutes, gigabytes); the frame is prepared and its trace left out.
+	bool holds_first_trace(uint32_t p_rt_flags) const;
+	void mark_traced() { traced_once = true; }
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
 	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with
@@ -913,7 +925,7 @@ public:
 
 private:
 	// Source-hash slot management.
-	uint32_t _register_slot(uint32_t p_shader_id, RID p_material, bool p_is_procedural);
+	uint32_t _register_slot(const SourceHash128 &p_hash, const String &p_code, bool p_is_procedural);
 	// The slots in the order the last launch filled them, kept beside the SPIR-V cache: materials register in
 	// loading order, which changes from launch to launch, and the linked pipeline's hit groups follow the slots,
 	// so without this the link never matched the Vulkan pipeline cache and added to it every launch.
@@ -983,6 +995,10 @@ private:
 	bool scene_features_settled = false;
 	uint64_t prediction_start_usec = 0;
 	uint64_t last_slot_fill_usec = 0;
+	uint64_t last_slot_fill_tick = 0; // The same moment in traced frames (bundle_tick).
+	bool traced_once = false;
+	bool _before_first_cpu_trace() const;
+	static constexpr uint64_t CPU_SETTLE_TICKS = 6; // Traced frames without a new material before a CPU device links and traces.
 	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
 	uint32_t frames_since_slot_fill = 0;
 	static constexpr uint64_t SCENE_FEATURES_SETTLE_USEC = 5000000; // No material arrived for this long: loaded.
@@ -995,6 +1011,18 @@ private:
 	LocalVector<Pair<uint32_t, uint32_t>> pending_precompiles; // (Flags and place, PipelineBundle::startup.) Recorded variants waiting for a compile context another one is building.
 	static bool _precompile_allowed_on_device();
 	bool _preprocess_shader(const String &p_code, bool p_is_procedural, CustomShaderEntry &r_entry);
+	// Translated on a worker for a shader not drawn yet (prepare_hit_group()); _register_slot() takes them.
+	struct PreparedEntry {
+		String code;
+		CustomShaderEntry entry;
+		bool valid = false;
+		SafeFlag done;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	HashMap<SourceHash128, PreparedEntry *, SourceHash128Hasher> prepared_entries;
+	void _prepare_entry(PreparedEntry *p_prepared);
+	void _wait_for_prepared_entry(PreparedEntry *p_prepared);
+	Mutex compiler_mutex; // workers translate with it too
 	void _strip_texture_globals(String &r_globals, const String &p_tex_name);
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
 

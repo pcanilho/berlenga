@@ -93,6 +93,7 @@ public:
 	virtual void mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
 	virtual void mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
 	virtual void mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
+	virtual void mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) = 0;
 
 	virtual void mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) = 0;
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const = 0;
@@ -125,6 +126,8 @@ public:
 	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {}
 	// The share of its parts' instances kept per level of detail (RenderingServer.mesh_set_parts_thinning).
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
+	// As a part: its levels under this error thin nothing (RenderingServer.mesh_set_part_thinning_error).
+	virtual void mesh_set_part_thinning_error(RID p_mesh, float p_error) {}
 	// The MultiMesh of its parts' far planes and their error (RenderingServer.mesh_set_parts_ray_planes); RID() for none.
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {}
 	// The same for its parts' cards, the level before the planes (RenderingServer.mesh_set_parts_ray_cards).

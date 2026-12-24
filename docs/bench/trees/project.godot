@@ -14,6 +14,8 @@ window/vsync/vsync_mode=0
 
 [rendering]
 
+; A valley launch uses more than 1 GB of pipelines: with the default limit the next one compiles the path tracer again.
+rendering_device/pipeline_cache/max_size_mb=8192
 ; Soft shadow filtering without TAA: single raster captures, no dithered penumbras.
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=4
 lights_and_shadows/positional_shadow/soft_shadow_filter_quality=4

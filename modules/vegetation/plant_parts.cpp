@@ -81,6 +81,14 @@ bool kept(uint32_t p_site, uint32_t p_seed, uint32_t p_salt, float p_keep) {
 	return float(h & 0xffffu) / 65535.0f <= p_keep;
 }
 
+void halve(LocalVector<Transform3D> &r_records) {
+	r_records.resize((r_records.size() + 1) / 2);
+	const float grow = float(Math::SQRT2);
+	for (Transform3D &t : r_records) {
+		t.basis = t.basis.scaled_local(Vector3(grow, grow, grow));
+	}
+}
+
 Ref<MultiMesh> make_part(const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_records, const LocalVector<Color> *p_custom, PackedFloat32Array *r_buffer) {
 	Ref<MultiMesh> mm;
 	if (p_mesh.is_null() || p_records.is_empty()) {

@@ -26,12 +26,15 @@
 #include "plant_species.h"
 #include "grass_field_3d.h"
 
+#include "modules/terrain_deform/scan_texture_bc7.h"
 #include "modules/weather/weather_map_3d.h"
 
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/sort_array.h"
 #include "core/os/mutex.h"
+#include "core/os/os.h"
 #include "scene/resources/multimesh.h"
+#include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 
 #include <ommlod.h>
@@ -739,13 +742,19 @@ Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_fram
 	return make_impostor_filtered(p_mesh, p_frames, p_frame_size, false);
 }
 
-Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light) {
+Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), Ref<ArrayMesh>());
 	if (Ref<ArrayMesh>(p_mesh).is_valid() && !Ref<ArrayMesh>(p_mesh)->get_parts().is_empty()) {
 		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
 		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
 		if (flat.is_valid() && flat != p_mesh) {
-			return make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light);
+			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light, p_compressed);
+			if (impostor.is_valid()) {
+				// The plant itself, not the flat copy it was baked from: the impostor kept every leaf of that copy in
+				// memory, drawn by no one but the path tracer, which draws the parts.
+				impostor->set_meta(SNAME("impostor_of"), p_mesh);
+			}
+			return impostor;
 		}
 	}
 	const int frames = CLAMP(p_frames, 2, 32);
@@ -1048,14 +1057,19 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		keep_coverage(albedo_img, 0.5f); // The hash keeps the mean of the alpha, which the mips are.
 	}
 
+	// Block compressed, a quarter of the memory (as Hlod3D stores its impostors): BC7,
+	// or ASTC 4x4 on devices without it, kept in the world cache. The mips are the ones baked above.
+	auto atlas_texture = [p_compressed](const Ref<Image> &p_image) {
+		return p_compressed ? scan_texture_create_baked(p_image) : ImageTexture::create_from_image(p_image);
+	};
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
 	mat->set_shader(_impostor_shader(p_filtered_light));
 	mat->set_shader_parameter("hashed_cut", hashed_cut);
-	mat->set_shader_parameter("impostor_albedo", ImageTexture::create_from_image(albedo_img));
-	mat->set_shader_parameter("impostor_normal", ImageTexture::create_from_image(normal_img));
+	mat->set_shader_parameter("impostor_albedo", atlas_texture(albedo_img));
+	mat->set_shader_parameter("impostor_normal", atlas_texture(normal_img));
 	if (has_shade) {
-		mat->set_shader_parameter("impostor_shade", ImageTexture::create_from_image(shade_img));
+		mat->set_shader_parameter("impostor_shade", atlas_texture(shade_img));
 		mat->set_shader_parameter("has_shade", true);
 	}
 	if (p_filtered_light) {
@@ -1130,7 +1144,7 @@ void PlantGenerator::add_impostors(const Ref<Resource> &p_species, float p_range
 	TypedArray<Mesh> impostors;
 	for (int i = 0; i < meshes.size(); i++) {
 		const Ref<Mesh> m = meshes[i];
-		impostors.push_back(m.is_valid() ? Ref<Mesh>(make_impostor(m, p_frames, p_frame_size)) : Ref<Mesh>());
+		impostors.push_back(m.is_valid() ? Ref<Mesh>(make_impostor_filtered(m, p_frames, p_frame_size, false, true)) : Ref<Mesh>());
 	}
 	sp->set_near_meshes(meshes);
 	sp->set_meshes(impostors);
@@ -1234,20 +1248,22 @@ uniform bool has_shade = false;
 uniform bool instance_tint = false; // the instance colour tints the albedo, as it does the source's
 uniform bool hashed_cut = false; // cut by a stable hash, each pixel kept with the chance of its coverage, not at half
 
-varying vec2 v_quad; // metres on the quad, in the plant's space
-varying vec2 v_uv0;
-varying vec2 v_uv1;
-varying vec2 v_uv2;
-varying flat vec2 v_f0;
-varying flat vec2 v_f1;
+// Packed: a material has 32 varyings with the engine's own.
+varying vec4 v_quad_uv0; // xy: metres on the quad, in the plant's space; zw: the point in frame 0
+varying vec4 v_uv12; // the point in frames 1 and 2
+varying flat vec4 v_f01; // the three nearest frames
 varying flat vec2 v_f2;
-varying flat vec3 v_w;
-varying float v_light;
-varying flat vec3 v_d0;
+varying flat vec4 v_w; // the three frames' weights; w: vegetation_light_of()
+varying flat vec3 v_d0; // the frames' directions, turned as the plant is (world, unnormalised)
 varying flat vec3 v_d1;
 varying flat vec3 v_d2;
 varying vec3 v_world;
-varying flat float v_scale;
+// The plant's own transform, from vertex(): in a MultiMesh the MODEL_MATRIX of fragment() is the node's alone, so read
+// there it lit every plant as if it had never been turned.
+varying flat vec4 v_root; // the root (world); w: metres to a metre of the plant's space, with its far scale
+varying flat vec3 v_nx; // the plant's normals to the world's (the inverse transpose, for a crown stretched to a surveyed one)
+varying flat vec3 v_ny;
+varying flat vec3 v_nz;
 varying flat vec3 v_tone;
 varying flat vec3 v_tint;
 #ifdef FILTERED_LIGHT
@@ -1312,7 +1328,7 @@ void vertex() {
 	vec3 u;
 	vec3 view_d = normalize(vec3(to_view.x, max(to_view.y, 0.0), to_view.z) + vec3(0.0, 1e-4, 0.0));
 	frame_basis(view_d, r, u);
-	v_quad = VERTEX.xy * radius;
+	v_quad_uv0.xy = VERTEX.xy * radius;
 	vec3 p = centre + (VERTEX.x * r + VERTEX.y * u) * radius;
 	vec3 ray = ortho ? -to_view : normalize(p - cam_local);
 
@@ -1321,25 +1337,29 @@ void vertex() {
 	vec2 base = clamp(floor(g), vec2(0.0), vec2(frames - 2.0));
 	vec2 f = clamp(g - base, 0.0, 1.0);
 	if (f.x + f.y <= 1.0) {
-		v_f0 = base;
-		v_f1 = base + vec2(1.0, 0.0);
+		v_f01.xy = base;
+		v_f01.zw = base + vec2(1.0, 0.0);
 		v_f2 = base + vec2(0.0, 1.0);
-		v_w = vec3(1.0 - f.x - f.y, f.x, f.y);
+		v_w.xyz = vec3(1.0 - f.x - f.y, f.x, f.y);
 	} else {
-		v_f0 = base + vec2(1.0, 1.0);
-		v_f1 = base + vec2(1.0, 0.0);
+		v_f01.xy = base + vec2(1.0, 1.0);
+		v_f01.zw = base + vec2(1.0, 0.0);
 		v_f2 = base + vec2(0.0, 1.0);
-		v_w = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
+		v_w.xyz = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
 	}
 	vec3 d0;
 	vec3 d1;
 	vec3 d2;
-	v_uv0 = frame_uv(v_f0, p, ray, d0);
-	v_uv1 = frame_uv(v_f1, p, ray, d1);
-	v_uv2 = frame_uv(v_f2, p, ray, d2);
-	v_d0 = d0;
-	v_d1 = d1;
-	v_d2 = d2;
+	v_quad_uv0.zw = frame_uv(v_f01.xy, p, ray, d0);
+	v_uv12.xy = frame_uv(v_f01.zw, p, ray, d1);
+	v_uv12.zw = frame_uv(v_f2, p, ray, d2);
+	v_d0 = mat3(MODEL_MATRIX) * d0;
+	v_d1 = mat3(MODEL_MATRIX) * d1;
+	v_d2 = mat3(MODEL_MATRIX) * d2;
+	mat3 to_normal = transpose(to_local);
+	v_nx = to_normal[0];
+	v_ny = to_normal[1];
+	v_nz = to_normal[2];
 
 	// The plant's mean lean in the wind, as its mesh leans: the source's measured bend (PlantGenerator's plant_lean()),
 	// each point turned about the root by the lean times its share of the height, as the mesh's parts are.
@@ -1352,12 +1372,13 @@ void vertex() {
 		p.xz += wind.xz / ws * sin(ang * clamp(y / max(height, 0.05), 0.0, 1.0)) * y;
 	}
 	// Far distance, as the plant shader: thinned by rank, the survivors grown a little.
-	v_scale = 1.0;
-	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
+	float far_scale = 1.0;
+	v_w.w = vegetation_light_of(INSTANCE_CUSTOM.y);
 	if (INSTANCE_CUSTOM.y > 0.0) {
-		v_scale = st ? INSTANCE_STATE_0.w : vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
-		p *= v_scale;
+		far_scale = st ? INSTANCE_STATE_0.w : vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
+		p *= far_scale;
 	}
+	v_root = vec4(MODEL_MATRIX[3].xyz, length(MODEL_MATRIX[0].xyz) * far_scale);
 	VERTEX = p;
 	NORMAL = to_view;
 	v_world = (MODEL_MATRIX * vec4(p, 1.0)).xyz;
@@ -1411,33 +1432,33 @@ float hashed_threshold(vec2 q, float p_size, uint p_seed) {
 
 void fragment() {
 	// One set of derivatives for all three frames: they map the quad alike.
-	vec2 dx = dFdx(v_uv0);
-	vec2 dy = dFdy(v_uv0);
+	vec2 dx = dFdx(v_quad_uv0.zw);
+	vec2 dy = dFdy(v_quad_uv0.zw);
 	// Texture streaming's mip feedback: the nearest frame's atlas coordinates (all three atlases share them).
-	STREAMING_UV = (v_f0 + v_uv0) / frames;
-	vec4 a0 = frame_tex(impostor_albedo, v_f0, v_uv0, dx, dy);
-	vec4 a1 = frame_tex(impostor_albedo, v_f1, v_uv1, dx, dy);
-	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv2, dx, dy);
-	vec3 cw = v_w * vec3(a0.a, a1.a, a2.a);
+	STREAMING_UV = (v_f01.xy + v_quad_uv0.zw) / frames;
+	vec4 a0 = frame_tex(impostor_albedo, v_f01.xy, v_quad_uv0.zw, dx, dy);
+	vec4 a1 = frame_tex(impostor_albedo, v_f01.zw, v_uv12.xy, dx, dy);
+	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv12.zw, dx, dy);
+	vec3 cw = v_w.xyz * vec3(a0.a, a1.a, a2.a);
 	float cover = cw.x + cw.y + cw.z;
 	vec3 wn = cw / max(cover, 1e-4);
-	vec4 b0 = frame_tex(impostor_normal, v_f0, v_uv0, dx, dy);
-	vec4 b1 = frame_tex(impostor_normal, v_f1, v_uv1, dx, dy);
-	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv2, dx, dy);
+	vec4 b0 = frame_tex(impostor_normal, v_f01.xy, v_quad_uv0.zw, dx, dy);
+	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv12.xy, dx, dy);
+	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv12.zw, dx, dy);
 	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
 	vec3 back_albedo = albedo; // the leaf shader's back light takes no crown tone
 	float sky_vis = 1.0;
 	vec3 spread = vec3(1.0);
 	if (has_shade) {
-		vec3 s0 = frame_tex(impostor_shade, v_f0, v_uv0, dx, dy).rgb;
-		vec3 s1 = frame_tex(impostor_shade, v_f1, v_uv1, dx, dy).rgb;
-		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv2, dx, dy).rgb;
+		vec3 s0 = frame_tex(impostor_shade, v_f01.xy, v_quad_uv0.zw, dx, dy).rgb;
+		vec3 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv12.xy, dx, dy).rgb;
+		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv12.zw, dx, dy).rgb;
 		vec2 shade_s = s0.rg * wn.x + s1.rg * wn.y + s2.rg * wn.z;
 		sky_vis = shade_s.x;
 		albedo *= mix(vec3(1.0), v_tone, vec3(shade_s.y));
 		spread = vec3(s0.b, s1.b, s2.b);
 	}
-	albedo = vegetation_light_tint(albedo * v_tint, v_light);
+	albedo = vegetation_light_tint(albedo * v_tint, v_w.w);
 	// The mean normal over the three frames, each its texel's mean (shorter where the leaves face every way).
 	vec3 n_mean = oct_decode(b0.xy) * (wn.x * spread.x) + oct_decode(b1.xy) * (wn.y * spread.y) + oct_decode(b2.xy) * (wn.z * spread.z) + vec3(0.0, 1e-4, 0.0);
 	vec3 n_local = normalize(n_mean);
@@ -1450,15 +1471,15 @@ void fragment() {
 	float back = back_s / max(1.0 - back_s, 1.0 / 255.0);
 	// Pixel depth offset: the baked depth moves the fragment to the plant's surface, so the quad
 	// meets the ground and the grass as the mesh would.
-	float depth_local = ((b0.z * wn.x + b1.z * wn.y + b2.z * wn.z) * 2.0 - 1.0) * radius * v_scale * length(MODEL_MATRIX[0].xyz);
+	float depth_local = ((b0.z * wn.x + b1.z * wn.y + b2.z * wn.z) * 2.0 - 1.0) * radius * v_root.w;
 	// The shadow caster sits a little behind the surface it rebuilds from the light's frames, so
 	// the camera's frames (which rebuild it slightly differently) do not shadow themselves.
 	if (IN_SHADOW_PASS) {
-		depth_local -= radius * 0.08 * v_scale * length(MODEL_MATRIX[0].xyz);
+		depth_local -= radius * 0.08 * v_root.w;
 	}
 	bool ortho = PROJECTION_MATRIX[3][3] == 1.0;
 	vec3 ray = ortho ? vec3(0.0, 0.0, -1.0) : normalize(VERTEX);
-	vec3 d_view = normalize((VIEW_MATRIX * vec4(mat3(MODEL_MATRIX) * (v_d0 * wn.x + v_d1 * wn.y + v_d2 * wn.z), 0.0)).xyz);
+	vec3 d_view = normalize((VIEW_MATRIX * vec4(v_d0 * wn.x + v_d1 * wn.y + v_d2 * wn.z, 0.0)).xyz);
 	float along = max(dot(-ray, d_view), 0.2);
 	vec3 surface = VERTEX - ray * depth_local / along;
 	vec4 clip = PROJECTION_MATRIX * vec4(surface, 1.0);
@@ -1467,13 +1488,13 @@ void fragment() {
 	// and would be in its own shadow).
 	LIGHT_VERTEX = depth_offset ? surface : VERTEX;
 
-	vec3 n_world = normalize(mat3(MODEL_MATRIX) * n_local);
+	vec3 n_world = normalize(v_nx * n_local.x + v_ny * n_local.y + v_nz * n_local.z);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 	float rough = roughness;
 	float metallic = 0.0;
 	float specular = 0.35;
 	vec3 fire_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float burnt = fire_foliage_apply(fire_state_at(fire_w.xz), clamp(fire_w.y - MODEL_MATRIX[3].y, 0.0, 2.0 * radius), fract(v_uv0.x * 37.0 + v_uv0.y * 11.0), albedo, rough);
+	float burnt = fire_foliage_apply(fire_state_at(fire_w.xz), clamp(fire_w.y - v_root.y, 0.0, 2.0 * radius), fract(v_quad_uv0.z * 37.0 + v_quad_uv0.w * 11.0), albedo, rough);
 	back *= 1.0 - burnt;
 	weather_wetness_apply(max(weather_wetness_at(v_world), weather_canopy_wetness_at(v_world)), n_world.y, metallic, 0.15, albedo, rough);
 	weather_frost_apply(weather_frost_at(v_world), n_world.y, albedo, rough);
@@ -1486,14 +1507,14 @@ void fragment() {
 	float cut = 0.5;
 	if (hashed_cut) {
 		// Hit shaders have no derivatives: a pixel there is the path's footprint, at least a texel.
-		vec2 qx = dFdx(v_quad);
-		vec2 qy = dFdy(v_quad);
+		vec2 qx = dFdx(v_quad_uv0.xy);
+		vec2 qy = dFdy(v_quad_uv0.xy);
 		float px = max(length(qx), length(qy));
 		if (px <= 0.0) {
-			px = max(RAY_PATH_FOOTPRINT / max(length(MODEL_MATRIX[0].xyz), 1e-6), 2.0 * radius * frames / float(textureSize(impostor_albedo, 0).x));
+			px = max(RAY_PATH_FOOTPRINT / max(v_root.w, 1e-6), 2.0 * radius * frames / float(textureSize(impostor_albedo, 0).x));
 		}
-		uvec2 seed = uvec2(ivec2(floor(MODEL_MATRIX[3].xz * 16.0)));
-		cut = hashed_threshold(v_quad, px, (seed.x * 1597334677u) ^ (seed.y * 3812015801u));
+		uvec2 seed = uvec2(ivec2(floor(v_root.xz * 16.0)));
+		cut = hashed_threshold(v_quad_uv0.xy, px, (seed.x * 1597334677u) ^ (seed.y * 3812015801u));
 	}
 	if (cover < cut) {
 		discard;
@@ -1556,20 +1577,24 @@ void light() {
 // the coverage into each plane's micromap. The error the planes are switched at (ArrayMesh.ray_planes_error) is the
 // area-weighted mean distance of the parts' triangles to their nearest plane. False when the mesh has no parts or the
 // bake can't read their materials.
+bool PlantGenerator::wants_ray_proxies() {
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	if (method == "mobile" || method == "gl_compatibility") {
+		return false; // Neither has a path tracer.
+	}
+	const RenderingDevice *rd = RenderingDevice::get_singleton();
+	return rd == nullptr || rd->has_feature(RenderingDevice::SUPPORTS_RAYTRACING_PIPELINE) || rd->has_feature(RenderingDevice::SUPPORTS_RAY_QUERY);
+}
+
 // add_ray_planes()' and add_ray_cards()' material: the atlases (BC7 where the build can encode it, else RGBA8; the
 // faces seen from +n over those seen from -n)
 // on _ray_planes_shader(), with the leaves' own roughness and crown tone.
 Ref<ShaderMaterial> PlantGenerator::_ray_proxy_material(const Ref<Mesh> &p_leaves, float p_tint, bool p_back, int p_width, int p_height, const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_normal, const Vector<uint8_t> &p_back_data) {
-	// Block compression where this build has an encoder (editor builds: BC7 by cvtt), as Hlod3D compresses its
+	// Block compression where this build has an encoder (BC7, on computers), as Hlod3D compresses its
 	// impostor atlases: a quarter of RGBA8's memory, mips (the albedo's with their coverage kept) included. BC7 keeps
 	// the dithered two-state alpha the opacity micromap bake reads (each 4 x 4 block's alpha endpoints 0 and 255).
-	auto compressed = [](const Ref<Image> &p_img, bool p_srgb) {
-		if (Image::_image_compress_bptc_func) {
-			Ref<Image> c = p_img->duplicate();
-			if (c->compress(Image::COMPRESS_BPTC, p_srgb ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK) {
-				return c;
-			}
-		}
+	auto compressed = [](const Ref<Image> &p_img) {
+		scan_image_compress_bc7(p_img);
 		return p_img;
 	};
 	Ref<Image> albedo_img = Image::create_from_data(p_width, p_height, false, Image::FORMAT_RGBA8, p_albedo);
@@ -1580,12 +1605,12 @@ Ref<ShaderMaterial> PlantGenerator::_ray_proxy_material(const Ref<Mesh> &p_leave
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
 	mat->set_shader(_ray_planes_shader());
-	mat->set_shader_parameter("texture_albedo", ImageTexture::create_from_image(compressed(albedo_img, true)));
-	mat->set_shader_parameter("texture_normal", ImageTexture::create_from_image(compressed(normal_img, false)));
+	mat->set_shader_parameter("texture_albedo", ImageTexture::create_from_image(compressed(albedo_img)));
+	mat->set_shader_parameter("texture_normal", ImageTexture::create_from_image(compressed(normal_img)));
 	if (p_back) {
 		Ref<Image> back_img = Image::create_from_data(p_width, p_height, false, Image::FORMAT_RGBA8, p_back_data);
 		back_img->generate_mipmaps();
-		mat->set_shader_parameter("texture_backlight", ImageTexture::create_from_image(compressed(back_img, true)));
+		mat->set_shader_parameter("texture_backlight", ImageTexture::create_from_image(compressed(back_img)));
 		mat->set_shader_parameter("has_backlight", true);
 	}
 	// The leaves' own roughness and per-tree crown tone (TreeGenerator's leaf shader, or a BaseMaterial3D's roughness).
@@ -2018,7 +2043,7 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 	ERR_FAIL_COND_V(surfaces.is_empty(), false);
 	// 0: 2048 where this build can block-compress the atlases (_ray_proxy_material(): BC7 is a quarter of RGBA8, so
 	// 2048 costs what 1024 did uncompressed and halves the texel), else 1024.
-	const int atlas_w = CLAMP(p_atlas_size > 0 ? p_atlas_size : (Image::_image_compress_bptc_func ? 2048 : 1024), 64, 8192);
+	const int atlas_w = CLAMP(p_atlas_size > 0 ? p_atlas_size : (scan_texture_have_bc7() ? 2048 : 1024), 64, 8192);
 
 	// The shoots: each flat surface is one part's surface repeated at every record (flatten_parts()), unit_tris
 	// triangles a record.

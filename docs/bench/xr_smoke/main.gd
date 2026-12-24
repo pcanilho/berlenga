@@ -4,11 +4,13 @@
 # two MultiMeshes culled and faded per record (Mobile), and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
 # error in the log fails the smoke. Arguments (after --):
 #   --frames=N     frames per shot (default 8)
-#   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass smaa dof (default user://xr_smoke)
+#   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass smaa dof skin (default user://xr_smoke)
 # Dynamic resolution (Mobile): --part=S draws the render size's part of each view, S of it, with BERLENGA_DYNRES_FORCE=S
 # set; --native=S is what it must agree with (tools/mobile_smoke_compare.py). Without an upscaler the part is what the
 # headset shows, and the still is cut to it: run --native=S in a window S times the size, whose views are that size. With
 # --gsr both go through GSR 1, in windows of one size. Take 320x176 for S = 0.75, so that no size is rounded.
+#   --only=SHOT    just that shot: glass, or water (not in a full run: its shader takes a CPU device minutes)
+#   --window=PATH  the last shot's window too, both eyes side by side (X11 with ImageMagick)
 extends Node3D
 
 var _args := {}
@@ -104,17 +106,29 @@ func _shot(name: String) -> void:
 		image = image.get_region(Rect2i(Vector2i.ZERO, Vector2i(Vector2(image.get_size()) * _args["part"].to_float())))
 	image.save_png(path)
 	print("XR_SMOKE still %s" % path)
+	# Glow and SSAO on Compatibility each left both eyes black with no error in the log.
+	if image.get_pixelv(image.get_size() / 4).get_luminance() < 0.05:
+		print("XR_SMOKE FAIL the sky is black in %s" % name)
+	if name == "glass":
+		# The card at the view's middle shows what is behind it, tinted green. It was black on Compatibility.
+		var seen := image.get_pixelv(image.get_size() * Vector2i(50, 72) / 100)
+		if seen.g < 0.2 or seen.g < seen.r * 1.1:
+			print("XR_SMOKE FAIL the glass card doesn't show the screen: %s" % seen)
 
-# A transparent card that reads the screen and the depth behind it, which are texture arrays in a multiview frame.
+# A transparent card that reads the screen and the depth behind it, which are texture arrays in a multiview frame, in a
+# function of its own.
 func _add_glass() -> void:
 	var shader := Shader.new()
 	shader.code = """shader_type spatial;
 render_mode unshaded;
 uniform sampler2D screen : hint_screen_texture, filter_linear;
 uniform sampler2D depth : hint_depth_texture, filter_nearest;
+vec3 tint(sampler2D from, highp sampler2D at, vec2 uv) {
+	float z = texture(at, uv).r;
+	return texture(from, uv).rgb * vec3(0.5, 1.0, 0.6) + vec3(z * 0.5, 0.0, 0.0);
+}
 void fragment() {
-	float z = texture(depth, SCREEN_UV).r;
-	ALBEDO = texture(screen, SCREEN_UV).rgb * vec3(0.5, 1.0, 0.6) + vec3(z * 0.5, 0.0, 0.0);
+	ALBEDO = tint(screen, depth, SCREEN_UV);
 	ALPHA = 1.0;
 }
 """
@@ -128,7 +142,53 @@ void fragment() {
 	card.position = Vector3(0, 1.2, 1.5)
 	add_child(card)
 
+# A chequered ball whose light spreads under its surface (subsurface scattering).
+func _add_skin() -> void:
+	var checks := Image.create(16, 8, false, Image.FORMAT_RGB8)
+	for i in 128:
+		checks.set_pixel(i % 16, i / 16, Color(0.9, 0.7, 0.6) if (i + i / 16) % 2 == 0 else Color(0.3, 0.05, 0.05))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(checks)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	mat.subsurf_scatter_enabled = true
+	mat.subsurf_scatter_strength = 1.0
+	var ball := MeshInstance3D.new()
+	ball.mesh = SphereMesh.new()
+	ball.material_override = mat
+	ball.position = Vector3(-0.8, 1.4, 2.2)
+	add_child(ball)
+
+# A pool over the ground, between the boxes.
+func _add_water() -> bool:
+	if not ClassDB.class_exists("PhysXWaterSurface3D"):
+		return false
+	var water: Node3D = ClassDB.instantiate("PhysXWaterSurface3D")
+	water.set("domain_size", Vector2(20, 20))
+	water.set("grid_resolution", 64)
+	water.set("ocean_grid_resolution", 64)
+	water.set("wind_speed", 4.0)
+	water.position.y = 0.4
+	add_child(water)
+	return true
+
+func _save_window() -> void:
+	if _args.has("window"):
+		OS.execute("import", ["-window", "root", _args["window"]])
+
 func _run() -> void:
+	if _args.has("only"):
+		var known := true
+		match _args["only"]:
+			"water":
+				known = _add_water()
+			"glass":
+				_add_glass()
+		if known:
+			await _shot(_args["only"])
+			_save_window()
+		print("XR_SMOKE done")
+		get_tree().quit()
+		return
 	await _shot("noglow")
 	_env.glow_enabled = true
 	await _shot("glow")
@@ -148,5 +208,11 @@ func _run() -> void:
 	_attributes.dof_blur_far_enabled = true
 	_eye.attributes = _attributes
 	await _shot("dof")
+	_attributes.dof_blur_far_enabled = false
+	_add_skin()
+	get_viewport().mesh_lod_threshold = 0.0 # The ball's lighter levels are built in the background, some launches later.
+	await _shot("skin")
+
+	_save_window()
 	print("XR_SMOKE done")
 	get_tree().quit()

@@ -37,6 +37,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/3d/physics/area_3d.h"
+#include "scene/main/scene_tree.h"
 #include "scene/resources/3d/world_3d.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
@@ -184,6 +185,7 @@ bool PhysXCloth3D::_try_build_gpu() {
 void PhysXCloth3D::_destroy() {
 	_await_solver(); // its last step is dropped
 	built = false;
+	draw_due = false;
 	if (gpu_cloth.is_valid()) {
 		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
 		if (server) {
@@ -525,7 +527,7 @@ void PhysXCloth3D::_gather() {
 #ifdef GODOT_PHYSX_FLOW
 	_step_burn(task.delta);
 #endif
-	_update_mesh();
+	_update_mesh(Engine::get_singleton()->is_last_physics_step());
 	if (task.torn > 0) {
 		const Transform3D inv = get_global_transform().affine_inverse();
 		const LocalVector<Vector3> at(solver.get_last_tears()); // a copy: a listener may change the cloth
@@ -738,6 +740,7 @@ void PhysXCloth3D::_couple_flow(double p_delta) {
 }
 
 void PhysXCloth3D::_clear_mesh() {
+	draw_due = false;
 	drawn = RenderingServerTypes::SurfaceData();
 	RenderingServer::get_singleton()->mesh_clear(mesh);
 }
@@ -854,16 +857,20 @@ void PhysXCloth3D::_collide() {
 	LocalVector<Vector3> &vel = solver.velocities_mut();
 	const int n = solver.vertex_count();
 	const bool swept = (int)pre_step_positions.size() == n;
-	// Nothing near the whole cloth's path: no vertex's two queries can find anything (most curtains, flags and sheets).
-	if (n > 0) {
-		AABB path(pos[0], Vector3());
-		for (int i = 0; i < n; i++) {
+	// Whether a collider lies in the box round the path of the vertices [p_from, p_to): with none there, none of their two
+	// queries each can find anything.
+	auto near_path = [&](int p_from, int p_to) {
+		AABB path(pos[p_from], Vector3());
+		for (int i = p_from; i < p_to; i++) {
 			path.expand_to(pos[i]);
 			if (swept) {
 				path.expand_to(pre_step_positions[i]);
 			}
 		}
 		path = path.grow(radius + gap + 0.01f);
+		if (!path.is_finite()) {
+			return true;
+		}
 		if (collision_box.is_null()) {
 			collision_box = ps->box_shape_create();
 		}
@@ -872,11 +879,25 @@ void PhysXCloth3D::_collide() {
 		near.shape_rid = collision_box;
 		near.transform = Transform3D(Basis(), path.get_center());
 		PhysicsDirectSpaceState3D::ShapeResult found;
-		if (path.is_finite() && ss->intersect_shape(near, &found, 1) == 0) {
-			return;
-		}
+		return ss->intersect_shape(near, &found, 1) > 0;
+	};
+	// Most curtains, flags and sheets touch nothing at all.
+	if (n == 0 || !near_path(0, n)) {
+		return;
 	}
+	// The others often touch with an edge or a corner only: a run of vertices (neighbours in a sheet's rows) at a time. Not
+	// where few runs were clear lately, as in a cloth that lies on the ground: there the boxes cost more than they save.
+	constexpr int NEAR_RUN = 16;
+	constexpr int NEAR_REST = 15; // steps without the runs' boxes
+	const bool by_run = near_rest == 0 && n > NEAR_RUN;
+	near_rest = MAX(near_rest - 1, 0);
+	int clear = 0;
 	for (int i = 0; i < n; i++) {
+		if (by_run && i % NEAR_RUN == 0 && !near_path(i, MIN(i + NEAR_RUN, n))) {
+			clear += NEAR_RUN;
+			i += NEAR_RUN - 1;
+			continue;
+		}
 		if (solver.is_pinned(i)) {
 			continue;
 		}
@@ -928,6 +949,9 @@ void PhysXCloth3D::_collide() {
 			vel[i] -= (vel[i] - push_dir * vel[i].dot(push_dir)) * (0.5f * wet_friction);
 		}
 	}
+	if (by_run && clear < n / 4) {
+		near_rest = NEAR_REST;
+	}
 }
 
 // The solver's texture coordinates (a grid's own, or the source mesh's, carried through tears) into
@@ -945,7 +969,9 @@ bool PhysXCloth3D::_fill_uvs(int p_count) {
 	return true;
 }
 
-void PhysXCloth3D::_update_mesh() {
+// The cloth's points and normals in local space, and the drawn mesh from them. Only a frame's last physics step is seen:
+// the ones before it keep their points for the rain's catch and get_aabb(), and leave the mesh due (p_draw off).
+void PhysXCloth3D::_update_mesh(bool p_draw) {
 	if (mesh.is_null()) {
 		return;
 	}
@@ -984,12 +1010,37 @@ void PhysXCloth3D::_update_mesh() {
 	for (int i = 0; i < n; i++) {
 		nw[i] = nw[i].normalized();
 	}
+	if (p_draw) {
+		_draw_points();
+		return;
+	}
+	draw_due = true;
+	// The last step may never come: the cloth stops simulating, the tree pauses, the node is disabled. The tree's own
+	// signal comes every frame all the same, before the frame is drawn.
+	const Callable draw = callable_mp(this, &PhysXCloth3D::_draw_if_due);
+	if (is_inside_tree() && !get_tree()->is_connected(SNAME("process_frame"), draw)) {
+		get_tree()->connect(SNAME("process_frame"), draw, CONNECT_ONE_SHOT);
+	}
+}
 
+void PhysXCloth3D::_draw_if_due() {
+	if (draw_due) {
+		_draw_points();
+	}
+}
+
+// The drawn mesh from the points _update_mesh() left.
+void PhysXCloth3D::_draw_points() {
+	draw_due = false;
+	const int n = render_verts.size();
+	if (mesh.is_null() || n < 3) {
+		return;
+	}
 	Array arrays;
 	arrays.resize(RSE::ARRAY_MAX);
 	arrays[RSE::ARRAY_VERTEX] = render_verts;
 	arrays[RSE::ARRAY_NORMAL] = render_normals;
-	if (_fill_uvs(render_verts.size())) {
+	if (_fill_uvs(n)) {
 		arrays[RSE::ARRAY_TEX_UV] = render_uvs;
 	}
 	arrays[RSE::ARRAY_INDEX] = render_indices;

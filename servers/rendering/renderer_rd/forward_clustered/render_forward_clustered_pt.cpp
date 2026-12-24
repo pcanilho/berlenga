@@ -685,7 +685,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 #ifdef RT_VALIDATION_ENABLED
 	trace = trace && raytracing->rtv_validate_trace(rt_state);
 #endif
+	if (trace && raytracing->get_shader()->holds_first_trace(rt_flags)) {
+		// A CPU device whose materials are still being compiled: the frame shows its clear colour.
+		trace = false;
+		RD::get_singleton()->draw_list_begin(rb_data->get_color_only_fb(), RD::DRAW_CLEAR_COLOR_0, Vector<Color>({ clear_color }));
+		RD::get_singleton()->draw_list_end();
+	}
 	if (trace) {
+		raytracing->get_shader()->mark_traced();
 		RD::get_singleton()->draw_command_begin_label("Raytracing");
 		RENDER_TIMESTAMP("TLAS Build");
 
@@ -1588,6 +1595,22 @@ void RenderForwardClusteredPT::_update_rt_capture_preloads() {
 	if (complete) {
 		rt_capture_preload_version = mode_version;
 	}
+}
+
+// Starts the build of a shader's hit group when it is missing, and never waits for it.
+bool RenderForwardClusteredPT::_shader_hit_group_ready(RID p_shader) const {
+	return !raytracing || !RendererRD::MaterialStorage::get_singleton()->shader_uses_custom_rt_hit_group(p_shader) || SceneShaderRaytracing::get_singleton()->prepare_hit_group(p_shader);
+}
+
+// Both ask on every call, so the hit group builds while the raster pipelines do.
+bool RenderForwardClusteredPT::_shader_replacement_ready(RID p_shader, RID p_replaced_shader) {
+	const bool raster_ready = RenderForwardClustered::_shader_replacement_ready(p_shader, p_replaced_shader);
+	return _shader_hit_group_ready(p_shader) && raster_ready;
+}
+
+bool RenderForwardClusteredPT::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) {
+	const bool raster_ready = RenderForwardClustered::_shader_ready_for_mesh(p_shader, p_mesh, p_traced);
+	return (!p_traced || _shader_hit_group_ready(p_shader)) && raster_ready;
 }
 
 void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) {

@@ -579,8 +579,8 @@ uint assembly_thin_parts(uint word, uint level) {
 // nothing (MeshStorage::parts_thin_level()).
 uint assembly_band_parts(uvec4 assembly, uint band) {
 	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
-	uint shadow_only = assembly.w & 0xFFu;
-	return max(assembly_thin_parts(assembly.x, lod > shadow_only ? lod - shadow_only : 0u), 1u);
+	uint whole = assembly.w & 0xFFu; // MeshStorage::mesh_surface_get_whole_lod_count()
+	return max(assembly_thin_parts(assembly.x, lod > whole ? lod - whole : 0u), 1u);
 }
 
 // Where a band's list starts, from the job's list_offset (RenderForwardClustered::_mm_job_band_start()). A record is in
@@ -989,7 +989,7 @@ void main() {
 		return;
 	}
 	uint y = imageLoad(visibility_ids, ivec2(px)).y;
-	if ((y & 0x80000000u) != 0u) {
+	if ((y & 0xC0000000u) == 0x80000000u) { // Both bits: the visibility resolve's own, never drawn again.
 		uint key = y & 0x7FFFFFFFu;
 		uint bit = 1u << (key & 31u);
 		if ((visible_marks.data[key >> 5u] & bit) == 0u) {

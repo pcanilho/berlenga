@@ -224,6 +224,9 @@
 		<member name="custom_aabb" type="AABB" setter="set_custom_aabb" getter="get_custom_aabb" default="AABB(0, 0, 0, 0, 0, 0)">
 			Overrides the [AABB] with one defined by user for use with frustum culling. Especially useful to avoid unexpected culling when using a shader to offset vertices.
 		</member>
+		<member name="part_thinning_error" type="float" setter="set_part_thinning_error" getter="get_part_thinning_error" default="0.0">
+			Where this mesh is drawn as a part: its levels of detail with a smaller error only change its shape, and [member parts_thinning] counts from the first level of this error or more. See [method RenderingServer.mesh_set_part_thinning_error].
+		</member>
 		<member name="parts" type="MultiMesh[]" setter="set_parts" getter="get_parts" default="[]">
 			Multimeshes drawn as parts of this mesh, their instances placed in the mesh's space: an assembly, such as a tree's leafy shoots repeated from a few shared shapes. Every [MeshInstance3D] of this mesh draws them, and so does every instance of a [MultiMesh] of it (Forward+), in raster and in the path tracer. See [method RenderingServer.mesh_set_parts] for what part shaders receive.
 		</member>
