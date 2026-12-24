@@ -510,10 +510,22 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 	return bary.x * p0 + bary.y * p1 + bary.z * p2;
 }
 
-// Previous model matrix: compact motion entry if the instance moved, current transform otherwise.
-vec3 rt_prev_world_pos(uint p_geometry_idx, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
+// Previous model matrix: compact motion entry if the instance moved, current transform otherwise. Copies written on the
+// GPU share their entry (multimesh_tlas_records.glsl): it holds the node's, and the next one finds the copies' records.
+vec3 rt_prev_world_pos(uint p_geometry_idx, uint p_instance_id, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
 	int mi = motion_indices[p_geometry_idx];
 	mat4 prev_model = (mi >= 0) ? decode_prev_object_to_world(mi) : p_object_to_world;
+	if (mi >= 0 && (geometries[p_geometry_idx].flags & FLAG_CAGE_RECORD) != 0u) {
+		uint64_t table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
+		uint copy = Uint32Buffer(table + uint64_t(p_instance_id - rt_cage_records.z) * 4ul).v[0];
+		InstanceMotionData records = motion_transforms[mi + 1];
+		uint64_t first = uint64_t(floatBitsToUint(records.prev_xform[1])) << 32ul | uint64_t(floatBitsToUint(records.prev_xform[0]));
+		FloatBuffer record = FloatBuffer(first + uint64_t(copy) * uint64_t(floatBitsToUint(records.prev_xform[2])) * 4ul);
+		prev_model = prev_model * transpose(mat4(vec4(record.v[0], record.v[1], record.v[2], record.v[3]),
+										  vec4(record.v[4], record.v[5], record.v[6], record.v[7]),
+										  vec4(record.v[8], record.v[9], record.v[10], record.v[11]),
+										  vec4(0.0, 0.0, 0.0, 1.0)));
+	}
 	return (prev_model * vec4(p_prev_obj_pos, 1.0)).xyz;
 }
 
@@ -537,7 +549,7 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	prev_obj_pos = rt_prev_triangle_object_pos(geom, RT_HIT_PRIMITIVE_ID, attribs, prev_obj_pos);
 #endif
 
-	return rt_prev_world_pos(geom_idx, prev_obj_pos, mat4(gl_ObjectToWorldEXT));
+	return rt_prev_world_pos(geom_idx, uint(RT_INSTANCE_ID), prev_obj_pos, mat4(gl_ObjectToWorldEXT));
 }
 
 void rt_store_velocity(vec3 hit_pos) {
@@ -2038,7 +2050,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 			uint(RT_RQ_PRIMITIVE(spec_rq, true)),
 			RT_RQ_BARYCENTRICS(spec_rq, true),
 			(mat4(rayQueryGetIntersectionWorldToObjectEXT(spec_rq, true)) * vec4(reflected_pos, 1.0)).xyz);
-	vec3 reflected_prev_pos = rt_prev_world_pos(reflected_geom_idx, reflected_obj_pos,
+	vec3 reflected_prev_pos = rt_prev_world_pos(reflected_geom_idx, uint(rayQueryGetIntersectionInstanceIdEXT(spec_rq, true)), reflected_obj_pos,
 			mat4(rayQueryGetIntersectionObjectToWorldEXT(spec_rq, true)));
 
 	r_spec_t = spec_t;
