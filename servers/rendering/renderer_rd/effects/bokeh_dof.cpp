@@ -90,6 +90,19 @@ BokehDOF::~BokehDOF() {
 	}
 }
 
+// Samples each way along a line of the box and hexagon blurs. The quality setting is the most there can be: more than one a
+// texel reads nothing new (AMD's FidelityFX Depth of Field sizes its rings by the blur's radius for the same reason), so a
+// small blur takes fewer. Every sample weighs the same, so the line is as long as it always was only if they also spread
+// over the same width, half a step past the last one.
+void BokehDOF::_set_line_steps(RSE::DOFBlurQuality p_quality) {
+	static const int quality_samples[4] = { 6, 12, 12, 24 };
+	const int most = quality_samples[p_quality];
+	const float radius = bokeh.push_constant.blur_size;
+	const int steps = CLAMP(int(Math::ceil(radius)), 1, most);
+	bokeh.push_constant.steps = steps;
+	bokeh.push_constant.blur_scale = radius * (most + 0.5f) / (most * (steps + 0.5f));
+}
+
 void BokehDOF::bokeh_dof_compute(const BokehBuffers &p_buffers, RID p_camera_attributes, float p_cam_znear, float p_cam_zfar, bool p_cam_orthogonal) {
 	ERR_FAIL_COND_MSG(prefer_raster_effects, "Can't use compute version of bokeh depth of field with the mobile renderer.");
 
@@ -183,10 +196,6 @@ void BokehDOF::bokeh_dof_compute(const BokehBuffers &p_buffers, RID p_camera_att
 
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, bokeh.compute_pipelines[mode].get_rid());
 
-		static const int quality_samples[4] = { 6, 12, 12, 24 };
-
-		bokeh.push_constant.steps = quality_samples[blur_quality];
-
 		if (blur_quality == RSE::DOF_BLUR_QUALITY_VERY_LOW || blur_quality == RSE::DOF_BLUR_QUALITY_LOW) {
 			//box and hexagon are more or less the same, and they can work in either half (very low and low quality) or full (medium and high quality_ sizes)
 
@@ -197,8 +206,11 @@ void BokehDOF::bokeh_dof_compute(const BokehBuffers &p_buffers, RID p_camera_att
 			bokeh.push_constant.size[1] = p_buffers.base_texture_size.y >> 1;
 			bokeh.push_constant.half_size = true;
 			bokeh.push_constant.blur_size *= 0.5;
+			_set_line_steps(blur_quality);
 
 		} else {
+			_set_line_steps(blur_quality);
+
 			//medium and high quality use full size
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_secondary_image), 0);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_base_texture), 1);
@@ -418,9 +430,7 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 				bokeh.push_constant.blur_size *= 0.5;
 			}
 
-			static const int quality_samples[4] = { 6, 12, 12, 24 };
-			bokeh.push_constant.blur_scale = 0.5;
-			bokeh.push_constant.steps = quality_samples[blur_quality];
+			_set_line_steps(blur_quality);
 
 			RID framebuffer = bokeh.push_constant.half_size ? p_buffers.half_fb[0] : p_buffers.secondary_fb;
 
