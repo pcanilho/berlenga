@@ -353,6 +353,12 @@ private:
 	AHashMap<uint64_t, int> requests_seen; // the task's own
 	LocalVector<RequestCount> requests; // counted, for the next update
 	void _walk_pages(const WalkView &p_view);
+	// The asks by feedback (asked, feedback_*, missed, the ground counts) are the task's too, for the next update(): that
+	// changes no page's place meanwhile, so they come out as if gathered there.
+	bool asks_ready = false; // the task gathers, or gathered, them
+	uint64_t asks_frame = 0; // the frame they are for
+	uint64_t asks_turns = 1; // the feedback's turns then
+	void _asks_gather(int p_base);
 	void _walk_run(void *p_userdata);
 	void _walk_launch(const WalkView &p_view);
 	GroundDrawn ground_drawn;
@@ -368,6 +374,7 @@ private:
 	};
 	int ground_hits[2][HIT_MAX] = {}; // On the landscape and round a character, since the last statistics line.
 	LocalVector<RequestCount> ground_reports; // the last readback's reports on the shader the ground needs, each once
+	LocalVector<RequestCount> ground_reports_due; // the task's own, for the next update
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
 	void _side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const;
@@ -472,7 +479,10 @@ public:
 	void set_relief(bool p_relief) { relief = p_relief; }
 	void set_ledge_shadow(bool p_ledge_shadow) { ledge_shadow = p_ledge_shadow; }
 	bool is_feedback() const { return feedback; }
-	int get_feedback_count() const { return feedback_active ? int(feedback_keys.size()) : 0; }
+	int get_feedback_count() {
+		walk_finish();
+		return feedback_active ? int(feedback_keys.size()) : 0;
+	}
 	void set_max_slope(float p_degrees) { max_slope_cos = Math::cos(Math::deg_to_rad(CLAMP(p_degrees, 0.0f, 89.0f))); }
 
 	// Picks the pages the view wants, bakes the most wanted that are missing (within the budget) and publishes the
@@ -503,14 +513,20 @@ public:
 	// page does not show, 4 ground not baked there.
 	static constexpr real_t REPORT_CELL = 16.0;
 	const LocalVector<RequestCount> &get_ground_reports() const { return ground_reports; }
-	const GroundDrawn &get_ground_drawn() const { return ground_drawn; }
+	const GroundDrawn &get_ground_drawn() {
+		walk_finish();
+		return ground_drawn;
+	}
 	static bool next_coarser(); // rendering/terrain/virtual_texture/next_coarser
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
 	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
 	static bool report_path_traced(uint64_t p_report) { return (p_report >> 59) & 1; }
 	// tm_vt_report_patch(): the bit under the page's sign differs from it.
 	static bool report_patch(uint64_t p_report) { return ((p_report >> 27) ^ (p_report >> 26)) & 1; }
-	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
+	float get_feedback_held_share() {
+		walk_finish();
+		return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f;
+	}
 
 	int baked_last_frame = 0;
 	int wanted_last_frame = 0; // pages the view wanted (more than the atlas holds: the rest keep the blend per pixel)

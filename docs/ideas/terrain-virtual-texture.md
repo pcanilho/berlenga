@@ -1228,3 +1228,19 @@ analysis and gather tasks), and id's software virtual textures did so on a job t
 Cloud, 2560x1440, the pages and requests of the 4090's log made up: the step goes from 4.7 to 1.5 ms. Crater stills in
 raster match to 2 pixels of 1 in 255; with a pool of 121 pages for 107 asked and the coarsest 81, a moving camera differs
 by up to 5 in 255 on the way and not at its end.
+
+**What the picture asked for, too (24 Dec).** While walking, `update()` still decoded the readback's counts, faded the old
+ones, and ranked the pages, their coarser pages and the relief's on the main thread. `_asks_gather()` now does it at the end
+of the same worker task, which is over before the next `update()` starts. It takes the frame it is gathered for
+(`asks_frame`), so the ages count as before; `invalidate()` and the getters wait for the worker first.
+
+Cloud, valley, the requests of a 2560x1440 view cast on the processor, both ways in turn every 120 frames of one run, the
+main thread's own processor time per frame:
+
+| | gathered in `update()` | on the worker |
+|---|---|---|
+| standing: the asks / with the search for missing pages after them | 0.39 to 0.48 / 0.45 to 0.56 ms | 0.05 to 0.06 / 0.14 to 0.18 ms |
+| walking, 2 to 3 bakes a frame: the same | 0.68 to 0.77 / 0.81 to 0.93 ms | 0.07 to 0.08 / 0.26 to 0.33 ms |
+
+The search after them takes about 0.1 ms longer, as another core filled the table it reads. Waiting for the worker takes
+0.001 ms. Same pages: worker and `update()` compared over 8,760 frames, the walk included, 7.9 million pages, none different.
