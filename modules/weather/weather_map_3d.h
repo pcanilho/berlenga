@@ -163,6 +163,7 @@ private:
 	int season_cache_day = 0;
 	float season_cache_anomaly = 0.0f;
 	WeatherSeason::State season_cache;
+	const WeatherSeason::State &_season_now(); // today's at ground_height, worked out once a day
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();

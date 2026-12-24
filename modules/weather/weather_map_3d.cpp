@@ -1783,7 +1783,7 @@ int WeatherMap3D::get_day_of_year() const {
 // moisture and z its day's mean temperature at the ground (the cured share, WorldContracts::cured_share_for_season), w
 // 1 while published. Set again when the day (or the live anomaly) moves the season.
 void WeatherMap3D::_publish_season_global() {
-	const Dictionary s = get_season();
+	const WeatherSeason::State &s = _season_now();
 	const WeatherSeason::Climate cl = _season_climate();
 	// weather_climate_july: the July mean at the reference height and the July lapse rate, for the cold summer's bare
 	// share (WorldContracts::bare_share_for_july, wc_climate_july).
@@ -1792,7 +1792,7 @@ void WeatherMap3D::_publish_season_global() {
 		july_published = jul;
 		_set_global("weather_climate_july", jul, RSE::GLOBAL_VAR_TYPE_VEC4);
 	}
-	const Vector4 v(cl.precipitation, float(s.get("soil_moisture", 1.0f)), float(s.get("temperature", 10.0f)), 1.0f);
+	const Vector4 v(cl.precipitation, float(s.soil_moisture), float(s.temperature), 1.0f);
 	if (v.is_equal_approx(climate_published)) {
 		return;
 	}
@@ -1800,7 +1800,7 @@ void WeatherMap3D::_publish_season_global() {
 	_set_global("weather_climate", v, RSE::GLOBAL_VAR_TYPE_VEC4);
 }
 
-Dictionary WeatherMap3D::get_season() {
+const WeatherSeason::State &WeatherMap3D::_season_now() {
 	const int day = get_day_of_year();
 	if (!season_cached || day != season_cache_day || Math::abs(season_anomaly - season_cache_anomaly) > 0.25f) {
 		season_cache = WeatherSeason::compute(_season_climate(), ground_height, day, season_anomaly);
@@ -1808,7 +1808,11 @@ Dictionary WeatherMap3D::get_season() {
 		season_cache_anomaly = season_anomaly;
 		season_cached = true;
 	}
-	return WeatherSeason::to_dictionary(season_cache);
+	return season_cache;
+}
+
+Dictionary WeatherMap3D::get_season() {
+	return WeatherSeason::to_dictionary(_season_now());
 }
 
 Dictionary WeatherMap3D::get_season_at_height(float p_height) const {
