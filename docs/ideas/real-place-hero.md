@@ -146,8 +146,8 @@ a plain gradient for a sky. `_light()` in the bench now takes both from the plac
   the base in the default air, so a base worked out for this air and set there counts the dryness twice (472 m). The
   temperature, humidity and cover are chosen for a fair morning, not measured.
 - Clouds: every pixel drawn each frame (`cloud_reprojection` off). With it on, near cumulus smeared and kept a dotted
-  fringe after 160 frames, at 1/60 s a frame too, and were nearly clean with the weather frozen: the 4x4 mode reprojects
-  the sky as if at infinity and does not follow the clouds' drift (`sky.cpp`, the layer is used by 8x8 and 16x16 only).
+  fringe after 160 frames, at 1/60 s a frame too, and were nearly clean with the weather frozen: the clear sky beside a
+  cloud stood still while the cloud moved into it. Fixed in the sky by #807; the switch can go once that is in.
 
 Open:
 
