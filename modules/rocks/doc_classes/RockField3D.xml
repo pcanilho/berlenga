@@ -352,6 +352,13 @@
 				Removes every stone and builds again round the follow target.
 			</description>
 		</method>
+		<method name="request_obstacles">
+			<return type="bool" />
+			<param index="0" name="rect" type="Rect2" />
+			<description>
+				Returns [code]true[/code] when [method get_obstacles] over [param rect] answers from the stones already placed. Otherwise starts placing the missing ones on worker threads (a few requests at a time) and returns [code]false[/code]: ask again in a later frame. The stones are the same either way. Without a generator, or with [member cave_mouths] and the landform layer on, it returns [code]true[/code] and [method get_obstacles] places them itself.
+			</description>
+		</method>
 		<method name="restore_broken">
 			<return type="void" />
 			<description>

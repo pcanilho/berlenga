@@ -510,6 +510,7 @@ private:
 	bool _place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const;
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
+	bool _rocks_ready(const PlaceSetup &p_setup, const Rect2 &p_core); // Whether _rocks_for() answers without the frame waiting.
 	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
 	// Draw blocks (raster): a streamed tile's records join one MultiMesh per species, variant and form for a block of
 	// draw_block_size metres, which the GPU culls, LODs and fades per record (docs/ideas/gpu-driven-plants.md,

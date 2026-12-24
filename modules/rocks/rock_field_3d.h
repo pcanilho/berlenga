@@ -155,6 +155,22 @@ private:
 		LocalVector<float> heights; // m over the ground, about the stone's top
 	};
 	HashMap<Vector3i, ObstacleCell> obstacle_cache;
+	struct ObstacleZone {
+		String name; // its piece in the world cache
+		LocalVector<Vector3i> cells;
+	};
+	void _obstacle_missing(const Rect2 &p_rect, LocalVector<Vector3i> &r_missing) const;
+	void _obstacle_load(const String &p_base, LocalVector<Vector3i> &r_cells, LocalVector<ObstacleZone> &r_zones, HashMap<Vector3i, ObstacleCell> &r_got) const;
+	void _obstacle_store(const LocalVector<ObstacleZone> &p_zones) const;
+	// request_obstacles(): cells placed on a worker while frames go on.
+	struct ObstacleRequest;
+	static constexpr uint32_t OBSTACLE_REQUESTS = 4; // at a time
+	LocalVector<ObstacleRequest *> obstacle_requests;
+	LocalVector<ObstacleRequest *> obstacle_orphans; // dropped while queued: freed once their task has run
+	HashSet<Vector3i> obstacle_waiting; // the cells of obstacle_requests
+	static void _obstacle_request_job(void *p_job);
+	void _obstacle_requests_finish();
+	void _obstacle_requests_cancel();
 	// get_obstacles places the cells it has not cached on the worker threads (p_job: an array of CoarseJob, placed
 	// as the coarse tier places); a cell that asks for a shape library not built yet is placed again on the main
 	// thread, as before, so the result is the same.
@@ -588,11 +604,27 @@ private:
 		std::atomic<int> state{ 0 }; // 0 queued, 1 running, 2 dropped before it ran (it then returns at once)
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
+	struct ObstacleRequest {
+		RockField3D *field = nullptr;
+		TerrainGenerator3D *gen = nullptr;
+		String base; // the world cache's key for what the cells read; empty: not cached
+		LocalVector<Vector3i> cells; // still to place
+		bool looked = false; // the world cache was asked
+		LocalVector<ObstacleZone> zones; // to store once placed
+		HashMap<Vector3i, ObstacleCell> got;
+		uint32_t counted = 0; // of got, in the counters
+		LocalVector<uint32_t> missing; // shape libraries asked for that are not built
+		LocalVector<Transform3D> holes; // (as CoarseJob.holes)
+		SafeFlag cancel;
+		std::atomic<int> state{ 0 }; // as CoarseJob.state
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	void _obstacle_cell(const LocalVector<Stone> &p_stones, ObstacleCell &r_cell) const;
 	HashMap<Vector3i, CoarseJob *> coarse_jobs;
 	LocalVector<CoarseJob *> coarse_orphans; // dropped while queued: freed once their task has run (_detail_reap)
 	void _apply_holes(const LocalVector<Transform3D> &p_holes);
 	bool cell_threads = true;
-	Mutex library_lock; // libraries: workers look shapes up, the main thread adds them
+	mutable Mutex library_lock; // libraries: workers look shapes up, the main thread adds them
 	bool _coarse_place(CoarseJob &r_job);
 	void _coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &p_stones, LocalVector<CoarseGroup> &r_groups);
 	static void _coarse_job(void *p_job);
@@ -695,9 +727,8 @@ private:
 	// The stamping runs on a worker (main thread: deciding, the obstacle list and the upload).
 	struct ContactJob {
 		Vector2 origin;
-		LocalVector<Vector4> obstacles; // x, z, footprint radius, slope
-		LocalVector<Vector2> uphill;
-		LocalVector<float> damp_share; // 0 on dry talus (it drains: no damp ring), 1 elsewhere
+		const TerrainGenerator3D *gen = nullptr;
+		PackedVector4Array stones; // as get_obstacles() gives them
 		Vector<uint8_t> data;
 		uint64_t start = 0;
 		uint64_t end = 0;
@@ -1198,6 +1229,8 @@ public:
 	// Where stones of at least p_min_size (b axis, m) meet the ground in p_rect, as VegetationField3D obstacles:
 	// (x, ground y, z, footprint radius). Computed from the placement rules, built or not.
 	PackedVector4Array get_obstacles(const Rect2 &p_rect, real_t p_min_size = 0.25);
+	// True when get_obstacles() over p_rect answers at once; else its stones are being placed on workers: ask again.
+	bool request_obstacles(const Rect2 &p_rect);
 	// Boulders standing at least 0.5 m out of the ground, as world boxes for the weather's shelter (the
 	// weather_shelter group): snow and sand drift in their lee.
 	Array get_wind_obstacles(const Rect2 &p_rect);
