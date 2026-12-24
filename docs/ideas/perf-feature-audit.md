@@ -65,8 +65,9 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_parts_swayed` | above 0 with such plants in wind | 0 |
 | `rt_plant_groups_caged` of `rt_plant_groups` | above 0.7 once the cages are built; the rest wait for theirs and are captured whole when near | cloud, bamboo meadow: 759 of 956 |
 | `shadow_thinned_records` | above 0 with grass in the shadows | 0 |
-| `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all | both 0: the full ground shader draws everything |
+| `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all, and no split with `always_pages` | both 0: the full ground shader draws everything |
 | `ground_served_percent` | above 90 | low: ground pixels find no baked page |
+| `ground_pages_percent` | 99 or 100 with `always_pages`, raster | lower: ground pixels run the full material |
 | `cloud_bakes_drawn` of `cloud_bakes` | equal | below: the sun is very low, or the clouds are drawn again at every sample |
 | `cloud_bake_us` | the workers' time on the clouds' shadow maps and light grid over the timed frames; falls with the frame rate, as rounds go by the clock | |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |

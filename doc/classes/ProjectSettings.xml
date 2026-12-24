@@ -4744,6 +4744,9 @@
 		<member name="rendering/streamline/streamline_log" type="bool" setter="" getter="" default="false">
 			If [code]1[/code], enables Streamline Logging. Useful for debugging purposes.
 		</member>
+		<member name="rendering/terrain/virtual_texture/always_pages" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], all ground is drawn by shaders that only read pages, near the player too: a pixel whose page is not ready reads a coarser one, and stones, prints, mud and water are drawn on top of what it holds. No pixel runs the full material once the virtual texture is ready. If [code]false[/code], pixels a page does not fit run the full material, which costs many times more (see [member rendering/terrain/virtual_texture/page_shader_split] and [member rendering/terrain/virtual_texture/patch_page_shader]). Path traced camera hits and bounces read pages the same way. [method Landscape3D.get_stats] counts which shader drew the ground.
+		</member>
 		<member name="rendering/terrain/virtual_texture/cache_pages" type="int" setter="" getter="" default="30">
 			How many pages of ground the cache holds along each side: [code]30[/code] is 900 pages, about 670 MB of video memory with [code]rendering/terrain/virtual_texture/compression[/code] on. When a view asks for more pages than fit, the pixels without one read a coarser page (see [member rendering/terrain/virtual_texture/next_coarser]) or are blended from the material's layers, which costs more. A [Landscape3D] with a [TerrainMaterial3D] uses it.
 		</member>
@@ -4751,14 +4754,14 @@
 			If [code]true[/code], a pixel of ground whose page is not in the cache reads the page one level coarser, if that one is, and the full material is run only where neither is. The coarser page is asked for ahead of the pages it stands in for, so a cache too small for the view serves nearly all of it. If [code]false[/code], such a pixel runs the full material at once, which costs many times more. Read every frame.
 		</member>
 		<member name="rendering/terrain/virtual_texture/page_shader" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], raster ground whose pixels all find their page in the cache is drawn with a second, much smaller shader that only reads pages. The picture is the same. The change is made per tile, after a few frames in which no pixel needed the full material. If [code]false[/code], all ground runs the full material.
+			If [code]true[/code], raster ground whose pixels all find their page in the cache is drawn with a second, much smaller shader that only reads pages. With [member rendering/terrain/virtual_texture/always_pages] that is all ground; without, the change is made per tile, after a few frames in which no pixel needed the full material. If [code]false[/code], all ground runs the full material.
 		</member>
 		<member name="rendering/terrain/virtual_texture/page_shader_split" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a tile of which only some pixels find their page is drawn with both shaders, each on its own pixels: the one of [member rendering/terrain/virtual_texture/page_shader] and the full material. If [code]false[/code], one pixel without a page sends the whole tile to the full material.
+			Without [member rendering/terrain/virtual_texture/always_pages]: if [code]true[/code], a tile of which only some pixels find their page is drawn with both shaders, each on its own pixels: the one of [member rendering/terrain/virtual_texture/page_shader] and the full material. If [code]false[/code], one pixel without a page sends the whole tile to the full material.
 			[b]Note:[/b] Only in the Forward+ renderer. It needs the depth prepass, and gives way in views where a material uses the stencil.
 		</member>
 		<member name="rendering/terrain/virtual_texture/patch_page_shader" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], the ground a [GroundSurface3D] draws round its target is drawn with two shaders in raster, as the tiles of [member rendering/terrain/virtual_texture/page_shader_split] are: the small one that only reads pages where nothing has marked the ground, the full material on prints, ruts and water. The picture is the same. If [code]false[/code], the full material draws all of it. Needs [member rendering/terrain/virtual_texture/patch_pages]. Read every frame.
+			Without [member rendering/terrain/virtual_texture/always_pages]: if [code]true[/code], the ground a [GroundSurface3D] draws round its target is drawn with two shaders in raster, as the tiles of [member rendering/terrain/virtual_texture/page_shader_split] are: the small one that only reads pages where nothing has marked the ground, the full material on prints, ruts and water. The picture is the same. If [code]false[/code], the full material draws all of it. Needs [member rendering/terrain/virtual_texture/patch_pages]. Read every frame.
 			[b]Note:[/b] Only in the Forward+ renderer.
 		</member>
 		<member name="rendering/terrain/virtual_texture/patch_pages" type="bool" setter="" getter="" default="true">

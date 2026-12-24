@@ -1035,6 +1035,54 @@ more than it saves: opaque pass with it and without it, 1920 x 1080, one launch,
 its slope. Test:
 `view.gd --patch=coarse --ab=terrain/virtual_texture/patch_page_shader`; `--split-view` paints the pixels the page shader draws grey.
 
+## Every pixel from a page (24 Dec)
+
+The 4090's count of what the raster ground's pixels need (TERRAIN_VT_STATS, batch 4, the valley with plants): the high view 99.4 to 99.8%
+served by their page, the slope 95.1%, the floor 82.5% (9.8% scree with its stones in view or a ledge the page lacks, 7.6% a page of
+another face). All others took the blend, and so did the whole patch round the player, served or not, since one shader holds both ways.
+With pages alone (`raster_pages_only_test`) the high view's opaque pass fell from 15.0 to 5.5 ms and the picture differed no
+more than two shots of the same settings do, bar 0.03% of the pixels.
+
+So the blend was still a second way to draw the ground, where shipped virtual textures have none: Call of Duty never blends layers at
+the pixel and falls back on a coarser page down to one that is always there (Etienne, SIGGRAPH Advances 2023); Unreal's runtime
+virtual texture is all its landscape material reads, with details, tracks and water on top. Nothing newer found on terrain (GDC,
+SIGGRAPH 2026, Graphics Programming Conference 2025; no published ground times for this generation's open worlds).
+
+`rendering/terrain/virtual_texture/always_pages` (on, read every frame) does the same here for the landscape and the patch, in raster and in the path tracer:
+
+- **Missing page:** the next coarser one held, down to the coarsest, which always is.
+- **Page of another face:** its colour, or that of the ground from above, with the relief's own normal.
+- **Scree stones in parallax:** pages whose texels could hold them (under 8 cm) are baked without them (the rock's
+  joints stay in the page), and the shader that reads such a page adds the stones' parallax, normal and colour to it. Coarser pages hold them, as before. So the blend and the
+  page draw them with the same code. The full shader does so too, which spares path traced camera hits on scree the blend.
+- **Moraine stones over the turf:** where they show, the page's colour before the turf's tint is theirs.
+- **Prints, mud, water, cracks, laid soil:** the patch's page shader keeps their code; they always lay on top of the blend's result. The
+  field's slope tilts the page's normal, on a print's wall too.
+- **Ledge shadows:** the page's horizon toward the sun, also while the pages of the next sun position bake. Tried and dropped
+  (24 Dec), in the cliff view below: marching the ledge shadow where a page's depth is refused (8% more shader; of the 73
+  pixels it changed, 58 moved away from the blend's picture), and trying the page of the normal's second side first (22.0
+  to 21.2% of such pixels, with ragged pixels at the seam).
+
+Nothing is picked, so the depth-only pick, the stencil and the second draw go, as does the wait for reports before a tile
+changes shader. The blend stays for the bake and, in raster, until the first pages are ready.
+
+**Path traced camera hits.** The short hit shader (`cheap_camera_hits`) still draws what its own page holds. A hit it refuses
+(prints, scree in view, another face, a page not held) used to run a second shader with the whole blend; that shader now
+draws as the page shader does, the same page reads with the same things on top, and the blend leaves the path tracer. On RADV
+that second shader goes from 120,326 to 94,803 instructions and from 9,252 to 7,925 spilled registers; the short hit and the
+bounces keep their size. Until the first pages are baked such a hit, and a bounce, takes the rock's or the soil's mean colour by
+its slope (it was black at a bounce).
+
+`view.gd --patch=coarse --uplift=4` draws cliffs close to the camera: of 11,480 path traced camera hits 79% need the short shader
+alone, 13% things laid on their page, 8% a coarser page, none the blend, none is without a page. There the patch's own blend put
+a pile of scree at a rock's foot that the landscape under it, drawn with its blend or from its pages, does not have; from pages
+the patch shows what the landscape does.
+
+**The count.** Each ground pixel's report says which shader wrote it. `Landscape3D.get_stats()` sums them, and the landscape bench
+prints `GROUND_PIXELS` after its timed frames with the share on the full material and without any page: both must be 0, and the line says
+WRONG if not. `view.gd --raster --patch --pages-check` fails if a pixel takes the full material with the setting on, or if none does
+with it off.
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test

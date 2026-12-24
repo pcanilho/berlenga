@@ -2061,10 +2061,14 @@ void TextureStorage::texture_replace(RID p_texture, RID p_by_texture) {
 		return;
 	}
 
-	if (tex->rd_texture_srgb.is_valid()) {
+	// As in cleanup(): a Texture2DRD's views go with the RenderingDevice texture they share, which its owner may have
+	// freed already.
+	if (RD::get_singleton()->texture_is_valid(tex->rd_texture_srgb)) {
 		RD::get_singleton()->free_rid(tex->rd_texture_srgb);
 	}
-	RD::get_singleton()->free_rid(tex->rd_texture);
+	if (RD::get_singleton()->texture_is_valid(tex->rd_texture)) {
+		RD::get_singleton()->free_rid(tex->rd_texture);
+	}
 
 	if (tex->canvas_texture) {
 		memdelete(tex->canvas_texture);

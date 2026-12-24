@@ -11791,6 +11791,7 @@ func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
 	var features_start := RenderingServer.get_perf_feature_counters()
 	var water_start := prints.get_gpu_water_stats() if prints != null else {}
+	var pixels_start := landscape.get_stats() if landscape != null else {}
 	var ms := PackedFloat64Array()
 	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
@@ -11936,6 +11937,7 @@ func _time_realtime() -> void:
 			n.still_shot = true
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
+	_log(_ground_pixels_report(pixels_start))
 	for line in _ground_report(water_start):
 		_log(line)
 	for line in _world_step_report(self, world_start, ms.size()):
@@ -12016,6 +12018,24 @@ static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	for k in now:
 		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
 	return " ".join(parts)
+
+# GROUND_PIXELS: which shader drew the ground over the timed frames, by the pixels' own reports (one in 64): the pages, the full
+# material (none may, with rendering/terrain/virtual_texture/always_pages on), or neither held anything to read.
+func _ground_pixels_report(start: Dictionary) -> String:
+	var now := landscape.get_stats() if landscape != null else {}
+	var n := {}
+	for k: String in ["ground_from_pages", "ground_full_material", "ground_without_page", "ground_coarser_page", "ground_other_face"]:
+		n[k] = int(now.get(k, 0)) - int(start.get(k, 0))
+	var all: int = n["ground_from_pages"] + n["ground_full_material"] + n["ground_without_page"]
+	if all == 0:
+		return "GROUND_PIXELS none reported (path traced, or no terrain virtual texture)"
+	var s := "GROUND_PIXELS reports=%d" % all
+	for k: String in n:
+		s += " %s=%.2f%%" % [k.trim_prefix("ground_"), 100.0 * n[k] / all]
+	var always: bool = ProjectSettings.get_setting_with_override("rendering/terrain/virtual_texture/always_pages")
+	if always and n["ground_full_material"] + n["ground_without_page"] > 0:
+		s += " WRONG: always_pages is on"
+	return s
 
 # GROUND_PATCH: the triangles round the player of those a fine grid everywhere would have, and why square metres stay fine.
 # GROUND_WATER: the puddle steps run over the timed frames of those that could have, and what kept the water running.
