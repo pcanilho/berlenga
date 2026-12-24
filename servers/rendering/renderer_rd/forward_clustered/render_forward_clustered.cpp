@@ -1740,9 +1740,10 @@ bool RenderForwardClustered::_map_instance_data(RenderListType p_render_list, ui
 	if (mirrored) {
 		scene_state.secondary_mirror.resize(p_offset + p_count);
 	}
-	if (!scene_state.curr_gpu_ptr[p_render_list] && p_count > 0u) {
+	if (!scene_state.curr_gpu_ptr[p_render_list] && p_offset + p_count > 0u) {
 		// A new buffer was mapped (a larger one, or the next in the ring): the elements before this fill come back from
-		// the mirror as they were filled, for the view they were filled for.
+		// the mirror as they were filled, for the view they were filled for. An append of none maps too: the draws before it
+		// read this buffer.
 		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
 		if (p_offset > 0u) {
 			if (!mirrored) {

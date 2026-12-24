@@ -3298,9 +3298,10 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		scene_state.secondary_mirror.resize(p_offset + element_total);
 		mirror = scene_state.secondary_mirror.ptr();
 	}
-	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
+	if (!scene_state.curr_gpu_ptr[p_render_list] && p_offset + element_total > 0u) {
 		// A new buffer was mapped (a larger one, or the next in the ring): the elements before this fill come back as they
-		// were filled, for the view they were filled for. Their instances may be gone since.
+		// were filled, for the view they were filled for. Their instances may be gone since. An append of none maps too: the
+		// draws before it read this buffer.
 		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
 		if (mirror && p_offset > 0u) {
 			memcpy(scene_state.curr_gpu_ptr[p_render_list], mirror, p_offset * sizeof(SceneState::InstanceData));
