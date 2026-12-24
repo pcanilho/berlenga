@@ -160,7 +160,9 @@ private:
 		LocalVector<LocalVector<Vector3>> cap_points, cap_normals;
 	};
 
-	// get_obstacles per placement cell: (x, ground y, z, footprint) and the stone's size, kept until a rebuild.
+	// get_obstacles per placement cell: (x, ground y, z, footprint) and the stone's size, kept until a rebuild while they
+	// fit OBSTACLE_BUDGET; past it the 512 m zones asked for longest ago go (_trim_obstacles), where the world cache
+	// has them for the next query: without it nothing goes, as placing them again takes much longer.
 	struct ObstacleCell {
 		LocalVector<Vector4> obstacles;
 		LocalVector<float> sizes;
@@ -168,12 +170,39 @@ private:
 	};
 	HashMap<Vector3i, ObstacleCell> obstacle_cache;
 	struct ObstacleZone {
-		String name; // its piece in the world cache
 		LocalVector<Vector3i> cells;
+		uint64_t bytes = 0;
+		uint64_t used = 0; // obstacle_query when last asked for
+		bool ahead = false; // placed for a request_obstacles() whose caller has not read it yet
 	};
-	void _obstacle_missing(const Rect2 &p_rect, LocalVector<Vector3i> &r_missing) const;
-	void _obstacle_load(const String &p_base, LocalVector<Vector3i> &r_cells, LocalVector<ObstacleZone> &r_zones, HashMap<Vector3i, ObstacleCell> &r_got) const;
-	void _obstacle_store(const LocalVector<ObstacleZone> &p_zones) const;
+	static constexpr uint64_t OBSTACLE_BUDGET = 16 * 1024 * 1024;
+	static constexpr uint64_t OBSTACLE_AHEAD_QUERIES = 256; // how long a zone placed ahead waits for its caller
+	HashMap<Vector3i, ObstacleZone> obstacle_zones; // of the cells in obstacle_cache
+	// The world cache's pieces a zone was put together from, one for each query that found cells of it missing, and the
+	// cells in each, in its order: what brings back a zone that went. No cell is in two of them.
+	struct ObstacleSource {
+		String name;
+		LocalVector<Vector3i> cells;
+		bool held = false; // its cells are in obstacle_cache
+	};
+	HashMap<Vector3i, LocalVector<ObstacleSource>> obstacle_sources;
+	uint64_t obstacle_bytes = 0;
+	uint64_t obstacle_query = 0;
+	String _obstacle_name(const String &p_base, const LocalVector<Vector3i> &p_cells) const;
+	static bool _obstacle_read(const ObstacleSource &p_source, HashMap<Vector3i, ObstacleCell> &r_got);
+	void _obstacle_load(const String &p_base, LocalVector<Vector3i> &r_cells, LocalVector<ObstacleSource> &r_loaded, LocalVector<ObstacleSource> &r_new, HashMap<Vector3i, ObstacleCell> &r_got) const;
+	void _obstacle_take(ObstacleSource &p_piece, bool p_stored, const String &p_base, HashMap<Vector3i, ObstacleCell> &p_got);
+	void _obstacle_back(const ObstacleSource &p_piece, bool p_read, HashMap<Vector3i, ObstacleCell> &p_got);
+	void _obstacle_missing(const Rect2 &p_rect, LocalVector<Vector3i> &r_missing);
+	void _keep_obstacles(const Vector3i &p_key, ObstacleCell &&p_cell);
+	void _forget_obstacles();
+	void _trim_obstacles();
+	template <typename F>
+	void _visit_obstacle_zones(const Rect2 &p_rect, F p_visit) const;
+	// Calls p_visit(cell) for every kept cell over the rect, layer by layer.
+	template <typename F>
+	void _visit_obstacles(const Rect2 &p_rect, F p_visit);
+	void _ensure_obstacles(const Rect2 &p_rect);
 	// request_obstacles(): cells placed on a worker while frames go on.
 	struct ObstacleRequest;
 	static constexpr uint32_t OBSTACLE_REQUESTS = 4; // at a time
@@ -280,10 +309,39 @@ private:
 	// rebuild. The pillars laid and the recess the landscape reads come from the same boxes.
 	mutable RWLock kit_lock;
 	mutable HashMap<Vector2i, LocalVector<KitRecord>> kit_cache;
+	// Past KIT_BUDGET the zones (4 x 4 squares, as the world cache stores them) read longest ago go. A zone goes only
+	// when all its squares are those of one entry of the world cache, and comes back from that entry: the pillars laid
+	// from its boxes stay as they are when the drawn relief changes later, so the boxes do too.
+	struct KitZone {
+		uint64_t bytes = 0;
+		uint32_t base = KIT_NO_BASE; // in kit_bases
+		SafeNumeric<uint64_t> used; // kit_clock when last read (set under the read lock)
+		KitZone() {}
+		KitZone(const KitZone &p_other) :
+				bytes(p_other.bytes), base(p_other.base), used(p_other.used.get()) {} // HashMap copies what it is given.
+	};
+	static constexpr uint32_t KIT_NO_BASE = UINT32_MAX; // not in the world cache, or of more than one entry
+	static constexpr uint64_t KIT_BUDGET = 16 * 1024 * 1024;
+	mutable LocalVector<String> kit_bases; // the bases (_kit_base_get) squares were read or stored under
+	mutable HashMap<Vector2i, uint32_t> kit_gone; // the zones that went, and their base
+	mutable HashMap<Vector2i, KitZone> kit_zones;
+	mutable uint64_t kit_bytes = 0;
+	mutable uint64_t kit_clock = 0; // counts the times squares were added
+	void _kit_keep(const Vector2i &p_square, const LocalVector<KitRecord> &p_records, uint32_t p_base) const; // these three under kit_lock
+	uint32_t _kit_base_index(const String &p_base) const;
+	void _kit_trim() const;
+	bool _kit_load(const String &p_base, const Vector2i &p_zone, HashMap<Vector2i, LocalVector<KitRecord>> &r_squares) const;
+	// Holds kit_lock for reading with every one of the squares in kit_cache, or, when the kit can't be built now (no
+	// ground yet, reset meanwhile), those there are.
+	struct KitHold {
+		const RockField3D *field;
+		KitHold(const RockField3D *p_field, const TerrainGenerator3D *p_gen, const Rect2i &p_squares);
+		~KitHold() { field->kit_lock.read_unlock(); }
+	};
 	uint32_t kit_epoch = 0; // counts resets: a square built across one is dropped
 	ObjectID kit_generator; // set on the main thread: the recess is read from mesh workers
 	void _kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p_square, LocalVector<KitRecord> &r_records) const;
-	void _kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const;
+	bool _kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const; // false: not now
 	void _kit_reset(bool p_notify);
 	// The kit's squares in the world cache (world_cache.h): zones of 4 x 4 squares (32 m) under a key of what the kit
 	// reads (the generator's result, the drawn relief, cliff_block_max_slope, cliff_recess). The relief and the
@@ -636,7 +694,8 @@ private:
 		String base; // the world cache's key for what the cells read; empty: not cached
 		LocalVector<Vector3i> cells; // still to place
 		bool looked = false; // the world cache was asked
-		LocalVector<ObstacleZone> zones; // to store once placed
+		LocalVector<ObstacleSource> loaded, placed; // its pieces of the world cache: read, and to be stored
+		LocalVector<ObstacleSource> went; // pieces of zones that went, to be read back (held: that worked)
 		HashMap<Vector3i, ObstacleCell> got;
 		uint32_t counted = 0; // of got, in the counters
 		LocalVector<uint32_t> missing; // shape libraries asked for that are not built
@@ -1269,6 +1328,7 @@ public:
 	PackedVector4Array get_obstacles(const Rect2 &p_rect, real_t p_min_size = 0.25);
 	// True when get_obstacles() over p_rect answers at once; else its stones are being placed on workers: ask again.
 	bool request_obstacles(const Rect2 &p_rect);
+	int64_t get_obstacle_memory() const { return int64_t(obstacle_bytes); }
 	// Boulders standing at least 0.5 m out of the ground, as world boxes for the weather's shelter (the
 	// weather_shelter group): snow and sand drift in their lee.
 	Array get_wind_obstacles(const Rect2 &p_rect);
