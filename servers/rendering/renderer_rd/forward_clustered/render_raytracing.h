@@ -1733,6 +1733,7 @@ struct RTPlantPoses {
 		uint32_t first = 0;
 		uint32_t count = 0;
 		uint32_t frame = 0; // The last one with a pose.
+		bool keeps = false; // Its plants' RT_KEEP values lie beside their poses.
 	};
 	struct Group { // As Group in plant_poses.glsl.
 		float o[12] = {};
@@ -1743,7 +1744,8 @@ struct RTPlantPoses {
 		uint32_t first = 0;
 		uint32_t count = 0;
 		uint32_t has_history = 0;
-		uint32_t pad[2] = {};
+		uint32_t keep_word = UINT32_MAX;
+		uint32_t pad = 0;
 	};
 	static_assert(sizeof(Group) == 128, "Must match Group in plant_poses.glsl.");
 	struct Entry { // As Entry in plant_poses.glsl.
@@ -2558,6 +2560,7 @@ private:
 		uint32_t assembly_group = 0; // GeometryInstance::set_assembly_group(); 0: no parts, only motion.
 		uint32_t point_word = 0;
 		uint32_t point_stride = 0; // Floats.
+		uint32_t keep_word = UINT32_MAX; // First word of its copies' RT_KEEP values; UINT32_MAX: none.
 		uint32_t count = 0; // Drawn instances.
 		Transform3D pose_inverse;
 		Transform3D capture_to_world;
@@ -2601,6 +2604,7 @@ private:
 	void _collect_capture_eases(const LocalVector<RTCaptureRequest> &p_requests, uint64_t &r_arena_size);
 	void _open_plant_poses(RTViewportState *p_state, const LocalVector<RTCaptureRequest> &p_requests);
 	void _gather_plant_poses(RTViewportState *p_state, RTPersistentInstances *p_persistent);
+	void _print_plant_pose_stats(const RTPlantPoses &p_poses, const RTPersistentInstances *p_persistent) const;
 	enum PlantPoseMode : uint32_t {
 		PLANT_POSE_POSES,
 		PLANT_POSE_RECORDS,
