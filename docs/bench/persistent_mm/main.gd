@@ -22,8 +22,12 @@ extends Node3D
 #   --plants=on|off|switch  parts: rendering/pathtracing/merge_plant_parts; switch: off and on again every 3 frames
 #   --dolly         parts: the camera walks from far to near and back, a step a frame, instead of jumping
 #                   moving: mesh instances of every kind that slide, turn, grow, stop, jump, mirror themselves and change
-#                   material on the way, with lights among them: what only moved is moved in place in its slot
+#                   material on the way, with lights among them: what only moved is moved in place in its slot. MultiMeshes
+#                   (merged ones and expanded ones) do the same, and one has a record edited on the way
 #   --movers=N      moving: instances (default 60); thousands, with BERLENGA_TLAS_CPU_STATS=30, to time them
+#   --groups=N      moving: MultiMeshes (default 8) of --copies=N each (default 12)
+#   --group-light   moving: an expanded MultiMesh emits. Only for BERLENGA_PERSISTENT_VALIDATE=1: which light a ray samples
+#                   follows their order, so the still's noise differs with slots
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
@@ -67,6 +71,11 @@ var world := WorldEnvironment.new()
 var tiles := 6
 var movers: Array[MeshInstance3D] = []
 var mover_count := 60
+var groups: Array[MultiMeshInstance3D] = []
+var group_count := 8
+var comers: Array[Node3D] = []
+var group_copies := 12
+var group_light := false
 var lod := true
 var switch_plants := false
 var dolly := false
@@ -89,6 +98,9 @@ func _init() -> void:
 		elif a == "--lod=off": lod = false
 		elif a.begins_with("--tiles="): tiles = a.substr(8).to_int()
 		elif a.begins_with("--movers="): mover_count = a.substr(9).to_int()
+		elif a.begins_with("--groups="): group_count = a.substr(9).to_int()
+		elif a.begins_with("--copies="): group_copies = a.substr(9).to_int()
+		elif a == "--group-light": group_light = true
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--compare="): compare = a.substr(10)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene == "cages")
@@ -498,6 +510,32 @@ func _add_movers() -> void:
 			mi.material_override = mats[0 if i % 5 == 3 and i != 8 else i % 5]
 		add_child(mi)
 		movers.push_back(mi)
+	for i in 2: # Comes from so far that it is a speck there, on the tiny lane (tiny_far_cull).
+		var mi := MeshInstance3D.new()
+		mi.mesh = box
+		mi.material_override = mats[1]
+		add_child(mi)
+		comers.push_back(mi)
+	var ball := SphereMesh.new() # Its copies are too many triangles to merge.
+	ball.radius = 0.1
+	ball.height = 0.2
+	for i in group_count:
+		var m := MultiMesh.new()
+		m.transform_format = MultiMesh.TRANSFORM_3D
+		m.mesh = ball if i % 2 == 1 else box
+		m.instance_count = group_copies
+		for c in group_copies:
+			var basis := Basis(Vector3(1, 2, 3).normalized(), c * 0.7).scaled(Vector3.ONE * (0.4 + 0.1 * (c % 5)))
+			m.set_instance_transform(c, Transform3D(basis, Vector3((c % 4) * 0.35 - 0.5, (c / 4) * 0.25, 0)))
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = m
+		mi.material_override = mats[3 if group_light and i == 1 else 2 if i % 8 == 6 else i % 2]
+		add_child(mi)
+		groups.push_back(mi)
+	if groups.size() > 1: # And a merged MultiMesh with them.
+		var mi := groups[0].duplicate()
+		add_child(mi)
+		comers.push_back(mi)
 	_move(0)
 
 
@@ -521,9 +559,23 @@ func _move(p_frame: int) -> void:
 		if i % 8 == 1 and frame >= 40:
 			basis = basis.scaled(Vector3(-1, 1, 1)) # Turns inside out.
 		movers[i].transform = Transform3D(basis, at)
+	for i in groups.size():
+		var frame := mini(p_frame, 28) if i % 4 == 2 else p_frame # Some stop.
+		if i % 8 == 7:
+			frame = p_frame / 4 * 4 # Moves every fourth frame.
+		var at := Vector3((i % 4) * 1.6 - 2.4 + sin(frame * 0.1 + i) * 0.4, 0.2 + (i / 4) * 0.9, 1.5 - (i / 4))
+		var basis := Basis(Vector3.UP, frame * 0.04 * (i % 3))
+		if i % 8 == 5 and frame >= 40:
+			basis = basis.scaled(Vector3(-1, 1, 1))
+		groups[i].transform = Transform3D(basis, at)
+	for i in comers.size():
+		comers[i].position = Vector3(i * 1.2 - 3.4, 1.6, 2.0 - 2000.0 * maxf(0.0, 1.0 - p_frame / 40.0))
 	if p_frame == 25:
 		for i in range(0, movers.size(), 10):
 			movers[i].material_override = mats[4]
+		for i in range(1, groups.size(), 4):
+			var place := groups[i].multimesh.get_instance_transform(0)
+			groups[i].multimesh.set_instance_transform(0, place.translated(Vector3(0, 0.4, 0)))
 	elif p_frame == 33:
 		mats[0].albedo_color = EDITED
 	elif p_frame == 45:
