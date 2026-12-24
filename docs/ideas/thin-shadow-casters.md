@@ -328,4 +328,5 @@ Checked on lavapipe (no 4090 times yet):
   only the light through blades differs: on against off 0.9999, 0.9993 and 1.0005 (red, green, blue, each +-0.0004). All the light
   through blades is 0.1 to 0.2% of that picture. Two states in one launch draw different random numbers and read up to
   4.5% apart on the same scene: compare launch against launch.
+- A mixed forest with grass, 8 frames of 8 samples, launch against launch: 0.9996, 0.9994 and 1.0001 (+-0.0003).
 - Every shader stage compiles, the ones with thread reordering included.
