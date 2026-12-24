@@ -83,6 +83,24 @@ layout(set = 0, binding = 9, std430) restrict writeonly buffer Errors {
 	vec4 errors[]; // Per job: each coarser level's error (-1: none), then the distance of its nearest corner.
 };
 
+// The jobs kept between frames (render_raytracing.cpp, _persistent_send_kept_cages()): what a run of them shares this
+// frame. A kept job's corner_word and pose are its drawn instance, its record_first counts from its group's, and mm_source
+// is its group.
+struct Group {
+	uint corner_word;
+	uint corner_stride; // Floats a copy.
+	uint level_first;
+	uint record_first;
+	uint mm_source;
+	uint pose; // Its first plant's pose plus one, 0 without.
+	uint live; // 0: its jobs write nothing this frame.
+	uint pad;
+};
+
+layout(set = 0, binding = 10, std430) restrict readonly buffer Groups {
+	Group groups[];
+};
+
 layout(push_constant, std430) uniform Params {
 	uint job_count;
 	float growth;
@@ -94,6 +112,10 @@ layout(push_constant, std430) uniform Params {
 	uint record_words; // 16, or 26 for partitioned write records.
 	uint sources_word; // Where the per-record sources start in RecordTable.
 	uint pose_word; // Where the per-record poses start in RecordTable.
+	uint kept; // 1: the jobs are kept ones, each with its group.
+	uint first_error; // Of these jobs, in Errors.
+	uint pad0;
+	uint pad1;
 }
 params;
 
@@ -114,12 +136,24 @@ void main() {
 	uint j = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
 	bool valid = j < params.job_count;
 	Job job = jobs[min(j, params.job_count - 1u)];
+	bool in_range = valid;
+	uint row_offset = params.row_offset;
+	if (params.kept != 0u) {
+		row_offset = 0u; // Their entries are persistent rows.
+		Group group = groups[job.mm_source == 0xFFFFFFFFu ? 0u : job.mm_source];
+		valid = valid && job.mm_source != 0xFFFFFFFFu && group.live != 0u;
+		job.corner_word = group.corner_word + job.corner_word * group.corner_stride;
+		job.level_first = group.level_first;
+		job.record_first += group.record_first;
+		job.mm_source = group.mm_source;
+		job.pose = group.pose == 0u ? 0u : group.pose + job.pose;
+	}
 	mat4 o = rows_to_mat4(job.o[0], job.o[1], job.o[2]);
 	uint lid = gl_LocalInvocationID.x;
 
 	// Each coarser level's error: how far its motion strays from L0's at L0's corners, in trace space.
 	bool measure = valid && params.lod_mode == -2;
-	uint coarse = min(job.level_count - 1u, 3u);
+	uint coarse = min(max(job.level_count, 1u) - 1u, 3u);
 	if (lid < 4u) {
 		s_error[lid] = 0u;
 	}
@@ -148,7 +182,10 @@ void main() {
 		for (uint k = 0u; k < coarse; k++) {
 			e[k] = uintBitsToFloat(s_error[k]);
 		}
-		errors[j] = e;
+		errors[params.first_error + j] = e;
+	}
+	if (in_range && !valid && lid == 0u) {
+		errors[params.first_error + j] = vec4(-1.0); // Not measured.
 	}
 	if (!valid) {
 		return;
@@ -173,7 +210,7 @@ void main() {
 			records.words[w + r * 4u + 2u] = floatBitsToUint(t_rows[r].z);
 			records.words[w + r * 4u + 3u] = floatBitsToUint(t_rows[r].w);
 		}
-		uint entry = (job.entry_base + lv.z + t + params.row_offset) & 0x00FFFFFFu;
+		uint entry = (job.entry_base + lv.z + t + row_offset) & 0x00FFFFFFu;
 		uvec2 address = blas.addresses[tet];
 		if (params.record_words == 26u) {
 			for (uint b = 12u; b < 18u; b++) {

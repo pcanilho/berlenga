@@ -951,7 +951,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
 			validate=0; [[ $scene =~ ^(lods|shaped)$ ]] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
-			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
+			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_CAGE_JOBS_VALIDATE=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 		done
 		wait

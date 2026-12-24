@@ -6713,8 +6713,8 @@ bool RenderRaytracing::_persistent_cage_referenced(const RTCageSurface *p_cage) 
 		if (!p) {
 			continue;
 		}
-		for (uint32_t i = 0; i < p->cage_jobs_end; i++) {
-			if (p->cage_infos[i].live && p->cage_infos[i].cage == p_cage) {
+		for (const RTPersistentInstances::CageRun &run : p->cage_runs) {
+			if (run.live && run.cage == p_cage) {
 				return true;
 			}
 		}
@@ -8186,8 +8186,11 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 	p_state->cage_record_poses_word = 0;
 	p_state->rest_tile_table_address = 0;
 	// The block also holds the GPU-written records of instanced MultiMesh copies (_write_mm_records).
+	RTPersistentInstances *kept = kept_cages;
+	kept_cages = nullptr;
+	const bool any_cages = !cage_jobs.is_empty() || kept;
 	const bool cages_ready = cage_gpu_records && capture_arena.is_valid() && cage_tet_buffer.is_valid() && cage_rest_buffer.is_valid() && cage_blas_buffer.is_valid() && cage_level_buffer.is_valid() && cage_interp_buffer.is_valid();
-	if (cage_record_count == 0 || (!cage_jobs.is_empty() && !cages_ready) || (!mm_record_jobs.is_empty() && !mm_gpu_records)) {
+	if (cage_record_count == 0 || (any_cages && !cages_ready) || (!mm_record_jobs.is_empty() && !mm_gpu_records)) {
 		const bool lost = cage_record_count > 0;
 		cage_jobs.clear();
 		cage_job_keys.clear();
@@ -8242,33 +8245,57 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		cage_record_count = 0;
 		return false;
 	}
-	if (cage_jobs.is_empty()) {
+	if (!any_cages) {
 		p_state->cage_record_table_address = cage_record_table_address;
 		return true;
 	}
-	_rt_update_or_grow_storage(cage_job_buffer, cage_job_capacity, cage_jobs.ptr(), cage_jobs.size() * sizeof(CageJob), "RT cage jobs");
-	Vector<RD::Uniform> uniforms;
-	const uint32_t error_bytes = cage_jobs.size() * 16;
+	if (!cage_jobs.is_empty()) {
+		_rt_update_or_grow_storage(cage_job_buffer, cage_job_capacity, cage_jobs.ptr(), cage_jobs.size() * sizeof(CageJob), "RT cage jobs");
+		if (!cage_no_groups_buffer.is_valid()) {
+			cage_no_groups_buffer = rd->storage_buffer_create(sizeof(CageGroup));
+			rd->set_resource_name(cage_no_groups_buffer, "RT cage groups (none)");
+		}
+	}
+	const uint32_t kept_jobs = kept ? kept->cage_jobs_end : 0;
+	if (kept) {
+		_persistent_send_kept_cages(*kept);
+	}
+	const uint32_t error_bytes = (kept_jobs + cage_jobs.size()) * 16; // The kept jobs' first.
 	if (error_bytes > cage_error_capacity) {
 		_free_rid_if_valid(cage_error_buffer);
 		cage_error_capacity = error_bytes + error_bytes / 2;
 		cage_error_buffer = rd->storage_buffer_create(cage_error_capacity);
 		rd->set_resource_name(cage_error_buffer, "RT cage level errors");
 	}
-	const RID buffers[] = { capture_arena, cage_tet_buffer, cage_rest_buffer, cage_job_buffer, cage_records_buffer, cage_blas_buffer, cage_record_table_buffer, cage_level_buffer, cage_interp_buffer, cage_error_buffer };
-	for (int b = 0; b < 10; b++) {
-		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]);
-		uniforms.push_back(u);
-	}
-	RID uniform_set = rd->uniform_set_create(uniforms, cage_shader.version_shader, 0, /*p_linear_pool=*/true);
-	if (!uniform_set.is_valid()) {
-		cage_jobs.clear();
-		cage_record_count = 0;
-		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
-	}
-	const uint32_t jobs = cage_jobs.size();
-	// Partitioned write records carry their instance index: they follow the CPU's keys.
 	const struct {
+		RID jobs;
+		RID groups;
+		uint32_t count;
+		uint32_t first_error;
+	} runs[] = {
+		{ kept ? kept->cage_job_buffer : RID(), kept ? kept->cage_group_buffer : RID(), kept_jobs, 0 },
+		{ cage_job_buffer, cage_no_groups_buffer, cage_jobs.size(), kept_jobs },
+	};
+	RID uniform_sets[2];
+	for (int i = 0; i < 2; i++) {
+		if (runs[i].count == 0) {
+			continue;
+		}
+		const RID buffers[] = { capture_arena, cage_tet_buffer, cage_rest_buffer, runs[i].jobs, cage_records_buffer, cage_blas_buffer, cage_record_table_buffer, cage_level_buffer, cage_interp_buffer, cage_error_buffer, runs[i].groups };
+		Vector<RD::Uniform> uniforms;
+		for (uint32_t b = 0; b < std_size(buffers); b++) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]));
+		}
+		uniform_sets[i] = rd->uniform_set_create(uniforms, cage_shader.version_shader, 0, /*p_linear_pool=*/true);
+		if (!uniform_sets[i].is_valid()) {
+			_free_rid_if_valid(uniform_sets[0]);
+			cage_jobs.clear();
+			cage_record_count = 0;
+			ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
+		}
+	}
+	// Partitioned write records carry their instance index: they follow the CPU's keys.
+	struct {
 		uint32_t job_count;
 		float growth;
 		int32_t lod_mode;
@@ -8279,20 +8306,37 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		uint32_t record_words;
 		uint32_t sources_word; // Where the per-record sources start in the record table.
 		uint32_t poses_word; // And the per-record poses.
-	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset, p_key_base, record_size / 4, cage_records_capacity, p_state->cage_record_poses_word };
-	const uint32_t groups_x = MIN(jobs, 65535u);
+		uint32_t kept; // The jobs are kept ones, each with its group.
+		uint32_t first_error;
+		uint32_t pad[2];
+	} push = { 0, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset, p_key_base, record_size / 4, cage_records_capacity, p_state->cage_record_poses_word, 0, 0, {} };
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
-	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
-	rd->compute_list_set_push_constant(list, &push, sizeof(push));
-	rd->compute_list_dispatch(list, groups_x, (jobs + groups_x - 1) / groups_x, 1);
+	for (int i = 0; i < 2; i++) {
+		if (runs[i].count == 0) {
+			continue;
+		}
+		push.job_count = runs[i].count;
+		push.kept = i == 0;
+		push.first_error = runs[i].first_error;
+		const uint32_t groups_x = MIN(runs[i].count, 65535u);
+		rd->compute_list_bind_uniform_set(list, uniform_sets[i], 0);
+		rd->compute_list_set_push_constant(list, &push, sizeof(push));
+		rd->compute_list_dispatch(list, groups_x, (runs[i].count + groups_x - 1) / groups_x, 1);
+	}
 	rd->compute_list_end();
-	rd->free_rid(uniform_set);
+	for (RID &uniform_set : uniform_sets) {
+		_free_rid_if_valid(uniform_set);
+	}
 	if (cage_lod_mode == -2) {
 		const uint64_t ticket = cage_lod_next_ticket++;
 		if (rd->buffer_get_data_async(cage_error_buffer, callable_mp_static(&RenderRaytracing::_on_cage_errors_read).bind(ticket), 0, error_bytes) == OK) {
 			_rt_cage_owner = this;
 			CageLodPending &pending = cage_lod_pending[ticket];
+			if (kept) {
+				pending.kept_keys = kept->cage_keys;
+				pending.kept_scales = kept->cage_scales;
+			}
 			pending.keys = cage_job_keys;
 			pending.scales = cage_job_scales;
 			pending.tolerance = cage_lod_tolerance;
@@ -8300,7 +8344,6 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 	}
 	cage_jobs.clear();
 	cage_job_keys.clear();
-	cage_job_scales.clear();
 	cage_job_scales.clear();
 	p_state->cage_record_table_address = cage_record_table_address;
 	p_state->cage_record_sources_word = cage_record_sources.is_empty() ? 0 : cage_records_capacity;
@@ -8404,25 +8447,32 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 			continue;
 		}
 		const float *errors = reinterpret_cast<const float *>(readback.data.ptr());
-		const uint32_t jobs = MIN(pending->keys.size(), uint32_t(readback.data.size() / 16));
+		const uint32_t kept = pending->kept_keys.size();
+		const uint64_t *kept_keys = pending->kept_keys.ptr();
+		const float *kept_scales = pending->kept_scales.ptr();
+		const uint32_t jobs = MIN(kept + pending->keys.size(), uint32_t(readback.data.size() / 16));
 		if (cage_lod_order.size() < jobs) {
 			cage_lod_order.resize_initialized(jobs);
 		}
 		cage_stats.levels_read += jobs;
 		for (uint32_t j = 0; j < jobs; j++) {
+			const float *e = errors + j * 4;
+			const uint64_t key = j < kept ? kept_keys[j] : pending->keys[j - kept];
+			if (key == 0 || e[3] < 0.0f) {
+				continue; // A kept job that was not live, or did not run in that frame.
+			}
 			CageLodSlot &slot = cage_lod_order[j];
-			if (slot.index == UINT32_MAX || slot.key != pending->keys[j]) {
+			if (slot.index == UINT32_MAX || slot.key != key) {
 				cage_stats.level_lookups++;
-				const uint32_t *index = cage_lod_levels.getptr(pending->keys[j]);
-				slot.key = pending->keys[j];
+				const uint32_t *index = cage_lod_levels.getptr(key);
+				slot.key = key;
 				slot.index = index ? *index : UINT32_MAX;
 			}
 			if (slot.index == UINT32_MAX) {
 				continue;
 			}
 			CageLod *lod = &cage_lods[slot.index];
-			const float *e = errors + j * 4;
-			const float tolerance = pending->tolerance * e[3] * (j < pending->scales.size() ? pending->scales[j] : 1.0f);
+			const float tolerance = pending->tolerance * e[3] * (j < kept ? kept_scales[j] : (j - kept < pending->scales.size() ? pending->scales[j - kept] : 1.0f));
 			uint8_t level = 0;
 			for (uint8_t k = 0; k < 3; k++) {
 				// A negative error: the cage has no such level.
@@ -8431,7 +8481,7 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 				}
 			}
 			if (lod->level != level) {
-				cage_lod_changed.push_back(pending->keys[j]); // For the jobs kept in persistent slots (stage C4).
+				cage_lod_changed.push_back(key); // For the jobs kept in persistent slots (stage C4).
 			}
 			lod->level = level;
 		}
@@ -8491,6 +8541,7 @@ void RenderRaytracing::_free_cage_buffers() {
 	_free_rid_if_valid(cage_rest_buffer);
 	_free_rid_if_valid(cage_blas_buffer);
 	_free_rid_if_valid(cage_job_buffer);
+	_free_rid_if_valid(cage_no_groups_buffer);
 	_free_rid_if_valid(cage_records_buffer);
 	_free_rid_if_valid(cage_record_table_buffer);
 	_free_rid_if_valid(cage_level_buffer);
@@ -12122,7 +12173,7 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	}
 
 	// Ranges given up add up; past a quarter of the persistent entries, everything is written again, compactly.
-	const uint32_t live = p.tlas_end + p.transparent_end + p.rows_end + p.jobs_end + p.cage_jobs_end + p.merged_end + p.parts_end;
+	const uint32_t live = p.tlas_end + p.transparent_end + p.rows_end + p.jobs_end + p.cage_jobs_end + p.cage_runs_end + p.merged_end + p.parts_end;
 	if (p.garbage > 4096 && p.garbage * 4 > live) {
 		reset = true;
 		p.reset_causes[RTPersistentInstances::RESET_COMPACT]++;
@@ -12145,9 +12196,9 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 				p.free_slot(p.job_owner[j]);
 			}
 		}
-		for (uint32_t j = 0; j < p.cage_jobs_end; j++) {
-			if (p.cage_infos[j].live) {
-				p.free_slot(p.cage_infos[j].owner);
+		for (uint32_t r = 0; r < p.cage_runs_end; r++) {
+			if (p.cage_runs[r].live) {
+				p.free_slot(p.cage_runs[r].owner);
 			}
 		}
 		p.changed_all = true;
@@ -12776,8 +12827,12 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 			level = lod->level;
 		}
 		CageJob &job = p.cage_jobs[p_index];
-		job.level = MIN(level, job.level_count - 1);
-		job.record_count = p.cage_infos[p_index].cage->level_tet_count(job.level);
+		level = MIN(level, job.level_count - 1);
+		if (job.level != level) {
+			job.level = level;
+			job.record_count = p.cage_infos[p_index].cage->level_tet_count(level);
+			p.cage_run_changed(p.cage_infos[p_index].run);
+		}
 	};
 	const bool lod_settings_changed = p.cage_lod_mode != cage_lod_mode || p.cage_lod_off_view_scale != cage_lod_off_view_scale;
 	p.cage_lod_mode = cage_lod_mode;
@@ -12798,6 +12853,8 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 	}
 	p.cage_lod_cursor = cage_lod_changed_base + cage_lod_changed.size();
 	if (p.cage_jobs_end == 0) {
+		perf_feature_set(PERF_RT_CAGE_JOBS_KEPT, 0);
+		perf_feature_set(PERF_RT_CAGE_JOBS_SENT, 0);
 		return;
 	}
 	uint64_t view_hash = hash_murmur3_buffer(&rest_view.camera, sizeof(Vector3));
@@ -12807,6 +12864,13 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 	view_hash = hash_murmur3_buffer(rest_view.suns, sizeof(Vector3) * rest_view.sun_count, view_hash);
 	const bool view_moved = view_hash != p.cage_view_hash || lod_settings_changed;
 	p.cage_view_hash = view_hash;
+	// BERLENGA_CAGE_JOBS_RESEND=1 sends every kept job again each frame, for comparison. Partitioned TLASes need it: a
+	// job's partition is this frame's.
+	static const bool resend = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_RESEND").to_int() != 0;
+	if (!resend && !RD::get_singleton()->acceleration_structure_is_partitioned()) {
+		_persistent_run_kept_cages(p, view_moved);
+		return;
+	}
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	// Kept copies' level entries are touched now and then, so the level map doesn't drop them as untraced; every frame
 	// under RT_CAGE_LOD_STATS, which counts the copies traced in the last frames.
@@ -12864,6 +12928,188 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 		cage_job_scales.push_back(info.scale);
 		cage_record_count += job.record_count;
 	}
+}
+
+// The kept cage jobs stay on the GPU (_persistent_send_kept_cages()): a frame works out what each run of them shares, and
+// the jobs only of runs whose levels changed. As Unreal's GPU Scene and other retained scenes, which send changes alone.
+void RenderRaytracing::_persistent_run_kept_cages(RTPersistentInstances &p, bool p_view_moved) {
+	kept_cages = &p;
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	const bool scales = p_view_moved && cage_lod_mode == -2;
+	float *job_scales = p_view_moved ? p.cage_scales.ptrw() : nullptr;
+	for (uint32_t r : p.changed_cage_runs) {
+		if (r >= p.cage_runs_end) {
+			continue;
+		}
+		RTPersistentInstances::CageRun &run = p.cage_runs[r];
+		run.changed = false;
+		if (!run.live) {
+			continue;
+		}
+		run.records = 0;
+		for (uint32_t j = run.begin; j < run.begin + run.count; j++) {
+			p.cage_infos[j].record_offset = run.records;
+			run.records += p.cage_jobs[j].record_count;
+		}
+		RTPersistentInstances::Range range;
+		range.begin = run.begin;
+		range.count = run.count;
+		p.cage_job_ranges.push_back(range);
+	}
+	p.changed_cage_runs.clear();
+	p.cage_groups.resize(p.cage_runs_end);
+	uint64_t last_records = 0;
+	uint32_t last_source = 0;
+	for (uint32_t r = 0; r < p.cage_runs_end; r++) {
+		CageGroup group;
+		RTPersistentInstances::CageRun &run = p.cage_runs[r];
+		if (run.live && (p.flags[run.owner] & RTPersistentInstances::SLOT_ENABLED)) {
+			run.cage->last_used_frame = frame; // Traced: kept from _evict_cage_surfaces(), as get_cage_surface() keeps it.
+			const CageCapture *capture = cage_captures.getptr(run.surf);
+			if (!capture) {
+				p.flags[run.owner] |= RTPersistentInstances::SLOT_REWRITE;
+			} else {
+				group.corner_word = capture->arena_word;
+				group.corner_stride = capture->corner_stride * 3;
+				group.level_first = run.cage->level_table_first; // It moves when another cage lands or goes (_update_cage_table()).
+				group.record_first = cage_record_count;
+				if (run.record_address != 0) {
+					if (run.record_address != last_records) {
+						last_records = run.record_address;
+						last_source = _cage_record_source(run.record_address); // The sources last one frame.
+					}
+					group.mm_source = last_source;
+				}
+				group.pose = capture->pose != UINT32_MAX ? capture->pose + 1 : 0;
+				group.live = 1;
+				cage_record_count += run.records;
+			}
+			if (p_view_moved) {
+				const bool scaled = scales && cage_lod_off_view_scale > 1.0f;
+				const bool run_seen = !scaled || _rest_view_sees(run.box); // What does not see the run sees none of its copies.
+				for (uint32_t j = run.begin; j < run.begin + run.count; j++) {
+					RTPersistentInstances::CageJobInfo &info = p.cage_infos[j];
+					info.scale = scaled && (!run_seen || !_rest_view_sees(info.box)) ? cage_lod_off_view_scale : 1.0f;
+					job_scales[j] = info.scale;
+				}
+			}
+		}
+		p.cage_groups[r] = group;
+	}
+	if (cage_lod_mode == -2) {
+		// Kept copies' level entries are touched now and then, so the level map doesn't drop them as untraced: a share of
+		// them each frame, all under RT_CAGE_LOD_STATS, which counts the copies traced in the last frames.
+		static const bool lod_stats = OS::get_singleton()->get_environment("RT_CAGE_LOD_STATS").to_int() > 0;
+		const uint32_t step = lod_stats ? 1 : 32;
+		for (uint32_t j = frame % step; j < p.cage_jobs_end; j += step) {
+			const RTPersistentInstances::CageJobInfo &info = p.cage_infos[j];
+			if (!info.live || p.cage_groups[info.run].live == 0) {
+				continue;
+			}
+			CageLod *lod = _find_cage_lod(info.key);
+			if (!lod) {
+				lod = _add_cage_lod(info.key);
+				lod->level = uint8_t(p.cage_jobs[j].level);
+			}
+			lod->frame = frame;
+			if (lod_stats) {
+				const uint32_t level = MIN(p.cage_jobs[j].level, 3u);
+				cage_jobs_by_level[level]++;
+				cage_records_by_level[level] += p.cage_jobs[j].record_count;
+				cage_off_view_jobs_by_level[level] += info.scale != 1.0f ? 1 : 0;
+			}
+		}
+	}
+	perf_feature_set(PERF_RT_CAGE_JOBS_KEPT, p.cage_job_by_key.size());
+}
+
+// Brings the GPU's copy of the kept cage jobs up to date, and this frame's groups.
+void RenderRaytracing::_persistent_send_kept_cages(RTPersistentInstances &p) {
+	RD *rd = RD::get_singleton();
+	const auto gpu_job = [&](uint32_t p_index) {
+		const RTPersistentInstances::CageJobInfo &info = p.cage_infos[p_index];
+		CageJob job;
+		if (!info.live) {
+			job.mm_source = UINT32_MAX; // In no group: it writes nothing.
+			return job;
+		}
+		job = p.cage_jobs[p_index];
+		job.corner_word = info.drawn;
+		job.record_first = info.record_offset;
+		job.mm_source = info.run;
+		job.pose = info.drawn;
+		return job;
+	};
+	// BERLENGA_CAGE_JOBS_VALIDATE=1: what the GPU holds, against every job as it should be: first the buffer itself against
+	// what was sent up to the last frame, then that and this frame's against the jobs. Not under
+	// BERLENGA_PERSISTENT_VALIDATE, which writes every slot again each frame: nothing would be kept.
+	static const bool validate = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_VALIDATE").to_int() != 0;
+	if (validate && !p.cage_jobs_upload_all && !p.cage_jobs_sent.is_empty()) {
+		const uint32_t bytes = p.cage_jobs_sent.size() * sizeof(CageJob);
+		const Vector<uint8_t> held = rd->buffer_get_data(p.cage_job_buffer, 0, bytes);
+		if (uint32_t(held.size()) != bytes || memcmp(held.ptr(), p.cage_jobs_sent.ptr(), bytes) != 0) {
+			print_line(vformat("RT_PERSISTENT_MISMATCH kept cage jobs: the GPU's buffer is not what was sent (%d jobs)", p.cage_jobs_sent.size()));
+		}
+	}
+	thread_local LocalVector<CageJob> scratch;
+	const uint32_t count = p.cage_jobs_end;
+	uint32_t sent = 0;
+	const auto note_sent = [&](uint32_t p_begin) {
+		if (validate) {
+			p.cage_jobs_sent.resize(count);
+			memcpy(p.cage_jobs_sent.ptr() + p_begin, scratch.ptr(), scratch.size() * sizeof(CageJob));
+		}
+	};
+	if (p.cage_jobs_upload_all || count * sizeof(CageJob) > p.cage_job_capacity) {
+		scratch.resize(count);
+		for (uint32_t j = 0; j < count; j++) {
+			scratch[j] = gpu_job(j);
+		}
+		_rt_update_or_grow_storage(p.cage_job_buffer, p.cage_job_capacity, scratch.ptr(), count * sizeof(CageJob), "RT kept cage jobs");
+		sent = count;
+		note_sent(0);
+	} else {
+		struct RangeLess {
+			bool operator()(const RTPersistentInstances::Range &p_a, const RTPersistentInstances::Range &p_b) const { return p_a.begin < p_b.begin; }
+		};
+		p.cage_job_ranges.sort_custom<RangeLess>();
+		static constexpr uint32_t JOIN_GAP = 32; // Jobs sent for nothing cost less than another copy.
+		for (uint32_t i = 0; i < p.cage_job_ranges.size();) {
+			const uint32_t begin = p.cage_job_ranges[i].begin;
+			uint32_t end = begin + p.cage_job_ranges[i].count;
+			for (i++; i < p.cage_job_ranges.size() && p.cage_job_ranges[i].begin <= end + JOIN_GAP; i++) {
+				end = MAX(end, p.cage_job_ranges[i].begin + p.cage_job_ranges[i].count);
+			}
+			end = MIN(end, count);
+			if (begin >= end) {
+				continue;
+			}
+			scratch.resize(end - begin);
+			for (uint32_t j = begin; j < end; j++) {
+				scratch[j - begin] = gpu_job(j);
+			}
+			rd->buffer_update(p.cage_job_buffer, begin * sizeof(CageJob), scratch.size() * sizeof(CageJob), scratch.ptr());
+			sent += scratch.size();
+			note_sent(begin);
+		}
+	}
+	if (validate) {
+		uint32_t wrong = 0;
+		for (uint32_t j = 0; j < count; j++) {
+			const CageJob &held = p.cage_jobs_sent[j];
+			// A dead job may stay as it was while its run is dead too.
+			const bool runs = held.mm_source != UINT32_MAX && p.cage_groups[held.mm_source].live != 0;
+			const CageJob job = gpu_job(j);
+			wrong += (runs || p.cage_infos[j].live) && memcmp(&held, &job, sizeof(CageJob)) != 0;
+		}
+		if (wrong > 0) {
+			print_line(vformat("RT_PERSISTENT_MISMATCH kept cage jobs: %d of %d are not as they should be on the GPU", wrong, count));
+		}
+	}
+	p.cage_jobs_upload_all = false;
+	p.cage_job_ranges.clear();
+	_rt_update_or_grow_storage(p.cage_group_buffer, p.cage_group_capacity, p.cage_groups.ptr(), p.cage_groups.size() * sizeof(CageGroup), "RT kept cage groups");
+	perf_feature_set(PERF_RT_CAGE_JOBS_SENT, sent);
 }
 
 // Appends the per-frame entries after the persistent ones, their custom indices past the persistent rows.
@@ -14639,6 +14885,7 @@ private:
 	LocalVector<const Instance *> kept_planes; // Kept slots of SLOT_PLANES.
 	void _regather_kept_planes();
 	void _persistent_move(const Instance &p_inst);
+	void _store_cage_runs(RTPersistentInstances::Slot &r_slot, uint32_t p_owner);
 	// Whether the MultiMesh being expanded goes into a persistent slot, and per cage job of this frame
 	// (RenderRaytracing::cage_jobs) what a slot needs to queue it again.
 	bool storing_slot = false;
@@ -15562,6 +15809,64 @@ void RTTlasBuilder::_persistent_validate(const Instance &p_inst, const RTPersist
 	}
 }
 
+// Splits the slot's cage jobs into runs of one surface and record address, to be sent to the GPU.
+void RTTlasBuilder::_store_cage_runs(RTPersistentInstances::Slot &r_slot, uint32_t p_owner) {
+	RTPersistentInstances &p = *persistent;
+	const uint32_t begin = r_slot.cage_jobs.begin;
+	const uint32_t end = begin + r_slot.cage_jobs.count;
+	if (r_slot.cage_jobs.capacity == 0) {
+		return;
+	}
+	const auto starts = [&](uint32_t p_job) {
+		const RTPersistentInstances::CageJobInfo &info = p.cage_infos[p_job];
+		return p_job == begin || info.surf != p.cage_infos[p_job - 1].surf || info.cage != p.cage_infos[p_job - 1].cage || info.record_address != p.cage_infos[p_job - 1].record_address;
+	};
+	uint32_t count = 0;
+	for (uint32_t j = begin; j < end; j++) {
+		count += starts(j);
+	}
+	if (RTPersistentInstances::place(r_slot.cage_runs, count, p.cage_runs_end, p.garbage)) {
+		p.cage_runs.resize(p.cage_runs_end);
+	}
+	if (uint32_t(p.cage_keys.size()) < p.cage_jobs_end) {
+		p.cage_keys.resize_initialized(p.cage_jobs_end);
+		p.cage_scales.resize_initialized(p.cage_jobs_end);
+	}
+	uint64_t *keys = p.cage_keys.ptrw();
+	float *scales = p.cage_scales.ptrw();
+	uint32_t r = r_slot.cage_runs.begin;
+	for (uint32_t j = begin; j < end; j++) {
+		RTPersistentInstances::CageJobInfo &info = p.cage_infos[j];
+		if (starts(j)) {
+			r += j != begin;
+			const bool changed = p.cage_runs[r].changed;
+			RTPersistentInstances::CageRun &run = p.cage_runs[r];
+			run = RTPersistentInstances::CageRun();
+			run.surf = info.surf;
+			run.cage = info.cage;
+			run.record_address = info.record_address;
+			run.box = info.box;
+			run.begin = j;
+			run.owner = p_owner;
+			run.live = true;
+			run.changed = changed;
+			p.cage_run_changed(r);
+		}
+		p.cage_runs[r].count++;
+		p.cage_runs[r].box.merge_with(info.box);
+		info.run = r;
+		keys[j] = info.key;
+		scales[j] = info.scale;
+	}
+	// The range may be wider than it is full: what the GPU holds past the end goes too.
+	RTPersistentInstances::Range rest;
+	rest.begin = end;
+	rest.count = r_slot.cage_jobs.capacity - r_slot.cage_jobs.count;
+	if (rest.count > 0) {
+		p.cage_job_ranges.push_back(rest);
+	}
+}
+
 // Moves the entries appended past p_mark into the instance's slot.
 void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask, uint32_t p_cage_mask, uint16_t p_slot_flags) {
 	RTPersistentInstances &p = *persistent;
@@ -15708,7 +16013,13 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	// level counts and level keys are taken back too.
 	const uint32_t cage_count = rt.cage_jobs.size() - p_mark.cage_jobs;
 	ERR_FAIL_COND(cage_job_infos.size() != rt.cage_jobs.size());
+	RTPersistentInstances::Range old_cage_jobs = slot.cage_jobs;
 	if (RTPersistentInstances::place(slot.cage_jobs, cage_count, p.cage_jobs_end, p.garbage)) {
+		if (old_cage_jobs.capacity > 0) {
+			// The GPU's jobs there go: their run may stay where it is, for the new ones.
+			old_cage_jobs.count = old_cage_jobs.capacity;
+			p.cage_job_ranges.push_back(old_cage_jobs);
+		}
 		p.cage_jobs.resize(p.cage_jobs_end);
 		p.cage_infos.resize(p.cage_jobs_end);
 	}
@@ -15733,6 +16044,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		info.live = true;
 		p.cage_job_by_key[info.key] = dst;
 	}
+	_store_cage_runs(slot, index);
 	if (RTPersistentInstances::place(slot.blocks, slot_blocks.size(), p.block_refs_end, p.garbage)) {
 		p.block_refs.resize(p.block_refs_end);
 	}
@@ -19391,6 +19703,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cage_jobs.clear();
 	cage_job_keys.clear();
 	cage_job_scales.clear();
+	kept_cages = nullptr;
 	cage_record_count = 0;
 	cage_shared_entries.clear();
 	cage_record_sources.clear();
