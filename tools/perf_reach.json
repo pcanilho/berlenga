@@ -195,6 +195,9 @@
 		}
 	},
 	"rendering/gpu_driven/multimesh_joined_draws": {
+		"meadow_raster": {
+			"cull_level_draws_joined/cull_level_draws": 0.85
+		},
 		"valley_raster": {
 			"cull_level_draws_joined/cull_level_draws": 0.85
 		}

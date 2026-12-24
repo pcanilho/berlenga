@@ -973,6 +973,7 @@ level) and `cull_level_draws_joined` (of those, sent in one call).
 
 **Counted** (cloud, valley walk at 4 m/s, defaults): 4,300 to 5,100 of 4,530 to 5,460 level draws a frame go in joined calls,
 93 to 95%; the rest are mesh parts. Standing before the plants have arrived: all of 4,478.
+In the raster meadow: all of 8,150.
 
 **Processor time** (cloud, 2560x1440, graphics card's work left out, seven walks of the same 27 m in one launch, the setting on
 and off in turn; medians, ms a frame):
