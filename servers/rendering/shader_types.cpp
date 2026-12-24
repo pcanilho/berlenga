@@ -130,6 +130,10 @@ ShaderTypes::ShaderTypes() {
 	// True only while the path tracer captures a material's rest variant shapes (render mode rt_vertex_rest_variants):
 	// vertex() builds the variant its instance data names, with no wind, contact or view-dependent shaping.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_REST"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True only while the path tracer moves the corners of a tetrahedral cage (docs/ideas/tetrahedral-cages.md): points
+	// off the mesh, each with the inputs of the mesh vertex nearest to it. vertex() then gives the motion of that part of
+	// the mesh and leaves out what belongs to one leaf alone (its own scale or turn about its base).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_CAGE"] = constt(ShaderLanguage::TYPE_BOOL);
 	// Drawn by the cluster page fetch (geometry streaming step 4): the clusters are a paged, coverage-bound cut, so effects
 	// that thin the mesh themselves (the plant shader's card reduction) stay off. False wherever no page fetch draws.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_CLUSTER_PAGES"] = constt(ShaderLanguage::TYPE_BOOL);
