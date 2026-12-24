@@ -97,6 +97,10 @@ With the leaves tested one by one, the `OCCLUSION mobile parts` line:
 So the second frame's camera draws 15.8 M triangles: 29.8 M without this, 23.3 M with plants tested whole. 421 MultiMeshes
 take part, as what their parts hide counts too.
 
+With the twigs outside the picture left out everywhere, not only in those 421, it is 14.4 M (667 MultiMeshes with parts,
+687,729 parts tested, 155,254 drawn). With occlusion off the view alone takes it from 29.8 M to 26.3 M. Between the bamboos
+of `docs/bench/phone_meadow` (3 m apart, 640x360), where little is hidden: 12.1 M to 6.3 M.
+
 The picture is the same to the last bit with plants tested whole, and with the leaves too but for two pixels, by at most 3 of
 255 (one of the two also changes between two runs). A hazel, a rowan and three bamboos (`docs/bench/mobile_parity
 --subject=planted`) are the same to the last bit with it on, off, and with the leaves off. So it is in a test scene (9000 instances behind walls, a camera that dollies, turns
