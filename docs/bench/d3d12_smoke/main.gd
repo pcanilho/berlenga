@@ -8,6 +8,8 @@ extends Node3D
 # A box that stands and a box that moves over a floor, under a sun, a spot light and an omni light in turn: the floor behind each
 # box must be dark and the floor beside it lit, and dark where the moving box went and lit where it was. Then the floor shows how
 # many pixels wide its fragments are, under a texture that asks for 2x2. --expect-rates: the device has shading rate images.
+# That part draws without a depth test: WARP (1.0.13 to 1.0.23) stops in every draw that tests depth under a rate image, in a
+# program without the engine too (docs/bench/d3d12_rates).
 # Ends with "D3D12_SMOKE PASS" or FAIL and why.
 const FRAMES := 12
 const HEIGHT := 1.0 # of the boxes' tops
@@ -35,32 +37,7 @@ func _ready() -> void:
 	moving = _box(Vector3(2, HEIGHT / 2, -1.5))
 	add_child(camera)
 	camera.look_at_from_position(Vector3(0, 9, 7), Vector3.ZERO)
-	if args.has("rates-case"):
-		_case(args["rates-case"])
-	else:
-		_run()
-
-
-# One scene under a rate texture, to narrow a crash down: one kind of draw each, in a process of its own.
-func _case(what: String) -> void:
-	var boxes := get_children().filter(func(n: Node) -> bool: return n is MeshInstance3D and n != floor_mesh)
-	for box: Node3D in boxes:
-		box.visible = what == "boxes" or what == "lit"
-	floor_mesh.visible = what != "empty"
-	if what == "lit":
-		var sun := DirectionalLight3D.new()
-		sun.rotation = Vector3(-PI / 4, -PI / 2, 0)
-		add_child(sun)
-	var mode := "unshaded"
-	match what:
-		"no_depth_test": mode += ", depth_test_disabled, depth_draw_never"
-		"no_depth_write": mode += ", depth_draw_never"
-		"transparent": mode += ", blend_add"
-	await _rates(mode, what == "plain" or what == "lit")
-	for fault in faults:
-		print("D3D12_SMOKE fault: ", fault)
-	print("D3D12_SMOKE case ", what, " drawn, ", "PASS" if faults.is_empty() else "FAIL")
-	get_tree().quit(0 if faults.is_empty() else 1)
+	_run()
 
 
 func _box(at: Vector3) -> MeshInstance3D:
@@ -120,23 +97,23 @@ func _shadow(image: Image, light: Light3D, box: Vector3, dark: bool, what: Strin
 		faults.append("%s: %s is %.3f" % [light.get_class(), what, got])
 
 
-func _rates(render_mode := "unshaded", standard := false) -> void:
+func _rates() -> void:
+	for node in get_children():
+		if node is MeshInstance3D and node != floor_mesh:
+			node.visible = false
 	var shader := Shader.new()
-	shader.code = "shader_type spatial; render_mode %s; void fragment() { ALBEDO = vec3(abs(dFdx(FRAGCOORD.x)) > 1.5 && abs(dFdy(FRAGCOORD.y)) > 1.5 ? 1.0 : 0.0, 1.0, 0.0); }" % render_mode
+	shader.code = "shader_type spatial; render_mode unshaded, depth_test_disabled; void fragment() { ALBEDO = vec3(abs(dFdx(FRAGCOORD.x)) > 1.5 && abs(dFdy(FRAGCOORD.y)) > 1.5 ? 1.0 : 0.0, 1.0, 0.0); }"
 	var material := ShaderMaterial.new()
 	material.shader = shader
-	if not standard:
-		floor_mesh.material_override = material
+	floor_mesh.material_override = material
 	var rates := Image.create_empty(8, 8, false, Image.FORMAT_RGBA8)
 	rates.fill(Color8(85, 85, 0)) # 2x2
 	rates.fill_rect(Rect2i(0, 0, 4, 8), Color8(0, 0, 0)) # 1x1 on the left
 	get_viewport().vrs_texture = ImageTexture.create_from_image(rates)
 	get_viewport().vrs_mode = Viewport.VRS_TEXTURE
 	var image := await _picture("rates")
-	if standard or not floor_mesh.visible:
-		return
 	var size := image.get_size()
-	# The floor in front of the boxes, in both halves.
+	# The floor in both halves.
 	var fine := image.get_pixel(size.x / 4, size.y * 7 / 8).r
 	var coarse := image.get_pixel(size.x * 3 / 4, size.y * 7 / 8).r
 	print("D3D12_SMOKE coarse fragments: left %.0f, right %.0f" % [fine, coarse])
