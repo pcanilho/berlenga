@@ -307,7 +307,7 @@ TEST_CASE("[RTVertexCapture] Rest block mirrors the captured block") {
 	CHECK(layout.total_bytes() == block + 3 * RTVertexCapture::KEPT_WORDS * 4);
 	const RTVertexCapture::DrawParams kept = RTVertexCapture::make_draw_params(layout, 64, Transform3D(), Transform3D(), Vector3());
 	CHECK((kept.flags & (RTVertexCapture::DRAW_FLAG_REST | RTVertexCapture::DRAW_FLAG_KEEP)) == RTVertexCapture::DRAW_FLAG_KEEP);
-	CHECK(kept.rest_position_offset == (64 + block) / 4);
+	CHECK(kept.kept_offset == (64 + block) / 4);
 	CHECK_MESSAGE((RTVertexCapture::DRAW_FLAG_KEEP & RTVertexCapture::DRAW_FLAG_IN_CAGE) == 0, "Each draw flag has its own bit.");
 }
 

@@ -6199,7 +6199,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		params.flags = RTVertexCapture::DRAW_FLAG_IN_REST | RTVertexCapture::DRAW_FLAG_RECORDS;
 		if (tile.keeps) {
 			params.flags |= RTVertexCapture::DRAW_FLAG_KEEP;
-			params.rest_position_offset = c.layout.instance_count * REST_KEPT_FIRST_WORD;
+			params.kept_offset = c.layout.instance_count * REST_KEPT_FIRST_WORD;
 		}
 		for (int i = 0; i < 3; i++) {
 			params.view_sides[i] = float(c.camera[i]); // MAIN_CAM_INV_VIEW_MATRIX's position in this pass.
