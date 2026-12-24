@@ -34,7 +34,6 @@
 #include "render_raytracing_volumes.h"
 
 #include "core/config/project_settings.h"
-#include "core/io/file_access.h"
 #include "core/math/math_funcs.h"
 #include "core/math/math_funcs_binary.h"
 #include "core/math/random_pcg.h"
