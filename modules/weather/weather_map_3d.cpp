@@ -1834,17 +1834,25 @@ WeatherSeason::State WeatherMap3D::_season_state_at(float p_height, int p_day) c
 	const WeatherSeason::Climate c = _season_climate();
 	const int metre = int(Math::round(CLAMP(p_height, -20000.0f, 20000.0f)));
 	const Vector2i key(metre, p_day);
-	MutexLock lock(season_heights_mutex); // Plants ask from their placing jobs too.
-	if (!(c == season_heights_climate) || Math::abs(season_anomaly - season_heights_anomaly) > 0.25f || season_heights.size() >= 4096) {
-		season_heights.clear();
-		season_heights_climate = c;
-		season_heights_anomaly = season_anomaly;
+	float anomaly;
+	{
+		MutexLock lock(season_heights_mutex); // Plants ask from their placing jobs too.
+		if (!(c == season_heights_climate) || Math::abs(season_anomaly - season_heights_anomaly) > 0.25f || season_heights.size() >= 4096) {
+			season_heights.clear();
+			season_heights_climate = c;
+			season_heights_anomaly = season_anomaly;
+		}
+		if (const WeatherSeason::State *known = season_heights.getptr(key)) {
+			return *known;
+		}
+		anomaly = season_heights_anomaly;
 	}
-	if (const WeatherSeason::State *known = season_heights.getptr(key)) {
-		return *known;
+	// Without the lock: the jobs of a first load ask for many heights at once. Two may work out the same one.
+	const WeatherSeason::State s = WeatherSeason::compute(c, float(metre), p_day, anomaly);
+	MutexLock lock(season_heights_mutex);
+	if (c == season_heights_climate && anomaly == season_heights_anomaly) {
+		season_heights.insert(key, s);
 	}
-	const WeatherSeason::State s = WeatherSeason::compute(c, float(metre), p_day, season_heights_anomaly);
-	season_heights.insert(key, s);
 	return s;
 }
 
