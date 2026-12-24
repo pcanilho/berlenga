@@ -157,6 +157,9 @@ private:
 	// A leaf's step worked out ahead on the worker threads (_step_ahead).
 	struct StepAhead {
 		Vector3 at; // where air was sampled
+		float ground = 0.0f; // _surface_at() there, once surface is set
+		uint8_t on = 0;
+		bool surface = false;
 		Vector3 air;
 		Vector3 p, v;
 		Basis b;
@@ -171,6 +174,9 @@ private:
 	static constexpr uint32_t STEP_AHEAD_CHUNK = 128;
 	LocalVector<StepAhead> step_ahead;
 	void _step_ahead(uint32_t p_chunk, StepAheadPass *p_pass);
+	LocalVector<Vector3> water_at; // _surfaces_ahead(): where the water is asked for, and its answers
+	LocalVector<float> water_height;
+	void _surfaces_ahead();
 	void _fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const;
 	void _step_leaf(Leaf &p_leaf, float p_delta, const class WorldWeather *p_weather, const StepAhead *p_ahead);
 	LocalVector<Vector<float>> upload_buffers; // per kind
@@ -183,6 +189,14 @@ private:
 	bool _drawn_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
 	bool upload_pending = false;
 	void _rebuild_draws();
+	struct UploadPass {
+		const LocalVector<int> *at = nullptr; // the kind's places
+		Transform3D camera;
+		float least = 0.0f;
+		float *buffer = nullptr;
+	};
+	static constexpr uint32_t UPLOAD_CHUNK = 512;
+	void _upload_places(uint32_t p_chunk, UploadPass *p_pass);
 	void _upload();
 	void _refresh_auto_crowns(const class WorldWeather *p_weather, const Vector3 &p_camera);
 
