@@ -80,8 +80,6 @@ private:
 	Vector2 baked_origin; // World XZ of the map's corner.
 	float baked_cell = 1.0f;
 	LocalVector<float> channels[CHANNEL_MAX];
-	Ref<Image> data_image;
-	Ref<Image> water_image;
 	Ref<ImageTexture> data_texture;
 	Ref<ImageTexture> water_texture;
 	double bake_msec = 0.0;
@@ -127,7 +125,6 @@ private:
 	float climate_cell = 1.0f;
 	LocalVector<float> climate[CLIMATE_MAX];
 	LocalVector<float> climate_sx; // 16 per cell, wind from 0, 22.5, ... degrees clockwise from north
-	Ref<Image> climate_image;
 	Ref<ImageTexture> climate_texture;
 	double climate_msec = 0.0;
 

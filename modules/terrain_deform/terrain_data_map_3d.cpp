@@ -781,8 +781,8 @@ void TerrainDataMap3D::_bake_apply(void *p_work) {
 	const Vector<uint8_t> d1 = work->d1;
 	const uint64_t t0 = work->t0;
 	memdelete(work);
-	data_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d0);
-	water_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d1);
+	const Ref<Image> data_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d0);
+	const Ref<Image> water_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d1);
 	if (data_texture.is_valid() && data_texture->get_width() == n) {
 		data_texture->update(data_image);
 		water_texture->update(water_image);
@@ -1049,7 +1049,7 @@ Error TerrainDataMap3D::bake_climate() {
 		px[i * 4 + 2] = climate[CLIMATE_SHORTWAVE][i] * 0.001f;
 		px[i * 4 + 3] = snow[i];
 	}
-	climate_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d);
+	Ref<Image> climate_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d);
 	climate_image->convert(Image::FORMAT_RGBAH);
 	if (climate_texture.is_valid() && climate_texture->get_width() == n) {
 		climate_texture->update(climate_image);
