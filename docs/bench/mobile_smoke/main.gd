@@ -26,6 +26,8 @@
 #          while a second camera at the other place draws the same lamps.
 #          near and farform are the pictures to match: the one form, without a range
 #   skyfog, skygi  volumetric fog, and SDFGI, lit by the sky alone
+#   lens   a wide physical lens' falloff toward the corners (natural_vignetting), night the eye's loss of colour in dim
+#          light (night_vision), through FXAA, whose edges read the picture a second time
 #   smoke  the smoke shadow of particles in world coordinates, away from the origin; smokelocal the same particles in
 #          the emitter's, which must cast the same shadow
 # The log says how many pipelines were compiled at draw time in the ssao shot, where a new material arrives half way,
@@ -56,6 +58,7 @@ var _glass: MeshInstance3D
 var _lens: MeshInstance3D
 var _lamp: StandardMaterial3D
 var _cam: Camera3D
+var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
 var _near_form: MultiMeshInstance3D
@@ -438,10 +441,12 @@ func _next_shot() -> void:
 	_env.glow_intensity = 2.5 if s == "glow" else 0.3
 	_env.background_energy_multiplier = 0.1 if s == "glow" else 1.0
 	_sun.visible = not (s in ["glow", "formsnear", "formsfar", "near", "farform", "skyfog", "skygi"]) # The lamps' shadows alone.
-	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s == "fxaa" else (Viewport.SCREEN_SPACE_AA_SMAA if s == "smaa" else Viewport.SCREEN_SPACE_AA_DISABLED)
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s in ["fxaa", "night"] else (Viewport.SCREEN_SPACE_AA_SMAA if s == "smaa" else Viewport.SCREEN_SPACE_AA_DISABLED)
 	_attributes.dof_blur_near_enabled = s == "dof"
 	_attributes.dof_blur_far_enabled = s == "dof"
-	_cam.attributes = _attributes if s == "dof" else null
+	_eye.natural_vignetting = s == "lens"
+	_eye.luminance_per_energy = 0.1 if s == "night" else 0.0
+	_cam.attributes = _attributes if s == "dof" else (_eye if s in ["lens", "night"] else null)
 	_cam.compositor = _compositor if s == "effect" else null
 	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire", "heat"]
 	_env.sdfgi_enabled = s in ["sdfgi", "skygi"]

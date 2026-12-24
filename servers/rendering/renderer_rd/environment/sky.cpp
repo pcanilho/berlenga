@@ -1174,7 +1174,7 @@ RID SkyRD::Sky::_panorama_texture(int p_roughness_layers, const Size2i &p_size) 
 	RendererRD::CopyEffects *copy_effects = RendererRD::CopyEffects::get_singleton();
 
 	RD::TextureFormat tf;
-	tf.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT; // Could be RGBA16
+	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT; // As copy.glsl declares it: writes to any other format are undefined.
 	tf.width = p_size.width;
 	tf.height = p_size.height;
 	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
@@ -1185,10 +1185,11 @@ RID SkyRD::Sky::_panorama_texture(int p_roughness_layers, const Size2i &p_size) 
 }
 
 Ref<Image> SkyRD::Sky::_panorama_image(const Vector<uint8_t> &p_data, const Size2i &p_size, float p_energy) {
-	if (p_data.size() != p_size.width * p_size.height * int(4 * sizeof(float))) {
+	if (p_data.size() != p_size.width * p_size.height * int(4 * sizeof(uint16_t))) {
 		return Ref<Image>();
 	}
-	Ref<Image> img = Image::create_from_data(p_size.width, p_size.height, false, Image::FORMAT_RGBAF, p_data);
+	Ref<Image> img = Image::create_from_data(p_size.width, p_size.height, false, Image::FORMAT_RGBAH, p_data);
+	img->convert(Image::FORMAT_RGBAF); // The energy can take a bright sun past the half float range.
 	for (int i = 0; i < p_size.width; i++) {
 		for (int j = 0; j < p_size.height; j++) {
 			Color c = img->get_pixel(i, j);
