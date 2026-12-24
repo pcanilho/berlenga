@@ -40,7 +40,7 @@ It holds two batches no graphics card has run, so the path traced scenes come fi
 | Meadow and valley, raster, as played | The same | 9 |
 | Valley floor on foot, dry; again with the profiler, ground from pages on and off by turns; in rain | What do the page change and the shelter change save? | 26 |
 | Valley floor standing, water no pixel sees left out, on and off; plants' depth in compute with their colour from it, on and off | What does each save here? | 9 (guess) |
-| Valley path traced, gas and water code left out of the shaders | What do pixels without gas or water pay for that code? | 9 (guess) |
+| Path traced slope and usual view: gas and water code left out; the sun's rays that look for water off; the light cache read before the hit | What does each take off the 53 ms of tracing? | 11 (guess) |
 | Meadow path traced, light cache read before the hit | Do 3 to 5 ms go? | 12 (guess) |
 | Meadow path traced, its tracing split by leaving out bounces, sun and sky; then one lighting shader for all materials, twice | Where do 13.5 ms go, and does the shared shader win 3 or more? | 11 (guess) |
 | Meadow raster, async compute on and off without the profiler | Does it still pay? | 3 |
