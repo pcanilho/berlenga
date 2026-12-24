@@ -619,6 +619,31 @@ private:
 	Vector<uint8_t> ripple_map; // the ripple texture as last uploaded (RGBA32F), kept for the next frame's heights
 	Ref<ImageTexture> ripple_texture;
 	WorkerThreadPool::TaskID ripple_task = WorkerThreadPool::INVALID_TASK_ID;
+	// Looking ahead of the followed point: it walks onto a new tile about once a second, and the ground heights and
+	// ripples of what the patch then comes onto, taken in that one step, made it tens of ms long. They are worked out on
+	// the way there: heights a few a step (the sources answer on the main thread), ripples on a worker. What is not
+	// ready is worked out at the step, as before.
+	Vector2 look_from; // the followed point a step ago
+	Vector2 look_velocity; // m/s, smoothed
+	bool look_valid = false;
+	Vector2i look_tile; // the tile it comes onto next, less the one it is on (0 when it stands)
+	bool ahead_valid = false;
+	Vector2i ahead_origin; // the ground lattice's place there
+	int ahead_next = 0; // the next lattice point to look at
+	int ahead_taken = 0; // points taken so far
+	LocalVector<float> ahead_ground;
+	LocalVector<float> ahead_relief;
+	LocalVector<uint8_t> ahead_have;
+	GroundRipples ripple_ahead; // the ripple window's place there, and a copy of the template it is filled from
+	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint32_t ripple_tmpl_gen = 0;
+	uint32_t ripple_ahead_gen = 0;
+	Vector2i look_ready; // tiles walked onto with the ground heights (x) and the ripples (y) ready, for tests
+	void _look_ahead(const Vector3 &p_at, float p_delta);
+	void _ripples_ahead();
+	Vector2i _ripple_origin_at(const Vector2 &p_center) const;
+	Vector2i _lattice_origin_at(const Vector2 &p_corner) const;
+	static void _ripple_ahead_fill(void *p_self);
 	LocalVector<float> ripple_grown;
 	Vector2 ripple_grown_k;
 	Vector2 ripple_grow_wind;
@@ -1009,6 +1034,8 @@ private:
 	static constexpr double REFRESH_SECONDS = 0.5; // a sweep: 30 steps at 60 a second
 	void _update_cells_begin();
 	void _update_cells_rows(int p_rows);
+	void _update_cells_in(int p_row_from, int p_row_to, const LocalVector<uint8_t> *p_only); // p_only: the cells to do, all when null
+	bool _shift_cells(Vector2i p_move, const LocalVector<uint8_t> &p_new);
 	int cells_row = -1; // the sweep's next row; -1 with none running
 	void _age(double p_delta);
 	void _drift_prints(const Vector2 &p_wind, float p_drift, float p_dt);
@@ -1522,6 +1549,7 @@ public:
 	Rect2 get_deform_rect() const;
 	int get_cached_tile_count() const { return _gpu_on() ? gpu_host.cache.size() : field.cached_tile_count(); }
 	double get_step_time_msec() const { return step_msec; }
+	Vector2i _get_look_ready() const { return look_ready; }
 	Ref<Material> get_patch_material() const { return patch_material; }
 	PackedStringArray get_configuration_warnings() const override;
 
