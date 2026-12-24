@@ -327,9 +327,13 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		for (const RequestCount &r : requests) {
 			const uint64_t v = r.request;
 			const int l1 = int(v >> 60);
-			if (l1 == 15) {
-				// Which shader the ground there needs (tm_vt_report).
+			if (l1 >= 14) {
+				// Which shader the ground there needs (tm_vt_report), and which one drew it.
 				ground_needs[report_path_traced(v)][report_need(v)] += r.cells;
+				if (!report_path_traced(v)) {
+					ground_drawn.by[l1 == 15 ? GroundDrawn::FULL : (report_need(v) == 2 ? GroundDrawn::NO_PAGE : GroundDrawn::PAGE)] += r.cells;
+					ground_drawn.need[report_need(v)] += r.cells;
+				}
 				ground_reports.push_back(r);
 				continue;
 			}
@@ -940,6 +944,18 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			for (int i = 0; i < 8; i++) {
 				n[i] = 0;
 			}
+		}
+		{
+			const GroundDrawn &gd = ground_drawn;
+			const uint64_t *was = stats_drawn_mark.by;
+			const uint64_t full = gd.by[GroundDrawn::FULL] - was[GroundDrawn::FULL];
+			const uint64_t page = gd.by[GroundDrawn::PAGE] - was[GroundDrawn::PAGE];
+			const uint64_t none = gd.by[GroundDrawn::NO_PAGE] - was[GroundDrawn::NO_PAGE];
+			const uint64_t all = full + page + none;
+			if (all > 0) {
+				print_line(vformat("VT ground drawn (raster): %d reports, full material %.2f%%, pages %.2f%%, no page at all %.2f%%", all, 100.0 * full / all, 100.0 * page / all, 100.0 * none / all));
+			}
+			stats_drawn_mark = gd;
 		}
 		if (feedback_active) {
 			// The share of the asking pixels whose page is held, and how many pages, most asked for first, cover a share.

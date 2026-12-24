@@ -5147,9 +5147,10 @@ void GroundSurface3D::_update_patch_material() {
 void GroundSurface3D::_update_patch_page_shader() {
 	RID page;
 	RID pick;
-	if (mesh_instance && patch_material.is_valid() && material.is_valid() && material->has_method(SNAME("get_page_draw")) && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/patch_page_shader")) {
+	if (mesh_instance && patch_material.is_valid() && material.is_valid() && material->has_method(SNAME("get_page_draw"))) {
+		// Every pixel from a page (always_pages) needs no pick, so no setting of its own: the patch follows the landscape.
 		const int mode = material->call(SNAME("get_page_draw")); // TerrainMaterial3D::PageDraw
-		if (mode == 1) {
+		if (mode == 1 && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/patch_page_shader")) {
 			pick = patch_material->call(SNAME("get_page_pick_material"));
 		}
 		if (mode > 1 || pick.is_valid()) {
