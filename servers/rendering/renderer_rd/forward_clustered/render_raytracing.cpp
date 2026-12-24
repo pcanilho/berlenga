@@ -18864,10 +18864,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	// of every pixel of a pool of whole rows between the trace's dispatches, field-major (the path core runs a pool
 	// through every pass, then the next: path_pool_paths()). Its fields are written before they are read each frame,
 	// so it is made without data, sized for the internal size's rows and the radiance cache records a path may keep
-	// (four with radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
+	// (four with radiance_cache_every_bounce, else one; the raygen keeps no more). Without a path core the trace keeps those
+	// records here itself, in a ring of slots (rt_rcr_store()).
 	{
+		constexpr uint64_t ring_bytes = (4 + uint64_t(RT_RC_RECORD_SLOTS) * RT_RC_RECORD_SLOT_WORDS) * sizeof(uint32_t);
 		uint32_t paths = 0;
-		uint64_t bytes = 16;
+		uint64_t bytes = ring_bytes;
 		uint32_t wf_capacity = 0;
 		if (path_core_wanted(p_rt_flags)) {
 			const Size2i size = rb->get_internal_size();
@@ -18885,10 +18887,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			if (bytes > uint64_t(UINT32_MAX)) {
 				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB; tracing in one dispatch. Lower BERLENGA_PT_PATH_POOL.");
 				paths = 0;
-				bytes = 16;
+				bytes = ring_bytes;
 				wf_capacity = 0;
 			}
 		}
+		// The trace runs in one dispatch until the path core's variants are built, so its ring fits either way.
+		bytes = MAX(bytes, ring_bytes);
 		if (wf_capacity > 0 && !p_state->path_wf_args_buffer.is_valid()) {
 			p_state->path_wf_args_buffer = RD::get_singleton()->storage_buffer_create(RT_PATH_WAVEFRONT_KEYS * 3 * sizeof(uint32_t), {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 			RD::get_singleton()->set_resource_name(p_state->path_wf_args_buffer, "RT Path Wavefront Shade Args");
