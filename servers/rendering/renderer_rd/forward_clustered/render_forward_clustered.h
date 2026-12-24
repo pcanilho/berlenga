@@ -655,6 +655,7 @@ protected:
 		bool used_depth_first = false; // The opaque list holds a surface with GeometryInstanceSurfaceDataCache::depth_first.
 		bool used_stencil = false; // by any surface in the camera's lists
 		uint32_t color_splits = 0; // surfaces in the opaque list that share their pixels between two materials
+		uint32_t color_offers = 0; // Surfaces with a colour material, ready or not.
 		uint32_t color_wholes = 0; // those that instance_geometry_set_color_material()'s draws whole
 
 		struct ShadowPass {

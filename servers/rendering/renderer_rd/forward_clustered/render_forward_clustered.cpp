@@ -2071,6 +2071,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_depth_first = false;
 		scene_state.used_stencil = false;
 		scene_state.color_splits = 0;
+		scene_state.color_offers = 0;
 		scene_state.color_wholes = 0;
 	}
 	uint32_t lightmap_captures_used = 0;
@@ -2471,6 +2472,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					scene_state.used_stencil = true;
 				}
 				scene_state.color_splits += surf->is_color_split() && !surf->is_raster_diced() ? 1 : 0;
+				scene_state.color_offers += surf->color_material ? 1 : 0;
 				scene_state.color_wholes += surf->is_color_whole() ? 1 : 0;
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
@@ -7776,7 +7778,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
 		render_list_params.depth_first_only = probe_own_depth && !force_depth_pre_pass;
 		if (!is_reflection_probe && perf_render_counted()) {
-			perf_feature_set(PERF_NORMALS_SURFACES_COLOR, depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI ? scene_state.color_wholes : 0);
+			const bool writes_normals = depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
+			perf_feature_set(PERF_NORMALS_SURFACES_OFFERED, writes_normals ? scene_state.color_offers : 0);
+			perf_feature_set(PERF_NORMALS_SURFACES_COLOR, writes_normals ? scene_state.color_wholes : 0);
 		}
 		// Software rasterizer: its pixels' normal-roughness resolve compiles as this pass did each element.
 		const bool software_raster_run = software_raster.active && software_raster.jobs > 0 && visibility_resolve.active;
