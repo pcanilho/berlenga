@@ -155,6 +155,7 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 			if (level > 0) {
 				job->lod_offsets.push_back(all_meshlets.size());
 				job->lod_counts.push_back(0);
+				job->lod_edges.push_back(0.0f);
 				continue;
 			}
 			indices.resize(job->vertex_count - job->vertex_count % 3);
