@@ -169,3 +169,76 @@ Checked on lavapipe, the forest bench with 3 bounces, 64 samples, against 256 wi
 | 0.05 everywhere | +0.85 % | 6.80 | 1.44 |
 
 Open: the 4090's time with the setting on and off, 1.8 ms at most.
+
+## One roulette, not two (24 Dec 2026)
+
+Counted in the valley (slope view, 15,325 herbs and 531,285 blades within 250 m, three points a path, one sun and one sky
+ray at each): 28 % of the light rays from camera hits meet a leaf or a blade, 47 % after one bounce, 60 % after two. A
+filtering ray runs 0.3 to 0.7 any-hits. At a share of 0.25 that is 0.27 any-hits a pixel, too few to cost much by
+themselves. But 7 to 15 % of the light rays run one, so a group of 32 rarely goes without. What there is to gain is fewer
+filtering rays.
+
+A ray that filters has played roulette once, at the share s, and its light is divided by s. Behind the first leaf, which
+lets T of the light through, it plays again at `shadow_transmittance_roulette` (r = 0.25): it goes on with chance T / r
+and carries r. So light through one leaf arrives as r / s with chance s T / r. At s = r = 0.25 that is **1 with chance T**.
+
+**Technique: one threshold for both.** Behind a thin caster the threshold is the share itself. Then the light arrives as
+s / s = 1 with chance s T / s = T, whatever s is, as long as T is at most s. Further leaves multiply the same way. The
+light found has the same mean and the same spread at 0.1 as at 0.25, from 2.5 times fewer filtering rays. Fewer rays with
+the old threshold paid for it in noise (0.05 everywhere, above): the second roulette left each ray that got through worth
+r / s = 5.
+
+- **Vorba and Křivánek, "Adjoint-Driven Russian Roulette and Splitting"** (SIGGRAPH 2016) and **Rath et al., "EARS"**
+  (SIGGRAPH 2022): roulette should bring every path that survives to the same contribution to the pixel, its weight
+  window. Two roulettes in a row with different targets undo each other. Here the target is the light an open path brings.
+
+Design:
+
+- The shadow ray carries its share in the payload's `hit_t`, which a shadow ray did not use, to its any-hits. The inline
+  query has it at hand, and hands it to the shadow callables in 16 spare bits of their flags. Both compare against the
+  same 16 bit value.
+- Only a ray that has passed a thin caster uses it (`SHADOW_THIN_PASSED_FLAG`, set before the leaf's own test). Glass and
+  blended casters alone keep 0.25, and a roulette of 0 stays off.
+- `thin_shadow_ray_share` is 0.1 by default, was 0.25. Grass lets 0.02 to 0.07 through (its albedo squared times 0.7),
+  PlantGenerator's leaves 0.04 to 0.15. A BaseMaterial3D can be a thin caster up to 0.25: its light gets noisier.
+- After a bounce the share falls with what the path carries, to a fifth, but not below 0.05: under T a ray that gets
+  through is worth more than 1 again.
+
+A filtering ray goes on past its first leaf more often than before (T / 0.1 against T / 0.25), so the any-hits after the
+first stay as many. The first ones, and the rays that filter, fall to 40 %.
+
+Checked on a processor with the crossings of the valley slope's real light rays (46,000 pixels' paths, three points each;
+only rays that meet a leaf and nothing solid). RMS noise of one ray's light, by what a leaf lets through:
+
+| share, threshold | T 0.04 | T 0.08 | T 0.15 | any-hits a ray (T 0.08) |
+|---|---|---|---|---|
+| 1, 0.25 | 0.065 | 0.084 | 0.094 | 1.17 |
+| 0.25, 0.25 (before) | 0.141 | 0.195 | 0.264 | 0.29 |
+| 0.1, 0.25 | 0.223 | 0.317 | 0.437 | 0.12 |
+| **0.1, 0.1** | **0.139** | **0.195** | **0.326** | **0.14** |
+| 0.05, 0.05 | 0.140 | 0.248 | 0.469 | 0.08 |
+
+The mean is within 0.3 % of the exact light in the new row.
+
+In the engine (lavapipe, the forest bench above, 240x136, 3 bounces, 64 samples, against 512 with every ray filtering).
+Its cards let up to 0.17 through, more than grass:
+
+| | mean | RMS error, of 255 | 8x8 pixel blocks |
+|---|---|---|---|
+| 0.25 before | 114.312 | 7.17 | 3.50 |
+| 0.25 now | 114.307 | 7.16 | 3.49 |
+| 0.1 before | 114.305 | 7.59 | 3.51 |
+| **0.1 now** | **114.316** | **7.24** | **3.50** |
+| no radiance cache, every ray filters | 114.850 | 7.37 | 3.30 |
+| no radiance cache, 0.25 before | 114.829 | 7.57 | 3.28 |
+| no radiance cache, **0.1 now** | 114.839 | 7.65 | 3.30 |
+| and 8 more lamps, 0.25 before | 115.098 | 7.60 | 3.32 |
+| and 8 more lamps, **0.1 now** | 115.102 | 7.67 | 3.33 |
+
+- Every row's mean is 2.6 to 2.8 % over the 512 sample picture's, with every ray filtering or not: the number of samples
+  does that, not the share.
+- Traced and inline shadow rays give the same picture to the bit.
+- Against 64 samples with every ray filtering (same random numbers): ORCA's cache a frame, mean -0.01 % before and now, RMS
+  1.90 before, 2.24 now. ReSTIR PT, mean 0.00 % before and now, RMS 2.00 before, 2.39 now.
+
+Open: the 4090's time and the picture after Ray Reconstruction (pc-jobs/next-batch-thin-share.md).

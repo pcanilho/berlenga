@@ -7003,7 +7003,7 @@ void rt_shadow_any_hit() {
 #ifdef RT_SHADOW_CALL_BATCH
 // One candidate of the batch, as a pipeline any-hit would see it: its built-ins, then the any-hit's code on the light
 // let through so far. True when it blocks the ray.
-bool rt_shadow_call_candidate(uint p_index) {
+bool rt_shadow_call_candidate(uint p_index, float p_thin_share) {
 	rt_call_geometry_idx = rt_shadow_call.candidates[p_index].geometry_idx;
 	rt_call_primitive = rt_shadow_call.candidates[p_index].primitive;
 	rt_call_instance_id = rt_shadow_call.candidates[p_index].instance_id;
@@ -7023,7 +7023,7 @@ bool rt_shadow_call_candidate(uint p_index) {
 	ps.throughput = rt_shadow_call.throughput;
 	ps.packed_bounces_flags = set_shadow_ray(rt_shadow_call.ray_flags);
 	ps.rng_state = 0u;
-	ps.hit_t = 0.0;
+	ps.hit_t = p_thin_share;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, ps);
@@ -7051,9 +7051,10 @@ bool rt_shadow_call_candidate(uint p_index) {
 }
 
 void main() {
+	const float thin_share = rt_thin_shadow_share_decode(rt_shadow_call.flags >> RT_SHADOW_CALL_SHARE_SHIFT);
 	rt_shadow_call.flags = RT_SHADOW_CALL_IGNORE;
 	for (uint i = 0u; i < RT_SHADOW_CALL_BATCH_MAX; i++) {
-		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i)) {
+		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i, thin_share)) {
 			rt_shadow_call.flags = RT_SHADOW_CALL_ACCEPT;
 			return;
 		}
@@ -7082,9 +7083,10 @@ void main() {
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = rt_shadow_call.throughput;
-	ps.packed_bounces_flags = set_shadow_ray((rt_shadow_call.flags & RT_SHADOW_CALL_SIMILAR_MEDIUM) != 0u ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u);
+	ps.packed_bounces_flags = set_shadow_ray((rt_shadow_call.flags & RT_SHADOW_CALL_SIMILAR_MEDIUM) != 0u ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u) |
+			((rt_shadow_call.flags & RT_SHADOW_CALL_THIN_PASSED) != 0u ? SHADOW_THIN_PASSED_FLAG : 0u);
 	ps.rng_state = 0u;
-	ps.hit_t = 0.0;
+	ps.hit_t = rt_thin_shadow_share_decode(rt_shadow_call.flags >> RT_SHADOW_CALL_SHARE_SHIFT);
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, ps);
