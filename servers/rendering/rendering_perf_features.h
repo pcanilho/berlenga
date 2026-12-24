@@ -34,6 +34,10 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_SLOTS_WRITTEN,
 	PERF_RT_ENTRIES_PER_FRAME, // Entries without a slot.
 	PERF_RT_SLOT_RESETS, // Times every slot was dropped, over the run.
+	PERF_RT_PLANS, // Instances planned, over the run, for their captures and for the acceleration structure.
+	PERF_RT_PLANS_ON_WORKERS, // Of those, wholly on a worker: the others were handed back to the render thread.
+	PERF_RT_CAPTURES, // Vertex captures listed, without those kept with their slot.
+	PERF_RT_CAPTURES_SETTLED, // Of those, found current on a worker and only bound.
 	PERF_RT_GPU_RECORDS, // Records the GPU writes, which the tiny far cull does not test.
 	PERF_RT_TINY_TESTED,
 	PERF_RT_TINY_CULLED,
@@ -106,6 +110,10 @@ inline Dictionary perf_features_get() {
 		"rt_slots_written",
 		"rt_entries_per_frame",
 		"rt_slot_resets",
+		"rt_plans",
+		"rt_plans_on_workers",
+		"rt_captures",
+		"rt_captures_settled",
 		"rt_gpu_records",
 		"rt_tiny_tested",
 		"rt_tiny_culled",

@@ -17,6 +17,8 @@ The grass and landscape benches print one line after their timed frames, from `R
 |---|---|---|
 | `rt_slots_kept` / `rt_slots_written` | most entries kept | kept is 0 |
 | `rt_slot_resets` (over the timed frames) | 0 or a few | near `frames` |
+| `rt_plans_on_workers` against `rt_plans` (over the timed frames) | nearly all | far below: materials aren't checked before the workers start, and each instance of them is planned again on the render thread |
+| `rt_captures_settled` against `rt_captures` | nearly all in a still scene | far below: the render thread decides them one by one (RT_CAPTURE_PLAN says why) |
 | `rt_gpu_records` against `rt_tiny_tested` | tested covers both | records far above tested: the cull does not see them |
 | `rt_tiny_culled` | above 0 in open views | 0 |
 | `rt_inline_shadows` | 1 where no material needs a hit shader | |

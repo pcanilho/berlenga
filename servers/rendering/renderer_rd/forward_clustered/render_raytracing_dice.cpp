@@ -264,12 +264,52 @@ void RTDisplacementDicer::_dice_prune() {
 	}
 }
 
-void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) {
+// Whether the surface is diced in this view: what _dice_prepare() checks before it makes or resizes a dice mesh. Reads
+// only, so captures are planned with it on worker threads.
+bool RTDisplacementDicer::_dice_takes(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) const {
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	if (!enabled || !surf->shader || !surf->shader->rt_capture.displaces || surf->owner->mesh_instance.is_valid() ||
 			surf->primitive != RSE::PRIMITIVE_TRIANGLES) {
+		return false;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *source = surf->surface;
+	const uint64_t format = mesh_storage->mesh_surface_get_format(source);
+	if ((format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(format & RSE::ARRAY_FORMAT_NORMAL)) {
+		return false;
+	}
+	const uint32_t base = _dice_base_triangles(source);
+	if (base == 0) {
+		return false;
+	}
+	// A mesh instance is diced only while its triangles' edges span more than the dice rate at its nearest point, the
+	// rule the MultiMesh records already follow (_dice_select_records(), which chose p_record): elsewhere dicing adds no
+	// points, and the dice mesh would only copy the base (a valley's terrain chunks took 3.8 GB this way). A diced
+	// surface keeps its dice mesh down to half the rate, so one at the edge does not swap every frame.
+	// Nor is one whose relief has faded out at its nearest point (get_view_fade()).
+	if (p_record == UINT32_MAX) {
+		const AABB world_box = p_transform.xform(mesh_storage->mesh_surface_get_aabb(source));
+		if (_dice_view_distance(world_box) >= _dice_fade_distance(p_surf, p_transform.basis)) {
+			return false;
+		}
+		const DiceJob *existing = dice_jobs.getptr(DiceKey{ p_surf, p_record });
+		if (!(_dice_edge_pixels(world_box, base) > _dice_rate() * (existing && existing->surface ? 0.5f : 1.0f))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+uint32_t RTDisplacementDicer::_dice_base_triangles(void *p_mesh_surface) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_mesh_surface);
+	return (index_count > 0 ? index_count : mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface)) / 3;
+}
+
+void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) {
+	if (!_dice_takes(p_surf, p_transform, p_record)) {
 		return nullptr;
 	}
 	_dice_initialize();
@@ -277,36 +317,15 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 		return nullptr;
 	}
 
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	void *source = surf->surface;
 	const uint64_t format = mesh_storage->mesh_surface_get_format(source);
-	if ((format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(format & RSE::ARRAY_FORMAT_NORMAL)) {
-		return nullptr;
-	}
-	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(source);
-	const uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(source);
-	const uint32_t base = (index_count > 0 ? index_count : vertex_count) / 3;
-	if (base == 0) {
-		return nullptr;
-	}
+	const uint32_t base = _dice_base_triangles(source);
 	const DiceKey dice_key{ p_surf, p_record };
 	DiceJob *existing = dice_jobs.getptr(dice_key);
-	const AABB world_box = p_transform.xform(mesh_storage->mesh_surface_get_aabb(source));
 	const float fade_distance = _dice_fade_distance(p_surf, p_transform.basis);
-	// A mesh instance is diced only while its triangles' edges span more than the dice rate at its nearest point, the
-	// rule the MultiMesh records already follow (_dice_select_records(), which chose p_record): elsewhere dicing adds no
-	// points, and the dice mesh would only copy the base (a valley's terrain chunks took 3.8 GB this way). A diced
-	// surface keeps its dice mesh down to half the rate, so one at the edge does not swap every frame.
-	// Nor is one whose relief has faded out at its nearest point (get_view_fade()).
-	if (p_record == UINT32_MAX) {
-		if (_dice_view_distance(world_box) >= fade_distance) {
-			return nullptr;
-		}
-		const float pixels = _dice_edge_pixels(world_box, base);
-		if (!(pixels > _dice_rate() * (existing && existing->surface ? 0.5f : 1.0f))) {
-			return nullptr;
-		}
-	}
 	// Another view this frame: the dice mesh as the first left it. Its raster draws and captures hold the mesh and its
 	// buffers until the frame ends, so it is only resized or made anew on a frame's first use.
 	if (existing && existing->surface && existing->last_frame == RSG::rasterizer->get_frame_number()) {
