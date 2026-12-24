@@ -356,6 +356,8 @@ Added 24 Dec, for long frames whose cost wanders from node to node (the valley o
   GPU waits in it are named after the queued call too.
 - "UPLOADS <MB> in a frame: [<server call> in <node> <MB>]": what went through the upload ring, from 8 MB a frame. Large
   frames there make a later, small update wait for the card, and only that one shows as a GPU WAIT.
+- "GPU WAIT <ms>: driver allocating a block of memory", "driver freeing a block of memory" and "driver taking a submission":
+  the three driver calls that can block without a fence of ours in sight (Vulkan only).
 - Each kind of line prints at most 40 times a second, then how many it left out. The 2,000 a run it was before were used up
   while the valley loaded (1,950 reads of meshes and textures), before the first timed frame.
 - BERLENGA_FRAME_CPU_STATS and BERLENGA_FRAME_CPU_LONG_MS name the two passes after the draw: "who waited for the frame"
