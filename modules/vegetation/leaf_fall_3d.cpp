@@ -327,6 +327,39 @@ void LeafFall3D::drop_leaf(const Vector3 &p_position, int p_kind) {
 	_forget_give_up();
 }
 
+// What _surface_at() answers under each leaf stepped ahead, from the ground read there: the water of all of them in one
+// call, which reads its producers on workers where they allow it. With snow about, _step_leaf() asks for itself.
+void LeafFall3D::_surfaces_ahead() {
+	const WorldWater *water = WorldContracts::water();
+	const bool wet = water->has_provider();
+	const bool snow = WorldContracts::snow()->has_provider();
+	water_at.clear();
+	for (uint32_t i = 0; i < leaves.size(); i++) {
+		StepAhead &a = step_ahead[i];
+		a.surface = a.valid && !snow;
+		a.on = SURFACE_GROUND;
+		if (a.surface && wet) {
+			water_at.push_back(Vector3(leaves[i].p.x, a.ground, leaves[i].p.z));
+		}
+	}
+	if (water_at.is_empty()) {
+		return;
+	}
+	water_height.resize(water_at.size());
+	water->heights_at(water_at.ptr(), water_at.size(), water_height.ptr());
+	uint32_t next = 0;
+	for (StepAhead &a : step_ahead) {
+		if (!a.surface) {
+			continue;
+		}
+		const float h = water_height[next++];
+		if (Math::is_finite(h) && h > a.ground + 0.005f) {
+			a.ground = h;
+			a.on = SURFACE_WATER;
+		}
+	}
+}
+
 // The part of a leaf's step that only reads the world and writes the leaf's own scratch, so leaves run on the worker
 // threads: the wind where it is, and for a leaf aloft its flight. What needs the leaves in order (the random numbers,
 // the settling, the slots, the litter cache) stays in _step_leaf() on the main thread, which gives the same leaves as
@@ -341,6 +374,7 @@ void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
 			continue;
 		}
 		a.valid = true;
+		a.ground = p_pass->weather->ground_height_at(l.p);
 		a.at = l.p;
 		if (l.lying >= 0.0f) {
 			a.air = p_pass->weather->wind_at(l.p, 0.1f);
@@ -378,7 +412,13 @@ void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_w
 	const Kind &k = kinds[p_leaf.kind];
 	const float sc = p_leaf.scale;
 	uint8_t on = SURFACE_GROUND;
-	const float ground = _surface_at(p_leaf.p, on);
+	float ground;
+	if (p_ahead && p_ahead->surface) {
+		ground = p_ahead->ground;
+		on = p_ahead->on;
+	} else {
+		ground = _surface_at(p_leaf.p, on);
+	}
 	if (p_leaf.lying >= 0.0f) {
 		p_leaf.lying += p_delta;
 		// Leaves on water (docs/ideas/world-links.md): they float, carried by the surface current plus a little
@@ -710,6 +750,7 @@ void LeafFall3D::_step(float p_delta) {
 		const int chunks = Math::division_round_up(leaves.size(), STEP_AHEAD_CHUNK);
 		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
 		pool->wait_for_group_task_completion(pool->add_template_group_task(this, &LeafFall3D::_step_ahead, &pass, chunks, -1, true, SNAME("LeafFall3D leaves")));
+		_surfaces_ahead();
 	}
 	for (uint32_t i = 0; i < leaves.size(); i++) {
 		Leaf &l = leaves[i];
@@ -954,6 +995,40 @@ bool LeafFall3D::_drawn_basis(uint32_t p_index, const Transform3D &p_camera, flo
 	return true;
 }
 
+// One run of a kind's places written into its buffer. On worker threads.
+void LeafFall3D::_upload_places(uint32_t p_chunk, UploadPass *p_pass) {
+	const LocalVector<int> &at = *p_pass->at;
+	const uint32_t end = MIN((p_chunk + 1) * UPLOAD_CHUNK, at.size());
+	float *o = p_pass->buffer + p_chunk * UPLOAD_CHUNK * 12;
+	for (uint32_t i = p_chunk * UPLOAD_CHUNK; i < end; i++, o += 12) {
+		// Drawn from its second upload on: the first gives its place somewhere to have moved from.
+		const Leaf *l = at[i] >= 0 ? &leaves[at[i]] : nullptr;
+		Basis b;
+		const bool drawn = l && l->placed && _drawn_basis(at[i], p_pass->camera, p_pass->least, b);
+		if (l) {
+			o[3] = l->p.x;
+			o[7] = l->p.y;
+			o[11] = l->p.z;
+		}
+		if (!drawn) {
+			// A gap, or a leaf left out: too small to draw. Not zero, which a ray tracing instance cannot be.
+			const float tiny = 1e-4f;
+			o[0] = o[5] = o[10] = tiny;
+			o[1] = o[2] = o[4] = o[6] = o[8] = o[9] = 0.0f;
+			continue;
+		}
+		o[0] = b.rows[0][0];
+		o[1] = b.rows[0][1];
+		o[2] = b.rows[0][2];
+		o[4] = b.rows[1][0];
+		o[5] = b.rows[1][1];
+		o[6] = b.rows[1][2];
+		o[8] = b.rows[2][0];
+		o[9] = b.rows[2][1];
+		o[10] = b.rows[2][2];
+	}
+}
+
 void LeafFall3D::_upload() {
 	if (multimeshes.size() != kinds.size()) {
 		_rebuild_draws();
@@ -1023,33 +1098,17 @@ void LeafFall3D::_upload() {
 			upload_buffers[k].resize_initialized(room * 12);
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
 		}
-		float *o = upload_buffers[k].ptrw();
-		for (int i = 0; i < count; i++, o += 12) {
-			// Drawn from its second upload on: the first gives its place somewhere to have moved from.
-			const Leaf *l = at[i] >= 0 ? &leaves[at[i]] : nullptr;
-			Basis b;
-			const bool drawn = l && l->placed && _drawn_basis(at[i], camera, pixel, b);
-			if (l) {
-				o[3] = l->p.x;
-				o[7] = l->p.y;
-				o[11] = l->p.z;
-			}
-			if (!drawn) {
-				// A gap, or a leaf left out: too small to draw. Not zero, which a ray tracing instance cannot be.
-				const float tiny = 1e-4f;
-				o[0] = o[5] = o[10] = tiny;
-				o[1] = o[2] = o[4] = o[6] = o[8] = o[9] = 0.0f;
-				continue;
-			}
-			o[0] = b.rows[0][0];
-			o[1] = b.rows[0][1];
-			o[2] = b.rows[0][2];
-			o[4] = b.rows[1][0];
-			o[5] = b.rows[1][1];
-			o[6] = b.rows[1][2];
-			o[8] = b.rows[2][0];
-			o[9] = b.rows[2][1];
-			o[10] = b.rows[2][2];
+		UploadPass pass;
+		pass.at = &at;
+		pass.camera = camera;
+		pass.least = pixel;
+		pass.buffer = upload_buffers[k].ptrw();
+		const int chunks = Math::division_round_up(count, int(UPLOAD_CHUNK));
+		if (chunks > 1) {
+			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+			pool->wait_for_group_task_completion(pool->add_template_group_task(this, &LeafFall3D::_upload_places, &pass, chunks, -1, true, SNAME("LeafFall3D drawn leaves")));
+		} else if (chunks == 1) {
+			_upload_places(0, &pass);
 		}
 		if (count > 0) {
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
