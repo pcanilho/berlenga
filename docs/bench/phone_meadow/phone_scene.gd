@@ -12,10 +12,10 @@ var cam: Camera3D
 var sun: DirectionalLight3D
 
 
-# False, with the scene ended, on a build without the module.
-func stage(p_name: String, ground_size := 40.0) -> bool:
+# False, with the scene ended, on a build without the module, unless the scene has no need of it.
+func stage(p_name: String, ground_size := 40.0, needs_physx := true) -> bool:
 	scene_name = p_name
-	if not ClassDB.class_exists("PhysX"):
+	if needs_physx and not ClassDB.class_exists("PhysX"):
 		print("PHONE_SCENE %s UNSUPPORTED this build has no PhysX" % scene_name)
 		get_tree().quit()
 		return false
