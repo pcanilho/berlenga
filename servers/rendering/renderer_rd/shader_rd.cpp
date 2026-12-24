@@ -1202,6 +1202,20 @@ bool ShaderRD::version_is_group_compiled(RID p_version, int p_group) {
 	return version->valid;
 }
 
+bool ShaderRD::version_is_compile_finished(RID p_version) {
+	Version *version = version_owner.get_or_null(p_version);
+	ERR_FAIL_NULL_V(version, true);
+
+	MutexLock lock(*version->mutex);
+	for (int i = 0; i < version->group_compilation_tasks.size(); i++) {
+		const WorkerThreadPool::GroupID task = version->group_compilation_tasks[i];
+		if (task != 0 && !WorkerThreadPool::get_singleton()->is_group_task_completed(task)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool ShaderRD::version_free(RID p_version) {
 	if (version_owner.owns(p_version)) {
 		Version *version = version_owner.get_or_null(p_version);

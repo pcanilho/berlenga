@@ -35,7 +35,6 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
-#include "core/templates/rb_set.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -63,7 +62,7 @@ private:
 	RBMap<uint32_t, RID> hash_map;
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
-	RBSet<uint32_t> compilation_set;
+	RBMap<uint32_t, Key> compilation_set; // every pipeline asked for, with its key
 	struct CompilationTask {
 		WorkerThreadPool::TaskID id = WorkerThreadPool::INVALID_TASK_ID;
 		Key key;
@@ -131,7 +130,7 @@ public:
 		}
 
 		// Record the pipeline as submitted, a task can't be started for it again.
-		compilation_set.insert(p_key_hash);
+		compilation_set.insert(p_key_hash, p_key);
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -207,6 +206,26 @@ public:
 			return true;
 		}
 		compile_pipeline(p_key, p_key_hash, p_source, true);
+		return false;
+	}
+
+	// The keys of every pipeline asked for so far, compiled or not.
+	void get_submitted_keys(LocalVector<Key> &r_keys) {
+		MutexLock local_lock(local_mutex);
+		r_keys.clear();
+		for (const KeyValue<uint32_t, Key> &E : compilation_set) {
+			r_keys.push_back(E.value);
+		}
+	}
+
+	// Whether a compilation still runs or waits for a worker. Unlike has_compilations_pending(), a failed one is over.
+	bool is_compiling() {
+		MutexLock local_lock(local_mutex);
+		for (const KeyValue<uint32_t, CompilationTask> &E : compilation_tasks) {
+			if (!WorkerThreadPool::get_singleton()->is_task_completed(E.value.id)) {
+				return true;
+			}
+		}
 		return false;
 	}
 
