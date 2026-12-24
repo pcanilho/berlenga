@@ -228,7 +228,7 @@ public:
 	// rendering/pathtracing/opacity_micromap_2state_sky_visibility: the sky's visibility ray reads the micromaps as the
 	// bounce ray it stands in for does (two-state, RT_SKY_VISIBILITY_RAY_FLAGS). Only where RT_OMM_2STATE_INDIRECT is on.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE = 4096;
-	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE = 8192; // rendering/pathtracing/sky_ray_by_share.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE = 32768; // rendering/pathtracing/sky_ray_by_share.
 	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
 	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
 	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;
