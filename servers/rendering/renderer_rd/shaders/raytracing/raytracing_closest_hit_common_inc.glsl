@@ -1332,6 +1332,10 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 #endif
 }
 
+#if defined(USE_SER) && RT_SKY_RAY_FORM == 4 && !defined(RT_STAGE_SHADE)
+layout(location = 1) rayPayloadEXT PathPayload rt_sky_payload;
+#endif
+
 // Whether a bounce ray from p_origin along p_dir would leave the scene (raytracing_sky_nee_inc.glsl): the bounce rays'
 // own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
 // filtered by the blended surfaces they peel (RT_SKY_VISIBILITY_MASK),
@@ -1339,6 +1343,31 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 #ifdef RT_STAGE_SHADE
 	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
+#elif defined(USE_SER) && RT_SKY_RAY_FORM == 3
+	vec3 visibility = lights_trace_shadow_ray_pipeline(p_origin, p_dir, 10000.0, RT_SKY_VISIBILITY_MASK | RT_SHADOW_REQ_SKY, rng_state);
+	if (all(lessThanEqual(visibility, vec3(0.0)))) {
+		return vec3(0.0);
+	}
+	return visibility * rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state);
+#elif defined(USE_SER) && RT_SKY_RAY_FORM == 4
+	PathState shadow_ps;
+	shadow_ps.bsdf_pdf = 0.0;
+	shadow_ps.radiance = vec3(0.0);
+	shadow_ps.throughput = vec3(1.0);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(0u) | SKY_SHADOW_FLAG;
+	shadow_ps.rng_state = rng_state;
+	shadow_ps.hit_t = 0.0;
+	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+	path_pack(rt_sky_payload, shadow_ps);
+	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
+	hitObjectEXT hitObject;
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 1);
+	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(rt_sky_payload).throughput;
+	if (all(lessThanEqual(visibility, vec3(0.0)))) {
+		return vec3(0.0);
+	}
+	return visibility * rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state);
 #else
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
@@ -1352,10 +1381,14 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, shadow_ps);
 	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
-#ifdef USE_SER
+#ifdef RT_SKY_RAY_HIT_OBJECT
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+#if RT_SKY_RAY_FORM == 1
+	vec3 visibility = vec3(hitObjectIsHitEXT(hitObject) ? 0.0 : 1.0);
+#else
 	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
+#endif
 	payload = saved_payload;
 #else
 	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);

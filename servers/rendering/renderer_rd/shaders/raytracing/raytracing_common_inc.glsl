@@ -389,6 +389,16 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // Where bounces peel blended surfaces it also meets the ones that cast shadows and keeps the light they let through,
 // as the peeled bounce does; where they don't, both pass them.
 #define RT_SKY_VISIBILITY_MASK (get_rt_param(RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT) > 0.0 && get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 ? RT_BOUNCE_MASK | (RT_SHADOW_GROUPS_MASK & ~rt_tiny_bit()) : RT_BOUNCE_MASK)
+// How that ray is traced with shader execution reordering (env BERLENGA_PT_SKY_RAY_FORM), to find a lost device's cause:
+// 0 a hit object, the light read back from the payload; 1 a hit object, hit or miss alone (blended surfaces filter
+// nothing); 2 an ordinary trace, whose miss shader answers; 3 the lights' shadow ray function;
+// 4 as 0, with a payload of its own beside the hit's incoming one; 5 as 0, with no sky light in water (rt_water_sky_direct()).
+#ifndef RT_SKY_RAY_FORM
+#define RT_SKY_RAY_FORM 0
+#endif
+#if defined(USE_SER) && RT_SKY_RAY_FORM != 2
+#define RT_SKY_RAY_HIT_OBJECT
+#endif
 #ifdef RT_OMM_2STATE_INDIRECT
 #define RT_SKY_VISIBILITY_RAY_FLAGS (rt_material_feature(RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE) ? RT_INDIRECT_RAY_FLAGS : RT_RAY_FLAGS)
 #else

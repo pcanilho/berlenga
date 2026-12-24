@@ -150,10 +150,14 @@ vec3 rt_wf_sky_visibility(vec3 p_origin, vec3 p_dir, uint p_rng) {
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, shadow_ps);
 	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
-#ifdef USE_SER
+#ifdef RT_SKY_RAY_HIT_OBJECT
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+#if RT_SKY_RAY_FORM == 1
+	vec3 visibility = vec3(hitObjectIsHitEXT(hitObject) ? 0.0 : 1.0);
+#else
 	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
+#endif
 #else
 	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	vec3 visibility = path_unpack(payload).radiance;
@@ -1033,6 +1037,9 @@ bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out
 // as a path's escape gets it (clouds, fog, ambient light off). The path's own escape straight after this scattering
 // event is dropped in raygen (rt_sky_nee_open), so the sky is not counted twice.
 vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint rng) {
+#if RT_SKY_RAY_FORM == 5
+	return vec3(0.0);
+#endif
 	if ((scene_data_block.data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT) == 0u) {
 		return vec3(0.0);
 	}
