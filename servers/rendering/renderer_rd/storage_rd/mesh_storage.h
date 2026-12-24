@@ -232,6 +232,7 @@ private:
 				RID index_buffer;
 				RID index_array;
 				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				RID pack; // ClusterPack, in place of the two above where only the Mobile renderer reads the clusters
 				// The software rasterizer's per-cluster vertex lists (_mesh_cluster_local_data()), device addressable;
 				// only built while software rasterization is on (none: it transforms each triangle's corners).
 				RID local_buffer;
@@ -874,6 +875,18 @@ public:
 		return s->cluster_levels[p_lod].count;
 	}
 
+	// The surface's clusters as one small buffer (ClusterPack), at the level mesh_surface_get_clusters() would take.
+	// Returns their count; 0 where it has none.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_cluster_pack(void *p_surface, uint32_t p_lod, RID &r_pack) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		const uint32_t level = s->cluster_dag ? 0 : p_lod;
+		if (level >= s->cluster_level_count || !s->cluster_levels[level].pack.is_valid()) {
+			return 0;
+		}
+		r_pack = s->cluster_levels[level].pack;
+		return s->cluster_levels[level].count;
+	}
+
 	// The index buffer behind mesh_surface_get_clusters()'s index array (device addressable where ray tracing is), and
 	// whether its indices are 16 bit.
 	_FORCE_INLINE_ RID mesh_surface_get_cluster_index_buffer(void *p_surface, uint32_t p_lod, bool &r_index_16) const {
@@ -1334,6 +1347,7 @@ public:
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
 		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
+		Vector<uint8_t> pack; // ClusterPack in place of the indices and the table, when ClusterBuild::pack
 		uint32_t count = 0;
 	};
 	struct ClusterBuild {
@@ -1345,6 +1359,7 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		bool local = false; // also the software rasterizer's vertex lists
+		bool pack = false; // ClusterPack alone: only the Mobile renderer reads them
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
 		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
 		ClusterCards cards; // The mesh's leaf cards (foliage only).
@@ -1390,16 +1405,22 @@ public:
 	static void _foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);
+	static void _cluster_build_levels(ClusterBuild *p_build);
 	void _cluster_builds_submit();
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
 	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only, bool p_plain = false);
 	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
-	// start). Off, no surface queues a cluster build: Mobile would keep each build's copy of the arrays for the life of
-	// the mesh and never use it.
+	// start, Mobile with cluster_culling_mobile). Off, no surface queues a cluster build: each would keep its copy of the
+	// arrays for the life of the mesh and never use it. p_draw_only (Mobile): a compute pass reads the clusters' indices,
+	// and nothing streams or ray traces them, so no pages, host copies or vertex lists are kept.
 	bool cluster_builds_enabled = false;
-	void set_cluster_builds_enabled(bool p_enabled) { cluster_builds_enabled = p_enabled; }
+	bool cluster_builds_draw_only = false;
+	void set_cluster_builds_enabled(bool p_enabled, bool p_draw_only = false) {
+		cluster_builds_enabled = p_enabled;
+		cluster_builds_draw_only = p_draw_only;
+	}
 	// Attaches the builds the workers finished and starts the next (RendererCompositorRD::begin_frame(), once a frame,
 	// whether or not any viewport draws 3D: a build waiting on a drawn frame held the queue through a loading screen).
 	void process_cluster_builds(); // Also pumps geometry streaming once a frame.

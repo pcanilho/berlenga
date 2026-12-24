@@ -2350,7 +2350,7 @@ SceneTree::SceneTree() {
 
 	float mesh_lod_threshold = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/threshold_pixels", PROPERTY_HINT_RANGE, "0,1024,0.1"), 1.0);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_texel_lod", true); // Read by the Forward+ shadow passes, and Mobile's with cached shadows.
-	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_only_meshes", true); // Read by the Forward+ shadow passes.
+	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_only_meshes", true); // Read by the shadow passes of Forward+ and Mobile.
 	root->set_mesh_lod_threshold(mesh_lod_threshold);
 
 	// DLSS Frame Generation for the window's own viewport only (Streamline, Windows). Off is upstream behaviour.

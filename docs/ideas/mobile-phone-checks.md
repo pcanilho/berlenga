@@ -21,6 +21,8 @@ Moving Mobile Graphics 2026).
 | Does culling per instance save GPU time? | `docs/bench/vegetation --far-trees --raster` | `rendering/gpu_driven/multimesh_culling_mobile` true, false | the frame is shorter with it on; default on |
 | Do kept sun shadows save time, and is drawing them back in the pass cheaper than a copy? | `docs/bench/shadow_cache` | `--cached=1`, `--cached=0`, then `--cached=1 --mobile-restore=copy` | on beats off, and pass beats copy; default on, pass |
 | The same for lamps | `docs/bench/lamp_shadow_rate --still=40 --warm=100`, then with `--spot=1` | `--cached=1`, `--cached=0` | on beats off |
+| Does shadow thinning save time in grass? | `docs/bench/mobile_parity --subject=grass --frames=600` | `rendering/gpu_driven/shadow_thinning` and `rendering/mesh_lod/lod_change/shadow_only_meshes` true, false | the shadow passes are shorter with both on |
+| Screen-space sun shadows | `docs/bench/mobile_smoke --shots=ssao --frames=600`, then `--shots=lit` | `BERLENGA_SCREEN_SPACE_SHADOWS` 0, 1 | with SSAO 0.5 ms or less; without it they also cost the depth prepass, and only Ultra pays that |
 | SSAO | `docs/bench/mobile_smoke --shots=lit,ssao --frames=600` | the two shots | 1 to 1.5 ms |
 | Volumetric fog | the same, `--shots=lit,fog` | the two shots; then `rendering/environment/volumetric_fog/mobile/volume_size` 32, 48, 64 | 1.5 to 2 ms at 48 |
 | SDFGI | the same, `--shots=lit,sdfgi` | the two shots; `rendering/global_illumination/sdfgi/mobile/cascade_size` 64, 128 | 1.5 to 2 ms at 64 |
@@ -52,8 +54,9 @@ hunting up and down.
 | Does each phone's driver draw what software Vulkan draws? | `docs/bench/mobile_smoke --shots=lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,smoke,smokelocal,sdfgi,glow,screen,fxaa,smaa,dof,effect` | its stills against a desktop run's (`tools/mobile_smoke_compare.py`), no errors in the log |
 | Does the sun's shadow in SDFGI scenes keep its strength? | the same, `--shots=sdfgi` | llvmpipe's optimiser darkens it, so the cloud runs with it off |
 | Does the depth prepass cost tile memory twice? | `--shots=msaa,glass` in the GPU capture | no store and load of the MSAA depth between the prepass and the opaque pass beyond the resolve SSAO reads |
-| Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD |
+| Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD; cascades side by side in the atlas are one render pass |
 | Do detail levels past the first draw? | `docs/bench/vegetation --far-trees --raster` with `BERLENGA_MM_CULL_STATS=1` | more than one band above 0 (Adreno 5xx has no `drawIndirectFirstInstance` and keeps one) |
+| Do clusters cost less than the triangles they save? | `docs/bench/mobile_parity --subject=plants`, then with `rendering/gpu_driven/cluster_culling_mobile` off | a lower GPU time with it on, "Cluster Compaction" well under the difference, the same picture |
 | Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off", and every plant drawn |
 
 ## VR

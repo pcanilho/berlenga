@@ -161,6 +161,9 @@ layout(set = 1, binding = 36, std430) restrict readonly buffer CullLists {
 cull_lists;
 
 int vertex_instance_index;
+// SHADOW_TEXEL: only where the cull thins the records (cull_list_resolve()): a draw without a list draws every one, and a
+// material that widened them for the ones left out would cast several times the shadow.
+float global_shadow_texel = 0.0;
 // The record's visibility range fade (multimesh_cull.glsl, step 4) for the fragment's dither: bit 7 fades in, bits
 // 0-6 the share faded, 0 none.
 layout(location = 10) flat out uint record_fade_interp;
@@ -171,6 +174,7 @@ void cull_list_resolve() {
 	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
 	vertex_instance_index = cull_list != 0u ? int(entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
 	record_fade_interp = entry >> 24u;
+	global_shadow_texel = cull_list != 0u ? scene_data_block.data.shadow_texel : 0.0;
 }
 
 #if defined(MODE_RENDER_MOTION_VECTORS)
@@ -935,6 +939,8 @@ uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 no
 
 /* Include our forward mobile UBOs definitions etc. */
 #include "scene_forward_mobile_inc.glsl"
+
+#define global_shadow_texel scene_data_block.data.shadow_texel // SHADOW_TEXEL
 #include "../six_way_inc.glsl"
 #include "../float_color_dither_inc.glsl"
 
@@ -1664,8 +1670,14 @@ void main() {
 		uvec2 fb_target = (fb_cell << fb_shift) + uvec2(fb_pick & fb_mask, fb_pick >> fb_shift);
 		if (all(equal(fb_target / fb_rate, fb_px / fb_rate))) { // the fragment that covers it
 			uint fb_i = fb_cell.y * ((fb_size.x + fb_mask) >> fb_shift) + fb_cell.x;
+			// A draw that writes here is depth tested after its shader ran, so ground behind a ridge gets here too, and later
+			// than the ridge: the nearest pixel (reverse Z) keeps the cell. Two draws at once may still mix, for one readback.
 			if (fb_i < PAGE_FEEDBACK_CELLS) {
-				page_feedback_buffer.data[fb_i] = page_feedback;
+				uint fb_depth = floatBitsToUint(max(gl_FragCoord.z, 0.0));
+				if (atomicMax(page_feedback_buffer.data[2u * PAGE_FEEDBACK_CELLS + fb_i], fb_depth) <= fb_depth) {
+					page_feedback_buffer.data[2u * fb_i] = page_feedback.x;
+					page_feedback_buffer.data[2u * fb_i + 1u] = page_feedback.y;
+				}
 			}
 		}
 	}
@@ -2546,7 +2558,22 @@ void main() {
 #undef BIAS_FUNC
 				}
 
-				shadows[i] = i == 0u ? shadow * half(sun_shadow) : shadow; // SUN_SHADOW
+				if (i == 0u) {
+					shadow *= half(sun_shadow); // SUN_SHADOW
+#ifndef USE_MULTIVIEW
+					if (sc_use_screen_space_shadows()) {
+						half contact_shadow = half(texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r);
+#ifdef LIGHT_BACKLIGHT_USED
+						// A leaf lit from behind does not shadow itself, as in Forward+ (docs/ideas/grass-shadow-lod.md).
+						vec3 contact_plane = cross(vertex_ddx, vertex_ddy);
+						contact_plane *= sign(dot(contact_plane, vec3(view))) / max(length(contact_plane), 1e-20);
+						contact_shadow = mix(half(1.0), contact_shadow, half(smoothstep(0.0, 0.25, dot(contact_plane, directional_lights.data[i].direction))));
+#endif
+						shadow *= contact_shadow;
+					}
+#endif
+				}
+				shadows[i] = shadow;
 			}
 
 #ifdef USE_LIGHTMAP

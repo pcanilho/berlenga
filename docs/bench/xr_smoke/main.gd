@@ -166,6 +166,7 @@ func _run() -> void:
 	await _shot("dof")
 	_attributes.dof_blur_far_enabled = false
 	_add_skin()
+	get_viewport().mesh_lod_threshold = 0.0 # The ball's lighter levels are built in the background, some launches later.
 	await _shot("skin")
 	print("XR_SMOKE done")
 	get_tree().quit()

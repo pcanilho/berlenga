@@ -270,6 +270,11 @@ bool sc_sss_diffuse_only() {
 	return (sc_packed_3() & 16384U) != 0;
 }
 
+// Screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows), from the depth prepass.
+bool sc_use_screen_space_shadows() {
+	return (sc_packed_3() & 32768U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -486,6 +491,9 @@ layout(set = 1, binding = 33) uniform texture2DArray ao_buffer;
 #else
 layout(set = 1, binding = 33) uniform texture2D ao_buffer;
 #endif
+// Screen-space sun shadows of the first directional light (ScreenSpaceShadows), read where sc_use_screen_space_shadows().
+// Two eyes have none, but declare it: their depth prepass is drawn with the set made for one view.
+layout(set = 1, binding = 38) uniform texture2D screen_space_shadow;
 
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 
@@ -516,8 +524,9 @@ material_feedback;
 // Page feedback (PAGE_FEEDBACK, PageFeedbackRD): one request per 4 x 4 pixel cell, 8 x 8 in a view larger than 1920 x 1080.
 #define PAGE_FEEDBACK_CELLS (480u * 270u)
 #define PAGE_FEEDBACK_TURNS 8u
-layout(set = 1, binding = 37, std430) buffer restrict writeonly PageFeedbackBuffer {
-	uvec2 data[];
+// Two words a cell, the request; after all of them one word a cell, the depth of the pixel that made it.
+layout(set = 1, binding = 37, std430) buffer restrict PageFeedbackBuffer {
+	uint data[];
 }
 page_feedback_buffer;
 #endif
