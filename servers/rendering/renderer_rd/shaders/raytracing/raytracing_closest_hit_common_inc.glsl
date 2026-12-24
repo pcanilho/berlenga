@@ -11,6 +11,19 @@
 
 #include "raytracing_bounce_end_inc.glsl"
 
+// Whether this shader's surfaces can be hair. Where none can, the mask is a constant 0 and the compiler leaves out the
+// fibre scattering (raytracing_hair_inc.glsl) at every light sample, bounce and density. The drivers can't see it by
+// themselves: the mask comes to the lighting in a structure, beside values read from memory.
+#ifdef RT_SHARED_HIT_LIGHTING
+#define RT_HIT_HAIR true // One shader lights every material's hits.
+#elif !defined(RT_CUSTOM_HIT_GROUP)
+#define RT_HIT_HAIR (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR)) // BaseMaterial3D: while some live material has hair.
+#elif defined(HAIR_USED)
+#define RT_HIT_HAIR true
+#else
+#define RT_HIT_HAIR false // A shader that never writes HAIR.
+#endif
+
 // ============================================================================
 // HIT DATA
 // ============================================================================
@@ -645,7 +658,7 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 	material.emissive = m.emissive;
 	material.transmissivness = m.transmission;
 	material.subsurface = m.subsurface > 0.0 ? 1.0 : 0.0;
-	material.hair = m.hair;
+	material.hair = RT_HIT_HAIR ? m.hair : 0.0;
 	material.hairSigmaA = m.hair_sigma_a;
 	material.hairTangent = m.hair_tangent;
 	material.hairPlaneNormal = h.geometry_normal;
@@ -2315,6 +2328,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	float ir_t_in = ps.hit_t; // a ReSTIR PT replay's distance to x3 (rt_pt_x2_eval())
 	// Every surface bounds this ray segment, even if it cannot continue the path.
 	ps.hit_t = gl_HitTEXT;
+	if (!RT_HIT_HAIR) {
+		m.hair = 0.0;
+	}
 	if (m.hair > 0.0 && !m.hair_strand) {
 		// Where on a fibre the path meets it: shells and cards have no fibres, so every path vertex
 		// draws its own offset, which averages over the fibre's width (the far-field view).
