@@ -724,7 +724,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 24 : 23, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 26 : 25, h); // the impostor baker's version here: bump when its output changes
 	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
