@@ -930,7 +930,11 @@ bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r
 // bent ray. Compilers write a shader's functions out at every call, and a shadow ray is the walk through thin leaves and
 // the one through the gas: with a place for each of the four rays, and this function called for gas, haze and water apart,
 // raygen held twelve copies of both (docs/ideas/pt-ray-cost.md).
-vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_water, inout uint rng) {
+//
+// rendering/pathtracing/haze_ray_by_share: with p_by_share a shadow ray is traced only as often as its light's share of
+// p_path_light asks (rt_shadow_ray_chance()), the light of the path without it. p_scale: what a unit of the light returned
+// adds to the path. Thin haze near the eye scatters a thousandth of the light, and each segment of every path sent its ray.
+vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_water, bool p_by_share, vec3 p_path_light, vec3 p_scale, inout uint rng) {
 	vec3 sum = vec3(0.0);
 	const uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
 	const uint dir_count = lights_directional_count(light_count);
@@ -1012,7 +1016,16 @@ vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_wat
 				ray = RTVolumeShadowRay(x, max(d_sel - 0.01, 0.002), l_sel);
 			}
 		}
-		through *= lights_shadow_transmittance(lights_get(light_index), ray.origin, ray.direction, ray.max_dist, 0xFFu, rng);
+		const float chance = p_by_share ? rt_shadow_ray_chance(e * weight * p_scale, p_path_light + sum * p_scale) : 1.0;
+		if (chance < 1.0 && rand(rng) >= chance) {
+			rt_leaf_count(RT_LEAF_COUNT_HAZE_LEFT_OUT);
+		} else {
+			if (p_cloud_beam) {
+				rt_leaf_count(RT_LEAF_COUNT_HAZE_RAYS);
+			}
+			const vec3 seen = lights_shadow_transmittance(lights_get(light_index), ray.origin, ray.direction, ray.max_dist, 0xFFu, rng);
+			through *= chance < 1.0 ? vec3(1.0) - (vec3(1.0) - seen) / chance : seen;
+		}
 		if (i == dir_count && bent && max(through.r, max(through.g, through.b)) > 0.0) {
 			continue; // on to the air leg
 		}
@@ -2900,14 +2913,29 @@ void main() {
 			// Tested with what the variant holds: compilers can't tell that a scene without water never scatters in it, and kept
 			// the water's code in every variant.
 			const bool scatter_water = scene_media && scatter == SCATTER_WATER;
+			// rendering/pathtracing/haze_ray_by_share. Not on paths whose light is stored piece by piece, where the light a share
+			// is measured against isn't what the sample ends up beside: the radiance cache's training, ORCA's map and ReSTIR PT.
+			const bool haze_by_share = scatter == SCATTER_HAZE && rt_material_feature(RT_MATERIAL_FEATURE_HAZE_RAY_BY_SHARE) && !ir_allowed &&
+					orca_phase != 1u && !(rt_rc_enabled() && rt_rc_is_training_pixel(pixel));
+			float haze_own_draw = -1.0;
 			if (scatter != SCATTER_NONE) {
-				scatter_light = rt_volume_direct(ray_origin + ray_dir * scatter_t, ray_dir, scatter_g, scatter == SCATTER_HAZE, scatter_water, ps.rng_state);
+				vec3 path_light = vec3(0.0);
+				vec3 scale = vec3(1.0);
+				if (haze_by_share) {
+					// What the path holds without this light: where it scatters in the haze itself, nothing from beyond.
+					haze_own_draw = rand(ps.rng_state);
+					const float t_own = rt_haze_distance(haze_a, haze_k, -log(max(1.0 - haze_own_draw, 1e-30)), haze_len);
+					path_light = t_own > 0.0 && t_own < haze_len ? radiance_pre : ps.radiance;
+					scale = throughput_entry * (get_rt_param(RT_PARAM_HAZE_ALBEDO) * haze_scatter);
+				}
+				scatter_light = rt_volume_direct(ray_origin + ray_dir * scatter_t, ray_dir, scatter_g, scatter == SCATTER_HAZE, scatter_water,
+						haze_by_share, path_light, scale, ps.rng_state);
 			}
 			if (haze_segment) {
 				scatter_light *= throughput_entry * (get_rt_param(RT_PARAM_HAZE_ALBEDO) * haze_scatter);
 				// The path's own collision, drawn apart from the point just lit.
 				scatter = SCATTER_NONE;
-				const float t_haze = rt_haze_distance(haze_a, haze_k, -log(max(1.0 - rand(ps.rng_state), 1e-30)), haze_len);
+				const float t_haze = rt_haze_distance(haze_a, haze_k, -log(max(1.0 - (haze_own_draw >= 0.0 ? haze_own_draw : rand(ps.rng_state)), 1e-30)), haze_len);
 				if (t_haze > 0.0 && t_haze < haze_len) {
 					scatter = SCATTER_HAZE;
 					scatter_t = t_haze;

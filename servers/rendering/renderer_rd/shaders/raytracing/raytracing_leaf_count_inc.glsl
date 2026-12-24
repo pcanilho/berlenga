@@ -19,6 +19,8 @@
 #define RT_LEAF_COUNT_SUN_PHOTONS_WET 13u // Photons and probes that entered water.
 #define RT_LEAF_COUNT_MOTION_HITS 14u // Hits that ask where their point was last frame (camera hits, guide rays).
 #define RT_LEAF_COUNT_MOTION_LOOKUPS 15u // Times it was worked out: one a hit with hit_motion_once.
+#define RT_LEAF_COUNT_HAZE_LEFT_OUT 26u // Light rays of the haze not traced (haze_ray_by_share).
+#define RT_LEAF_COUNT_HAZE_RAYS 27u // Those traced.
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
