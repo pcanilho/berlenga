@@ -93,8 +93,10 @@ public:
 		RT_FLAG_LIGHT_REUSE_ENABLED = (1 << 10), // rendering/pathtracing/light_reuse.
 		// Scene-feature elision (rendering/pathtracing/scene_feature_elision): set while no material holds the
 		// BaseMaterial3D feature, so its code folds out of the hit shaders. compute_scene_elision_flags().
-		RT_FLAG_SCENE_NO_SNOW = (1 << 11), // Snow (and snow_on_body).
-		RT_FLAG_SCENE_NO_GLAZE = (1 << 12), // Glaze.
+		RT_FLAG_SCENE_NO_SNOW = (1 << 11), // Neither Snow (and snow_on_body) nor Glaze.
+		// Not a material feature: no omni, spot or area light reaches the view and no surface is sampled as a light, lately
+		// (RenderRaytracing::scene_elision_flags()). The hit shaders keep the directional lights and the sky.
+		RT_FLAG_SCENE_NO_LOCAL_LIGHTS = (1 << 12),
 		RT_FLAG_SCENE_NO_GROUND = (1 << 13), // Ground Deform (patch and terrain), with its sand grain glints.
 		RT_FLAG_SCENE_NO_MUD = (1 << 14), // Mud (a vehicle's body mud).
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
@@ -122,7 +124,7 @@ public:
 		// scattering they are the raygen's largest optional blocks (docs/ideas/pt-raygen-scene-elision.md).
 		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
 		RT_FLAG_SCENE_NO_MEDIA = (1 << 22),
-		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
+		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_LOCAL_LIGHTS | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
 				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_MEDIA,
 	};

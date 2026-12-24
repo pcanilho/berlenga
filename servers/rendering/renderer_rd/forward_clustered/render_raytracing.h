@@ -3330,6 +3330,9 @@ private:
 	bool media_scan_unknown = true; // Found only for a custom shader whose entry is not known yet.
 	uint64_t media_seen_usec = 0; // When a material last bounded a medium for certain; 0 never.
 	bool subsurface_scan_found = true; // Custom shaders only.
+	uint64_t local_lights_seen_usec = 0; // When an omni, spot or area light or an emissive surface last lit a view; 0 never.
+	bool emission_in_use = false; // Whether a BaseMaterial3D had Emission on at the last look.
+	bool _has_local_lights(const RenderDataRD *p_render_data);
 	void _scan_material_media();
 	bool _materials_bound_media();
 	bool _materials_scatter_below_surface();
@@ -3551,7 +3554,7 @@ public:
 	// the ones traced this view are marked committed.
 	RTViewportState *build_tlas(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_captures);
 	void build_decal_volumes(RTViewportState *p_state, const RenderDataRD *p_render_data);
-	uint32_t gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances = nullptr);
+	uint32_t gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances = nullptr, bool p_local_lights = true);
 	// The world grid of positional light lists the shaders pick lights from (layout in
 	// render_raytracing.cpp).
 	static void build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid);
@@ -3560,7 +3563,7 @@ public:
 	LocalVector<RID> rt_light_instances_scratch; // light instances by index (light reuse)
 	LocalVector<uint32_t> rt_light_reuse_header_scratch;
 	// Appends the emissive surfaces' section to the light grid array (layout in render_raytracing.cpp).
-	void append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, LocalVector<uint32_t> &r_grid) const;
+	void append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, bool p_sampled, LocalVector<uint32_t> &r_grid) const;
 	// p_rt_flags: the pipeline variant the frame is traced with.
 	void update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color, uint32_t p_rt_flags);
 	RID update_uniform_set(RTViewportState *p_state, const RenderDataRD *p_render_data, uint32_t p_rt_flags);
@@ -3663,8 +3666,9 @@ public:
 
 	SceneShaderRaytracing *get_shader() const { return shader; }
 	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_MEDIA while no material bounds a medium,
-	// and without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface: the traced variants' spec-constant elision bits.
-	uint32_t scene_elision_flags();
+	// without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface, and plus RT_FLAG_SCENE_NO_LOCAL_LIGHTS
+	// while only directional lights and the sky light the view: the traced variants' spec-constant elision bits.
+	uint32_t scene_elision_flags(const RenderDataRD *p_render_data);
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }
