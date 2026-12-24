@@ -18,11 +18,13 @@
 
 #include "terrain_virtual_texture.h"
 
+#include "terrain_page_blocks.h"
+
+#include "core/config/project_settings.h"
 #include "core/io/image.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
-#include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/rendering_device.h"
@@ -36,12 +38,6 @@
 #include "modules/betsy/bc1.glsl.gen.h"
 #include "modules/betsy/bc4.glsl.gen.h"
 #include "modules/betsy/betsy_bc1.h"
-
-namespace {
-struct WantSort {
-	_FORCE_INLINE_ bool operator()(const Vector2 &a, const Vector2 &b) const { return a.x < b.x; }
-};
-} // namespace
 
 void TerrainVirtualTexture::set_compress(bool p_compress) {
 	if (p_compress == compress) {
@@ -87,6 +83,7 @@ Rect2 TerrainVirtualTexture::_page_plan(uint64_t p_key) {
 }
 
 void TerrainVirtualTexture::set_heights(const HeightGrid &p_heights) {
+	ranges_changed(); // waits for the walk that reads them
 	heights = p_heights;
 	tan_pyramid.clear();
 	tan_size.clear();
@@ -272,31 +269,68 @@ void TerrainVirtualTexture::_side_range(const Rect2 &p_rect, float *r_lo, float 
 	}
 }
 
-// The latest readback's requests, decoded (the shader's tm_vt_key: the 64-bit page key with level + 1 in its top 4
-// bits, 0 no request) and kept while asked for within the last FEEDBACK_KEEP frames: each readback samples one
-// pixel in 64, so a page seen by a few cells may miss a readback or two.
+TerrainVirtualTexture::PageRange &TerrainVirtualTexture::_page_range(int p_level, const Vector2i &p_page) {
+	LocalVector<PageRange> &ranges = page_ranges[p_level];
+	if (ranges.is_empty()) {
+		ranges.resize(WINDOW * WINDOW);
+	}
+	PageRange &r = ranges[(p_page.y & (WINDOW - 1)) * WINDOW + (p_page.x & (WINDOW - 1))];
+	if (r.page != p_page) {
+		r.page = p_page;
+		r.top = 0;
+		r.side = 0;
+	}
+	return r;
+}
+
+const TerrainVirtualTexture::PageRange &TerrainVirtualTexture::_page_range_top(int p_level, const Vector2i &p_page) {
+	PageRange &r = _page_range(p_level, p_page);
+	if (r.top != range_serial) {
+		const double ps = _page_size(p_level);
+		const Rect2 rect(p_page.x * ps, p_page.y * ps, ps, ps);
+		_height_range(rect, r.lo, r.hi);
+		r.tan = _max_tan(rect);
+		r.top = range_serial;
+	}
+	return r;
+}
+
+const TerrainVirtualTexture::PageRange &TerrainVirtualTexture::_page_range_side(int p_level, const Vector2i &p_page) {
+	PageRange &r = _page_range(p_level, p_page);
+	if (r.side != range_serial) {
+		const double ps = _page_size(p_level);
+		_side_range(Rect2(p_page.x * ps, p_page.y * ps, ps, ps), r.side_lo, r.side_hi, r.face);
+		r.side = range_serial;
+	}
+	return r;
+}
+
+// The latest readback's requests, counted by _walk_run(): decoded here (the shader's tm_vt_key: the 64-bit page key with
+// level + 1 in its top 4 bits, 0 no request) and kept while asked for within the last FEEDBACK_KEEP frames: each readback
+// samples one pixel in 64, so a page seen by a few cells may miss a readback or two.
 void TerrainVirtualTexture::_feedback_take(int p_base) {
 	PageFeedbackRD *pf = PageFeedbackRD::get_singleton();
 	if (!pf) {
 		feedback_active = false;
 		return;
 	}
+	// Mobile: a readback covers each draw once in this many frames, with a pixel of each 4 x 4.
+	const uint64_t turns = pf->get_turns();
+	const uint64_t cell_pixels = turns > 1 ? FEEDBACK_CELL_PIXELS / 4 : FEEDBACK_CELL_PIXELS;
+	feedback_hit_pixels = (1.0f - FEEDBACK_FADE) * float(cell_pixels);
 	ground_reports.clear();
-	LocalVector<uint64_t> raw;
-	const uint64_t s = pf->take(feedback_serial, raw);
-	if (s != feedback_serial) {
-		feedback_serial = s;
-		HashMap<uint64_t, int> hits;
+	if (!requests.is_empty()) {
+		LocalVector<RequestCount> hits;
 		int cells = 0;
 		int cells_held = 0;
-		for (uint64_t v : raw) {
+		int cells_next = 0;
+		for (const RequestCount &r : requests) {
+			const uint64_t v = r.request;
 			const int l1 = int(v >> 60);
 			if (l1 == 15) {
-				// Which shader the ground there needs (tm_vt_report). Neighbouring screen cells mostly say the same.
-				ground_needs[report_path_traced(v)][MIN(report_need(v), 4)]++;
-				if (ground_reports.is_empty() || ground_reports[ground_reports.size() - 1] != v) {
-					ground_reports.push_back(v);
-				}
+				// Which shader the ground there needs (tm_vt_report).
+				ground_needs[report_path_traced(v)][report_need(v)] += r.cells;
+				ground_reports.push_back(r);
 				continue;
 			}
 			if (l1 < 1 || l1 > p_base) {
@@ -314,11 +348,19 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 					continue;
 				}
 			}
-			cells++;
-			hits[k]++;
+			cells += r.cells;
+			hits.push_back({ k, r.cells });
 			const int *slot = resident.getptr(k);
-			cells_held += slot && slots[*slot].baked ? 1 : 0;
+			if (slot && slots[*slot].baked) {
+				cells_held += r.cells;
+			} else if (next_coarser()) {
+				// The coarsest level holds the whole world from above.
+				const uint64_t coarser = _next_coarser_key(k, p_base);
+				const int *next = resident.getptr(coarser);
+				cells_next += (coarser == UINT64_MAX ? side < 0 : next && slots[*next].baked) ? r.cells : 0;
+			}
 		}
+		requests.clear();
 		// A frame of ground reports alone (every other one) asked for no page: it neither fades the counts nor empties
 		// the share.
 		if (cells > 0) {
@@ -327,23 +369,42 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 				// Averaged over some ten readbacks the counts hold still; over four, about three pages a readback traded
 				// places in a full pool, a bake each, with the camera still. Not seen for five: out of view, its place is
 				// free for what came in.
-				kv.value.hits *= frame - kv.value.seen > 10 ? 0.5f : 0.9f;
+				kv.value.hits *= frame - kv.value.seen > (turns > 1 ? 5 * turns : 10) ? 0.5f : FEEDBACK_FADE;
 			}
 		}
-		for (const KeyValue<uint64_t, int> &kv : hits) {
-			FeedbackEntry &e = feedback_keys[kv.key];
-			e.hits += float(kv.value);
+		for (const RequestCount &r : hits) {
+			FeedbackEntry &e = feedback_keys[r.request];
+			e.hits += float(r.cells);
 			e.seen = frame;
 		}
 		if (cells > 0) {
 			// What the pages not held cost since the readback before this one.
-			const uint64_t frames = CLAMP(frame - feedback_data_frame, uint64_t(1), uint64_t(4));
-			for (const KeyValue<uint64_t, int> &kv : hits) {
-				const uint64_t pixels = uint64_t(kv.value) * FEEDBACK_CELL_PIXELS * frames;
-				_missed_add(kv.key, pixels, frames);
-				if (relief && _key_side(kv.key) < 0) {
-					Vector2i p = _key_page(kv.key);
-					for (int l = _key_level(kv.key) + 1; l < MIN(_key_level(kv.key) + 1 + RELIEF_PARENTS, p_base); l++) {
+			const uint64_t frames = CLAMP(frame - feedback_data_frame, turns, 4 * turns);
+			// Less what the page that would make room served meanwhile: a page worth no more than that one never pays, so two
+			// of a kind do not trade places for ever. Counted from nothing again each time it runs out (Page's cumulative
+			// sum test, 1954), so a page the view closes in on carries no old debt.
+			const uint64_t served = uint64_t(place_worth * float(frames));
+			if (served > 0) {
+				for (KeyValue<uint64_t, MissedEntry> &kv : missed) {
+					if (kv.value.texels > served) {
+						kv.value.texels -= served;
+					} else {
+						kv.value.texels = 0;
+						kv.value.since = frame - MIN(frames, frame);
+					}
+				}
+			}
+			const bool next = next_coarser();
+			for (const RequestCount &r : hits) {
+				const uint64_t pixels = uint64_t(r.cells) * cell_pixels * frames;
+				_missed_add(r.request, pixels, frames);
+				const uint64_t parent = next ? _next_coarser_key(r.request, p_base) : UINT64_MAX;
+				if (parent != UINT64_MAX && !resident.has(r.request)) {
+					_missed_add(parent, pixels * BLEND_PIXEL_TEXELS, frames);
+				}
+				if (relief && _key_side(r.request) < 0) {
+					Vector2i p = _key_page(r.request);
+					for (int l = _key_level(r.request) + 1; l < MIN(_key_level(r.request) + 1 + RELIEF_PARENTS, p_base); l++) {
 						p = Vector2i(p.x >> 1, p.y >> 1);
 						_missed_add(_key(l, p), pixels, frames);
 					}
@@ -353,6 +414,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		if (cells > 0) {
 			feedback_cells = cells;
 			feedback_cells_held = cells_held;
+			feedback_cells_next = cells_next;
 			feedback_data_frame = frame;
 		}
 	}
@@ -378,7 +440,27 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 	feedback_active = feedback_data_frame > 0 && frame - feedback_data_frame <= FEEDBACK_KEEP && !feedback_keys.is_empty();
 }
 
-void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames) {
+// The page one level coarser that holds a page's ground, UINT64_MAX where that is the coarsest level (always resident;
+// it has no side pages).
+uint64_t TerrainVirtualTexture::_next_coarser_key(uint64_t p_key, int p_base) {
+	const int l = _key_level(p_key) + 1;
+	if (l >= p_base) {
+		return UINT64_MAX;
+	}
+	const int side = _key_side(p_key);
+	if (side < 0) {
+		const Vector2i p = _key_page(p_key);
+		return _key(l, Vector2i(p.x >> 1, p.y >> 1));
+	}
+	const Vector3i p = _key_side_page(p_key);
+	return _side_key(l, side, p.x >> 1, p.y >> 1, p.z >> 1);
+}
+
+bool TerrainVirtualTexture::next_coarser() {
+	return GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/next_coarser");
+}
+
+void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_texels, uint64_t p_frames) {
 	if (resident.has(p_key)) {
 		return;
 	}
@@ -386,22 +468,234 @@ void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_pixels, uint6
 	if (e.since == 0) {
 		e.since = frame - MIN(p_frames, frame - 1);
 	}
-	e.pixels += p_pixels;
+	e.texels += p_texels;
 	e.seen = frame;
 }
 
 // Whether a page not held has earned a bake that costs another asked-for page its place. The bake shades each texel of
 // the slot with the same blend a pixel without the page runs (4090, 23 Dec 2026: 1.3 ms a page, 17.6 ns a texel, against
-// 13.5 ns a pixel of the ground pass). It pays once the pixels it missed come to as many (rent or buy, which never costs
-// more than twice the best choice made knowing what comes), or when they come so fast that they will within the time an
-// ask is remembered.
+// 13.5 ns a pixel of the ground pass). It pays once the pixels it missed, over those the other page
+// served, come to as many (rent or buy, which never costs more than twice the best choice made knowing what comes), or when
+// they come so fast that they will within the time an ask is remembered, over MISSED_SETTLE frames at least: a single
+// readback's count is mostly chance.
 bool TerrainVirtualTexture::_missed_pays(uint64_t p_key) const {
 	const MissedEntry *e = missed.getptr(p_key);
 	if (!e) {
 		return false;
 	}
 	const uint64_t bake = uint64_t(SLOT) * SLOT;
-	return e->pixels >= bake || e->pixels * FEEDBACK_KEEP >= bake * MAX(frame - e->since, uint64_t(1));
+	return e->texels >= bake || e->texels * FEEDBACK_KEEP >= bake * MAX(frame - e->since, MISSED_SETTLE);
+}
+
+bool TerrainVirtualTexture::WalkView::operator==(const WalkView &p_other) const {
+	if (cam != p_other.cam || plane_count != p_other.plane_count || pix != p_other.pix || plan != p_other.plan || base != p_other.base || c_floor != p_other.c_floor || sides != p_other.sides || relief != p_other.relief || serial != p_other.serial) {
+		return false;
+	}
+	for (int i = 0; i < plane_count; i++) {
+		if (planes[i] != p_other.planes[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool TerrainVirtualTexture::WalkView::sees(const AABB &p_box) const {
+	for (int i = 0; i < plane_count; i++) {
+		// The box's corner farthest along the plane's normal (planes face out).
+		const Vector3 &n = planes[i].normal;
+		const Vector3 c = p_box.position + Vector3(n.x < 0.0 ? p_box.size.x : 0.0, n.y < 0.0 ? p_box.size.y : 0.0, n.z < 0.0 ? p_box.size.z : 0.0);
+		if (planes[i].distance_to(c) > 0.0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Too far from the other view for its pages to stand in for a frame.
+bool TerrainVirtualTexture::WalkView::is_cut_from(const WalkView &p_other) const {
+	return plan != p_other.plan || base != p_other.base || sides != p_other.sides || cam.distance_squared_to(p_other.cam) > 16.0 || forward.dot(p_other.forward) < 0.9;
+}
+
+// The pages within the view's bands, by distance. Reads the ground and p_view alone: a worker runs it.
+void TerrainVirtualTexture::_walk_pages(const WalkView &p_view) {
+	walk.valid = false;
+	walk.view = p_view;
+	walk.pages.clear();
+	walk.priorities.clear();
+	const Vector3 cam = p_view.cam;
+	const double pix = p_view.pix;
+	const double c_floor = p_view.c_floor;
+	const Rect2 plan = p_view.plan;
+	const int base = p_view.base;
+	auto want = [&](uint64_t p_key, float p_priority) {
+		if (!walk.priorities.has(p_key)) {
+			walk.priorities.insert(p_key, p_priority);
+			walk.pages.push_back({ p_key, p_priority });
+		}
+	};
+	HashMap<uint64_t, float> off_view_parents;
+	for (int l = 0; l < base; l++) {
+		const double t = _texel(l);
+		const double ps = _page_size(l);
+		const Vector2i o(int(Math::floor(cam.x / ps)) - WINDOW / 2, int(Math::floor(cam.z / ps)) - WINDOW / 2);
+		// Wanted in view while the footprint (d * pix) lies within [t, 2t): the shader reads the level at the floor of
+		// its log2 and the atlas's second mip covers the octave above (0.9 t: a margin). Outside the view at a quarter
+		// of the density.
+		// A slope's footprint in plan is shorter down its fall line by its cosine and the shader takes the finer
+		// level from that (within the anisotropy): a steep page is wanted out to 1 / cos farther. The faces past
+		// max_slope keep the blend per pixel, so no page goes finer than that slope's.
+		const double d_far = 2.0 * t / (pix * c_floor);
+		// Pages within d_far of the camera in xz, inside the window and the world.
+		const int px0 = MAX(o.x, int(Math::floor((cam.x - d_far) / ps)));
+		const int px1 = MIN(o.x + WINDOW - 1, int(Math::floor((cam.x + d_far) / ps)));
+		const int pz0 = MAX(o.y, int(Math::floor((cam.z - d_far) / ps)));
+		const int pz1 = MIN(o.y + WINDOW - 1, int(Math::floor((cam.z + d_far) / ps)));
+		const int wx0 = int(Math::floor(plan.position.x / ps)), wz0 = int(Math::floor(plan.position.y / ps));
+		const int wx1 = int(Math::floor((plan.position.x + plan.size.x) / ps)), wz1 = int(Math::floor((plan.position.y + plan.size.y) / ps));
+		for (int z = MAX(pz0, wz0); z <= MIN(pz1, wz1); z++) {
+			for (int x = MAX(px0, wx0); x <= MIN(px1, wx1); x++) {
+				const Rect2 r(x * ps, z * ps, ps, ps);
+				const PageRange &range = _page_range_top(l, Vector2i(x, z));
+				const float lo = range.lo, hi = range.hi;
+				const double nx = CLAMP(double(cam.x), double(r.position.x), double(r.position.x + ps)) - cam.x;
+				const double nz = CLAMP(double(cam.z), double(r.position.y), double(r.position.y + ps)) - cam.z;
+				const double fx = MAX(Math::abs(cam.x - r.position.x), Math::abs(cam.x - (r.position.x + ps)));
+				const double fz = MAX(Math::abs(cam.z - r.position.y), Math::abs(cam.z - (r.position.y + ps)));
+				const double ny = cam.y > hi ? cam.y - hi : (cam.y < lo ? lo - cam.y : 0.0);
+				const double fy = MAX(Math::abs(cam.y - lo), Math::abs(cam.y - hi));
+				const double dn = Math::sqrt(nx * nx + nz * nz + ny * ny);
+				const double df = Math::sqrt(fx * fx + fz * fz + fy * fy);
+				const AABB box(Vector3(r.position.x, lo - 2.0, r.position.y), Vector3(ps, hi - lo + 4.0, ps));
+				const bool in_view = p_view.sees(box);
+				const double s = in_view ? 1.0 : 4.0;
+				const float mt = range.tan;
+				const double c = mt < 0.0f ? 1.0 : MAX(1.0 / Math::sqrt(1.0 + double(mt) * double(mt)), c_floor);
+				const double lo_d = 0.9 * t / (pix * s);
+				const double hi_d = 2.0 * t / (pix * s * c);
+				if (df < lo_d || dn >= hi_d) {
+					continue;
+				}
+				// In view first, then by the pixels a page serves: within its band a page holds (256 t / (d pix))^2
+				// pixels at most whatever its level, so the nearer within its band (d pix / t smaller) the more.
+				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): this order is for views
+				// without page feedback, and a full atlas keeps the pages worth the most pixels. With feedback the
+				// coarser page of one that is missing is asked for by itself (next_asks, above).
+				want(_key(l, Vector2i(x, z)), float((in_view ? 0.0f : IN_VIEW_OFFSET) + dn * pix / t));
+				// Off view the relief is diced up to 5 times wider (dice_off_view), about 1.3 octaves over these pages'
+				// density: the two pages over each come with it, a quarter and a sixteenth as many.
+				if (p_view.relief && !in_view) {
+					for (int up = 1; up <= 2 && l + up < base; up++) {
+						const uint64_t pk = _key(l + up, Vector2i(x >> up, z >> up));
+						if (!off_view_parents.has(pk)) {
+							off_view_parents.insert(pk, float(IN_VIEW_OFFSET + dn * pix / (t * double(1 << up))));
+						}
+					}
+				}
+			}
+		}
+	}
+	// Last: a page also in view keeps that priority.
+	for (const KeyValue<uint64_t, float> &kv : off_view_parents) {
+		want(kv.key, kv.value);
+	}
+
+	// Side pages: the cells with steep faces within each level's band. A face in its side's plane is foreshortened by
+	// at most 1 / sqrt 3 (the shader takes the dominant axis), so the band reaches sqrt 3 farther, as for a page from
+	// above on a slope. In plan, the level's page grid: the cell's sides and height range give the pages.
+	if (p_view.sides) {
+		const double c_side = 0.57735;
+		for (int l = 0; l < base; l++) {
+			const double t = _texel(l);
+			const double ps = _page_size(l);
+			const double reach = 2.0 * t / (pix * c_side);
+			const int px0 = MAX(int(Math::floor((cam.x - reach) / ps)), int(Math::floor(plan.position.x / ps)));
+			const int px1 = MIN(int(Math::floor((cam.x + reach) / ps)), int(Math::floor((plan.position.x + plan.size.x) / ps)));
+			const int pz0 = MAX(int(Math::floor((cam.z - reach) / ps)), int(Math::floor(plan.position.y / ps)));
+			const int pz1 = MIN(int(Math::floor((cam.z + reach) / ps)), int(Math::floor((plan.position.y + plan.size.y) / ps)));
+			for (int z = pz0; z <= pz1; z++) {
+				for (int x = px0; x <= px1; x++) {
+					const Rect2 r(x * ps, z * ps, ps, ps);
+					const PageRange &range = _page_range_side(l, Vector2i(x, z));
+					if (range.face == 0) {
+						continue;
+					}
+					const float *slo = range.side_lo, *shi = range.side_hi;
+					const uint8_t face = range.face;
+					for (int sd_i = 0; sd_i < SIDES; sd_i++) {
+						if (!(face & (1 << sd_i)) || slo[sd_i] > shi[sd_i]) {
+							continue;
+						}
+						const int y0 = MAX(int(Math::floor(slo[sd_i] / ps)), int(Math::floor((cam.y - reach) / ps)));
+						const int y1 = MIN(int(Math::floor(shi[sd_i] / ps)), int(Math::floor((cam.y + reach) / ps)));
+						for (int y = y0; y <= y1; y++) {
+							const AABB box(Vector3(r.position.x, y * ps, r.position.y), Vector3(ps, ps, ps));
+							const Vector3 nearest = box.position + (cam - box.position).clamp(Vector3(), box.size);
+							const double dn = (cam - nearest).length();
+							const double fx = MAX(Math::abs(cam.x - box.position.x), Math::abs(cam.x - (box.position.x + ps)));
+							const double fy = MAX(Math::abs(cam.y - box.position.y), Math::abs(cam.y - (box.position.y + ps)));
+							const double fz = MAX(Math::abs(cam.z - box.position.z), Math::abs(cam.z - (box.position.z + ps)));
+							const double df = Math::sqrt(fx * fx + fy * fy + fz * fz);
+							const bool in_view = p_view.sees(box);
+							// A camera behind the slab's inner plane sees none of the faces that look this side's way.
+							const Vector3 nrm = TerrainVirtualTextureGPU::side_normal(sd_i);
+							if (nrm.dot(cam - (box.position + box.size * (Vector3(1, 1, 1) - nrm) * 0.5)) < 0.0) {
+								continue;
+							}
+							const double sd = in_view ? 1.0 : 4.0;
+							if (df < 0.9 * t / (pix * sd) || dn >= 2.0 * t / (pix * sd * c_side)) {
+								continue;
+							}
+							// x sides: lateral z, slab x; z sides: lateral x, slab z.
+							const uint64_t k = sd_i < 2 ? _side_key(l, sd_i, z, y, x) : _side_key(l, sd_i, x, y, z);
+							want(k, float((in_view ? 0.0f : IN_VIEW_OFFSET) + dn * pix / t));
+						}
+					}
+				}
+			}
+		}
+	}
+	walk.pages.sort();
+	walk.valid = true;
+}
+
+void TerrainVirtualTexture::_walk_run(void *p_userdata) {
+	if (!requests_raw.is_empty()) {
+		requests_seen.clear();
+		for (uint64_t v : requests_raw) {
+			if (int *n = requests_seen.getptr(v)) {
+				(*n)++;
+			} else {
+				requests_seen.insert(v, 1);
+			}
+		}
+		requests_raw.clear();
+		requests.clear();
+		for (const KeyValue<uint64_t, int> &kv : requests_seen) {
+			requests.push_back({ kv.key, kv.value });
+		}
+	}
+	if (walk_due) {
+		_walk_pages(walk_view);
+	}
+}
+
+void TerrainVirtualTexture::_walk_launch(const WalkView &p_view) {
+	PageFeedbackRD *pf = feedback ? PageFeedbackRD::get_singleton() : nullptr;
+	if (pf) {
+		feedback_serial = pf->take(feedback_serial, requests_raw);
+	}
+	walk_due = !walk.valid || !(p_view == walk.view);
+	walk_view = p_view;
+	if (walk_due || !requests_raw.is_empty()) {
+		walk_task = WorkerThreadPool::get_singleton()->add_template_task(this, &TerrainVirtualTexture::_walk_run, (void *)nullptr, true, SNAME("TerrainVirtualTextureWalk"));
+	}
+}
+
+void TerrainVirtualTexture::walk_finish() {
+	if (walk_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(walk_task);
+		walk_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
 }
 
 void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height, real_t p_render_scale) {
@@ -409,12 +703,14 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	if (!RenderingDevice::get_singleton() || p_scenario.is_null() || p_material.is_null() || p_world.size.x <= 0.0 || p_world.size.z <= 0.0 || p_viewport_height <= 0.0) {
 		return;
 	}
+	walk_finish();
 	// Paused (rendering/terrain/virtual_texture/reads off): every pixel takes the blend per pixel through the same
 	// shader, so a bench can time reads on and off within one launch. Resuming publishes ready again.
 	if (paused) {
 		feedback_active = false;
 		feedback_keys.clear();
 		missed.clear();
+		requests.clear();
 		if (published_ready) {
 			published_ready = false;
 			RS::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::frame).bind(gpu, PackedInt32Array(), PackedFloat64Array(), PackedByteArray(), 0, PackedFloat32Array(), PackedFloat32Array(), p_scenario, p_material, Vector3i(atlas_pages, levels, compress), false, published_params2));
@@ -441,12 +737,18 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	const Rect2 old_plan(world.position.x, world.position.z, world.size.x, world.size.z);
 	if (!plan.is_equal_approx(old_plan)) {
 		// A new world: its coarsest level is the smallest whose pages cover it 8 x 8 or fewer. No old page is read.
+		// Those pages are always held and nothing is read before they all are, so in a small cache they are fewer: a fifth
+		// of it at most, with the row and column more that a world off the page grid takes. From 22 pages a side, 8 x 8.
+		int cover = 8;
+		while (cover > 1 && 5 * (cover + 1) * (cover + 1) > atlas_pages * atlas_pages) {
+			cover--;
+		}
 		invalidate(Rect2(-1e9, -1e9, 2e9, 2e9));
 		world = p_world;
 		const double extent = MAX(world.size.x, world.size.z);
 		levels = MAX_LEVELS;
 		for (int l = 0; l < MAX_LEVELS; l++) {
-			if (Math::ceil(extent / _page_size(l)) <= 8.0) {
+			if (Math::ceil(extent / _page_size(l)) <= double(cover)) {
 				levels = l + 1;
 				break;
 			}
@@ -467,24 +769,57 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	const double render_scale = p_render_scale > 0.0 ? double(p_render_scale) : 1.0;
 	const double pix = 2.0 / (Math::abs(double(p_projection.columns[1][1])) * double(p_viewport_height) * MAX(render_scale, 1.0));
 	const float footprint_scale = float(MIN(render_scale, 1.0));
-	const Vector<Plane> planes = p_projection.get_projection_planes(p_camera);
-
-	LocalVector<Vector2> wants; // x priority, y index into want_keys
-	LocalVector<uint64_t> want_keys;
-	HashSet<uint64_t> wanted; // each page once: a page the feedback asked for is not wanted again by distance
-	auto want = [&](uint64_t p_key, float p_priority) {
-		if (wanted.has(p_key)) {
-			return;
+	WalkView view;
+	view.cam = cam;
+	view.forward = -p_camera.basis.get_column(2).normalized();
+	for (const Plane &pl : p_projection.get_projection_planes(p_camera)) {
+		if (view.plane_count < 6) {
+			view.planes[view.plane_count++] = pl;
 		}
-		wanted.insert(p_key);
-		wants.push_back(Vector2(p_priority, float(want_keys.size())));
-		want_keys.push_back(p_key);
+	}
+	view.pix = pix;
+	view.plan = plan;
+	view.base = base;
+	// With side pages a page from above serves only faces that look more up than along x or z (cos 1 / sqrt 3 at
+	// worst, on a diagonal).
+	view.sides = side_pages && !side_pyramid.is_empty() && !side_pyramid[0].is_empty();
+	view.c_floor = MAX(MAX(double(max_slope_cos), 1.0 / double(anisotropy)), view.sides ? 0.57735 : 0.0);
+	view.relief = relief;
+	view.serial = range_serial;
+	if (!walk.valid || !ready || view.is_cut_from(walk.view)) {
+		_walk_pages(view);
+	}
+
+	// What a page's bake takes in: from above the page's square over its height range; a side page its lateral by its
+	// height by its slab, each with the border.
+	const auto page_box = [this](uint64_t p_key) {
+		const double t = _texel(_key_level(p_key));
+		const double ps = _page_size(_key_level(p_key));
+		const double b = BORDER * t;
+		const int side = _key_side(p_key);
+		if (side < 0) {
+			const Vector2i p = _key_page(p_key);
+			float lo, hi;
+			_height_range(Rect2(p.x * ps, p.y * ps, ps, ps), lo, hi);
+			return AABB(Vector3(p.x * ps - b, lo - 4.0, p.y * ps - b), Vector3(SLOT * t, hi - lo + 8.0, SLOT * t));
+		}
+		const Vector3i p = _key_side_page(p_key);
+		const double lat = p.x * ps - b, y = p.y * ps - b, slab = p.z * ps - b;
+		return AABB(side < 2 ? Vector3(slab, y, lat) : Vector3(lat, y, slab), Vector3(SLOT * t, SLOT * t, SLOT * t));
+	};
+
+	asked.clear();
+	// Each page once, the first ask's priority.
+	auto want = [&](uint64_t p_key, float p_priority, float p_worth) {
+		if (!asked.has(p_key)) {
+			asked.insert(p_key, { p_priority, p_worth });
+		}
 	};
 	// The pages the view asked for (GPU feedback), most asked first: ahead of the distance rule's, whose in-view
 	// pages only take the slots left (a prefetch round the view; never evicting an asked-for page, their priority
 	// being far above the eviction margin). Out of the view the distance rule stays (path-traced bounces, shadows).
 	if (feedback && !paused) {
-		_feedback_take(levels - 1);
+		_feedback_take(base);
 		if (PageFeedbackRD *pf = PageFeedbackRD::get_singleton()) {
 			pf->request();
 		}
@@ -493,8 +828,26 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	}
 	const float in_view_base = feedback_active ? 1000.0f : 0.0f;
 	if (feedback_active) {
+		// A page not held adds its asks to the next coarser one's: that serves its pixels meanwhile, and those of up to
+		// three neighbours (Call of Duty's terrain adds a page's requests to its parents', Advances 2023). Once the page
+		// is in, the coarser one's place is the first to go.
+		HashMap<uint64_t, float> next_asks;
+		if (next_coarser()) {
+			for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+				const int *slot = resident.getptr(kv.key);
+				const uint64_t parent = slot && slots[*slot].baked ? UINT64_MAX : _next_coarser_key(kv.key, base);
+				if (parent != UINT64_MAX) {
+					next_asks[parent] += kv.value.hits;
+				}
+			}
+		}
+		// Ranked by all that asks for it. Its worth counts the pixels of a missing page as _missed_add() does.
+		const auto want_asked = [&](uint64_t p_key, float p_hits, float p_next) {
+			want(p_key, 1.0f / (1.0f + p_hits + p_next), (p_hits + p_next * float(BLEND_PIXEL_TEXELS)) * feedback_hit_pixels);
+		};
 		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-			want(kv.key, 1.0f / (1.0f + kv.value.hits));
+			const float *more = next_asks.getptr(kv.key);
+			want_asked(kv.key, kv.value.hits, more ? *more : 0.0f);
 		}
 		// The relief is read at the dice spacing (displacement_dice_rate pixels, coarser when the triangles run out), one
 		// or more levels above the page the pixel reads: the coarser pages over those from above come with them, their
@@ -512,8 +865,12 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 			}
 			for (const KeyValue<uint64_t, float> &kv : parents) {
-				want(kv.key, 1.0f / (1.0f + kv.value));
+				const float *more = next_asks.getptr(kv.key);
+				want_asked(kv.key, kv.value, more ? *more : 0.0f);
 			}
+		}
+		for (const KeyValue<uint64_t, float> &kv : next_asks) {
+			want_asked(kv.key, 0.0f, kv.value);
 		}
 	}
 
@@ -524,13 +881,11 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		const int x1 = int(Math::floor((world.position.x + world.size.x) / ps)), z1 = int(Math::floor((world.position.z + world.size.z) / ps));
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
-				want(_key(base, Vector2i(x, z)), -1e9f);
+				want(_key(base, Vector2i(x, z)), -1e9f, 0.0f);
 			}
 		}
 	}
-	HashMap<uint64_t, float> off_view_parents;
 	for (int l = 0; l < base; l++) {
-		const double t = _texel(l);
 		const double ps = _page_size(l);
 		const Vector2i o(int(Math::floor(cam.x / ps)) - WINDOW / 2, int(Math::floor(cam.z / ps)) - WINDOW / 2);
 		if (o != origin[l]) {
@@ -538,149 +893,28 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			level_dirty[l] = true;
 			levels_dirty = true;
 		}
-		// Wanted in view while the footprint (d * pix) lies within [t, 2t): the shader reads the level at the floor of
-		// its log2 and the atlas's second mip covers the octave above (0.9 t: a margin). Outside the view at a quarter
-		// of the density.
-		// A slope's footprint in plan is shorter down its fall line by its cosine and the shader takes the finer
-		// level from that (within the anisotropy): a steep page is wanted out to 1 / cos farther. The faces past
-		// max_slope keep the blend per pixel, so no page goes finer than that slope's.
-		// With side pages a page from above serves only faces that look more up than along x or z (cos 1 / sqrt 3 at
-		// worst, on a diagonal).
-		const double c_floor = MAX(MAX(double(max_slope_cos), 1.0 / double(anisotropy)), side_pages && !side_pyramid.is_empty() ? 0.57735 : 0.0);
-		const double d_far = 2.0 * t / (pix * c_floor);
-		// Pages within d_far of the camera in xz, inside the window and the world.
-		const int px0 = MAX(o.x, int(Math::floor((cam.x - d_far) / ps)));
-		const int px1 = MIN(o.x + WINDOW - 1, int(Math::floor((cam.x + d_far) / ps)));
-		const int pz0 = MAX(o.y, int(Math::floor((cam.z - d_far) / ps)));
-		const int pz1 = MIN(o.y + WINDOW - 1, int(Math::floor((cam.z + d_far) / ps)));
-		const int wx0 = int(Math::floor(world.position.x / ps)), wz0 = int(Math::floor(world.position.z / ps));
-		const int wx1 = int(Math::floor((world.position.x + world.size.x) / ps)), wz1 = int(Math::floor((world.position.z + world.size.z) / ps));
-		for (int z = MAX(pz0, wz0); z <= MIN(pz1, wz1); z++) {
-			for (int x = MAX(px0, wx0); x <= MIN(px1, wx1); x++) {
-				const Rect2 r(x * ps, z * ps, ps, ps);
-				float lo, hi;
-				_height_range(r, lo, hi);
-				const double nx = CLAMP(double(cam.x), double(r.position.x), double(r.position.x + ps)) - cam.x;
-				const double nz = CLAMP(double(cam.z), double(r.position.y), double(r.position.y + ps)) - cam.z;
-				const double fx = MAX(Math::abs(cam.x - r.position.x), Math::abs(cam.x - (r.position.x + ps)));
-				const double fz = MAX(Math::abs(cam.z - r.position.y), Math::abs(cam.z - (r.position.y + ps)));
-				const double ny = cam.y > hi ? cam.y - hi : (cam.y < lo ? lo - cam.y : 0.0);
-				const double fy = MAX(Math::abs(cam.y - lo), Math::abs(cam.y - hi));
-				const double dn = Math::sqrt(nx * nx + nz * nz + ny * ny);
-				const double df = Math::sqrt(fx * fx + fz * fz + fy * fy);
-				const AABB box(Vector3(r.position.x, lo - 2.0, r.position.y), Vector3(ps, hi - lo + 4.0, ps));
-				bool in_view = true;
-				for (const Plane &pl : planes) {
-					// The box's corner farthest along the plane's normal (planes face out).
-					const Vector3 c(pl.normal.x < 0.0 ? box.position.x + box.size.x : box.position.x, pl.normal.y < 0.0 ? box.position.y + box.size.y : box.position.y, pl.normal.z < 0.0 ? box.position.z + box.size.z : box.position.z);
-					if (pl.distance_to(c) > 0.0) {
-						in_view = false;
-						break;
-					}
-				}
-				const double s = in_view ? 1.0 : 4.0;
-				const float mt = _max_tan(r);
-				const double c = mt < 0.0f ? 1.0 : MAX(1.0 / Math::sqrt(1.0 + double(mt) * double(mt)), c_floor);
-				const double lo_d = 0.9 * t / (pix * s);
-				const double hi_d = 2.0 * t / (pix * s * c);
-				if (df < lo_d || dn >= hi_d) {
-					continue;
-				}
-				// In view first, then by the pixels a page serves: within its band a page holds (256 t / (d pix))^2
-				// pixels at most whatever its level, so the nearer within its band (d pix / t smaller) the more.
-				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): the shader never reads a
-				// coarser page (the blend per pixel instead), so a full atlas keeps the pages worth the most pixels.
-				want(_key(l, Vector2i(x, z)), float((in_view ? in_view_base : 5e5) + dn * pix / t));
-				// Off view the relief is diced up to 5 times wider (dice_off_view), about 1.3 octaves over these pages'
-				// density: the two pages over each come with it, a quarter and a sixteenth as many.
-				if (relief && !in_view) {
-					for (int up = 1; up <= 2 && l + up < base; up++) {
-						const uint64_t pk = _key(l + up, Vector2i(x >> up, z >> up));
-						if (!off_view_parents.has(pk)) {
-							off_view_parents.insert(pk, float(5e5 + dn * pix / (t * double(1 << up))));
-						}
-					}
-				}
-			}
-		}
-	}
-	// Last: a page also in view keeps that priority.
-	for (const KeyValue<uint64_t, float> &kv : off_view_parents) {
-		want(kv.key, kv.value);
 	}
 
-	// Side pages: the cells with steep faces within each level's band. A face in its side's plane is foreshortened by
-	// at most 1 / sqrt 3 (the shader takes the dominant axis), so the band reaches sqrt 3 farther, as for a page from
-	// above on a slope. In plan, the level's page grid: the cell's sides and height range give the pages.
-	if (side_pages && !side_pyramid.is_empty() && !side_pyramid[0].is_empty()) {
-		const double c_side = 0.57735;
-		HashSet<uint64_t> side_seen;
-		for (int l = 0; l < base; l++) {
-			const double t = _texel(l);
-			const double ps = _page_size(l);
-			const double reach = 2.0 * t / (pix * c_side);
-			const int px0 = MAX(int(Math::floor((cam.x - reach) / ps)), int(Math::floor(world.position.x / ps)));
-			const int px1 = MIN(int(Math::floor((cam.x + reach) / ps)), int(Math::floor((world.position.x + world.size.x) / ps)));
-			const int pz0 = MAX(int(Math::floor((cam.z - reach) / ps)), int(Math::floor(world.position.z / ps)));
-			const int pz1 = MIN(int(Math::floor((cam.z + reach) / ps)), int(Math::floor((world.position.z + world.size.z) / ps)));
-			for (int z = pz0; z <= pz1; z++) {
-				for (int x = px0; x <= px1; x++) {
-					const Rect2 r(x * ps, z * ps, ps, ps);
-					float slo[SIDES], shi[SIDES];
-					uint8_t face;
-					_side_range(r, slo, shi, face);
-					for (int sd_i = 0; sd_i < SIDES; sd_i++) {
-						if (!(face & (1 << sd_i)) || slo[sd_i] > shi[sd_i]) {
-							continue;
-						}
-						const int y0 = MAX(int(Math::floor(slo[sd_i] / ps)), int(Math::floor((cam.y - reach) / ps)));
-						const int y1 = MIN(int(Math::floor(shi[sd_i] / ps)), int(Math::floor((cam.y + reach) / ps)));
-						for (int y = y0; y <= y1; y++) {
-							const AABB box(Vector3(r.position.x, y * ps, r.position.y), Vector3(ps, ps, ps));
-							const Vector3 nearest = box.position + (cam - box.position).clamp(Vector3(), box.size);
-							const double dn = (cam - nearest).length();
-							const double fx = MAX(Math::abs(cam.x - box.position.x), Math::abs(cam.x - (box.position.x + ps)));
-							const double fy = MAX(Math::abs(cam.y - box.position.y), Math::abs(cam.y - (box.position.y + ps)));
-							const double fz = MAX(Math::abs(cam.z - box.position.z), Math::abs(cam.z - (box.position.z + ps)));
-							const double df = Math::sqrt(fx * fx + fy * fy + fz * fz);
-							bool in_view = true;
-							for (const Plane &pl : planes) {
-								const Vector3 c(pl.normal.x < 0.0 ? box.position.x + ps : box.position.x, pl.normal.y < 0.0 ? box.position.y + ps : box.position.y, pl.normal.z < 0.0 ? box.position.z + ps : box.position.z);
-								if (pl.distance_to(c) > 0.0) {
-									in_view = false;
-									break;
-								}
-							}
-							// A camera behind the slab's inner plane sees none of the faces that look this side's way.
-							const Vector3 nrm = TerrainVirtualTextureGPU::side_normal(sd_i);
-							if (nrm.dot(cam - (box.position + box.size * (Vector3(1, 1, 1) - nrm) * 0.5)) < 0.0) {
-								continue;
-							}
-							const double sd = in_view ? 1.0 : 4.0;
-							if (df < 0.9 * t / (pix * sd) || dn >= 2.0 * t / (pix * sd * c_side)) {
-								continue;
-							}
-							// x sides: lateral z, slab x; z sides: lateral x, slab z.
-							const uint64_t k = sd_i < 2 ? _side_key(l, sd_i, z, y, x) : _side_key(l, sd_i, x, y, z);
-							if (side_seen.has(k)) {
-								continue;
-							}
-							side_seen.insert(k);
-							want(k, float((in_view ? in_view_base : 5e5) + dn * pix / t));
-						}
-					}
-				}
-			}
-		}
+	// The walk's pages after the asked-for ones, each once.
+	auto walk_priority = [&](float p_priority) {
+		return p_priority < IN_VIEW_OFFSET ? p_priority + in_view_base : p_priority;
+	};
+	wanted_last_frame = int(walk.pages.size());
+	for (const KeyValue<uint64_t, Ask> &kv : asked) {
+		wanted_last_frame += walk.priorities.has(kv.key) ? 0 : 1;
 	}
-
-	wanted_last_frame = int(wants.size());
 	if ((frame % 60) == 0 && OS::get_singleton()->has_environment("TERRAIN_VT_STATS")) {
 		int top[MAX_LEVELS] = {}, sidec[MAX_LEVELS] = {}, out_view = 0;
-		for (uint32_t i = 0; i < wants.size(); i++) {
-			const uint64_t k = want_keys[uint32_t(wants[i].y)];
-			(_key_side(k) < 0 ? top : sidec)[_key_level(k)]++;
-			out_view += wants[i].x >= 5e5f ? 1 : 0;
+		int asked_count = 0;
+		for (const KeyValue<uint64_t, Ask> &kv : asked) {
+			(_key_side(kv.key) < 0 ? top : sidec)[_key_level(kv.key)]++;
+			asked_count += kv.value.priority < 1.0f ? 1 : 0;
+		}
+		for (const Want &w : walk.pages) {
+			if (!asked.has(w.key)) {
+				(_key_side(w.key) < 0 ? top : sidec)[_key_level(w.key)]++;
+				out_view += w.priority >= IN_VIEW_OFFSET ? 1 : 0;
+			}
 		}
 		String t = "VT wanted by level (top/side):";
 		for (int l = 0; l < levels; l++) {
@@ -693,18 +927,19 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				side_baked += slots[kv.value].baked ? 1 : 0;
 			}
 		}
-		int asked = 0;
-		for (uint32_t i = 0; i < wants.size(); i++) {
-			asked += wants[i].x < 1.0f ? 1 : 0;
-		}
-		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d, feedback %s asked %d (cells %d), bakes last 60 frames %d (%d stale)", out_view, side_hash_dropped, side_res, side_baked, feedback_active ? "on" : "off", asked, feedback_cells, int(baked_total - stats_baked_mark), int(stale_total - stats_stale_mark)));
+		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d, feedback %s asked %d (cells %d), bakes last 60 frames %d (%d stale)", out_view, side_hash_dropped, side_res, side_baked, feedback_active ? "on" : "off", asked_count, feedback_cells, int(baked_total - stats_baked_mark), int(stale_total - stats_stale_mark)));
 		for (int pt = 0; pt < 2; pt++) {
 			int *n = ground_needs[pt];
-			const int all = n[0] + n[1] + n[2] + n[3] + n[4];
-			if (all > 0) {
-				print_line(vformat("VT ground reports (%s): %d, served %.1f%%, page missing %.1f%%, not held by pages %.1f%%, another face's page %.1f%%, not baked there %.1f%%", pt ? "path traced" : "raster", all, 100.0 * n[0] / all, 100.0 * n[1] / all, 100.0 * n[2] / all, 100.0 * n[3] / all, 100.0 * n[4] / all));
+			int all = 0;
+			for (int i = 0; i < 8; i++) {
+				all += n[i];
 			}
-			n[0] = n[1] = n[2] = n[3] = n[4] = 0;
+			if (all > 0) {
+				print_line(vformat("VT ground reports (%s): %d, served %.1f%%, page missing %.1f%%, not held by pages %.1f%%", pt ? "path traced" : "raster", all, 100.0 * n[0] / all, 100.0 * n[1] / all, 100.0 * (n[2] + n[5] + n[6] + n[7]) / all) + vformat(" (stones %.1f%%, the patch %.1f%%, prints on it %.1f%%, too steep %.1f%%), another face's page %.1f%%, not baked there %.1f%%", 100.0 * n[2] / all, 100.0 * n[5] / all, 100.0 * n[6] / all, 100.0 * n[7] / all, 100.0 * n[3] / all, 100.0 * n[4] / all));
+			}
+			for (int i = 0; i < 8; i++) {
+				n[i] = 0;
+			}
 		}
 		if (feedback_active) {
 			// The share of the asking pixels whose page is held, and how many pages, most asked for first, cover a share.
@@ -725,7 +960,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 					pages[at++] = int(i) + 1;
 				}
 			}
-			print_line(vformat("VT feedback: %d%% of %d asking cells read a held page; pages for 50/75/90/95/99%% of them: %d/%d/%d/%d/%d of %d asked, %d slots", int(100.0 * feedback_cells_held / MAX(feedback_cells, 1)), feedback_cells, pages[0], pages[1], pages[2], pages[3], pages[4], worth.size(), slots.size()));
+			print_line(vformat("VT feedback: %d%% of %d asking cells read a held page, %.1f%% the next coarser one; pages for 50/75/90/95/99%% of them: %d/%d/%d/%d/%d of %d asked, %d slots", int(100.0 * feedback_cells_held / MAX(feedback_cells, 1)), feedback_cells, 100.0 * feedback_cells_next / MAX(feedback_cells, 1), pages[0], pages[1], pages[2], pages[3], pages[4], worth.size(), slots.size()));
 		}
 		stats_baked_mark = baked_total;
 		stats_stale_mark = stale_total;
@@ -733,26 +968,40 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	_sun_update(p_scenario);
 	stale_wanted = 0;
 	// Wanted pages already held stay; the rest queue for a bake.
-	LocalVector<Vector2> missing;
-	for (uint32_t i = 0; i < wants.size(); i++) {
-		const uint64_t k = want_keys[uint32_t(wants[i].y)];
-		const int *s = resident.getptr(k);
-		if (s) {
-			slots[*s].used = frame;
-			slots[*s].priority = wants[i].x;
-			if (!slots[*s].baked) {
-				missing.push_back(wants[i]);
-			} else if (slots[*s].stale) {
-				// After every page that is missing, coarse to fine as the rest: the old page reads meanwhile.
-				missing.push_back(Vector2(wants[i].x + 1e8f, wants[i].y));
-				stale_wanted++;
+	LocalVector<Want> missing;
+	for (Slot &slot : slots) {
+		if (slot.key == UINT64_MAX) {
+			continue;
+		}
+		float priority;
+		slot.worth = 0.0f;
+		if (const Ask *a = asked.getptr(slot.key)) {
+			priority = a->priority;
+			slot.worth = a->worth;
+			if (feedback_active) {
+				slot.asked = frame;
 			}
+		} else if (const float *w = walk.priorities.getptr(slot.key)) {
+			priority = walk_priority(*w);
 		} else {
-			missing.push_back(wants[i]);
+			continue;
+		}
+		slot.used = frame;
+		slot.priority = priority;
+		if (!slot.baked) {
+			missing.push_back({ slot.key, priority });
+		} else if (slot.stale) {
+			// After every page that is missing, coarse to fine as the rest: the old page reads meanwhile.
+			missing.push_back({ slot.key, priority + 1e8f });
+			stale_wanted++;
 		}
 	}
-	SortArray<Vector2, WantSort> sorter;
-	sorter.sort(missing.ptr(), missing.size());
+	for (const KeyValue<uint64_t, Ask> &kv : asked) {
+		if (!resident.has(kv.key)) {
+			missing.push_back({ kv.key, kv.value.priority });
+		}
+	}
+	missing.sort();
 
 	PackedInt32Array bakes;
 	PackedFloat64Array rects;
@@ -779,15 +1028,39 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	// The first pages wait the few frames until the sun is known and with the shader, not baked twice.
 	const bool sun_wait = ledge_shadow && resident.is_empty() && (frame < sun_start + 4 || !sun_marked);
 	const int budget = !(gpu->is_created() && bake_ready) || sun_wait ? 0 : ready ? bake_budget
-																				  : MAX(bake_budget, int(missing.size()));
+																				  : INT32_MAX;
 	int baked = 0;
-	// Every held page is asked for: from here on a page takes a place only if it pays for its bake. The tail of the asks
-	// is long (300 pages for the last hundredth of the pixels), seen by a pixel in 64 now and then: ranked by such counts
-	// alone, those pages traded places without end, ten bakes a frame with the camera still.
+	// Every held page was asked for lately: from here on a page takes a place only if it pays for its bake. The tail of
+	// the asks is long (300 pages for the last hundredth of the pixels), seen by a pixel in 64 now and then: ranked by such
+	// counts alone, those pages traded places without end, ten bakes a frame with the camera still. Lately, not now: a
+	// page of a few pixels goes unseen for FEEDBACK_KEEP frames now and then, and gave its place up to come back a moment
+	// later, a bake a frame in a view at walking height (4090, 24 Dec 2026: 1.1 of 48 ms).
+	LocalVector<uint64_t> asked_lately; // per slot, once needed: when the page was last asked for, 0 not lately or out of view
 	bool all_asked = false;
+	place_worth = 0.0f;
 	bool full = false; // no slot for a missing page: none for any worth less either (the list is by worth)
-	for (uint32_t i = 0; i < missing.size() && baked < budget; i++) {
-		const uint64_t k = want_keys[uint32_t(missing[i].y)];
+	uint32_t missing_at = 0;
+	uint32_t walk_at = 0;
+	// The best page left of both lists. The walk's end once no slot is left for them: they are thousands, worth less than
+	// any asked for.
+	auto next_missing = [&](Want &r_want) {
+		while (!full && !all_asked && walk_at < walk.pages.size() && (resident.has(walk.pages[walk_at].key) || asked.has(walk.pages[walk_at].key))) {
+			walk_at++;
+		}
+		const bool walk_left = !full && !all_asked && walk_at < walk.pages.size();
+		if (walk_left) {
+			r_want = { walk.pages[walk_at].key, walk_priority(walk.pages[walk_at].priority) };
+		}
+		if (missing_at < missing.size() && (!walk_left || missing[missing_at] < r_want)) {
+			r_want = missing[missing_at++];
+			return true;
+		}
+		walk_at += walk_left ? 1 : 0;
+		return walk_left;
+	};
+	Want next;
+	while (baked < budget && next_missing(next)) {
+		const uint64_t k = next.key;
 		const int l = _key_level(k);
 		const int side = _key_side(k);
 		int slot = -1;
@@ -799,38 +1072,51 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		} else if (!free_slots.is_empty()) {
 			slot = free_slots[free_slots.size() - 1];
 			free_slots.resize(free_slots.size() - 1);
-		} else if (all_asked && missing[i].x >= 0.0f && !_missed_pays(k)) {
+		} else if (all_asked && next.priority >= 0.0f && !_missed_pays(k)) {
 			continue;
 		} else {
-			// The least recently wanted page not wanted now (never the coarsest level's).
-			uint64_t oldest = frame;
-			for (uint32_t j = 0; j < slots.size(); j++) {
-				if (slots[j].used < oldest && slots[j].key != UINT64_MAX && _key_level(slots[j].key) != base) {
-					oldest = slots[j].used;
-					slot = int(j);
+			if (asked_lately.is_empty()) {
+				asked_lately.resize(slots.size());
+				for (uint32_t j = 0; j < slots.size(); j++) {
+					const Slot &c = slots[j];
+					const bool lately = feedback_active && c.key != UINT64_MAX && c.asked > 0 && frame - c.asked <= HELD_KEEP;
+					asked_lately[j] = lately && (c.asked == frame || view.sees(page_box(c.key))) ? c.asked : 0;
 				}
 			}
-			if (slot < 0) {
-				// The atlas holds only wanted pages: the one worth the fewest pixels gives way if this one is worth
-				// clearly more (a margin against two pages trading places as the camera creeps).
-				float worst = missing[i].x * 1.25f + 0.05f;
-				for (uint32_t j = 0; j < slots.size(); j++) {
-					if (slots[j].key != UINT64_MAX && slots[j].priority > worst && !(_key_level(slots[j].key) == base && _key_side(slots[j].key) < 0)) {
-						worst = slots[j].priority;
-						slot = int(j);
+			// The page in view not asked for the longest gives way (never the coarsest level's), after those out of view
+			// or not asked for in HELD_KEEP frames, or any without page feedback: of these the least recently wanted, then
+			// the one that serves the least.
+			for (uint32_t j = 0; j < slots.size(); j++) {
+				const Slot &c = slots[j];
+				if (c.key == UINT64_MAX || (_key_level(c.key) == base && _key_side(c.key) < 0)) {
+					continue;
+				}
+				if (slot >= 0) {
+					const Slot &v = slots[slot];
+					if (asked_lately[j] != asked_lately[slot]) {
+						if (asked_lately[j] > asked_lately[slot]) {
+							continue;
+						}
+					} else if (c.used != v.used ? c.used > v.used : (c.worth != v.worth ? c.worth > v.worth : c.priority <= v.priority)) {
+						continue;
 					}
 				}
+				slot = int(j);
 			}
-			if (slot < 0) {
+			// One wanted now by distance only for one worth clearly more (a margin against two pages trading places as the
+			// camera creeps), one asked for not for the distance's sake.
+			const bool in_use = slot >= 0 && asked_lately[slot] > 0;
+			if (slot < 0 || (in_use ? next.priority > 1.0f : slots[slot].used == frame && slots[slot].priority <= next.priority * 1.25f + 0.05f)) {
 				// Every held page is worth as much: the rest wait (their pixels keep the blend per pixel). The stale
 				// pages held further down the list still bake again in place: with more pages wanted than the atlas
 				// holds, a break here left every page baked while the ground streamed in coarse never rebaked.
 				full = true;
 				continue;
 			}
-			if (feedback_active && slots[slot].used == frame && slots[slot].priority <= 1.0f) {
+			if (in_use) {
 				all_asked = true;
-				if (missing[i].x >= 0.0f && !_missed_pays(k)) { // the coarsest level's always come
+				place_worth = slots[slot].worth;
+				if (next.priority >= 0.0f && !_missed_pays(k)) { // the coarsest level's always come
 					continue;
 				}
 			}
@@ -844,28 +1130,22 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 		slots[slot].key = k;
 		slots[slot].used = frame;
-		slots[slot].priority = missing[i].x >= 1e8f ? missing[i].x - 1e8f : missing[i].x; // a stale page's own
+		const Ask *ask = asked.getptr(k);
+		slots[slot].priority = next.priority >= 1e8f ? next.priority - 1e8f : next.priority; // a stale page's own
+		slots[slot].worth = ask ? ask->worth : 0.0f;
+		slots[slot].asked = feedback_active && ask ? frame : 0;
+		if (!asked_lately.is_empty()) {
+			asked_lately[slot] = UINT64_MAX; // this frame's bake: no other page takes its place at once
+		}
 		slots[slot].baked = true; // in this frame's bakes, before anything draws
 		slots[slot].stale = false;
 		resident[k] = slot;
-		const double t = _texel(l);
-		const double ps = _page_size(l);
-		const double b = BORDER * t;
-		// The bake's box: from above the page's square over its height range; a side page its lateral by its
-		// height by its slab, each with the border.
-		AABB box;
 		if (side < 0) {
 			level_dirty[l] = true;
-			const Vector2i p = _key_page(k);
-			float lo, hi;
-			_height_range(Rect2(p.x * ps, p.y * ps, ps, ps), lo, hi);
-			box = AABB(Vector3(p.x * ps - b, lo - 4.0, p.y * ps - b), Vector3(SLOT * t, hi - lo + 8.0, SLOT * t));
 		} else {
 			side_dirty = true;
-			const Vector3i p = _key_side_page(k);
-			const double lat = p.x * ps - b, y = p.y * ps - b, slab = p.z * ps - b;
-			box = side < 2 ? AABB(Vector3(slab, y, lat), Vector3(SLOT * t, SLOT * t, SLOT * t)) : AABB(Vector3(lat, y, slab), Vector3(SLOT * t, SLOT * t, SLOT * t));
 		}
+		const AABB box = page_box(k);
 		bakes.push_back(l);
 		bakes.push_back(slot);
 		bakes.push_back(side);
@@ -981,13 +1261,44 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	// z: the footprint's scale (TerrainVirtualTextureGPU::frame divides it into level 0's texel; the global's z says compressed).
 	// w: 1 side pages, + 2 the shader writes page feedback, + 4 the path tracer's hits report too (statistics only).
 	static const bool stats = OS::get_singleton()->has_environment("TERRAIN_VT_STATS");
-	const Vector4 params2(anisotropy, max_slope_cos, footprint_scale, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? (stats ? 6.0 : 2.0) : 0.0));
+	// z's sign: negative, pixels whose page is missing read the next coarser one.
+	const Vector4 params2(anisotropy, max_slope_cos, next_coarser() ? -footprint_scale : footprint_scale, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? (stats ? 6.0 : 2.0) : 0.0));
 	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !side_hash.is_empty() || !gpu->is_created() || params2 != published_params2 || ready != published_ready) {
 		published_params2 = params2;
 		published_ready = ready;
 		RS::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::frame).bind(gpu, bakes, rects, indirection, dirty_mask, level_data, side_hash, p_scenario, p_material, Vector3i(atlas_pages, levels, compress), ready, params2));
 	}
+	_walk_launch(view);
 }
+
+// What each compressed atlas holds, from the bake's layers: the layer, its first and second channel and the kind of block.
+enum {
+	BLOCK_COLOR, // four channels: BC3 (BC1 of the first three, BC4 of the fourth) or ASTC
+	BLOCK_PAIR, // two: BC5 or EAC RG11
+	BLOCK_SINGLE, // one: BC4, copied as is without a stitch
+};
+static const int BLOCK_TABLE[2][TerrainVirtualTextureGPU::ATLASES][4] = {
+	// 0: sqrt albedo, roughness; 1: normal x, z, porosity, baked; 2: rock, scree, sand, bare; 3: gully, till, depth, ledge
+	// horizon; the relief.
+	{
+			{ 0, 0, 3, BLOCK_COLOR },
+			{ 1, 0, 1, BLOCK_PAIR },
+			{ 1, 2, 3, BLOCK_PAIR },
+			{ 2, 0, 1, BLOCK_PAIR },
+			{ 2, 2, 3, BLOCK_PAIR },
+			{ 3, 0, 1, BLOCK_PAIR },
+			{ 3, 2, 3, BLOCK_PAIR }, // a side page's depth in its slab, and the spare channel
+			{ TerrainVirtualTextureGPU::RELIEF_LAYER, 0, -1, BLOCK_SINGLE },
+	},
+	// The compact layout (the Mobile renderer). 0: sqrt albedo, baked; 1: normal x, z, roughness, porosity; 2 and 3 as above.
+	{
+			{ 0, 0, 3, BLOCK_COLOR },
+			{ 1, 0, 1, BLOCK_PAIR },
+			{ 1, 2, 3, BLOCK_PAIR },
+			{ 2, 0, 3, BLOCK_COLOR },
+			{ 3, 0, 3, BLOCK_COLOR },
+	},
+};
 
 void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, const PackedFloat32Array &p_side_hash, RID p_scenario, RID p_material, const Vector3i &p_layout, bool p_ready, const Vector4 &p_params2) {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
@@ -1019,17 +1330,40 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 		tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 		rd_depth = rd->texture_create(tf, RD::TextureView());
 
+		compact = OS::get_singleton()->get_current_rendering_method() == "mobile";
 		const bool ds_ok = _downsample_init(rd);
 		ERR_FAIL_COND_MSG(!ds_ok, "Terrain virtual texture: the second mip's shader failed.");
 		// The atlases: compressed (BC3 albedo and roughness, BC5 pairs; Far Cry 4 and Call of Duty compress their
 		// pages on the GPU as they bake them), or the bake's four RGBA8 layers as they are. Two mips each.
-		rd_compressed = p_layout.z != 0 && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC5_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC3_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && _bc_init(rd);
+		auto sampled = [&](RD::DataFormat p_format) {
+			return rd->texture_is_format_supported_for_usage(p_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT);
+		};
+		// BERLENGA_SCANS_MOBILE_FORMATS=1 takes the phone formats on any device that samples them, as it does for the
+		// scans (scan_texture_bc7.cpp).
+		const bool force_phone = OS::get_singleton()->get_environment("BERLENGA_SCANS_MOBILE_FORMATS") == "1";
+		const bool bc = !force_phone && sampled(RD::DATA_FORMAT_BC5_UNORM_BLOCK) && sampled(RD::DATA_FORMAT_BC3_UNORM_BLOCK);
+		phone_blocks = p_layout.z != 0 && compact && !bc && sampled(RD::DATA_FORMAT_ASTC_4x4_UNORM_BLOCK) && sampled(RD::DATA_FORMAT_EAC_R11G11_UNORM_BLOCK) && _phone_blocks_init(rd);
+		rd_compressed = phone_blocks || (p_layout.z != 0 && bc && _bc_init(rd));
 		tf.width = atlas_px;
 		tf.height = atlas_px;
 		tf.mipmaps = 2;
 		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
-		for (int i = 0; i < (rd_compressed ? ATLASES : PAGE_LAYERS); i++) {
-			tf.format = rd_compressed ? (i == 0 ? RD::DATA_FORMAT_BC3_UNORM_BLOCK : (i == RELIEF_ATLAS ? RD::DATA_FORMAT_BC4_UNORM_BLOCK : RD::DATA_FORMAT_BC5_UNORM_BLOCK)) : RD::DATA_FORMAT_R8G8B8A8_UNORM;
+		const int atlases = rd_compressed ? _atlases() : _layers();
+		for (int i = 0; i < atlases; i++) {
+			tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+			if (rd_compressed) {
+				switch (BLOCK_TABLE[compact][i][3]) {
+					case BLOCK_COLOR:
+						tf.format = phone_blocks ? RD::DATA_FORMAT_ASTC_4x4_UNORM_BLOCK : RD::DATA_FORMAT_BC3_UNORM_BLOCK;
+						break;
+					case BLOCK_PAIR:
+						tf.format = phone_blocks ? RD::DATA_FORMAT_EAC_R11G11_UNORM_BLOCK : RD::DATA_FORMAT_BC5_UNORM_BLOCK;
+						break;
+					case BLOCK_SINGLE:
+						tf.format = RD::DATA_FORMAT_BC4_UNORM_BLOCK;
+						break;
+				}
+			}
 			rd_atlas[i] = rd->texture_create(tf, RD::TextureView());
 			rd->set_resource_name(rd_atlas[i], "Terrain VT atlas " + itos(i));
 		}
@@ -1062,12 +1396,13 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 		// The shader reads eight: uncompressed, the pairs come from the bake's layers (1 and 2 from layer 1, 3 and 4
 		// from layer 2, 5 and 6 from layer 3; terrain_vt_params2.z 0 tells it to take the second of each from .ba),
 		// 7 (the relief, .r) from the packed relief layer.
-		static const int uncompressed_layer[ATLASES] = { 0, 1, 1, 2, 2, 3, 3, RELIEF_LAYER };
-		for (int i = 0; i < (rd_compressed ? ATLASES : PAGE_LAYERS); i++) {
+		// The compact layout: atlases 1 and 2 from layer 1, 3 and 4 from layers 2 and 3.
+		static const int uncompressed_layer[2][ATLASES] = { { 0, 1, 1, 2, 2, 3, 3, RELIEF_LAYER }, { 0, 1, 1, 2, 3 } };
+		for (int i = 0; i < atlases; i++) {
 			tex_atlas[i] = rs->texture_rd_create(rd_atlas[i]);
 		}
-		for (int i = 0; i < ATLASES; i++) {
-			rs->global_shader_parameter_set(StringName("terrain_vt_atlas" + itos(i)), tex_atlas[rd_compressed ? i : uncompressed_layer[i]]);
+		for (int i = 0; i < _atlases(); i++) {
+			rs->global_shader_parameter_set(StringName("terrain_vt_atlas" + itos(i)), tex_atlas[rd_compressed ? i : uncompressed_layer[compact][i]]);
 		}
 		tex_indirection = rs->texture_rd_create(rd_indirection);
 		tex_levels = rs->texture_rd_create(rd_levels);
@@ -1129,19 +1464,15 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 		}
 		// The second mip: SLOT is a multiple of 8, so the slot's half sits at the half origin, on whole BC blocks.
 		const Vector3 to((slot % pages_a_side) * SLOT, (slot / pages_a_side) * SLOT, 0);
-		if (rd_compressed) {
+		if (phone_blocks) {
+			_phone_blocks_page(rd, to);
+		} else if (rd_compressed) {
 			_bc_page(rd, to); // the second mip's box average inside
 		} else {
 			RD::ComputeListID cl = rd->compute_list_begin();
-			_relief_pack(rd, cl);
-			rd->compute_list_bind_compute_pipeline(cl, ds_pipeline);
-			const int g = (SLOT / 2 + 7) / 8;
-			for (int i = 0; i < PAGE_LAYERS; i++) {
-				rd->compute_list_bind_uniform_set(cl, ds_set[i], 0);
-				rd->compute_list_dispatch(cl, g, g, 1);
-			}
+			_half_mips(rd, cl);
 			rd->compute_list_end();
-			for (int i = 0; i < PAGE_LAYERS; i++) {
+			for (int i = 0; i < _layers(); i++) {
 				rd->texture_copy(rd_scratch[i], rd_atlas[i], Vector3(), to, Vector3(SLOT, SLOT, 1), 0, 0, 0, 0);
 				rd->texture_copy(rd_half[i], rd_atlas[i], Vector3(), to * 0.5, Vector3(SLOT / 2, SLOT / 2, 1), 0, 1, 0, 0);
 			}
@@ -1161,24 +1492,94 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 	if (!p_side_hash.is_empty()) {
 		rd->texture_update(rd_side_hash, 0, p_side_hash.to_byte_array());
 	}
-	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL) / MAX(float(p_params2.z), 0.01f), float(levels), float(atlas_px), p_ready ? 1.0f : 0.0f));
+	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL) / MAX(Math::abs(float(p_params2.z)), 0.01f), float(levels), float(atlas_px), !p_ready ? 0.0f : (p_params2.z < 0.0 ? 2.0f : 1.0f)));
 	rs->global_shader_parameter_set("terrain_vt_params2", Vector4(p_params2.x, p_params2.y, rd_compressed ? 1.0f : 0.0f, p_params2.w));
 }
 
-// What each compressed atlas holds, from the bake's layers (0: sqrt albedo, roughness; 1: normal x, z, porosity,
-// baked; 2: rock, scree, sand, bare; 3: gully, till, depth, ledge horizon): atlas 0 is BC3 of layer 0, the others BC5 of two channels.
-static const int BC_TABLE[TerrainVirtualTextureGPU::ATLASES][3] = {
-	{ 0, 0, 3 }, // BC3: colour (BC1) of layer 0, alpha (BC4) its channel 3
-	{ 1, 0, 1 }, // BC5: layer, first channel, second channel
-	{ 1, 2, 3 },
-	{ 2, 0, 1 },
-	{ 2, 2, 3 },
-	{ 3, 0, 1 },
-	{ 3, 2, 3 }, // a side page's depth in its slab, and the spare channel
-	{ TerrainVirtualTextureGPU::RELIEF_LAYER, 0, -1 }, // BC4: the relief alone (its block copied as is, no stitch)
-};
+// The second mip: each layer's 2x2 box average.
+void TerrainVirtualTextureGPU::_half_mips(RenderingDevice *p_rd, int64_t p_list) {
+	if (!compact) {
+		_relief_pack(p_rd, p_list);
+	}
+	p_rd->compute_list_bind_compute_pipeline(p_list, ds_pipeline);
+	const int g = (SLOT / 2 + 7) / 8;
+	for (int i = 0; i < _layers(); i++) {
+		p_rd->compute_list_bind_uniform_set(p_list, ds_set[i], 0);
+		p_rd->compute_list_dispatch(p_list, g, g, 1);
+	}
+}
+
+bool TerrainVirtualTextureGPU::_phone_blocks_init(RenderingDevice *p_rd) {
+	const char *versions[2] = { "astc", "eac" };
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	if (file->parse_versions_from_text(terrain_page_blocks_glsl) != OK) {
+		file->print_errors("Terrain virtual texture: ASTC and EAC compression shader");
+		return false;
+	}
+	for (int i = 0; i < 2; i++) {
+		pb_shader[i] = p_rd->shader_create_from_spirv(file->get_spirv_stages(versions[i]));
+		if (pb_shader[i].is_null()) {
+			_bc_free(p_rd);
+			return false;
+		}
+		pb_pipeline[i] = p_rd->compute_pipeline_create(pb_shader[i]);
+	}
+	for (int m = 0; m < 2; m++) {
+		RD::TextureFormat tf;
+		tf.texture_type = RD::TEXTURE_TYPE_2D;
+		tf.width = SLOT_BLOCKS >> m;
+		tf.height = SLOT_BLOCKS >> m;
+		tf.format = RD::DATA_FORMAT_R32G32B32A32_UINT;
+		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		for (int a = 0; a < COMPACT_ATLASES; a++) {
+			const int layer = BLOCK_TABLE[1][a][0];
+			bc_out[m][a] = p_rd->texture_create(tf, RD::TextureView());
+			RD::Uniform src;
+			src.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+			src.binding = 0;
+			src.append_id(ds_sampler);
+			src.append_id(m ? rd_half[layer] : rd_scratch[layer]);
+			RD::Uniform dst;
+			dst.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			dst.binding = 1;
+			dst.append_id(bc_out[m][a]);
+			pb_set[m][a] = p_rd->uniform_set_create(Vector<RD::Uniform>{ src, dst }, pb_shader[BLOCK_TABLE[1][a][3] == BLOCK_PAIR], 0);
+		}
+	}
+	return true;
+}
+
+void TerrainVirtualTextureGPU::_phone_blocks_page(RenderingDevice *p_rd, const Vector3 &p_to) {
+	RD::ComputeListID cl = p_rd->compute_list_begin();
+	_half_mips(p_rd, cl);
+	p_rd->compute_list_add_barrier(cl);
+	for (int kind : { BLOCK_COLOR, BLOCK_PAIR }) {
+		p_rd->compute_list_bind_compute_pipeline(cl, pb_pipeline[kind]);
+		for (int m = 0; m < 2; m++) {
+			const int groups = ((SLOT_BLOCKS >> m) + 7) / 8;
+			for (int a = 0; a < COMPACT_ATLASES; a++) {
+				if (BLOCK_TABLE[1][a][3] != kind) {
+					continue;
+				}
+				p_rd->compute_list_bind_uniform_set(cl, pb_set[m][a], 0);
+				const uint32_t push[4] = { uint32_t(BLOCK_TABLE[1][a][1]), 0, 0, 0 };
+				p_rd->compute_list_set_push_constant(cl, push, sizeof(push));
+				p_rd->compute_list_dispatch(cl, groups, groups, 1);
+			}
+		}
+	}
+	p_rd->compute_list_end();
+	for (int m = 0; m < 2; m++) {
+		const int blocks = SLOT_BLOCKS >> m;
+		for (int a = 0; a < COMPACT_ATLASES; a++) {
+			p_rd->texture_copy(bc_out[m][a], rd_atlas[a], Vector3(), m ? p_to * 0.5 : p_to, Vector3(blocks, blocks, 1), 0, m, 0, 0);
+		}
+	}
+}
 
 bool TerrainVirtualTextureGPU::_bc_init(RenderingDevice *p_rd) {
+	const int(*table)[4] = BLOCK_TABLE[compact];
 	const char *sources[3] = { bc1_shader_glsl, bc4_shader_glsl, alpha_stitch_shader_glsl };
 	const char *versions[3] = { "standard", "unsigned", "" };
 	for (int i = 0; i < 3; i++) {
@@ -1196,15 +1597,15 @@ bool TerrainVirtualTextureGPU::_bc_init(RenderingDevice *p_rd) {
 		}
 		bc_pipeline[i] = p_rd->compute_pipeline_create(bc_shader[i]);
 	}
-	LocalVector<float> table;
-	table.resize(256 * 4);
+	LocalVector<float> matches;
+	matches.resize(256 * 4);
 	for (int i = 0; i < 256; i++) {
-		table[i * 2 + 0] = float(stb__OMatch5[i][0]);
-		table[i * 2 + 1] = float(stb__OMatch5[i][1]);
-		table[512 + i * 2 + 0] = float(stb__OMatch6[i][0]);
-		table[512 + i * 2 + 1] = float(stb__OMatch6[i][1]);
+		matches[i * 2 + 0] = float(stb__OMatch5[i][0]);
+		matches[i * 2 + 1] = float(stb__OMatch5[i][1]);
+		matches[512 + i * 2 + 0] = float(stb__OMatch6[i][0]);
+		matches[512 + i * 2 + 1] = float(stb__OMatch6[i][1]);
 	}
-	bc_table = p_rd->storage_buffer_create(table.size() * sizeof(float), Span<float>(table).reinterpret<uint8_t>());
+	bc_table = p_rd->storage_buffer_create(matches.size() * sizeof(float), Span<float>(matches).reinterpret<uint8_t>());
 	RD::SamplerState ss;
 	ss.mag_filter = RD::SAMPLER_FILTER_NEAREST;
 	ss.min_filter = RD::SAMPLER_FILTER_NEAREST;
@@ -1221,7 +1622,7 @@ bool TerrainVirtualTextureGPU::_bc_init(RenderingDevice *p_rd) {
 		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
 		// Each atlas its own blocks and output (a few KB each), so a page's whole compression is one compute list
 		// with one barrier, not 21 lists in series a mip.
-		for (int a = 0; a < ATLASES; a++) {
+		for (int a = 0; a < _atlases(); a++) {
 			for (int i = 0; i < 2; i++) {
 				bc_tmp[m][a][i] = p_rd->texture_create(tf, RD::TextureView());
 			}
@@ -1229,7 +1630,7 @@ bool TerrainVirtualTextureGPU::_bc_init(RenderingDevice *p_rd) {
 		RD::TextureFormat of = tf;
 		of.format = RD::DATA_FORMAT_R32G32B32A32_UINT;
 		of.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
-		for (int a = 0; a < ATLASES; a++) {
+		for (int a = 0; a < _atlases(); a++) {
 			bc_out[m][a] = p_rd->texture_create(of, RD::TextureView());
 		}
 	}
@@ -1255,21 +1656,25 @@ bool TerrainVirtualTextureGPU::_bc_init(RenderingDevice *p_rd) {
 		table_u.binding = 2;
 		table_u.append_id(bc_table);
 		for (int m = 0; m < 2; m++) {
-			bc_set_bc1[m] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, m ? rd_half[0] : rd_scratch[0]), image(1, bc_tmp[m][0][0]), table_u }, bc_shader[0], 0);
+			for (int a = 0; a < _atlases(); a++) {
+				if (table[a][3] == BLOCK_COLOR) {
+					bc_set_bc1[m][a] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, m ? rd_half[table[a][0]] : rd_scratch[table[a][0]]), image(1, bc_tmp[m][a][0]), table_u }, bc_shader[0], 0);
+				}
+			}
 		}
 	}
 	for (int m = 0; m < 2; m++) {
-		for (int a = 0; a < ATLASES; a++) {
-			const int layer = BC_TABLE[a][0];
+		for (int a = 0; a < _atlases(); a++) {
+			const int layer = table[a][0];
 			for (int j = 0; j < 2; j++) {
 				bc_set_bc4[m][a][j] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, m ? rd_half[layer] : rd_scratch[layer]), image(1, bc_tmp[m][a][j]) }, bc_shader[1], 0);
 			}
-			if (BC_TABLE[a][2] < 0) {
-				continue; // BC4: no stitch
+			if (table[a][3] == BLOCK_SINGLE) {
+				continue; // no stitch
 			}
 			// The stitch writes its first input's 8 bytes first: BC3 is the alpha block (tmp 1) then the colour's
 			// (tmp 0); BC5 red (tmp 0) then green (tmp 1).
-			const int first = a == 0 ? 1 : 0;
+			const int first = table[a][3] == BLOCK_COLOR ? 1 : 0;
 			bc_set_stitch[m][a] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, bc_tmp[m][a][first]), sampled(1, bc_tmp[m][a][1 - first]), image(2, bc_out[m][a]) }, bc_shader[2], 0);
 		}
 	}
@@ -1285,35 +1690,33 @@ void TerrainVirtualTextureGPU::_bc_page(RenderingDevice *p_rd, const Vector3 &p_
 	// (independent: each atlas has its own blocks), then the stitches; then a copy per atlas and mip. Before, every
 	// dispatch was its own list in series (about 45 a page): Nsight showed them as hundreds of unlabelled tiny
 	// dispatches with a barrier each.
+	const int(*table)[4] = BLOCK_TABLE[compact];
 	RD::ComputeListID cl = p_rd->compute_list_begin();
-	_relief_pack(p_rd, cl);
-	p_rd->compute_list_bind_compute_pipeline(cl, ds_pipeline);
-	{
-		const int g = (SLOT / 2 + 7) / 8;
-		for (int i = 0; i < PAGE_LAYERS; i++) {
-			p_rd->compute_list_bind_uniform_set(cl, ds_set[i], 0);
-			p_rd->compute_list_dispatch(cl, g, g, 1);
-		}
-	}
+	_half_mips(p_rd, cl);
 	p_rd->compute_list_add_barrier(cl);
 	for (int m = 0; m < 2; m++) {
 		const int blocks = SLOT_BLOCKS >> m;
 		const int groups8 = (blocks + 7) / 8;
 		p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[0]);
-		p_rd->compute_list_bind_uniform_set(cl, bc_set_bc1[m], 0);
 		const Push push = { 2, { 0, 0, 0 } }; // refinement passes, as the importer
-		p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
-		p_rd->compute_list_dispatch(cl, groups8, groups8, 1);
+		for (int a = 0; a < _atlases(); a++) {
+			if (table[a][3] != BLOCK_COLOR) {
+				continue;
+			}
+			p_rd->compute_list_bind_uniform_set(cl, bc_set_bc1[m][a], 0);
+			p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
+			p_rd->compute_list_dispatch(cl, groups8, groups8, 1);
+		}
 	}
 	p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[1]);
 	for (int m = 0; m < 2; m++) {
 		const int blocks = SLOT_BLOCKS >> m;
 		const int groups4 = (blocks + 3) / 4;
-		for (int a = 0; a < ATLASES; a++) {
-			// Atlas 0: BC4 alpha of channel 3 into tmp 1 (BC1 colour went to tmp 0); the others two BC4 channels.
-			for (int j = a == 0 ? 1 : 0; j < (BC_TABLE[a][2] < 0 ? 1 : 2); j++) {
+		for (int a = 0; a < _atlases(); a++) {
+			// A colour atlas: BC4 alpha of its fourth channel into tmp 1 (BC1 colour went to tmp 0); the pairs two BC4 channels.
+			for (int j = table[a][3] == BLOCK_COLOR ? 1 : 0; j < (table[a][3] == BLOCK_SINGLE ? 1 : 2); j++) {
 				p_rd->compute_list_bind_uniform_set(cl, bc_set_bc4[m][a][j], 0);
-				const Push push = { uint32_t(BC_TABLE[a][1 + j]), { 0, 0, 0 } };
+				const Push push = { uint32_t(table[a][1 + j]), { 0, 0, 0 } };
 				p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
 				p_rd->compute_list_dispatch(cl, 1, groups4, groups4);
 			}
@@ -1324,8 +1727,8 @@ void TerrainVirtualTextureGPU::_bc_page(RenderingDevice *p_rd, const Vector3 &p_
 	for (int m = 0; m < 2; m++) {
 		const int blocks = SLOT_BLOCKS >> m;
 		const int groups8 = (blocks + 7) / 8;
-		for (int a = 0; a < ATLASES; a++) {
-			if (BC_TABLE[a][2] < 0) {
+		for (int a = 0; a < _atlases(); a++) {
+			if (table[a][3] == BLOCK_SINGLE) {
 				continue;
 			}
 			p_rd->compute_list_bind_uniform_set(cl, bc_set_stitch[m][a], 0);
@@ -1336,8 +1739,8 @@ void TerrainVirtualTextureGPU::_bc_page(RenderingDevice *p_rd, const Vector3 &p_
 	// A block per texel in, 4 x 4 texels per block out (a size-compatible copy).
 	for (int m = 0; m < 2; m++) {
 		const int blocks = SLOT_BLOCKS >> m;
-		for (int a = 0; a < ATLASES; a++) {
-			p_rd->texture_copy(BC_TABLE[a][2] < 0 ? bc_tmp[m][a][0] : bc_out[m][a], rd_atlas[a], Vector3(), m ? p_to * 0.5 : p_to, Vector3(blocks, blocks, 1), 0, m, 0, 0);
+		for (int a = 0; a < _atlases(); a++) {
+			p_rd->texture_copy(table[a][3] == BLOCK_SINGLE ? bc_tmp[m][a][0] : bc_out[m][a], rd_atlas[a], Vector3(), m ? p_to * 0.5 : p_to, Vector3(blocks, blocks, 1), 0, m, 0, 0);
 		}
 	}
 }
@@ -1359,7 +1762,7 @@ void TerrainVirtualTextureGPU::_bc_free(RenderingDevice *p_rd) {
 		}
 	}
 	// The pipelines go with their shaders.
-	RID *rids[] = { &bc_table, &bc_sampler, &bc_shader[0], &bc_shader[1], &bc_shader[2] };
+	RID *rids[] = { &bc_table, &bc_sampler, &bc_shader[0], &bc_shader[1], &bc_shader[2], &pb_shader[0], &pb_shader[1] };
 	for (RID *r : rids) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
@@ -1369,9 +1772,16 @@ void TerrainVirtualTextureGPU::_bc_free(RenderingDevice *p_rd) {
 	for (int i = 0; i < 3; i++) {
 		bc_pipeline[i] = RID();
 	}
+	for (int i = 0; i < 2; i++) {
+		pb_pipeline[i] = RID();
+		for (int a = 0; a < COMPACT_ATLASES; a++) {
+			pb_set[i][a] = RID();
+		}
+	}
+	phone_blocks = false;
 	for (int m = 0; m < 2; m++) {
-		bc_set_bc1[m] = RID();
 		for (int a = 0; a < ATLASES; a++) {
+			bc_set_bc1[m][a] = RID();
 			bc_set_bc4[m][a][0] = bc_set_bc4[m][a][1] = RID();
 			bc_set_stitch[m][a] = RID();
 		}
@@ -1664,6 +2074,9 @@ void TerrainVirtualTextureGPU::release(Ref<TerrainVirtualTextureGPU> p_self) {
 }
 
 void TerrainVirtualTexture::clear() {
+	walk_finish();
+	walk.valid = false;
+	requests.clear();
 	slots.clear();
 	free_slots.clear();
 	resident.clear();
@@ -1690,6 +2103,7 @@ void TerrainVirtualTexture::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_baked_last_frame"), &TerrainVirtualTexture::get_baked_last_frame);
 	ClassDB::bind_method(D_METHOD("get_wanted_count"), &TerrainVirtualTexture::get_wanted_count);
 	ClassDB::bind_method(D_METHOD("get_capacity"), &TerrainVirtualTexture::get_capacity);
+	ClassDB::bind_method(D_METHOD("get_page_format"), &TerrainVirtualTexture::get_page_format);
 	ClassDB::bind_method(D_METHOD("get_feedback_held_share"), &TerrainVirtualTexture::get_feedback_held_share);
 	ClassDB::bind_method(D_METHOD("get_feedback_count"), &TerrainVirtualTexture::get_feedback_count);
 	ClassDB::bind_method(D_METHOD("set_feedback", "feedback"), &TerrainVirtualTexture::set_feedback);
@@ -1699,6 +2113,7 @@ void TerrainVirtualTexture::_bind_methods() {
 }
 
 TerrainVirtualTexture::~TerrainVirtualTexture() {
+	walk_finish();
 	if (RenderingServer::get_singleton()) {
 		// After what is queued, on the render thread, which holds the last reference then.
 		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::release).bind(gpu));

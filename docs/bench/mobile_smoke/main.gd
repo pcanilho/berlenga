@@ -18,6 +18,11 @@
 #   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
 #          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
 #          disc drawn over everything shows where the stencil is written)
+#   hole   the camera cut-out (camera_cutout global), opened half way: the Mobile renderer compiles its discard out of the
+#          draws it cannot reach, and must have it in the frame it opens
+#   fading a MultiMesh whose boxes fade out from 2 m to 12 m, and a floor drawn after them: the pixels a fade leaves out
+#          must not write the depth, or the floor behind them is lost
+#   skin   a chequered box whose light spreads under its surface (subsurface scattering), across the picture's right edge
 #   wire   SSAO in the wireframe debug view
 #   ranges a MultiMesh ending at 12 m, whose lamps' and sun's shadow layers are kept while the camera is 14 m further
 #          off, then the camera comes to it: the kept layers must not lack what was out of range from there
@@ -43,7 +48,12 @@
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 #   --measure        PREFIX_report.json: times, draws, triangles and memory of each shot over the second half of its
 #                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost
+#   --times=N        with --measure, once the stills are drawn: every shot again between two plain ones, N frames each and
+#                    without a still, whose times are steady enough to compare on a phone (rows marked timed)
 #   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
+#   --hints=SECONDS  then a plain shot, the costly one and that under dynamic resolution towards 30 fps (rows hints_lit,
+#                    hints_heat, hints_heat_scaled), each on, off, off, on for that long with Android's performance hints
+#                    (rows' hints), the first quarter of each not counted
 # tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
 
@@ -63,6 +73,8 @@ var _cam: Camera3D
 var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
+var _fading: Node3D
+var _skin: MeshInstance3D
 var _near_form: MultiMeshInstance3D
 var _far_form: MultiMeshInstance3D
 var _second_view: SubViewport
@@ -72,6 +84,8 @@ var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
 var _heat_from := 0
+var _hints := true
+var _timed_from := -1 # The first of --times' shots, which only measure.
 var _attributes: CameraAttributesPractical
 var _compositor: Compositor
 var _backdrop: CanvasLayer
@@ -93,9 +107,15 @@ func _ready() -> void:
 				between.append_array(["lit", s])
 		between.append("lit")
 		_shots = between
+		if _args.has("times"):
+			_timed_from = _shots.size()
+			_shots.append_array(between)
 		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	if _args.has("heat"):
 		_shots.append("heat")
+	if _args.has("hints"):
+		_shots.append_array(["hints_lit", "hints_lit", "hints_lit", "hints_lit", "hints_heat", "hints_heat", "hints_heat", "hints_heat",
+				"hints_heat_scaled", "hints_heat_scaled", "hints_heat_scaled", "hints_heat_scaled"])
 
 	var scaled := _arg("part", _arg("native", ""))
 	if not scaled.is_empty():
@@ -114,10 +134,11 @@ func _ready() -> void:
 	_attributes.dof_blur_near_transition = 1.0
 	_attributes.dof_blur_far_distance = 7.0
 	_attributes.dof_blur_far_transition = 2.0
-	var effect: CompositorEffect = load("res://part_effect.gd").new()
-	effect.supports_dynamic_resolution = not _args.has("undeclared")
-	_compositor = Compositor.new()
-	_compositor.compositor_effects = [effect]
+	if "effect" in _shots: # (an engine from before dynamic resolution's effects can't load the script)
+		var effect: CompositorEffect = load("res://part_effect.gd").new()
+		effect.set("supports_dynamic_resolution", not _args.has("undeclared"))
+		_compositor = Compositor.new()
+		_compositor.compositor_effects = [effect]
 	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
 		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
@@ -170,6 +191,22 @@ func _ready() -> void:
 	ball.position = Vector3(0, 1.0, 1.5)
 	add_child(ball)
 
+	var checks := Image.create(8, 8, false, Image.FORMAT_RGB8)
+	for i in 64:
+		checks.set_pixel(i % 8, i / 8, Color(0.9, 0.7, 0.6) if (i + i / 8) % 2 == 0 else Color(0.3, 0.05, 0.05))
+	var skin := StandardMaterial3D.new()
+	skin.albedo_texture = ImageTexture.create_from_image(checks)
+	skin.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	skin.roughness = 0.4
+	skin.subsurf_scatter_enabled = true
+	skin.subsurf_scatter_strength = 1.0
+	_skin = MeshInstance3D.new()
+	_skin.mesh = BoxMesh.new()
+	_skin.mesh.size = Vector3(4.0, 1.6, 1.0)
+	_skin.material_override = skin
+	_skin.position = Vector3(3.0, 1.2, 2.2)
+	add_child(_skin)
+
 	# A vertex() that reads PREV_TIME, as the grass and plant shaders do (failed to compile on Mobile before #614).
 	var sh := Shader.new()
 	sh.code = "shader_type spatial;\nvoid vertex() { VERTEX.x += 0.05 * sin(TIME) - 0.05 * sin(PREV_TIME); }\nvoid fragment() { ALBEDO = vec3(0.3, 0.6, 0.25); }\n"
@@ -219,6 +256,7 @@ func _ready() -> void:
 	_add_lens()
 	_add_cutout()
 	_add_ranged()
+	_add_fading()
 	_near_form = _add_form(Vector3(0.2, 1.0, 0.2))
 	_far_form = _add_form(Vector3(0.45, 0.6, 0.45))
 	# A second camera, far off when the first is close and close when it is far: the lamps keep one layer for both.
@@ -367,6 +405,24 @@ func _add_ranged() -> void:
 	_ranged.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	add_child(_ranged)
 
+func _add_fading() -> void:
+	_fading = Node3D.new()
+	var boxes := _ranged.duplicate() as MultiMeshInstance3D
+	boxes.visibility_range_end_margin = 10.0
+	boxes.visible = true
+	_fading.add_child(boxes)
+	var floor_material := StandardMaterial3D.new()
+	floor_material.albedo_color = Color(0.9, 0.5, 0.1)
+	floor_material.render_priority = 1
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(30, 24)
+	plane.material = floor_material
+	var late_floor := MeshInstance3D.new()
+	late_floor.mesh = plane
+	late_floor.position = Vector3(0, 0.02, -6)
+	_fading.add_child(late_floor)
+	add_child(_fading)
+
 # One of a plant's two forms, at the same places round the lamps.
 func _add_form(size: Vector3) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
@@ -442,6 +498,16 @@ func _next_shot() -> void:
 		get_tree().quit()
 		return
 	var s := _shots[_shot]
+	if s.begins_with("hints"):
+		_heat_from = Time.get_ticks_msec()
+		_hints = (_shots.size() - _shot) % 4 in [0, 1]
+		ProjectSettings.set_setting("display/window/frame_pacing/android/performance_hints", _hints)
+		Engine.max_fps = 1000 if Engine.max_fps == 0 else 0 # The setting is read when this changes; both mean the screen's rate.
+		var by_time := s.ends_with("_scaled")
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution_target_fps", 30.0)
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", by_time)
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR if by_time else Viewport.SCALING_3D_MODE_BILINEAR
+		s = s.trim_prefix("hints_").trim_suffix("_scaled")
 	_cam.look_at_from_position(Vector3(0, 2.0, 5.5), Vector3(0, 0.6, -1.0))
 	_env.volumetric_fog_enabled = s in ["fog", "mist", "skyfog", "heat"]
 	_env.volumetric_fog_ambient_inject = 1.0 if s == "skyfog" else 0.0
@@ -458,6 +524,8 @@ func _next_shot() -> void:
 	_lens.visible = s == "screen"
 	_cut.visible = s == "cutout"
 	_ranged.visible = s == "ranges"
+	_fading.visible = s == "fading"
+	_skin.visible = s == "skin"
 	# (near and far alone have no range: the picture the two forms must give)
 	_near_form.visible = s in ["formsnear", "formsfar", "near"]
 	_far_form.visible = s in ["formsnear", "formsfar", "farform"]
@@ -520,6 +588,9 @@ func _end_measure(shot: String) -> void:
 	row.video_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0, 0.1)
 	row.texture_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED) / 1048576.0, 0.1)
 	row.buffer_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0, 0.1)
+	row.timed = _timed_from >= 0 and _shot >= _timed_from and not shot.begins_with("hints")
+	if shot.begins_with("hints"):
+		row.hints = _hints
 	row.heat = OS.get_thermal_state() # OS.ThermalState: 0 nominal to 3 critical, -1 unknown
 	row.seconds = snappedf(Time.get_ticks_msec() / 1000.0, 0.1)
 	_measured.append(row)
@@ -558,7 +629,18 @@ func _process(_delta: float) -> void:
 		elif int(_sample.frame_ms) >= 10000:
 			_end_measure(shot)
 		return
-	if _args.has("measure") and _frame > int(_arg("frames", "24")) / 2:
+	if shot.begins_with("hints"):
+		var length := int(_arg("hints", "20").to_float() * 1000.0)
+		var passed := Time.get_ticks_msec() - _heat_from
+		if passed >= length / 4:
+			_measure()
+		if passed >= length:
+			_end_measure(shot)
+			_next_shot()
+		return
+	var timed := _timed_from >= 0 and _shot >= _timed_from
+	var frames := int(_arg("times", "240") if timed else _arg("frames", "24"))
+	if _args.has("measure") and _frame > frames / 2:
 		_measure()
 	if shot == "ranges":
 		# Casters count as moving for 90 frames after they arrive, and only still ones are kept.
@@ -574,10 +656,16 @@ func _process(_delta: float) -> void:
 		second.look_at_from_position(Vector3(0, 6.0, 24.0) if close else Vector3(0, 2.5, 5.5), Vector3(0, 0.6, 0.0))
 	else:
 		_cam.fov = 75.0
-	if shot == "ssao" and _frame == 12:
+	RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(0, 0.2, -1.0, 0.9 if shot == "hole" and _frame >= 12 else 0.0))
+	if shot == "ssao" and _frame == 12 and not timed:
 		_late_from = _draw_time_pipelines()
 		_add_late()
-	if _frame < int(_arg("frames", "24")) or (shot in ["ranges", "formsnear", "formsfar", "near", "farform"] and _frame < 134):
+	if timed:
+		if _frame >= frames:
+			_end_measure(shot)
+			_next_shot()
+		return
+	if _frame < frames or (shot in ["ranges", "formsnear", "formsfar", "near", "farform"] and _frame < 134):
 		return
 	# The still is of the frame before this one: an odd one, which keeps the far cascades of the frame before it.
 	if Engine.get_frames_drawn() % 2 == 1:

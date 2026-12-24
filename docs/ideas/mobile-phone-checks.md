@@ -21,12 +21,29 @@ Moving Mobile Graphics 2026).
 | Where | Proves | Doesn't |
 |---|---|---|
 | Android emulator (`phone-test-android.yml`: SwiftShader and lavapipe) | the app installs, starts, draws the desktop's pictures, fits in memory | time, heat, Adreno's and Mali's drivers |
-| A Mac's graphics chip through Metal (`phone-test-ios.yml`) | the Mobile renderer's shaders and resources on Metal | an iPhone's tile memory and time |
-| iPhone simulator (same workflow) | the iOS app installs, starts and draws; with the Compatibility renderer, since the simulator's engine has no Metal | the Mobile renderer |
+| A Mac's graphics chip through the engine's own Metal driver (`phone-test-mac.yml`) | the Mobile renderer's shaders and resources on Metal | an iPhone's tile memory and time |
+| iPhone simulator (`phone-test-ios.yml`) | the iOS app installs, starts and draws; with the Compatibility renderer, since the simulator's engine has no Metal | the Mobile renderer |
 
 The same script runs a phone on a cable: `export`, then `run`, with no other device attached. `--measure` gives the times
 of each feature between two plain shots, `--heat=1800` the half hour. No `--verbose`: it names the Vulkan objects, and the
 Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues/199).
+
+## On real phones, for free
+
+`phone-test-device.yml` (by hand only) runs a scene in Firebase Test Lab's free plan: 5 tests a day on real phones, one
+phone is one test, 45 minutes at most (firebase.google.com/docs/test-lab/usage-quotas-pricing). It closes on 30 September
+2027. A lab takes an app and a test app and no commands, so `export-device` builds both: the scene as a release build,
+and `misc/dist/phone_test/device`, which starts it in its own process, waits for its last line and leaves the log, stills,
+report and `heat.csv` (thermal status, headroom, battery temperature, memory, the screen's refresh rate, every 5 s) where the lab can read them.
+`run-device` does the same on an attached phone, and the Android emulator's workflow rehearses it.
+
+`SCENE=phone_physx+phone_cloth` joins scenes in one app, which plays them one after the other in one test. The physics
+scenes: `phone_physx+phone_physics+phone_cloth+phone_fluid+phone_lens+phone_water+phone_flow`, the likeliest to stop the
+app last. The report lists what the phone's driver allows (`vulkan.json`), every warning, and each scene's numbers.
+
+`--times=240` draws every feature again after the stills, 240 frames each between two plain shots, which is what
+`tools/phone_test_report.py` takes a feature's cost from; `--heat=600` is ten minutes of the costly shot. The first pair:
+a Galaxy A35 (Mali, mid-range) and a Galaxy S25 (Adreno, high end). `phones: none` only prints the lab's phones.
 
 ## Cost: on against off, same scene
 
@@ -71,7 +88,8 @@ hunting up and down.
 | Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD; cascades side by side in the atlas are one render pass |
 | Do detail levels past the first draw? | `docs/bench/vegetation --far-trees --raster` with `BERLENGA_MM_CULL_STATS=1` | more than one band above 0 (Adreno 5xx has no `drawIndirectFirstInstance` and keeps one) |
 | Do clusters cost less than the triangles they save? | `docs/bench/mobile_parity --subject=plants`, then with `rendering/gpu_driven/cluster_culling_mobile` off | a lower GPU time with it on, "Cluster Compaction" well under the difference, the same picture |
-| Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off", and every plant drawn |
+| What does wind worked out once per plant save? | `docs/bench/mobile_parity --subject=plants` and `--subject=field`, with and without `--no-state`, in the GPU capture | less vertex (non-fragment) time in the colour and shadow passes than the Instance State pass adds, the same picture |
+| Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off" and "Instance state is off", and every plant drawn, in the wind |
 
 ## VR
 

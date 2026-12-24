@@ -40,6 +40,7 @@
 #include "core/os/os.h"
 #include "core/version.h"
 #include "scene/main/scene_tree.h"
+#include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture.h"
 #include "servers/rendering/rain_ripples_glsl.gen.h"
 #include "servers/rendering/rendering_rt_material_state.h"
@@ -387,7 +388,32 @@ bool ShaderMaterial::_property_get_revert(const StringName &p_name, Variant &r_p
 	return false;
 }
 
+void ShaderMaterial::set_shader_when_ready(const Ref<Shader> &p_shader) {
+	if (shader_replacement.is_valid() && shader_replacement->is_pending() && shader_replacement->get_shader(0) == p_shader) {
+		return;
+	}
+	if (p_shader.is_null() || p_shader == shader || shader.is_null() || _get_material().is_null() || !ShaderReplacement::is_wanted()) {
+		set_shader(p_shader);
+		return;
+	}
+	if (shader_replacement.is_valid()) {
+		shader_replacement->cancel();
+	}
+	shader_replacement.instantiate();
+	shader_replacement->add(p_shader, shader->get_rid());
+	shader_replacement->start(callable_mp(this, &ShaderMaterial::_shader_replacement_ready));
+}
+
+void ShaderMaterial::_shader_replacement_ready() {
+	set_shader(Ref<Shader>(shader_replacement->get_shader(0)));
+}
+
 void ShaderMaterial::set_shader(const Ref<Shader> &p_shader) {
+	if (shader_replacement.is_valid()) {
+		shader_replacement->cancel();
+		shader_replacement.unref();
+	}
+
 	// Only connect/disconnect the signal when running in the editor.
 	// This can be a slow operation, and `notify_property_list_changed()` (which is called by `_shader_changed()`)
 	// does nothing in non-editor builds anyway. See GH-34741 for details.
@@ -494,6 +520,7 @@ void ShaderMaterial::_check_material_rid() const {
 
 void ShaderMaterial::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_shader", "shader"), &ShaderMaterial::set_shader);
+	ClassDB::bind_method(D_METHOD("set_shader_when_ready", "shader"), &ShaderMaterial::set_shader_when_ready);
 	ClassDB::bind_method(D_METHOD("get_shader"), &ShaderMaterial::get_shader);
 	ClassDB::bind_method(D_METHOD("set_shader_parameter", "param", "value"), &ShaderMaterial::set_shader_parameter);
 	ClassDB::bind_method(D_METHOD("get_shader_parameter", "param"), &ShaderMaterial::get_shader_parameter);
@@ -1121,8 +1148,6 @@ float weather_glaze_apply(float p_mm, float p_porosity, float p_metallic, inout 
 
 String BaseMaterial3D::get_snow_functions_code(bool p_from_weather) {
 	String code;
-	// Read by snow_glint_apply_specular() under the path tracer, with or without a snowpack.
-	code += "global uniform bool snow_exact_glints;\n";
 	if (p_from_weather) {
 		code += R"(global uniform sampler2D snow_map;
 global uniform sampler2D snow_catch_map;
@@ -1547,10 +1572,11 @@ vec3 snow_grain_facet(vec3 p_pos, vec3 p_n, float p_hoar) {
 }
 
 // snow_glint_apply that also owns the snow's specular (call it in place of snow_glint_apply): under the path
-// tracer (with snow_exact_glints) the base specular lies on the facet of the grain hit (SPECULAR_NORMAL, view
-// space; the diffuse keeps NORMAL) at the facet's own roughness; elsewhere as above.
+// tracer the base specular lies on the facet of the grain hit (SPECULAR_NORMAL, view space; the diffuse keeps
+// NORMAL) at the facet's own roughness; elsewhere as above. No setting picks between the two: with the grid still
+// reachable, every hit shader would carry the coat lobe it needs, snow or not (docs/ideas/snow.md).
 void snow_glint_apply_specular(vec3 p_world_pos, vec3 p_geo_normal, float p_footprint, float p_snow, float p_wet, mat4 p_view, vec3 p_tangent, vec3 p_binormal, inout vec3 r_normal, inout vec3 r_normal_map, inout float r_normal_map_depth, inout float r_clearcoat, inout float r_clearcoat_roughness, inout float r_roughness, inout vec3 r_specular_normal) {
-	if (!(IN_PATH_TRACER && snow_exact_glints)) {
+	if (!IN_PATH_TRACER) {
 		snow_glint_apply(p_world_pos, p_geo_normal, p_footprint, p_snow, p_wet, p_view, p_tangent, p_binormal, r_normal, r_normal_map, r_normal_map_depth, r_clearcoat, r_clearcoat_roughness);
 		return;
 	}
@@ -4201,7 +4227,7 @@ void fragment() {)";
 		}
 		code += R"(		float snow_pix = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
 		float snow_fp = PROJECTION_MATRIX[3][3] != 0.0 ? snow_pix : length(VERTEX) * snow_pix;
-		snow_glint_apply((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, snow_n_geo, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS);
+		snow_glint_apply_specular((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, snow_n_geo, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS, ROUGHNESS, SPECULAR_NORMAL);
 	}
 )";
 	}

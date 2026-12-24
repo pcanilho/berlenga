@@ -46,7 +46,7 @@ public:
 	static bool can_make_impostor(const Ref<Mesh> &p_mesh);
 	// make_impostor() whose light is filtered over the leaves' spread of normals (a crown far off, seen as many
 	// leaves to a pixel), for HLOD's tree impostors; the plain one keeps the vegetation fields' look.
-	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light);
+	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed = false);
 	// Bakes the mesh's parts onto three crossed opacity-micromap planes, the path tracer's last level of the plant, and
 	// sets them on the mesh (ArrayMesh.ray_planes, ray_planes_error). False when it has no parts or they can't be read.
 	static bool add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size = 256);

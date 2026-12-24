@@ -239,7 +239,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			// Dynamic resolution on the Mobile renderer (docs/ideas/mobile-thermal-scaling.md) shrinks the render size
 			// under a spatial upscaler that reads a part of its input (FSR 1, GSR 1): kept at scale 1, and skipped by the
 			// post-process pass while the render size is the output size.
-			const bool mobile_dynres = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && upscaler_available &&
+			p_viewport->dynres_configured = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution");
+			const bool mobile_dynres = p_viewport->dynres_configured && upscaler_available &&
 					(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
 					OS::get_singleton()->get_current_rendering_method() == "mobile";
 			if (!mobile_dynres && (!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
@@ -666,6 +667,12 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 			_configure_3d_render_buffers(p_viewport);
 		}
 	}
+	if ((p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
+			p_viewport->dynres_configured != GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) {
+		// Switched while the game runs (a settings menu, a hot phone's quality step): at 3D scale 1 the buffers keep the
+		// spatial upscaler only for dynamic resolution.
+		_configure_3d_render_buffers(p_viewport);
+	}
 	bool headset_shows_part = false;
 #ifndef XR_DISABLED
 	headset_shows_part = xr_interface.is_valid() && xr_interface->supports_drawn_region();
@@ -678,6 +685,10 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 }
 
 void RendererViewport::_draw_viewport(Viewport *p_viewport) {
+	const bool time_turns = RSG::scene->viewport_wants_gpu_time(p_viewport->self);
+	if (time_turns) {
+		RSG::utilities->capture_timestamp(">vp_turns_begin");
+	}
 	if (p_viewport->measure_render_time || p_viewport->dynres.active) {
 		String rt_id = "vp_begin_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
@@ -1118,6 +1129,11 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		String rt_id = "vp_end_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
+	}
+	if (time_turns) {
+		turns_timed[turns_timed_next] = { p_viewport->self, RSG::rasterizer->get_frame_number() };
+		RSG::utilities->capture_timestamp("<vp_turns_end " + itos(turns_timed_next));
+		turns_timed_next = (turns_timed_next + 1) % TURNS_TIMED;
 	}
 }
 
@@ -2153,6 +2169,17 @@ bool RendererViewport::free(RID p_rid) {
 }
 
 void RendererViewport::handle_timestamp(String p_timestamp, uint64_t p_cpu_time, uint64_t p_gpu_time) {
+	if (p_timestamp == ">vp_turns_begin") {
+		turns_gpu_begin = p_gpu_time;
+		return;
+	}
+	if (p_timestamp.begins_with("<vp_turns_end ")) {
+		const TurnsTimed &timed = turns_timed[CLAMP(p_timestamp.get_slicec(' ', 1).to_int(), 0, TURNS_TIMED - 1)];
+		if (p_gpu_time > turns_gpu_begin) {
+			RSG::scene->viewport_set_gpu_time(timed.viewport, timed.frame, double(p_gpu_time - turns_gpu_begin) * 1e-6);
+		}
+		return;
+	}
 	RID *vp = timestamp_vp_map.getptr(p_timestamp);
 	if (!vp) {
 		return;
