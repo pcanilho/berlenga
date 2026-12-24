@@ -11621,6 +11621,9 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material_chain(
 	// leaves it out of the TLAS and draws it over the traced frame (render_forward_clustered_pt.cpp).
 	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(material->shader_data && material->shader_data->is_screen_overlay());
 	ginstance->surface_caches->rt_material = p_mat_src;
+	if (ginstance->surface_caches->rt_base_pass) {
+		SceneShaderRaytracing::note_surface_material(p_mat_src);
+	}
 
 	// The colour pass's own material: an opaque one in place of an opaque one.
 	if (p_rt_base_pass && ginstance->data->color_material.is_valid()) {
@@ -12464,11 +12467,14 @@ bool RenderForwardClustered::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bo
 	return !shader->pipeline_hash_map.is_compiling();
 }
 
-void RenderForwardClustered::_update_dirty_geometry_instances() {
+void RenderForwardClustered::_update_dirty_geometry_surfaces() {
 	while (geometry_instance_dirty_list.first()) {
 		_geometry_instance_update(geometry_instance_dirty_list.first()->self());
 	}
+}
 
+void RenderForwardClustered::_update_dirty_geometry_instances() {
+	_update_dirty_geometry_surfaces();
 	_update_dirty_geometry_pipelines();
 }
 
