@@ -161,7 +161,8 @@ private:
 	RenderingServerTypes::SurfaceData drawn; // what the mesh holds
 
 	RID collision_sphere; // PhysicsServer sphere shape reused for the collision pass
-	RID collision_box; // round the whole cloth: is anything near it?
+	RID collision_box; // round the cloth, or a run of its vertices: is anything near it?
+	int near_rest = 0; // steps left in which the runs are not asked, only the whole cloth
 
 	void _rebuild();
 	void _destroy();
