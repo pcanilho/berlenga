@@ -911,10 +911,11 @@ constexpr RTTriangleFacing rt_triangle_facing(RSE::CullMode p_cull_mode, bool p_
 	return facing;
 }
 
-// Unified TLAS instance mask layout: bit 0 = opaque camera lane, bit 1 =
-// transparent camera lane, bits 2-7 = shadow-caster groups.
+// TLAS instance mask layout. Scene TLAS: bit 0 = opaque camera lane, bit 1 = bounce lane (opaque surfaces the camera
+// sees or that cast shadows), bits 2-7 = shadow-caster groups. Transparent TLAS: bit 1 = blended surfaces the camera sees.
 enum : uint8_t {
 	RT_VIS_BIT = 0x01,
+	RT_BOUNCE_BIT = 0x02,
 	RT_MASK_TRANSPARENT = 0x02,
 	RT_SHADOW_GROUPS_MASK = 0xFC,
 };
