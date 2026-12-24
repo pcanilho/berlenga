@@ -11489,6 +11489,7 @@ func _hide_vegetation(p_hide: bool) -> void:
 
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
+	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
 		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))
@@ -11565,7 +11566,6 @@ func _shot_setup() -> void:
 	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
 		await get_tree().process_frame
 		waited += 1
-	_hide_vegetation(args.has("hide-veg"))
 	get_viewport().disable_3d = false
 	_log("shot: cover settled in %d frames, far colours in %d, snow in %d" % [sw, bw, waited])
 	if landscape != null:
