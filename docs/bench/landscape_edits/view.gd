@@ -98,6 +98,7 @@ func _initialize() -> void:
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.tonemap_exposure = float(args.get("exposure", "1"))
 	env.pathtracing_enabled = not raster
+	env.ssr_enabled = args.has("ssr") # reads the same normals, and the roughness
 	env.ssao_enabled = args.has("ssao") # the depth pass then writes normals
 	env.pathtracing_samples_per_pixel = int(args.get("spp", "4"))
 	env.pathtracing_max_bounces = 2
@@ -344,6 +345,7 @@ func _initialize() -> void:
 	# pages_on.png, pages_off.png.
 	if args.has("pages-check"):
 		var ok := true
+		var with_pages := 0
 		for on: bool in [true, false, true]:
 			ProjectSettings.set_setting("rendering/terrain/virtual_texture/always_pages", on)
 			for i in int(args.get("ab-settle", "40")):
@@ -359,7 +361,9 @@ func _initialize() -> void:
 			var good: bool = n["ground_from_pages"] > 0 and (n["ground_full_material"] + n["ground_without_page"] == 0 if on else n["ground_full_material"] > 0)
 			if env.ssao_enabled: # the depth pass then draws the ground for its normals, with the page shader too
 				n["normals_surfaces_color"] = int(RenderingServer.get_perf_feature_counters()["normals_surfaces_color"])
-				good = good and (n["normals_surfaces_color"] > 0) == on
+				# Off, the tiles that need no blend still have the page shader whole.
+				with_pages = n["normals_surfaces_color"] if on else with_pages
+				good = good and n["normals_surfaces_color"] > 0 if on else good and n["normals_surfaces_color"] < with_pages
 			ok = ok and good
 			print("PAGES_CHECK always_pages %s: %s %s" % ["on" if on else "off", n, "PASS" if good else "FAIL"])
 		print("PAGES_CHECK_RESULT %s" % ("PASS" if ok else "FAIL"))
