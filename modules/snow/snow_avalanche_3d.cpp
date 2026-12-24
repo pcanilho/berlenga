@@ -217,13 +217,23 @@ bool SnowAvalanche3D::_check_release(SnowCover3D *p_cover) {
 	Vector<float> stab, slab;
 	stab.resize(n * n);
 	slab.resize(n * n);
+	stab.fill(1.0e6f);
+	slab.fill(0.0f);
+	float *stab_w = stab.ptrw();
+	float *slab_w = slab.ptrw();
+	const bool depth_hoars = p_cover->pub.depth_hoar.size() == n * n;
 	int seed = -1;
 	float seed_s = 1.0f;
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
-			stab.write[i] = 1.0e6f;
-			slab.write[i] = 0.0f;
+			// Nothing buried here that could fail (bare ground, an old bonded pack): it stays stable without its slope.
+			const bool weak = recent[i] >= min_slab || (layered && p_cover->pub.layer_n[i] > 0) ||
+					(crusts && p_cover->pub.crust[i] > 0.0f) || (hoars && p_cover->pub.hoar_layer[i] > 0.0f) ||
+					(depth_hoars && p_cover->pub.depth_hoar[i] > 0.05f);
+			if (!weak) {
+				continue;
+			}
 			const float slope = _slope_at(p_cover, x, z);
 			if (slope < lo || slope > hi) {
 				continue;
@@ -292,7 +302,7 @@ bool SnowAvalanche3D::_check_release(SnowCover3D *p_cover) {
 					}
 				}
 			}
-			if (p_cover->pub.depth_hoar.size() == n * n && p_cover->pub.depth_hoar[i] > 0.05f) {
+			if (depth_hoars && p_cover->pub.depth_hoar[i] > 0.05f) {
 				// Depth hoar at the base (round 6): the whole pack is the slab over it.
 				const float d = p_cover->pub.swe[i] > 0.0f ? p_cover->pub.swe[i] / rho : 0.0f;
 				if (d >= min_slab) {
@@ -305,8 +315,8 @@ bool SnowAvalanche3D::_check_release(SnowCover3D *p_cover) {
 				}
 			}
 			best *= _hold(p_cover, i);
-			stab.write[i] = best;
-			slab.write[i] = best_slab;
+			stab_w[i] = best;
+			slab_w[i] = best_slab;
 			if (best < seed_s) {
 				seed_s = best;
 				seed = i;

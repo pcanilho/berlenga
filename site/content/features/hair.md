@@ -36,7 +36,7 @@ summary: "Fibre shading, strand grooms, TressFX strand simulation with body coll
 ## Strands
 
 - **Strand grooms** (`HairGroom`, `HairMesh`): grown on a scalp mesh or loaded from a HAIR file.
-- **Moving strand hair** (`PhysXHair3D`): AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres.
+- **Moving strand hair** (`PhysXHair3D`, `teleport_distance`): AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres. A head put somewhere else in one frame starts over in its groomed pose there.
 
   ![Strand hair grooms: raster, path traced, and path traced with the sun behind](media/hair-strands.jpg)
 

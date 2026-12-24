@@ -51,6 +51,9 @@ void SceneShaderForwardClustered::ShaderData::_add_displacement_defines(Vector<S
 void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	//compile
 
+	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below.
+	pipeline_hash_map.clear_pipelines();
+
 	code = p_code;
 	ubo_size = 0;
 	uniforms.clear();
@@ -349,8 +352,6 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	print_line("\n**vertex_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX]);
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
-	pipeline_hash_map.clear_pipelines();
-
 	if (gen_code.uses_screen_texture) {
 		// The two-layer peel passes keep only screen-reading surfaces (see SCENE_DATA_FLAGS_PEEL_*).
 		gen_code.defines.push_back("#define SCREEN_TEXTURE_USED\n");
@@ -1089,6 +1090,20 @@ RID SceneShaderForwardClustered::ShaderData::_get_shader_variant(uint16_t p_shad
 void SceneShaderForwardClustered::ShaderData::_clear_vertex_input_mask_cache() {
 	for (uint32_t i = 0; i < VERTEX_INPUT_MASKS_SIZE; i++) {
 		vertex_input_masks[i].store(0);
+	}
+}
+
+void SceneShaderForwardClustered::ShaderData::log_color_ready(bool p_ready, bool p_split) {
+	if (color_ready_logged) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (color_wait_from == 0) {
+		color_wait_from = now;
+	}
+	if (p_ready) {
+		color_ready_logged = true;
+		print_line(vformat("Colour pass shader ready%s: drawn from %.1f s after launch, %.1f s after the first surface asked for it.", p_split ? " (split per pixel)" : "", now / 1000.0, (now - color_wait_from) / 1000.0));
 	}
 }
 

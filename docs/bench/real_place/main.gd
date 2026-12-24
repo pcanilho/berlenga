@@ -102,8 +102,8 @@ func _light() -> void:
 	weather.sun_light = weather.get_path_to(sun)
 	print("REAL_PLACE cloud base %.0f m above the lake" % weather.get_cloud_base_now())
 	var mat_sky := WeatherSkyMaterial.new()
-	# Every cloud pixel drawn each frame. Drawn a sixteenth at a time, the history is reprojected as if the sky were at
-	# infinity, so near cumulus drifting on the wind smear and keep a dotted fringe however long the shot settles.
+	# Every cloud pixel drawn each frame. Drawn in turns, with the rest reprojected, near cumulus drifting on the wind
+	# smeared into the clear sky beside them and kept a dotted fringe however long the shot settled (fixed in #807).
 	mat_sky.cloud_reprojection = false
 	sky.sky_material = mat_sky
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL

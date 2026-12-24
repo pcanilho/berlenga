@@ -534,6 +534,7 @@ public:
 		// The frame a change to this instance last made a light's shadow stale: for a while
 		// after, it counts among the shadow's moving casters.
 		uint64_t shadow_moved_frame = 0;
+		uint64_t shadow_started_frame = 0; // When it last started to, after SHADOW_MOVER_FRAMES at rest.
 		// Most metres a vertex moves from rest by its material alone (wind sway); below 0 unknown. A caster
 		// animated by its material alone counts as still in a cached cascade whose texel exceeds four times it.
 		float vertex_motion_bound = -1.0f;
@@ -900,7 +901,18 @@ public:
 			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
 			bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
 			Vector3 direction;
+			// What its rectangle in the atlas follows from: another size, place among the lights or number of splits loses it.
+			real_t texture_size = 0;
+			uint32_t light_count = 0; // 0: the atlas does not hold it.
+			int light_index = 0;
+			int splits = 0;
+			bool redraw = false; // Something in it started to move: drawn again next frame, without it.
+			bool movers_saved = false; // The copy without what moves is made.
+			bool movers_drawn = false; // The atlas holds what moved last frame.
 		} kept_cascades[4];
+		// The last draw into the shared atlas this light took part in, and the viewport it was for.
+		uint64_t atlas_draw = 0;
+		RID atlas_viewport;
 		// The camera of the last frame that set up the cascades, whichever it drew.
 		uint64_t kept_view_frame = 0;
 		Basis kept_view_basis;
@@ -1166,6 +1178,10 @@ public:
 			LocalVector<ShadowStillCaster> cascade_still_casters[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 			// A masked cascade's casters, kept only where their shadow can land on a receiver the camera sees.
 			LocalVector<ShadowCasterCandidate> cascade_candidates[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+			// A kept cascade's casters that go places, drawn into it every frame, and whether one of them started to since
+			// the cascade was drawn (which then still shows it where it stood).
+			PagedArray<RenderGeometryInstance *> cascade_mover_instances[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+			bool cascade_mover_started[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
 		} directional_shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
 		PagedArray<RenderGeometryInstance *> sdfgi_region_geometry_instances[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
@@ -1188,6 +1204,8 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_candidates[j].clear();
+					directional_shadows[i].cascade_mover_instances[j].clear();
+					directional_shadows[i].cascade_mover_started[j] = false;
 					directional_shadows[i].cascade_geometry_instances[j].clear();
 					directional_shadows[i].cascade_dynamic_instances[j].clear();
 					directional_shadows[i].cascade_still_casters[j].clear();
@@ -1220,6 +1238,7 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_candidates[j].reset();
+					directional_shadows[i].cascade_mover_instances[j].reset();
 					directional_shadows[i].cascade_geometry_instances[j].reset();
 					directional_shadows[i].cascade_dynamic_instances[j].reset();
 					directional_shadows[i].cascade_still_casters[j].reset();
@@ -1256,6 +1275,8 @@ public:
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_geometry_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 					directional_shadows[i].cascade_dynamic_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
+					directional_shadows[i].cascade_mover_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_mover_instances[j]);
+					directional_shadows[i].cascade_mover_started[j] |= p_cull_result.directional_shadows[i].cascade_mover_started[j];
 					for (const ShadowStillCaster &c : p_cull_result.directional_shadows[i].cascade_still_casters[j]) {
 						directional_shadows[i].cascade_still_casters[j].push_back(c);
 					}
@@ -1291,6 +1312,7 @@ public:
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_geometry_instances[j].set_page_pool(p_geometry_instance_pool);
 					directional_shadows[i].cascade_dynamic_instances[j].set_page_pool(p_geometry_instance_pool);
+					directional_shadows[i].cascade_mover_instances[j].set_page_pool(p_geometry_instance_pool);
 				}
 			}
 
@@ -1308,8 +1330,14 @@ public:
 	LocalVector<InstanceCullResult> scene_cull_result_threads;
 
 	RendererSceneRender::RenderShadowData render_shadow_data[MAX_UPDATE_SHADOWS];
+	uint64_t directional_atlas_draws = 0; // How many views have drawn into the directional lights' atlas, which they share.
 	// How long a caster stays among a shadow's moving casters after it last changed.
 	static constexpr uint64_t SHADOW_MOVING_FRAMES = 90;
+	// A caster goes places, for the cascades kept between frames, while it moved within so many frames of the last draw (one
+	// moved by physics may stand still for a few frames at a high frame rate).
+	static constexpr uint64_t SHADOW_MOVER_FRAMES = 8;
+	// The far cascades are kept for four frames only while those take no longer than this, in seconds.
+	static constexpr double KEPT_CASCADE_TIME = 0.07;
 	// How far (metres) and how much (radians) the camera may move and turn between the frame a cascade culled to its
 	// receivers is drawn for and the next, for which it is kept (far_cascades_every_other_frame). The turn is one degree,
 	// or while the camera turns KEPT_CASCADE_TURN_AHEAD times what it turned in the last frame, up to eight degrees.
@@ -1322,6 +1350,7 @@ public:
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
 	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size = 0.0);
+	static bool _shadow_caster_goes_places(const Instance *p_instance, uint64_t p_since);
 	// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md): one positional light's shadow update, telling its casters
 	// apart by their transform relative to it.
 	struct RigidShadowPass {
@@ -1497,7 +1526,7 @@ public:
 	static AABB _instance_bvh_aabb(const Instance *p_instance);
 	void _unpair_instance(Instance *p_instance);
 
-	void _light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
+	void _light_instance_setup_directional_shadow(int p_shadow_index, uint32_t p_shadow_count, RID p_viewport, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
 
 	bool _light_instance_update_shadow(Instance *p_instance, Scenario *p_scenario, uint32_t p_visible_layers);
 
@@ -1548,6 +1577,11 @@ public:
 				real_t soft_expand = 0.0;
 				real_t receiver_grow = 0.0;
 				real_t receiver_move = 0.0;
+				// Kept for some frames: its casters that go places culled apart, those that moved since this frame, and
+				// flagged when one started after the cascade was last drawn.
+				bool movers_apart = false;
+				uint64_t movers_since = 0;
+				uint64_t movers_drawn_frame = 0;
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;

@@ -3138,6 +3138,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_MOTION_VECTORS);
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_ROUGHNESS);
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR);
+	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_DYNAMIC_RESOLUTION);
 
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE);
@@ -3820,6 +3821,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/far_cascades_from", PROPERTY_HINT_RANGE, "1,3"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", true);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from", PROPERTY_HINT_RANGE, "1,3"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/far_cascades_kept_frames", PROPERTY_HINT_RANGE, "2,4,2"), 4);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels", PROPERTY_HINT_RANGE, "0,4,0.05"), 0.35);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", true);
@@ -3931,6 +3935,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 1);
 	GLOBAL_DEF("rendering/environment/sky/far_panorama", false);
+	GLOBAL_DEF("rendering/environment/sky/skip_hidden", true);
+	GLOBAL_DEF("rendering/environment/sky/alternate_frames", true);
 	GLOBAL_DEF("rendering/environment/sky/specialized_compute", true);
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/far_panorama_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(4096, 640));
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2, "rendering/environment/sky/far_panorama_elevation", PROPERTY_HINT_NONE, "suffix:°"), Vector2(-10.0, 35.0));
@@ -3954,6 +3960,7 @@ void RenderingServer::init() {
 
 	// Move the project setting definitions here so they are available when we init the rendering internals.
 	GLOBAL_DEF_BASIC("rendering/viewport/hdr_2d", false);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/viewport/mobile_color_format", PROPERTY_HINT_ENUM, "Automatic,10-Bit (0 to 2),Float"), 0);
 
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/msaa_2d", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Average),4× (Slow),8× (Slowest)")), 0);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/msaa_3d", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Average),4× (Slow),8× (Slowest)")), 0);
@@ -4036,6 +4043,7 @@ void RenderingServer::init() {
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
 	GLOBAL_DEF("rendering/gpu_driven/cluster_culling", true);
+	GLOBAL_DEF_RST("rendering/gpu_driven/cluster_culling_mobile", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/gpu_driven/cluster_culling_min_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 4096);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/cluster_lod", true);
@@ -4091,6 +4099,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_variable_rate", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/indirect_reuse_variable_rate_budget", PROPERTY_HINT_RANGE, "0.5,1.0,0.0625"), 0.75);
 	GLOBAL_DEF("rendering/pathtracing/sky_light_sampling", true);
+	GLOBAL_DEF("rendering/pathtracing/sky_light_sampling_by_need", true);
 	GLOBAL_DEF("rendering/pathtracing/scene_feature_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/back_lighting", true);
 	GLOBAL_DEF("rendering/pathtracing/clearcoat", true);
@@ -4232,7 +4241,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/dynamic_blas_update_triangle_budget", PROPERTY_HINT_RANGE, "0,100000000,1"), 1500000);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/dynamic_rebuild_interval_frames", PROPERTY_HINT_RANGE, "1,600,1"), 4);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/dynamic_refit_area_ratio", PROPERTY_HINT_RANGE, "1,8,0.01"), 1.5);
-	GLOBAL_DEF("rendering/pathtracing/dynamic_blas_fast_trace", true);
+	GLOBAL_DEF("rendering/pathtracing/dynamic_blas_fast_trace", false);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/dynamic_max_stale_frames", PROPERTY_HINT_RANGE, "1,600,1"), 30);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/dynamic_offscreen_size_weight", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
 	GLOBAL_DEF("rendering/pathtracing/parallel_planning", true);

@@ -4310,7 +4310,7 @@
 			<param index="1" name="drift" type="Vector3" />
 			<param index="2" name="height" type="float" />
 			<description>
-				Tells a sky shader's half resolution reprojection ([code]half_res_reprojection[/code]) where what it draws lies: a layer at [param height] (m, world) that has drifted by [param drift] in all (m, world; the reprojection takes its change from frame to frame), such as a cloud deck carried by the wind. The reprojection then finds each pixel's last frame through that layer's parallax and drift instead of treating the sky as infinitely far, so the pixels between samples keep up with the clouds (this matters with [code]rendering/environment/sky/reprojection_block[/code] 8x8, where a pixel is sampled every 64 frames). [param height] 0 turns it off.
+				Tells a sky shader's half resolution reprojection ([code]half_res_reprojection[/code]) where what it draws lies: a layer at [param height] (m, world) that has drifted by [param drift] in all (m, world; the reprojection takes its change from frame to frame), such as a cloud deck carried by the wind. The reprojection then moves each pixel the sky shader gave a distance ([code]REPROJECTION_DEPTH[/code]) by that drift, as seen at its distance, so the pixels between samples keep up with the clouds (this matters most with [code]rendering/environment/sky/reprojection_block[/code] 8x8, where a pixel is sampled every 64 frames). With [param height] 0 the drift is ignored. Set it in the same frame as the shader's own drift.
 			</description>
 		</method>
 		<method name="spot_light_create">
@@ -6312,6 +6312,9 @@
 		</constant>
 		<constant name="COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR" value="16" enum="CompositorEffectFlags">
 			The rendering effect requires specular data to be separated out (Forward+ only).
+		</constant>
+		<constant name="COMPOSITOR_EFFECT_FLAG_DYNAMIC_RESOLUTION" value="32" enum="CompositorEffectFlags">
+			The rendering effect works on the part of the render buffers a frame is drawn in, so dynamic resolution can stay on while it runs. See [member CompositorEffect.supports_dynamic_resolution].
 		</constant>
 		<constant name="COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE" value="0" enum="CompositorEffectCallbackType">
 			The callback is called before our opaque rendering pass, but after depth prepass (if applicable).

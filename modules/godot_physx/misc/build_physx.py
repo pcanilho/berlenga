@@ -164,6 +164,10 @@ def main():
                 sys.exit("bundled patch does not apply (wrong PhysX ref?): " + name)
             run(["git", "apply", patch], cwd=src)
             print("applied patch: " + name)
+            # Flow's build recompiles a shader when its .hlsl is newer than its generated header, but not when a file it
+            # includes is: a checkout built before the patch would keep the old shaders.
+            if "/shaders/" in open(patch, encoding="utf-8").read():
+                shutil.rmtree(os.path.join(src, "flow", "_generated"), ignore_errors=True)
 
     if mobile:
         build_static(args, src, physx, preset)

@@ -751,6 +751,10 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // Shadow Ray (traceRayEXT pipeline)
 // ============================================================================
 
+// A ray of rt_shadow_select_sky() that asks for the sky, not a light: a bit past the ray's 8 mask bits. It is traced as
+// rt_sky_visibility() traces it (a bounce ray's flags; everything stops it), from the same place as the lights' rays.
+#define RT_SHADOW_REQ_SKY 0x100u
+
 // Returns colored light transmittance, traced through the pipeline.
 // Uses SkipClosestHitShader so only any_hit (alpha test) and miss are invoked.
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
@@ -761,14 +765,15 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	// pass (raygen), which traces it here with the same rays. Never reached: the hit only queues (RT_SHADOW_DEFER_NEE).
 	return vec3(0.0);
 #elif defined(USE_SER)
-	const bool thin_filters = rt_thin_shadow_filters(origin, direction, rng_state);
-	const uint opacity_flags = (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
+	const bool to_sky = (p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u;
+	const bool thin_filters = !to_sky && rt_thin_shadow_filters(origin, direction, rng_state);
+	const uint opacity_flags = to_sky ? RT_SKY_VISIBILITY_RAY_FLAGS : (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
+	shadow_ps.packed_bounces_flags = to_sky ? set_shadow_ray(0u) | SKY_SHADOW_FLAG : set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -778,7 +783,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | opacity_flags,
-			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
+			p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	shadow_ps = path_unpack(payload);
@@ -789,15 +794,16 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	// The miss shader copies accumulated transmittance to radiance.
 	// If an opaque hit occurs, miss is never called and radiance stays vec3(0.0).
 	// Save full payload, set up shadow ray, then restore after trace.
-	const bool thin_filters = rt_thin_shadow_filters(origin, direction, rng_state);
-	const uint opacity_flags = (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
+	const bool to_sky = (p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u;
+	const bool thin_filters = !to_sky && rt_thin_shadow_filters(origin, direction, rng_state);
+	const uint opacity_flags = to_sky ? RT_SKY_VISIBILITY_RAY_FLAGS : (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
 	PathPayload saved_payload = payload;
 
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
+	shadow_ps.packed_bounces_flags = to_sky ? set_shadow_ray(0u) | SKY_SHADOW_FLAG : set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -806,7 +812,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 
 	traceRayEXT(tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | opacity_flags,
-			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
+			p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	// Unpack the colored visibility written by the miss shader.
@@ -825,6 +831,9 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 // meets a custom shader's hit group or a procedural primitive is traced through the pipeline instead.
 vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
 #if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+	if ((p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u) {
+		return lights_trace_shadow_ray_pipeline(origin, direction, max_dist, p_shadow_mask, rng_state);
+	}
 	vec3 inline_transmittance;
 	if (rt_inline_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, rt_thin_shadow_filters(origin, direction, rng_state), inline_transmittance)) {
 		return inline_transmittance;
@@ -954,6 +963,23 @@ bool rt_shadow_deferred(float p_visible, float p_scale, uint p_region, uint p_sl
 	return true;
 }
 
+// The sky's visibility ray as the queue's first request: traced from the same place as the lights' rays. Pixels that run
+// together wait for each other at each place that traces, so with the sky's ray at its own (rt_sky_visibility()) a group
+// that holds both choices, as nearly every one does, still runs both traces and one ray less saves nothing.
+// NVIDIA's RTX Mega Geometry forest demo draws sun and sky as one direction for one ray query.
+// Constant index only: a dynamic one costs registers.
+void rt_shadow_queue_sky(vec3 p_light, vec3 p_origin, vec3 p_direction) {
+	rt_shadow_req[0].origin = p_origin;
+	rt_shadow_req[0].max_dist = 10000.0;
+	rt_shadow_req[0].direction = p_direction;
+	rt_shadow_req[0].mask = RT_BOUNCE_MASK | RT_SHADOW_REQ_SKY;
+	rt_shadow_req[0].weight = p_light;
+	rt_shadow_req[0].opacity = 1.0;
+	rt_shadow_req[0].vscale = vec3(1.0);
+	rt_shadow_req[0].vis_slot = 0xFFFFFFFFu;
+	rt_shadow_req_count = max(rt_shadow_req_count, 1u);
+}
+
 // rendering/pathtracing/bounce_light_selection: past the first diffuse bounce a shaded point traces one light ray, not
 // one for the lights and one for the sky. The lights' queued sample (the hit's first request, rt_shadow_req[0]) and
 // the sky's sample (its unshadowed light p_sky) are two terms of one sum; one is kept with a probability proportional
@@ -962,9 +988,10 @@ bool rt_shadow_deferred(float p_visible, float p_scale, uint p_region, uint p_sl
 // stands); only the noise of the bounce's light changes. As one-sample selection between strategies (Veach 1997,
 // 9.2.4) by resampled importance (Talbot et al. 2005), and as Capcom's RE Engine path tracer (GDC 2026), which traces
 // two or three shadow rays at the camera's hit and one at every later bounce. Returns the factor for the sky's sample:
-// 0 when the lights' was kept (its weight is divided here), else 1 / its probability (the lights' request is marked
-// dropped, max_dist -1, and rt_shadow_resolve() skips it). Constant indices only: a dynamic one costs registers.
-float rt_shadow_select_sky(vec3 p_sky, inout uint rng_state) {
+// 0 when the lights' was kept (its weight is divided here) or the sky's took its place in the queue; in a shade kernel,
+// whose sky ray waits elsewhere, 1 / its probability, and the lights' request is marked dropped (max_dist -1), which
+// rt_shadow_resolve() skips. Constant indices only: a dynamic one costs registers.
+float rt_shadow_select_sky(vec3 p_sky, vec3 p_origin, vec3 p_direction, inout uint rng_state) {
 	const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
 	float wl = max(dot(rt_shadow_req[0].weight, luma), 0.0);
 	float ws = max(dot(p_sky, luma), 0.0);
@@ -976,8 +1003,13 @@ float rt_shadow_select_sky(vec3 p_sky, inout uint rng_state) {
 		rt_shadow_req[0].weight /= p_l;
 		return 0.0;
 	}
+#ifdef RT_STAGE_SHADE
 	rt_shadow_req[0].max_dist = -1.0;
 	return 1.0 / (1.0 - p_l);
+#else
+	rt_shadow_queue_sky(p_sky / (1.0 - p_l), p_origin, p_direction); // in the lights' place
+	return 0.0;
+#endif
 }
 #endif
 
@@ -1766,7 +1798,7 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 		if (r.vis_slot != 0xFFFFFFFFu) {
 			lights_vis_record(r.region, r.vis_slot, max(tv.r, max(tv.g, tv.b)) > 0.5 && any(notEqual(c, vec3(0.0))));
 		}
-		if (k == rt_pt_cap_req) {
+		if (k == rt_pt_cap_req && (r.mask & RT_SHADOW_REQ_SKY) == 0u) {
 			// As lights_evaluate_light() captures it undeferred: the transmittance, and the sample's light.
 			rt_pt_cap_vis = t;
 			rt_pt_cap_added = c;

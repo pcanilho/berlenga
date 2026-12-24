@@ -3,6 +3,7 @@
 - Mobile renderer: with MSAA, the depth prepass of screen-space ambient occlusion draws one sample instead of storing and loading them all.
 - Vulkan: resolving multisampled depth uses a mode the GPU supports. Many phones only promise the first sample, and the maximum was asked of all of them.
 - Vulkan: the input attachment of the Mobile tonemap subpass is only visible to the fragment stage, as the spec asks.
+- Render graph: a discardable attachment (Mobile's depth, the multisampled buffers) keeps its contents when the frame is flushed between two passes that use it: a full staging buffer, or something reading the GPU back.
 - GPU markers: passes drawn after an inner label ended lost the label around them.
 
 ### Added

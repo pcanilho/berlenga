@@ -1827,6 +1827,35 @@ Dictionary WeatherMap3D::get_season() {
 	return WeatherSeason::to_dictionary(season_cache);
 }
 
+// The season's state at a height. compute() walks the year day by day (some 0.1 ms) and trees, falling seeds and leaves
+// ask again and again for the same places, so the answers are kept by day and whole metre of height (within 0.004 K)
+// until the climate changes or the live anomaly drifts as far as get_season() allows.
+WeatherSeason::State WeatherMap3D::_season_state_at(float p_height, int p_day) const {
+	const WeatherSeason::Climate c = _season_climate();
+	const int metre = int(Math::round(CLAMP(p_height, -20000.0f, 20000.0f)));
+	const Vector2i key(metre, p_day);
+	float anomaly;
+	{
+		MutexLock lock(season_heights_mutex); // Plants ask from their placing jobs too.
+		if (!(c == season_heights_climate) || Math::abs(season_anomaly - season_heights_anomaly) > 0.25f || season_heights.size() >= 4096) {
+			season_heights.clear();
+			season_heights_climate = c;
+			season_heights_anomaly = season_anomaly;
+		}
+		if (const WeatherSeason::State *known = season_heights.getptr(key)) {
+			return *known;
+		}
+		anomaly = season_heights_anomaly;
+	}
+	// Without the lock: the jobs of a first load ask for many heights at once. Two may work out the same one.
+	const WeatherSeason::State s = WeatherSeason::compute(c, float(metre), p_day, anomaly);
+	MutexLock lock(season_heights_mutex);
+	if (c == season_heights_climate && anomaly == season_heights_anomaly) {
+		season_heights.insert(key, s);
+	}
+	return s;
+}
+
 Dictionary WeatherMap3D::get_season_at_height(float p_height) const {
 	return WeatherSeason::to_dictionary(WeatherSeason::compute(_season_climate(), p_height, get_day_of_year(), season_anomaly));
 }
@@ -1838,7 +1867,7 @@ Dictionary WeatherMap3D::contract_season_at(const Vector3 &p_position, int p_day
 	if (day == get_day_of_year() && Math::abs(p_position.y - ground_height) < 25.0f) {
 		d = const_cast<WeatherMap3D *>(this)->get_season();
 	} else {
-		d = WeatherSeason::to_dictionary(WeatherSeason::compute(_season_climate(), p_position.y, day, season_anomaly));
+		d = WeatherSeason::to_dictionary(_season_state_at(p_position.y, day));
 	}
 	// The place's worst recent late frost (late_frost), for the leaves out that night.
 	if (day == get_day_of_year()) {
@@ -4297,8 +4326,12 @@ void WeatherMap3D::set_shelter_resolution(int p_resolution) {
 }
 
 void WeatherMap3D::set_canopy_map(const Ref<Texture2D> &p_map) {
+	set_canopy_map_image(p_map, p_map.is_valid() ? p_map->get_image() : Ref<Image>());
+}
+
+void WeatherMap3D::set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image) {
 	canopy_map = p_map;
-	shelter.canopy_image = p_map.is_valid() ? p_map->get_image() : Ref<Image>();
+	shelter.canopy_image = p_image;
 	if (shelter.canopy_image.is_valid() && shelter.canopy_image->is_compressed()) {
 		shelter.canopy_image = shelter.canopy_image->duplicate();
 		shelter.canopy_image->decompress();
@@ -4981,6 +5014,7 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		o[1] = s.position.y;
 		o[2] = s.radius;
 		o[3] = s.cloud_cover * env;
+		st.storm_id[st.storm_count - 1] = s.id;
 		st.storm_base[st.storm_count - 1] = s.cloud_base;
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;

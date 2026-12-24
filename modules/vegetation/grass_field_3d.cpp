@@ -6009,7 +6009,7 @@ void GrassField3D::_lodge_place(const Vector3 &p_center) {
 	lodge_dir = dir;
 	lodge_origin = want;
 	lodge_placed = true;
-	lodge_dirty = true;
+	_lodge_upload(); // Now: the sweep that would send it can take seconds, or stand still with the weather.
 }
 
 // One cell over p_dt weather seconds. The lodging risk follows the cereal lodging model's moment balance (Baker et al.
@@ -9590,9 +9590,14 @@ void GrassField3D::_notification(int p_what) {
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
 				if (wm->has_provider()) {
-					lodge_clock += get_process_delta_time() * wm->time_scale();
+					const double weather_dt = get_process_delta_time() * wm->time_scale();
+					lodge_clock += weather_dt;
 					_lodge_place(cam->get_global_position());
-					_lodge_rows(LODGE_ROWS_PER_FRAME, cam->get_global_position());
+					// The sweep keeps the weather's time, not the frame's: a row's step takes the time since its last one.
+					lodge_rows_due = MIN(lodge_rows_due + weather_dt * LODGE_N / LODGE_SWEEP_S, double(LODGE_ROWS_PER_FRAME));
+					const int rows = int(lodge_rows_due);
+					lodge_rows_due -= rows;
+					_lodge_rows(rows, cam->get_global_position());
 				}
 			}
 			phase(4);

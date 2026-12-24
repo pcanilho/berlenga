@@ -213,7 +213,7 @@ var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the fram
 # --pt-scale=S: path traced stills (not --realtime) through DLSS from S of the output instead of DLAA (1.0), so a
 # reuse A/B sees the input Ray Reconstruction gets at a realtime scale. A shot key too. With --fixed-fps every launch
 # reaches its first shot's still at the same moment (the clock stops there, see _process), so a launch per setting and
-# a 64 spp still after it (frozen, --pt-scale=1) give same-moment stills against a reference.
+# a reference after it (--hold, --pt-scale=1, several frames of HOLD_SPP_MAX samples) give same-moment stills.
 var pt_scale := 1.0
 var time_frames := 240
 var walk := 0.0 # --walk=M (GRASS_SHOT_KEYS).
@@ -348,6 +348,9 @@ var t_frames := 0
 # frames, the same way in every shot: standing still leaves out all that a moving view makes new.
 # --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
 # many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
+# Its samples a frame stop at HOLD_SPP_MAX and the rest become more frames, which Ray Reconstruction gathers: a held
+# frame of 32 samples at 2560x1440 is seconds of GPU work, and Windows resets a GPU that does not answer for 2 s.
+const HOLD_SPP_MAX := 8
 # --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
 # heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
 # where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
@@ -558,6 +561,8 @@ func _ready() -> void:
 		if a.begins_with("--set="): # --set=<setting path>:<value>, e.g. --set=rendering/pathtracing/radiance_cache:0
 			var kv := a.substr(6).split(":")
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
+			if kv[0] == "rendering/textures/default_filters/texture_mipmap_bias":
+				get_viewport().texture_mipmap_bias = float(kv[1]) # The window read the setting before this script ran.
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
@@ -3636,6 +3641,7 @@ func _pollen_cloud_view() -> void:
 	WorldContracts.set_weather(w)
 	var pc := PollenCloud3D.new()
 	pc.name = "PollenCloud"
+	pc.min_optical_depth = 0.0 # the sward alone is too thin to see: run its grid all the same
 	add_child(pc)
 	pc.update_sources()
 	print("GRASS_POLLEN release %.2f grass sources %d conifer %d flow %s" % [pc.get_release(), pc.get_grass_sources(), pc.get_conifer_sources(), str(pc.has_flow())])
@@ -4950,7 +4956,12 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
 	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
-	frames = p_from + int(p_shot.get("frames", _shot_cmd["frames"]))
+	var shot_frames := int(p_shot.get("frames", _shot_cmd["frames"]))
+	if p_shot.has("hold") and not raster and realtime <= 0.0 and spp > HOLD_SPP_MAX:
+		shot_frames *= ceili(float(spp) / HOLD_SPP_MAX)
+		print("GRASS_HOLD_SPLIT %d samples a frame as %d frames of %d" % [spp, shot_frames, HOLD_SPP_MAX])
+		spp = HOLD_SPP_MAX
+	frames = p_from + shot_frames
 	out = String(p_shot.get("out", _shot_cmd["out"]))
 	# This shot's settings over the launch's: the previous shot's put back first.
 	for k in _shot_set_saved:

@@ -29,7 +29,7 @@ same picture (flutter included), a memory line and a 4090 row.
 | A | Wind once a frame per plant part, in compute | the 21 ms of per-vertex motion (14 prepass, 7 shadows) | its branch's |
 | B | A finer test for hidden plants, in both passes of the prepass and in the colour pass | 17% of the meadow's prepass triangles (counted, below) | `rendering/gpu_driven/occlusion_footprint_texels` |
 | C1 | Each part (a shrub's shoot, a bamboo's twig) tested on its own, not with its whole plant | 10.3 of the 20.5 M are plants made of parts; about half of a plant's boxes are hidden at that size (counted, below) | `rendering/gpu_driven/part_culling` |
-| C2 | Clusters for copies without parts: bounds from the posed plant, cones and levels back on | triangles off screen, turned away or hidden inside a plant | `cluster_lod` |
+| C2 | Clusters with only the room their motion needs, for the plants heavy enough to have them (4,096 triangles a level) | with C1, 7.4 M triangles left in the meadow's depth pass (counted, below) | `cluster_lod` |
 | D | Copies and parts in the visibility buffer and the software rasterizer, motion vectors from the resolve | the colour pass, small triangles in the prepass | `visibility_buffer`, `software_raster` |
 | E | Far form by error (bricks against the present cards) | what C leaves far away | to be set |
 
@@ -91,6 +91,8 @@ index from the list. A command that finds no room draws every part, as before.
   sway's envelope known, a twig 8 m up would need up to half a metre of room, more than its own size.
 - Counted in the meadow (1280x720, depth pass, million triangles): 17.3 with whole plants, 13.4 with shoots tested, 11.2 with
   bamboo twigs too.
+- Not built: clusters for lighter plants. Every level from 256 triangles on by clusters, with no room at all for motion (the
+  best case), leaves 6.8 M triangles against 7.4 M: 8%, for half as many cluster tests again. What is left mostly shows.
 - Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
 
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and

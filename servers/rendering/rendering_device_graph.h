@@ -961,6 +961,10 @@ private:
 	LocalVector<RecordedCommandListNode> command_list_nodes;
 	LocalVector<RecordedSliceListNode> read_slice_list_nodes;
 	LocalVector<RecordedSliceListNode> write_slice_list_nodes;
+	// Discardable attachments (and their parents) drawn to by the graph being recorded, and those a graph flushed in the
+	// middle of this frame stored: see carry_discardable_attachments(). Compared, never read through: they may be freed.
+	LocalVector<const ResourceTracker *> discardable_attachments;
+	HashSet<const ResourceTracker *> carried_attachments;
 	int32_t command_timestamp_index = -1;
 	int32_t command_synchronization_index = -1;
 	LocalVector<int32_t> frame_compute_list_commands; // Compute lists recorded this frame, waited on by ray tracing lists.
@@ -1313,6 +1317,10 @@ public:
 	void name_compute_list(const String &p_shader_name);
 	void begin_label(const Span<char> &p_label_name, const Color &p_color);
 	void end_label();
+	// Before end(), when the frame goes on in another graph: its passes may read what this one drew, which this one can't
+	// see. Discardable attachments are stored, and loaded by the next pass that draws to them.
+	void carry_discardable_attachments();
+	void clear_carried_attachments() { carried_attachments.clear(); }
 	void end(bool p_reorder_commands, bool p_full_barriers, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool);
 	static ResourceTracker *resource_tracker_create();
 	static void resource_tracker_free(ResourceTracker *p_tracker);

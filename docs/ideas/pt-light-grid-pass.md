@@ -147,6 +147,32 @@ now. The bias reads past thin things right in front of a pane, closer than a cel
 A pane whose material has a bright albedo still scatters light like paint, traced or not: clear glass wants a black one, or
 Transmission.
 
+## Spots from small bright lamps (24 Dec 2026)
+
+A fence lit from the grid showed bright spots a cell wide. The grid found emissive surfaces only with its blocks' rays, one
+uniform ray each, so a small bright one was hit now and then, and each hit lit one block for as long as its mean lasts.
+
+The cells now sample emissive surfaces as they do lamps: four points of the emissive pool (emissive_pool.glsl), evenly spaced
+through it, go into the lamps' reservoir (resampled importance sampling, Talbot et al. 2005; RTXDI's local lights keep lamps
+and emissive triangles in one reservoir as well), and the one kept gets the cell's one shadow ray. The blocks' rays still
+find emissive surfaces, and share them by the power heuristic (Veach and Guibas 1995). With the pool off, as before.
+
+A room with four 40 cm strips and a 6 cm red lamp in front of an alpha blended fence (lavapipe, 480x270, 5-pixel blocks):
+
+| The fence | Before | Now | Fully traced (4 layers) |
+| --- | --- | --- | --- |
+| Mean light, of the traced | 0.36 to 0.54 | 0.82 to 0.84 | 1 |
+| Blotches round a smooth fit, mean of 24 frames | 240 to 256% | 29 to 33% | 7.5% (150 frames) |
+| Error to the traced | 99 to 109% | 40% | 0 |
+| Frame time | 138 ms | 146 ms | |
+
+The error left is the cells' depth, 0.6 m at the fence with the default near and far: the light is read up to a cell off the
+surface, where lamps this close stand at another angle. With near 2 and far 12 it is 21%, and the mean 0.91. The old build
+has the same dark and bright parts under its spots. Cells that already had a lamp trace no more rays than before; cells
+with only emissive surfaces trace one more.
+
+Not measured: the 4090's cost.
+
 ## Next, if it still costs much
 
 - The sun and lamp rays: 3.4 ms of the measured frame. Sampling them for the fog's volume and this grid at once, as

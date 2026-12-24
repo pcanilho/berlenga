@@ -492,8 +492,42 @@ void RenderForwardMobile::update() {
 /* Render functions */
 
 RD::DataFormat RenderForwardMobile::_render_buffers_get_preferred_color_format() {
-	// Using 32bit buffers enables AFBC on mobile devices which should have a definite performance improvement (MALI G710 and newer support this on 64bit RTs)
+	return color_format;
+}
+
+RD::DataFormat RenderForwardMobile::_render_buffers_get_alpha_color_format() {
 	return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+}
+
+RD::DataFormat RenderForwardMobile::_render_buffers_get_map_color_format() {
+	return color_format;
+}
+
+RD::DataFormat RenderForwardMobile::_choose_color_format() {
+	// 32 bits a pixel either way: that keeps the framebuffer compression of phones (Mali compresses 64 bits only from
+	// the G710). See docs/ideas/mobile-color-format.md.
+	const int setting = GLOBAL_GET("rendering/viewport/mobile_color_format");
+	if (setting == 1) {
+		return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+	}
+
+	const RD::DataFormat float_format = RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
+	if (!RD::get_singleton()->texture_is_format_supported_for_usage(float_format, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT)) {
+		return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+	}
+
+	if (setting == 0) {
+		// Mali before Valhall (up to 2019) can't compress the float format, so there it would cost bandwidth.
+		const String device = RD::get_singleton()->get_device_name();
+		for (const char *old_mali : { "Mali-T", "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G71", "Mali-G72", "Mali-G76" }) {
+			const int at = device.find(old_mali);
+			// "Mali-G71", but not "Mali-G710": the newer ones have a digit more. (All of the T series are old.)
+			if (at >= 0 && (device[at + strlen(old_mali) - 1] == 'T' || !is_digit(device[at + strlen(old_mali)]))) {
+				return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+			}
+		}
+	}
+	return float_format;
 }
 
 bool RenderForwardMobile::_render_buffers_can_be_storage() {
@@ -1164,17 +1198,19 @@ void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
 const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	const RID env = p_render_data->environment;
-	if (rb->get_view_count() != 1 || p_render_data->scene_data->view_count != 1) {
-		return "several views";
+	if (rb->get_view_count() != p_render_data->scene_data->view_count) {
+		return "views the buffers don't have";
 	}
-	if (p_render_data->scene_data->calculate_motion_vectors || p_depth_override) {
-		return "motion vectors or a depth override";
+	if (p_render_data->scene_data->calculate_motion_vectors) {
+		return "motion vectors";
+	}
+	// A headset takes the depth's part with the colour's (XRInterface::set_drawn_region), but only where the part itself
+	// is what it shows, not where an upscaler stretches the colour.
+	if (p_depth_override && !(rb->get_view_count() > 1 && rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_OFF)) {
+		return "a depth override";
 	}
 	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		return "variable rate shading";
-	}
-	if (rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA) {
-		return "SMAA";
 	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
@@ -1187,13 +1223,8 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 			return "a canvas background";
 		}
 	}
-	if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
-		return "depth of field";
-	}
-	for (int t = 0; t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
-		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
-			return "a compositor effect";
-		}
+	if (_compositor_effects_hold_render_size(p_render_data)) {
+		return "a compositor effect without supports_dynamic_resolution";
 	}
 	return nullptr;
 }
@@ -1324,10 +1355,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	// go from its origin, as RendererSceneCull culls instances. The ranges as RendererSceneCull::_render_scene()
 	// decides visibility_record_ranges.
 	_mm_cull_begin();
+	if (cluster_compact) {
+		cluster_compact->begin();
+	}
 	mm_cull.frame_time = float(p_render_data->scene_data->time);
 	mm_cull.record_ranges = supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && !is_reflection_probe;
 	if (!is_reflection_probe) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
+		_clusters_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, *p_render_data->scene_data);
 	}
 
 	// fill our render lists early so we can find out if we use various features
@@ -1342,7 +1377,13 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_fill_instance_data(RENDER_LIST_OPAQUE);
 	_fill_instance_data(RENDER_LIST_ALPHA);
 	_mm_cull_clear_view();
+	if (cluster_compact) {
+		cluster_compact->clear_view();
+	}
 	_mm_cull_dispatch(false);
+	if (cluster_compact) {
+		cluster_compact->dispatch();
+	}
 
 	if (p_render_data->render_info) {
 		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] = p_render_data->instances->size();
@@ -1436,6 +1477,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
 		if (hdr_render_target) {
 			global_pipeline_data_required.use_hdr_render_target = true;
+		} else if (p_render_data->transparent_bg) {
+			global_pipeline_data_required.use_transparent_render_target = true;
 		} else {
 			global_pipeline_data_required.use_ldr_render_target = true;
 		}
@@ -1510,7 +1553,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool draw_sky_fog_only = false;
 	// We invert luminance_multiplier for sky so that we can combine it with exposure value.
 	float inverse_luminance_multiplier = 1.0 / rb->get_luminance_multiplier();
-	float sky_luminance_multiplier = 1.0 / 2.0; // Hardcoded since sky always uses LDR in the mobile renderer
+	const float sky_luminance_multiplier = _render_buffers_get_map_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 0.5f : 1.0f; // The scale of the sky's own maps, whatever the color buffer's is.
 	float sky_brightness_multiplier = 1.0;
 
 	Color clear_color = p_default_bg_color;
@@ -1642,6 +1685,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		base_specialization.scene_use_reflection_cubemap = use_reflection_cubemap;
 		base_specialization.scene_roughness_limiter_enabled = p_render_data->render_buffers.is_valid() && screen_space_roughness_limiter_is_active();
 		base_specialization.luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
+		base_specialization.float_color_dither = p_render_data->render_buffers.is_valid() && p_render_data->render_buffers->get_base_data_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
 	}
 	// The AO and the contact shadows are the opaque surface's behind a transparent one, so transparents don't take them,
 	// as in Forward+.
@@ -1764,7 +1808,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				RID texture = RendererRD::TextureStorage::get_singleton()->render_target_get_rd_texture(rb->get_render_target());
 				bool convert_to_linear = !hdr_render_target;
 
-				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, 2.0f);
+				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, rb->get_luminance_multiplier());
 			}
 		}
 
@@ -1783,7 +1827,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			// Note, sky.setup should have been called up above and setup stuff we need.
 
-			sky.draw_sky(draw_list, rb, p_render_data->environment, framebuffer, time, inverse_luminance_multiplier, sky_brightness_multiplier);
+			sky.draw_sky(draw_list, rb, p_render_data->environment, framebuffer, time, inverse_luminance_multiplier, sky_brightness_multiplier, sky_luminance_multiplier);
 
 			RD::get_singleton()->draw_command_end_label(); // Draw Sky
 		}
@@ -2290,6 +2334,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	// MultiMesh culling per record in this shadow view (not dual-paraboloid, whose projection is no frustum).
 	if (!p_use_dp) {
 		_mm_cull_set_view(p_projection, p_transform, true, &scene_data);
+		_clusters_set_view(p_projection, p_transform, true, scene_data);
 	}
 	uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, true);
@@ -2297,6 +2342,9 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
 	_fill_instance_data(RENDER_LIST_SECONDARY, render_list_from, render_list_size, false);
 	_mm_cull_clear_view();
+	if (cluster_compact) {
+		cluster_compact->clear_view();
+	}
 
 	{
 		//regular forward for now
@@ -2326,6 +2374,9 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 void RenderForwardMobile::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	_mm_cull_dispatch(true); // The shadow views' jobs, before their draws (_render_shadow_end()).
+	if (cluster_compact) {
+		cluster_compact->dispatch();
+	}
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}
@@ -2746,7 +2797,7 @@ void RenderForwardMobile::sdfgi_update(const Ref<RenderSceneBuffers> &p_render_b
 	}
 }
 
-void RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) {
+bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) {
 	RENDER_TIMESTAMP("Setup GPUParticlesCollisionHeightField3D");
 
 	RD::get_singleton()->draw_command_begin_label("Render Collider Heightfield");
@@ -2789,6 +2840,7 @@ void RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 		_render_list_with_draw_list(&render_list_params, p_fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL);
 	}
 	RD::get_singleton()->draw_command_end_label();
+	return true;
 }
 
 void RenderForwardMobile::base_uniforms_changed() {
@@ -3096,6 +3148,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 
 		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
+		element_info.cluster_job = _cluster_element(surface, element_info.lod_index);
 
 		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
 		// indirect, a command per LOD band, the vertex stage reading each record through the job's list.
@@ -3338,7 +3391,6 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 		scene_state.uniform_buffers.set_uniform_size(0u, p_render_data->scene_data->get_uniform_buffer_size_bytes());
 	}
 
-	float luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
 
 	// The froxel fog's lookup, as Forward+ fills its implementation data; zero when there is no volume.
 	RenderSceneDataRD *scene_data = p_render_data->scene_data;
@@ -3364,7 +3416,7 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 
 	// Start a new setup.
 	scene_state.uniform_buffers.prepare_for_upload();
-	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, false);
+	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, p_opaque_render_buffers, false);
 }
 
 /// RENDERING ///
@@ -3697,6 +3749,9 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 					}
 					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
 				}
+			} else if (element_info.cluster_job != 0) {
+				cluster_compact->draw(draw_list, element_info.cluster_job - 1, index_array_rd);
+				prev_index_array_rd = index_array_rd;
 			} else if (emulate_point_size) {
 				if (indirect) {
 					WARN_PRINT("Indirect draws are not supported when emulating point size.");
@@ -4421,14 +4476,23 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	const uint32_t post_pass_start = p_global.use_separate_post_pass ? 0 : 1;
 	const uint32_t post_pass_iterations = p_global.use_subpass_post_pass ? 2 : (post_pass_start + 1);
 
-	const uint32_t hdr_start = p_global.use_ldr_render_target ? 0 : 1;
-	const uint32_t hdr_target_iterations = p_global.use_hdr_render_target ? 2 : 1;
+	RD::DataFormat color_formats[3];
+	uint32_t color_format_count = 0;
+	if (p_global.use_ldr_render_target) {
+		color_formats[color_format_count++] = _render_buffers_get_preferred_color_format();
+	}
+	if (p_global.use_transparent_render_target && !(p_global.use_ldr_render_target && _render_buffers_get_preferred_color_format() == _render_buffers_get_alpha_color_format())) {
+		color_formats[color_format_count++] = _render_buffers_get_alpha_color_format();
+	}
+	if (p_global.use_hdr_render_target) {
+		color_formats[color_format_count++] = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	}
 
 	for (uint32_t use_vrs = 0; use_vrs < vrs_iterations; use_vrs++) {
 		for (uint32_t use_post_pass = post_pass_start; use_post_pass < post_pass_iterations; use_post_pass++) {
-			const uint32_t hdr_iterations = use_post_pass ? hdr_target_iterations : (hdr_start + 1);
-			for (uint32_t use_hdr = hdr_start; use_hdr < hdr_iterations; use_hdr++) {
-				const RD::DataFormat buffers_color_format = use_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : _render_buffers_get_preferred_color_format();
+			for (uint32_t i = 0; i < color_format_count; i++) {
+				const RD::DataFormat buffers_color_format = color_formats[i];
+				const bool use_hdr = buffers_color_format == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, 1);
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
@@ -4629,7 +4693,8 @@ void RenderForwardMobile::_update_shader_quality_settings() {
 
 	specialization.use_lightmap_bicubic_filter = lightmap_filter_bicubic_get();
 	specialization.use_material_debanding = material_use_debanding_get();
-	specialization.luminance_multiplier = 2.0f;
+	specialization.luminance_multiplier = _render_buffers_get_preferred_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 2.0f : 1.0f;
+	specialization.float_color_dither = _render_buffers_get_preferred_color_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
 	scene_shader.set_default_specialization(specialization);
 
 	base_uniforms_changed(); //also need this
@@ -4645,9 +4710,14 @@ RenderForwardMobile::RenderForwardMobile() {
 		print_verbose("Ubershaders: Enabled");
 	}
 
-	sky.set_texture_format(_render_buffers_get_preferred_color_format());
+	color_format = _choose_color_format();
+	sky.set_texture_format(_render_buffers_get_map_color_format());
 
 	String defines;
+
+	if (_render_buffers_get_map_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32) {
+		defines += "\n#define LIGHT_MAPS_10_BIT\n";
+	}
 
 	defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
 	if (is_using_radiance_octmap_array()) {
@@ -4720,11 +4790,19 @@ RenderForwardMobile::RenderForwardMobile() {
 	global_pipeline_data_required.use_ldr_render_target = !root_hdr_render_target;
 
 	_mm_cull_init();
+	// Clusters are built as a mesh is made, so for the whole launch or not at all.
+	if (GLOBAL_GET("rendering/gpu_driven/cluster_culling_mobile")) {
+		cluster_compact = memnew(ClusterCompactRD);
+		RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true, true);
+	}
 }
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
 	_mm_cull_free();
+	if (cluster_compact) {
+		memdelete(cluster_compact);
+	}
 
 	if (sdfgi_region_ubo.is_valid()) {
 		RD::get_singleton()->free_rid(sdfgi_region_ubo);

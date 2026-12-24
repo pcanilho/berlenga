@@ -26,7 +26,8 @@
 
 // MultiMesh culling, LOD and range fades per record on the Mobile renderer (docs/ideas/mobile-multimesh-culling.md):
 // Forward+'s cull (docs/ideas/gpu-driven-plants.md, steps 2a, 3b and 4) in the same shader, without the passes Mobile
-// does not have (depth prepass occlusion, cluster culling, mesh parts, multi-view jobs, the visible-record filter).
+// does not have (depth prepass occlusion, clusters of MultiMeshes, multi-view jobs, the visible-record filter). Heavy lone
+// meshes are drawn by clusters: docs/ideas/mobile-cluster-culling.md, ClusterCompactRD.
 // Haar and Aaltonen, "GPU-Driven Rendering Pipelines" (SIGGRAPH 2015); Wihlidal, "Optimizing the Graphics Pipeline
 // with Compute" (GDC 2016).
 
@@ -498,4 +499,63 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 
 RID RenderForwardMobile::_mm_cull_list_buffer() const {
 	return mm_cull.list_buffer.is_valid() ? mm_cull.list_buffer : mm_cull.no_list_buffer;
+}
+
+bool RenderForwardMobile::_clusters_enabled() const {
+	return cluster_compact && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling");
+}
+
+void RenderForwardMobile::_clusters_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD &p_scene_data) {
+	if (!_clusters_enabled()) {
+		return;
+	}
+	// As Forward+'s view_dag_threshold: the hierarchy's error against a share of the viewport's mesh LOD threshold, 0 (the
+	// original triangles) where LODs are off or the view is orthographic. Shadow views measure from the main camera; a
+	// kept layer (lod_distance_multiplier 0) by its texel alone.
+	const bool lod = !p_scene_data.cam_orthogonal && p_scene_data.screen_mesh_lod_threshold > 0.0f;
+	const float threshold = lod ? p_scene_data.screen_mesh_lod_threshold * float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/cluster_lod_threshold_scale")) : 0.0f;
+	// A shadow's edge is softened over texels wider than the camera's pixels: its casters are cut at half a pixel of error
+	// at least, not at the quarter High takes for what is seen itself. Coarser settings are past that already.
+	const float quality = GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/quality_scale");
+	const float shadow_scale = p_shadow && quality > 0.0f ? CLAMP(2.0f / quality, 1.0f, 2.0f) : 1.0f;
+	// Two eyes have no one point to face away from, and a shadow's casters face the light.
+	const bool cones = !p_shadow && !p_projection.is_orthogonal() && p_scene_data.view_count <= 1;
+	cluster_compact->set_view(p_projection, p_transform, p_shadow, cones, p_scene_data.main_cam_transform.origin, p_scene_data.lod_distance_multiplier, threshold * shadow_scale, p_scene_data.shadow_lod_floor);
+}
+
+// 1 + the job that draws the clusters of a heavy lone mesh, 0 where it is drawn whole: MultiMeshes (the meshes they repeat
+// are light on a phone), skinned meshes (their clusters' bounds are the rest pose's), blended ones (drawn in their
+// triangles' order), and any whose detail level at this distance is light already.
+uint32_t RenderForwardMobile::_cluster_element(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index) {
+	if (!cluster_compact || !cluster_compact->has_view()) {
+		return 0;
+	}
+	const GeometryInstanceForwardMobile *inst = p_surface->owner;
+	if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || inst->mesh_instance.is_valid() || (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
+		return 0;
+	}
+	const bool shadow = cluster_compact->is_shadow_view();
+	const SceneShaderForwardMobile::ShaderData *shader = shadow ? p_surface->shader_shadow : p_surface->shader;
+	void *drawn = shadow ? p_surface->surface_shadow : p_surface->surface;
+	if (!drawn || !shader || shader->uses_point_size) {
+		return 0;
+	}
+	static const uint32_t min_triangles = uint32_t(MAX(int(GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles")), 1));
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage->mesh_surface_get_index_count(drawn, p_lod_index) / 3 < min_triangles) {
+		return 0;
+	}
+	if (mesh_storage->mesh_surface_has_cluster_dag(drawn) && !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod")) {
+		return 0;
+	}
+	// How far vertex() may carry a vertex past its cluster's rest bounds: as the MultiMesh cull grows its boxes.
+	const bool moves = shader->uses_vertex || shader->writes_modelview_or_projection;
+	float margin = 0.0f;
+	if (moves) {
+		const RID mesh = inst->data->base;
+		margin = 0.33f * float(mesh_storage->mesh_get_aabb(mesh, RID()).get_longest_axis_size()) * inst->lod_model_scale;
+		margin = MAX(margin, MAX(inst->motion_bound, mesh_storage->instance_get_declared_reach(mesh, false, inst->data->aabb, inst->transform)));
+	}
+	const bool lod = !moves || mesh_storage->mesh_surface_cluster_lod_holds(drawn);
+	return cluster_compact->add(drawn, p_lod_index, inst->transform, margin, shader->cull_mode == RSE::CULL_MODE_BACK && !inst->mirror, lod, inst->lod_bias);
 }

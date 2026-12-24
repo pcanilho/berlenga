@@ -156,7 +156,8 @@ public:
 				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
 				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
 				uint32_t use_screen_space_shadows : 1; // Contact shadows of the first directional light (mobile/screen_space_shadows).
-				uint32_t padding_3 : 29;
+				uint32_t float_color_dither : 1; // The color buffer is B10G11R11: rounds with noise, against bands.
+				uint32_t padding_3 : 28;
 			};
 		};
 	};
