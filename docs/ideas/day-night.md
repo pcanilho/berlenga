@@ -326,8 +326,9 @@ Built instead on the published, calibrated pieces:
   SkyClock sets it to 1 / (pi energy_per_lux) whenever it drives the exposure. The tonemap divides out the
   pre-exposure, so the eye's state follows the real light and not the exposure. `CameraAttributes.night_vision`
   (on) does nothing until the units are known.
-- It runs in the tonemap before exposure (also in its FXAA path), so raster and PT get the same treatment. It does
-  not run in the mobile renderer yet.
+- It runs in the tonemap, after FXAA (which reads the buffer again: before 24 Dec 2026 the edges it smoothed kept their
+  colour at night), so raster and PT get the same treatment. Mobile has it too since 24 Dec 2026, compiled in only
+  while the units are known. Not in Compatibility.
 - Found on the way: Godot baked the sky's radiance map with the camera's exposure and then scaled it again by
   `IBL_exposure_normalization`, so ambient and reflected sky light took the pre-exposure squared. At full moon
   (x4.5e4) the ground went white. The bake now records the exposure it was drawn with (sky.cpp).

@@ -1124,6 +1124,7 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 		tonemap.white = environment_get_white(p_render_data->environment, limit_agx_white, max_value);
 		tonemap.max_value = max_value;
 		tonemap.night_luminance = _night_vision_luminance(p_render_data->camera_attributes);
+		tonemap.vignette_tan_half_fov = _natural_vignetting_tan(p_render_data);
 	}
 
 	// We don't support glow or auto exposure here, if they are needed, don't use subpasses!

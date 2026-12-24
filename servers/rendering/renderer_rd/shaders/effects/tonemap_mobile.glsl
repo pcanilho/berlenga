@@ -78,6 +78,8 @@ layout(constant_id = 14) const bool glow_mode_screen = false;
 layout(constant_id = 15) const bool glow_mode_softlight = false;
 layout(constant_id = 16) const bool glow_mode_replace = false;
 layout(constant_id = 17) const bool glow_mode_mix = false;
+layout(constant_id = 18) const bool use_night_vision = false;
+layout(constant_id = 19) const bool use_natural_vignetting = false;
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -94,8 +96,11 @@ layout(push_constant, std430) uniform Params {
 	vec4 tonemapper_params;
 
 	float output_max_value;
-	float pad;
+	float night_luminance; // cd/m2 per buffer unit
 	vec2 part_uv_scale; // dynamic resolution: from the buffers' UV to the drawn part's (whole / part), else 1
+
+	vec2 vignette_tan; // tan of the horizontal and vertical half fields of view
+	vec2 pad;
 }
 params;
 
@@ -592,6 +597,36 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
+// Night vision (docs/ideas/day-night.md, "Night vision"): below a few cd/m2 the rods take over from the cones,
+// colour fades and what is left shifts toward blue (the Purkinje shift). The scotopic luminance comes from XYZ by
+// Larson, Rushmeier and Piatko's fit to V'(lambda) (1997); the rods see it in one blue-grey hue (Thompson, Shirley
+// and Ferwerda 2002), scaled so that a D65 white keeps its brightness. The mix runs over the CIE mesopic range
+// (CIE 191:2010): cones alone above 5 cd/m2, rods alone below 0.005 cd/m2, log-linear between, per pixel, so lit
+// windows and lamps keep their colour in a moonlit street. It runs after FXAA, which reads the buffer again, so p_color has its
+// exposure and p_luminance is the cd/m2 of one unit of it.
+vec3 night_vision(vec3 p_color, float p_luminance) {
+	const mat3 rgb_to_xyz = mat3(vec3(0.4124, 0.2126, 0.0193), vec3(0.3576, 0.7152, 0.1192), vec3(0.1805, 0.0722, 0.9505));
+	vec3 xyz = rgb_to_xyz * max(p_color, vec3(0.0));
+	float photopic = xyz.y * p_luminance;
+	float rods = 1.0 - clamp((log2(max(photopic, 1e-12)) - log2(0.005)) / (log2(5.0) - log2(0.005)), 0.0, 1.0);
+	if (rods <= 0.0) {
+		return p_color;
+	}
+	float scotopic = max(xyz.y * (1.33 * (1.0 + (xyz.y + xyz.z) / max(xyz.x, 1e-9)) - 1.68), 0.0);
+	// 2.5728: the fit's scotopic over photopic luminance of D65 white. The rod hue (1.05, 0.97, 1.27) has a luminance
+	// of 1.009.
+	vec3 rod_color = vec3(1.05, 0.97, 1.27) * (scotopic / (2.5728 * 1.009));
+	return mix(p_color, rod_color, rods);
+}
+
+// Natural vignetting: the cos^4 law, as in tonemap.glsl (sources there; docs/ideas/natural-vignetting.md). With dynamic
+// resolution the view is the drawn part of the buffers, so the lens axis is the part's middle.
+float natural_vignetting(vec2 p_uv) {
+	vec2 tan_xy = (p_uv * params.part_uv_scale * 2.0 - 1.0) * params.vignette_tan;
+	float cos2 = 1.0 / (1.0 + dot(tan_xy, tan_xy));
+	return cos2 * cos2;
+}
+
 void main() {
 #ifdef SUBPASS
 	// SUBPASS and USE_MULTIVIEW can be combined but in that case we're already reading from the correct layer
@@ -613,12 +648,18 @@ void main() {
 	color.rgb *= params.exposure;
 
 #ifndef SUBPASS
-	// Single-pass FXAA and pre-tonemap glow.
+	// Single-pass FXAA, night vision and pre-tonemap glow.
 	if (use_fxaa) {
 		// FXAA must be performed before glow to preserve the "bleed" effect of glow.
 		color.rgb = do_fxaa(color.rgb, params.exposure, uv_interp);
 	}
+#endif
 
+	if (use_night_vision) {
+		color.rgb = night_vision(color.rgb, params.night_luminance / max(params.exposure, 1e-12));
+	}
+
+#ifndef SUBPASS
 	if (use_glow && !glow_mode_softlight) {
 		vec3 glow = gather_glow() * params.glow_intensity;
 		if (use_glow_map) {
@@ -632,6 +673,12 @@ void main() {
 		}
 	}
 #endif
+
+	// The lens' natural falloff toward the corners, on everything the lens images (glow included), before
+	// the tonemap so it acts on light, not on display values.
+	if (use_natural_vignetting) {
+		color.rgb *= natural_vignetting(uv_interp);
+	}
 
 	// Tonemap to lower dynamic range.
 
