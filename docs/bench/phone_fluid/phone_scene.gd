@@ -37,6 +37,7 @@ func stage(p_name: String, ground_size := 40.0) -> bool:
 	add_child(sun)
 	cam = Camera3D.new()
 	add_child(cam)
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	if ground_size > 0.0:
 		var ground := StaticBody3D.new()
 		var cs := CollisionShape3D.new()
@@ -86,11 +87,16 @@ func number(key: String, value: Variant) -> void:
 	report[key] = value
 
 
-# Runs p_frames physics frames and reports the physics step's processor time (ms): the mean and the slowest.
+# Runs p_frames physics frames and reports the physics step's processor time (ms), its median and the slowest, and the
+# frame's and the GPU's median.
 # Runs physics ticks and times them: from a frame's first tick to its drawing part, over its ticks. (The engine's
 # physics monitor keeps only the worst tick of each second.)
 func run(key: String, p_frames: int) -> void:
 	var ms := []
+	var frame_ms := []
+	var gpu_ms := []
+	var last := [Time.get_ticks_usec()]
+	var viewport := get_viewport().get_viewport_rid()
 	var began := [0, 0] # when this frame's first tick began, and its ticks so far
 	var tick := func() -> void:
 		if began[1] == 0:
@@ -100,6 +106,10 @@ func run(key: String, p_frames: int) -> void:
 		if began[1] > 0:
 			ms.append((Time.get_ticks_usec() - began[0]) / 1000.0 / began[1])
 			began[1] = 0
+		var now := Time.get_ticks_usec()
+		frame_ms.append((now - last[0]) / 1000.0)
+		last[0] = now
+		gpu_ms.append(RenderingServer.viewport_get_measured_render_time_gpu(viewport))
 	get_tree().physics_frame.connect(tick)
 	get_tree().process_frame.connect(draw)
 	for i in p_frames:
@@ -110,6 +120,10 @@ func run(key: String, p_frames: int) -> void:
 	ms.sort()
 	report[key + "_tick_ms_median"] = snappedf(ms[ms.size() / 2], 0.001)
 	report[key + "_tick_ms_worst"] = snappedf(ms[-1], 0.001)
+	frame_ms.sort()
+	gpu_ms.sort()
+	report[key + "_frame_ms_median"] = snappedf(frame_ms[frame_ms.size() / 2], 0.01)
+	report[key + "_gpu_ms_median"] = snappedf(gpu_ms[gpu_ms.size() / 2], 0.01)
 
 
 func shot(p_shot: String) -> Image:

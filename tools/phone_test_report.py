@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 # This file is part of Berlenga. Licensed under the Mozilla Public License 2.0 (see COPYRIGHT.txt).
-"""What a phone's run of docs/bench/mobile_smoke measured, as Markdown (tools/phone_test.sh, phone-test-device.yml).
+"""What a phone's run of a docs/bench scene measured, as Markdown (tools/phone_test.sh, phone-test-device.yml).
 
 phone_test_report.py OUT_DIR
 
-Each feature's cost is its GPU time less the mean of the two plain shots around it, so heat building up over the run
-doesn't count as a cost. Reads mobile_smoke_report.json (--measure, --times, --heat) and heat.csv from the test app.
+mobile_smoke: each feature's cost is its GPU time less the mean of the two plain shots around it, so heat building up over the run
+doesn't count as a cost. Reads mobile_smoke_report.json (--measure, --times, --heat).
+The phone_* scenes: each one's verdict, the lines it printed and the numbers of its <name>_report.json.
+Both: heat.csv from the test app.
 """
 
 import csv
 import json
 import os
+import re
 import sys
 
 # PowerManager.THERMAL_STATUS_*
@@ -59,13 +62,77 @@ def heat(p_shots, p_dir):
     return "\n\n".join(text)
 
 
+# What the driver allows, of vulkan.json, and decides which path a feature takes.
+LIMITS = ["maxPerStageDescriptorStorageBuffers", "maxPerStageDescriptorStorageImages", "maxComputeWorkGroupInvocations", "shaderFloat16",
+          "storageBuffer16BitAccess", "shaderStorageImageReadWithoutFormat", "shaderStorageImageWriteWithoutFormat", "shaderInt64", "multiDrawIndirect",
+          "drawIndirectFirstInstance"]
+
+
+def driver(p_dir):
+    path = os.path.join(p_dir, "vulkan.json")
+    try:
+        caps = json.load(open(path))
+    except (OSError, ValueError):
+        return ""
+    found = {}
+
+    def look(p_node):
+        for key, value in p_node.items() if isinstance(p_node, dict) else enumerate(p_node):
+            if isinstance(value, (dict, list)):
+                look(value)
+            elif key in LIMITS:
+                found.setdefault(key, value)
+
+    look(caps)
+    return table(["The driver", "Allows"], [[k, found.get(k, "not given")] for k in LIMITS])
+
+
+def said_wrong(p_dir):
+    lines = []
+    for line in open(os.path.join(p_dir, "log.txt"), errors="replace"):
+        found = re.search(r"[WE]/godot *\([ 0-9]+\): (.*)", line)
+        if found and re.match(r"((SHADER|SCRIPT|USER) )?(ERROR|WARNING): ", found[1]) and found[1] not in lines:
+            lines.append(found[1].strip())
+    return "Warnings and errors:\n\n" + "\n".join("- " + line for line in lines) if lines else ""
+
+
+def phone_scenes(p_dir):
+    text = []
+    verdicts, said = [], []
+    for line in open(os.path.join(p_dir, "log.txt"), errors="replace"):
+        found = re.search(r"(PHONE_[A-Z]+) (.*)", line)
+        if found and found[1] == "PHONE_SCENE":
+            name, _, verdict = found[2].strip().partition(" ")
+            verdicts.append([name, verdict])
+        elif found:
+            said.append(found[2].strip())
+    text.append(table(["Scene", "Result"], verdicts))
+    if said:
+        text.append("\n".join("- " + line for line in said))
+    for name, _ in verdicts:
+        path = os.path.join(p_dir, name + "_report.json")
+        if os.path.exists(path):
+            report = json.load(open(path))
+            text.append("**%s**\n\n" % name + table(["What", "Value"], [[k, round(v, 3) if isinstance(v, float) else v] for k, v in report.items() if k != "fails"]))
+    return "\n\n".join(text)
+
+
 def main():
     folder = sys.argv[1]
-    report = json.load(open(os.path.join(folder, "mobile_smoke_report.json")))
-    print("### %s, %s\n" % (report["device"], report["gpu"]))
-    print("%s, Vulkan %s, %d x %d, %s renderer\n" % (report["system"], report["driver"], report["width"], report["height"], report["renderer"]))
-    print(features(report["shots"]) + "\n")
-    print(heat(report["shots"], folder) + "\n")
+    smoke = os.path.join(folder, "mobile_smoke_report.json")
+    if os.path.exists(smoke):
+        report = json.load(open(smoke))
+        print("### %s, %s\n" % (report["device"], report["gpu"]))
+        print("%s, Vulkan %s, %d x %d, %s renderer\n" % (report["system"], report["driver"], report["width"], report["height"], report["renderer"]))
+        print(features(report["shots"]) + "\n")
+        print(heat(report["shots"], folder) + "\n")
+    else:
+        print("### %s\n" % os.path.basename(os.path.abspath(folder)))
+        print(phone_scenes(folder) + "\n")
+        print(heat([], folder) + "\n")
+    for text in (driver(folder), said_wrong(folder)):
+        if text:
+            print(text + "\n")
 
 
 main()

@@ -37,6 +37,10 @@ and `misc/dist/phone_test/device`, which starts it in its own process, waits for
 report and `heat.csv` (thermal status, headroom, battery temperature, memory, every 5 s) where the lab can read them.
 `run-device` does the same on an attached phone, and the Android emulator's workflow rehearses it.
 
+`SCENE=phone_physx+phone_cloth` joins scenes in one app, which plays them one after the other in one test. The physics
+scenes: `phone_physx+phone_physics+phone_cloth+phone_fluid+phone_lens+phone_water+phone_flow`, the likeliest to stop the
+app last. The report lists what the phone's driver allows (`vulkan.json`), every warning, and each scene's numbers.
+
 `--times=240` draws every feature again after the stills, 240 frames each between two plain shots, which is what
 `tools/phone_test_report.py` takes a feature's cost from; `--heat=600` is ten minutes of the costly shot. The first pair:
 a Galaxy A35 (Mali, mid-range) and a Galaxy S25 (Adreno, high end). `phones: none` only prints the lab's phones.

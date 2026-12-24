@@ -6,14 +6,14 @@ extends Node3D
 #   --sizes=CELL:BLOCKS:RATE,...  cell size (m), block budget and steps a second (0: every frame) of each run; by
 #                            default the phone defaults, then the same smoke finer and stepped every frame
 #   --warm=S --time=S        seconds the column grows before it is timed (6), and seconds timed (4)
-#   --out=DIR                a still of each size
+#   --out=DIR                where a still of each size goes (user://)
 # Prints a line a size, then "PHONE_SCENE flow" with PASS, FAIL (a size, or the puffs, drew no smoke) or UNSUPPORTED (the GPU lacks
 # what Flow's shaders need; the warning above it names what). Exit code 0, 1, 0.
 
 var sizes := "0.2:64:30,0.2:64:0,0.15:128:30,0.1:256:30"
 var warm := 6.0
 var time := 4.0
-var out := ""
+var out := "user:/"
 
 
 func _ready() -> void:

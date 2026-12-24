@@ -10,6 +10,7 @@ import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Debug;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.SystemClock;
 
@@ -26,32 +27,48 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintWriter;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
  * Starts the exported scene, waits for the line that ends it, and leaves its log, stills and report where a device lab
  * can read them: OUT, on the shared storage. Beside them heat.csv, every 5 s: the phone's own thermal status, how near it
- * is to throttling (1 is there), the battery's temperature and the app's memory.
+ * is to throttling (1 is there), the battery's temperature and the app's memory. And vulkan.json, what its driver can do.
  *
- * Arguments: name (the scene's, as in tools/phone_test.sh) and seconds (the limit). The scene must not quit: that would
- * end this process too.
+ * Arguments: name (the scene's, as in tools/phone_test.sh; several joined by "+" for an app that plays them in turn) and
+ * seconds (the limit). The scene must not quit: that would end this process too. Stills are copied as they appear, so an
+ * app that crashes in one scene still leaves those of the scenes before it.
  */
 public class SceneTest {
 	private static final String OUT = "phone_test";
 
 	private volatile String endLine;
+	private final List<String> failed = Collections.synchronizedList(new ArrayList<>());
+	private final Map<String, Long> copied = new HashMap<>();
 
 	@Test
 	public void scene() throws Exception {
 		Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
 		String name = InstrumentationRegistry.getArguments().getString("name", "mobile_smoke");
-		Pattern end = Pattern.compile("MOBILE_SMOKE done|PHONE_SCENE " + name + " (PASS|FAIL|UNSUPPORTED)");
+		String[] names = name.split("\\+");
+		Pattern end = Pattern.compile("MOBILE_SMOKE done|PHONE_SCENE " + names[names.length - 1] + " (PASS|FAIL|UNSUPPORTED)");
 		long limit = Long.parseLong(InstrumentationRegistry.getArguments().getString("seconds", "900")) * 1000;
 
 		// (Android/media: the one folder of an app that the shell can read on every version since Android 11.)
 		File out = new File(context.getExternalMediaDirs()[0], OUT);
 		assertTrue("no folder " + out, out.isDirectory() || out.mkdirs());
+
+		// (What the driver can do: every limit, feature and extension.)
+		try (InputStream caps = new ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().getUiAutomation().executeShellCommand("cmd gpu vkjson"))) {
+			copy(caps, new File(out, "vulkan.json"));
+		}
 
 		Process logcat = new ProcessBuilder("logcat", "-v", "time", "--pid=" + android.os.Process.myPid()).redirectErrorStream(true).start();
 		Thread log = new Thread(() -> copyLog(logcat, new File(out, "log.txt"), end));
@@ -68,21 +85,31 @@ public class SceneTest {
 			while (endLine == null && SystemClock.elapsedRealtime() - start < limit) {
 				heat.println(sample(context, SystemClock.elapsedRealtime() - start));
 				heat.flush();
+				copyNew(context, names, out, 2000);
 				for (int i = 0; i < 10 && endLine == null; i++) {
 					Thread.sleep(500);
 				}
 			}
 		}
 		Thread.sleep(2000); // The log's last lines.
-		File[] files = context.getFilesDir().listFiles((dir, file) -> file.startsWith(name + "_"));
-		for (File file : files == null ? new File[0] : files) {
-			copy(new FileInputStream(file), new File(out, file.getName()));
-		}
+		copyNew(context, names, out, 0);
 		logcat.destroy();
 		log.join(5000);
 
 		assertTrue("the scene did not finish in " + limit / 1000 + " s", endLine != null);
-		assertTrue(endLine, !endLine.contains("PHONE_SCENE " + name + " FAIL"));
+		assertTrue(String.join("\n", failed), failed.isEmpty());
+	}
+
+	/** Copies what the scenes saved since the last call and has not changed for p_quiet ms. */
+	private void copyNew(Context p_context, String[] p_names, File p_out, long p_quiet) throws IOException {
+		File[] files = p_context.getFilesDir().listFiles((dir, file) -> Arrays.stream(p_names).anyMatch(name -> file.startsWith(name + "_")));
+		for (File file : files == null ? new File[0] : files) {
+			long changed = file.lastModified();
+			if (System.currentTimeMillis() - changed >= p_quiet && !Objects.equals(copied.get(file.getName()), changed)) {
+				copy(new FileInputStream(file), new File(p_out, file.getName()));
+				copied.put(file.getName(), changed);
+			}
+		}
 	}
 
 	private void copyLog(Process p_logcat, File p_file, Pattern p_end) {
@@ -92,6 +119,9 @@ public class SceneTest {
 			while ((line = in.readLine()) != null) {
 				out.println(line);
 				out.flush();
+				if (line.contains("/godot") && line.contains("PHONE_SCENE ") && line.contains(" FAIL")) {
+					failed.add(line);
+				}
 				if (endLine == null && line.contains("/godot") && p_end.matcher(line).find()) {
 					endLine = line;
 				}

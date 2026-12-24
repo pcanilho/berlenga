@@ -20,6 +20,7 @@
 # build-tools; emulator and IMAGE for "emulator"), JAVA_HOME.
 # A scene ends with "MOBILE_SMOKE done" or "PHONE_SCENE <name> PASS" (or FAIL or UNSUPPORTED, and why), saves user://<name>_<shot>.png and
 # user://<name>_report.json, and prints no errors. <name> is its folder's, without "phone_".
+# SCENE=phone_physx+phone_cloth: one app that plays them one after the other, for a lab that counts its tests.
 # No --verbose: it makes the engine name its Vulkan objects, and the Android 16 emulator's driver crashes on that
 # (github.com/google/gfxstream/issues/199).
 # The Mobile renderer through Metal, on an Apple Silicon Mac: tools/phone_test_mac.py.
@@ -30,7 +31,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 scene=${SCENE:-mobile_smoke}
 app=dev.berlenga.phonetest
 name=${scene#phone_}
-end="MOBILE_SMOKE done|PHONE_SCENE $name (PASS|FAIL|UNSUPPORTED)"
+[[ $scene != *+* ]] || name=${scene//phone_/}
+IFS=+ read -ra scenes <<< "$scene"
+IFS=+ read -ra names <<< "$name"
+end="MOBILE_SMOKE done|PHONE_SCENE ${names[-1]} (PASS|FAIL|UNSUPPORTED)"
 image=${IMAGE:-system-images;android-36;google_apis;x86_64}
 adb=${ANDROID_HOME:-}/platform-tools/adb
 
@@ -43,6 +47,20 @@ full_path() {
 	python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
 
+# join_scenes FOLDER: the scenes in folders of one project, with the first's settings. Each opens the next where it would quit.
+join_scenes() {
+	local i s next
+	for i in "${!scenes[@]}"; do
+		s=${scenes[$i]}
+		cp -r "$root/docs/bench/$s" "$1/$s"
+		[ "$i" = 0 ] && sed "s,res://main.tscn,res://$s/main.tscn," "$1/$s/project.godot" > "$1/project.godot"
+		rm "$1/$s/project.godot"
+		sed -i "s,\"res://,\"res://$s/," "$1/$s"/*.gd "$1/$s"/*.tscn
+		next=${scenes[$((i + 1))]:-}
+		[ -z "$next" ] || sed -i -E "s,get_tree\(\)\.quit\(.*\)\$,get_tree().change_scene_to_file(\"res://$next/main.tscn\")," "$1/$s"/*.gd
+	done
+}
+
 # do_project PLATFORM TEMPLATE FILE: exports the scene with GODOT, log in FILE.log. With KEYSTORE, a release build whose
 # scene stops at its end where it would quit: the test app lives in its process.
 do_project() {
@@ -52,10 +70,14 @@ do_project() {
 	shift 3
 	mkdir -p "$(dirname "$file")"
 	work=$(mktemp -d)
-	cp -r "$root/docs/bench/$scene/." "$work"
+	if [ ${#scenes[@]} = 1 ]; then
+		cp -r "$root/docs/bench/$scene/." "$work"
+	else
+		join_scenes "$work"
+	fi
 	cp "$root/misc/dist/phone_test/export_presets.cfg" "$work"
 	cp "$root/main/app_icon.png" "$work/icon.png"
-	[ -z "${KEYSTORE:-}" ] || sed -i -E 's/get_tree\(\)\.quit\(.*\)$/get_tree().paused = true/' "$work"/*.gd
+	[ -z "${KEYSTORE:-}" ] || find "$work" -name '*.gd' -exec sed -i -E 's/get_tree\(\)\.quit\(.*\)$/get_tree().paused = true/' {} +
 	python3 - "$work" "$platform" "$template" "$*" <<-'EOF'
 		import re, sys, zipfile
 		work, platform, template, arguments = sys.argv[1:]
@@ -233,7 +255,7 @@ do_run() {
 	sleep 2
 	"$adb" exec-out screencap -p > "$out/screen.png" || true
 	kill $logger 2> /dev/null || true
-	for f in $("$adb" shell run-as $app ls files 2> /dev/null | tr -d '\r' | grep "^${name}_"); do
+	for f in $("$adb" shell run-as $app ls files 2> /dev/null | tr -d '\r' | grep -E "^(${name//+/|})_"); do
 		"$adb" exec-out run-as $app cat "files/$f" > "$out/$f"
 	done
 	do_check "$out"
@@ -257,12 +279,15 @@ do_run_device() {
 
 # A run's log, memory.txt or heat.csv, in OUT.
 do_check() {
-	local out=$1
+	local out=$1 s
 	grep -E "MOBILE_SMOKE|PHONE_SCENE|E/godot" "$out/log.txt" | cut -c1-300 | head -60 || true
 	[ ! -f "$out/heat.csv" ] || cut -d, -f5 "$out/heat.csv" | grep -E "^[0-9]+$" > "$out/memory.txt" || true
 	[ -f "$out/memory.txt" ] && echo "most memory: $(grep -oE '[0-9]+' "$out/memory.txt" | sort -n | tail -1) KB"
 	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over its time"
-	! grep -q "PHONE_SCENE $name FAIL" "$out/log.txt" || die "the scene failed"
+	for s in "${names[@]}"; do
+		grep -qE "MOBILE_SMOKE done|PHONE_SCENE $s (PASS|FAIL|UNSUPPORTED)" "$out/log.txt" || die "$s did not finish"
+		! grep -q "PHONE_SCENE $s FAIL" "$out/log.txt" || die "$s failed"
+	done
 	# (A processor that plays the GPU can take over 10 s for a submission. The engine reports that as an error, with the
 	# passes it was at; here the scene has ended by itself since. A lost device stops the engine.)
 	if grep -E "E/godot *\([ 0-9]+\): ((SHADER|SCRIPT|USER) )?ERROR" "$out/log.txt" |
