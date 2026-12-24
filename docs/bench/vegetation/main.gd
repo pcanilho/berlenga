@@ -407,6 +407,13 @@ func _far_trees_run() -> void:
 		if String(ch.name).begins_with("FarTrees"):
 			for mmi in ch.get_children():
 				looks[mmi.multimesh.mesh.get_instance_id()] = looks.get(mmi.multimesh.mesh.get_instance_id(), 0) + mmi.multimesh.instance_count
+	# Drawn as pictures of their own leaves (PlantGenerator's crown_picture()), and in which season's look.
+	for ch in field.get_children(true):
+		if String(ch.name).begins_with("FarTrees"):
+			for mmi in ch.get_children():
+				var im: ShaderMaterial = mmi.multimesh.mesh.surface_get_material(0) as ShaderMaterial
+				if mmi.multimesh.instance_count > 0 and im:
+					print("VEG_FAR_PICTURE %d trees, own leaves %s, leaf tint %s, leaf cover %s" % [mmi.multimesh.instance_count, str(im.get_shader_parameter("has_seasons")), str(im.get_shader_parameter("leaf_tint")), str(im.get_shader_parameter("leaf_cover"))])
 	# The motion bounds the field gave its cells (cached sun shadows, PR 448): impostor cells lean by their own bound.
 	var bounds := {}
 	for ch in field.get_children(true):
