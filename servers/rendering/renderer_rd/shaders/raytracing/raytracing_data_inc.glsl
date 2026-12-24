@@ -49,7 +49,8 @@ struct GeometryData {
 	float aabb_pos_y;
 	float aabb_pos_z;
 
-	// For deformed geometry: previous-frame position buffer used for motion vectors.
+	// For deformed geometry: previous-frame position buffer used for motion vectors. With FLAG_DICED: each triangle's
+	// base triangle (uint).
 	uint prev_vertex_address_lo;
 	uint prev_vertex_address_hi;
 

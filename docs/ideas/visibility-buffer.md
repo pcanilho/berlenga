@@ -204,3 +204,10 @@ manner. If it does not, phase 2 is dropped and the note says so.
 - Lopez, "Rendering Assassin's Creed Shadows", GDC 2025; Ubisoft, "Inside Anvil", Apr 2026.
 - praxis, "State of the art: visibility and the GPU-driven main pass", issue 45, 2026,
   github.com/gariasf/praxis/issues/45
+
+## Materials that move vertices past the mesh's box (23 Dec 2026)
+
+The resolve shades each material inside the screen rectangle of its surfaces' boxes. A material that moves vertices can
+draw outside it, and those pixels kept no colour. Such a material (not `mesh_cull_safe`) now takes the whole screen. The
+GPU culls also grow a box by what the node declares (`extra_cull_margin`, `custom_aabb`, `vertex_motion_bound`), as the
+CPU cull does (`MeshStorage::instance_get_declared_reach()`). Test: `tools/raster_switches.py -- --cases` and `--lifted`.

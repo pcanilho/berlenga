@@ -29,7 +29,21 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #pragma shader_stage(raygen)
 #extension GL_EXT_ray_tracing : enable
 #ifdef USE_SER
+#ifdef RT_SER_NV
+// NVIDIA's spelling of shader execution reordering (RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV): the same calls, the
+// path NVIDIA's own titles and samples ship on. The EXT names below map onto it, so the code reads the same either way.
+#extension GL_NV_shader_invocation_reorder : enable
+#define hitObjectEXT hitObjectNV
+#define hitObjectTraceRayEXT hitObjectTraceRayNV
+#define hitObjectExecuteShaderEXT hitObjectExecuteShaderNV
+#define hitObjectIsHitEXT hitObjectIsHitNV
+#define hitObjectGetInstanceCustomIndexEXT hitObjectGetInstanceCustomIndexNV
+#define hitObjectGetGeometryIndexEXT hitObjectGetGeometryIndexNV
+#define hitObjectGetRayTMaxEXT hitObjectGetRayTMaxNV
+#define reorderThreadEXT reorderThreadNV
+#else
 #extension GL_EXT_shader_invocation_reorder : enable
+#endif
 #endif
 #if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
 #extension GL_EXT_ray_query : enable
@@ -2098,7 +2112,7 @@ void main() {
 			// The camera cut-out round the player (rt_cutout_tmin()): a camera ray passes the surfaces that open in
 			// the cut short of where it ends, as raster discards them, and stops at the first that keeps out of it (a
 			// character: BaseMaterial3D camera_cutout off). The closest hit reports such a surface unshaded
-			// (payload hit_t below CUTOUT_REPORTED) and the ray goes on past it, a few layers at most.
+			// (payload hit_t below -CUTOUT_REPORTED) and the ray goes on past it, CUTOUT_MAX_LAYERS at most.
 			float t_min = 0.001;
 			float t_cut = (camera_segment) ? rt_cutout_tmin(ray_origin, ray_dir, ps.rng_state) : 0.001;
 			bool cut_probe = t_cut > 0.0011;
@@ -2177,9 +2191,9 @@ void main() {
 					if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 						break;
 					}
-					// Past the surface that opened; after a few, past the whole cut as before.
-					t_min = (-payload.hit_t - CUTOUT_REPORTED) + 0.002;
-					if (cut_layer >= 3u) {
+					// Past the surface that opened; after CUTOUT_MAX_LAYERS, past the whole cut.
+					t_min = -payload.hit_t / CUTOUT_REPORT_SCALE + 0.002;
+					if (cut_layer + 1u >= CUTOUT_MAX_LAYERS) {
 						t_min = max(t_min, t_cut);
 						cut_probe = false;
 					}
@@ -3131,7 +3145,21 @@ void main() {
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
 #if defined(USE_SER) && !defined(RT_STAGE_SHADE)
+#ifdef RT_SER_NV
+// NVIDIA's spelling of shader execution reordering (RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV): the same calls, the
+// path NVIDIA's own titles and samples ship on. The EXT names below map onto it, so the code reads the same either way.
+#extension GL_NV_shader_invocation_reorder : enable
+#define hitObjectEXT hitObjectNV
+#define hitObjectTraceRayEXT hitObjectTraceRayNV
+#define hitObjectExecuteShaderEXT hitObjectExecuteShaderNV
+#define hitObjectIsHitEXT hitObjectIsHitNV
+#define hitObjectGetInstanceCustomIndexEXT hitObjectGetInstanceCustomIndexNV
+#define hitObjectGetGeometryIndexEXT hitObjectGetGeometryIndexNV
+#define hitObjectGetRayTMaxEXT hitObjectGetRayTMaxNV
+#define reorderThreadEXT reorderThreadNV
+#else
 #extension GL_EXT_shader_invocation_reorder : enable
+#endif
 #endif
 #ifdef RT_LSS
 #extension GL_NV_linear_swept_spheres : require
@@ -3189,6 +3217,9 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 
 // clang-format off
 #include "raytracing_entry_material_inc.glsl"
+#ifdef RT_REST_VARIANTS
+#include "raytracing_rest_patch_inc.glsl"
+#endif
 // Before the lights: inline shadow rays read their candidates' materials (raytracing_shadow_inline_inc.glsl).
 #include "raytracing_material_eval_inc.glsl"
 #ifdef RT_SHADOW_SINGLE_SITE
@@ -4745,6 +4776,19 @@ void rt_closest_hit_main() {
 #else
 void main() {
 #endif
+#ifdef RT_REST_VARIANTS
+#ifndef RT_STAGE_SHADE
+	rt_rest_load_hit();
+	// The extend pass records the hit as it is (below); its shade kernel resolves it then.
+	if (payload.hit_t != RT_WF_RECORD_T)
+#endif
+	{
+		rt_rest_patch_resolve();
+#if defined(RT_LSS) && defined(RT_STAGE_SHADE)
+		rt_hit_primitive = rt_rest_patch_hit ? gl_PrimitiveID : rt_hit_primitive;
+#endif
+	}
+#endif
 #if defined(RT_LSS) && !defined(RT_STAGE_SHADE)
 	rt_lss_resolve();
 #endif
@@ -4756,7 +4800,7 @@ void main() {
 	// its distance unshaded so the ray goes on past it, as raster discards it.
 	if (payload.hit_t <= -CUTOUT_PROBE_BASE && payload.hit_t > -CUTOUT_REPORTED && gl_HitTEXT < -payload.hit_t - CUTOUT_PROBE_BASE &&
 			rt_material_camera_cutout(rt_entry_material(RT_HIT_GEOMETRY_IDX))) {
-		payload.hit_t = -(CUTOUT_REPORTED + gl_HitTEXT);
+		payload.hit_t = -CUTOUT_REPORT_SCALE * gl_HitTEXT;
 		return;
 	}
 #ifndef RT_STAGE_SHADE
@@ -6359,6 +6403,9 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // clang-format on
 
 #include "raytracing_entry_material_inc.glsl"
+#ifdef RT_REST_VARIANTS
+#include "raytracing_rest_patch_inc.glsl"
+#endif
 
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 
@@ -6403,6 +6450,9 @@ void rt_lss_resolve() {
 #define RT_AH_IGNORE ignoreIntersectionEXT
 
 void main() {
+#ifdef RT_REST_VARIANTS
+	rt_rest_load_hit();
+#endif
 #ifdef RT_LSS
 	rt_lss_resolve();
 #endif
@@ -6601,6 +6651,9 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // clang-format on
 
 #include "raytracing_entry_material_inc.glsl"
+#ifdef RT_REST_VARIANTS
+#include "raytracing_rest_patch_inc.glsl"
+#endif
 
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 

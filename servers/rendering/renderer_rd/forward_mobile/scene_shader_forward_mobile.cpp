@@ -79,6 +79,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	unshaded = false;
 	uses_vertex = false;
+	uses_position = false;
 	uses_sss = false;
 	uses_transmittance = false;
 	uses_time = false;
@@ -159,6 +160,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	actions.write_flag_pointers["POSITION"] = &uses_position;
 	// DISPLACEMENT moves vertices, so depth and shadow passes must run this shader.
 	actions.write_flag_pointers["DISPLACEMENT"] = &uses_vertex;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
@@ -208,6 +210,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_bake_output = code.contains("BAKE_OUTPUT");
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
+	set_shadow_inputs(gen_code, code, uses_vertex || uses_position || writes_modelview_or_projection || uses_particle_trails, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
 	uses_screen_texture = gen_code.uses_screen_texture;
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
@@ -267,7 +270,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 }
 
 bool SceneShaderForwardMobile::ShaderData::is_animated() const {
-	return (uses_fragment_time && uses_discard) || (uses_vertex_time && uses_vertex);
+	// A cut-out moves with TIME read in vertex() too, through a varying. The camera cut-out cuts no shadow.
+	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera();
 }
 
 bool SceneShaderForwardMobile::ShaderData::casts_shadows() const {
@@ -344,8 +348,10 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 		RD::RENDER_PRIMITIVE_TRIANGLE_STRIPS,
 	};
 
-	depth_stencil_state.enable_stencil = stencil_enabled;
-	if (stencil_enabled) {
+	// Only the colour passes, as in Forward+: a stencil written by the depth prepass would be tested against itself.
+	const bool color_pass = p_pipeline_key.version == SHADER_VERSION_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_COLOR_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW;
+	depth_stencil_state.enable_stencil = stencil_enabled && color_pass;
+	if (depth_stencil_state.enable_stencil) {
 		static const RD::CompareOperator stencil_compare_rd_table[STENCIL_COMPARE_MAX] = {
 			RD::COMPARE_OP_LESS,
 			RD::COMPARE_OP_EQUAL,
@@ -543,6 +549,11 @@ SceneShaderForwardMobile::ShaderData::ShaderData() :
 
 SceneShaderForwardMobile::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 
 	if (version.is_valid()) {
 		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
@@ -735,7 +746,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
 		actions.renames["IN_RAY_TRACING"] = "false";
-		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "SHADER_IN_DEPTH_ONLY_PASS";
 		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
 		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
@@ -743,6 +754,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
+		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+			actions.renames["REGION_REACH" + itos(i)] = "true";
+		}
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
 		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
@@ -789,6 +803,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["INSTANCE_CUSTOM"] = "instance_custom";
 		// No mesh parts under MultiMesh records here: a part's assembly is its own instance.
 		actions.renames["ASSEMBLY_MATRIX"] = "read_model_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "mat4(1.0)"; // ASSEMBLY_MATRIX is MODEL_MATRIX here.
 		actions.renames["ASSEMBLY_CUSTOM"] = "instance_custom";
 		actions.renames["SCREEN_UV"] = "screen_uv";
 		actions.renames["SCENE_DEPTH"] = "scene_depth_fetch()";
@@ -1067,8 +1082,17 @@ void fragment() {
 void SceneShaderForwardMobile::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
 
-	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
+	// it; shaders are freed on this thread, but for one whose code changes its type.
+	LocalVector<ShaderData *> shaders;
+	{
+		MutexLock lock(singleton_mutex);
+		for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
+			shaders.push_back(E->self());
+		}
+	}
+	for (ShaderData *shader_data : shaders) {
+		shader_data->pipeline_hash_map.clear_pipelines();
 	}
 }
 
@@ -1113,6 +1137,18 @@ void SceneShaderForwardMobile::enable_multiview_shader_group() {
 
 bool SceneShaderForwardMobile::is_multiview_shader_group_enabled() const {
 	return shader.is_group_enabled(SHADER_GROUP_FP32_MULTIVIEW) || shader.is_group_enabled(SHADER_GROUP_FP16_MULTIVIEW);
+}
+
+RID SceneShaderForwardMobile::get_default_shader_rd(bool p_is_multiview) {
+	if (!p_is_multiview) {
+		return default_shader_rd;
+	}
+	if (default_multiview_shader_rd.is_null()) {
+		ERR_FAIL_NULL_V(default_material_shader_ptr, RID());
+		enable_multiview_shader_group();
+		default_multiview_shader_rd = default_material_shader_ptr->get_shader_variant(SHADER_VERSION_COLOR_PASS_MULTIVIEW, false);
+	}
+	return default_multiview_shader_rd;
 }
 
 SceneShaderForwardMobile::~SceneShaderForwardMobile() {

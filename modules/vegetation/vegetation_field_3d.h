@@ -59,6 +59,7 @@ class VegetationField3D : public Node3D, public WorldPlantColorProvider {
 	// wind can move its plants, from PlantGenerator::get_bend_bounds() at the weather's strongest wind.
 	double motion_bound_clock = 0.0;
 	float motion_bound_speed = -1.0f; // the speed the cached offsets hold for (stepped up to powers of 1.1)
+	float motion_bound_response = 1.0f; // and the wind response (VegetationMotionBound::wind_response())
 	HashMap<ObjectID, float> motion_offsets; // mesh -> get_bend_bounds() offset at motion_bound_speed
 	void _motion_bound_step(double p_delta);
 

@@ -9,6 +9,9 @@
 #   --pt              path traced (else raster)
 #   --coarse          32 triangles a plane instead of 8192
 #   --sub=N           N subdivisions a side instead of 63 (2 (N + 1)^2 triangles)
+#   --bowl            the plane is a smooth 0.9 m deep bowl: with few triangles (--sub=7) its shaded wall must not break
+#                     into dark facets under a low sun (the shadow terminator, docs/ideas/bump-terminator.md)
+#   --sun=DEG         the sun's height in degrees (default 35)
 #   --compressed      the plane's arrays with ARRAY_FLAG_COMPRESS_ATTRIBUTES
 #   --mm[=N]          an N x N MultiMesh field of the plane (default 4), relief in world space
 #   --row=N           N separate planes (mesh instances) in a row going away from the camera, 4 m apart: only the
@@ -18,7 +21,11 @@
 #                     diced where it spans under a pixel (rendering/pathtracing/displacement_fade_*)
 #   --fade=START,END  that fade's range in pixels (END 0 turns it off)
 #   --terrain         the planes wear a TerrainMaterial3D whose scans have M metres of relief instead
+#   --over=H          camera H metres over one of the relief's tops (undisplaced ground), level: the raised surface must
+#                     pass under it (exit 1 when the frame's lower edge shows the background)
 #   --eye=H           camera H metres over the plane, 3.2 m before it, looking along the row (default 2.2, 35 down)
+#   --top             camera straight above, the plane filling the frame's height
+#   --spp=N           path traced samples a pixel (default 4)
 #   --fade-check      stills with the fade on (PATH_on.png), off (PATH_off.png) and on again (PATH_on2.png) from one
 #                     launch, FADE_CHECK lines between them (tools/dice_fade_gate.py reads both)
 #   --spacing         adds a 2 cm ripple gated on DISPLACEMENT_SPACING
@@ -44,9 +51,11 @@ func _ready() -> void:
 	pm.subdivide_width = sub
 	pm.subdivide_depth = sub
 	var mesh: Mesh = pm
+	if _args.has("bowl"):
+		mesh = _bowl(pm)
 	if _args.has("compressed"):
 		var am := ArrayMesh.new()
-		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, pm.get_mesh_arrays(), [], {}, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, mesh.surface_get_arrays(0), [], {}, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
 		mesh = am
 	var height := float(_arg("height", "0.25"))
 	var relief := "%.5f * sin(p.x * 6.0) * sin(p.z * 6.0)" % height
@@ -91,22 +100,29 @@ func _ready() -> void:
 			mi.position = Vector3(0, 0, -4.0 * k)
 			add_child(mi)
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-35, 60, 0)
+	sun.rotation_degrees = Vector3(-float(_arg("sun", "35")), 60, 0)
 	sun.shadow_enabled = true
 	add_child(sun)
 	var cam := Camera3D.new()
 	cam.position = Vector3(0, 2.2, 3.2)
 	cam.rotation_degrees = Vector3(-35, 0, 0)
+	if _args.has("over"):
+		cam.position = Vector3(PI / 12.0, float(_arg("over")), PI / 12.0)
+		cam.rotation_degrees = Vector3(-8, 0, 0)
 	if _args.has("eye"):
 		cam.position.y = float(_arg("eye"))
 		cam.rotation_degrees = Vector3(-8, 0, 0)
+	if _args.has("top"):
+		cam.position = Vector3(0, 5.5, 0)
+		cam.rotation_degrees = Vector3(-90, 0, 0)
+		cam.fov = 40.0
 	add_child(cam)
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.4, 0.5, 0.7)
 	if pt:
 		env.pathtracing_enabled = true
-		env.pathtracing_samples_per_pixel = 4
+		env.pathtracing_samples_per_pixel = int(_arg("spp", "4"))
 		env.pathtracing_max_bounces = 1
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -128,9 +144,38 @@ func _ready() -> void:
 			gpu += RenderingServer.viewport_get_measured_render_time_gpu(_vp)
 			timed += 1
 	var out := _arg("out", "user://dice.png")
-	get_viewport().get_texture().get_image().save_png(out)
+	var img := get_viewport().get_texture().get_image()
+	img.save_png(out)
 	print("DICE_BENCH frames=%d cpu_ms=%.3f gpu_ms=%.3f out=%s" % [timed, cpu / maxi(timed, 1), gpu / maxi(timed, 1), out])
-	get_tree().quit()
+	var open := 0
+	if _args.has("over"):
+		# The sky, in its corner, is the one flat blue; the ground's lit and shaded greys are not.
+		var sky := img.get_pixel(2, 2)
+		for x in img.get_width():
+			var c := img.get_pixel(x, img.get_height() - 3)
+			open += int(absf(c.r - sky.r) + absf(c.g - sky.g) + absf(c.b - sky.b) < 0.02)
+		print("OVER_CHECK background along the lower edge: %d of %d px" % [open, img.get_width()])
+	get_tree().quit(1 if open > 0 else 0)
+
+# The plane's grid pressed into a bowl 3.4 m wide, with the smooth surface's own normals.
+func _bowl(p_plane: PlaneMesh) -> ArrayMesh:
+	const DEPTH := 0.9
+	const RADIUS := 1.7
+	var arrays := p_plane.get_mesh_arrays()
+	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	for i in points.size():
+		var r := Vector2(points[i].x, points[i].z).length()
+		if r < RADIUS:
+			points[i].y = -DEPTH * 0.5 * (cos(PI * r / RADIUS) + 1.0)
+			var slope := DEPTH * 0.5 * PI / RADIUS * sin(PI * r / RADIUS)
+			normals[i] = Vector3(-slope * points[i].x / maxf(r, 1e-6), 1.0, -slope * points[i].z / maxf(r, 1e-6)).normalized()
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TANGENT] = null
+	var bowl := ArrayMesh.new()
+	bowl.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return bowl
 
 func _set_fade(start: float, end: float) -> void:
 	ProjectSettings.set_setting("rendering/pathtracing/displacement_fade_start_pixels", start)

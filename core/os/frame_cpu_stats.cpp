@@ -85,6 +85,7 @@ const char *part_names[FrameCpuStats::PART_MAX] = {
 	"end_frame_wait",
 	"notifiers",
 	"post_steps",
+	"queued_calls",
 	"indexers",
 	"scene_render",
 	"dirty_instances",
@@ -96,6 +97,11 @@ const char *part_names[FrameCpuStats::PART_MAX] = {
 	"parts_refresh",
 	"particle_colliders",
 	"canvas",
+	"list",
+	"sort",
+	"instances",
+	"sets",
+	"record",
 };
 
 const char *count_names[FrameCpuStats::COUNT_MAX] = {
@@ -114,6 +120,9 @@ const char *count_names[FrameCpuStats::COUNT_MAX] = {
 	"multimesh_aabb",
 	"multimesh_aabb_instances",
 	"skeletons",
+	"passes",
+	"elements",
+	"draws",
 };
 } // namespace
 
@@ -134,6 +143,11 @@ void FrameCpuStats::init_from_environment() {
 
 void FrameCpuStats::add(Part p_part, uint64_t p_usec) {
 	parts[p_part].frame_usec.fetch_add(p_usec, std::memory_order_relaxed);
+}
+
+void FrameCpuStats::queue_run(uint64_t p_usec) {
+	const uint64_t draw = draw_usec.exchange(0, std::memory_order_relaxed);
+	add(RENDER_QUEUE, p_usec > draw ? p_usec - draw : 0);
 }
 
 void FrameCpuStats::count(Count p_count, uint64_t p_n) {
@@ -182,7 +196,8 @@ void FrameCpuStats::pass(const String &p_name) {
 		c.usec += now - pass_begin;
 		c.count++;
 	}
-	pass_name = p_name;
+	// A closing mark ("< X") times what runs after X, up to the next mark: commands and passes without a name of their own.
+	pass_name = p_name.begins_with("< ") ? "(after " + p_name.substr(2) + ")" : p_name;
 	pass_begin = now;
 }
 
@@ -213,10 +228,15 @@ void FrameCpuStats::end_frame() {
 	};
 	print_line(vformat("FRAME_CPU frames=%d (mean/max ms per frame)%s", frames, part_text(MAIN_PHYSICS, DRAW_BEGIN_FRAME) + part_text(DRAW_BEGIN_FRAME, SETUP_INDEXERS)));
 	String counts;
-	for (int i = 0; i < COUNT_MAX; i++) {
+	for (int i = 0; i < SHADOW_PASSES; i++) {
 		counts += vformat(" %s=%.1f", count_names[i], double(count_sums[i]) / n);
 	}
-	print_line(vformat("FRAME_CPU_SETUP frames=%d%s | per frame:%s", frames, part_text(SETUP_INDEXERS, PART_MAX), counts));
+	print_line(vformat("FRAME_CPU_SETUP frames=%d%s | per frame:%s", frames, part_text(SETUP_INDEXERS, SHADOW_LIST), counts));
+	String shadow_counts;
+	for (int i = SHADOW_PASSES; i < COUNT_MAX; i++) {
+		shadow_counts += vformat(" %s=%.1f", count_names[i], double(count_sums[i]) / n);
+	}
+	print_line(vformat("FRAME_CPU_SHADOWS frames=%d%s | per frame:%s", frames, part_text(SHADOW_LIST, PART_MAX), shadow_counts));
 
 	// Dirty instance cost by base type and by owner (the node that made the instance dirty most).
 	String types;
