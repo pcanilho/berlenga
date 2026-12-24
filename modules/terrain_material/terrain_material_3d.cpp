@@ -547,6 +547,21 @@ uniform vec4 tm_tundra_cover_color : source_color = vec4(0.33, 0.31, 0.22, 1.0);
 		// Whether snow_cover_at() may give this ground any cover: the same reads, without the noise that draws it. True
 		// wherever the cover is above zero (it is a product with the depth read here, or a crown's load).
 		c += R"(
+uint tm_oct_pack(vec3 n) {
+	n /= abs(n.x) + abs(n.y) + abs(n.z);
+	vec2 o = n.y >= 0.0 ? n.xz : (1.0 - abs(n.zx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0);
+	return packSnorm2x16(o);
+}
+
+vec3 tm_oct_unpack(uint p) {
+	vec2 o = unpackSnorm2x16(p);
+	vec3 n = vec3(o.x, 1.0 - abs(o.x) - abs(o.y), o.y);
+	float t = max(-n.y, 0.0);
+	n.x += n.x >= 0.0 ? -t : t;
+	n.z += n.z >= 0.0 ? -t : t;
+	return normalize(n);
+}
+
 bool tm_snow_here(vec3 p) {
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p.xz - snow_world_rect.xy) / snow_world_rect.zw;
@@ -3477,7 +3492,7 @@ void fragment() {
 	// The layers go by the heightfield's own slope where cliff relief displaced the mesh (CUSTOM1): by the displaced
 	// faces' normal a ledge's flat tread took the soil, olive ladder strips under every lip on a grey cliff.
 	vec3 tm_cn = dot(tm_cl_n.xyz, tm_cl_n.xyz) > 0.5 ? normalize(mat3(MODEL_MATRIX) * tm_cl_n.xyz) : wn;
-	// The height blend's band widens with the pixel's footprint (about 0.1 m at 70 m to 1 m at 700 m at 1080p): a
+TM_SNOW_KEEP	// The height blend's band widens with the pixel's footprint (about 0.1 m at 70 m to 1 m at 700 m at 1080p): a
 	// pixel far off spans many of the stones and patches whose heights decide the blend, so it takes their mix. A
 	// fixed band cut thin slivers and squiggles wherever two layers' weights were close (talus edges, rock
 	// exposure), which beat into moire on far slopes.
@@ -4747,11 +4762,13 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// detail normal, then buries it; on steep faces (the heightfield's slope, tm_cn) in broken patches.
 		c += R"(	float snow = 0.0;
 	float snow_wet = 0.0;
-	if (TM_VT_CHEAP) {
+	if (TM_VT_CHEAP && !TM_SNOW_SHORT) {
 		sn = normalize(sn);
 		if (tm_snow > 0.0 && tm_snow_here(wp)) {
 			NEEDS_FULL_HIT = true;
 		}
+	} else if (TM_VT_CHEAP && NEEDS_FULL_HIT) {
+		sn = normalize(sn); // shaded again by the second hit, its snow with it
 	} else {
 		vec4 snow_s = snow_cover_at(wp);
 		if (snow_s.x * tm_snow <= 0.0) { // no pack here: nothing below changes anything
@@ -4759,7 +4776,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		} else {
 		// Held or shed by the projection's normal (tm_pn): on a wall one cell across the vertex normal is flat at
 		// both rows and held snow down the wall's height in white smears.
-		vec3 snow_face = tm_pn.y < tm_cn.y ? tm_pn : tm_cn;
+		// At a path traced hit the three normals come packed (tm_snow_ng): nine registers through the whole shader else.
+		vec3 snow_cn = IN_RAY_TRACING ? vec3(0.0, tm_snow_cn_y, 0.0) : tm_cn; // only its height is read there
+		vec3 snow_mesh_n = IN_RAY_TRACING ? tm_oct_unpack(tm_snow_ng.x) : tm_pn;
+		vec3 snow_face = snow_mesh_n.y < snow_cn.y ? snow_mesh_n : snow_cn;
 		// Bare soil's relief is millimetres to a couple of centimetres (crumbs, crust, raindrop pits), finer than its
 		// scan's detail normal draws it at this scale, so a fresh pack of a centimetre or two buries it about as soon
 		// as it buries a sward: the thin pack's flattest-facets rule took the scan's normal for bare relief and left
@@ -4768,18 +4788,16 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// first (snow smooths the ground it lands on, depressions before knobs: Veitinger et al. 2014), while the
 		// rule read the walls of the scan's joints (and of its macro variation's, a metre across) as steep facets and
 		// left them bare, black cracks through 2 cm of snow. Faces keep the rule and their broken patches.
-		float snow_slab = tm_rock_b * smoothstep(0.8, 0.92, tm_cn.y);
+		float snow_slab = tm_rock_b * smoothstep(0.8, 0.92, snow_cn.y);
 		vec3 snow_n = normalize(mix(sn, wn, 0.75 * max(tm_bare_g, snow_slab)));
 		// Held or shed by the slope the pack lies on. A thin pack lies on the drawn face, its relief included (beds,
 		// joints and terracettes, standing up to about a metre off the heightfield). A deeper one fills that relief
 		// (snow smooths the terrain it covers, at scales up to its own depth: Veitinger et al. 2014), so it is held or
 		// shed by the slope of the heightfield under it: on the drawn facets alone, every steep facet of the relief
 		// shed its snow through a metre of pack, an even mask of bare blotches over a wall whatever its slope.
-		vec3 snow_hf = tm_cn;
-		// A path traced hit keeps its normal from above: MODEL_MATRIX, read here, would hold nine registers through the
-		// whole shader. Raster reads both where they are used.
-		if (IN_RAY_TRACING || dot(tm_proj_n, tm_proj_n) > 0.25) {
-			vec3 snow_pn = IN_RAY_TRACING ? tm_land_n : normalize(mat3(MODEL_MATRIX) * tm_proj_n);
+		vec3 snow_hf = IN_RAY_TRACING ? tm_oct_unpack(tm_snow_ng.y) : tm_cn;
+		if (!IN_RAY_TRACING && dot(tm_proj_n, tm_proj_n) > 0.25) {
+			vec3 snow_pn = normalize(mat3(MODEL_MATRIX) * tm_proj_n);
 			snow_hf = snow_pn.y < snow_hf.y ? snow_pn : snow_hf;
 		}
 		float snow_depth = snow_pack_at(wp).x;
@@ -4787,7 +4805,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// RELIEF_FADE_M): its facets, and the detail normal's, are sub-pixel there, and a pack held or shed by them
 		// sparkles as a white speckle along a distant crest. The pack follows the heightfield there too.
 		float snow_far = smoothstep(0.3, 0.6, tm_fp0);
-		vec3 snow_hold = normalize(mix(tm_pn, snow_hf, max(smoothstep(0.1, 1.0, snow_depth), snow_far)));
+		vec3 snow_hold = normalize(mix(snow_mesh_n, snow_hf, max(smoothstep(0.1, 1.0, snow_depth), snow_far)));
 		snow_n = normalize(mix(snow_n, snow_hf, snow_far));
 		// The pack's own map has already shed what its cells' slopes cannot hold (SnowSlide's holding depth,
 		// Bernhardt and Schulz 2010): where it still holds a pack, a second cut at the material's angle of repose
@@ -4817,7 +4835,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float sv_r;
 			float sv_h;
 			float sv_m; // the scan's relief (step 3c displacement), unused here: the snow keeps its own surface
-			tm_ov_snow(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, sv_d, sv_r, snow_dn, sv_h, sv_m);
+			tm_ov_snow(wp, snow_mesh_n, cliff, tm_dpx, tm_dpy, tm_xi, sv_d, sv_r, snow_dn, sv_h, sv_m);
 			rough = clamp(rough * mix(1.0, sv_r, snow * (1.0 - snow_wet)), 0.02, 1.0);
 		}
 		sn = normalize(mix(sn, normalize(wn + snow_dn), snow));
@@ -5026,7 +5044,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 )";
 	if (snow_enabled) {
 		// Sparkle on dry snow. The ground has no mesh tangents, so the frame is built around the normal.
-		c += R"(	if (!TM_VT_CHEAP && !TM_FAR) {
+		c += R"(	if ((!TM_VT_CHEAP || TM_SNOW_SHORT) && !TM_FAR) {
 		vec3 snow_t = normalize(cross(abs(sn.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), sn));
 		TANGENT = normalize((VIEW_MATRIX * vec4(snow_t, 0.0)).xyz);
 		BINORMAL = normalize((VIEW_MATRIX * vec4(cross(sn, snow_t), 0.0)).xyz);
@@ -5084,12 +5102,19 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
 		cheap_hit = vt_on && vt_driven && (!ground_patch || patch_pages) && cheap_hits && !pages_only && !p_page_shader;
 		c = c.replace("TM_VT_CHEAP", cheap_hit ? "RAY_CHEAP_HIT" : "false");
+		// The short camera hit lays the snowpack and its sparkle itself: its page holds all they read of the ground (the
+		// rock's and the bare soil's shares). Off, every snowy hit asks for the second one.
+		c = c.replace("TM_SNOW_SHORT", bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/short_hit_snow", true)) ? "true" : "false");
 		if (cheap_hit && ground_patch) {
 			// The patch's cheap build shades only what nothing has marked (tm_patch_touched() asks for the whole shader
 			// elsewhere), where these all return their "nothing here": the mud, print and water code leaves it.
 			c = c.replace("if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {", "if (RAY_CHEAP_HIT || !ground_deform_patch || ground_deform_rect.z <= 0.0) {");
 		}
-		// TM_FAR: past a diffuse scatter (bounce_lod) the overlays' noise, normals and glints are left out, their means
+		c = c.replace("TM_SNOW_KEEP", snow_enabled ? R"(	// For the snow at the end of the shader: the projection's normal and the steeper of the heightfield's two, packed.
+	uvec2 tm_snow_ng = IN_RAY_TRACING ? uvec2(tm_oct_pack(tm_pn), tm_oct_pack(tm_land_n.y < tm_cn.y ? tm_land_n : tm_cn)) : uvec2(0u);
+	float tm_snow_cn_y = tm_cn.y;
+)" : "");
+	// TM_FAR: past a diffuse scatter (bounce_lod) the overlays' noise, normals and glints are left out, their means
 		// kept: a sample there stands for far more ground than they span. Constant in the diffuse hit groups
 		// (rendering/pathtracing/diffuse_hit_groups), where their code goes too; mirrors keep everything.
 		c = c.replace("TM_FAR", bounce_lod ? "(RAY_IS_DIFFUSE && !RAY_IS_PRIMARY)" : "false");
