@@ -484,7 +484,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
 			rt_state->sky_after_trace = pt_sky_after_trace;
-			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color);
+			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color, rt_flags);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
 		// No RT shader available: free DLSS RR buffers so DLSS falls back to SR.
@@ -1897,7 +1897,9 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// ready the raster ambient stays.
 	SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 	const uint32_t full_flags = _rt_gi_flags(p_render_data->environment);
-	uint32_t flags = full_flags | raytracing->scene_elision_flags();
+	// Gas and water stay compiled in: no variant stands by here, so either arriving would leave the raster ambient on
+	// screen until its variant is built.
+	uint32_t flags = full_flags | (raytracing->scene_elision_flags() & ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA));
 	if (rt_shader->request_pipeline_bundle(flags)) {
 		if (!rt_shader->is_pipeline_bundle_complete(flags) && full_flags != flags && rt_shader->is_pipeline_bundle_complete(full_flags)) {
 			flags = full_flags;
@@ -1940,7 +1942,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		raytracing->build_decal_volumes(rt_state, p_render_data);
 	}
 	rt_state->sky_screen_enabled = false;
-	raytracing->update_scene_ubo(rt_state, p_render_data, render, p_default_bg_color);
+	raytracing->update_scene_ubo(rt_state, p_render_data, render, p_default_bg_color, flags);
 	const uint32_t frame = rt_state->frame_counter - 1;
 	// The trace reads what the batch built (as the path traced frame waits before its fog and trace).
 	rd->untracked_barrier();

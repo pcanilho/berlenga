@@ -9318,7 +9318,15 @@ uint32_t RenderRaytracing::scene_elision_flags() {
 	// out would have been skipped at run time.
 	// A water material counts from the frame it is loaded, before its first trace puts it in the cache that is scanned.
 	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
-	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && (used.transmission_volume || _materials_bound_media()))) {
+	// Once seen it stays compiled in for a while (RTVolumes::ELISION_WINDOW_USEC, as gas does): water that leaves and
+	// comes back would otherwise build its variant each time.
+	const bool bounds_media = used.transmission_volume || _materials_bound_media();
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (used.transmission_volume || (bounds_media && !media_scan_unknown)) {
+		media_seen_usec = MAX(now, uint64_t(1));
+	}
+	const bool media_lately = media_seen_usec != 0 && now - MIN(media_seen_usec, now) <= RTVolumes::ELISION_WINDOW_USEC;
+	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && (bounds_media || media_lately))) {
 		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA;
 	}
 	// Skin comes with hair, so the two share a bit.
@@ -9358,9 +9366,11 @@ void RenderRaytracing::_scan_material_media() {
 	media_scan_material_version = version;
 	media_scan_rebuild_serial = material_rebuild_serial;
 	media_scan_found = false;
+	media_scan_unknown = false;
 	subsurface_scan_found = false;
+	bool media_known = false;
 	const uint32_t slot_count = uint32_t(material_chunks.size()) * RT_CACHE_CHUNK_SIZE;
-	for (uint32_t slot = 0; slot < slot_count && !(media_scan_found && subsurface_scan_found); slot++) {
+	for (uint32_t slot = 0; slot < slot_count && !(media_known && subsurface_scan_found); slot++) {
 		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
 		if (!entry || !entry->ptr) {
 			continue;
@@ -9371,13 +9381,16 @@ void RenderRaytracing::_scan_material_media() {
 		}
 		const RTMaterialData *mat = entry->ptr;
 		if (mat->data.flags & RT_MAT_FLAG_VOLUME) {
-			media_scan_found = true;
-		} else if (mat->is_custom_shader) {
-			const SceneShaderRaytracing::CustomShaderEntry *custom = mat->rt_sbt_offset > 0 ? shader->get_custom_shader_entry(mat->rt_sbt_offset) : nullptr;
-			media_scan_found = media_scan_found || !custom || custom->may_refract;
+			media_known = true;
+		} else if (mat->is_custom_shader && mat->rt_sbt_offset > 0) { // Slot 0 (no code of its own): traced as a plain material.
+			const SceneShaderRaytracing::CustomShaderEntry *custom = shader->get_custom_shader_entry(mat->rt_sbt_offset);
+			media_known = media_known || (custom && custom->may_refract);
+			media_scan_unknown = media_scan_unknown || !custom;
 			subsurface_scan_found = subsurface_scan_found || !custom || custom->uses_subsurface;
 		}
 	}
+	media_scan_found = media_known || media_scan_unknown;
+	media_scan_unknown = media_scan_unknown && !media_known;
 }
 
 // A material texture swapped in place (texture streaming changes its mips): the cached RenderingDevice RIDs
@@ -17761,7 +17774,7 @@ uint32_t RenderRaytracing::_light_projector_texture(RID p_light) {
 // Uniform set update
 // ---------------------------------------------------------------------------
 
-void RenderRaytracing::update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color) {
+void RenderRaytracing::update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color, uint32_t p_rt_flags) {
 	ERR_FAIL_NULL(p_state);
 	ERR_FAIL_NULL(p_render_data);
 	ERR_FAIL_NULL(p_render_data->scene_data);
@@ -18594,7 +18607,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// shader centres the map's square on what the camera looked at.
 		// Skipped while no material can bound a medium: the photons would only land on dry ground. The slot does not
 		// turn then, so the one written next was cleared by the last frame that ran, and that frame's map is not read.
-		if (p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media()) {
+		// The same while the traced variant leaves the photons out (RT_FLAG_SCENE_NO_MEDIA): a material that brings water
+		// may only be found after the frame picked its variant, and a slot turned without its photon pass is not cleared.
+		if (p_state && (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media()) {
 			if (!p_state->caustics_buffer.is_valid()) {
 				Vector<uint8_t> zeros;
 				zeros.resize(RT_CAUSTICS_VOLUME_UINTS * sizeof(uint32_t));
