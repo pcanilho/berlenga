@@ -403,6 +403,21 @@ void MeshStorage::mesh_set_blend_shape_count(RID p_mesh, int p_blend_shape_count
 // (meshoptimizer's meshlets, built for culling with a cone weight), the shape every GPU-driven renderer culls at
 // (Haar and Aaltonen 2015, AC Unity's 64-triangle clusters; Wihlidal 2016; Karis 2021, Nanite; Anvil's micropolygon
 // pipeline, GDC 2026). Returns the indices in cluster order, in the surface's index format, and the table.
+// LOD::draws_nothing. Such a level is a triangle or two: a longer one isn't read.
+bool MeshStorage::_lod_draws_nothing(const Vector<uint8_t> &p_index_data, bool p_index_16) {
+	const uint32_t count = p_index_data.size() / (p_index_16 ? sizeof(uint16_t) : sizeof(uint32_t));
+	if (count == 0 || count > 12) {
+		return false;
+	}
+	const auto index = [&](uint32_t p_i) { return p_index_16 ? uint32_t(reinterpret_cast<const uint16_t *>(p_index_data.ptr())[p_i]) : reinterpret_cast<const uint32_t *>(p_index_data.ptr())[p_i]; };
+	for (uint32_t i = 0; i + 2 < count; i += 3) {
+		if (index(i) != index(i + 1) && index(i + 1) != index(i + 2) && index(i) != index(i + 2)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_surface, LocalVector<float> &r_positions) {
 	if (p_surface.primitive != RSE::PRIMITIVE_TRIANGLES || p_surface.index_count < 3 || p_surface.vertex_count == 0 || (p_surface.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(p_surface.format & RSE::ARRAY_FORMAT_VERTEX)) {
 		return false;
@@ -2274,6 +2289,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 				s->lods[i].edge_length = new_surface.lods[i].edge_length;
 				s->lods[i].index_count = indices;
 				s->lods[i].matches_base = new_surface.lods[i].index_data == new_surface.index_data;
+				s->lods[i].draws_nothing = new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && _lod_draws_nothing(new_surface.lods[i].index_data, is_index_16);
 			}
 		}
 	}

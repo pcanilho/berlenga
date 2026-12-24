@@ -39,6 +39,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_light_memory` | 1 with lamps | 0 in a lamp-lit scene |
 | `cull_records` against `cull_records_drawn` | drawn well below | equal, or 0 records with MultiMeshes on screen |
 | `cull_uncut` | few | most MultiMesh draws |
+| `cull_empty` | over 0 with trees in view | 0: levels without a triangle that shows are drawn |
 | `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
 | `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
 | `rt_captures_unposed` of `rt_captures` | 0 | above 0: captured plants work their wind out at every vertex. In a traced frame `state_records` is only what the captures read |

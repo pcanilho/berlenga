@@ -266,6 +266,9 @@ private:
 				// The level's indices are the full mesh's, in order (a plant part's leaves, which thin by record instead): what
 				// is made per triangle of the full mesh (an opacity micromap) serves it too.
 				bool matches_base = false;
+				// Every triangle has two corners in one vertex: a generator's stand-in for "nothing from here on", as a level
+				// can't have no indices (a tree's twigs past the distance where they are too thin to show).
+				bool draws_nothing = false;
 			};
 
 			LOD *lods = nullptr;
@@ -648,6 +651,8 @@ private:
 				weight_update_list(this), array_update_list(this) {}
 	};
 
+	// LOD::draws_nothing.
+	static bool _lod_draws_nothing(const Vector<uint8_t> &p_index_data, bool p_index_16);
 	Vector<RD::VertexAttribute> _mesh_surface_vertex_attributes(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
@@ -1256,6 +1261,24 @@ public:
 	_FORCE_INLINE_ bool mesh_surface_lod_matches_base(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return p_lod == 0 || p_lod > s->lod_count || s->lods[p_lod - 1].matches_base;
+	}
+
+	// Whether level p_lod of one surface is level p_lod of the other for every p_lod: a shadow mesh with levels of its own
+	// (shadow-only ones come first) counts them differently.
+	bool mesh_surface_same_levels(const void *p_surface, const void *p_other) const {
+		const Mesh::Surface *a = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		const Mesh::Surface *b = reinterpret_cast<const Mesh::Surface *>(p_other);
+		bool same = a == b || (a->index_count == b->index_count && a->lod_count == b->lod_count);
+		for (uint32_t i = 0; a != b && same && i < a->lod_count; i++) {
+			same = a->lods[i].edge_length == b->lods[i].edge_length && a->lods[i].index_count == b->lods[i].index_count;
+		}
+		return same;
+	}
+
+	// Whether LOD level p_lod has no triangle that could cover a pixel: its draws are left out.
+	_FORCE_INLINE_ bool mesh_surface_lod_draws_nothing(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod > 0 && p_lod <= s->lod_count && s->lods[p_lod - 1].draws_nothing;
 	}
 
 	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
