@@ -5115,10 +5115,7 @@ RenderForwardMobile::RenderForwardMobile() {
 		defines += "\n#define LIGHT_MAPS_10_BIT\n";
 	}
 
-	defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
-	if (is_using_radiance_octmap_array()) {
-		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
-	}
+	defines += get_setting_defines();
 	defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
@@ -5138,16 +5135,6 @@ RenderForwardMobile::RenderForwardMobile() {
 	if (RD::get_singleton()->has_feature(RD::SUPPORTS_FRAGMENT_PIPELINE_STORES) && max_storage_buffers >= 13) {
 		page_feedback = memnew(PageFeedbackRD(PageFeedbackRD::TURNS));
 		defines += "\n#define PAGE_FEEDBACK_SUPPORTED\n";
-	}
-
-	bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
-	if (force_vertex_shading) {
-		defines += "\n#define USE_VERTEX_LIGHTING\n";
-	}
-
-	bool specular_occlusion = GLOBAL_GET("rendering/reflections/specular_occlusion/enabled");
-	if (!specular_occlusion) {
-		defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
 	}
 
 	{
@@ -5174,14 +5161,6 @@ RenderForwardMobile::RenderForwardMobile() {
 		defines += "\n#define USE_DOUBLE_PRECISION \n";
 	}
 #endif
-	{
-#ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		bool texture_streaming = GLOBAL_GET("rendering/textures/streaming/enabled");
-		if (texture_streaming) {
-			defines += "\n#define TEXTURE_STREAMING\n";
-		}
-#endif
-	}
 
 	scene_shader.init(defines);
 

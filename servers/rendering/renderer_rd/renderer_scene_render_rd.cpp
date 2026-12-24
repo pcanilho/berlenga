@@ -1566,6 +1566,31 @@ void RendererSceneRenderRD::material_set_use_debanding(bool p_enable) {
 	_update_shader_quality_settings();
 }
 
+String RendererSceneRenderRD::get_radiance_array_define() {
+	return ShaderRD::setting_define("rendering/reflections/sky_reflections/texture_array_reflections", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define USE_RADIANCE_OCTMAP_ARRAY") : String();
+	});
+}
+
+String RendererSceneRenderRD::get_setting_defines() {
+	String defines = get_radiance_array_define();
+	defines += ShaderRD::setting_define("rendering/reflections/sky_reflections/roughness_layers", [](const Variant &p_value) {
+		return "#define MAX_ROUGHNESS_LOD " + itos(int(p_value) - 1) + ".0";
+	});
+	defines += ShaderRD::setting_define("rendering/shading/overrides/force_vertex_shading", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define USE_VERTEX_LIGHTING") : String();
+	});
+	defines += ShaderRD::setting_define("rendering/reflections/specular_occlusion/enabled", [](const Variant &p_value) {
+		return bool(p_value) ? String() : String("#define SPECULAR_OCCLUSION_DISABLED");
+	});
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	defines += ShaderRD::setting_define("rendering/textures/streaming/enabled", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define TEXTURE_STREAMING") : String();
+	});
+#endif
+	return defines;
+}
+
 int RendererSceneRenderRD::get_roughness_layers() const {
 	return sky.roughness_layers;
 }
@@ -2259,7 +2284,7 @@ void RendererSceneRenderRD::init() {
 	}
 
 	if (is_volumetric_supported()) {
-		RendererRD::Fog::get_singleton()->init_fog_shader(RendererRD::LightStorage::get_singleton()->get_max_directional_lights(), get_roughness_layers(), is_using_radiance_octmap_array());
+		RendererRD::Fog::get_singleton()->init_fog_shader(RendererRD::LightStorage::get_singleton()->get_max_directional_lights());
 	}
 
 	RSG::camera_attributes->camera_attributes_set_dof_blur_bokeh_shape(RSE::DOFBokehShape(int(GLOBAL_GET("rendering/camera/depth_of_field/depth_of_field_bokeh_shape"))));

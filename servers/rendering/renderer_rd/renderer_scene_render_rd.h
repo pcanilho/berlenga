@@ -383,6 +383,8 @@ public:
 		return volumetric_fog_noise_texture;
 	}
 	int get_roughness_layers() const;
+	static String get_setting_defines(); // Those of the scene shaders that follow project settings.
+	static String get_radiance_array_define();
 	bool is_using_radiance_octmap_array() const;
 
 	virtual TypedArray<Image> bake_render_uv2(RID p_base, const TypedArray<RID> &p_material_overrides, const Size2i &p_image_size) override;

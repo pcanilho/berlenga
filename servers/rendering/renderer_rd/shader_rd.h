@@ -42,6 +42,8 @@ class StringBuilder;
 
 class ShaderRD {
 public:
+	typedef String (*SettingDefineFunc)(const Variant &p_value);
+
 	struct VariantDefine {
 		int group = 0;
 		CharString text;
@@ -205,8 +207,19 @@ private:
 
 	void _add_stage(const char *p_code, StageType p_stage_type);
 
-	String _version_get_sha1(Version *p_version) const;
-	String _get_cache_file_relative_path(Version *p_version, int p_group, const String &p_api_name);
+	String _version_get_sha1(Version *p_version, bool p_for_export = false) const;
+	String _get_cache_file_relative_path(Version *p_version, int p_group, const String &p_api_name, bool p_for_export = false);
+
+	struct SettingDefine {
+		String setting;
+		SettingDefineFunc define = nullptr;
+		String line; // As this launch compiles it.
+		String export_line;
+	};
+	static inline LocalVector<SettingDefine> setting_defines;
+	static String _setting_define_line(const SettingDefine &p_define, const Variant &p_value);
+	static String _for_export(const String &p_text);
+	String _build_group_sha256(int p_group, const String &p_general_defines) const;
 	String _get_cache_file_path(Version *p_version, int p_group, const String &p_api_name, bool p_user_dir);
 	void _load_variant_from_cache(uint32_t p_variant, CompileData p_data);
 	bool _load_from_cache(Version *p_version, int p_group);
@@ -322,9 +335,17 @@ public:
 	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts = false);
 	static PackedByteArray save_shader_cache_bytes(const LocalVector<int> &p_variants, const Vector<Vector<uint8_t>> &p_variant_data);
 
-	Vector<String> version_build_variant_stage_sources(RID p_version, int p_variant);
+	// A line of general defines that follows a project setting: p_define gives the define for a value, or nothing. The
+	// shader baker compiles with the values of the platform it exports to, which can differ from the editor's: phones have
+	// their own for some, and a project can override any.
+	static String setting_define(const String &p_setting, SettingDefineFunc p_define);
+	static Vector<String> get_define_settings();
+	static void set_export_settings(const HashMap<String, Variant> &p_values);
+
+	// p_for_export: with the values given to set_export_settings(), as the exported project will ask for it.
+	Vector<String> version_build_variant_stage_sources(RID p_version, int p_variant, bool p_for_export = false);
 	RenderingServerTypes::ShaderNativeSourceCode version_get_native_source_code(RID p_version);
-	String version_get_cache_file_relative_path(RID p_version, int p_group, const String &p_api_name);
+	String version_get_cache_file_relative_path(RID p_version, int p_group, const String &p_api_name, bool p_for_export = false);
 
 	struct DynamicBuffer {
 		static uint64_t encode(uint32_t p_set_id, uint32_t p_binding) {

@@ -3880,6 +3880,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/shader_compiler/shader_cache/use_zstd_compression", true);
 	GLOBAL_DEF("rendering/shader_compiler/shader_cache/strip_debug", false);
 	GLOBAL_DEF("rendering/shader_compiler/shader_cache/strip_debug.release", true);
+	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/shader_compiler/shader_cache/project_list", PROPERTY_HINT_FILE), "res://shaders.bin");
 	GLOBAL_DEF("rendering/shader_compiler/share_identical_compiles", true);
 	GLOBAL_DEF("rendering/shader_compiler/early_variant_groups", true);
 	GLOBAL_DEF("rendering/shader_compiler/precompile_canvas_pipelines", true);
