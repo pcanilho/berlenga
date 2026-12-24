@@ -69,6 +69,7 @@ hunting up and down.
 | Does the depth prepass cost tile memory twice? | `--shots=msaa,glass` in the GPU capture | no store and load of the MSAA depth between the prepass and the opaque pass beyond the resolve SSAO reads |
 | Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD; cascades side by side in the atlas are one render pass |
 | Do detail levels past the first draw? | `docs/bench/vegetation --far-trees --raster` with `BERLENGA_MM_CULL_STATS=1` | more than one band above 0 (Adreno 5xx has no `drawIndirectFirstInstance` and keeps one) |
+| Do clusters cost less than the triangles they save? | `docs/bench/mobile_parity --subject=plants`, then with `rendering/gpu_driven/cluster_culling_mobile` off | a lower GPU time with it on, "Cluster Compaction" well under the difference, the same picture |
 | Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off", and every plant drawn |
 
 ## VR

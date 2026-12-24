@@ -1349,10 +1349,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	// go from its origin, as RendererSceneCull culls instances. The ranges as RendererSceneCull::_render_scene()
 	// decides visibility_record_ranges.
 	_mm_cull_begin();
+	if (cluster_compact) {
+		cluster_compact->begin();
+	}
 	mm_cull.frame_time = float(p_render_data->scene_data->time);
 	mm_cull.record_ranges = supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && !is_reflection_probe;
 	if (!is_reflection_probe) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
+		_clusters_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, *p_render_data->scene_data);
 	}
 
 	// fill our render lists early so we can find out if we use various features
@@ -1367,7 +1371,13 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_fill_instance_data(RENDER_LIST_OPAQUE);
 	_fill_instance_data(RENDER_LIST_ALPHA);
 	_mm_cull_clear_view();
+	if (cluster_compact) {
+		cluster_compact->clear_view();
+	}
 	_mm_cull_dispatch(false);
+	if (cluster_compact) {
+		cluster_compact->dispatch();
+	}
 
 	if (p_render_data->render_info) {
 		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] = p_render_data->instances->size();
@@ -2318,6 +2328,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	// MultiMesh culling per record in this shadow view (not dual-paraboloid, whose projection is no frustum).
 	if (!p_use_dp) {
 		_mm_cull_set_view(p_projection, p_transform, true, &scene_data);
+		_clusters_set_view(p_projection, p_transform, true, scene_data);
 	}
 	uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, true);
@@ -2325,6 +2336,9 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
 	_fill_instance_data(RENDER_LIST_SECONDARY, render_list_from, render_list_size, false);
 	_mm_cull_clear_view();
+	if (cluster_compact) {
+		cluster_compact->clear_view();
+	}
 
 	{
 		//regular forward for now
@@ -2354,6 +2368,9 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 void RenderForwardMobile::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	_mm_cull_dispatch(true); // The shadow views' jobs, before their draws (_render_shadow_end()).
+	if (cluster_compact) {
+		cluster_compact->dispatch();
+	}
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}
@@ -3124,6 +3141,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 
 		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
+		element_info.cluster_job = _cluster_element(surface, element_info.lod_index);
 
 		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
 		// indirect, a command per LOD band, the vertex stage reading each record through the job's list.
@@ -3724,6 +3742,9 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 					}
 					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
 				}
+			} else if (element_info.cluster_job != 0) {
+				cluster_compact->draw(draw_list, element_info.cluster_job - 1, index_array_rd);
+				prev_index_array_rd = index_array_rd;
 			} else if (emulate_point_size) {
 				if (indirect) {
 					WARN_PRINT("Indirect draws are not supported when emulating point size.");
@@ -4758,11 +4779,19 @@ RenderForwardMobile::RenderForwardMobile() {
 	global_pipeline_data_required.use_ldr_render_target = !root_hdr_render_target;
 
 	_mm_cull_init();
+	// Clusters are built as a mesh is made, so for the whole launch or not at all.
+	if (GLOBAL_GET("rendering/gpu_driven/cluster_culling_mobile")) {
+		cluster_compact = memnew(ClusterCompactRD);
+		RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true, true);
+	}
 }
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
 	_mm_cull_free();
+	if (cluster_compact) {
+		memdelete(cluster_compact);
+	}
 
 	if (sdfgi_region_ubo.is_valid()) {
 		RD::get_singleton()->free_rid(sdfgi_region_ubo);

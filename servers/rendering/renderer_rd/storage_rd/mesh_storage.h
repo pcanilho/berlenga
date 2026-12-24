@@ -54,7 +54,8 @@ class MeshStorage : public RendererMeshStorage {
 public:
 	// Bumped when the cluster hierarchy build changes its output (page file names include it).
 	// 2: compressed meshes' pages also hold the mesh's own position stream (raster page reads), groups sized for it.
-	static constexpr uint32_t CLUSTER_DAG_VERSION = 3;
+	// 4: a mesh of thin open pieces (leaves) keeps its area in the resident hierarchy too.
+	static constexpr uint32_t CLUSTER_DAG_VERSION = 4;
 	// A run of a hierarchy's clusters (first_cluster .. + cluster_count, contiguous in the table and the index
 	// buffer) that clodBuild made as one group, or part of one split to fit a page. center/radius/error: the
 	// group's simplified bounds (the clusters' own error in the table rows); depth: the DAG level.
@@ -1450,10 +1451,15 @@ public:
 	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
 	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only, bool p_plain = false);
 	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
-	// start). Off, no surface queues a cluster build: Mobile would keep each build's copy of the arrays for the life of
-	// the mesh and never use it.
+	// start, Mobile with cluster_culling_mobile). Off, no surface queues a cluster build: each would keep its copy of the
+	// arrays for the life of the mesh and never use it. p_draw_only (Mobile): a compute pass reads the clusters' indices,
+	// and nothing streams or ray traces them, so no pages, host copies or vertex lists are kept.
 	bool cluster_builds_enabled = false;
-	void set_cluster_builds_enabled(bool p_enabled) { cluster_builds_enabled = p_enabled; }
+	bool cluster_builds_draw_only = false;
+	void set_cluster_builds_enabled(bool p_enabled, bool p_draw_only = false) {
+		cluster_builds_enabled = p_enabled;
+		cluster_builds_draw_only = p_draw_only;
+	}
 	// Attaches the builds the workers finished and starts the next (RendererCompositorRD::begin_frame(), once a frame,
 	// whether or not any viewport draws 3D: a build waiting on a drawn frame held the queue through a loading screen).
 	void process_cluster_builds(); // Also pumps geometry streaming once a frame.

@@ -34,6 +34,7 @@
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/forward_mobile/cluster_compact_rd.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -487,6 +488,7 @@ private:
 			};
 			uint32_t value;
 		};
+		uint32_t cluster_job; // 1 + the ClusterCompactRD job drawing it, 0: none.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -878,6 +880,12 @@ public:
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
 	void _mm_cull_dispatch(bool p_shadows);
 	RID _mm_cull_list_buffer() const;
+
+	// Heavy meshes drawn by the clusters a view needs (docs/ideas/mobile-cluster-culling.md).
+	ClusterCompactRD *cluster_compact = nullptr;
+	bool _clusters_enabled() const;
+	void _clusters_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD &p_scene_data);
+	uint32_t _cluster_element(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index);
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};
