@@ -1004,8 +1004,8 @@ private:
 	void _on_ground_edited(const Rect2 &p_area);
 	uint64_t ground_edit_points = 0;
 	void _update_cells();
-	// The refresh every two seconds goes over the rows in this many steps, so no step takes the whole patch.
-	static constexpr int REFRESH_STEPS = 30;
+	// The refresh every two seconds goes over the rows in this time, so no step takes the whole patch.
+	static constexpr double REFRESH_SECONDS = 0.5; // a sweep: 30 steps at 60 a second
 	void _update_cells_begin();
 	void _update_cells_rows(int p_rows);
 	int cells_row = -1; // the sweep's next row; -1 with none running
