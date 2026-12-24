@@ -671,8 +671,9 @@ public:
 /// sampled, and a timestamp is the time by which all passes committed before it had ended. Passes overlap on these GPUs
 /// (one's vertices run beside the last one's fragments), so a pass counts for what it adds.
 ///
-/// Where the GPU can't sample there, and in the first frame that takes timestamps, they take the start and end time of
-/// their command buffer: the time of the whole frame, and none per pass.
+/// Where the GPU can't sample there, and in the first frame that takes timestamps, only their command buffer's start and
+/// end are known: a timestamp then takes the share of that time that its passes are of the buffer's. The whole frame's
+/// time is right, and what lies between two timestamps of one buffer is an estimate.
 class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0), visionos(2.0)) MDTimestampPool {
 	friend class MDTimestampLog;
 
@@ -690,7 +691,7 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0), visionos(2.0)) MDTimesta
 	struct Query {
 		uint32_t index = 0;
 		uint32_t passes_before = 0; // In the frame.
-		bool last = false; // No pass follows in its command buffer.
+		double share = 1.0; // Of its command buffer's passes, those before it.
 		NS::SharedPtr<MTL::CommandBuffer> command_buffer;
 	};
 
