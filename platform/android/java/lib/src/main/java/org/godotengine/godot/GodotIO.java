@@ -254,7 +254,6 @@ public class GodotIO {
 		}
 	}
 
-
 	public int[] getDisplaySafeArea() {
 		Rect rect = new Rect();
 		int[] result = new int[4];
