@@ -35,7 +35,7 @@ Irradiance Volumes (2026, 1 ms) are trained per scene and hold for one or two mo
 
 **Source.** RTXPT 1.9's "sub-sampling": the primary surfaces and the guides are traced at every pixel, the main pass
 only at three quarters, half or a quarter of them, a traced pixel weighed by 1 / rate and the rest left at zero noisy
-light, straight into Ray Reconstruction. Off with ReSTIR. This corrects variable-rate-ray-tracing.md, which held that
+light, sun and sky included, straight into Ray Reconstruction. Off with ReSTIR. This corrects variable-rate-ray-tracing.md, which held that
 Ray Reconstruction takes no sparse input. NVIDIA names it a first step towards adaptive sampling; Call of Duty: Modern
 Warfare 4 (SIGGRAPH 2026) picks the rate per pixel with a denoiser of its own, and "Forget Superresolution, Sample
 Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a uniform one.
@@ -44,6 +44,11 @@ Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a u
 
 - The camera's hit, its guides and its own sun, sky and lamp light stay at every pixel. That differs from RTXPT, which
   thins those too: sun shadow edges among blades are the detail most easily lost, and bounces are the larger part.
+- The bounce ray goes out from every pixel; the rate decides which of its hits are shaded. A skipped hit ends the path
+  before its shader and before the SER reordering, a shaded one weighs 1 / rate, and a miss, the sky, keeps weight 1
+  everywhere. This is Russian roulette moved past the visibility test, onto the one outcome that costs a shader. No
+  published renderer was found doing it; RTXPT leaves the skipped pixels' sky to Ray Reconstruction. The price is the
+  bare ray, about 0.6 ms for the whole first bounce in the valley, so at 1/2 up to 0.3 ms of the saving there.
 - Which pixels: an 8x8 block ranked along a quadtree shuffled at every level (Ahmed and Wonka, SIGGRAPH Asia 2020),
   and a window over the ranks that moves on by its length each frame. 3/4 leaves out one pixel of every 2x2, 1/2 traces
   a diagonal of each, and at a rate in eighths each pixel is traced at it exactly over 8 frames.
@@ -61,13 +66,27 @@ Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a u
 | Glass, cut-outs, lamps | 0.5 | -0.01 | 1.3 |
 | The same with skin, wax and polished balls | 0.5 | -0.02 | 1.1 |
 
-The differences are the noise left at 64 samples; the tone curve turns noise into a slightly lower mean. The rows at 0.75 and 0.25,
-the glass row and the times are from before reflections kept every sample. One run each at 16 samples: 1,079 ms a frame
-at 1, 899 at 0.5.
+The differences are the noise left at 64 samples; the tone curve turns noise into a slightly lower mean. These rows are
+from before the sky kept every sample, and all but the forest at 0.5 and the balls from before reflections did.
 
-**With other settings.** `sky_light_sampling_by_need` (on) leaves an even sky to the bounce ray alone, so under it a
-pixel without a bounce has no sky light that frame: judged on the 4090 with it on and off. What makes each bounce
-cheaper (light rays through leaves) and this do not add up.
+The forest under a sky alone, `sky_light_sampling_by_need` on, against 128 samples at rate 1:
+
+| Sky | Samples | Rate | Mean | RMS |
+|---|---|---|---|---|
+| Even | 128 | 0.5 | 0.00 | 0.5 |
+| | 2 | 1 | -2.88 | 20.7 |
+| | 2 | 0.5 | -2.90 | 20.8 |
+| | 2 | 0.5, the ray skipped too (first version) | -4.48 | 24.6 |
+| With a sun's glow | 128 | 0.5 | 0.00 | 0.7 |
+| | 2 | 1 | -3.65 | 23.1 |
+| | 2 | 0.5 | -3.77 | 23.3 |
+
+With that setting off the means at 128 samples stay within 0.03 as well, and so do rate 1 and 0.5 of each other with
+`path_core` 2 at 32 samples. The skin, wax and polished balls under the even sky: 0.00, RMS 0.7 at 64.
+
+**With other settings.** `sky_light_sampling_by_need` (on) leaves an even sky to the bounce ray alone; since that ray
+is always traced, the two work together. What makes each bounce cheaper (light rays through leaves) and this do not add
+up.
 
 **Open.** The 4090's time, and the picture under Ray Reconstruction, which only runs there: stills against a reference
 at 100% crop, and a moving view. Then a rate per pixel: less where the sun lights the surface, more where the bounces

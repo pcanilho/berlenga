@@ -3654,8 +3654,12 @@ public:
 	// when it is also outside that view's frustum. Such a surface may be traced from its rest mesh.
 	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
 	bool slot_rests_hold(const void *p_inst, uint32_t p_rest_mask, uint32_t p_cage_mask, uint32_t p_rest_merged_mask) const;
+	// Whether every captured surface of the mesh instance keeps its last capture this frame, in a BLAS nothing rebuilds.
+	// r_stamps names those captures; p_keep marks them used, for a slot that traces them without gathering them.
+	bool mesh_captures_rest(const void *p_inst, uint64_t &r_stamps, bool p_keep);
 	// Whether a persistent slot's captured merged surfaces are all bound to a capture this frame, and its rested ones to
-	// none, as when it was written (stage C3). Checked once the captures are recorded.
+	// none, as when it was written (stage C3); a mesh instance's all keep the captures it was written with. Checked once
+	// the captures are recorded.
 	bool slot_captures_hold(const RTPersistentInstances &p_persistent, const void *p_inst, const LocalVector<RTCaptureRequest> &p_captures);
 	bool _cage_corners_captured(const void *p_inst, const void *p_surf) const;
 	// The view is_rest_surface() measures against: the camera of p_render_data.

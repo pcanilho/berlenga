@@ -66,6 +66,7 @@
 #                       docs/bench/snow/recess_test.gd headless (snow keeps up with the cliff kit),
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       docs/bench/cloth_touch/touch_test.gd headless (cloth stops on what a few of its points reach),
+#                       docs/bench/cloth_touch/stop_test.gd headless (cloth stopped between two steps is drawn there),
 #                       docs/bench/leaf_steps/step_test.gd headless (12,000 leaves in a gale, and how single ones fall),
 #                       docs/bench/river/reach_test.gd headless (rivers know where their water is, 5 s),
 #                       docs/bench/trees --storm --snow-test, --glaze-test and --avalanche-test on lavapipe (~2 min);
@@ -235,7 +236,7 @@ if [ $QUICK = 0 ]; then
 			# The project's own import pass first, so the check sees its materials (no-op when already imported).
 			bench_snapshot "$p"
 			[ -d "$p/.godot/imported" ] || launch_watched 900 300 "$OUT/$name.import.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path "$p" --import
-			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" BERLENGA_COMPUTE_RASTER=1 \
+			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_PEEL_SHADE_TWICE=0 BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" BERLENGA_COMPUTE_RASTER=1 \
 				xvfb-run -a "$GODOT" --path "$p" --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- $args
 			rc=$?
 			bench_restore "$p"
@@ -385,6 +386,25 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			result PASS "smoke MultiMesh shadows ${shot%%|*} (appends remapped)"
 		fi
 	done
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
+	echo "== smoke: under water with the second refraction layer (lavapipe)"
+	# 24 Dec: the raster view from under water crashed in lavapipe, and nothing drew it. The setting is on by default; it is
+	# written out so that this draws the layer whatever the default becomes.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|Error compiling|Uniform set|was not provided'
+	d="$OUT/under_water"
+	rm -rf "$d"; cp -r docs/bench/water_visible "$d"
+	printf '[rendering]\ntransparency/refraction_second_layer=true\n' > "$d/override.cfg"
+	launch_watched 1200 600 "$OUT/smoke_under_water.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$d" --rendering-driver vulkan \
+		--resolution 320x180 --fixed-fps 30 -- --under --shown=2 --out="$OUT/smoke_under_water.png"
+	rc=$?
+	hits=$(grep -E "$BAD" "$OUT/smoke_under_water.log" | sort | uniq -c | sort -rn | head -8)
+	if [ $rc -ne 0 ] || [ -n "$hits" ] || [ ! -f "$OUT/smoke_under_water.png" ]; then
+		echo "$hits"; result FAIL "smoke under water (rc=$rc; see $OUT/smoke_under_water.log)"
+	else
+		result PASS "smoke under water (second refraction layer)"
+	fi
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
@@ -758,6 +778,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# Mesh instances that only moved have their slots moved in place (moving).
 	# lods: mesh instances with levels of detail keep slots until the camera takes them past a switch. A level too long kept
 	# barely shows at this size, so the run with slots compares every kept slot with a fresh one (RT_PERSISTENT_MISMATCH).
+	# shaped: mesh instances whose vertex() makes their shape keep slots while they keep their capture; the same check.
 	# parts also holds a plant traced as one BLAS (merge_plant_parts, on) against an instance a part (off): exactly, and
 	# resting and swaying plants must both have been.
 	# rest: grass tiles at rest, each as one BLAS against an instance a blade (grass_patches). A blade edge may round to the
@@ -794,9 +815,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		for scene in mixed cages bare parts lods moving fall rest kept walk cut views; do
+		for scene in mixed cages bare parts lods shaped moving fall rest kept walk cut views; do
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
-			validate=0; [ $scene = lods ] && [ $slots = on ] && validate=1
+			validate=0; [[ $scene =~ ^(lods|shaped)$ ]] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
@@ -805,7 +826,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	done
 	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare parts lods moving fall rest kept walk cut views; do
+	for scene in mixed cages bare parts lods shaped moving fall rest kept walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -835,7 +856,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, meshes with levels of detail, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
 	fi
 fi
 
@@ -1219,6 +1240,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
 	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
 	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
+	# Only a frame's last step writes the drawn cloth: one that stops before it must not keep an older picture.
+	run_suite cloth_stop STOP docs/bench/cloth_touch 0 stop_test.gd
 	# Falling leaves fly four at a time: each still falls, leans and glides as one alone was measured to.
 	run_suite leaf_steps LEAVES docs/bench/leaf_steps 0 step_test.gd
 	# Rivers refuse places outside their reach unsearched: none of their own water among them.

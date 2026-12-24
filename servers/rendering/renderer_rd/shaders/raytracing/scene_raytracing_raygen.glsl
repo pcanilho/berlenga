@@ -302,12 +302,12 @@ bool russian_roulette_survives(uint p_next_bounce, inout PathState ps) {
 	return true;
 }
 
-// rendering/pathtracing/bounce_ray_rate: how many of every 64 samples go on past the camera's hit (64: all).
+// rendering/pathtracing/bounce_ray_rate: how many of every 64 samples light what their first bounce hits (64: all).
 uint rt_bounce_rate_window() {
 	return uint(get_rt_param(RT_PARAM_BOUNCE_RATE) * 64.0 + 0.5);
 }
 
-// Whether this pixel's path goes on past the camera's hit this frame. The pixels of an 8x8 block are ranked along a
+// Whether this pixel's path goes on past what its first bounce hits this frame. The pixels of an 8x8 block are ranked along a
 // quadtree whose every level is shuffled (Owen scrambling of a Z order; Ahmed and Wonka, "Screen-Space Blue-Noise
 // Diffusion of Monte Carlo Sampling Error via Hierarchical Ordering of Pixels", SIGGRAPH Asia 2020), and a window over
 // the ranks moves on by its own length each frame. So a rate of 3/4 leaves out one pixel of every 2x2, 1/2 traces one of
@@ -2305,7 +2305,7 @@ void main() {
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
-		bool vr_stop = false; // this sample ends at the camera's hit (variable rate of the reuse, or bounce_ray_rate)
+		bool vr_stop = false; // variable rate: this sample's diffuse bounce is skipped
 #ifdef RT_DEBUG_ENABLED
 #define RT_PQ_DEBUG_LAYERS debug_tlayers
 #else
@@ -2422,6 +2422,19 @@ void main() {
 				}
 			}
 #endif
+			// rendering/pathtracing/bounce_ray_rate: only a share of the samples light what their first bounce hits, and
+			// that light is divided by the share; the others stop at the hit, without its shader. The ray itself goes out
+			// from every pixel, since what it finds in the open, the sky, costs no shading and is the light most shaded
+			// ground lives on: that light keeps every sample (Russian roulette after the visibility test, on the one
+			// outcome that needs a shader). Only for rays that left by the diffuse lobe: what mirrors, glass and wet or
+			// varnished surfaces show has detail of its own. Not in the radiance cache's training pixels, which keep the
+			// light they find for others, nor with the indirect light reuse, which has a rate of its own (rt_ir_rate()).
+			const uint rate_window = rt_bounce_rate_window();
+			const bool rate_applies = rate_window < 64u && !camera_segment && bounce == 1u && !ir_allowed && (flags_entry & LAST_BOUNCE_DIFFUSE_FLAG) != 0u &&
+					!(rt_rc_enabled() && rt_rc_is_training_pixel(pixel));
+			const bool stops_at_hit = rate_applies && !rt_bounce_traced(pixel, frame_index * samples_per_pixel + sample_idx, rate_window);
+			const uint trace_flags = camera_segment ? RT_RAY_FLAGS
+													: (RT_INDIRECT_RAY_FLAGS | (stops_at_hit ? (gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT) : 0u));
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -2452,7 +2465,10 @@ void main() {
 				for (uint cut_layer = 0u;;) {
 #ifdef USE_SER
 					hitObjectEXT hitObject;
-					hitObjectTraceRayEXT(hitObject, tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+					hitObjectTraceRayEXT(hitObject, tlas, trace_flags, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+					if (stops_at_hit && hitObjectIsHitEXT(hitObject)) {
+						break; // before the reordering: these threads leave their places to the paths that go on
+					}
 					// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 					// surfaces share the default material's, whose shading then branches on the material. Two bits for
 					// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -2467,7 +2483,7 @@ void main() {
 					// Those rays run a shader at every blade they cross, and a group of threads waits for its slowest.
 					// The payload's random state and throughput are the ones the hit draws with.
 					if (rt_material_feature(RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT)) {
-						ser_hint |= hitObjectIsHitEXT(hitObject) && rt_thin_shadow_vertex_filters(payload.rng_state, rt_thin_shadow_vertex_share(path_unpack(payload).throughput)) ? 4u : 0u;
+						ser_hint |= hitObjectIsHitEXT(hitObject) && rt_thin_shadow_vertex_filters(payload.rng_state, rt_thin_shadow_vertex_share(path_unpack(payload).throughput, ps.packed_bounces_flags)) ? 4u : 0u;
 						ser_hint_bits = 3u;
 					}
 					// The most significant bit: the hit will likely end the path in the radiance cache (above), without
@@ -2482,7 +2498,7 @@ void main() {
 					reorderThreadEXT(hitObject, ser_hint, end_hint ? ser_hint_bits + 1u : ser_hint_bits);
 					hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-					traceRayEXT(tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+					traceRayEXT(tlas, trace_flags, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 					if (sbt_ray_type == RT_SBT_RAY_TYPE_CHEAP && payload.hit_t < -FULL_HIT_ASKED) {
 						// From just short of the hit, so nothing in front of it is met twice. A trace and a reorder of its
@@ -2521,6 +2537,15 @@ void main() {
 			}
 
 			ps = path_unpack(payload);
+			if (stops_at_hit && !is_path_terminated(ps.packed_bounces_flags)) {
+				break; // a hit, whose shader did not run: the payload is as the trace took it (a miss ends the path)
+			}
+			if (rate_applies && ps.hit_t > 0.0) {
+				const float rate_weight = 64.0 / float(rate_window);
+				ps.radiance = radiance_pre + (ps.radiance - radiance_pre) * rate_weight;
+				ps.throughput *= rate_weight;
+				throughput_entry *= rate_weight; // what lies on the way to the hit counts with it
+			}
 			// The miss left the screen sky out (sky after the trace): the path's throughput there is the pixel's sky weight.
 			if (sky_after_trace && get_total_bounces(flags_entry) == 0u && !is_primary_miss(flags_entry) && is_primary_miss(ps.packed_bounces_flags)) {
 				sky_weight += ps.throughput;
@@ -2984,19 +3009,6 @@ void main() {
 					debug_tlayers = peel_hits;
 				}
 #endif
-			}
-
-			// rendering/pathtracing/bounce_ray_rate: only a share of the samples go on past the camera's hit, their light
-			// divided by it, and the others keep what the hit itself received. Only where the ray left by the diffuse lobe:
-			// what mirrors, glass and wet or varnished surfaces show has detail of its own. Not skin and wax, whose direct
-			// light is found past here (rt_sss_exit_direct()), nor the radiance cache's training pixels, which keep the
-			// light they find for others, nor with the indirect light reuse, which has a rate of its own (rt_ir_rate()).
-			if (camera_segment && !opaque_terminated && !ir_allowed && (ps.packed_bounces_flags & (LAST_BOUNCE_DIFFUSE_FLAG | SSS_ENTER_FLAG)) == LAST_BOUNCE_DIFFUSE_FLAG) {
-				const uint window = rt_bounce_rate_window();
-				if (window < 64u && !(rt_rc_enabled() && rt_rc_is_training_pixel(pixel))) {
-					vr_stop = !rt_bounce_traced(pixel, frame_index * samples_per_pixel + sample_idx, window);
-					ps.throughput *= 64.0 / float(window);
-				}
 			}
 
 			// A path that may take a hybrid shift goes on past x2 without Russian roulette, so the density it reached x3

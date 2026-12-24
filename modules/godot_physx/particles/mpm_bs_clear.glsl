@@ -10,10 +10,10 @@ layout(local_size_x = GROUP) in;
 void main() {
 	uint i = gl_GlobalInvocationID.x;
 	if (i < HASHN) {
-		bhash[i] = HASH_EMPTY;
-		bhash_val[i] = HASH_EMPTY;
+		BHASH(i) = HASH_EMPTY;
+		BHASH_VAL(i) = HASH_EMPTY;
 	}
 	if (i == 0u) {
-		bcounts[0] = 0u;
+		BCOUNT = 0u;
 	}
 }

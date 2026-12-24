@@ -39,6 +39,13 @@ void ShaderReplacement::add(const Ref<Shader> &p_shader, RID p_replaced, const S
 	items.push_back(item);
 }
 
+void ShaderReplacement::add_for_mesh(const Ref<Shader> &p_shader, const Ref<Mesh> &p_mesh, bool p_traced, const String &p_code) {
+	ERR_FAIL_COND(p_mesh.is_null());
+	add(p_shader, RID(), p_code);
+	items[items.size() - 1].mesh = p_mesh;
+	items[items.size() - 1].traced = p_traced;
+}
+
 void ShaderReplacement::start(const Callable &p_ready) {
 	ERR_FAIL_COND_MSG(task != WorkerThreadPool::INVALID_TASK_ID, "Already started.");
 	ready = p_ready;
@@ -66,7 +73,11 @@ void ShaderReplacement::_compiled(const Ref<ShaderReplacement> &p_self) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	waiting = items.size();
 	for (const Item &item : items) {
-		rs->shader_prepare_replacement(item.shader->get_rid(), item.replaced, callable_mp(this, &ShaderReplacement::_item_ready));
+		if (item.mesh.is_valid()) {
+			rs->shader_prepare_for_mesh(item.shader->get_rid(), item.mesh->get_rid(), item.traced, callable_mp(this, &ShaderReplacement::_item_ready));
+		} else {
+			rs->shader_prepare_replacement(item.shader->get_rid(), item.replaced, callable_mp(this, &ShaderReplacement::_item_ready));
+		}
 	}
 	if (items.is_empty()) {
 		waiting = 1;

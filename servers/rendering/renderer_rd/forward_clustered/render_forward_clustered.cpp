@@ -1397,11 +1397,18 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // did (PEEL_REUSES_SHADING, scene_forward_clustered.glsl): water is shaded once and composited, as Unreal's single layer
 // water is, and only the pixels that do see a second sheet are shaded again. BERLENGA_PEEL_SHADE_TWICE=1 shades all of
 // them again, to time and compare in one build.
+// Software drivers always do: Mesa's (lavapipe) runs a loop's body once more after the last pixel of its group has left, and
+// reads through an address that no pixel set where some of the group had left the shader early (peel_shades_twice()).
 // Back faces stay culled, so for a closed water mesh the second layer is the next body of water. Every other
 // transparent material would discard in these passes (SCREEN_TEXTURE_USED, scene_forward_clustered.glsl), so they
 // are not drawn in them at all (RenderListParameters::screen_readers_only).
 // 32 bit float, as the opaque depth it starts from: both are compared exactly.
 static constexpr RD::DataFormat PEEL_DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
+
+static bool peel_shades_twice() {
+	static const String asked = OS::get_singleton()->get_environment("BERLENGA_PEEL_SHADE_TWICE");
+	return asked.is_empty() ? RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU : asked.to_int() != 0;
+}
 
 // The depth pre-pass's own alpha threshold, given to the transparent colour passes (0 in the opaque one): their surfaces
 // read what belongs to the pre-pass's surface (the screen-space sun shadows) only where the pre-pass drew them.
@@ -1500,8 +1507,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	const RID color_fb = p_rb_data->get_color_pass_fb(color_flags);
 	// The front layer's shading on its own, for the transparent pass to reuse. Only what blend_mix draws over a cleared target
 	// can be put over the scene from there, and not a surface drawn twice at one depth (a next pass) or at a depth of its own.
-	static const bool shade_twice = OS::get_singleton()->get_environment("BERLENGA_PEEL_SHADE_TWICE").to_int() != 0;
-	bool reuse = !shade_twice && p_rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	bool reuse = !peel_shades_twice() && p_rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	for (uint32_t i = 0; reuse && i < alpha.elements.size(); i++) {
 		const GeometryInstanceSurfaceDataCache *surf = alpha.elements[i];
 		if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
@@ -12052,6 +12058,33 @@ bool RenderForwardClustered::_shader_replacement_ready(RID p_shader, RID p_repla
 	return !to->pipeline_hash_map.is_compiling();
 }
 
+// The same for a mesh that is not on screen yet: a shader first drawn when something comes into play has nothing
+// older to stand in for it, so its owner holds the thing back until this says yes.
+bool RenderForwardClustered::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) {
+	RendererRD::MaterialStorage::ShaderType type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
+	RendererRD::MaterialStorage::ShaderData *data = RendererRD::MaterialStorage::get_singleton()->shader_get_data(p_shader, &type);
+	if (!data) {
+		return true;
+	}
+	const Pair<ShaderRD *, RID> compiled = data->get_native_shader_and_version();
+	if (compiled.first && compiled.second.is_valid() && !compiled.first->version_is_compile_finished(compiled.second)) {
+		return false;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	SceneShaderForwardClustered::ShaderData *shader = type == RendererRD::MaterialStorage::SHADER_TYPE_3D ? static_cast<SceneShaderForwardClustered::ShaderData *>(data) : nullptr;
+	if (!shader || shader->version.is_null() || !shader->is_valid() || !mesh_storage->owns_mesh(p_mesh)) {
+		return true;
+	}
+	if (shader->pipeline_hash_map.is_compiling()) {
+		return false;
+	}
+	const uint32_t surface_count = mesh_storage->mesh_get_surface_count(p_mesh);
+	for (uint32_t i = 0; i < surface_count; i++) {
+		_mesh_generate_surface_pipelines(p_mesh, i, shader); // Skips those asked for before.
+	}
+	return !shader->pipeline_hash_map.is_compiling();
+}
+
 void RenderForwardClustered::_update_dirty_geometry_instances() {
 	while (geometry_instance_dirty_list.first()) {
 		_geometry_instance_update(geometry_instance_dirty_list.first()->self());
@@ -12328,10 +12361,45 @@ uint32_t RenderForwardClustered::geometry_instance_get_pair_mask() {
 	return (1 << RSE::INSTANCE_VOXEL_GI);
 }
 
-void RenderForwardClustered::mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) {
+// A surface of a mesh, drawn as it is with this (valid) shader.
+void RenderForwardClustered::_mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardClustered::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs) {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
+	void *mesh_surface = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+	void *mesh_surface_shadow = mesh_surface;
+	SceneShaderForwardClustered::ShaderData *shader_shadow = p_shader;
+	if (p_shader->uses_shared_shadow_material()) {
+		SceneShaderForwardClustered::MaterialData *material_shadow = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(scene_shader.default_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (material_shadow != nullptr) {
+			shader_shadow = material_shadow->shader_data;
+			if (shadow_mesh.is_valid()) {
+				mesh_surface_shadow = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			}
+		}
+	}
+
+	SurfacePipelineData surface;
+	surface.mesh_surface = mesh_surface;
+	surface.mesh_surface_shadow = mesh_surface_shadow;
+	surface.shader = p_shader;
+	surface.shader_shadow = shader_shadow;
+	surface.instanced = mesh_storage->mesh_needs_instance(p_mesh, true);
+	surface.uses_opaque = !p_shader->uses_alpha_pass();
+	surface.uses_transparent = p_shader->uses_alpha_pass();
+	surface.uses_depth = surface.uses_opaque || (surface.uses_transparent && p_shader->uses_depth_in_alpha_pass());
+	surface.can_use_lightmap = mesh_storage->mesh_surface_get_format(mesh_surface) & RSE::ARRAY_FORMAT_TEX_UV2;
+	surface.uses_oit = p_shader->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_OIT;
+	surface.uses_screen_texture = p_shader->uses_screen_texture;
+	if (surface.uses_oit && global_pipeline_data_required.use_extra_passes) {
+		scene_shader.enable_oit_shader_group();
+	}
+	_mesh_compile_pipelines_for_surface(surface, global_pipeline_data_required, RSE::PIPELINE_SOURCE_MESH, r_pipeline_pairs);
+}
+
+void RenderForwardClustered::mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) {
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint32_t surface_count = 0;
 	const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(p_mesh, surface_count);
 	Vector<ShaderPipelinePair> pipeline_pairs;
@@ -12340,45 +12408,11 @@ void RenderForwardClustered::mesh_generate_pipelines(RID p_mesh, bool p_backgrou
 			continue;
 		}
 
-		void *mesh_surface = mesh_storage->mesh_get_surface(p_mesh, i);
-		void *mesh_surface_shadow = mesh_surface;
 		SceneShaderForwardClustered::MaterialData *material = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(materials[i], RendererRD::MaterialStorage::SHADER_TYPE_3D));
 		if (material == nullptr || !material->shader_data->is_valid()) {
 			continue;
 		}
-
-		SceneShaderForwardClustered::ShaderData *shader = material->shader_data;
-		SceneShaderForwardClustered::ShaderData *shader_shadow = shader;
-		if (material->shader_data->uses_shared_shadow_material()) {
-			SceneShaderForwardClustered::MaterialData *material_shadow = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(scene_shader.default_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
-			if (material_shadow != nullptr) {
-				shader_shadow = material_shadow->shader_data;
-				if (shadow_mesh.is_valid()) {
-					mesh_surface_shadow = mesh_storage->mesh_get_surface(shadow_mesh, i);
-				}
-			}
-		}
-
-		if (!shader->is_valid()) {
-			continue;
-		}
-
-		SurfacePipelineData surface;
-		surface.mesh_surface = mesh_surface;
-		surface.mesh_surface_shadow = mesh_surface_shadow;
-		surface.shader = shader;
-		surface.shader_shadow = shader_shadow;
-		surface.instanced = mesh_storage->mesh_needs_instance(p_mesh, true);
-		surface.uses_opaque = !material->shader_data->uses_alpha_pass();
-		surface.uses_transparent = material->shader_data->uses_alpha_pass();
-		surface.uses_depth = surface.uses_opaque || (surface.uses_transparent && material->shader_data->uses_depth_in_alpha_pass());
-		surface.can_use_lightmap = mesh_storage->mesh_surface_get_format(mesh_surface) & RSE::ARRAY_FORMAT_TEX_UV2;
-		surface.uses_oit = material->shader_data->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_OIT;
-		surface.uses_screen_texture = material->shader_data->uses_screen_texture;
-		if (surface.uses_oit && global_pipeline_data_required.use_extra_passes) {
-			scene_shader.enable_oit_shader_group();
-		}
-		_mesh_compile_pipelines_for_surface(surface, global_pipeline_data_required, RSE::PIPELINE_SOURCE_MESH, &pipeline_pairs);
+		_mesh_generate_surface_pipelines(p_mesh, i, material->shader_data, &pipeline_pairs);
 	}
 
 	// Wait for all the pipelines that were compiled. This will force the loader to wait on all ubershader pipelines to be ready.
@@ -12520,6 +12554,9 @@ RenderForwardClustered::RenderForwardClustered() {
 		if (OS::get_singleton()->has_environment("BERLENGA_LATE_DEPTH_TESTS")) {
 			// Diagnosis: leaves the materials that write feedback to the driver's late depth tests, to measure their cost.
 			defines += "\n#define FEEDBACK_LATE_DEPTH_TESTS\n";
+		}
+		if (peel_shades_twice()) {
+			defines += "\n#define PEEL_SHADES_TWICE\n";
 		}
 
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED

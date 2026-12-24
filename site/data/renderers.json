@@ -362,7 +362,7 @@
 "water#ocean-detail": "YYYN",
 "water#lake-ripples": "YYYN",
 "water#impulse-waves": "YYYN",
-"water#oasis-springs": "YYYY",
+"water#oasis-springs": "YYYN",
 "water#sea-caves": "YYYN",
 "water#cave-pools": "YYYN",
 "water#underground-reflections": "YYYN",
@@ -3120,7 +3120,7 @@
 "title": "Water",
 "name": "Oasis springs",
 "id": "oasis-springs",
-"r": "YYYY"
+"r": "YYYN"
 },
 {
 "page": "water",

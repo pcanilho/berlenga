@@ -20,7 +20,7 @@ share: "home-lights.jpg"
 
 - **Inline shadow rays** (`rendering/pathtracing/inline_shadow_rays_auto`; `inline_shadow_call_batch`, `inline_shadow_rays_auto_batched`): shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.
 - **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
-- **Bounce rate** (`rendering/pathtracing/bounce_ray_rate`): a share of the pixels trace bounced light each frame, in turn, for denoisers that gather light over frames.
+- **Bounce rate** (`rendering/pathtracing/bounce_ray_rate`): a share of the pixels light what their bounce rays hit each frame, in turn, for denoisers that gather light over frames.
 - **Thin casters** (`rendering/pathtracing/thin_shadow_ray_share`, `thin_shadow_share_by_throughput`, `ser_thin_shadow_hint`; `render_mode rt_thin_caster` in shaders): grass blades and herb leaves are opaque to the ray tracing hardware, and a share of the shadow rays, smaller after a bounce, still measures the light they let through.
 - **Sky rays by need** (`rendering/pathtracing/sky_ray_by_share`, `sky_light_sampling_by_need`): rays that check for open sky go mostly to the shade, where the sky's light counts, and are left out under an even sky, which the bounce ray finds by itself.
 - **Light on transparents** (`rendering/pathtracing/transparent_lighting/enabled`, `bounce`, `bounce_block`): transparents drawn over a path traced frame, such as rain, smoke and glass, take direct, sky and bounced light from a light grid, refreshed only where they are seen.
