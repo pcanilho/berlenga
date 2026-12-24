@@ -29763,12 +29763,25 @@ int TreeGenerator::get_near_mesh_count() const {
 	return n;
 }
 
+// A mesh growing on a worker asks the rendering server for bounds, and that call waits until the main thread runs the
+// server's queue: a main thread that only waited for the worker never would (a scene closed while a near tree grew hung).
+static void _wait_for_growth(WorkerThreadPool::TaskID p_task) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (Thread::is_main_thread()) {
+		while (!pool->is_task_completed(p_task)) {
+			RenderingServer::get_singleton()->sync();
+			OS::get_singleton()->delay_usec(200);
+		}
+	}
+	pool->wait_for_task_completion(p_task);
+}
+
 TreeGenerator::~TreeGenerator() {
 	if (near_task != WorkerThreadPool::INVALID_TASK_ID) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(near_task);
+		_wait_for_growth(near_task);
 	}
 	if (variant_task != WorkerThreadPool::INVALID_TASK_ID) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(variant_task);
+		_wait_for_growth(variant_task);
 	}
 }
 
