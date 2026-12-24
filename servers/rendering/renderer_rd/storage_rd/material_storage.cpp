@@ -3258,6 +3258,7 @@ bool MaterialStorage::material_casts_shadows(RID p_material) {
 		} else if (material->next_pass.is_valid()) {
 			return material_casts_shadows(material->next_pass);
 		}
+		return false;
 	}
 	return true; //by default everything casts shadows
 }
