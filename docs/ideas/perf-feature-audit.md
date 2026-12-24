@@ -43,6 +43,8 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
+| `compute_shadow_ktris` against `compute_shadow_all_ktris` | most of them in a scene of plants | far below: `--verbose` prints why (`COMPUTE_RASTER_REACH`) |
+| `compute_camera_ktris` against `compute_camera_all_ktris` | the same, with `prepass_compute_raster` on | 0 with it on |
 | `shadow_views` against `shadow_cascades` | below: the rest of the sun's cascades are kept from earlier frames | equal in every frame with a still camera |
 | `rt_reordering` | 2 (NVIDIA's extension) or 1 | 0 on a card that has shader execution reordering |
 | `rt_omm_built` against `rt_omm_surfaces` | equal once settled | 0, or stuck below |
@@ -67,7 +69,8 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `ground_tiles_updates`, `ground_tiles_hidden`, `ground_ledge_searches` (over the timed frames) | `updates` and `hidden` add up to `frames` (hidden far from the camera); standing: no search; walking: one a step of the patch (20 in 330 frames at 4 m/s) | `ground_ledge_searches` near `frames` |
 | `water_light_sent`, `water_light_kept` (over the timed frames) | `kept` near nine a water node and frame, `sent` a few when the sun or a lamp moves | `sent` near `kept` with the light standing still |
 | `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
-| `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
+| `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap (always so with `--gpu-profile`) |
+| `async_kept` | near 0 | a pass meant for an async queue waits for another one: `RD_GRAPH_STATS=2` names both |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 
 Processor work has its own lines after the timed frames, `WORLD_STEP …`, with what the leaves', seeds' and river lookups'
@@ -79,6 +82,13 @@ speed-ups did over those frames:
 | `together` against `groups` (leaves) | near 4 leaves a group, `lanes` SSE or NEON | near 1, `lanes=none`, or many `alone` with no fire |
 | `rivers` against `with_outline` | equal | below: such a river searches its curve for every place |
 | `refused` of `lookups_per_frame` | most, and `searched` little above `found` | searched far above found, away from water |
+
+The compute rasterizer's four count thousand triangles of the records the GPU's cull kept, in one frame after the counters
+were read. A tree drawn by clusters counts whole. `COMPUTE_RASTER_REACH` splits them: `compute`, and for the rest why the
+hardware drew them: `uncut` (no GPU cull), `pages` (streamed geometry), `forward` (not shaded by the visibility resolve),
+`material`, `mesh` (meshlets not built yet), `heavy` (a level of over 262,144 triangles, without clusters), `large`
+(triangles too large), `clusters`, `normals`, `waiting` (pipeline compiling), `limit` (memory), `few` (too few in the pass)
+and `off`. With `BERLENGA_MM_CULL_STATS=1` every frame prints them.
 
 The radiance cache's two shares come from a sample of its table; they show that it is learning, not how many paths end in it.
 
