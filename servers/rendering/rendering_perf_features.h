@@ -245,6 +245,11 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
 	PERF_RT_CAGE_JOBS_KEPT, // Plant copies on animated cages whose jobs stay on the GPU between frames.
 	PERF_RT_CAGE_JOBS_SENT, // Of those, sent again this frame: their level changed, or a neighbour's.
+	PERF_PREPASS_DRAWS, // Surfaces the camera's depth pass draws.
+	PERF_PREPASS_DRAWS_MATERIAL, // Of those, running their whole material for normals and roughness.
+	PERF_RT_MATERIAL_FEATURES, // The RT_MATERIAL_FEATURE_* bits of the last trace.
+	PERF_RT_OMM_TWO_STATE, // The hit shaders were built to read micromaps two-state on indirect rays.
+	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
 	PERF_FEATURE_MAX,
 };
 
@@ -531,6 +536,11 @@ inline Dictionary perf_features_get() {
 		"shadow_kept_movers_total",
 		"rt_cage_jobs_kept",
 		"rt_cage_jobs_sent",
+		"prepass_draws",
+		"prepass_draws_material",
+		"rt_material_features",
+		"rt_omm_two_state",
+		"rt_sky_after_trace",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

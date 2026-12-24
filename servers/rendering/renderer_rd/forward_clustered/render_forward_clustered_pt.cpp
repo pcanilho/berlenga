@@ -506,6 +506,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		pt_sky_after_trace = pt_sky_screen && RenderRaytracing::sky_after_trace_wanted() && rb->get_view_count() == 1 &&
 				environment_get_pathtracing_debug_mode(rt_environment) == 0;
 		raytracing->rt_ensure_sky_weight_texture(rb.ptr(), pt_sky_after_trace);
+		perf_feature_set(PERF_RT_SKY_AFTER_TRACE, 0); // sky_after_trace_composite()
 
 		_record_rt_captures(p_render_data, rt_flags, samplers, scene_uniform_buffer_index, true);
 		rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);

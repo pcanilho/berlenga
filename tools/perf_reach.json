@@ -1,4 +1,19 @@
 {
+	"depth_pass_materials": {
+		"watch": "without SSAO, SSR or global illumination nothing reads normals, so the depth pass runs no surface's whole material. Counted by which pass runs, so all or none: if the pass that writes depth and triangle numbers came to run whole materials itself, this would still read 0. docs/bench/raster_switches with --costly-ground and --most-depth-time times that",
+		"valley_raster": {
+			"prepass_draws": 100,
+			"prepass_draws_material/prepass_draws": "<=0"
+		},
+		"valley_jump": {
+			"prepass_draws": 100,
+			"prepass_draws_material/prepass_draws": "<=0"
+		},
+		"valley_floor": {
+			"prepass_draws": 100,
+			"prepass_draws_material/prepass_draws": "<=0"
+		}
+	},
 	"rendering/environment/sky/alternate_frames": {
 		"meadow_raster": {
 			"sky_frames_rested/sky_frames_total": 0.4
@@ -82,6 +97,9 @@
 		},
 		"valley_raster": {
 			"cluster_jobs": 10
+		},
+		"valley_floor": {
+			"cluster_jobs": 40
 		}
 	},
 	"rendering/gpu_driven/cluster_culling_batched": {
@@ -91,6 +109,10 @@
 		},
 		"valley_raster": {
 			"cluster_jobs_batched/cluster_jobs_tested": 1
+		},
+		"valley_floor": {
+			"cluster_jobs_batched/cluster_jobs_tested": 1,
+			"cluster_pairs/cluster_pairs_tested": 10
 		}
 	},
 	"rendering/gpu_driven/cluster_culling_mobile": {
@@ -134,6 +156,10 @@
 		},
 		"valley_mobile": {
 			"state_records": 1
+		},
+		"valley_floor": {
+			"state_records": 300000,
+			"state_records_whole": 250000
 		}
 	},
 	"rendering/gpu_driven/instance_state_batched": {
@@ -153,6 +179,9 @@
 		},
 		"valley_raster": {
 			"motion_copies_one_call/motion_copies": 0.8
+		},
+		"valley_floor": {
+			"motion_copies_one_call/motion_copies": 0.9
 		}
 	},
 	"rendering/gpu_driven/motion_specialization": {
@@ -181,6 +210,13 @@
 		"valley_raster": {
 			"cull_records": 10000,
 			"cull_jobs": 10
+		},
+		"valley_floor": {
+			"cull_records": 300000,
+			"cull_records_drawn/cull_records": "<=0.5"
+		},
+		"valley_jump": {
+			"cull_records": 300000
 		}
 	},
 	"rendering/gpu_driven/multimesh_culling_mobile": {
@@ -208,6 +244,9 @@
 		},
 		"none": {
 			"valley_raster": "no MultiMesh in it has a range"
+		},
+		"valley_floor": {
+			"cull_records_ranged": 1000
 		}
 	},
 	"rendering/gpu_driven/occlusion_culling": {
@@ -222,7 +261,11 @@
 			"parts_uncut": "<=0"
 		},
 		"none": {
-			"valley_raster": "the valley launches draw no trees (--trees=none) and no plant of theirs holds instanced parts"
+			"valley_raster": "the launch draws no trees, and from up there no plant with instanced parts is in view: valley_floor has them"
+		},
+		"valley_floor": {
+			"parts_tested": 10000,
+			"parts_uncut": "<=0"
 		}
 	},
 	"rendering/gpu_driven/part_culling_shadows": {
@@ -230,7 +273,7 @@
 			"shadow_parts_tested/shadow_parts": 0.9
 		},
 		"none": {
-			"valley_raster": "the valley launches draw no trees (--trees=none) and no plant of theirs holds instanced parts"
+			"valley_raster": "the launch draws no trees, and from up there no plant with instanced parts is in view: valley_floor has them"
 		}
 	},
 	"rendering/gpu_driven/prepass_motion_vectors": {
@@ -538,18 +581,22 @@
 	},
 	"rendering/pathtracing/opacity_micromap_2state_indirect": {
 		"meadow_pt": {
-			"rt_omm_built": 1
+			"rt_omm_built": 1,
+			"rt_omm_two_state": 1
 		},
 		"valley_pt": {
-			"rt_omm_built": 1
+			"rt_omm_built": 1,
+			"rt_omm_two_state": 1
 		}
 	},
 	"rendering/pathtracing/opacity_micromap_2state_sky_visibility": {
 		"meadow_pt": {
-			"rt_omm_built": 1
+			"rt_omm_built": 1,
+			"rt_material_features&SKY_VISIBILITY_2STATE": 1
 		},
 		"valley_pt": {
-			"rt_omm_built": 1
+			"rt_omm_built": 1,
+			"rt_material_features&SKY_VISIBILITY_2STATE": 1
 		}
 	},
 	"rendering/pathtracing/opacity_micromaps": {
@@ -636,26 +683,28 @@
 	},
 	"rendering/pathtracing/ser_coherence_hints": {
 		"meadow_pt": {
-			"rt_reordering": 1
+			"rt_reordering": 1,
+			"rt_material_features&SER_HINTS": 1
 		},
 		"valley_pt": {
-			"rt_reordering": 1
+			"rt_reordering": 1,
+			"rt_material_features&SER_HINTS": 1
 		}
 	},
 	"rendering/pathtracing/ser_termination_hint": {
 		"meadow_pt": {
-			"rt_reordering": 1
+			"rt_reordering": 1,
+			"rt_material_features&SER_TERMINATION_HINT": 1
 		},
 		"valley_pt": {
-			"rt_reordering": 1
+			"rt_reordering": 1,
+			"rt_material_features&SER_TERMINATION_HINT": 1
 		}
 	},
 	"rendering/pathtracing/ser_thin_shadow_hint": {
-		"meadow_pt": {
-			"rt_reordering": 1
-		},
-		"valley_pt": {
-			"rt_reordering": 1
+		"none": {
+			"meadow_pt": "never runs: thin_shadow_light_by_material, also on, leaves no draw to sort by",
+			"valley_pt": "never runs: thin_shadow_light_by_material, also on, leaves no draw to sort by"
 		}
 	},
 	"rendering/pathtracing/shading_normal_adaptation": {
@@ -680,12 +729,11 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/sky_after_trace": {
-		"as_played": true,
 		"meadow_pt": {
-			"async_groups": 1
+			"rt_sky_after_trace": 1
 		},
 		"valley_pt": {
-			"async_groups": 1
+			"rt_sky_after_trace": 1
 		}
 	},
 	"rendering/pathtracing/sky_after_trace_mask": {
@@ -732,15 +780,18 @@
 	"rendering/pathtracing/thin_shadow_light_by_material": {
 		"meadow_pt": {
 			"rt_thin_casters": 100,
-			"rt_thin_light_known/rt_thin_casters": 0.95
+			"rt_thin_light_known/rt_thin_casters": 0.95,
+			"rt_material_features&THIN_LIGHT_BY_MATERIAL": 1
 		},
 		"valley_pt": {
-			"rt_thin_light_known/rt_thin_casters": 0.9
+			"rt_thin_light_known/rt_thin_casters": 0.9,
+			"rt_material_features&THIN_LIGHT_BY_MATERIAL": 1
 		}
 	},
 	"rendering/pathtracing/thin_shadow_share_by_throughput": {
 		"meadow_pt": {
-			"rt_thin_caster_copies": 100000
+			"rt_thin_caster_copies": 100000,
+			"rt_material_features&THIN_SHARE_BY_THROUGHPUT": 1
 		}
 	},
 	"rendering/pathtracing/tiny_far_cull": {
@@ -821,6 +872,9 @@
 		},
 		"none": {
 			"valley_pt": "raster only"
+		},
+		"valley_floor": {
+			"ground_pages_percent": 99
 		}
 	},
 	"rendering/terrain/virtual_texture/steady_bake_budget": {

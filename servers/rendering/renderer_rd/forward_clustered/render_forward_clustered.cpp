@@ -548,6 +548,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	const bool motion_one_call = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_previous_vertex") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_specialization");
 
 	bool should_request_redraw = false;
+	int64_t prepass_draws = 0;
+	int64_t prepass_draws_material = 0;
 
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
@@ -869,6 +871,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for SDF pass");
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_SDF;
 			} break;
+		}
+		if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+			prepass_draws++;
+			prepass_draws_material += p_pass_mode != PASS_MODE_DEPTH;
 		}
 
 		if constexpr (p_pass_mode == PASS_MODE_COLOR && (p_color_pass_flags & (COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_OIT | COLOR_PASS_FLAG_MULTIVIEW)) == 0) {
@@ -1308,6 +1314,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		}
 
 		i += element_info.repeat - 1; //skip equal elements
+	}
+
+	if (p_params->perf_counted) {
+		perf_feature_add(PERF_PREPASS_DRAWS, prepass_draws);
+		perf_feature_add(PERF_PREPASS_DRAWS_MATERIAL, prepass_draws_material);
 	}
 
 	// Make the actual redraw request
@@ -7783,12 +7794,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			motion_clear.push_back(Color(-1, -1, 0, 0)); // No motion of its own: the camera's (as the velocity clear below)
 			motion_flags = RD::DrawFlags(RD::DRAW_CLEAR_COLOR_0 << (motion_clear.size() - 1));
 		}
+		if (perf_render_counted()) {
+			perf_feature_set(PERF_PREPASS_DRAWS, 0);
+			perf_feature_set(PERF_PREPASS_DRAWS_MATERIAL, 0);
+			render_list_params.perf_counted = true;
+			motion_params.perf_counted = true;
+		}
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 		if (prepass_motion) {
 			RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Motion Vectors)");
 			_render_list_with_draw_list(&motion_params, motion_framebuffer, motion_flags, motion_clear, 0.0f, 0u, p_render_data->render_region);
 			RD::get_singleton()->draw_command_end_label();
 		}
+		render_list_params.perf_counted = false; // Phase 2 draws the same surfaces again.
+		motion_params.perf_counted = false;
 		if (compute_raster_run) {
 			_compute_raster_camera(p_render_data, rb, 0);
 		}
