@@ -2564,6 +2564,11 @@ SceneShaderRaytracing *SceneShaderRaytracing::get_singleton() {
 
 // Per-rt_flags base SPIR-V + HG templates (immutable cache for worker tasks).
 
+// The wavefront's variant (path_wavefront_flags()): the only one whose hits are recorded for a shade kernel.
+bool SceneShaderRaytracing::_records_hits(uint32_t p_rt_flags) {
+	return (p_rt_flags & RT_FLAG_PATH_CORE) && ((p_rt_flags >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK) == 2u;
+}
+
 uint32_t SceneShaderRaytracing::_compile_context_key(uint32_t p_rt_flags) {
 	// What changes the GLSL source: the raygen variant and the injected defines below. Everything else in rt_flags
 	// (sample count, bounces, denoiser) is a specialization constant, so those bundles share the compiled stages.
@@ -2579,6 +2584,9 @@ uint32_t SceneShaderRaytracing::_compile_context_key(uint32_t p_rt_flags) {
 	}
 	if (p_rt_flags & RT_FLAG_HYBRID_GI) {
 		key |= 1u << 28;
+	}
+	if (_records_hits(p_rt_flags)) {
+		key |= 1u << 27;
 	}
 	return key;
 }
@@ -2830,6 +2838,9 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	}
 	if (p_rt_flags & RT_FLAG_HYBRID_GI) {
 		inject_define(sources, "#define RT_HYBRID_GI\n");
+	}
+	if (_records_hits(p_rt_flags)) {
+		inject_define(sources, "#define RT_WF_HITS\n");
 	}
 	if (opaque_shadow_traversal()) {
 		inject_define(sources, "#define RT_OPAQUE_SHADOW_TRAVERSAL\n");
@@ -3531,8 +3542,10 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-			// The hit group's slot, which its hits record for their shade kernel (rendering/pathtracing/path_core 2).
-			s = insert_defines(s, vformat("#define RT_WF_SLOT %du\n", i) + stage_defines);
+			// The hit group's slot, which its hits record for their shade kernel (rendering/pathtracing/path_core 2). Only
+			// there: materials get their slots in the order they are met, so a shader that holds its slot is another one in
+			// the next launch, and the pipeline cache has nothing for it.
+			s = insert_defines(s, (_records_hits(p_rt_flags) ? vformat("#define RT_WF_SLOT %du\n", i) : String()) + stage_defines);
 			si.ch_src = s;
 		}
 		// Per-HG any-hit: alpha-clip materials need it for scissor, blend
@@ -3648,6 +3661,9 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 		}
 		contexts.push_back({ all, String(), true });
 	}
+	// Hits recorded for shade kernels, and the kernels (rendering/pathtracing/path_core 2).
+	contexts.push_back({ path_wavefront_flags(0), String(), true });
+	contexts.push_back({ path_wavefront_flags(all), "#define RT_LSS\n#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", true });
 	contexts.push_back({ 0, "#define RT_LSS\n", false });
 	contexts.push_back({ all, "#define RT_LSS\n", true });
 	// Cluster BLASes and hit-based geometry streaming (RTClusters::shader_defines()): devices with
@@ -3685,7 +3701,7 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 			shade.sources.write[RD::SHADER_STAGE_COMPUTE] = src;
 			r_jobs.push_back(shade);
 		};
-		if (c.hit_groups) {
+		if (_records_hits(c.flags)) {
 			add_shade_job(context + " shade kernel", ctx.ch_base);
 		}
 		if (!c.hit_groups || self->hit_group_slots.size() <= 1) {
@@ -3718,7 +3734,9 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 				inject(hg.sources.write[s], c.defines);
 			}
 			r_jobs.push_back(hg);
-			add_shade_job(vformat("%s hit group %d shade kernel", context, i), si.ch_src);
+			if (_records_hits(c.flags)) {
+				add_shade_job(vformat("%s hit group %d shade kernel", context, i), si.ch_src);
+			}
 		}
 		memdelete(task);
 	}

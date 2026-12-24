@@ -5504,6 +5504,9 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		}
 	}
 
+	const uint32_t layout_key[] = { uint32_t(shader_refl.uniform_sets.size()), shader_refl.push_constant_size, uint32_t(shader_info.vk_push_constant_stages) };
+	shader_info.layout_hash = _pipeline_cache_key_add(0, layout_key, sizeof(layout_key));
+
 	// Set bindings.
 	static constexpr uint32_t VK_UNBOUNDED_DESCRIPTOR_COUNT = 128000;
 	Vector<Vector<VkDescriptorSetLayoutBinding>> vk_set_bindings;
@@ -5584,6 +5587,11 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			}
 
 			vk_set_bindings.write[i].push_back(layout_binding);
+			const uint32_t binding_key[] = { i, layout_binding.binding, uint32_t(layout_binding.descriptorType), layout_binding.descriptorCount, uint32_t(layout_binding.stageFlags), uint32_t(uniform.unbounded) };
+			shader_info.layout_hash = _pipeline_cache_key_add(shader_info.layout_hash, binding_key, sizeof(binding_key));
+			if (layout_binding.pImmutableSamplers != nullptr) {
+				shader_info.layout_hash = _pipeline_cache_key_add(shader_info.layout_hash, layout_binding.pImmutableSamplers, sizeof(VkSampler));
+			}
 		}
 	}
 
@@ -5657,6 +5665,24 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
 		shader_info.spirv_hash = _pipeline_cache_key_add(shader_info.spirv_hash, decoded_spirv.ptr(), decoded_spirv.size());
+
+		switch (shader_refl.stages_vector[i]) {
+			case SHADER_STAGE_RAYGEN:
+			case SHADER_STAGE_ANY_HIT:
+			case SHADER_STAGE_CLOSEST_HIT:
+			case SHADER_STAGE_MISS:
+			case SHADER_STAGE_INTERSECTION:
+			case SHADER_STAGE_CALLABLE: {
+				SPIRVConstantBits constant_bits;
+				if (!constant_bits.parse((const uint32_t *)decoded_spirv.ptr(), decoded_spirv.size() / sizeof(uint32_t))) {
+					shader_info.stage_constant_bits.clear(); // Every bit counts, in every stage.
+				} else if (shader_info.stage_constant_bits.size() == uint32_t(i)) {
+					shader_info.stage_constant_bits.push_back(constant_bits);
+				}
+			} break;
+			default:
+				break;
+		}
 
 		if (moltenvk_msl32_fences_unsupported) {
 			_spirv_lower_msl32_memory_ops(decoded_spirv, shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE);
@@ -9152,6 +9178,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	key.intersection = _sub(p_hit_group.intersection_shader_index);
 	key.callable = _sub(p_callable_shader_index);
 	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
+	key.layout_hash = ((const ShaderInfo *)p_layout_defining_shader.id)->layout_hash;
 
 	{
 		MutexLock lock(rt_hit_group_library_cache_mutex);
@@ -9321,12 +9348,84 @@ static VkPipeline _rt_create_empty_pipeline(VkDevice p_device, PFN_vkCreateRayTr
 }
 #endif
 
+RDD::PipelineSpecializationConstant RenderingDeviceDriverVulkan::_rt_read_constant(const PipelineShader &p_shader, const PipelineSpecializationConstant &p_constant) {
+	PipelineSpecializationConstant constant = p_constant;
+	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.shader.id;
+	if (shader_info->stage_constant_bits.size() != shader_info->vk_stages_create_info.size()) {
+		return constant; // A stage that couldn't be read.
+	}
+	for (uint32_t i = 0; i < shader_info->vk_stages_create_info.size(); i++) {
+		if (shader_info->vk_stages_create_info[i].stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[p_shader.shader_stage]) {
+			constant.int_value &= shader_info->stage_constant_bits[i].get_bits(constant.constant_id);
+			break;
+		}
+	}
+	return constant;
+}
+
 RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
 	static const bool empty_trace = OS::get_singleton()->get_environment("BERLENGA_EMPTY_TRACE") == "1";
 	if (empty_trace) {
 		return RaytracingPipelineID(_rt_create_empty_pipeline(vk_device, device_functions.CreateRaytracingPipelinesKHR, ((const ShaderInfo *)p_layout_defining_shader.id)->vk_pipeline_layout, p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size(), p_max_trace_recursion_depth));
 	}
+	// Each stage with only the bits it reads of its specialization constants. The path tracer packs its settings and the
+	// scene's features into one constant for every hit group; with all of its bits, wet leaves coming close compiled two
+	// dozen materials again although only one shader asks for them.
+	LocalVector<LocalVector<PipelineSpecializationConstant>> read_constants;
+	read_constants.resize(p_shaders.size());
+	LocalVector<PipelineShader> read_shaders;
+	LocalVector<uint32_t> read_index; // Per shader of the caller, its place in read_shaders. Equal stages share one.
+	for (uint32_t i = 0; i < p_shaders.size(); i++) {
+		for (uint32_t k = 0; k < p_shaders[i].specialization_constants.size(); k++) {
+			read_constants[i].push_back(_rt_read_constant(p_shaders[i], p_shaders[i].specialization_constants[k]));
+		}
+		PipelineShader shader = p_shaders[i];
+		shader.specialization_constants = read_constants[i];
+		uint32_t place = 0;
+		for (; place < read_shaders.size(); place++) {
+			const PipelineShader &other = read_shaders[place];
+			bool equal = other.shader.id == shader.shader.id && other.shader_stage == shader.shader_stage && other.specialization_constants.size() == shader.specialization_constants.size();
+			for (uint32_t k = 0; equal && k < shader.specialization_constants.size(); k++) {
+				equal = other.specialization_constants[k] == shader.specialization_constants[k];
+			}
+			if (equal) {
+				break;
+			}
+		}
+		if (place == read_shaders.size()) {
+			read_shaders.push_back(shader);
+		}
+		read_index.push_back(place);
+	}
+	LocalVector<uint32_t> read_raygen_indices;
+	LocalVector<uint32_t> read_miss_indices;
+	LocalVector<uint32_t> read_callable_indices;
+	LocalVector<HitGroup> read_hit_groups;
+	for (uint32_t i = 0; i < p_raygen_shader_indices.size(); i++) {
+		read_raygen_indices.push_back(read_index[p_raygen_shader_indices[i]]);
+	}
+	for (uint32_t i = 0; i < p_miss_shader_indices.size(); i++) {
+		read_miss_indices.push_back(read_index[p_miss_shader_indices[i]]);
+	}
+	for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+		read_callable_indices.push_back(read_index[p_callable_shader_indices[i]]);
+	}
+	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+		HitGroup hit_group = p_hit_groups[i];
+		for (uint32_t *index : { &hit_group.closest_hit_shader_index, &hit_group.any_hit_shader_index, &hit_group.intersection_shader_index }) {
+			if (*index != UINT32_MAX) {
+				*index = read_index[*index];
+			}
+		}
+		read_hit_groups.push_back(hit_group);
+	}
+	p_shaders = read_shaders;
+	p_raygen_shader_indices = read_raygen_indices;
+	p_miss_shader_indices = read_miss_indices;
+	p_callable_shader_indices = read_callable_indices;
+	p_hit_groups = read_hit_groups;
+
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
 	// Hit groups never end up here directly — each is content-cached as its own library below,
 	// so an unchanged hit group across calls is a cache hit, not a recompile.
