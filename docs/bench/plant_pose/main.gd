@@ -4,7 +4,8 @@ extends Node3D
 # Two bamboo culms against a white sky, seen from the side, in a strong wind that stops in one gust. A bamboo's culm is
 # its mesh and its leaf sprays are instanced parts (RenderingServer.mesh_set_parts()), which the path tracer moves by
 # other means: captures while they fit rendering/pathtracing/vertex_capture_memory_budget_mb, tetrahedral cages past it.
-# Shots: one past the memory budget, with and without persistent instances, and one with
+# Shots: one past the memory budget, with and without persistent instances, one with room for the nearest plant only
+# (rendering/pathtracing/vertex_capture_triangle_budget), and one with
 # rendering/pathtracing/sway_resting_parts off, which has to differ.
 # For every row of the crown, the middle of the plant's dark pixels is compared between the shots.
 #
@@ -91,11 +92,17 @@ func _ready() -> void:
 	ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", false)
 	await _shot("pt_resting_no_slots", true, WIND, 1)
 	ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", true)
+	# The nearest bamboo captured, the other one of the same MultiMesh on its cage: culm and leaf sprays switch together.
+	var triangles: int = ProjectSettings.get_setting("rendering/pathtracing/vertex_capture_triangle_budget")
+	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", 1)
+	await _shot("pt_nearest", true, WIND, 0)
+	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", triangles)
 	ProjectSettings.set_setting("rendering/pathtracing/sway_resting_parts", false)
 	await _shot("pt_still_parts", true, WIND, 1)
 	var ok := _compare("pt_captured")
 	ok = _compare("pt_resting") and ok
 	ok = _compare("pt_resting_no_slots") and ok
+	ok = _compare("pt_nearest") and ok
 	if _compare("pt_still_parts"):
 		print("POSE: parts left at rest pass too, so the comparison sees nothing")
 		ok = false
@@ -141,7 +148,7 @@ func _shot(p_name: String, p_pt: bool, p_wind: Vector2, p_budget_mb: int) -> voi
 	grass.fallback_wind = p_wind
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", p_budget_mb)
 	for i in (pt_frames if p_pt or not motion.is_empty() else 12):
-		if p_name.begins_with("pt_resting"): # A walk aside and back, and a cut, on the way.
+		if p_name.begins_with("pt_resting") or p_name == "pt_nearest": # A walk aside and back, and a cut, on the way.
 			camera.position.x = 0.5 * i if i < 6 else 40.0 if i < 8 else 0.0
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw

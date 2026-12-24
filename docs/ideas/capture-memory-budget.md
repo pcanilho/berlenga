@@ -105,4 +105,36 @@ keep their exact sway while the rest of their cell takes cages. Unreal does the 
 world position offset in ray tracing for at most r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount instances
 (capped at 256), bucketed by camera distance (a 5 m cluster radius), off by default
 (r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO 0; engine source, InstancedStaticMesh.cpp,
-GetDynamicRayTracingInstances). Built only if the 4090 rerun shows the cages' trace cost or look needs it.
+GetDynamicRayTracingInstances). Built on 24 Dec, below.
+
+## The nearest copies, by triangles (24 Dec)
+
+Setting: `rendering/pathtracing/vertex_capture_triangle_budget` (400,000; 0 as before; read every frame).
+
+On the 4090 the blowing bamboo meadow reached its 1 GB with the plants of a budget distance of 1.2 to 2.9 m, yet captured
+6.4 to 7.3 million triangles: an instance is a cell of 66 to 96 copies, and one copy that near captured them all.
+`dynamic_blas_update_triangle_budget` (1.5 million) let 36 of 150 groups refit a frame, so near plants moved about every
+fourth frame, and capture and refits cost their full budget each frame all the same.
+
+So the copies of a MultiMesh are budgeted one by one, by the triangles that have to be reshaped each frame:
+
+- Nearest first over all MultiMeshes, until the budget is full. A MultiMesh's copies are looked at only when its box is
+  nearer than the budget may reach (best-first search over two levels), so a frame looks at a few hundred copies, not at every
+  plant. The distance shrinks at once and grows back with a tenth to spare, as the memory budget's does. The nearest
+  copy is always captured.
+- The others of the same MultiMesh follow their tetrahedral cages. This is Unreal's
+  r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount with a better fallback: there the instances past the count stand
+  still.
+- A plant's leaf sprays (`mesh_set_parts`) count with their stem and switch with it, then sway with its cage
+  ([resting-parts-sway.md](resting-parts-sway.md)). A bamboo is 94 % sprays.
+- The capture holds the listed copies side by side (RTCaptureDraw::record_list, as for owner records). Its hits read copy k's
+  instance data as record k, so those records are packed the same way in a buffer of the view: no new binding, no new flag, no
+  shader change.
+- What stays as before: a MultiMesh without cages (skinned, transparent, displaced, moving records), one whose cages are not
+  built yet (it is captured whole and counts as pending), and a scene whose plants all fit.
+
+Checked on lavapipe. 57 bamboos (`docs/bench/plant_pose --many=5`, 1.5 million): 18.1 to 1.2 million captured triangles. One
+bamboo captured and one caged in the same MultiMesh: 1.10 px off raster of the 40.8 px the wind moves them, all captured
+1.13 px. 60 tinted columns (`docs/bench/cages --face-grove --tint --mode=rest --triangles=50000`): the 11 nearest captured, each
+column in its own colour; the caged ones differ from full capture by the cages' own error (about 1 px at full detail, the level
+rule of [cage-lod.md](cage-lod.md) past that). Not timed on the 4090 yet.

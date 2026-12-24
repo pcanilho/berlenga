@@ -1171,7 +1171,9 @@ struct RTRecordSplit {
 	LocalVector<uint8_t> merge_level;
 	LocalVector<uint8_t> merge_blend;
 	uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Stamps::records).
-	uint64_t owner = 0; // The owner MultiMesh's RID id (RenderRaytracing::plant_coverage keys).
+	uint64_t owner = 0; // The owner MultiMesh's RID id (RenderRaytracing::plant_coverage keys), 0 for `copies`.
+	// The copies of a plain MultiMesh (vertex_capture_triangle_budget): those that rest follow their tetrahedral cages.
+	bool copies = false;
 	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
 	LocalVector<float> distance_squared;
 	LocalVector<uint8_t> rests_anyway;
@@ -1839,6 +1841,11 @@ struct RTViewportState {
 	RID assembly_records_buffer;
 	uint32_t assembly_records_capacity = 0; // In entries.
 	uint64_t assembly_records_address = 0;
+	// The instance records of MultiMesh copies captured without the rest of theirs (RenderRaytracing::CopySplit).
+	LocalVector<float> split_records;
+	RID split_records_buffer;
+	uint32_t split_records_capacity = 0; // In floats.
+	uint64_t split_records_address = 0;
 
 	// Camera-dependent vertex captures, captured with this viewport's camera. Handles into deformed_pool for
 	// meshes, into merged_mm_pool for MultiMesh and particle surfaces.
@@ -2213,6 +2220,8 @@ private:
 		uint64_t cage_bytes = 0; // Measured BLAS bytes of the tetrahedral cages (_measure_capture_memory).
 		uint64_t measured = 0; // Bytes of those entries.
 		bool over = false;
+		float copies_distance_squared = Math::INF; // Copies of plants that have cages rest on them from here on
+		float held_copies_distance_squared = Math::INF; // (vertex_capture_triangle_budget), and last frame's.
 	} capture_budget;
 	struct CaptureBudgetCandidate {
 		float distance_squared = 0.0f;
@@ -2220,6 +2229,34 @@ private:
 		bool operator<(const CaptureBudgetCandidate &p_other) const { return distance_squared < p_other.distance_squared; }
 	};
 	LocalVector<CaptureBudgetCandidate> capture_budget_candidates; // Storage kept from frame to frame.
+	// A MultiMesh whose copies can rest one by one, on their cages; its costs are a copy's.
+	struct CaptureBudgetCopies {
+		const void *inst = nullptr;
+		float distance_squared = 0.0f; // Of the nearest point of its box.
+		uint32_t count = 0;
+		uint64_t bytes = 0;
+		uint64_t triangles = 0; // Its mesh parts' too, once summed.
+		bool near = false;
+		bool waits = false; // For a cage to be built.
+		bool operator<(const CaptureBudgetCopies &p_other) const { return distance_squared < p_other.distance_squared; }
+	};
+	// A captured mesh part under MultiMesh records, its costs an owner record's.
+	struct CaptureBudgetRecords {
+		const void *inst = nullptr;
+		const RTRecordSplit *split = nullptr; // Null: whole, unless its plants' stems are split (CopySplit).
+		uint64_t bytes = 0;
+		uint64_t triangles = 0;
+		float distance_squared = 0.0f; // Of the nearest point of its box,
+		uint32_t count = 0; // and its owner records, for one without a split.
+	};
+	struct CaptureBudgetCopy {
+		float distance_squared = 0.0f;
+		uint64_t triangles = 0;
+		bool operator<(const CaptureBudgetCopy &p_other) const { return distance_squared < p_other.distance_squared; }
+	};
+	LocalVector<CaptureBudgetCopies> capture_budget_copies;
+	LocalVector<CaptureBudgetRecords> capture_budget_records;
+	LocalVector<CaptureBudgetCopy> capture_budget_pool;
 	// What a run of instances adds to the budget (_update_capture_budget_records()).
 	struct CaptureBudgetChunk {
 		struct Sums {
@@ -2229,11 +2266,15 @@ private:
 			uint64_t reserved_never = 0;
 		} sums;
 		LocalVector<CaptureBudgetCandidate> candidates;
+		LocalVector<CaptureBudgetCopies> copies;
+		LocalVector<CaptureBudgetRecords> records;
 		LocalVector<uint32_t> serial; // Instances left for the serial pass.
 
 		void clear() {
 			sums = Sums();
 			candidates.clear();
+			copies.clear();
+			records.clear();
 			serial.clear();
 		}
 	};
@@ -2242,6 +2283,8 @@ private:
 	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	void _update_capture_budget_records(const RenderDataRD *p_render_data);
+	bool _copies_have_cages(const void *p_inst, uint32_t p_mode, bool &r_waits) const;
+	void _budget_copies(uint64_t p_triangle_budget);
 	void _measure_capture_memory(uint32_t p_frame);
 
 public:
@@ -2254,6 +2297,27 @@ public:
 	const RecordSplit *record_split(RID p_owner) const {
 		return record_splits_frame == capture_budget.frame ? record_splits.getptr(p_owner.get_id()) : nullptr;
 	}
+	// How the copies of a plain MultiMesh of swaying plants are traced once vertex_capture_triangle_budget is full: the
+	// nearest from their captures, the others on their tetrahedral cages. By its MultiMesh's RID id, this frame.
+	struct CopySplit {
+		enum State {
+			WHOLE, // As without a split.
+			WAITS, // Whole until its cages are built.
+			RESTS, // Every copy on its cage.
+			SPLIT, // `records.captured` captured, the others on their cages.
+		};
+		State state = WHOLE;
+		const void *inst = nullptr; // The one instance it holds for: a second one of the same MultiMesh stays whole.
+		RecordSplit records;
+	};
+	CopySplit::State copies_state(const void *p_inst) const;
+	// The same of the plants p_inst is a mesh part of (RenderingServer.mesh_set_parts), whose stems the split holds for.
+	CopySplit::State stems_state(const void *p_inst) const;
+	// The split p_inst's captures are to hold this frame, or null: every copy, or none.
+	const RecordSplit *copy_split(const void *p_inst) const;
+	// The split a capture of p_surf holds: of its instance's copies, or of its owner records.
+	const RecordSplit *capture_split(const void *p_surf) const;
+	uint32_t copies_waiting = 0; // MultiMeshes waiting for their cages this frame: stills wait with them.
 	// The split the captured merged entry p_entry holds, or null: it holds every owner record.
 	const RecordSplit *held_record_split(RID p_entry) const {
 		const RTMergedMMEntry *entry = const_cast<RID_Owner<RTMergedMMEntry> &>(merged_mm_pool).get_or_null(p_entry);
@@ -2297,8 +2361,9 @@ private:
 	void _free_plane_aggregates(PlaneAggregates &p_aggregates);
 	void _sweep_plane_aggregates(uint32_t p_frame);
 	HashMap<uint64_t, RecordSplit> record_splits; // By owner MultiMesh RID id.
+	HashMap<uint64_t, CopySplit> copy_splits; // By MultiMesh RID id.
 	uint32_t record_splits_frame = UINT32_MAX;
-	RecordSplit *_record_split_of(const void *p_inst, const RTLodView &p_lod);
+	RecordSplit *_record_split_of(const void *p_inst, const RTLodView &p_lod, bool p_with_stems = false);
 	// Whether a rested mesh part under MultiMesh records keeps its persistent slot: every surface of it would be traced from
 	// its rest mesh again, no owner record of it captured, none waiting on its coverage to wake.
 	bool slot_parts_hold(const void *p_inst) const;
