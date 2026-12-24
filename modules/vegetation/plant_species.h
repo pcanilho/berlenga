@@ -455,6 +455,8 @@ public:
 	static void read_site(const TerrainDataMap3D *p_map, const Vector3 &p_global_position, Site &r_site);
 	// The same as get_suitability() at the site's point.
 	float get_site_suitability(const Site &p_site, bool p_patches = true) const;
+	// A hash of every rule get_site_suitability() reads: two equal ones suit the same ground alike.
+	uint64_t hash_site_rules(uint64_t p_prev = 5381) const;
 	float get_suitability_at(Object *p_map, const Vector3 &p_global_position) const;
 
 	PlantSpecies();

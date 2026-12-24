@@ -130,6 +130,7 @@ private:
 	Ref<Image> climate_image;
 	Ref<ImageTexture> climate_texture;
 	double climate_msec = 0.0;
+	uint64_t bake_count = 0;
 
 	bool _sample_heights(const Rect2 &p_rect, int p_n, LocalVector<float> &r_h, LocalVector<uint8_t> &r_valid);
 	void _sample_water(const Rect2 &p_rect, int p_n, const LocalVector<float> &p_h, LocalVector<float> &r_surface);
@@ -199,6 +200,8 @@ public:
 	float contract_precipitation_factor_at(const Vector3 &p_position) const override;
 	Rect2 get_climate_rect() const;
 	double get_climate_bake_time_msec() const { return climate_msec; }
+	// Goes up whenever the map's answers may have changed (a bake of the ground or of the climate); 0 before the first.
+	uint64_t get_bake_count() const { return bake_count; }
 	float get_temperature_at(const Vector3 &p_global_position, float p_day_of_year = -1.0f) const;
 	float get_precipitation_at(const Vector3 &p_global_position) const;
 	float get_snow_fraction_at(const Vector3 &p_global_position) const;

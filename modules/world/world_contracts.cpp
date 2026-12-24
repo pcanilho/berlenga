@@ -645,12 +645,15 @@ Vector2 WorldWater::sediment_deposit_at(const Vector3 &p_position) const {
 	return r;
 }
 
-Vector4 WorldWater::high_water_at(const Vector3 &p_position) const {
+Vector4 WorldWater::high_water_at(const Vector3 &p_position, float p_least) const {
 	Vector4 r(-Math::INF, -1.0f, 0.0f, 0.0f);
 	if (GDVIRTUAL_CALL(_high_water_at, p_position, r)) {
 		return r;
 	}
 	for (const WorldWaterProvider *w : providers) {
+		if (p_least > -Math::INF && w->contract_water_high_water_top() < p_least) {
+			continue;
+		}
 		const Vector4 h = w->contract_water_high_water_at(p_position);
 		if (h.x > r.x) {
 			r = h;
@@ -703,7 +706,7 @@ void WorldWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("sediment_at", "position"), &WorldWater::sediment_at);
 	ClassDB::bind_method(D_METHOD("sediment_deposit_at", "position"), &WorldWater::sediment_deposit_at);
 	ClassDB::bind_method(D_METHOD("breaking_at", "position"), &WorldWater::breaking_at);
-	ClassDB::bind_method(D_METHOD("high_water_at", "position"), &WorldWater::high_water_at);
+	ClassDB::bind_method(D_METHOD("high_water_at", "position"), static_cast<Vector4 (WorldWater::*)(const Vector3 &) const>(&WorldWater::high_water_at));
 	ClassDB::bind_method(D_METHOD("add_sediment", "position", "mineral_kg_s", "ash_kg_s"), &WorldWater::add_sediment);
 	ClassDB::bind_method(D_METHOD("add_sediment_mass", "position", "mineral_kg", "ash_kg"), &WorldWater::add_sediment_mass);
 
