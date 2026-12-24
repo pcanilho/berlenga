@@ -15,6 +15,14 @@
    "title": "Quality and performance"
   },
   {
+   "name": "rendering/pathtracing/blas_build_memory_budget_mb",
+   "type": "int",
+   "default": "0",
+   "about": "Video memory, in megabytes, that new ray tracing geometry may take in one frame.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
    "name": "rendering/pathtracing/coverage_rest",
    "type": "bool",
    "default": "true",
@@ -561,6 +569,14 @@
    "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is on, the path tracer also tells the reordering which bounce hits will likely end their path in `rendering/pathtracing/radiance_cache` (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on."
   },
   {
+   "name": "rendering/pathtracing/ser_thin_shadow_hint",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is on, the path tracer also tells the reordering which hits' shadow rays filter through thin casters such as grass blades (`rendering/pathtracing/thin_shadow_ray_share`), so that the rays that run a shader at every blade run together and the others do not wait for them.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
    "name": "rendering/pathtracing/specular_filtering",
    "type": "bool",
    "default": "true",
@@ -617,6 +633,14 @@
    "type": "float",
    "default": "0.25",
    "about": "The share of the shadow rays that measure the light passing through thin casters: surfaces without a cut-out whose back lighting lets only a small part of the light through (grass blades and herb leaves, whose shaders have `render_mode rt_thin_caster`, and a BaseMaterial3D whose `BaseMaterial3D.backlight` times its albedo color is at most `0.25`).",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
+   "name": "rendering/pathtracing/thin_shadow_share_by_throughput",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, fewer shadow rays filter through thin casters after a bounce than where the camera's ray lands: `rendering/pathtracing/thin_shadow_ray_share` is multiplied by the share of its light the path still carries, down to a fifth.",
    "page": "lighting",
    "title": "Lighting"
   },
@@ -1358,10 +1382,12 @@
    "name": "Thin casters",
    "settings": [
     "rendering/pathtracing/thin_shadow_ray_share",
+    "thin_shadow_share_by_throughput",
+    "ser_thin_shadow_hint",
     "render_mode rt_thin_caster"
    ],
    "note": "",
-   "what": "grass blades and herb leaves are opaque to the ray tracing hardware, and a share of the shadow rays still measures the light they let through.",
+   "what": "grass blades and herb leaves are opaque to the ray tracing hardware, and a share of the shadow rays, smaller after a bounce, still measures the light they let through.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -2678,7 +2704,7 @@
     "ruts_regrowth_time"
    ],
    "note": "",
-   "what": "prints, ruts, worn tracks, puddles, flood silt, debris fans and loose stones (where they lie, how deep and how turned) are saved per tile as the ground streams out and are still there on return, in the same session or the next, aged by the time away: mud dries, rain softens ruts and puddles evaporate; grass grows back over them with the growing season, stalling in winter and drought; kept puddles keep the clay in their water and the cracks a dried pool left.",
+   "what": "prints, ruts, worn tracks, puddles, flood silt, debris fans and loose stones (where they lie, how deep and how turned) are saved per tile as the ground streams out and are still there on return, in the same session or the next, aged by the time away: mud dries, rain softens ruts and puddles evaporate; grass grows back over them with the growing season, stalling in winter and drought; kept puddles keep the clay in their water and the cracks a dried pool left. Water, liquid mud and kept tracks take video memory only once there are any, in snow too.",
    "page": "ground",
    "title": "Prints, mud and sand",
    "topic": "Mud"
@@ -6595,6 +6621,17 @@
    "topic": "Rendering"
   },
   {
+   "name": "Shared cluster geometry",
+   "settings": [
+    "SurfaceTool.order_arrays_for_clusters()"
+   ],
+   "note": "",
+   "what": "plants and trees drawn by clusters keep one copy of their triangles, and Forward+ and Mobile share one compact cluster table.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
    "name": "Heavy groups culled per instance",
    "settings": [
     "rendering/gpu_driven/multimesh_culling_min_triangles"
@@ -6624,6 +6661,18 @@
    ],
    "note": "",
    "what": "plants are culled by boxes that hold the poses the wind gives them, far narrower than a box for any bend.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Plant parts culled one by one",
+   "settings": [
+    "rendering/gpu_driven/part_culling",
+    "RenderingServer.mesh_set_part_lean()"
+   ],
+   "note": "",
+   "what": "on Forward+, a shrub's leafy shoots and a bamboo's twigs are each tested against the view and what hides them.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -6882,6 +6931,17 @@
    ],
    "note": "",
    "what": "static structures shrink in video memory.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Structure memory by frame",
+   "settings": [
+    "rendering/pathtracing/blas_build_memory_budget_mb"
+   ],
+   "note": "",
+   "what": "after a camera jump, new ray tracing geometry is built nearest first within a memory limit, and what is far appears over the next frames.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -7404,6 +7464,18 @@
    "topic": ""
   },
   {
+   "name": "Adaptive shading rate",
+   "settings": [
+    "rendering/vrs/mode",
+    "adaptive_sensitivity"
+   ],
+   "note": "",
+   "what": "on Forward+, flat, low-contrast parts of the image are shaded at a coarser rate, and detailed parts and cut-out materials at the full rate.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "GSR 1 upscaling",
    "settings": [
     "Viewport.SCALING_3D_MODE_GSR",
@@ -7472,6 +7544,29 @@
    "topic": ""
   },
   {
+   "name": "Video memory by size",
+   "settings": [
+    "rendering/rendering_device/vulkan/memory_by_size",
+    "memory_priorities"
+   ],
+   "note": "",
+   "what": "on Vulkan, large buffers and textures have memory of their own, given back once freed, and ray tracing structures and render targets are the last to leave video memory when it runs short.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Active particles",
+   "settings": [
+    "GPUParticles3D.active_amount"
+   ],
+   "note": "",
+   "what": "only the first particles of a system are simulated, drawn and traced, a number that can change at any time without a restart; rain and snow follow what falls.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Motion of rewritten meshes",
    "settings": [
     "ArrayMesh.surface_update_vertex_region()"
@@ -7513,6 +7608,17 @@
    ],
    "note": "",
    "what": "on Forward+, plants whose wind is already worked out draw without the per-vertex wind code, with the same image.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Motion vectors in the colour pass",
+   "settings": [
+    "rendering/gpu_driven/color_pass_motion_vectors"
+   ],
+   "note": "",
+   "what": "on Forward+, plants write their motion vectors only where they show, and the depth prepass works out their wind once.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7562,10 +7668,11 @@
    "name": "Gas steps by need",
    "settings": [
     "PhysXFlow3D.max_step",
-    "unseen_interval"
+    "unseen_interval",
+    "slow_interval"
    ],
    "note": "",
-   "what": "slow frames take fewer, longer gas steps, and gas no view can see isn't drawn and steps less often.",
+   "what": "slow frames take fewer, longer gas steps, gas no view can see isn't drawn and steps less often, and gas that hardly moves, such as ground mist, steps as its air crosses its cells.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""
