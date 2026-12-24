@@ -234,6 +234,10 @@ private:
 	HashMap<uint64_t, MissedEntry> missed;
 	void _missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames);
 	bool _missed_pays(uint64_t p_key) const;
+	// What a pixel left to the full shader costs, in texels of a bake: 257 ns (1.6 ms for 0.3% of 1920 x 1080 less, 4090,
+	// 24 Dec 2026) against 17.6 ns. Such pixels are scattered, so far more run than show, with the largest shader loaded for them.
+	static constexpr uint64_t BLEND_PIXEL_TEXELS = 15;
+	static uint64_t _next_coarser_key(uint64_t p_key, int p_base);
 	bool feedback = true;
 	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
 	// The ledges' horizons toward the sun in the pages (TerrainMaterial3D cliff_self_shadow): the pages with steep
@@ -367,6 +371,7 @@ public:
 	// page does not show, 4 ground not baked there.
 	static constexpr real_t REPORT_CELL = 16.0;
 	const LocalVector<uint64_t> &get_ground_reports() const { return ground_reports; }
+	static bool next_coarser(); // rendering/terrain/virtual_texture/next_coarser
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
 	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
 	static bool report_path_traced(uint64_t p_report) { return (p_report >> 59) & 1; }

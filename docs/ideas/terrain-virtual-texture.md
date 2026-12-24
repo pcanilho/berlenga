@@ -627,6 +627,45 @@ picture (lavapipe, sRGB levels of 255):
 The ledges and the green are in the exact picture: the blend loses them at that distance (one sample a pixel of layers
 faded by their own footprint), the pages average them. Both are still softer than the exact picture. One spot so far.
 
+### The next coarser page where one is missing (24 Dec)
+
+Ask: the pixels whose own page is not in the cache run the full shader, 257 ns each on the 4090, and the valley asks for
+more pages than the cache holds. Can they read a page that is there?
+
+Research: every shipped virtual texture reads the nearest coarser tile there is while the right one is on its way (van
+Waveren, "Software Virtual Textures", 2012; Unreal's runtime virtual textures), and Call of Duty's terrain (Etienne,
+Advances 2023) adds a page's asks to its parents'. No talk or paper of 2024 to 2026 was found that replaces either. This
+cache had the opposite rule, the exact blend and never a coarser page, from when a coarser page meant any level, so any blur.
+
+Built (`rendering/terrain/virtual_texture/next_coarser`, on): one level coarser and no further. That is the second level
+trilinear filtering mixes in anyway, so its texels are half as fine at most. Where that page is missing too, the blend. For it to be there:
+
+- A page not held adds its asks to the coarser page's. That one serves up to four of them, so it ranks first.
+- In a full cache a page gets in once the pixels it missed have cost its bake (below). A pixel left to the full shader
+  counts as 15 texels of a bake here (257 ns against 17.6).
+- When the page itself is in, the coarser one is no longer asked for, and its place is the first to go.
+
+`landscape_edits`, 960 x 540, lavapipe, a cache too small on purpose. "On" and "off" are the share of the pixels left to
+the full shader:
+
+| View | Pages asked for, held | Off | On |
+| --- | --- | --- | --- |
+| Crater, still | 58, 36 | 24% | 0% |
+| Crater, still | 58, 25 | 38% | 23% |
+| Crater, 16 m forward in 40 frames | 58, 36 | 45% | 11% |
+| Cliff from the side, still | 139, 81 | 12% | 7% |
+
+The picture (`--vt-truth`: against the blend at 4 x 4 the pixels), first row: the 2% of the pixels that change are 26.6 dB
+from the exact picture, with the blend 26.7, and as sharp (mean step between neighbours 16.0 and 15.4; exact 22.0). The
+whole picture is 38.8 dB against 38.9. In single patches the pages differ from the blend by more, up to 10% in
+brightness, but by as much with every page in: that is the page, not its level. Nothing traded places in 60 frames of a trembling view.
+
+The cliff: 18.7 dB on the changed pixels both ways. What is left there reads mostly side pages, whose slab a
+level up is twice as deep and holds another face of the ledges, and reads along a long footprint that cross into a page
+nobody asked for.
+
+Not timed on a graphics card yet.
+
 ### Pages trading places in a full pool (23 Dec)
 
 Seen on the 4090 with a still camera and 1,181 to 1,523 pages asked for 900 slots: 0 to 2 pages baked every frame, for as
