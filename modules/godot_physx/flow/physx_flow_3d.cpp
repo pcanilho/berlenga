@@ -31,6 +31,8 @@
 #include "physx_flow_3d.h"
 
 #include "flow_backend.h"
+#include "flow_context_rd.h"
+#include "flow_puffs.h"
 #include "physx_flow_emitter_3d.h"
 #include "physx_flow_render_effect.h"
 
@@ -54,6 +56,7 @@
 #include "scene/resources/gradient_texture.h"
 #include "scene/resources/particle_process_material.h"
 #include "scene/resources/shader.h"
+#include "servers/display/display_server.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_volumes.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -128,6 +131,11 @@ void PhysXFlow3D::_post(const Callable &p_call) {
 	RenderingServer::get_singleton()->call_on_render_thread(p_call);
 }
 
+int PhysXFlow3D::_get_block_budget() const {
+	const int limit = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/max_blocks_limit");
+	return limit > 0 ? MIN(max_blocks, limit) : max_blocks;
+}
+
 void PhysXFlow3D::_rt_create(int p_max_blocks) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	FlowBackend::Grid *g = FlowBackend::grid_create_rd(rd, (uint32_t)p_max_blocks);
@@ -167,7 +175,7 @@ void PhysXFlow3D::_rt_step() {
 		return;
 	}
 	const uint32_t active = FlowBackend::grid_active_blocks(grid);
-	const bool full = active >= (uint32_t)max_blocks;
+	const bool full = active >= (uint32_t)_get_block_budget();
 	const double step_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	float lo[3], hi[3];
 	const bool has_blocks = active > 0 && FlowBackend::grid_block_bounds(grid, lo, hi);
@@ -208,6 +216,10 @@ Color PhysXFlow3D::_default_heat_at(float p_t) {
 
 PhysXFlow3D::~PhysXFlow3D() {
 	_stop();
+	if (puffs != nullptr) {
+		memdelete(puffs);
+		puffs = nullptr;
+	}
 	if (library_acquired) {
 		FlowBackend::release_library();
 		library_acquired = false;
@@ -217,7 +229,7 @@ PhysXFlow3D::~PhysXFlow3D() {
 }
 
 void PhysXFlow3D::_start() {
-	if (grid != nullptr) {
+	if (grid != nullptr || GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/simulation") == SIMULATION_PUFFS) {
 		return;
 	}
 	if (!library_acquired) {
@@ -225,11 +237,11 @@ void PhysXFlow3D::_start() {
 		library_acquired = FlowBackend::acquire_library(err, sizeof(err));
 		if (!library_acquired) {
 			device_error = String::utf8(err);
-			// Once a run: every Flow node in the scene fails the same way, and stays inert (no-op).
+			// Once a run: every Flow node in the scene fails the same way.
 			static bool warned = false;
 			if (!warned) {
 				warned = true;
-				ERR_PRINT("PhysXFlow3D: NVIDIA Flow unavailable, Flow nodes do nothing: " + device_error);
+				WARN_PRINT(vformat("PhysXFlow3D: NVIDIA Flow unavailable, %s: %s", _wants_puffs() ? "smoke is drawn as puffs" : "Flow nodes do nothing", device_error));
 			}
 			update_configuration_warnings();
 			return;
@@ -241,13 +253,17 @@ void PhysXFlow3D::_start() {
 		update_configuration_warnings();
 		return;
 	}
-	_post(callable_mp(this, &PhysXFlow3D::_rt_create).bind(max_blocks));
+	_post(callable_mp(this, &PhysXFlow3D::_rt_create).bind(_get_block_budget()));
 	// Wait for it (one stall when a grid starts): everything below -- and the
 	// render effect -- wants the grid there.
 	RenderingServer::get_singleton()->sync();
 	max_blocks_warned = false;
 	blocks_full = false;
-	device_error = grid != nullptr ? String() : String("Flow couldn't create its grid");
+	device_error = String();
+	if (grid == nullptr) {
+		const char *missing = nullptr;
+		device_error = FlowContextRD::device_supported(rd, &missing) ? String("Flow couldn't create its grid") : vformat("this GPU lacks %s", missing);
+	}
 	update_configuration_warnings();
 	sim_time = 0.0;
 	step_count = 0;
@@ -636,7 +652,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	RENDER_TIMESTAMP("< Gas drawing");
 }
 
-void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds) {
+void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds, LocalVector<ObjectID> *r_ids) {
 	bool first = true;
 	for (Node *n : get_tree()->get_nodes_in_group(PhysXFlowEmitter3D::GROUP)) {
 		PhysXFlowEmitter3D *e = Object::cast_to<PhysXFlowEmitter3D>(n);
@@ -666,6 +682,9 @@ void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters
 		fe.allocate = e->is_reserve_blocks();
 		fe.collision = e->is_collision();
 		r_emitters.push_back(fe);
+		if (r_ids != nullptr) {
+			r_ids->push_back(e->get_instance_id());
+		}
 		if (first) {
 			r_emitter_bounds = AABB(xf.origin, Vector3());
 			first = false;
@@ -1434,8 +1453,128 @@ void PhysXFlow3D::_gather_terrain_floor(const AABB &p_region, LocalVector<FlowBa
 	}
 }
 
+bool PhysXFlow3D::_wants_puffs() const {
+	const int mode = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/simulation");
+	if (mode == SIMULATION_PUFFS) {
+		return true;
+	}
+	// Flow was tried and can't run here. Nothing is drawn headless, so nothing is moved there.
+	return mode == SIMULATION_AUTO && !device_error.is_empty() && DisplayServer::get_singleton()->get_name() != "headless";
+}
+
+float PhysXFlow3D::puff_floor(const Vector3 &p_position) {
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (now - puff_floors_msec > 1000) {
+		puff_floors.clear();
+		puff_floors_msec = now;
+	}
+	const Vector3i key = Vector3i(p_position.floor());
+	if (const float *known = puff_floors.getptr(key)) {
+		return *known;
+	}
+	float h = floor_enabled ? floor_height : -1e9f;
+#ifdef MODULE_GROUND_ENABLED
+	if (terrain_floor) {
+		GroundHeightQuery q = GroundHeightQuery::make(this, terrain_path, collision_mask);
+		q.space = nullptr;
+		const float ground = q.has_source() ? q.height(p_position) : Math::NaN;
+		if (Math::is_finite(ground)) {
+			h = MAX(h, ground);
+		}
+	}
+#endif
+	PhysicsDirectSpaceState3D *space = get_world_3d().is_valid() ? get_world_3d()->get_direct_space_state() : nullptr;
+	// As for Flow's grid: every body with collide_with_bodies, only the still ones (the ground) for terrain_floor alone.
+	if (space != nullptr && (collide_with_bodies || terrain_floor)) {
+		PhysicsDirectSpaceState3D::RayParameters ray;
+		ray.from = p_position + Vector3(0, 0.25f, 0);
+		ray.to = p_position - Vector3(0, 200.0f, 0);
+		ray.collision_mask = collision_mask;
+		for (int tries = 0; tries < 6; tries++) {
+			PhysicsDirectSpaceState3D::RayResult hit;
+			if (!space->intersect_ray(ray, hit)) {
+				break;
+			}
+			if (!collide_with_bodies && PhysicsServer3D::get_singleton()->body_get_mode(hit.rid) != PhysicsServer3D::BODY_MODE_STATIC) {
+				ray.exclude.insert(hit.rid);
+				continue;
+			}
+			h = MAX(h, (float)hit.position.y);
+			break;
+		}
+	}
+	puff_floors.insert(key, h);
+	return h;
+}
+
+void PhysXFlow3D::_step_puffs(double p_delta) {
+	LocalVector<FlowBackend::Emitter> emitters;
+	LocalVector<ObjectID> ids;
+	AABB emitter_bounds;
+	_gather_emitters(emitters, emitter_bounds, &ids);
+	transient_solids.clear(); // cloth: a puff has no field for it to stir
+	if (puffs == nullptr) {
+		if (emitters.is_empty()) {
+			return;
+		}
+		puffs = memnew(FlowPuffs);
+	}
+	draw_center = emitters.is_empty() ? puffs->get_stats().bounds.get_center() : emitter_bounds.get_center();
+	FlowBackend::Settings settings;
+	_fill_simulation_settings(settings);
+	PhysicsDirectSpaceState3D *space = (collide_with_bodies && get_world_3d().is_valid()) ? get_world_3d()->get_direct_space_state() : nullptr;
+	const int most = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/max_puffs");
+	puffs->step(this, emitters, ids, settings, space, collision_mask, smoke_density, (float)p_delta, MAX(most, 16));
+	sim_time += p_delta;
+
+	FlowPuffs::Look look;
+	for (int i = 0; i < FlowPuffs::Look::RAMP_POINTS; i++) {
+		const float t = (float)i / (FlowPuffs::Look::RAMP_POINTS - 1);
+		look.smoke[i] = (smoke_ramp.is_valid() ? smoke_ramp->get_color_at_offset(t) : smoke_color).srgb_to_linear() * scattering_albedo;
+		const Color heat = heat_ramp.is_valid() ? heat_ramp->get_color_at_offset(t) : _default_heat_at(t);
+		look.glow[i] = heat.srgb_to_linear() * (heat.a * emission_strength);
+		look.glow[i].a = emission_strength > 0.0f ? CLAMP(heat.a, 0.0f, 1.0f) : 0.0f;
+	}
+	look.temperature_range = temperature_range;
+	look.anisotropy = scattering_anisotropy;
+	look.strength = scattering_strength;
+	look.cast_shadows = cast_shadows;
+	const Camera3D *camera = get_viewport() ? get_viewport()->get_camera_3d() : nullptr;
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint() && EditorInterface::get_singleton() != nullptr) {
+		const SubViewport *view = EditorInterface::get_singleton()->get_editor_viewport_3d(0);
+		camera = view != nullptr ? view->get_camera_3d() : camera;
+	}
+#endif
+	puffs->draw(this, look, camera ? camera->get_global_position() : draw_center);
+}
+
+void PhysXFlow3D::_fill_simulation_settings(FlowBackend::Settings &r_settings) {
+	r_settings.cell_size = cell_size;
+	r_settings.buoyancy = buoyancy;
+	r_settings.smoke_buoyancy = smoke_buoyancy;
+	r_settings.cooling_rate = cooling_rate;
+	r_settings.smoke_fade = smoke_fade;
+	{
+		const WorldWeather *wm = WorldContracts::weather();
+		washout_rate = (rain_washout && wm != nullptr && wm->has_provider()) ? wm->washout_at(draw_center, smoke_buoyancy < 0.0f) : 0.0f;
+		// Flow's damping is the share lost per second: keep (1 - 0.3) e^-Lambda.
+		r_settings.smoke_damping = 1.0f - (1.0f - 0.3f) * Math::exp(-washout_rate);
+	}
+	r_settings.ignition_temperature = ignition_temperature;
+	r_settings.combustion = combustion;
+	// The project's gravity sets which way is "up" for hot gas.
+	const Vector3 gravity_vector = GLOBAL_GET("physics/3d/default_gravity_vector");
+	const float gravity_strength = GLOBAL_GET("physics/3d/default_gravity");
+	const Vector3 g = gravity_vector * gravity_strength;
+	r_settings.gravity[0] = g.x;
+	r_settings.gravity[1] = g.y;
+	r_settings.gravity[2] = g.z;
+}
+
 void PhysXFlow3D::_step(double p_delta) {
-	if (grid == nullptr && !released) {
+	const bool stand_in = _wants_puffs();
+	if (grid == nullptr && !released && !stand_in) {
 		return;
 	}
 #ifdef TOOLS_ENABLED
@@ -1446,6 +1585,17 @@ void PhysXFlow3D::_step(double p_delta) {
 		return;
 	}
 #endif
+	if (stand_in) {
+		if (grid != nullptr) {
+			_stop();
+		}
+		released = true; // back to a grid with its next emitter, should the project ask for one again
+		_step_puffs(p_delta);
+		return;
+	}
+	if (puffs != nullptr && !puffs->is_empty()) {
+		puffs->clear();
+	}
 	LocalVector<FlowBackend::Emitter> emitters;
 	AABB emitter_bounds;
 	_gather_emitters(emitters, emitter_bounds);
@@ -1487,6 +1637,13 @@ void PhysXFlow3D::_step(double p_delta) {
 	unseen = unseen_interval > 0.0f && !want_readback && !Engine::get_singleton()->is_editor_hint() && emitters.size() == unseen_emitters && seen_frame.get() + 2 < (uint64_t)Engine::get_singleton()->get_frames_drawn();
 	unseen_time += p_delta;
 	if (unseen && unseen_time < unseen_interval) {
+		transient_solids.clear(); // one frame's: the next one brings its own
+		return;
+	}
+	// A STEP RATE: the frames between two steps draw the gas of the last one. A new emitter steps at once.
+	const int step_rate = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/max_steps_per_second");
+	if (step_rate > 0 && emitters.size() == unseen_emitters && unseen_time < 1.0 / step_rate - 1e-3) {
+		transient_solids.clear();
 		return;
 	}
 	double slow_step = 0.0; // s between steps while the gas is slow; 0: every frame
@@ -1570,19 +1727,12 @@ void PhysXFlow3D::_step(double p_delta) {
 	}
 
 	FlowBackend::Settings settings;
-	settings.cell_size = cell_size;
-	settings.buoyancy = buoyancy;
-	settings.smoke_buoyancy = smoke_buoyancy;
-	settings.cooling_rate = cooling_rate;
-	settings.smoke_fade = smoke_fade;
+	_fill_simulation_settings(settings);
 	settings.smoke_threshold = allocation_smoke;
 	settings.auto_cell_size = auto_cell_size;
 	settings.max_step = unseen ? MAX(max_step, unseen_interval) : MAX(max_step, (float)slow_step);
-	{
-		const WorldWeather *wm = WorldContracts::weather();
-		washout_rate = (rain_washout && wm != nullptr && wm->has_provider()) ? wm->washout_at(draw_center, smoke_buoyancy < 0.0f) : 0.0f;
-		// Flow's damping is the share lost per second: keep (1 - 0.3) e^-Lambda.
-		settings.smoke_damping = 1.0f - (1.0f - 0.3f) * Math::exp(-washout_rate);
+	if (step_rate > 0) {
+		settings.max_step = MAX(settings.max_step, 2.0f / step_rate); // one step, though the frames don't divide its interval
 	}
 	settings.vorticity = vorticity;
 	{
@@ -1594,20 +1744,11 @@ void PhysXFlow3D::_step(double p_delta) {
 		settings.ambient_wind[1] = amb.y;
 		settings.ambient_wind[2] = amb.z;
 	}
-	settings.ignition_temperature = ignition_temperature;
-	settings.combustion = combustion;
 	// A full field each time; often enough for queries, and it stalls
 	// RenderingDevice's staging memory when done every step on large gas.
+	settings.export_fields = want_readback;
 	settings.readback = want_readback && (step_count++ % READBACK_INTERVAL) == 0;
 	_fill_render_settings(settings);
-	// The project's gravity sets which way is "up" for hot gas.
-	const Vector3 gravity_vector = GLOBAL_GET("physics/3d/default_gravity_vector");
-	const float gravity_strength = GLOBAL_GET("physics/3d/default_gravity");
-	const Vector3 g = gravity_vector * gravity_strength;
-	settings.gravity[0] = g.x;
-	settings.gravity[1] = g.y;
-	settings.gravity[2] = g.z;
-
 	{
 		MutexLock lock(step_mutex);
 		steps->queue.push_back(StepQueue::Step());
@@ -1640,7 +1781,7 @@ void PhysXFlow3D::_step(double p_delta) {
 			MutexLock lock(step_mutex);
 			gas = gas_bounds;
 		}
-		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d max_blocks and %s; raise max_blocks (more GPU memory) or make the effect smaller. Emitters: %s; spread over %s m; %d downwind corridors; gas %s m.", get_path(), max_blocks, auto_cell_size ? "its cells are growing coarser to fit (auto_cell_size)" : "is being cut off", names.is_empty() ? String("none") : names, String(emitter_bounds.size), corridor_clusters, gas.has_volume() ? String(gas.size) : String("unknown")));
+		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d blocks it may have and %s; raise max_blocks or physics/physx_3d/flow/max_blocks_limit (more GPU memory) or make the effect smaller. Emitters: %s; spread over %s m; %d downwind corridors; gas %s m.", get_path(), _get_block_budget(), auto_cell_size ? "its cells are growing coarser to fit (auto_cell_size)" : "is being cut off", names.is_empty() ? String("none") : names, String(emitter_bounds.size), corridor_clusters, gas.has_volume() ? String(gas.size) : String("unknown")));
 	}
 	if (get_world_3d().is_valid() && attached_world.is_valid()) {
 		PhysXFlowRenderEffect::install(get_world_3d().ptr(), get_viewport() ? get_viewport()->get_camera_3d() : nullptr);
@@ -1692,6 +1833,9 @@ void PhysXFlow3D::_read_back() {
 }
 
 void PhysXFlow3D::clear_gas() {
+	if (puffs != nullptr) {
+		puffs->clear();
+	}
 	if (grid == nullptr) {
 		return;
 	}
@@ -1743,10 +1887,16 @@ float PhysXFlow3D::_sample_field(const Vector<uint8_t> &p_field, const Vector3 &
 }
 
 float PhysXFlow3D::sample_smoke(const Vector3 &p_position) const {
+	if (cpu_readback && grid == nullptr && puffs != nullptr) {
+		return puffs->sample(p_position, false);
+	}
 	return _sample_field(last_smoke, p_position);
 }
 
 float PhysXFlow3D::sample_temperature(const Vector3 &p_position) const {
+	if (cpu_readback && grid == nullptr && puffs != nullptr) {
+		return puffs->sample(p_position, true);
+	}
 	return _sample_field(last_temperature, p_position);
 }
 
@@ -1783,6 +1933,13 @@ Dictionary PhysXFlow3D::get_stats() const {
 	Dictionary d;
 	d["running"] = grid != nullptr;
 	d["released"] = released;
+	d["stand_in"] = _wants_puffs();
+	if (puffs != nullptr) {
+		d["puffs"] = puffs->get_stats().puffs;
+		d["puff_bounds"] = puffs->get_stats().bounds;
+		d["puff_step_ms"] = puffs->get_stats().step_ms;
+		d["puff_smoke"] = puffs->get_stats().smoke;
+	}
 	d["error"] = device_error;
 	d["start_ms"] = stat_start_ms;
 	d["step_ms"] = stat_step_ms;
@@ -1803,15 +1960,17 @@ Dictionary PhysXFlow3D::get_stats() const {
 	int buffers = 0;
 	int textures = 0;
 	uint64_t bytes = 0;
+	uint64_t traffic = 0;
 	uint64_t frame = 0;
 	uint64_t completed = 0;
-	if (FlowBackend::grid_rd_stats(grid, pipelines, failures, passes, buffers, textures, bytes, frame, completed)) {
+	if (FlowBackend::grid_rd_stats(grid, pipelines, failures, passes, buffers, textures, bytes, traffic, frame, completed)) {
 		d["pipelines"] = pipelines;
 		d["pipeline_failures"] = failures;
 		d["passes"] = passes;
 		d["buffers"] = buffers;
 		d["textures"] = textures;
 		d["gpu_bytes"] = bytes;
+		d["traffic_bytes"] = traffic;
 		d["frame"] = frame;
 		d["frame_completed"] = completed;
 		d["active_blocks"] = FlowBackend::grid_active_blocks(grid);
@@ -2052,7 +2211,7 @@ void fragment() {
 PackedStringArray PhysXFlow3D::get_configuration_warnings() const {
 	PackedStringArray warnings = Node3D::get_configuration_warnings();
 	if (!device_error.is_empty()) {
-		warnings.push_back(vformat(RTR("NVIDIA Flow isn't running: %s"), device_error));
+		warnings.push_back(vformat(RTR("NVIDIA Flow isn't running: %s"), device_error) + (_wants_puffs() ? " " + RTR("The smoke is drawn as puffs instead.") : String()));
 	}
 	return warnings;
 }

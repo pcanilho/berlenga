@@ -272,7 +272,7 @@ Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
 	}
 	const char *missing = nullptr;
 	if (!FlowContextRD::device_supported(p_rd, &missing)) {
-		// Phones mostly: the Flow nodes stay in the scene and simulate nothing.
+		// Phones mostly: PhysXFlow3D draws puffs instead (flow_puffs.h).
 		static bool warned = false;
 		if (!warned) {
 			warned = true;
@@ -399,7 +399,7 @@ uint32_t grid_active_blocks(Grid *p_grid) {
 	return p_grid->loader->gridInterface.getActiveBlockCount(p_grid->grid);
 }
 
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed) {
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_traffic, uint64_t &r_frame, uint64_t &r_completed) {
 	if (p_grid == nullptr) {
 		return false;
 	}
@@ -410,6 +410,7 @@ bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int
 	r_buffers = st.buffers;
 	r_textures = st.textures;
 	r_bytes = st.bytes;
+	r_traffic = st.traffic_bytes;
 	r_frame = st.current_frame;
 	r_completed = st.last_completed_frame;
 	return true;
@@ -467,7 +468,9 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	// until they do, carrying the gas over; after 120 frames with room to spare it tries the finer cells again. Off,
 	// the gas runs at the cap with new blocks dropped every step.
 	sim.autoCellSize = p_settings.auto_cell_size ? NV_FLOW_TRUE : NV_FLOW_FALSE;
-	sim.nanoVdbExport.enabled = NV_FLOW_TRUE;
+	// Only for a CPU copy: written every step whether anything read it or not, it was a seventh of a step's memory
+	// traffic, and its buffers.
+	sim.nanoVdbExport.enabled = p_settings.export_fields ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.readbackEnabled = p_settings.readback ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.temperatureEnabled = NV_FLOW_TRUE;
 	sim.nanoVdbExport.smokeEnabled = NV_FLOW_TRUE;

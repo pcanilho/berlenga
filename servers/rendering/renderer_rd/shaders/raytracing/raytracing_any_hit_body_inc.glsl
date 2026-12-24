@@ -58,6 +58,7 @@
 
 	float hit_alpha = 1.0;
 	vec3 hit_tint = vec3(1.0);
+	float hit_premul = 1.0; // PREMUL_ALPHA_FACTOR
 	float scissor_threshold = -1.0;
 	MaterialLayerTextures hit_layers = material_layer_textures_none();
 
@@ -88,6 +89,7 @@
 
 	hit_alpha = alpha;
 	hit_tint = clamp(albedo, vec3(0.0), vec3(1.0));
+	hit_premul = max(premul_alpha, 0.0);
 	scissor_threshold = alpha_scissor_threshold;
 	if (scissored_medium_candidate && ior >= 1.0 && transmission > 0.0) {
 		if (hit_alpha < (scissor_threshold >= 0.0 ? scissor_threshold : 0.5)) {
@@ -159,7 +161,7 @@
 
 	uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
 	if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
-		hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
+		hit_tint = clamp(hit_tint * hit_premul / hit_alpha, vec3(0.0), vec3(1.0));
 	}
 
 	if ((mat.flags & RT_MAT_FLAG_INSTANCE_FADE) != 0u) {
@@ -176,10 +178,10 @@
 	}
 	// Alpha-0 texels of Mix/OIT/Add/Sub layers contribute nothing; skip them so
 	// they don't spend a peel layer or take the first-layer depth/guide slot
-	// from what's behind (glyph hull in front of its outline). Premult and Mul
-	// carry light at alpha 0; depth_draw_always keeps raster's occlude-at-zero.
+	// from what's behind (glyph hull in front of its outline). Mul, and Premult
+	// unless discarded (factor 0), carry light at alpha 0; depth_draw_always keeps raster's occlude-at-zero.
 	if (transparent && hit_alpha < (1.0 / 255.0) &&
-			blend_class != RT_BLEND_CLASS_PREMULT && blend_class != RT_BLEND_CLASS_MUL &&
+			(blend_class != RT_BLEND_CLASS_PREMULT || hit_premul <= 0.0) && blend_class != RT_BLEND_CLASS_MUL &&
 			(mat.flags & RT_MAT_FLAG_DEPTH_DRAW_ALWAYS) == 0u) {
 		RT_AH_IGNORE;
 	}

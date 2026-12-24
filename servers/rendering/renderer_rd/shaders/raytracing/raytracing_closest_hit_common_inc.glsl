@@ -2100,11 +2100,11 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 
 // Composites a peel layer's RR guides over the ones stored for this pixel. p_cover is
 // how much of what is behind the layer it hides. A premultiplied layer adds its albedos
-// unscaled and takes over normal and roughness by its share of the
+// scaled by PREMUL_ALPHA_FACTOR alone and takes over normal and roughness by its share of the
 // specular albedo, so its guides stay continuous at any alpha.
 void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV, float p_cover, bool p_premultiplied) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
-	float source_weight = p_premultiplied ? 1.0 : p_cover;
+	float source_weight = p_premultiplied ? rt_premul_factor : p_cover;
 	float behind = 1.0 - p_cover;
 
 	vec3 diffuse = imageLoad(dlss_rr_diffuse_albedo, pixel).rgb * behind +
@@ -2477,7 +2477,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	bool sample_continuation = true;
 	if (peel) {
 		if (shade) {
-			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
+			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? rt_premul_factor : material_alpha;
 			vec3 contribution = ps.throughput * source_alpha * lit;
 #ifdef RT_STAGE_SHADE
 			if (rt_sh_sky_pending) {
@@ -2496,8 +2496,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// Add/Sub don't attenuate the destination (peel_alpha above), but they
 			// still need a chance at their own indirect bounce so they can pick up
 			// GI/sky ambient like every other blend class does. Premult adds its
-			// direct light unscaled by alpha, so its bounce must be unscaled too.
-			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
+			// direct light scaled by its factor alone, so its bounce takes the same.
+			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? rt_premul_factor : material_alpha;
 			if (bclass != RT_BLEND_CLASS_ADD && bclass != RT_BLEND_CLASS_SUB) {
 				ps.radiance += branch_fog * material_alpha;
 #ifdef RT_STAGE_SHADE
@@ -2508,7 +2508,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// Dominant surface: the first peel layer on the primary segment
 			// with alpha >= the dominant layer alpha owns depth/velocity and
 			// blends into RR guides. depth_draw_always owns depth regardless of its alpha.
-			// Premult reflects at full strength at any alpha, so it always
+			// Premult reflects by its factor (1 unless set) at any alpha, so it always
 			// composites into the RR guides.
 			float dominant_alpha = get_rt_param(RT_PARAM_TRANSPARENCY_DOMINANT_LAYER_ALPHA);
 			bool primary_first_layer = rt_hit_bounces(ps.packed_bounces_flags) == 0u && is_sample_zero(ps.packed_bounces_flags) &&

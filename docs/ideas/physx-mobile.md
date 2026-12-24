@@ -97,18 +97,55 @@ What Flow's shaders need, read from their SPIR-V (all 97):
 | --- | --- | --- |
 | Storage images without a declared format (`StorageImageReadWithoutFormat` / `WriteWithoutFormat`) | 62 | Vulkan feature `shaderStorageImageReadWithoutFormat`; reported by recent Adreno and Mali drivers (e.g. Mali-G720 in a public readiness report, [peanuts-native #20](https://github.com/igawa6/peanuts-native/issues/20)), not by every older driver. Metal: read-write texture tier 2 (A13 and later) |
 | Workgroups of 1024 threads | `RadixSortPadCS`, `EmitterNanoVdbCS` | Adreno and Apple: 1024. Some Mali GPUs cap at 512 (Mali-G310) |
+| 11 storage buffers in one shader | `EmitterPointScan1CS`, `EmitterPointScan2CS` | Vulkan promises 4; most phones allow 24 or more |
 | 16-bit floats and ints (`Float16`, `Int16`) | `EmitterTextureCS`, `CopyFP32toFP16CS`, `EmitterNanoVdbCS` | Common on current phones |
 | int64, subgroup operations | none | |
 
 The engine's Vulkan driver already turns on the typeless storage-image features when a device has them. A new
 RenderingDevice feature, `SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT` (Vulkan: both features; Metal: tier 2; D3D12:
 always, since the engine requires typed UAV loads), lets `FlowContextRD::device_supported` check all three needs.
-On a GPU without them Flow nodes stay in the scene, simulate nothing, and one warning names what is missing.
+On a GPU without them one warning names what is missing and the smoke is drawn as puffs moved on the CPU
+([flow-stand-in-smoke.md](flow-stand-in-smoke.md)).
 
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
 formats at run time, so each shader would need several), splitting the two 1024-thread shaders for 512-thread GPUs,
-phone budgets for grid size and memory (Flow's desktop defaults are sized for desktop VRAM), and a run on a real
-phone.
+and a run on a real phone.
+
+### Phone sizes (23 Dec)
+
+No engine we could find publishes a phone budget for a 3D gas solver. Unreal's
+[Niagara Fluids](https://dev.epicgames.com/documentation/en-us/unreal-engine/niagara-fluids-in-unreal-engine) offers
+baking to a flipbook, and the newest real-time work
+([Neural Six-way Lightmaps, 2026](https://arxiv.org/pdf/2604.03748)) is timed on a desktop card. So the sizes come from
+what a phone is short of, memory traffic, and are to be corrected by timings. Arm's advice is to keep a whole game
+under about 4 GB/s on an entry-level phone and under 8 GB/s on a high-end one, at some 80 mW per GB/s
+([Peter Harris, Arm](https://community.arm.com/support-forums/f/mobile-graphics-and-gaming-forum/53575/how-to-determine-some-performance-budgets-in-pa/178887)).
+
+`PhysXFlow3D.get_stats()` has `traffic_bytes`: for every pass, one texel of each bound texture a thread (never more than
+the texture holds), and the buffers likewise. It is a floor: ray marches read more than a texel a thread. One column of
+smoke from a source 1 m wide (`docs/bench/phone_flow`), counted on software Vulkan at 960 x 540 and 60 frames a second:
+
+| Block budget | Blocks used | Memory | Traffic a frame, 30 steps/s | At 60 fps |
+| --- | --- | --- | --- | --- |
+| 64 | 48 | 36 MB | 39 MB | 2.3 GB/s |
+| 128 | 95 | 65 MB | 61 MB | 3.6 GB/s |
+| 256 | 144 | 116 MB | 86 MB | 5.0 GB/s |
+
+A block is 32 x 16 x 16 cells. At 64 blocks a step moves about 32 MB and a drawn frame about 22 MB, so 60 steps a second
+would be about 3.2 GB/s. Memory is about 0.45 MB a block and does not depend on the gas.
+
+The phone defaults follow: 64 blocks a grid and 30 steps a second, a bit over a quarter of a high-end phone's total.
+They are project settings, `physics/physx_3d/flow/max_blocks_limit` and `max_steps_per_second`, with `.mobile` values;
+desktop has no limit. They cap each node, so the effects that make their own grid (steam, rock dust, building fire) are
+capped too. When the gas needs more blocks than the cap, Flow grows its cells until it fits (`auto_cell_size`): the same
+column asked for at 8 cm cells in 64 blocks still rose to 9.7 m, in 60 blocks. Between two steps the last gas is drawn
+again. Two grids cost twice as much, and an entry-level phone should have none.
+
+Also cut, on every platform: Flow wrote a NanoVDB copy of its fields each step whether or not anything read it. Only the
+CPU readback does, so it is now written only then. That was a seventh of a step's traffic and 25 to 38 MB of a small
+grid's memory (69 MB down to 31 MB at 64 blocks); the picture is the same (at most 1/255, as between two launches).
+
+Considered and left out: Flow's 8-bit field formats. They hold 0 to 1, and our emitters put in smoke up to 20.
 
 ## Phone worker threads (22 Dec)
 
@@ -135,8 +172,8 @@ fix, CI.
    `phone-sdk` job builds the Android SDKs once and hands Flow's shader headers to the iOS template.
    Android arm32 and x86_64 leave the module out (`config.py`).
 3. Phone defaults. Worker threads from the fast cores: done (above). Solver iterations, substeps, cloth and MPM grid
-   sizes, Flow grid size and the CPU budget per frame wait for device timings: without them any number would be a
-   guess.
+   sizes and the CPU budget per frame wait for device timings: without them any number would be a guess. Flow's grid
+   size and step rate: counted, see "Phone sizes".
 4. Device timing (needs a real Android phone and an iPhone). Emulation proves correctness only; budgets need devices.
 5. Flow on phones (built 22 Dec, see above). Left: a run on real phone GPUs, then per-format shader variants and
    512-thread versions of two shaders if phones that lack those needs matter.

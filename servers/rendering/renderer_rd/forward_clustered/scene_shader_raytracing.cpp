@@ -1264,7 +1264,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.usage_flag_pointers["ALPHA_HASH_SCALE"] = &detected_alpha_clip;
 	bool detected_discard = false;
 	actions.usage_flag_pointers["DISCARD"] = &detected_discard;
-	actions.discard_replacement = "{ alpha = 0.0; return; }";
+	// The factor too: a premultiplied layer adds its light whatever its alpha.
+	actions.discard_replacement = "{ alpha = 0.0; premul_alpha = 0.0; return; }";
 
 	// Blend transparents need the per-HG any-hit for exact peel/accumulation.
 	bool detected_alpha = false;

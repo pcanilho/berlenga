@@ -224,6 +224,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 
 		hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold);
 		const uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
+		// No PREMUL_ALPHA_FACTOR to apply: a transparent custom shader, the only kind that writes one, never gets here.
 		if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
 			hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
 		}

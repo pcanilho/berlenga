@@ -1421,6 +1421,8 @@ uint rt_pt_cap_req = RT_PT_CAP_NONE;
 // The sun's visibility over relief a material draws without faces (parallax occlusion), from its SUN_SHADOW: the
 // closest hit sets it before shading, 1 elsewhere.
 float rt_relief_sun_visibility = 1.0;
+// PREMUL_ALPHA_FACTOR: scales all the light a premultiplied layer sends back, which its alpha does not.
+float rt_premul_factor = 1.0;
 
 // Unweighted contribution of one light, one shadow ray: a directional light when p_directional, else an omni or
 // spot light. r_visible: the shadow ray's outcome (1 through, 0 blocked), -1 when none was traced.
