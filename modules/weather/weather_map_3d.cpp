@@ -32,6 +32,7 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/visual_instance_3d.h"
+#include "scene/resources/empty_effect_maps.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
@@ -1664,6 +1665,8 @@ void WeatherMap3D::_upload_row(uint32_t p_row, UploadPass *p_pass) {
 	uint16_t *w = p_pass->wind;
 	uint16_t *s = p_pass->state;
 	uint16_t *fp = p_pass->frost;
+	bool any_wet = false;
+	bool any_frost = false;
 	for (int i = int(p_row) * n; i < int(p_row + 1) * n; i++) {
 		// The night's drainage wind in the shaders' wind (taken as the 10 m wind they scale down to the plants): its
 		// speed at 2 m over the open log law's share there.
@@ -1689,6 +1692,14 @@ void WeatherMap3D::_upload_row(uint32_t p_row, UploadPass *p_pass) {
 		const bool rimed = rime && cell_rime_x.size() == n * n && cell_rime_z.size() == n * n;
 		fp[i * 4 + 2] = Math::make_half_float(rimed ? cell_rime_x[i] : 0.0f);
 		fp[i * 4 + 3] = Math::make_half_float(rimed ? cell_rime_z[i] : 0.0f);
+		any_wet = any_wet || s[i * 4 + 1] != 0;
+		any_frost = any_frost || ((fp[i * 4 + 0] | fp[i * 4 + 2] | fp[i * 4 + 3]) & 0x7fff) != 0; // rime melts to -0 as well
+	}
+	if (any_wet) {
+		p_pass->wet.store(true, std::memory_order_relaxed);
+	}
+	if (any_frost) {
+		p_pass->frosted.store(true, std::memory_order_relaxed);
 	}
 }
 
@@ -1712,6 +1723,8 @@ void WeatherMap3D::_upload() {
 		// About 2 ms of half-float packing a weather update on the main thread before: rows on the worker pool.
 		WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &WeatherMap3D::_upload_row, &up, n, -1, true, String("WeatherMap3D upload"));
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(task);
+		wet_lies = up.wet.load();
+		frost_lies = up.frosted.load();
 		wind_image->set_data(n, n, false, Image::FORMAT_RGBAH, wd);
 		state_image->set_data(n, n, false, Image::FORMAT_RGBAH, sd);
 		frost_image->set_data(n, n, false, Image::FORMAT_RGBAH, fd);
@@ -1769,6 +1782,8 @@ void WeatherMap3D::_publish_globals() {
 		_set_global("weather_gusts", gust_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	}
 	_set_global("weather_map_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	EmptyEffectMaps::publish(SNAME("weather_wet_lies"), true, wet_lies);
+	EmptyEffectMaps::publish(SNAME("weather_frost_lies"), true, frost_lies);
 	_set_global("weather_wind_info", Vector4(cur_wind_direction.x, cur_wind_direction.y, gust_sigma_scale, z0), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("weather_ground_height", ground_height, RSE::GLOBAL_VAR_TYPE_FLOAT);
 	climate_published = Vector4();
@@ -2078,6 +2093,7 @@ void WeatherMap3D::_notification(int p_what) {
 					RenderingServer::get_singleton()->global_shader_parameter_set(name, Vector4());
 				}
 				published_rects.clear();
+				_forget_lies(false);
 				if (publish_shader_globals && wind_texture.is_valid()) { // published with the maps (_publish_globals)
 					RenderingServer::get_singleton()->global_shader_parameter_set("weather_climate", Vector4());
 					RenderingServer::get_singleton()->global_shader_parameter_set("weather_climate_july", Vector4());
@@ -4592,6 +4608,7 @@ void WeatherMap3D::set_contact_wetness_enabled(bool p_enabled) {
 	contact_wetness_enabled = p_enabled;
 	if (!p_enabled && contact_global_added) {
 		_set_global("weather_contact_rect", Vector4(), RSE::GLOBAL_VAR_TYPE_VEC4);
+		EmptyEffectMaps::publish(SNAME("weather_contact_lies"), false, true);
 	}
 }
 
@@ -4684,12 +4701,22 @@ void WeatherMap3D::_update_contact(double p_weather_dt) {
 	}
 	const Rect2 r = contact.rect();
 	_set_global("weather_contact_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	EmptyEffectMaps::publish(SNAME("weather_contact_lies"), true, !contact.is_dry());
+}
+
+// The maps are gone, or stay as published while nobody says any more whether they are empty.
+void WeatherMap3D::_forget_lies(bool p_published) {
+	for (const StringName &name : { SNAME("weather_wet_lies"), SNAME("weather_frost_lies"), SNAME("weather_rain_lies"), SNAME("weather_contact_lies"), SNAME("weather_spray_lies") }) {
+		EmptyEffectMaps::publish(name, p_published, true);
+	}
 }
 
 void WeatherMap3D::set_publish_shader_globals(bool p_enabled) {
 	publish_shader_globals = p_enabled;
 	if (p_enabled) {
 		_publish_globals();
+	} else if (active == this) {
+		_forget_lies(true);
 	}
 }
 

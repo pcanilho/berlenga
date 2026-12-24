@@ -33,6 +33,7 @@
 #include "modules/world/world_contracts.h"
 #include "modules/terrain_deform/terrain_deformer_3d.h"
 #include "modules/weather/weather_map_3d.h"
+#include "scene/resources/empty_effect_maps.h"
 #include "modules/world/world_contracts.h"
 
 #include "core/config/engine.h"
@@ -3088,7 +3089,6 @@ bool SnowCover3D::_finish_background(bool p_wait) {
 		_emit_cornice_failures();
 		world->_apply_upload();
 		world->_publish_cells();
-		_publish_world_globals();
 	}
 	_apply_upload();
 	_publish_cells();
@@ -3138,6 +3138,10 @@ void SnowCover3D::_build_upload() {
 		w[i * 4 + 1] = Math::make_half_float(pub.albedo.size() == n * n ? pub.albedo[i] : cell_albedo[i]);
 		w[i * 4 + 2] = Math::make_half_float(wet);
 		w[i * 4 + 3] = Math::make_half_float(cell_density[i] / 1000.0f);
+	}
+	upload_any = false;
+	for (int i = 0; i < n * n && !upload_any; i++) {
+		upload_any = (w[i * 4] != 0 && w[i * 4] < 0x8000) || (cell_canopy_load.size() == n * n && cell_canopy_load[i] > 0.0f);
 	}
 	upload_lies = false;
 	for (int i = 0; i < n * n && !upload_lies; i++) {
@@ -3231,6 +3235,7 @@ void SnowCover3D::_apply_upload() {
 	}
 	snow_image = upload_snow;
 	drawn_lies = upload_lies;
+	drawn_any = upload_any;
 	upload_snow.unref();
 	if (upload_cups.is_valid()) {
 		cups_image = upload_cups;
@@ -3274,6 +3279,9 @@ void SnowCover3D::_apply_upload() {
 		snow_texture->update(snow_image);
 	}
 	_publish_globals();
+	if (owner && owner->world == this) {
+		owner->_publish_world_globals(); // whoever wrote the world tier's map: the flag that snow lies on it goes with it
+	}
 }
 
 void SnowCover3D::_set_global(const StringName &p_name, const Variant &p_value, int p_type) {
@@ -3301,6 +3309,10 @@ void SnowCover3D::_publish_globals() {
 	const Rect2 r = get_map_rect();
 	_set_global("snow_map_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("snow_lies", drawn_lies, RSE::GLOBAL_VAR_TYPE_BOOL); // the path tracer: herbs under snow let less light through
+	EmptyEffectMaps::publish(SNAME("snow_near_lies"), true, drawn_any);
+	if (!world) {
+		EmptyEffectMaps::publish(SNAME("snow_world_lies"), false, false); // no tier, no snow of its own
+	}
 }
 
 void SnowCover3D::advance(float p_seconds) {
@@ -3337,7 +3349,6 @@ void SnowCover3D::advance_world(float p_seconds) {
 		_emit_cornice_failures();
 	}
 	world->_upload();
-	_publish_world_globals();
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -4507,7 +4518,6 @@ void SnowCover3D::_make_world() {
 		}
 	}
 	world->_upload();
-	_publish_world_globals();
 }
 
 void SnowCover3D::_free_world() {
@@ -4520,6 +4530,7 @@ void SnowCover3D::_free_world() {
 	world = nullptr;
 	if (world_globals_added && active == this) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("snow_world_rect", Vector4());
+		EmptyEffectMaps::publish(SNAME("snow_world_lies"), false, false); // no tier, no snow of its own
 	}
 }
 
@@ -4533,6 +4544,7 @@ void SnowCover3D::_publish_world_globals() {
 	}
 	const Rect2 r = world->get_map_rect();
 	_set_global("snow_world_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	EmptyEffectMaps::publish(SNAME("snow_world_lies"), true, world->drawn_any);
 }
 
 Error SnowCover3D::bake_climate(Rect2 p_rect, int p_resolution) {
@@ -5785,6 +5797,7 @@ void SnowCover3D::_notification(int p_what) {
 			_free_world();
 			if (active == this) {
 				active = nullptr;
+				EmptyEffectMaps::publish(SNAME("snow_near_lies"), false, true);
 			}
 			set_physics_process_internal(false);
 		} break;
@@ -5831,7 +5844,6 @@ void SnowCover3D::_notification(int p_what) {
 						world_accum = 0.0;
 						_emit_cornice_failures();
 						world->_upload();
-						_publish_world_globals();
 					}
 				}
 				update_accum = 0.0;
@@ -6022,6 +6034,9 @@ void SnowCover3D::set_publish_shader_globals(bool p_enabled) {
 	publish_shader_globals = p_enabled;
 	if (p_enabled) {
 		_publish_globals();
+	} else if (active == this) {
+		// What was published stays, and its maps go on changing: nobody says any more whether they are bare.
+		EmptyEffectMaps::publish(SNAME("snow_near_lies"), true, true);
 	}
 }
 

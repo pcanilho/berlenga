@@ -8870,9 +8870,10 @@ String PlantGenerator::shader_common_code() {
 	code += VegetationFire::WIND_CODE;
 	code += R"(
 global uniform sampler2D weather_state_map;
+global uniform bool weather_wet_lies;
 
 float weather_wetness_at(vec3 p_world_pos) {
-	if (weather_map_rect.z <= 0.0) {
+	if (weather_map_rect.z <= 0.0 || !weather_wet_lies) {
 		return 0.0;
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));

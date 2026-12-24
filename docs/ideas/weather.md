@@ -994,3 +994,39 @@ no inputs but were made on every launch, most of it the serial rank sort that eq
 3.6 s on the cloud's 4 cores. They now go in the world cache as the floats made (stages `cloud_shape_noise`,
 `cloud_detail_noise`; the key holds the executable's stamp, so a build that changes the noise makes it again):
 18 ms and 76 ms warm, state hash unchanged. Without the terrain module (no world cache) they are made as before.
+
+## Empty maps (24 Dec)
+
+WeatherMap3D, SnowCover3D and GroundSurface3D keep their maps published whatever the weather, and the shared shader
+lines (`BaseMaterial3D.get_wetness_shader_code()` and its relatives) only asked whether a map was published. So on a dry
+summer day every plant, blade, rock and ground material still fetched wetness, frost (twice), rain, contact wetness and
+snow (nine taps), and worked out the snow's subgrid drifts (five 3D noises) for a depth of zero. In a path traced hit of
+`PlantGenerator`'s plants that was 57% of the material's code and 14% of the whole hit:
+
+| closest hit, RADV navi31, no water or gas in the scene | instructions | registers | memory reads |
+|---|---|---|---|
+| plant as it was | 25,149 | 185 | 2,964 |
+| without fire, mud, rain, frost, salt and snow | 21,673 | 184 | 2,536 |
+| with a plain colour for a material | 19,038 | 181 | 1,612 |
+
+Now each map has a bool global beside it, "something lies on it" (`EmptyEffectMaps`, `scene/resources/empty_effect_maps.h`):
+`weather_wet_lies`, `weather_frost_lies`, `weather_rain_lies`, `weather_contact_lies`, `weather_spray_lies`,
+`snow_near_lies`, `snow_world_lies` and `plant_mud_lies`. The node that writes the map sets it with the texture, from the
+very texels it uploads, and the shader lines return at once what an empty map gives. A branch on a value that is the same
+for every pixel costs next to nothing and splits no threads; the code stays in the shader, so this saves time, not size.
+Snow asks both its tiers: the near square hides the world tier's snow, so an empty near square alone may not be skipped.
+Where snow lies elsewhere on the map, `snow_cover_at()` leaves before its noises when the depth here is zero.
+
+- Same picture: the skipped lines would have returned zero.
+- A map with one wet texel is read everywhere, as before.
+- A game that publishes maps of its own under these names keeps them read: the globals are true until a node says
+  otherwise.
+- Setting `rendering/shading/skip_empty_effect_maps` (on). It can change while the game runs.
+- Counted by `effect_maps` and `effect_maps_empty` (docs/ideas/perf-feature-audit.md); with `--verbose` a line lists
+  the maps each time the answer changes. The landscape bench's valley (`--weather=clear --snow=none`, July, 11:00)
+  skips 5 of 5.
+- Not timed on a graphics card yet.
+
+NVIDIA's advice for hit shaders is the reason to look here at all: few dependent memory reads and no code for what a hit
+does not need ("Best Practices for Using NVIDIA RTX Ray Tracing", developer.nvidia.com). No newer source
+found treats weather layers in hit shaders.
