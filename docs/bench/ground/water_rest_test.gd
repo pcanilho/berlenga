@@ -59,6 +59,9 @@ func _initialize() -> void:
 	check(water >= 0.005, "a print %.3f m deep fills: %.3f m of water after %d frames" % [ground.get_dent_at(deep), water, waited])
 	var wet: int = await steps(60)
 	check(wet > 0, "water in it: %d water steps in 60 frames" % wet)
+	var st: Dictionary = ground.get_gpu_water_stats()
+	check(st["steps"] == st["runoff"] + st["rain"] + st["standing"] + st["seeping"] and st["steps"] < st["of"], "the counts add up: %s" % [st])
+	check(st["standing"] > 0 and st["rain"] == 0, "the water that stands kept it running")
 
 	ground.moisture = 0.3 # the ground water falls to 42 cm
 	waited = 0

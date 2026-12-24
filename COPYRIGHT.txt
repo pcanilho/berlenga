@@ -227,6 +227,11 @@ Comment: Basis Universal
 Copyright: 2019-2025, Binomial LLC.
 License: Apache-2.0
 
+Files: thirdparty/bc7f/*
+Comment: bc7f, the BC7 encoder of Basis Universal
+Copyright: 2019-2026, Binomial LLC.
+License: Apache-2.0
+
 Files: thirdparty/brotli/*
 Comment: Brotli
 Copyright: 2009, 2010, 2013-2016 by the Brotli Authors.

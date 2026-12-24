@@ -991,12 +991,13 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	// (a placed tree under HLOD3D, say). Cards come under records only.
 	Vector<RID> drawn = *parts;
 	const int drawn_parts = drawn.size();
-	const RID *cards = under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
+	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
+	const bool ray_parts = scene_render->geometry_instance_supports_ray_only();
+	const RID *cards = ray_parts && under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
 	if (cards) {
 		drawn.push_back(*cards);
 	}
-	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
-	const RID *planes = scene_render->geometry_instance_supports_assembly_parts() ? mesh_ray_planes.getptr(mesh) : nullptr;
+	const RID *planes = ray_parts ? mesh_ray_planes.getptr(mesh) : nullptr;
 	if (planes) {
 		drawn.push_back(*planes);
 	}
@@ -3012,6 +3013,30 @@ void RendererSceneCull::_update_instance_lightmap_captures(Instance *p_instance)
 	geom->geometry_instance->set_lightmap_capture(p_instance->lightmap_sh.ptr());
 }
 
+bool RendererSceneCull::_shadow_turns_measured() const {
+	// A CPU device's times say nothing, and what it draws is compared between launches.
+	static const String env = OS::get_singleton()->get_environment("BERLENGA_SHADOW_TURNS");
+	static const bool cpu_device = RSG::utilities->get_video_adapter_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	return env.is_empty() ? !cpu_device && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns") : env.to_int() != 0;
+}
+
+bool RendererSceneCull::viewport_wants_gpu_time(RID p_viewport) const {
+	return measured_turns.on && measured_turns.viewport == p_viewport && RSG::rasterizer->get_frame_number() - measured_turns.frame <= 2;
+}
+
+void RendererSceneCull::viewport_set_gpu_time(RID p_viewport, uint64_t p_frame, float p_msec) {
+	if (!measured_turns.on || measured_turns.viewport != p_viewport) {
+		return;
+	}
+	const bool tried = measured_turns.turns.is_trying();
+	measured_turns.turns.frame_timed(p_frame, p_msec);
+	if (tried && !measured_turns.turns.is_trying() && measured_turns.turns.is_measured()) {
+		const ShadowTurns &t = measured_turns.turns;
+		print_verbose(vformat("Kept shadow cascades: %.2f %.2f %.2f ms, drawn from frame %d, %d and %d on; the rest of four frames in a row %.2f %.2f %.2f %.2f ms.",
+				t.get_cascade_msec(0), t.get_cascade_msec(1), t.get_cascade_msec(2), t.get_turn(0), t.get_turn(1), t.get_turn(2), t.get_slot_msec(0), t.get_slot_msec(1), t.get_slot_msec(2), t.get_slot_msec(3)));
+	}
+}
+
 // The window a cached cascade takes for these light axes: the same arithmetic as the cached path of
 // _light_instance_setup_directional_shadow, for a layer made ahead from a light that has turned.
 struct CachedCascadeWindow {
@@ -3134,7 +3159,8 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	// Where the renderer can draw what goes places (people, cars) into a kept cascade each frame, only what sways waits:
 	// the first kept cascade (from swaying_casters_kept_from) is drawn on even frames and those after it on odd ones,
 	// each on every second odd frame while four frames are short enough (far_cascades_kept_frames, KEPT_CASCADE_TIME).
-	// Elsewhere the first, third.. on even frames and the second, fourth.. on odd ones.
+	// Elsewhere the first, third.. on even frames and the second, fourth.. on odd ones. That is where they start: the
+	// turns then go by the GPU's times (far_cascades_measured_turns).
 	const uint64_t frame = Engine::get_singleton()->get_frames_drawn(); // As the casters' shadow_moved_frame.
 	// Whose turn it is goes by the renderer's own counter, as the sky's alternate_frames: the engine's stands still over an
 	// extra draw.
@@ -3530,11 +3556,31 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	}
 	light->atlas_draw = directional_atlas_draws;
 	light->atlas_viewport = p_viewport;
-	for (int i = kept_from; every_other && i < splits; i++) {
+	// Which turn each takes, counted in frames: by what it costs (ShadowTurns), or as said above.
+	int turn_frames[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	int turn_first[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	const int kept_count = every_other ? MAX(splits - kept_from, 0) : 0;
+	for (int turn = 0; turn < kept_count; turn++) {
+		turn_frames[turn] = draw_interval(kept_from + turn);
+		turn_first[turn] = !movers_apart ? (turn & 1) : (turn == 0 ? 0 : (turn_frames[turn] == 4 ? (turn * 2 - 1) & 3 : 1));
+	}
+	const bool measured = p_shadow_index == 0 && kept_count > 0 && kept_count <= ShadowTurns::MAX_CASCADES && p_viewport.is_valid() && !cull.rt_enabled && _shadow_turns_measured();
+	if (measured) {
+		if (measured_turns.viewport != p_viewport || measured_turns.light != light->instance) {
+			measured_turns = MeasuredTurns();
+			measured_turns.viewport = p_viewport;
+			measured_turns.light = light->instance;
+		}
+		measured_turns.on = true;
+		measured_turns.frame = drawn_frame;
+		measured_turns.turns.set_cascades(kept_count, turn_frames, turn_first);
+	} else if (p_shadow_index == 0 && measured_turns.viewport == p_viewport) {
+		measured_turns = MeasuredTurns();
+	}
+	for (int i = kept_from; i < kept_from + kept_count; i++) {
 		const int turn = i - kept_from;
-		const int frames = draw_interval(i);
-		const int phase = !movers_apart ? (turn & 1) : (turn == 0 ? 0 : (frames == 4 ? (turn * 2 - 1) & 3 : 1));
-		if (int(drawn_frame % frames) == phase) {
+		const int frames = turn_frames[turn];
+		if (measured ? measured_turns.turns.is_due(turn, drawn_frame) : int(drawn_frame % frames) == turn_first[turn]) {
 			continue;
 		}
 		const InstanceLightData::KeptCascade &k = light->kept_cascades[i];
@@ -3547,6 +3593,9 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		if (age >= 1 && age < uint64_t(frames) && !k.redraw && same_rect && k.camera.distance_to(p_cam_transform.origin) <= 2.0 && k.direction.dot(direction) >= 0.99999985 && !looks_past) { // 0.03 degrees
 			cull.shadows[p_shadow_index].drawn_cascades &= ~(1u << i);
 		}
+	}
+	if (measured) {
+		measured_turns.turns.frame_drawn(drawn_frame, cull.shadows[p_shadow_index].drawn_cascades >> kept_from);
 	}
 	// The cascades kept in two parts (docs/ideas/shadow-caching.md): their still casters drawn into a layer of their
 	// own only where those change or the window uncovers, what moves drawn over a copy of it each frame.
@@ -5648,6 +5697,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	ERR_FAIL_COND(p_render_buffers.is_null());
 
+	if (p_reflection_probe.is_null()) {
+		const Size2i perf_size = p_render_buffers->get_render_size();
+		perf_render_begin(RSG::rasterizer->get_frame_number(), int64_t(perf_size.x) * perf_size.y * int64_t(scenario->instance_data.size()));
+	} else {
+		perf_render_skip();
+	}
+
 	render_pass++;
 
 	scene_render->set_scene_pass(render_pass);
@@ -5874,11 +5930,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 		uint32_t shadow_views = 0;
 		uint32_t shadow_views_masked = 0;
+		uint32_t shadow_cascades = 0;
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
 			InstanceLightData *light = cull.shadows[i].light_data;
 			bool cached_drawn = false;
 			for (uint32_t j = 0; j < cull.shadows[i].cascade_count; j++) {
 				const Cull::Shadow::Cascade &c = cull.shadows[i].cascades[j];
+				shadow_cascades++;
 				//			print_line("shadow " + itos(i) + " cascade " + itos(j) + " elements: " + itos(c.cull_result.size()));
 				RSG::light_storage->light_instance_set_shadow_transform(cull.shadows[i].light_instance, c.projection, c.transform, c.zfar, c.split, j, c.shadow_texel_size, c.bias_scale, c.range_begin, c.uv_scale);
 				const bool movers_apart = c.movers_apart && light && !cull.rt_enabled;
@@ -5946,9 +6004,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				light->static_shadow_dirty = false;
 			}
 		}
-		if (p_reflection_probe.is_null()) {
-			perf_feature_set(PERF_SHADOW_VIEWS, shadow_views);
-			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, shadow_views_masked);
+		if (perf_render_counted()) {
+			// Path tracing plans the cascades but gathers no caster and draws none.
+			perf_feature_set(PERF_SHADOW_VIEWS, cull.rt_enabled ? 0 : shadow_views);
+			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, cull.rt_enabled ? 0 : shadow_views_masked);
+			perf_feature_set(PERF_SHADOW_CASCADES, cull.rt_enabled ? 0 : shadow_cascades);
 		}
 
 		// Positional Shadows, by importance (docs/ideas/engine-gaps-from-game.md, E): as Unreal's per-light shadow
