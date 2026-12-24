@@ -412,6 +412,49 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_restore docs/bench/shadow_receivers
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/shadow_cache/project.godot ]; then
+	echo "== smoke: a second view leaves the main view's kept sun shadows alone, on both renderers (lavapipe)"
+	# As many shadow objects drawn with a second view of the same world beside it, and with a reflection probe, as without.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|Error compiling'
+	bench_snapshot docs/bench/shadow_cache
+	for method in mobile forward_plus; do
+		alone=
+		for beside in none same probe; do
+			name=smoke_shadow_views_${method}_$beside
+			args=; [ $beside = none ] || args=--beside=$beside
+			launch_watched 600 300 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path docs/bench/shadow_cache --rendering-driver vulkan \
+				--rendering-method $method --fixed-fps 30 -- --res=320x180 --size=1024 --frames=125 --shots= --casters=1000 --plants=100 $args
+			rc=$?
+			drawn=$(grep '^SHADOWS' "$OUT/$name.log" | cut -d' ' -f2)
+			[ $beside = none ] && alone=$drawn
+			if [ $rc -ne 0 ] || [ -z "$drawn" ] || [ "$drawn" != "$alone" ]; then
+				grep -E "$BAD" "$OUT/$name.log" | head -8; result FAIL "smoke shadow views $method $beside ($drawn, alone $alone, rc=$rc; see $OUT/$name.log)"
+			else
+				result PASS "smoke shadow views $method $beside ($drawn)"
+			fi
+		done
+		# Two suns, of which the second view sees one and draws its cascades anew on each frame: each view's lie elsewhere in its
+		# atlas, and the main view must read its kept ones where they were drawn. The same picture, not only as many objects.
+		for beside in none same; do
+			name=smoke_shadow_views_${method}_two_suns_$beside
+			args=; [ $beside = none ] || args="--beside=$beside --beside-jump=1"
+			rm -f "$OUT/${name}_124.png"
+			launch_watched 600 300 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path docs/bench/shadow_cache --rendering-driver vulkan \
+				--rendering-method $method --fixed-fps 30 -- --res=320x180 --size=1024 --frames=125 --shots=124 --out="$OUT/$name" --casters=1000 --plants=100 \
+				--mover-to=0 --turn=0.02 --speed=0.02 --second-sun=1 $args
+			rc=$?
+			if [ $rc -ne 0 ] || [ ! -f "$OUT/${name}_124.png" ]; then
+				grep -E "$BAD" "$OUT/$name.log" | head -8; result FAIL "smoke shadow views $method, two suns, $beside (rc=$rc; see $OUT/$name.log)"
+			elif ! cmp -s "$OUT/smoke_shadow_views_${method}_two_suns_none_124.png" "$OUT/${name}_124.png"; then
+				result FAIL "smoke shadow views $method, two suns: the second view changes the main view's picture (see $OUT/${name}_124.png)"
+			else
+				result PASS "smoke shadow views $method, two suns, $beside"
+			fi
+		done
+	done
+	bench_restore docs/bench/shadow_cache
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
 	echo "== smoke: under water with the second refraction layer (lavapipe)"
 	# 24 Dec: the raster view from under water crashed in lavapipe, and nothing drew it. The setting is on by default; it is

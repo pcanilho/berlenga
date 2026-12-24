@@ -439,6 +439,9 @@ motion changes 10 to 11 from one frame to the next, and the change from frame to
 its boxes start (`--mover-from`), whose old shadows stand beside the new. At the bench's own 9 m/s a masked cascade is kept
 for one frame only; there it is at 41.7 to 46.6 dB.
 
+Since 24 Dec 2026 each viewport has an atlas and kept layers of its own (docs/ideas/shadow-atlas-per-view.md), so another view
+no longer costs the main one its cascades. The rule below still guards the atlas that views share when there are many.
+
 What keeps a cascade valid is the light's last draw into the atlas: it must have been the atlas's last draw, for the same
 viewport, and the cascade's rectangle must follow from the same size, number of shadowed lights, place among them and number
 of splits. Counting draws against frames is not enough: a view that skips the frame on which another draws has as many draws

@@ -62,9 +62,9 @@ The grids cost the main thread 0.4 to 0.9 ms in the meadow, on a shared cloud CP
 for the kept cascades, joined into 180 and 275 boxes. Not timed on a phone.
 
 **Which cascades are drawn.** `BERLENGA_MM_CULL_STATS=1` lists each shadow view by its width. The two far cascades take
-turns, as they should, whatever sways in them. One exception: a new `GrassField3D` works out its far colour in a view of
-its own for its first frames (66 in the parity bench), which draws into the same atlas, so for those frames all four are
-drawn each time. The meadow's numbers above are from such a frame.
+turns, as they should, whatever sways in them. The meadow's numbers above are from a frame in which a new `GrassField3D`
+worked out its far colour in a view of its own. That view drew into the same atlas, so all four cascades were drawn. It has
+an atlas of its own since (docs/ideas/shadow-atlas-per-view.md).
 
 **What it does not see.** Something that appears while a cascade is kept (a streamed tile, a spawned mesh) was not among the
 receivers marked, so it can miss a caster's shadow until that cascade's next turn, at most three frames later. Forward+'s

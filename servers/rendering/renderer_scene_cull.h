@@ -47,6 +47,7 @@
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/storage/shadow_turns.h"
+#include "servers/rendering/storage/shadow_view_slots.h"
 #include "servers/rendering/storage/utilities.h"
 
 class RenderingLightCuller;
@@ -867,6 +868,11 @@ public:
 		void make_shadow_dirty() {
 			shadow_dirty_count = light_intersects_multiple_cameras ? 1 : 2;
 			static_shadow_dirty = true;
+			for (ShadowView *view : shadow_views) {
+				if (view) {
+					view->static_dirty = true;
+				}
+			}
 		}
 		// Only a moving caster changed: the still casters' part of the shadow holds.
 		void make_shadow_dirty_moving() { shadow_dirty_count = light_intersects_multiple_cameras ? 1 : 2; }
@@ -888,90 +894,99 @@ public:
 		uint64_t moving_signature = 0;
 		// The set of still casters last drawn (rigid reuse): a still part is kept while it is the same.
 		uint64_t still_signature = 0;
-		// A directional light's cascades as last drawn, kept for a frame that does not redraw
-		// the far ones: the frame, the camera and the light's direction they were drawn for.
 		// The light's direction last frame, and its turn since (sine of the angle, and the axis), for building
 		// cached cascades ahead (cached_sun_turn_spread_frames).
 		Vector3 turn_prev_z;
 		Vector3 turn_axis;
 		real_t turn_rate = 0.0;
 		uint64_t turn_frame = UINT64_MAX;
-		struct KeptCascade {
-			Projection projection;
-			Transform3D transform;
-			real_t zfar = 0;
-			real_t split = 0;
-			real_t shadow_texel_size = 0;
-			real_t bias_scale = 0;
-			real_t range_begin = 0;
-			Vector2 uv_scale;
-			uint64_t frame = 0;
-			Vector3 camera;
-			Basis camera_basis;
-			Projection camera_projection;
-			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
-			real_t move = 0; // The same for its moves, in metres.
-			bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
-			Vector3 direction;
-			// What its rectangle in the atlas follows from: another size, place among the lights or number of splits loses it.
-			real_t texture_size = 0;
-			uint32_t light_count = 0; // 0: the atlas does not hold it.
-			int light_index = 0;
-			int splits = 0;
-			bool redraw = false; // Something in it started to move: drawn again next frame, without it.
-			bool movers_saved = false; // The copy without what moves is made.
-			bool movers_drawn = false; // The atlas holds what moved last frame.
-		} kept_cascades[4];
-		// The last draw into the shared atlas this light took part in, and the viewport it was for.
-		uint64_t atlas_draw = 0;
-		RID atlas_viewport;
-		// The camera of the last frame that set up the cascades, whichever it drew.
-		uint64_t kept_view_frame = 0;
-		Basis kept_view_basis;
-		Vector3 kept_view_origin;
-		// A cascade kept in two parts (near_cascades_cached, far_cascades_cached; docs/ideas/shadow-caching.md): its
-		// still casters' layer as last drawn. The window moves by whole texels, so the layer scrolls with it and only
-		// the pages newly exposed or whose still casters changed are drawn again.
-		struct CachedCascade {
-			bool valid = false;
-			// What the whole layer depends on: the window's size and depth range, the light's axes it was drawn
-			// with (held while the light turns less than cached_sun_turn_texels), its step on the depth grid, the
-			// layer's size in texels and the light's face culling.
-			Projection projection;
-			Basis basis;
-			int64_t depth_step = 0;
-			Size2i size;
-			bool reverse_cull = false;
-			// The window's lower corner in texels of the light's plane, and the texture of the light's pool that holds it.
-			int64_t origin_x = 0;
-			int64_t origin_y = 0;
-			int layer = 0;
-			// The still casters' signature per page, over the pages from page_x, page_y (page_w by page_h).
-			int64_t page_x = 0;
-			int64_t page_y = 0;
-			int page_w = 0;
-			int page_h = 0;
-			LocalVector<uint64_t> pages;
-			// The angle the light may turn before the layer follows it, as last worked out for this cascade.
-			real_t hold = 0.0;
-			// A layer being made a band at a time for the light's new axes (cached_sun_turn_spread_frames) in
-			// `build_layer` (-1: none): its window, depth step and projection, the bands drawn so far, and the
-			// still casters' signature per page as each band was drawn. It replaces the layer above once done.
-			int build_layer = -1;
-			int build_band = 0;
-			int build_bands = 0;
-			int build_row = 0;
-			Basis build_basis;
-			Projection build_projection;
-			Transform3D build_transform;
-			int64_t build_depth_step = 0;
-			int64_t build_unit_x = 0;
-			int64_t build_unit_y = 0;
-			int64_t build_units = 0;
-			double build_unit = 0.0;
-			Size2i build_size;
-			LocalVector<uint64_t> build_pages;
-		} cached_cascades[4];
+		// What a directional light keeps for a view (a slot of ShadowViewSlots) between frames: each view's cascades follow its
+		// own camera and lie in its own atlas.
+		struct ShadowView {
+			// The still casters' part must be drawn again (they or the light changed).
+			bool static_dirty = true;
+			// The cascades as last drawn, kept for a frame that does not redraw the far ones: the frame, the camera and
+			// the light's direction they were drawn for.
+			struct KeptCascade {
+				Projection projection;
+				Transform3D transform;
+				real_t zfar = 0;
+				real_t split = 0;
+				real_t shadow_texel_size = 0;
+				real_t bias_scale = 0;
+				real_t range_begin = 0;
+				Vector2 uv_scale;
+				uint64_t frame = 0;
+				Vector3 camera;
+				Basis camera_basis;
+				Projection camera_projection;
+				real_t turn = 0; // How far the camera may turn and the cascade still be kept.
+				real_t move = 0; // The same for its moves, in metres.
+				bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
+				Vector3 direction;
+				// What its rectangle in the atlas follows from: another size, place among the lights or number of splits loses it.
+				real_t texture_size = 0;
+				uint32_t light_count = 0; // 0: the atlas does not hold it.
+				int light_index = 0;
+				int splits = 0;
+				bool redraw = false; // Something in it started to move: drawn again next frame, without it.
+				bool movers_saved = false; // The copy without what moves is made.
+				bool movers_drawn = false; // The atlas holds what moved last frame.
+			} kept_cascades[4];
+			// The last draw into the view's atlas this light took part in, and the viewport it was for.
+			uint64_t atlas_draw = 0;
+			RID atlas_viewport;
+			uint32_t holder = 0; // Whoever held the slot before (ShadowViewSlots::get_holders) left it other layers.
+			// The camera of the last frame that set up the cascades, whichever it drew.
+			uint64_t kept_view_frame = 0;
+			Basis kept_view_basis;
+			Vector3 kept_view_origin;
+			// A cascade kept in two parts (near_cascades_cached, far_cascades_cached; docs/ideas/shadow-caching.md): its
+			// still casters' layer as last drawn. The window moves by whole texels, so the layer scrolls with it and only
+			// the pages newly exposed or whose still casters changed are drawn again.
+			struct CachedCascade {
+				bool valid = false;
+				// What the whole layer depends on: the window's size and depth range, the light's axes it was drawn
+				// with (held while the light turns less than cached_sun_turn_texels), its step on the depth grid, the
+				// layer's size in texels and the light's face culling.
+				Projection projection;
+				Basis basis;
+				int64_t depth_step = 0;
+				Size2i size;
+				bool reverse_cull = false;
+				// The window's lower corner in texels of the light's plane, and the texture of the light's pool that holds it.
+				int64_t origin_x = 0;
+				int64_t origin_y = 0;
+				int layer = 0;
+				// The still casters' signature per page, over the pages from page_x, page_y (page_w by page_h).
+				int64_t page_x = 0;
+				int64_t page_y = 0;
+				int page_w = 0;
+				int page_h = 0;
+				LocalVector<uint64_t> pages;
+				// The angle the light may turn before the layer follows it, as last worked out for this cascade.
+				real_t hold = 0.0;
+				// A layer being made a band at a time for the light's new axes (cached_sun_turn_spread_frames) in
+				// `build_layer` (-1: none): its window, depth step and projection, the bands drawn so far, and the
+				// still casters' signature per page as each band was drawn. It replaces the layer above once done.
+				int build_layer = -1;
+				int build_band = 0;
+				int build_bands = 0;
+				int build_row = 0;
+				Basis build_basis;
+				Projection build_projection;
+				Transform3D build_transform;
+				int64_t build_depth_step = 0;
+				int64_t build_unit_x = 0;
+				int64_t build_unit_y = 0;
+				int64_t build_units = 0;
+				double build_unit = 0.0;
+				Size2i build_size;
+				LocalVector<uint64_t> build_pages;
+			} cached_cascades[4];
+		};
+		ShadowView *shadow_views[ShadowViewSlots::MAX] = {}; // Made as the light is first drawn for that view.
+
 		void detect_light_intersects_multiple_cameras(uint32_t p_frame_id) {
 			// We need to detect the case where shadow updates are occurring
 			// more than once per frame. In this case, we need to turn off
@@ -1012,6 +1027,13 @@ public:
 			light_update_frame_id = UINT32_MAX;
 			light_intersects_multiple_cameras_timeout_frame_id = UINT32_MAX;
 			light_intersects_multiple_cameras = false;
+		}
+		~InstanceLightData() {
+			for (ShadowView *view : shadow_views) {
+				if (view) {
+					memdelete(view);
+				}
+			}
 		}
 	};
 
@@ -1349,17 +1371,19 @@ public:
 	LocalVector<InstanceCullResult> scene_cull_result_threads;
 
 	RendererSceneRender::RenderShadowData render_shadow_data[MAX_UPDATE_SHADOWS];
-	// Whose turn it is among the first sun's kept cascades, by what each costs on the GPU. Of one viewport: two that draw into the atlas
-	// in turn keep nothing.
+	// Whose turn it is among the first sun's kept cascades, by what each costs on the GPU: of each viewport with an atlas of its
+	// own. Those that share one keep nothing.
 	struct MeasuredTurns {
 		ShadowTurns turns;
 		RID viewport;
 		RID light;
 		uint64_t frame = 0; // The last drawn by them.
 		bool on = false;
-	} measured_turns;
+	} measured_turns[ShadowViewSlots::MAX];
 	bool _shadow_turns_measured() const;
-	uint64_t directional_atlas_draws = 0; // How many views have drawn into the directional lights' atlas, which they share.
+	ShadowViewSlots shadow_view_slots; // Which of the directional lights' atlases each viewport draws into.
+	int shadow_view_slot = ShadowViewSlots::SHARED; // The one of the view being drawn.
+	void _release_idle_shadow_views();
 	// How long a caster stays among a shadow's moving casters after it last changed.
 	static constexpr uint64_t SHADOW_MOVING_FRAMES = 90;
 	// A caster goes places, for the cascades kept between frames, while it moved within so many frames of the last draw (one
@@ -1576,6 +1600,7 @@ public:
 		struct Shadow {
 			RID light_instance;
 			InstanceLightData *light_data = nullptr;
+			InstanceLightData::ShadowView *view = nullptr; // What it keeps for the view being drawn.
 			RID light_base;
 			uint32_t caster_mask;
 			struct Cascade {
@@ -1673,8 +1698,8 @@ public:
 		real_t rt_min_size_ratio = 0.0;
 	} cull;
 
-	static int _cached_cascade_free_layer(const InstanceLightData *p_light, int p_cascade);
-	void _plan_cached_cascade(InstanceLightData *p_light, int p_cascade, const Cull::Shadow::Cascade &p_cascade_data, RID p_light_instance, RID p_light_base, const LocalVector<ShadowStillCaster> &p_still, RendererSceneRender::RenderShadowData &r_shadow_data);
+	static int _cached_cascade_free_layer(const InstanceLightData::ShadowView *p_view, int p_cascade);
+	void _plan_cached_cascade(InstanceLightData::ShadowView *p_view, int p_cascade, const Cull::Shadow::Cascade &p_cascade_data, RID p_light_instance, RID p_light_base, const LocalVector<ShadowStillCaster> &p_still, RendererSceneRender::RenderShadowData &r_shadow_data);
 
 	struct VisibilityCullData {
 		uint64_t viewport_mask;

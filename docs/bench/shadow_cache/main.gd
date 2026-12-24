@@ -27,9 +27,16 @@ extends Node3D
 #                       far_cascades_every_other_frame:false (every cascade drawn on every frame, the reference for the
 #                       cascades kept between frames; run at --fixed-fps 60 for far_cascades_kept_frames 4)
 #     --mover-from=F, --mover-to=F  the boxes slide only from frame F, and stop at frame F (0, never)
-#     --other-view=N    another world's view draws its own sun shadows into the shared atlas on every fourth frame (N, 0 to
-#                       3), which the main view skips: what the cascades kept from before held is gone. With --mover-to=0
-#                       (else each frame's copy under the boxes heals it), --speed=0.02 and --sun-turn=0.0002
+#     --other-view=N    another world's view draws its own sun shadows on every fourth frame (N, 0 to 3), which the main
+#                       view skips. With --mover-to=0 (else each frame's copy under the boxes heals a lost cascade),
+#                       --speed=0.02 and --sun-turn=0.0002
+#     --beside=KIND     a second view drawn on every frame (docs/ideas/shadow-atlas-per-view.md): `world` has a world and a sun
+#                       of its own, `same` shows this world from behind, `probe` is a reflection probe with shadows
+#                       updated always. The main view draws as few shadow objects as without it, and with `world` and `same`
+#                       the same shots
+#     --beside-to=F     it goes at frame F (0, never)
+#     --beside-jump=1   `same`: its camera jumps 30 m on every frame, so that it draws all its cascades on each (0)
+#     --second-sun=1    a second sun, which `same` does not see: the two views place their cascades differently (0)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #     --rigged=N        rigged hazels (TreeGenerator, TreeWind3D bones) in --rigged-cells=C MultiMeshes over
 #                       --rigged-span=M metres round the start (0, 16, 2000), in a --rigged-wind=U m/s wind (10); their
@@ -37,6 +44,8 @@ extends Node3D
 #                       --tree-bound=0 clears it every frame (always moving casters, as before the bound)
 #   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
 #   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... objects_p95=... objects_max=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
+
+const SECOND_SUN_LAYER := 1 << 1
 
 var args := {}
 var cam: Camera3D
@@ -48,6 +57,8 @@ var per_frame: Array[int] = []
 var mm: MultiMesh
 var placed := 0
 var other_view: SubViewport # --other-view
+var beside: Node # --beside
+var jumping: Camera3D # --beside-jump
 var frame := 0
 var sums := [0.0, 0.0, 0.0]
 var counted := 0
@@ -86,6 +97,8 @@ func _ready() -> void:
 	_build()
 	if args.has("other-view"):
 		_build_other_view()
+	if args.has("beside"):
+		_build_beside(args["beside"])
 	last_usec = Time.get_ticks_usec()
 	RenderingServer.frame_post_draw.connect(_drawn)
 
@@ -114,6 +127,14 @@ func _build() -> void:
 	sun.directional_shadow_max_distance = float(args.get("shadow-max", "300"))
 	sun.rotation_degrees = Vector3(-38.0, 30.0, 0.0)
 	add_child(sun)
+	if int(args.get("second-sun", "0")) != 0:
+		var second := DirectionalLight3D.new()
+		second.shadow_enabled = true
+		second.light_energy = 0.4
+		second.directional_shadow_max_distance = sun.directional_shadow_max_distance
+		second.rotation_degrees = Vector3(-50.0, -60.0, 0.0)
+		second.layers = SECOND_SUN_LAYER
+		add_child(second)
 
 	var ground_mat := StandardMaterial3D.new()
 	ground_mat.albedo_color = Color(0.45, 0.42, 0.36)
@@ -296,7 +317,41 @@ func _build_other_view() -> void:
 	add_child(other_view)
 
 
+func _build_beside(p_kind: String) -> void:
+	if p_kind == "probe":
+		var probe := ReflectionProbe.new()
+		probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
+		probe.enable_shadows = true
+		probe.size = Vector3(40.0, 20.0, 40.0)
+		probe.position = Vector3(0.0, 5.0, -10.0) # Drawn only while the camera sees its box.
+		beside = probe
+		add_child(beside)
+		return
+	if p_kind == "world":
+		_build_other_view()
+		beside = other_view
+		other_view = null
+	else:
+		beside = SubViewport.new()
+		beside.size = Vector2i(320, 180)
+		var camera := Camera3D.new()
+		camera.position = Vector3(0.0, 3.0, 0.0)
+		camera.rotation_degrees = Vector3(-10.0, 180.0, 0.0)
+		camera.cull_mask &= ~SECOND_SUN_LAYER
+		beside.add_child(camera)
+		if int(args.get("beside-jump", "0")) != 0:
+			jumping = camera
+		add_child(beside)
+	beside.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+
+
 func _process(_delta: float) -> void:
+	if beside and frame > 0 and frame == int(args.get("beside-to", "0")):
+		beside.queue_free()
+		beside = null
+		jumping = null
+	if jumping:
+		jumping.position.x = 30.0 * (frame % 2)
 	if other_view:
 		var other := frame % 4 == int(args["other-view"])
 		other_view.render_target_update_mode = SubViewport.UPDATE_ONCE if other else SubViewport.UPDATE_DISABLED
