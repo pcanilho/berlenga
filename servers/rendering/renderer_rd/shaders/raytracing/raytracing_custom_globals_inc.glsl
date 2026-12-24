@@ -62,6 +62,10 @@ float rt_point_size = 1.0;
 // IN_SHAPED_HIT: the traced surface is a capture, which went through vertex() already and keeps its own position and
 // frame, so vertex() need only fill the varyings. False for a rested grass copy, whose frame is vertex()'s.
 bool rt_shaped_hit = false;
+// RT_KEEP_0 to 2: what vertex() stored of this copy with its capture or its rest record.
+uvec4 rt_keep_0 = uvec4(0u);
+uvec4 rt_keep_1 = uvec4(0u);
+uvec4 rt_keep_2 = uvec4(0u);
 bool rt_in_rest = false; // IN_RT_REST: a rested grass copy's hit (FLAG_REST_VARIANT).
 vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.
 int rt_rest_variant = -1; // RT_REST_VARIANT / RT_REST_TRANSFORM: read only by the rest record pass.

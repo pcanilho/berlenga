@@ -158,6 +158,12 @@ ShaderTypes::ShaderTypes() {
 	// (negative: none) and the transform, in the copy's own frame, from that variant's blade onto this copy's rest pose.
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_VARIANT"] = ShaderLanguage::TYPE_INT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_TRANSFORM"] = ShaderLanguage::TYPE_MAT4;
+	// What a path traced hit needs of vertex() that is one value over the whole copy (a MultiMesh record, or the mesh),
+	// packed by the shader. Written, they are stored once a copy, by its vertex 0, with every capture and rest record, in
+	// place of the capture's vertex() inputs; at a hit (IN_RAY_TRACING) they hold the values stored.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_KEEP_0"] = ShaderLanguage::TYPE_UVEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_KEEP_1"] = ShaderLanguage::TYPE_UVEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_KEEP_2"] = ShaderLanguage::TYPE_UVEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	// The plant (assembly) a vertex belongs to: a mesh part's owner (RenderingServer.mesh_set_parts), else the instance.
