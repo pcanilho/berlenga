@@ -470,7 +470,8 @@ private:
 		LocalVector<MeshLevelFile::Tail> tails; // Levels to..from - 1.
 		LocalVector<uint32_t> pack_levels;
 		LocalVector<Vector<uint8_t>> pack_bytes;
-		Error error = OK;
+		Error error = OK; // Of the levels.
+		Error pack_error = OK; // Of the clusters: without them the levels are drawn whole.
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 
 		struct Piece {
@@ -517,11 +518,11 @@ private:
 	void _levels_free(Mesh::Surface *p_surface);
 	void _levels_free_all();
 	// Makes the surface an ordinary one: whole, its vertices in the order they were given in.
-	void _levels_keep_whole(Mesh *p_mesh, uint32_t p_surface);
-	_FORCE_INLINE_ void _levels_leave(Mesh *p_mesh, uint32_t p_surface) {
-		if (unlikely(p_mesh->surfaces[p_surface]->levels)) {
-			_levels_keep_whole(p_mesh, p_surface);
-		}
+	bool _levels_keep_whole(Mesh *p_mesh, uint32_t p_surface);
+	void _levels_freeze(Mesh::Surface *p_surface);
+	// False where the rest of the surface can't be read any more: its buffers then hold the far levels only, for good.
+	_FORCE_INLINE_ bool _levels_leave(Mesh *p_mesh, uint32_t p_surface) {
+		return likely(!p_mesh->surfaces[p_surface]->levels) || _levels_keep_whole(p_mesh, p_surface);
 	}
 	_FORCE_INLINE_ static uint32_t _levels_clamp(const Mesh::Surface *p_surface, uint32_t p_lod) {
 		return likely(!p_surface->levels) ? p_lod : MAX(p_lod, p_surface->levels->resident);
@@ -1640,6 +1641,7 @@ public:
 	void update_mesh_levels(uint64_t p_frame);
 	// For what reads a mesh's vertices by number, or draws it by counts of its own: whole from now on, as it was added.
 	void mesh_surface_keep_whole(RID p_mesh, uint32_t p_surface);
+	void mesh_keep_whole(RID p_mesh); // Every surface, where the mesh is there.
 	// Surfaces whose clusters are still building or queued (RenderingServer.RENDERING_NOT_READY_MESH_CLUSTER_BUILDS):
 	// until they attach, those surfaces draw without their clusters and their cluster buffers are still to come.
 	uint32_t get_cluster_builds_pending() const { return cluster_builds.size() + cluster_build_queue.size(); }

@@ -51,9 +51,11 @@ Small plants take 2 to 50 KB in all and are left alone.
   meshes made for in-place updates and those without coarser levels stay whole.
 - Order: vertices go coarsest level first, so a level's vertices are the front of the buffer. The levels coarser than 1/64
   of the mesh (256 KB at least) are made with the mesh and never leave.
-- File: every level's new vertices and its indices, compressed with zstd, under `user://mesh_levels`. It is named by a
+- File: every level's new vertices and its indices, compressed with zstd, under `user://mesh_levels` (on iOS in the
+  app's caches: `user://` is backed up there). It is named by a
   digest of the arrays, so the next launch finds it, and read back once before it is trusted. Clusters are kept in a
-  second file next to it and are not built again.
+  second file next to it and are not built again. A cluster file that can't be read leaves the mesh without clusters, not
+  without its near levels.
 - Asking: each pass clamps the level it picks to the finest one there and records what it wanted. All passes of a frame clamp
   alike, so the counts of the GPU culling agree with the index buffers. What is there changes only between frames.
 - Budget: `rendering/streaming/mesh_level_budget_mb`, by default 1/16 of the phone's memory between 128 MB and 1 GB. The
@@ -97,7 +99,8 @@ Unit tests: `*MeshLevel*`.
 
 - A mesh is the unit. A near tree needs its finest level whole, and one hero tree can fill a small budget.
 - The first launch writes the files. An export does not carry them: they would double what the package holds of each mesh.
-  `mesh_level_cache_limit_mb` (2 GB) bounds the folder.
+  `mesh_level_cache_limit_mb` (2 GB) bounds the folder; the files used least recently go first. A project whose meshes
+  need more writes some of them at every launch.
 - A MultiMesh asks for the level of its nearest instance. One whose box holds the camera asks for the finest.
 - A viewport drawn once and a probe draw what is there, which may be coarser than what they wanted.
 - Outside fixed frames, a near level shows some frames after it is asked for: a jump of the camera shows the coarse one first.

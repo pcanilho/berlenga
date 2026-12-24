@@ -367,6 +367,25 @@ Span<uint8_t> MeshLevelFile::part_data(const MeshLevels &p_levels, uint32_t p_le
 	}
 }
 
+void MeshLevelFile::mark_used(const String &p_path) {
+	const uint64_t day = 24 * 60 * 60;
+	const uint64_t now = uint64_t(OS::get_singleton()->get_unix_time());
+	const uint64_t then = FileAccess::get_modified_time(p_path);
+	if (then <= now && now - then < day) {
+		return;
+	}
+	// The file's own first bytes, written over themselves: a reader sees no other.
+	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ_WRITE);
+	if (f.is_null()) {
+		return; // A folder that can only be read is not trimmed either.
+	}
+	const uint32_t first = f->get_32();
+	if (f->get_error() == OK) {
+		f->seek(0);
+		f->store_32(first);
+	}
+}
+
 Error MeshLevelFile::save(const String &p_path, const MeshLevels &p_levels) {
 	ERR_FAIL_COND_V(p_levels.base != 0, ERR_INVALID_PARAMETER);
 	const uint32_t level_count = p_levels.level_vertices.size();

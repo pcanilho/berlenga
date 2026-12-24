@@ -83,6 +83,8 @@ public:
 	// The name the surface's file goes by in p_dir: made of what the file is made of.
 	static String get_name(const RenderingServerTypes::SurfaceData &p_surface, const String &p_dir);
 
+	// Gives a file today's date, which is what the folder is trimmed by. Any thread.
+	static void mark_used(const String &p_path);
 	// Writes every level, reads the file back and compares, then gives it its name: a file by that name is whole.
 	static Error save(const String &p_path, const MeshLevels &p_levels);
 	// Sizes only (no arrays), checked against the file's length.
@@ -127,6 +129,7 @@ public:
 	Error open(const String &p_path);
 	bool is_hierarchy() const { return hierarchy; }
 	const LocalVector<Pack> &get_packs() const { return packs; }
+	const String &get_path() const { return path; }
 	Error read(uint32_t p_level, Vector<uint8_t> &r_pack) const; // Any thread.
 
 private:

@@ -2308,7 +2308,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
-	_levels_leave(mesh, p_surface);
+	ERR_FAIL_COND(!_levels_leave(mesh, p_surface)); // The offset is one in the whole buffer.
 	_buffers_use(mesh->surfaces[p_surface]);
 	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->vertex_buffer.is_null());
@@ -2335,7 +2335,7 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
-	_levels_leave(mesh, p_surface);
+	ERR_FAIL_COND(!_levels_leave(mesh, p_surface)); // The offset is one in the whole buffer.
 	_buffers_use(mesh->surfaces[p_surface]);
 	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->attribute_buffer.is_null());
@@ -2355,7 +2355,7 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
-	_levels_leave(mesh, p_surface);
+	ERR_FAIL_COND(!_levels_leave(mesh, p_surface)); // The offset is one in the whole buffer.
 	_buffers_use(mesh->surfaces[p_surface]);
 	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->skin_buffer.is_null());
@@ -2375,7 +2375,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
-	_levels_leave(mesh, p_surface);
+	ERR_FAIL_COND(!_levels_leave(mesh, p_surface)); // The offset is one in the whole buffer.
 	_buffers_use(mesh->surfaces[p_surface]);
 	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->index_buffer.is_null());
@@ -2394,7 +2394,7 @@ RID MeshStorage::mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
-	const_cast<MeshStorage *>(this)->_levels_leave(mesh, p_surface);
+	ERR_FAIL_COND_V(!const_cast<MeshStorage *>(this)->_levels_leave(mesh, p_surface), RID());
 	const_cast<MeshStorage *>(this)->_buffers_use(mesh->surfaces[p_surface]);
 	const_cast<MeshStorage *>(this)->_buffers_free_host(mesh->surfaces[p_surface]); // A script keeps the RID: never released.
 	return mesh->surfaces[p_surface]->vertex_buffer;
@@ -2404,7 +2404,7 @@ RID MeshStorage::mesh_surface_get_attribute_buffer_rd_rid(RID p_mesh, int p_surf
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
-	const_cast<MeshStorage *>(this)->_levels_leave(mesh, p_surface);
+	ERR_FAIL_COND_V(!const_cast<MeshStorage *>(this)->_levels_leave(mesh, p_surface), RID());
 	const_cast<MeshStorage *>(this)->_buffers_use(mesh->surfaces[p_surface]);
 	const_cast<MeshStorage *>(this)->_buffers_free_host(mesh->surfaces[p_surface]); // A script keeps the RID: never released.
 	return mesh->surfaces[p_surface]->attribute_buffer;
@@ -2421,7 +2421,7 @@ RID MeshStorage::mesh_surface_get_index_buffer_rd_rid(RID p_mesh, int p_surface)
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
-	const_cast<MeshStorage *>(this)->_levels_leave(mesh, p_surface);
+	ERR_FAIL_COND_V(!const_cast<MeshStorage *>(this)->_levels_leave(mesh, p_surface), RID());
 	const_cast<MeshStorage *>(this)->_buffers_use(mesh->surfaces[p_surface]);
 	const_cast<MeshStorage *>(this)->_buffers_free_host(mesh->surfaces[p_surface]); // A script keeps the RID: never released.
 	return mesh->surfaces[p_surface]->index_buffer;
@@ -4719,8 +4719,8 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 			newVector.resize_initialized(sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE * mesh->surface_count);
 
 			for (uint32_t i = 0; i < mesh->surface_count; i++) {
-				_levels_leave(mesh, i); // The commands count the full mesh's indices.
-				uint32_t count = mesh_surface_get_vertices_drawn_count(mesh->surfaces[i]);
+				// The commands count the full mesh's indices.
+				uint32_t count = _levels_leave(mesh, i) ? mesh_surface_get_vertices_drawn_count(mesh->surfaces[i]) : 0;
 				newVector.set(i * sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE, static_cast<uint8_t>(count));
 				newVector.set(i * sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE + 1, static_cast<uint8_t>(count >> 8));
 				newVector.set(i * sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE + 2, static_cast<uint8_t>(count >> 16));
@@ -6071,6 +6071,7 @@ void MeshStorage::_geometry_streaming_update() {
 static constexpr uint64_t BUFFER_RELEASE_FRAMES = 60;
 
 void MeshStorage::_buffers_keep_host(Mesh::Surface *p_surface, const Vector<uint8_t> &p_vertex, const Vector<uint8_t> &p_attribute, const Vector<uint8_t> &p_index, const RenderingServerTypes::SurfaceData &p_data, BitField<RD::BufferCreationBits> p_vertex_flags, BitField<RD::BufferCreationBits> p_other_flags) {
+	DEV_ASSERT(!p_surface->levels); // One scheme or the other.
 	BufferHost *host = memnew(BufferHost);
 	host->vertex = p_vertex;
 	if (!(p_data.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (p_data.format & RSE::ARRAY_FORMAT_NORMAL) && !(p_data.format & RSE::ARRAY_FORMAT_TANGENT)) {

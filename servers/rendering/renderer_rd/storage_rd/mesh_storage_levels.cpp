@@ -59,13 +59,21 @@ static RID _padded_vertex_buffer(const Vector<uint8_t> &p_vertex_data, uint32_t 
 }
 
 void MeshStorage::set_mesh_levels_enabled(bool p_enabled) {
-	mesh_level_dir = GLOBAL_GET("rendering/streaming/mesh_level_cache");
-	mesh_levels_enabled = p_enabled && !mesh_level_dir.is_empty();
+	mesh_levels_enabled = p_enabled;
 	if (!mesh_levels_enabled) {
 		return;
 	}
-	// Files of meshes the project no longer has stay behind: the oldest go once the folder is over its limit. One that is
-	// still wanted is written again.
+	mesh_level_dir = GLOBAL_GET("rendering/streaming/mesh_level_cache");
+	if (mesh_level_dir.is_empty()) {
+#ifdef APPLE_EMBEDDED_ENABLED
+		// user:// is Documents there, which goes into the phone's backups. This can be made again.
+		mesh_level_dir = OS::get_singleton()->get_cache_path().path_join("mesh_levels");
+#else
+		mesh_level_dir = "user://mesh_levels";
+#endif
+	}
+	// Files of meshes the project no longer has stay behind: those not used for longest go once the folder is over its
+	// limit. One that is still wanted is written again.
 	Ref<DirAccess> dir = DirAccess::open(mesh_level_dir);
 	if (dir.is_null()) {
 		return;
@@ -180,7 +188,9 @@ void MeshStorage::_levels_prepare(void *p_prepare) {
 	LevelPrepare *prepare = static_cast<LevelPrepare *>(p_prepare);
 	const String path = MeshLevelFile::get_name(prepare->source, prepare->dir);
 	prepare->error = prepare->file.open(path); // Written by an earlier launch, or for another mesh with the same arrays.
-	if (prepare->error != OK) {
+	if (prepare->error == OK) {
+		MeshLevelFile::mark_used(path);
+	} else {
 		MeshLevels levels;
 		prepare->error = levels.cut(prepare->source, UINT64_MAX) ? MeshLevelFile::save(path, levels) : ERR_INVALID_DATA;
 		if (prepare->error == OK) {
@@ -242,7 +252,9 @@ void MeshStorage::_levels_ready(Mesh *p_mesh, Mesh::Surface *p_surface, const Me
 	if (levels->failed || cut.level_vertices.size() != p_surface->lod_count + 1 || cut.level_vertices[levels->resident] != levels->vertices) {
 		WARN_PRINT_ONCE(vformat("Can't write mesh levels to '%s': meshes stay in graphics memory whole.", mesh_level_dir));
 		levels->failed = true;
-		_levels_keep_whole(p_mesh, _surface_index(p_mesh->surfaces, p_mesh->surface_count, p_surface));
+		if (_levels_keep_whole(p_mesh, _surface_index(p_mesh->surfaces, p_mesh->surface_count, p_surface))) {
+			p_mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH_VERTICES); // Kept shadows were drawn from a coarser level.
+		}
 		return;
 	}
 	levels->file = p_file;
@@ -294,12 +306,27 @@ bool MeshStorage::_levels_source(const Mesh::Surface *p_surface, RenderingServer
 	return true;
 }
 
-void MeshStorage::_levels_keep_whole(Mesh *p_mesh, uint32_t p_surface) {
-	ERR_FAIL_UNSIGNED_INDEX(p_surface, p_mesh->surface_count);
+// For a surface whose file is gone: what is there stays, and nothing more is asked for or let go.
+void MeshStorage::_levels_freeze(Mesh::Surface *p_surface) {
+	SurfaceLevels *levels = p_surface->levels;
+	level_surfaces.erase(levels->id); // Jobs under way drop what they made.
+	if (levels->residency != SurfaceLevels::NONE) {
+		level_residency.remove(levels->residency);
+		level_residency_ids.erase(levels->residency);
+		levels->residency = SurfaceLevels::NONE;
+	}
+	levels->ready = false;
+	levels->loading = false;
+	levels->failed = true;
+}
+
+bool MeshStorage::_levels_keep_whole(Mesh *p_mesh, uint32_t p_surface) {
+	ERR_FAIL_UNSIGNED_INDEX_V(p_surface, p_mesh->surface_count, false);
 	Mesh::Surface *s = p_mesh->surfaces[p_surface];
 	RenderingServerTypes::SurfaceData data;
 	if (!_levels_source(s, data)) {
-		return; // It keeps the levels it has.
+		_levels_freeze(s);
+		return false;
 	}
 	RD *rd = RD::get_singleton();
 	_levels_detach_packs(s);
@@ -329,6 +356,7 @@ void MeshStorage::_levels_keep_whole(Mesh *p_mesh, uint32_t p_surface) {
 	if (clusters && !p_mesh->clusters_off && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
 		_surface_start_cluster_build(p_mesh, s, mesh_rid, p_surface, data, false);
 	}
+	return true;
 }
 
 void MeshStorage::mesh_surface_keep_whole(RID p_mesh, uint32_t p_surface) {
@@ -336,6 +364,13 @@ void MeshStorage::mesh_surface_keep_whole(RID p_mesh, uint32_t p_surface) {
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX(p_surface, mesh->surface_count);
 	_levels_leave(mesh, p_surface);
+}
+
+void MeshStorage::mesh_keep_whole(RID p_mesh) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	for (uint32_t i = 0; mesh && i < mesh->surface_count; i++) {
+		_levels_leave(mesh, i);
+	}
 }
 
 /* CLUSTERS */
@@ -360,6 +395,7 @@ void MeshStorage::_levels_start_clusters(Mesh *p_mesh, Mesh::Surface *p_surface)
 		return;
 	}
 	if (p_surface->levels->packs.open(name) == OK) {
+		MeshLevelFile::mark_used(name);
 		_levels_attach_packs(p_surface);
 		return;
 	}
@@ -380,6 +416,9 @@ void MeshStorage::_levels_start_clusters(Mesh *p_mesh, Mesh::Surface *p_surface)
 
 void MeshStorage::_levels_clusters_built(Mesh::Surface *p_surface, const ClusterBuild *p_build) {
 	p_surface->cluster_build = 0;
+	if (!p_surface->levels->ready) {
+		return; // Its file went meanwhile (_levels_freeze()).
+	}
 	if (p_build->pack_error != OK) {
 		WARN_PRINT_ONCE(vformat("Can't write mesh clusters to '%s' (%s): heavy meshes draw without them.", mesh_level_dir, error_names[p_build->pack_error]));
 		return;
@@ -435,8 +474,19 @@ void MeshStorage::_levels_read(void *p_load) {
 		load->error = load->file.read_tail(load->to + i, load->tails[i]);
 	}
 	load->pack_bytes.resize(load->pack_levels.size());
-	for (uint32_t i = 0; load->error == OK && i < load->pack_levels.size(); i++) {
-		load->error = load->packs.read(load->pack_levels[i], load->pack_bytes[i]);
+	for (uint32_t i = 0; load->error == OK && load->pack_error == OK && i < load->pack_levels.size(); i++) {
+		load->pack_error = load->packs.read(load->pack_levels[i], load->pack_bytes[i]);
+	}
+	if (load->pack_error != OK) {
+		load->pack_levels.clear();
+		load->pack_bytes.clear();
+	}
+	// Not left for the next launch to trip over: it writes them again.
+	if (load->error == ERR_FILE_CORRUPT) {
+		DirAccess::remove_absolute(load->file.get_path());
+	}
+	if (load->pack_error == ERR_FILE_CORRUPT) {
+		DirAccess::remove_absolute(load->packs.get_path());
 	}
 }
 
@@ -763,6 +813,10 @@ void MeshStorage::update_mesh_levels(uint64_t p_frame) {
 					if (load->to < load->from) {
 						level_residency.landed((*s)->levels->residency, true);
 					}
+				}
+				if (load->pack_error != OK && s && load->packs_generation == (*s)->levels->packs_generation) {
+					WARN_PRINT_ONCE(vformat("Can't read the mesh clusters in '%s' (%s): the mesh draws without them.", load->packs.get_path(), error_names[load->pack_error]));
+					_levels_detach_packs(*s);
 				}
 				if (load->error != OK || !s) {
 					level_loads.remove_at(i);
