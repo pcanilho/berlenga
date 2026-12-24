@@ -381,6 +381,14 @@ layout(set = 0, binding = 19) uniform texture3D volume_shadow_texture; // 18: th
 layout(set = 0, binding = 20) uniform texture2D smoke_shadow_a;
 layout(set = 0, binding = 21) uniform texture2D smoke_shadow_b;
 
+// The clouds' sky visibility (WeatherMap3D's cloud sky map), as in scene_forward_clustered_inc.glsl; see cloud_sky_inc.glsl.
+layout(set = 0, binding = 22) uniform texture2D cloud_sky_texture;
+layout(set = 0, binding = 23, std140) uniform CloudSkyDataBlock {
+	vec4 rect; // corner x, z, 1 / size, the followed point's height
+	vec4 info; // x: 1 when on
+}
+cloud_sky_data;
+
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
