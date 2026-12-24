@@ -246,7 +246,7 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::occlusion_read(const Ve
 		return; // Asked for before the render buffers were made anew.
 	}
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	uint64_t hidden = 0;
+	uint64_t hidden = 0; // by those that take part from here on: a scene where many hide a little each doesn't pay
 	if (p_counts.size() >= int64_t(read->triangles.size() * sizeof(uint32_t))) {
 		const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_counts.ptr());
 		for (const Occlusion::Read::Job &job : read->jobs) {
@@ -254,11 +254,11 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::occlusion_read(const Ve
 			for (uint32_t k = job.first_counter; k < job.first_counter + MM_CULL_MAX_BANDS; k++) {
 				job_hidden += uint64_t(read->triangles[k]) * counts[k];
 			}
-			hidden += job_hidden;
 			Occlusion::Member &member = o.members[job.key];
 			// One that is in stays in down to half, here and for the whole below: no going back and forth at the line.
 			member.in = job_hidden >= OCCLUSION_MIN_PER_DRAW * job.commands / (member.in ? 2 : 1);
 			member.frame = frame;
+			hidden += member.in ? job_hidden : 0;
 		}
 	}
 	perf_feature_set(PERF_MOBILE_OCCLUSION_HIDDEN_KTRIS, hidden / 1000);

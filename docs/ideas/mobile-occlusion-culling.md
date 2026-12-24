@@ -53,7 +53,7 @@ level, empty or not, and phones can't take the number of draws from the GPU (`dr
 meadow a quarter of the MultiMeshes hold 95% of what is hidden and 40% of them none of it. So one frame in 16 is counted
 per MultiMesh: those with 1000 hidden triangles for each of their draws take part until the count falls under half of that,
 and an eighth of the others joins each counted frame, so every one gets its turn in 128. The rest are drawn whole in phase
-one. When the total falls below the line, all take part once more before the pass rests. A view tries only from its fourth
+one, and what they hide doesn't count towards the line above: a scene where many hide a little each rests. When the total falls below the line, all take part once more before the pass rests. A view tries only from its fourth
 frame in a row (a bake's views draw a few).
 
 **Not used** with MSAA (four samples stored and loaded), reflection probes, several views, an opaque material that writes
@@ -78,7 +78,9 @@ with ambient occlusion and with glow a pixel in two frames differs, as it does b
 Standing still where 81,000 triangles are hidden, under the line of 230,400 at 640x360, it runs 2 frames, rests 120, runs 2,
 rests 240.
 
-Not timed on a phone. What stays: a plant is tested whole, by a box with room for its sway; Forward+ also tests its leaves
+Not timed on a phone. The split costs more than the store and load: the second pass's vertices wait for the compute, and
+that for the first pass's fragments, a full stop between vertex and fragment work that otherwise overlap. So time the
+whole frame with the setting on and off, on a Mali and an Adreno, not the passes alone. What stays: a plant is tested whole, by a box with room for its sway; Forward+ also tests its leaves
 part by part, and hides about half of the meadow's triangles.
 
 ## Code
