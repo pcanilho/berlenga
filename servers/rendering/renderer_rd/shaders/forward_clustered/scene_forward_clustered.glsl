@@ -628,7 +628,9 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 layout(location = 1) out uvec2 visibility_id_output;
 #endif
 
-#endif //MODE_RENDER_NORMAL
+#elif defined(MODE_VISIBILITY_IDS)
+layout(location = 0) out uvec2 visibility_id_output; // The same IDs with no normals beside them.
+#endif //MODE_RENDER_NORMAL_ROUGHNESS
 #else // RENDER DEPTH
 
 #ifdef MODE_SEPARATE_SPECULAR
@@ -3134,16 +3136,6 @@ void fragment_shader(in SceneData scene_data) {
 	}
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
 
-#ifdef MODE_VISIBILITY_IDS
-	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
-	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
-	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
-	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
-	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
-	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
-		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
-	}
-#endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;
@@ -3157,6 +3149,17 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 #endif //MODE_RENDER_NORMAL_ROUGHNESS
+
+#ifdef MODE_VISIBILITY_IDS
+	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
+	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
+	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
+	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
+	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
+		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
+	}
+#endif
 
 //nothing happens, so a tree-ssa optimizer will result in no fragment shader :)
 #else

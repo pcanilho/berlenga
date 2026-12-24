@@ -93,6 +93,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_VISIBLE_RECORD_FILTER,
 	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
 	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
+	PERF_PREPASS_WRITES, // The camera's depth prepass: 0 depth alone, 1 triangle IDs too, 2 normals, 3 both. Normals run whole materials.
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_RESOLVE_OFFERED, // Of these: the camera's MultiMesh surfaces, while visibility_resolve_multimesh is on.
 	PERF_RESOLVE_LEFT_SURFACE, // Those left to the forward draw, by reason (VisibilityResolve::LeftOut).
@@ -327,6 +328,7 @@ inline Dictionary perf_features_get() {
 		"visible_record_filter",
 		"motion_in_prepass",
 		"motion_in_color",
+		"prepass_writes",
 		"resolved_multimeshes",
 		"resolve_offered",
 		"resolve_left_surface",
