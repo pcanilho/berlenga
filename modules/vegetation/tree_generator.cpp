@@ -6859,9 +6859,9 @@ float TreeGenerator::bark_height(BarkKind p_kind, float p_around, float p_along,
 	return raw * scale;
 }
 
-TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[BARK_MAX + 1];
+TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[SHARED_SLOTS];
 Mutex TreeGenerator::shared_bark_mutex;
-Ref<Texture2D> TreeGenerator::loaded_bark_textures[(TreeGenerator::BARK_MAX + 1) * 3];
+Ref<Texture2D> TreeGenerator::loaded_bark_textures[SHARED_SLOTS * 3];
 
 bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
@@ -6899,7 +6899,7 @@ Ref<Texture2D> TreeGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_
 		return Ref<Texture2D>();
 	}
 	const int key = p_loaded->get_meta(SNAME("_tree_bark_texture"));
-	if (key < 0 || key >= (BARK_MAX + 1) * 3) {
+	if (key < 0 || key >= SHARED_SLOTS * 3) {
 		return Ref<Texture2D>();
 	}
 	MutexLock lock(shared_bark_mutex);
@@ -16061,6 +16061,12 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	if (lichen_texture.is_valid()) {
 		return lichen_texture;
 	}
+	// The same for every tree: one for the process, as the barks and the moss.
+	BarkSet shared;
+	if (_shared_bark_get(SHARED_LICHEN, shared)) {
+		lichen_texture = shared.albedo;
+		return lichen_texture;
+	}
 	const int N = 512;
 	const float texel = LICHEN_TILE / N;
 	struct Colony {
@@ -16186,7 +16192,9 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	}
 	Ref<Image> img = Image::create_from_data(N, N, false, Image::FORMAT_RGBA8, data);
 	img->generate_mipmaps();
-	lichen_texture = ImageTexture::create_from_image(img);
+	shared.albedo = ImageTexture::create_from_image(img);
+	_shared_bark_put(SHARED_LICHEN, shared);
+	lichen_texture = shared.albedo;
 	return lichen_texture;
 }
 
@@ -16194,7 +16202,7 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 // centimetres across, dark in the gaps. Albedo multiplies the vertex colour, which carries the
 // green; the height also lifts the shell into cushions.
 const TreeGenerator::BarkSet &TreeGenerator::_moss_set() {
-	if (moss_set.albedo.is_valid() || _shared_bark_get(BARK_MAX, moss_set)) {
+	if (moss_set.albedo.is_valid() || _shared_bark_get(SHARED_MOSS, moss_set)) {
 		return moss_set;
 	}
 	const int N = 512;
@@ -16274,7 +16282,7 @@ const TreeGenerator::BarkSet &TreeGenerator::_moss_set() {
 	moss_set.normal = ImageTexture::create_from_image(ni);
 	moss_set.roughness = ImageTexture::create_from_image(ri);
 	moss_set.height = Image::create_from_data(N, N, false, Image::FORMAT_RF, hbytes);
-	_shared_bark_put(BARK_MAX, moss_set);
+	_shared_bark_put(SHARED_MOSS, moss_set);
 	return moss_set;
 }
 
