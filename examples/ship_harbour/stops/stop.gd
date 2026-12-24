@@ -1,6 +1,6 @@
 class_name Stop
 extends Node3D
-## A place on the route. Its scene is there only while the ship is near, so a phone runs one or two stops at a time and
+## A place on the route. Its scene is there only while the ship is near, so a phone runs two or three stops at a time and
 ## every lap finds them whole again.
 
 @export var title := ""
