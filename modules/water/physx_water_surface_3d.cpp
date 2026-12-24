@@ -8930,6 +8930,11 @@ void PhysXWaterSurface3D::_rebuild() {
 			// they share one shader rather than build the same one twice.
 			shader_features |= SHADER_FEATURE_SHORE_GROUND;
 		}
+		if (!_per_pixel_normals_shown()) {
+			// From the first shader on: joining later it would wait for a second one, and until that is there the
+			// editor's water would be black, reading wave textures only a running simulation makes.
+			shader_features |= SHADER_FEATURE_VERTEX_NORMALS;
+		}
 		Ref<Shader> shader = water_shared_shader(_water_src());
 		Ref<ShaderMaterial> m;
 		m.instantiate();
