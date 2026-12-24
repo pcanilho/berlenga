@@ -9355,8 +9355,10 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 	return out;
 }
 
+static constexpr int PARTS_SHADER_KEY = 2; // Instanced parts' place in PlantGenerator::shaders, and their "_plant_shader_key".
+
 Ref<Shader> PlantGenerator::_plant_shader(bool p_silk, bool p_parts) {
-	const int key = p_silk ? 1 : (p_parts ? 2 : 0);
+	const int key = p_silk ? 1 : (p_parts ? PARTS_SHADER_KEY : 0);
 	static Mutex mutex; // Asked for on the workers that make plant sets.
 	MutexLock lock(mutex);
 	Ref<Shader> &sh = shaders[key];
@@ -10088,7 +10090,7 @@ void fragment() {
 )";
 	sh.instantiate();
 	sh->set_code(GrassField3D::add_camera_cutout(code));
-	if (key == 2) {
+	if (key == PARTS_SHADER_KEY) {
 		sh->set_meta(SNAME("_plant_shader_key"), key); // A loaded set's parts take the live one (set_share_shaders).
 	}
 	return sh;
@@ -10099,7 +10101,7 @@ Ref<Shader> PlantGenerator::shared_parts_shader(const Ref<Shader> &p_loaded) {
 		return Ref<Shader>();
 	}
 	const int key = p_loaded->get_meta(SNAME("_plant_shader_key"));
-	if (key != 2) {
+	if (key != PARTS_SHADER_KEY) {
 		return Ref<Shader>();
 	}
 	const Ref<Shader> live = _plant_shader(false, true);
@@ -10330,7 +10332,7 @@ bool PlantGenerator::is_plant_mesh(const Ref<Mesh> &p_mesh) {
 	if (m.is_null() || m->get_shader().is_null()) {
 		return false;
 	}
-	return m->get_shader() == shaders[0] || m->get_shader() == shaders[2];
+	return m->get_shader() == shaders[0] || m->get_shader() == shaders[PARTS_SHADER_KEY];
 }
 
 Ref<ShaderMaterial> PlantGenerator::_material(const Color &p_color, float p_roughness, bool p_backlight) const {
@@ -13257,7 +13259,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			const bool has_c0 = pc0.size() == pv.size() * 4;
 			const Ref<ShaderMaterial> part_mat = pm->surface_get_material(si);
 			const int part_key = part_mat.is_valid() && part_mat->get_shader().is_valid() ? int(part_mat->get_shader()->get_meta(SNAME("_plant_shader_key"), -1)) : -1;
-			const bool plant = part_key == 3 || part_key == 4; // the plant shader's parts variant
+			const bool plant = part_key == PARTS_SHADER_KEY;
 			// A tree's instanced shoots carry their crown's shade of the sky per record (TreeGenerator, trees.md 9j), where a
 			// grown leaf has it in CUSTOM0.r.
 			const bool shaded = !has_c0 && mm->is_using_custom_data() && part_mat.is_valid() && float(part_mat->get_shader_parameter(SNAME("shoot_parts"))) > 0.5f;
