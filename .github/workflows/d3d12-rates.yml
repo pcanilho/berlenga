@@ -1,0 +1,26 @@
+# Berlenga: docs/bench/d3d12_rates on WARP: draws under a shading rate image without the engine, one process a case.
+name: Shading rates without the engine (WARP)
+on:
+  push:
+    branches: ["claude/d3d12-rates-repro-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d3d12-rates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rates:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/bench/d3d12_rates
+      - name: Draw
+        shell: bash
+        run: bash docs/bench/d3d12_rates/run.sh
