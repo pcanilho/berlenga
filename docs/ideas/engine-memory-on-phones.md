@@ -43,10 +43,27 @@ resident after the first frames become 1,915.
 6. **The stones as obstacles for plants** (with plants on). The rock field kept the list of every stone a plant field ever asked
    for, 78 MB for the valley, until a rebuild. It now keeps 16 MB, the 512 m squares asked for lately; the others come back from the
    world cache (without one it keeps them all). The plant fields' own copies are a change of their own (one list for all of them, 76 to 25 MB).
+7. **The cliff blocks**, 80 MB for the valley's cliffs. They are kept to 16 MB the same way: the 32 m squares read longest ago go, and
+   come back whole from the world cache when a mesh or a cell of rocks reads there again.
+
+## The valley on the Mobile renderer
+
+The same valley with its plants, `--rendering-method mobile` on a software renderer, right after set-up:
+
+| | |
+|---|---|
+| Textures | 108 MB |
+| Buffers | 137 MB |
+| Video memory, all of it | 292 MB |
+| Counted by the engine | 1,015 MB (1,112 before cuts 6 and 7) |
+
+About 1.3 GB together, below the 2.25 GB that Google Play allows on a phone with 4 GB. The driver's own copies of the pipelines come
+on top. The software renderer's reach 10 GB here and end the run before the first picture, so later frames, and the driver's part,
+need a real phone.
 
 ## What is left
 
-The largest shares now: the stones' own lists (165 MB), PhysX's height fields (90), the landscape's heights (85), the erosion's
-tiles (84), the cliff blocks (80), the terrain data maps (105).
+The largest shares now: the shaders' code (160 MB) and, while pipelines compile, its parsed form (127, given back after three idle
+seconds), the landscape's heights (85), the erosion's tiles (84), the meshes' surface data (73), the terrain data maps (63).
 
 Not run on a phone.
