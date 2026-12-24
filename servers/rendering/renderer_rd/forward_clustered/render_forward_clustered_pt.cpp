@@ -195,11 +195,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
-		uint32_t left_out = 0;
-		for (uint32_t bits = rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK; bits; bits &= bits - 1) {
-			left_out++;
-		}
-		perf_feature_set(PERF_RT_FEATURES_LEFT_OUT, left_out);
 
 		// A variant's first build runs on a worker thread instead of stalling this frame (seconds on a desktop GPU), and
 		// what it has just built holds no material's hit group yet: its surfaces would stay out of the scene until its
@@ -277,6 +272,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			rt_shader->set_traced_variant(rt_flags);
 		}
 	}
+	if (perf_render_counted()) {
+		// Of the variant traced, which is not this scene's own while that one builds.
+		uint32_t left_out = 0;
+		for (uint32_t bits = use_rt ? rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK : 0; bits; bits &= bits - 1) {
+			left_out++;
+		}
+		perf_feature_set(PERF_RT_FEATURES_LEFT_OUT, left_out);
+	}
+
 	const bool timing_enabled = use_rt &&
 			RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_debug_mode(p_render_data->environment) == SceneShaderRaytracing::RT_DEBUG_TIMING_HEATMAP &&
 			RD::get_singleton()->has_feature(RD::SUPPORTS_SHADER_DEVICE_CLOCK);

@@ -646,14 +646,7 @@
 		"uncounted": "copies by cage level: RT_CAGE_LOD_STATS=1. Cages are built without tet_cages too, once captures pass vertex_capture_memory_budget_mb"
 	},
 	"rendering/pathtracing/thin_shadow_share_by_throughput": {
-		"meadow_pt": {
-			"rt_thin_caster_copies": 100000,
-			"rt_thin_share_percent": "<=50"
-		},
-		"valley_pt": {
-			"rt_thin_caster_copies": 100000,
-			"rt_thin_share_percent": "<=50"
-		}
+		"uncounted": "shadow rays it spares: the ray cost view. rt_thin_caster_copies is what it acts on, and rt_thin_share_percent is the share before it"
 	},
 	"rendering/pathtracing/tiny_far_cull": {
 		"meadow_pt": {

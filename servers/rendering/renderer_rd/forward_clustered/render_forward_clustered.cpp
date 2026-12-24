@@ -2017,6 +2017,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	const bool cutout_test = cutout_fill && p_render_data->scene_data->view_count == 1;
 	uint32_t cutout_out_of_reach = 0;
 	uint32_t cutouts = 0;
+	uint32_t cutouts_tested = 0;
 	uint32_t gated = 0;
 	uint32_t gated_off = 0;
 	const bool region_gates = GLOBAL_GET_CACHED(bool, "rendering/shading/region_gates");
@@ -2238,7 +2239,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			if (p_render_list == RENDER_LIST_OPAQUE) {
 				surf->region_off = region_gates && surf->shader ? surf->shader->region_off(inst->transformed_aabb) : 0;
 				surf->color_region_off = surf->get_color_shader() == surf->shader ? surf->region_off : (region_gates ? surf->get_color_shader()->region_off(inst->transformed_aabb) : 0);
-				cutouts += surf->shader && (surf->shader->uses_alpha_clip || (surf->shader->uses_discard && !surf->shader->discard_only_camera_cutout));
+				const bool cutout = surf->shader && (surf->shader->uses_alpha_clip || (surf->shader->uses_discard && !surf->shader->discard_only_camera_cutout));
+				cutouts += cutout;
+				cutouts_tested += cutout && surf->shader->uses_alpha_antialiasing;
 				gated += surf->shader && surf->get_color_shader()->region_gates != 0;
 				gated_off += surf->color_region_off != 0;
 			}
@@ -2399,6 +2402,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	if (cutout_fill) {
 		scene_state.cutout_surfaces = cutouts;
+		scene_state.cutout_surfaces_tested = cutouts_tested;
 		if (perf_render_counted()) {
 			perf_feature_set(PERF_GATED_SURFACES, gated);
 			perf_feature_set(PERF_GATED_SURFACES_OFF, gated_off);
@@ -7311,7 +7315,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	scene_state.color_after_prepass = depth_pre_pass && scene_shader.depth_prepass_enabled && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_skip_cutout");
 	if (perf_render_counted()) {
 		perf_feature_set(PERF_CUTOUT_SURFACES, scene_state.cutout_surfaces);
-		perf_feature_set(PERF_CUTOUT_SURFACES_SKIPPED, scene_state.color_after_prepass ? scene_state.cutout_surfaces : 0);
+		perf_feature_set(PERF_CUTOUT_SURFACES_SKIPPED, scene_state.color_after_prepass ? scene_state.cutout_surfaces - scene_state.cutout_surfaces_tested : 0);
 	}
 
 	const uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;

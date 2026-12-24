@@ -129,13 +129,13 @@ def read_log(path):
 
 
 def measure(rule, counters):
-    """The rule's value; None when the log lacks one of its counters."""
+    """The rule's value; None when the log lacks one of its counters, or counted nothing to take a share of."""
     names = rule.split("/")
     if any(n not in counters for n in names):
         return None
     if len(names) == 1:
         return counters[rule]
-    return counters[names[0]] / counters[names[1]] if counters[names[1]] else 0.0
+    return counters[names[0]] / counters[names[1]] if counters[names[1]] else None
 
 
 def limit_of(limit):
@@ -168,7 +168,7 @@ def check_log(scene, path, cloud=False):
                 if known:
                     print("REACH %s: reaches again, take its note out: %s (%s)" % (scene, setting, known))
                 continue
-            shown = "not printed" if value is None else "%g" % round(value, 3)
+            shown = ("not printed" if any(n not in counters for n in rule.split("/")) else "nothing counted") if value is None else "%g" % round(value, 3)
             print("REACH %s: %s %s: %s %s, at %s %g%s" % (scene, "KNOWN" if known else "FAIL", setting, rule, shown, "most" if most else "least", limit, " (%s)" % known if known else ""))
             failed += not known
     print("REACH %s: %d counts reached, %d failed" % (scene, passed, failed))

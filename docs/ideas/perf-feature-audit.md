@@ -42,13 +42,13 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
 | `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
 | `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
-| `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
+| `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on. `cluster_jobs` grows with the picture: the valley has 12 at 320x180 and 294 to 713 at 1920x1080 | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `shadow_views` against `shadow_cascades` | below: the rest of the sun's cascades are kept from earlier frames | equal in every frame with a still camera |
 | `shadow_views_total` of `shadow_cascades_total` (over the timed frames) | half to three quarters: the far cascades take turns | equal: another view with a sun of its own draws into the shared shadow atlas every frame, and the kept cascades go (grass does while it bakes its far colour) |
 | `shadow_layers_kept_total` of `shadow_layers_total`, `lamp_layers_kept_total` of `lamp_layers_total` (over the timed frames) | nearly all: only what moves is drawn | far below: the still casters are drawn again |
 | `shadow_shared_jobs` | above 0 with plants in several cascades | 0 |
-| `cutout_surfaces_skipped` of `cutout_surfaces` | equal | 0: the colour pass tests every leaf's holes a second time |
+| `cutout_surfaces_skipped` of `cutout_surfaces` | equal, but for materials with soft cut-out edges (alpha antialiasing), which test again | 0: the colour pass tests every leaf's holes a second time |
 | `cull_records_drawn` against `cull_records_prepass` | below: the colour pass leaves out what the depth prepass hid | equal in a scene with plants behind plants |
 | `gated_surfaces_off` of `gated_surfaces` | most, where wet, snowy or shored ground is in part of the view only | 0 |
 | `sky_frames_rested`, `sky_frames_hidden_skipped` of `sky_frames_total` (over the timed frames) | half each | 0 |
