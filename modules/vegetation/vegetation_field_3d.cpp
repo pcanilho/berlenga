@@ -6096,7 +6096,8 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 	far_shell_clock++;
 	for (uint32_t i = 0; i < far_shell_jobs.size();) {
 		FarShellJob *job = far_shell_jobs[i];
-		if (job->due > far_shell_clock) {
+		// Behind busy workers a tile comes when it is ready, the old one shown until then.
+		if (job->due > far_shell_clock || (job->due + FAR_SHELL_LATE > far_shell_clock && !WorkerThreadPool::get_singleton()->is_task_completed(job->task))) {
 			i++;
 			continue;
 		}
