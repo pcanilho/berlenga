@@ -2491,6 +2491,10 @@ private:
 		uint32_t interp_table_first = 0; // First interpolation in the shared table (cage_interp_buffer).
 		uint32_t level_count() const { return level_first.is_empty() ? 0 : level_first.size() - 1; }
 		uint32_t level_tet_count(uint32_t p_level) const { return level_first[p_level + 1] - level_first[p_level]; }
+		// Until it is built: the squared distance from the camera to the nearest instance that wanted it, as of the last
+		// frame one did. The nearest is built and uploaded first.
+		float wanted_distance_squared = 0.0f;
+		uint32_t wanted_frame = 0;
 		bool tried = false; // Its build started (false while queued).
 		bool building = false; // Its build runs on a worker thread.
 		bool built = false; // Its build ran and gave a cage; else the plain mesh is traced.
@@ -2503,6 +2507,8 @@ private:
 	HashMap<uint32_t, RTCageSurface *> cage_surfaces; // By surface cache key.
 	uint64_t cage_bytes_key = 0; // The cages' structures and relocation serial capture_budget.cage_bytes was added up for.
 	LocalVector<CageRequest> cage_requests;
+	// How long a cage may wait: its wanted_distance_squared, or infinity when its surface went.
+	float _cage_wait_rank(const CageRequest &p_request) const;
 	// A cage build's CPU half, run on a worker thread (_cage_build_task): every level's cage and its pieces encoded as a
 	// mesh surface. The render thread reads the mesh before and makes the meshes and BLASes after.
 	struct CageBuildLevel {
@@ -2520,6 +2526,7 @@ private:
 		// tet_cage_async_build): the parts still to come, and its key in _rt_cage_reads. The task starts once none is.
 		RenderingServerTypes::SurfaceData source;
 		uint32_t reading = 0;
+		uint64_t source_bytes = 0;
 		uint64_t read_ticket = 0;
 		// Inputs, owned by the task while it runs.
 		Array arrays; // The task's own, from source.

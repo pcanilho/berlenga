@@ -167,9 +167,19 @@ cluster-based acceleration structures.
     step at all its levels' bytes); the view's first step always runs, so a grove's tens-of-MB level still lands one a
     view. It matches the geometry pool's pace (`rendering/streaming/max_page_uploads`, 64 pages of 128 KB = 8 MB a frame,
     geometry-streaming-pool.md). 0 restores one step a view.
-  - Next, if the 4090 shows the uploads matter: weld piece vertices that sit on a source vertex or source edge (now
-    one per piece corner per triangle, about 3 times the source's vertices), which cuts the upload and the cage
-    memory.
+  - The first frames (24 Dec): since the near plants' triangle budget (vertex_capture_triangle_budget) every plant group
+    near the camera is captured whole until its cages are there, so how soon they come is a cost a player sees: at a
+    start, and at every new kind of plant walked up to. A bamboo meadow asks for 97 at once. Counted there, 90 of them:
+    29 ms of worker time and 2.75 MB each on average, the largest 320 ms and 23.5 MB. Three things held them up, none of
+    them the work itself:
+    - Eight builds under way at most, two of them on workers, started once a view, and each takes several frames to read
+      its mesh back: two a frame at best. Now as many as 32 MB of source meshes allow, 32 at most, eight on workers.
+    - Three vertices a triangle. Pieces now share the vertices they have on the mesh's own vertices and edges, where
+      every attribute is the same from both sides: 2 to 3 times fewer bytes to upload and to keep, the same picture.
+    - First come, first served. Now the nearest plants' go first.
+    - Not done: the finished cages on disk. The paper cuts them in a preprocessing step, and the world cache could hold
+      them, but it would save only the worker time: about a frame for a plant walked up to, about a second and a half of
+      two threads at a start.
 
 ## Step 3 design (4 Dec)
 
