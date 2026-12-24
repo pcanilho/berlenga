@@ -55,6 +55,7 @@ Dictionary PhysX::get_compute_kit_counts() {
 	const ComputeKitRD::Counts c = ComputeKitRD::get_counts();
 	Dictionary d;
 	d["compiled"] = c.compiled;
+	d["pending"] = c.pending;
 	d["on_workers"] = c.on_workers;
 	d["reused"] = c.reused;
 	d["waits"] = c.waits;

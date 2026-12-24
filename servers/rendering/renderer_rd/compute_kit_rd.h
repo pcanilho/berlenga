@@ -55,6 +55,7 @@ public:
 	// What the kits have done since the start, for the logs.
 	struct Counts {
 		uint32_t compiled = 0; // passes made
+		uint32_t pending = 0; // passes on their way
 		uint32_t on_workers = 0; // of those, on a worker thread
 		uint32_t reused = 0; // passes asked for that were made, or on their way, already
 		uint32_t waits = 0; // times a thread had to stand still for a pass

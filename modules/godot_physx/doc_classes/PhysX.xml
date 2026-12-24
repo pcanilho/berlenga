@@ -142,7 +142,7 @@
 		<method name="get_compute_kit_counts" qualifiers="static">
 			<return type="Dictionary" />
 			<description>
-				The compute shaders of liquids, sand, hair and skinned cloth made so far: [code]compiled[/code] (passes), [code]on_workers[/code] (of those, on worker threads), [code]reused[/code] (passes asked for that were made or on their way already), [code]waits[/code] and [code]wait_ms[/code] (times a thread stood still for one, and for how long). They start when a scene that holds such a node is loaded.
+				The compute shaders of liquids, sand, hair and skinned cloth made so far: [code]compiled[/code] (passes), [code]pending[/code] (passes still on their way: a loading screen can stay up until it is 0, else a liquid starts a moment late), [code]on_workers[/code] (of those, on worker threads), [code]reused[/code] (passes asked for that were made or on their way already), [code]waits[/code] and [code]wait_ms[/code] (times a thread stood still for one, and for how long). They start when a scene that holds such a node is loaded.
 			</description>
 		</method>
 		<method name="get_hair_card_counts" qualifiers="static">

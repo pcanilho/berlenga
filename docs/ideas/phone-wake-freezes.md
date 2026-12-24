@@ -57,10 +57,39 @@ return).
 
 ## Proof
 
-RESULTS
+The harbour demo, the frame a stop wakes or is freed, ms. Cloud processor, lavapipe, Mobile, fixed frame rate unless
+said. Lavapipe draws on the processor, so waits for the graphics card are longer than a phone's.
+
+| | before | after |
+|---|---|---|
+| aqueduct: water, sand | 721, 719 | 5 for both |
+| giant: hair (free frame rate) | 2416 (fixed) | 146 |
+| giant: cloak, mesh just loaded / older | 1132 | 9 / one wait for the frames under way |
+| beacon: fire, second wake | 156 | 27 |
+| quay, cargo: floating bodies | 45 to 160 | under 25 |
+| fenders | 45 to 80 | 8 |
+| freeing a stop | 750 to 3570 | 2 to 7 |
+| physics step with six soft bodies awake (headless, quiet) | 3.4 | 2.4 |
+
+Counts at default settings, Mobile and Forward+ alike:
+
+```
+compute kits: compiled 30, on_workers 30, reused 2, waits 0, wait_ms 0
+hair cards:   baked 1, on_workers 1 (free frame rate; 0 at a fixed one, where the bake is waited for)
+flow:         pipelines_built 20, pipelines_reused 20 (after the second wake)
+soft bodies:  bodies 9090, on_workers 9090, points 1490760, points_tested 1299870, colliders 10613 (one lap)
+```
+
+30 of 30 passes are the scene's liquid, sand, liquid drawing, hair and cloak. The points not tested are pinned ones.
+
+What turns it off by itself: with GPU PhysX the liquids and sand do not use these passes, so none are compiled for
+them; soft bodies with fewer than 64 points together are solved on the main thread; at a fixed frame rate a pass that is
+not ready is waited for (counted in `waits`); headless has no compute.
 
 ## Left
 
 - The skinned cloth's one read of its source mesh still waits for the graphics card: one frame, once per wake.
+- A liquid made by script, not by a scene file, starts compiling when it is made and stands still until then. A loading
+  screen can wait for `PhysX.get_compute_kit_counts().pending` to reach 0.
 - Street water, ground ripples, the ocean and the screen effects still compile their compute shaders at first use. They
   can move to a kit one by one.

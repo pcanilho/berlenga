@@ -107,6 +107,7 @@ void ComputeKitRD::_compile(Pass &p_pass) {
 	{
 		MutexLock lock(counts_mutex);
 		counts.compiled++;
+		counts.pending--;
 		counts.on_workers += WorkerThreadPool::get_singleton()->get_caller_task_id() != WorkerThreadPool::INVALID_TASK_ID ? 1 : 0;
 	}
 	{
@@ -147,6 +148,10 @@ void ComputeKitRD::start(uint64_t p_passes) {
 			continue;
 		}
 		pass.state.store(STATE_COMPILING, std::memory_order_release);
+		{
+			MutexLock counts_lock(counts_mutex);
+			counts.pending++;
+		}
 		pass.task = WorkerThreadPool::get_singleton()->add_native_task(&ComputeKitRD::_compile_task, &pass, false, "ComputeKit");
 	}
 }
