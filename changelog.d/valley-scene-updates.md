@@ -8,3 +8,4 @@
 - `GrassField3D` sweeps its storm lodging grid in two seconds of weather time instead of twelve frames.
 - `Landscape3D` hands its chunks' height ranges to the ground's virtual texture only after heights changed, not every 30 frames.
 - `PhysXWaterSurface3D` looks for spray on the shore and on crests every fourth frame in calm water too, and sends no breaker records while nothing breaks.
+- `--gpu-profile` prints its table in one write, so the frame that prints it is no longer 18 ms longer on Windows.
