@@ -319,7 +319,9 @@ Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace aga
   triangle the shadow ray stopped at. Vertex alpha is the plants' browning, and a yellowing leaf passes up to four times
   the red of a green one, so two more values (`..._worn`, at alpha 0.65, and `..._dead`, at 0) are mixed in by it.
   On cluster structures the triangle is known only with NVIDIA's reordering extension; elsewhere the shader answers.
-- The rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing then.
+- The traced rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing for them.
+  Inline shadow rays (`inline_shadow_rays_auto`, where no shader is needed for shadows) don't take the light from the material: the
+  hit still draws for them, and the hint stays on.
 - The single ray of the setting off (and of the sky) is a mode of the same loop, so that a shader holds one shadow trace and
   not two. RADV, offline, the meadow's flags (instructions before the setting / with a trace each / with one):
   a material's closest hit 74,908 / 77,503 / 64,241; the ray generation shader 27,090 / 46,450 / 32,369, of which its own code
