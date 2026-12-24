@@ -149,6 +149,36 @@ heath and six herbs, 8 m tiles, 80 m radius, 2 ms budget, 4 cloud cores, means o
 
 In one earlier run with blocks the nine nearest tiles took 4.2 s after the last jump. It did not come back in these six and is not explained.
 
+**Shared ground (24 Dec).** On the 4090 the valley stood without a plant for 11 s after a camera jump, then gained about a tile
+a second. Two causes. The 32 jobs took turns on the 9 threads that low-priority work may use, so none was done until nearly all
+were, those of the place left behind included. And a tile there costs 5 to 10 s of processor time, 97% of it halo: 133 species
+reach up to 49 m past their tile, so one piece of ground was placed up to 170 times.
+
+- *Order.* A slice belongs to no job: it takes the nearest one waiting. Ground out of the camera's sight waits as if it were half
+  the reach farther away, but for the two tiles round it. Jobs more than 1.5 tiles out of reach are dropped. Unreal's runtime
+  scattering does the same three things (cells ordered by distance and view direction, a cleanup radius past the generation
+  radius; PCG framework, "Using PCG Generation Modes", 5.7); its manual says nothing about teleports.
+- *Sharing* (`StreamGround`). What a species leaves to the later ones on a tile (footprints, crowns, logs) is the same whichever
+  job places it, as the halo makes sure of, so the first job to need it places it for all. A job places what no other is at, waits
+  for the rest, and takes them in rows, the order one placement has. Kept to itself: a tile the job's reach cuts, and a species that
+  reads its own earlier plants (a tree under a shade or litter rule, root pits, leaf drifts read before the last tree). The ground is
+  dropped behind the camera, and whole when anything the plants read changes.
+- *Cheap questions first.* A point whose rank is already above its suitability is done, as later rules only lower it. The bank edge
+  rule reads the ground 320 times (1 ms a point, 30% of what was left), so its answer is kept with the ground.
+
+A jump of 200 m in the valley, 4 cloud cores and 32 pool threads, 338 tiles within 78 m (seen once a frame, and frames were seconds apart):
+
+| | Tile at the camera | Within 24 m | Half | Whole |
+|---|---|---|---|---|
+| Before | 89 s | 138 s | 168 s | 246 s |
+| After | 5.7 s | 10 s | 14 s | 17 s |
+
+`docs/bench/plant_jump` times jumps on a small map, and its `--test` compares every streamed tile with one placement of the whole
+field: 393 of 393 hold the same plants, and none of 1,080 changed from the scheduling and halos before. In the valley none of the 734 tiles
+compared at two places did.
+Not timed on the 4090 yet. A coarse stand-in (tiles placed without their halo, swapped when the right ones are in) would be there
+sooner still, but its plants would move under the player at every tile's edge; left out until a time from the 4090 asks for it.
+
 Measured (`--stream-cost`: 1 km map, trees with crowns over the 12-species oak floor from
 `make_floor()`, 16 m tiles, 200 m radius, running at 6 m/s, 4 cloud cores): about 600 tiles and
 600k plants held; the four workers keep up (rarely more than 2 jobs in flight after the start,

@@ -59,6 +59,7 @@
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
 #                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
+#                       docs/bench/plant_jump --test headless (plants after a camera jump, the same as placed in one go, 20 s),
 #                       docs/bench/mist --test headless (when the ground mist forms and clears),
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
 #                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
@@ -1309,6 +1310,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	# Surveyed trees are drawn once where the streamed ones pass to the far ones, whoever moves (24 Dec).
 	BENCH_TEST="--forest --test --res=160x90" run_suite survey_forest SURVEY_FOREST docs/bench/survey_terrain 1
 	BENCH_TEST="--forest --test --no-tail --res=160x90" run_suite survey_forest_no_tail SURVEY_FOREST docs/bench/survey_terrain 1
+	# Streamed tiles share the ground they are placed over: every one must hold what one placement of the field puts there.
+	run_suite plant_jump PLANT_JUMP docs/bench/plant_jump 0
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite mist MIST docs/bench/mist 0
 	# Trees under snow, ice and avalanches: a change to the branches' stiffness on 1 December left them nearly rigid under
