@@ -234,6 +234,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool pipeline_cache_control_support = false;
 	bool device_fault_support = false;
 	bool memory_budget_support = false;
+	bool memory_priority_support = false;
+	bool pageable_memory_support = false;
 	bool device_fault_vendor_binary_support = false;
 	bool framebuffer_depth_resolve = false;
 	VkResolveModeFlagBits depth_resolve_mode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
@@ -297,6 +299,12 @@ private:
 	// blocks long-lived buffers and compacted structures live in.
 	HashMap<uint32_t, VmaPool> as_build_pools;
 	VmaPool _find_or_create_as_build_pool(uint32_t p_mem_type_index);
+	// When video memory runs short, the system moves the blocks of the lowest priority out first. Acceleration
+	// structures and their scratch memory (BUFFER_USAGE_KEEP_RESIDENT_BIT) go last: builds read and write them so often
+	// that one frame's builds in system memory took over 2 s, which Windows ends as a hang. A priority belongs to a
+	// whole block, so they get blocks of their own. Only with memory_priority_support.
+	HashMap<uint32_t, VmaPool> high_priority_pools;
+	VmaPool _find_or_create_high_priority_pool(uint32_t p_mem_type_index);
 	BufferID _buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool);
 
 private:
