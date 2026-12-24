@@ -877,6 +877,7 @@ private:
 	float _patch_at(Vector2 p_xz, float p_height) const;
 	Vector3 _eddy_at(const Vector3 &p_position, float p_height, float p_sigma) const;
 	void _bake_shelter();
+	bool _shelter_ready() const;
 	void _check_shelter_movers();
 	LocalVector<Pair<ObjectID, AABB>> shelter_movers; // obstacles of a few boxes, and their bounds at the last bake
 	float shelter_mover_timer = 0.0f;

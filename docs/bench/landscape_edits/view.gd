@@ -338,6 +338,26 @@ func _initialize() -> void:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
 			for setting: String in switched:
 				ProjectSettings.set_setting(setting, true)
+	# --pages-check: with always_pages on no pixel may run the full material nor go without a page, prints, stones and cliffs in
+	# view too; off, some must (so the count counts). Pictures: pages_on.png, pages_off.png.
+	if args.has("pages-check"):
+		var ok := true
+		for on: bool in [true, false, true]:
+			ProjectSettings.set_setting("rendering/terrain/virtual_texture/always_pages", on)
+			for i in int(args.get("ab-settle", "40")):
+				await RenderingServer.frame_post_draw
+			get_root().get_texture().get_image().save_png("%s/pages_%s.png" % [out, "on" if on else "off"])
+			var s0 := land.get_stats()
+			for i in int(args.get("ab-time", "20")):
+				await RenderingServer.frame_post_draw
+			var s1 := land.get_stats()
+			var n := {}
+			for k: String in ["ground_from_pages", "ground_full_material", "ground_without_page", "ground_coarser_page", "ground_other_face"]:
+				n[k] = int(s1[k]) - int(s0[k])
+			var good: bool = n["ground_from_pages"] > 0 and (n["ground_full_material"] + n["ground_without_page"] == 0 if on else n["ground_full_material"] > 0)
+			ok = ok and good
+			print("PAGES_CHECK always_pages %s: %s %s" % ["on" if on else "off", n, "PASS" if good else "FAIL"])
+		print("PAGES_CHECK_RESULT %s" % ("PASS" if ok else "FAIL"))
 	# --split-view: which pixels of the patch the page shader draws: grey in split_view.png, where its pick chooses them, and
 	# in split_flat.png, where it draws the whole patch (raster_flat_test).
 	if args.has("split-view") and prints:

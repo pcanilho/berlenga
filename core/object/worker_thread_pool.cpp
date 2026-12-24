@@ -118,15 +118,23 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		// taken by the group's other shares or by this one when its turn comes again.
 #ifdef THREADS_ENABLED
 		const uint64_t slice_begin = low_priority ? OS::get_singleton()->get_ticks_usec() : 0;
+		uint64_t yield_check = slice_begin + LOW_PRIORITY_YIELD_USEC;
 #endif
 
 		while (true) {
 #ifdef THREADS_ENABLED
-			if (low_priority && !do_post && OS::get_singleton()->get_ticks_usec() - slice_begin >= LOW_PRIORITY_SLICE_USEC) {
-				MutexLock lock(task_mutex);
-				if (low_priority_task_queue.first() != nullptr && runlevel == RUNLEVEL_NORMAL) {
-					requeue = true;
-					break;
+			if (low_priority && !do_post) {
+				const uint64_t now = OS::get_singleton()->get_ticks_usec();
+				if (now >= yield_check) {
+					yield_check = now + LOW_PRIORITY_YIELD_USEC;
+					MutexLock lock(task_mutex);
+					// On a thread borrowed past the low priority share, it also makes way for a normal task that waits.
+					const bool slice_over = now - slice_begin >= LOW_PRIORITY_SLICE_USEC && low_priority_task_queue.first() != nullptr;
+					const bool make_way = low_priority_threads_used > max_low_priority_threads && task_queue.first() != nullptr;
+					if ((slice_over || make_way) && runlevel == RUNLEVEL_NORMAL) {
+						requeue = true;
+						break;
+					}
 				}
 			}
 #endif
@@ -226,8 +234,10 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		if (low_priority) {
 			low_priority_threads_used--;
 
-			if (_try_promote_low_priority_task()) {
-				if (prev_task) { // Otherwise, this thread will catch it.
+			// Its own share goes on to the next one at once. A borrowed thread looks for other tasks first
+			// (_thread_function()).
+			if (low_priority_threads_used >= max_low_priority_threads || _try_promote_low_priority_task()) {
+				if (prev_task && (task_queue.first() || low_priority_task_queue.first())) { // Otherwise, this thread will catch it.
 					_notify_threads(&curr_thread, 1, 0);
 				}
 			}
@@ -396,6 +406,11 @@ void WorkerThreadPool::_thread_function(void *p_user) {
 
 				thread_data->signaled = false;
 
+				if (!thread_data->pool->task_queue.first() && thread_data->pool->low_priority_threads_used < thread_data->pool->low_priority_threads_limit) {
+					// Nothing else to do: a low priority task may borrow this thread.
+					thread_data->pool->_try_promote_low_priority_task();
+				}
+
 				if (!thread_data->pool->task_queue.first()) {
 					// There wasn't a task available yet.
 					// Let's wait for the next notification, then recheck.
@@ -437,6 +452,7 @@ void WorkerThreadPool::_post_tasks(Task **p_tasks, uint32_t p_count, bool p_high
 
 	uint32_t to_process = 0;
 	uint32_t to_promote = 0;
+	uint32_t to_borrow = 0;
 
 	ThreadData *caller_pool_thread = thread_ids.has(Thread::get_caller_id()) ? &threads[thread_ids[Thread::get_caller_id()]] : nullptr;
 
@@ -449,13 +465,17 @@ void WorkerThreadPool::_post_tasks(Task **p_tasks, uint32_t p_count, bool p_high
 			}
 			to_process++;
 		} else {
-			// Too many threads using low priority, must go to queue.
+			// Their share of the threads is in use: to the queue, for an idle thread to take (it is woken, and does so
+			// only if it finds no other task) or for the next one of their share.
 			low_priority_task_queue.add_last(&p_tasks[i]->task_elem);
 			to_promote++;
+			if (low_priority_threads_used + to_borrow < low_priority_threads_limit) {
+				to_borrow++;
+			}
 		}
 	}
 
-	_notify_threads(caller_pool_thread, to_process, to_promote);
+	_notify_threads(caller_pool_thread, to_process + to_borrow, to_promote);
 }
 
 void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, uint32_t p_process_count, uint32_t p_promote_count) {
@@ -1112,7 +1132,7 @@ void WorkerThreadPool::thread_exit_unlock_allowance_zone(uint32_t p_zone_id) {
 }
 #endif
 
-void WorkerThreadPool::init(int p_thread_count, float p_low_priority_task_ratio) {
+void WorkerThreadPool::init(int p_thread_count, float p_low_priority_task_ratio, float p_low_priority_idle_ratio) {
 	if (OS::get_singleton() && OS::get_singleton()->has_environment("BERLENGA_SLOW_POOL_MS")) {
 		slow_task_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_POOL_MS").to_float() * 1000.0, 1.0);
 	}
@@ -1132,7 +1152,9 @@ void WorkerThreadPool::init(int p_thread_count, float p_low_priority_task_ratio)
 
 	max_low_priority_threads = CLAMP(p_thread_count * p_low_priority_task_ratio, 1, p_thread_count - 1);
 
-	print_verbose(vformat("WorkerThreadPool: %d threads, %d max low-priority.", p_thread_count, max_low_priority_threads));
+	low_priority_threads_limit = CLAMP(uint32_t(MAX(p_thread_count * p_low_priority_idle_ratio, 0.0f)), max_low_priority_threads, uint32_t(MAX(p_thread_count - 1, 1)));
+
+	print_verbose(vformat("WorkerThreadPool: %d threads, %d for low-priority tasks, up to %d while others are idle.", p_thread_count, max_low_priority_threads, low_priority_threads_limit));
 
 #ifdef THREADS_ENABLED
 	// Reserve 5 threads in case we need separate threads for 1) 2D physics 2) 3D physics 3) rendering 4) GPU texture compression, 5) all other tasks.

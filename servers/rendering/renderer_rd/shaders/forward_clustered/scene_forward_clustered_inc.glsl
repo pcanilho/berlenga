@@ -25,7 +25,7 @@
 
 // The versions a light's cascades are drawn with in one pass (sc_shadow_views()): PASS_MODE_SHADOW's plain depth pass
 // alone. Every other version leaves out the cascade's index and the four clip distances, vertex outputs it never needs.
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MODE_VISIBILITY_IDS) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
 #define SHADOW_VIEWS_USED
 #endif
 
@@ -339,6 +339,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL (1 << 1)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR (1 << 2)
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
+#define SCREEN_SPACE_EFFECTS_FLAGS_RAYTRACED_GI (1 << 4) // the GI buffers hold the ray traced tier's light
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];

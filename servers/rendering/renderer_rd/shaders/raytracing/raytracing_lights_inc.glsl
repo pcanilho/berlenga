@@ -829,7 +829,7 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 #endif
 	}
 #endif
-	const PathPayload saved_payload = payload;
+	const PathPayloadKept saved_payload = rt_payload_keep(payload);
 	const uvec3 o = floatBitsToUint(p_origin);
 	const uvec3 d = floatBitsToUint(p_direction);
 	// The draws hash the ray, as rt_thin_shadow_filters(): the other random numbers do not move.
@@ -953,7 +953,7 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 			alive *= chance;
 		}
 	}
-	payload = saved_payload;
+	rt_payload_restore(payload, saved_payload);
 	return result;
 }
 #endif

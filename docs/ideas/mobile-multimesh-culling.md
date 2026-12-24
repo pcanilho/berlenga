@@ -30,9 +30,9 @@ renderers cull, band and fade a record identically:
   data's spare float as on Forward+.
 - Visibility ranges per record with the dithered opaque crossfade (flat varying, fade in the entry's top byte), so
   RendererSceneCull's per-record range widening applies on Mobile too.
-- Not on Mobile: depth-pyramid occlusion, the two-phase prepass, clusters of MultiMeshes, multi-view jobs, the
-  visible-record filter (they need a depth prepass Mobile does not run, or features phones lack). Heavy lone meshes are
-  drawn by clusters: docs/ideas/mobile-cluster-culling.md.
+- Records hidden behind others: docs/ideas/mobile-occlusion-culling.md.
+- Not on Mobile: clusters of MultiMeshes, multi-view jobs, the visible-record filter (they need a depth prepass Mobile
+  does not run, or features phones lack). Heavy lone meshes are drawn by clusters: docs/ideas/mobile-cluster-culling.md.
 - Reflection probes keep drawing every record. Multiview (VR) culls against the frustum around both eyes and measures
   LODs and ranges from its origin (23 Dec); both eyes' pictures are identical with the cull on and off.
 - Settings shared with Forward+ (`rendering/gpu_driven/multimesh_culling`, `multimesh_visibility_range`).
@@ -42,7 +42,7 @@ renderers cull, band and fade a record identically:
 - `multimesh_cull_job_rd.h`: the Job struct both renderers upload (moved out of Forward+).
 - `render_forward_mobile_multimesh_cull.cpp`: jobs, buffers (grown from the last render's needs), one dispatch per
   job then MODE_FILL, for the camera after its lists are filled and for the shadow views in `_render_shadow_process()`.
-  Set 2 gets stand-ins; Job.flags never asks for occlusion.
+  Set 2 gets stand-ins where nothing is tested against a depth pyramid.
 - **Storage buffers** (23 Dec): the shader declared Forward+'s 18, where Vulkan guarantees 4 a stage. The Mobile
   variants (`MM_CULL_BASIC`) leave out the 11 buffers of the passes Mobile has not, so they read 7 (8 since the shadow
   receivers, docs/ideas/mobile-shadow-receivers.md). The Vulkan Hardware

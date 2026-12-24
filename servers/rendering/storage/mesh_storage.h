@@ -113,6 +113,7 @@ public:
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {} // Its leaf cards (Forward+ only).
 	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) {} // Forward+ and Mobile.
 	virtual void mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card_length) {} // Forward+.
+	virtual void mesh_set_lod_aabb(RID p_mesh, const AABB &p_aabb) {} // Forward+ and Mobile.
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) {} // What its shader stops drawing by distance (Forward+ only).
 	// Where an exported game finds the page files its export packed (GeometryPagesExportPlugin); the editor writes there.
 	static constexpr const char *GEOMETRY_PAGES_SHIPPED_DIR = "res://.godot/geometry_pages";
@@ -126,6 +127,8 @@ public:
 	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {}
 	// The share of its parts' instances kept per level of detail (RenderingServer.mesh_set_parts_thinning).
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
+	// As a part: its levels under this error thin nothing (RenderingServer.mesh_set_part_thinning_error).
+	virtual void mesh_set_part_thinning_error(RID p_mesh, float p_error) {}
 	// The MultiMesh of its parts' far planes and their error (RenderingServer.mesh_set_parts_ray_planes); RID() for none.
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {}
 	// The same for its parts' cards, the level before the planes (RenderingServer.mesh_set_parts_ray_cards).

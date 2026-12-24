@@ -176,7 +176,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	if (create_thread) {
 		callable_mp(this, &RenderingServerDefault::_run_post_draw_steps).call_deferred();
 	} else {
+		FrameCpuStats::pass("(after the draw: who waited for the frame)");
 		_run_post_draw_steps();
+		FrameCpuStats::pass("(after the draw: the frame's times and memory)");
 	}
 
 	if (RSG::utilities->get_captured_timestamps_count()) {

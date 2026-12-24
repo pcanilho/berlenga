@@ -47,6 +47,14 @@ kept loops (docs/ideas/terrain-virtual-texture.md, "The ground shader's size") w
    made 5.6 position, 8.7 frame and 3.9 index reads (counted on lavapipe) where 3, 3 and 1 do. `compute_hit_data()`
    now keeps the corners, and `rt_triangle_shape()` takes the lift and the curvature before the material runs.
 5. CUSTOM0-3 of four floats are read as vectors; the other formats share one decoder in a kept loop.
+6. A material that can't be hair leaves the fibre scattering out (`RT_HIT_HAIR`, raytracing_closest_hit_common_inc.glsl):
+   a shader that never writes HAIR, and BaseMaterial3D while no live material has hair. Drivers can't drop it by
+   themselves: the hair mask comes to the lighting in a structure, beside values read from memory. A usage define the
+   includes test has to be put right after `#version` (`stage_defines`): among the material's other defines it comes too
+   late, and simulated strands lost their fibres.
+
+6. The water's foam pattern (water_foam_shared.h) keeps its loops in hit shaders: the noise's octaves and the nine cells
+   around a point. Every place that reads the pattern paid for 81 copies of the noise. Raster shaders are as before.
 
 `rendering/terrain/material/compact_shader_loops` off drops the marks from the ground's code, for an A/B in one build.
 
@@ -62,6 +70,14 @@ RADV, offline, the frame's own variant (`tools/rt_shader_stats`):
 | StandardMaterial3D, before | 54,600 | 4,050 |
 | after reading the triangle once | 48,400 | 3,230 |
 
+Leaving the fibre scattering out takes 5.3 and 5.7% of the instructions off two plain shader materials' hits (SPIR-V, all
+calls inlined, the frame's flags folded in). Path traced stills on lavapipe: a hair head 0 px different, simulated
+strands through a shader's HAIR outputs 666 px where two runs of the build before differ in 2,147.
+
+The foam's kept loops take the sea's hit shader from 190,872 to 158,334 instructions, 17% (SPIR-V, all calls inlined,
+the frame's flags folded in; its any-hit has no foam and stays at 40,316). A path traced storm sea on lavapipe: 146 of
+57,600 pixels differ, equal means.
+
 The vector reads of CUSTOM0-3 take about 4,600 more from the terrain's, measured apart. Path traced stills against the
 build before, same frame: 82.5 dB with the kept loops, 70.1 dB with the triangle read once too, equal means.
 
@@ -71,3 +87,7 @@ is not a limit and this line of work stops.
 
 A loop only helps where its body is worth more than its overhead and does not wait on memory in turn. A vectorised
 noise (four hashes at a time, no loop) was tried and dropped: smaller SPIR-V, but 257,500 RADV instructions.
+
+Since then the stall has a name (Nsight, meadow, 24 Dec): "no instruction" is 22.9 % of the threads' waiting, twelve times the
+next. The lighting that every material's hit shader repeats can now be one shader:
+[pt-shared-hit-lighting.md](pt-shared-hit-lighting.md).

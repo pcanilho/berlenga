@@ -2259,9 +2259,9 @@ void SceneTree::set_disable_node_threading(bool p_disable) {
 SceneTree::SceneTree() {
 	if (OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS")) {
 		slow_tick.threshold_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0);
-		SlowCallTrace::enable_from_environment();
-		SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	}
+	SlowCallTrace::enable_from_environment();
+	SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	ServerSyncStats::init_from_environment();
 	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS") || OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_LONG_MS")) {
 		FrameCpuStats::init_from_environment();

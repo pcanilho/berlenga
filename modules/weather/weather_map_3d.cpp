@@ -599,6 +599,24 @@ float WeatherMap3D::get_terrain_lee_at(Vector3 p_position) const {
 	return terrain_wind.sample_lee(Vector2(p_position.x, p_position.z));
 }
 
+// Whether the obstacles of the next bake are there: a rock field (RockField3D.request_obstacles) places the stones of a
+// new square on workers, and the old map serves until it is done.
+bool WeatherMap3D::_shelter_ready() const {
+	if (!shelter.valid || !shelter_enabled || !is_inside_tree()) {
+		return true;
+	}
+	const Vector3 c = _follow_position();
+	const Rect2 square(Vector2(c.x, c.z) - Vector2(shelter.extent, shelter.extent) * 0.5f, Vector2(shelter.extent, shelter.extent));
+	bool ready = true;
+	const Vector<Node *> nodes = get_tree()->get_nodes_in_group(SNAME("weather_shelter"));
+	for (Node *node : nodes) {
+		if (node->has_method(SNAME("request_obstacles"))) {
+			ready = bool(node->call(SNAME("request_obstacles"), square)) && ready;
+		}
+	}
+	return ready;
+}
+
 void WeatherMap3D::_bake_shelter() {
 	shelter.ground_height = ground_height;
 	LocalVector<AABB> extra;
@@ -2108,7 +2126,7 @@ void WeatherMap3D::_notification(int p_what) {
 					shelter_mover_timer = 0.0f;
 					WEATHER_TIMED("check_shelter_movers", _check_shelter_movers());
 				}
-				if (shelter.needs_bake(Vector2(c.x, c.z), cur_wind_direction)) {
+				if (shelter.needs_bake(Vector2(c.x, c.z), cur_wind_direction) && _shelter_ready()) {
 					WEATHER_TIMED("bake_shelter", _bake_shelter());
 				}
 			}
