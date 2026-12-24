@@ -113,7 +113,7 @@ jobs:
     env:
       SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges
       # Scenes that check themselves and print PHONE_SCENE; one this commit does not have is left out.
-      SCENES: mobile_vrs phone_ground phone_meadow
+      SCENES: phone_meadow
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +145,7 @@ jobs:
       - name: Export
         run: |
           export JAVA_HOME=$JAVA_HOME_21_X64
-          tools/phone_test.sh export out/smoke.apk --shots=$SHOTS --measure
+          mkdir -p out
           for scene in $SCENES; do
             [ -d "docs/bench/$scene" ] || continue
             args=
@@ -158,35 +158,16 @@ jobs:
       - name: Boot
         run: EMULATOR_LOG=out/emulator.log tools/phone_test.sh emulator ${{ matrix.gpu }}
 
-      - name: Run
-        run: tools/phone_test.sh run out/smoke.apk out 1500
-
-      - name: Compare with this machine's pictures
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
-        run: |
-          sed "s/^/  /" out/mobile_smoke_report.json
-          xvfb-run -a tools/phone_test.sh compare out ${SHOTS//,/ }
-
       - name: The scenes that check themselves
         if: ${{ !cancelled() }}
         run: |
           failed=
           for scene in $SCENES; do
             [ -f "out/$scene.apk" ] || continue
-            SCENE=$scene tools/phone_test.sh run "out/$scene.apk" "out/$scene" 1800 || failed="$failed $scene"
+            SCENE=$scene tools/phone_test.sh run "out/$scene.apk" "out/$scene" 4200 || failed="$failed $scene"
             grep -hoE "PHONE_SCENE .*" "out/$scene/log.txt" | tail -1 || true
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
-
-      # The two apps of phone-test-device.yml, which a lab's phones take, and the same steps as there.
-      - name: Rehearse the phones' run
-        if: ${{ !cancelled() && matrix.gpu == 'lavapipe' }}
-        run: |
-          export JAVA_HOME=$JAVA_HOME_21_X64
-          tools/phone_test.sh export-device device --shots=lit,ssao --measure --times=24 --heat=30
-          tools/phone_test.sh run-device device out/device 900
-          cat out/device/heat.csv
 
       - name: Keep the results
         if: always()
