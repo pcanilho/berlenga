@@ -2668,6 +2668,8 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	const bool alternate = mode == 1 && _alternate_frames_enabled() && (!state->valid || (same_projection && turned_edge + moved <= block));
 	const bool draws = !alternate || !state->valid || (frame_number & 1) != 0 || frame_number != state->last_frame_number + 1;
 	state->last_frame_number = frame_number;
+	perf_feature_add(PERF_SKY_FRAMES_TOTAL, 1);
+	perf_feature_add(PERF_SKY_FRAMES_RESTED, !draws);
 	Vector2i grid(block, block);
 	if (alternate) {
 		// Every second entry of the 8 x 8 order lies in the block's upper half.
@@ -2707,6 +2709,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	const bool turning = turned > 0.1;
 	const bool mask_on = !tiled && _skip_hidden_enabled() && sky_hidden_mask.pipeline.is_valid();
 	const bool skip_hidden = mask_on && !hidden_drawn && state->valid && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
+	perf_feature_add(PERF_SKY_FRAMES_HIDDEN_SKIPPED, draws && skip_hidden);
 	const bool gaps = tiled || skip_hidden; // some of the pass's pixels are not drawn
 	// The quarter resolution pass has no history to follow a turn or to rescale to this frame's pre-exposure. It is drawn whole
 	// every 21st frame, every 5th in a turn, and while auto exposure moves (by 0.5%, under one 8 bit step), or a part just

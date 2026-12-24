@@ -4,7 +4,7 @@
 
     python3 tools/perf_reach.py static [ROOT]             every speed-up that is on by default has an entry
     python3 tools/perf_reach.py check RUN_DIR [--only NAME ...]   the sentinel logs under RUN_DIR
-    python3 tools/perf_reach.py log NAME FILE             one log, as scene NAME
+    python3 tools/perf_reach.py log NAME FILE [--cloud]   one log, as scene NAME; --cloud: from a software driver
 
 Why: a setting's value does not prove that its code runs, or that it runs on what it is for. By 24 Dec the ground's page
 cache was merged on correct pictures and held a tenth of the pages path tracing wanted, the persistent slots kept 210 of
@@ -33,7 +33,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCENES = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
+SENTINELS = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
+# With what no sentinel launch draws: the raster scenes on the Mobile renderer, and docs/bench/mobile_smoke with --measure.
+SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test")
 # Where speed-ups live. A new group of settings belongs here.
 GROUPS = (
     "rendering/environment/sky/",
@@ -48,6 +50,10 @@ GROUPS = (
     "rendering/textures/stochastic_filtering",
     "rendering/textures/streaming/",
 )
+# Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU). A ground tile
+# takes the pages' shader once its drawn pixels have reported (Landscape3D::_update_page_shader()).
+CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_tiny_culled", "ground_served_percent",
+             "ground_draws_page"}
 WORDS = ("none", "known", "as_played", "uncounted", "picture")
 DEFINED = re.compile(r'GLOBAL_DEF\w*\(\s*(?:PropertyInfo\(\s*Variant::BOOL,\s*)?"(rendering/[^"]+)"[^;]*?,\s*(true|false)\s*\)\s*;')
 NUMBER = re.compile(r'GLOBAL_DEF\w*\(\s*PropertyInfo\(\s*Variant::(?:INT|FLOAT),\s*"(rendering/[^"]+)"[^;]*?,\s*(-?[\d.]+)f?\s*\)\s*;')
@@ -128,13 +134,13 @@ def read_log(path):
 
 
 def measure(rule, counters):
-    """The rule's value; None when the log lacks one of its counters."""
+    """The rule's value; None when the log lacks one of its counters, or counted nothing to take a share of."""
     names = rule.split("/")
     if any(n not in counters for n in names):
         return None
     if len(names) == 1:
         return counters[rule]
-    return counters[names[0]] / counters[names[1]] if counters[names[1]] else 0.0
+    return counters[names[0]] / counters[names[1]] if counters[names[1]] else None
 
 
 def limit_of(limit):
@@ -143,7 +149,7 @@ def limit_of(limit):
     return float(limit.removeprefix("<=") if most else limit), most
 
 
-def check_log(scene, path):
+def check_log(scene, path, cloud=False):
     counters, profiled = read_log(path)
     if counters is None:
         print("REACH %s: no PERF_FEATURES line in %s" % (scene, path))
@@ -156,6 +162,9 @@ def check_log(scene, path):
             print("REACH %s: not judged under --gpu-profile: %s" % (scene, setting))
             continue
         for rule, limit in entry[scene].items():
+            if cloud and CARD_ONLY.intersection(rule.split("/")):
+                print("REACH %s: needs a graphics card: %s %s" % (scene, setting, rule))
+                continue
             limit, most = limit_of(limit)
             value = measure(rule, counters)
             known = entry.get("known", {}).get(scene)
@@ -164,7 +173,7 @@ def check_log(scene, path):
                 if known:
                     print("REACH %s: reaches again, take its note out: %s (%s)" % (scene, setting, known))
                 continue
-            shown = "not printed" if value is None else "%g" % round(value, 3)
+            shown = ("not printed" if any(n not in counters for n in rule.split("/")) else "nothing counted") if value is None else "%g" % round(value, 3)
             print("REACH %s: %s %s: %s %s, at %s %g%s" % (scene, "KNOWN" if known else "FAIL", setting, rule, shown, "most" if most else "least", limit, " (%s)" % known if known else ""))
             failed += not known
     print("REACH %s: %d counts reached, %d failed" % (scene, passed, failed))
@@ -178,15 +187,16 @@ def main():
     p.add_argument("root", nargs="?", default=os.path.dirname(HERE))
     p = sub.add_parser("check")
     p.add_argument("run_dir")
-    p.add_argument("--only", nargs="*", default=SCENES, choices=SCENES)
+    p.add_argument("--only", nargs="*", default=SENTINELS, choices=SCENES)
     p = sub.add_parser("log")
     p.add_argument("scene", choices=SCENES)
     p.add_argument("file")
+    p.add_argument("--cloud", action="store_true")
     a = ap.parse_args()
     if a.mode == "static":
         return check_static(a.root)
     if a.mode == "log":
-        return check_log(a.scene, a.file)
+        return check_log(a.scene, a.file, a.cloud)
     results = []
     for scene in a.only:
         want = "SENT_%s.log" % scene

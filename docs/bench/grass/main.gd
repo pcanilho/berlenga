@@ -5331,6 +5331,20 @@ static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
 	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
 
 
+# The grass draws its far colour in views of its own for its first 145 frames or so. They share the sun's shadow map with
+# the camera, so the far cascades are drawn anew each frame: 3.6 ms more a frame in the raster meadow (RTX 4090). Not
+# waited for where a path traced frame takes seconds (BERLENGA_SKIP_GPU=2).
+func _far_bake_wait() -> void:
+	if OS.get_environment("BERLENGA_SKIP_GPU") == "2":
+		return
+	var waited := 0
+	for field: GrassField3D in [grass, under, turf]:
+		while field and field.get_children(true).any(func(n: Node) -> bool: return n.name.begins_with("FarColourBake")) and waited < 300:
+			await RenderingServer.frame_post_draw
+			waited += 1
+	print("GRASS_FAR_BAKE_READY waited=%d" % waited)
+
+
 func _time_realtime() -> void:
 	if _go:
 		Engine.time_scale = 1.0
@@ -5338,6 +5352,7 @@ func _time_realtime() -> void:
 		await _sky_shader_wait()
 		_sky_switched = false
 		_sky_settled = false
+	await _far_bake_wait()
 	# The weather sky's bakes first (WeatherMap3D.get_sky_not_ready_reasons(): without them the clouds cost about twice
 	# as much, which put a warm-up into the first ~20 s of every timed window), then 64 frames for its reprojection
 	# (16 at the 4x4 block, 64 at 8x8) and the radiance map's 16 bands to fill.
@@ -5427,7 +5442,8 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept", "ground_searches_worker", "ground_searches_kept", "ground_searches_update", "ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept", "far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited", "grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us"]
+const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept", "ground_searches_worker", "ground_searches_kept", "ground_searches_update", "ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept", "far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited", "grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
+		"shadow_views_total", "shadow_cascades_total", "shadow_layers_total", "shadow_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_skipped"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()

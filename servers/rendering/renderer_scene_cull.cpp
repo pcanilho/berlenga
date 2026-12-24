@@ -4383,6 +4383,8 @@ void RendererSceneCull::_update_lamp_shadows(Scenario *p_scenario, uint32_t p_vi
 		}
 		light->static_shadow_dirty = false;
 		light->moving_signature = job.moving_signature;
+		perf_feature_add(PERF_LAMP_LAYERS_TOTAL, job.faces);
+		perf_feature_add(PERF_LAMP_LAYERS_KEPT_TOTAL, static_redraw ? 0 : job.faces);
 		for (uint32_t j = 0; j < job.faces; j++) {
 			RSG::light_storage->light_instance_set_shadow_transform(light->instance, job.projection, _lamp_face_transform(job, j), job.radius, 0, j, 0);
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[job.first_pass + j];
@@ -6026,6 +6028,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		uint32_t shadow_views = 0;
 		uint32_t shadow_views_masked = 0;
 		uint32_t shadow_cascades = 0;
+		uint32_t shadow_layers = 0;
+		uint32_t shadow_layers_kept = 0;
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
 			InstanceLightData *light = cull.shadows[i].light_data;
 			bool cached_drawn = false;
@@ -6086,6 +6090,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 					_plan_cached_cascade(light, j, c, cull.shadows[i].light_instance, cull.shadows[i].light_base, scene_cull_result.directional_shadows[i].cascade_still_casters[j], rsd);
 					rsd.dynamic_instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
 					cached_drawn = true;
+					shadow_layers++;
+					shadow_layers_kept += !rsd.static_redraw;
 					if (movers_apart && movers.size() > 0) {
 						InstanceLightData::KeptCascade &k = light->kept_cascades[j];
 						rsd.mover_save = true;
@@ -6105,6 +6111,12 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			perf_feature_set(PERF_SHADOW_VIEWS, cull.rt_enabled ? 0 : shadow_views);
 			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, cull.rt_enabled ? 0 : shadow_views_masked);
 			perf_feature_set(PERF_SHADOW_CASCADES, cull.rt_enabled ? 0 : shadow_cascades);
+			if (!cull.rt_enabled) {
+				perf_feature_add(PERF_SHADOW_VIEWS_TOTAL, shadow_views);
+				perf_feature_add(PERF_SHADOW_CASCADES_TOTAL, shadow_cascades);
+				perf_feature_add(PERF_SHADOW_LAYERS_TOTAL, shadow_layers);
+				perf_feature_add(PERF_SHADOW_LAYERS_KEPT_TOTAL, shadow_layers_kept);
+			}
 		}
 
 		// Positional Shadows, by importance (docs/ideas/engine-gaps-from-game.md, E): as Unreal's per-light shadow
