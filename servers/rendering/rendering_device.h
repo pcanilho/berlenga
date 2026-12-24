@@ -288,10 +288,11 @@ public:
 	void buffers_get_data(const LocalVector<RID> &p_buffers, LocalVector<Vector<uint8_t>> &r_data); // Several whole buffers for one stall. One that can't be read comes back empty.
 	Error buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset = 0, uint32_t p_size = 0);
 	uint64_t buffer_get_device_address(RID p_buffer);
+	String buffer_describe_device_address(uint64_t p_address) const; // For error reports; empty where not tracked.
 	uint8_t *buffer_persistent_map_advance(RID p_buffer);
 	void buffer_flush(RID p_buffer);
 
-#ifdef DEV_ENABLED
+#ifdef DEBUG_ENABLED
 	struct BufferAddressRange {
 		RID buffer;
 		uint64_t address = 0;

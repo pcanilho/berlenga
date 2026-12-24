@@ -2663,6 +2663,9 @@ private:
 	bool _rest_distance_test(const void *p_surf, bool p_off_view) const;
 	void _collect_rest_records(const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _upload_rest_tables(RTViewportState *p_state);
+#ifdef DEBUG_ENABLED
+	void _check_trace_addresses(const RTViewportState *p_state);
+#endif
 	void _free_rest_tiles();
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
