@@ -439,7 +439,9 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	const bool keep = ground_valid && ground_n == p_n;
 	const bool keep_relief = keep && (int)ground_relief.size() == p_n * p_n;
 	const bool keep_lack = keep && (int)ground_lack.size() == p_n * p_n;
-	const bool ahead = keep && ahead_valid && ahead_origin == p_origin && (int)ahead_have.size() == p_n * p_n;
+	const bool ahead = keep && ahead_valid;
+	const Vector2i ahead_at = p_origin - ahead_origin;
+	int asked = 0; // cells that came in without having been foretold
 	const Vector2i d = p_origin - ground_origin;
 	const float fallback = q.y0;
 	LocalVector<uint8_t> fresh; // cells whose ground is asked for now: their soil is not known yet
@@ -461,11 +463,14 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 			} else {
 				fresh[z * p_n + x] = 1;
 				const Vector3 at((p_origin.x + x) * ground_spacing, 0.0f, (p_origin.y + z) * ground_spacing);
-				if (ahead && ahead_have[z * p_n + x]) {
-					h = ahead_ground[z * p_n + x];
-					rl = ahead_relief[z * p_n + x];
+				const int ax = x + ahead_at.x;
+				const int az = z + ahead_at.y;
+				if (ahead && ax >= 0 && az >= 0 && ax < ahead_n && az < ahead_n && ahead_have[az * ahead_n + ax]) {
+					h = ahead_ground[az * ahead_n + ax];
+					rl = ahead_relief[az * ahead_n + ax];
 				} else {
 					h = q.height(at, &rl);
+					asked++;
 				}
 				if (!Math::is_finite(h)) {
 					h = fallback;
@@ -517,8 +522,8 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 			}
 		}
 	}
-	look_ready.x += ahead && ahead_next >= p_n * p_n;
-	ahead_valid = false;
+	look_ready.x += ahead && asked == 0 && d != Vector2i();
+	ahead_valid = ahead; // what it holds past a corner is for the next step
 	ground = next;
 	ground_relief = next_relief;
 	ground_lack = lack;
@@ -4669,45 +4674,84 @@ void GroundSurface3D::_look_ahead(const Vector3 &p_at, float p_delta) {
 	};
 	const float tx = until(at.x, look_velocity.x);
 	const float tz = until(at.y, look_velocity.y);
-	look_tile = tx < tz ? Vector2i(look_velocity.x > 0.0f ? 1 : -1, 0) : Vector2i(0, look_velocity.y > 0.0f ? 1 : -1);
+	const Vector2i turn(look_velocity.x > 0.0f ? 1 : -1, look_velocity.y > 0.0f ? 1 : -1);
+	look_tile = tx < tz ? Vector2i(turn.x, 0) : Vector2i(0, turn.y);
+	// Near a corner both edges come within a step or two of each other, too close to work out the second strip after the
+	// first is crossed, and a long frame crosses both at once: both strips and the corner between them are foretold.
+	look_corner = Math::abs(tx - tz) * speed < 1.0f;
 
 	const int n = ground_n;
-	const Vector2i go = _lattice_origin_at(field.rect().position + Vector2(look_tile) * tile);
-	if (go == ground_origin || (int)ground.size() != n * n) {
+	const Vector2i way = look_corner ? turn : look_tile;
+	const Vector2i d = _lattice_origin_at(field.rect().position + Vector2(way) * tile) - ground_origin;
+	if (d == Vector2i() || (int)ground.size() != n * n) {
 		return;
 	}
-	if (!ahead_valid || ahead_origin != go || (int)ahead_have.size() != n * n) {
+	// The square round the patch as it lies now and as it will.
+	const Vector2i go = ground_origin + Vector2i(MIN(d.x, 0), MIN(d.y, 0));
+	const int an = n + MAX(Math::abs(d.x), Math::abs(d.y));
+	const auto wanted = [&](int p_x, int p_z) {
+		const int x = p_x + go.x - ground_origin.x;
+		const int z = p_z + go.y - ground_origin.y;
+		if (x >= 0 && z >= 0 && x < n && z < n) {
+			return false; // held already
+		}
+		return x >= MIN(d.x, 0) && z >= MIN(d.y, 0) && x < n + MAX(d.x, 0) && z < n + MAX(d.y, 0);
+	};
+	if (!ahead_valid || ahead_origin != go || ahead_n != an || ahead_way != way || ahead_from != ground_origin) {
+		// What was foretold already and is wanted here too stays.
+		LocalVector<float> was_ground;
+		LocalVector<float> was_relief;
+		LocalVector<uint8_t> was_have;
+		const int was_n = ahead_valid ? ahead_n : 0;
+		const Vector2i was = go - ahead_origin;
+		SWAP(was_ground, ahead_ground);
+		SWAP(was_relief, ahead_relief);
+		SWAP(was_have, ahead_have);
 		ahead_valid = true;
 		ahead_origin = go;
+		ahead_n = an;
+		ahead_way = way;
+		ahead_from = ground_origin;
 		ahead_next = 0;
-		ahead_taken = 0;
-		ahead_ground.resize(n * n);
-		ahead_relief.resize(n * n);
-		ahead_have.resize(n * n);
-		for (uint8_t &have : ahead_have) {
-			have = 0;
+		ahead_left = 0;
+		ahead_ground.resize(an * an);
+		ahead_relief.resize(an * an);
+		ahead_have.resize(an * an);
+		for (int z = 0; z < an; z++) {
+			for (int x = 0; x < an; x++) {
+				const int i = z * an + x;
+				const int wx = x + was.x;
+				const int wz = z + was.y;
+				ahead_have[i] = 0;
+				if (!wanted(x, z)) {
+					continue;
+				}
+				if (wx >= 0 && wz >= 0 && wx < was_n && wz < was_n && was_have[wz * was_n + wx]) {
+					ahead_ground[i] = was_ground[wz * was_n + wx];
+					ahead_relief[i] = was_relief[wz * was_n + wx];
+					ahead_have[i] = 1;
+				} else {
+					ahead_left++;
+				}
+			}
 		}
 	}
-	if (ahead_next >= n * n) {
+	if (ahead_left <= 0) {
 		return;
 	}
 	// Done by half the way to the edge.
-	const Vector2i d = go - ground_origin;
-	const int strip = n * n - MAX(n - Math::abs(d.x), 0) * MAX(n - Math::abs(d.y), 0);
-	int left = MAX(16, int(Math::ceil((strip - ahead_taken) * p_delta / MAX(0.5f * MIN(tx, tz), p_delta))));
+	int left = MAX(16, int(Math::ceil(ahead_left * p_delta / MAX(0.5f * MIN(tx, tz), p_delta))));
 	const GroundHeightQuery q = _height_query();
-	for (; ahead_next < n * n && left > 0; ahead_next++) {
-		const int x = ahead_next % n;
-		const int z = ahead_next / n;
-		const int sx = x + d.x;
-		const int sz = z + d.y;
-		if (sx >= 0 && sz >= 0 && sx < n && sz < n) {
-			continue; // held already
+	for (; ahead_next < an * an && left > 0; ahead_next++) {
+		const int x = ahead_next % an;
+		const int z = ahead_next / an;
+		if (ahead_have[ahead_next] || !wanted(x, z)) {
+			continue;
 		}
 		const float h = q.height(Vector3((go.x + x) * ground_spacing, 0.0f, (go.y + z) * ground_spacing), &ahead_relief[ahead_next]);
 		ahead_ground[ahead_next] = h;
 		ahead_have[ahead_next] = Math::is_finite(h); // no ground yet: asked again at the step
-		ahead_taken++;
+		ahead_left--;
 		left--;
 	}
 }
@@ -4940,6 +4984,26 @@ void GroundSurface3D::_near_seed(Vector2i p_origin) {
 	const int S = GroundRutStore::STRIDE;
 	const bool clay = int(field.water.size()) == field.resolution * field.resolution && int(field.water_mud.size()) == field.resolution * field.resolution;
 	const bool grown = int(field.regrown.size()) == field.resolution * field.resolution;
+	// Most ground walked onto carries no mark: the few texels of the main field a tile is sampled from say so at once.
+	const auto marked = [&](const LocalVector<float> &p_values, const Vector2i &p_tile) {
+		const int n = field.resolution;
+		if (int(p_values.size()) != n * n) {
+			return false;
+		}
+		const float tm = field.texel();
+		const int x0 = CLAMP(int(Math::floor(p_tile.x * T * t / tm)) - field.origin.x - 2, 0, n - 1);
+		const int z0 = CLAMP(int(Math::floor(p_tile.y * T * t / tm)) - field.origin.y - 2, 0, n - 1);
+		const int x1 = CLAMP(int(Math::ceil((p_tile.x + 1) * T * t / tm)) - field.origin.x + 2, 0, n - 1);
+		const int z1 = CLAMP(int(Math::ceil((p_tile.y + 1) * T * t / tm)) - field.origin.y + 2, 0, n - 1);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				if (p_values[z * n + x] > 0.0f) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
 	LocalVector<uint32_t> data;
 	data.resize(T * T * S);
 	for (int tz = 0; tz < nt; tz++) {
@@ -4951,6 +5015,9 @@ void GroundSurface3D::_near_seed(Vector2i p_origin) {
 			}
 			if (near_host.has_cached(w) || rut_near_pending.has(w)) {
 				continue; // cached, or coming back from disk (kept ruts)
+			}
+			if (!marked(field.dent, w) && !marked(field.rim, w) && !marked(field.fresh, w) && !marked(field.water, w)) {
+				continue;
 			}
 			bool any = false;
 			for (int z = 0; z < T; z++) {
@@ -7282,8 +7349,22 @@ Vector2i GroundSurface3D::_ripple_origin_at(const Vector2 &p_center) const {
 }
 
 void GroundSurface3D::_ripple_ahead_fill(void *p_self) {
-	GroundRipples &r = static_cast<GroundSurface3D *>(p_self)->ripple_ahead;
-	r.move_to(r.origin); // not valid: every cell from the template
+	GroundSurface3D *self = static_cast<GroundSurface3D *>(p_self);
+	GroundRipples &r = self->ripple_ahead;
+	const int n = self->ripple_ahead_n;
+	r.h.resize(n * n);
+	for (int z = 0; z < n; z++) {
+		for (int x = 0; x < n; x++) {
+			r.h[z * n + x] = r.tmpl_at(r.origin.x + x, r.origin.y + z);
+		}
+	}
+}
+
+// Whether the ripple window at p_origin is worked out already.
+bool GroundSurface3D::_ripples_foretold(const Vector2i &p_origin) const {
+	const Vector2i in = p_origin - ripple_ahead.origin;
+	const int room = ripple_ahead_n - ripples.n;
+	return ripple_ahead_task == WorkerThreadPool::INVALID_TASK_ID && ripple_ahead.valid && ripple_ahead_gen == ripple_tmpl_gen && ripple_ahead.n == ripples.n && ripple_ahead.cell == ripples.cell && in.x >= 0 && in.y >= 0 && in.x <= room && in.y <= room;
 }
 
 // The ripple window on the tile the followed point walks onto next (_look_ahead), filled on a worker.
@@ -7291,8 +7372,11 @@ void GroundSurface3D::_ripples_ahead() {
 	if (look_tile == Vector2i() || !ripples.tmpl_ready || ripple_ahead_task != WorkerThreadPool::INVALID_TASK_ID) {
 		return;
 	}
-	const Vector2i next = _ripple_origin_at(center + Vector2(look_tile) * field.tile_size());
-	if (ripple_ahead.valid && ripple_ahead.origin == next && ripple_ahead_gen == ripple_tmpl_gen && ripple_ahead.n == ripples.n && ripple_ahead.cell == ripples.cell) {
+	// Near a corner: the window's place past either edge and past both (_look_ahead()).
+	const float tile = field.tile_size();
+	const Vector2i first = _ripple_origin_at(center + Vector2(look_tile) * tile);
+	const Vector2i last = look_corner ? _ripple_origin_at(center + Vector2(ahead_way) * tile) : first;
+	if (_ripples_foretold(first) && _ripples_foretold(last)) {
 		return;
 	}
 	if (ripple_ahead_gen != ripple_tmpl_gen || ripple_ahead.tmpl.size() != ripples.tmpl.size()) {
@@ -7302,9 +7386,11 @@ void GroundSurface3D::_ripples_ahead() {
 		ripple_ahead_gen = ripple_tmpl_gen;
 	}
 	ripple_ahead.cell = ripples.cell;
-	ripple_ahead.n = ripples.n;
-	ripple_ahead.origin = next;
-	ripple_ahead.valid = false;
+	ripple_ahead.n = ripples.n; // the template's own size too, so the wider window near a corner has its own
+	ripple_ahead.origin = look_corner ? last.min(ripples.origin) : first;
+	const Vector2i wider = look_corner ? (last - ripples.origin).abs() : Vector2i();
+	ripple_ahead_n = ripples.n + MAX(wider.x, wider.y);
+	ripple_ahead.valid = true;
 	ripple_ahead_task = WorkerThreadPool::get_singleton()->add_native_task(&GroundSurface3D::_ripple_ahead_fill, this, true, "Ground ripples ahead");
 }
 
@@ -7358,9 +7444,9 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 	const Vector2i want = _ripple_origin_at(center);
 	if (!ripples.valid || want != ripples.origin) {
 		_ripple_job_drop();
-		const bool filled = ripple_ahead_task == WorkerThreadPool::INVALID_TASK_ID && ripple_ahead.valid && ripple_ahead.origin == want && ripple_ahead_gen == ripple_tmpl_gen && ripple_ahead.cell == ripples.cell;
+		const bool filled = _ripples_foretold(want);
 		look_ready.y += filled;
-		ripples.move_to(want, filled ? &ripple_ahead.h : nullptr);
+		ripples.move_to(want, filled ? &ripple_ahead.h : nullptr, ripple_ahead_n, ripple_ahead.origin);
 		ripple_dirty = true;
 		ripple_mask_accum = 1e9;
 	}
@@ -11205,7 +11291,7 @@ void GroundSurface3D::clear_deformation() {
 // An area's heights came at their full resolution (Landscape3D streams them coarse first): the ones worked out ahead of
 // a walk there may be the coarse ones, and a height once kept is not asked for again.
 void GroundSurface3D::_on_relief_changed(const Rect2 &p_area) {
-	const Rect2 ahead(Vector2(ahead_origin) * ground_spacing, Vector2(ground_n, ground_n) * ground_spacing);
+	const Rect2 ahead(Vector2(ahead_origin) * ground_spacing, Vector2(ahead_n, ahead_n) * ground_spacing);
 	if (!p_area.has_area() || p_area.intersects(ahead)) {
 		ahead_valid = false;
 	}
