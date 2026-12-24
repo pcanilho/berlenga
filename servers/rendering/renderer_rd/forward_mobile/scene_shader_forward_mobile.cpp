@@ -267,11 +267,14 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	}
 
 	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
+
+	SceneShaderForwardMobile::singleton->instance_state_pass.compile(instance_state, code, path, ubo_size, texture_uniforms.size());
 }
 
 bool SceneShaderForwardMobile::ShaderData::is_animated() const {
 	// A cut-out moves with TIME read in vertex() too, through a varying. The camera cut-out cuts no shadow.
-	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera();
+	// An instance_state() writes a state vertex() reads every frame, from TIME or not (cached shadows redraw it).
+	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera() || instance_state.valid;
 }
 
 bool SceneShaderForwardMobile::ShaderData::casts_shadows() const {
@@ -564,6 +567,7 @@ SceneShaderForwardMobile::ShaderData::~ShaderData() {
 		ERR_FAIL_NULL(SceneShaderForwardMobile::singleton);
 		SceneShaderForwardMobile::singleton->shader.version_free(version);
 	}
+	SceneShaderForwardMobile::singleton->instance_state_pass.free_program(instance_state);
 }
 
 RendererRD::MaterialStorage::ShaderData *SceneShaderForwardMobile::_create_shader_func() {
@@ -585,7 +589,12 @@ bool SceneShaderForwardMobile::MaterialData::update_parameters(const HashMap<Str
 	if (shader_data->version.is_valid()) {
 		RID base_shader = SceneShaderForwardMobile::singleton->shader.version_get_shader(shader_data->version, (SceneShaderForwardMobile::singleton->use_fp16 ? SHADER_VERSION_MAX * 2 : 0));
 		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
-		return update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, base_shader, RenderForwardMobile::MATERIAL_UNIFORM_SET, true, true);
+		const RID old_set = uniform_set;
+		const bool changed = update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, base_shader, RenderForwardMobile::MATERIAL_UNIFORM_SET, true, true);
+		if (changed || uniform_set != old_set) {
+			RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set); // Made again from the new textures on next use.
+		}
+		return changed;
 	} else {
 		return false;
 	}
@@ -593,6 +602,18 @@ bool SceneShaderForwardMobile::MaterialData::update_parameters(const HashMap<Str
 
 SceneShaderForwardMobile::MaterialData::~MaterialData() {
 	free_parameters_uniform_set(uniform_set);
+	RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set);
+}
+
+RendererRD::InstanceStateRD::Material SceneShaderForwardMobile::_instance_state_material(RID p_material) {
+	RendererRD::InstanceStateRD::Material r;
+	MaterialData *md = static_cast<MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(p_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (md && md->shader_data && md->shader_data->instance_state.valid) {
+		r.data = md;
+		r.program = &md->shader_data->instance_state;
+		r.uniform_set = &md->instance_state_uniform_set;
+	}
+	return r;
 }
 
 RendererRD::MaterialStorage::MaterialData *SceneShaderForwardMobile::_create_material_func(ShaderData *p_shader) {
@@ -734,11 +755,10 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["IN_SHADOW_PASS"] = "IN_SHADOW_PASS";
 		actions.renames["SHADOW_TEXEL"] = "global_shadow_texel"; // scene_forward_mobile.glsl
 		actions.renames["PREVIOUS_FRAME"] = "false";
-		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
 		for (int i = 0; i < 4; i++) {
-			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "instance_state_read(" + itos(i) + "u)";
 		}
-		actions.renames["INSTANCE_STATE_VALID"] = "false";
+		actions.renames["INSTANCE_STATE_VALID"] = "instance_state_valid()";
 		// No one-call motion vectors here (step 3g): PREVIOUS_VERTEX goes to a dummy.
 		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
 		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
@@ -1163,6 +1183,7 @@ SceneShaderForwardMobile::~SceneShaderForwardMobile() {
 	RD::get_singleton()->free_rid(default_vec4_xform_buffer);
 	RD::get_singleton()->free_rid(default_material_feedback_buffer);
 	RD::get_singleton()->free_rid(shadow_sampler);
+	instance_state_pass.free();
 
 	material_storage->shader_free(overdraw_material_shader);
 	material_storage->shader_free(default_shader);
