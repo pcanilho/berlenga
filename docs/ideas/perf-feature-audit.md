@@ -67,6 +67,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_moving_far` | copies past the capture distance in a MultiMesh split by it, in view or not | |
 | `rt_moving_waiting` | 0 once the scene has settled | stays above 0: missing from the picture |
 | `rt_thin_caster_copies`, `rt_thin_share_percent` | the blades and leaves; 10 | 0 copies, or 100 |
+| `obstacle_cells_worker`, `obstacle_cells_main` (over the run) | with a `RockField3D` the plants keep out of: the first grows as a walk reaches new ground, the second only while the scene loads | `obstacle_cells_main` grows on foot: frames wait for stones |
 | `ground_searches_worker`, `ground_searches_kept`, `ground_searches_update` (over the timed frames) | the first two add up to `frames` (kept when the camera stands still), the last 0 | `ground_searches_update` near `frames`: the search is back on the main thread |
 | `ground_tiles_updates`, `ground_tiles_hidden`, `ground_ledge_searches` (over the timed frames) | `updates` and `hidden` add up to `frames` (hidden far from the camera); standing: no search; walking: one a step of the patch (20 in 330 frames at 4 m/s) | `ground_ledge_searches` near `frames` |
 | `water_light_sent`, `water_light_kept` (over the timed frames) | `kept` near nine a water node and frame, `sent` a few when the sun or a lamp moves | `sent` near `kept` with the light standing still |

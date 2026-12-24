@@ -8949,6 +8949,10 @@ Object *VegetationField3D::_get_rock_field() const {
 	return n && n->has_method(SNAME("get_obstacles")) ? n : nullptr;
 }
 
+bool VegetationField3D::_rocks_ready(const PlaceSetup &p_setup, const Rect2 &p_core) {
+	return rock_cache.ready(_get_rock_field(), p_core.grow(p_setup.rock_reach + rock_footprint_max));
+}
+
 bool VegetationField3D::_rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid) {
 	Object *rf = _get_rock_field();
 	if (!rf) {
@@ -10432,6 +10436,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 				open.insert(p.tile);
 			}
 		}
+		int rocks_waiting = 0;
 		for (uint32_t i = 0; i < missing.size() && int(stream_jobs.size()) < max_jobs; i++) {
 			Rect2i tiles(missing[i].tile, Vector2i(1, 1));
 			if (widest > 1) {
@@ -10456,6 +10461,14 @@ void VegetationField3D::_stream_update(double p_delta) {
 						}
 					}
 				}
+			}
+			const Rect2 job_rect(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts);
+			if (!_rocks_ready(stream_setup, job_rect)) {
+				// Its stones are being placed on workers: the tile waits, not the frame.
+				if (++rocks_waiting + int(stream_jobs.size()) >= max_jobs) {
+					break;
+				}
+				continue;
 			}
 			StreamJob *job = memnew(StreamJob);
 			job->field = this;

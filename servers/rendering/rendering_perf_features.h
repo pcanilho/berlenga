@@ -130,6 +130,8 @@ enum RenderingPerfFeature : uint32_t {
 	// Work kept off the frame as the camera moves, all over the run (docs/ideas/perf-feature-audit.md, "On foot").
 	PERF_GROUND_MOVES, // Times GroundSurface3D's patch stepped to its next place.
 	PERF_GROUND_MOVES_AHEAD, // Of those, with every new height sampled in the frames before.
+	PERF_OBSTACLE_CELLS_WORKER, // RockField3D's cells of stones the plants keep out of, placed or read on workers.
+	PERF_OBSTACLE_CELLS_MAIN, // The same in get_obstacles(), the frame waiting for them.
 	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
 	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
 	PERF_CONTACT_MAPS, // Contact maps the waters built.
@@ -328,6 +330,8 @@ inline Dictionary perf_features_get() {
 		"textures_full_mb",
 		"ground_moves",
 		"ground_moves_ahead",
+		"obstacle_cells_worker",
+		"obstacle_cells_main",
 		"relief_moves",
 		"relief_moves_spread",
 		"contact_maps",
