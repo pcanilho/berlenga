@@ -303,7 +303,8 @@ stones (Washburn 1956; Walker et al. 2004, frost-boil ecosystems; Kessler and We
 Built: Landscape3D.bank_relief (0.8 m; 0.4 read too faint at 25 m) with _bank_offset and _relief_weights (C++) and
 tm_bk_offset / tm_cl_disp in the material (pixel normal, ground patch, ledge shadow march; CUSTOM1.w carries the bank
 scale). Landscape3D now answers WorldGround.relief_at (WorldReliefProvider, d tan(slope) at a fixed xz, full field)
-and publishes terrain_relief_map (RG16F, 128 m at 0.5 m round the camera, rebuilt per 16 m step or height change).
+and publishes terrain_relief_map (RG16F, 128 m at 0.5 m round the camera, moved per 16 m
+step: only the rows and columns it comes onto are worked out, the whole map after a change of height or relief).
 Rocks bench: --bank-relief=x, --bank-spot (a 42-52 degree soil bank, raking view along it). Images in
 /mnt/project-files/fork/terrain/banks/ (raster and PT pairs agree). Plan as researched:
 
