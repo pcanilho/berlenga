@@ -176,7 +176,7 @@ Counted in the valley (slope view, 15,325 herbs and 531,285 blades within 250 m,
 ray at each): 28 % of the light rays from camera hits meet a leaf or a blade, 47 % after one bounce, 60 % after two. A
 filtering ray runs 0.3 to 0.7 any-hits. At a share of 0.25 that is 0.27 any-hits a pixel, too few to cost much by
 themselves. But 7 to 15 % of the light rays run one, so a group of 32 rarely goes without. What there is to gain is fewer
-filtering rays.
+filtering rays. Trees were not in the count: their calls come on top.
 
 A ray that filters has played roulette once, at the share s, and its light is divided by s. Behind the first leaf, which
 lets T of the light through, it plays again at `shadow_transmittance_roulette` (r = 0.25): it goes on with chance T / r

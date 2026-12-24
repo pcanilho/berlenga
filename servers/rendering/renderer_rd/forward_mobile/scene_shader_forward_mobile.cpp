@@ -788,6 +788,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_SHAPED_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
 		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.

@@ -69,6 +69,11 @@ Left as it was:
   agree with raster but a displacement along a mesh axis of a rotated instance doesn't. This
   predates the fix and is separate from it.
 
+A shader whose varyings do not come from the vertex inputs needs neither the block nor its displacement at a hit
+(24 Dec 2026). `render_mode rt_vertex_hit_no_inputs` leaves the block out, `IN_SHAPED_HIT` is true where the surface went
+through `vertex()` already, and `IN_RAY_TRACING` at any hit at all. The generated plants use all three:
+[plant-generator.md](plant-generator.md), "A hit does not pose the plant again".
+
 ## Check
 
 Bench `docs/bench/water_surface --view=beach`, path traced against raster at 100% crop: the

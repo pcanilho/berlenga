@@ -59,6 +59,7 @@ void InstanceStateRD::initialize(MaterialFunction p_material_function) {
 		actions.renames["REGION_REACH" + itos(i)] = "true";
 	}
 	actions.renames["IN_ANY_HIT"] = "false";
+	actions.renames["IN_SHAPED_HIT"] = "false";
 	actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
 	actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve averages this pass.
 	actions.renames["STOCHASTIC_RANDOM"] = "0.5";

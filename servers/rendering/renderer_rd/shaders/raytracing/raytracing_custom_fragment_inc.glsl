@@ -204,6 +204,7 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 
 // Captured geometry already went through vertex(); re-running it must only produce the varyings.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
+rt_shaped_hit = rt_captured && (rt_geom.flags & FLAG_REST_VARIANT) == 0u;
 // A rested grass copy whose variant kept its vertex() inputs: the shading frame is vertex()'s own, run on the copy's
 // record at rest, as raster's rest pose has it (with its distance softening of the normal). The variant's frame mapped
 // through RT_REST_TRANSFORM would not be: that map is not orthogonal (width, view-facing shear), and the variant was
