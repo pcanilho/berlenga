@@ -587,26 +587,23 @@ float flow_value_noise(vec2 p) {
 // The two phases' offsets at world_xz and the first one's weight (1 and no
 // offsets in still water). Noise in the phase keeps the restarts from
 // pulsing across the whole surface at once.
-float flow_phases(vec2 world_xz, out vec2 o_a, out vec2 o_b) {
+float flow_phases(vec2 world_xz, out vec4 r_offsets) {
 	vec2 f = flow_at(world_xz);
-	o_a = vec2(0.0);
-	o_b = vec2(0.0);
+	r_offsets = vec4(0.0);
 	if (dot(f, f) < 1e-8) {
 		return 1.0;
 	}
 	float t = water_time / max(flow_period, 0.05) + flow_value_noise(world_xz * 0.05);
 	float p_a = fract(t);
 	float p_b = fract(t + 0.5);
-	o_a = f * (p_a - 0.5) * flow_period;
-	o_b = f * (p_b - 0.5) * flow_period;
+	r_offsets = f.xyxy * (vec2(p_a, p_b).xxyy - 0.5) * flow_period;
 #ifdef WATER_HAS_FLOW
 	if (WF_FLOW_ADVECTED) {
 		vec2 rel = world_xz - grid_center;
 		vec2 a = abs(rel / ripple_domain_size);
 		vec4 d = texture(flow_offset_tex, clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0)));
 		d *= 1.0 - smoothstep(0.46, 0.5, max(a.x, a.y));
-		o_a += d.xy;
-		o_b += d.zw;
+		r_offsets += d;
 	}
 #endif
 	return 1.0 - abs(1.0 - 2.0 * p_a);
@@ -668,70 +665,108 @@ vec4 tb_tex(sampler2D tex, vec2 uv, bool on) {
 	return s * inversesqrt(dot(w, w));
 }
 
-// An ocean texture at world_xz, carried by the flow.
-vec4 ocean_tex(sampler2D tex, vec2 world_xz) {
-	vec2 o_a;
-	vec2 o_b;
-	float w = flow_phases(world_xz, o_a, o_b);
-	vec2 uv = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic, anchored to the world
-	if (w >= 1.0) {
-		return tb_tex(tex, uv, tile_blend);
+// A wave tile of p_domain metres read at world_xz, carried by the flow: o and w are flow_phases()'s offsets and weight,
+// which every tile at one point shares.
+vec4 wave_tex(sampler2D tex, vec2 p_domain, vec2 world_xz, bool tb, vec4 o, float w) {
+	vec2 uv = world_xz / p_domain + 0.5; // wraps: the FFT ocean is periodic, anchored to the world
+#if defined(RT)
+	// One texture read in a loop over the two phases and the three corners: a hit shader holds a copy of this for every
+	// place that reads the waves (docs/ideas/pt-code-size.md).
+	vec4 sum = vec4(0.0);
+	WF_KEEP for (int i = 0; i < 2; i++) {
+		vec2 at = w >= 1.0 ? uv : uv - (i == 0 ? o.xy : o.zw) / p_domain;
+		vec2 v0 = vec2(0.0);
+		vec2 v1 = vec2(0.0);
+		vec2 v2 = vec2(0.0);
+		vec3 c = vec3(1.0, 0.0, 0.0);
+		if (tb) {
+			tb_triangle(at * TB_LATTICE, v0, v1, v2, c);
+			c *= inversesqrt(dot(c, c));
+		}
+		c *= w >= 1.0 ? 1.0 : (i == 0 ? w : 1.0 - w);
+		WF_KEEP for (int k = 0; k < 3; k++) {
+			sum += texture(tex, tb ? at + tb_offset(k == 0 ? v0 : (k == 1 ? v1 : v2)) : at) * c[k];
+			if (!tb) {
+				break;
+			}
+		}
+		if (w >= 1.0) {
+			break;
+		}
 	}
-	return tb_tex(tex, uv - o_a / ocean_domain_size, tile_blend) * w + tb_tex(tex, uv - o_b / ocean_domain_size, tile_blend) * (1.0 - w);
+	return sum;
+#else
+	if (w >= 1.0) {
+		return tb_tex(tex, uv, tb);
+	}
+	return tb_tex(tex, uv - o.xy / p_domain, tb) * w + tb_tex(tex, uv - o.zw / p_domain, tb) * (1.0 - w);
+#endif
+}
+
+// An ocean texture at world_xz.
+vec4 ocean_tex(sampler2D tex, vec2 world_xz) {
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	return wave_tex(tex, ocean_domain_size, world_xz, tile_blend, o, w);
+}
+
+// Tiling and blending on a cascade: the detail tile; not the swell cascades.
+bool cascade_blends(vec2 p_domain) {
+	return tile_blend && p_domain.x < ocean_domain_size.x * 1.01;
 }
 
 // The same for a larger cascade's tile.
 vec4 cascade_tex(sampler2D tex, vec2 domain, vec2 world_xz) {
-	vec2 o_a;
-	vec2 o_b;
-	float w = flow_phases(world_xz, o_a, o_b);
-	vec2 uv = world_xz / domain + 0.5;
-	bool tb = tile_blend && domain.x < ocean_domain_size.x * 1.01; // the detail tile; not the swell cascades
-	if (w >= 1.0) {
-		return tb_tex(tex, uv, tb);
-	}
-	return tb_tex(tex, uv - o_a / domain, tb) * w + tb_tex(tex, uv - o_b / domain, tb) * (1.0 - w);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	return wave_tex(tex, domain, world_xz, cascade_blends(domain), o, w);
 }
 
 // All cascades summed (heights, displacements and their derivatives add; foam is the most of any).
 vec4 ocean_height_all_inc(vec2 world_xz) {
-	vec4 v = ocean_tex(ocean_height_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 v = wave_tex(ocean_height_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	if (wave_cascade_count > 1) {
-		v += cascade_tex(cascade_height_1, cascade_domain_1, world_xz);
+		v += wave_tex(cascade_height_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 	}
 	if (wave_cascade_count > 2) {
-		v += cascade_tex(cascade_height_2, cascade_domain_2, world_xz);
+		v += wave_tex(cascade_height_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 	}
 	if (wave_cascade_count > 3) {
-		v += cascade_tex(cascade_height_3, cascade_domain_3, world_xz);
+		v += wave_tex(cascade_height_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 	}
 	return v;
 }
 
 vec4 ocean_disp_all_inc(vec2 world_xz) {
-	vec4 v = ocean_tex(ocean_disp_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 v = wave_tex(ocean_disp_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	if (wave_cascade_count > 1) {
-		v += cascade_tex(cascade_disp_1, cascade_domain_1, world_xz);
+		v += wave_tex(cascade_disp_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 	}
 	if (wave_cascade_count > 2) {
-		v += cascade_tex(cascade_disp_2, cascade_domain_2, world_xz);
+		v += wave_tex(cascade_disp_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 	}
 	if (wave_cascade_count > 3) {
-		v += cascade_tex(cascade_disp_3, cascade_domain_3, world_xz);
+		v += wave_tex(cascade_disp_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 	}
 	return v;
 }
 
 vec4 ocean_deriv_all_inc(vec2 world_xz) {
-	vec4 v = ocean_tex(ocean_deriv_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 v = wave_tex(ocean_deriv_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	if (wave_cascade_count > 1) {
-		v += cascade_tex(cascade_deriv_1, cascade_domain_1, world_xz);
+		v += wave_tex(cascade_deriv_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 	}
 	if (wave_cascade_count > 2) {
-		v += cascade_tex(cascade_deriv_2, cascade_domain_2, world_xz);
+		v += wave_tex(cascade_deriv_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 	}
 	if (wave_cascade_count > 3) {
-		v += cascade_tex(cascade_deriv_3, cascade_domain_3, world_xz);
+		v += wave_tex(cascade_deriv_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 	}
 	return v;
 }
@@ -772,27 +807,29 @@ float far_shown(int i, float footprint) {
 }
 
 vec4 ocean_deriv_filtered_inc(vec2 world_xz, float footprint, out vec4 r_all, out float r_hidden) {
-	vec4 d0 = ocean_tex(ocean_deriv_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 d0 = wave_tex(ocean_deriv_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	float s0 = far_shown(0, footprint);
 	r_all = d0;
 	vec4 f = d0 * s0;
 	r_hidden = cascade_variance.x * (1.0 - s0);
 	if (wave_cascade_count > 1) {
-		vec4 d = cascade_tex(cascade_deriv_1, cascade_domain_1, world_xz);
+		vec4 d = wave_tex(cascade_deriv_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 		float sh = far_shown(1, footprint);
 		r_all += d;
 		f += d * sh;
 		r_hidden += cascade_variance.y * (1.0 - sh);
 	}
 	if (wave_cascade_count > 2) {
-		vec4 d = cascade_tex(cascade_deriv_2, cascade_domain_2, world_xz);
+		vec4 d = wave_tex(cascade_deriv_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 		float sh = far_shown(2, footprint);
 		r_all += d;
 		f += d * sh;
 		r_hidden += cascade_variance.z * (1.0 - sh);
 	}
 	if (wave_cascade_count > 3) {
-		vec4 d = cascade_tex(cascade_deriv_3, cascade_domain_3, world_xz);
+		vec4 d = wave_tex(cascade_deriv_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 		float sh = far_shown(3, footprint);
 		r_all += d;
 		f += d * sh;
@@ -853,73 +890,117 @@ vec3 mirror_jacobian(float a, float b, float c, vec2 n) {
 }
 
 vec4 ocean_height_all(vec2 world_xz) {
-	vec4 v = ocean_height_all_inc(world_xz);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		v.r += kr * ocean_height_all_inc(m).r;
+	// The point and its mirror image through one call (compilers inline each).
+	vec4 v = vec4(0.0);
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 h = ocean_height_all_inc(at);
+		if (k == 0) {
+			v = h;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			v.r += kr * h.r;
+		}
 	}
 	return v;
 }
 
 vec4 ocean_disp_all(vec2 world_xz) {
-	vec4 v = ocean_disp_all_inc(world_xz);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		vec4 dm = ocean_disp_all_inc(m);
-		vec4 jm = ocean_deriv_all_inc(m);
-		vec3 j = mirror_jacobian(jm.z, jm.w, dm.b, n);
-		v.rg += kr * mirror_vec(dm.rg, n);
-		v.b += kr * j.z;
+	vec4 v = vec4(0.0);
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 d = ocean_disp_all_inc(at);
+		if (k == 0) {
+			v = d;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			vec4 jm = ocean_deriv_all_inc(at);
+			vec3 j = mirror_jacobian(jm.z, jm.w, d.b, n);
+			v.rg += kr * mirror_vec(d.rg, n);
+			v.b += kr * j.z;
+		}
 	}
 	return v;
 }
 
 vec4 ocean_deriv_all(vec2 world_xz) {
-	vec4 v = ocean_deriv_all_inc(world_xz);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		vec4 jm = ocean_deriv_all_inc(m);
-		vec3 j = mirror_jacobian(jm.z, jm.w, ocean_disp_all_inc(m).b, n);
-		v.xy += kr * mirror_vec(jm.xy, n);
-		v.zw += kr * j.xy;
+	vec4 v = vec4(0.0);
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 d = ocean_deriv_all_inc(at);
+		if (k == 0) {
+			v = d;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			vec3 j = mirror_jacobian(d.z, d.w, ocean_disp_all_inc(at).b, n);
+			v.xy += kr * mirror_vec(d.xy, n);
+			v.zw += kr * j.xy;
+		}
 	}
 	return v;
 }
 
 vec4 ocean_deriv_filtered(vec2 world_xz, float footprint, out vec4 r_all, out float r_hidden) {
-	vec4 f = ocean_deriv_filtered_inc(world_xz, footprint, r_all, r_hidden);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		vec4 all_m;
-		float hidden_m;
-		vec4 f_m = ocean_deriv_filtered_inc(m, footprint, all_m, hidden_m);
-		float c_m = ocean_disp_all_inc(m).b;
-		vec3 jf = mirror_jacobian(f_m.z, f_m.w, c_m, n);
-		vec3 ja = mirror_jacobian(all_m.z, all_m.w, c_m, n);
-		f.xy += kr * mirror_vec(f_m.xy, n);
-		f.zw += kr * jf.xy;
-		r_all.xy += kr * mirror_vec(all_m.xy, n);
-		r_all.zw += kr * ja.xy;
-		// The reflected waves' hidden slopes add their variance.
-		r_hidden += kr * kr * hidden_m;
+	vec4 f = vec4(0.0);
+	r_all = vec4(0.0);
+	r_hidden = 0.0;
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 all_k;
+		float hidden_k;
+		vec4 f_k = ocean_deriv_filtered_inc(at, footprint, all_k, hidden_k);
+		if (k == 0) {
+			f = f_k;
+			r_all = all_k;
+			r_hidden = hidden_k;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			float c_m = ocean_disp_all_inc(at).b;
+			vec3 jf = mirror_jacobian(f_k.z, f_k.w, c_m, n);
+			vec3 ja = mirror_jacobian(all_k.z, all_k.w, c_m, n);
+			f.xy += kr * mirror_vec(f_k.xy, n);
+			f.zw += kr * jf.xy;
+			r_all.xy += kr * mirror_vec(all_k.xy, n);
+			r_all.zw += kr * ja.xy;
+			// The reflected waves' hidden slopes add their variance.
+			r_hidden += kr * kr * hidden_k;
+		}
 	}
 	return f;
 }
 
 float ocean_foam_all(vec2 world_xz) {
-	float f = ocean_tex(ocean_foam_tex, world_xz).r;
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	float f = wave_tex(ocean_foam_tex, ocean_domain_size, world_xz, tile_blend, o, w).r;
 	if (wave_cascade_count > 1) {
-		f = max(f, cascade_tex(cascade_foam_1, cascade_domain_1, world_xz).r);
+		f = max(f, wave_tex(cascade_foam_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w).r);
 	}
 	if (wave_cascade_count > 2) {
-		f = max(f, cascade_tex(cascade_foam_2, cascade_domain_2, world_xz).r);
+		f = max(f, wave_tex(cascade_foam_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w).r);
 	}
 	if (wave_cascade_count > 3) {
-		f = max(f, cascade_tex(cascade_foam_3, cascade_domain_3, world_xz).r);
+		f = max(f, wave_tex(cascade_foam_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w).r);
 	}
 	return min(f, 1.0); // (tiling and blending can lift a whitecap past 1)
 }
@@ -1425,14 +1506,13 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp) {
 		amount *= mix(1.2, 0.85, smoothstep(0.4, 1.4, jac));
 	}
 	// The structure is carried with the foam (the same two phases as the current).
-	vec2 o_a;
-	vec2 o_b;
-	float w = flow_phases(world_xz, o_a, o_b);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
 	float footprint = 0.002 * view_dist + 0.002;
 	// Through one call: compilers inline each, and the structure is most of this shader's code.
 	float f = 0.0;
 	for (int k = 0; k < 2; k++) {
-		float f_k = foam_structure(world_xz - (k == 0 ? o_a : o_b), amount, footprint);
+		float f_k = foam_structure(world_xz - (k == 0 ? o.xy : o.zw), amount, footprint);
 		if (w >= 1.0) {
 			f = f_k;
 			break;
@@ -1453,9 +1533,10 @@ float bubbles_under(vec2 world_xz, vec3 d, vec3 n) {
 	// Three depths through the plume. The plume is dense only under fresh breaking (its large bubbles rise out
 	// within a few seconds, while the thin surface lace lingers), so only strong foam above reads as a plume.
 	float b = 0.0;
-	b += ocean_foam_all(world_xz + step_xz * bubble_depth * 0.4);
-	b += ocean_foam_all(world_xz + step_xz * bubble_depth * 1.0);
-	b += ocean_foam_all(world_xz + step_xz * bubble_depth * 1.8);
+	const vec3 depth = vec3(0.4, 1.0, 1.8);
+	WF_KEEP for (int k = 0; k < 3; k++) {
+		b += ocean_foam_all(world_xz + step_xz * bubble_depth * depth[k]);
+	}
 	// At grazing views the surface mirrors the sky and the plume's light hardly gets out.
 	return smoothstep(0.12, 0.6, b / 3.0) * smoothstep(0.15, 0.4, -d.y);
 }
@@ -1478,13 +1559,15 @@ vec2 foam_noise_grad(vec2 p) {
 // metres of the sea at once, in a gale) would get no roller. The chop's crest (the two shortest cascades,
 // up to a couple of hundred metres) and the swell's are counted each from its own mean.
 float roller_crest(vec2 world_xz) {
-	float h_short = ocean_tex(ocean_height_tex, world_xz).r + cascade_tex(cascade_height_1, cascade_domain_1, world_xz).r;
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	float h_short = wave_tex(ocean_height_tex, ocean_domain_size, world_xz, tile_blend, o, w).r + wave_tex(cascade_height_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w).r;
 	float h_long = 0.0;
 	if (wave_cascade_count > 2) {
-		h_long += cascade_tex(cascade_height_2, cascade_domain_2, world_xz).r;
+		h_long += wave_tex(cascade_height_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w).r;
 	}
 	if (wave_cascade_count > 3) {
-		h_long += cascade_tex(cascade_height_3, cascade_domain_3, world_xz).r;
+		h_long += wave_tex(cascade_height_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w).r;
 	}
 	return max(h_short, 0.0) + max(h_long, 0.0);
 }
@@ -9113,9 +9196,9 @@ void PhysXWaterSurface3D::_rebuild() {
 	if (water_material.is_null()) {
 		_seed_shader_features();
 		if (OS::get_singleton()->get_current_rendering_method() == "forward_plus") {
-			// A few texel fetches, on for a sea over generated ground and off for a lake beside it: compiled into both,
-			// they share one shader rather than build the same one twice.
-			shader_features |= SHADER_FEATURE_SHORE_GROUND;
+			// On for a sea over generated ground, with rocks and bodies in it, and off for a lake beside it: compiled into
+			// both, they share one shader rather than build the same one twice.
+			shader_features |= SHADER_FEATURE_SHORE_GROUND | SHADER_FEATURE_CONTACT_FOAM;
 		}
 		if (!_per_pixel_normals_shown()) {
 			// From the first shader on: joining later it would wait for a second one, and until that is there the

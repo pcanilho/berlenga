@@ -52,9 +52,13 @@ kept loops (docs/ideas/terrain-virtual-texture.md, "The ground shader's size") w
    themselves: the hair mask comes to the lighting in a structure, beside values read from memory. A usage define the
    includes test has to be put right after `#version` (`stage_defines`): among the material's other defines it comes too
    late, and simulated strands lost their fibres.
-
-6. The water's foam pattern (water_foam_shared.h) keeps its loops in hit shaders: the noise's octaves and the nine cells
+7. The water's foam pattern (water_foam_shared.h) keeps its loops in hit shaders: the noise's octaves and the nine cells
    around a point. Every place that reads the pattern paid for 81 copies of the noise. Raster shaders are as before.
+8. The water reads its waves at 85 places, and each held up to six texture reads (two phases of the current, three
+   corners of tiling and blending). In hit shaders they are one read in a kept loop (`wave_tex()`), the current's phases
+   are worked out once a point, and a point and its mirror image at a steep face go through one call. A read waits on the
+   one before it only where a tile blends or a current runs; a swell tile in still water is one read, as before.
+9. A sea and a lake beside it share one shader: the foam against rocks and bodies is compiled into both.
 
 `rendering/terrain/material/compact_shader_loops` off drops the marks from the ground's code, for an A/B in one build.
 
@@ -77,6 +81,10 @@ strands through a shader's HAIR outputs 666 px where two runs of the build befor
 The foam's kept loops take the sea's hit shader from 190,872 to 158,334 instructions, 17% (SPIR-V, all calls inlined,
 the frame's flags folded in; its any-hit has no foam and stays at 40,316). A path traced storm sea on lavapipe: 146 of
 57,600 pixels differ, equal means.
+
+The waves' reads take a stormy sea's hit shader from 168,497 to 100,747 instructions, 40%, and its any-hit from 43,695 to
+18,909 (counted the same way). That scene's ray tracing pipeline builds in 67 s instead of 106 s on lavapipe. Path traced
+stills: 137 of 57,600 pixels differ, equal means. Raster: 28, where two runs of the build before differ in 63.
 
 The vector reads of CUSTOM0-3 take about 4,600 more from the terrain's, measured apart. Path traced stills against the
 build before, same frame: 82.5 dB with the kept loops, 70.1 dB with the triangle read once too, equal means.
