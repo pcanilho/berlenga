@@ -18,14 +18,20 @@
 
 #include "render_raytracing_volumes.h"
 
+#include "core/os/os.h"
+
 RTSparseVolume RTVolumes::volume;
 bool RTVolumes::present = false;
 RTDenseVolumes RTVolumes::dense;
 Mutex RTVolumes::dense_mutex;
+SafeNumeric<uint64_t> RTVolumes::last_seen_usec;
 
 void RTVolumes::set_volume(const RTSparseVolume &p_volume) {
 	volume = p_volume;
 	present = p_volume.density.is_valid() && p_volume.table.is_valid();
+	if (present) {
+		last_seen_usec.set(MAX(OS::get_singleton()->get_ticks_usec(), uint64_t(1)));
+	}
 }
 
 void RTVolumes::clear() {
@@ -53,4 +59,17 @@ bool RTVolumes::get_dense(RTDenseVolumes &r_dense) {
 	}
 	r_dense = dense;
 	return true;
+}
+
+bool RTVolumes::seen_recently() {
+	const uint64_t now = MAX(OS::get_singleton()->get_ticks_usec(), uint64_t(1));
+	{
+		MutexLock lock(dense_mutex);
+		if (dense.texture.is_valid() && !dense.boxes.is_empty()) {
+			last_seen_usec.set(now);
+			return true;
+		}
+	}
+	const uint64_t seen = last_seen_usec.get();
+	return seen != 0 && now - MIN(seen, now) <= ELISION_WINDOW_USEC;
 }

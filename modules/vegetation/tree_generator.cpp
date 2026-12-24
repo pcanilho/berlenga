@@ -4049,7 +4049,21 @@ void TreeGenerator::_fit_trunk_allometry() {
 		n.radius = MAX(tip, MAX(c * Math::pow(moment(i), 1.0f / 3.0f), cone));
 	}
 	nodes[0].radius = MAX(tip, c * Math::pow(moment(0), 1.0f / 3.0f));
-	// Limbs: each lateral off the stem no thicker than 0.85 of the stem it leaves, its whole subtree scaled with it.
+	// Limbs: each lateral off the stem no thicker than 0.85 of the stem it leaves, its whole subtree scaled with it. A spruce's
+	// whorl branches are measured: Fagerberg et al. 2023 (For. Ecol. Manage. 544: 121206, Table 5; 493 Norway spruce branches),
+	// diameter at the stem 6.318 + 3.782 L + 0.04638 D (mm; L the horizontal length in m, D the bole at 1.3 m in mm, 72 to 515
+	// measured). Fir and hemlock, of the same habit, take the spruce's row: none of their own is published open. The pipe model
+	// alone made them a third thicker, and four times as stiff.
+	const bool whorled = preset == PRESET_NORWAY_SPRUCE || preset == PRESET_SILVER_FIR || preset == PRESET_HEMLOCK;
+	const float bole_mm = CLAMP(2000.0f * r_at, 72.0f, 515.0f);
+	auto branch_cap = [&](int p_i) -> float {
+		float len = 0.0f;
+		for (int q = p_i; q >= 0 && !nodes[q].removed; q = nodes[q].main) {
+			const Vector3 e = nodes[q].end() - nodes[p_i].start;
+			len = MAX(len, Vector2(e.x, e.z).length());
+		}
+		return 0.0005f * (6.318f + 3.782f * len + 0.04638f * bole_mm);
+	};
 	LocalVector<float> k;
 	k.resize(count);
 	for (int i = 0; i < count; i++) {
@@ -4064,6 +4078,9 @@ void TreeGenerator::_fit_trunk_allometry() {
 		if (n.order != 0 && pa >= 0) {
 			if (nodes[pa].order == 0 && was[i] > 0.0f) {
 				k[i] = MIN(1.0f, 0.85f * nodes[pa].radius / was[i]);
+				if (whorled) {
+					k[i] = MIN(k[i], branch_cap(i) / was[i]);
+				}
 			} else {
 				k[i] = k[pa];
 			}
@@ -5484,6 +5501,11 @@ void TreeGenerator::_add_blade(Builder &r_b, const Vector3 &p_start, const Vecto
 	auto bu = [&](float p_u) {
 		return cols > 1 ? (float(blade_col % cols) + 0.03f + 0.94f * p_u) / float(cols) : p_u;
 	};
+	// The upper face is Godot's front (clockwise seen from p_n's side). The triangles below run counter-clockwise for a
+	// side axis of n x along. Unswapped, a leaf seen from above was a back face: its normal turned away from the sun it
+	// lay in, so it reflected none of it and showed only the light through it, and its upper face took the underside's
+	// colour.
+	const bool front = p_n.cross(p_along).dot(p_side) > 0.0f;
 	// The row's half-width: the lens, with lobes as sinus and shoulder rows.
 	auto row_width = [&](int i) {
 		if (blade_card) {
@@ -5565,8 +5587,8 @@ void TreeGenerator::_add_blade(Builder &r_b, const Vector3 &p_start, const Vecto
 		}
 		auto tri = [&](int a, int b, int c) {
 			r_b.indices.push_back(a);
-			r_b.indices.push_back(b);
-			r_b.indices.push_back(c);
+			r_b.indices.push_back(front ? c : b);
+			r_b.indices.push_back(front ? b : c);
 		};
 		// Wound as the coarse blade: (lower k, upper k, lower k+1), (lower k+1, upper k, upper k+1), u increasing.
 		for (int j = 0; j < rows_n; j++) {
@@ -5609,8 +5631,8 @@ void TreeGenerator::_add_blade(Builder &r_b, const Vector3 &p_start, const Vecto
 	}
 	auto tri = [&](int a, int b, int c) {
 		r_b.indices.push_back(a);
-		r_b.indices.push_back(b);
-		r_b.indices.push_back(c);
+		r_b.indices.push_back(front ? c : b);
+		r_b.indices.push_back(front ? b : c);
 	};
 	for (int i = 0; i < p_steps; i++) {
 		const int m0 = row[i], m1 = row[i + 1];
@@ -18177,6 +18199,10 @@ PackedFloat32Array TreeGenerator::_collider_data() const {
 // each until MAX_BONES. Every node takes the bone of its axis, or of the nearest boned axis below.
 static constexpr float MIN_BONE_RADIUS = 0.02f; // m
 static constexpr float WOOD_MODULUS = 8.5e9f; // Pa, green wood (Wood Handbook, FPL 2010).
+// Pa, living branches: a third of the stem's. Cannell and Morgan 1987 (Tree Physiol. 3: 355) bent live sections of Sitka
+// spruce, lodgepole pine, larch and silver birch: branches 0.7 to 4.6 GPa, the middle taken. Gurau et al. 2008: Scots pine
+// branch wood 3.32 against 11.71 GPa in the stem.
+static constexpr float BRANCH_MODULUS = 2.65e9f;
 static constexpr float WOOD_DENSITY = 900.0f; // kg/m3, green.
 static constexpr float LEAF_MASS = 0.2f; // kg per m2 of broad leaf, fresh.
 static constexpr float SHOOT_MASS = 0.5f; // kg per m2 of conifer shoot silhouette.
@@ -18288,6 +18314,8 @@ void TreeGenerator::_build_rig() {
 					b.dir = nd.dir;
 				}
 				b.length = MAX(seg, 0.05f);
+				b.stem = stem;
+				b.axis = i;
 				// Bending is set by the wood near the loaded base: radius a third of the way up.
 				int mid = i;
 				along(i, seg * (j + 0.33f), mid);
@@ -18304,7 +18332,7 @@ void TreeGenerator::_build_rig() {
 						if (sm >= s0 && sm < s1 + 1e-4f) {
 							const float rel = (total - sm) / MAX(total - s0, 1e-3f);
 							const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
-							const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
+							const double ei = double(_stem_wood(b) || nodes[q].order == 0 ? WOOD_MODULUS : BRANCH_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 							b.compliance += double(nodes[q].length) * rel * rel / ei;
 						}
 					}
@@ -18313,9 +18341,7 @@ void TreeGenerator::_build_rig() {
 				// ash and birch): 3.9 +- 1.3% leafless, 8.6 +- 2.2% in full leaf, the leaves adding 4.7%. Limbs keep
 				// 15%: no measured value for a limb mode in leaf (trees.md 8i).
 				b.zeta = stem ? 0.039f + 0.047f * stem_leaves : 0.15f;
-				b.stem = stem;
 				b.group = first;
-				b.axis = i;
 				b.segment = j;
 				rig.push_back(b);
 			}
@@ -18378,6 +18404,14 @@ void TreeGenerator::_skin_stem(Builder &r_b, const Vector4i &p_part, int p_axis,
 	}
 }
 
+static bool is_shrub(TreeGenerator::Preset p_preset);
+
+// Whether a bone bends as stem wood or as a branch's. A steep shoot forked under breast height (1.3 m) is a stem of its own, as
+// forest inventories count it (a coppice stool's poles). A shrub has no trunk: its upright shoots are its stems all the way up.
+bool TreeGenerator::_stem_wood(const RigBone &p_bone) const {
+	return p_bone.stem || (p_bone.axis >= 0 && p_bone.dir.y > 0.7f && (is_shrub(preset) || nodes[p_bone.axis].start.y - nodes[0].start.y < 1.3f));
+}
+
 PackedFloat32Array TreeGenerator::_rig_data() const {
 	PackedFloat32Array d;
 	d.resize(rig.size() * RIG_STRIDE);
@@ -18397,7 +18431,7 @@ PackedFloat32Array TreeGenerator::_rig_data() const {
 		// Bending stiffness of a segment as a joint at its base: one over its integrated compliance
 		// (_build_rig), or 2 E I / L where that is missing.
 		const float r = rb.radius;
-		const float ei = WOOD_MODULUS * float(Math::PI) * r * r * r * r * 0.25f;
+		const float ei = (_stem_wood(rb) ? WOOD_MODULUS : BRANCH_MODULUS) * float(Math::PI) * r * r * r * r * 0.25f;
 		o[RIG_STIFFNESS] = b == 0 ? 0.0f : (rb.compliance > 0.0 ? float(1.0 / rb.compliance) : 2.0f * ei / MAX(rb.length, 0.05f));
 		const double j = rb.m2 - 2.0 * double(rb.pivot.dot(rb.m1)) + double(rb.pivot.length_squared()) * rb.m0;
 		o[RIG_INERTIA] = float(MAX(j, 1e-6));
@@ -23813,11 +23847,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// Clump normals (above) on the grown leaves.
 		for (int v = leaf_v_start; v < int(leaves.verts.size()) && v < int(leaves.normals.size()); v++) {
 			const Vector3 out = clump_out(leaves.verts[v]);
-			Vector3 n = leaves.normals[v];
-			if (n.dot(out) < 0.0f) {
-				n = -n; // A leaf is seen from either side: lean the side that faces out.
-			}
-			leaves.normals.write[v] = n.lerp(out, 0.55f).normalized();
+			// A leaf is seen from either side: lean the side that faces out. The normal stays on the leaf's front (a leaf
+			// whose underside faces out leans the other way), or the shader's back face flip would turn it inward again.
+			const Vector3 n = leaves.normals[v];
+			leaves.normals.write[v] = n.lerp(n.dot(out) < 0.0f ? -out : out, 0.55f).normalized();
 		}
 	}
 	if (palm_preset(preset)) {
@@ -24040,7 +24073,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				}
 				const Vector3 mid = nodes[q].start + nodes[q].dir * (nodes[q].length * 0.5f);
 				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
-				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
+				const double ei = double(_stem_wood(rb) || nodes[q].order == 0 ? WOOD_MODULUS : BRANCH_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
 				rb.bend_profile.push_back(Vector2(axis_offset[q] + nodes[q].length - s0, float(comp)));
 			}
@@ -24229,6 +24262,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 		}
 	};
+	FoliageSurface hull_foliage; // The leaf surface as built, for the far crown (_crown_hull()).
 	for (int s = 0; s < 10; s++) {
 		Builder &b = *builders[s];
 		// A far mesh whose leaves are all shoots (parts) still makes the leaf material, for the shoots and the near mesh
@@ -24617,6 +24651,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
 				add_bone_reach(b);
 			}
+			if (s == 1 && far_thinning && !near_build) {
+				hull_foliage.measure(b.verts, b.indices, b.colors);
+			}
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
 			if (s == 0 && glaze_mm > 0.0f) {
 				_glaze_build(b, glaze_ice);
@@ -24980,8 +25017,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		mesh->set_meta(SNAME("tree_ice_storm"), Vector2(ice_storm_years, float(ice_damage)));
 	}
 	if (far_thinning && !near_build && decay_class == 0 && !fallen && !fallen_branch && height >= 5.0f) {
-		// A far mesh's shoots (parts) are read laid out flat, a fair sample of each part's records (area kept).
-		const Ref<ArrayMesh> hull = _crown_hull(mesh->get_parts().is_empty() ? mesh : PlantGenerator::flatten_parts_sampled(mesh, 4096));
+		const Ref<ArrayMesh> hull = _crown_hull(mesh, hull_foliage);
 		if (hull.is_valid()) {
 			mesh->set_meta(SNAME("tree_far_hull"), hull);
 		}
@@ -25829,7 +25865,7 @@ vec3 plant_wind(vec3 wp, float h) {
 	// leaves' normals are baked: toward INSTANCE_CUSTOM.rgb, the shoot's own space (zero on trees: no bend).
 	if (shoot_parts > 0.5 && dot(INSTANCE_CUSTOM.rgb, INSTANCE_CUSTOM.rgb) > 0.25) {
 		vec3 clump_out = normalize(INSTANCE_CUSTOM.rgb);
-		NORMAL = normalize(mix(dot(NORMAL, clump_out) < 0.0 ? -NORMAL : NORMAL, clump_out, 0.55));
+		NORMAL = normalize(mix(NORMAL, dot(NORMAL, clump_out) < 0.0 ? -clump_out : clump_out, 0.55));
 	}
 	// The tree's foot and scale for the fire, from the vertex stage (a MultiMesh instance's transform is in
 	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (ASSEMBLY_MATRIX, one value for all of
@@ -25863,6 +25899,10 @@ vec3 plant_wind(vec3 wp, float h) {
 		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
 		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
 		float fa = flutter_amount * smoothstep(1.4, 4.0, fs);
+		// It moves a leaf's corner by up to a third of flutter_size (below): faded out under a quarter of a pixel (a 1080p, 60
+		// degree view from the main camera, as the ground plants'), or half a texel of the shadow map being drawn.
+		float fpx = max(length(fw - MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / 1870.0, SHADOW_TEXEL);
+		fa *= smoothstep(0.25, 0.5, 0.32 * flutter_size * length(MODEL_MATRIX[1].xyz) / max(fpx, 1e-6));
 		if (fa > 0.0) {
 			float fph = fract(dot(COLOR.rgb, vec3(91.37, 47.13, 13.71))) * 6.2831853;
 			float fhz = clamp(0.6 / max(flutter_size, 0.01), 6.0, 14.0) * (0.85 + 0.3 * fract(fph * 3.17));
@@ -28020,6 +28060,41 @@ void TreeGenerator::_setup_variant(Preset p_preset, Form p_form, int p_variant, 
 	}
 }
 
+void TreeGenerator::FoliageSurface::measure(const PackedVector3Array &p_verts, const PackedInt32Array &p_indices, const PackedColorArray &p_colors, const PackedFloat32Array &p_records, int p_stride) {
+	area = 0.0;
+	const Vector3 *pv = p_verts.ptr();
+	const int *pi = p_indices.ptr();
+	const int tris = p_indices.is_empty() ? p_verts.size() / 3 : p_indices.size() / 3;
+	// The records are stored in random order (mesh_set_parts_thinning()): the first ones are a fair sample.
+	const int all = p_stride > 0 ? p_records.size() / p_stride : 1;
+	const int count = MIN(all, 4096);
+	for (int rec = 0; rec < count; rec++) {
+		Basis at;
+		if (p_stride > 0) {
+			const float *b = p_records.ptr() + rec * p_stride;
+			at = Basis(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10]);
+		}
+		for (int t = 0; t < tris; t++) {
+			const int i0 = pi ? pi[t * 3] : t * 3, i1 = pi ? pi[t * 3 + 1] : t * 3 + 1, i2 = pi ? pi[t * 3 + 2] : t * 3 + 2;
+			area += 0.5 * at.xform(pv[i1] - pv[i0]).cross(at.xform(pv[i2] - pv[i0])).length();
+		}
+	}
+	area *= count > 0 ? double(all) / double(count) : 0.0;
+	colour = colour_srgb = Color(1, 1, 1);
+	if (!p_colors.is_empty()) {
+		Color sum(0, 0, 0), sum_srgb(0, 0, 0);
+		int n = 0;
+		const int step = MAX(1, p_colors.size() / 20000);
+		for (int i = 0; i < p_colors.size(); i += step) {
+			sum += p_colors[i];
+			sum_srgb += p_colors[i].srgb_to_linear();
+			n++;
+		}
+		colour = sum / float(n);
+		colour_srgb = sum_srgb / float(n);
+	}
+}
+
 // Crown hull (trees.md 9b): the far level past a placed tree's range, as a few dozen foliage lobes (the lobes of
 // Livny et al. 2011, "Texture-lobes for tree modelling"): the leafy shoots binned on a grid of about a fifth of the
 // crown, each bin with shoots a lobe at their mean, an icosahedron as wide as the cover its leaves give (leaves at
@@ -28028,7 +28103,7 @@ void TreeGenerator::_setup_variant(Preset p_preset, Form p_form, int p_variant, 
 // cones from 700 m; stand plot, 20 Nov). A four-sided stem under it. Some hundreds of triangles where the tree has
 // tens of thousands; vertex colour the drawn leaves' (shaded low in the crown, patchy). Real closed geometry, so
 // path-traced shadows and sky occlusion see a crown, as they would not an impostor card.
-Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
+Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const FoliageSurface &p_loose) const {
 	const float base_y = nodes.is_empty() ? 0.0f : nodes[0].start.y;
 	AABB box;
 	bool any = false;
@@ -28049,7 +28124,7 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 	}
 	const float pad = 0.25f; // A shoot's leaves or needles past its axis.
 	const float cell = MAX(MAX(box.size.y, MAX(box.size.x, box.size.z)) / 5.0f, 0.8f);
-	const Vector3i dim(MAX(1, int(Math::ceil(box.size.x / cell))), MAX(1, int(Math::ceil(box.size.y / cell))), MAX(1, int(Math::ceil(box.size.z / cell))));
+	const Vector3i dim(MAX(1, int(Math::ceil(box.size.x / cell))), MAX(1, int(Math::ceil(box.size.y / cell))) + 1, MAX(1, int(Math::ceil(box.size.z / cell))));
 	struct Lobe {
 		Vector3 sum;
 		Vector3 sq;
@@ -28064,7 +28139,9 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 		}
 		for (const Vector3 &p : { n.start, (n.start + n.end()) * 0.5f, n.end() }) {
 			const Vector3 g = (p - box.position) / cell;
-			const int x = CLAMP(int(g.x), 0, dim.x - 1), y = CLAMP(int(g.y), 0, dim.y - 1), z = CLAMP(int(g.z), 0, dim.z - 1);
+			const int x = CLAMP(int(g.x), 0, dim.x - 1), z = CLAMP(int(g.z), 0, dim.z - 1);
+			// Every other column half a cell up, as bricks are laid: on one grid the lobes stood in rows with clear sky between.
+			const int y = CLAMP(int(g.y + 0.5f * float((x + z) & 1)), 0, dim.y - 1);
 			Lobe &l = grid[(z * dim.y + y) * dim.x + x];
 			l.sum += p;
 			l.sq += p * p;
@@ -28074,114 +28151,126 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 	}
 	const LeafSeason ls = _tree_leaf_season();
 	Color leaf = leaf_color.lerp(ls.color, ls.season_blend());
-	float leaf_area = 0.0f; // One-sided, opaque part only, of the foliage surface the colour came from.
+	float leaf_area = 0.0f; // One-sided, opaque part only, of every foliage surface (instanced shoots are a dozen or two).
 	{
-		// The drawn foliage's own colour where the mesh has it: the leaf or spray texture's mean opaque texel times the
-		// material's albedo (leaf_color alone drew the hulls much darker than the crowns; stand plot, 20 Nov).
-		int best = 0;
-		for (int sfc = 0; p_mesh.is_valid() && sfc < p_mesh->get_surface_count(); sfc++) {
-			const Ref<Material> mat = p_mesh->surface_get_material(sfc);
+		// The drawn foliage's own colour, over the surfaces by their area: the leaf or spray texture's mean opaque texel times
+		// the vertex colour times the material's albedo (leaf_color alone drew the hulls much darker than the crowns; stand
+		// plot, 20 Nov).
+		double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;
+		// One foliage surface, drawn once, or once per record of an instanced part (p_records, p_stride floats each, transform
+		// first), as measured by p_measured.
+		auto add_surface = [&](const Ref<ArrayMesh> &p_from, int sfc, const FoliageSurface *p_measured, const PackedFloat32Array &p_records, int p_stride) {
+			const String name = p_from->surface_get_name(sfc);
+			if (name != "leaves" && name != "needles") {
+				return;
+			}
+			const Ref<Material> mat = p_from->surface_get_material(sfc);
 			Ref<Texture2D> tex;
 			Color albedo(1, 1, 1);
+			bool cut = false; // The texture's alpha cuts the leaves out of their cards; else the triangles are their outline.
+			bool vcol = false, vsrgb = false;
 			if (const Ref<BaseMaterial3D> bm = mat; bm.is_valid()) {
 				tex = bm->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
 				albedo = bm->get_albedo();
-				if (bm->get_transparency() == BaseMaterial3D::TRANSPARENCY_DISABLED) {
-					tex = Ref<Texture2D>();
-				}
-			} else if (const Ref<ShaderMaterial> sm = mat; sm.is_valid() && sm->get_shader().is_valid() && sm->get_shader()->get_code().contains("ALPHA")) {
+				cut = bm->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED;
+				vcol = bm->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR);
+				vsrgb = bm->get_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR);
+			} else if (const Ref<ShaderMaterial> sm = mat; sm.is_valid() && sm->get_shader().is_valid()) {
 				tex = sm->get_shader_parameter("texture_albedo");
 				const Variant a = sm->get_shader_parameter("albedo");
 				if (a.get_type() == Variant::COLOR) {
 					albedo = a;
 				}
+				const String code = sm->get_shader()->get_code();
+				cut = code.contains("ALPHA");
+				vcol = code.contains("albedo_tex *= COLOR");
+				vsrgb = code.contains("Vertex Color is sRGB: Enabled");
 			}
-			const int n = p_mesh->surface_get_array_len(sfc);
-			if (tex.is_null() || n <= best) {
-				continue;
-			}
-			// The texture's mean read back once per texture (a GPU readback each tree was a stall). The readback is
-			// outside the lock: from a worker it waits for the main thread to flush the rendering calls, and the main
-			// thread wanting the lock for a hull of its own meanwhile deadlocked both (deferred variants, trees.md 5bc).
-			Color mean;
-			bool cached = false;
-			{
-				MutexLock lock(hull_tex_mutex);
-				const Color *found = hull_tex_mean.getptr(tex->get_rid());
-				if (found) {
-					mean = *found;
-					cached = true;
-				}
-			}
-			if (!cached) {
-				Ref<Image> img = tex->get_image();
-				if (img.is_valid()) {
-					img = img->duplicate();
-					if (img->is_compressed()) {
-						img->decompress();
+			Color mean(1, 1, 1, 1);
+			if (tex.is_valid()) {
+				// The texture's mean read back once per texture (a GPU readback each tree was a stall). The readback is
+				// outside the lock: from a worker it waits for the main thread to flush the rendering calls, and the main
+				// thread wanting the lock for a hull of its own meanwhile deadlocked both (deferred variants, trees.md 5bc).
+				bool cached = false;
+				{
+					MutexLock lock(hull_tex_mutex);
+					const Color *found = hull_tex_mean.getptr(tex->get_rid());
+					if (found) {
+						mean = *found;
+						cached = true;
 					}
-					img->convert(Image::FORMAT_RGBA8);
-					Color sum;
-					float cnt = 0.0f;
-					for (int y = 0; y < 48; y++) {
-						for (int x = 0; x < 48; x++) {
-							const Color c = img->get_pixel(x * img->get_width() / 48, y * img->get_height() / 48);
-							if (c.a >= 0.5f) {
-								sum += c.srgb_to_linear();
-								cnt += 1.0f;
+				}
+				if (!cached) {
+					Ref<Image> img = tex->get_image();
+					if (img.is_valid()) {
+						img = img->duplicate();
+						if (img->is_compressed()) {
+							img->decompress();
+						}
+						img->convert(Image::FORMAT_RGBA8);
+						Color sum;
+						float cnt = 0.0f;
+						for (int y = 0; y < 48; y++) {
+							for (int x = 0; x < 48; x++) {
+								const Color c = img->get_pixel(x * img->get_width() / 48, y * img->get_height() / 48);
+								if (c.a >= 0.5f) {
+									sum += c.srgb_to_linear();
+									cnt += 1.0f;
+								}
 							}
 						}
+						mean = cnt > 0.0f ? Color(sum.r / cnt, sum.g / cnt, sum.b / cnt, cnt / (48.0f * 48.0f)) : Color(0, 0, 0, 0);
 					}
-					mean = cnt > 0.0f ? Color(sum.r / cnt, sum.g / cnt, sum.b / cnt, cnt / (48.0f * 48.0f)) : Color(0, 0, 0, 0);
+					MutexLock lock(hull_tex_mutex);
+					hull_tex_mean.insert(tex->get_rid(), mean);
 				}
-				MutexLock lock(hull_tex_mutex);
-				hull_tex_mean.insert(tex->get_rid(), mean);
-			}
-			const float w = mean.a * 48.0f * 48.0f;
-			if (w > 0.0f) {
-				Color t(mean.r, mean.g, mean.b); // Linear.
-				// Leaves and sprays take their colour from the vertex colour (each leaf its own shade; the textures
-				// are near white): its mean over the surface.
-				bool vcol = false, vsrgb = false;
-				if (const Ref<BaseMaterial3D> bm = mat; bm.is_valid()) {
-					vcol = bm->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR);
-					vsrgb = bm->get_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR);
-				} else if (const Ref<ShaderMaterial> sm = mat; sm.is_valid()) {
-					const String code = sm->get_shader()->get_code();
-					vcol = code.contains("albedo_tex *= COLOR");
-					vsrgb = code.contains("Vertex Color is sRGB: Enabled");
-				}
-				if (vcol) {
-					const Array arr = p_mesh->surface_get_arrays(sfc);
-					const PackedColorArray vc = arr[Mesh::ARRAY_COLOR];
-					if (!vc.is_empty()) {
-						Color m;
-						int cnt = 0;
-						const int step = MAX(1, vc.size() / 20000);
-						for (int i = 0; i < vc.size(); i += step) {
-							m += vsrgb ? vc[i].srgb_to_linear() : vc[i];
-							cnt++;
-						}
-						m /= float(cnt);
-						t = Color(t.r * m.r, t.g * m.g, t.b * m.b);
-					}
-				}
-				const Color al = albedo.srgb_to_linear();
-				leaf = Color(t.r * al.r, t.g * al.g, t.b * al.b).linear_to_srgb();
-				best = n;
-				{
-					const Array arr = p_mesh->surface_get_arrays(sfc);
-					const PackedVector3Array pv = arr[Mesh::ARRAY_VERTEX];
-					const PackedInt32Array pi = arr[Mesh::ARRAY_INDEX];
-					double a = 0.0;
-					const int tris = pi.is_empty() ? pv.size() / 3 : pi.size() / 3;
-					for (int tt = 0; tt < tris; tt++) {
-						const int i0 = pi.is_empty() ? tt * 3 : pi[tt * 3], i1 = pi.is_empty() ? tt * 3 + 1 : pi[tt * 3 + 1], i2 = pi.is_empty() ? tt * 3 + 2 : pi[tt * 3 + 2];
-						a += 0.5 * (pv[i1] - pv[i0]).cross(pv[i2] - pv[i0]).length();
-					}
-					leaf_area = float(a) * w / (48.0f * 48.0f);
+				if (mean.a <= 0.0f) {
+					return;
 				}
 			}
+			FoliageSurface f;
+			if (p_measured) {
+				f = *p_measured;
+			} else {
+				const Array arr = p_from->surface_get_arrays(sfc);
+				f.measure(arr[Mesh::ARRAY_VERTEX], arr[Mesh::ARRAY_INDEX], arr[Mesh::ARRAY_COLOR], p_records, p_stride);
+			}
+			const double a = f.area * (cut ? mean.a : 1.0f);
+			if (a <= 0.0) {
+				return;
+			}
+			Color t(mean.r, mean.g, mean.b); // Linear.
+			// Leaves and sprays take their colour from the vertex colour (each leaf its own shade; the textures are near
+			// white): its mean over the surface.
+			if (vcol) {
+				const Color m = vsrgb ? f.colour_srgb : f.colour;
+				t = Color(t.r * m.r, t.g * m.g, t.b * m.b);
+			}
+			const Color al = albedo.srgb_to_linear();
+			sum_r += a * t.r * al.r;
+			sum_g += a * t.g * al.g;
+			sum_b += a * t.b * al.b;
+			sum_a += a;
+		};
+		for (int sfc = 0; p_mesh.is_valid() && sfc < p_mesh->get_surface_count(); sfc++) {
+			add_surface(p_mesh, sfc, &p_loose, PackedFloat32Array(), 0);
+		}
+		const TypedArray<MultiMesh> parts = p_mesh.is_valid() ? p_mesh->get_parts() : TypedArray<MultiMesh>();
+		for (int k = 0; k < parts.size(); k++) {
+			const Ref<MultiMesh> mm = parts[k];
+			const Ref<ArrayMesh> pm = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
+			if (pm.is_null() || mm->get_transform_format() != MultiMesh::TRANSFORM_3D) {
+				continue;
+			}
+			const PackedFloat32Array records = RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
+			const int stride = 12 + (mm->is_using_colors() ? 4 : 0) + (mm->is_using_custom_data() ? 4 : 0);
+			for (int sfc = 0; sfc < pm->get_surface_count(); sfc++) {
+				add_surface(pm, sfc, nullptr, records, stride);
+			}
+		}
+		if (sum_a > 0.0) {
+			leaf = Color(sum_r / sum_a, sum_g / sum_a, sum_b / sum_a).linear_to_srgb();
+			leaf_area = float(sum_a);
 		}
 	}
 	const Color leaf_full = leaf.srgb_to_linear(); // In leaf, for VegetationField3D's seasonal far trees.
@@ -28205,6 +28294,28 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 	}
 	static const int ICO_F[20][3] = { { 0, 11, 5 }, { 0, 5, 1 }, { 0, 1, 7 }, { 0, 7, 10 }, { 0, 10, 11 }, { 1, 5, 9 }, { 5, 11, 4 }, { 11, 10, 2 }, { 10, 7, 6 }, { 7, 1, 8 },
 		{ 3, 9, 4 }, { 3, 4, 2 }, { 3, 2, 6 }, { 3, 6, 8 }, { 3, 8, 9 }, { 4, 9, 5 }, { 2, 4, 11 }, { 6, 2, 10 }, { 8, 6, 7 }, { 9, 8, 1 } };
+	// What a crown shows: the lit faces of its leaves, the light through the others (half of them turn their far side; none of
+	// it through wood), and the shoots between them, by their mean projected areas (a leaf half its one-sided area, a round
+	// shoot a quarter of its surface: Cauchy).
+	Color seen = leaf;
+	if (leaf_area > 0.0f) {
+		Color through(0.55f, 0.85f, 0.35f); // Linear, over the albedo, as the leaf material's BACKLIGHT.
+		LeafOptics optics;
+		if (params[PARAM_NEEDLES] > 0.5f) {
+			through = (leaf_color * 0.6f).srgb_to_linear();
+		} else if (measured_leaf_optics(preset, optics)) {
+			through = optics.through;
+		}
+		double wood = 0.0;
+		for (const Node &n : nodes) {
+			if (!n.removed && n.start.y >= box.position.y) {
+				wood += 0.5 * Math::PI * n.radius * n.start.distance_to(n.end());
+			}
+		}
+		const float bare = float(wood / (wood + 0.5 * leaf_area));
+		const Color bark_lin = bark_color.srgb_to_linear();
+		seen = Color(leaf.r * (1.0f + 0.5f * through.r), leaf.g * (1.0f + 0.5f * through.g), leaf.b * (1.0f + 0.5f * through.b)).lerp(bark_lin, bare);
+	}
 	float covered = 0.0f, discs = 0.0f;
 	int lobes = 0;
 	for (uint32_t gi = 0; gi < grid.size(); gi++) {
@@ -28226,26 +28337,26 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 		const float k = Math::pow(MAX(hide, 0.05f), 0.35f);
 		const Vector3 r = spread * k;
 		const float h = (c.y - box.position.y) / MAX(box.size.y, 1e-3f);
-		// The leaves inside a lobe shade each other: their mean light under Beer's law, (1 - e^(-kL)) / kL with
-		// k = 0.5 (Monsi and Saeki 1953), is hide / -ln(1 - hide); a solid lobe lit as one surface drew the dense
-		// broadleaf crowns as bright yellow blobs (stand plot, 20 Nov).
-		const float self = hide > 1e-3f ? hide / -Math::log(MAX(1.0f - hide, 1e-3f)) : 1.0f;
-		// Low in the crown and deep inside it less sky reaches; leaf clusters lit and shaded at random.
+		// The leaves inside a lobe shade each other: a leaf under L of leaf area gets e^(-kL) of the light (Beer's law, k = 0.5,
+		// Monsi and Saeki 1953) and is seen through as much, so the light on the leaves seen is the mean of e^(-kL) weighted by
+		// itself, (1 + e^(-kL)) / 2. The plain mean over every leaf, seen or not, drew the dense pines half as bright as they are.
+		const float self = 1.0f - 0.5f * hide;
+		// Low in the crown and deep inside it less sky reaches, against full light at the top; leaf clusters lit and shaded
+		// at random.
 		const float inner = 1.0f - CLAMP(Vector2(c.x, c.z).distance_to(Vector2(box.get_center().x, box.get_center().z)) / MAX(0.5f * MAX(box.size.x, box.size.z), 0.5f), 0.0f, 1.0f);
 		const float patch = 0.85f + 0.3f * float(hash_murmur3_one_32(gi, uint32_t(seed) * 2654435761u + 0x68756c6cu) & 0xffff) / 65535.0f;
-		const float shade = Math::lerp(0.66f, 0.8f, h) * Math::lerp(1.0f, 0.85f, inner) * patch * self;
-		const Color col(leaf.r * shade, leaf.g * shade, leaf.b * shade);
+		const float shade = Math::lerp(0.83f, 1.0f, h) * Math::lerp(1.0f, 0.85f, inner) * patch * self;
+		const Color col(seen.r * shade, seen.g * shade, seen.b * shade);
 		const int v0 = verts.size();
 		const float spin = float(hash_murmur3_one_32(gi, uint32_t(seed) + 0x7370696eu) & 0xffff) / 65535.0f * float(Math::TAU);
 		const Basis rot(Vector3(0, 1, 0), spin);
 		for (int q = 0; q < 12; q++) {
 			const Vector3 d = rot.xform(ico[q]);
 			verts.push_back(c + Vector3(d.x * r.x, d.y * r.y, d.z * r.z));
-			// Leaves face every way, so a crown's sunlit side is far less bright than a solid's: normals bent halfway
-			// to the sky (the lobes kept round, their sun contrast that of foliage; the hard yellow tops of
-			// true normals, stand plot 20 Nov).
-			const Vector3 out = Vector3(d.x / MAX(r.x, 1e-3f), d.y / MAX(r.y, 1e-3f), d.z / MAX(r.z, 1e-3f)).normalized();
-			norms.push_back((out + Vector3(0, 0.8f, 0)).normalized());
+			// The lobe's own normals: leaves facing every way scatter light over the angle from the sun just as a matt
+			// sphere does, (sin b - b cos b) (Ross 1981's scattering for a uniform leaf angle distribution). Bent
+			// halfway to the sky (20 Nov) they left far crowns two to four times too bright against the sun.
+			norms.push_back(Vector3(d.x / MAX(r.x, 1e-3f), d.y / MAX(r.y, 1e-3f), d.z / MAX(r.z, 1e-3f)).normalized());
 			cols.push_back(col);
 		}
 		const bool drawn = lobes == 0 || lobe_keep >= 0.999f || float(hash_murmur3_one_32(uint32_t(lobes), 0x6c6f6265u) & 0xffffu) / 65535.0f < lobe_keep;
@@ -28283,6 +28394,10 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 				break;
 			}
 		}
+	}
+	if (top.y < box.position.y + 0.25f * box.size.y) {
+		// The bole forks under the crown (a stone pine): the stem goes on to where the crown sits.
+		top = Vector3(box.get_center().x, box.position.y + 0.25f * box.size.y, box.get_center().z);
 	}
 	const int s0 = verts.size();
 	Color bark = bark_color.srgb_to_linear() * 0.55f; // In the crown's shade; at 0.8 the bare stems read pale.

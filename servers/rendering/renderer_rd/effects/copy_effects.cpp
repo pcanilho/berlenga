@@ -186,19 +186,24 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		cube_to_octmap.pipeline.setup(shader, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled());
 	}
 
+	// The raster versions draw into one format, the renderer's own.
+	const String octmap_raster_defines = RendererSceneRenderRD::get_singleton()->_render_buffers_get_map_color_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32 ? "\n#define ROUND_R11G11B10\n" : "";
+
 	{
 		// Initialize octmap downsampler.
 
 		if (raster_effects.has_flag(RASTER_EFFECT_OCTMAP)) {
-			octmap_downsampler.raster_shader.initialize({ "" });
+			octmap_downsampler.raster_shader.initialize({ octmap_raster_defines });
 			octmap_downsampler.shader_version = octmap_downsampler.raster_shader.version_create();
 			octmap_downsampler.raster_pipeline.setup(octmap_downsampler.raster_shader.version_get_shader(octmap_downsampler.shader_version, 0), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
 		} else {
 			Vector<String> downsampler_modes;
 			for (int i = 0; i < DOWNSAMPLER_MODE_COMPUTE_MAX; i++) {
 				String mode;
-				if (i & DOWNSAMPLER_MODE_FLAG_RGB10_A2) {
+				if (i == DOWNSAMPLER_MODE_RGB10_A2) {
 					mode += "\n#define OCTMAP_FORMAT rgb10_a2\n";
+				} else if (i == DOWNSAMPLER_MODE_R11F_G11F_B10F) {
+					mode += "\n#define OCTMAP_FORMAT r11f_g11f_b10f\n#define ROUND_R11G11B10\n";
 				} else {
 					mode += "\n#define OCTMAP_FORMAT rgba16f\n";
 				}
@@ -228,7 +233,7 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		Vector<String> cubemap_filter_modes;
 		if (raster_effects.has_flag(RASTER_EFFECT_OCTMAP)) {
 			for (int i = 0; i < FILTER_MODE_RASTER_MAX; i++) {
-				String mode;
+				String mode = octmap_raster_defines;
 				if (i & FILTER_MODE_FLAG_HIGH_QUALITY) {
 					mode += "\n#define USE_HIGH_QUALITY\n";
 				} else {
@@ -264,8 +269,10 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 				if (i & FILTER_MODE_FLAG_ARRAY) {
 					mode += "\n#define USE_TEXTURE_ARRAY\n";
 				}
-				if (i & FILTER_MODE_FLAG_RGB10_A2) {
+				if (i & FILTER_MODE_RGB10_A2) {
 					mode += "\n#define OCTMAP_FORMAT rgb10_a2\n";
+				} else if (i & FILTER_MODE_R11F_G11F_B10F) {
+					mode += "\n#define OCTMAP_FORMAT r11f_g11f_b10f\n#define ROUND_R11G11B10\n";
 				} else {
 					mode += "\n#define OCTMAP_FORMAT rgba16f\n";
 				}
@@ -295,7 +302,7 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		// Initialize roughness
 		Vector<String> cubemap_roughness_modes;
 		if (raster_effects.has_flag(RASTER_EFFECT_OCTMAP)) {
-			cubemap_roughness_modes.push_back("");
+			cubemap_roughness_modes.push_back(octmap_raster_defines);
 
 			roughness.raster_shader.initialize(cubemap_roughness_modes);
 
@@ -306,6 +313,7 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		} else {
 			cubemap_roughness_modes.push_back("\n#define OCTMAP_FORMAT rgba16f\n");
 			cubemap_roughness_modes.push_back("\n#define OCTMAP_FORMAT rgb10_a2\n");
+			cubemap_roughness_modes.push_back("\n#define OCTMAP_FORMAT r11f_g11f_b10f\n#define ROUND_R11G11B10\n");
 
 			roughness.compute_shader.initialize(cubemap_roughness_modes);
 
@@ -746,7 +754,9 @@ void CopyEffects::copy_to_fb_rect(RID p_source_rd_texture, RID p_dest_framebuffe
 	RID shader = copy_to_fb.shader.version_get_shader(copy_to_fb.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dest_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_rect);
+	// A copy over the whole target needs nothing of what it held.
+	const bool whole = p_rect == Rect2i() || p_rect == Rect2i(Point2i(), RD::get_singleton()->framebuffer_get_size(p_dest_framebuffer));
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dest_framebuffer, whole ? RD::DRAW_IGNORE_COLOR_ALL : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_rect);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, copy_to_fb.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dest_framebuffer)));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
 	if (p_secondary.is_valid()) {
@@ -835,7 +845,7 @@ void CopyEffects::copy_raster(RID p_source_texture, RID p_dest_framebuffer) {
 	ERR_FAIL_COND(shader.is_null());
 
 	// Just copy it back (we use our blur raster shader here)..
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dest_framebuffer);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dest_framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blur_raster.pipelines[BLUR_MODE_COPY].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dest_framebuffer)));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_texture), 0);
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &blur_raster.push_constant, sizeof(BlurRasterPushConstant));
@@ -908,7 +918,7 @@ void CopyEffects::gaussian_blur_raster(RID p_source_rd_texture, RID p_dest_textu
 	RID shader = blur_raster.shader.version_get_shader(blur_raster.shader_version, blur_mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blur_raster.pipelines[blur_mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(dest_framebuffer)));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
 
@@ -1005,7 +1015,7 @@ void CopyEffects::gaussian_glow_downsample_raster(RID p_source_rd_texture, RID p
 	RID shader = blur_raster.shader.version_get_shader(blur_raster.shader_version, blur_mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blur_raster.pipelines[blur_mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(dest_framebuffer)));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
 
@@ -1048,7 +1058,7 @@ void CopyEffects::gaussian_glow_upsample_raster(RID p_source_rd_texture, RID p_d
 	RID shader = blur_raster.shader.version_get_shader(blur_raster.shader_version, blur_mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blur_raster.pipelines[blur_mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(dest_framebuffer), false, 0, spec_constant));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, u_blend_rd_texture), 1);
@@ -1125,7 +1135,7 @@ void CopyEffects::make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture
 	if (p_source_part != Vector2(1, 1)) {
 		region.size = (Size2i((Vector2(p_size) * p_source_part).ceil()) + Size2i(1, 1)).min(p_size);
 	}
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, region);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, region);
 	if (region != Rect2i()) {
 		// The render area is the part; the viewport stays the whole mip, so pixel and UV mapping are unchanged.
 		RD::get_singleton()->draw_list_set_viewport(draw_list, Rect2(Vector2(), Vector2(p_size)));
@@ -1280,15 +1290,18 @@ void CopyEffects::octmap_downsample(RID p_source_octmap, RID p_dest_octmap, cons
 	RD::Uniform u_source_octmap(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_octmap }));
 	RD::Uniform u_dest_octmap(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ p_dest_octmap }));
 
-	int mode = 0;
+	int mode = DOWNSAMPLER_MODE_RGBA16F;
 
 	RD::TextureFormat texture_format = RD::get_singleton()->texture_get_format(p_dest_octmap);
 	switch (texture_format.format) {
 		case RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32: {
-			mode |= DOWNSAMPLER_MODE_FLAG_RGB10_A2;
+			mode = DOWNSAMPLER_MODE_RGB10_A2;
+		} break;
+		case RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32: {
+			mode = DOWNSAMPLER_MODE_R11F_G11F_B10F;
 		} break;
 		case RD::DATA_FORMAT_R16G16B16A16_SFLOAT: {
-			// Absence of the flag indicates RGBA16F.
+			mode = DOWNSAMPLER_MODE_RGBA16F;
 		} break;
 		default: {
 			ERR_FAIL_MSG("Unrecognized octmap format.");
@@ -1402,7 +1415,10 @@ void CopyEffects::octmap_filter(RID p_source_octmap, const Vector<RID> &p_dest_o
 	RD::TextureFormat texture_format = RD::get_singleton()->texture_get_format(p_dest_octmap[0]);
 	switch (texture_format.format) {
 		case RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32: {
-			mode |= FILTER_MODE_FLAG_RGB10_A2;
+			mode |= FILTER_MODE_RGB10_A2;
+		} break;
+		case RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32: {
+			mode |= FILTER_MODE_R11F_G11F_B10F;
 		} break;
 		case RD::DATA_FORMAT_R16G16B16A16_SFLOAT: {
 			// Absence of the flag indicates RGBA16F.
@@ -1495,6 +1511,9 @@ void CopyEffects::octmap_roughness(RID p_source_rd_texture, RID p_dest_texture, 
 	switch (texture_format.format) {
 		case RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32: {
 			mode = ROUGHNESS_MODE_RGB10_A2;
+		} break;
+		case RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32: {
+			mode = ROUGHNESS_MODE_R11F_G11F_B10F;
 		} break;
 		case RD::DATA_FORMAT_R16G16B16A16_SFLOAT: {
 			mode = ROUGHNESS_MODE_RGBA16F;

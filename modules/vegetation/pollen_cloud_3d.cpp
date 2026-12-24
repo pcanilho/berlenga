@@ -83,7 +83,7 @@ void PollenCloud3D::_build() {
 	flow->set("smoke_fade", 0.05f);
 	flow->set("vorticity", 3.0f);
 	flow->set("emission_strength", 0.0f);
-	flow->set("smoke_density", 0.35f);
+	flow->set("smoke_density", smoke_density);
 	flow->set("scattering_strength", 1.0f); // raster only; PT never sees it (parity)
 	flow->set("scattering_albedo", 0.85f);
 	flow->set("smoke_color", color);
@@ -249,16 +249,23 @@ void PollenCloud3D::update_sources() {
 }
 
 void PollenCloud3D::_feed() {
-	if (!sources.is_empty()) {
+	// Only the sources that show: Flow costs nothing while no emitter is enabled and no gas is left.
+	LocalVector<const Source *> shown;
+	for (const Source &s : sources) {
+		if (_shows(s)) {
+			shown.push_back(&s);
+		}
+	}
+	if (!shown.is_empty()) {
 		_build();
 	}
 	for (uint32_t i = 0; i < emitters.size(); i++) {
 		Node3D *e = emitters[i];
-		if (i >= sources.size()) {
+		if (i >= shown.size()) {
 			e->set("enabled", false);
 			continue;
 		}
-		const Source &s = sources[i];
+		const Source &s = *shown[i];
 		e->set("enabled", true);
 		e->set("shape", 0); // sphere
 		e->set("radius", s.radius);
@@ -348,6 +355,8 @@ void PollenCloud3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_grass_window"), &PollenCloud3D::get_grass_window);
 	ClassDB::bind_method(D_METHOD("set_smoke_per_source", "value"), &PollenCloud3D::set_smoke_per_source);
 	ClassDB::bind_method(D_METHOD("get_smoke_per_source"), &PollenCloud3D::get_smoke_per_source);
+	ClassDB::bind_method(D_METHOD("set_min_optical_depth", "depth"), &PollenCloud3D::set_min_optical_depth);
+	ClassDB::bind_method(D_METHOD("get_min_optical_depth"), &PollenCloud3D::get_min_optical_depth);
 	ClassDB::bind_method(D_METHOD("set_color", "color"), &PollenCloud3D::set_color);
 	ClassDB::bind_method(D_METHOD("get_color"), &PollenCloud3D::get_color);
 	ClassDB::bind_method(D_METHOD("set_terrain_path", "path"), &PollenCloud3D::set_terrain_path);
@@ -360,6 +369,7 @@ void PollenCloud3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "conifer_window"), "set_conifer_window", "get_conifer_window");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "grass_window"), "set_grass_window", "get_grass_window");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke_per_source", PROPERTY_HINT_RANGE, "0,20,0.01"), "set_smoke_per_source", "get_smoke_per_source");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "min_optical_depth", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_min_optical_depth", "get_min_optical_depth");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "color"), "set_color", "get_color");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "terrain_path"), "set_terrain_path", "get_terrain_path");
 }

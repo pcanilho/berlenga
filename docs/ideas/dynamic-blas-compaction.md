@@ -73,6 +73,25 @@ it: a tangle under fixed root bounds (strands crossing over in wind). The 4090 d
 GPU time a frame refitted, 41 ms rebuilt), so long strands are rebuild-only now: hair.md, "Rebuilt BLAS". The other
 refitted surfaces of the same scene (skinned bodies, cloth, stubble, brows and lashes) showed no such rise.
 
+## Build flags (23 Dec)
+
+Captured geometry was built with PREFER_FAST_BUILD, from when it was rebuilt every fourth update. Since dynamic
+compaction it is built once and then only refitted, and a refit keeps the tree, so every ray pays for that one build.
+`rendering/pathtracing/dynamic_blas_fast_trace` (off since 24 Dec: no difference in the traced meadow on a 4090) builds it with PREFER_FAST_TRACE | ALLOW_UPDATE instead. Particles,
+camera-facing MultiMeshes, dice meshes and `rt_blas_rebuild` stay on fast builds, and so does everything when dynamic
+compaction is off.
+
+Sources disagree, so the 4090 decides:
+- Indiana Jones (above, 2025) ships PREFER_FAST_BUILD for the same refitted vegetation and does not say why.
+- NVIDIA, "Best Practices for Using NVIDIA RTX Ray Tracing (Updated)" (2023): fast trace for what is built once; for
+  dynamic BLASes the best flag depends on the build and trace cost, "test".
+
+What it can cost: longer builds when plants first appear and when bounds grow past the ratio (the build triangle budget
+is unchanged), and another compacted size.
+
+Checked on lavapipe: docs/bench/dynamic_blas and docs/bench/persistent_mm (mixed, parts) give the same stills with the
+setting on and off, every BLAS moved by compaction. Neither the speed nor the memory can be judged there.
+
 ## Cloud proof (lavapipe)
 
 - docs/bench/dynamic_blas (80 swaying stems, captured): the frame with the switch off, on, and on with every copy

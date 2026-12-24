@@ -2509,6 +2509,19 @@ on). Contract lines `canopy_load_at`, `canopy_capacity_at`, `shake_canopy` agree
   Ray and Bret-Harte 2019, Front. Plant Sci. 10:59), one first-order step of `snow_creep_hours` (3; 0 off).
   Bench: a Norway spruce's branch ends bow 3 degrees at 4 kg/m2, 11 at 15 (a full canopy; Schmidt and Pomeroy
   1990 measured 10-30), 12.5 crept, 25 at 60.
+  **Fault, 23 Dec:** from 1 Dec (8i's load-based stiffness, which took away the sag floor's stand-in) the same branches bowed 2
+  degrees, then 1.1 once the crowns were fitted (8n), and nothing ran the bench. Two values were wrong, both measured now:
+  - *Branch wood* had the stem's 8.5 GPa. Living branches of Sitka spruce, lodgepole pine, larch and silver birch have 0.7-4.6
+    GPa against 2.4-7.5 in their stems (Cannell and Morgan 1987, Tree Physiol. 3: 355); Scots pine branch wood 3.32 against 11.71
+    in the stem (Gurau et al. 2008). `BRANCH_MODULUS` 2.65 GPa, the middle of the living range. A steep shoot forked under
+    breast height (1.3 m) is a stem of its own, as forest inventories count it (coppice), and so is every steep shoot of a
+    shrub, which has no trunk (hazel).
+  - *Spruce branches* were a third too thick. 493 measured Norway spruce branches: diameter at the stem = 6.318 + 3.782 L +
+    0.04638 D (mm; L the horizontal length in m, D the bole in mm; Fagerberg et al. 2023, For. Ecol. Manage. 544: 121206,
+    Table 5; R2 0.73, stems to 515 mm, the lowest 5.5 m of stem). Silver fir and hemlock take the same row for want of their own.
+
+  Now 2.6 degrees at 4 kg/m2, 9.4 at 15, 10.9 crept, 29 at 60; silver fir 15.8 at 15. Schmidt and Pomeroy's abstract gives the
+  bend's change with temperature, not the 10-30 degrees; that range needs their full text.
 - **Breakage.** The snow's weight joins the wind in the storm check; loaded trees are checked once a second,
   calm or not. Each part is built to hold its share of 35 kg/m2 of crown (conifers; wet-snow damage from about
   20-50, Peltola et al. 1999, Nykanen et al. 1997) or 12 (broadleaves, which meet snow bare: one in leaf breaks
@@ -2517,7 +2530,7 @@ on). Contract lines `canopy_load_at`, `canopy_capacity_at`, `shake_canopy` agree
   60, tops and limbs go (11 breaks).
 - **Shake.** A break or fall throws the crown's snow onto the pack: `WorldSnow.shake_canopy` at the tree, the
   broken part's share of the leaf area (all of it for a felled tree). `get_snow_shaken_kg`.
-- Bench: `--storm --snow-test` (11 checks; WorldSnow stub snow_load_stub.gd), `--storm --snow=L` to look.
+- Bench: `--storm --snow-test` (11 checks, in the Precheck with `--glaze-test` and `--avalanche-test`; WorldSnow stub snow_load_stub.gd), `--storm --snow=L` to look.
 - **Caps as geometry.** The generator records cap sites on the upper side of conifer sprays and broad limbs
   (mesh meta `tree_snow_caps`: bone, position, up, size). Near the camera, TreeWind3D places shared lumpy
   cap pads there (a few noise shapes, so nothing repeats), riding their bones and as thick as the load. They
@@ -3442,6 +3455,8 @@ Every physical parameter, its source, and the gap. "None" means no measured sour
 
 | Parameter | Value | Source | Gap |
 |---|---|---|---|
+| Branch modulus | 2.65 GPa | Cannell and Morgan 1987 (living branches, 0.7-4.6 GPa); Gurau et al. 2008 | Per species and diameter |
+| Spruce branch thickness | 6.318 + 3.782 L + 0.04638 D mm | Fagerberg et al. 2023 (493 branches) | Fir and hemlock use it too; pines and broadleaves keep the pipe model |
 | Wood modulus | 8.5 GPa, all species | Wood Handbook (FPL 2010), green | Species differ (birch ~8, beech ~10, oak ~9 GPa green): per-species table |
 | Wood density | 900 kg/m3 green, all species | None cited (within green densities 800-1000) | Per species from basic density x moisture (Wood Handbook) |
 | Tree mass | stem paraboloid x 1.4 | Zianis et al. 2005 (beech branches + foliage 0.35 of stem) | Other species lack component equations; skipped (8i) |
@@ -3759,9 +3774,9 @@ tree modelling"), as real closed geometry so path-traced shadows and sky occlusi
   optical cover of the bin's leaf area A over its disc (leaves at random angles, G = 0.5: 1 - e^(-0.5 A / pi R^2)).
   Crowns keep their gaps and grain. A four-sided stem to 0.6 of the crown height. 20 triangles a lobe, at most a
   5 x 5 x 5 grid of lobes, where LOD 2 has tens of thousands.
-- Colour: the largest foliage surface's mean opaque texel x mean vertex colour x albedo, the leaf area from that
-  surface; shaded by height in the crown, nearness to its axis, a hashed patch, and the lobe's self-shading under
-  Beer's law (mean light (1 - e^(-kL)) / kL, k = 0.5, Monsi and Saeki 1953). Normals bent halfway to the sky: leaves
+- Colour: every foliage surface's mean opaque texel x mean vertex colour x albedo, weighted by its leaf area, and the
+  area summed over them (23 Dec, below); shaded by height in the crown, nearness to its axis, a hashed patch, and the lobe's self-shading under
+  Beer's law (k = 0.5, Monsi and Saeki 1953; the leaves seen, below). Until 23 Dec normals bent halfway to the sky: leaves
   face every way, so a crown's sunlit side is far softer than a solid's. Material: vertex colour, roughness 0.55,
   specular 0.5: the trees' highlights carry the sky's blue from their many leaves and needles facing it (docs, 20 Nov: the
   hull tips read yellow-green; top 10% of pixels now (104, 125, 93) against the trees' (110, 135, 105)).
@@ -3777,6 +3792,57 @@ tree modelling"), as real closed geometry so path-traced shadows and sky occlusi
   only vs hulls only, on the stand's pixels: green share 51.6% / 52.0%, mean colour (56, 69, 52) / (56, 70, 51).
   A telephoto close view (5 degrees from 700 m) shows the lobes as balls: hulls are for the swap distance only.
   Bench: `HULL_AT=m` sets the swap distance (10 = hulls only, 5000 = trees only).
+
+- **Fault, 23 Dec.** The colour and area came from the largest *cut-out* foliage surface. Since far trees became instanced
+  shoots (9j) their leaves lie in 12 to 18 surfaces, and simple leaves are plain geometry with no cut. So oak, beech and
+  most broadleaves fell back to `leaf_color` read as sRGB, 3 to 5 times too dark, and ash and carob counted one surface in
+  12 to 18. Hull over drawn tree, seen from 500 m, sun and sky, the mean of three turned views:
+
+| | Cover before | Cover now | Green before | Green now |
+|---|---|---|---|---|
+| Oak | 0.91 | 0.81 | 0.21 | 1.02 |
+| Beech | 0.95 | 0.87 | 0.20 | 0.81 |
+| Birch | 1.27 | 0.90 | 0.19 | 0.84 |
+| Holm oak | 0.73 | 0.89 | 0.34 | 0.96 |
+| Holly | 0.94 | 0.80 | 0.26 | 1.02 |
+| Ash | 0.33 | 0.65 | 1.28 | 1.15 |
+| Carob | 0.36 | 0.77 | 1.34 | 1.09 |
+
+- **Shape and light, 23 Dec.** With the colour right, the hull was still wrong away from the front: 15 species seen from 500 m
+  with the sun in front, to the side and behind (hull green over the drawn tree's, geometric mean) gave 0.84, 1.03 and 2.12,
+  evergreens up to 4.3 against the sun. What changed, each term from its source, nothing fitted:
+  - *Normals* are the lobe's own. Leaves facing every way scatter light over the angle from the sun as a matt sphere does,
+    (sin b - b cos b) (Ross 1981, for a uniform leaf angle distribution); the bend to the sky lit the shaded side.
+  - *Self-shading* is that of the leaves seen: a leaf under leaf area L gets e^(-kL) of the light and shows as much of itself, so
+    the mean is (1 + e^(-kL)) / 2, not the mean over every leaf, which drew dense pines half as bright as they are.
+  - *Light through the leaves* (half of them turn their far side, at the leaf material's own transmission) and the *wood between
+    them* are in the colour, by mean projected area (Cauchy: a leaf half its one-sided area, a round shoot a quarter of its surface).
+  - Full light at the crown's top (it was 0.8), falling to 0.83 at its foot (the same ratio as before).
+  - Every other column of lobes stands half a cell up, as bricks are laid (they stood in rows with sky between), and the stem
+    goes on up to the crown where the bole forks under it (stone pine).
+
+  Now, on the leaves wound the right way (8p):
+
+| | Cover | Sun in front | Beside | Behind |
+|---|---|---|---|---|
+| Oak | 0.96 | 0.84 | 0.77 | 0.99 |
+| Beech | 0.95 | 0.77 | 0.74 | 0.86 |
+| Birch | 1.00 | 0.93 | 0.87 | 0.99 |
+| Ash | 0.73 | 0.79 | 0.86 | 1.05 |
+| Holly | 0.92 | 0.92 | 0.86 | 0.95 |
+| Holm oak | 0.97 | 0.88 | 0.82 | 1.14 |
+| Carob | 0.88 | 0.86 | 0.82 | 1.25 |
+| Cork oak | 0.96 | 0.95 | 0.85 | 1.16 |
+| Scots pine | 1.26 | 0.85 | 1.61 | 2.03 |
+| Norway spruce | 0.89 | 0.89 | 1.37 | 1.88 |
+| Silver fir | 1.02 | 1.18 | 1.44 | 1.42 |
+| Yew | 1.05 | 1.12 | 1.43 | 2.05 |
+| European larch | 0.95 | 1.08 | 1.42 | 1.97 |
+| Maritime pine | 1.39 | 0.75 | 1.22 | 1.73 |
+| Stone pine | 1.26 | 0.69 | 1.15 | 2.15 |
+| Mean (geometric) | | 0.89 | 1.04 | 1.37 |
+
+  Left: needle crowns are still 1.4 to 2.2 times as bright as the tree against the sun, and up to 1.6 from the side; stone and maritime pine cover about 1.3 times it.
 
 ### 9c. Skyline trees (built 20 Nov)
 
@@ -4977,3 +5043,15 @@ tallest (15 m) bounds its height, its width is extrapolated. The lowest
 leaves' light is Scots pine's for both pines, oak's for cork oak and the old bud light for holm oak and carob; crown bases (0.2-0.38
 of the height for the oaks and carob in the open, 0.55 for the pines) are chosen, not measured. Wild olive (7 trees in Tallo) and yew
 keep the old model.
+
+### 8p. Leaves faced the wrong way (23 Dec; found from a far birch that would not match its near mesh)
+- **Fault.** `_add_blade()` wound every blade counter-clockwise seen from its upper face, and nothing flipped the leaves
+  at assembly as the bark is (5a). Leaves draw from both sides, so nothing was missing: a leaf seen from above was a back
+  face, its normal turned away from the sun it lay in, and it showed only the light through it (`BACKLIGHT`), in raster
+  and path traced alike. `leaf_underside` also sat on the upper face. Every broadleaf kind; needles were right.
+- **How it showed.** One birch under the sun alone, sun behind the camera, back light and specular off: the crown sent
+  back 5.3, 5.4, 3.3 (red, green, blue, thousandths), the bark's share alone. With back light 15.9, 34.6, 7.4: the
+  saturated green of transmitted light from a crown lit from the front.
+- **Fix.** `_add_blade()` winds the triangles by the sign of `normal x along . side`. Clump normals (5ad) lean a leaf
+  toward or away from the clump by the side it shows outward, and stay on the leaf's front.
+- **Check.** `_leaf_facing_check` in the vegetation bench: one kind of each leaf form, far and near mesh.

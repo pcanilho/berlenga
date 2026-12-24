@@ -420,6 +420,14 @@ Built:
 5. Vegetation fields join a group the four nodes read.
 6. LeafFall3D gives each leaf a place in its MultiMesh for its life. Packed in order, every leaf after one that died was
    drawn for a frame with its neighbour's last transform (9 of 9 in the vegetation bench's check, now 0).
+7. The soil refresh every two seconds (_update_cells(), 15 ms at a time in the valley on a cloud core, up to 28) and the
+   water read at every metre twice a second (_water_update(), 6 ms, up to 16) go over their rows a share a step, half a second
+   a sweep, as the far lattice's phases already did (time slicing; Intel's "Decoupling non-critical workloads" for data
+   a period old). The GPU takes the cells when the sweep is done. A cell is refreshed up to half a second later than
+   before, a water point is read up to half a second before it is used. A move of the patch still reads all of it at once.
+
+The sweeps of item 7 in the valley's slope view, headless on a cloud core, physics steps over 8 ms in all: the ground was
+over 5 ms in 216 of 14,600 steps before and 53 of 18,300 after, over 10 ms in 90 and 5, the longest 28.1 and 17.2 ms.
 
 Checked with both unpackings run on the same read backs in one process (lavapipe, sloped sand; still ground, wind, a
 gale, rolling bodies, scripted presses): every array, live tile, owed second and depth bit-identical, and the ripple map

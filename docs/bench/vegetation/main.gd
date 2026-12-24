@@ -557,6 +557,7 @@ func _physics_process(_d: float) -> void:
 		_terracette_check()
 		await _lazy_near_checks()
 		await _tree_block_draws_check()
+		await _leaf_facing_check()
 		_deadwood_checks()
 		await _place_form_checks()
 		await _species_mix_check()
@@ -1900,6 +1901,16 @@ func _pollen_cloud_check() -> void:
 		pc.update_sources()
 		res.append([case, pc.get_conifer_sources(), snappedf(pc.get_release(), 0.01)])
 	var srcs: Array = pc.get_sources()
+	# A release too thin to see runs no Flow grid.
+	w.day = 150
+	var pc2 := PollenCloud3D.new()
+	pc2.max_grass_sources = 0
+	pc2.min_optical_depth = 100.0
+	add_child(pc2)
+	pc2.update_sources()
+	var thin: bool = pc2.get_conifer_sources() > 0 and not pc2.has_flow()
+	pc2.free()
+	w.day = 20
 	pc.update_sources()
 	var near_first := true
 	var eye := get_viewport().get_camera_3d().global_position if get_viewport().get_camera_3d() else Vector3.ZERO
@@ -1910,8 +1921,8 @@ func _pollen_cloud_check() -> void:
 		last = dd
 	_check("pollen clouds: dry windy air in flower sheds from the nearest conifer crowns; damp, calm or out of season none",
 			rf[0] > 0.99 and rf[1] == 0.0 and rf[2] == 0.0 and rf[3] < 0.05 and rf[4] == 0.0 and rf[5] > 0.99 and rf[6] == 0.0
-			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty(),
-			[rf, res, near_first])
+			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty() and thin,
+			[rf, res, near_first, thin])
 	pc.free()
 	f.free()
 	WorldContracts.clear_overrides()
@@ -2889,6 +2900,8 @@ func _blowing_checks() -> void:
 	m.snap_to_settings()
 	var kept: Array = await _leaf_places(quad)
 	_check("falling leaves: when one dies the others keep their places in the MultiMesh, and a new leaf takes the gap", kept[0], kept)
+	m.wind_speed = 12.0 # The wind back, for the litter's leaves.
+	m.snap_to_settings()
 	# The field's own litter: under and round its crowns the wind sets leaves sliding off it.
 	var wood := VegetationField3D.new()
 	wood.populate_on_ready = false
@@ -4918,6 +4931,55 @@ func _lazy_near_checks() -> void:
 	field.populate()
 	target.queue_free()
 
+# Leaves are lit from both sides, so one wound the wrong way still draws: its normal turns away from the sun it lies in,
+# and it shows only the light through it. One kind of each leaf form: every blade's front face is its normal's side.
+func _leaf_facing_check() -> void:
+	var worst := 1.0
+	var at := ""
+	var seen := 0
+	for preset in [TreeGenerator.PRESET_HAZEL, TreeGenerator.PRESET_HAWTHORN, TreeGenerator.PRESET_FIELD_MAPLE, TreeGenerator.PRESET_ROWAN, TreeGenerator.PRESET_BROOM, TreeGenerator.PRESET_CAMELLIA]:
+		var tg := TreeGenerator.new()
+		tg.preset = preset
+		tg.near_leaf_range = 30.0
+		var sp: PlantSpecies = tg.make_species(false, 1)
+		var meshes: Array = [TreeGenerator.get_living_meshes(sp)[0]]
+		if sp.near_mesh_source != null:
+			var near: Mesh = null
+			for i in 1200:
+				near = sp.near_mesh_source.request_near_mesh(sp.near_mesh_key, 0)
+				if near != null:
+					break
+				await get_tree().process_frame
+			meshes.push_back(near)
+		for m in meshes:
+			if m == null:
+				continue
+			for part in [m] + (Array(m.parts) if m is ArrayMesh else []):
+				var me: Mesh = part.mesh if part is MultiMesh else part
+				for s in me.get_surface_count():
+					if me.surface_get_name(s) != "leaves":
+						continue
+					var arr := me.surface_get_arrays(s)
+					var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+					var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+					var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+					var right := 0
+					var count := 0
+					for t in range(0, idx.size() - 2, 3 * maxi(1, idx.size() / 6000)):
+						# Front faces wind clockwise: the cross product points away from the viewer.
+						var c := (v[idx[t + 1]] - v[idx[t]]).cross(v[idx[t + 2]] - v[idx[t]])
+						if c.length_squared() < 1e-16:
+							continue
+						count += 1
+						right += 1 if c.dot(n[idx[t]] + n[idx[t + 1]] + n[idx[t + 2]]) < 0.0 else 0
+					if count == 0:
+						continue
+					seen += 1
+					if float(right) / count < worst:
+						worst = float(right) / count
+						at = "preset %d%s" % [preset, " near" if m != meshes[0] else ""]
+	_check("a leaf's front face is the side of its normal", seen >= 12 and worst > 0.97, "%d leaf surfaces, worst %.2f %s" % [seen, worst, at])
+
 # Trees in draw blocks (VegetationField3D.draw_block_size, docs/ideas/tree-draw-blocks.md): the draw-count gate. Four
 # species with near meshes, tile by tile (the reference) and in blocks: the same plants in a quarter of the draws or
 # fewer. Path traced, the blocks come apart into cells (one acceleration structure a cell) and go back after.
@@ -5767,7 +5829,7 @@ func _far_volume_stats() -> void:
 	for ch in field.get_children(true):
 		if ch is MultiMeshInstance3D and String(ch.name).begins_with("FarVolume"):
 			cells += 1
-			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3 * ch.multimesh.instance_count
 	print("VEG_FAR_VOLUME cells=%d triangles=%d" % [cells, tris])
 
 func _render_later() -> void:

@@ -95,3 +95,4 @@ Ground that takes prints and changes with the weather. The ground material itsel
 ## Street marks
 
 - **Street decals** (`GroundDecalScatter3D`, `GroundDecalSet`): oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.
+- **Street water** (`StreetWater3D`: `follow_path`, `soak_rate`, `shift_frame()`): rain runs off the road into ruts, hollows and gutters and stands as puddles; tyres and feet throw it aside and leave wakes, and damp marks stay where it dried.

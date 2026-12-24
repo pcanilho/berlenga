@@ -41,6 +41,7 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/gradient.h"
 
+class FlowPuffs;
 class PhysicsServer3D;
 
 class GPUParticles3D;
@@ -82,6 +83,22 @@ private:
 	// budget: Flow's own default of 4096 is ~1.9 GB per flow.
 	int max_blocks = 1024;
 	bool max_blocks_warned = false;
+	// PHONE SIZES (docs/ideas/physx-mobile.md): the project's limits on every grid, lower on phones by default:
+	// physics/physx_3d/flow/max_blocks_limit and max_steps_per_second (0: none).
+	int _get_block_budget() const;
+	// WITHOUT FLOW (docs/ideas/flow-stand-in-smoke.md): where the GPU can't run Flow, or the project asks for it
+	// (physics/physx_3d/flow/simulation), the emitters feed puffs moved on the CPU instead of a grid.
+	FlowPuffs *puffs = nullptr;
+	HashMap<Vector3i, float> puff_floors; // the ground under them, by 1 m cells, looked up again every second
+	uint64_t puff_floors_msec = 0;
+	enum Simulation {
+		SIMULATION_AUTO, // Flow, or puffs where it can't run
+		SIMULATION_FLOW, // Flow or nothing
+		SIMULATION_PUFFS,
+	};
+	bool _wants_puffs() const;
+	void _step_puffs(double p_delta);
+	void _fill_simulation_settings(FlowBackend::Settings &r_settings);
 	// IDLE RELEASE: Flow sizes its block pool to max_blocks when the grid is made (some 0.37 MB a block), so a grid
 	// with nothing in it held its whole budget. Idle for idle_release seconds, the grid is destroyed; it is made
 	// again by the first emitter. A grid is first made by its first emitter too.
@@ -320,7 +337,7 @@ private:
 	void _stop();
 	ObjectID attached_world;
 	void _step(double p_delta);
-	void _gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds);
+	void _gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds, LocalVector<ObjectID> *r_ids = nullptr);
 	void _gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters, float p_delta);
 	void _push_shape(PhysicsServer3D *p_ps, const RID &p_body, const RID &p_shape, const Transform3D &p_xform, float p_delta);
 	void _gather_light(Vector3 &r_direction, Color &r_color, Color &r_ambient);
@@ -486,6 +503,7 @@ public:
 
 	bool is_running() const { return grid != nullptr; }
 	Dictionary get_stats() const;
+	float puff_floor(const Vector3 &p_position); // the ground under a puff, or far below it without any
 
 	// From PhysXFlowRenderEffect, on the render thread.
 	Vector3 get_draw_center() const { return draw_center; }

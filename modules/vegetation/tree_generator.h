@@ -458,6 +458,7 @@ private:
 	void _shed_branch();
 	PackedFloat32Array _collider_data() const;
 	void _skin_stem(Builder &r_b, const Vector4i &p_part, int p_axis, const LocalVector<Vector3> &p_points, int p_sides) const;
+	bool _stem_wood(const RigBone &p_bone) const;
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
 	static void _piece_levels(const Builder &p_parts, bool p_camera, Dictionary &r_lods);
@@ -999,7 +1000,17 @@ public:
 	static void _give_fire_code();
 	static Mutex hull_tex_mutex; // Mean opaque colour of each foliage texture, read back once (texture RID -> colour, alpha = opaque share).
 	static HashMap<RID, Color> hull_tex_mean;
-	Ref<ArrayMesh> _crown_hull(const Ref<ArrayMesh> &p_mesh) const;
+	// One foliage surface's one-sided area (over p_records' transforms, where it is an instanced part) and mean vertex colour,
+	// as linear values and as sRGB ones made linear.
+	struct FoliageSurface {
+		double area = 0.0;
+		Color colour = Color(1, 1, 1);
+		Color colour_srgb = Color(1, 1, 1);
+		void measure(const PackedVector3Array &p_verts, const PackedInt32Array &p_indices, const PackedColorArray &p_colors, const PackedFloat32Array &p_records = PackedFloat32Array(), int p_stride = 0);
+	};
+	// p_loose: the mesh's own leaf surface, measured as it was built. Reading it back took gigabytes on a stone pine (6.6
+	// million needle triangles).
+	Ref<ArrayMesh> _crown_hull(const Ref<ArrayMesh> &p_mesh, const FoliageSurface &p_loose) const;
 	float stand_forest_shade = 0.6f; // _stand_species: the shade a stand-grown tree grows in (make_stand may lower it). // While a beetle stand grows its species: 1 the red front, 2 the grey core.
 	void _grow_beetle_signs(Builder &p_bark, Builder &r_parts);
 	float cork_stripped_years = -1.0f; // Cork oak: years since the last cork harvest (5aa); -1 picks by seed, 30 or more never worked.

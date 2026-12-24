@@ -519,4 +519,166 @@ TEST_CASE("[CommandQueue] Test Parameter Passing Semantics") {
 	sts.destroy_threads();
 }
 
+// Commands pushed by a running command, and by several threads at once while another thread flushes.
+class BusyQueueState {
+public:
+	static constexpr int PUSHERS = 3;
+	static constexpr int PER_PUSHER = 20000;
+	static constexpr int SYNC_EVERY = 97;
+
+	CommandQueueMT command_queue;
+	int next[PUSHERS] = {};
+	int out_of_order = 0;
+	LocalVector<int> ran;
+	SafeNumeric<int> pushers_left;
+
+	struct Pusher {
+		BusyQueueState *state = nullptr;
+		int index = 0;
+		int late = 0;
+	};
+
+	void step(int p_pusher, int p_value) {
+		if (next[p_pusher] != p_value) {
+			out_of_order++;
+		}
+		next[p_pusher] = p_value + 1;
+	}
+
+	int step_ret(int p_pusher, int p_value) {
+		step(p_pusher, p_value);
+		return next[p_pusher];
+	}
+
+	// Pushes more than the queue holds at first, so its buffer moves while this command runs from the other one.
+	void push_more(Vector<int> p_values, int p_mark) {
+		for (int value : p_values) {
+			command_queue.push(this, &BusyQueueState::note, value);
+		}
+		command_queue.flush_all(); // Already flushing: does nothing.
+		ran.push_back(p_mark);
+	}
+
+	void note(int p_value) { ran.push_back(p_value); }
+
+	static void push_loop(void *p_pusher) {
+		Pusher &pusher = *static_cast<Pusher *>(p_pusher);
+		BusyQueueState &state = *pusher.state;
+		for (int i = 0; i < PER_PUSHER; i++) {
+			if (i % SYNC_EVERY == 0) {
+				int ret = -1;
+				state.command_queue.push_and_ret(&state, &BusyQueueState::step_ret, &ret, pusher.index, i);
+				if (ret != i + 1) {
+					pusher.late++;
+				}
+			} else {
+				state.command_queue.push(&state, &BusyQueueState::step, pusher.index, i);
+			}
+		}
+		state.pushers_left.decrement();
+	}
+};
+
+TEST_CASE("[CommandQueue] Commands pushed by a running command run after it, in order") {
+	BusyQueueState state;
+	Vector<int> values;
+	for (int i = 0; i < 5000; i++) {
+		values.push_back(i);
+	}
+	state.command_queue.push(&state, &BusyQueueState::push_more, values, -1);
+	state.command_queue.push(&state, &BusyQueueState::note, -2);
+	state.command_queue.flush_all();
+
+	REQUIRE(state.ran.size() == 5002);
+	CHECK(state.ran[0] == -1);
+	CHECK(state.ran[1] == -2);
+	bool in_order = true;
+	for (int i = 0; i < 5000; i++) {
+		in_order = in_order && state.ran[i + 2] == i;
+	}
+	CHECK(in_order);
+}
+
+TEST_CASE("[CommandQueue] Several threads push and wait while another flushes") {
+	BusyQueueState state;
+	state.pushers_left.set(BusyQueueState::PUSHERS);
+	BusyQueueState::Pusher pushers[BusyQueueState::PUSHERS];
+	Thread threads[BusyQueueState::PUSHERS];
+	for (int i = 0; i < BusyQueueState::PUSHERS; i++) {
+		pushers[i].state = &state;
+		pushers[i].index = i;
+		threads[i].start(&BusyQueueState::push_loop, &pushers[i]);
+	}
+	while (state.pushers_left.get() > 0) {
+		state.command_queue.flush_if_pending();
+	}
+	for (Thread &thread : threads) {
+		thread.wait_to_finish();
+	}
+	state.command_queue.flush_all();
+
+	CHECK(state.out_of_order == 0);
+	for (int i = 0; i < BusyQueueState::PUSHERS; i++) {
+		CHECK(state.next[i] == BusyQueueState::PER_PUSHER);
+		CHECK_MESSAGE(pushers[i].late == 0, "A waiting push came back before its command had run.");
+	}
+}
+
+// A thread of the pool that sleeps until the queue wakes it, as the rendering server's does.
+class PumpedQueueState {
+public:
+	CommandQueueMT command_queue;
+	SafeNumeric<int> ran;
+	SafeFlag exit;
+
+	void count() { ran.increment(); }
+	void stop() { exit.set(); }
+
+	static void pump_loop(void *p_state) {
+		PumpedQueueState &state = *static_cast<PumpedQueueState *>(p_state);
+		while (!state.exit.is_set()) {
+			WorkerThreadPool::get_singleton()->yield();
+			state.command_queue.flush_all();
+		}
+	}
+
+	bool wait_for(int p_count) {
+		for (int i = 0; i < 5000 && ran.get() < p_count; i++) {
+			OS::get_singleton()->delay_usec(1000);
+		}
+		return ran.get() == p_count;
+	}
+};
+
+TEST_CASE("[CommandQueue] Lazy commands wait for an ordinary one, a sync, or many of them") {
+	PumpedQueueState state;
+	WorkerThreadPool::TaskID task = WorkerThreadPool::get_singleton()->add_native_task(&PumpedQueueState::pump_loop, &state, true);
+	state.command_queue.set_pump_task_id(task);
+
+	state.command_queue.push_lazy(&state, &PumpedQueueState::count);
+	state.command_queue.push_lazy(&state, &PumpedQueueState::count);
+	OS::get_singleton()->delay_usec(20000);
+	CHECK(state.ran.get() == 0);
+
+	state.command_queue.push(&state, &PumpedQueueState::count);
+	CHECK(state.wait_for(3));
+
+	state.command_queue.push_lazy(&state, &PumpedQueueState::count);
+	state.command_queue.sync();
+	CHECK(state.ran.get() == 4);
+
+	// Far more than fits before the pump is woken: all but the last few run with nothing else pushed.
+	for (int i = 0; i < 10000; i++) {
+		state.command_queue.push_lazy(&state, &PumpedQueueState::count);
+	}
+	for (int i = 0; i < 5000 && state.ran.get() < 5000; i++) {
+		OS::get_singleton()->delay_usec(1000);
+	}
+	CHECK(state.ran.get() >= 5000);
+
+	state.command_queue.push_and_sync(&state, &PumpedQueueState::stop);
+	CHECK(state.ran.get() == 10004);
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+}
+
 } // namespace TestCommandQueue

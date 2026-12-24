@@ -27,6 +27,9 @@
 #define BLOCK_SIZE 8
 
 #include "../oct_inc.glsl"
+#ifdef ROUND_R11G11B10
+#include "../float_color_dither_inc.glsl"
+#endif
 
 layout(local_size_x = BLOCK_SIZE, local_size_y = BLOCK_SIZE, local_size_z = 1) in;
 
@@ -73,6 +76,9 @@ void main() {
 		color += textureLod(source_octmap, vec2(u1, v0) * 0.5f + 0.5f, 0.0) * weights[1];
 		color += textureLod(source_octmap, vec2(u0, v1) * 0.5f + 0.5f, 0.0) * weights[2];
 		color += textureLod(source_octmap, vec2(u1, v1) * 0.5f + 0.5f, 0.0) * weights[3];
+#ifdef ROUND_R11G11B10
+		color.rgb = float_color_dither(color.rgb, vec3(0.5)); // To the nearest: a GPU may round down, and the levels are made from each other.
+#endif
 		imageStore(dest_octmap, ivec2(id), color);
 	}
 }
