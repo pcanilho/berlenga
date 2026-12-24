@@ -234,6 +234,23 @@ void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const Ton
 	RD::get_singleton()->draw_list_end();
 }
 
+// Night vision and natural vignetting, in both of Mobile's tonemaps: their parameters, and the flags that compile them in.
+uint32_t ToneMapper::_mobile_eye_and_lens(TonemapPushConstantMobile &r_push_constant, const TonemapSettings &p_settings) {
+	uint32_t flags = 0;
+	if (p_settings.night_luminance > 0.0f) {
+		r_push_constant.night_luminance = p_settings.night_luminance;
+		flags |= TONEMAP_MOBILE_FLAG_NIGHT_VISION;
+	}
+	if (p_settings.vignette_tan_half_fov > 0.0f) {
+		// The view: the drawn part of the buffers with dynamic resolution, else all of them.
+		const Vector2 view = p_settings.dest_region != Rect2i() ? Vector2(p_settings.dest_region.size) : Vector2(p_settings.texture_size);
+		r_push_constant.vignette_tan[0] = p_settings.vignette_tan_half_fov * view.x / view.y;
+		r_push_constant.vignette_tan[1] = p_settings.vignette_tan_half_fov;
+		flags |= TONEMAP_MOBILE_FLAG_NATURAL_VIGNETTING;
+	}
+	return flags;
+}
+
 void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings) {
 	ERR_FAIL_COND_MSG(!using_mobile_version, "Can't use the mobile version of the tonemapper with the clustered renderer.");
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
@@ -267,7 +284,7 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	tonemap_mobile.push_constant.tonemapper_params[2] = p_settings.tonemapper_params[2];
 	tonemap_mobile.push_constant.tonemapper_params[3] = p_settings.tonemapper_params[3];
 
-	uint32_t spec_constant = 0;
+	uint32_t spec_constant = _mobile_eye_and_lens(tonemap_mobile.push_constant, p_settings);
 	spec_constant |= p_settings.use_bcs ? TONEMAP_MOBILE_FLAG_USE_BCS : 0;
 	spec_constant |= p_settings.use_glow ? TONEMAP_MOBILE_FLAG_USE_GLOW : 0;
 	spec_constant |= p_settings.glow_map_strength > 0.01 ? TONEMAP_MOBILE_FLAG_USE_GLOW_MAP : 0;
@@ -365,7 +382,7 @@ void ToneMapper::tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_so
 	tonemap_mobile.push_constant.tonemapper_params[2] = p_settings.tonemapper_params[2];
 	tonemap_mobile.push_constant.tonemapper_params[3] = p_settings.tonemapper_params[3];
 
-	uint32_t spec_constant = TONEMAP_MOBILE_ADRENO_BUG;
+	uint32_t spec_constant = TONEMAP_MOBILE_ADRENO_BUG | _mobile_eye_and_lens(tonemap_mobile.push_constant, p_settings);
 	spec_constant |= p_settings.use_bcs ? TONEMAP_MOBILE_FLAG_USE_BCS : 0;
 	//spec_constant |= p_settings.use_glow ? TONEMAP_MOBILE_FLAG_USE_GLOW : 0;
 	//spec_constant |= p_settings.glow_map_strength > 0.01 ? TONEMAP_MOBILE_FLAG_USE_GLOW_MAP : 0;
