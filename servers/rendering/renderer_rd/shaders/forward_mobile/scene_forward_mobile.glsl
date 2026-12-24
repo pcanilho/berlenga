@@ -1568,6 +1568,7 @@ void main() {
 #ifdef GROUND_BOUNCE_USED
 	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE: the light the ground reflects onto the surface
 	float ground_sun = 1.0; // GROUND_SUN: the sun's share in it
+	float sky_visibility = 1.0; // SKY_VISIBILITY: the share of the sky's ambient light that reaches the surface
 #endif
 
 	mat3 model_normal_matrix;
@@ -2091,13 +2092,15 @@ void main() {
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif // CUSTOM_IRRADIANCE_USED
 #ifdef GROUND_BOUNCE_USED
-	// Kept apart from the ambient light: the surface's AO is the sky the ground hides, this is the light it gives instead.
+	// The sky's light past what hides it, and kept apart the light the ground gives instead. SDFGI, lightmaps and probes
+	// below bring their own of both and take their place.
 	hvec3 ground_light = hvec3(0.0);
 	half ground_ao = half(1.0);
-	half ground_share = half(0.0); // what no lightmap or probe covers
+	half ground_share = half(0.0); // what no SDFGI, lightmap or probe covers
 #ifndef USE_LIGHTMAP
-	if (ground_bounce.rgb != vec3(0.0)) {
-		ground_share = half(1.0);
+	ambient_light *= half(sky_visibility);
+	ground_share = half(1.0);
+	if (ground_bounce.a > 0.0) {
 		ground_light = half_map_light(ground_radiance(ground_bounce.rgb, ground_sun, vec3(vertex), sc_directional_lights(scene_data.directional_light_count), sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
 	}
 #endif // !USE_LIGHTMAP
@@ -2253,6 +2256,9 @@ void main() {
 		}
 
 		if (cascade < SDFGI_MAX_CASCADES) {
+#ifdef GROUND_BOUNCE_USED
+			ground_share = half(0.0);
+#endif
 			bool use_specular = true;
 			float blend;
 			vec3 diffuse, specular;
@@ -2264,6 +2270,9 @@ void main() {
 				if (cascade == sdfgi.max_cascades - 1) {
 					// Past the last cascade: fade to the environment's ambient and reflection.
 					diffuse = mix(diffuse, vec3(ambient_light), blend);
+#ifdef GROUND_BOUNCE_USED
+					ground_share = half(blend);
+#endif
 					specular = mix(specular, vec3(indirect_specular_light), blend);
 				} else {
 					vec3 diffuse2, specular2;
@@ -2287,10 +2296,12 @@ void main() {
 	// direct light by ssao_light_affect.
 	if (sc_use_ssao()) {
 		half ssao = half(texture(multiviewSampler(ao_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(screen_uv)).r);
-		ao = min(ao, ssao);
 #ifdef GROUND_BOUNCE_USED
 		ground_ao = ssao;
+		// Of the hidden sky and what hides it nearby, the darker one, not both: the ambient light has the first already.
+		ssao = half(min(float(ssao) / max(mix(1.0, sky_visibility, float(ground_share)), 1e-3), 1.0));
 #endif
+		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
 	}
 #endif
@@ -2397,7 +2408,7 @@ void main() {
 #ifdef GROUND_BOUNCE_USED
 	// After the specular occlusion, which takes little ambient light for little sky to reflect: the ground's light
 	// must not bring the sky's reflection back where the ground hides it. The ground reflects there instead.
-	if (ground_share > half(0.0)) {
+	if (ground_share > half(0.0) && ground_bounce.a > 0.0) {
 		vec3 ground_up = vec3(scene_data.view_matrix[0].y, scene_data.view_matrix[1].y, scene_data.view_matrix[2].y);
 		ambient_light += ground_light * (half(ground_bounce.a) * ground_share * ground_ao);
 		indirect_specular_light = mix(indirect_specular_light, ground_light * ground_ao, ground_share * half(ground_reflection_share(dot(ground_up, reflect(-vec3(view), vec3(normal))), float(roughness), ground_bounce.a)));

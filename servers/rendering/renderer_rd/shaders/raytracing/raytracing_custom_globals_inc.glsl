@@ -128,6 +128,7 @@ float positional_shadow_offset = 0.0; // POSITIONAL_SHADOW_OFFSET: raster shadow
 float sun_shadow = 1.0;
 vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE: raster only, the path tracer meets the ground itself
 float ground_sun = 1.0; // GROUND_SUN: as GROUND_BOUNCE
+float sky_visibility = 1.0; // SKY_VISIBILITY: as GROUND_BOUNCE
 // sun_direction(): zero under the path tracer, which traces real shadows, so a per-pixel shadow march is skipped.
 vec3 sun_direction() {
 	return vec3(0.0);

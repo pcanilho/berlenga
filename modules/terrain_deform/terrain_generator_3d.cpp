@@ -7857,6 +7857,7 @@ void TerrainGenerator3D::_publish_globals() {
 		set_global("terrain_sky_full2", Vector4(sky_full[4], sky_full[5], sky_full[6], sky_full[7]), RSE::GLOBAL_VAR_TYPE_VEC4);
 		set_global("terrain_sky_full3", sky_full[8], RSE::GLOBAL_VAR_TYPE_FLOAT);
 		set_global("terrain_sky_below", sky_below, RSE::GLOBAL_VAR_TYPE_FLOAT);
+		set_global("terrain_ground_albedo", ground_albedo_texture.is_valid() ? ground_albedo_texture->get_rid() : RID(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	} else {
 		set_rect("terrain_sky_rect", Vector4());
 	}
@@ -8338,8 +8339,8 @@ void TerrainGenerator3D::_bake_sky() {
 	sky_sh.clear();
 	sun_heights.clear();
 	sun_azimuth_done = -1000.0;
+	ground_albedo_texture.unref();
 	ground_albedo.clear();
-	ground_albedo_next.clear();
 	ground_albedo_version = 0;
 	ground_albedo_wait = 0.0;
 	sky_nx = sky_ny = 0;
@@ -8395,15 +8396,15 @@ void TerrainGenerator3D::_bake_sky() {
 void TerrainGenerator3D::_ground_albedo_node(void *p_self, uint32_t p_index) {
 	TerrainGenerator3D *g = static_cast<TerrainGenerator3D *>(p_self);
 	const int i = g->ground_albedo_done + int(p_index);
-	const real_t step = g->sky_grid_cell * g->ground_step;
-	const Vector3 at(g->result_rect.position.x + (i % g->ground_albedo_nx) * step, 0, g->result_rect.position.y + (i / g->ground_albedo_nx) * step);
-	Vector3 &out = g->ground_albedo_next[i];
-	out = Vector3();
+	const Vector2 step = Vector2(g->sky_nx - 1, g->sky_ny - 1) * g->sky_grid_cell / Vector2(g->ground_albedo_size - Vector2i(1, 1));
+	const Vector3 at(g->result_rect.position.x + (i % g->ground_albedo_size.x) * step.x, 0, g->result_rect.position.y + (i / g->ground_albedo_size.x) * step.y);
+	Color &out = g->ground_albedo[i];
+	out = Color(0, 0, 0);
 	const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list();
 	for (const WorldGroundColorProvider *p : *list) {
 		const Color c = p->contract_ground_albedo_at(at);
 		if (c.a >= 0.0f) {
-			out = Vector3(MAX(c.r, 1e-4f), MAX(c.g, 1e-4f), MAX(c.b, 1e-4f)); // zero: unknown
+			out = Color(MAX(c.r, 1e-4f), MAX(c.g, 1e-4f), MAX(c.b, 1e-4f)); // zero: not known
 			break;
 		}
 	}
@@ -8416,50 +8417,43 @@ void TerrainGenerator3D::_ground_albedo_poll(double p_delta) {
 	if (sky_nx < 2 || !list || list->is_empty()) {
 		return;
 	}
-	if (ground_albedo_next.is_empty()) {
+	if (ground_albedo.is_empty()) {
 		ground_albedo_wait -= p_delta;
 		if (ground_albedo_version == WorldContracts::get_ground_color_version() || ground_albedo_wait > 0.0) {
 			return;
 		}
 		ground_albedo_version = WorldContracts::get_ground_color_version();
-		ground_step = MAX(1, int(Math::ceil(float(MAX(sky_nx, sky_ny) - 1) / (GROUND_ALBEDO_SIDE - 1))));
-		ground_albedo_nx = (sky_nx - 2) / ground_step + 2;
-		ground_albedo_ny = (sky_ny - 2) / ground_step + 2;
-		ground_albedo_next.resize(ground_albedo_nx * ground_albedo_ny);
+		// The sky grid's own nodes up to GROUND_ALBEDO_SIDE a side; the shader reads it by its share of the same rectangle.
+		ground_albedo_size = Vector2i(MIN(sky_nx, GROUND_ALBEDO_SIDE), MIN(sky_ny, GROUND_ALBEDO_SIDE));
+		ground_albedo.resize(ground_albedo_size.x * ground_albedo_size.y);
 		ground_albedo_done = 0;
 	}
-	const int count = MIN(ground_albedo.is_empty() ? GROUND_ALBEDO_FIRST : GROUND_ALBEDO_SLICE, int(ground_albedo_next.size()) - ground_albedo_done);
+	const int count = MIN(ground_albedo_texture.is_null() ? GROUND_ALBEDO_FIRST : GROUND_ALBEDO_SLICE, int(ground_albedo.size()) - ground_albedo_done);
 	WorkerThreadPool::GroupID g = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_ground_albedo_node, this, count, -1, true, SNAME("TerrainGroundAlbedo"));
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(g);
 	ground_albedo_done += count;
-	if (ground_albedo_done < int(ground_albedo_next.size())) {
+	if (ground_albedo_done < int(ground_albedo.size())) {
 		return;
 	}
-	ground_albedo = std::move(ground_albedo_next);
-	ground_albedo_next.clear();
+	Vector<uint8_t> bytes;
+	bytes.resize(ground_albedo.size() * 4 * sizeof(uint16_t));
+	uint16_t *w = reinterpret_cast<uint16_t *>(bytes.ptrw());
+	for (uint32_t i = 0; i < ground_albedo.size(); i++) {
+		for (int k = 0; k < 4; k++) {
+			w[i * 4 + k] = Math::make_half_float(ground_albedo[i][k]);
+		}
+	}
+	const Ref<Image> img = Image::create_from_data(ground_albedo_size.x, ground_albedo_size.y, false, Image::FORMAT_RGBAH, bytes);
+	ground_albedo.clear();
 	ground_albedo_wait = 2.0;
-	if (sky_texture.is_valid()) {
-		const Ref<Image> img = get_sky_image(2);
-		if (img.is_valid()) {
-			sky_texture->update_layer(img, 2);
+	if (ground_albedo_texture.is_valid()) {
+		ground_albedo_texture->update(img);
+	} else {
+		ground_albedo_texture = ImageTexture::create_from_image(img);
+		if (is_inside_tree()) {
+			_publish_globals();
 		}
 	}
-	if (sky_near && sky_near_lo.x != INT_MIN) {
-		for (int i = 0; i < SKY_WINDOW * SKY_WINDOW; i++) {
-			_sky_near_shade(i);
-		}
-		_sky_near_upload();
-	}
-}
-
-Vector3 TerrainGenerator3D::_ground_albedo_at(float p_x, float p_z) const {
-	if (ground_albedo.is_empty()) {
-		return Vector3();
-	}
-	const float gx = CLAMP(p_x / ground_step, 0.0f, float(ground_albedo_nx - 1)), gz = CLAMP(p_z / ground_step, 0.0f, float(ground_albedo_ny - 1));
-	const int x0 = MIN(int(gx), ground_albedo_nx - 2), z0 = MIN(int(gz), ground_albedo_ny - 2);
-	const Vector3 *r0 = ground_albedo.ptr() + z0 * ground_albedo_nx + x0, *r1 = r0 + ground_albedo_nx;
-	return r0[0].lerp(r0[1], gx - x0).lerp(r1[0].lerp(r1[1], gx - x0), gz - z0);
 }
 
 void TerrainGenerator3D::_upload_sky() {
@@ -8807,11 +8801,6 @@ void TerrainGenerator3D::_sky_near_shade(int p_slot) {
 			const size_t texel = (size_t(sz + z) * side + sx + x) * 4;
 			for (int c = 0; c < SKY_SH; c++) {
 				lay[c / 4][texel + c % 4] = Math::make_half_float(sh[c] * inv);
-			}
-			const float to_grid = float(sky_cell / sky_grid_cell);
-			const Vector3 ground = _ground_albedo_at((sl.tile.x * SKY_TILE + x) * to_grid, (sl.tile.y * SKY_TILE + z) * to_grid);
-			for (int c = 0; c < 3; c++) {
-				lay[2][texel + 1 + c] = Math::make_half_float(ground[c]);
 			}
 		}
 	}
@@ -9326,12 +9315,6 @@ Ref<Image> TerrainGenerator3D::get_sky_image(int p_layer) const {
 		for (int k = 0; k < 4; k++) {
 			const int c = p_layer * 4 + k;
 			w[i * 4 + k] = c < SKY_SH ? sky_sh[i * SKY_SH + c] : 0.0f;
-		}
-		if (p_layer == 2) {
-			const Vector3 ground = _ground_albedo_at(i % sky_nx, i / sky_nx);
-			for (int k = 0; k < 3; k++) {
-				w[i * 4 + 1 + k] = ground[k];
-			}
 		}
 	}
 	Ref<Image> img = Image::create_from_data(sky_nx, sky_ny, false, Image::FORMAT_RGBAF, bytes);

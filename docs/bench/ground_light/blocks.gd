@@ -1,7 +1,8 @@
 # Fallen blocks with the ground's own material on a valley floor: the light the ground reflects onto faces that see no
 # sky (docs/ideas/terrain-material.md, "Light from the ground"), raster against path traced.
 # xvfb-run -a godot --path docs/bench/ground_light --rendering-driver vulkan --resolution 640x360 --script blocks.gd -- --valley=1
-#     --uplift=1.5 --sun=-120:260:-300 --out=/tmp/raster [--mode=pt --spp=8] [--snow=MM --exposure=0.4] [--occ=0] [--ssao=1] [--buffers=1]
+#     --uplift=1.5 --sun=-120:260:-300 --out=/tmp/raster [--mode=pt --spp=8] [--snow=MM --exposure=0.4] [--occ=0] [--ssao=1] [--gi=sdfgi] [--frames=N] [--buffers=1]
+# Ray-traced GI: rendering/raytraced_gi/enabled=true in project.godot, and --ready=1 (waits for its shaders).
 extends SceneTree
 func arg(n: String, d: String) -> String:
 	for a in OS.get_cmdline_user_args():
@@ -39,6 +40,10 @@ func _initialize() -> void:
 	env.pathtracing_enabled = not raster
 	env.pathtracing_samples_per_pixel = int(arg("spp", "16"))
 	env.pathtracing_max_bounces = 3
+	if arg("gi", "") == "sdfgi":
+		env.sdfgi_enabled = true
+		env.sdfgi_use_occlusion = true
+		env.sdfgi_min_cell_size = 0.2
 	env.ssao_enabled = arg("ssao", "0") == "1"
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -132,7 +137,7 @@ func _initialize() -> void:
 		land.update_lods_from_camera()
 		await RenderingServer.frame_post_draw
 		n += 1
-		if n >= (14 if raster else 20) and (raster or RenderingServer.is_pathtracing_ready()):
+		if n >= int(arg("frames", "14" if raster else "20")) and ((raster and arg("ready", "0") == "0") or RenderingServer.is_pathtracing_ready()):
 			break
 	for i in (2 if raster else 4):
 		await RenderingServer.frame_post_draw

@@ -2427,6 +2427,7 @@ void main() {
 	float sun_shadow = 1.0; // SUN_SHADOW (Forward+ and Mobile only)
 	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE (Forward+ and Mobile only)
 	float ground_sun = 1.0; // GROUND_SUN (as GROUND_BOUNCE)
+	float sky_visibility = 1.0; // SKY_VISIBILITY (as GROUND_BOUNCE)
 
 	highp mat3 model_normal_matrix;
 	if (bool(model_flags & uint(FLAGS_NON_UNIFORM_SCALE))) {

@@ -22,15 +22,15 @@ vec3 ground_radiance(vec3 p_reflect, float p_sun, vec3 p_vertex, uint p_directio
 			lit = mix(lit, sky * p_sky_scale, scene_data_block.data.ambient_color_sky_mix);
 		}
 	}
-	if (p_sun > 0.0) {
+	{
 		vec3 sun = vec3(0.0);
 		for (uint i = 0u; i < p_directional_count; i++) {
 			float c = dot(up, directional_lights.data[i].direction);
 			if (c > 0.0) {
-				sun += directional_lights.data[i].color * directional_lights.data[i].energy * directional_cloud_projector(i, p_vertex) * c;
+				sun += directional_lights.data[i].color * directional_lights.data[i].energy * directional_cloud_projector(i, p_vertex) * (i == 0u ? c * p_sun : c); // as SUN_SHADOW, the first light's
 			}
 		}
-		lit += sun * (p_sun / 3.14159265);
+		lit += sun / 3.14159265;
 	}
 	return p_reflect * lit;
 }

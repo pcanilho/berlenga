@@ -1408,6 +1408,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
 		actions.renames["GROUND_SUN"] = "ground_sun";
+		actions.renames["SKY_VISIBILITY"] = "sky_visibility";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 
 		actions.renames["NODE_POSITION_WORLD"] = "model_matrix[3].xyz";

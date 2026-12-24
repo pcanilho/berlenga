@@ -267,6 +267,9 @@ ShaderTypes::ShaderTypes() {
 	// fills. Zero (the default): none. GROUND_SUN: the share of the sun's light on that ground, 1 by default.
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["GROUND_BOUNCE"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["GROUND_SUN"] = ShaderLanguage::TYPE_FLOAT;
+	// The share of the sky's ambient light that reaches this surface past what hides the sky, 1 by default. Unlike AO it
+	// leaves global illumination, lightmaps and probes alone: they hold what hides the sky themselves.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["SKY_VISIBILITY"] = ShaderLanguage::TYPE_FLOAT;
 	// A uniform random number in [0, 1) for STOCHASTIC_FILTERING's choices, new each pixel and frame (raster) or hit
 	// (path tracer). Reuse it for several choices by rescaling (Pharr et al. 2024, eq. 6).
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["STOCHASTIC_RANDOM"] = constt(ShaderLanguage::TYPE_FLOAT);

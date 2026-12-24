@@ -650,6 +650,7 @@ global uniform vec4 terrain_sky_full; // the whole sky's
 global uniform vec4 terrain_sky_full2;
 global uniform float terrain_sky_full3;
 global uniform float terrain_sky_below; // the mean light the sky's lower half holds
+global uniform sampler2D terrain_ground_albedo : hint_default_black, filter_linear; // the level ground's albedo over terrain_sky_rect, 0 not known yet
 // On a large world the whole-world grid above is coarse, and a window of fine nodes follows the camera, its tiles
 // stored by index modulo the window (toroidal, so the texture repeats): rect = window x, z, size; grid = the
 // nodes' origin x, z, spacing and the texture's side in texels.
@@ -4886,7 +4887,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec2 sky_uv = (sky_g * (sky_size - 1.0) + 0.5) / sky_size;
 		vec4 sky_a = textureLod(terrain_sky_map, vec3(sky_uv, 0.0), 0.0);
 		vec4 sky_b = textureLod(terrain_sky_map, vec3(sky_uv, 1.0), 0.0);
-		vec4 sky_c = textureLod(terrain_sky_map, vec3(sky_uv, 2.0), 0.0); // x the ninth harmonic, yzw the level ground's albedo
+		float sky_c = textureLod(terrain_sky_map, vec3(sky_uv, 2.0), 0.0).r;
 		if (terrain_sky_near_rect.z > 0.0) {
 			// The fine window, faded in over its outer 500 m so its edge never shows.
 			vec2 sky_in = wp.xz - terrain_sky_near_rect.xy;
@@ -4896,12 +4897,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				vec2 sky_nuv = ((wp.xz - terrain_sky_near_grid.xy) / terrain_sky_near_grid.z + 0.5) / terrain_sky_near_grid.w;
 				sky_a = mix(sky_a, textureLod(terrain_sky_near_map, vec3(sky_nuv, 0.0), 0.0), sky_w);
 				sky_b = mix(sky_b, textureLod(terrain_sky_near_map, vec3(sky_nuv, 1.0), 0.0), sky_w);
-				sky_c = mix(sky_c, textureLod(terrain_sky_near_map, vec3(sky_nuv, 2.0), 0.0), sky_w);
+				sky_c = mix(sky_c, textureLod(terrain_sky_near_map, vec3(sky_nuv, 2.0), 0.0).r, sky_w);
 			}
 		}
-		float sky_seen = max(tm_sky_irradiance(sky_a, sky_b, sky_c.x, sn), 0.0);
+		float sky_seen = max(tm_sky_irradiance(sky_a, sky_b, sky_c, sn), 0.0);
 		float sky_all = max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, sn), 1e-4);
-		AO = mix(1.0, clamp(sky_seen / sky_all, 0.0, 1.0), tm_sky_occlusion);
+		SKY_VISIBILITY = mix(1.0, clamp(sky_seen / sky_all, 0.0, 1.0), tm_sky_occlusion); // not AO: global illumination finds the hills itself
 		AO_LIGHT_AFFECT = 0.0;
 		// Where this pixel does not see sky it sees ground, and the ground is lit: without that a face leaning over its
 		// own foot was black (docs/ideas/terrain-material.md, "Light from the ground"). The sky fills (1 + n.y) / 2 of a
@@ -4911,8 +4912,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// series over the share of its own hemisphere that is ground).
 		float sky_half = 0.5 + 0.5 * sn.y;
 		float sky_open = clamp(sky_seen / max(sky_all - 3.141593 * terrain_sky_below * (1.0 - sky_half), 1e-4), 0.0, 1.0);
-		float sky_level = clamp(tm_sky_irradiance(sky_a, sky_b, sky_c.x, vec3(0.0, 1.0, 0.0)) / max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, vec3(0.0, 1.0, 0.0)), 1e-4), 0.0, 1.0);
-		vec3 ground_rho = sky_c.y + sky_c.z + sky_c.w > 0.0 ? sky_c.yzw : albedo * (1.0 - metallic); // this pixel's until the map holds it
+		float sky_level = clamp(tm_sky_irradiance(sky_a, sky_b, sky_c, vec3(0.0, 1.0, 0.0)) / max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, vec3(0.0, 1.0, 0.0)), 1e-4), 0.0, 1.0);
+		vec2 ground_size = vec2(textureSize(terrain_ground_albedo, 0));
+		vec3 ground_rho = textureLod(terrain_ground_albedo, (sky_g * (ground_size - 1.0) + 0.5) / ground_size, 0.0).rgb;
+		ground_rho = dot(ground_rho, vec3(1.0)) > 0.0 ? ground_rho : albedo * (1.0 - metallic); // this pixel's until the map holds it
 )";
 		if (snow_enabled) {
 			c += "\t\tground_rho = mix(ground_rho, vec3(ground_snow.y), ground_snow.x);\n";
@@ -5125,9 +5128,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 }
 
 void TerrainMaterial3D::_update_params() {
-	if (ground_color_registered) {
-		WorldContracts::ground_color_changed();
-	}
+	_ground_color_check(false);
 	set_shader_parameter("tm_geology", geology_enabled);
 	set_shader_parameter("tm_dune_tone_on", sand_dune_tone);
 	set_shader_parameter("tm_granule_on", sand_granule_ripples);
@@ -5519,6 +5520,7 @@ void TerrainMaterial3D::_rebuild_class_targets() {
 		WorldContracts::register_ground_color(this);
 		ground_color_registered = true;
 	}
+	_ground_color_check(true);
 	update_shader();
 	emit_changed(); // Landscape3D re-bakes its virtual texture's pages
 }
@@ -5584,6 +5586,7 @@ void TerrainMaterial3D::set_surface_tint_map(const Ref<Image> &p_map) {
 		WorldContracts::register_ground_color(this);
 		ground_color_registered = true;
 	}
+	_ground_color_check(true);
 	update_shader();
 	emit_changed();
 }
@@ -5680,6 +5683,31 @@ float TerrainMaterial3D::_get_displacement_max() const {
 		add(surface);
 	}
 	return MIN(bound, 0.25f); // Half of TerrainVirtualTexture::RELIEF_RANGE.
+}
+
+// Tells the readers of the ground's colour (WorldContracts::get_ground_color_version()) when a value
+// contract_ground_albedo_at() reads changed, and not for the material's other setters. p_maps: the class, tint or paint
+// maps changed.
+void TerrainMaterial3D::_ground_color_check(bool p_maps) {
+	uint32_t h = hash_murmur3_one_32(uint32_t(geology_enabled) | uint32_t(climate_bare_soil) << 1);
+	for (const float v : { float(rock_slope), float(cliff_slope), float(alluvium_area), float(sea_level), float(beach_height) }) {
+		h = hash_murmur3_one_float(v, h);
+	}
+	auto add = [&h](const Color &p_c) {
+		for (int i = 0; i < 4; i++) {
+			h = hash_murmur3_one_float(p_c[i], h);
+		}
+	};
+	for (const Color &c : { tundra_cover_color, cured_cover_color, bare_soil_color, bare_alluvium_color, bare_cold_color }) {
+		add(c);
+	}
+	for (int i = 0; i < TARGET_MAX; i++) {
+		add(_layer_mean(i));
+	}
+	if ((p_maps || h != ground_color_hash) && ground_color_registered) {
+		WorldContracts::ground_color_changed();
+	}
+	ground_color_hash = h;
 }
 
 Color TerrainMaterial3D::_layer_mean(int p_target) const {
@@ -5795,6 +5823,7 @@ void TerrainMaterial3D::bake_markings() {
 		WorldContracts::register_ground_color(this);
 		ground_color_registered = true;
 	}
+	_ground_color_check(true);
 	if (had != tex.is_valid()) {
 		update_shader();
 	} else {

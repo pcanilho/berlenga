@@ -154,9 +154,14 @@ What we build:
   share; the ground fills the rest.
 - The ground's light: the sky's and the sun's on level ground, both by the share of sky the place sees, the sun also by
   the far sun shadows' horizon (`GROUND_SUN`), and the ground's own interreflection as a geometric series.
-- The ground's albedo is the level ground's round the place, from `WorldGroundColorProvider`, in the three channels of
-  `terrain_sky_map`'s last layer that were empty, so the pixel reads no more textures for it. Snow on that ground takes
-  its place by its cover. TerrainGenerator3D fills it a slice a frame once a material answers, and again when its colours change.
+- The ground's albedo is the level ground's round the place, from `WorldGroundColorProvider`, in a texture of at most
+  257 x 257 texels over the sky map's rectangle (`terrain_ground_albedo`). Snow on that ground takes its place by its
+  cover. TerrainGenerator3D fills it a slice a frame once a material answers, and again when a value its colours come
+  from changes. (First built in the sky map's empty channels, to save the fetch: writing them stalled a frame for up to
+  0.9 s on a 40 km world.)
+- The horizons hide the sky's light alone (`SKY_VISIBILITY`), not all ambient light as `AO` does: ray-traced GI, SDFGI,
+  lightmaps and probes find the hills and the ground themselves. Where their light fades out the sky's takes over, with
+  its horizons and the ground's light. Under SSAO the darker of the two counts, as before.
 - The renderer adds it (`GROUND_BOUNCE`, a spatial shader output on Forward+ and Mobile): under SSAO, and not where a
   probe, lightmap or global illumination already holds the ground. The share of a reflection that meets the ground
   shows the ground instead of the sky's lower half.
@@ -178,7 +183,7 @@ tracing:
 The same view under snow, exposure 0.4: black pixels 1.2% before, none now; shaded faces 0.0341 before, 0.1302 now,
 0.1186 path traced (RMS error 0.108 to 0.050, the path tracer's noise in both); faces turned down 0.0022, 0.0657, 0.0509.
 
-Cost: the full ground shader on RDNA3 (`tools/rt_shader_stats`) goes from 45,562 to 45,948 instructions, the same
+Cost: the full ground shader on RDNA3 (`tools/rt_shader_stats`) goes from 45,562 to 46,005 instructions, the same
 registers. Near the camera the sun's horizon map is now read too (one or two fetches; it was read only far off).
 
 Limits: the light comes from level ground, so a block's own shadow on the ground beside it and the lit block opposite are not in it.

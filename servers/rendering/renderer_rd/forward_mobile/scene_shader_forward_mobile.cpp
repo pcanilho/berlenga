@@ -863,6 +863,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
 		actions.renames["GROUND_SUN"] = "ground_sun";
+		actions.renames["SKY_VISIBILITY"] = "sky_visibility";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 
 		actions.renames["NODE_POSITION_WORLD"] = "read_model_matrix[3].xyz";
@@ -905,6 +906,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["AO_LIGHT_AFFECT"] = "#define AO_USED\n";
 		actions.usage_defines["GROUND_BOUNCE"] = "#define GROUND_BOUNCE_USED\n";
 		actions.usage_defines["GROUND_SUN"] = "@GROUND_BOUNCE";
+		actions.usage_defines["SKY_VISIBILITY"] = "@GROUND_BOUNCE";
 		actions.usage_defines["UV"] = "#define UV_USED\n";
 		actions.usage_defines["STREAMING_UV"] = "#define STREAMING_UV_USED\n";
 		actions.usage_defines["UV2"] = "#define UV2_USED\n";

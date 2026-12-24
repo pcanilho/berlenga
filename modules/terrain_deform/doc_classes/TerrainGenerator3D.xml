@@ -639,7 +639,7 @@
 			<return type="Image" />
 			<param index="0" name="layer" type="int" default="0" />
 			<description>
-				One layer of the ground's seen sky, [member sky_cell] apart from the result's corner: RGBA half of the nine spherical harmonics (luminance, over the whole sky's first) of the sky each node sees past its horizons, harmonics 0 to 3 in [param layer] 0, 4 to 7 in 1, 8 in 2 (red; green, blue and alpha hold the level ground's linear albedo there, 0 until a [TerrainMaterial3D] has given it). Published to shaders as the [code]terrain_sky_map[/code] array, with [code]terrain_sky_rect[/code] and the whole sky's harmonics in [code]terrain_sky_full[/code], [code]terrain_sky_full2[/code] and [code]terrain_sky_full3[/code]. Empty without [member sky_occlusion].
+				One layer of the ground's seen sky, [member sky_cell] apart from the result's corner: RGBA half of the nine spherical harmonics (luminance, over the whole sky's first) of the sky each node sees past its horizons, harmonics 0 to 3 in [param layer] 0, 4 to 7 in 1, 8 in 2. Published to shaders as the [code]terrain_sky_map[/code] array, with [code]terrain_sky_rect[/code] and the whole sky's harmonics in [code]terrain_sky_full[/code], [code]terrain_sky_full2[/code] and [code]terrain_sky_full3[/code]. Empty without [member sky_occlusion].
 			</description>
 		</method>
 		<method name="get_sky_visibility" qualifiers="const">
