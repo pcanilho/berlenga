@@ -30,6 +30,9 @@
 
 static constexpr float MIST_HOLLOW_RADIUS = 10.0f; // Ring for the hollow index, metres.
 static constexpr float MIST_LEVEL_PERIOD = 0.5f; // Seconds between weather reads.
+static constexpr float MIST_TRACE = 0.0005f; // What a clearing cell couples to.
+static constexpr float MIST_SEEN = 0.002f; // Smoke under this can't be seen: 0.6% of the light over the whole patch.
+static constexpr float MIST_CLEARING = 15.0f; // Seconds to couple a dense layer (rate 0.5 a second) down to the trace.
 
 static Vector2i mist_key(const Vector3 &p_at, float p_cell) {
 	return Vector2i(int(Math::floor(p_at.x / p_cell)), int(Math::floor(p_at.z / p_cell)));
@@ -337,6 +340,8 @@ void VegetationMist3D::_step(float p_delta) {
 	}
 	int i = 0;
 	active_cells = 0;
+	bool seen = false;
+	clearing = MAX(clearing - p_delta, 0.0f);
 	for (int dz = -r; dz <= r; dz++) {
 		for (int dx = -r; dx <= r; dx++) {
 			if (i >= (int)cells.size()) {
@@ -379,9 +384,15 @@ void VegetationMist3D::_step(float p_delta) {
 				smoke = MAX(smoke, c.steam * (1.0f - Math::smoothstep(6.0f, 12.0f, float(wind.length()))) * edge);
 			}
 			// The emitter couples the layer towards its level, so it holds the mist where the weather
-			// wants it and refills what a walker stirred away. A tiny level keeps it coupled, so the
-			// mist clears when the level drops instead of lingering.
+			// wants it and refills what a walker stirred away. A tiny level keeps it coupled while the
+			// mist clears, so it doesn't linger when the level drops; after that the cells go off and
+			// Flow's grid idles, as a single emitter would keep the whole patch simulating.
 			c.key = key;
+			seen = seen || smoke > MIST_SEEN;
+			if (smoke <= MIST_SEEN && clearing <= 0.0f) {
+				_cell_off(c);
+				continue;
+			}
 			if (!c.on) {
 				c.emitter->set(SNAME("enabled"), true);
 				c.on = true;
@@ -397,7 +408,7 @@ void VegetationMist3D::_step(float p_delta) {
 				c.emitter->set(SNAME("couple_rate"), 0.5f);
 				c.shaped = true;
 			}
-			const float sm = MAX(smoke, 0.0005f);
+			const float sm = MAX(smoke, MIST_TRACE);
 			if (sm != c.smoke) {
 				c.emitter->set(SNAME("smoke"), sm);
 				c.smoke = sm;
@@ -408,6 +419,9 @@ void VegetationMist3D::_step(float p_delta) {
 			}
 			active_cells += smoke > 0.01f ? 1 : 0;
 		}
+	}
+	if (seen) {
+		clearing = MIST_CLEARING;
 	}
 }
 

@@ -95,7 +95,7 @@
 			The drag coefficient for [member push_bodies]: about [code]1.0[/code] for boxy debris, [code]0.5[/code] for a ball, up to [code]2.0[/code] for flat sheets.
 		</member>
 		<member name="buoyancy" type="float" setter="set_buoyancy" getter="get_buoyancy" default="2.0">
-			Upward acceleration per unit of temperature: hot gas rises, cool gas hangs. "Up" is opposite the project's default gravity.
+			Upward acceleration per unit of temperature, in multiples of gravity: hot gas rises, cool gas hangs, with [member combustion] or without. Air [code]dT[/code] kelvin warmer than its surroundings rises by about [code]dT / 300[/code]. "Up" is opposite the project's default gravity.
 		</member>
 		<member name="cast_shadows" type="bool" setter="set_cast_shadows" getter="is_cast_shadows" default="true">
 			When enabled, the gas shadows the scene in raster from the first shadow-casting [DirectionalLight3D]: a volumetric shadow map over the grid, seen from the light, holds the gas's optical depth from the light's side through 32 depth slices, and opaque surfaces in and behind the gas are darkened by the gas between them and the light. It is built once a frame and read by the next frame's opaque pass, on the Forward+ and Mobile renderers. It multiplies with the particle smoke shadow ([member ProjectSettings.rendering/lights_and_shadows/smoke_shadows/mode]). The path tracer shadows through the gas on its own, so this only affects raster.
@@ -113,7 +113,7 @@
 			How far from this flow's emitters (in meters) bodies are looked for. With [member cpu_readback] on, the area the gas has spread to is searched as well.
 		</member>
 		<member name="combustion" type="bool" setter="set_combustion" getter="is_combustion" default="true">
-			Fuel burns when hotter than [member ignition_temperature], releasing heat and smoke.
+			Fuel burns when hotter than [member ignition_temperature], releasing heat and smoke. Off, nothing burns; the gas still rises with its heat ([member buoyancy]) and cools ([member cooling_rate]).
 		</member>
 		<member name="cooling_rate" type="float" setter="set_cooling_rate" getter="get_cooling_rate" default="1.5">
 			How fast the gas cools (exponential, per second).

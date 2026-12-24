@@ -491,6 +491,7 @@ void GroundDeformGPUHost::release() {
 	texture_serial = 0;
 	n = 0;
 	reset = true;
+	taken.clear();
 	clear_cache();
 	stamps.clear();
 	stores.clear();
@@ -728,8 +729,29 @@ bool GroundDeformGPUHost::take_texture() {
 	return true;
 }
 
-bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, float *r_owed) {
-	r_field.writes++;
+// Math::half_to_float for every value, without its branches, so the compiler can take eight at a time (F. Giesen,
+// "half_to_float_fast5"): the bits are moved into place and one float subtraction renormalises a subnormal.
+static _ALWAYS_INLINE_ float half_to_float_flat(uint16_t p_half) {
+	const uint32_t bits = uint32_t(p_half & 0x7fffu) << 13;
+	const uint32_t exponent = bits & 0x0f800000u;
+	const uint32_t rebias = exponent == 0x0f800000u ? 0x70000000u : 0x38000000u;
+	const uint32_t normal = bits + rebias;
+	union {
+		uint32_t u;
+		float f;
+	} subnormal, magic;
+	magic.u = 0x38800000u;
+	subnormal.u = bits + 0x38800000u;
+	subnormal.f -= magic.f;
+	union {
+		uint32_t u;
+		float f;
+	} out;
+	out.u = (exponent == 0 ? subnormal.u : normal) | (uint32_t(p_half & 0x8000u) << 16);
+	return out.f;
+}
+
+bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, float *r_owed, float *r_deepest) {
 	PackedByteArray packed;
 	Vector2i origin;
 	if (gpu.is_null() || !gpu->take_field(packed, origin) || origin != r_field.origin || !r_field.valid) {
@@ -740,50 +762,113 @@ bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, f
 	if (packed.size() != fn * fn * 4 * GroundDeformGPU::packed_uints(p_stride) || int(r_field.dent.size()) != fn * fn) {
 		return false;
 	}
-	if (fresh && int(r_field.water.size()) != fn * fn) {
-		r_field.water.resize(fn * fn);
-	}
-	if (fresh && int(r_field.water_cut.size()) != fn * fn) {
-		r_field.water_cut.resize(fn * fn);
-	}
-	if (fresh && int(r_field.water_mud.size()) != fn * fn) {
-		r_field.water_mud.resize(fn * fn);
-	}
-	if (fresh && int(r_field.regrown.size()) != fn * fn) {
-		r_field.regrown.resize(fn * fn);
-	}
 	const int T = GroundDeformField::TILE;
-	const uint16_t *h = reinterpret_cast<const uint16_t *>(packed.ptr());
 	const int nt = r_field.tiles();
-	for (int i = 0; i < nt * nt; i++) {
-		r_field.tile_active[i] = 0;
-	}
-	float owed = 0.0f;
-	for (int z = 0; z < fn; z++) {
-		for (int x = 0; x < fn; x++) {
-			const int i = z * fn + x;
-			const float dn = Math::half_to_float(h[i * 2 * p_stride + 0]);
-			const float rm = Math::half_to_float(h[i * 2 * p_stride + 1]);
-			const float fr = fresh ? Math::half_to_float(h[i * 2 * p_stride + 2]) : 0.0f;
-			r_field.dent[i] = dn;
-			r_field.rim[i] = rm;
-			if (fresh) {
-				r_field.fresh[i] = fr;
-				owed = MAX(owed, Math::half_to_float(h[i * 4 + 3]));
-			}
-			if (fresh) {
-				r_field.water[i] = Math::half_to_float(h[(fn * fn * 2 + i) * 2]);
-				r_field.water_cut[i] = Math::half_to_float(h[(fn * fn * 2 + i) * 2 + 1]);
-				r_field.water_mud[i] = Math::half_to_float(h[(fn * fn * 3 + i) * 2]);
-				r_field.regrown[i] = Math::half_to_float(h[(fn * fn * 3 + i) * 2 + 1]);
-			}
-			if (dn > 0.0f || rm > 0.0f || fr > 0.0f) {
-				r_field.tile_active[(z / T) * nt + x / T] = 1;
+	// Only the tiles that differ from the last read back are unpacked (dirty tiles): a print presses one or two, and
+	// ground that only waits for a slope to settle none. Everything is, when anything else wrote the field since.
+	bool all = taken.size() != packed.size() || taken_writes != r_field.writes || taken_fresh != fresh || int(tile_live.size()) != nt * nt;
+	if (fresh) {
+		for (LocalVector<float> *block : { &r_field.water, &r_field.water_cut, &r_field.water_mud, &r_field.regrown }) {
+			if (int(block->size()) != fn * fn) {
+				block->resize(fn * fn);
+				all = true;
 			}
 		}
 	}
+	if (all) {
+		tile_live.resize(nt * nt);
+		tile_owed.resize(nt * nt);
+		tile_deepest.resize(nt * nt);
+	}
+	const uint8_t *now = packed.ptr();
+	const uint8_t *before = all ? nullptr : taken.ptr();
+	const uint16_t *h = reinterpret_cast<const uint16_t *>(now);
+	const int texel_bytes = fresh || p_stride == 2 ? 8 : 4;
+	bool any = false;
+	for (int tz = 0; tz < nt; tz++) {
+		for (int tx = 0; tx < nt; tx++) {
+			const int tile = tz * nt + tx;
+			bool same = !all;
+			for (int z = tz * T; z < (tz + 1) * T && same; z++) {
+				const int i = z * fn + tx * T;
+				same = memcmp(now + i * texel_bytes, before + i * texel_bytes, T * texel_bytes) == 0;
+				if (same && fresh) {
+					const int water = fn * fn * 8 + i * 4;
+					const int clay = fn * fn * 12 + i * 4;
+					same = memcmp(now + water, before + water, T * 4) == 0 && memcmp(now + clay, before + clay, T * 4) == 0;
+				}
+			}
+			if (same) {
+				continue;
+			}
+			any = true;
+			bool live = false;
+			float owed = 0.0f;
+			float deepest = 0.0f;
+			for (int z = tz * T; z < (tz + 1) * T; z++) {
+				const int i0 = z * fn + tx * T;
+				float *dent = &r_field.dent[i0];
+				float *rim = &r_field.rim[i0];
+				const uint16_t *row = h + i0 * 2 * p_stride;
+				if (!fresh) {
+					for (int x = 0; x < T; x++) {
+						dent[x] = half_to_float_flat(row[x * 2 * p_stride + 0]);
+						rim[x] = half_to_float_flat(row[x * 2 * p_stride + 1]);
+					}
+					for (int x = 0; x < T; x++) {
+						live |= dent[x] > 0.0f || rim[x] > 0.0f;
+					}
+					continue;
+				}
+				float *fr = &r_field.fresh[i0];
+				float *water = &r_field.water[i0];
+				float *cut = &r_field.water_cut[i0];
+				float *mud = &r_field.water_mud[i0];
+				float *grown = &r_field.regrown[i0];
+				const uint16_t *wet = h + (fn * fn * 2 + i0) * 2;
+				const uint16_t *clay = h + (fn * fn * 3 + i0) * 2;
+				float owes[T];
+				for (int x = 0; x < T; x++) {
+					dent[x] = half_to_float_flat(row[x * 4 + 0]);
+					rim[x] = half_to_float_flat(row[x * 4 + 1]);
+					fr[x] = half_to_float_flat(row[x * 4 + 2]);
+					owes[x] = half_to_float_flat(row[x * 4 + 3]);
+				}
+				for (int x = 0; x < T; x++) {
+					water[x] = half_to_float_flat(wet[x * 2 + 0]);
+					cut[x] = half_to_float_flat(wet[x * 2 + 1]);
+					mud[x] = half_to_float_flat(clay[x * 2 + 0]);
+					grown[x] = half_to_float_flat(clay[x * 2 + 1]);
+				}
+				for (int x = 0; x < T; x++) {
+					live |= dent[x] > 0.0f || rim[x] > 0.0f || fr[x] > 0.0f;
+					owed = MAX(owed, owes[x]);
+					deepest = MAX(deepest, water[x]);
+				}
+			}
+			tile_live[tile] = live ? 1 : 0;
+			tile_owed[tile] = owed;
+			tile_deepest[tile] = deepest;
+		}
+	}
+	float owed = 0.0f;
+	float deepest = 0.0f;
+	for (int i = 0; i < nt * nt; i++) {
+		r_field.tile_active[i] = tile_live[i];
+		owed = MAX(owed, tile_owed[i]);
+		deepest = MAX(deepest, tile_deepest[i]);
+	}
+	if (any) {
+		r_field.writes++;
+	}
+	taken = packed;
+	taken_writes = r_field.writes;
+	taken_fresh = fresh;
 	if (r_owed) {
 		*r_owed = owed;
+	}
+	if (r_deepest) {
+		*r_deepest = deepest;
 	}
 	return true;
 }

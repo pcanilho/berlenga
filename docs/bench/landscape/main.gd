@@ -1102,11 +1102,15 @@ func _ready() -> void:
 	# --min-settle=N: wait at least N frames here (A/B pictures: run godot with --fixed-fps so both sides draw at the
 	# same shader time whatever their streaming speed).
 	var min_settle := int(args.get("min-settle", "0"))
-	while cover != null and (not cover.is_stream_idle() or sw < min_settle) and sw < 1200:
+	# --settle-max=N: at most N (1200), as for the shots of --shots.
+	var settle_max := int(args.get("settle-max", "1200"))
+	while cover != null and (not cover.is_stream_idle() or sw < min_settle) and sw < settle_max:
 		await get_tree().process_frame
 		sw += 1
-		if sw % 10 == 0:
+		if sw % (10 if sw <= 1200 else 500) == 0:
 			_log("cover settle: %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
+	if cover != null and not cover.is_stream_idle():
+		_log("cover NOT SETTLED after %d frames" % sw)
 	get_viewport().disable_3d = false
 	if args.has("grazing") and cover != null and cover.has_method("get_instances_near") and ClassDB.class_has_integer_constant("PlantGenerator", "PRESET_COW_PAT"):
 		# The dung the grazing set placed within --graze-count-r (20) m of the disc's centre (vegetation's check).
@@ -1374,10 +1378,7 @@ func _ready() -> void:
 		_log("cover field hidden")
 	if args.has("hide-veg"):
 		# --hide-veg: the Cover and forest fields not drawn (diagnostics).
-		for f in [cover, veg] + sward:
-			if f != null and not (args.has("keep-turf") and f.name == "Turf"):
-				f.visible = false # --keep-turf: the short turf layer stays (a cropped floor)
-		_log("cover, forest and grass fields hidden")
+		_hide_vegetation(true)
 	if args.has("light-probe") and veg != null and veg.has_method("get_light_at"):
 		# --light-probe: the forest field's light factor at ground points 20, 40 and 80 m along the view.
 		var fwd := -cam.global_transform.basis.z
@@ -11364,7 +11365,7 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg", "settle-max"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11479,8 +11480,23 @@ func _more_shots() -> void:
 		_log("shot %d done in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
 
 
+var _veg_hidden := false
+
+
+# --hide-veg, of the launch or of one shot: shown again for the next shot without it.
+func _hide_vegetation(p_hide: bool) -> void:
+	if p_hide == _veg_hidden:
+		return
+	_veg_hidden = p_hide
+	for f in [cover, veg] + sward:
+		if f != null and not (args.has("keep-turf") and f.name == "Turf"): # --keep-turf: the short turf layer stays (a cropped floor)
+			f.visible = not p_hide and not (f == cover and args.has("hide-cover"))
+	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
+
+
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
+	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
 		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))
@@ -11533,10 +11549,12 @@ func _shot_setup() -> void:
 	var cover_budget: float = cover.stream_budget_msec if cover != null else 0.0
 	if cover != null:
 		cover.stream_budget_msec = 500.0
-	while cover != null and not cover.is_stream_idle() and sw < 1200:
+	# --settle-max=N: wait at most N frames (1200, 13 s on a fast GPU: plants came in for minutes after a jump of the camera).
+	var settle_max := int(args.get("settle-max", "1200"))
+	while cover != null and not cover.is_stream_idle() and sw < settle_max:
 		await get_tree().process_frame
 		sw += 1
-		if sw % 50 == 0:
+		if sw % (50 if sw <= 1200 else 500) == 0:
 			_log("shot: cover settle %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
 	if cover != null:
 		cover.stream_budget_msec = cover_budget
@@ -11558,7 +11576,7 @@ func _shot_setup() -> void:
 		await get_tree().process_frame
 		waited += 1
 	get_viewport().disable_3d = false
-	_log("shot: cover settled in %d frames, far colours in %d, snow in %d" % [sw, bw, waited])
+	_log("shot: cover %s %d frames, far colours in %d, snow in %d" % ["settled in" if cover == null or cover.is_stream_idle() else "NOT SETTLED after", sw, bw, waited])
 	if landscape != null:
 		landscape.load_all_heights()
 		landscape.update_lods_from_camera()
@@ -11754,6 +11772,16 @@ func _time_realtime() -> void:
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
+	_water_rest_report()
+
+
+# Which water rests in this view (physics/physx_3d/water/rest_when_unseen), and what keeps the rest awake.
+func _water_rest_report() -> void:
+	var said := PackedStringArray()
+	for w in water_nodes:
+		if is_instance_valid(w) and w.has_method("get_awake_reason"):
+			said.append("%s: %s" % [w.name, "resting" if w.is_resting() else "awake, " + w.get_awake_reason()])
+	_log("WATER_REST " + "; ".join(said))
 
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).

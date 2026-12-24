@@ -35,6 +35,8 @@ layout(location = 1) out vec4 offset;
 layout(push_constant, std430) uniform Params {
 	vec2 inv_size;
 	vec2 pad;
+	vec2 part_uv_max;
+	vec2 pad2;
 }
 params;
 
@@ -69,10 +71,12 @@ layout(push_constant, std430) uniform Params {
 	vec2 inv_size;
 	uint use_debanding;
 	float pad;
+	vec2 part_uv_max; // Dynamic resolution: the drawn part's last texel centre (2 for a whole frame).
+	vec2 pad2;
 }
 params;
 
-#define textureLinear(tex, uv) srgb_to_linear(textureLod(tex, uv, 0.0).rgb)
+#define textureLinear(tex, uv) srgb_to_linear(textureLod(tex, min(uv, params.part_uv_max), 0.0).rgb)
 
 vec3 linear_to_srgb(vec3 color) {
 	const vec3 a = vec3(0.055f);
@@ -115,8 +119,8 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 
 void main() {
 	vec4 a;
-	a.x = texture(blend_tex, offset.xy).a;
-	a.y = texture(blend_tex, offset.zw).g;
+	a.x = texture(blend_tex, min(offset.xy, params.part_uv_max)).a;
+	a.y = texture(blend_tex, min(offset.zw, params.part_uv_max)).g;
 	a.wz = texture(blend_tex, tex_coord).xz;
 
 	if (dot(a, vec4(1.0, 1.0, 1.0, 1.0)) < 1e-5) {

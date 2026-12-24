@@ -76,8 +76,8 @@ void main() {
 	}
 	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
 	vec2 texel = 1.0 / vec2(p.size.zw);
-	vec3 c = (texture(color_tex, uv + texel * vec2(-1.0, -1.0)).rgb + texture(color_tex, uv + texel * vec2(1.0, -1.0)).rgb +
-					 texture(color_tex, uv + texel * vec2(-1.0, 1.0)).rgb + texture(color_tex, uv + texel * vec2(1.0, 1.0)).rgb) *
+	vec3 c = (texture(color_tex, part_uv(color_tex, uv + texel * vec2(-1.0, -1.0), vec2(p.size.zw))).rgb + texture(color_tex, part_uv(color_tex, uv + texel * vec2(1.0, -1.0), vec2(p.size.zw))).rgb +
+					 texture(color_tex, part_uv(color_tex, uv + texel * vec2(-1.0, 1.0), vec2(p.size.zw))).rgb + texture(color_tex, part_uv(color_tex, uv + texel * vec2(1.0, 1.0), vec2(p.size.zw))).rgb) *
 			(0.25 * p.misc.y);
 	float lum = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-5);
 	// What's above the threshold, capped so one blazing pixel doesn't flood the dirt.
@@ -215,6 +215,7 @@ void PhysXLensDirtEffect::free_shared() {
 PhysXLensDirtEffect::PhysXLensDirtEffect() {
 	set_effect_callback_type(EFFECT_CALLBACK_TYPE_POST_TRANSPARENT);
 	set_access_resolved_color(true);
+	set_supports_dynamic_resolution(true);
 	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, callable_mp(this, &PhysXLensDirtEffect::_render));
 }
 
@@ -254,7 +255,7 @@ bool PhysXLensDirtEffect::_ensure(RenderingDevice *p_rd) {
 	for (int i = 0; i < PASS_COUNT; i++) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS).replace("@LEVELS@", itos(LEVELS));
+		const String source = String(SHADERS[i]).replace("@PARAMS@", String(PARAMS) + PhysXCompositorEffects::PART_UV_GLSL).replace("@LEVELS@", itos(LEVELS));
 		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXLensDirt3D: %s shader failed to compile.", PASS_NAMES[i]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
@@ -310,6 +311,7 @@ void PhysXLensDirtEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p
 		level_size[i] = size;
 		tf.width = size.x;
 		tf.height = size.y;
+		tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 		down[i] = p_rd->texture_create(tf, RD::TextureView());
 		if (i < LEVELS - 1) {
 			up[i] = p_rd->texture_create(tf, RD::TextureView());
@@ -331,7 +333,7 @@ void PhysXLensDirtEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Vec
 	p_rd->free_rid(set);
 }
 
-void PhysXLensDirtEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_bloom, const RID &p_dirt, const void *p_push, uint32_t p_push_size) {
+void PhysXLensDirtEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_bloom, const RID &p_dirt, const Size2i &p_frame, const void *p_push, uint32_t p_push_size) {
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_color);
 	ERR_FAIL_COND(!framebuffer.is_valid());
 	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
@@ -356,7 +358,7 @@ void PhysXLensDirtEffect::_composite(RenderingDevice *p_rd, const RID &p_color, 
 	}
 	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, p_bloom })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, p_dirt })) }), shaders[PASS_COMPOSITE], 0);
 	ERR_FAIL_COND(!set.is_valid());
-	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), p_frame));
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
 	p_rd->draw_list_bind_uniform_set(list, set, 0);
 	p_rd->draw_list_set_push_constant(list, p_push, p_push_size);
@@ -382,14 +384,15 @@ void PhysXLensDirtEffect::_render(int p_callback_type, const RenderData *p_rende
 	if (buffers == nullptr || rd == nullptr || !_ensure(rd)) {
 		return;
 	}
-	const Size2i frame = buffers->get_internal_size();
+	// The part of the buffers this frame is drawn in: smaller than them under dynamic resolution.
+	const Size2i frame = buffers->get_render_size();
 	const RID color = buffers->get_internal_texture();
 	// The dirt as the GPU has it (its sRGB view, so it reads linear like the frame).
 	const RID dirt = RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(s.dirt_texture, true);
 	if (frame.x < 8 || frame.y < 8 || !color.is_valid() || !dirt.is_valid()) {
 		return;
 	}
-	_ensure_targets(rd, frame);
+	_ensure_targets(rd, buffers->get_internal_size());
 
 	Push push = {};
 	// The Mobile renderer (without HDR 2D) stores color halved, so 0..2 fits its buffer: read it back up, and keep the
@@ -423,5 +426,5 @@ void PhysXLensDirtEffect::_render(int p_callback_type, const RenderData *p_rende
 	}
 	push.size[0] = frame.x;
 	push.size[1] = frame.y;
-	_composite(rd, color, up[0], dirt, &push, sizeof(push));
+	_composite(rd, color, up[0], dirt, frame, &push, sizeof(push));
 }

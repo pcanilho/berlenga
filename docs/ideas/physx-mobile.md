@@ -63,23 +63,75 @@ PhysX SDK 5.10 at our pin (`ovphysx-0.5.11`), NDK r29 (the version `platform/and
   Silicon Macs were not being handed out in Dec 2026): SDK + Blast + Flow for iOS arm64, a device link of the smoke
   test, and an iOS template build with the module.
 
-## What works on a phone
+## What works on a phone (checked 23 Dec)
 
-| Feature | Phone path | Notes |
+PhysX has no CUDA on phones, so nothing of `PxParticleSystem`, `PxDeformableSurface` or `PxDeformableVolume` runs there.
+Each feature takes a processor or compute path instead, or says in one warning what the device lacks. The scenes are
+`docs/bench/phone_*`; each checks itself and prints `PHONE_SCENE <name> PASS`, `FAIL` or `UNSUPPORTED`. They pass on
+the Mobile renderer on Linux x86_64 with a software GPU. None has run on a phone yet.
+
+| Feature | On a phone | Without what it needs | Scene |
+| --- | --- | --- | --- |
+| Rigid bodies, joints, rays | PhysX on the processor | always there | `phone_physics`, `phone_physx` |
+| Cars, motorcycles, tanks | PhysX on the processor | always there | `phone_physics` |
+| Destruction (Blast fracture and break) | processor | always there | `phone_physics` |
+| `PhysXCloth3D` | XPBD solver on worker threads | always there | `phone_cloth`, `phone_physx` |
+| `SoftBody3D` | XPBD solver on the processor | always there | `phone_cloth` |
+| `PhysXSkinnedCloth3D` (garments) | compute, 18 storage buffers | follows its bones, with a warning | `phone_cloth` |
+| `PhysXHair3D` (strands) | compute, 22 storage buffers | not drawn, with a warning | `phone_cloth` |
+| `PhysXParticleFluid3D`, `PhysXGranular3D` | MLS-MPM in compute, 14 storage buffers | nothing simulated, with a warning | `phone_fluid` |
+| Screen-space liquid look | compute, 32-bit image atomics | drawn as an isosurface, with a warning | `phone_fluid` |
+| `PhysXWaterSurface3D`, `PhysXBuoyancy3D` | compute + processor | flat water | `phone_water` |
+| Lens dirt, flare, light shafts | same picture as Forward+ | highlights over 2.0 clip in Mobile's colour buffer; HDR 2D lifts that | `phone_lens` |
+| Flow smoke and fire | compute, see "Flow on phones" | inert, with a warning | see "Flow on phones" |
+| PXTGI, GPU rigid bodies | no | warns | |
+| 32-bit Android | no PhysX at all: PhysX 5 has no 32-bit build | the engine falls back to its default physics and warns | `UNSUPPORTED` |
+
+Storage buffers a shader stage: Vulkan promises 4, the Android Vulkan Profile 2025 asks for 35, and it covers 80% of
+devices ([Android Vulkan Profiles](https://developer.android.com/ndk/guides/graphics/android-vulkan-profile)). Before
+23 Dec a device with too few failed inside the driver with no word on which feature was off.
+`godot_physx_missing_for_compute()` now counts what the shader declares against the device's limits first.
+
+A script that reads a cloth or sets a property of it every tick from `_physics_process` waits for its solver there, so
+that cloth gains nothing from the worker thread.
+
+What others do for the two hard ones:
+
+- Hair: Unreal draws no strands on phones; grooms fall back to cards or meshes, authored per level of detail
+  ([Groom platform support](https://dev.epicgames.com/documentation/en-us/unreal-engine/groom-platform-support-in-unreal-engine)).
+  Ours draw strands where the GPU binds enough buffers. A game for older phones needs a modelled hair mesh beside them.
+- Liquids: a WebGPU MLS-MPM demo (Feb 2025) runs about 100,000 particles in real time on a laptop's integrated GPU and
+  its small setting on a 2019 iPad Air, drawing the surface in screen space at half size
+  ([Codrops](https://tympanus.net/codrops/2025/02/26/webgpu-fluid-simulations-high-performance-real-time-rendering/)).
+  It is the same method as ours, so a few thousand particles is a fair start on a phone.
+
+## Cost on the processor (23 Dec)
+
+A 2.1 GHz Xeon, 4 cores, headless, one physics tick a frame, median of 120. Phones are not measured.
+
+| Scene | Before | Now |
 | --- | --- | --- |
-| Rigid bodies, joints, scene queries, CCD | PhysX CPU | Smoke tested (Android arm64, emulated) |
-| Articulations (ragdolls, rigs) | PhysX CPU | Smoke tested |
-| Vehicles, motorcycles, tanks, winches (PxVehicle2) | PhysX CPU | Builds; no device timing yet |
-| Collision cooking (convex, triangle, height field) | PhysX CPU | Smoke tested; our cook cache works as on desktop |
-| Destruction (Blast fracture + authoring) | CPU | Builds as static libs |
-| Cloth (`PhysXCloth3D`, skinned cloth) | built-in CPU XPBD solver | GPU `PxDeformableSurface` is CUDA only; Auto already falls back |
-| Soft bodies | built-in CPU XPBD solver | `PxDeformableVolume` is CUDA only; Auto already falls back |
-| Particle fluid | MLS-MPM on compute shaders | PhysX PBD particles are CUDA only; Auto already picks MPM without CUDA. Needs a phone GPU timing |
-| Hair strands | compute shaders | Already "any GPU" |
-| Water surfaces, rivers | no PhysX calls | PR 596 moves them into `modules/water`, which builds without the SDK |
-| Buoyancy, boats, live water | PhysX CPU + compute | Come with the module |
-| Flow smoke, fire, dust | compute shaders through RenderingDevice | Builds and links (Android checked locally, iOS in CI); runs only where the GPU has what Flow's shaders need (below). Needs a phone GPU timing |
-| GPU rigid bodies (`physx_gpu=yes`) | no | CUDA; phones have no CUDA |
+| 200 boxes piled, none asleep | 1.1 ms | 1.0 ms |
+| 4 soft balls | 0.9 ms | 0.7 ms |
+| 4 curtains of 1,073 points | 11.0 ms | 5.0 ms |
+| 8 sheets of 289 points | 5.0 ms | 2.1 ms |
+
+The first two are unchanged code: their difference is the machine's noise.
+
+- Cloth steps on worker threads, every cloth beside the others, and is gathered before the tick ends. Unreal's Chaos
+  Cloth and NvCloth's scheduler split work the same way. The motion is the same bit for bit (240 ticks of three cloths
+  with wind, colliders and tearing).
+- A cloth with nothing near it skips the two scene queries a point: one box query round the whole cloth decides.
+- Left on the main thread: about 0.4 ms a curtain to rebuild its drawn mesh.
+- The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
+  `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.
+- The liquid grid's block pool stays under 128 MB a buffer on phones, the storage buffer range Vulkan promises.
+
+## Simulators (23 Dec)
+
+The Android emulator on a PC runs x86_64 Android, and iOS simulators run arm64 or x86_64 code against their own SDK, so
+both used to get templates without PhysX: a scene naming a PhysX node didn't load. `build_physx.py --platform android`
+now builds arm64 and x86_64, `--platform ios-simulator` builds both simulator slices, and `release.yml` uses them.
 
 ## Flow on phones (22 Dec)
 
@@ -166,11 +218,11 @@ fix, CI.
 
 1. iOS link (done 22 Dec). iOS templates are static archives linked by Xcode at export, so `-l` names never reach the
    app. The module hands the PhysX and Blast archives to `platform/ios/SCsub` by path, and its `libtool -static` step
-   merges them into `libgodot.ios.*.a`. Device slice only: the simulator slices leave the module out (no SDK built).
+   merges them into `libgodot.ios.*.a`. The simulator slices got the module on 23 Dec (see "Simulators").
 2. Release builds (done 22 Dec, waits for a build-only run). `.github/actions/physx-sdk` takes `platform: android|ios`
    (cached per pin like the desktop SDKs); `release.yml` passes it to the Android arm64 and iOS device templates. A
    `phone-sdk` job builds the Android SDKs once and hands Flow's shader headers to the iOS template.
-   Android arm32 and x86_64 leave the module out (`config.py`).
+   Android arm32 leaves the module out (`config.py`).
 3. Phone defaults. Worker threads from the fast cores: done (above). Solver iterations, substeps, cloth and MPM grid
    sizes and the CPU budget per frame wait for device timings: without them any number would be a guess. Flow's grid
    size and step rate: counted, see "Phone sizes".

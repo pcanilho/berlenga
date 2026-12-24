@@ -1331,6 +1331,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output_unused.x";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
+		actions.renames["NEEDS_FULL_HIT"] = "needs_full_hit_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
 			actions.renames["REGION_REACH" + itos(i)] = "true";
@@ -1638,6 +1639,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["AT_HALF_RES_PASS"] = "AT_HALF_RES_PASS";
 		actions.renames["REPROJECTION_FRAME"] = "0u"; // no half_res_reprojection here
 		actions.renames["REPROJECTION_BLOCK"] = "4u";
+		actions.renames["REPROJECTION_BLOCK_HEIGHT"] = "4u";
 		actions.renames["REPROJECTION_PERIOD"] = "16u";
 		actions.renames["REPROJECTION_SEGMENT"] = "0u"; // the whole ray in one invocation
 		actions.renames["REPROJECTION_SEGMENTS"] = "1u";

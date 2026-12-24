@@ -135,7 +135,8 @@ vec3 screen_space_dither(vec2 frag_coord) {
 
 void main() {
 #ifdef APPLY_LENS_DISTORTION
-	vec2 coords = uv * 2.0 - 1.0;
+	// The eye's image is the source rect's part of the texture: the lens works on the whole eye.
+	vec2 coords = (uv - data.src_rect.xy) / data.src_rect.zw * 2.0 - 1.0;
 	vec2 offset = coords - data.eye_center;
 
 	// take aspect ratio into account
@@ -161,6 +162,10 @@ void main() {
 	} else {
 		// layer is always used here
 		coords = (coords + vec2(1.0)) / vec2(2.0);
+		if (data.src_rect.zw != vec2(1.0)) {
+			// Nothing past the part is this frame's.
+			coords = min(data.src_rect.xy + coords * data.src_rect.zw, data.src_rect.xy + data.src_rect.zw - 0.5 / vec2(textureSize(src_rt, 0).xy));
+		}
 		color = texture(src_rt, vec3(coords, data.layer));
 	}
 #elif defined(USE_LAYER)

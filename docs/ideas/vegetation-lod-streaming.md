@@ -429,6 +429,58 @@ The meadow bench's view, on top of section 8, same frame: camera plant triangles
 3 33.5 to 31.0 M, 4 to 6 43.1 to 37.7 M. The full meshes, which the path tracer draws, are the same triangle by triangle
 for all 405 surfaces. No GPU time measured yet.
 
+## 10. The rows of a blade (23 Dec)
+
+A blade is a strip of rows, three vertices each (margin, midrib, margin), as many as its nearest view needs. The first
+level that drew it with fewer was the flat one, four triangles a leaf, and it waits for the leaf of the plant that bends
+the most: a silver grass drew 40 triangles a blade until its error was 10 cm (90 m at 1080p), a raspberry bush 56 a
+leaflet until 1.6 cm.
+
+The levels before it now keep, blade by blade, only the rows the bend and the outline need: from each row the longest span
+that stays within the level's error on both margins and the midrib (polygonal approximation, Imai and Iri 1988), as long
+as the leaf holds its area within a tenth (each span has its share of that, by the rows it covers). The area test keeps a blade that is narrower than the error at its width,
+the same aim as Nanite's Preserve Area. No vertices are added, and a level is kept only where it saves a quarter.
+
+The flat level had a fault of its own. Its four triangles join a leaf's widest points, and on a long blade that bends over
+those lie across the bend: a nodding sedge's leaves held 14 times their area, tufted hair-grass and silver grass 6 times,
+reed 2.5. Far grasses stood thicker than near ones. A blade whose flat outline holds over 110% of its area now keeps its
+rows there as well. So does one that has no such outline (its widest point at its foot, or bent all to one side), which
+kept every triangle.
+
+Triangles over all 405 plant surfaces, one of each, by the level's error:
+
+| | 5 mm | 2 cm | 5 cm |
+| --- | --- | --- | --- |
+| Section 9 | 514,000 | 191,000 | 90,000 |
+| Now | 450,000 | 173,000 | 78,000 |
+
+Six tall species, raster at 1080p, leaf pixels as a share of what every triangle draws, one distance at a time:
+
+| | 10 m | 20 m | 40 m | 70 m | 110 m |
+| --- | --- | --- | --- | --- | --- |
+| Section 9 | 1.00 | 0.99 | 1.64 | 1.71 | 2.09 |
+| Now | 0.98 | 0.96 | 0.93 | 1.03 | 0.85 |
+
+At 110 m the six plants cover 117 pixels together, so that column is rough.
+
+### Levels measured in bent poses (24 Dec)
+
+`plant_pose()` turns every vertex about its organ's foot by its own weight, so a straight blade or stem curves in the wind.
+A level that had dropped the vertices between its ends, right at rest, stood straight beside it. The errors of rows, flat
+leaves, one-triangle pieces and stem rings are now the largest over five poses: at rest, and leaned to four sides as far as
+the plant goes in a strong wind (its own measured bend at 12 m/s) or by half of a full press, whichever is more.
+
+Farthest the outline moves between every triangle and the level drawn (99.9th percentile, 1080p, pixels; a thin blade that
+falls between samples counts too, so some 4 px are there at rest):
+
+| Pressed flat | False oat, 5 m | False oat, 9 m | Bracken, 9 m | False oat, 16 m |
+| --- | --- | --- | --- | --- |
+| At rest only | 11.0 | 9.8 | 10.0 | 13.9 |
+| Bent too | 1.4 | 6.1 | 6.1 | 10.8 |
+
+It costs triangles: 18 common meadow plants together 87,000 to 101,000 at 5 mm, 26,000 to 31,000 at 2 cm. In the wind only
+would be 97,000 and 28,000.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).

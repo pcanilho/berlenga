@@ -31,8 +31,12 @@
 #pragma once
 
 #include "core/object/object.h"
+#include "core/os/spin_lock.h"
 #include "core/os/thread_safe.h"
 #include "core/templates/rb_map.h"
+
+#include <atomic>
+#include <type_traits>
 
 template <typename T>
 class TypedArray;
@@ -273,23 +277,64 @@ Variant _GLOBAL_DEF(const PropertyInfo &p_info, const Variant &p_default, bool p
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // Cached versions of GLOBAL_GET.
+
+// The value GLOBAL_GET_CACHED() keeps at a call site until any setting changes. Types an atomic holds without a lock
+// (bool, integers, floats) are read without writing anything: loops over thousands of objects on every core read
+// settings too, and a lock's cache line then goes from core to core at each read.
+template <typename T, bool LOCK_FREE>
+class GlobalGetCache {
+	std::atomic<T> value{};
+	std::atomic<uint32_t> version{ 0 };
+	SpinLock spin;
+
+public:
+	T get(const char *p_name) {
+		const uint32_t new_version = ProjectSettings::get_singleton()->get_version();
+		if (likely(version.load(std::memory_order_acquire) == new_version)) {
+			return value.load(std::memory_order_relaxed);
+		}
+		// One at a time, or a thread late with an older value could leave it under the newer version.
+		spin.lock();
+		const T new_value = ProjectSettings::get_singleton()->get_setting_with_override(p_name);
+		value.store(new_value, std::memory_order_relaxed);
+		version.store(new_version, std::memory_order_release);
+		spin.unlock();
+		return new_value;
+	}
+};
+
+template <typename T>
+class GlobalGetCache<T, false> {
+	T value;
+	uint32_t version = 0;
+	SpinLock spin;
+
+public:
+	T get(const char *p_name) {
+		const uint32_t new_version = ProjectSettings::get_singleton()->get_version();
+		spin.lock();
+		if (version != new_version) {
+			value = ProjectSettings::get_singleton()->get_setting_with_override(p_name);
+			version = new_version;
+		}
+		const T current = value;
+		spin.unlock();
+		return current;
+	}
+};
+
+template <typename T>
+constexpr bool global_get_lock_free() {
+	if constexpr (std::is_arithmetic_v<T>) {
+		return std::atomic<T>::is_always_lock_free;
+	} else {
+		return false;
+	}
+}
+
 // Cached but uses a typed variable for storage, this can be more efficient.
 // Variables prefixed with _ggc_ to avoid shadowing warnings.
 #define GLOBAL_GET_CACHED(m_type, m_setting_name) ([](const char *p_name) -> m_type {\
 static_assert(std::is_trivially_destructible<m_type>::value, "GLOBAL_GET_CACHED must use a trivial type that allows static lifetime.");\
-static m_type _ggc_local_var;\
-static uint32_t _ggc_local_version = 0;\
-static SpinLock _ggc_spin;\
-uint32_t _ggc_new_version = ProjectSettings::get_singleton()->get_version();\
-if (_ggc_local_version != _ggc_new_version) {\
-	_ggc_spin.lock();\
-	_ggc_local_version = _ggc_new_version;\
-	_ggc_local_var = ProjectSettings::get_singleton()->get_setting_with_override(p_name);\
-	m_type _ggc_temp = _ggc_local_var;\
-	_ggc_spin.unlock();\
-	return _ggc_temp;\
-}\
-_ggc_spin.lock();\
-m_type _ggc_temp2 = _ggc_local_var;\
-_ggc_spin.unlock();\
-return _ggc_temp2; })(m_setting_name)
+static GlobalGetCache<m_type, global_get_lock_free<m_type>()> _ggc_cache;\
+return _ggc_cache.get(p_name); })(m_setting_name)

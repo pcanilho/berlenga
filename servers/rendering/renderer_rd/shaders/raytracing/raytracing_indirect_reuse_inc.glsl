@@ -1192,7 +1192,9 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 	}
 	vec3 o = offset_ray_origin(x, p_s.Ng, p_eye_dist);
 	float reach = r.dist > 0.0 ? max(r_dist * 0.999 - 0.01, 0.001) : 10000.0;
+	rt_shadow_clear_only = true;
 	r_vis = lights_trace_shadow_ray(o, r_dir, reach, RT_BOUNCE_MASK, rng);
+	rt_shadow_clear_only = false;
 	// A reconnection is the straight segment x1 -> x2 (or to the sky): anything on it makes it another path, which the
 	// trace follows through that surface's own BSDF (a translucent leaf's transmission). A shadow ray lets light
 	// through translucent and backlit surfaces (coloured shadows, right for a light's sample), which here would count
@@ -1207,7 +1209,9 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 		// ReSTIR BDPT (Hedstrom et al. 2025, section 2.4) moves the reconnection vertex with its geometry instead,
 		// and Kajiya re-traces its reservoirs' rays and checks they hit about the same point.
 		float e = 0.003 + 0.0005 * r_dist;
+		rt_shadow_clear_only = true;
 		vec3 probe = lights_trace_shadow_ray(o + r_dir * (r_dist - e), r_dir, 2.0 * e, RT_BOUNCE_MASK, rng);
+		rt_shadow_clear_only = false;
 		if (!(min(probe.r, min(probe.g, probe.b)) < 1.0)) {
 			r_vis = vec3(0.0);
 		}

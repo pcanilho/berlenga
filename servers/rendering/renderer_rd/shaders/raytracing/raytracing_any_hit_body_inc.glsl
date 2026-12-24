@@ -55,6 +55,22 @@
 	uint i0, i1, i2;
 	get_triangle_indices(geom, i0, i1, i2);
 	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
+#if defined(RT_OMM_2STATE_EMULATE) && defined(RT_STAGE_ANY_HIT)
+	// Debug (BERLENGA_RT_OMM_2STATE_EMULATE), for devices without micromaps: a two-state ray's alpha test at its
+	// micro-triangle's centre, as opacity_micromap.glsl bakes the state of an undecided one.
+	if (alpha_scissor && (gl_IncomingRayFlagsEXT & 0x400u) != 0u && mat.albedo_texture != 0u) {
+		const vec2 omm_uv0 = fetch_uv(geom, i0, i1, i2, vec3(1.0, 0.0, 0.0));
+		const vec2 omm_size = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(rt_texture_index(mat.albedo_texture))], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0)) * mat.uv1_scale.xy;
+		const vec2 omm_e1 = (fetch_uv(geom, i0, i1, i2, vec3(0.0, 1.0, 0.0)) - omm_uv0) * omm_size;
+		const vec2 omm_e2 = (fetch_uv(geom, i0, i1, i2, vec3(0.0, 0.0, 1.0)) - omm_uv0) * omm_size;
+		const float omm_texels = 0.5 * abs(omm_e1.x * omm_e2.y - omm_e1.y * omm_e2.x);
+		const float omm_n = exp2(clamp(ceil(log2(max(omm_texels / RT_OMM_2STATE_EMULATE, 1.0)) * 0.5), 1.0, 10.0));
+		const vec2 omm_cell = floor(bary.yz * omm_n);
+		const vec2 omm_in = bary.yz * omm_n - omm_cell;
+		const vec2 omm_centre = (omm_cell + (omm_in.x + omm_in.y > 1.0 ? 2.0 / 3.0 : 1.0 / 3.0)) / omm_n;
+		bary = vec3(1.0 - omm_centre.x - omm_centre.y, omm_centre);
+	}
+#endif
 
 	float hit_alpha = 1.0;
 	vec3 hit_tint = vec3(1.0);
@@ -62,7 +78,7 @@
 	float scissor_threshold = -1.0;
 	MaterialLayerTextures hit_layers = material_layer_textures_none();
 
-#ifdef RT_CUSTOM_HIT_GROUP
+#if defined(RT_CUSTOM_HIT_GROUP) && !defined(RT_ALBEDO_OPACITY)
 	// Compute hit data inline (cannot include closest_hit_common_inc here).
 	uint rt_geometry_idx = geometry_idx;
 	vec2 rt_uv = fetch_uv(geom, i0, i1, i2, bary);
@@ -100,6 +116,9 @@
 	if (transmissive_shadow) {
 		// TRANSMISSION and BACKLIGHT, as BaseMaterial3D's Transmission and Back Lighting.
 		PathState shadow_ps = path_unpack(payload);
+		if (rt_is_thin_caster(entry_flags)) {
+			shadow_ps.packed_bounces_flags |= SHADOW_THIN_PASSED_FLAG;
+		}
 		shadow_ps.throughput *= rt_shadow_transmittance(hit_tint, shadow_transmission ? transmission : 0.0,
 				shadow_back_lighting ? backlight : vec3(0.0), specular, metallic);
 		if (ior >= 1.0 && shadow_transmission && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_front_face) {
@@ -119,7 +138,9 @@
 		return;
 	}
 #else
-	// HG0: StandardMaterial3D alpha evaluation.
+	// HG0: StandardMaterial3D alpha evaluation. A custom shader whose cut-out is the albedo's (RT_ALBEDO_OPACITY: render_mode
+	// rt_opacity_albedo, and nothing else that cuts it or lets light through) takes it too, against its own threshold:
+	// the same answer as its fragment(), without running the rest of the material for it.
 	{
 		vec3 world_pos = RT_WORLD_RAY_ORIGIN + RT_WORLD_RAY_DIRECTION * RT_HIT_T;
 		vec3 world_normal = vec3(0.0, 1.0, 0.0);
@@ -137,12 +158,18 @@
 			hit_layers = material_layer_textures(mat, muv);
 		}
 	}
+#ifdef RT_ALBEDO_OPACITY
+	scissor_threshold = unpackHalf2x16(mat.shadow_opacity).x;
+#endif
 #endif
 #ifndef RT_CUSTOM_HIT_GROUP
 	if (transmissive_shadow) {
 		// Glass and back-lit cloth or leaves: the light they let through, tinted (an even shadow, as
 		// transparent casters give).
 		PathState shadow_ps = path_unpack(payload);
+		if (rt_is_thin_caster(entry_flags)) {
+			shadow_ps.packed_bounces_flags |= SHADOW_THIN_PASSED_FLAG;
+		}
 		shadow_ps.throughput *= rt_material_shadow_transmittance(mat, hit_tint, hit_alpha, hit_layers, shadow_transmission, shadow_back_lighting);
 		if ((mat.flags & RT_MAT_FLAG_VOLUME) != 0u && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_triangle_front_facing(geom)) {
 			// Leaving a medium: the light was absorbed all the way from the shaded point (Beer-Lambert),

@@ -18,3 +18,5 @@ pathtracing/async_shader_compilation=false
 pathtracing/inline_shadow_rays=true
 pathtracing/inline_shadow_callables=true
 pathtracing/inline_shadow_call_batch=2
+pathtracing/raygen_inline_shadows=true
+pathtracing/medium_max_scatter_events=0

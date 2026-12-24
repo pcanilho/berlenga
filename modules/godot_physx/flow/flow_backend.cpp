@@ -444,6 +444,7 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	} else {
 		sim.maxStepsPerSimulate = 8u;
 	}
+	// The heat's lift and cooling don't hang on this switch: patch 0017-flow-heat-without-combustion.
 	sim.advection.combustionEnabled = p_settings.combustion ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.advection.gravity = { p_settings.gravity[0] * s, p_settings.gravity[1] * s, p_settings.gravity[2] * s };
 	sim.advection.buoyancyPerTemp = p_settings.buoyancy;
