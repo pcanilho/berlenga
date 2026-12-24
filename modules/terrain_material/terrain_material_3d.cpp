@@ -2984,7 +2984,8 @@ void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) 
 // moraine stones, prints), 3 its page holds another face, 4 no ground baked there; + 8 from the path tracer. With
 // TERRAIN_VT_STATS 2 is told apart: 2 scree, stones or the ledges of the patch round a character, 5 the patch round a character (patch_pages off), 6 pressed, dug or
 // wet ground on it, 7 too steep for a page from above.
-// p_page: from the page shader (level field 14), which draws the pixel whatever it says; else (15) from the full one.
+// p_page: from the page shader (level field 14), which draws the pixel whatever it says; else (15) from the full one. From
+// the path tracer 14 is a camera hit the short shader left, drawn from its page and what lies on it.
 uvec2 tm_vt_report(int p_need, bool p_page, vec3 p_wp) {
 	ivec2 pg = ivec2(floor(p_wp.xz / 16.0));
 	uint x = uint(pg.x) & 0xFFFFFFFu;
@@ -3582,6 +3583,20 @@ TM_SC_VT			}
 	// chosen per hit and never seen).
 	if (TM_VT_CHEAP && !tm_vt) {
 		NEEDS_FULL_HIT = true;
+	}
+	// No page at all: before the first ones are baked (their pipelines still compiling), or with reads paused. Rock or soil by
+	// the slope, each at its scan's mean, where the ground was black.
+	if (TM_VT_ANY && !tm_vt) {
+		w[0] = 1.0 - smoothstep(tm_rock_cos - 0.08, tm_rock_cos + 0.04, tm_cn.y);
+		w[1] = 0.0;
+		w[2] = 1.0 - w[0];
+		w[3] = 0.0;
+		w[4] = 0.0;
+		albedo = mix(TM_MEAN_SOIL, TM_MEAN_ROCK, w[0]);
+		rough = mix(tm_soil_roughness, tm_rock_roughness, w[0]);
+		porosity = mix(tm_soil_porosity, tm_rock_porosity, w[0]);
+		tm_rock_b = w[0];
+		tm_stone_b = w[0];
 	}
 	if (!tm_vt && !TM_VT_ANY && !TM_VT_CHEAP) {
 	float tm_sb = 1.0 + 2.0 * smoothstep(0.05, 0.6, tm_fp0);
@@ -5055,6 +5070,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// Path-traced diffuse bounces read coarser pages rather than the blend per pixel (tm_vt_sample).
 	String vt_any;
 	bool cheap_hit = false;
+	String pt_layered; // the camera's hits of the path tracer that a page does not serve whole, where they read pages alone
 	{
 		// Bounces fall back to coarser pages (the pages-only diagnostic: every path-traced hit, through TM_VT_ANY).
 		const bool pages_only = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/pt_pages_only_test", false));
@@ -5077,7 +5093,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// kept: a sample there stands for far more ground than they span. Constant in the diffuse hit groups
 		// (rendering/pathtracing/diffuse_hit_groups), where their code goes too; mirrors keep everything.
 		c = c.replace("TM_FAR", bounce_lod ? "(RAY_IS_DIFFUSE && !RAY_IS_PRIMARY)" : "false");
-		vt_any = !vt_on || !vt_driven ? "false" : (p_page_shader ? "(!IN_BAKE_PASS && (!IN_RAY_TRACING || !RAY_IS_PRIMARY))" : (pages_only ? "IN_RAY_TRACING" : (bounce_only ? "(!RAY_IS_PRIMARY)" : "false")));
+		// With always_pages the path tracer has no blend either: what the short camera hit leaves (or every camera hit
+		// without one) reads its page or the next coarser one, and stones, ledges, prints, mud and water lie on top.
+		if (!p_page_shader && vt_on && vt_driven && _always_pages()) {
+			pt_layered = cheap_hit ? "(IN_RAY_TRACING && RAY_IS_PRIMARY && !RAY_CHEAP_HIT)" : "(IN_RAY_TRACING && RAY_IS_PRIMARY)";
+		}
+		vt_any = !pt_layered.is_empty() ? (cheap_hit ? "(IN_RAY_TRACING && !RAY_CHEAP_HIT)" : "IN_RAY_TRACING") : !vt_on || !vt_driven ? "false" : (p_page_shader ? "(!IN_BAKE_PASS && (!IN_RAY_TRACING || !RAY_IS_PRIMARY))" : (pages_only ? "IN_RAY_TRACING" : (bounce_only ? "(!RAY_IS_PRIMARY)" : "false")));
 	}
 	// The material's feature switches compiled in (specialisation, not a uniform branch): a switch that is off takes
 	// its code out of the shader, and with it the registers it held in every pass (the path tracer's hit shader
@@ -5102,7 +5123,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// The page shader draws every pixel of its ground (rendering/terrain/virtual_texture/always_pages), marked ground too:
 	// prints, mud and water lie on top of what the page holds, as they do on the blend.
 	const bool always_pages = p_kind == GROUND_SHADER_PAGE && _always_pages();
-	c = c.replace("TM_VT_LAYERED", always_pages ? "!IN_RAY_TRACING" : "false");
+	const String layered = always_pages ? String("!IN_RAY_TRACING") : (pt_layered.is_empty() ? String("false") : pt_layered);
+	c = c.replace("TM_VT_LAYERED", layered);
 	if (p_page_shader && !(always_pages && ground_patch)) {
 		// Ruts, prints and mud leave the shader: the landscape has none, and on the patch round a character the pick
 		// (tm_patch_touched()) keeps marked ground for the full shader. Only what the fragment calls: the vertex
@@ -5139,12 +5161,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 )" : "");
 	// Drawn from pages alone, such a face takes their colour and the relief's own normal; the landscape's the same where the
 	// page read shows another face (a ledge in front of it, or the ground from above).
-	c = c.replace("TM_PAGE_FACE", always_pages ? vformat(R"(				if (tm_vt_relief && RAY_IS_PRIMARY && (%s || vt3.a != 0.0)) {
+	c = c.replace("TM_PAGE_FACE", layered != "false" ? vformat(R"(				if (%s && tm_vt_relief && RAY_IS_PRIMARY && (%s || vt3.a != 0.0)) {
 					vec3 pf_k = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj) * (1.0 - smoothstep(0.3, 0.6, tm_fp0)) * (1.0 - smoothstep(0.6, 1.2, tm_fp0));
 					vec3 pf_n = normalize(mat3(MODEL_MATRIX) * tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), pf_k, max(0.15, tm_fp0)));
 					sn = normalize(mix(pf_n, sn, smoothstep(0.7, 0.85, dot(pf_n, sn))));
 				}
-)", ground_deform_enabled ? "ground_deform_patch" : "false") : String());
+)", layered, ground_deform_enabled ? "ground_deform_patch" : "false") : String());
 	// The ledges' shadow from the page's horizon, which belongs to the face the page holds: the ground drawn from pages alone
 	// marches it per pixel where its page holds another face (tm_vt_sample's reasons 2 and 3) or while pages without a
 	// horizon are left. With the blend per pixel to fall back on, the patch marches all of its own.
@@ -5156,7 +5178,14 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c = c.replace("TM_STONES_READ", cheap_hit ? "(!RAY_CHEAP_HIT && (RAY_IS_PRIMARY || !RAY_IS_DIFFUSE))" : "(RAY_IS_PRIMARY || !RAY_IS_DIFFUSE)");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled && cheap_hit ? "if (RAY_CHEAP_HIT && vt2.g > 1e-3 && tm_stones_apart > 0.0) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\tvt_whole = vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
-	c = c.replace("TM_VT_PAGE", p_page_shader ? "!IN_RAY_TRACING" : "false");
+	// A layer's mean colour: its scan's smallest mip, tinted by the layer; a scan that is only detail averages to the tint.
+	for (const int i : { int(LAYER_ROCK), int(LAYER_SOIL) }) {
+		const Ref<TerrainMaterialLayer> &l = layers[i];
+		const String n = LAYER_NAMES[i];
+		const bool scan = l.is_valid() && l->get_albedo_texture().is_valid() && !l->is_detail_only();
+		c = c.replace("TM_MEAN_" + n.to_upper(), scan ? vformat("(tm_%s_color.rgb * textureLod(tm_%s_albedo_tex, vec2(0.5), 16.0).rgb)", n, n) : vformat("tm_%s_color.rgb", n));
+	}
+	c = c.replace("TM_VT_PAGE", p_page_shader ? String("!IN_RAY_TRACING") : (pt_layered.is_empty() ? String("false") : pt_layered));
 	_surface_class_code(c, sf_used);
 	_compatibility_tier_code(c);
 	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left

@@ -1048,7 +1048,7 @@ the pixel and falls back on a coarser page down to one that is always there (Eti
 virtual texture is all its landscape material reads, with details, tracks and water on top. Nothing newer found on terrain (GDC,
 SIGGRAPH 2026, Graphics Programming Conference 2025; no published ground times for this generation's open worlds).
 
-`rendering/terrain/virtual_texture/always_pages` (on, read every frame) does the same here, in raster, for the landscape and the patch:
+`rendering/terrain/virtual_texture/always_pages` (on, read every frame) does the same here for the landscape and the patch, in raster and in the path tracer:
 
 - **Missing page:** the next coarser one held, down to the coarsest, which always is.
 - **Page of another face:** its colour, or that of the ground from above, with the relief's own normal.
@@ -1061,7 +1061,19 @@ SIGGRAPH 2026, Graphics Programming Conference 2025; no published ground times f
 - **Ledge shadows:** the page's horizon toward the sun, also while the pages of the next sun position bake.
 
 Nothing is picked, so the depth-only pick, the stencil and the second draw go, as does the wait for reports before a tile
-changes shader. The blend stays for the bake, for the path tracer's camera hits, and until the first pages are ready.
+changes shader. The blend stays for the bake and, in raster, until the first pages are ready.
+
+**Path traced camera hits.** The short hit shader (`cheap_camera_hits`) still draws what its own page holds. A hit it refuses
+(prints, scree in view, another face, a page not held) used to run a second shader with the whole blend; that shader now
+draws as the page shader does, the same page reads with the same things on top, and the blend leaves the path tracer. On RADV
+that second shader goes from 120,326 to 94,803 instructions and from 9,252 to 7,925 spilled registers; the short hit and the
+bounces keep their size. Until the first pages are baked such a hit, and a bounce, takes the rock's or the soil's mean colour by
+its slope (it was black at a bounce).
+
+`view.gd --patch=coarse --uplift=4` draws cliffs close to the camera: of 11,480 path traced camera hits 79% need the short shader
+alone, 13% things laid on their page, 8% a coarser page, none the blend, none is without a page. There the patch's own blend put
+a pile of scree at a rock's foot that the landscape under it, drawn with its blend or from its pages, does not have; from pages
+the patch shows what the landscape does.
 
 **The count.** Each ground pixel's report says which shader wrote it. `Landscape3D.get_stats()` sums them, and the landscape bench
 prints `GROUND_PIXELS` after its timed frames with the share on the full material and without any page: both must be 0, and the line says

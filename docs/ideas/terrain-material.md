@@ -690,11 +690,12 @@ How far it reaches: the short way holds for every traced hit on a terrain materi
 saves depends on where it lies. `TERRAIN_VT_STATS=1` prints it for the camera's hits every 60 frames, sampled as the
 page reports are:
 
-`GROUND_HITS sampled=N patch=N landscape=N patch_whole=N landscape_whole=N`
+`GROUND_HITS sampled=N patch=N landscape=N page=N layered=N coarser=N no_page=N mixed=N`
 
 `patch` lies round a character, where vertex() works out the place alone (the largest cut); `landscape` leaves out the
-relief's fade only. `whole`: the hits of each that no page served, which run the whole material after the small one.
-Bounces always read pages and are not counted. A report is marked by the same condition vertex() branches on.
+relief's fade only. By what the hit drew from: `page`, the short shader alone; `layered`, its page with stones, ledges,
+prints or water on it; `coarser`, the next coarser page; `no_page`, none held; `mixed`, the whole material blended at the
+hit. With `always_pages` on, `mixed` must be 0 and the line says WRONG if not. Bounces always read pages and are not counted. A report is marked by the same condition vertex() branches on.
 
 ## Compatibility (22 Dec, the material failed to link on GL)
 

@@ -344,7 +344,8 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 					ground_drawn.need[report_need(v)] += r.cells;
 				} else {
 					const bool patch = report_patch(v);
-					ground_hits[patch][report_need(v) == 0] += r.cells;
+					const int need = report_need(v);
+					ground_hits[patch][l1 == 15 ? (need == 0 ? HIT_PAGE : HIT_MIXED) : (need == 0 ? HIT_LAYERED : (need == 2 ? HIT_NO_PAGE : HIT_COARSER))] += r.cells;
 					ground_reports.push_back({ patch ? v ^ (uint64_t(1) << 26) : v, r.cells });
 					continue;
 				}
@@ -969,6 +970,18 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				n[i] = 0;
 			}
 		}
+		int hits[2] = {};
+		int by[HIT_MAX] = {};
+		for (int i = 0; i < 2 * HIT_MAX; i++) {
+			hits[i / HIT_MAX] += ground_hits[i / HIT_MAX][i % HIT_MAX];
+			by[i % HIT_MAX] += ground_hits[i / HIT_MAX][i % HIT_MAX];
+			ground_hits[i / HIT_MAX][i % HIT_MAX] = 0;
+		}
+		if (hits[0] + hits[1] > 0) {
+			// What the camera's hits on the ground run: round a character vertex() works out the place alone, on the
+			// landscape all its varyings but the relief's fade. Bounces always read pages and are not counted.
+			print_line(vformat("GROUND_HITS sampled=%d patch=%d landscape=%d page=%d layered=%d coarser=%d no_page=%d mixed=%d%s (path traced camera hits; page: the short shader alone, the others a second one: their page with stones, ledges or prints on it, a coarser page, none, or the material mixed at the hit)", hits[0] + hits[1], hits[1], hits[0], by[HIT_PAGE], by[HIT_LAYERED], by[HIT_COARSER], by[HIT_NO_PAGE], by[HIT_MIXED], GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/always_pages") && by[HIT_MIXED] > 0 ? " WRONG: always_pages is on" : ""));
+		}
 		{
 			const GroundDrawn &gd = ground_drawn;
 			const uint64_t *was = stats_drawn_mark.by;
@@ -980,16 +993,6 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				print_line(vformat("VT ground drawn (raster): %d reports, full material %.2f%%, pages %.2f%%, no page at all %.2f%%", all, 100.0 * full / all, 100.0 * page / all, 100.0 * none / all));
 			}
 			stats_drawn_mark = gd;
-		}
-		const int hits[2] = { ground_hits[0][0] + ground_hits[0][1], ground_hits[1][0] + ground_hits[1][1] };
-		if (hits[0] + hits[1] > 0) {
-			// What the camera's hits on the ground run: round a character vertex() works out the place alone, on the
-			// landscape all its varyings but the relief's fade; a hit no page serves runs the whole material after the
-			// small one. Bounces never do.
-			print_line(vformat("GROUND_HITS sampled=%d patch=%d landscape=%d patch_whole=%d landscape_whole=%d (path traced camera hits: round a character with the short vertex code, on the landscape without its fade; whole: of each, those no page served)", hits[0] + hits[1], hits[1], hits[0], ground_hits[1][0], ground_hits[0][0]));
-		}
-		for (int i = 0; i < 4; i++) {
-			ground_hits[i / 2][i % 2] = 0;
 		}
 		if (feedback_active) {
 			// The share of the asking pixels whose page is held, and how many pages, most asked for first, cover a share.

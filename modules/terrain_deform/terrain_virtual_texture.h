@@ -350,7 +350,15 @@ private:
 	GroundDrawn ground_drawn;
 	GroundDrawn stats_drawn_mark;
 	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
-	int ground_hits[2][2] = {}; // Path traced ones: on the landscape or round a character, served by a page or not.
+	enum GroundHit { // What shades a path traced camera hit (tm_vt_report).
+		HIT_PAGE,
+		HIT_LAYERED,
+		HIT_COARSER,
+		HIT_NO_PAGE,
+		HIT_MIXED,
+		HIT_MAX,
+	};
+	int ground_hits[2][HIT_MAX] = {}; // On the landscape and round a character, since the last statistics line.
 	LocalVector<RequestCount> ground_reports; // the last readback's reports on the shader the ground needs, each once
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
