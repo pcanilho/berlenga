@@ -46,18 +46,18 @@
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
-#include "servers/rendering/renderer_rd/storage_rd/geometry_page_raster.h"
-#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/compute_raster_emit.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/compute_raster_emit.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster_emit.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/geometry_page_raster.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
 #ifdef METAL_ENABLED
 #include "servers/rendering/renderer_rd/effects/metal_fx.h"
@@ -1818,13 +1818,28 @@ protected:
 		struct Draw {
 			RID pipeline;
 			RID material_uniform_set;
-			RID transforms_uniform_set;
+			// What the shader reaches by the addresses in call.
 			RID meshlet_buffer;
-			uint32_t push[16]; // DrawCall with USE_COMPUTE_RASTER (scene_forward_clustered_inc.glsl).
+			RID records_buffer;
+			RID states_buffer;
+			RID parts_buffer;
+			uint32_t command = 0; // Its culled command.
+			uint32_t call[20]; // DrawCall with USE_COMPUTE_RASTER (scene_forward_clustered_inc.glsl).
+		};
+		// The draws of one pass with one pipeline and material: a dispatch.
+		struct Batch {
+			RID pipeline;
+			RID material_uniform_set;
+			uint32_t draw_from = 0;
+			uint32_t draw_count = 0;
+			uint32_t first_block = 0; // Its draws lie in the GPU's tables in blocks of 64 that no other batch shares.
+			uint32_t block_count = 0;
 		};
 		struct Pass {
 			uint32_t draw_from = 0;
 			uint32_t draw_count = 0;
+			uint32_t batch_from = 0;
+			uint32_t batch_count = 0;
 			Rect2i rect;
 			RID rp_uniform_set;
 			RID views_buffer; // Single-pass cascades.
@@ -1836,7 +1851,7 @@ protected:
 		};
 		SoftwareRasterShaderRD args_shader;
 		RID args_version;
-		RID args_pipeline;
+		RID args_pipelines[2]; // MODE_COMPUTE_RASTER_COUNT, _ARGS.
 		ComputeRasterEmitShaderRD emit_shader;
 		RID emit_version;
 		HashMap<RD::FramebufferFormatID, RID> emit_pipelines[2]; // Depth, large triangles.
@@ -1845,16 +1860,23 @@ protected:
 		LocalVector<Target> targets;
 		LocalVector<Pass> passes;
 		LocalVector<Draw> draws;
-		LocalVector<uint32_t> draw_data; // The args pass's draws.
+		LocalVector<Batch> batches;
+		LocalVector<uint32_t> draw_data; // The count pass's draws.
+		LocalVector<uint32_t> call_data;
+		LocalVector<uint32_t> batch_data;
 		LocalVector<uint8_t> drawn; // Per element of the secondary list.
 		LocalVector<int> pass_of; // Per shadow pass, its entry in passes, -1: none.
 		RID draw_buffer; // draw_data
-		RID args_buffer; // Per draw, its dispatch.
-		RID instances_buffer; // Per draw, its instances and the first of them.
+		RID call_buffer; // call_data: the draws' DrawCall.
+		RID count_buffer; // Per draw, its instances, the first of them and the workgroups before it in its block.
+		RID block_buffer; // Per block, the workgroups of its batch's blocks before it.
+		RID batch_buffer; // Per batch, its blocks.
+		RID args_buffer; // Per batch, its dispatch.
 		RID pass_buffer; // RasterPass per pass.
 		RID depth_buffer; // A word a pixel, every pass's rectangle after the other.
 		uint32_t depth_capacity = 0; // Bytes.
-		uint32_t draw_capacity = 0;
+		uint32_t block_capacity = 0;
+		uint32_t batch_capacity = 0;
 		uint32_t pass_capacity = 0;
 		uint32_t stat_waiting = 0; // Draws whose pipeline was still compiling.
 		uint32_t stat_refused[4] = {}; // Per reason: material, mesh, large triangles, clusters.

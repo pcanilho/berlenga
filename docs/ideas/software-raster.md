@@ -212,10 +212,14 @@ level, in texels of its map):
   box). Larger ones go, already posed, to a list the hardware draws. If the list is full, 64-bit edge functions.
 - Depth: one 32-bit word a texel, `atomicMax`, reversed Z. After the pass's other draws a full-screen triangle writes it
   with the depth test on, so what the pass held already (kept layers, hardware draws) stays where it is nearer.
-- The dispatches come from the cull's indirect draws (`MODE_COMPUTE_RASTER_ARGS`): nothing is read back.
+- One indirect dispatch per material and pass, as Nanite's raster bins. The meadow has 4,400 to 8,000 draws in a frame,
+  and dispatches of a few workgroups each leave the GPU partly idle. The draws go to a table by address: what the push
+  constant held, the meshlets, and the MultiMesh's buffers that its uniform set held. `MODE_COMPUTE_RASTER_COUNT`
+  turns each culled indirect draw into its workgroups, summed within blocks of 64 draws; `MODE_COMPUTE_RASTER_ARGS` sums
+  the blocks and writes the dispatch. A workgroup's 64 threads then find its block and its draw by comparing 64 sums at a
+  time. Nothing is read back.
 - Uniform sets: `ShaderStageSPIRVData::raster_set_layouts` lays a compute shader's sets out as the raster stages', and
-  the Vulkan driver makes raster sets visible to compute, so the material's, the pass's and the MultiMesh's sets are
-  bound as they are.
+  the Vulkan driver makes raster sets visible to compute, so the material's and the pass's sets are bound as they are.
 - Meshlets are built at a surface's first use by the pass (`mesh_surface_want_meshlets()`), from its geometry read back
   over a few frames, so only plants that are drawn this way take the memory. Until then the hardware draws.
 - A material's compute version compiles on a worker at its first draw; until then, or if it fails, the hardware draws.
@@ -225,7 +229,8 @@ level, in texels of its map):
 
 Setting `rendering/gpu_driven/shadow_compute_raster`, environment `BERLENGA_COMPUTE_RASTER=0/1` (CPU devices need the 1).
 Turning the setting off at run time gives the hardware's draws back, so one launch can compare the two.
-`BERLENGA_MM_CULL_STATS=1` prints a `COMPUTE_RASTER` line: passes, draws, memory, what was refused and why.
+`BERLENGA_MM_CULL_STATS=1` prints a `COMPUTE_RASTER` line: passes, batches (dispatches), draws, memory, what was refused
+and why.
 
 ### Checked
 
@@ -236,8 +241,12 @@ rounding step apart. With the limit on lamps' maps lifted, a spot light standing
 perspective divide holds, and triangles that cross the near plane go to the hardware's list, which clips them. That is
 what the camera's depth pass needs next.
 
+With `--patches=150` the same fields are strips, 300 draws in two dispatches: 43 pixels differ with four cascades, 116
+with one.
+
 ### Sources
 
+- Wihlidal, "Nanite GPU-Driven Materials", GDC 2024 (bins; read through the notes at scthe.github.io).
 - Epic Games, "Nanite Foliage" and "Nanite Virtualized Geometry", Unreal Engine 5.9 documentation; "Bringing Nanite to
   Fortnite Battle Royale in Chapter 4", Unreal Engine tech blog.
 - Schuetz, Lipp, Kristmann, Wimmer, "CuRast", EGSR 2026, arXiv 2604.21749.

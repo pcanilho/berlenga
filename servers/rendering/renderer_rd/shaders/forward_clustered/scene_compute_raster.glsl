@@ -10,6 +10,8 @@
 // compute_raster_emit.glsl lays into the pass. A level of one small meshlet packs several copies into a workgroup.
 // Triangles over RASTER_SMALL_SPAN pixels go to a list the emit pass draws with the hardware.
 
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 #define USE_COMPUTE_RASTER
@@ -58,7 +60,23 @@ layout(buffer_reference, std430, buffer_reference_align = 4) buffer RasterDepth 
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer RasterDraws {
-	uvec2 data[]; // Per draw, its instances and the first of them.
+	DrawCall data[];
+};
+
+// What the GPU made of the culled draws (software_raster.glsl, MODE_COMPUTE_RASTER_COUNT and _ARGS), per draw: its
+// instances, the first of them, and the workgroups of the draws before it in its block of 64.
+struct RasterDrawCount {
+	uint instances;
+	uint first_instance;
+	uint groups_before;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RasterCounts {
+	RasterDrawCount data[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RasterBlocks {
+	uint data[]; // Per block, the workgroups of the batch's blocks before it.
 };
 
 // A triangle for the hardware (compute_raster_emit.glsl): its corners in clip space, its view's rectangle and its fade.
@@ -81,12 +99,26 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer RasterBigLi
 
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer RasterPass {
 	uvec2 depth_address;
-	uvec2 draws_address;
 	uvec2 big_address;
 	ivec2 size; // The pass's rectangle, in pixels.
 	ivec2 origin; // Its corner in the framebuffer.
 };
+
+layout(push_constant, std430) uniform Batch {
+	uvec2 pass_address;
+	uvec2 draws_address;
+	uvec2 counts_address;
+	uvec2 blocks_address;
+	uint first_block; // Its draws are blocks of their own: from 64 x first_block.
+	uint block_count;
+	uint draw_count;
+	uint pad;
+}
+batch;
 // clang-format on
+
+shared uint s_block; // The last block, then the last draw of it, that starts at this workgroup or before it.
+shared uint s_draw;
 
 shared vec4 s_clip[64];
 shared ivec2 s_window[64]; // 8 sub-pixel bits.
@@ -119,9 +151,39 @@ void raster_write(int p_x, int p_y, float p_depth) {
 #include "software_raster_inc.glsl"
 
 void main() {
-	RasterPass pass = RasterPass(draw_call.raster_pass);
-	const uvec2 draw_instances = RasterDraws(pass.draws_address).data[draw_call.raster_draw];
-	const uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+	RasterPass pass = RasterPass(batch.pass_address);
+	uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+	const uint thread = gl_LocalInvocationIndex;
+
+	// Its draw: 64 threads compare 64 starts at a time, blocks first, so a batch of thousands is two dependent reads deep.
+	if (thread == 0u) {
+		s_block = 0u;
+		s_draw = 0u;
+	}
+	barrier();
+	RasterBlocks blocks = RasterBlocks(batch.blocks_address);
+	for (uint b = thread; b < batch.block_count; b += 64u) {
+		if (blocks.data[batch.first_block + b] <= group) {
+			atomicMax(s_block, b);
+		}
+	}
+	barrier();
+	const uint block = s_block;
+	group -= blocks.data[batch.first_block + block];
+	RasterCounts draw_counts = RasterCounts(batch.counts_address);
+	const uint block_draws = (batch.first_block + block) * 64u;
+	if (block * 64u + thread < batch.draw_count && draw_counts.data[block_draws + thread].groups_before <= group) {
+		atomicMax(s_draw, thread);
+	}
+	barrier();
+	const uint draw = block_draws + s_draw;
+	draw_call = RasterDraws(batch.draws_address).data[draw];
+	const RasterDrawCount draw_instances = draw_counts.data[draw];
+	group -= draw_instances.groups_before;
+	transforms = RasterVectors(draw_call.transforms_address);
+	instance_states = RasterVectors(draw_call.states_address);
+	assembly_parts = RasterVectors(draw_call.parts_address);
+
 	const uint pack = draw_call.raster_pack;
 	// The group's first copy, its copies and their meshlet.
 	uint first;
@@ -129,11 +191,11 @@ void main() {
 	uint meshlet;
 	if (pack > 1u) {
 		first = group * pack;
-		copies = first < draw_instances.x ? min(pack, draw_instances.x - first) : 0u;
+		copies = first < draw_instances.instances ? min(pack, draw_instances.instances - first) : 0u;
 		meshlet = draw_call.meshlet_first;
 	} else {
 		first = group / draw_call.meshlet_count;
-		copies = first < draw_instances.x ? 1u : 0u;
+		copies = first < draw_instances.instances ? 1u : 0u;
 		meshlet = draw_call.meshlet_first + group % draw_call.meshlet_count;
 	}
 	if (copies == 0u) {
@@ -151,13 +213,12 @@ void main() {
 	raster_size = pass.size;
 	const vec2 half_size = vec2(pass.size) * 0.5;
 
-	const uint thread = gl_LocalInvocationIndex;
 	if (thread < vertices * copies) {
 		const uint copy = thread / vertices;
 		const uint vertex = m.w[vertices_at + thread % vertices];
 		mesh_fetch_vertex(mesh_read_fetch(m), vertex);
 		vs_vertex_index = int(vertex);
-		vs_instance_index = int(draw_instances.y + first + copy);
+		vs_instance_index = int(draw_instances.first_instance + first + copy);
 		vertex_stage_main();
 		vec4 clip = vs_position;
 		s_clip[thread] = clip;

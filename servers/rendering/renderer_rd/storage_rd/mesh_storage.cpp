@@ -30,24 +30,23 @@
 
 #include "mesh_storage.h"
 
-#include "geometry_page_raster.h"
-
 #include "clas_pool.h"
-#include "page_clas_records.h"
+#include "geometry_page_raster.h"
 #include "geometry_streaming.h"
+#include "page_clas_records.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/crypto/crypto_core.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
-#include "servers/rendering/storage/geometry_page_file.h"
 #include "core/object/callable_mp.h"
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/storage/geometry_page_file.h"
 
 #include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 
@@ -128,8 +127,13 @@ MeshStorage::MeshStorage() {
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 	{
 		Vector<uint8_t> zero;
-		zero.resize_initialized(sizeof(float) * 4);
-		instance_state_dummy_buffer = RD::get_singleton()->storage_buffer_create(zero.size(), zero);
+		// Read by address too, where a driver may move the state's own reads above the check of its header.
+		zero.resize_initialized(sizeof(float) * 4 * 16);
+		BitField<RD::BufferCreationBits> flags = 0;
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+		}
+		instance_state_dummy_buffer = RD::get_singleton()->storage_buffer_create(zero.size(), zero, 0, flags);
 	}
 
 	//default rd buffers
@@ -4258,6 +4262,16 @@ uint32_t MeshStorage::multimesh_get_assembly_word(RID p_part) const {
 		return 0;
 	}
 	return records | (stride << 24) | (part->uses_colors ? (1u << 27) : 0) | (part->uses_custom_data ? (1u << 28) : 0);
+}
+
+bool MeshStorage::multimesh_get_draw_buffers(RID p_multimesh, RID &r_records, RID &r_states) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid()) {
+		return false;
+	}
+	r_records = multimesh->buffer;
+	r_states = multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer;
+	return true;
 }
 
 bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const {
