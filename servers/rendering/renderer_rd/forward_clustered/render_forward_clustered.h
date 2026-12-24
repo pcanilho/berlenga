@@ -1494,7 +1494,6 @@ protected:
 		uint32_t view_receiver_mask = 0xFFFFFFFF; // the mask the shadow list being filled culls against
 		RID prev_pyramid;
 		RID counter_snapshot_buffer; // the counters as phase 1 left them
-		LocalVector<uint32_t> reject_clears; // (offset, uints) list regions to zero before phase 1
 		uint32_t recull_job_begin = 0;
 		uint32_t recull_job_end = 0;
 		uint32_t recull_cluster_begin = 0;
@@ -1553,6 +1552,11 @@ protected:
 		HashSet<uint32_t> stat_clustered_jobs; // instance jobs whose draws go through cluster jobs
 		uint32_t stat_shadow_views = 0;
 		uint32_t list_used = 0;
+		// Regions that start at 0 (the two-phase prepass's reject counts and drawn bits) are taken from the end of the list
+		// buffer, downwards: one clear covers them all. A clear each made every job wait for the one before (the render graph
+		// puts a barrier between any two writes of a buffer): 860 waits a frame with a thousand MultiMeshes.
+		uint32_t list_zeroed_used = 0;
+		uint32_t list_zeroed_cleared = 0; // the part of it already cleared this frame
 		// What this render's jobs wanted past a full buffer, summed (each refused job's own size): the next frame grows to
 		// used + spill in one step. Without it a frame only asked for the used part plus its largest refused job, and a
 		// view that wants several times the room grew by doubling over many frames, its plants drawn uncut meanwhile.

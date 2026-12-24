@@ -4400,6 +4400,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.stat_cluster_view.clear();
 	c.stat_clustered_jobs.clear();
 	c.list_used = 0;
+	c.list_zeroed_used = 0;
+	c.list_zeroed_cleared = 0;
 	c.job_spill = c.list_spill = c.command_spill = c.job_view_spill = c.cluster_job_spill = c.cluster_command_spill = c.cluster_count_spill = 0;
 	c.jobs_dispatched = 0;
 	c.commands_dispatched = 0;
@@ -4408,7 +4410,6 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.two_phase = false;
 	c.two_phase_ran = false;
 	c.prepass_phase = 0;
-	c.reject_clears.clear();
 	if (!GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling")) {
 		return;
 	}
@@ -4874,10 +4875,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// (Not an ordered job's: phase 2 appends past phase 1's records, out of record order. The blended pass draws after
 		// the colour pass's re-cull, which an ordered job runs whole.)
 		const bool rejects = c.two_phase && c.view_recull && !occlusion && !p_paged && !ordered;
-		const uint64_t entries = uint64_t(count) * bands + (rejects ? count + 1 : 0);
+		const uint64_t zeroed = rejects ? uint64_t(count) + 1 : 0;
+		const uint64_t entries = uint64_t(count) * bands + zeroed;
 		c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), c.jobs.size() + c.job_spill + 1), uint64_t(UINT32_MAX)));
-		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
-		if (c.jobs.size() + 1 > c.job_capacity || c.list_used + entries > c.list_capacity) {
+		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), uint64_t(c.list_used) + c.list_zeroed_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
+		if (c.jobs.size() + 1 > c.job_capacity || uint64_t(c.list_used) + c.list_zeroed_used + entries > c.list_capacity) {
 			c.job_spill++;
 			c.list_spill += entries;
 			return 0;
@@ -4924,7 +4926,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			job.lod_edge[b] = band_edge[b];
 		}
 		job.lod_edge[MM_CULL_MAX_BANDS - 1] = c.view_lod_floor;
-		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
+		job.reject_offset = rejects ? c.list_capacity - c.list_zeroed_used - uint32_t(zeroed) : 0xFFFFFFFF;
 		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF; // step 5j, decided in _mm_cull_dispatch()
 		job.assembly[0] = parts ? inst->assembly : 0;
@@ -4942,12 +4944,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			job.shadow_thin[1] = layout.shadow_thin_keep_min;
 			job.shadow_thin[2] = c.view_shadow_texel;
 		}
-		if (rejects) {
-			c.reject_clears.push_back(job.reject_offset);
-			c.reject_clears.push_back(1);
-		}
 		c.occlusion_pending = c.occlusion_pending || occlusion;
-		c.list_used += uint32_t(entries);
+		c.list_used += uint32_t(entries - zeroed);
+		c.list_zeroed_used += uint32_t(zeroed);
 		job_index = c.jobs.size();
 		c.jobs.push_back(job);
 		c.job_multimesh.push_back(inst->data->base);
@@ -5103,8 +5102,8 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	// Summed in 64 bits: count x bands x views passes 2^32 on large fields (the plants owner's device loss was this wrap).
 	const uint64_t entries = uint64_t(count) * bands * view_count;
 	c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), c.jobs.size() + c.job_spill + 1), uint64_t(UINT32_MAX)));
-	c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), uint64_t(c.list_used) + c.list_spill + entries), uint64_t(UINT32_MAX)));
-	if (c.jobs.size() + 1 > c.job_capacity || uint64_t(c.list_used) + entries > uint64_t(c.list_capacity)) {
+	c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), uint64_t(c.list_used) + c.list_zeroed_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
+	if (c.jobs.size() + 1 > c.job_capacity || uint64_t(c.list_used) + c.list_zeroed_used + entries > uint64_t(c.list_capacity)) {
 		c.job_spill++;
 		c.list_spill += entries;
 		return none;
@@ -5323,26 +5322,25 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 			break;
 		}
 		// Per cluster: a count and a command, and for a MultiMesh a list as long as the records.
-		uint64_t list_entries = multimesh ? uint64_t(record_count) * cluster_count : 0;
+		const uint64_t list_entries = multimesh ? uint64_t(record_count) * cluster_count : 0;
 		if (list_entries > (1u << 22)) {
 			break; // Too many record x cluster pairs for one job: drawn whole, as before.
 		}
 		// Two-phase prepass (step 5e): a bit per record slot x cluster that phase 1 drew.
 		const bool bits = c.two_phase && c.view_recull && !c.view_occlusion;
 		const uint32_t bit_uints = bits ? uint32_t((uint64_t(record_count) * cluster_count + 31) / 32) : 0;
-		job.drawn_bits = bits ? c.list_used + uint32_t(list_entries) : 0xFFFFFFFF;
-		list_entries += bit_uints;
+		job.drawn_bits = bits ? c.list_capacity - c.list_zeroed_used - bit_uints : 0xFFFFFFFF;
 		const uint32_t job_index = c.cluster_jobs.size();
 		const uint32_t command_uints = cluster_count * 5;
 		c.cluster_job_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_job_needed), job_index + c.cluster_job_spill + 1), uint64_t(UINT32_MAX)));
 		c.cluster_command_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_command_needed), c.cluster_commands_used + c.cluster_command_spill + command_uints), uint64_t(UINT32_MAX)));
 		c.cluster_count_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_count_needed), c.cluster_counts_used + c.cluster_count_spill + cluster_count), uint64_t(UINT32_MAX)));
-		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + list_entries), uint64_t(UINT32_MAX)));
-		if (job_index + 1 > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.cluster_counts_used + cluster_count > c.cluster_count_capacity || c.list_used + list_entries > c.list_capacity) {
+		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), uint64_t(c.list_used) + c.list_zeroed_used + c.list_spill + list_entries + bit_uints), uint64_t(UINT32_MAX)));
+		if (job_index + 1 > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.cluster_counts_used + cluster_count > c.cluster_count_capacity || uint64_t(c.list_used) + c.list_zeroed_used + list_entries + bit_uints > c.list_capacity) {
 			c.cluster_count_spill += cluster_count;
 			c.cluster_job_spill++;
 			c.cluster_command_spill += command_uints;
-			c.list_spill += list_entries;
+			c.list_spill += list_entries + bit_uints;
 			break; // Grown for the next frame.
 		}
 		job.cluster_count = cluster_count;
@@ -5353,11 +5351,8 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		job.band = b;
 		c.cluster_commands_used += command_uints;
 		c.cluster_counts_used += cluster_count;
-		if (bits) {
-			c.reject_clears.push_back(job.drawn_bits);
-			c.reject_clears.push_back(bit_uints);
-		}
 		c.list_used += uint32_t(list_entries);
+		c.list_zeroed_used += bit_uints;
 		c.cluster_jobs.push_back(job);
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			c.stat_cluster_view.push_back((c.stat_views.size() - 1) * 2 + (c.view_occlusion ? 1 : 0));
@@ -5479,11 +5474,11 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 		rd->buffer_clear(c.cluster_count_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
 	}
 
-	// Two-phase prepass (step 5e): the reject counts and drawn bits start at 0.
-	for (uint32_t i = 0; i + 1 < c.reject_clears.size(); i += 2) {
-		rd->buffer_clear(c.list_buffer, c.reject_clears[i] * sizeof(uint32_t), c.reject_clears[i + 1] * sizeof(uint32_t));
+	// Two-phase prepass (step 5e): the reject counts and drawn bits start at 0. Those since the last dispatch, in one clear.
+	if (c.list_zeroed_used > c.list_zeroed_cleared) {
+		rd->buffer_clear(c.list_buffer, (c.list_capacity - c.list_zeroed_used) * sizeof(uint32_t), (c.list_zeroed_used - c.list_zeroed_cleared) * sizeof(uint32_t));
+		c.list_zeroed_cleared = c.list_zeroed_used;
 	}
-	c.reject_clears.clear();
 	// The camera's opaque jobs (flags 8 and 4) cull against last frame's pyramid in a two-phase prepass, phase 1.
 	const uint32_t run = c.two_phase ? 3u : 0u; // RUN_PHASE_1 : RUN_FIRST (multimesh_cull.glsl)
 	const RID first_set = c.two_phase ? _mm_cull_occlusion_set(c.prev_pyramid, c.prev_occlusion_buffer) : _mm_cull_occlusion_set(RID());
