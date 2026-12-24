@@ -4863,6 +4863,7 @@ int Main::start() {
 					minimum_time_msec = 0; // The splash holds itself for the minimum time.
 					sml->get_root()->add_child(splash, false, Node::INTERNAL_MODE_BACK);
 					sml->set_boot_splash(splash);
+					splash->set_fixed_rate(fixed_fps != -1);
 					Error err = splash->start_scene_load(local_game_path);
 					ERR_FAIL_COND_V_MSG(err != OK, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
 				} else {
