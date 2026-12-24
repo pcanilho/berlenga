@@ -4736,7 +4736,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// No raster instance SSBO in RT stages; the offset rides GeometryData.
 		actions.instance_uniform_index_variable = "geometries[RT_HIT_GEOMETRY_IDX].instance_uniforms_ofs";
 
-		actions.check_multiview_samplers = RendererCompositorRD::get_singleton()->is_xr_enabled(); // Make sure we check sampling multiview textures.
+		// Screen and depth textures are plain stand-ins in ray tracing stages (raytracing_custom_globals_inc.glsl), with XR too.
+		actions.check_multiview_samplers = false;
 
 		// Intersection stage built-in renames (must match locals in the GLSL template).
 		actions.renames["ORIGIN"] = "m_ORIGIN";

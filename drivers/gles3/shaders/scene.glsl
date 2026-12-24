@@ -1552,6 +1552,7 @@ uniform mediump vec4[9] lightmap_captures;
 #ifdef USE_MULTIVIEW
 uniform highp sampler2DArray depth_buffer; // texunit:-7
 uniform highp sampler2DArray color_buffer; // texunit:-6
+#define multiviewTexture highp sampler2DArray
 vec3 multiview_uv(vec2 uv) {
 	return vec3(uv, ViewIndex);
 }
@@ -1561,6 +1562,7 @@ ivec3 multiview_uv(ivec2 uv) {
 #else
 uniform highp sampler2D depth_buffer; // texunit:-7
 uniform highp sampler2D color_buffer; // texunit:-6
+#define multiviewTexture highp sampler2D
 vec2 multiview_uv(vec2 uv) {
 	return uv;
 }

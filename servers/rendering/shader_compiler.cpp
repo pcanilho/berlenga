@@ -309,6 +309,15 @@ String ShaderCompiler::_get_sampler_name(ShaderLanguage::TextureFilter p_filter,
 	return String(name_mapping[p_filter + (p_repeat == ShaderLanguage::REPEAT_ENABLE ? ShaderLanguage::FILTER_DEFAULT : 0)]);
 }
 
+// Whether a function's sampler argument takes the screen, depth or normal-roughness texture. The language allows one
+// kind of texture per argument, so its type can follow it.
+static bool _is_multiview_argument(const ShaderLanguage::FunctionNode::Argument &p_argument) {
+	return p_argument.tex_argument_check &&
+			(p_argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_SCREEN_TEXTURE ||
+					p_argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_DEPTH_TEXTURE ||
+					p_argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE);
+}
+
 void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const StringName &p_for_func, const HashMap<StringName, String> &p_func_code, String &r_to_add, HashSet<StringName> &added) {
 	int fidx = -1;
 
@@ -373,7 +382,10 @@ void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const Str
 			if (fnode->arguments[i].type == SL::TYPE_STRUCT) {
 				header += _qualstr(fnode->arguments[i].qualifier) + _mkid(fnode->arguments[i].struct_name) + " " + _mkid(fnode->arguments[i].name);
 			} else {
-				header += _qualstr(fnode->arguments[i].qualifier) + _prestr(fnode->arguments[i].precision) + _typestr(fnode->arguments[i].type) + " " + _mkid(fnode->arguments[i].name);
+				// A screen, depth or normal-roughness texture has a layer per view under multiview.
+				const bool is_multiview = actions.check_multiview_samplers && _is_multiview_argument(fnode->arguments[i]);
+				const String type = is_multiview ? String("multiviewTexture") : _typestr(fnode->arguments[i].type);
+				header += _qualstr(fnode->arguments[i].qualifier) + _prestr(fnode->arguments[i].precision) + type + " " + _mkid(fnode->arguments[i].name);
 			}
 			if (fnode->arguments[i].array_size > 0) {
 				header += "[";
@@ -1457,6 +1469,14 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 									if (u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SCREEN_TEXTURE) {
 										is_screen_texture = true;
 									}
+								} else if (function) {
+									for (const ShaderLanguage::FunctionNode::Argument &argument : function->arguments) {
+										if (argument.name == texture_uniform) {
+											multiview_uv_needed = actions.check_multiview_samplers && _is_multiview_argument(argument);
+											is_screen_texture = argument.tex_argument_check && argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_SCREEN_TEXTURE;
+											break;
+										}
+									}
 								}
 
 								code += node_code;
@@ -1485,6 +1505,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						}
 					}
 					code += ")";
+					if (multiview_uv_needed && vnode->name == "textureSize") {
+						code += ".xy"; // Without the count of layers.
+					}
 					if (is_screen_texture && actions.screen_texture_second_layer && !screen_uv_code.is_empty() && _is_peel_texture_func(vnode->name)) {
 						// Two-layer refraction: the same lookup in the copy holding the second layer where
 						// peel_screen_ok() allows (scene_forward_clustered.glsl), the opaque copy elsewhere.
