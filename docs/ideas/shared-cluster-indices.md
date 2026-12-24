@@ -28,6 +28,15 @@ are now written in cluster order when they are made, and the clusters draw from 
 - `mesh_surface_get_clusters()` and `mesh_surface_get_cluster_index_buffer()` hand out the mesh's own buffer. Editing a
   surface's indices in place drops its clusters.
 
+## The table
+
+Forward+ kept 112 bytes a cluster: spheres and errors of the cluster's group and of the finer one repeated in every row, a
+cone with its apex. It now reads the rows Mobile does (`ClusterPack`): 40 bytes a cluster, each group once beside them (20
+bytes), the cone in 4 bytes. One format for both renderers; only what a row's data word points at differs, plain indices
+here and packed triangles there. The cone is tested from the cluster's sphere instead of its apex, as meshoptimizer gives
+it for a perspective view, which lets a few more clusters through. The last word of a row is kept for how far its vertices
+bend.
+
 ## Cost
 
 Drawn whole, a level in cluster order runs its vertex shader more often than in vertex cache order: 0.91 to 0.95 times a
@@ -53,5 +62,4 @@ draw.
 ## Left
 
 - A mesh with a cluster hierarchy (solid rock, scanned objects) still has its own buffer: it holds the coarser clusters too.
-- The table is 112 bytes a cluster on desktop against 36 on Mobile.
 - Imported models are not reordered yet.

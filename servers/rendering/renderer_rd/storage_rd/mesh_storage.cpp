@@ -415,7 +415,7 @@ static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_s
 }
 
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
-// One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, multimesh_cull.glsl's Cluster): culling sphere,
+// One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, ClusterPack's input): culling sphere,
 // normal cone, cone apex, index range, then for cluster LOD the bounds of the cluster's own group and of the group
 // it was simplified from, and their errors (FLT_MAX: never coarse enough; -1: original geometry, nothing finer).
 // The cluster's longest triangle edge in mesh units (Nanite keeps it per cluster, FPackedCluster's
@@ -1499,6 +1499,12 @@ static void _mesh_cluster_local_data(const Vector<uint8_t> &p_indices, bool p_in
 void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 	_cluster_build_levels(p_build);
 	if (!p_build->pack) {
+		for (ClusterBuildLevel &level : p_build->levels) {
+			level.pack = ClusterPack::encode_rows(level.table, level.count);
+			if (!p_build->dag) {
+				level.table = Vector<uint8_t>(); // A hierarchy's stays on the host, for the path tracer's cut.
+			}
+		}
 		return;
 	}
 	for (uint32_t l = 0; l < p_build->levels.size(); l++) {
@@ -1668,7 +1674,7 @@ void MeshStorage::process_cluster_builds() {
 					// Named for the memory report (RD_MEMORY_REPORT groups buffers by name), as the rest below.
 					RD::get_singleton()->set_resource_name(cl.index_buffer, "Mesh cluster index");
 				}
-				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
+				cl.table = RD::get_singleton()->storage_buffer_create(level.pack.size(), level.pack);
 				if (!level.local.is_empty() && cluster_index_flags.has_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
 					cl.local_buffer = RD::get_singleton()->storage_buffer_create(level.local.size(), level.local, 0, cluster_index_flags);
 					cl.local_triangles = index_count / 3;
