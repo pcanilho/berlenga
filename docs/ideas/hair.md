@@ -521,6 +521,28 @@ tracing structure, so the levels halve instead of quartering and fewer empty slo
 Hair of 6,400 strands of 13 points and its shadows under a sun, Mobile: 1.25 M triangles a frame to 635 k up close, 164 k
 to 87 k five times farther. The pictures are the same bit for bit.
 
+### Fewer strands on phones
+
+`physics/physx_3d/hair/strands_per_pixel_scale` multiplies `lod_strands_per_pixel` of every hair: 1, and 0.5 on phones,
+so 8 strands cross a pixel instead of 16. Strands are blended, so each one is shaded: on a GPU that draws in tiles the
+hidden surface removal that spares opaque layers skips them ("for compatible, transparent primitives, it simply skips
+them", [Arm on the G925](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/immortalis-g925-the-fragment-prepass)).
+Indiana Jones and the Great Circle allows about half a segment a pixel on consoles (above). A phone's pixel is also about
+a third of a monitor's across.
+
+The same 6,400 strands, 107 pixels across, Mobile, against every strand, over the hair's own pixels (lavapipe, so the
+time only ranks them):
+
+| strands a pixel | drawn | against every strand | average colour | frame |
+|---|---|---|---|---|
+| 16 | 6,400 | same | same | 1 |
+| 8 | 3,288 | 31.2 dB | within 0.3 levels | 0.7 |
+| 5 | 2,055 | 28.4 dB | within 0.2 | 0.6 |
+| 3 | 1,233 | 27.0 dB | within 0.5 | 0.45 |
+
+At 8 the outline, the mass and the locks are the same and the thin strands over the brow are fewer. At 3 they clump into
+bars. The guides solve in full at any count, so the hair moves the same.
+
 ## Stage 2g: body collision (signed distance field)
 
 Spheres fit a skull well and shoulders, collars and backs badly. What engines do:
