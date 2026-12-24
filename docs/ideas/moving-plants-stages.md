@@ -84,7 +84,11 @@ index from the list. A command that finds no room draws every part, as before.
 - Memory: 260 bytes a workgroup, at most 32,768 of them (2 M parts, 8.5 MB), plus 64 bytes a draw command.
 - Only parts that declare their motion: a tree's or shrub's shoots, whose leaves flutter by at most a third of a leaf.
   They then also lose the margin of a third of the plant's longest side that their records had.
-- Bamboo twigs bend with their culm. They wait for A's per-plant lean, which bounds where a twig can be.
+- Bamboo twigs bend with their culm, by the lean A works out once per plant. A culm is one organ on the plant's own foot,
+  so its state holds the whole lean, the sway's phase included, and the cull turns a twig's box by the angle its vertices
+  turn by (`RenderingServer.mesh_set_part_lean()`). The box grows only by what its leaves do: turning about their own
+  bases, and growing with distance. A plant that a body, a rut, snow or fire shapes draws all its twigs. With only the
+  sway's envelope known, a twig 8 m up would need up to half a metre of room, more than its own size.
 - Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
 
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and
