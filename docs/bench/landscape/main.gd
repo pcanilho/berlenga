@@ -1102,11 +1102,15 @@ func _ready() -> void:
 	# --min-settle=N: wait at least N frames here (A/B pictures: run godot with --fixed-fps so both sides draw at the
 	# same shader time whatever their streaming speed).
 	var min_settle := int(args.get("min-settle", "0"))
-	while cover != null and (not cover.is_stream_idle() or sw < min_settle) and sw < 1200:
+	# --settle-max=N: at most N (1200), as for the shots of --shots.
+	var settle_max := int(args.get("settle-max", "1200"))
+	while cover != null and (not cover.is_stream_idle() or sw < min_settle) and sw < settle_max:
 		await get_tree().process_frame
 		sw += 1
-		if sw % 10 == 0:
+		if sw % (10 if sw <= 1200 else 500) == 0:
 			_log("cover settle: %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
+	if cover != null and not cover.is_stream_idle():
+		_log("cover NOT SETTLED after %d frames" % sw)
 	get_viewport().disable_3d = false
 	if args.has("grazing") and cover != null and cover.has_method("get_instances_near") and ClassDB.class_has_integer_constant("PlantGenerator", "PRESET_COW_PAT"):
 		# The dung the grazing set placed within --graze-count-r (20) m of the disc's centre (vegetation's check).
@@ -11358,7 +11362,7 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg", "settle-max"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11542,10 +11546,12 @@ func _shot_setup() -> void:
 	var cover_budget: float = cover.stream_budget_msec if cover != null else 0.0
 	if cover != null:
 		cover.stream_budget_msec = 500.0
-	while cover != null and not cover.is_stream_idle() and sw < 1200:
+	# --settle-max=N: wait at most N frames (1200, 13 s on a fast GPU: plants came in for minutes after a jump of the camera).
+	var settle_max := int(args.get("settle-max", "1200"))
+	while cover != null and not cover.is_stream_idle() and sw < settle_max:
 		await get_tree().process_frame
 		sw += 1
-		if sw % 50 == 0:
+		if sw % (50 if sw <= 1200 else 500) == 0:
 			_log("shot: cover settle %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
 	if cover != null:
 		cover.stream_budget_msec = cover_budget
@@ -11567,7 +11573,7 @@ func _shot_setup() -> void:
 		await get_tree().process_frame
 		waited += 1
 	get_viewport().disable_3d = false
-	_log("shot: cover settled in %d frames, far colours in %d, snow in %d" % [sw, bw, waited])
+	_log("shot: cover %s %d frames, far colours in %d, snow in %d" % ["settled in" if cover == null or cover.is_stream_idle() else "NOT SETTLED after", sw, bw, waited])
 	if landscape != null:
 		landscape.load_all_heights()
 		landscape.update_lods_from_camera()
