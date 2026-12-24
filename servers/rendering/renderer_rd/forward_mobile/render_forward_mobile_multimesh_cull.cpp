@@ -23,6 +23,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 // MultiMesh culling, LOD and range fades per record on the Mobile renderer (docs/ideas/mobile-multimesh-culling.md):
 // Forward+'s cull (docs/ideas/gpu-driven-plants.md, steps 2a, 3b and 4) in the same shader, without the passes Mobile
@@ -117,6 +118,9 @@ void RenderForwardMobile::_mm_cull_begin() {
 		}
 		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1]));
 	}
+	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS);
+	perf_feature_set(PERF_CULL_UNCUT, c.uncut_draws);
+	c.uncut_draws = 0;
 	if (!_mm_cull_enabled()) {
 		return;
 	}
@@ -277,6 +281,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		return 0; // Not indexed.
 	}
 	if (!_mm_cull_worth_job(inst, index_count)) {
+		c.uncut_draws++;
 		return 0;
 	}
 
@@ -361,6 +366,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			c.list_spill += entries;
 			c.command_spill += bands;
 			c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(c.commands.size() / 5) + c.command_spill), uint64_t(UINT32_MAX)));
+			c.uncut_draws++;
 			return 0; // Drawn uncut this render; the buffers grow for the next.
 		}
 		MultiMeshCullJobRD job = {};
@@ -436,6 +442,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(command) + c.command_spill + bands), uint64_t(UINT32_MAX)));
 	if (command + bands > c.command_capacity) {
 		c.command_spill += bands;
+		c.uncut_draws++;
 		return 0;
 	}
 	const uint32_t part_count = inst->get_part_count();

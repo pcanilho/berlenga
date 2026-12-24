@@ -4285,32 +4285,14 @@ bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_co
 	return p_view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling");
 }
 
-// The last render's culling for RenderingServer.get_perf_feature_counters(). How many records the GPU kept is copied back
-// only for the frame after the counters were read, without a stall.
+// The last render's culling for RenderingServer.get_perf_feature_counters().
 void RenderForwardClustered::_mm_cull_perf_features() {
 	const MultiMeshCull &c = mm_cull;
-	int64_t records = 0;
-	for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
-		records += c.jobs[i].count;
-	}
-	perf_feature_set(PERF_CULL_RECORDS, records);
-	perf_feature_set(PERF_CULL_JOBS, c.jobs_dispatched);
+	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS);
 	perf_feature_set(PERF_CULL_UNCUT, c.uncut_draws);
 	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
 	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
 	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
-	if (c.jobs_dispatched > 0 && perf_feature_take_readback(PERF_READBACK_CULL)) {
-		RD::get_singleton()->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_counts_read), 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
-	}
-}
-
-void RenderForwardClustered::_mm_cull_counts_read(const Vector<uint8_t> &p_data) {
-	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
-	int64_t drawn = 0;
-	for (int64_t i = 0; i < p_data.size() / int64_t(sizeof(uint32_t)); i++) {
-		drawn += counts[i];
-	}
-	perf_feature_set(PERF_CULL_RECORDS_DRAWN, drawn);
 }
 
 void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) {
@@ -11352,6 +11334,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 				// The part's own materials; the records' instance state is the owner's (its materials run it).
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
 				ginstance->instance_state_material = RID();
+				ginstance->instance_state_refused = false;
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
@@ -11364,6 +11347,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
 				ginstance->instance_state_material = RID();
+				ginstance->instance_state_refused = false;
 				RendererRD::InstanceStateRD::Choice state;
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
@@ -11375,6 +11359,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 				}
 				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
+				ginstance->instance_state_refused = state.refused;
 				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);

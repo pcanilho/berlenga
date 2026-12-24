@@ -24,6 +24,8 @@
 #include "servers/rendering/renderer_scene_render.h"
 #include "servers/rendering/shader_compiler.h"
 
+#include <atomic>
+
 namespace RendererRD {
 
 // The instance state pass (docs/ideas/gpu-driven-plants.md), shared by Forward+ and Mobile: a spatial shader's
@@ -58,6 +60,7 @@ public:
 		RID material;
 		uint32_t per = 0;
 		bool cull = false;
+		bool refused = false; // choose_from_parts(): parts of two shaders
 	};
 
 private:
@@ -111,6 +114,7 @@ private:
 	// The instances whose state may be needed, and the dispatches a worker found in each run of them.
 	LocalVector<const RenderGeometryInstance *> candidates;
 	LocalVector<LocalVector<Dispatch>> runs;
+	std::atomic<uint64_t> records_left{ 0 }; // PERF_STATE_RECORDS_LEFT: records whose state does not run this frame.
 	LocalVector<uint8_t> params_data;
 	RID params_buffer;
 	uint32_t params_capacity = 0;
@@ -125,7 +129,7 @@ private:
 	void _add_candidates(const PagedArray<RenderGeometryInstance *> &p_instances);
 	void _gather(GatherRun p_gather_run, uint64_t p_frame);
 	// Adds the dispatch a MultiMesh would need. Run by several workers at once: it writes to r_dispatches only.
-	void _gather_multimesh(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, LocalVector<Dispatch> &r_dispatches) const;
+	void _gather_multimesh(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, LocalVector<Dispatch> &r_dispatches);
 	void _dispatch(const RenderSceneDataRD *p_scene_data, uint64_t p_frame);
 
 	template <typename GeometryInstance>
@@ -136,7 +140,12 @@ private:
 		const uint32_t end = MIN((p_run + 1) * RUN, self->candidates.size());
 		for (uint32_t i = p_run * RUN; i < end; i++) {
 			const GeometryInstance *instance = static_cast<const GeometryInstance *>(self->candidates[i]);
-			if (instance->instance_state_material.is_valid() && instance->data->base_type == RSE::INSTANCE_MULTIMESH) {
+			if (instance->data->base_type != RSE::INSTANCE_MULTIMESH) {
+				continue;
+			}
+			if (instance->instance_state_refused) {
+				self->records_left += instance->instance_count;
+			} else if (instance->instance_state_material.is_valid()) {
 				self->_gather_multimesh(instance->data->base, instance->instance_state_material, instance->transform, instance->prev_transform, found);
 			}
 		}

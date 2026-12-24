@@ -22,6 +22,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
@@ -255,6 +256,7 @@ void InstanceStateRD::choose_from_parts(Choice &r_choice, RID p_mesh) const {
 				program = found;
 				material = materials[i];
 			} else if (program != found) {
+				r_choice.refused = true;
 				return;
 			}
 		}
@@ -268,6 +270,9 @@ void InstanceStateRD::choose_from_parts(Choice &r_choice, RID p_mesh) const {
 bool InstanceStateRD::_begin(const RenderDataRD *p_render_data) {
 	dispatches.clear();
 	candidates.clear();
+	records_left = 0;
+	perf_feature_set(PERF_STATE_RECORDS, 0);
+	perf_feature_set(PERF_STATE_RECORDS_LEFT, 0);
 	// Off: no state is written, so every vertex() works the values out itself (the A/B baseline).
 	return is_initialized() && p_render_data != nullptr && p_render_data->scene_data != nullptr && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state");
 }
@@ -302,7 +307,7 @@ void InstanceStateRD::_gather(GatherRun p_gather_run, uint64_t p_frame) {
 	}
 }
 
-void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, LocalVector<Dispatch> &r_dispatches) const {
+void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, LocalVector<Dispatch> &r_dispatches) {
 	MeshStorage *mesh_storage = MeshStorage::get_singleton();
 	const Material md = material_function(p_material);
 	if (md.program == nullptr) {
@@ -310,6 +315,7 @@ void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const T
 	}
 	MeshStorage::MultiMeshStateLayout layout;
 	if (!mesh_storage->multimesh_get_instance_state_layout(p_multimesh, layout) || layout.count == 0 || layout.per < md.program->per) {
+		records_left += MAX(mesh_storage->multimesh_get_instances_to_draw(p_multimesh), 0);
 		return;
 	}
 
@@ -337,6 +343,7 @@ void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const T
 }
 
 void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t p_frame) {
+	perf_feature_set(PERF_STATE_RECORDS_LEFT, records_left);
 	if (dispatches.is_empty()) {
 		return;
 	}
@@ -455,6 +462,10 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 	static const bool skip_all = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_SKIP") == "1";
 	uint32_t stat_dispatches = 0;
 	uint32_t stat_batched = 0;
+	uint64_t records = 0;
+	for (const Dispatch &d : dispatches) {
+		records_left += d.count;
+	}
 	uint32_t i = 0;
 	while (i < dispatches.size()) {
 		const Dispatch &d = dispatches[i];
@@ -494,6 +505,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 			}
 			for (uint32_t k = i; k < end; k++) {
 				mesh_storage->multimesh_set_instance_state_written(dispatches[k].multimesh, p_frame);
+				records += dispatches[k].count;
 			}
 			stat_batched += end - i;
 			i = end;
@@ -514,12 +526,15 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
 		mesh_storage->multimesh_set_instance_state_written(d.multimesh, p_frame);
+		records += d.count;
 		stat_dispatches++;
 		i = end;
 	}
 	rd->compute_list_end();
+	perf_feature_set(PERF_STATE_RECORDS, records);
+	perf_feature_set(PERF_STATE_RECORDS_LEFT, records_left - records);
 	if (stats) {
-		print_line(vformat("INSTANCE_STATE jobs=%d batched=%d dispatches=%d", dispatches.size(), stat_batched, stat_dispatches));
+		print_line(vformat("INSTANCE_STATE jobs=%d batched=%d dispatches=%d records=%d left=%d", dispatches.size(), stat_batched, stat_dispatches, records, uint64_t(records_left) - records));
 	}
 	rd->draw_command_end_label();
 }

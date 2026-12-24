@@ -693,6 +693,7 @@ protected:
 		Transform3D prev_transform;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/mobile-instance-state.md); null: none.
 		RID instance_state_material;
+		bool instance_state_refused = false; // Its parts have states of two shaders: none runs.
 		// Mesh parts (docs/ideas/plant-assemblies.md): the part MultiMesh drawn under each record of the base, or a part of a
 		// single instance's mesh; and the word the scene shader reads (0: neither).
 		RID assembly_part;
@@ -909,6 +910,7 @@ public:
 		uint32_t list_used = 0;
 		uint32_t jobs_dispatched = 0;
 		uint32_t commands_dispatched = 0;
+		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job, or past the buffers' room.
 
 		// The view jobs are made for (_mm_cull_set_view()), invalid between views.
 		bool view_valid = false;

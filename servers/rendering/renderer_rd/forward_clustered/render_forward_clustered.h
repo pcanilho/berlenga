@@ -940,6 +940,7 @@ protected:
 		bool in_camera_cutout = true;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
 		RID instance_state_material;
+		bool instance_state_refused = false; // Its parts have states of two shaders: none runs.
 		// A mesh part drawn under the base MultiMesh's records (RenderingServer.mesh_set_parts): the part MultiMesh, whose
 		// mesh this draws, and the push constant's assembly word (0: not drawn, the part can't be).
 		RID assembly_part;
@@ -1693,7 +1694,6 @@ protected:
 	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_perf_features();
-	static void _mm_cull_counts_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
 	// Tests each part of the kept records on its own after a record cull (MultiMeshCull::PartJob): the commands in
 	// [p_from, p_to) for p_run (multimesh_cull.glsl's RUN_*). _mm_parts_reset() starts a prepass's or a re-cull's lists.

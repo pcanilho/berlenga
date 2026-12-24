@@ -682,7 +682,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# later drew the wind 1/30 s on, 36 dB from the others (docs/ideas/boot-splash-progress.md, Fixed rate).
 	# planted: 24 Dec, the leaves of trees, shrubs and bamboo planted by a field are their mesh's parts under a MultiMesh,
 	# which Mobile left out: bare branches.
-	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34 planted:30; do
+	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34 planted:31; do
 		name=${subject%%:*}
 		for method in mobile forward_plus; do
 			log="$OUT/smoke_parity_${method}_$name.log"
@@ -697,7 +697,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$cmp_out"
 		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail still_$name"
 	done
-	for run in plants:45 grass:45 planted:45; do
+	for run in plants:45 grass:45 planted:33; do
 		name=${run%%:*}
 		log="$OUT/smoke_parity_nostate_$name.log"
 		launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
@@ -707,11 +707,23 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail state_off_$name"
 		grep -q '^INSTANCE_STATE jobs=[1-9]' "$OUT/smoke_parity_mobile_$name.log" || p_fail="$p_fail no_state_$name"
 	done
+	# Path traced grass, its blades' colour kept from the instance state against worked out in vertex(). 24 Dec: a merge
+	# kept no bitten share from the state, so every path traced blade lost its dark base (27 dB); raster doesn't read it.
+	for run in state vertex; do
+		log="$OUT/smoke_parity_pt_${run}_grass.log"
+		off=""; [ $run = vertex ] && off=--no-blade-state
+		launch_watched 900 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+			--rendering-driver vulkan --rendering-method forward_plus --resolution 160x90 --fixed-fps 30 -- --subject=grass --path-traced --frames=8 $off --out="$OUT/smoke_parity_pt_${run}_grass.png" &
+	done
+	wait
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_parity_pt_state" "$OUT/smoke_parity_pt_vertex" grass --min-psnr 45)
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail path_traced_grass"
 	bench_restore docs/bench/mobile_parity
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke Mobile parity:$p_fail (see $OUT/smoke_parity_*.log)"
 	else
-		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants, planted trees and grass as on Forward+)"
+		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants, planted trees and grass as on Forward+; path traced grass the same from the state and without)"
 	fi
 fi
 

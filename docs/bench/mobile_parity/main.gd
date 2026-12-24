@@ -26,6 +26,8 @@
 #   --frames=N       frames before the still (default 20, planted 8)
 #   --night          an omni and a spot light instead of the sun
 #   --no-state       rendering/gpu_driven/instance_state off: the wind worked out in every vertex
+#   --path-traced    Forward+: path traced, 4 samples, without what does not repeat to the bit; grass is sparser
+#   --no-blade-state  GrassField3D.blade_state off: each blade vertex works out its pose and colour itself
 #   --out=FILE.png   the still
 extends Node3D
 
@@ -57,6 +59,12 @@ func _ready() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.4
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	if _args.has("path-traced"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false)
+		ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
+		ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", 0.0)
+		env.pathtracing_enabled = true
+		env.pathtracing_samples_per_pixel = 4
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
@@ -401,8 +409,9 @@ func _grass() -> void:
 	_ground(24.0, 24, func(x: float, z: float) -> float: return 0.1 * sin(x) * cos(z), _earth())
 	var grass := GrassField3D.new()
 	grass.fallback_wind = Vector2(3, 1)
-	grass.radius = 12.0
-	grass.density = 300.0
+	grass.radius = 6.0 if _args.has("path-traced") else 12.0
+	grass.density = 80.0 if _args.has("path-traced") else 300.0
+	grass.blade_state = not _args.has("no-blade-state")
 	add_child(grass)
 
 

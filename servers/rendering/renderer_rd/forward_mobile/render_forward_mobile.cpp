@@ -4535,6 +4535,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 			}
 			const RID mesh = !part || ginstance->get_part_count() ? mesh_storage->multimesh_get_mesh(part ? ginstance->assembly_part : ginstance->data->base) : RID();
 			ginstance->instance_state_material = RID();
+			ginstance->instance_state_refused = false;
 			if (mesh.is_valid() && part) {
 				uint32_t surface_count;
 				const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
@@ -4556,6 +4557,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 				}
 				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
+				ginstance->instance_state_refused = state.refused;
 				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
