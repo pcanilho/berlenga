@@ -4090,6 +4090,7 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 	if (first) {
 		PlantGenerator::set_card_lod_distances(am); // A mesh from the world cache: its leaf levels' distances, parts too.
 		// A shoot moves by its leaves' flutter alone, so the GPU tests each on its own (rendering/gpu_driven/part_culling).
+		// Read once: a material made to flutter more after this outgrows its shoot's box.
 		const TypedArray<MultiMesh> parts = am->get_parts();
 		for (int i = 0; i < parts.size(); i++) {
 			const Ref<MultiMesh> part = parts[i];
