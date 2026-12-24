@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# This file is part of Berlenga. SPDX-License-Identifier: MPL-2.0
 """Runs a list of GPU launches one after another, and checks the list beforehand without a GPU.
 
     python tools/run_slot.py slot.json --check --exe main=PATH --repo main=PATH
@@ -21,6 +22,9 @@ slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "rows":
   "if": {"LC3": "lived"},           only if those rows ended so (lived, lost, void, failed, stopped)
   "stop_on_fail": true              the list ends here if the row does not live
 }]}
+
+A program that is not there yet holds up only its own rows: they run as soon as its file appears (with --wait the script
+stays for them). Unpack it under another name and rename the folder when it is whole.
 
 Only programs this script started are ever stopped. If another godot is running, it does not start."""
 import argparse
@@ -107,8 +111,6 @@ def check(slot, here, repos, exes):
         if exe not in repos:
             say("no --repo for %s" % exe)
             continue
-        if exe in exes and not os.path.isfile(exes[exe]):
-            say("no such program: %s" % exes[exe])
         code, settings = sources[exe]
         folder = os.path.join(repos[exe], row.get("dir", ""))
         script = os.path.join(folder, "main.gd")
@@ -257,6 +259,7 @@ def main():
     parser.add_argument("--repo", action="append", default=[], metavar="NAME=PATH")
     parser.add_argument("--out", default="slot_out")
     parser.add_argument("--until", default="", metavar="HH:MMZ", help="no launch runs past this time (UTC)")
+    parser.add_argument("--wait", action="store_true", help="stay while rows wait for a program that is not there yet")
     parser.add_argument("--only", default="", help="row ids, with commas")
     options = parser.parse_args()
     here = os.path.dirname(os.path.abspath(options.slot))
@@ -266,6 +269,9 @@ def main():
     for line in bad:
         print("BAD " + line)
     print("SLOT_CHECK %s: %d rows, about %.0f minutes, %d things to put right" % ("FAIL" if bad else "PASS", len(slot["rows"]), sum(float(r.get("minutes", 0)) for r in slot["rows"]), len(bad)))
+    for name in sorted({r["exe"] for r in slot["rows"] if "exe" in r}):
+        if options.exe and not os.path.isfile(exes.get(name, "")):
+            print("SLOT_CHECK program %s is not there yet: %s" % (name, exes.get(name, "no --exe for it")))
     if options.check or bad:
         return 1 if bad else 0
     deadline = 0.0
@@ -290,6 +296,7 @@ def main():
         except ValueError as e:
             print("SLOT the list does not read (%s): going on with the last one" % e, flush=True)
         row = None
+        waiting = False
         for r in slot["rows"]:
             if r["id"] in status or (options.only and r["id"] not in options.only.split(",")):
                 continue
@@ -300,8 +307,15 @@ def main():
             if deadline and time.time() + float(r["minutes"]) * 60 > deadline:
                 skip(r, "its %s minutes would end after %s" % (r["minutes"], options.until))
                 continue
+            if not os.path.isfile(exes.get(r["exe"], "")):
+                skip(r, "its program is not there yet")
+                waiting = True
+                continue
             row = r
             break
+        if row is None and waiting and options.wait:
+            time.sleep(5)
+            continue
         if row is None:
             break
         others = godot_running()
