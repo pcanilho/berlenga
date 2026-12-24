@@ -1168,14 +1168,23 @@ void RenderForwardMobile::_update_vrs_before_opaque(const RenderDataRD *p_render
 		return;
 	}
 	// Last frame's analysis, moved with the camera (docs/ideas/adaptive-vrs.md, "Phones"). Only SSAO's prepass gives this
-	// frame's depth before the colour pass; a tiler otherwise keeps it in tile memory, and every point counts as far.
+	// frame's depth before the colour pass. Otherwise a camera that only turned sees every point as if it were far, and
+	// one that moved carries the tiles forward by last frame's depth, still in the buffer the colour pass is about to clear.
 	Projection correction;
 	correction.set_depth_correction(true, true, false);
 	const RenderSceneDataRD *sd = p_render_data->scene_data;
 	const Projection reprojection = (correction * sd->prev_cam_projection) * sd->prev_cam_transform.affine_inverse() * sd->cam_transform * (correction * sd->cam_projection).inverse();
 	const bool moved = !sd->prev_cam_transform.origin.is_equal_approx(sd->cam_transform.origin);
-	const bool has_depth = p_depth_prepass && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED;
-	vrs->adaptive_rate(rb, has_depth ? rb->get_depth_texture() : RID(), reprojection, false, !has_depth, !has_depth && moved);
+	RID last_depth;
+	bool full_rate = false;
+	if (moved && !p_depth_prepass) {
+		last_depth = rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED ? rb->get_depth_msaa() : rb->get_depth_texture();
+		if (last_depth.is_valid() && !(RD::get_singleton()->texture_get_format(last_depth).usage_bits & RD::TEXTURE_USAGE_SAMPLING_BIT)) {
+			last_depth = RID();
+		}
+		full_rate = last_depth.is_null(); // Nothing says where near surfaces went.
+	}
+	vrs->adaptive_rate(rb, p_depth_prepass ? rb->get_depth_texture() : RID(), reprojection, full_rate, !p_depth_prepass, last_depth);
 }
 
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {

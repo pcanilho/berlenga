@@ -157,10 +157,26 @@ else shades at full rate, as before.
 
 What Mobile does differently from Forward+:
 
-- **No depth before the colour pass** (a tiler keeps it in tile memory), so the analysis is turned with the camera as if
-  every point were far. That is exact for a turning camera, where the picture moves most. When the camera's position
-  changes, a tile takes the finest rate of itself and its eight neighbours, for the parallax. Without a depth the rate
-  is 2x2 at most (Arm, above). With SSAO there is a prepass, and its depth is used as on Forward+ (not with MSAA).
+- **No depth before the colour pass.** With SSAO there is a prepass, and its depth is used as on Forward+. Otherwise:
+  - A camera that only turned: the analysis turns with it as if every point were far, which is exact.
+  - A camera that moved: last frame's tiles are carried forward by last frame's own depth, which the buffer (multisampled
+    or not) still holds before the colour pass clears it. Five points of each tile go into the four tiles around where they
+    land, the finest rate winning, and a tile where nothing landed shades at full rate. It is the scatter with an atomic
+    maximum of FSR 2 and 3's "Reconstruct previous depth", which carries depth between frames the same way.
+  - The rate is 2x2 at most in both cases (Arm, above).
+- Measured with the shaders on six camera moves at 30 frames a second (1280x720, posts 1.1 to 9 m away, 8x8 tiles): the
+  share of tiles coarser than their own new content allows. The first version took the finest rate of the 3x3 tiles
+  around, which covers 8 pixels of parallax, less than a walk past a near post.
+
+| move a frame | 3x3 tiles around | carried forward | this frame's true depth |
+|---|---|---|---|
+| 17 cm sideways | 2.8% | 0.2% | 1.2% |
+| 17 cm forward | 2.0% | 0.0% | 0.7% |
+| 22 cm and a turn | 2.6% | 0.2% | 0.7% |
+| 3 cm sideways | 0.3% | 0.0% | 0.3% |
+| 17 cm back | 1.4% | 0.1% | 0.7% |
+
+  Pixels shaded: 52 to 53% carried forward, 53 to 57% with the tiles around, 44 to 45% if the new picture were known.
 - **8x8 tiles on Arm**, 16x16 elsewhere, within what the device takes.
 - **Qualcomm.** The Vulkan driver took the density map there and dropped the attachment. The density map is read per bin,
   not per tile, so in Adaptive mode and outside OpenXR it now takes the attachment, where the device has one.
@@ -168,6 +184,21 @@ What Mobile does differently from Forward+:
   own distance, and the tonemap subpass, which shares the colour pass's framebuffer and so its rate image: tonemapping
   one pixel in four would lose the edges that coarse shading keeps.
 - **Dynamic resolution** no longer holds at the full size for a rate image: it covers the part drawn.
+
+Pixels shaded on Mobile stills (1600x900, docs/bench/mobile_parity, 8x8 tiles, still camera), by the estimator alone: what is
+always 1x1 (above) is not taken off, so a scene with much of it saves less.
+
+| scene | 1x1 | 2x1, 1x2 | 2x2 | pixels shaded | worst 128 pixel tile against full rate, simulated |
+|---|---|---|---|---|---|
+| hair | 3% | 1% | 96% | 27% | 43.4 dB |
+| impostors | 1% | 2% | 97% | 27% | 40.8 dB |
+| snow | 4% | 5% | 91% | 29% | 40.0 dB |
+| terrain | 6% | 1% | 93% | 30% | 38.9 dB |
+| waterfalls | 1% | 19% | 80% | 30% | 41.6 dB |
+| vegetation field | 5% | 11% | 84% | 32% | 42.3 dB |
+| plants | 24% | 3% | 73% | 44% | 42.6 dB |
+| rain | 25% | 4% | 71% | 45% | 41.8 dB |
+| grass | 57% | 8% | 35% | 70% | 41.1 dB |
 
 docs/bench/mobile_vrs shows what each pixel was really shaded at (the derivative of FRAGCOORD in a coarse fragment is its
 size) and fails if a surface of the 1x1 list was coarse. .github/workflows/vrs-warp.yml runs it on WARP, Microsoft's

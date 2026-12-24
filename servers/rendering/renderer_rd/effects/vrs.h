@@ -68,6 +68,8 @@ private:
 	enum AdaptiveMode {
 		ADAPTIVE_ANALYSE,
 		ADAPTIVE_RATE,
+		ADAPTIVE_MOVE,
+		ADAPTIVE_MOVE_MSAA,
 		ADAPTIVE_MAX,
 	};
 
@@ -97,7 +99,7 @@ private:
 		ADAPTIVE_FLAG_QUARTER = 4,
 		ADAPTIVE_FLAG_STATS = 8,
 		ADAPTIVE_FLAG_FAR = 16,
-		ADAPTIVE_FLAG_SPREAD = 32,
+		ADAPTIVE_FLAG_MOVED = 32,
 	};
 
 	struct AdaptiveShader {
@@ -109,6 +111,8 @@ private:
 	bool adaptive_available = false;
 	RID adaptive_stats_buffer; // BERLENGA_VRS_STATS: tiles per rate texel value
 	bool adaptive_stats = false;
+	RID adaptive_moved_buffer; // ADAPTIVE_MOVE's result, read by the ADAPTIVE_RATE after it
+	uint32_t adaptive_moved_tiles = 0;
 	uint64_t adaptive_stats_frame = 0;
 
 public:
@@ -131,9 +135,9 @@ public:
 	void adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_source_texture, const Size2i &p_source_size, bool p_decode_srgb);
 	// Frame N+1, before the colour pass: the shading rate image from frame N's analysis. p_depth (this frame's depth
 	// after the prepass) and p_reprojection (this frame's clip space to frame N's) reproject it; without a depth the
-	// tiles map one to one, or, with p_assume_far, turn with the camera as if every point were far (at most 2x2 then), and
-	// p_spread takes the finest rate of a tile and its neighbours, for the parallax of a camera that moved.
-	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false, bool p_assume_far = false, bool p_spread = false);
+	// tiles map one to one, or, with p_assume_far, turn with the camera as if every point were far (at most 2x2 then).
+	// p_last_depth, frame N's depth, carries the tiles forward instead: for a camera that moved.
+	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false, bool p_assume_far = false, RID p_last_depth = RID());
 };
 
 } // namespace RendererRD
