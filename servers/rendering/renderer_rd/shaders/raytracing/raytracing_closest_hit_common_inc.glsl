@@ -510,10 +510,23 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 	return bary.x * p0 + bary.y * p1 + bary.z * p2;
 }
 
-// Previous model matrix: compact motion entry if the instance moved, current transform otherwise.
-vec3 rt_prev_world_pos(uint p_geometry_idx, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
+// Previous model matrix: compact motion entry if the instance moved, current transform otherwise. Copies written on the
+// GPU share their entry (multimesh_tlas_records.glsl): it holds the node's, and the next one finds the copies' records.
+vec3 rt_prev_world_pos(uint p_geometry_idx, uint p_instance_id, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
 	int mi = motion_indices[p_geometry_idx];
 	mat4 prev_model = (mi >= 0) ? decode_prev_object_to_world(mi) : p_object_to_world;
+	if (mi >= 0 && (geometries[p_geometry_idx].flags & FLAG_CAGE_RECORD) != 0u) {
+		uint64_t table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
+		uint copy = Uint32Buffer(table + uint64_t(p_instance_id - rt_cage_records.z) * 4ul).v[0];
+		InstanceMotionData records = motion_transforms[mi + 1];
+		// The first record's address in three parts of 24 bits, then the floats a record.
+		uint64_t first = uint64_t(uint(records.prev_xform[0])) | uint64_t(uint(records.prev_xform[1])) << 24ul | uint64_t(uint(records.prev_xform[2])) << 48ul;
+		FloatBuffer record = FloatBuffer(first + uint64_t(copy) * uint64_t(uint(records.prev_xform[3])) * 4ul);
+		prev_model = prev_model * transpose(mat4(vec4(record.v[0], record.v[1], record.v[2], record.v[3]),
+										  vec4(record.v[4], record.v[5], record.v[6], record.v[7]),
+										  vec4(record.v[8], record.v[9], record.v[10], record.v[11]),
+										  vec4(0.0, 0.0, 0.0, 1.0)));
+	}
 	return (prev_model * vec4(p_prev_obj_pos, 1.0)).xyz;
 }
 
@@ -537,7 +550,7 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	prev_obj_pos = rt_prev_triangle_object_pos(geom, RT_HIT_PRIMITIVE_ID, attribs, prev_obj_pos);
 #endif
 
-	return rt_prev_world_pos(geom_idx, prev_obj_pos, mat4(gl_ObjectToWorldEXT));
+	return rt_prev_world_pos(geom_idx, uint(RT_INSTANCE_ID), prev_obj_pos, mat4(gl_ObjectToWorldEXT));
 }
 
 void rt_store_velocity(vec3 hit_pos) {
@@ -1212,29 +1225,17 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	}
 #ifdef RT_EMISSIVE_POOL
 	// One of the points drawn for the whole frame before the trace (emissive_pool.glsl), each as likely as the draw below.
-	uint r = rt_light_grid[10] + min(uint(rand(rng_state) * float(RT_EMISSIVE_POOL_RECORDS)), RT_EMISSIVE_POOL_RECORDS - 1u) * RT_EMISSIVE_POOL_UINTS;
-	float pdf_area = uintBitsToFloat(rt_light_grid[r + 3u]);
-	if (!(pdf_area > 0.0)) {
-		return vec3(0.0); // The point emits nothing.
-	}
-	vec3 to_light = vec3(uintBitsToFloat(rt_light_grid[r]), uintBitsToFloat(rt_light_grid[r + 1u]), uintBitsToFloat(rt_light_grid[r + 2u])) - p_origin;
-	float dist = length(to_light);
-	if (!(dist > 1e-4)) {
+	RTEmissiveSample light;
+	if (!rt_emissive_pool_sample(rt_emissive_pool_place(rand(rng_state), RT_EMISSIVE_POOL_RECORDS), p_origin, light)) {
 		return vec3(0.0);
 	}
-	vec3 L = to_light / dist;
+	vec3 L = light.direction;
 	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
 		return vec3(0.0);
 	}
-	uint color = rt_light_grid[r + 4u];
-	if (!rt_emissive_faces(color >> 30u, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 7u])), L)) {
-		return vec3(0.0);
-	}
-	float pdf_l = rt_emissive_solid_angle_pdf(pdf_area, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 6u])), to_light);
-	if (!(pdf_l > 0.0) || isinf(pdf_l)) {
-		return vec3(0.0);
-	}
-	vec3 Le = vec3(color & 1023u, (color >> 10u) & 1023u, (color >> 20u) & 1023u) * (uintBitsToFloat(rt_light_grid[r + 5u]) / 1023.0) * scene_data_block.data.emissive_exposure_normalization;
+	float dist = light.dist;
+	float pdf_l = light.pdf;
+	vec3 Le = light.radiance;
 #else
 	RTEmissivePick pick;
 	if (!rt_emissive_pick(rand(rng_state), pick)) {
@@ -1348,6 +1349,15 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	}
 	return vec3(rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state));
 #endif
+}
+
+// rendering/pathtracing/sky_light_sampling_by_need: whether a hit after p_total_bounces bounces leaves the sky to its
+// bounce ray, which then counts it in full (rt_sky_pdf_counts_whole(), the miss shader). Only the camera's hits: a
+// path's last one has no bounce ray. Not surfaces whose light samples follow another model than their bounce ray does
+// (back light, toon, wrap, hair cards, a coat) or whose bounce walks under the skin: leaving the sample out would change their
+// brightness.
+bool rt_sky_left_to_bounce(uint p_total_bounces, MaterialProperties material) {
+	return p_total_bounces == 0u && rt_sky_is_even() && !godotShadesBackfacingLight(material) && material.clearcoat <= 0.0 && material.subsurface <= 0.5;
 }
 
 // One next event estimation sample of the sky at a shaded point (raytracing_sky_nee_inc.glsl): a direction drawn
@@ -1543,7 +1553,7 @@ float rt_sky_ray_chance(vec3 p_sky_light, vec3 p_other_light) {
 }
 #endif
 
-vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, float p_bsdf_pdf, inout uint rng_state) {
+vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, uint p_total_bounces, float p_bsdf_pdf, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
 		return (m.albedo + m.emissive) * emission_weight;
@@ -1584,8 +1594,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
-	// Under bounces only: every vertex that bounces sampled the sky here, which the miss shader's weight relies on.
-	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active()) {
+	// Under bounces only: every vertex that bounces sampled the sky here, or left it to its bounce
+	// (rt_sky_left_to_bounce()), which the miss shader's weight relies on.
+	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && !rt_sky_left_to_bounce(p_total_bounces, material)) {
 		vec3 sky_origin;
 		vec3 sky_dir;
 		vec3 sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, rng_state, sky_origin, sky_dir);
@@ -1593,8 +1604,15 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 #ifdef RT_SHADOW_DEFER_NEE
 			// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights' and the
 			// sky's samples together (rt_shadow_select_sky()). The camera's hit and points seen in mirrors keep both.
-			if (p_is_indirect && light_req == 0u && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
-				sky_light *= rt_shadow_select_sky(sky_light, rng_state);
+			if (p_is_indirect && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
+				if (light_req == 0u) {
+					sky_light *= rt_shadow_select_sky(sky_light, sky_origin, sky_dir, rng_state);
+#ifndef RT_STAGE_SHADE
+				} else if (rt_shadow_req_count == 0u) {
+					rt_shadow_queue_sky(sky_light, sky_origin, sky_dir); // no light to choose from: the same place still
+					sky_light = vec3(0.0);
+#endif
+				}
 			}
 #endif
 			if (any(greaterThan(sky_light, vec3(0.0)))) {
@@ -1744,7 +1762,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		if (rand(ps.rng_state) < p_trans) {
 			vec3 trans_dir;
 			vec3 trans_weight;
-			bool volume = m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
+			bool volume = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
 			bool refracted = true;
 			if (volume) {
 				// Into the medium through a front face, out of it through a back face (raygen tracks it).
@@ -1835,7 +1853,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		}
 	}
 
-	if (brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
+	if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
 		return sample_subsurface_entry(h, m, material, N, ps);
 	}
 	// ReSTIR PT may shade this bounce from the reservoirs instead (raytracing_restir_pt_inc.glsl).
@@ -1870,6 +1888,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps) {
 	MaterialProperties material;
 	bool continuation_pdf;
+	uint total_bounces = rt_hit_bounces(ps.packed_bounces_flags); // Before this bounce.
 	rt_pt_lobe_begin(ps);
 	bool continued;
 	// ReSTIR PG (raytracing_restir_pt_inc.glsl): a guided camera hit may follow its cell's mixture instead.
@@ -1883,10 +1902,11 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	if (continued && continuation_pdf) {
 		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
 		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
-		bool nee_weighs = rt_emissive_count() > 0u || rt_sky_nee_active();
+		bool sky_left = rt_sky_left_to_bounce(total_bounces, material);
+		bool nee_weighs = rt_emissive_count() > 0u || (rt_sky_nee_active() && !sky_left);
 		float pdf = (nee_weighs || rt_pt_lobe_armed) ? rt_pt_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
 		rt_pt_guide_weight(N, h.geometry_normal, V, material, pdf, ps);
-		ps.bsdf_pdf = nee_weighs ? pdf : 0.0;
+		ps.bsdf_pdf = nee_weighs ? rt_sky_mark_pdf(pdf, sky_left) : 0.0;
 		rt_pt_x1_pdf(pdf);
 	}
 	return continued;
@@ -2038,7 +2058,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 			uint(RT_RQ_PRIMITIVE(spec_rq, true)),
 			RT_RQ_BARYCENTRICS(spec_rq, true),
 			(mat4(rayQueryGetIntersectionWorldToObjectEXT(spec_rq, true)) * vec4(reflected_pos, 1.0)).xyz);
-	vec3 reflected_prev_pos = rt_prev_world_pos(reflected_geom_idx, reflected_obj_pos,
+	vec3 reflected_prev_pos = rt_prev_world_pos(reflected_geom_idx, uint(rayQueryGetIntersectionInstanceIdEXT(spec_rq, true)), reflected_obj_pos,
 			mat4(rayQueryGetIntersectionObjectToWorldEXT(spec_rq, true)));
 
 	r_spec_t = spec_t;
@@ -2296,7 +2316,28 @@ float rt_specular_filtered_roughness(HitData h, float p_roughness) {
 	return sqrt(sqrt(a2));
 }
 
+#ifdef RT_HIT_WORK
+// BERLENGA_PT_HIT_WORK (environment, read at startup), timing only: the closest hit cut short, so that the difference
+// between two launches is the cost of the part between them, registers included, as everything after is compiled out.
+// 1: the hit's distance, 2: and its geometry, 3: and its material; each ends the path, so only camera rays are traced.
+// 4: a full path over plain grey surfaces, the material's code and lobes gone.
+void rt_hit_work_end(vec3 p_shown) {
+	PathState ps = path_unpack(payload);
+	ps.hit_t = gl_HitTEXT;
+	ps.radiance += ps.throughput * max(p_shown, vec3(0.0));
+	ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+	path_pack(payload, ps);
+}
+#endif
+
 void shade_and_bounce(HitData h, MaterialResult m) {
+#if defined(RT_HIT_WORK) && RT_HIT_WORK == 3
+	rt_hit_work_end((m.albedo + m.emissive + m.backlight) * (0.6 + 0.4 * m.normal.y) + vec3(m.roughness + m.metalness + m.specular) * 0.01);
+	return;
+#elif defined(RT_HIT_WORK) && RT_HIT_WORK == 4
+	m = default_material_result(h.geometry_normal);
+	m.albedo = vec3(0.4);
+#endif
 	// Any-hit already rejected alpha-scissored texels.
 	m.alpha = rt_entry_alpha(rt_entry_material(h.geometry_idx), m.alpha, 0.0);
 #ifdef RT_DEBUG_ENABLED
@@ -2507,7 +2548,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		rt_pt_guide_prepare(h.hit_pos, N, material_properties_from_result(h, m, N, V));
 	}
 	if (shade) {
-		lit = shade_local_surface(h, m, N, V, shade_indirect, ps.bsdf_pdf, ps.rng_state);
+		lit = shade_local_surface(h, m, N, V, shade_indirect, rt_hit_bounces(ps.packed_bounces_flags), ps.bsdf_pdf, ps.rng_state);
 	}
 #ifdef RT_SHADOW_RESOLVE_AT_END
 	// What this surface's light is multiplied by on its way into ps.radiance: the light the queued shadow rays let
@@ -2703,7 +2744,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		vec3 sky_light = shadow_light_scale * rt_sky_req_light;
 		float trace_chance = 1.0;
 		if (total_bounces == 0u && !peel && rt_material_feature(RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE)) {
-			trace_chance = rt_sky_ray_chance(sky_light, resolved_radiance);
+			// Without the lamp's sample ReSTIR PT holds, which raygen takes back out of this radiance (rt_ir_take_light()).
+			trace_chance = rt_sky_ray_chance(sky_light, resolved_radiance - shadow_light_scale * rt_pt_cap_added);
 		}
 		if (trace_chance >= 1.0 || rand(resolve_rng) < trace_chance) {
 			vec3 visibility = rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);

@@ -434,7 +434,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 // A change is applied only past a threshold and a settling period; three frames well over the budget drop at once
 // (Unreal's panic). After each change the history restarts and the first samples, rendered before it, are skipped.
 // The render buffers keep their size: only the part rendered to moves, so no history is lost.
-void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
+void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_headset_shows_part) {
 	Ref<RenderSceneBuffers> rb = p_viewport->render_buffers;
 	if (rb.is_null()) {
 		return;
@@ -469,15 +469,26 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
 	const RSE::ViewportScaling3DMode mode = p_viewport->scaling_3d_mode_used;
 	const bool subrect_upscaler = p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS ||
 			(mobile && (mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR));
+	// A headset's views on Mobile need no upscaler: without scaling the part is drawn straight into the headset's image,
+	// and its interface shows only that part (XRInterface::set_drawn_region), as Meta's and Unity's do.
+	const bool headset_part = mobile && p_headset_shows_part && mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+	const bool views_fit = p_viewport->view_count == 1 ? (force || subrect_upscaler) : (mobile && (subrect_upscaler || headset_part));
 	const bool wanted = (force || GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) && rb->supports_dynamic_render_size() &&
-			!rb->is_dynamic_render_size_blocked() && (force || subrect_upscaler) &&
-			p_viewport->view_count == 1 && internal.x > 0 && internal.y > 0;
+			!rb->is_dynamic_render_size_blocked() && views_fit && internal.x > 0 && internal.y > 0;
 	if (!wanted) {
 		// Asked for and not running: say why, once per reason (a held frame says so in the renderer's own line).
 		static const char *last_off = nullptr;
 		const char *off = nullptr;
 		if (!force && GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && !rb->is_dynamic_render_size_blocked()) {
-			off = !rb->supports_dynamic_render_size() ? "the renderer can't draw a part of its buffers" : (!subrect_upscaler ? "the upscaler is not DLSS (Mobile: FSR 1 or GSR 1)" : (p_viewport->view_count != 1 ? "more than one view" : nullptr));
+			if (!rb->supports_dynamic_render_size()) {
+				off = "the renderer can't draw a part of its buffers";
+			} else if (p_viewport->view_count != 1 && !mobile) {
+				off = "more than one view";
+			} else if (p_viewport->view_count != 1 && !views_fit) {
+				off = mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF ? "the headset's interface can't show a part of its image" : "with a headset, leave the 3D scale at 1, or use FSR 1 or GSR 1";
+			} else if (!views_fit) {
+				off = "the upscaler is not DLSS (Mobile: FSR 1 or GSR 1)";
+			}
 		}
 		if (off && off != last_off) {
 			print_line(vformat("DYNRES off: %s.", off));
@@ -553,8 +564,12 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
 			d.gpu_ms[d.next] = ms;
 			d.next = (d.next + 1) % Viewport::DynamicResolution::HISTORY;
 			d.samples = MIN(d.samples + 1, Viewport::DynamicResolution::HISTORY);
-			d.over_budget_frames = ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
+			// Two frames together: work done every second frame (the clouds' rays, the far shadow cascades) must not hide a
+			// view that is over its budget.
+			const float pair_ms = d.samples > 1 ? 0.5f * (ms + d.last_ms) : ms;
+			d.over_budget_frames = pair_ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
 			panic = d.over_budget_frames >= PANIC_FRAMES;
+			d.pair_ms = pair_ms;
 			d.last_ms = ms;
 		}
 	}
@@ -577,7 +592,7 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
 			mean += d.gpu_ms[i];
 		}
 		mean /= float(d.samples);
-		const float ms = panic ? d.last_ms : mean;
+		const float ms = panic ? d.pair_ms : mean;
 		const float wanted_scale = CLAMP(d.scale * Math::sqrt(budget_ms / MAX(ms, 0.001f)), min_scale, max_scale);
 		if (Math::abs(wanted_scale - d.scale) > CHANGE_THRESHOLD * d.scale || (wanted_scale == max_scale && d.scale < max_scale) || (wanted_scale == min_scale && d.scale > min_scale)) {
 			if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || OS::get_singleton()->is_stdout_verbose()) {
@@ -599,6 +614,18 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
 		size.y = MAX(int(Math::round(float(internal.y) * d.scale * 0.5f)) * 2, 2);
 	}
 	rb->set_render_size(size);
+}
+
+// The part of the headset's image this frame drew, for its interface to show, or an empty one when it drew all of it or
+// an upscaler filled the image.
+Rect2i RendererViewport::_get_headset_part(const Viewport *p_viewport) const {
+	const Ref<RenderSceneBuffers> &rb = p_viewport->render_buffers;
+	if (rb.is_null() || !p_viewport->dynres.active || p_viewport->scaling_3d_mode_used != RSE::VIEWPORT_SCALING_3D_MODE_OFF) {
+		return Rect2i();
+	}
+	// (the whole size again when the frame held it)
+	const Size2i render_size = rb->get_render_size();
+	return render_size == Size2i(p_viewport->internal_size) ? Rect2i() : Rect2i(Point2i(), render_size);
 }
 
 void RendererViewport::_draw_3d(Viewport *p_viewport) {
@@ -639,7 +666,11 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 			_configure_3d_render_buffers(p_viewport);
 		}
 	}
-	_update_dynamic_resolution(p_viewport);
+	bool headset_shows_part = false;
+#ifndef XR_DISABLED
+	headset_shows_part = xr_interface.is_valid() && xr_interface->supports_drawn_region();
+#endif // XR_DISABLED
+	_update_dynamic_resolution(p_viewport, headset_shows_part);
 	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, &p_viewport->render_info);
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
@@ -1259,6 +1290,10 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 				// and draw viewport
 				_draw_viewport(vp);
 
+				if (xr_interface->supports_drawn_region()) {
+					xr_interface->set_drawn_region(_get_headset_part(vp));
+				}
+
 				// commit our eyes
 				Vector<RenderingServerTypes::BlitToScreen> blits = xr_interface->post_draw_viewport(vp->render_target, vp->viewport_to_screen_rect);
 				if (vp->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID) {
@@ -1746,6 +1781,7 @@ void RendererViewport::viewport_set_transparent_background(RID p_viewport, bool 
 
 	RSG::texture_storage->render_target_set_transparent(viewport->render_target, p_enabled);
 	viewport->transparent_bg = p_enabled;
+	_configure_3d_render_buffers(viewport); // The color format depends on it (RenderSceneBuffersRD::get_base_data_format()).
 }
 
 void RendererViewport::viewport_set_global_canvas_transform(RID p_viewport, const Transform2D &p_transform) {

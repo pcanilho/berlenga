@@ -118,6 +118,7 @@ public:
 			uint32_t over_budget_frames = 0;
 			uint32_t skip = 0; // samples still to drop after a change
 			float last_ms = 0.0f;
+			float pair_ms = 0.0f; // the mean of the last two frames'
 			float scale = 1.0f; // of the internal size, per axis
 			bool active = false;
 		} dynres;
@@ -233,7 +234,8 @@ private:
 	void _viewport_set_force_motion_vectors(Viewport *p_viewport, bool p_force_motion_vectors);
 	void _snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced);
 	void _configure_3d_render_buffers(Viewport *p_viewport);
-	void _update_dynamic_resolution(Viewport *p_viewport);
+	void _update_dynamic_resolution(Viewport *p_viewport, bool p_headset_shows_part);
+	Rect2i _get_headset_part(const Viewport *p_viewport) const;
 	void _draw_3d(Viewport *p_viewport);
 	void _draw_viewport(Viewport *p_viewport);
 	DisplayServerEnums::WindowID _get_containing_window(Viewport *p_viewport);

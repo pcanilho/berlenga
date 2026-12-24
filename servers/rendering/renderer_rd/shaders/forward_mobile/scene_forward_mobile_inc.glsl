@@ -246,6 +246,11 @@ bool sc_use_screen_space_shadows() {
 	return (sc_packed_3() & 4U) != 0;
 }
 
+// The color buffer is B10G11R11.
+bool sc_float_color_dither() {
+	return (sc_packed_3() & 8U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -273,9 +278,13 @@ layout(constant_id = 3) const bool sc_emulate_point_size = false;
 // (vertex_instance_index, set at the top of the vertex stage's main()).
 #define INSTANCE_INDEX vertex_instance_index
 
-// Like the luminance multiplier, but it is only for sky and reflection probes
-// since they are always LDR.
-#define REFLECTION_MULTIPLIER half(2.0)
+// Like the luminance multiplier, but only for the sky's radiance map and the reflection probes, whose format is the same
+// for every viewport (RenderForwardMobile::_render_buffers_get_map_color_format()).
+#ifdef LIGHT_MAPS_10_BIT
+#define REFLECTION_MULTIPLIER 2.0
+#else
+#define REFLECTION_MULTIPLIER 1.0
+#endif
 
 /* Set 0: Base Pass (never changes) */
 

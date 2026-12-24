@@ -227,7 +227,7 @@ if flow_sdk and env["platform"] in ("android", "ios", "macos"):
     # nvflow + nvflowext as one static archive (Flow's C++ for the target, the SPIR-V
     # from a Linux build), linked in instead of loaded at run time. Flow then runs
     # on Godot's RenderingDevice as on Windows and Linux. See docs/ideas/physx-mobile.md.
-    if env["platform"] == "ios" and env["ios_simulator"]:
+    if env["platform"] == "ios" and env["simulator"]:
         _flow_out = "ios-simulator"
     else:
         _flow_out = "macos" if env["platform"] == "macos" else env["platform"] + "-" + env["arch"]

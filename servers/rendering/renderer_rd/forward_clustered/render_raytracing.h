@@ -32,6 +32,7 @@
 
 #include "core/math/transform_3d.h"
 #include "core/string/string_name.h"
+#include "core/templates/a_hash_map.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
@@ -46,6 +47,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/emissive_pool.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
@@ -54,7 +56,6 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_patch_bake.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/emissive_pool.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
@@ -1848,6 +1849,10 @@ struct RTViewportState {
 	// grid point nearest the camera on a grid of rendering/pathtracing/relative_origin_grid metres
 	// (x and z). It moves only when the camera is 3/4 of a cell away. Zero when the setting is 0.
 	Vector3 rt_origin;
+	// The first directional light with a shadow, for BERLENGA_PT_RAY_COST (render_raytracing_ray_cost.h).
+	Vector3 first_sun_direction; // towards it, zero without one
+	float first_sun_radius = 0.0f; // radians
+	uint8_t first_sun_mask = 0;
 	bool rt_origin_valid = false;
 
 	// Off-screen cull band of MultiMeshes with multimesh_set_rt_offscreen_cull(): the camera frustum's side planes
@@ -2011,6 +2016,7 @@ private:
 
 	RID_Owner<RTDeformedCacheEntry> deformed_pool;
 	RID_Owner<RTMergedMMEntry> merged_mm_pool;
+	LocalVector<RID> measured_mm_entries; // _measure_capture_memory()'s.
 	RTPoolSweep deformed_sweep; // TTL eviction of deformed_pool.
 	RTPoolSweep merged_mm_sweep; // TTL eviction of merged_mm_pool.
 	uint64_t merged_mm_resident_bytes = 0; // Last measure of merged_mm_pool (_evict_merged_mm_over_budget).
@@ -2124,6 +2130,26 @@ private:
 		bool operator<(const CaptureBudgetCandidate &p_other) const { return distance_squared < p_other.distance_squared; }
 	};
 	LocalVector<CaptureBudgetCandidate> capture_budget_candidates; // Storage kept from frame to frame.
+	// What a run of instances adds to the budget (_update_capture_budget_records()).
+	struct CaptureBudgetChunk {
+		struct Sums {
+			uint64_t total = 0;
+			uint64_t reserved = 0;
+			uint64_t reserved_near = 0;
+			uint64_t reserved_never = 0;
+		} sums;
+		LocalVector<CaptureBudgetCandidate> candidates;
+		LocalVector<uint32_t> serial; // Instances left for the serial pass.
+
+		void clear() {
+			sums = Sums();
+			candidates.clear();
+			serial.clear();
+		}
+	};
+	static constexpr uint32_t CAPTURE_BUDGET_CHUNK_SIZE = 1024;
+	LocalVector<CaptureBudgetChunk> capture_budget_chunks;
+	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	void _update_capture_budget_records(const RenderDataRD *p_render_data);
 	void _measure_capture_memory(uint32_t p_frame);
@@ -2328,7 +2354,7 @@ private:
 		uint32_t arena_word = 0; // First float of its corners in the capture arena.
 		uint32_t corner_stride = 0; // Points per drawn instance.
 	};
-	HashMap<const void *, CageCapture> cage_captures;
+	AHashMap<const void *, CageCapture> cage_captures;
 	// Per drawn instance of an animated cage, the inputs of its tets' TLAS records (tet_cage_transforms.glsl). Its
 	// tets are records record_first on of the cage block that follows the TLAS's other records; tet t's custom index
 	// is entry_base + t.
@@ -2501,13 +2527,15 @@ private:
 		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer.
 		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
 		uint32_t partition = UINT32_MAX;
-		uint32_t pad[3] = {};
+		uint32_t tiny_mask_word = 0; // tiny_far_cull: the mask of a tiny copy, top 8 bits. 0: its copies keep theirs.
+		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(MMRecordJob) == 288, "Must match Job in multimesh_tlas_records.glsl.");
 	struct MMRecordView {
 		float planes[16] = {}; // Cull band side planes, trace space: normal, distance.
 		float cull_eye[4] = {}; // Cull band camera, trace space; w: RT_CULL_BAND_MOVE.
 		float lod_camera[4] = {}; // Trace space; w: 1 to pick levels by distance.
+		float tiny_eye[4] = {}; // tiny_far_cull's camera, trace space; w: radius over distance below which a copy is tiny.
 	};
 	LocalVector<MMRecordJob> mm_record_jobs;
 	LocalVector<RID> mm_record_job_buffers; // Per job, its MultiMesh's record buffer.
@@ -2600,6 +2628,30 @@ private:
 		uint64_t mm_change = 0;
 	};
 	LocalVector<RestRecordCopy> rest_record_copies;
+	// A tile whose records are missing or out of date (_collect_rest_records()).
+	struct RestRecordCandidate {
+		const void *surf = nullptr; // Its key in rest_tiles.
+		RTVertexCapture::Layout layout;
+		RTVertexCapture::Stamps inputs;
+		Transform3D transform;
+		float distance_squared = 0.0f;
+		uint64_t set = 0;
+		uint32_t variant_count = 0;
+		bool refresh = false; // Has records already: after the tiles without, oldest first.
+		uint32_t recorded_frame = 0;
+		Vector3 camera;
+		RID mm_buffer;
+		uint32_t mm_first = 0;
+		uint32_t mm_stride = 0;
+		uint64_t mm_change = 0;
+		bool operator<(const RestRecordCandidate &p_other) const {
+			if (refresh != p_other.refresh) {
+				return !refresh;
+			}
+			return refresh ? recorded_frame < p_other.recorded_frame : distance_squared < p_other.distance_squared;
+		}
+	};
+	LocalVector<RestRecordCandidate> rest_record_candidates; // Kept for its storage, as measured_mm_entries is.
 	// Live counts of the tiles compacted in one frame, read back a few frames later (_apply_rest_live_counts()).
 	struct RestLivePending {
 		LocalVector<const void *> tiles;
@@ -2633,7 +2685,8 @@ private:
 	void _apply_rest_live_counts();
 	static void _radiance_cache_sample_read(const PackedByteArray &p_data);
 	static void _take_next_rest_records(RestTile &r_tile);
-	// Per variant's geometry instance this frame: its captured entry, the BLAS rested copies trace.
+	// Per variant's geometry instance: its captured entry, the BLAS rested copies trace. Kept from build to build while
+	// its capture stays as it is (_keep_rest_variant()); one no build lists any more goes (_update_rest_sets_ready()).
 	struct RestVariantGeometry {
 		RT_GeometryData geometry;
 		RTGeometrySources sources;
@@ -2641,8 +2694,20 @@ private:
 		void *mesh_surface = nullptr;
 		uint32_t surface_counter = 0;
 		bool omm = false; // Its BLAS has an opacity micromap.
+		uint64_t build = 0; // The last TLAS build that listed it (rest_variant_build).
+		// What it was filled from: the same values mean the same geometry.
+		const void *surf = nullptr; // Null: not to be kept.
+		uint64_t generation = 0;
+		RID entry;
+		uint64_t bake_serial = 0;
 	};
-	HashMap<const void *, RestVariantGeometry> rest_variant_geometry;
+	// Entering a variant may move the others, and RestPatchSet::first points into it: nothing may be entered between
+	// _update_rest_sets_ready() and the end of the TLAS build.
+	AHashMap<const void *, RestVariantGeometry> rest_variant_geometry;
+	uint64_t rest_variant_build = 0;
+	uint32_t rest_variants_listed = 0; // Entries of rest_variant_geometry this build listed.
+	bool _rest_variant_holds(const void *p_inst, const RestVariantGeometry &p_variant);
+	bool _keep_rest_variant(const void *p_inst);
 	LocalVector<uint32_t> rest_variant_table; // Per variant of a job: entry, mirrored entry, BLAS address (2 words).
 	LocalVector<uint32_t> rest_tile_table; // Per tile slot: instance data address (2), layout, records address (2), first record, live list, pad.
 	RID rest_variant_table_buffer;
@@ -2666,7 +2731,7 @@ private:
 		uint64_t serial = 0;
 		uint32_t frame = 0;
 	};
-	HashMap<const void *, RestVariantCapture> rest_variant_captures; // Each variant's last capture, by geometry instance.
+	AHashMap<const void *, RestVariantCapture> rest_variant_captures; // Each variant's last capture, by geometry instance.
 	uint64_t rest_variant_serial = 0;
 	struct RestPatchBake {
 		RID output; // The patch's positions, or (without records) a blade mesh's shared indices.
@@ -2718,6 +2783,9 @@ private:
 	bool _rest_distance_test(const void *p_surf, bool p_off_view) const;
 	void _collect_rest_records(const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _upload_rest_tables(RTViewportState *p_state);
+#ifdef DEBUG_ENABLED
+	void _check_trace_addresses(const RTViewportState *p_state);
+#endif
 	void _free_rest_tiles();
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
@@ -2731,7 +2799,7 @@ private:
 		RID version_shader[2];
 		RID pipeline[2];
 	} sky_importance_shader;
-	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
+	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array, bool p_by_need);
 	// The emissive surfaces' triangles summed by the light they send, and the frame's pool of points on them
 	// (rendering/pathtracing/emissive_light_pool): emissive_pool.glsl.
 	enum EmissivePoolMode {
@@ -3259,7 +3327,12 @@ private:
 	uint64_t media_scan_material_version = UINT64_MAX;
 	uint64_t media_scan_rebuild_serial = UINT64_MAX;
 	bool media_scan_found = true;
+	bool media_scan_unknown = true; // Found only for a custom shader whose entry is not known yet.
+	uint64_t media_seen_usec = 0; // When a material last bounded a medium for certain; 0 never.
+	bool subsurface_scan_found = true; // Custom shaders only.
+	void _scan_material_media();
 	bool _materials_bound_media();
+	bool _materials_scatter_below_surface();
 	void _touch_material_entry(RTMaterialCacheEntry &r_entry, uint32_t p_slot, uint32_t p_frame);
 	bool _custom_shader_slot_current(RTMaterialCacheEntry &r_entry, RID p_material_rid, uint32_t p_frame);
 	void _refresh_custom_shader_slots();
@@ -3488,7 +3561,8 @@ public:
 	LocalVector<uint32_t> rt_light_reuse_header_scratch;
 	// Appends the emissive surfaces' section to the light grid array (layout in render_raytracing.cpp).
 	void append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, LocalVector<uint32_t> &r_grid) const;
-	void update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color);
+	// p_rt_flags: the pipeline variant the frame is traced with.
+	void update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color, uint32_t p_rt_flags);
 	RID update_uniform_set(RTViewportState *p_state, const RenderDataRD *p_render_data, uint32_t p_rt_flags);
 
 	void copy_output_texture(const RenderDataRD *p_render_data);
@@ -3584,6 +3658,9 @@ public:
 #endif
 
 	SceneShaderRaytracing *get_shader() const { return shader; }
+	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_MEDIA while no material bounds a medium,
+	// and without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface: the traced variants' spec-constant elision bits.
+	uint32_t scene_elision_flags();
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }

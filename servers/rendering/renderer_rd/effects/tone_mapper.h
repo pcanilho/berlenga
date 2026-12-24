@@ -99,7 +99,9 @@ private:
 		TONEMAP_MOBILE_FLAG_GLOW_MODE_SOFTLIGHT = (1 << 15),
 		TONEMAP_MOBILE_FLAG_GLOW_MODE_REPLACE = (1 << 16),
 		TONEMAP_MOBILE_FLAG_GLOW_MODE_MIX = (1 << 17),
-		TONEMAP_MOBILE_ADRENO_BUG = (1 << 18), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
+		TONEMAP_MOBILE_FLAG_NIGHT_VISION = (1 << 18),
+		TONEMAP_MOBILE_FLAG_NATURAL_VIGNETTING = (1 << 19),
+		TONEMAP_MOBILE_ADRENO_BUG = (1 << 20), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
 	};
 
 	struct TonemapPushConstant {
@@ -144,8 +146,11 @@ private:
 
 		float tonemapper_params[4]; //  16 - 64
 		float output_max_value; //  4 - 68
-		float pad; //  4 - 72
+		float night_luminance; //  4 - 72 (cd/m2 per buffer unit)
 		float part_uv_scale[2]; //  8 - 80
+
+		float vignette_tan[2]; //  8 - 88 (tan of the horizontal and vertical half fields of view)
+		float pad[2]; //  8 - 96
 	};
 
 	/* tonemap actually writes to a framebuffer, which is
@@ -228,6 +233,10 @@ public:
 		bool convert_to_srgb = false;
 	};
 
+private:
+	static uint32_t _mobile_eye_and_lens(TonemapPushConstantMobile &r_push_constant, const TonemapSettings &p_settings);
+
+public:
 	void tonemapper(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings);
 	void tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings);
 	void tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_source_color, RD::FramebufferFormatID p_dst_format_id, const TonemapSettings &p_settings);

@@ -463,6 +463,24 @@ Six tall species, raster at 1080p, leaf pixels as a share of what every triangle
 
 At 110 m the six plants cover 117 pixels together, so that column is rough.
 
+### Levels measured in bent poses (24 Dec)
+
+`plant_pose()` turns every vertex about its organ's foot by its own weight, so a straight blade or stem curves in the wind.
+A level that had dropped the vertices between its ends, right at rest, stood straight beside it. The errors of rows, flat
+leaves, one-triangle pieces and stem rings are now the largest over five poses: at rest, and leaned to four sides as far as
+the plant goes in a strong wind (its own measured bend at 12 m/s) or by half of a full press, whichever is more.
+
+Farthest the outline moves between every triangle and the level drawn (99.9th percentile, 1080p, pixels; a thin blade that
+falls between samples counts too, so some 4 px are there at rest):
+
+| Pressed flat | False oat, 5 m | False oat, 9 m | Bracken, 9 m | False oat, 16 m |
+| --- | --- | --- | --- | --- |
+| At rest only | 11.0 | 9.8 | 10.0 | 13.9 |
+| Bent too | 1.4 | 6.1 | 6.1 | 10.8 |
+
+It costs triangles: 18 common meadow plants together 87,000 to 101,000 at 5 mm, 26,000 to 31,000 at 2 cm. In the wind only
+would be 97,000 and 28,000.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).

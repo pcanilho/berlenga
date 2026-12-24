@@ -29,7 +29,9 @@
 #include "core/io/image.h"
 #include "core/object/object_id.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/mutex.h"
 #include "core/os/spin_lock.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/pair.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
@@ -163,6 +165,12 @@ private:
 	int season_cache_day = 0;
 	float season_cache_anomaly = 0.0f;
 	WeatherSeason::State season_cache;
+	// _season_state_at()'s answers: x the height in whole metres, y the day of the year.
+	mutable Mutex season_heights_mutex;
+	mutable HashMap<Vector2i, WeatherSeason::State> season_heights;
+	mutable WeatherSeason::Climate season_heights_climate;
+	mutable float season_heights_anomaly = 0.0f;
+	WeatherSeason::State _season_state_at(float p_height, int p_day) const;
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
@@ -1346,6 +1354,8 @@ public:
 	void set_shelter_resolution(int p_resolution);
 	int get_shelter_resolution() const { return shelter.resolution; }
 	void set_canopy_map(const Ref<Texture2D> &p_map);
+	// The same with the texture's image at hand: reading it back from the GPU waits for every frame in flight.
+	void set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image);
 	Ref<Texture2D> get_canopy_map() const { return canopy_map; }
 	void set_canopy_map_rect(Rect2 p_rect);
 	Rect2 get_canopy_map_rect() const { return shelter.canopy_rect; }

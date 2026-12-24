@@ -153,6 +153,85 @@ Lavapipe, a synthetic gorge at 640x360, 1 sample a pixel, 2 bounces, undenoised,
 The sunlit ground's noise goes up, to a quarter of what the shade has and the denoiser takes already. The 4090 decides
 what it saves and whether the denoised picture shows it.
 
+### Measured on the RTX 4090 (24 Dec, `017e5b68`, valley from above, 1920x1080 for 2560x1440, medians)
+
+| Shot | On | Off |
+|---|---|---|
+| Whole trace, first pair | 49.95 ms | 51.18 ms |
+| Whole trace, second pair | 50.46 ms | 50.79 ms |
+| Camera pass of the split trace | 25.93 ms | 27.14 ms |
+| Whole trace without sky light sampling | | 44.20 ms |
+
+- It saves 0.8 ms of the whole trace, inside the 2 ms drift the job allows, and 1.2 ms of the camera pass.
+- The pictures match: on against off is 44.7 to 45.0 dB, on against on 44.8 dB and off against off 45.0 dB. Fine noise in
+  64-pixel tiles is 0.7% higher at the median. No blotches: averaged over 32 pixels, on and off differ by at most 1.3 of
+  255, as two shots with it off do. It stays on.
+- Sunlit ground comes out about 0.12 of 255 brighter with it on, where two shots alike stay within 0.02. The means before
+  the denoiser match, so it likely drops a few of the rare dark samples. It can't be seen.
+- 5 to 6 ms of the 6.8 ms sky light sampling costs is left, more than the rays that are left should need. Two likely
+  reasons, neither measured: much of this view is in shade, where every point keeps its ray, and pixels traced in one
+  group wait for each other, so the group pays for a ray if any of its pixels traces one.
+- **Next, looked at and dropped:** a pass of its own for the rays that are left (the wavefront layout: Laine, Karras and
+  Aila, "Megakernels Considered Harmful", 2013). This view is mostly shade, where every point keeps its ray, so few would
+  go. The path core's wavefront form already moves these rays out of the hit, and was 7 ms slower on the 4090
+  (pt-core-occupancy.md). The next section leaves the ray out instead.
+
+## An even sky is left to the bounce ray (24 Dec 2026)
+
+A point the camera sees finds the sky twice: by a direction drawn from the sky's map, with its own ray, and by its bounce
+ray, drawn by the surface. Multiple importance sampling shares the light between them. Where the sky is about as bright all
+over, the bounce ray is the better of the two (it follows the cosine; the map's draws also go below the horizon), and the
+other is one more sample of the same kind.
+
+What others do: Grittmann et al., *Efficiency-Aware Multiple Importance Sampling for Bidirectional Rendering Algorithms*
+(SIGGRAPH 2022), and Meyer et al., *MARS: Multi-sample Allocation through Russian roulette and Splitting* (SIGGRAPH Asia
+2024), choose how many samples each strategy gets by what it buys for its cost, and give none to one that buys little.
+Built for one choice a frame, from the sky alone: per pixel choices would leave pixels traced in one group waiting for each
+other, as the share above does.
+
+Built: `rendering/pathtracing/sky_light_sampling_by_need` (on, followed at run time).
+
+- sky_importance.glsl sums, over nine normals (up, four walls, four slopes) and the sky above the horizon, the second
+  moment of each strategy for a diffuse surface under an open sky: pi integral(L^2 cos) for the bounce ray,
+  integral(L) integral(L cos^2) for the map. Their ratio says how much noisier the map's draws are.
+- From 1.5 on, the camera's hits leave the sky to the bounce ray, which then counts it in full. By theory the noise of the
+  sky's light goes up by at most sqrt(1 + 1/1.5), 1.29. Below 1.3 they take it back. The limit is set so that a clear
+  summer noon, 1.87, is in and a low sun's glow is out.
+- Later hits keep the sample: a path's last one has no bounce ray, and the 4090 shows nothing to win there.
+- Back-lit, coated, toon, wrap-lit, hair card and subsurface materials keep it as well. Their light samples follow Godot's
+  light model, their bounce another one: without the sample a back-lit leaf came out 10% darker, and the red under a
+  clear coat 12% darker at a grazing angle.
+- What a hit chose travels in the lowest bit of the bounce ray's density. No new binding, parameter or flag. Off with
+  `indirect_reuse`, whose reservoirs weigh the camera hit's own sample.
+
+| Sky | Ratio | Sample at the camera's hit |
+| --- | --- | --- |
+| One colour | 2.76 | left out |
+| Clear, sun high, soft glow | 3.25 | left out |
+| Overcast, three times brighter overhead | 1.84 | left out |
+| Low sun's glow over a dark sky | 1.23 | kept |
+| A sky texture with the sun in it | 0.003 | kept |
+| The sky bench, July 11:00, clear | 1.87 | left out |
+| The same with half the sky in cloud | 1.80 | left out |
+| The same, 95% cloud | 1.44 | kept |
+| July 19:48, low sun | 1.03 | kept |
+| July 20:30, dusk | 0.43 | kept |
+| July 01:00, night | 0.0002 | kept |
+| December noon, low sun | 1.01 | kept |
+
+Lavapipe, a roofed corner with walls, a blended pane and a back-lit leaf, 320x180, 1 sample a pixel, 2 bounces, undenoised:
+
+| Light | Frames each way | Mean, on against off | Tiles of 20 pixels off by over 3 SE | Noise, median pixel |
+| --- | --- | --- | --- | --- |
+| Clear sky | 300 | +0.008% (2 SE 0.011) | 0 of 144 | 0.67 to 0.79 |
+| Clear sky and sun | 150 | -0.008% (2 SE 0.011) | 1 of 144 | 0.140 to 0.151 |
+| Clear sky, with a glowing bar, a metal and a coated box | 500 | -0.009% (2 SE 0.009) | 1 of 144 | 0.77 to 0.89 |
+
+The bound for the saving, on the 4090 in the valley view above: 6.8 ms without any sky sample, later hits' included. That
+picture is 43.5 dB from the one with it, where two shots with it are 45.0 dB apart, with 3% less fine noise at the median
+tile. Averaged over 32 pixels it differs by at most 2.7 of 255, mostly on a waterfall. Not measured: this setting itself,
+and a moving camera.
+
 ## Next levers, in order
 
 1. **Shadow transmittance roulette default** (PR 551, built): A9 M1 -14 to -16 % trace. Its flip is the default-flips

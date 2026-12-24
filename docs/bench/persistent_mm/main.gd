@@ -34,6 +34,9 @@ extends Node3D
 #   --groups=N      moving: MultiMeshes (default 8) of --copies=N each (default 12)
 #   --group-light   moving: an expanded MultiMesh emits. Only for BERLENGA_PERSISTENT_VALIDATE=1: which light a ray samples
 #                   follows their order, so the still's noise differs with slots
+#   --fall          moving: every copy of the expanded MultiMeshes moves each frame, as falling leaves do
+#   --motion        the still also holds the frame's motion vectors, bit for bit (velocity_dump.gd)
+#   --gpu-records=on|off  rendering/pathtracing/gpu_tlas_records
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
@@ -69,6 +72,8 @@ const REST_FAR := Vector3(0, 1.6, 7.5)
 const REST_OPPOSITE := Vector3(0, 1.6, -13.5) # As far from the tiles, on their other side.
 const REST_NEAR := Vector3(0.4, 0.9, 1.0)
 
+const VelocityDump := preload("velocity_dump.gd")
+
 var scene := "mixed"
 var out := ""
 var compare := ""
@@ -87,6 +92,9 @@ var group_count := 8
 var comers: Array[Node3D] = []
 var group_copies := 12
 var group_light := false
+var fall := false
+var motion := false
+var velocity: VelocityDump
 var lod := true
 var switch_plants := false
 var dolly := false
@@ -117,6 +125,9 @@ func _init() -> void:
 		elif a.begins_with("--groups="): group_count = a.substr(9).to_int()
 		elif a.begins_with("--copies="): group_copies = a.substr(9).to_int()
 		elif a == "--group-light": group_light = true
+		elif a == "--fall": fall = true
+		elif a == "--motion": motion = true
+		elif a.begins_with("--gpu-records="): ProjectSettings.set_setting("rendering/pathtracing/gpu_tlas_records", a.substr(14) != "off")
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--compare="): compare = a.substr(10)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene in ["cages", "bare"])
@@ -162,6 +173,12 @@ func _grid(p_count: int, p_x: float, p_y: float) -> Array[Transform3D]:
 
 
 func _ready() -> void:
+	if motion:
+		velocity = VelocityDump.new()
+		var compositor := Compositor.new()
+		var effects: Array[CompositorEffect] = [velocity]
+		compositor.compositor_effects = effects
+		world.compositor = compositor
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.4, 0.5, 0.7)
@@ -611,6 +628,12 @@ func _move(p_frame: int) -> void:
 		if i % 8 == 5 and frame >= 40:
 			basis = basis.scaled(Vector3(-1, 1, 1))
 		groups[i].transform = Transform3D(basis, at)
+		if fall and i % 2 == 1:
+			var m := groups[i].multimesh
+			for c in m.instance_count:
+				var turn := Basis(Vector3(1, 2, 3).normalized(), c * 0.7 + p_frame * 0.1).scaled(Vector3.ONE * (0.4 + 0.1 * (c % 5)))
+				var drop := fposmod(0.5 + c * 0.37 - p_frame * 0.05, 1.2)
+				m.set_instance_transform(c, Transform3D(turn, Vector3((c % 4) * 0.35 - 0.5, drop, 0.05 * (c % 3))))
 	for i in comers.size():
 		comers[i].position = Vector3(i * 1.2 - 3.4, 1.6, 2.0 - 2000.0 * maxf(0.0, 1.0 - p_frame / 40.0))
 	if p_frame == 25:
@@ -737,11 +760,15 @@ func _process(_delta: float) -> void:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
 	if n == ({"cages": CAGES_STILL, "rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cut": CUT_SHOTS[-1] + 1, "views": VIEWS_SHOT + 1}.get(scene, 65)):
+		if velocity:
+			velocity.armed = true
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)
+		if velocity:
+			shots = [image, velocity.image()]
 		if not shots.is_empty():
-			image = Image.create_empty(shots[0].get_width() * shots.size(), shots[0].get_height(), false, Image.FORMAT_RGB8)
+			image = Image.create_empty(shots[0].get_width() * shots.size(), shots.map(func(i: Image) -> int: return i.get_height()).max(), false, Image.FORMAT_RGB8)
 			for i in shots.size():
 				image.blit_rect(shots[i], Rect2i(Vector2i(), shots[i].get_size()), Vector2i(i * shots[i].get_width(), 0))
 		if not out.is_empty():

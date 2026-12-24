@@ -7548,6 +7548,24 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 // where it is built from) and, packed in w, the card's length in millimetres plus a stable rank
 // in [0, 1). The LODs keep the cards ranked below a half, a quarter and an eighth, at an error
 // twice the size the plant shader has already shrunk the others away at (_plant_shader()).
+// The poses a simpler drawing of a plant is measured in: at rest, and leaned to each side as far as the plant goes in a
+// strong wind (_level_lean()). plant_pose() turns each vertex about its organ's foot by its own weight, so a straight blade
+// curves, and one drawn straight at rest jumped by up to 8 px where its level came in.
+static constexpr int LEVEL_POSES = 5;
+
+static Vector3 _level_pose(const Vector3 &p_vertex, const Vector2 &p_uv2, int p_pose, float p_lean) {
+	if (p_pose == 0 || p_uv2.x <= 0.0f) {
+		return p_vertex;
+	}
+	const float turns = Math::floor(p_uv2.y);
+	const float heading = (turns + 0.5f) / 1024.0f * float(Math::TAU);
+	const float dist = (p_uv2.y - turns) * 2.0f;
+	const Vector3 foot(Math::cos(heading) * dist, 0.0f, Math::sin(heading) * dist);
+	const Vector3 axis = p_pose < 3 ? Vector3(1, 0, 0) : Vector3(0, 0, 1);
+	const float angle = p_lean * MIN(float(p_uv2.x), 1.0f) * (p_pose % 2 ? 1.0f : -1.0f);
+	return foot + (p_vertex - foot).rotated(axis, angle);
+}
+
 // One leaf card or petal as one triangle (_card_lods(), _feature_lods()): its three vertices appended to r_added, or
 // false when its outline would move by more than p_max_error. p_roll (0 to 1) picks which way
 // a cupped or closed piece's triangle faces; below 0 a closed piece is refused.
@@ -7674,9 +7692,13 @@ bool PlantGenerator::_card_triangle(const Builder &p_builder, const LocalVector<
 		SWAP(source[1], source[2]);
 	}
 	float error = 0.0f;
-	const Face3 face(at[0], at[1], at[2]);
-	for (const KeyValue<int, float> &E : weight) {
-		error = MAX(error, float(vr[E.key].distance_to(face.get_closest_point_to(vr[E.key]))));
+	const Vector2 *lean = p_builder.uv2s.ptr();
+	for (int pose = 0; pose < LEVEL_POSES; pose++) {
+		const Face3 face(_level_pose(at[0], lean[source[0]], pose, p_builder.lean), _level_pose(at[1], lean[source[1]], pose, p_builder.lean), _level_pose(at[2], lean[source[2]], pose, p_builder.lean));
+		for (const KeyValue<int, float> &E : weight) {
+			const Vector3 v = _level_pose(vr[E.key], lean[E.key], pose, p_builder.lean);
+			error = MAX(error, float(v.distance_to(face.get_closest_point_to(v))));
+		}
 	}
 	for (int k = 0; k < 3; k++) {
 		float d = 1e20f;
@@ -7742,6 +7764,8 @@ bool PlantGenerator::_card_triangle(const Builder &p_builder, const LocalVector<
 struct PlantGenerator::CardBlades {
 	const int *ix = nullptr;
 	const Vector3 *vr = nullptr;
+	const Vector2 *lean = nullptr;
+	float full_lean = 0.0f;
 	const LocalVector<LocalVector<int>> *tris = nullptr; // Per card, the first index of each of its triangles.
 	struct Blade {
 		int first = -1; // Its first vertex, or -1: not such a blade.
@@ -7772,7 +7796,7 @@ struct PlantGenerator::CardBlades {
 	}
 
 	CardBlades(const Builder &p_builder, const LocalVector<LocalVector<int>> &p_tris) :
-			ix(p_builder.indices.ptr()), vr(p_builder.verts.ptr()), tris(&p_tris) {
+			ix(p_builder.indices.ptr()), vr(p_builder.verts.ptr()), lean(p_builder.uv2s.ptr()), full_lean(p_builder.lean), tris(&p_tris) {
 		blades.resize(p_tris.size());
 		for (uint32_t c = 0; c < p_tris.size(); c++) {
 			const LocalVector<int> &card = p_tris[c];
@@ -7795,6 +7819,24 @@ struct PlantGenerator::CardBlades {
 		}
 	}
 
+	// Whether the margins and the midrib between two rows stay within the error of straight lines, in every pose.
+	bool span_fits(const Blade &p_blade, int p_from, int p_to, float p_error) const {
+		for (int pose = 0; pose < LEVEL_POSES; pose++) {
+			for (int side = 0; side < 3; side++) {
+				const int ia = p_blade.first + p_from * 3 + side, ib = p_blade.first + p_to * 3 + side;
+				const Vector3 a = _level_pose(vr[ia], lean[ia], pose, full_lean);
+				const Vector3 b = _level_pose(vr[ib], lean[ib], pose, full_lean);
+				for (int v = ia + 3; v < ib; v += 3) {
+					const Vector3 p = _level_pose(vr[v], lean[v], pose, full_lean);
+					if (p.distance_to(Geometry3D::get_closest_point_to_segment(p, a, b)) > p_error) {
+						return false;
+					}
+				}
+			}
+		}
+		return true;
+	}
+
 	// The card with only the rows its bend and outline need within the error: the longest span that stays within it, row
 	// after row (polygonal approximation, Imai and Iri 1988), on the two margins and the midrib at once. A span may lose
 	// or gain its share of a tenth of the card's area, by the rows it covers, so a blade narrower than the error keeps its
@@ -7815,16 +7857,9 @@ struct PlantGenerator::CardBlades {
 			float held = span_area(blade, from, to);
 			for (int r = from + 2; r < blade.rows; r++) {
 				held += span_area(blade, r - 1, r);
-				bool fits = Math::abs(span_area(blade, from, r) - held) <= slack * float(r - from);
-				for (int k = from + 1; k < r && fits; k++) {
-					for (int side = 0; side < 3 && fits; side++) {
-						const Vector3 &a = vr[blade.first + from * 3 + side], &b = vr[blade.first + r * 3 + side], &p = vr[blade.first + k * 3 + side];
-						const Vector3 ab = b - a;
-						const real_t t = CLAMP((p - a).dot(ab) / MAX(ab.length_squared(), (real_t)1e-12), (real_t)0.0, (real_t)1.0);
-						fits = p.distance_to(a + ab * t) <= p_error;
-					}
+				if (Math::abs(span_area(blade, from, r) - held) <= slack * float(r - from) && span_fits(blade, from, r, p_error)) {
+					to = r;
 				}
-				to = fits ? r : to;
 			}
 			const int v[2] = { blade.first + from * 3, blade.first + to * 3 };
 			for (int t = 0; t < 12; t += 3) {
@@ -8051,16 +8086,20 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 		for (int k = 0; k < 12; k++) {
 			flat.push_back(tri[k]);
 		}
-		Face3 fs[4];
-		for (int k = 0; k < 4; k++) {
-			fs[k] = Face3(vr[tri[k * 3]], vr[tri[k * 3 + 1]], vr[tri[k * 3 + 2]]);
-		}
-		for (int v : vs) {
-			float d = 1e20f;
-			for (int k = 0; k < 4; k++) {
-				d = MIN(d, vr[v].distance_to(fs[k].get_closest_point_to(vr[v])));
+		const Vector2 *lean = p_builder.uv2s.ptr();
+		for (int pose = 0; pose < LEVEL_POSES; pose++) {
+			Face3 fs[4];
+			for (int k = 0; k < 12; k++) {
+				fs[k / 3].vertex[k % 3] = _level_pose(vr[tri[k]], lean[tri[k]], pose, p_builder.lean);
 			}
-			flat_errors[c] = MAX(flat_errors[c], d);
+			for (int v : vs) {
+				const Vector3 p = _level_pose(vr[v], lean[v], pose, p_builder.lean);
+				float d = 1e20f;
+				for (const Face3 &f : fs) {
+					d = MIN(d, p.distance_to(f.get_closest_point_to(p)));
+				}
+				flat_errors[c] = MAX(flat_errors[c], d);
+			}
 		}
 	}
 	flat_start[cards] = flat.size();
@@ -8726,11 +8765,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v54"; // v54: bamboo's state holds its whole sway, and its twigs know their longest leaf; v53: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out; v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v55"; // v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v51"; // v51: as sets v54; v50: as sets v53; v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v52"; // v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -11542,6 +11581,29 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 	return _assemble_with_parts();
 }
 
+// The bend's two constants: k of a lean k U^2, and rad per m/s where the crown streamlines (0: it does not). Measured, as
+// _assemble_mesh() has it.
+Vector2 PlantGenerator::_wind_bend() const {
+	const bool mat_plant = preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset);
+	const bool grass_like = preset == PRESET_SEDGE || preset == PRESET_NODDING_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
+	return Vector2(mat_plant ? 0.0f : (grass_like ? 0.0021f * 0.17f / 0.41f : 0.0021f), preset == PRESET_BAMBOO ? 0.012f : 0.0f);
+}
+
+// Against a press (trample, snow, ruts), not the wind.
+float PlantGenerator::_stiffness() const {
+	return preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f))));
+}
+
+// The lean at full weight a simpler drawing of the plant is measured at (_level_pose()): a strong wind's, 12 m/s at the
+// plant's top, or half of a full press, whichever is more. A jump grows with the lean, so a plant laid flat stays within
+// two pixels where its levels change.
+float PlantGenerator::_level_lean() const {
+	const Vector2 bend = _wind_bend();
+	const float wind = bend.y > 0.0f ? bend.y * 12.0f : bend.x * 144.0f;
+	const float press = 1.2f / MAX(Math::sqrt(_stiffness()), 0.3f);
+	return MAX(wind, 0.5f * press);
+}
+
 // The builders as the plant's mesh: smooth normals, materials, card and distance LODs, the shadow mesh, and the
 // field's stats (or the arrays they come from, in r_arrays, for the caller to prime with its parts).
 Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
@@ -11549,6 +11611,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 	// origin (1024 to a turn), the fraction the distance over 2 m. 0 is the origin itself.
 	for (Builder &b : builders) {
 		_tag_organ(b);
+		b.lean = _level_lean();
 		Vector2 *uw = b.uv2s.ptrw();
 		for (int i = 0; i < b.verts.size(); i++) {
 			const int o = b.organs[i];
@@ -11798,13 +11861,12 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		// Height drops out within a group: the stiffness goes as m f0^2 h (Dupont et al. 2010, Eq. 2.3) with f0 ~ h^-1/2
 		// (de Langre 2019), so k does not change with the plant's size.
 		{
-			const bool mat_plant = preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset);
-			const bool grass_like = preset == PRESET_SEDGE || preset == PRESET_NODDING_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
-			mat->set_shader_parameter("wind_bend", mat_plant ? 0.0f : (grass_like ? 0.0021f * 0.17f / 0.41f : 0.0021f));
-			mat->set_shader_parameter("wind_lin", preset == PRESET_BAMBOO ? 0.012f : 0.0f);
+			const Vector2 bend = _wind_bend();
+			mat->set_shader_parameter("wind_bend", bend.x);
+			mat->set_shader_parameter("wind_lin", bend.y);
 		}
 		// Trample and snow (not the wind): stiffer the bigger and woodier, bramble canes and bracken stipes.
-		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
+		mat->set_shader_parameter("stiffness", _stiffness());
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 		surface_builder.push_back(s);
 	}
@@ -11838,7 +11900,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				Dictionary lod_map;
 				if (feature_lods) {
 					static const LocalVector<Builder::Tube> no_tubes;
-					lod_map = _feature_lods(arr, i < int(surface_builder.size()) ? builders[surface_builder[i]].tubes : no_tubes);
+					lod_map = _feature_lods(arr, i < int(surface_builder.size()) ? builders[surface_builder[i]].tubes : no_tubes, _level_lean());
 				} else {
 					for (int l = 0; l < im->get_surface_lod_count(i); l++) {
 						lod_map[im->get_surface_lod_size(i, l)] = im->get_surface_lod_indices(i, l);
@@ -11957,7 +12019,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 //   triangles. No level keeps under 95% of the rest's area.
 // Levels as the importer cuts them, absolute error in the mesh's units, each kept when it has at most three quarters
 // of the triangles of the last.
-Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes) {
+Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean) {
 	Dictionary lods;
 	const PackedVector3Array verts = r_arrays[Mesh::ARRAY_VERTEX];
 	const PackedInt32Array indices = r_arrays[Mesh::ARRAY_INDEX];
@@ -12011,9 +12073,11 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 	rest_out.resize(rest.size());
 
 	// Each stem's rings: centre, frame and radius, as _add_stem() laid them out.
+	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
 	struct Ring {
 		Vector3 c, x, y;
 		float r = 0.0f;
+		Vector3 posed[LEVEL_POSES]; // The centre in each pose.
 	};
 	LocalVector<LocalVector<Ring>> rings;
 	LocalVector<float> tube_radius;
@@ -12045,6 +12109,9 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 				ring.x = last_x;
 				ring.y = last_y;
 			}
+			for (int pose = 0; pose < LEVEL_POSES; pose++) {
+				ring.posed[pose] = uv2s.size() == vcount ? _level_pose(ring.c, uv2s[base], pose, p_lean) : ring.c;
+			}
 			rmax = MAX(rmax, ring.r);
 		}
 		tube_radius[t] = rmax;
@@ -12052,7 +12119,6 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 	// The rings of fewer sides, three or half the stem's, made when a level first needs them.
 	const PackedVector3Array normals = r_arrays[Mesh::ARRAY_NORMAL];
 	const PackedVector2Array uvs = r_arrays[Mesh::ARRAY_TEX_UV];
-	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
 	const PackedColorArray colors = r_arrays[Mesh::ARRAY_COLOR];
 	PackedVector3Array add_v, add_n;
 	PackedVector2Array add_uv, add_uv2;
@@ -12108,8 +12174,12 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			int at = -1;
 			for (int k = span.x + 1; k < span.y; k++) {
 				const float t = float(k - span.x) / float(span.y - span.x);
-				const Vector3 on = Geometry3D::get_closest_point_to_segment(rs[k].c, rs[span.x].c, rs[span.y].c);
-				const float d = rs[k].c.distance_to(on) + Math::abs(rs[k].r - Math::lerp(rs[span.x].r, rs[span.y].r, t));
+				float bow = 0.0f;
+				for (int pose = 0; pose < LEVEL_POSES; pose++) {
+					const Vector3 &c = rs[k].posed[pose];
+					bow = MAX(bow, float(c.distance_to(Geometry3D::get_closest_point_to_segment(c, rs[span.x].posed[pose], rs[span.y].posed[pose]))));
+				}
+				const float d = bow + Math::abs(rs[k].r - Math::lerp(rs[span.x].r, rs[span.y].r, t));
 				if (d > worst) {
 					worst = d;
 					at = k;
@@ -12258,6 +12328,7 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			}
 		}
 		Builder source;
+		source.lean = p_lean;
 		source.verts = verts;
 		source.normals = normals;
 		source.uvs = uvs;

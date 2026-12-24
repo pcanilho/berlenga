@@ -5176,22 +5176,53 @@ Dictionary TreeGenerator::get_leaf_form(Preset p_preset) {
 	return d;
 }
 
+// Whether a shader may place a vertex elsewhere: it writes VERTEX or POSITION, or has includes this can't see.
+static bool _moves_vertices(const String &p_code) {
+	if (p_code.contains("#include") || p_code.contains("POSITION") || p_code.contains("MODELVIEW_MATRIX =")) {
+		return true;
+	}
+	for (int at = p_code.find("VERTEX"); at >= 0; at = p_code.find("VERTEX", at + 6)) {
+		if (at > 0 && is_ascii_identifier_char(p_code[at - 1])) {
+			continue;
+		}
+		int i = at + 6;
+		if (i < p_code.length() && is_ascii_identifier_char(p_code[i])) {
+			continue;
+		}
+		while (i < p_code.length() && (p_code[i] == '.' || is_ascii_identifier_char(p_code[i]))) {
+			i++; // .xz
+		}
+		while (i < p_code.length() && is_whitespace(p_code[i])) {
+			i++;
+		}
+		if (i + 1 < p_code.length() && ((p_code[i] == '=' && p_code[i + 1] != '=') || (String("+-*/").contains_char(p_code[i]) && p_code[i + 1] == '='))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 float TreeGenerator::get_shoot_displacement(const Ref<Mesh> &p_mesh) {
 	if (p_mesh.is_null() || p_mesh->get_surface_count() == 0) {
 		return -1.0f;
 	}
 	float most = 0.0f;
 	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
-		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(i);
-		if (sm.is_null() || sm->get_shader().is_null()) {
+		const Ref<Material> material = p_mesh->surface_get_material(i);
+		const Ref<BaseMaterial3D> plain = material;
+		if (plain.is_valid() && !plain->get_flag(BaseMaterial3D::FLAG_FIXED_SIZE) && !plain->is_grow_enabled() && plain->get_billboard_mode() == BaseMaterial3D::BILLBOARD_DISABLED && plain->get_next_pass().is_null()) {
+			continue;
+		}
+		const Ref<ShaderMaterial> sm = material;
+		if (sm.is_null() || sm->get_shader().is_null() || sm->get_next_pass().is_valid()) {
 			return -1.0f;
 		}
 		const String code = sm->get_shader()->get_code();
 		if (!code.contains("flutter_amount")) {
-			if (!code.contains("bark_tube_spiral")) {
+			if (_moves_vertices(code)) {
 				return -1.0f;
 			}
-			continue; // A twig's bark: its vertex() works out colours, not places.
+			continue; // Bark: its vertex() works out colours, not places.
 		}
 		const Variant amount = sm->get_shader_parameter(SNAME("flutter_amount"));
 		const Variant size = sm->get_shader_parameter(SNAME("flutter_size"));

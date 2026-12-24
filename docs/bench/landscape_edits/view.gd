@@ -49,6 +49,11 @@ func _settle(what: String) -> void:
 	var share := vt.get_feedback_held_share() if vt else -1.0
 	if share >= 0.0:
 		print("%s: PAGE_CACHE hit=%.1f%% asked=%d held=%d size=%d" % [what, share * 100.0, vt.get_feedback_count(), vt.get_resident_count(), vt.get_capacity()])
+	# The ground's pixels by what they need of the full shader (raster, the last readback): nothing, a page on its way, the blend.
+	var need: Vector3i = land.get_stats().get("page_reports", Vector3i())
+	var all := need.x + need.y + need.z
+	if raster and all > 0:
+		print("%s: PAGE_NEED served=%.2f%% missing=%.2f%% blend=%.2f%% of %d reports; draws page=%d split=%d" % [what, need.x * 100.0 / all, need.y * 100.0 / all, need.z * 100.0 / all, all, land.get_stats()["page_shader_draws"], land.get_stats()["page_split_draws"]])
 	print("%s: settled after %d frames, %.1f s; VT %s, %d pages baked" % [what, n, (Time.get_ticks_msec() - start) / 1000.0, "on" if vt else "OFF", baked])
 
 

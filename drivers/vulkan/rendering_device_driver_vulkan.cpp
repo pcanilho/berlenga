@@ -988,6 +988,13 @@ Error RenderingDeviceDriverVulkan::_check_device_features() {
 	return OK;
 }
 
+// 64 bits: two parts of the pipeline cache may never share a key, and a project has thousands of shaders.
+static uint64_t _pipeline_cache_key_add(uint64_t p_key, const void *p_data, uint32_t p_size) {
+	const uint32_t low = hash_murmur3_buffer(p_data, p_size, uint32_t(p_key) ^ HASH_MURMUR3_SEED);
+	const uint32_t high = hash_murmur3_buffer(p_data, p_size, uint32_t(p_key >> 32) ^ 0x9e3779b9);
+	return uint64_t(high) << 32 | low;
+}
+
 static uint32_t _align_up(uint32_t size, uint32_t alignment) {
 	return (size + (alignment - 1)) & ~(alignment - 1);
 }
@@ -2148,16 +2155,6 @@ Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 }
 
 Error RenderingDeviceDriverVulkan::_initialize_pipeline_cache() {
-	pipelines_cache.buffer.resize(sizeof(PipelineCacheHeader));
-	PipelineCacheHeader *header = (PipelineCacheHeader *)(pipelines_cache.buffer.ptrw());
-	*header = {};
-	header->magic = 868 + VK_PIPELINE_CACHE_HEADER_VERSION_ONE;
-	header->device_id = physical_device_properties.deviceID;
-	header->vendor_id = physical_device_properties.vendorID;
-	header->driver_version = physical_device_properties.driverVersion;
-	memcpy(header->uuid, physical_device_properties.pipelineCacheUUID, VK_UUID_SIZE);
-	header->driver_abi = sizeof(void *);
-
 	pipeline_cache_id = String::hex_encode_buffer(physical_device_properties.pipelineCacheUUID, VK_UUID_SIZE);
 	pipeline_cache_id += "-driver-" + itos(physical_device_properties.driverVersion);
 
@@ -2723,6 +2720,14 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 		address_info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
 		address_info.buffer = vk_buffer;
 		buf_info->device_address = vkGetBufferDeviceAddress(vk_device, &address_info);
+#ifdef DEBUG_ENABLED
+		MutexLock lock(addressed_buffers_mutex);
+		AddressedBuffer &addressed = addressed_buffers[buf_info->device_address];
+		addressed = AddressedBuffer();
+		addressed.address = buf_info->device_address;
+		addressed.size = p_size;
+		addressed.created_frame = addressed_buffers_frame;
+#endif
 	}
 
 	return BufferID(buf_info);
@@ -2747,6 +2752,22 @@ bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, Dat
 
 void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
+#ifdef DEBUG_ENABLED
+	if (buf_info->device_address != 0) {
+		MutexLock lock(addressed_buffers_mutex);
+		RBMap<uint64_t, AddressedBuffer>::Element *E = addressed_buffers.find(buf_info->device_address);
+		if (E) {
+			E->value().freed_frame = addressed_buffers_frame;
+			if (freed_buffers.size() < FREED_BUFFERS_KEPT) {
+				freed_buffers.push_back(E->value());
+			} else {
+				freed_buffers[freed_buffer_count % FREED_BUFFERS_KEPT] = E->value();
+			}
+			freed_buffer_count++;
+			addressed_buffers.erase(E);
+		}
+	}
+#endif
 	if (buf_info->vk_view) {
 		vkDestroyBufferView(vk_device, buf_info->vk_view, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER_VIEW));
 	}
@@ -2767,6 +2788,46 @@ void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 	} else {
 		VersatileResource::free(resources_allocator, buf_info);
 	}
+}
+
+String RenderingDeviceDriverVulkan::buffer_describe_device_address(uint64_t p_address) const {
+#ifdef DEBUG_ENABLED
+	MutexLock lock(addressed_buffers_mutex);
+	const auto label = [](const AddressedBuffer &p_buffer) {
+		return vformat("\"%s\" (0x%s, %d bytes, made in frame %d)", p_buffer.name.is_empty() ? String("unnamed") : p_buffer.name, String::num_uint64(p_buffer.address, 16), p_buffer.size, p_buffer.created_frame);
+	};
+	String text = vformat("frame %d: ", addressed_buffers_frame);
+	const RBMap<uint64_t, AddressedBuffer>::Element *below = addressed_buffers.find_closest(p_address);
+	const bool live = below && p_address - below->key() < below->value().size;
+	if (live) {
+		text += vformat("byte %d of the live buffer ", p_address - below->key()) + label(below->value());
+	}
+	// Newest first: the memory may have been used again since.
+	uint32_t listed = 0;
+	for (uint64_t i = freed_buffer_count; i > 0 && freed_buffer_count - i < freed_buffers.size() && listed < 4; i--) {
+		const AddressedBuffer &freed = freed_buffers[(i - 1) % FREED_BUFFERS_KEPT];
+		if (p_address >= freed.address && p_address - freed.address < freed.size) {
+			text += vformat("%sbyte %d of ", live || listed > 0 ? "; " : "", p_address - freed.address) + label(freed) + vformat(", freed in frame %d", freed.freed_frame);
+			listed++;
+		}
+	}
+	if (!live && listed == 0) {
+		text += vformat("in none of the %d live buffers nor of the last %d freed", addressed_buffers.size(), freed_buffers.size());
+		if (below) {
+			text += vformat("; %d bytes past the end of ", p_address - below->key() - below->value().size) + label(below->value());
+		}
+		const RBMap<uint64_t, AddressedBuffer>::Element *above = below ? below->next() : addressed_buffers.front();
+		if (above) {
+			text += vformat("; %d bytes before ", above->key() - p_address) + label(above->value());
+		}
+		if (!addressed_buffers.is_empty()) {
+			text += vformat("; live buffers span 0x%s to 0x%s", String::num_uint64(addressed_buffers.front()->key(), 16), String::num_uint64(addressed_buffers.back()->key() + addressed_buffers.back()->value().size, 16));
+		}
+	}
+	return text;
+#else
+	return String();
+#endif
 }
 
 uint64_t RenderingDeviceDriverVulkan::buffer_get_allocation_size(BufferID p_buffer) {
@@ -5334,9 +5395,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		}
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
-		if (rt_library_log_enabled) {
-			shader_info.spirv_hash = hash_murmur3_buffer(decoded_spirv.ptr(), decoded_spirv.size(), shader_info.spirv_hash ? uint32_t(shader_info.spirv_hash) : HASH_MURMUR3_SEED);
-		}
+		shader_info.spirv_hash = _pipeline_cache_key_add(shader_info.spirv_hash, decoded_spirv.ptr(), decoded_spirv.size());
 
 		if (moltenvk_msl32_fences_unsupported) {
 			_spirv_lower_msl32_memory_ops(decoded_spirv, shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE);
@@ -6347,131 +6406,123 @@ void RenderingDeviceDriverVulkan::command_bind_push_constants(CommandBufferID p_
 
 int RenderingDeviceDriverVulkan::caching_instance_count = 0;
 
-bool RenderingDeviceDriverVulkan::pipeline_cache_create(const Vector<uint8_t> &p_data) {
+uint64_t RenderingDeviceDriverVulkan::PipelineCacheBackend::part_create(const uint8_t *p_data, uint64_t p_size) {
+	VkPipelineCacheCreateInfo cache_info = {};
+	cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+	cache_info.initialDataSize = p_size;
+	cache_info.pInitialData = p_size ? p_data : nullptr;
+	VkPipelineCache vk_cache = VK_NULL_HANDLE;
+	const VkResult err = vkCreatePipelineCache(vk_device, &cache_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE), &vk_cache);
+	if (err != VK_SUCCESS) {
+		WARN_PRINT_ONCE(vformat("vkCreatePipelineCache failed with error %d.", err));
+		return 0;
+	}
+	return (uint64_t)vk_cache;
+}
+
+uint64_t RenderingDeviceDriverVulkan::PipelineCacheBackend::part_get_size(uint64_t p_part) {
+	size_t size = 0;
+	const VkResult err = vkGetPipelineCacheData(vk_device, (VkPipelineCache)p_part, &size, nullptr);
+	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, 0, vformat("Couldn't get Vulkan pipeline cache data (VkResult error %d).", err));
+	return size;
+}
+
+bool RenderingDeviceDriverVulkan::PipelineCacheBackend::part_get_data(uint64_t p_part, Vector<uint8_t> &r_data) {
+	// A pipeline made between the two calls grows the data past the size asked for (VK_INCOMPLETE): ask again.
+	for (int i = 0; i < 4; i++) {
+		size_t size = part_get_size(p_part);
+		if (size == 0) {
+			return false;
+		}
+		r_data.resize_uninitialized(size);
+		const VkResult err = vkGetPipelineCacheData(vk_device, (VkPipelineCache)p_part, &size, r_data.ptrw());
+		if (err == VK_SUCCESS) {
+			r_data.resize(size);
+			return true;
+		}
+		ERR_FAIL_COND_V_MSG(err != VK_INCOMPLETE, false, vformat("Couldn't get Vulkan pipeline cache data (VkResult error %d).", err));
+	}
+	return false;
+}
+
+void RenderingDeviceDriverVulkan::PipelineCacheBackend::part_free(uint64_t p_part) {
+	vkDestroyPipelineCache(vk_device, (VkPipelineCache)p_part, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
+}
+
+RenderingDeviceDriverVulkan::PipelineCachePart::PipelineCachePart(PipelineCacheStore &p_store, uint64_t p_key, bool p_use) {
+	if (p_use && p_store.is_open()) {
+		store = &p_store;
+		key = p_key;
+		vk_cache = (VkPipelineCache)store->acquire(key);
+	}
+}
+
+RenderingDeviceDriverVulkan::PipelineCachePart::~PipelineCachePart() {
+	if (store) {
+		store->release(key);
+	}
+}
+
+bool RenderingDeviceDriverVulkan::pipeline_cache_create(const String &p_directory, uint64_t p_max_size) {
 	if (caching_instance_count) {
 		WARN_PRINT("There's already a RenderingDeviceDriverVulkan instance doing PSO caching. Only one can at the same time. This one won't.");
 		return false;
 	}
+
+	// What makes a driver's cache data unusable by another. Drivers check their own header too, but not all of this.
+	Vector<uint8_t> device;
+	const uint32_t identity[4] = { physical_device_properties.vendorID, physical_device_properties.deviceID, physical_device_properties.driverVersion, uint32_t(sizeof(void *)) };
+	device.resize(sizeof(identity) + VK_UUID_SIZE);
+	memcpy(device.ptrw(), identity, sizeof(identity));
+	memcpy(device.ptrw() + sizeof(identity), physical_device_properties.pipelineCacheUUID, VK_UUID_SIZE);
+
+	pipeline_cache_backend.set_device(vk_device);
+	if (!pipeline_cache_store.open(&pipeline_cache_backend, p_directory, device, p_max_size)) {
+		WARN_PRINT(vformat("Can't keep a pipeline cache in %s.", p_directory));
+		return false;
+	}
 	caching_instance_count++;
-
-	pipelines_cache.current_size = 0;
-	pipelines_cache.buffer.resize(sizeof(PipelineCacheHeader));
-
-	// Parse.
-	{
-		if (p_data.is_empty()) {
-			// No pre-existing cache, just create it.
-		} else if (p_data.size() <= (int)sizeof(PipelineCacheHeader)) {
-			print_verbose("Invalid/corrupt Vulkan pipelines cache. Existing shader pipeline cache will be ignored, which may result in stuttering during gameplay.");
-		} else {
-			const PipelineCacheHeader *loaded_header = reinterpret_cast<const PipelineCacheHeader *>(p_data.ptr());
-			if (loaded_header->magic != 868 + VK_PIPELINE_CACHE_HEADER_VERSION_ONE) {
-				print_verbose("Invalid Vulkan pipelines cache magic number. Existing shader pipeline cache will be ignored, which may result in stuttering during gameplay.");
-			} else {
-				const uint8_t *loaded_buffer_start = p_data.ptr() + sizeof(PipelineCacheHeader);
-				uint32_t loaded_buffer_size = p_data.size() - sizeof(PipelineCacheHeader);
-				const PipelineCacheHeader *current_header = (PipelineCacheHeader *)pipelines_cache.buffer.ptr();
-				if (loaded_header->data_hash != hash_murmur3_buffer(loaded_buffer_start, loaded_buffer_size) ||
-						loaded_header->data_size != loaded_buffer_size ||
-						loaded_header->vendor_id != current_header->vendor_id ||
-						loaded_header->device_id != current_header->device_id ||
-						loaded_header->driver_version != current_header->driver_version ||
-						memcmp(loaded_header->uuid, current_header->uuid, VK_UUID_SIZE) != 0 ||
-						loaded_header->driver_abi != current_header->driver_abi) {
-					print_verbose("Invalid Vulkan pipelines cache header. This may be due to an engine change, GPU change or graphics driver version change. Existing shader pipeline cache will be ignored, which may result in stuttering during gameplay.");
-				} else {
-					pipelines_cache.current_size = loaded_buffer_size;
-					pipelines_cache.buffer = p_data;
-				}
-			}
-		}
-	}
-
-	// Create.
-	{
-		VkPipelineCacheCreateInfo cache_info = {};
-		cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-		cache_info.initialDataSize = pipelines_cache.buffer.size() - sizeof(PipelineCacheHeader);
-		cache_info.pInitialData = pipelines_cache.buffer.ptr() + sizeof(PipelineCacheHeader);
-
-		VkResult err = vkCreatePipelineCache(vk_device, &cache_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE), &pipelines_cache.vk_cache);
-		if (err != VK_SUCCESS) {
-			WARN_PRINT("vkCreatePipelinecache failed with error " + itos(err) + ".");
-			return false;
-		}
-	}
-
+	const PipelineCacheStore::Statistics statistics = pipeline_cache_store.get_statistics();
+	print_verbose(vformat("Startup PSO cache (%.1f MiB in %d parts)", statistics.bytes / (1024.0 * 1024.0), statistics.parts));
 	return true;
 }
 
-// The driver serialises access to one VkPipelineCache internally (no VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT
-// here), and a ray tracing pipeline with many hit groups can take minutes to compile. BERLENGA_RT_PIPELINE_CACHE=own
-// gives ray tracing pipelines a cache of their own (kept for the run, not saved; the Vulkan guide's per-thread caches
-// merged later, without the merge) and =none compiles them with no cache, to tell whether other threads' pipeline
-// creation waits on that compile.
-VkPipelineCache RenderingDeviceDriverVulkan::_rt_pipeline_cache() {
-	static const String mode = OS::get_singleton()->get_environment("BERLENGA_RT_PIPELINE_CACHE");
-	if (mode == "none") {
-		return VK_NULL_HANDLE;
+void RenderingDeviceDriverVulkan::pipeline_cache_save(uint64_t p_min_growth, bool p_closing) {
+	pipeline_cache_store.save(p_min_growth, p_closing);
+	if (p_closing) {
+		const PipelineCacheStore::Statistics statistics = pipeline_cache_store.get_statistics();
+		print_verbose(vformat("PSO cache: %.1f MiB in %d parts, %d used by this launch (%d of them from earlier ones), %d dropped as unused for the longest", statistics.bytes / (1024.0 * 1024.0), statistics.parts, statistics.used, statistics.used_from_disk, statistics.evicted));
 	}
-	if (mode != "own") {
-		return pipelines_cache.vk_cache;
-	}
-	MutexLock lock(rt_own_pipeline_cache_mutex);
-	if (rt_own_pipeline_cache == VK_NULL_HANDLE) {
-		VkPipelineCacheCreateInfo cache_info = {};
-		cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-		if (vkCreatePipelineCache(vk_device, &cache_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE), &rt_own_pipeline_cache) != VK_SUCCESS) {
-			rt_own_pipeline_cache = VK_NULL_HANDLE;
-		}
-		print_line(vformat("RT pipelines compile against their own pipeline cache (%s).", rt_own_pipeline_cache != VK_NULL_HANDLE ? "created" : "failed, none used"));
-	}
-	return rt_own_pipeline_cache;
 }
 
 void RenderingDeviceDriverVulkan::pipeline_cache_free() {
-	DEV_ASSERT(pipelines_cache.vk_cache);
-	if (rt_own_pipeline_cache != VK_NULL_HANDLE) {
-		vkDestroyPipelineCache(vk_device, rt_own_pipeline_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
-		rt_own_pipeline_cache = VK_NULL_HANDLE;
-	}
-
-	vkDestroyPipelineCache(vk_device, pipelines_cache.vk_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
-	pipelines_cache.vk_cache = VK_NULL_HANDLE;
+	DEV_ASSERT(pipeline_cache_store.is_open());
+	pipeline_cache_store.close();
 
 	DEV_ASSERT(caching_instance_count > 0);
 	caching_instance_count--;
 }
 
-size_t RenderingDeviceDriverVulkan::pipeline_cache_query_size() {
-	DEV_ASSERT(pipelines_cache.vk_cache);
-
-	// FIXME:
-	// We're letting the cache grow unboundedly. We may want to set at limit and see if implementations use LRU or the like.
-	// If we do, we won't be able to assume any longer that the cache is dirty if, and only if, it has grown.
-	VkResult err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &pipelines_cache.current_size, nullptr);
-	ERR_FAIL_COND_V_MSG(err, 0, vformat("Couldn't get Vulkan pipeline cache data (VkResult error %d).", err));
-
-	return pipelines_cache.current_size;
+uint64_t RenderingDeviceDriverVulkan::_rt_pipeline_cache_key(VectorView<PipelineShader> p_shaders) {
+	uint64_t key = 0;
+	for (uint32_t i = 0; i < p_shaders.size(); i++) {
+		const uint64_t spirv_hash = ((const ShaderInfo *)p_shaders[i].shader.id)->spirv_hash;
+		key = _pipeline_cache_key_add(key, &spirv_hash, sizeof(spirv_hash));
+	}
+	return key;
 }
 
-Vector<uint8_t> RenderingDeviceDriverVulkan::pipeline_cache_serialize() {
-	DEV_ASSERT(pipelines_cache.vk_cache);
+bool RenderingDeviceDriverVulkan::_rt_pipeline_cache_enabled() {
+	static const bool enabled = OS::get_singleton()->get_environment("BERLENGA_RT_PIPELINE_CACHE") != "none";
+	return enabled;
+}
 
-	pipelines_cache.buffer.resize(pipelines_cache.current_size + sizeof(PipelineCacheHeader));
-
-	VkResult err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &pipelines_cache.current_size, pipelines_cache.buffer.ptrw() + sizeof(PipelineCacheHeader));
-	// Incomplete is OK because the cache may have grown since the size was queried (unless when exiting).
-	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS && err != VK_INCOMPLETE, Vector<uint8_t>(), vformat("Couldn't get Vulkan pipeline cache data (VkResult error %d).", err));
-
-	// The real buffer size may now be bigger than the updated current_size.
-	// We take into account the new size but keep the buffer resized in a worst-case fashion.
-
-	PipelineCacheHeader *header = (PipelineCacheHeader *)pipelines_cache.buffer.ptrw();
-	header->data_size = pipelines_cache.current_size;
-	header->data_hash = hash_murmur3_buffer(pipelines_cache.buffer.ptr() + sizeof(PipelineCacheHeader), pipelines_cache.current_size);
-
-	return pipelines_cache.buffer;
+void RenderingDeviceDriverVulkan::_rt_library_destroy(RaytracingPipelineID p_library) {
+	{
+		MutexLock lock(rt_library_cache_keys_mutex);
+		rt_library_cache_keys.erase(p_library.id);
+	}
+	vkDestroyPipeline(vk_device, (VkPipeline)p_library.id, nullptr);
 }
 
 /*******************/
@@ -7455,7 +7506,8 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 #endif
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = vkCreateGraphicsPipelines(vk_device, pipelines_cache.vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
+	const PipelineCachePart cache_part(pipeline_cache_store, shader_info->spirv_hash);
+	VkResult err = vkCreateGraphicsPipelines(vk_device, cache_part, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 
 	// Don't print error for VK_ERROR_UNKNOWN on Adreno 660.
 	if (unlikely(err == VK_ERROR_UNKNOWN && driver_workarounds.dont_print_on_render_pipeline_creation_failure)) {
@@ -8734,7 +8786,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_hit_group_library_cache.getptr(key);
 		if (existing) {
-			vkDestroyPipeline(vk_device, (VkPipeline)lib.id, nullptr); // Never linked.
+			_rt_library_destroy(lib); // Never linked.
 			_rt_library_ref_locked(*existing);
 			return *existing;
 		}
@@ -8792,8 +8844,78 @@ void RenderingDeviceDriverVulkan::_rt_parallel_for(uint32_t p_count, F &p_fn) {
 	memdelete_arr(helper_threads);
 }
 
+#if VULKAN_RAYTRACING_ENABLED
+// BERLENGA_EMPTY_TRACE=1: every ray tracing pipeline has its own groups, but of shaders that do nothing. The processor's
+// share of a path traced frame is all there (gathering, structure builds, bindings) and the picture is not. On a software
+// renderer that is the way to time a scene whose shaders take minutes to compile and more memory than there is.
+static VkPipeline _rt_create_empty_pipeline(VkDevice p_device, PFN_vkCreateRayTracingPipelinesKHR p_create, VkPipelineLayout p_layout, uint32_t p_raygens, uint32_t p_misses, uint32_t p_hit_groups, uint32_t p_callables, uint32_t p_max_recursion) {
+	constexpr uint32_t STAGES = 3;
+	const uint32_t models[STAGES] = { 5313, 5317, 5318 }; // RayGenerationKHR, MissKHR, CallableKHR.
+	const VkShaderStageFlagBits stage_bits[STAGES] = { VK_SHADER_STAGE_RAYGEN_BIT_KHR, VK_SHADER_STAGE_MISS_BIT_KHR, VK_SHADER_STAGE_CALLABLE_BIT_KHR };
+	VkPipelineShaderStageCreateInfo stages[STAGES] = {};
+	for (uint32_t i = 0; i < STAGES; i++) {
+		// void main() {}
+		const uint32_t code[] = {
+			0x07230203, 0x00010400, 0, 5, 0,
+			(2 << 16) | 17, 4479, // OpCapability RayTracingKHR
+			(6 << 16) | 10, 0x5f565053, 0x5f52484b, 0x5f796172, 0x63617274, 0x00676e69, // OpExtension "SPV_KHR_ray_tracing"
+			(3 << 16) | 14, 0, 1, // OpMemoryModel Logical GLSL450
+			(5 << 16) | 15, models[i], 1, 0x6e69616d, 0, // OpEntryPoint %1 "main"
+			(2 << 16) | 19, 2, // %2 = OpTypeVoid
+			(3 << 16) | 33, 3, 2, // %3 = OpTypeFunction %2
+			(5 << 16) | 54, 2, 1, 0, 3, // %1 = OpFunction %2 None %3
+			(2 << 16) | 248, 4, // %4 = OpLabel
+			(1 << 16) | 253, // OpReturn
+			(1 << 16) | 56, // OpFunctionEnd
+		};
+		VkShaderModuleCreateInfo module_info = {};
+		module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+		module_info.codeSize = sizeof(code);
+		module_info.pCode = code;
+		stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		stages[i].stage = stage_bits[i];
+		stages[i].pName = "main";
+		vkCreateShaderModule(p_device, &module_info, nullptr, &stages[i].module);
+	}
+	LocalVector<VkRayTracingShaderGroupCreateInfoKHR> groups;
+	const uint32_t counts[4] = { p_raygens, p_misses, p_hit_groups, p_callables };
+	const uint32_t general[4] = { 0, 1, VK_SHADER_UNUSED_KHR, 2 };
+	for (uint32_t kind = 0; kind < 4; kind++) {
+		for (uint32_t i = 0; i < counts[kind]; i++) {
+			VkRayTracingShaderGroupCreateInfoKHR group = {};
+			group.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
+			group.type = kind == 2 ? VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR : VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
+			group.generalShader = general[kind];
+			group.closestHitShader = VK_SHADER_UNUSED_KHR;
+			group.anyHitShader = VK_SHADER_UNUSED_KHR;
+			group.intersectionShader = VK_SHADER_UNUSED_KHR;
+			groups.push_back(group);
+		}
+	}
+	VkRayTracingPipelineCreateInfoKHR info = {};
+	info.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
+	info.layout = p_layout;
+	info.stageCount = STAGES;
+	info.pStages = stages;
+	info.groupCount = groups.size();
+	info.pGroups = groups.ptr();
+	info.maxPipelineRayRecursionDepth = p_max_recursion;
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	const VkResult err = p_create(p_device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+	for (VkPipelineShaderStageCreateInfo &stage : stages) {
+		vkDestroyShaderModule(p_device, stage.module, nullptr);
+	}
+	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, VK_NULL_HANDLE, vformat("Couldn't create an empty ray tracing pipeline (VkResult error %d).", err));
+	return pipeline;
+}
+#endif
+
 RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
+	static const bool empty_trace = OS::get_singleton()->get_environment("BERLENGA_EMPTY_TRACE") == "1";
+	if (empty_trace) {
+		return RaytracingPipelineID(_rt_create_empty_pipeline(vk_device, device_functions.CreateRaytracingPipelinesKHR, ((const ShaderInfo *)p_layout_defining_shader.id)->vk_pipeline_layout, p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size(), p_max_trace_recursion_depth));
+	}
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
 	// Hit groups never end up here directly — each is content-cached as its own library below,
 	// so an unchanged hit group across calls is a cache hit, not a recompile.
@@ -9026,7 +9148,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 void RenderingDeviceDriverVulkan::_rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages) {
 	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
 	// Built libraries count every thread's builds meanwhile, so it is exact only while one pipeline builds at a time.
-	print_line(vformat("RT_LINK libraries %d built %d in %.1f ms, link %.1f ms (%s, cache %s)", p_libraries, p_built, p_libraries_usec / 1000.0, p_link_usec / 1000.0, p_own_stages ? "own raygen/miss stages" : "libraries only", (p_own_stages || cache_links) && _rt_pipeline_cache() != VK_NULL_HANDLE ? "on" : "off"));
+	print_line(vformat("RT_LINK libraries %d built %d in %.1f ms, link %.1f ms (%s, cache %s)", p_libraries, p_built, p_libraries_usec / 1000.0, p_link_usec / 1000.0, p_own_stages ? "own raygen/miss stages" : "libraries only", (p_own_stages || cache_links) && _rt_pipeline_cache_enabled() && pipeline_cache_store.is_open() ? "on" : "off"));
 }
 
 bool RenderingDeviceDriverVulkan::_rt_general_library_enabled() const {
@@ -9066,7 +9188,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_general_library_cache.getptr(key);
 		if (existing) {
-			vkDestroyPipeline(vk_device, (VkPipeline)lib.id, nullptr);
+			_rt_library_destroy(lib);
 			_rt_library_ref_locked(*existing);
 			return *existing;
 		}
@@ -9178,8 +9300,14 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	rt_library_build_count.increment();
-	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, _rt_pipeline_cache(), 1, &pipeline_create_info, nullptr, &vk_pipeline);
+	const uint64_t cache_key = _rt_pipeline_cache_key(p_shaders);
+	const PipelineCachePart cache_part(pipeline_cache_store, cache_key, _rt_pipeline_cache_enabled());
+	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, cache_part, 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
+	{
+		MutexLock lock(rt_library_cache_keys_mutex);
+		rt_library_cache_keys[(uint64_t)vk_pipeline] = cache_key;
+	}
 	if (pipeline_stats_enabled) {
 		// Groups: general (raygen, miss) first, then hit groups (in the order the hit group slots were added), then callables.
 		_pipeline_stats_dump(vk_pipeline, vformat("rt_library general=%d hit_groups=%d callables=%d", p_general_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size()) + _pipeline_stats_shaders_label(p_shaders), shader_groups, group_count);
@@ -9311,14 +9439,23 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 	// launches); drivers key a linked pipeline on its libraries' content (Mesa RADV radv_rt_pipeline_hash hashes each
 	// library's sha1), so cached links can hit next launch. rendering/pathtracing/precompile/cache_links turns it off.
 	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
-	const VkPipelineCache link_cache = (p_shaders.size() || cache_links) ? _rt_pipeline_cache() : VK_NULL_HANDLE;
+	uint64_t cache_key = _rt_pipeline_cache_key(p_shaders);
+	{
+		MutexLock lock(rt_library_cache_keys_mutex);
+		for (uint32_t i = 0; i < p_libraries.size(); i++) {
+			const uint64_t *library_key = rt_library_cache_keys.getptr(p_libraries[i].id);
+			const uint64_t part = library_key ? *library_key : 0;
+			cache_key = _pipeline_cache_key_add(cache_key, &part, sizeof(part));
+		}
+	}
+	const PipelineCachePart cache_part(pipeline_cache_store, cache_key, (p_shaders.size() || cache_links) && _rt_pipeline_cache_enabled());
 
 	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
 		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
 	}
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, link_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
+	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, cache_part, 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't link Vulkan raytracing pipeline (VkResult error %d).", err));
 	if (pipeline_stats_enabled) {
 		// Own groups only (raygen, miss, then own hit groups); each library's groups were printed when it was made.
@@ -9377,7 +9514,7 @@ void RenderingDeviceDriverVulkan::_rt_library_unref_locked(RaytracingPipelineID 
 		return;
 	}
 	rt_library_refs.remove(it);
-	vkDestroyPipeline(vk_device, (VkPipeline)p_library.id, nullptr);
+	_rt_library_destroy(p_library);
 #endif
 }
 
@@ -9614,7 +9751,8 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 	}
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = vkCreateComputePipelines(vk_device, pipelines_cache.vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
+	const PipelineCachePart cache_part(pipeline_cache_store, shader_info->spirv_hash);
+	VkResult err = vkCreateComputePipelines(vk_device, cache_part, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, PipelineID(), vformat("Couldn't create Vulkan compute pipelines (VkResult error %d).", err));
 	if (pipeline_stats_enabled) {
 		_pipeline_stats_dump(vk_pipeline, "compute " + shader_info->name, nullptr, 0);
@@ -9964,6 +10102,11 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 			err_msg += "\n   Lower address   : " + itos(lower);
 			err_msg += "\n   Upper address   : " + itos(upper);
 			err_msg += "\n   Precision       : " + itos(addr_info->addressPrecision);
+#ifdef DEBUG_ENABLED
+			if (addr_info->addressType >= VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT && addr_info->addressType <= VK_DEVICE_FAULT_ADDRESS_TYPE_EXECUTE_INVALID_EXT) {
+				err_msg += "\n   Buffer          : " + buffer_describe_device_address(addr_info->reportedAddress);
+			}
+#endif
 		}
 	}
 
@@ -10156,6 +10299,11 @@ inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
 
 void RenderingDeviceDriverVulkan::begin_segment(uint32_t p_frame_index, uint32_t p_frames_drawn) {
 	// Per-frame segments are not required in Vulkan.
+#ifdef DEBUG_ENABLED
+	addressed_buffers_mutex.lock();
+	addressed_buffers_frame = p_frames_drawn;
+	addressed_buffers_mutex.unlock();
+#endif
 	_respv_parse_cache_release_idle();
 }
 
@@ -10182,6 +10330,15 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		case OBJECT_TYPE_BUFFER: {
 			const BufferInfo *buf_info = (const BufferInfo *)p_driver_id.id;
 			_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
+#ifdef DEBUG_ENABLED
+			if (buf_info->device_address != 0) {
+				MutexLock lock(addressed_buffers_mutex);
+				RBMap<uint64_t, AddressedBuffer>::Element *E = addressed_buffers.find(buf_info->device_address);
+				if (E) {
+					E->value().name = p_name;
+				}
+			}
+#endif
 			if (buf_info->vk_view) {
 				_set_object_name(VK_OBJECT_TYPE_BUFFER_VIEW, (uint64_t)buf_info->vk_view, p_name + " View");
 			}
@@ -10209,6 +10366,15 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 			if (asi->vk_acceleration_structure != VK_NULL_HANDLE) {
 				_set_object_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t)asi->vk_acceleration_structure, p_name);
 			}
+#ifdef DEBUG_ENABLED
+			if (asi->buffer) {
+				MutexLock lock(addressed_buffers_mutex);
+				RBMap<uint64_t, AddressedBuffer>::Element *E = addressed_buffers.find(((const BufferInfo *)asi->buffer.id)->device_address);
+				if (E) {
+					E->value().name = p_name;
+				}
+			}
+#endif
 			if (rt_validation_tracker) {
 				rt_validation_tracker->set_name(asi->cached_device_address, p_name);
 			}

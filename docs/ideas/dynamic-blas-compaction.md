@@ -77,7 +77,7 @@ refitted surfaces of the same scene (skinned bodies, cloth, stubble, brows and l
 
 Captured geometry was built with PREFER_FAST_BUILD, from when it was rebuilt every fourth update. Since dynamic
 compaction it is built once and then only refitted, and a refit keeps the tree, so every ray pays for that one build.
-`rendering/pathtracing/dynamic_blas_fast_trace` (on) builds it with PREFER_FAST_TRACE | ALLOW_UPDATE instead. Particles,
+`rendering/pathtracing/dynamic_blas_fast_trace` (off since 24 Dec: no difference in the traced meadow on a 4090) builds it with PREFER_FAST_TRACE | ALLOW_UPDATE instead. Particles,
 camera-facing MultiMeshes, dice meshes and `rt_blas_rebuild` stay on fast builds, and so does everything when dynamic
 compaction is off.
 

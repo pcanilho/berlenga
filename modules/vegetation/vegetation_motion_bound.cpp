@@ -124,9 +124,27 @@ static Ref<ImageTexture> bend_map_texture;
 static const void *bend_map_owner = nullptr; // The field whose press the globals hold.
 static Vector2 bend_map_rank; // Its plants' height, then its map's size: Vector2 orders them so.
 
+static Vector4 bend_map_live; // Where the globals hold a press (x, z, size), none at size 0.
+
+// Another field's prints, or none: every plant in reach of the old or the new ones may stand otherwise than its cached
+// shadow shows, though no field's own map changed.
+static void _bend_map_changes_hands(const void *p_owner, const Vector4 &p_live) {
+	if (p_owner == bend_map_owner) {
+		return;
+	}
+	bend_map_owner = p_owner;
+	SceneTree *tree = SceneTree::get_singleton();
+	for (const Vector4 &live : { bend_map_live, p_live }) {
+		if (tree && live.z > 0.0f && live.w > 0.0f) {
+			bump_pressable_in(tree, Rect2(live.x, live.y, live.z, live.w).grow(2.0f)); // A bent plant reaches past its root.
+		}
+	}
+}
+
 static void _set_bend_map(const Vector4 &p_rect, const Vector4 &p_live) {
 	// Plants lean out of the bounds they are placed with, and their organs' bases lie beside their roots.
 	constexpr float REACH_MARGIN = 2.0f; // m
+	bend_map_live = p_live;
 	static const char *names[] = { "grass_trample_map", "grass_trample_rect", "grass_trample_live" };
 	RenderingServer *rs = RenderingServer::get_singleton();
 	rs->global_shader_parameter_set(names[1], p_rect);
@@ -148,7 +166,7 @@ void publish_bend_map(const void *p_owner, float p_height, const Ref<Image> &p_m
 	} else if (!pressed ? bend_map_texture.is_valid() : bend_map_owner && !(bend_map_rank < rank)) {
 		return; // Nothing to publish, or a better field's press is.
 	}
-	bend_map_owner = pressed ? p_owner : nullptr;
+	_bend_map_changes_hands(pressed ? p_owner : nullptr, p_live);
 	bend_map_rank = rank;
 	if (bend_map_texture.is_null()) {
 		bend_map_texture = ImageTexture::create_from_image(p_map);
@@ -162,8 +180,8 @@ void publish_bend_map(const void *p_owner, float p_height, const Ref<Image> &p_m
 }
 
 void retract_bend_map(const void *p_owner) {
-	if (bend_map_owner == p_owner) {
-		bend_map_owner = nullptr;
+	if (bend_map_owner && bend_map_owner == p_owner) {
+		_bend_map_changes_hands(nullptr, Vector4());
 		if (RenderingServer::get_singleton()) {
 			_set_bend_map(Vector4(), Vector4());
 		}

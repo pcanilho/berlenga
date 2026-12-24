@@ -127,6 +127,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
 #endif
 #include "raytracing_lights_inc.glsl"
+#include "raytracing_emissive_pool_inc.glsl"
 #include "raytracing_radiance_octmap_inc.glsl"
 #include "raytracing_env_fog_inc.glsl"
 
@@ -374,6 +375,8 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 // (plight_bounce()), a texel a block of cells, the irradiance and then, as many slices on, its direction.
 #define PLIGHT_SLICES 64u
 #define PLIGHT_CANDIDATES 8u
+// Points on emissive surfaces a cell weighs beside its lamps (plight_update()).
+#define PLIGHT_EMISSIVE_CANDIDATES 4u
 layout(set = 0, binding = 43, rgba16f) uniform image3D plight_images[5];
 // The images' fourth channels: the irradiance's holds how many updates its mean is made of (0: none, the cell was left
 // out), the direction's, in slice 0, the last slice a transparent in front of the tile can read (plight_reach()), and in
@@ -385,6 +388,18 @@ layout(set = 0, binding = 43, rgba16f) uniform image3D plight_images[5];
 
 float plight_luma(vec3 c) {
 	return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// The blocks' rays (plight_bounce()) go every way with this density. Where the cells sample emissive surfaces as lights,
+// the ray that finds one shares it with them by multiple importance sampling (power heuristic; Veach and Guibas 1995).
+#define PLIGHT_BOUNCE_PDF (1.0 / (4.0 * PI))
+
+bool plight_samples_emissive() {
+#ifdef RT_EMISSIVE_POOL
+	return rt_light_grid[10] != 0u && rt_emissive_count() > 0u && rt_emissive_total() > 0.0;
+#else
+	return false;
+#endif
 }
 
 // How many updates a cell's mean may be made of: many while its light stands still, so that glass doesn't show the
@@ -519,12 +534,13 @@ void plight_bounce(uint p_thread, mat4 p_inv_view, uint p_frame) {
 	float phi = 2.0 * PI * u.y;
 	vec3 dir = vec3(sz * cos(phi), sz * sin(phi), cz);
 	PathState ps;
-	ps.bsdf_pdf = 0.0;
+	ps.bsdf_pdf = plight_samples_emissive() ? PLIGHT_BOUNCE_PDF : 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = vec3(1.0);
 	// A bounce ray's hit, not a camera ray's: it ends in the radiance cache where that knows the surface, before the
 	// material runs. A diffuse bounce, as most of what the cells learnt, so that a hit it shades takes the lights' and
-	// materials' indirect energy too. bsdf_pdf 0: nothing here samples emissive surfaces or the sky, so what the ray finds counts in full.
+	// materials' indirect energy too. bsdf_pdf: what is left of an emissive surface it finds beside the cells' own light
+	// samples of them; 0 where they take none. The sky, which nothing here samples, counts in full (the miss shader).
 	ps.packed_bounces_flags = pack_bounces(1u, 1u) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = dir;
@@ -609,50 +625,79 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 		dir_sum += plight_luma(e) * L;
 	}
 
-	// the positional lights that can reach x (the light grid's lists): PLIGHT_CANDIDATES
-	// drawn uniformly, one kept in proportion to its unshadowed irradiance, and its shadow ray
+	// The positional lights that can reach x (the light grid's lists), PLIGHT_CANDIDATES drawn uniformly, and points on
+	// emissive surfaces: one kept in proportion to its unshadowed irradiance, and its shadow ray (resampled importance
+	// sampling: Talbot et al. 2005; lamps and emissive triangles in one reservoir as RTXDI's local lights). Without the
+	// surfaces' own samples only the blocks' rays found them, at random: a small bright one flickered, as spots a cell
+	// wide, on the glass and fences lit from here.
 	{
+		float w_sum = 0.0;
+		float w_sel = 0.0;
+		vec3 e_sel = vec3(0.0);
+		vec3 l_sel = vec3(0.0, 1.0, 0.0);
+		float d_sel = 0.0;
+		RTLightData light_sel;
 		uint g_start, g_count, c_start, c_count;
 		lights_grid_lists(x, g_start, g_count, c_start, c_count);
 		uint n = g_count + c_count;
-		if (n > 0u) {
-			uint m = min(n, PLIGHT_CANDIDATES);
-			float w_sum = 0.0;
-			float w_sel = 0.0;
-			vec3 e_sel = vec3(0.0);
-			vec3 l_sel = vec3(0.0, 1.0, 0.0);
-			float d_sel = 0.0;
-			uint li_sel = 0u;
-			for (uint k = 0u; k < m; k++) {
-				// all of them when they fit, else drawn at random
-				uint pick = (n <= PLIGHT_CANDIDATES) ? k : min(uint(rand(rng) * float(n)), n - 1u);
-				uint li = lights_grid_light(pick, g_start, g_count, c_start);
-				RTLightData light = lights_get(li);
-				if (light.type == RT_LIGHT_TYPE_DIRECTIONAL) {
+		uint m = min(n, PLIGHT_CANDIDATES);
+		for (uint k = 0u; k < m; k++) {
+			// all of them when they fit, else drawn at random
+			uint pick = (n <= PLIGHT_CANDIDATES) ? k : min(uint(rand(rng) * float(n)), n - 1u);
+			RTLightData light = lights_get(lights_grid_light(pick, g_start, g_count, c_start));
+			if (light.type == RT_LIGHT_TYPE_DIRECTIONAL) {
+				continue;
+			}
+			vec3 to_l;
+			float dist;
+			// the candidate's irradiance over its source pdf (m/n of the lights)
+			vec3 e = plight_positional(light, x, to_l, dist) * (n <= PLIGHT_CANDIDATES ? 1.0 : float(n) / float(m));
+			float w = plight_luma(e);
+			if (!(w > 0.0) || isinf(w)) {
+				continue;
+			}
+			w_sum += w;
+			if (rand(rng) * w_sum < w) {
+				w_sel = w;
+				e_sel = e;
+				l_sel = to_l;
+				d_sel = dist;
+				light_sel = light;
+			}
+		}
+#ifdef RT_EMISSIVE_POOL
+		if (plight_samples_emissive() && get_rt_param(RT_PARAM_PLIGHT_BOUNCE) > 0.5) {
+			// Evenly spaced from a random one: the pool runs through the surfaces in order, so these are spread over them.
+			const uint spacing = RT_EMISSIVE_POOL_RECORDS / PLIGHT_EMISSIVE_CANDIDATES;
+			uint first = rt_emissive_pool_place(rand(rng), spacing);
+			for (uint k = 0u; k < PLIGHT_EMISSIVE_CANDIDATES; k++) {
+				RTEmissiveSample s;
+				if (!rt_emissive_pool_sample(first + k * spacing, x, s)) {
 					continue;
 				}
-				vec3 to_l;
-				float dist;
-				vec3 e = plight_positional(light, x, to_l, dist);
-				// the candidate's weight: its target over its source pdf (m/n of the lights)
-				float w = plight_luma(e) * (n <= PLIGHT_CANDIDATES ? 1.0 : float(n) / float(m));
+				// The candidates' mean stands for the surfaces' light, less the part the blocks' rays bring.
+				float mis = s.pdf * s.pdf / (s.pdf * s.pdf + PLIGHT_BOUNCE_PDF * PLIGHT_BOUNCE_PDF);
+				vec3 e = s.radiance * (mis / (s.pdf * float(PLIGHT_EMISSIVE_CANDIDATES)));
+				float w = plight_luma(e);
 				if (!(w > 0.0) || isinf(w)) {
 					continue;
 				}
 				w_sum += w;
 				if (rand(rng) * w_sum < w) {
-					w_sel = plight_luma(e);
+					w_sel = w;
 					e_sel = e;
-					l_sel = to_l;
-					d_sel = dist;
-					li_sel = li;
+					l_sel = s.direction;
+					d_sel = s.dist * 0.999;
+					light_sel.shadow_opacity = 1.0;
+					light_sel.light_masks = 0xFF000000u; // casters of every group, as the closest hit's emissive sample
 				}
 			}
-			if (w_sel > 0.0) {
-				vec3 e = e_sel * (w_sum / w_sel) * lights_shadow_transmittance(lights_get(li_sel), x, l_sel, max(d_sel - 0.01, 0.002), 0xFFu, rng);
-				e_sum += e;
-				dir_sum += plight_luma(e) * l_sel;
-			}
+		}
+#endif
+		if (w_sel > 0.0) {
+			vec3 e = e_sel * (w_sum / w_sel) * lights_shadow_transmittance(light_sel, x, l_sel, max(d_sel - 0.01, 0.002), 0xFFu, rng);
+			e_sum += e;
+			dir_sum += plight_luma(e) * l_sel;
 		}
 	}
 
@@ -2063,10 +2108,12 @@ void main() {
 			camera_t_far = max(composite_t_max - t_near, 0.001);
 		}
 		// Only a material that bounds a medium can put the camera in one.
-		camera_medium = (rt_material_feature(RT_MATERIAL_FEATURE_MEDIA) && !rt_path_resume) ? rt_camera_medium(camera_ray_origin) : 0u;
+		camera_medium = (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && rt_material_feature(RT_MATERIAL_FEATURE_MEDIA) && !rt_path_resume) ? rt_camera_medium(camera_ray_origin) : 0u;
 	}
 
 	const uint max_bounces = RT_GET_MAX_BOUNCES();
+	// Whether a path can travel in a medium (water): false folds the medium segments out of this shader.
+	const bool scene_media = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA);
 
 	// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): off where the first bounce segment
 	// can scatter (gas volumes, a camera in a medium), since a reconnection would skip what lies on it.
@@ -2286,7 +2333,7 @@ void main() {
 			// closest hit (its material and its light samples) only to drop it. Same draw, same estimator below.
 			// Past the camera ray only (bounce 0 writes the guides of the surface it meets).
 			float pre_t_coll = -1.0;
-			if (!camera_segment && medium_code != 0u) {
+			if (scene_media && !camera_segment && medium_code != 0u) {
 				bool pre_in;
 				vec3 pre_sigma_t;
 				vec3 pre_albedo;
@@ -2413,7 +2460,7 @@ void main() {
 			vec3 medium_sigma_t = vec3(0.0);
 			vec3 medium_albedo = vec3(0.0);
 			float medium_g = 0.0;
-			if (medium_code != 0u) {
+			if (scene_media && medium_code != 0u) {
 				rt_medium_set(medium_code, medium_scatter_word, in_medium, medium_sigma_t, medium_albedo, medium_g);
 			}
 
@@ -2522,7 +2569,7 @@ void main() {
 			// over all three (spectral MIS, Wilkie et al. 2014; Miller, Georgiev and Jarosz 2019): a
 			// collision before the surface replaces it with a scattering event in the water.
 			vec3 medium_transmittance = vec3(1.0);
-			if (in_medium) {
+			if (scene_media && in_medium) {
 				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
 				bool scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
 				// The medium this segment walks: the water's own, or past rendering/pathtracing/medium_max_scatter_events
@@ -2594,7 +2641,7 @@ void main() {
 				}
 			}
 			// The next segment starts in the medium the hit's continuation crossed into.
-			if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
+			if (scene_media && (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
 				medium_code = floatBitsToUint(ps.bsdf_pdf);
 				medium_scatter_word = rt_medium_scatter_word(medium_code);
 				rt_medium_set(medium_code, medium_scatter_word, in_medium, medium_sigma_t, medium_albedo, medium_g);
@@ -2864,7 +2911,7 @@ void main() {
 			}
 			// Reconstruct the next ray origin from the current ray + hit distance, apply bias
 			vec3 hit_pos = ray_origin + ray_dir * ps.hit_t;
-			if ((ps.packed_bounces_flags & SSS_ENTER_FLAG) != 0u) {
+			if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && (ps.packed_bounces_flags & SSS_ENTER_FLAG) != 0u) {
 				// Subsurface scattering: walk the medium under the surface, then go on from where the
 				// walk left it as from a white Lambertian surface (rt_sss_walk(), Cycles' Random Walk).
 				ps.packed_bounces_flags &= ~SSS_ENTER_FLAG;
@@ -2906,7 +2953,7 @@ void main() {
 			}
 			ray_origin = offset_ray_origin(hit_pos, ps.offset_normal, ps.hit_t);
 			ray_dir = ps.next_ray_dir;
-			if (in_medium) {
+			if (scene_media && in_medium) {
 				ray_origin = rt_medium_gap_start(hit_pos, ray_origin);
 			}
 		}
@@ -3228,7 +3275,9 @@ void main() {
 			// Found by the bounce ray at a point that also drew a direction from the sky: weighed against that draw
 			// (power heuristic). bsdf_pdf is the bounce's density there (sample_surface_continuation()); 0, or a
 			// medium or walk code under their flags, where the ray left a lobe no light sample draws.
-			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active()) {
+			// The light grid's rays share only emissive surfaces with light samples (plight_bounce()).
+			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active() && rt_launch_band.pass != RT_PASS_GRID_BOUNCE &&
+					!rt_sky_pdf_counts_whole(ps.bsdf_pdf)) {
 				float a = ps.bsdf_pdf * ps.bsdf_pdf;
 				float pl = rt_sky_pdf(gl_WorldRayDirectionEXT);
 				sky_color *= a / (a + pl * pl);
@@ -4960,6 +5009,10 @@ void rt_closest_hit_main() {
 #else
 void main() {
 #endif
+#if defined(RT_HIT_WORK) && RT_HIT_WORK == 1
+	rt_hit_work_end(vec3(1.0 / (1.0 + gl_HitTEXT)));
+	return;
+#endif
 #ifdef RT_REST_VARIANTS
 #ifndef RT_STAGE_SHADE
 	rt_rest_load_hit();
@@ -5005,6 +5058,10 @@ void main() {
 		return;
 	}
 	rt_triangle_shape(h);
+#if defined(RT_HIT_WORK) && RT_HIT_WORK == 2
+	rt_hit_work_end(abs(h.geometry_normal) * (0.5 + 0.5 * fract(vec3(h.uv, h.uv2.x))) + abs(h.tangent) * 0.1 + h.color.rgb * 0.1);
+	return;
+#endif
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	uint rt_geometry_idx = h.geometry_idx;
@@ -5058,7 +5115,7 @@ void main() {
 		m.medium |= RT_MEDIUM_CODE_SCATTER;
 		m.medium_scatter = rt_medium_scatter_pack(sigma_s / max(sigma_t, vec3(1e-6)), scattering_anisotropy);
 	}
-	m.subsurface = rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? clamp(sss_strength, 0.0, 1.0) : 0.0;
+	m.subsurface = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? clamp(sss_strength, 0.0, 1.0) : 0.0;
 #ifdef SSS_MODE_SKIN
 	m.subsurface_skin = true;
 #else
@@ -5200,7 +5257,7 @@ void main() {
 	m.ior = (mat.flags & RT_MAT_FLAG_VOLUME) != 0u ? rt_material_ior(mat) : 0.0;
 	m.medium = RT_MEDIUM_CODE_GEOMETRY | h.geometry_idx;
 	m.medium_scatter = 0u;
-	m.subsurface = rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? material_subsurface(mat, muv) : 0.0;
+	m.subsurface = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? material_subsurface(mat, muv) : 0.0;
 	m.subsurface_skin = rt_material_subsurface(mat).y > 0.5;
 	if ((mat.flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u) {
 		// Refraction lets through 1 - alpha and draws the surface opaque, as raster.

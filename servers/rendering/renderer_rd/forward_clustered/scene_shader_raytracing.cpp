@@ -30,6 +30,8 @@
 
 #include "scene_shader_raytracing.h"
 
+#include "render_raytracing_volumes.h"
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
@@ -1001,6 +1003,7 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
+	r_entry.uses_subsurface = r_entry.fragment_code.contains("sss_strength");
 	r_entry.render_mode_defines = p_dict["render_mode_defines"];
 	r_entry.alpha_texture_buffer_offset = (uint32_t)(int64_t)p_dict["alpha_texture_buffer_offset"];
 	return true;
@@ -1701,6 +1704,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.rest_variants = rest_variants;
 	r_entry.vertex_code = gen_code.code.has("vertex") ? gen_code.code["vertex"] : String();
 	r_entry.fragment_code = gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
+	r_entry.uses_subsurface = r_entry.fragment_code.contains("sss_strength");
 	r_entry.fragment_globals = gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
 	if (p_is_procedural) {
 		r_entry.intersection_code = gen_code.code.has("intersection") ? gen_code.code["intersection"] : String();
@@ -2007,6 +2011,8 @@ static const struct {
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
+	{ "volume", SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME },
+	{ "media", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA },
 };
 
 String SceneShaderRaytracing::_scene_features_path() const {
@@ -2234,6 +2240,12 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
 	if (use_inline_shadow_rays() && _shadow_fallback_unused()) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
+	}
+	// No gas volume lately: the raygen leaves out delta tracking, the volume's lights and shimmer (60% of its
+	// instructions with caustics). The variant that leaves nothing out stands by, so a fire that starts traces with it
+	// from its second frame.
+	if (!RTVolumes::seen_recently()) {
+		flags |= RT_FLAG_SCENE_NO_VOLUME;
 	}
 	return flags;
 }
@@ -4228,6 +4240,12 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (OS::get_singleton()->get_environment("BERLENGA_RT_RADIANCE_OPAQUE").strip_edges() == "1") {
 		defines += "\n#define RT_RADIANCE_OPAQUE\n";
 		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
+	}
+	// BERLENGA_PT_HIT_WORK=1 to 4 (environment, read at startup), timing only: how much of a surface's work the closest
+	// hit does, to split its cost (docs/ideas/pt-ray-cost.md, raytracing_closest_hit_common_inc.glsl).
+	if (const int64_t hit_work = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges().to_int(); hit_work >= 1 && hit_work <= 4) {
+		defines += vformat("\n#define RT_HIT_WORK %d\n", hit_work);
+		WARN_PRINT(vformat("BERLENGA_PT_HIT_WORK=%d: surfaces are shaded in part only (timing only).", hit_work));
 	}
 	// Shader execution reordering through NVIDIA's extension where the device has it (the SER variants only read it).
 	// The 4090 (driver 621.47) lost the device on the EXT path with rays hitting dense strand hair; NV is the path

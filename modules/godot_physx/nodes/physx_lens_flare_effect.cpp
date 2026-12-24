@@ -77,8 +77,8 @@ void main() {
 	}
 	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
 	vec2 t = 1.0 / vec2(p.size.zw);
-	vec3 c = (texture(color_tex, uv + t * vec2(-1.0, -1.0)).rgb + texture(color_tex, uv + t * vec2(1.0, -1.0)).rgb +
-					 texture(color_tex, uv + t * vec2(-1.0, 1.0)).rgb + texture(color_tex, uv + t * vec2(1.0, 1.0)).rgb) *
+	vec3 c = (texture(color_tex, part_uv(color_tex, uv + t * vec2(-1.0, -1.0), vec2(p.size.zw))).rgb + texture(color_tex, part_uv(color_tex, uv + t * vec2(1.0, -1.0), vec2(p.size.zw))).rgb +
+					 texture(color_tex, part_uv(color_tex, uv + t * vec2(-1.0, 1.0), vec2(p.size.zw))).rgb + texture(color_tex, part_uv(color_tex, uv + t * vec2(1.0, 1.0), vec2(p.size.zw))).rgb) *
 			(0.25 * p.misc.z);
 	float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
 	float amount = clamp((lum - p.misc.x) / p.misc.y, 0.0, 1.0);
@@ -279,6 +279,7 @@ void PhysXLensFlareEffect::free_shared() {
 PhysXLensFlareEffect::PhysXLensFlareEffect() {
 	set_effect_callback_type(EFFECT_CALLBACK_TYPE_POST_TRANSPARENT);
 	set_access_resolved_color(true);
+	set_supports_dynamic_resolution(true);
 	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, callable_mp(this, &PhysXLensFlareEffect::_render));
 }
 
@@ -320,7 +321,7 @@ bool PhysXLensFlareEffect::_ensure(RenderingDevice *p_rd) {
 	for (int i = 0; i < PASS_COUNT; i++) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);
+		const String source = String(SHADERS[i]).replace("@PARAMS@", String(PARAMS) + PhysXCompositorEffects::PART_UV_GLSL);
 		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXLensFlare3D: %s shader failed to compile.", PASS_NAMES[i]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
@@ -374,6 +375,7 @@ void PhysXLensFlareEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &
 	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	tf.width = quarter.x;
 	tf.height = quarter.y;
+	tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 	bright = p_rd->texture_create(tf, RD::TextureView());
 	soft = p_rd->texture_create(tf, RD::TextureView());
 	flare = p_rd->texture_create(tf, RD::TextureView());
@@ -403,7 +405,7 @@ void PhysXLensFlareEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Ve
 	p_rd->free_rid(set);
 }
 
-void PhysXLensFlareEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const void *p_push, uint32_t p_push_size) {
+void PhysXLensFlareEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const Size2i &p_frame, const void *p_push, uint32_t p_push_size) {
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_color);
 	ERR_FAIL_COND(!framebuffer.is_valid());
 	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
@@ -428,7 +430,7 @@ void PhysXLensFlareEffect::_composite(RenderingDevice *p_rd, const RID &p_color,
 	}
 	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, flare })) }), shaders[PASS_COMPOSITE], 0);
 	ERR_FAIL_COND(!set.is_valid());
-	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), p_frame));
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
 	p_rd->draw_list_bind_uniform_set(list, set, 0);
 	p_rd->draw_list_set_push_constant(list, p_push, p_push_size);
@@ -454,12 +456,13 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 	if (buffers == nullptr || rd == nullptr || !_ensure(rd)) {
 		return;
 	}
-	const Size2i frame = buffers->get_internal_size();
+	// The part of the buffers this frame is drawn in: smaller than them under dynamic resolution.
+	const Size2i frame = buffers->get_render_size();
 	const RID color = buffers->get_internal_texture();
 	if (frame.x < 8 || frame.y < 8 || !color.is_valid()) {
 		return;
 	}
-	_ensure_targets(rd, frame);
+	_ensure_targets(rd, buffers->get_internal_size());
 
 	GhostData ghosts = {};
 	for (int i = 0; i < s.ghost_count; i++) {
@@ -521,5 +524,5 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 	sized(quarter, quarter);
 	_dispatch(rd, PASS_GHOSTS, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ border_sampler, soft })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, flare), RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, ghost_buffer) }, quarter, &push, sizeof(push));
 	sized(frame, quarter);
-	_composite(rd, color, &push, sizeof(push));
+	_composite(rd, color, frame, &push, sizeof(push));
 }
