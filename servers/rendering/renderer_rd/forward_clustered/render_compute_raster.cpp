@@ -164,7 +164,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
 			mesh_storage->mesh_surface_want_meshlets(mesh_surface);
 			r_work.stat_refused[1]++;
-			left = ComputeRaster::LEFT_MESH;
+			left = levels[b].address != 0 ? ComputeRaster::LEFT_HEAVY : ComputeRaster::LEFT_MESH;
 			return false;
 		}
 		float texel = p_view.texel;
@@ -571,7 +571,7 @@ void RenderForwardClustered::_compute_raster_tally_read(const Vector<uint8_t> &p
 			triangles[p_rows[i + 2]] += int64_t(counts[p_rows[i]]) * p_rows[i + 1];
 		}
 	}
-	static const char *reasons[ComputeRaster::LEFT_MAX] = { "compute", "other", "uncut", "pages", "forward", "material", "mesh", "large", "clusters", "normals", "waiting", "limit", "few", "off" };
+	static const char *reasons[ComputeRaster::LEFT_MAX] = { "compute", "other", "uncut", "pages", "forward", "material", "mesh", "heavy", "large", "clusters", "normals", "waiting", "limit", "few", "off" };
 	int64_t all = 0;
 	String line = p_camera ? "COMPUTE_RASTER_REACH camera ktris:" : "COMPUTE_RASTER_REACH shadows ktris:";
 	for (uint32_t i = 0; i < ComputeRaster::LEFT_MAX; i++) {

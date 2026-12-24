@@ -1959,6 +1959,7 @@ protected:
 			LEFT_FORWARD, // The visibility resolve does not shade it.
 			LEFT_MATERIAL,
 			LEFT_MESH, // Its meshlets are being built, or have no room.
+			LEFT_HEAVY, // A level of too many triangles, without clusters either.
 			LEFT_LARGE, // Triangles too large for compute.
 			LEFT_CLUSTERS,
 			LEFT_NORMALS,

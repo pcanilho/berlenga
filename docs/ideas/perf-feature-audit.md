@@ -39,7 +39,7 @@ The grass and landscape benches print one line after their timed frames, from `R
 The compute rasterizer's four count thousand triangles of the records the GPU's cull kept, in one frame after the counters
 were read. A tree drawn by clusters counts whole. `COMPUTE_RASTER_REACH` splits them: `compute`, and for the rest why the
 hardware drew them: `uncut` (no GPU cull), `pages` (streamed geometry), `forward` (not shaded by the visibility resolve),
-`material`, `mesh` (meshlets not built), `large` (triangles too large), `clusters`, `normals`, `waiting` (pipeline
+`material`, `mesh` (meshlets not built), `heavy` (a level of over 262,144 triangles, without clusters), `large` (triangles too large), `clusters`, `normals`, `waiting` (pipeline
 compiling), `limit` (memory), `few` (too few in the pass) and `off`. With
 `BERLENGA_MM_CULL_STATS=1` every frame prints them.
 
