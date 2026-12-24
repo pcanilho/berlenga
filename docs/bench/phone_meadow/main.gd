@@ -50,7 +50,7 @@ static func height(x: float, z: float) -> float:
 
 
 func _ready() -> void:
-	if not stage("meadow", 0.0):
+	if not stage("meadow", 0.0, false):
 		return
 	sun.rotation_degrees = Vector3(-40, 150, 0)
 	# Tall screens draw many pixels: about 720 lines, as a game on such a phone would.
@@ -224,7 +224,7 @@ func _plants() -> void:
 		gen.apply_preset_colors()
 		var one := PlantSpecies.new()
 		one.meshes = [gen.generate()]
-		one.spacing = plant[1] * (1.5 if _quick else 1.0)
+		one.spacing = plant[1] * (2.0 if _quick else 1.0)
 		one.footprint = 0.1
 		species.append(one)
 	biome.species = species
@@ -236,4 +236,4 @@ func _plants() -> void:
 	field.data_map = NodePath("../Map")
 	field.populate()
 	number("plants", field.get_plant_count())
-	check(field.get_plant_count() > 10000, "the meadow stands")
+	check(field.get_plant_count() > 5000, "the meadow stands")

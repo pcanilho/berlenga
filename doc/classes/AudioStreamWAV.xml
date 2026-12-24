@@ -67,7 +67,7 @@
 			The loop start point (in number of samples, relative to the beginning of the stream).
 		</member>
 		<member name="loop_end" type="int" setter="set_loop_end" getter="get_loop_end" default="0">
-			The loop end point (in number of samples, relative to the beginning of the stream).
+			The loop end point (in number of samples, relative to the beginning of the stream). The loop ends before this sample, so the number of samples in the stream loops all of it. If this is not greater than [member loop_begin], the stream plays once.
 		</member>
 		<member name="loop_mode" type="int" setter="set_loop_mode" getter="get_loop_mode" enum="AudioStreamWAV.LoopMode" default="0">
 			The loop mode.

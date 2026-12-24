@@ -1,6 +1,6 @@
 extends "res://phone_scene.gd"
 # What a generated river valley takes on a phone: main memory and video memory through its set-up and the first minutes,
-# then GPU time and frame rate standing and walking. The scene is docs/templates/river_valley with stones, all of it the
+# then GPU time and frame rate standing, walking, and standing without one part at a time (plain_sky: a plain sky for the weather's with its clouds). The scene is docs/templates/river_valley with stones, all of it the
 # engine's own content. The first start works the whole valley out on the phone. A later one finds it in the world cache, so
 # compare first starts only: report "world_cache" says which it was.
 #   --size=M     metres across (2048)
@@ -29,6 +29,7 @@ var _quick := false
 var _terrain: TerrainGenerator3D
 var _ground: Landscape3D
 var _data: TerrainDataMap3D
+var _grass: GrassField3D
 var _plants: VegetationField3D
 var _rocks: RockField3D
 var _weather: WeatherMap3D
@@ -107,6 +108,8 @@ func _ready() -> void:
 	_place(0.0)
 	_enter("back")
 	await _block("stand2", 0.0)
+	_enter("parts")
+	await _parts()
 	_sampling = false
 	_sampler.wait_to_finish()
 	_judge()
@@ -236,6 +239,7 @@ func _grow() -> void:
 	grass.far_shell_range = 500.0
 	grass.far_bake = true
 	add_child(grass)
+	_grass = grass
 	grass.data_map = grass.get_path_to(_data)
 	var season := _weather.get_season()
 	_trees.set_season(season)
@@ -346,14 +350,36 @@ func _wait(p_seconds: float) -> void:
 		frames += 1
 
 
-func _block(p_key: String, p_speed: float) -> void:
+# The same view without one part at a time: what each part costs is the difference to "stand2". With a quarter of the
+# pixels last: a frame that gets no shorter spends its time on triangles, not on pixels.
+func _parts() -> void:
+	var seconds := minf(_block_seconds, 10.0)
+	for part: Array in [["no_grass", _grass], ["no_plants", _plants], ["no_stones", _rocks]]:
+		part[1].visible = false
+		await _block(part[0], 0.0, seconds)
+		part[1].visible = true
+	sun.shadow_enabled = false
+	await _block("no_shadows", 0.0, seconds)
+	sun.shadow_enabled = true
+	if not _quick:
+		var sky: Sky = (find_children("*", "WorldEnvironment", true, false)[0] as WorldEnvironment).environment.sky
+		var weather_sky := sky.sky_material
+		sky.sky_material = ProceduralSkyMaterial.new()
+		await _block("plain_sky", 0.0, seconds)
+		sky.sky_material = weather_sky
+	get_viewport().scaling_3d_scale *= 0.5
+	await _block("quarter_pixels", 0.0, seconds)
+	get_viewport().scaling_3d_scale *= 2.0
+
+
+func _block(p_key: String, p_speed: float, p_seconds := _block_seconds) -> void:
 	await _wait(SETTLE)
 	var viewport := get_viewport().get_viewport_rid()
 	var gpu := []
 	var frame := []
 	var began := Time.get_ticks_usec()
 	var last := began
-	while Time.get_ticks_usec() - began < _block_seconds * 1e6 or frame.size() < 3:
+	while Time.get_ticks_usec() - began < p_seconds * 1e6 or frame.size() < 3:
 		await get_tree().process_frame
 		var now := Time.get_ticks_usec()
 		if p_speed > 0.0:

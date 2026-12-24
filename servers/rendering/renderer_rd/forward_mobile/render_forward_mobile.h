@@ -791,6 +791,7 @@ protected:
 				dirty_list_element(this) {}
 
 		virtual void _mark_dirty() override;
+		void update_multimesh_uniform_set(); // Its records, their instance state and its part's records (set 2).
 
 		virtual void set_scenario(RID p_scenario) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
@@ -995,6 +996,7 @@ public:
 		RID parts_set;
 		RID part_job_buffer;
 		RID part_range_buffer;
+		uint32_t part_jobs_dispatched = 0;
 		LocalVector<MultiMeshCullPartJobRD> part_jobs;
 		LocalVector<RID> part_buffers; // reached by address
 		uint32_t part_job_capacity = 0;
@@ -1079,7 +1081,7 @@ public:
 	uint32_t _mm_cull_part_job(const GeometryInstanceForwardMobile *p_instance, const MultiMeshCullJobRD &p_job, float p_motion_margin, float p_room);
 	void _mm_parts_begin(bool p_remade);
 	bool _mm_cull_view_cuts(const AABB &p_box) const;
-	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_commands, RID p_occlusion_set);
+	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_from, uint32_t p_commands, RID p_occlusion_set);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer);
 	// Whether this render's opaque pass is drawn in two phases, before its jobs are made.
 	void _occlusion_begin(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, Ref<RenderBufferDataForwardMobile> p_data);

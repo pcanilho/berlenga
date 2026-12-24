@@ -1,6 +1,7 @@
 # Berlenga: a project of examples/ as an iOS app. It keeps an Xcode project that anyone can sign with their own free Apple
-# account, after checking that it builds for a phone and that it starts in the iPhone simulator. The simulator's engine has
-# no Metal, so there it draws with the Compatibility renderer and shows only that the app installs, starts and draws.
+# account, after checking that it builds for a phone. A template that holds the simulator's engine too also has the app start
+# in the iPhone simulator, which has no Metal here: the Compatibility renderer draws, and it shows only that the app installs,
+# starts and draws. The app is a release one, as its frame times are what people look at.
 # As in phone-test-ios.yml, the engine is NOT this commit's: the run takes the editor and template of an earlier release run
 # (artifact numbers, which expire).
 name: Examples (iPhone)
@@ -18,7 +19,7 @@ on:
         default: "17671845649"
       template:
         description: "Artifact number of an iOS export template"
-        default: "17680408464"
+        default: "17793493512"
 
 permissions:
   actions: read
@@ -35,7 +36,7 @@ jobs:
     env:
       EXAMPLE: ${{ inputs.example || 'ship_harbour' }}
       EDITOR: ${{ inputs.editor || '17671845649' }}
-      TEMPLATE: ${{ inputs.template || '17680408464' }}
+      TEMPLATE: ${{ inputs.template || '17793493512' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,20 +80,21 @@ jobs:
           open(path, "w").write(text)
           EOF
           "$GODOT" --headless --path work --import > out/import.log 2>&1 || true
-          "$GODOT" --headless --path work --export-debug iOS "$PWD/xcode/$EXAMPLE/$EXAMPLE.ipa" > out/export.log 2>&1 || true
+          "$GODOT" --headless --path work --export-release iOS "$PWD/xcode/$EXAMPLE/$EXAMPLE.ipa" > out/export.log 2>&1 || true
           grep -E "ERROR" out/export.log | sort | uniq -c | head -20 || true
           ls -la "xcode/$EXAMPLE"
           test -d "xcode/$EXAMPLE/$EXAMPLE.xcodeproj"
+          echo "SIMULATOR=$(find xcode -name "*.a" -path "*/$EXAMPLE.xcframework/*simulator*" | grep -c . || true)" >> "$GITHUB_ENV"
           du -sh xcode
 
       - name: Build it for a phone, unsigned
         run: |
-          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Debug -sdk iphoneos \
+          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Release -sdk iphoneos \
             -destination "generic/platform=iOS" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > out/phone_build.log 2>&1 || {
             grep -E "error:|Undefined|ld:" out/phone_build.log | head -30
             exit 1
           }
-          du -sh build/Build/Products/Debug-iphoneos/*.app
+          du -sh build/Build/Products/Release-iphoneos/*.app
 
       - name: Keep the Xcode project
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -102,8 +104,9 @@ jobs:
           retention-days: 14
 
       - name: Run it in the iPhone simulator
+        if: env.SIMULATOR != '0'
         run: |
-          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Debug -sdk iphonesimulator \
+          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Release -sdk iphonesimulator \
             -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO \
             > out/simulator_build.log 2>&1 || {
             grep -E "error:|Undefined|ld:" out/simulator_build.log | head -30
@@ -111,7 +114,7 @@ jobs:
           }
           phone=$(xcrun simctl create example "iPhone 17 Pro Max")
           xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone" > /dev/null
-          app=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app)
+          app=$(ls -d build/Build/Products/Release-iphonesimulator/*.app)
           id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
           xcrun simctl install "$phone" "$app"
           xcrun simctl launch --console-pty "$phone" "$id" > out/console.txt 2>&1 &
@@ -124,6 +127,8 @@ jobs:
           tail -40 out/console.txt
           xcrun simctl delete "$phone" || true
           [ -z "${stopped:-}" ]
+          # An engine without PhysX for the simulator starts too, with nothing in the scene working.
+          if grep -hE "SCRIPT ERROR|Cannot get class" out/*.log; then exit 1; fi
 
       - name: Keep the results
         if: always()
