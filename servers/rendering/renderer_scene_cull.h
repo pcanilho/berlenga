@@ -1526,6 +1526,7 @@ public:
 	virtual void instance_geometry_set_flag(RID p_instance, RSE::InstanceFlags p_flags, bool p_enabled);
 	virtual void instance_geometry_set_cast_shadows_setting(RID p_instance, RSE::ShadowCastingSetting p_shadow_casting_setting);
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers);
+	static bool _instance_casts_raster_shadow(const Instance *p_instance);
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
 	virtual void instance_geometry_set_rt_travel(RID p_instance, double p_metres);

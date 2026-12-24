@@ -1753,11 +1753,23 @@ void RendererSceneCull::instance_geometry_set_shadow_renderers(RID p_instance, B
 	_instance_update_shadow_casting(instance);
 }
 
+// Whether the shadow passes draw the instance: its own setting, and a material that casts. A see-through one casts nothing,
+// so it has no place in a shadow map's list, and moving it is no reason to draw the map again.
+bool RendererSceneCull::_instance_casts_raster_shadow(const Instance *p_instance) {
+	if (!p_instance->casts_shadow_in(RSE::SHADOW_RENDERER_RASTERIZER)) {
+		return false;
+	}
+	if (((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && p_instance->base_data) {
+		return static_cast<const InstanceGeometryData *>(p_instance->base_data)->can_cast_shadows;
+	}
+	return true;
+}
+
 void RendererSceneCull::_instance_update_shadow_casting(Instance *p_instance) {
 	if (p_instance->scenario && p_instance->array_index >= 0) {
 		InstanceData &idata = p_instance->scenario->instance_data[p_instance->array_index];
 
-		if (p_instance->casts_shadow_in(RSE::SHADOW_RENDERER_RASTERIZER)) {
+		if (_instance_casts_raster_shadow(p_instance)) {
 			idata.flags |= InstanceData::FLAG_CAST_SHADOWS;
 		} else {
 			idata.flags &= ~InstanceData::FLAG_CAST_SHADOWS;
@@ -2540,7 +2552,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			//always dirty when added
 			idata.flags |= InstanceData::FLAG_REFLECTION_PROBE_DIRTY;
 		}
-		if (p_instance->casts_shadow_in(RSE::SHADOW_RENDERER_RASTERIZER)) {
+		if (_instance_casts_raster_shadow(p_instance)) {
 			idata.flags |= InstanceData::FLAG_CAST_SHADOWS;
 		}
 		if (p_instance->cast_shadows == RSE::SHADOW_CASTING_SETTING_SHADOWS_ONLY) {
@@ -7186,6 +7198,8 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 							continue;
 						}
 
+						RSG::utilities->base_update_dependency(mesh, &p_instance->dependency_tracker);
+
 						int sc = RSG::mesh_storage->mesh_get_surface_count(mesh);
 						for (int j = 0; j < sc; j++) {
 							RID mat = RSG::mesh_storage->mesh_surface_get_material(mesh, j);
@@ -7216,7 +7230,8 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 			}
 
 			if (p_instance->material_overlay.is_valid()) {
-				can_cast_shadows = can_cast_shadows && RSG::material_storage->material_casts_shadows(p_instance->material_overlay);
+				// Drawn as one more surface: a see-through one leaves the shadow of what it lies over.
+				can_cast_shadows = can_cast_shadows || (p_instance->casts_shadow_in(RSE::SHADOW_RENDERER_RASTERIZER) && RSG::material_storage->material_casts_shadows(p_instance->material_overlay));
 				is_animated = is_animated || RSG::material_storage->material_is_animated(p_instance->material_overlay);
 				follows_camera = follows_camera || RSG::material_storage->material_shadow_follows_camera(p_instance->material_overlay);
 				p_instance->instance_uniforms.materials_append(p_instance->material_overlay);
@@ -7233,6 +7248,14 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 				}
 
 				geom->can_cast_shadows = can_cast_shadows;
+				if (p_instance->scenario && p_instance->array_index >= 0) {
+					InstanceData &idata = p_instance->scenario->instance_data[p_instance->array_index];
+					if (_instance_casts_raster_shadow(p_instance)) {
+						idata.flags |= InstanceData::FLAG_CAST_SHADOWS;
+					} else {
+						idata.flags &= ~InstanceData::FLAG_CAST_SHADOWS;
+					}
+				}
 			}
 
 			geom->material_is_animated = is_animated;

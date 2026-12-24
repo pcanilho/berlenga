@@ -481,3 +481,21 @@ longest: the nearest cascade is drawn in every frame.
 
 Off on a CPU device, whose launches are compared with each other; `BERLENGA_SHADOW_TURNS=1` turns it on there, `0` off anywhere.
 `--verbose` prints the costs after each trial. Tests: `tests/servers/rendering/test_shadow_turns.cpp`.
+
+## See-through things are no casters (24 Dec 2026)
+
+The shadow passes draw no blended surface (FLAG_PASS_SHADOW), but the culling before them took every material for a caster:
+`material_casts_shadows()` found that a material casts nothing and then returned its fallback, true, a slip from Godot.
+And the sun's cascades never asked about the material. So glass, water, smoke, spray and blended hair
+
+- marked the shadow of every lamp near them as changed when they moved or animated, and the lamp drew its map again,
+- were gathered, counted and uploaded for each cascade, then dropped.
+
+Now a caster is what a shadow pass draws: `casts_shadows()` is the passes' own rule (`!uses_alpha_pass() ||
+uses_depth_in_alpha_pass()`), so alpha scissor, hash, depth pre-pass and antialiased edges still cast. A see-through
+overlay leaves the shadow of what it lies over. FLAG_CAST_SHADOWS, which the cascades read, follows the material, also when
+that changes while running or a particle system gets its mesh late.
+
+A lamp with a few still boxes and 201 moving glass ones in reach: its shadow took 229 objects a frame on Mobile and 10 on
+Forward+ (which gathers small ones into one draw), now 0, as nothing that casts moves. Under a sun on Mobile 280 to 9.
+Pictures the same bit for bit on Mobile, Forward+ and Compatibility.
