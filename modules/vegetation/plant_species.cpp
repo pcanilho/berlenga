@@ -169,6 +169,12 @@ void PlantSpecies::set_footprint(float p_footprint) {
 	emit_changed();
 }
 
+void PlantSpecies::set_density_scaling(DensityScaling p_scaling) {
+	ERR_FAIL_INDEX(int(p_scaling), int(DENSITY_SCALING_OFF) + 1);
+	density_scaling = p_scaling;
+	emit_changed();
+}
+
 void PlantSpecies::set_sward_shade(float p_shade) {
 	sward_shade = CLAMP(p_shade, 0.0f, 1.0f);
 	emit_changed();
@@ -556,6 +562,8 @@ void PlantSpecies::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_spacing", "spacing"), &PlantSpecies::set_spacing);
 	ClassDB::bind_method(D_METHOD("get_spacing"), &PlantSpecies::get_spacing);
 	ClassDB::bind_method(D_METHOD("set_footprint", "footprint"), &PlantSpecies::set_footprint);
+	ClassDB::bind_method(D_METHOD("set_density_scaling", "scaling"), &PlantSpecies::set_density_scaling);
+	ClassDB::bind_method(D_METHOD("get_density_scaling"), &PlantSpecies::get_density_scaling);
 	ClassDB::bind_method(D_METHOD("set_sward_shade", "shade"), &PlantSpecies::set_sward_shade);
 	ClassDB::bind_method(D_METHOD("get_sward_shade"), &PlantSpecies::get_sward_shade);
 	ClassDB::bind_method(D_METHOD("set_trample_resistance", "passes"), &PlantSpecies::set_trample_resistance);
@@ -672,6 +680,7 @@ void PlantSpecies::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "margin_scale", PROPERTY_HINT_RANGE, "0.05,1,0.01"), "set_margin_scale", "get_margin_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "margin_lean", PROPERTY_HINT_RANGE, "0,60,0.5,suffix:°"), "set_margin_lean", "get_margin_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "density", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_density", "get_density");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "density_scaling", PROPERTY_HINT_ENUM, "Auto,On,Off"), "set_density_scaling", "get_density_scaling");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "scale_range"), "set_scale_range", "get_scale_range");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "align_to_ground", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_align_to_ground", "get_align_to_ground");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "random_yaw"), "set_random_yaw", "is_random_yaw");
@@ -808,6 +817,9 @@ void PlantSpecies::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::VECTOR2, "water_flow_range", PROPERTY_HINT_NONE, "suffix:m/s"), "set_rule_range", "get_rule_range", RULE_WATER_FLOW);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "water_flow_fade", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m/s"), "set_rule_fade", "get_rule_fade", RULE_WATER_FLOW);
 
+	BIND_ENUM_CONSTANT(DENSITY_SCALING_AUTO);
+	BIND_ENUM_CONSTANT(DENSITY_SCALING_ON);
+	BIND_ENUM_CONSTANT(DENSITY_SCALING_OFF);
 	BIND_ENUM_CONSTANT(RULE_SLOPE);
 	BIND_ENUM_CONSTANT(RULE_HEIGHT);
 	BIND_ENUM_CONSTANT(RULE_CURVATURE);
