@@ -407,12 +407,15 @@ func _far_trees_run() -> void:
 		if String(ch.name).begins_with("FarTrees"):
 			for mmi in ch.get_children():
 				looks[mmi.multimesh.mesh.get_instance_id()] = looks.get(mmi.multimesh.mesh.get_instance_id(), 0) + mmi.multimesh.instance_count
-	# Drawn as pictures of their own leaves (PlantGenerator's crown_picture()), and in which season's look.
+	# Drawn as pictures of their own leaves (PlantGenerator's crown_picture()), and in which season's look. With
+	# VEG_FAR_BEECH in leaf, all of them: a shader the renderer refuses drew none and failed nothing else.
+	var pictured := 0
 	for ch in field.get_children(true):
 		if String(ch.name).begins_with("FarTrees"):
 			for mmi in ch.get_children():
 				var im: ShaderMaterial = mmi.multimesh.mesh.surface_get_material(0) as ShaderMaterial
 				if mmi.multimesh.instance_count > 0 and im:
+					pictured += mmi.multimesh.instance_count if im.get_shader_parameter("has_seasons") else 0
 					print("VEG_FAR_PICTURE %d trees, own leaves %s, leaf tint %s, leaf cover %s" % [mmi.multimesh.instance_count, str(im.get_shader_parameter("has_seasons")), str(im.get_shader_parameter("leaf_tint")), str(im.get_shader_parameter("leaf_cover"))])
 	# The motion bounds the field gave its cells (cached sun shadows, PR 448): impostor cells lean by their own bound.
 	var bounds := {}
@@ -423,7 +426,11 @@ func _far_trees_run() -> void:
 	print("VEG_FAR_BOUNDS %s" % str(bounds))
 	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d skyline=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_far_tree_skyline_count(), field.get_tree_reach(), n_frames, str(looks.values())])
 	if out.is_empty():
-		get_tree().quit(0 if field.far_trees == (field.get_far_tree_count() > 0) else 1)
+		var ok := field.far_trees == (field.get_far_tree_count() > 0)
+		if field.far_trees and OS.get_environment("VEG_FAR_BEECH") == "1" and OS.get_environment("VEG_FAR_SEASON") == "" and pictured != field.get_far_tree_count():
+			print("VEG_FAR_PICTURE FAIL: %d of %d far trees drawn as pictures of their own leaves" % [pictured, field.get_far_tree_count()])
+			ok = false
+		get_tree().quit(0 if ok else 1)
 		return
 	await _render_later()
 

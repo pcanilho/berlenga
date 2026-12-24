@@ -779,6 +779,16 @@ sourced ones against their ranges (PASS/FAIL per value).
 | ring `--rock` 60 degrees (soft rock's critical slope) | | | Paulo's pick for the walls; Selby's rock mass strength classes (Selby 1980, Z. Geomorph. 24) give the equilibrium slopes per class, not read yet | a strength class per band would tie angles to data |
 | fall walk: foot where the last 20 m average under 19 degrees, drop at least 0.7 of the run | | | none | a geomorphic waterfall definition (gradient threshold) would replace both |
 
+Pictures of their own leaves (24 Dec): through a long lens the hull's impostor read as a ball, and duller than the tree.
+Each species' crown is now baked from its leaves and twigs (`PlantGenerator::crown_picture()`: the octahedral impostor
+of impostors-hlod.md, 8 x 8 views of 128 px, the light between its leaves kept as there). One picture serves every
+season: the shade atlas holds the leaves' share of each texel's colour and the cover of the wood alone, so the shader
+turns the leaves and lets them fall by the same season numbers as the hulls. The bake (6 to 20 s a species on four
+processor cores without a graphics card) runs on a worker while the hull's impostor stands in, once: the world cache
+keeps it (`far_crown_pictures_v1`). `--verbose` counts it: `FAR_TREES n of m drawn as pictures of their own leaves`.
+A season whose crown is leafier than the tree that was grown keeps the hull, as leaves cannot be added to a picture.
+Path tracing keeps the hulls, which cast shadows.
+
 The far trees' tiers, fades and ranges are rendering choices, not physical values.
 
 
