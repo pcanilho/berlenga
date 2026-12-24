@@ -122,7 +122,8 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    ASTC 4x4 keeps what BC7 keeps (39.1-49.1 dB on the colour) at the same byte a texel; each step to a larger block
    loses 3 dB, so the scans take 4x4. On normals EAC RG11 beats ASTC 4x4 in its two-channel mode by 0.7 to 1.2 dB, needs
    no swizzle (x and y land in red and green, as BC5's do, so every reader's .xy holds), and encodes in ~0.15 s a map
-   against ~15 s for astcenc. The fast ASTC preset saves only 2x on colour for up to 0.9 dB, so it stays at medium.
+   against ~15 s for astcenc. The fast ASTC preset saves only 2x on colour for up to 0.9 dB, so scans stay
+   at medium.
    Encoders: astcenc and etcpak, built into the Android and iOS templates (`astcenc_export_templates`,
    `etcpak_export_templates`); results go to the world cache, so only the first launch after a scan changes pays.
    `BERLENGA_SCANS_MOBILE_FORMATS=1` takes the phone formats on any device (decompressed at upload where the device
@@ -136,6 +137,50 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    flat copy it was baked from when the plant is made of instanced parts, and so kept every leaf of it in vertex
    buffers: it now points at the plant, which is also what the path tracer should draw. The meadow at 1600 x 720 on the
    Mobile renderer: 1,084 to 792 MB of video memory, and mesh vertices, attributes and indices from 222 to 79 MB.
+
+8. **Leaf and moss textures, and bc7f as the run-time BC7 encoder (24 Dec).** `PlantGenerator` bakes each species' leaf
+   as three 256 x 256 maps with mips and kept them as RGB8 (RGBA8 on the device), one set per species set: the 22 plant
+   sets of a valley with heath, dunes, salt marsh, alpine ground and scree held 1,728 textures, 576 MB, of which about
+   a thousand differ. Now each content is made once in the process (a table of its hash, not owning; loaded sets look up
+   the same table, as trees' textures do), and compressed: colour in BC7 (ASTC 4x4 on phones), normals in BC5 (EAC RG11),
+   and the light a leaf lets through, one tint in shades, in BC1 (ETC2 RGB), half a byte a texel. 69 MB. All plant sets on
+   the Mobile renderer, this change alone: 1,176 to 668 MB of video memory. Close-ups of bramble, dandelion, bracken and raspberry leaves
+   at 720p: 48.7 to 49.0 dB against uncompressed, moss from 12 cm 41.0 dB, the same to the eye at twice the size.
+
+   The importer's BC7 encoder (cvtt) took 170 ms of one core for each such map. **bc7f** (Geldreich, Basis Universal 2.5,
+   January 2026) predicts the best mode of a block from its covariance instead of trying them all. It is now what
+   `scan_texture_create` encodes with (thirdparty/bc7f, modules/bc7f); the importer keeps cvtt. One core of the same
+   machine, PSNR over RGB and, in brackets, weighted by luminance, which is what cvtt aims for:
+
+   | picture | cvtt | bc7f, analytical | bc7f, every mode family measured (chosen) |
+   |---|---|---|---|
+   | four leaves, 256 | 97-109 ms, 42.2-51.5 dB (43.0-54.3) | 0.9-1.2 ms, 45.3-53.0 (44.4-53.2) | 11-17 ms, 45.5-54.2 (44.7-54.2) |
+   | six prop maps, 1024 | 1.5-2.2 s, 47.7-55.8 dB (50.3-58.7) | 4-15 ms, 49.0-54.7 (49.3-55.0) | 22-130 ms, 49.4-56.8 (49.6-57.1) |
+   | impostor colour atlases, 512, with coverage | 71-141 ms, 35.0-36.7 dB, coverage 38.4-40.8 | - | 15-31 ms, 38.2-40.1, coverage 37.6-39.7 |
+
+   The chosen setting leaves out bc7f's free p-bits in mode 6, which can decode an opaque texel to an alpha of 254, for
+   up to 1 dB less than the table's last column. It is 120 KB of code, so desktop export templates hold it: until now a
+   game exported without `cvtt_export_templates` kept every scan and bake uncompressed. Its normals still need
+   `betsy_export_templates`.
+
+   The same encoder now compresses the path tracer's stand-ins for far trees (`_ray_proxy_material`) and Hlod3D's
+   atlases; of 589,824 texels with the stand-ins' dithered two-state coverage none changes side. And the stand-ins are
+   no longer baked where nothing traces them (`PlantGenerator::wants_ray_proxies()`: the Mobile and Compatibility
+   renderers, a device without ray tracing), which a phone paid for on its first launch and kept in memory. All
+   plant sets on the Mobile renderer, main of 24 Dec, four cores: grown in 49 s instead of 85, and 487 MB of video memory
+   instead of 1,111, both changes together.
+
+   **On phones** the colour goes to ASTC 4x4, and its encoder was the largest cost of a first launch: 23 of the 36 s that
+   a woodland floor's plants took to grow with the phone formats, one picture after another on one core. `scan_texture`
+   now gives each picture to every thread of the pool (astcenc hands out its blocks itself), and pictures the engine
+   bakes take astcenc's quickest search instead of the medium one: 2.5 s of 16. The quickest search gives up 1.0 to
+   2.9 dB on leaf maps (49.9-53.9 dB against 52.8-55.3) and 0.5 to 0.8 dB on the far stand-ins' atlases; close-ups of
+   the leaves change by 0 to 2.4 dB, at 41 to 51 dB. Scans keep the medium search, on every thread. Basis Universal's
+   own quick ASTC packer is six times faster again, but loses 6 dB of the stand-ins' coverage and 4 dB of their normals.
+
+   **Proof of use:** with `--verbose`, `PlantGenerator.make_sets()` walks what the sets' materials hold and prints
+   `PLANT_TEXTURES`: how many textures are block compressed and in which format, how many material parameters share
+   them, and each one left uncompressed by its parameter's name, with the reason when nothing can be compressed.
 
 ## Checks
 

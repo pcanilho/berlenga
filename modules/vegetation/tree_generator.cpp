@@ -25260,7 +25260,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// (TREE_LODS' keep), the kept ones grown to keep the leaf area (Cook et al. 2007).
 		mesh->set_parts_thinning(far_shoots ? 0.5f : 1.0f);
 		mesh->set_parts(parts);
-		if (far_shoots && ray_planes) {
+		if (far_shoots && ray_planes && PlantGenerator::wants_ray_proxies()) {
 			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
 			// Between them, cards (mega-geometry-forest.md step 5d): the shoots cut into an OBB tree whose leaves each bake
 			// onto three cards, at a quarter of the planes' error (so taken from four times as near).
