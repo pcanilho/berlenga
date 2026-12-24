@@ -1033,6 +1033,9 @@ float depth_r(vec2 world_xz, vec2 cuv_r) {
 vec2 wake_sample(vec2 world_xz) {
 	vec2 w = wake_one(wake_height_0, wake_rect_0, world_xz) + wake_one(wake_height_1, wake_rect_1, world_xz)
 			+ wake_one(wake_height_2, wake_rect_2, world_xz) + wake_one(wake_height_3, wake_rect_3, world_xz);
+	if (w == vec2(0.0)) {
+		return w; // no wake here: the depth isn't needed (the normal asks four times a pixel)
+	}
 	// Not over dry sand: the wake dies out over the last 30 cm of depth.
 	vec2 cuv_r = clamp((world_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	return w * smoothstep(0.0, 0.3, depth_r(world_xz, cuv_r));
@@ -1256,11 +1259,10 @@ vec3 surface_offset(vec2 world_xz) {
 // tangents of P(x0) = x0 + s D(x0) + h(x0) from the FFT's own derivatives. The ripple layer has no FFT, so its slope
 // is a small central difference.
 // der and disp: ocean_deriv_all() and ocean_disp_all() at world_xz (the
-// fragment reads them once for the normal and the foam).
-vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp) {
+// fragment reads them once for the normal and the foam); fade and depth: fade_r() and depth_r() there.
+vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float depth) {
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float fade = fade_r(world_xz, cuv_r);
 	float s = -choppiness * fade;
 	float dxz = disp.b;
 	const float e = 0.2;
@@ -1270,7 +1272,7 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp) {
 	// The ripple layer steps at the waterline (dry cells report their wet
 	// neighbours' mean), which the sun picked out as bright streaks along the
 	// shore; over the sand the swash film just follows the ground.
-	float wet_w = smoothstep(0.0, 0.15, depth_r(world_xz, cuv_r));
+	float wet_w = smoothstep(0.0, 0.15, depth);
 	rx *= wet_w;
 	rz *= wet_w;
 	// Wake slopes (zero over the shore grid), at the displaced position as
@@ -1341,10 +1343,9 @@ vec3 foam_bubble_normal(vec2 p, float footprint) {
 
 // Visible foam for the water resting at world_xz: the persistent foam amount, drawn as foam
 // (foam_structure: solid when fresh, draining into a lace of borders as it fades).
-float foam_at_with(vec2 world_xz, vec4 der, vec3 disp) {
+// fade: fade_r() there.
+float foam_at_with(vec2 world_xz, vec4 der, vec3 disp, float fade) {
 	vec2 rel = world_xz - grid_center;
-	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float fade = fade_r(world_xz, cuv_r);
 	// The distance from the camera, for the foam's pixel footprint: the open sea's mesh sits under the camera
 	// (mesh_offset from the grid's centre); a following square is centred on it. A world's sea is centred on the
 	// world, so its distance from the grid's centre drew full-detail chips a kilometre out (single bright pixels
@@ -1537,7 +1538,8 @@ float roller_height_grad(vec2 world_xz, out vec2 r_grad, out float r_fold) {
 }
 
 float foam_at(vec2 world_xz) {
-	return foam_at_with(world_xz, ocean_deriv_all(world_xz), ocean_disp_all(world_xz).rgb);
+	vec2 cuv_r = clamp((world_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
+	return foam_at_with(world_xz, ocean_deriv_all(world_xz), ocean_disp_all(world_xz).rgb, fade_r(world_xz, cuv_r));
 }
 
 // Visible shore foam at world_xz: finer, heavier lace at partial strength.
@@ -1648,11 +1650,8 @@ float contact_foam_at(vec2 world_xz, float footprint) {
 // Water depth (m) above the moving waterline: the still-water depth minus an
 // offset in [0, swash_reach] -- small under an arriving crest (the edge
 // reaches in), large between crests, jittered by slow noise. <= 0 is past
-// the visible edge.
-float shore_signal(vec2 world_xz, float time) {
-	vec2 rel = world_xz - grid_center;
-	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float depth = depth_r(world_xz, cuv_r);
+// the visible edge. depth: depth_r() there; swash: the swash film's height there (swash_tex's red).
+float shore_signal(vec2 world_xz, float time, float depth, float swash) {
 	vec2 shore_slope;
 	float shore_white;
 	float eta = ocean_height_all(world_xz).r + shore_wave(world_xz, shore_slope, shore_white).y; // unfaded: the waves arriving here
@@ -1667,7 +1666,7 @@ float shore_signal(vec2 world_xz, float time) {
 	float offset = swash_reach * shore_wave_activity * clamp(0.5 + (n - 0.5) * 1.6 - 0.35 * wave, 0.0, 1.0);
 	vec2 q = world_xz * shore_detail_scale;
 	float eb = 0.5 * foam_value_noise(q * 2.3 + vec2(time * 0.25, 0.0)) + 0.3 * foam_value_noise(q * 6.1 + vec2(3.0, time * 0.4)) + 0.2 * foam_value_noise(q * 15.0 - 7.0);
-	float run_up = grid_bspline(swash_tex, shore_pattern_uv(world_xz)).r * (1.0 - beyond_w(world_xz));
+	float run_up = swash * (1.0 - beyond_w(world_xz));
 	float jitter = (eb - 0.5) * 2.0 * swash_edge_breakup * shore_wave_activity;
 	// On dry sand the jitter may only pull the edge back, never add water
 	// past what the swash covers -- or it left a permanent fringe of rim
@@ -2263,7 +2262,7 @@ void fragment() {
 			} else
 #endif
 			{
-				ah_shore = shore_signal(v_rest_xz, water_time);
+				ah_shore = shore_signal(v_rest_xz, water_time, ah_depth, grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)).r);
 			}
 		}
 		float ah_soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, ah_depth));
@@ -2300,6 +2299,10 @@ void fragment() {
 		float nl = length(v_world_normal);
 		world_normal = nl > 1e-3 ? v_world_normal / nl : vec3(0.0, 1.0, 0.0);
 	}
+	// The still water's depth and how open the sea is where this water rests, read once: most of what follows asks.
+	vec2 rest_uv = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
+	float rest_depth = depth_r(v_rest_xz, rest_uv);
+	float rest_fade = fade_r(v_rest_xz, rest_uv);
 	// The pixel's size on the water where it is drawn (the path tracer has no derivatives: full detail there).
 	vec2 fw_drawn = fwidth(v_drawn_xz);
 	float contact_footprint = max(max(fw_drawn.x, fw_drawn.y), 1e-4);
@@ -2345,7 +2348,7 @@ void fragment() {
 		// The normal takes the bands the pixel shows; the foam reads the whole surface (its crests break as they are).
 		vec4 der_n = ocean_deriv_filtered(v_rest_xz, footprint_px, der, hidden_var);
 		vec3 disp = ocean_disp_all(v_rest_xz).rgb;
-		foam = max(foam_at_with(v_rest_xz, der, disp), solid_foam);
+		foam = max(foam_at_with(v_rest_xz, der, disp, rest_fade), solid_foam);
 		der = der_n;
 		{
 			float a = pathtraced_roughness * pathtraced_roughness;
@@ -2371,7 +2374,7 @@ void fragment() {
 			water_roughness = sqrt(sqrt(a * a + hidden_var + detail_variance * paw * (1.0 - shown)));
 		}
 #endif
-		world_normal = surface_normal_pixel(v_rest_xz, der, disp);
+		world_normal = surface_normal_pixel(v_rest_xz, der, disp, rest_fade, rest_depth);
 		// Wherever the band rises (the vertices' share, interpolated), not only under foam: an aged lace hole
 		// lifted onto the band's face showed as a dark notch with a hard rim.
 		if (roller_strength > 0.0 && (foam > 0.05 || v_roller > 0.005)) {
@@ -2431,7 +2434,7 @@ void fragment() {
 			float f_mz = 0.0;
 			for (int k = 0; k < 4; k++) {
 				vec2 q = k == 0 ? v_rest_xz + vec2(fe, 0.0) : (k == 1 ? v_rest_xz - vec2(fe, 0.0) : (k == 2 ? v_rest_xz + vec2(0.0, fe) : v_rest_xz - vec2(0.0, fe)));
-				float f = foam_at_with(q, der, disp);
+				float f = foam_at_with(q, der, disp, fade_r(q, clamp((q - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0))));
 				if (k == 0) {
 					f_px = f;
 				} else if (k == 1) {
@@ -2577,29 +2580,37 @@ void fragment() {
 	// never itself become a source of overexposure.
 	float ndotl = clamp(dot(n, vec3(0.3, 0.85, 0.4)), 0.0, 1.0);
 	// A breaking lip stands clear of the shore's film: none of the waterline's foam, rim or cut-out.
-	float shore = v_lip > 0.5 ? 1.0 : shore_signal(v_rest_xz, water_time);
+	// Everything that reads shore has reached its deep value by 0.6 m or four times the edge's softness, and the edge is
+	// pulled back by no more than the swash's reach and jitter: past that depth the waves, noise and swash that shape
+	// the edge change nothing, and are skipped (as the path tracer's any-hit does).
+	bool shallow_here = rest_depth < shore_wave_activity * (swash_reach + swash_edge_breakup) + max(0.6, 4.0 * max(shore_edge_softness, 1e-3));
+	bool at_edge = shallow_here && v_lip <= 0.5;
+	vec4 swash = shallow_here ? grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)) : vec4(0.0);
+	float shore = v_lip > 0.5 ? 1.0 : (at_edge ? shore_signal(v_rest_xz, water_time, rest_depth, swash.r) : rest_depth);
 	// Shore foam belongs to the moving edge: full at it, thinning over the
 	// next ~0.6 m of depth, so the white sheet scallops with the edge instead
 	// of filling the band. (Whitecaps are left alone.)
-	foam = max(foam, shore_foam_at(v_rest_xz, contact_footprint) * (1.0 - smoothstep(0.02, 0.6, shore)));
+	if (at_edge) {
+		foam = max(foam, shore_foam_at(v_rest_xz, contact_footprint) * (1.0 - smoothstep(0.02, 0.6, shore)));
+	}
 	// Bright rim right behind the moving edge, broken into lace.
 	// Over dry sand the swash film is only as thick as the run-up's excess
 	// over the sand -- a few cm -- so it fades in over a fifth of the
 	// softness there, or the uprush would barely show.
-	vec2 cuv_here = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, depth_r(v_rest_xz, cuv_here)));
+	float soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, rest_depth));
 	// The last few cm of the film drape over the sand grains and ripple marks instead of lying flat over them: its
 	// reflection roughens toward the wet sand's sheen as it thins (a mirror cut off at the waterline otherwise, a hard
 	// edge under the path tracer, whose film ends at a cut-out).
 	float edge_rough = mix(max(water_roughness, 0.32), water_roughness, smoothstep(soft * 0.5, soft * 4.0, shore));
-	float rim = smoothstep(0.0, soft * 0.5, shore) * (1.0 - smoothstep(soft * 0.6, soft * 2.2, shore));
-	rim *= shore_rim_strength * shore_wave_activity * (0.55 + 0.45 * foam_value_noise(v_rest_xz * 6.0 * shore_detail_scale));
-	// The bore's white front belongs to the uprush (swash a: climbing); the backwash drains as a clear film, which
-	// the rim drawn over every thin film turned into an opaque grey sheet.
-	rim *= grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)).a;
-	foam = max(foam, rim * (1.0 - v_lip));
-	vec2 cuv_fade = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float shallow = (1.0 - fade_r(v_rest_xz, cuv_fade)) * shallow_tint;
+	if (at_edge) {
+		float rim = smoothstep(0.0, soft * 0.5, shore) * (1.0 - smoothstep(soft * 0.6, soft * 2.2, shore));
+		rim *= shore_rim_strength * shore_wave_activity * (0.55 + 0.45 * foam_value_noise(v_rest_xz * 6.0 * shore_detail_scale));
+		// The bore's white front belongs to the uprush (swash a: climbing); the backwash drains as a clear film, which
+		// the rim drawn over every thin film turned into an opaque grey sheet.
+		rim *= swash.a;
+		foam = max(foam, rim * (1.0 - v_lip));
+	}
+	float shallow = (1.0 - rest_fade) * shallow_tint;
 	vec3 base_rgb = mix(water_color.rgb, shallow_color.rgb, shallow) * mix(0.75, 1.15, ndotl);
 	vec3 unlit_rgb = base_rgb;
 #if !defined(RT)
@@ -2618,7 +2629,7 @@ void fragment() {
 		vec3 p_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float mu = max(abs(normalize(p_w - CAMERA_POSITION_WORLD).y), 0.05);
 		float sigma = dot((pathtraced_absorption + sediment_absorption), vec3(1.0 / 3.0));
-		float bed = max(depth_r(v_rest_xz, cuv_fade), 0.0);
+		float bed = max(rest_depth, 0.0);
 		base_a = mix(1.0, base_a, exp(-sigma * bed * (1.0 + 1.0 / mu)));
 	}
 #endif
@@ -2628,7 +2639,7 @@ void fragment() {
 	clear = clear_water && camera_above && v_lip < 0.5;
 	if (clear) {
 		vec3 p_s = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		float bed_d = depth_r(v_rest_xz, cuv_fade);
+		float bed_d = rest_depth;
 		float z_bed = bed_d < 999.0 ? max(bed_d + p_s.y - (MODEL_MATRIX[3].y + water_level), 0.0) : -1.0;
 		vec3 seen;
 		vec3 bed_p;
@@ -2678,7 +2689,7 @@ void fragment() {
 	float bubbles = 0.0;
 	if (bubble_strength > 0.0 && v_lip < 0.5 && CAMERA_POSITION_WORLD.y > MODEL_MATRIX[3].y + water_level) {
 		vec3 p_b = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		bubbles = bubbles_under(v_rest_xz, normalize(p_b - CAMERA_POSITION_WORLD), world_normal) * fade_r(v_rest_xz, cuv_fade);
+		bubbles = bubbles_under(v_rest_xz, normalize(p_b - CAMERA_POSITION_WORLD), world_normal) * rest_fade;
 #if !defined(RT)
 		// Both the sky's part (base_rgb) and the sun's, which light() adds from unlit_rgb (zero for clear water,
 		// whose sun is already in base_rgb).
@@ -2694,13 +2705,16 @@ void fragment() {
 	// Noise eats into the wet edge, so it dries back ragged rather than
 	// along a clean line.
 	vec2 wp = v_rest_xz * shore_detail_scale;
-	float wn = 0.6 * foam_value_noise(wp * 1.7) + 0.4 * foam_value_noise(wp * 5.3 + 7.0);
-	float wet = clamp((grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)).g - 0.35 * wn) / 0.65, 0.0, 1.0);
+	float wet = 0.0;
+	if (rest_depth < 0.35) {
+		float wn = 0.6 * foam_value_noise(wp * 1.7) + 0.4 * foam_value_noise(wp * 5.3 + 7.0);
+		wet = clamp((swash.g - 0.35 * wn) / 0.65, 0.0, 1.0);
+	}
 	// Only where sand is near the surface: under deeper water the "wet" flag
 	// is meaningless, and blending it there tinted and roughened all deep
 	// water -- which showed as a seam past the simulated square, where the
 	// mirrored patterns bring dry beach (not wet) out over the open sea.
-	wet *= (1.0 - smoothstep(0.05, 0.35, depth_r(v_rest_xz, cuv_fade))) * (1.0 - v_lip);
+	wet *= (1.0 - smoothstep(0.05, 0.35, rest_depth)) * (1.0 - v_lip);
 	float wet_a = wet * wet * (3.0 - 2.0 * wet) * wet_sand_color.a * (1.0 - water_a);
 #if defined(RT)
 	// Both faces bound the water: the top enters it, the underside leaves it
