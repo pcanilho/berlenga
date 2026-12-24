@@ -213,3 +213,8 @@ Checked in the cages bench (`--plant=18 --face-grove --mode=cage --budget=1 --ne
 leaves 20 to 28 m away): the corners' largest distance from the best affine fit of the plant's pose falls from 1.34 m
 to 0.21 m, which is the canes' own sway, and the mean difference to a full capture of every vertex from 7.3 to 6.1 levels of 255 (one
 frame, 2 samples). Bracken 2 to 14 m away: 5,030 records at frame 60 instead of 7,957.
+
+The meadow of `docs/bench/grass --undergrowth=bracken --wind=7,0` (13,131 caged copies, frame 75), its corners read back
+and put through the level pick at the 1 px tolerance of a 1920x1080 picture: 74,128 records before, 17,312 after, of
+which 13,131 are the one record every copy needs. Copies at the finest level: 454 before, 35 after. A level for each
+block of a cage instead of each copy would have left 54,424 before; after, it leaves 16,792, so it isn't built.
