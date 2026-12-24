@@ -10,11 +10,11 @@ layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
 }
 cull_lists;
 
-// The view of each entry of a multi-view job's list, at the same index (single-pass shadow cascades: the cascade).
-layout(set = 1, binding = 48, std430) restrict readonly buffer CullListViews {
+// Single-pass lamps: the instance data each element's faces draw, and the face in the top byte (shadow_views.records).
+layout(set = 1, binding = 48, std430) restrict readonly buffer ShadowRecordList {
 	uint data[];
 }
-cull_list_views;
+shadow_record_list;
 
 #ifdef POINT_SIZE_USED
 #define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (VS_VERTEX_INDEX / 6) : VS_INSTANCE_INDEX)
