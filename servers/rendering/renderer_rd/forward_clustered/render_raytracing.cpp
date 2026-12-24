@@ -6395,8 +6395,7 @@ void RenderRaytracing::_radiance_cache_sample_read(const PackedByteArray &p_data
 		if (cell[0] == 0 || newest - cell[1] >= 32) { // RT_RC_STALE
 			continue;
 		}
-		float samples;
-		memcpy(&samples, &cell[15], sizeof(float));
+		const float samples = Math::half_to_float(cell[15] & 0xffff); // rt_rc_pack_count()
 		used++;
 		ready += samples >= 4.0f; // RT_RC_MIN_SAMPLES
 	}
@@ -19969,7 +19968,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_W] = has_world ? wrect.z : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_H] = has_world ? wrect.w : 0.0f;
 		}
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE] = (p_state && p_state->radiance_cache_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache")) ? (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 2.0f : 1.0f) : 0.0f; // 2: every bounce (SHaRC rules)
+		float radiance_cache = 0.0f;
+		if (p_state && p_state->radiance_cache_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache")) {
+			radiance_cache = 1.0f;
+			if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce")) {
+				// 2: every bounce (SHaRC rules), and one more for each level of smaller cells (rt_rc_fine_levels()).
+				radiance_cache = 2.0f + CLAMP(GLOBAL_GET_CACHED(int, "rendering/pathtracing/radiance_cache_fine_levels"), 0, 4);
+			}
+		}
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE] = radiance_cache;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_before_material") ? 1.0f : 0.0f;
 		// Water caustics (raytracing_caustics_inc.glsl): the slot written turns every frame; the
 		// shader centres the map's square on what the camera looked at.

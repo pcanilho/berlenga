@@ -2241,12 +2241,14 @@ bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 	bool every = rt_rc_every_bounce();
 	// Every bounce: the path's footprint here, the ray cone or, after a diffuse scatter, the segment (as
 	// rt_path_footprint(); the material has not set the cone yet), must cover half a cell, as SHaRC's voxel test.
+	// Short segments look in smaller cells (rt_rc_cell_size_for()).
 	float reach = every ? max(gl_HitTEXT, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * gl_HitTEXT) : gl_HitTEXT;
-	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * rt_rc_cell_size(h.hit_pos) || rt_caustics_covers(h.hit_pos)) {
+	float cell = rt_rc_cell_size_for(h.hit_pos, reach);
+	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * cell || rt_caustics_covers(h.hit_pos)) {
 		return false;
 	}
 	rt_rc_pre_tried = true;
-	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, rt_rc_pre_base, rt_rc_pre_shiny);
+	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, cell, rt_rc_pre_base, rt_rc_pre_shiny);
 	// A training path traces in full, but with every bounce it ends in the cache (rt_rc_training_ends()).
 	bool trains = rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) && !(every && rt_rc_training_ends(flags));
 	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || trains ||
