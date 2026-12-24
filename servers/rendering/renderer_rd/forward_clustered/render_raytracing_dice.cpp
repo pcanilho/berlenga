@@ -511,7 +511,7 @@ float RTDisplacementDicer::_dice_pixels_per_unit(const RenderDataRD *p_render_da
 }
 
 float RTDisplacementDicer::_dice_rate() const {
-	return MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f) * dice_rate_scale;
+	return MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_dice_rate"), 0.25f) * dice_rate_scale;
 }
 
 // The rate controller of NVIDIA's forest demo (vk_forest_ray_tracing, TerrainVk::applyTessellationRateAdaptation), on
@@ -529,7 +529,7 @@ void RTDisplacementDicer::_dice_update_rate() {
 	if (budget == 0) {
 		return;
 	}
-	const float base_rate = MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f);
+	const float base_rate = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_dice_rate"), 0.25f);
 	const float coarsest = MAX(256.0f / base_rate, 1.0f);
 	const float carried = dice_stats_scale / dice_rate_scale;
 	const float usage = float(double(dice_stats_needed) / double(budget)) * carried * carried;
