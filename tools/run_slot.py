@@ -85,12 +85,17 @@ def check(slot, here, repos, exes):
     bad = []
     seen = set()
     sources = {}
+    games = {}  # A project that is no engine tree: its own scripts are what a row is checked against.
     for name, repo in repos.items():
+        if not os.path.isfile(os.path.join(repo, "doc/classes/ProjectSettings.xml")):
+            games[name] = source_text(repo, ["."], (".gd",))
+            continue
         code = source_text(repo, ["core", "drivers", "main", "modules", "scene", "servers"], (".cpp", ".h", ".inc"))
         with open(os.path.join(repo, "doc/classes/ProjectSettings.xml"), encoding="utf-8") as f:
             code_settings = set(re.findall(r'<member name="([^"]+)"', f.read()))
         code_settings |= set(re.findall(r'"([a-z_0-9]+(?:/[a-z_0-9.]+)+)"', code))
         sources[name] = (code, code_settings)
+    engines = ("\n".join(code for code, _ in sources.values()), set().union(*(known for _, known in sources.values())))
     for row in slot["rows"]:
         rid = row.get("id", "?")
 
@@ -112,14 +117,14 @@ def check(slot, here, repos, exes):
         if exe not in repos:
             say("no --repo for %s" % exe)
             continue
-        code, settings = sources[exe]
+        code, settings = sources.get(exe, engines)
         folder = os.path.join(repos[exe], row.get("dir", ""))
-        script = os.path.join(folder, "main.gd")
+        script = os.path.join(folder, "project.godot" if exe in games else "main.gd")
         if not os.path.isfile(script):
-            say("no main.gd in %s" % folder)
+            say("no %s in %s" % (os.path.basename(script), folder))
             continue
         with open(script, encoding="utf-8") as f:
-            bench = f.read()
+            bench = games.get(exe) or f.read()
         args = expand(row.get("args", ""), slot, "OUT", "HERE")
         if "$" in args or "{" in args:
             say("an unknown name is left in its arguments: %s" % args)
