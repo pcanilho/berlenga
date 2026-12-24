@@ -247,7 +247,7 @@ int LeafFall3D::_leaf_to_give_up(const Vector3 &p_p) {
 		farthest_made = true;
 		farthest.resize(leaves.size());
 		for (uint32_t i = 0; i < leaves.size(); i++) {
-			farthest[i] = { leaves[i].p.distance_squared_to(spawn_cam), int(i) };
+			farthest[i] = { float(leaves[i].p.distance_squared_to(spawn_cam)), int(i) };
 		}
 		sorter.make_heap(0, farthest.size(), farthest.ptr());
 	}
