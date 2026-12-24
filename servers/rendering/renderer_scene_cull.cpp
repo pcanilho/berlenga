@@ -5763,7 +5763,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	cull.raster_list_used = !cull.rt_enabled || scene_render->pathtracing_uses_raster_list();
 	cull.relief_signature = hash_murmur3_one_float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_start_pixels"), hash_murmur3_one_float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_end_pixels")));
 	cull.motion_bound_still = GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cached_motion_bound");
-	cull.rt_gather = cull.rt_enabled || (p_reflection_probe.is_null() && scene_render->raytraced_gi_is_used(p_environment, p_viewport));
+	cull.rt_gather = cull.rt_enabled || (p_reflection_probe.is_null() && scene_render->raytraced_gi_is_used(p_environment, p_viewport) && scene_render->raytraced_gi_fits(p_render_buffers));
 	if (cull.rt_gather) {
 		float z_far = p_camera_data->main_projection.get_z_far();
 		// Off-screen geometry farther than this stays out of the trace (shadows, reflections, bounce).

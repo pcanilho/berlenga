@@ -7181,6 +7181,7 @@ void GrassField3D::_far_bake_start() {
 	vp->set_size(Size2i(FAR_BAKE_SIZE, FAR_BAKE_SIZE));
 	vp->set_use_own_world_3d(true);
 	vp->set_use_hdr_2d(true); // Linear and unclamped.
+	vp->set_use_pathtracing(false); // Nor ray-traced GI: no rays through every blade for a colour, each view too short for its history.
 	vp->set_update_mode(SubViewport::UPDATE_ALWAYS);
 	add_child(vp, false, INTERNAL_MODE_BACK);
 
