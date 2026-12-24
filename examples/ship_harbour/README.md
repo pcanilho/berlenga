@@ -8,6 +8,20 @@ can bump into, break or set swinging. It is made for phones: the Mobile renderer
 The autopilot sails the lap. Drag sideways to steer, tap anything to fire the cannon at it, and let go to hand the helm
 back.
 
+## On an iPhone
+
+Needs a Mac with Xcode and a free Apple account.
+
+1. Export the `iOS` preset, or take the `ship_harbour-xcode` artifact of an *Examples (iPhone)* run, and open
+   `ship_harbour.xcodeproj`.
+2. Under Signing & Capabilities choose your Personal Team, and change the bundle identifier if Xcode says it is taken.
+3. Connect the phone, choose it at the top of the window and press Run. The phone asks once for Developer Mode
+   (Settings > Privacy & Security) and once to trust you as the developer (Settings > General > VPN & Device
+   Management).
+4. Turn Low Power Mode off, since it holds the screen at 60.
+
+An app signed with a free account runs for 7 days. `frame_times.csv` is in the Files app, under On My iPhone.
+
 ## The lap
 
 | Stop | Scene | Nodes to look at |
