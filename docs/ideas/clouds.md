@@ -2368,8 +2368,10 @@ Built (rendering/environment/sky/skip_hidden, on; RD_SKY_SKIP_HIDDEN=0 off):
 Measured on lavapipe, on against off:
 - Sky that shows, with the ridge or board in front: 0 px differ in a compute pass with a frozen sky, at most 3 of 255 in the
   weather sky.
-- Two thirds of the view uncovered in one frame (weather bench --sky-hidden=330, clouds drifting): 46.5 dB in the first frame,
-  47.9 dB 16 frames later. 8 x 8 against itself one revisit later is 42.3 dB.
+- Two thirds of the view uncovered in one frame (weather bench --sky-hidden=630, clouds drifting, the sun moving 0.05 degrees a
+  second, with the drift fix below and alternate frames): 42.2 dB in the first frame, 42.6 dB 16 frames later, 44.5 dB after 64.
+  8 x 8 against itself one revisit later is 42.3 dB. The far clouds are whole at once; the edge of the nearest cloud is a pixel or two
+  harder for about a second. With each 21st frame drawn it was 34.7 dB and the edges were jagged.
 - The same after 400 frames of a 12 degree a second turn (async_sky bench --wall --reveal): 42.2 dB.
 - The path tracer (async_sky bench --pt --wall --reveal, a see-through pane in front of the sky): 56.3 dB with the ridge in
   front, 46.8 dB in the frame it goes, noise included.
@@ -2419,3 +2421,28 @@ Measured on lavapipe (compute passes, 640x360, 200 frames), PSNR against 4x4 blo
 
 At 100% on the horizon view the thin lit rims are kept better with it on, since a box sees twice the rows. The bench's test sky, thin
 stripes toward the horizon, comes closer to 4x4 too (32.6 dB off, 33.4 on). The 4090 has not timed it.
+
+## Clouds on the wind under the reprojection (24 Dec 2026)
+
+A near cumulus drifting on the wind smeared and kept a dotted fringe, however long the camera stood still. Three causes:
+- Clear sky has no distance, so beside a cloud it stood still while the cloud moved into it: the leading edge advanced only at
+  the pixels just drawn, as a grid of dots. A pixel without a distance now takes the nearest one of the 3x3 round it (velocity
+  dilation, Karis, "High Quality Temporal Supersampling", SIGGRAPH 2014). This was nearly all of it.
+- The drift reached the sky with the rest of the weather's state, four times a second (WeatherMap3D.update_rate): a cloud
+  overhead stepped 1.3 pixels at 360 lines, and each step left a grid in the half-filled blocks. What moves on the wind now goes out
+  every frame (set_cloud_motion); the clouds' growth stays at the state's rate, with the cover map that blends by it.
+- 4x4 blocks kept the sky at infinity: no drift and no parallax. They carry distances now, as 8x8 and 16x16 do.
+
+Measured on lavapipe, a cumulus overhead, 640x360, still camera, 210 frames, against the clouds with every pixel drawn (which are not
+free of noise themselves):
+
+| blocks | before | after |
+|---|---|---|
+| 8x8 (default) | 35.5 dB, worst tile 23.6 | 45.6 dB, worst tile 38.8 |
+| 4x4 | 44.9 dB, worst tile 36.6 | 47.6 dB, worst tile 39.5 |
+
+A distance is cleared when a sample meets no cloud. Kept, as before, the clear sky a cloud had left went on moving with it, and with the
+drift in fractions of a pixel a frame it showed as a darker patch behind the cloud (700 frames).
+
+Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
+average. It did not cure the patch, and left the cloud's trailing edge ragged.
