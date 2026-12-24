@@ -12109,7 +12109,13 @@ namespace RendererSceneRenderImplementation {
 // blended surface stays off it, so bounce rays pass it (raygen peels it from the transparent TLAS) while the shadow rays
 // of the lights it casts for still filter through it. 0, a blended surface that casts nothing: not in the scene TLAS.
 static uint8_t _rt_scene_tlas_mask(uint8_t p_lanes, bool p_transparent) {
-	return p_transparent ? uint8_t(p_lanes & ~RT_MASK_TRANSPARENT) : p_lanes;
+	// Env BERLENGA_BOUNCE_HITS_BLENDED=1: bounce rays stop at the blended surfaces that cast shadows, as they did, to time it.
+	static const bool hits_blended = OS::get_singleton()->get_environment("BERLENGA_BOUNCE_HITS_BLENDED") == "1";
+	if (!p_transparent) {
+		return p_lanes;
+	}
+	const uint8_t casts = p_lanes & ~RT_MASK_TRANSPARENT;
+	return hits_blended && casts != 0 ? uint8_t(casts | RT_BOUNCE_BIT) : casts;
 }
 
 // Gathers the TLAS instances of one view and their geometry and material entries, for RenderRaytracing::build_tlas.
