@@ -30,7 +30,8 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
-| `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
+| `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap (always so with `--gpu-profile`) |
+| `async_kept` | near 0 | a pass meant for an async queue waits for another one: `RD_GRAPH_STATS=2` names both |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 
 The radiance cache's two shares come from a sample of its table; they show that it is learning, not how many paths end in it.

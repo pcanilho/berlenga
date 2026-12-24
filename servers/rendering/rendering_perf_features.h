@@ -67,6 +67,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
 	PERF_ASYNC_EARLY, // Groups started beside the last frame's tail, over the run.
+	PERF_ASYNC_KEPT, // Groups meant for an async queue that ran on the main one, over the run: something they wait for is on another queue.
 	PERF_TEXTURES_STREAMED,
 	PERF_TEXTURES_MB, // What the streamed textures hold now.
 	PERF_TEXTURES_FULL_MB, // What they would hold with every mip.
@@ -132,6 +133,7 @@ inline Dictionary perf_features_get() {
 		"async_groups",
 		"async_beside",
 		"async_early",
+		"async_kept",
 		"textures_streamed",
 		"textures_mb",
 		"textures_full_mb",
