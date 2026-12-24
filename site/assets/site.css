@@ -492,7 +492,7 @@ body.area-page .content{max-width:1120px;margin:0 auto}
 .h-dots button{width:30px;height:4px;border:0;border-radius:2px;background:rgba(255,255,255,.45);padding:0;cursor:pointer;position:relative;overflow:hidden}
 .h-dots button::before{content:"";position:absolute;inset:-10px 0}
 .h-dots button::after{content:"";position:absolute;inset:0;background:#fff;transform:scaleX(0);transform-origin:left}
-.h-dots button.on::after{animation:hfill 7s linear forwards}
+.h-dots button.on::after{animation:hfill var(--ms,7s) linear forwards}
 .h-dots button.done::after{transform:scaleX(1)}
 .h-fade.paused .h-dots button.on::after{animation-play-state:paused}
 @keyframes hfill{to{transform:scaleX(1)}}

@@ -449,6 +449,7 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
 })();
 
 // Home hero: crossfade through the shots every 7 s; bars jump, hover pauses.
+// A shot with data-ms stays that long, and its clip plays from the start.
 // Reduced motion: no timer, the first shot holds and the bars still switch.
 document.querySelectorAll('[data-fade]').forEach(fig => {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -468,13 +469,13 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
     shots.forEach((s, j) => {
       s.classList.toggle('on', j === i);
       const v = s.querySelector('video');
-      if (v) { if (j === i && !still) v.play().catch(() => {}); else if (j !== i) v.pause(); }
+      if (v) { if (j === i && !still) { if (s.dataset.ms) v.currentTime = 0; v.play().catch(() => {}); } else if (j !== i) v.pause(); }
     });
     bars.forEach((b, j) => { b.classList.toggle('done', j < i); b.classList.remove('on'); });
     void bars[i].offsetWidth; bars[i].classList.add('on');
-    const s = shots[i]; cap.textContent = s.dataset.cap + ' ';
+    const s = shots[i], ms = +s.dataset.ms || 7000; bars[i].style.setProperty('--ms', ms + 'ms'); cap.textContent = s.dataset.cap + ' ';
     const a = document.createElement('a'); a.href = s.dataset.href; a.textContent = s.dataset.area + ' \u2192'; cap.append(a);
-    next(7000);
+    next(ms);
   }
   fig.addEventListener('mouseenter', () => { hover = true; fig.classList.add('paused'); clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); });
   fig.addEventListener('mouseleave', () => { hover = false; fig.classList.remove('paused'); next(left); });
