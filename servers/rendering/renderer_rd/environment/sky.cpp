@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -678,7 +679,7 @@ static _FORCE_INLINE_ void store_transform_3x3(const Basis &p_basis, float *p_ar
 	p_array[11] = 0;
 }
 
-void SkyRD::_render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, float p_border_size) {
+void SkyRD::_render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, float p_border_size, float p_res_luminance_multiplier, bool p_float_color_dither) {
 	SkyPushConstant sky_push_constant;
 
 	memset(&sky_push_constant, 0, sizeof(SkyPushConstant));
@@ -697,6 +698,8 @@ void SkyRD::_render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineC
 	sky_push_constant.border_size[1] = 1.0f - p_border_size * 2.0;
 	sky_push_constant.luminance_multiplier = p_luminance_multiplier;
 	sky_push_constant.brightness_multiplier = p_brightness_multiplier;
+	sky_push_constant.res_luminance_multiplier = p_res_luminance_multiplier > 0.0f ? p_res_luminance_multiplier : p_luminance_multiplier;
+	sky_push_constant.float_color_dither = p_float_color_dither;
 	store_transform_3x3(p_orientation, sky_push_constant.orientation);
 
 	RenderingDevice::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(p_fb);
@@ -1061,7 +1064,7 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 		} else if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
 			if (octmap_half.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_HALF_RES) {
-				u.append_id(octmap_half); // time-sliced: the half-resolution pass kept between frames
+				u.append_id(octmap_half); // time-sliced or without alpha in the map: the half-resolution pass in its own texture
 			} else if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 2 && reflection.layers[0].mipmaps[1].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_HALF_RES) {
 				u.append_id(reflection.layers[0].mipmaps[1].view);
 			} else {
@@ -1085,7 +1088,7 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 		} else if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
 			if (octmap_quarter.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_QUARTER_RES) {
-				u.append_id(octmap_quarter); // time-sliced: the quarter resolution pass in its own texture
+				u.append_id(octmap_quarter); // the same for the quarter resolution pass
 			} else if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 3 && reflection.layers[0].mipmaps[2].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_QUARTER_RES) {
 				u.append_id(reflection.layers[0].mipmaps[2].view);
 			} else {
@@ -1173,7 +1176,7 @@ RID SkyRD::Sky::_panorama_texture(int p_roughness_layers, const Size2i &p_size) 
 	RendererRD::CopyEffects *copy_effects = RendererRD::CopyEffects::get_singleton();
 
 	RD::TextureFormat tf;
-	tf.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT; // Could be RGBA16
+	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT; // As copy.glsl declares it: writes to any other format are undefined.
 	tf.width = p_size.width;
 	tf.height = p_size.height;
 	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
@@ -1184,10 +1187,11 @@ RID SkyRD::Sky::_panorama_texture(int p_roughness_layers, const Size2i &p_size) 
 }
 
 Ref<Image> SkyRD::Sky::_panorama_image(const Vector<uint8_t> &p_data, const Size2i &p_size, float p_energy) {
-	if (p_data.size() != p_size.width * p_size.height * int(4 * sizeof(float))) {
+	if (p_data.size() != p_size.width * p_size.height * int(4 * sizeof(uint16_t))) {
 		return Ref<Image>();
 	}
-	Ref<Image> img = Image::create_from_data(p_size.width, p_size.height, false, Image::FORMAT_RGBAF, p_data);
+	Ref<Image> img = Image::create_from_data(p_size.width, p_size.height, false, Image::FORMAT_RGBAH, p_data);
+	img->convert(Image::FORMAT_RGBAF); // The energy can take a bright sun past the half float range.
 	for (int i = 0; i < p_size.width; i++) {
 		for (int j = 0; j < p_size.height; j++) {
 			Color c = img->get_pixel(i, j);
@@ -1984,22 +1988,23 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			clear_colors.push_back(Color(0.0, 0.0, 0.0));
 			RD::DrawListID octmap_draw_list;
 
-			// A time-sliced map (below) draws its quarter resolution pass into a texture of its own.
+			// A time-sliced map (below), or one without alpha, draws its quarter resolution pass into a texture of its own.
 			const Size2i quarter_size = sky->reflection.layers[0].mipmaps[2].size;
 			const Size2i half_size_q = sky->reflection.layers[0].mipmaps.size() >= 2 ? sky->reflection.layers[0].mipmaps[1].size : Size2i();
-			const bool quarter_own = realtime_time_slices > 1 && sky_mode == RSE::SKY_MODE_REALTIME && shader_data->uses_half_res && roughness_layers >= 2 &&
+			const bool quarter_sliced = realtime_time_slices > 1 && sky_mode == RSE::SKY_MODE_REALTIME && shader_data->uses_half_res && roughness_layers >= 2 &&
 					half_size_q.x > 0 && half_size_q.y >= realtime_time_slices && quarter_size.x > 0 && quarter_size.y > 0;
+			const bool quarter_own = quarter_sliced || texture_format != LAYER_FORMAT; // The map's own levels can't hold its alpha.
 			if (!quarter_own) {
 				sky->free_octmap_quarter();
 			} else if (sky->octmap_quarter_size != quarter_size || sky->octmap_quarter.is_null()) {
 				sky->free_octmap_quarter();
 				RD::TextureFormat tf;
-				tf.format = texture_format;
+				tf.format = LAYER_FORMAT;
 				tf.width = quarter_size.x;
 				tf.height = quarter_size.y;
 				tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 				sky->octmap_quarter = RD::get_singleton()->texture_create(tf, RD::TextureView());
-				RD::get_singleton()->set_resource_name(sky->octmap_quarter, "Sky Octmap Quarter-Resolution (time-sliced)");
+				RD::get_singleton()->set_resource_name(sky->octmap_quarter, "Sky Octmap Quarter-Resolution");
 				Vector<RID> fb_textures;
 				fb_textures.push_back(sky->octmap_quarter);
 				sky->octmap_quarter_fb = RD::get_singleton()->framebuffer_create(fb_textures);
@@ -2043,17 +2048,19 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			}
 			const SkyResMode band_mode = sliced ? _octmap_band_mode(shader_data) : SKY_RES_RASTER;
 			const bool band_compute = band_mode != SKY_RES_RASTER;
-			if (!sliced) {
+			// Without slices the pass goes into the map's own second level, if that can hold its alpha.
+			const bool half_own = sliced || texture_format != LAYER_FORMAT;
+			if (!half_own) {
 				sky->free_octmap_half();
 			} else if (sky->octmap_half_size != half_size || sky->octmap_half.is_null() || sky->octmap_half_storage != band_compute) {
 				sky->free_octmap_half();
 				RD::TextureFormat tf;
-				tf.format = texture_format;
+				tf.format = LAYER_FORMAT;
 				tf.width = half_size.x;
 				tf.height = half_size.y;
 				tf.usage_bits = (band_compute ? RD::TEXTURE_USAGE_STORAGE_BIT : RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT) | RD::TEXTURE_USAGE_SAMPLING_BIT;
 				sky->octmap_half = RD::get_singleton()->texture_create(tf, RD::TextureView());
-				RD::get_singleton()->set_resource_name(sky->octmap_half, "Sky Octmap Half-Resolution (time-sliced)");
+				RD::get_singleton()->set_resource_name(sky->octmap_half, "Sky Octmap Half-Resolution");
 				if (!band_compute) {
 					Vector<RID> fb_textures;
 					fb_textures.push_back(sky->octmap_half);
@@ -2107,8 +2114,9 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 					RD::get_singleton()->draw_list_end();
 				}
 			} else {
-				octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->reflection.layers[0].mipmaps[1].framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
-				_render_sky(octmap_draw_list, p_time, sky->reflection.layers[0].mipmaps[1].framebuffer, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
+				const RID half_fb = half_own ? sky->octmap_half_fb : sky->reflection.layers[0].mipmaps[1].framebuffer;
+				octmap_draw_list = RD::get_singleton()->draw_list_begin(half_fb, RD::DRAW_IGNORE_COLOR_ALL);
+				_render_sky(octmap_draw_list, p_time, half_fb, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
 				RD::get_singleton()->draw_list_end();
 			}
 
@@ -2130,7 +2138,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_OCTMAP, sky_shader.default_shader_rd, p_render_buffers);
 
 		octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->reflection.layers[0].mipmaps[0].framebuffer, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, Rect2(), RDD::BreadcrumbMarker::SKY_PASS);
-		_render_sky(octmap_draw_list, p_time, sky->reflection.layers[0].mipmaps[0].framebuffer, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
+		_render_sky(octmap_draw_list, p_time, sky->reflection.layers[0].mipmaps[0].framebuffer, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size, 0.0f, texture_format == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32);
 		RD::get_singleton()->draw_list_end();
 
 		RD::get_singleton()->draw_command_end_label();
@@ -2241,6 +2249,9 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	}
 	RID pipeline = p_shader_data->compute_pipelines[p_version];
 	const bool specialized = p_material->specialized && _specialized_compute_enabled() && (p_shader_data->specialized_ready_mask.load(std::memory_order_acquire) & (1u << p_version));
+	if (p_version == SKY_COMPUTE_VERSION_HALF_RES || p_version == SKY_COMPUTE_VERSION_QUARTER_RES) {
+		perf_feature_set(PERF_SKY_SPECIALIZED, specialized);
+	}
 	if (specialized) {
 		pipeline = p_shader_data->specialized_pipelines[p_version]; // The same bindings, less code.
 	}
@@ -2284,6 +2295,7 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 		dispatch_size = Size2i(p_size.x, p_band.position.y + p_band.size.y - first_row);
 	}
 	push_constant.luminance_multiplier = p_luminance_multiplier;
+	push_constant.res_luminance_multiplier = p_luminance_multiplier;
 	push_constant.brightness_multiplier = p_brightness_multiplier;
 	store_transform_3x3(p_orientation, push_constant.orientation);
 
@@ -2487,7 +2499,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 
 	// The pass's targets: drawn into, or stored into by the compute variant.
 	const uint32_t pass_target_usage = RD::TEXTURE_USAGE_SAMPLING_BIT | (p_mode == SKY_RES_RASTER ? RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT : RD::TEXTURE_USAGE_STORAGE_BIT);
-	RID new_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_NEW, texture_format, pass_target_usage, RD::TEXTURE_SAMPLES_1, low_size);
+	RID new_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_NEW, LAYER_FORMAT, pass_target_usage, RD::TEXTURE_SAMPLES_1, low_size);
 	RID out_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_OUT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
 	RID acc_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_ACC, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, size);
 	RID history_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_HISTORY, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
@@ -2758,6 +2770,10 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	// the sky's textures start again when a sky switches between them.
 	_sync_compute_group(shader_data);
 	const SkyResMode res_mode = _res_mode(shader_data);
+	perf_feature_set(PERF_SKY_COMPUTE, res_mode == SKY_RES_COMPUTE_ASYNC ? 1 : (res_mode == SKY_RES_COMPUTE ? 2 : 0));
+	if (res_mode == SKY_RES_RASTER) {
+		perf_feature_set(PERF_SKY_SPECIALIZED, 0);
+	}
 	{
 		const StringName target = reproject ? RB_REPROJECT_NEW : (shader_data->uses_half_res ? RB_HALF_TEXTURE : RB_QUARTER_TEXTURE);
 		if (p_render_buffers->has_texture(RB_SCOPE_SKY, target) && bool(p_render_buffers->get_texture_format(RB_SCOPE_SKY, target).usage_bits & RD::TEXTURE_USAGE_STORAGE_BIT) != (res_mode != SKY_RES_RASTER)) {
@@ -2790,7 +2806,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 
 		// Grab texture and framebuffer from cache, create if needed...
 		Size2i quarter_size = sky->screen_size / 4;
-		RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_QUARTER_TEXTURE, texture_format, pass_target_usage, RD::TEXTURE_SAMPLES_1, quarter_size);
+		RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_QUARTER_TEXTURE, LAYER_FORMAT, pass_target_usage, RD::TEXTURE_SAMPLES_1, quarter_size);
 
 		if (res_mode != SKY_RES_RASTER) {
 			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_QUARTER_RES], p_render_buffers, shader_data->uses_radiance);
@@ -2816,7 +2832,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 		// Grab texture and framebuffer from cache, create if needed...
 		uint32_t usage_bits = pass_target_usage;
 		Size2i half_size = sky->screen_size / 2;
-		RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_HALF_TEXTURE, texture_format, usage_bits, RD::TEXTURE_SAMPLES_1, half_size);
+		RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_HALF_TEXTURE, LAYER_FORMAT, usage_bits, RD::TEXTURE_SAMPLES_1, half_size);
 		if (res_mode != SKY_RES_RASTER) {
 			RID depth_target = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_HALF_DEPTH, RD::DATA_FORMAT_R32_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, half_size);
 			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_HALF_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES], p_render_buffers, shader_data->uses_radiance);
@@ -2849,7 +2865,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	RD::get_singleton()->draw_command_end_label(); // Setup Sky resolution buffers
 }
 
-void SkyRD::draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier, float p_brightness_multiplier) {
+void SkyRD::draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier, float p_brightness_multiplier, float p_res_luminance_multiplier) {
 	ERR_FAIL_COND(p_render_buffers.is_null());
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	ERR_FAIL_COND(p_env.is_null());
@@ -2909,7 +2925,7 @@ void SkyRD::draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_ren
 		texture_uniform_set = sky_scene_state.fog_only_texture_uniform_set;
 	}
 
-	_render_sky(p_draw_list, p_time, p_fb, pipeline, material->uniform_set, texture_uniform_set, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, border_size);
+	_render_sky(p_draw_list, p_time, p_fb, pipeline, material->uniform_set, texture_uniform_set, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, border_size, p_res_luminance_multiplier, p_render_buffers->get_base_data_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32);
 }
 
 void SkyRD::invalidate_sky(Sky *p_sky) {

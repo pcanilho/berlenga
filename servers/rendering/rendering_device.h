@@ -235,7 +235,16 @@ private:
 		uint32_t size = 0;
 	};
 
+public:
+	struct BufferUpdateRange {
+		uint32_t offset = 0;
+		uint32_t size = 0;
+		const void *data = nullptr;
+	};
+
+private:
 	Error _buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data);
+	Error _buffer_update_ranges(Buffer *p_buffer, RID p_buffer_id, VectorView<BufferUpdateRange> p_ranges);
 	bool _unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind);
 
 public:
@@ -283,6 +292,8 @@ public:
 	 * @return				Status result of the operation.
 	 */
 	Error buffer_update(RID p_buffer, uint32_t p_offset, uint32_t p_size, const void *p_data, bool p_skip_check = false);
+	// Several ranges of a buffer in one command (one buffer_update() each would wait for the one before). No two may overlap.
+	Error buffer_update_ranges(RID p_buffer, VectorView<BufferUpdateRange> p_ranges);
 	Error buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_size);
 	Vector<uint8_t> buffer_get_data(RID p_buffer, uint32_t p_offset = 0, uint32_t p_size = 0); // This causes stall, only use to retrieve large buffers for saving.
 	Error buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset = 0, uint32_t p_size = 0);
@@ -1717,7 +1728,9 @@ public:
 		Geometry geometry;
 	};
 
-	RID blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags);
+	// p_compact: false for a structure replaced soon, which compacting (acceleration_structure_get_relocation_serial())
+	// would only cost.
+	RID blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags, bool p_compact = true);
 	RID tlas_create(uint32_t p_max_instance_count, BitField<AccelerationStructureFlagBits> p_flags);
 	bool acceleration_structure_is_valid(RID p_acceleration_structure);
 
@@ -2063,6 +2076,8 @@ public:
 	void draw_list_bind_vertex_array(DrawListID p_list, RID p_vertex_array);
 	void draw_list_bind_vertex_buffers_format(DrawListID p_list, VertexFormatID p_vertex_format, uint32_t p_vertex_count, const Span<RID> &p_vertex_buffers, const Span<uint64_t> &p_offsets = Vector<uint64_t>());
 	void draw_list_bind_index_array(DrawListID p_list, RID p_index_array);
+	// A range of an index buffer without an index array made for it.
+	void draw_list_bind_index_buffer(DrawListID p_list, RID p_index_buffer, uint32_t p_first_index, uint32_t p_index_count);
 	void draw_list_set_line_width(DrawListID p_list, float p_width);
 	void draw_list_set_push_constant(DrawListID p_list, const void *p_data, uint32_t p_data_size);
 
@@ -2460,7 +2475,7 @@ protected:
 public:
 	void _free_internal(RID p_id);
 	void _begin_frame(bool p_presented = false);
-	void _end_frame();
+	void _end_frame(bool p_frame_goes_on = false);
 	void _execute_frame(bool p_present);
 	void _stall_for_frame(uint32_t p_frame);
 	void _stall_for_previous_frames();
@@ -2492,6 +2507,7 @@ public:
 	/****************/
 
 	void capture_timestamp(const String &p_name);
+	void capture_shared_timestamp(const String &p_name);
 	uint32_t get_captured_timestamps_count() const;
 	uint64_t get_captured_timestamps_frame() const;
 	uint64_t get_captured_timestamp_gpu_time(uint32_t p_index) const;

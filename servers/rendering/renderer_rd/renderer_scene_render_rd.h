@@ -70,6 +70,14 @@ protected:
 	RendererRD::Luminance *luminance = nullptr;
 	RendererRD::SMAA *smaa = nullptr;
 	RendererRD::ToneMapper *tone_mapper = nullptr;
+
+	// The clouds' sky visibility and optical depth for the scene shaders (cloud_sky_inc.glsl), from the
+	// weather_cloud_sky_map and weather_cloud_sky_rect shader globals. _update_cloud_sky() brings the buffer up to date and
+	// returns the map: white, with the buffer off, without one.
+	RID cloud_sky_buffer;
+	float cloud_sky_data[8] = {};
+	static RID _cloud_sky_texture(float r_data[8]);
+	RID _update_cloud_sky();
 	RendererRD::FSR *fsr = nullptr;
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
@@ -106,7 +114,7 @@ protected:
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) = 0;
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) = 0;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) = 0;
-	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
+	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) = 0;
 
 	void _debug_sdfgi_probes(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_framebuffer, uint32_t p_view_count, const Projection *p_camera_with_transforms);
 
@@ -118,6 +126,7 @@ protected:
 
 	bool _compositor_effects_has_flag(const RenderDataRD *p_render_data, RSE::CompositorEffectFlags p_flag, RSE::CompositorEffectCallbackType p_callback_type = RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY);
 	bool _has_compositor_effect(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data);
+	bool _compositor_effects_hold_render_size(const RenderDataRD *p_render_data);
 	void _process_compositor_effects(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data);
 	void _render_buffers_ensure_screen_texture(const RenderDataRD *p_render_data);
 	void _render_buffers_copy_screen_texture(const RenderDataRD *p_render_data);
@@ -260,6 +269,8 @@ public:
 
 	/* render buffers */
 	virtual RD::DataFormat _render_buffers_get_preferred_color_format();
+	virtual RD::DataFormat _render_buffers_get_alpha_color_format(); // Transparent viewports, display-encoded colors.
+	virtual RD::DataFormat _render_buffers_get_map_color_format(); // The sky's radiance map and the reflection probes: light, no alpha.
 	virtual bool _render_buffers_can_be_storage();
 	virtual Ref<RenderSceneBuffers> render_buffers_create() override;
 	virtual void gi_set_use_half_resolution(bool p_enable) override;
@@ -277,6 +288,7 @@ public:
 	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, bool p_bake_pass = false) override;
 
 	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) override;
+	virtual bool render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) override;
 
 	virtual void set_scene_pass(uint64_t p_pass) override {
 		scene_pass = p_pass;

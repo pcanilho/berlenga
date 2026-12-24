@@ -1181,6 +1181,8 @@ void fragment() {
 }
 
 Ref<Shader> PlantGenerator::_impostor_shader(bool p_filtered_light) {
+	static Mutex mutex; // Asked for on the workers that make plant sets.
+	MutexLock lock(mutex);
 	Ref<Shader> &cached = p_filtered_light ? impostor_shader_filtered : impostor_shader;
 	if (cached.is_valid()) {
 		return cached;

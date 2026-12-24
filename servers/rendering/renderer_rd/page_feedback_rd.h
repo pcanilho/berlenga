@@ -19,6 +19,7 @@
 #pragma once
 
 #include "core/os/mutex.h"
+#include "core/templates/hashfuncs.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/templates/safe_refcount.h"
@@ -27,11 +28,15 @@
 // Unreal's virtual texture feedback): a material writes PAGE_FEEDBACK, the page it wants at a pixel, and the colour
 // pass stores one pixel of each 8 x 8 cell (another each frame) in a storage buffer. The consumer reads the requests
 // a few frames later: the pages the view really shows, occluded and back-facing ones never asked for.
-// Forward+ only (RenderForwardClustered owns it); null elsewhere.
+// Forward+ writes it in every draw. On Mobile a pixel shader that writes a buffer costs a phone its hidden surface removal,
+// so a draw writes in one frame of TURNS (sc_page_feedback()) for one pixel of each 4 x 4 cell, and the buffer goes to
+// the consumer once each draw has had its turn. The renderers own it; null on the others and where the device has no buffer
+// writes in fragment shaders.
 class PageFeedbackRD {
 public:
 	static constexpr uint32_t CELLS = 480 * 270; // PAGE_FEEDBACK_CELLS: 8 x 8 cells up to 3840 x 2160
 	static constexpr int BUFFERS = 3;
+	static constexpr uint32_t TURNS = 8; // PAGE_FEEDBACK_TURNS, Mobile
 
 private:
 	static PageFeedbackRD *singleton;
@@ -45,12 +50,18 @@ private:
 	uint64_t serial = 0;
 	SafeNumeric<uint64_t> requested_msec; // the last time a consumer asked (request())
 	uint64_t swapped_frame = UINT64_MAX;
+	uint32_t turns = 1;
 
 	void _create(int p_index);
 	static void _handle_data(const Vector<uint8_t> &p_data, int p_index);
 
 public:
 	static PageFeedbackRD *get_singleton() { return singleton; }
+
+	// Frames a readback covers: 1, or TURNS where the draws take turns.
+	uint32_t get_turns() const { return turns; }
+	// Whether a draw's turn is this frame (p_id: anything of its own that keeps).
+	static bool is_turn(uint64_t p_id, uint64_t p_frame) { return (hash_one_uint64(p_id) + p_frame) % TURNS == 0; }
 
 	// Render thread: the buffer the colour pass writes this frame (set 1, binding 47).
 	RID get_uniform_rid();
@@ -70,6 +81,6 @@ public:
 	// (r_keys untouched when p_since is current).
 	uint64_t take(uint64_t p_since, LocalVector<uint64_t> &r_keys);
 
-	PageFeedbackRD();
+	PageFeedbackRD(uint32_t p_turns = 1);
 	~PageFeedbackRD();
 };

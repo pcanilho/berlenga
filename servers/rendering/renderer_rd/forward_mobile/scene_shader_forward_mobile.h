@@ -57,7 +57,8 @@ public:
 
 		SHADER_VERSION_DEPTH_PASS_WITH_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 
-		// The camera's depth prepass, drawn only when screen-space ambient occlusion is on (Environment.ssao_enabled).
+		// The camera's depth prepass, drawn only for screen-space ambient occlusion (Environment.ssao_enabled) and
+		// screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows).
 		SHADER_VERSION_DEPTH_PASS,
 		SHADER_VERSION_DEPTH_PASS_MULTIVIEW,
 
@@ -154,7 +155,14 @@ public:
 			struct {
 				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
 				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
-				uint32_t padding_3 : 30;
+				uint32_t float_color_dither : 1; // The color buffer is B10G11R11: rounds with noise, against bands.
+				uint32_t page_feedback : 1; // This draw's turn to ask for pages (PageFeedbackRD).
+				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
+				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
+				uint32_t sss_specular_only : 1; // Skin's reflections, without the light its blur spreads (_process_sss()).
+				uint32_t sss_diffuse_only : 1; // Skin's light to blur, its strength in the alpha.
+				uint32_t use_screen_space_shadows : 1; // Contact shadows of the first directional light (mobile/screen_space_shadows).
+				uint32_t padding_3 : 16;
 			};
 		};
 	};
@@ -274,6 +282,8 @@ public:
 		bool uses_discard = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes.
 		bool discard_only_camera_cutout = false;
+		bool has_camera_cutout = false; // it calls camera_cutout_discard()
+		bool uses_page_feedback = false;
 		bool uses_roughness = false;
 		bool uses_normal = false;
 		bool uses_tangent = false;

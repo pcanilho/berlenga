@@ -114,6 +114,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		uint32_t shader_group_base_alignment = 0;
 		bool validation = false;
 		bool invocation_reorder_support = false; // VK_EXT_ray_tracing_invocation_reorder (shader execution reordering).
+		bool invocation_reorder_nv_support = false; // VK_NV_ray_tracing_invocation_reorder (the same, NVIDIA's spelling).
 		bool linear_swept_spheres_support = false; // VK_NV_ray_tracing_linear_swept_spheres with VK_KHR_maintenance5.
 	};
 
@@ -234,6 +235,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool memory_budget_support = false;
 	bool device_fault_vendor_binary_support = false;
 	bool framebuffer_depth_resolve = false;
+	VkResolveModeFlagBits depth_resolve_mode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+	VkResolveModeFlagBits depth_resolve_stencil_mode = VK_RESOLVE_MODE_NONE;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 	bool device_memory_report_support = false;
 #endif
@@ -1064,6 +1067,7 @@ public:
 	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;
+	static bool _ser_prefer_nv(bool p_ext_available);
 	virtual bool has_feature(Features p_feature) override final;
 	virtual const MultiviewCapabilities &get_multiview_capabilities() override final;
 	virtual const FragmentShadingRateCapabilities &get_fragment_shading_rate_capabilities() override final;

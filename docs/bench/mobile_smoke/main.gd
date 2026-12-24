@@ -11,9 +11,18 @@
 #          copy of the screen read in vertex()
 #   glow   a bright ball, whose glow keeps its size on screen with dynamic resolution
 #   fxaa   FXAA
+#   smaa   SMAA
+#   dof    near and far blur
+#   effect a compositor effect that draws over the picture and reads the depth (part_effect.gd), and says it supports
+#          dynamic resolution; with --undeclared it doesn't say so, and the frame must be held at the full size
 #   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
 #          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
 #          disc drawn over everything shows where the stencil is written)
+#   hole   the camera cut-out (camera_cutout global), opened half way: the Mobile renderer compiles its discard out of the
+#          draws it cannot reach, and must have it in the frame it opens
+#   fading a MultiMesh whose boxes fade out from 2 m to 12 m, and a floor drawn after them: the pixels a fade leaves out
+#          must not write the depth, or the floor behind them is lost
+#   skin   a chequered box whose light spreads under its surface (subsurface scattering), across the picture's right edge
 #   wire   SSAO in the wireframe debug view
 #   ranges a MultiMesh ending at 12 m, whose lamps' and sun's shadow layers are kept while the camera is 14 m further
 #          off, then the camera comes to it: the kept layers must not lack what was out of range from there
@@ -22,6 +31,10 @@
 #          while a second camera at the other place draws the same lamps.
 #          near and farform are the pictures to match: the one form, without a range
 #   skyfog, skygi  volumetric fog, and SDFGI, lit by the sky alone
+#   lens   a wide physical lens' falloff toward the corners (natural_vignetting), night the eye's loss of colour in dim
+#          light (night_vision), through FXAA, whose edges read the picture a second time
+#   canvas the 3D scene over a 2D background (BG_CANVAS)
+#   layer  a sky shader whose half resolution pass writes an alpha, as clouds write their opacity
 #   smoke  the smoke shadow of particles in world coordinates, away from the origin; smokelocal the same particles in
 #          the emitter's, which must cast the same shadow
 # The log says how many pipelines were compiled at draw time in the ssao shot, where a new material arrives half way,
@@ -52,8 +65,11 @@ var _glass: MeshInstance3D
 var _lens: MeshInstance3D
 var _lamp: StandardMaterial3D
 var _cam: Camera3D
+var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
+var _fading: Node3D
+var _skin: MeshInstance3D
 var _near_form: MultiMeshInstance3D
 var _far_form: MultiMeshInstance3D
 var _second_view: SubViewport
@@ -63,6 +79,11 @@ var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
 var _heat_from := 0
+var _attributes: CameraAttributesPractical
+var _compositor: Compositor
+var _backdrop: CanvasLayer
+var _plain_sky := ProceduralSkyMaterial.new()
+var _layer_sky := ShaderMaterial.new()
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -93,13 +114,24 @@ func _ready() -> void:
 		RenderingServer.set_debug_generate_wireframes(true) # Before any mesh is made.
 	_cam = Camera3D.new()
 	add_child(_cam)
+	# (The blur's reach is in pixels of the buffers, which --native makes smaller, where a part keeps it on screen.)
+	_attributes = CameraAttributesPractical.new()
+	_attributes.dof_blur_amount = 0.15 * (scaled.to_float() if _args.has("native") else 1.0)
+	_attributes.dof_blur_near_distance = 4.0
+	_attributes.dof_blur_near_transition = 1.0
+	_attributes.dof_blur_far_distance = 7.0
+	_attributes.dof_blur_far_transition = 2.0
+	var effect: CompositorEffect = load("res://part_effect.gd").new()
+	effect.supports_dynamic_resolution = not _args.has("undeclared")
+	_compositor = Compositor.new()
+	_compositor.compositor_effects = [effect]
 	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
 		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	sky.sky_material = ProceduralSkyMaterial.new()
+	sky.sky_material = _plain_sky
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
@@ -144,6 +176,22 @@ func _ready() -> void:
 	ball.material_override = _lamp
 	ball.position = Vector3(0, 1.0, 1.5)
 	add_child(ball)
+
+	var checks := Image.create(8, 8, false, Image.FORMAT_RGB8)
+	for i in 64:
+		checks.set_pixel(i % 8, i / 8, Color(0.9, 0.7, 0.6) if (i + i / 8) % 2 == 0 else Color(0.3, 0.05, 0.05))
+	var skin := StandardMaterial3D.new()
+	skin.albedo_texture = ImageTexture.create_from_image(checks)
+	skin.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	skin.roughness = 0.4
+	skin.subsurf_scatter_enabled = true
+	skin.subsurf_scatter_strength = 1.0
+	_skin = MeshInstance3D.new()
+	_skin.mesh = BoxMesh.new()
+	_skin.mesh.size = Vector3(4.0, 1.6, 1.0)
+	_skin.material_override = skin
+	_skin.position = Vector3(3.0, 1.2, 2.2)
+	add_child(_skin)
 
 	# A vertex() that reads PREV_TIME, as the grass and plant shaders do (failed to compile on Mobile before #614).
 	var sh := Shader.new()
@@ -194,6 +242,7 @@ func _ready() -> void:
 	_add_lens()
 	_add_cutout()
 	_add_ranged()
+	_add_fading()
 	_near_form = _add_form(Vector3(0.2, 1.0, 0.2))
 	_far_form = _add_form(Vector3(0.45, 0.6, 0.45))
 	# A second camera, far off when the first is close and close when it is far: the lamps keep one layer for both.
@@ -201,6 +250,7 @@ func _ready() -> void:
 	_second_view.size = Vector2i(64, 36)
 	_second_view.add_child(Camera3D.new())
 	add_child(_second_view)
+	_add_backgrounds()
 	_smoke = _add_smoke(false)
 	_smoke_local = _add_smoke(true)
 	_next_shot()
@@ -216,6 +266,32 @@ func _add_mist() -> void:
 	fm.edge_fade = 0.3
 	_mist.material = fm
 	add_child(_mist)
+
+func _add_backgrounds() -> void:
+	_backdrop = CanvasLayer.new()
+	_backdrop.layer = -1
+	var gradient := TextureRect.new()
+	var fill := GradientTexture2D.new()
+	fill.gradient = Gradient.new()
+	fill.gradient.colors = PackedColorArray([Color(0.2, 0.3, 0.6), Color(1.0, 0.8, 0.5)])
+	gradient.texture = fill
+	gradient.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_backdrop.add_child(gradient)
+	add_child(_backdrop)
+	var sh := Shader.new()
+	# (a third: one of the four alphas that two bits hold)
+	sh.code = """shader_type sky;
+render_mode use_half_res_pass;
+void sky() {
+	if (AT_HALF_RES_PASS) {
+		COLOR = vec3(0.9, 0.85, 0.8);
+		ALPHA = 1.0 / 3.0;
+	} else {
+		COLOR = mix(vec3(0.1, 0.2, 0.6), HALF_RES_COLOR.rgb, HALF_RES_COLOR.a);
+	}
+}
+"""
+	_layer_sky.shader = sh
 
 func _add_glass() -> void:
 	# A pale disc over the boxes' corners: any occlusion on it is that of the surfaces behind.
@@ -315,6 +391,24 @@ func _add_ranged() -> void:
 	_ranged.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	add_child(_ranged)
 
+func _add_fading() -> void:
+	_fading = Node3D.new()
+	var boxes := _ranged.duplicate() as MultiMeshInstance3D
+	boxes.visibility_range_end_margin = 10.0
+	boxes.visible = true
+	_fading.add_child(boxes)
+	var floor_material := StandardMaterial3D.new()
+	floor_material.albedo_color = Color(0.9, 0.5, 0.1)
+	floor_material.render_priority = 1
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(30, 24)
+	plane.material = floor_material
+	var late_floor := MeshInstance3D.new()
+	late_floor.mesh = plane
+	late_floor.position = Vector3(0, 0.02, -6)
+	_fading.add_child(late_floor)
+	add_child(_fading)
+
 # One of a plant's two forms, at the same places round the lamps.
 func _add_form(size: Vector3) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
@@ -406,6 +500,8 @@ func _next_shot() -> void:
 	_lens.visible = s == "screen"
 	_cut.visible = s == "cutout"
 	_ranged.visible = s == "ranges"
+	_fading.visible = s == "fading"
+	_skin.visible = s == "skin"
 	# (near and far alone have no range: the picture the two forms must give)
 	_near_form.visible = s in ["formsnear", "formsfar", "near"]
 	_far_form.visible = s in ["formsnear", "formsfar", "farform"]
@@ -421,8 +517,18 @@ func _next_shot() -> void:
 	_env.glow_intensity = 2.5 if s == "glow" else 0.3
 	_env.background_energy_multiplier = 0.1 if s == "glow" else 1.0
 	_sun.visible = not (s in ["glow", "formsnear", "formsfar", "near", "farform", "skyfog", "skygi"]) # The lamps' shadows alone.
-	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s == "fxaa" else Viewport.SCREEN_SPACE_AA_DISABLED
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s in ["fxaa", "night"] else (Viewport.SCREEN_SPACE_AA_SMAA if s == "smaa" else Viewport.SCREEN_SPACE_AA_DISABLED)
+	_attributes.dof_blur_near_enabled = s == "dof"
+	_attributes.dof_blur_far_enabled = s == "dof"
+	_cam.attributes = _attributes if s == "dof" else (_eye if s in ["lens", "night"] else null)
+	_cam.compositor = _compositor if s == "effect" else null
+	_eye.natural_vignetting = s == "lens"
+	_eye.luminance_per_energy = 0.1 if s == "night" else 0.0
 	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire", "heat"]
+	_env.background_mode = Environment.BG_CANVAS if s == "canvas" else Environment.BG_SKY
+	_env.background_canvas_max_layer = -1
+	_backdrop.visible = s == "canvas"
+	_env.sky.sky_material = _layer_sky if s == "layer" else _plain_sky
 	_env.sdfgi_enabled = s in ["sdfgi", "skygi"]
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass", "heat"] else Viewport.MSAA_DISABLED
 
@@ -512,6 +618,7 @@ func _process(_delta: float) -> void:
 		second.look_at_from_position(Vector3(0, 6.0, 24.0) if close else Vector3(0, 2.5, 5.5), Vector3(0, 0.6, 0.0))
 	else:
 		_cam.fov = 75.0
+	RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(0, 0.2, -1.0, 0.9 if shot == "hole" and _frame >= 12 else 0.0))
 	if shot == "ssao" and _frame == 12:
 		_late_from = _draw_time_pipelines()
 		_add_late()

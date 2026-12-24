@@ -22,10 +22,110 @@
 #include "core/math/projection.h"
 #include "core/math/transform_3d.h"
 #include "core/object/ref_counted.h"
+#include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 
 class RenderingDevice;
+
+// TerrainVirtualTexture's render thread half: the atlases, the bake's targets and compression, and the sun read from the
+// scene. Every queued call holds a reference to it, so with a separate render thread the landscape can go while calls are
+// still queued; the textures are freed only on that thread, by the free() queued last.
+class TerrainVirtualTextureGPU : public RefCounted {
+	GDSOFTCLASS(TerrainVirtualTextureGPU, RefCounted);
+
+public:
+	static constexpr int PAGE = 256;
+	static constexpr int BORDER = 8; // anisotropic footprints up to 2 x BORDER - 1 texels stay in the slot (set_anisotropy)
+	static constexpr int SLOT = PAGE + 2 * BORDER;
+	static constexpr int WINDOW = 64;
+	static constexpr int MAX_LEVELS = 15; // the feedback's keys keep 15 for the ground reports
+	static constexpr int LAYERS = 4; // the bake pass's colour outputs
+	// + the relief (BAKE_OUTPUT4: the layer blend's height in metres off the undisplaced ground, the bake's fifth, R32F
+	// output), packed into an RGBA8 page layer of its own (.r: RELIEF_RANGE metres about 0.5) for the second mip and
+	// the BC4 encode (docs/ideas/tessellated-displacement.md, "Terrain displacement").
+	static constexpr int PAGE_LAYERS = 5;
+	static constexpr int RELIEF_LAYER = 4;
+	static constexpr float RELIEF_RANGE = 0.5f; // metres the relief's 0..1 spans (TerrainMaterial3D decodes the same)
+	static constexpr int ATLASES = 8; // what the shader reads (see frame()'s table); the last the relief (BC4)
+	static constexpr int RELIEF_ATLAS = 7;
+	static constexpr int COMPACT_ATLASES = 5; // the Mobile renderer's
+	static constexpr int SIDES = 4; // side pages: +x, -x, +z, -z
+	static constexpr int SIDE_HASH = 64; // the side pages' hash table, SIDE_HASH^2 entries
+	static constexpr int SIDE_PROBES = 8;
+	static constexpr int SLOT_BLOCKS = SLOT / 4; // BC blocks a side
+	static_assert(SLOT % 8 == 0, "the second mip must sit on whole BC blocks");
+	static constexpr double LEVEL0_TEXEL = 1.0 / 1024.0; // m
+	static Vector3 side_normal(int p_side) { return p_side == 0 ? Vector3(1, 0, 0) : (p_side == 1 ? Vector3(-1, 0, 0) : (p_side == 2 ? Vector3(0, 0, 1) : Vector3(0, 0, -1))); }
+
+	void frame(Ref<TerrainVirtualTextureGPU> p_self, const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, const PackedFloat32Array &p_side_hash, RID p_scenario, RID p_material, const Vector3i &p_layout, bool p_ready, const Vector4 &p_params2);
+	void release(Ref<TerrainVirtualTextureGPU> p_self);
+	void sun_read(Ref<TerrainVirtualTextureGPU> p_self, RID p_scenario);
+	bool is_created() const { return created.is_set(); }
+	// Written once, before created is set.
+	String get_page_format() const { return !is_created() ? "" : (!rd_compressed ? "RGBA8" : (phone_blocks ? "ASTC" : "BC")); }
+	Vector3 get_sun(); // any thread: the direction toward the sun a frame or two ago, zero without one
+
+private:
+	Mutex sun_mutex;
+	Vector3 sun_seen;
+	RID rd_atlas[ATLASES]; // compressed: one per table entry; uncompressed: 0..4 the page layers, 5..7 unused
+	RID rd_scratch[PAGE_LAYERS]; // 0..3 the bake's colour outputs, 4 the packed relief (storage)
+	RID rd_scratch_depth; // R32F, the bake pass's fifth output
+	RID rd_depth;
+	RID rd_fb;
+	RID rd_indirection; // RGBA8 64 x (64 x MAX_LEVELS), the levels one under the other: rg the slot, b 1 when baked
+	RID rd_levels; // RGBA32F MAX_LEVELS x 1: xy the window's origin (m), z the page size (m), w 1 when present
+	RID tex_atlas[ATLASES];
+	bool rd_compressed = false;
+	// The Mobile renderer's layout: four bake layers in five atlases, no relief (docs/ideas/terrain-virtual-texture.md,
+	// "Pages on phones"). TerrainMaterial3D packs and reads the same under CURRENT_RENDERER == RENDERER_MOBILE.
+	bool compact = false;
+	int _layers() const { return compact ? LAYERS : PAGE_LAYERS; }
+	int _atlases() const { return compact ? COMPACT_ATLASES : ATLASES; }
+	// ASTC and EAC (terrain_page_blocks.h), where the GPU has them and no BC.
+	bool phone_blocks = false;
+	RID pb_shader[2]; // ASTC, EAC
+	RID pb_pipeline[2];
+	RID pb_set[2][COMPACT_ATLASES]; // per mip: the atlas's layer -> its bc_out
+	bool _phone_blocks_init(RenderingDevice *p_rd);
+	void _phone_blocks_page(RenderingDevice *p_rd, const Vector3 &p_to);
+	void _half_mips(RenderingDevice *p_rd, int64_t p_list); // p_list: a RenderingDevice::ComputeListID
+	// GPU block compression (betsy, Godot's own importer shaders: BC1 colour, BC4 channels, stitched into BC3 / BC5).
+	RID bc_shader[3]; // BC1, BC4, stitch
+	RID bc_pipeline[3];
+	RID bc_table; // BC1's 565 match tables
+	RID bc_sampler;
+	// Per size: [0] the slot, [1] its second mip (the 2x2 box average, half the size).
+	RID bc_tmp[2][ATLASES][2]; // per mip and atlas: RG32UI, a block per texel
+	RID bc_out[2][ATLASES]; // RGBA32UI, the stitched 16-byte blocks
+	RID bc_set_bc1[2][ATLASES]; // a colour atlas's layer -> its tmp 0
+	RID bc_set_bc4[2][ATLASES][2]; // the atlas's layer -> its tmp j
+	RID bc_set_stitch[2][ATLASES]; // the atlas's tmps in block order -> its out
+	bool _bc_init(RenderingDevice *p_rd);
+	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to);
+	// The atlases' second mip (van Waveren 2012; Call of Duty's terrain, Advances 2023): each layer's 2x2 box average
+	// of the bake, so the hardware's trilinear filter blends a page with its own coarser octave.
+	RID rd_half[PAGE_LAYERS]; // RGBA8 SLOT / 2
+	RID ds_shader;
+	RID ds_sampler;
+	RID ds_pipeline;
+	RID ds_set[PAGE_LAYERS]; // scratch i -> half i
+	// The relief's pack: the fifth output (R32F metres) into scratch 4's .r, before the second mip and the encode.
+	RID pk_shader;
+	RID pk_pipeline;
+	RID pk_set;
+	void _relief_pack(RenderingDevice *p_rd, int64_t p_list); // p_list: a RenderingDevice::ComputeListID
+	bool _downsample_init(RenderingDevice *p_rd);
+	void _downsample_free(RenderingDevice *p_rd);
+	void _bc_free(RenderingDevice *p_rd);
+	RID rd_side_hash; // RGBA32F SIDE_HASH^2: lateral, height and slab index, a = slot + 4096 (level * 4 + side), -1 empty
+	RID tex_side_hash;
+	RID tex_indirection;
+	RID tex_levels;
+	SafeFlag created; // the update asks from its own thread
+};
 
 // Runtime virtual texture of a landscape's ground material (docs/ideas/terrain-virtual-texture.md).
 //
@@ -51,26 +151,22 @@ class TerrainVirtualTexture : public RefCounted {
 	GDCLASS(TerrainVirtualTexture, RefCounted);
 
 public:
-	static constexpr int PAGE = 256;
-	static constexpr int BORDER = 8; // anisotropic footprints up to 2 x BORDER - 1 texels stay in the slot (set_anisotropy)
-	static constexpr int SLOT = PAGE + 2 * BORDER;
-	static constexpr int WINDOW = 64;
-	static constexpr int MAX_LEVELS = 16;
-	static constexpr int LAYERS = 4; // the bake pass's colour outputs
-	// + the relief (BAKE_OUTPUT4: the layer blend's height in metres off the undisplaced ground, the bake's fifth, R32F
-	// output), packed into an RGBA8 page layer of its own (.r: RELIEF_RANGE metres about 0.5) for the second mip and
-	// the BC4 encode (docs/ideas/tessellated-displacement.md, "Terrain displacement").
-	static constexpr int PAGE_LAYERS = 5;
-	static constexpr int RELIEF_LAYER = 4;
-	static constexpr float RELIEF_RANGE = 0.5f; // metres the relief's 0..1 spans (TerrainMaterial3D decodes the same)
-	static constexpr int ATLASES = 8; // what the shader reads (see _render_frame's table); the last the relief (BC4)
-	static constexpr int RELIEF_ATLAS = 7;
-	static constexpr int SIDES = 4; // side pages: +x, -x, +z, -z
-	static constexpr int SIDE_HASH = 64; // the side pages' hash table, SIDE_HASH^2 entries
-	static constexpr int SIDE_PROBES = 8;
-	static constexpr int SLOT_BLOCKS = SLOT / 4; // BC blocks a side
-	static_assert(SLOT % 8 == 0, "the second mip must sit on whole BC blocks");
-	static constexpr double LEVEL0_TEXEL = 1.0 / 1024.0; // m
+	static constexpr int PAGE = TerrainVirtualTextureGPU::PAGE;
+	static constexpr int BORDER = TerrainVirtualTextureGPU::BORDER;
+	static constexpr int SLOT = TerrainVirtualTextureGPU::SLOT;
+	static constexpr int WINDOW = TerrainVirtualTextureGPU::WINDOW;
+	static constexpr int MAX_LEVELS = TerrainVirtualTextureGPU::MAX_LEVELS;
+	static constexpr int LAYERS = TerrainVirtualTextureGPU::LAYERS;
+	static constexpr int PAGE_LAYERS = TerrainVirtualTextureGPU::PAGE_LAYERS;
+	static constexpr int RELIEF_LAYER = TerrainVirtualTextureGPU::RELIEF_LAYER;
+	static constexpr float RELIEF_RANGE = TerrainVirtualTextureGPU::RELIEF_RANGE;
+	static constexpr int ATLASES = TerrainVirtualTextureGPU::ATLASES;
+	static constexpr int RELIEF_ATLAS = TerrainVirtualTextureGPU::RELIEF_ATLAS;
+	static constexpr int SIDES = TerrainVirtualTextureGPU::SIDES;
+	static constexpr int SIDE_HASH = TerrainVirtualTextureGPU::SIDE_HASH;
+	static constexpr int SIDE_PROBES = TerrainVirtualTextureGPU::SIDE_PROBES;
+	static constexpr int SLOT_BLOCKS = TerrainVirtualTextureGPU::SLOT_BLOCKS;
+	static constexpr double LEVEL0_TEXEL = TerrainVirtualTextureGPU::LEVEL0_TEXEL;
 
 	// The ground's height range under a rect (for a page's distance to the camera).
 	struct HeightGrid {
@@ -138,16 +234,44 @@ private:
 	bool paused = false; // the shader reads no page and nothing bakes (A/B within one launch); pages stay resident
 	// GPU page feedback (PageFeedbackRD; Call of Duty's terrain, Advances 2023): the pages the colour pass asked for.
 	// In view they come first; the distance rule's in-view pages only fill the slots left (prefetch).
+	static constexpr uint64_t FEEDBACK_KEEP = 90; // frames an ask is remembered
+	static constexpr uint64_t FEEDBACK_CELL_PIXELS = 64; // a readback samples one pixel in so many
 	struct FeedbackEntry {
 		float hits = 0.0f; // decayed count of the cells that asked for it
 		uint64_t seen = 0; // the frame of the last readback that had it
 	};
+	// The pixels a page not held has cost since it was first asked for: a full atlas gives it another asked-for page's
+	// place only once they would have paid for its bake (update()).
+	struct MissedEntry {
+		uint64_t pixels = 0; // shaded by the blend per pixel for want of it
+		uint64_t since = 0; // the frame it was first asked for
+		uint64_t seen = 0; // the frame it was last asked for
+	};
+	HashMap<uint64_t, MissedEntry> missed;
+	void _missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames);
+	bool _missed_pays(uint64_t p_key) const;
 	bool feedback = true;
+	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
+	// The ledges' horizons toward the sun in the pages (TerrainMaterial3D cliff_self_shadow): the pages with steep
+	// ground bake again once the sun has turned SUN_STEP, a round at a time.
+	static constexpr float SUN_STEP = 0.00873f; // half a degree, about the sun's disc
+	bool ledge_shadow = false;
+	Vector3 sun_baked; // what the pages bake for; zero before the first
+	uint64_t sun_frame = 0; // when it was handed to the shader
+	uint64_t sun_start = 0; // when the pages were last empty from the start
+	bool sun_marked = true; // the pages were marked for it
+	bool sun_ready = false; // every page held was baked with a horizon
+	int stale_wanted = 0; // wanted pages waiting for a new bake, before this frame's
+	Vector4 published_sun;
+	void _sun_update(RID p_scenario);
+	static constexpr int RELIEF_PARENTS = 3; // levels above an asked-for page (a rate of 2 to 16 pixels)
 	bool feedback_active = false; // a readback with terrain requests is recent: the feedback leads
 	uint64_t feedback_serial = 0;
 	uint64_t feedback_data_frame = 0; // the frame the last readback with requests arrived
 	int feedback_cells = 0; // requests in the last readback
+	int feedback_cells_held = 0; // of those, the ones whose page was resident
 	HashMap<uint64_t, FeedbackEntry> feedback_keys;
+	LocalVector<uint64_t> ground_reports; // the last readback's reports on the shader the ground needs
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
 	void _side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const;
@@ -160,49 +284,7 @@ private:
 	RID bake_ready_material;
 	uint64_t bake_wait_from = 0;
 
-	// Render thread (all RenderingDevice work happens there).
-	RID rd_atlas[ATLASES]; // compressed: one per table entry; uncompressed: 0..4 the page layers, 5..7 unused
-	RID rd_scratch[PAGE_LAYERS]; // 0..3 the bake's colour outputs, 4 the packed relief (storage)
-	RID rd_scratch_depth; // R32F, the bake pass's fifth output
-	RID rd_depth;
-	RID rd_fb;
-	RID rd_indirection; // RGBA8 64 x (64 x MAX_LEVELS), the levels one under the other: rg the slot, b 1 when baked
-	RID rd_levels; // RGBA32F MAX_LEVELS x 1: xy the window's origin (m), z the page size (m), w 1 when present
-	RID tex_atlas[ATLASES];
-	bool rd_compressed = false;
-	// GPU block compression (betsy, Godot's own importer shaders: BC1 colour, BC4 channels, stitched into BC3 / BC5).
-	RID bc_shader[3]; // BC1, BC4, stitch
-	RID bc_pipeline[3];
-	RID bc_table; // BC1's 565 match tables
-	RID bc_sampler;
-	// Per size: [0] the slot, [1] its second mip (the 2x2 box average, half the size).
-	RID bc_tmp[2][ATLASES][2]; // per mip and atlas: RG32UI, a block per texel
-	RID bc_out[2][ATLASES]; // RGBA32UI, the stitched 16-byte blocks
-	RID bc_set_bc1[2]; // scratch 0 -> atlas 0's tmp 0
-	RID bc_set_bc4[2][ATLASES][2]; // the atlas's layer -> its tmp j
-	RID bc_set_stitch[2][ATLASES]; // the atlas's tmps in block order -> its out
-	bool _bc_init(RenderingDevice *p_rd);
-	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to);
-	// The atlases' second mip (van Waveren 2012; Call of Duty's terrain, Advances 2023): each layer's 2x2 box average
-	// of the bake, so the hardware's trilinear filter blends a page with its own coarser octave.
-	RID rd_half[PAGE_LAYERS]; // RGBA8 SLOT / 2
-	RID ds_shader;
-	RID ds_sampler;
-	RID ds_pipeline;
-	RID ds_set[PAGE_LAYERS]; // scratch i -> half i
-	// The relief's pack: the fifth output (R32F metres) into scratch 4's .r, before the second mip and the encode.
-	RID pk_shader;
-	RID pk_pipeline;
-	RID pk_set;
-	void _relief_pack(RenderingDevice *p_rd, int64_t p_list); // p_list: a RenderingDevice::ComputeListID
-	bool _downsample_init(RenderingDevice *p_rd);
-	void _downsample_free(RenderingDevice *p_rd);
-	void _bc_free(RenderingDevice *p_rd);
-	RID rd_side_hash; // RGBA32F SIDE_HASH^2: lateral, height and slab index, a = slot + 4096 (level * 4 + side), -1 empty
-	RID tex_side_hash;
-	RID tex_indirection;
-	RID tex_levels;
-	bool rd_created = false;
+	Ref<TerrainVirtualTextureGPU> gpu = memnew(TerrainVirtualTextureGPU);
 
 	// Keys: level in bits 60..63, side + 1 in 57..59 (0 a page from above). From above: x and z page in 28 bits
 	// each; a side page: lateral, height and slab index in 19 bits each.
@@ -241,13 +323,10 @@ private:
 	// What a page covers in plan (its border included): from above its square, a side page its lateral by its slab.
 	static Rect2 _page_plan(uint64_t p_key);
 	// A side's face normal: +x, -x, +z, -z.
-	static Vector3 _side_normal(int p_side) { return p_side == 0 ? Vector3(1, 0, 0) : (p_side == 1 ? Vector3(-1, 0, 0) : (p_side == 2 ? Vector3(0, 0, 1) : Vector3(0, 0, -1))); }
 	static double _page_size(int p_level) { return PAGE * _texel(p_level); }
 
 	void _height_range(const Rect2 &p_rect, float &r_lo, float &r_hi) const;
 	float _max_tan(const Rect2 &p_rect) const;
-	void _render_frame(const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, const PackedFloat32Array &p_side_hash, RID p_scenario, RID p_material, int p_atlas_pages, bool p_ready, const Vector4 &p_params2);
-	void _render_free();
 
 protected:
 	static void _bind_methods();
@@ -271,13 +350,16 @@ public:
 	void set_paused(bool p_paused) { paused = p_paused; }
 	bool is_paused() const { return paused; }
 	void set_feedback(bool p_feedback) { feedback = p_feedback; }
+	void set_relief(bool p_relief) { relief = p_relief; }
+	void set_ledge_shadow(bool p_ledge_shadow) { ledge_shadow = p_ledge_shadow; }
 	bool is_feedback() const { return feedback; }
 	int get_feedback_count() const { return feedback_active ? int(feedback_keys.size()) : 0; }
 	void set_max_slope(float p_degrees) { max_slope_cos = Math::cos(Math::deg_to_rad(CLAMP(p_degrees, 0.0f, 89.0f))); }
 
 	// Picks the pages the view wants, bakes the most wanted that are missing (within the budget) and publishes the
-	// globals terrain_vt_*. p_projection and p_viewport_height give the pixel's angle.
-	void update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height);
+	// globals terrain_vt_*. p_projection and p_viewport_height (output pixels) give the pixel's angle;
+	// p_render_scale is the 3D resolution scale (drawn over output).
+	void update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height, real_t p_render_scale = 1.0);
 	// Pages under p_rect (world xz) are baked again (terrain edits, the stand map, cover and season changes).
 	void invalidate(const Rect2 &p_rect);
 	void invalidate_geometry(const Rect2 &p_rect, real_t p_change);
@@ -288,12 +370,26 @@ public:
 	int get_resident_count() const { return resident.size(); }
 	int get_level_count() const { return levels; }
 	bool is_ready() const { return ready; }
+	// Every page holds the ledges' horizon toward the sun, or none needs one: the page shader cannot march it.
+	bool is_ledge_shadow_ready() const { return !ledge_shadow || sun_ready || sun_baked.is_zero_approx(); }
 	int get_baked_last_frame() const { return baked_last_frame; }
 	int get_wanted_count() const { return wanted_last_frame; }
+	int get_capacity() const { return atlas_pages * atlas_pages; }
+	// What the atlases hold: "BC", "ASTC" (with EAC) or "RGBA8"; empty until is_ready().
+	String get_page_format() const { return gpu->get_page_format(); }
+	// Of the pixels that asked for a page in the last readback, the share whose page was held (0..1); -1 while no
+	// view asks.
+	// The ground reports that came back this frame (TerrainMaterial3D tm_vt_report): a 16 m cell of the world's plan and
+	// what the blend per pixel is needed for there: 0 nothing, 1 a page not held yet, 2 what no page holds.
+	static constexpr real_t REPORT_CELL = 16.0;
+	const LocalVector<uint64_t> &get_ground_reports() const { return ground_reports; }
+	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
+	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 15); }
+	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
 
 	int baked_last_frame = 0;
-	int wanted_last_frame = 0;
-	int side_hash_dropped = 0; // resident side pages with no free entry within the probes // pages the view wanted (more than the atlas holds: the rest read coarser levels)
+	int wanted_last_frame = 0; // pages the view wanted (more than the atlas holds: the rest keep the blend per pixel)
+	int side_hash_dropped = 0; // resident side pages with no free entry within the probes
 	uint64_t baked_total = 0;
 	uint64_t stale_total = 0; // bakes of a held page in place (stale, or held unbaked)
 	uint64_t stats_baked_mark = 0;

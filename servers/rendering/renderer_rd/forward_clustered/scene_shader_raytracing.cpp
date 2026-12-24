@@ -492,6 +492,11 @@ SceneShaderRaytracing::ShaderData::ShaderData() :
 
 SceneShaderRaytracing::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderRaytracing::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 
 	// Tear down raygen only (no raster shader RID).
 	if (raygen_version.is_valid()) {
@@ -922,7 +927,7 @@ Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entr
 	}
 	d["texture_uniforms"] = textures;
 	uint32_t bits = 0;
-	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural };
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		bits |= flags[i] ? (1u << i) : 0u;
 	}
@@ -967,7 +972,7 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 		r_entry.texture_uniforms.push_back(t);
 	}
 	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
-	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural };
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
@@ -1270,6 +1275,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
 	actions.usage_flag_pointers["ASSEMBLY_CUSTOM"] = &uses_instance_custom; // The owner record's, read the same way.
+	bool rest_variants = false;
+	actions.render_mode_flags["rt_vertex_rest_variants"] = &rest_variants;
 	bool uses_custom_attribs = false;
 	actions.usage_flag_pointers["CUSTOM0"] = &uses_custom_attribs;
 	actions.usage_flag_pointers["CUSTOM1"] = &uses_custom_attribs;
@@ -1328,6 +1335,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
 	r_entry.uses_custom_attribs = uses_custom_attribs;
+	r_entry.rest_variants = rest_variants;
 	r_entry.vertex_code = gen_code.code.has("vertex") ? gen_code.code["vertex"] : String();
 	r_entry.fragment_code = gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
 	r_entry.fragment_globals = gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
@@ -1467,6 +1475,11 @@ uint32_t SceneShaderRaytracing::path_bounce_flags(uint32_t p_rt_flags) {
 
 uint32_t SceneShaderRaytracing::path_wavefront_flags(uint32_t p_rt_flags) {
 	return path_camera_flags(p_rt_flags) | (2u << RT_SAMPLE_MODE_SHIFT);
+}
+
+bool SceneShaderRaytracing::emissive_pool_enabled() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/emissive_light_pool")); // Read once.
+	return enabled;
 }
 
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
@@ -2212,6 +2225,9 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
 	}
+	if (emissive_pool_enabled()) {
+		inject_define(sources, "#define RT_EMISSIVE_POOL\n");
+	}
 	// rendering/pathtracing/shading_normal_adaptation: Iray's shading normal adaption in place of the grazing-angle lerp
 	// (brdf_inc.glsl clampShadingNormal()). Env BERLENGA_PT_SHADING_NORMAL_ADAPT=0/1 overrides it for A/B launches.
 	static const bool shading_normal_adapt = []() {
@@ -2746,6 +2762,12 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			tex_defines += "#define RT_USES_CUSTOM_ATTRIBS\n";
 		}
 		tex_defines += entry.render_mode_defines;
+		// Read by the includes, so they go right after the stage's #version. A material with rest variants (render_mode
+		// rt_vertex_rest_variants) reads a rested copy's hit; every other hit group leaves that code out.
+		const String stage_defines = entry.rest_variants ? String("#define RT_REST_VARIANTS\n") : String();
+		const auto insert_defines = [](const String &p_source, const String &p_defines) {
+			return p_defines.is_empty() ? p_source : p_source.insert(p_source.find("\n", p_source.find("#version")) + 1, p_defines);
+		};
 
 		String vertex_function;
 		String vertex_call;
@@ -2793,8 +2815,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
 			// The hit group's slot, which its hits record for their shade kernel (rendering/pathtracing/path_core 2).
-			const int ver = s.find("#version");
-			s = s.insert(s.find("\n", ver) + 1, vformat("#define RT_WF_SLOT %du\n", i));
+			s = insert_defines(s, vformat("#define RT_WF_SLOT %du\n", i) + stage_defines);
 			si.ch_src = s;
 		}
 		// Per-HG any-hit: alpha-clip materials need it for scissor, blend
@@ -2807,7 +2828,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-			si.ah_src = s;
+			si.ah_src = insert_defines(s, stage_defines);
 			if (ctx.has_callables && !entry.is_procedural) {
 				// Its any-hit's code again, for inline shadow rays (scene_raytracing_raygen.glsl #[callable]).
 				String c = ctx.call_template;
@@ -2817,7 +2838,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 				c = c.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 				c = c.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 				c = c.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-				si.call_src = c;
+				si.call_src = insert_defines(c, stage_defines);
 			}
 		}
 		if (entry.is_procedural && !ctx.is_template.is_empty()) {
@@ -3591,6 +3612,15 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_RADIANCE_OPAQUE\n";
 		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
 	}
+	// Shader execution reordering through NVIDIA's extension where the device has it (the SER variants only read it).
+	// The 4090 (driver 621.47) lost the device on the EXT path with rays hitting dense strand hair; NV is the path
+	// NVIDIA's titles ship on. BERLENGA_PT_SER_EXTENSION=ext keeps the EXT one for an A/B.
+	// The offline shader check (BERLENGA_SHADER_CHECK) compiles the NV spelling on any device with BERLENGA_PT_SER_EXTENSION=nv.
+	const bool ser_nv_check = !OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").is_empty() && OS::get_singleton()->get_environment("BERLENGA_PT_SER_EXTENSION").strip_edges().to_lower() == "nv";
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV) || ser_nv_check) {
+		defines += "\n#define RT_SER_NV\n";
+		print_line("Path tracing: shader execution reordering through VK_NV_ray_tracing_invocation_reorder where the device has SER.");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
@@ -3714,6 +3744,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// A part's TLAS entry is its owner (or the owner's record) over the part's merged records
 		// (RenderingServer.mesh_set_parts): its object-to-world, before a merged record's own transform is folded in.
 		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "assembly_part_matrix";
 		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["VIEW_MATRIX"] = "read_view_matrix";
 		actions.renames["INV_VIEW_MATRIX"] = "inv_view_matrix";
@@ -3789,6 +3820,9 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT4"] = "bake_output_unused.x";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
+		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+			actions.renames["REGION_REACH" + itos(i)] = "true";
+		}
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
 		// Every path tracer sample is already a random estimate averaged by the sample count and the denoiser, so a
 		// texture choice is one more dimension of it. Read once, when the shaders are built.
@@ -4026,8 +4060,17 @@ void SceneShaderRaytracing::init(const String p_defines) {
 void SceneShaderRaytracing::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
 
-	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
+	// it; shaders are freed on this thread, but for one whose code changes its type.
+	LocalVector<ShaderData *> shaders;
+	{
+		MutexLock lock(singleton_mutex);
+		for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
+			shaders.push_back(E->self());
+		}
+	}
+	for (ShaderData *shader_data : shaders) {
+		shader_data->pipeline_hash_map.clear_pipelines();
 	}
 }
 

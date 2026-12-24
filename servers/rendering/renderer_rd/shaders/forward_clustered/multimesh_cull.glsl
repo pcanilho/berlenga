@@ -109,6 +109,7 @@ struct Job {
 	// x: a mesh part's job (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md), the part records each kept
 	// record draws: its commands draw kept x x instances, from first instance x x the band's list start. 0: none.
 	uvec4 assembly;
+	vec4 lod_light; // a lamp's shadow view: xyz the lamp, w its texel LOD multiplier (docs/ideas/lamp-shadow-lod.md); w 0: none
 };
 
 // A view of a multi-view job: its planes, LOD band edges ([1].w its shadow LOD floor) and receiver mask, in place
@@ -261,11 +262,12 @@ struct ClusterJob {
 	// 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass, 8: a lone mesh's
 	// draws carry their cluster's first triangle as their first instance (the visibility resolve's triangle IDs), 16:
 	// clusters small on screen go to the software rasterizer in the camera's prepass (docs/ideas/software-raster.md), 32:
-	// that split tests each cluster's longest edge from the build (Cluster range.z) instead of the mean-edge estimate
+	// that split tests each cluster's longest edge from the build (Cluster range.z) instead of the mean-edge estimate, 64:
+	// a lone mesh of a joined draw (single-pass lamps): its jobs share count_slot and command_offset
 	uint flags;
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
 	uint counters; // first uint in ClusterCounts of the per cluster counts of records it survived in
-	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
+	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only; flag 64: its place in the draw
 	float lod_threshold; // screen share a cluster's error may cover (0: original geometry only)
 	float lod_floor; // least distance x multiplier (the shadow LOD floor)
 	vec4 lod_eye; // xyz: the main camera, w: LOD distance multiplier
@@ -275,6 +277,7 @@ struct ClusterJob {
 	float displacement; // how far the shader can move a vertex past the rest pose (the mesh's custom AABB), mesh units
 	float sw_pixel_scale; // flag 16: pixels a world unit covers at view depth 1 (half the viewport height x projection)
 	float sw_max_edge; // flag 16: the longest estimated triangle edge, in pixels, the software rasterizer takes
+	vec4 lod_light; // Job.lod_light
 };
 
 #ifndef MM_CULL_BASIC
@@ -283,6 +286,17 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
 	ClusterJob data[];
 }
 cluster_jobs;
+
+// The LOD distance of a group's sphere: from the camera times its multiplier, at least the cascade's texel floor, and
+// in a lamp's shadow at least that of the lamp's texel at the group. Each grows with its distance alone, so both sides
+// of a group boundary still agree and the cut stays closed.
+float cluster_lod_distance(ClusterJob p_job, vec3 p_centre, float p_radius) {
+	float d = max((distance(p_centre, p_job.lod_eye.xyz) - p_radius) * p_job.lod_eye.w, max(p_job.lod_floor, 1e-6));
+	if (p_job.lod_light.w > 0.0) {
+		d = max(d, (distance(p_centre, p_job.lod_light.xyz) - p_radius) * p_job.lod_light.w);
+	}
+	return d;
+}
 
 // Per job, the compacted indexed indirect commands (index count, records, first index, 0, first instance: where the
 // cluster's list of records sits, from the instance job's list).
@@ -413,7 +427,7 @@ layout(push_constant, std430) uniform Params {
 	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
 	uint group_base; // MM_CULL_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries)
-	uint pad2;
+	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
 	uint pad3;
 }
 params;
@@ -591,7 +605,13 @@ void main() {
 			if (j.lod_bands > 1u) {
 				vec3 gap = max(max((centre - extent) - j.lod_eye.xyz, j.lod_eye.xyz - (centre + extent)), vec3(0.0));
 				float rec_scale = max(max(length(rec[0].xyz), length(rec[1].xyz)), length(rec[2].xyz));
-				float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w) / max(rec_scale, 1e-6);
+				float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w);
+				if (j.lod_light.w > 0.0) {
+					// A lamp's shadow: or by the lamp's own texel at the record's distance from it.
+					vec3 light_gap = max(max((centre - extent) - j.lod_light.xyz, j.lod_light.xyz - (centre + extent)), vec3(0.0));
+					eff = max(eff, length(light_gap) * j.lod_light.w);
+				}
+				eff /= max(rec_scale, 1e-6);
 				for (uint b = 1u; b < j.lod_bands; b++) {
 					if (eff < j.lod_edge[(b - 1u) >> 2u][(b - 1u) & 3u]) {
 						break;
@@ -673,8 +693,16 @@ void main() {
 		}
 	}
 #elif defined(MODE_CLUSTER)
-	ClusterJob cj = cluster_jobs.data[params.job];
+	uint job = params.job;
 	uint gid = gl_GlobalInvocationID.x;
+	if (params.group_clusters != 0u) {
+		job += gid / params.group_clusters;
+		gid %= params.group_clusters;
+		if (job >= params.job + params.command_count) {
+			return;
+		}
+	}
+	ClusterJob cj = cluster_jobs.data[job];
 	if (gid >= cj.record_count * cj.cluster_count) {
 		return;
 	}
@@ -702,18 +730,17 @@ void main() {
 	// Cluster LOD (step 5c): drawn when its own group is too coarse for the view and the finer group it came from
 	// fine enough (Karis 2021). Both sides of a group boundary read the same group bounds, so the cut has no cracks.
 	// The error measure is the one Godot's mesh LOD uses (RendererSceneCull: error over distance x multiplier
-	// against the screen threshold), from the main camera in every view, so shadows match what the camera draws.
+	// against the screen threshold), from the main camera in every view, so shadows match what the camera draws, or
+	// coarser where a shadow map's own texel hides the difference (cluster_lod_distance()).
 	if (c.errors.x < 3.0e38 || c.errors.y >= 0.0) {
 		bool coarse_enough_refined = false;
 		bool self_too_coarse = true;
 		if (cj.lod_threshold > 0.0) {
 			if (c.errors.x < 3.0e38) {
-				float d = distance((m * vec4(c.self_sphere.xyz, 1.0)).xyz, cj.lod_eye.xyz) - c.self_sphere.w * scale;
-				self_too_coarse = c.errors.x * scale / max(d * cj.lod_eye.w, max(cj.lod_floor, 1e-6)) > cj.lod_threshold;
+				self_too_coarse = c.errors.x * scale / cluster_lod_distance(cj, (m * vec4(c.self_sphere.xyz, 1.0)).xyz, c.self_sphere.w * scale) > cj.lod_threshold;
 			}
 			if (c.errors.y >= 0.0) {
-				float d = distance((m * vec4(c.refined_sphere.xyz, 1.0)).xyz, cj.lod_eye.xyz) - c.refined_sphere.w * scale;
-				coarse_enough_refined = c.errors.y * scale / max(d * cj.lod_eye.w, max(cj.lod_floor, 1e-6)) <= cj.lod_threshold;
+				coarse_enough_refined = c.errors.y * scale / cluster_lod_distance(cj, (m * vec4(c.refined_sphere.xyz, 1.0)).xyz, c.refined_sphere.w * scale) <= cj.lod_threshold;
 			}
 		}
 		if (!self_too_coarse || (c.errors.y >= 0.0 && !coarse_enough_refined)) {
@@ -771,7 +798,7 @@ void main() {
 		if (in_front && radius_px <= SW_RASTER_MAX_CLUSTER_RADIUS_PX && edge_px <= cj.sw_max_edge) {
 			uint at = atomicAdd(sw_list.header[0], 1u);
 			if (at < sw_list.header[3]) {
-				sw_list.entries[at] = uvec4(params.job, c.range.x, c.range.y, 0u);
+				sw_list.entries[at] = uvec4(job, c.range.x, c.range.y, 0u);
 				return;
 			}
 		}
@@ -786,8 +813,16 @@ void main() {
 		}
 	}
 #elif defined(MODE_CLUSTER_FILL)
-	ClusterJob cj = cluster_jobs.data[params.job];
+	uint job = params.job;
 	uint ci = gl_GlobalInvocationID.x;
+	if (params.group_clusters != 0u) {
+		job += ci / params.group_clusters;
+		ci %= params.group_clusters;
+		if (job >= params.job + params.command_count) {
+			return;
+		}
+	}
+	ClusterJob cj = cluster_jobs.data[job];
 	if (ci >= cj.cluster_count) {
 		return;
 	}
@@ -804,8 +839,8 @@ void main() {
 	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
 	// is how far the cluster's own list sits past it.
 	// A lone mesh for the visibility resolve (flag 8): the cluster's first triangle (the vertex stage's
-	// INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
-	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 8u) != 0u ? c.range.x / 3u : 0u);
+	// INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE). One of a joined draw's lone meshes (flag 64): its place in the draw.
+	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 64u) != 0u ? cj.cluster_list : ((cj.flags & 8u) != 0u ? c.range.x / 3u : 0u));
 #elif defined(MODE_MARK)
 	// Step 5j: one thread per pixel of the prepass's triangle IDs (job, command_count: the size). A GPU-culled record's
 	// key rides in y with bit 31 set (scene_forward_clustered.glsl).
