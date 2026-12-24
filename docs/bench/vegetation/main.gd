@@ -2900,6 +2900,8 @@ func _blowing_checks() -> void:
 	m.snap_to_settings()
 	var kept: Array = await _leaf_places(quad)
 	_check("falling leaves: when one dies the others keep their places in the MultiMesh, and a new leaf takes the gap", kept[0], kept)
+	m.wind_speed = 12.0 # The wind back, for the litter's leaves.
+	m.snap_to_settings()
 	# The field's own litter: under and round its crowns the wind sets leaves sliding off it.
 	var wood := VegetationField3D.new()
 	wood.populate_on_ready = false
