@@ -9,7 +9,8 @@
 #                       or different in C++ and GLSL, hit group offsets built without RT_SBT_RAY_TYPES, C++ structs
 #                       whose asserted size differs from the GLSL struct's std430 size, hit-only built-ins reachable
 #                       from callables and the raygen inline shadows, GCC/Clang-only __builtin_ calls MSVC would compile,
-#                       random draws whose order C++ leaves to the compiler (another plant on another compiler)
+#                       random draws whose order C++ leaves to the compiler (another plant on another compiler),
+#                       speed-ups that are on by default and name no counter that would show them working
 #   clang    (minutes)  clang -fsyntax-only on the C++ files changed since --base (default: merge base with
 #                       origin/main), once in single and once with -DREAL_T_IS_DOUBLE (double-precision builds)
 #   shaders  (minutes)  needs a built editor (--godot, default bin/godot.linuxbsd.editor.x86_64): for each project,
@@ -173,6 +174,7 @@ echo "== static checks"
 for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py check_rng_order.py check_instance_matrix.py; do
 	if python3 "tools/$c" "$ROOT"; then result PASS "$c"; else result FAIL "$c"; fi
 done
+if python3 tools/perf_reach.py static "$ROOT"; then result PASS "perf_reach.py"; else result FAIL "perf_reach.py (tools/perf_reach.json)"; fi
 
 echo "== clang -fsyntax-only, single and double precision"
 if [ -z "$BASE" ]; then BASE=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1); fi
@@ -593,6 +595,12 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ $rc -ne 0 ] || ! grep -q '800000000000005:' <<<"$asked" || grep -q '800000000000007:' <<<"$asked"; then
 		m_fail="$m_fail page_requests(rc=$rc)"
 	fi
+	# Downloads larger than the staging memory: each byte back.
+	launch_watched 300 120 "$OUT/smoke_large_downloads.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/large_downloads --rendering-driver vulkan -s main.gd
+	rc=$?
+	if [ $rc -ne 0 ] || ! grep -q 'LARGE_DOWNLOADS PASS' "$OUT/smoke_large_downloads.log"; then
+		m_fail="$m_fail large_downloads(rc=$rc)"
+	fi
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi glow --min-psnr 26)
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
 	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
@@ -680,7 +688,10 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# plants, grass: 24 Dec, their wind from the instance state pass; the same picture with it off, where every vertex works
 	# it out itself, and the pass has to have run. grass also holds --fixed-fps to one start: a launch that began a frame
 	# later drew the wind 1/30 s on, 36 dB from the others (docs/ideas/boot-splash-progress.md, Fixed rate).
-	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34; do
+	# planted: 24 Dec, the leaves of trees, shrubs and bamboo planted by a field are their mesh's parts under a MultiMesh,
+	# which Mobile left out: bare branches. focus: the same with the sky out of focus, which Mobile blurred over every thin
+	# thing in front of it (23.5 dB).
+	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34 planted:31 focus:28; do
 		name=${subject%%:*}
 		for method in mobile forward_plus; do
 			log="$OUT/smoke_parity_${method}_$name.log"
@@ -695,7 +706,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$cmp_out"
 		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail still_$name"
 	done
-	for run in plants:45 grass:45; do
+	for run in plants:45 grass:45 planted:33; do
 		name=${run%%:*}
 		log="$OUT/smoke_parity_nostate_$name.log"
 		launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
@@ -705,11 +716,23 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail state_off_$name"
 		grep -q '^INSTANCE_STATE jobs=[1-9]' "$OUT/smoke_parity_mobile_$name.log" || p_fail="$p_fail no_state_$name"
 	done
+	# Path traced grass, its blades' colour kept from the instance state against worked out in vertex(). 24 Dec: a merge
+	# kept no bitten share from the state, so every path traced blade lost its dark base (27 dB); raster doesn't read it.
+	for run in state vertex; do
+		log="$OUT/smoke_parity_pt_${run}_grass.log"
+		off=""; [ $run = vertex ] && off=--no-blade-state
+		launch_watched 900 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+			--rendering-driver vulkan --rendering-method forward_plus --resolution 160x90 --fixed-fps 30 -- --subject=grass --path-traced --frames=8 $off --out="$OUT/smoke_parity_pt_${run}_grass.png" &
+	done
+	wait
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_parity_pt_state" "$OUT/smoke_parity_pt_vertex" grass --min-psnr 45)
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail path_traced_grass"
 	bench_restore docs/bench/mobile_parity
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke Mobile parity:$p_fail (see $OUT/smoke_parity_*.log)"
 	else
-		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants and grass as on Forward+)"
+		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants, planted trees, also before a blurred sky, and grass as on Forward+; path traced grass the same from the state and without)"
 	fi
 fi
 

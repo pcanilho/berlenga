@@ -74,6 +74,12 @@
 				World XZ centre of the live window.
 			</description>
 		</method>
+		<method name="get_lookup_counts" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				Totals of every river since the start, for benches: places [code]asked[/code] for, [code]refused[/code] at once because they lie outside the river's outline, [code]remembered[/code] from an earlier lookup, and [code]found[/code] in the river.
+			</description>
+		</method>
 		<method name="get_outlet_discharge" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -129,6 +135,12 @@
 			<return type="Array" />
 			<description>
 				One [Dictionary] per waterfall (see [member fall_min_height]): [code]lip[/code] and [code]impact[/code] (world [Vector3], on the bed at the lip and on the pool where the jet lands), [code]height[/code] (m, lip surface to pool), [code]discharge[/code] (m³/s), [code]width[/code] (m), [code]lip_speed[/code] and [code]impact_speed[/code] (m/s), [code]breakup_length[/code] (m of fall after which the sheet is broken into clumps, [code]6 q^0.32[/code] after Horeni) and [code]throw[/code] (m from the lip to where the jet lands).
+			</description>
+		</method>
+		<method name="has_lookup_outline" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the river has an outline that refuses places far from it at once. A river without one searches its whole curve for every place.
 			</description>
 		</method>
 		<method name="is_live_running" qualifiers="const">

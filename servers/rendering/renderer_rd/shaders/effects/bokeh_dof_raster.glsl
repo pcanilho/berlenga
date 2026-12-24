@@ -265,14 +265,16 @@ void main() {
 #ifdef MODE_COMPOSITE_BOKEH
 	frag_color.rgb = read_color(uv).rgb;
 
-	float center_weight = read_weight(uv);
-	float sample_weight = texture(original_weight, uv).r;
+	float blurred_weight = read_weight(uv);
+	float sharp_weight = texture(original_weight, uv).r;
 
+	// As in the compute version: near blur (negative) spreads over what is in focus behind it, far blur never covers
+	// what is in focus in front of it.
 	float mix_amount;
-	if (sample_weight < center_weight) {
-		mix_amount = min(1.0, max(0.0, max(abs(center_weight), abs(sample_weight)) - DEPTH_GAP));
+	if (blurred_weight < sharp_weight) {
+		mix_amount = min(1.0, max(0.0, max(abs(sharp_weight), abs(blurred_weight)) - DEPTH_GAP));
 	} else {
-		mix_amount = min(1.0, max(0.0, abs(center_weight) - DEPTH_GAP));
+		mix_amount = min(1.0, max(0.0, abs(sharp_weight) - DEPTH_GAP));
 	}
 
 	// let alpha blending take care of mixing

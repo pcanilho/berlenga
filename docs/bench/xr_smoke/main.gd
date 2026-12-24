@@ -1,7 +1,7 @@
 # XR smoke (tools/precheck.sh): a stereo multiview frame through the Native mobile XR interface (no headset needed),
 # with the passes a multiview frame takes: the scene's render pass set (texture arrays), clustered lights with an omni
 # shadow, the tonemapper (glow off, then on), SSAO, volumetric fog, a material that reads the screen and depth textures,
-# two MultiMeshes culled and faded per record (Mobile), and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
+# two MultiMeshes culled and faded per record, the near one's posts with three arms each as mesh parts (ArrayMesh.parts), and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
 # error in the log fails the smoke. Arguments (after --):
 #   --frames=N     frames per shot (default 8)
 #   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass smaa dof skin (default user://xr_smoke)
@@ -66,6 +66,19 @@ func _ready() -> void:
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.mesh = post
+		if half == 0:
+			var arm := BoxMesh.new()
+			arm.size = Vector3(0.4, 0.04, 0.04)
+			var arms := MultiMesh.new()
+			arms.transform_format = MultiMesh.TRANSFORM_3D
+			arms.mesh = arm
+			arms.instance_count = 3
+			for i in 3:
+				arms.set_instance_transform(i, Transform3D(Basis(Vector3.UP, i * 1.0), Vector3(0.0, 0.2 * i, 0.0)))
+			var armed := ArrayMesh.new()
+			armed.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, post.get_mesh_arrays())
+			armed.parts = [arms]
+			mm.mesh = armed
 		mm.instance_count = 400
 		for i in 400:
 			mm.set_instance_transform(i, Transform3D(Basis(), Vector3((i % 20) - 9.5, post.size.y * 0.5, float(i / 20) - 9.5)))

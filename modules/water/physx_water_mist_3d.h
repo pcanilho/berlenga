@@ -67,6 +67,7 @@ class PhysXWaterMist3D : public Node3D {
 	// texture takes them (half floats with the wall fade). The worker fills stepped / stepped_half; the main thread
 	// takes them when it joins (Vector is copy-on-write: taking them is a reference, the next fill copies).
 	Vector<float> shown;
+	PackedByteArray shown_half; // The same steps as stepped_half holds them.
 	Vector<float> stepped;
 	PackedByteArray stepped_half;
 	float stepped_max = 0.0f;
@@ -160,6 +161,8 @@ public:
 	Vector3 get_grid_min() const { return grid_min; }
 	float get_grid_cell() const { return cell; }
 	Vector3i get_grid_dims() const { return dims; }
+	// The cells x first, then y, then z, as half floats of get_cell_density(): what its texture holds.
+	const PackedByteArray &get_density_half() const { return shown_half; }
 	float get_cell_density(int p_x, int p_y, int p_z) const;
 	Ref<ImageTexture3D> get_texture() const { return texture; }
 	// Steps the grid now (a bench or a test runs it ahead of time).
