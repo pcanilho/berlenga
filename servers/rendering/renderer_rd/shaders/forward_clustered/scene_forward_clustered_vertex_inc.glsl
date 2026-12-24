@@ -810,6 +810,9 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 #endif
 
 void vertex_stage_main() {
+#ifdef MODE_RT_CAPTURE
+	rt_capture_load_call();
+#endif
 #ifdef MODE_VISIBILITY_IDS
 	uint visibility_key = 0u;
 #endif

@@ -2124,7 +2124,11 @@ void fragment() {
 	}
 
 	{
-		default_vec4_xform_buffer = RD::get_singleton()->storage_buffer_create(256);
+		BitField<RD::BufferCreationBits> xform_flags = 0;
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			xform_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // Captures without records name it.
+		}
+		default_vec4_xform_buffer = RD::get_singleton()->storage_buffer_create(256, Span<uint8_t>(), 0, xform_flags);
 		default_material_feedback_buffer = RD::get_singleton()->storage_buffer_create(256);
 		depth_prepass_material_feedback_buffer = RD::get_singleton()->storage_buffer_create(256);
 		Vector<RD::Uniform> uniforms;

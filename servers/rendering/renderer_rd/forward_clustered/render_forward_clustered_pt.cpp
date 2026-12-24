@@ -1557,10 +1557,6 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 		RD::get_singleton()->set_resource_name(rt_capture_framebuffer, "RT Vertex Capture Framebuffer");
 	}
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(rt_capture_framebuffer);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
-	RTCaptureRecordState record_state;
 	// Each capture writes its own output, so any order will do: by shader, material and mesh, for the fewest changes of
 	// state between draws. A meadow captures over a thousand plant tiles a frame from a few dozen meshes.
 	rt_capture_order.resize(rt_capture_requests.size());
@@ -1571,8 +1567,49 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 		rt_capture_order[i] = { uint64_t(uintptr_t(surf->shader)), surf->material_uniform_set.get_id(), uint64_t(uintptr_t(drawn)), i };
 	}
 	rt_capture_order.sort();
+	// Captures that differ only in their MultiMesh are drawn by one indirect call (docs/ideas/rt-capture-calls.md).
+	rt_capture_calls.clear();
+	rt_capture_commands.clear();
+	rt_capture_batches.clear();
+	rt_capture_reads.clear();
+	_reserve_rt_capture_calls(rt_capture_order.size());
+	RTCaptureRecordState record_state;
 	for (const RTCaptureOrder &order : rt_capture_order) {
-		rt_capture_requests[order.request].recorded = _record_rt_capture(draw_list, order.request, record_state);
+		rt_capture_requests[order.request].recorded = _add_rt_capture(order.request, record_state);
+	}
+	perf_feature_set(PERF_RT_CAPTURE_DRAWS, rt_capture_calls.size());
+	perf_feature_set(PERF_RT_CAPTURE_CALLS, rt_capture_batches.size());
+	RD *rd = RD::get_singleton();
+	if (!rt_capture_calls.is_empty()) {
+		rd->buffer_update(rt_capture_call_buffer, 0, rt_capture_calls.size() * sizeof(RTCaptureCall), rt_capture_calls.ptr());
+		rd->buffer_update(rt_capture_command_buffer, 0, rt_capture_commands.size() * sizeof(RTCaptureCommand), rt_capture_commands.ptr());
+	}
+	RD::DrawListID draw_list = rd->draw_list_begin(rt_capture_framebuffer);
+	rd->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
+	rd->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
+	for (const RID &buffer : rt_capture_reads) {
+		rd->draw_list_add_buffer_read(draw_list, buffer);
+	}
+	RTCaptureBatch bound;
+	for (const RTCaptureBatch &batch : rt_capture_batches) {
+		rd->draw_list_bind_render_pipeline(draw_list, batch.pipeline);
+		rd->draw_list_bind_vertex_array(draw_list, batch.vertex_array);
+		// A set bound twice in a row is bound again for the driver at the next draw: only changed ones.
+		if (batch.material_set.is_valid() && batch.material_set != bound.material_set) {
+			rd->draw_list_bind_uniform_set(draw_list, batch.material_set, MATERIAL_UNIFORM_SET);
+			bound.material_set = batch.material_set;
+		}
+		if (batch.capture_set != bound.capture_set) {
+			rd->draw_list_bind_uniform_set(draw_list, batch.capture_set, RT_CAPTURE_UNIFORM_SET);
+			bound.capture_set = batch.capture_set;
+		}
+		const uint32_t push_constant[4] = { batch.first, batch.whole ? 1u : 0u, 0, 0 };
+		rd->draw_list_set_push_constant(draw_list, push_constant, sizeof(push_constant));
+		if (batch.dice_args.is_valid()) {
+			rd->draw_list_draw_indirect(draw_list, false, batch.dice_args, batch.dice_args_offset);
+		} else {
+			rd->draw_list_draw_indirect(draw_list, false, rt_capture_command_buffer, batch.first * sizeof(RTCaptureCommand), batch.count, sizeof(RTCaptureCommand));
+		}
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
@@ -1668,10 +1705,9 @@ void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(
 	}
 }
 
-// Records the capture draw of request p_element: a non-indexed point draw of every vertex of every instance (of vertex
-// 0 of every instance for a rest record pass).
-// False while its shader variant or pipeline is still compiling; the surface is then skipped for this frame.
-bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element, RTCaptureRecordState &r_state) {
+// Adds the capture of request p_element, points of every vertex of every instance, to the call of the captures before it
+// where they share all that is bound. False: it can't be drawn this frame.
+bool RenderForwardClusteredPT::_add_rt_capture(uint32_t p_element, RTCaptureRecordState &r_state) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RTCaptureRequest &request = rt_capture_requests[p_element];
 	const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
@@ -1681,6 +1717,7 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		r_state.shader = shader;
 		r_state.shader_ready = _rt_capture_variant_ready(shader);
 		r_state.multimesh_flags = UINT32_MAX;
+		r_state.mesh = nullptr;
 		if (r_state.shader_ready) {
 			r_state.input_mask = _rt_capture_input_mask(shader);
 			r_state.shader_rid = shader->get_shader_variant(version, 0, false);
@@ -1695,19 +1732,21 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	RD::VertexFormatID vertex_format = 0;
 	RID dice_args;
 	uint32_t dice_args_offset = 0;
-	if (request.dice_surface) {
-		// A displacing surface captures its dice mesh: the points the dicing generated this frame.
-		if (!dicer || !dicer->get_dice_draw_args(request.surf, request.dice_record, dice_args, dice_args_offset)) {
-			return false;
-		}
-		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.dice_surface, input_mask, false, false, vertex_array, vertex_format);
-	} else if (request.cage_corners) {
-		// A caged surface captures only its cage's corners: a point mesh carrying the nearest vertices' inputs.
-		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.cage_corners, input_mask, false, false, vertex_array, vertex_format);
-	} else if (surf->owner->mesh_instance.is_valid()) {
+	if (request.dice_surface && (!dicer || !dicer->get_dice_draw_args(request.surf, request.dice_record, dice_args, dice_args_offset))) {
+		return false;
+	}
+	if (!request.dice_surface && !request.cage_corners && surf->owner->mesh_instance.is_valid()) {
 		mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, false, false, vertex_array, vertex_format);
 	} else {
-		mesh_storage->mesh_surface_get_vertex_arrays_and_format(surf->surface, input_mask, false, false, vertex_array, vertex_format);
+		// A displacing surface captures its dice mesh: the points the dicing generated this frame. A caged surface captures
+		// only its cage's corners: a point mesh carrying the nearest vertices' inputs.
+		void *mesh = request.dice_surface ? request.dice_surface : (request.cage_corners ? request.cage_corners : surf->surface);
+		if (r_state.mesh != mesh) {
+			mesh_storage->mesh_surface_get_vertex_arrays_and_format(mesh, input_mask, false, false, r_state.mesh_array, r_state.mesh_format);
+			r_state.mesh = mesh;
+		}
+		vertex_array = r_state.mesh_array;
+		vertex_format = r_state.mesh_format;
 	}
 
 	// The instance flags _rt_capture_pipeline_key() reads.
@@ -1722,19 +1761,6 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		return false;
 	}
 
-	RD *rd = RD::get_singleton();
-	rd->draw_list_bind_render_pipeline(p_draw_list, r_state.pipeline);
-	rd->draw_list_bind_vertex_array(p_draw_list, vertex_array);
-	// A set bound twice in a row is bound again for the driver at the next draw: only changed ones.
-	const RID transforms_set = surf->owner->transforms_uniform_set.is_valid() ? surf->owner->transforms_uniform_set : scene_shader.default_vec4_xform_uniform_set;
-	if (r_state.bound_transforms != transforms_set) {
-		r_state.bound_transforms = transforms_set;
-		rd->draw_list_bind_uniform_set(p_draw_list, transforms_set, TRANSFORMS_UNIFORM_SET);
-	}
-	if (surf->material_uniform_set.is_valid() && r_state.bound_material != surf->material_uniform_set && rd->uniform_set_is_valid(surf->material_uniform_set)) {
-		r_state.bound_material = surf->material_uniform_set;
-		rd->draw_list_bind_uniform_set(p_draw_list, surf->material_uniform_set, MATERIAL_UNIFORM_SET);
-	}
 	const RID output = request.output.is_valid() ? request.output : raytracing->get_capture_arena();
 	if (r_state.capture_shader != r_state.shader_rid || r_state.output != output) {
 		r_state.capture_shader = r_state.shader_rid;
@@ -1742,34 +1768,104 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		r_state.capture_set = UniformSetCacheRD::get_singleton()->get_cache(r_state.shader_rid, RT_CAPTURE_UNIFORM_SET,
 				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
 				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, output),
-				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
-	}
-	if (r_state.bound_capture != r_state.capture_set) {
-		r_state.bound_capture = r_state.capture_set;
-		rd->draw_list_bind_uniform_set(p_draw_list, r_state.capture_set, RT_CAPTURE_UNIFORM_SET);
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, rt_capture_call_buffer));
 	}
 
-	SceneState::PushConstant push_constant = {};
-	push_constant.base_index = p_element;
+	RD *rd = RD::get_singleton();
+	const RID states_dummy = mesh_storage->get_instance_state_dummy_buffer();
+	const uint64_t states_dummy_address = rd->buffer_get_device_address(states_dummy);
+	const auto read_address = [&](RID p_buffer) {
+		if (rt_capture_reads.is_empty() || rt_capture_reads[rt_capture_reads.size() - 1] != p_buffer) {
+			rt_capture_reads.push_back(p_buffer);
+		}
+		return rd->buffer_get_device_address(p_buffer);
+	};
+	RTCaptureCall call;
+	call.instance_index = p_element;
 	// Mesh parts (RenderingServer.mesh_set_parts) as the raster draw decodes them: a single instance's part reads its
 	// owner's frame (ASSEMBLY_MATRIX); a part under MultiMesh records draws records x kept part records (thinned at
 	// the capture's level of detail, RTVertexCapture::Layout::assembly_parts), first record slot 0 (no cull list).
-	push_constant.assembly = surf->owner->assembly;
-	push_constant.assembly_band_base = 0;
-	push_constant.assembly_band_parts = request.layout.assembly_parts;
+	call.assembly = surf->owner->assembly;
+	call.assembly_band_parts = request.layout.assembly_parts;
+	// Addresses are not bounds checked and a compiler may load ahead of a test: what a capture doesn't read names a buffer
+	// that can be read all the same.
+	RID records = scene_shader.default_vec4_xform_buffer;
+	RID states = states_dummy;
 	if (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) {
-		RendererRD::ParticlesStorage::get_singleton()->particles_get_instance_buffer_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
+		RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+		records = particles_storage->particles_get_instance_buffer(surf->owner->data->base);
+		particles_storage->particles_get_instance_buffer_motion_vectors_offsets(surf->owner->data->base, call.multimesh_motion_vectors_current_offset, call.multimesh_motion_vectors_previous_offset);
 	} else if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
-		mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
+		if (!mesh_storage->multimesh_get_draw_buffers(surf->owner->data->base, records, states)) {
+			return false;
+		}
+		mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, call.multimesh_motion_vectors_current_offset, call.multimesh_motion_vectors_previous_offset);
 	}
-	rd->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader));
-	if (dice_args.is_valid()) {
-		rd->draw_list_draw_indirect(p_draw_list, false, dice_args, dice_args_offset);
-	} else {
-		// A rest record pass needs vertex 0 of each copy only (rt_capture_store_record()).
-		rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.rest_records ? 1u : request.layout.vertex_count);
+	if (records.is_null()) {
+		return false;
 	}
+	call.transforms_address = read_address(records);
+	call.states_address = states_dummy == states ? states_dummy_address : read_address(states);
+	call.parts_address = call.states_address;
+	if (call.assembly & ASSEMBLY_PART_COUNT_MASK) {
+		RID parts;
+		RID part_states;
+		if (!mesh_storage->multimesh_get_draw_buffers(surf->owner->assembly_part, parts, part_states)) {
+			return false;
+		}
+		call.parts_address = read_address(parts);
+	}
+	if (call.transforms_address == 0 || call.states_address == 0 || call.parts_address == 0) {
+		ERR_PRINT_ONCE("A capture's instance records have no device address.");
+		return false;
+	}
+
+	RTCaptureCommand command;
+	command.vertex_count = request.rest_records ? 1u : request.layout.vertex_count; // A rest record pass needs vertex 0 of each copy only (rt_capture_store_record()).
+	command.instance_count = request.layout.instance_count;
+	const RID material_set = surf->material_uniform_set.is_valid() && rd->uniform_set_is_valid(surf->material_uniform_set) ? surf->material_uniform_set : RID();
+	RTCaptureBatch *batch = rt_capture_batches.is_empty() ? nullptr : &rt_capture_batches[rt_capture_batches.size() - 1];
+	// BERLENGA_CAPTURE_CALLS_APART=1 draws every capture by its own call, for comparison.
+	static const bool apart = OS::get_singleton()->get_environment("BERLENGA_CAPTURE_CALLS_APART").to_int() != 0 || !rd->has_feature(RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE);
+	static constexpr uint32_t MAX_COPIES = 1u << RT_CAPTURE_COPY_BITS;
+	static constexpr uint32_t MAX_COMMANDS = 1u << (32 - RT_CAPTURE_COPY_BITS);
+	const bool whole = command.instance_count > MAX_COPIES;
+	if (!batch || apart || whole || batch->whole || dice_args.is_valid() || batch->dice_args.is_valid() || batch->count == MAX_COMMANDS || batch->pipeline != r_state.pipeline || batch->vertex_array != vertex_array || batch->material_set != material_set || batch->capture_set != r_state.capture_set) {
+		rt_capture_batches.push_back(RTCaptureBatch());
+		batch = &rt_capture_batches[rt_capture_batches.size() - 1];
+		batch->pipeline = r_state.pipeline;
+		batch->vertex_array = vertex_array;
+		batch->material_set = material_set;
+		batch->capture_set = r_state.capture_set;
+		batch->dice_args = dice_args;
+		batch->dice_args_offset = dice_args_offset;
+		batch->first = rt_capture_calls.size();
+		batch->whole = whole;
+	}
+	command.first_instance = batch->count << RT_CAPTURE_COPY_BITS;
+	batch->count++;
+	rt_capture_calls.push_back(call);
+	rt_capture_commands.push_back(command);
 	return true;
+}
+
+// Made before the captures are added: their uniform sets hold the call buffer.
+void RenderForwardClusteredPT::_reserve_rt_capture_calls(uint32_t p_count) {
+	if (p_count <= rt_capture_call_capacity) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	for (const RID &buffer : { rt_capture_call_buffer, rt_capture_command_buffer }) {
+		if (buffer.is_valid()) {
+			rd->free_rid(buffer);
+		}
+	}
+	rt_capture_call_capacity = p_count + p_count / 2;
+	rt_capture_call_buffer = rd->storage_buffer_create(rt_capture_call_capacity * sizeof(RTCaptureCall));
+	rd->set_resource_name(rt_capture_call_buffer, "RT Capture Calls");
+	rt_capture_command_buffer = rd->storage_buffer_create(rt_capture_call_capacity * sizeof(RTCaptureCommand), Span<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	rd->set_resource_name(rt_capture_command_buffer, "RT Capture Commands");
 }
 
 void RenderForwardClusteredPT::_update_pt_volumetric_fog(RenderDataRD *p_render_data, RTViewportState *p_rt_state, uint32_t p_directional_light_count, uint32_t p_positional_light_count) {
@@ -2389,6 +2485,11 @@ RenderForwardClusteredPT::RenderForwardClusteredPT() {
 }
 
 RenderForwardClusteredPT::~RenderForwardClusteredPT() {
+	for (const RID &buffer : { rt_capture_call_buffer, rt_capture_command_buffer }) {
+		if (buffer.is_valid()) {
+			RD::get_singleton()->free_rid(buffer);
+		}
+	}
 	if (rt_capture_framebuffer.is_valid()) {
 		RD::get_singleton()->free_rid(rt_capture_framebuffer);
 	}

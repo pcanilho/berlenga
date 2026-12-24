@@ -7966,6 +7966,20 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 	draw_list.state.draw_count++;
 }
 
+void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer) {
+	ERR_RENDER_THREAD_GUARD();
+
+	ERR_FAIL_COND(!draw_list.active);
+
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL_MSG(buffer, "Only storage buffers can be declared.");
+
+	if (buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
+	}
+	_check_transfer_worker_buffer(buffer);
+}
+
 void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	_draw_list_draw_indirect(p_list, p_use_indices, p_buffer, p_offset, p_draw_count, p_stride, -1);
 }

@@ -62,6 +62,54 @@ layout(set = RT_CAPTURE_UNIFORM_SET, binding = 2, std430) restrict readonly buff
 }
 rt_capture_record_lists;
 
+// The captures of one shader, material and mesh are drawn by one indirect call, a command each: what the draws' push
+// constants and set 2 hold elsewhere is read here (docs/ideas/rt-capture-calls.md).
+// Mirrors RenderForwardClusteredPT::RTCaptureCall.
+struct RTCaptureCall {
+	uint instance_index;
+	uint multimesh_motion_vectors_current_offset;
+	uint multimesh_motion_vectors_previous_offset;
+	uint assembly;
+	uint assembly_band_parts;
+	uint pad;
+	uvec2 transforms_address;
+	uvec2 states_address;
+	uvec2 parts_address;
+};
+
+layout(set = RT_CAPTURE_UNIFORM_SET, binding = 3, std430) restrict readonly buffer RTCaptureCalls {
+	RTCaptureCall data[];
+}
+rt_capture_calls;
+
+layout(push_constant, std430) uniform RTCaptureBatch {
+	uint first_call; // Of this indirect call's commands.
+	uint whole; // 1: its one capture's copies take all the bits.
+	uint pad0;
+	uint pad1;
+}
+rt_capture_batch;
+
+// A command's first instance holds its place in the call above the copies' bits, so no draw index is needed.
+#define RT_CAPTURE_COPY_BITS 18
+
+void rt_capture_load_call() {
+	uint instance = uint(VS_INSTANCE_INDEX);
+	bool whole = rt_capture_batch.whole != 0u;
+	rt_capture_copy = int(whole ? instance : instance & ((1u << RT_CAPTURE_COPY_BITS) - 1u));
+	RTCaptureCall call = rt_capture_calls.data[rt_capture_batch.first_call + (whole ? 0u : instance >> RT_CAPTURE_COPY_BITS)];
+	draw_call.instance_index = call.instance_index;
+	draw_call.uv_offset = 0u;
+	draw_call.multimesh_motion_vectors_current_offset = call.multimesh_motion_vectors_current_offset;
+	draw_call.multimesh_motion_vectors_previous_offset = call.multimesh_motion_vectors_previous_offset;
+	draw_call.assembly = call.assembly;
+	draw_call.assembly_band_base = 0u;
+	draw_call.assembly_band_parts = call.assembly_band_parts;
+	transforms = VisibilityResolveVectors(call.transforms_address);
+	instance_states = VisibilityResolveVectors(call.states_address);
+	assembly_parts = VisibilityResolveVectors(call.parts_address);
+}
+
 bool rt_capture_skipped(RTCaptureDraw p_draw, uint p_instance) {
 	for (uint i = 0u; i < p_draw.skip_count; i++) {
 		if (rt_capture_record_lists.data[p_draw.skip_first + i] == p_instance) {

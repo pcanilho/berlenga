@@ -429,6 +429,8 @@ GPU day's split says which kind dominates (lesson 33).
   `rt_cage_jobs_sent`.
 - Slope, settled, lavapipe on 4 cores with no GPU work: 43,491 jobs kept, 0 sent on the last frame; `RT_TLAS_CPU` about 13 to
   8.6 ms, of which its finish step 2.8 to 0.9. Not timed on a 4090.
+- The path traced meadow: 11,413 kept, 0 sent; `tools/perf_reach.json` holds it to at least 2,000. The usual valley view has no
+  plant on an animated cage.
 
 ### C3 as built (23 Dec): merged and captured surfaces
 
