@@ -496,7 +496,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,glow|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,glow|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -539,9 +539,10 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
 	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
 	# fog with half the sky's light 21, the sky read back twice as bright 15, no lens falloff 11, daylight colours at night 26,
-	# lamps' kept shadows of a plant's near and far forms together 23, depth of field softening what is in focus 33.
+	# lamps' kept shadows of a plant's near and far forms together 23, depth of field softening what is in focus 33, a sky
+	# layer's alpha doubled 12.
 	cmp_out="$cmp_out
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges skyfog skybake dof lens night --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges skyfog skybake dof lens night canvas layer --min-psnr 38)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" smoke=smokelocal --min-psnr 30)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_forward_plus" "$OUT/smoke_mobile_forward_plus" formsnear=near formsfar=farform --min-psnr 36)
@@ -554,7 +555,34 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/sm
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (25 stills against Forward+ or their own reference, 11 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (27 stills against Forward+ or their own reference, 11 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_light/project.godot ]; then
+	echo "== smoke: light from the sky and from reflection probes (Mobile against Forward+)"
+	BAD_L='SCRIPT ERROR|Error compiling|undeclared identifier|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer|octmap)'
+	bench_snapshot docs/bench/sky_light
+	l_fail=""
+	for method in mobile forward_plus; do
+		log="$OUT/smoke_sky_light_$method.log"
+		launch_watched 900 300 "$log" "$BAD_L" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/sky_light \
+			--rendering-driver vulkan --rendering-method $method --resolution 480x270 --fixed-fps 30 -- --out="$OUT/smoke_sky_light_$method"
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_L" "$log" || ! grep -q '^SKY_LIGHT done' "$log"; then
+			l_fail="$l_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/sky_light
+	# Every shot agrees at 41 dB or more. With 10-bit maps that end at 2: sun 23, eye 20, probe 12; a sky layer's alpha in two
+	# bits 22; fog and clear coat with half the sky's light 24 and 30; rough metal without its second bounce 31 to 35.
+	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_sky_light_mobile" "$OUT/smoke_sky_light_forward_plus" sun soft eye coat fog gold probe layer layer4 --min-psnr 38)"
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && l_fail="$l_fail stills"
+	if [ -n "$l_fail" ]; then
+		result FAIL "smoke light from the sky and reflection probes:$l_fail (see $OUT/smoke_sky_light_*.log)"
+	else
+		result PASS "smoke light from the sky and reflection probes (9 stills against Forward+)"
 	fi
 fi
 

@@ -498,6 +498,10 @@ RD::DataFormat RenderForwardMobile::_render_buffers_get_alpha_color_format() {
 	return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
 }
 
+RD::DataFormat RenderForwardMobile::_render_buffers_get_map_color_format() {
+	return color_format;
+}
+
 RD::DataFormat RenderForwardMobile::_choose_color_format() {
 	// 32 bits a pixel either way: that keeps the framebuffer compression of phones (Mali compresses 64 bits only from
 	// the G710). See docs/ideas/mobile-color-format.md.
@@ -515,7 +519,9 @@ RD::DataFormat RenderForwardMobile::_choose_color_format() {
 		// Mali before Valhall (up to 2019) can't compress the float format, so there it would cost bandwidth.
 		const String device = RD::get_singleton()->get_device_name();
 		for (const char *old_mali : { "Mali-T", "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G71", "Mali-G72", "Mali-G76" }) {
-			if (device.contains(old_mali)) {
+			const int at = device.find(old_mali);
+			// "Mali-G71", but not "Mali-G710": the newer ones have a digit more. (All of the T series are old.)
+			if (at >= 0 && (device[at + strlen(old_mali) - 1] == 'T' || !is_digit(device[at + strlen(old_mali)]))) {
 				return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
 			}
 		}
@@ -1490,7 +1496,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool draw_sky_fog_only = false;
 	// We invert luminance_multiplier for sky so that we can combine it with exposure value.
 	float inverse_luminance_multiplier = 1.0 / rb->get_luminance_multiplier();
-	float sky_luminance_multiplier = 1.0 / 2.0; // Hardcoded since sky always uses LDR in the mobile renderer
+	const float sky_luminance_multiplier = _render_buffers_get_map_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 0.5f : 1.0f; // The scale of the sky's own maps, whatever the color buffer's is.
 	float sky_brightness_multiplier = 1.0;
 
 	Color clear_color = p_default_bg_color;
@@ -1736,7 +1742,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				RID texture = RendererRD::TextureStorage::get_singleton()->render_target_get_rd_texture(rb->get_render_target());
 				bool convert_to_linear = !hdr_render_target;
 
-				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, 2.0f);
+				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, rb->get_luminance_multiplier());
 			}
 		}
 
@@ -4553,9 +4559,13 @@ RenderForwardMobile::RenderForwardMobile() {
 	}
 
 	color_format = _choose_color_format();
-	sky.set_texture_format(_render_buffers_get_alpha_color_format());
+	sky.set_texture_format(_render_buffers_get_map_color_format());
 
 	String defines;
+
+	if (_render_buffers_get_map_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32) {
+		defines += "\n#define LIGHT_MAPS_10_BIT\n";
+	}
 
 	defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
 	if (is_using_radiance_octmap_array()) {

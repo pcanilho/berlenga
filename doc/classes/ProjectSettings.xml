@@ -4678,8 +4678,9 @@
 			How the Mobile renderer stores the colors of the 3D scene before tonemapping. Every choice takes 32 bits per pixel.
 			- [b]Automatic[/b] uses the float format where the GPU can draw to it and compress it, and the 10-bit format elsewhere (Arm Mali GPUs before Valhall).
 			- [b]10-Bit (0 to 2)[/b] stores linear colors from [code]0.0[/code] to [code]2.0[/code] in even steps. Brighter light is cut off, which weakens glow, and dark gradients can show bands.
-			- [b]Float[/b] stores colors up to about [code]64000[/code] with 11 bits for red and green and 10 bits for blue, as the Forward+ renderer's range. Colors are rounded with noise, so that its coarser steps in bright gradients don't show as bands.
-			Viewports with [member Viewport.transparent_bg] and reflection probes use the 10-bit format, because the float format has no alpha. Viewports with [member Viewport.use_hdr_2d] use [code]RGBA16[/code].
+			- [b]Float[/b] stores colors up to about [code]64000[/code] with 11 bits for red and green and 10 bits for blue, as the Forward+ renderer's range. Colors are rounded with noise, so that its coarser steps in bright gradients don't show as bands. Dozens of thin transparent layers over each other, such as smoke, can drift slightly toward yellow, because the GPU rounds after each one and blue has the coarsest steps.
+			The light that the sky and [ReflectionProbe]s give is kept in the same format, so with 10 bits a bright sun in a sky picture lights the scene much less than on Forward+.
+			Viewports with [member Viewport.transparent_bg] use the 10-bit format, because the float format has no alpha. Viewports with [member Viewport.use_hdr_2d] use [code]RGBA16[/code].
 			[b]Note:[/b] This property is only read when the project starts.
 		</member>
 		<member name="rendering/viewport/transparent_background" type="bool" setter="" getter="" default="false">

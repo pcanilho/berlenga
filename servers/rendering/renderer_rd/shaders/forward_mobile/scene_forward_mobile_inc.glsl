@@ -273,9 +273,13 @@ layout(constant_id = 3) const bool sc_emulate_point_size = false;
 // (vertex_instance_index, set at the top of the vertex stage's main()).
 #define INSTANCE_INDEX vertex_instance_index
 
-// Like the luminance multiplier, but it is only for sky and reflection probes
-// since they are always LDR.
-#define REFLECTION_MULTIPLIER half(2.0)
+// Like the luminance multiplier, but only for the sky's radiance map and the reflection probes, whose format is the same
+// for every viewport (RenderForwardMobile::_render_buffers_get_map_color_format()).
+#ifdef LIGHT_MAPS_10_BIT
+#define REFLECTION_MULTIPLIER 2.0
+#else
+#define REFLECTION_MULTIPLIER 1.0
+#endif
 
 /* Set 0: Base Pass (never changes) */
 

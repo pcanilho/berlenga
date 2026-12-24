@@ -1355,6 +1355,10 @@ RD::DataFormat RendererSceneRenderRD::_render_buffers_get_alpha_color_format() {
 	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 }
 
+RD::DataFormat RendererSceneRenderRD::_render_buffers_get_map_color_format() {
+	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+}
+
 bool RendererSceneRenderRD::_render_buffers_can_be_storage() {
 	return true;
 }
@@ -2227,8 +2231,8 @@ void RendererSceneRenderRD::init() {
 		// This path can be used to redirect certain devices to use the raster version of the effect, either due to performance, lack of capabilities, or driver errors.
 		bool use_raster_for_octmaps = false;
 
-		// Some devices may not support the A2B10G10R10 format as a storage image on the Mobile renderer.
-		if (!RD::get_singleton()->texture_is_format_supported_for_usage(_render_buffers_get_alpha_color_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT)) {
+		// Some devices may not support the Mobile renderer's 32-bit formats as a storage image.
+		if (!RD::get_singleton()->texture_is_format_supported_for_usage(_render_buffers_get_map_color_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT)) {
 			use_raster_for_octmaps = true;
 		}
 
