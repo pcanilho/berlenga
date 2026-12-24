@@ -84,7 +84,7 @@ jobs:
           grep -E "ERROR" out/export.log | sort | uniq -c | head -20 || true
           ls -la "xcode/$EXAMPLE"
           test -d "xcode/$EXAMPLE/$EXAMPLE.xcodeproj"
-          echo "SIMULATOR=$(find xcode -type d -path "*/$EXAMPLE.xcframework/*simulator*" | grep -c . || true)" >> "$GITHUB_ENV"
+          echo "SIMULATOR=$(find xcode -name "*.a" -path "*/$EXAMPLE.xcframework/*simulator*" | grep -c . || true)" >> "$GITHUB_ENV"
           du -sh xcode
 
       - name: Build it for a phone, unsigned
