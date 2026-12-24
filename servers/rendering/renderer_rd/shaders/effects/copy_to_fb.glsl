@@ -169,6 +169,11 @@ void main() {
 	return;
 #elif defined(MODE_SET_COLOR)
 	frag_color = params.color;
+#elif defined(MODE_LAYER_OVER)
+	// Colour times alpha, and alpha: both negated in a texel the renderer marked, both above 1 where marked and plain
+	// draws met in one (their weighted mean).
+	frag_color = texelFetch(source_color, ivec2(gl_FragCoord.xy), 0);
+	frag_color *= sign(frag_color.a) / max(abs(frag_color.a), 1.0);
 #elif defined(MODE_TIMING_HEATMAP)
 	float ticks = textureLod(source_color, uv_interp, 0.0).r;
 	float heat = smoothstep(0.0, params.color.x, ticks);
