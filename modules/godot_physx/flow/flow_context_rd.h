@@ -49,7 +49,7 @@ namespace FlowContextRD {
 struct Context;
 
 // Whether this GPU can run Flow's shaders. They read and write storage images
-// with no declared format, use workgroups of up to 1024 threads and, in three
+// with no declared format, use workgroups of up to 512 threads and, in three
 // emitter/copy shaders, 16-bit floats and ints. Desktop GPUs have all of it;
 // phone GPUs vary (docs/ideas/physx-mobile.md). On false, r_reason says what
 // is missing.
