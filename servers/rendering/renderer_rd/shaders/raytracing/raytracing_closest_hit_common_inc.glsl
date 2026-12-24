@@ -511,9 +511,10 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 }
 
 // A plant's pose moves its parts and its cage's tets on the GPU (plant_poses.glsl), so their entries name the pose, as
-// -2 - pose: how it moved since last frame is a trace space matrix, counted from the motion transforms' end.
+// -2 - pose: how it moved since last frame is a trace space matrix, counted in pairs from the motion transforms' end (the
+// other of the pair: what the plant kept for its hits, raytracing_custom_fragment_inc.glsl).
 vec3 rt_posed_prev_world_pos(int p_motion_idx, vec3 p_world_pos) {
-	return (decode_prev_object_to_world(motion_transforms.length() + p_motion_idx + 1) * vec4(p_world_pos, 1.0)).xyz;
+	return (decode_prev_object_to_world(motion_transforms.length() + 2 * p_motion_idx + 3) * vec4(p_world_pos, 1.0)).xyz;
 }
 
 // Previous model matrix: compact motion entry if the instance moved, current transform otherwise. Copies written on the

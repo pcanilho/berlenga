@@ -9911,16 +9911,21 @@ void vertex() {
 #endif
 			PREVIOUS_VERTEX = prev;
 		}
+		if (IN_RT_CAGE && VERTEX_ID == 0) {
+			// What its hits twist a leaf by (below): how far the wind sets the plant's leaves fluttering, its key and its
+			// scale. A hit would work the whole wind out again, and from a matrix that holds its bit of the cage's bend.
+			vec3 lw = inverse(mat3(PLANT_M)) * plant_wind(PLANT_M[3].xyz, max(height * 0.66, 0.05));
+			RT_KEEP_0 = uvec4(floatBitsToUint(plant_flutter_on(length(lw.xz))), plant_key(PLANT_C, PLANT_M[3].xyz), floatBitsToUint(length(PLANT_M[0].xyz)), 0u);
+		}
 	} else if (!IN_ANY_HIT && !IN_SHAPED_HIT && !IN_SHADOW_PASS && !rigid_sway && PLANT_CUSTOM0.w >= 1.0 && PLANT_UV2.x > 0.0) {
 		// A plant traced through its cage: the cage leans and swings the leaves, but a leaf's twist turns its normal alone,
-		// which no cage carries. Far leaves twinkle in the light by it.
-		vec3 lw = inverse(mat3(PLANT_M)) * plant_wind(PLANT_M[3].xyz, max(height * 0.66, 0.05));
-		float on = plant_flutter_on(length(lw.xz));
+		// which no cage carries. Far leaves twinkle in the light by it. The wind there is the plant's, kept above with the
+		// cage's corners; a plant without them stands still, its leaves too.
+		float on = uintBitsToFloat(RT_KEEP_0.x);
 		vec3 stalk = rest_v - PLANT_CUSTOM0.xyz;
 		if (on > 0.0 && dot(stalk, stalk) > 1e-10) {
-			uint own = plant_key(PLANT_C, PLANT_M[3].xyz);
-			float card_len = floor(PLANT_CUSTOM0.w) * 0.001 * length(PLANT_M[0].xyz);
-			vec3 n = rotate_about(rest_n, normalize(stalk), plant_flutter_twist(plant_flutter_phase(PLANT_CARD, card_len, own, TIME), on));
+			float card_len = floor(PLANT_CUSTOM0.w) * 0.001 * uintBitsToFloat(RT_KEEP_0.z);
+			vec3 n = rotate_about(rest_n, normalize(stalk), plant_flutter_twist(plant_flutter_phase(PLANT_CARD, card_len, RT_KEEP_0.y, TIME), on));
 #ifdef PLANT_PARTS
 			n = transpose(mat3(part_m)) * n;
 #endif

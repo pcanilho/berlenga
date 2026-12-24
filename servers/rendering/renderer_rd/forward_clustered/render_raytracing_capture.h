@@ -90,7 +90,8 @@ public:
 		bool hit_no_inputs = false;
 		// vertex() writes RT_KEEP_0 (to RT_KEEP_2): what a hit needs of it that is one value over the whole copy, stored
 		// once a copy with each capture and rest record, so that a hit reads it instead of working it out again
-		// (docs/ideas/grass.md, "A hit reads what its blade kept").
+		// (docs/ideas/grass.md, "A hit reads what its blade kept"). With far_rest only the captures of cages store them: a
+		// captured plant has its shape and its normals, so its hits need none (docs/ideas/tetrahedral-cages.md).
 		bool keeps_values = false;
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
@@ -260,7 +261,7 @@ public:
 	};
 
 	static constexpr RestBlock needed_rest_block(const ShaderTraits &p_traits) {
-		return p_traits.keeps_values ? REST_KEPT : (p_traits.keeps_vertex_outputs ? REST_INPUTS : REST_NONE);
+		return p_traits.keeps_values && !p_traits.far_rest ? REST_KEPT : (p_traits.keeps_vertex_outputs ? REST_INPUTS : REST_NONE);
 	}
 
 	struct Instances {
@@ -282,7 +283,7 @@ public:
 		DRAW_FLAG_IN_REST = 1u << 3, // IN_RT_REST true: rest variant captures and the rest record pass.
 		DRAW_FLAG_RECORDS = 1u << 4, // The rest record pass: 16 words a copy, written by its vertex 0.
 		DRAW_FLAG_IN_CAGE = 1u << 5, // IN_RT_CAGE true: a tetrahedral cage's corners.
-		DRAW_FLAG_KEEP = 1u << 6, // RT_KEEP_0 to 2 at rest_position_offset, KEPT_WORDS a copy, written by its vertex 0.
+		DRAW_FLAG_KEEP = 1u << 6, // RT_KEEP_0 to 2 at kept_offset, KEPT_WORDS a copy, written by its vertex 0.
 	};
 
 	// Must match RTCaptureDraw in rt_capture_inc.glsl (std430).
@@ -292,8 +293,9 @@ public:
 		uint32_t tbn_offset = 0; // In words.
 		uint32_t vertex_count = 0;
 		uint32_t flags = 0;
-		float dead_position[4] = {}; // Where culled instances and non-finite points collapse to.
-		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST or DRAW_FLAG_KEEP.
+		float dead_position[3] = {}; // Where culled instances and non-finite points collapse to.
+		uint32_t kept_offset = 0; // In words; read with DRAW_FLAG_KEEP.
+		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST.
 		uint32_t rest_tbn_offset = 0; // In words.
 		// A capture of some owner records only: 1 + the first word of its owner record list in the capture records
 		// buffer (RenderRaytracing::capture_records_buffer); 0: the draw's record slots are the owner records.
@@ -333,7 +335,8 @@ public:
 		params.flags = (p_layout.has_normal ? uint32_t(DRAW_FLAG_NORMAL) : 0u) | (p_layout.has_normal && p_layout.has_tangent ? uint32_t(DRAW_FLAG_TANGENT) : 0u) |
 				(p_layout.rest_block == REST_INPUTS ? uint32_t(DRAW_FLAG_REST) : 0u) | (p_layout.rest_block == REST_KEPT ? uint32_t(DRAW_FLAG_KEEP) : 0u);
 		const uint64_t rest_base = uint64_t(p_arena_offset) + p_layout.block_bytes();
-		params.rest_position_offset = uint32_t(rest_base / 4u);
+		params.kept_offset = uint32_t(rest_base / 4u);
+		params.rest_position_offset = params.kept_offset;
 		params.rest_tbn_offset = uint32_t((rest_base + p_layout.position_bytes()) / 4u);
 		params.dead_position[0] = float(p_dead_position.x);
 		params.dead_position[1] = float(p_dead_position.y);
