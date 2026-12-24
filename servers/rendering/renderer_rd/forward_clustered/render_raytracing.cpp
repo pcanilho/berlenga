@@ -11143,6 +11143,7 @@ void RenderRaytracing::forget_last_trace(const RenderDataRD *p_render_data) {
 		state->indirect_reuse_history = false;
 		state->caustics_history = false;
 		state->light_cache_history = false;
+		state->frames_untraced++;
 	}
 }
 
@@ -21003,6 +21004,13 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
 		// 2: drawn after the trace, misses leave it out (docs/ideas/pt-sky-after-trace.md).
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? (p_state->sky_after_trace ? 2.0f : 1.0f) : 0.0f;
+		// What is learnt in world space (the radiance cache, the lights' visibility) forgets by this count, so frames drawn
+		// without a trace count too, as many as it takes to forget it all. The ray traced GI tier's frames are drawn raster
+		// first: the one just counted is its own.
+		if (p_state->frames_untraced > 1) {
+			p_state->frame_counter += MIN(p_state->frames_untraced - 1, 128u);
+		}
+		p_state->frames_untraced = 0;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));
