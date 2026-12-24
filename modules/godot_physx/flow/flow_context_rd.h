@@ -89,7 +89,9 @@ struct Stats {
 	uint64_t last_completed_frame = 0;
 };
 Stats get_stats(Context *p_context);
-// The pipelines every grid shares (built once a process): render thread, once no grid is left.
+// The pipelines every grid shares (built once a process): when the engine closes, once no grid is left.
 void free_shared_pipelines();
+// Pipelines built into that table, and taken from it, by every grid since the start.
+void get_shared_counts(int &r_built, int &r_reused);
 
 } // namespace FlowContextRD

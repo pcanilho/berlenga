@@ -16,13 +16,13 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #include "hair_cards.h"
 
 #include "core/math/random_pcg.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/hashfuncs.h"
 #include "core/templates/local_vector.h"
 
 namespace {
@@ -73,8 +73,39 @@ Vector3 any_perpendicular(const Vector3 &p_t) {
 
 constexpr int FEATURE_POINTS = 8; // points per strand compared in the clustering
 
+// A bake, finished or still running on a worker thread.
+struct CachedBake {
+	Ref<HairCardBake> bake;
+	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t used = 0; // the lookup that last asked for it
+	bool taken = false; // by a node, so the next one uses it again
+};
+
+struct BakeTask {
+	PackedVector3Array points;
+	PackedInt32Array counts;
+	int cards = 0;
+	int samples = 0;
+	float root_width = 0.0f;
+	float tip_width = 0.0f;
+	CachedBake *into = nullptr;
+
+	static void run(void *p_task) {
+		BakeTask *t = static_cast<BakeTask *>(p_task);
+		t->into->bake = HairCardBake::bake(t->points, t->counts, t->cards, t->samples, t->root_width, t->tip_width);
+		memdelete(t);
+	}
+};
+
+// Bakes that no node holds are kept up to this many (a few tens of kilobytes each), for a scene that comes back.
+constexpr uint32_t UNUSED_BAKES_KEPT = 16;
+
 Mutex cache_mutex;
-HashMap<uint64_t, Ref<HairCardBake>> cache;
+HashMap<uint64_t, CachedBake *> cache;
+uint64_t lookups = 0;
+int baked = 0;
+int baked_on_workers = 0;
+int bakes_reused = 0;
 
 } // namespace
 
@@ -324,29 +355,101 @@ Ref<HairCardBake> HairCardBake::bake(const PackedVector3Array &p_points, const P
 	return r;
 }
 
-Ref<HairCardBake> HairCardBake::get_cached(uint64_t p_key, const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width) {
-	MutexLock lock(cache_mutex);
-	// Bakes no node holds any more are dropped.
-	LocalVector<uint64_t> unused;
-	for (const KeyValue<uint64_t, Ref<HairCardBake>> &E : cache) {
-		if (E.value->get_reference_count() <= 1) {
-			unused.push_back(E.key);
+namespace {
+
+// The bake of these strands, started if there is none. With the lock held.
+CachedBake *find_or_start(const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width, bool p_on_worker) {
+	const float widths[2] = { p_root_width, p_tip_width };
+	const int sizes[2] = { p_cards, p_samples };
+	uint64_t key = 0;
+	for (uint32_t half = 0; half < 2; half++) {
+		uint32_t h = hash_murmur3_buffer(p_points.ptr(), p_points.size() * sizeof(Vector3), 0x48414952 + half);
+		h = hash_murmur3_buffer(p_counts.ptr(), p_counts.size() * sizeof(int32_t), h);
+		h = hash_murmur3_buffer(widths, sizeof(widths), h);
+		h = hash_murmur3_buffer(sizes, sizeof(sizes), h);
+		key = (key << 32) | h;
+	}
+
+	lookups++;
+	CachedBake *c = nullptr;
+	if (CachedBake **found = cache.getptr(key)) {
+		c = *found;
+	} else {
+		// Make room: the unused bake asked for longest ago goes first.
+		uint32_t unused = 0;
+		uint64_t oldest = 0;
+		uint64_t oldest_used = UINT64_MAX;
+		for (const KeyValue<uint64_t, CachedBake *> &E : cache) {
+			const CachedBake *b = E.value;
+			if (b->task != WorkerThreadPool::INVALID_TASK_ID || (b->bake.is_valid() && b->bake->get_reference_count() > 1)) {
+				continue;
+			}
+			unused++;
+			if (b->used < oldest_used) {
+				oldest_used = b->used;
+				oldest = E.key;
+			}
+		}
+		if (unused >= UNUSED_BAKES_KEPT) {
+			memdelete(cache[oldest]);
+			cache.erase(oldest);
+		}
+		c = memnew(CachedBake);
+		cache[key] = c;
+		BakeTask *t = memnew(BakeTask);
+		t->points = p_points;
+		t->counts = p_counts;
+		t->cards = p_cards;
+		t->samples = p_samples;
+		t->root_width = p_root_width;
+		t->tip_width = p_tip_width;
+		t->into = c;
+		baked++;
+		if (!p_on_worker) {
+			BakeTask::run(t);
+		} else {
+			baked_on_workers++;
+			c->task = WorkerThreadPool::get_singleton()->add_native_task(&BakeTask::run, t, false, "HairCardBake");
 		}
 	}
-	for (const uint64_t k : unused) {
-		cache.erase(k);
+	c->used = lookups;
+	return c;
+}
+
+} // namespace
+
+Ref<HairCardBake> HairCardBake::get_cached(const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width) {
+	MutexLock lock(cache_mutex);
+	CachedBake *c = find_or_start(p_points, p_counts, p_cards, p_samples, p_root_width, p_tip_width, false);
+	if (c->task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(c->task);
+		c->task = WorkerThreadPool::INVALID_TASK_ID;
 	}
-	if (const Ref<HairCardBake> *found = cache.getptr(p_key)) {
-		return *found;
-	}
-	Ref<HairCardBake> r = bake(p_points, p_counts, p_cards, p_samples, p_root_width, p_tip_width);
-	if (r.is_valid()) {
-		cache[p_key] = r;
-	}
-	return r;
+	bakes_reused += c->taken ? 1 : 0;
+	c->taken = true;
+	return c->bake;
+}
+
+bool HairCardBake::start(const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width) {
+	MutexLock lock(cache_mutex);
+	const CachedBake *c = find_or_start(p_points, p_counts, p_cards, p_samples, p_root_width, p_tip_width, true);
+	return c->task == WorkerThreadPool::INVALID_TASK_ID || WorkerThreadPool::get_singleton()->is_task_completed(c->task);
+}
+
+void HairCardBake::get_counts(int &r_baked, int &r_on_workers, int &r_reused) {
+	MutexLock lock(cache_mutex);
+	r_baked = baked;
+	r_on_workers = baked_on_workers;
+	r_reused = bakes_reused;
 }
 
 void HairCardBake::clear_cache() {
 	MutexLock lock(cache_mutex);
+	for (const KeyValue<uint64_t, CachedBake *> &E : cache) {
+		if (E.value->task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(E.value->task);
+		}
+		memdelete(E.value);
+	}
 	cache.clear();
 }

@@ -30,14 +30,17 @@
 
 #include "physx_info.h"
 
+#include "cloth/hair_cards.h"
 #include "godot_physx_server_3d.h"
 #include "joints/godot_physx_joint_3d.h"
 #include "objects/godot_physx_body_3d.h"
+#include "objects/godot_physx_soft_body_3d.h"
 #include "shapes/godot_physx_cook_cache.h"
 #include "spaces/godot_physx_space_3d.h"
 
 #include "core/object/class_db.h"
 #include "scene/3d/physics/physical_bone_3d.h"
+#include "servers/rendering/renderer_rd/compute_kit_rd.h"
 
 bool PhysX::is_gpu_available() {
 	const GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
@@ -46,6 +49,40 @@ bool PhysX::is_gpu_available() {
 
 Dictionary PhysX::get_cooking_stats() {
 	return GodotPhysXCookCache::get_stats();
+}
+
+Dictionary PhysX::get_compute_kit_counts() {
+	const ComputeKitRD::Counts c = ComputeKitRD::get_counts();
+	Dictionary d;
+	d["compiled"] = c.compiled;
+	d["on_workers"] = c.on_workers;
+	d["reused"] = c.reused;
+	d["waits"] = c.waits;
+	d["wait_ms"] = c.wait_usec / 1000.0;
+	return d;
+}
+
+Dictionary PhysX::get_hair_card_counts() {
+	int baked = 0;
+	int on_workers = 0;
+	int reused = 0;
+	HairCardBake::get_counts(baked, on_workers, reused);
+	Dictionary d;
+	d["baked"] = baked;
+	d["on_workers"] = on_workers;
+	d["reused"] = reused;
+	return d;
+}
+
+Dictionary PhysX::get_soft_body_counts() {
+	const GodotPhysXSoftBody3D::StepCounts &c = GodotPhysXSoftBody3D::step_counts;
+	Dictionary d;
+	d["bodies"] = c.bodies;
+	d["on_workers"] = c.on_workers;
+	d["points"] = c.points;
+	d["points_tested"] = c.points_tested;
+	d["colliders"] = c.colliders;
+	return d;
 }
 
 int PhysX::space_count_pending_statics(const RID &p_space, const Vector3 &p_center, real_t p_radius) {
@@ -169,6 +206,9 @@ void PhysX::_bind_methods() {
 	ClassDB::bind_static_method("PhysX", D_METHOD("is_gpu_available"), &PhysX::is_gpu_available);
 	ClassDB::bind_static_method("PhysX", D_METHOD("get_gpu_device_name"), &PhysX::get_gpu_device_name);
 	ClassDB::bind_static_method("PhysX", D_METHOD("get_cooking_stats"), &PhysX::get_cooking_stats);
+	ClassDB::bind_static_method("PhysX", D_METHOD("get_compute_kit_counts"), &PhysX::get_compute_kit_counts);
+	ClassDB::bind_static_method("PhysX", D_METHOD("get_hair_card_counts"), &PhysX::get_hair_card_counts);
+	ClassDB::bind_static_method("PhysX", D_METHOD("get_soft_body_counts"), &PhysX::get_soft_body_counts);
 	ClassDB::bind_static_method("PhysX", D_METHOD("space_count_pending_statics", "space", "center", "radius"), &PhysX::space_count_pending_statics, DEFVAL(-1.0));
 
 	ClassDB::bind_static_method("PhysX", D_METHOD("joint_set_slerp_drive", "joint", "enabled", "stiffness", "damping", "torque_limit"), &PhysX::joint_set_slerp_drive, DEFVAL(0.0), DEFVAL(0.0), DEFVAL(-1.0));

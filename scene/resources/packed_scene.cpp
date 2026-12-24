@@ -37,6 +37,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/variant/callable_bind.h"
 #include "core/variant/container_type_validate.h"
@@ -238,7 +239,7 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
 			p_name = _recover_node_path_index(ret_nodes[0], p_id & FLAG_MASK); \
 		} \
 	} else { \
-		ERR_FAIL_INDEX_V(p_id & FLAG_MASK, nc, nullptr); \
+		ERR_FAIL_INDEX_V(p_id &FLAG_MASK, nc, nullptr); \
 		p_name = ret_nodes[p_id & FLAG_MASK]; \
 	}
 
@@ -1796,6 +1797,7 @@ void SceneState::set_bundled_scene(const Dictionary &p_dictionary) {
 			for (int j = 0; j < nd.groups.size(); j++) {
 				nd.groups.write[j] = r[idx++];
 			}
+			_type_loaded(nd.type);
 		}
 	}
 
@@ -2385,6 +2387,27 @@ int SceneState::add_node_path(const NodePath &p_path, const PackedInt32Array &p_
 	return (node_paths.size() - 1) | FLAG_ID_IS_PATH;
 }
 
+static HashMap<StringName, LocalVector<SceneState::TypeCallback>> &_type_callbacks() {
+	static HashMap<StringName, LocalVector<SceneState::TypeCallback>> callbacks;
+	return callbacks;
+}
+
+void SceneState::add_type_callback(const StringName &p_type, TypeCallback p_callback) {
+	_type_callbacks()[p_type].push_back(p_callback);
+}
+
+void SceneState::_type_loaded(int p_type) const {
+	if (p_type < 0 || p_type >= names.size()) {
+		return; // TYPE_INSTANTIATED, or a name still to come
+	}
+	const LocalVector<TypeCallback> *callbacks = _type_callbacks().getptr(names[p_type]);
+	if (callbacks != nullptr) {
+		for (TypeCallback callback : *callbacks) {
+			callback();
+		}
+	}
+}
+
 int SceneState::add_node(int p_parent, int p_owner, int p_type, int p_name, int p_instance, int p_index, int32_t p_unique_id) {
 	NodeData nd;
 	nd.parent = p_parent;
@@ -2395,6 +2418,7 @@ int SceneState::add_node(int p_parent, int p_owner, int p_type, int p_name, int 
 	nd.index = p_index;
 
 	nodes.push_back(nd);
+	_type_loaded(p_type);
 
 	ids.push_back(p_unique_id);
 

@@ -139,6 +139,24 @@
 				Collision mesh cooking so far (concave and convex shapes): [code]cooks[/code] and [code]cook_ms[/code] (meshes cooked), [code]disk_loads[/code] and [code]disk_ms[/code] (cooked meshes read back from [code]user://physx_cooked/[/code]), [code]memory_hits[/code] (shapes that reused a mesh already in memory), [code]prepared[/code] (meshes cooked on a loading thread before their shape reached the physics server), [code]main_thread_cooks[/code] and [code]main_thread_cook_ms[/code] (cooks or loads done on the main thread) and [code]entries[/code] (distinct meshes held). See [code]physics/physx_3d/cooking/cook_on_loading_threads[/code] and [code]physics/physx_3d/cooking/disk_cache[/code].
 			</description>
 		</method>
+		<method name="get_compute_kit_counts" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				The compute shaders of liquids, sand, hair and skinned cloth made so far: [code]compiled[/code] (passes), [code]on_workers[/code] (of those, on worker threads), [code]reused[/code] (passes asked for that were made or on their way already), [code]waits[/code] and [code]wait_ms[/code] (times a thread stood still for one, and for how long). They start when a scene that holds such a node is loaded.
+			</description>
+		</method>
+		<method name="get_hair_card_counts" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				The hair cards made so far for [PhysXHair3D]: [code]baked[/code] (sets of cards), [code]on_workers[/code] (of those, on worker threads while the game goes on) and [code]reused[/code] (times a node took a set that an earlier one had, also after its scene was freed and loaded again).
+			</description>
+		</method>
+		<method name="get_soft_body_counts" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				What the [SoftBody3D]s simulated on the processor have done so far: [code]bodies[/code] (steps of one body), [code]on_workers[/code] (of those, solved on worker threads while the rigid bodies step), [code]points[/code] (points moved), [code]points_tested[/code] (of those, tested for contact) and [code]colliders[/code] (collision shapes found near the bodies, by one query a body each step).
+			</description>
+		</method>
 		<method name="space_count_pending_statics" qualifiers="static">
 			<return type="int" />
 			<param index="0" name="space" type="RID" />
