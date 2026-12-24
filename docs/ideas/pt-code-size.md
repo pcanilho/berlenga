@@ -1,0 +1,73 @@
+# Path tracer code size: the trace waits on instruction fetches (23 Dec 2026)
+
+## What the 4090 shows
+
+Nsight GPU Trace of the path traced passes, five scenes over two weeks. "Code and constants" is the share of the L2
+cache's peak taken by requests from the GPC's instruction and constant cache (`lts__t_sector_throughput_srcunit_gcc`).
+
+| trace | ms (captured) | code and constants | SM busy | registers |
+| --- | --- | --- | --- | --- |
+| valley, 23 Dec | 99.2 | 33.4% | 6.6% | 97% full |
+| meadow, 23 Dec | 39.2 | 33.3% | 5.7% | 97% |
+| valley S1, 9 Dec | 124.0 | 33.0% | 6.4% | 96% |
+| sea, 9 Dec | 72.7 | 33.1% | 7.7% | 95% |
+| meadow at half size, 8 Dec | 29.1 | 32.4% | 5.7% | 93% |
+
+Passes with small shaders in the same captures read 0.01 to 2.4% there and keep the SMs 20 to 80% busy. The same
+33% in every scene looks like the most that path can carry. That is a reading, not something Nsight labels: a 4090 run
+of the same scene with less code is the test. The raster ground reads 21%, and its shader profile of 8 Dec named "No
+Instructions" as the top stall (docs/ideas/terrain-virtual-texture.md).
+
+## What others do (latest first)
+
+- Capcom, RE Engine path tracer (GDC 2026, with NVIDIA): merging the direct and indirect passes doubled the
+  instructions to 24 k and 35% of the time became instruction cache stalls; bindless materials at 12 k was the faster one.
+- NVIDIA, "Improving GPU Performance by Reducing Instruction Cache Misses" (2024): hot code cut from 39,360 to 16,912
+  by unrolling less made the "No Instruction" stalls negligible.
+- NVIDIA on Indiana Jones (2025) treats live state only; it has no figure on code size.
+
+## Where ours comes from
+
+Drivers inline every call. The terrain's closest hit in the landscape_edits scene (SPIR-V, the frame's flags) is 21 k
+unique instructions and 151 k once inlined. The most copied are the value noises: `tm_vn` 119 copies, `tm_cl_noise`
+89, `wc_vn` 75, each with 8 copies of its hash.
+
+`[[dont_unroll]]` was also lost here: the path tracer's shader compiler never had `loop_attributes` on, so the ground's
+kept loops (docs/ideas/terrain-virtual-texture.md, "The ground shader's size") were plain loops in every hit shader.
+
+## Built
+
+1. `[[dont_unroll]]` works in the path tracer's closest hit, any hit, intersection and callable code.
+2. `tm_vn`, `tm_cl_noise`, `tm_rd_noise` and `wc_vn` take their eight corners in a kept loop, with one copy of the hash.
+   The corners are summed by weight, not mixed in steps, so values differ by float rounding only.
+3. The light sampling's loops (`raytracing_lights_inc.glsl`) are kept loops too.
+
+4. A hit reads its triangle once. The texture cone, the terminator's lift, the curvature, the subsurface probe and
+   CUSTOM0-3 each resolved the streamed page, the indices, the positions and the normals again: on the terrain a hit
+   made 5.6 position, 8.7 frame and 3.9 index reads (counted on lavapipe) where 3, 3 and 1 do. `compute_hit_data()`
+   now keeps the corners, and `rt_triangle_shape()` takes the lift and the curvature before the material runs.
+5. CUSTOM0-3 of four floats are read as vectors; the other formats share one decoder in a kept loop.
+
+`rendering/terrain/material/compact_shader_loops` off drops the marks from the ground's code, for an A/B in one build.
+
+## Measured in the cloud
+
+RADV, offline, the frame's own variant (`tools/rt_shader_stats`):
+
+| hit shader | instructions | spilled registers |
+| --- | --- | --- |
+| terrain, before | 246,900 | 23,700 |
+| after the kept loops (with the overlay skips) | 197,000 | 17,400 |
+| after reading the triangle once | 191,100 | 16,900 |
+| StandardMaterial3D, before | 54,600 | 4,050 |
+| after reading the triangle once | 48,400 | 3,230 |
+
+The vector reads of CUSTOM0-3 take about 4,600 more from the terrain's, measured apart. Path traced stills against the
+build before, same frame: 82.5 dB with the kept loops, 70.1 dB with the triangle read once too, equal means.
+
+No 4090 figure yet. The test is the valley and the meadow with this build and the one before it: at least 2 ms less
+trace confirms that code size is the limit, and the rest of the ground's code is next. If nothing moves, the 33% above
+is not a limit and this line of work stops.
+
+A loop only helps where its body is worth more than its overhead and does not wait on memory in turn. A vectorised
+noise (four hashes at a time, no loop) was tried and dropped: smaller SPIR-V, but 257,500 RADV instructions.

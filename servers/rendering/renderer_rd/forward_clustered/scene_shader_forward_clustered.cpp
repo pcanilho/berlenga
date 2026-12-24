@@ -51,6 +51,9 @@ void SceneShaderForwardClustered::ShaderData::_add_displacement_defines(Vector<S
 void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	//compile
 
+	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below.
+	pipeline_hash_map.clear_pipelines();
+
 	code = p_code;
 	ubo_size = 0;
 	uniforms.clear();
@@ -81,6 +84,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_position_raster_only = false;
 	uses_discard = false;
 	rt_opacity_albedo = false;
+	rt_thin_caster = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -100,6 +104,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_sss = false;
 	uses_transmittance = false;
 	uses_time = false;
+	uses_previous_vertex = false;
 	writes_modelview_or_projection = false;
 	uses_world_coordinates = false;
 	uses_particle_trails = false;
@@ -178,6 +183,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["rt_vertex_far_rigid"] = &rt_capture.far_rigid;
 	actions.render_mode_flags["rt_vertex_rest_variants"] = &rt_capture.rest_variants;
 	actions.render_mode_flags["rt_opacity_albedo"] = &rt_opacity_albedo;
+	actions.render_mode_flags["rt_thin_caster"] = &rt_thin_caster;
 	actions.render_mode_values["rt_blas_auto"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_AUTO);
 	actions.render_mode_values["rt_blas_refit"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REFIT);
 	actions.render_mode_values["rt_blas_rebuild"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REBUILD);
@@ -200,6 +206,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["PREVIOUS_VERTEX"] = &uses_previous_vertex;
 	actions.usage_flag_pointers["DEPTH"] = &writes_depth;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
 	actions.usage_flag_pointers["NORMAL"] = &uses_normal;
@@ -312,6 +319,10 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
+	if (declares_displacement_max) {
+		// The vertex template lowers the relief near the main camera (displacement_fade()), whatever vertex() reads.
+		shadow_inputs.insert(SNAME("MAIN_CAM_INV_VIEW_MATRIX"));
+	}
 	uses_normal |= uses_normal_map;
 	uses_normal |= uses_bent_normal_map;
 	uses_tangent |= uses_normal_map;
@@ -341,8 +352,6 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	print_line("\n**vertex_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX]);
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
-	pipeline_hash_map.clear_pipelines();
-
 	if (gen_code.uses_screen_texture) {
 		// The two-layer peel passes keep only screen-reading surfaces (see SCENE_DATA_FLAGS_PEEL_*).
 		gen_code.defines.push_back("#define SCREEN_TEXTURE_USED\n");
@@ -828,6 +837,21 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		depth_stencil_state.back_op = op;
 	}
 
+	if (p_pipeline_key.color_split != COLOR_SPLIT_NONE) {
+		// Kept out of the views whose materials use the stencil (SceneState::used_stencil).
+		RD::PipelineDepthStencilState::StencilOperationState op;
+		op.fail = RD::STENCIL_OP_KEEP;
+		op.depth_fail = RD::STENCIL_OP_KEEP;
+		op.pass = p_pipeline_key.color_split == COLOR_SPLIT_PICK ? RD::STENCIL_OP_REPLACE : RD::STENCIL_OP_KEEP;
+		op.compare = p_pipeline_key.color_split == COLOR_SPLIT_PICK ? RD::COMPARE_OP_ALWAYS : (p_pipeline_key.color_split == COLOR_SPLIT_PICKED ? RD::COMPARE_OP_EQUAL : RD::COMPARE_OP_NOT_EQUAL);
+		op.compare_mask = COLOR_SPLIT_STENCIL;
+		op.write_mask = p_pipeline_key.color_split == COLOR_SPLIT_PICK ? COLOR_SPLIT_STENCIL : 0;
+		op.reference = COLOR_SPLIT_STENCIL;
+		depth_stencil_state.enable_stencil = true;
+		depth_stencil_state.front_op = op;
+		depth_stencil_state.back_op = op;
+	}
+
 	const bool depth_pre_pass_enabled = SceneShaderForwardClustered::singleton->depth_prepass_enabled;
 
 	RD::RenderPrimitive primitive_rd_table[RSE::PRIMITIVE_MAX] = {
@@ -930,7 +954,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		} else {
 			blend_state = blend_state_color_opaque;
 
-			if (depth_pre_pass_enabled) {
+			if (depth_pre_pass_enabled && !p_pipeline_key.own_depth) {
 				// We already have a depth from the depth pre-pass, there is no need to write it again.
 				// In addition we can use COMPARE_OP_EQUAL instead of COMPARE_OP_LESS_OR_EQUAL.
 				// This way we can use the early depth test to discard transparent fragments before the fragment shader even starts.
@@ -976,6 +1000,13 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 			default:
 				break;
 		}
+	}
+
+	if (p_pipeline_key.color_split == COLOR_SPLIT_PICK) {
+		// A depth-only version in the colour pass's framebuffer: after the prepass, no colour written.
+		blend_state = blend_state_color_opaque;
+		depth_stencil_state.depth_compare_operator = RD::COMPARE_OP_EQUAL;
+		depth_stencil_state.enable_depth_write = false;
 	}
 
 	// Convert the specialization from the key to pipeline specialization constants.
@@ -1062,6 +1093,20 @@ void SceneShaderForwardClustered::ShaderData::_clear_vertex_input_mask_cache() {
 	}
 }
 
+void SceneShaderForwardClustered::ShaderData::log_color_ready(bool p_ready, bool p_split) {
+	if (color_ready_logged) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (color_wait_from == 0) {
+		color_wait_from = now;
+	}
+	if (p_ready) {
+		color_ready_logged = true;
+		print_line(vformat("Colour pass shader ready%s: drawn from %.1f s after launch, %.1f s after the first surface asked for it.", p_split ? " (split per pixel)" : "", now / 1000.0, (now - color_wait_from) / 1000.0));
+	}
+}
+
 RID SceneShaderForwardClustered::ShaderData::get_shader_variant(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const {
 	return _get_shader_variant(_get_shader_version(p_pipeline_version, p_color_pass_flags, p_ubershader));
 }
@@ -1098,6 +1143,11 @@ SceneShaderForwardClustered::ShaderData::ShaderData() :
 
 SceneShaderForwardClustered::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 	_free_instance_state();
 	_free_visibility_resolve();
 
@@ -1661,7 +1711,11 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
+		actions.renames["NEEDS_FULL_HIT"] = "needs_full_hit_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
+		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
+		}
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
 		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
@@ -1669,7 +1723,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
-		actions.renames["FRAGCOORD"] = "gl_FragCoord";
+		actions.renames["FRAGCOORD"] = "FS_FRAG_COORD";
 		actions.renames["FRONT_FACING"] = "gl_FrontFacing";
 		actions.renames["NORMAL_MAP"] = "normal_map";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth";
@@ -1707,6 +1761,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["POINT_COORD"] = "point_coord";
 		actions.renames["INSTANCE_CUSTOM"] = "instance_custom";
 		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "assembly_part_matrix";
 		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["SCREEN_UV"] = "screen_uv";
 		actions.renames["SCENE_DEPTH"] = "scene_depth_fetch()";
@@ -1924,6 +1979,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["SHADOW_TEXEL"] = "0.0";
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
+		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+			actions.renames["REGION_REACH" + itos(i)] = "true";
+		}
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve averages this pass.
@@ -2069,8 +2127,17 @@ void fragment() {
 void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
 
-	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
+	// it; shaders are freed on this thread, but for one whose code changes its type.
+	LocalVector<ShaderData *> shaders;
+	{
+		MutexLock lock(singleton_mutex);
+		for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
+			shaders.push_back(E->self());
+		}
+	}
+	for (ShaderData *shader_data : shaders) {
+		shader_data->pipeline_hash_map.clear_pipelines();
 	}
 }
 

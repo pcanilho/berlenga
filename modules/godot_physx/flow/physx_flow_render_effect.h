@@ -77,7 +77,7 @@ class PhysXFlowRenderEffect : public CompositorEffect {
 	Size2i work_size;
 	RID write_back_shader;
 	HashMap<int64_t, RID> write_back_pipelines; // per framebuffer format
-	void _write_back(RenderingDevice *p_rd, const RID &p_src, const RID &p_color, float p_scale);
+	void _write_back(RenderingDevice *p_rd, const RID &p_src, const RID &p_color, const Size2i &p_size, float p_scale);
 
 	// PhysXFlow3D.light_scattering's pass (shared by every flow).
 	FlowScatterRD scatter;

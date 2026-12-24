@@ -219,6 +219,7 @@ private:
 	bool volumetric_fog_supported = false; // rendering/environment/volumetric_fog/mobile/enabled, read at startup.
 	ClusterBuilderSharedDataRD *fog_cluster_shared = nullptr;
 	ClusterBuilderRD *current_fog_cluster_builder = nullptr; // Set while this frame's light buffers are filled.
+	RD::DataFormat color_format = RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32; // rendering/viewport/mobile_color_format, chosen at startup.
 	bool sdfgi_supported = false; // rendering/global_illumination/sdfgi/mobile/enabled, read at startup.
 	uint32_t fog_positional_light_count = 0; // This frame's omni + spot + area lights, for the fog's light loop.
 	void _sdfgi_prepare(RenderDataRD *p_render_data);
@@ -505,6 +506,9 @@ protected:
 	virtual void _update_shader_quality_settings() override;
 
 	virtual RD::DataFormat _render_buffers_get_preferred_color_format() override;
+	virtual RD::DataFormat _render_buffers_get_alpha_color_format() override;
+	virtual RD::DataFormat _render_buffers_get_map_color_format() override;
+	static RD::DataFormat _choose_color_format();
 	virtual bool _render_buffers_can_be_storage() override;
 
 	virtual RID _render_buffers_get_normal_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
@@ -701,7 +705,7 @@ protected:
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) override;
-	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) override;
+	virtual bool _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) override;
 
 	/* Forward ID */
 
@@ -792,6 +796,7 @@ public:
 				uint32_t use_separate_post_pass : 1;
 				uint32_t use_hdr_render_target : 1;
 				uint32_t use_ldr_render_target : 1;
+				uint32_t use_transparent_render_target : 1; // in the alpha color format
 				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
 			};

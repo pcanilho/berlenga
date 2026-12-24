@@ -108,6 +108,9 @@ enum ShaderMode {
 	SHADER_MAX,
 };
 
+// shader_set_region_gate(): gates per shader (REGION_REACH0 to REGION_REACH7).
+constexpr int SHADER_REGION_GATE_MAX = 8;
+
 enum CullMode {
 	CULL_MODE_DISABLED,
 	CULL_MODE_FRONT,
@@ -660,6 +663,7 @@ enum CompositorEffectFlags {
 	COMPOSITOR_EFFECT_FLAG_NEEDS_MOTION_VECTORS = 4,
 	COMPOSITOR_EFFECT_FLAG_NEEDS_ROUGHNESS = 8,
 	COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR = 16,
+	COMPOSITOR_EFFECT_FLAG_DYNAMIC_RESOLUTION = 32,
 };
 
 enum CompositorEffectCallbackType {

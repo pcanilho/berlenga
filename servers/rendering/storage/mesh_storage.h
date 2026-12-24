@@ -32,12 +32,17 @@
 
 #include "core/math/color.h"
 #include "core/math/transform_2d.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/storage/multimesh_pose_schedule.h"
 #include "servers/rendering/storage/utilities.h"
 
 class RendererMeshStorage {
+protected:
+	HashSet<RID> animated_multimeshes; // With a baked animation.
+
 public:
 	// Meshlet building for the mesh shading raster path, filled in by the meshoptimizer module
 	// (null when it is disabled). The structs mirror meshopt_Meshlet and meshopt_Bounds.
@@ -76,6 +81,8 @@ public:
 
 	/// Returns stride
 	virtual void mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) = 0;
+	// Render thread: starts the background builds of surfaces mesh_add_surface() made on another thread.
+	virtual void mesh_start_builds(RID p_mesh) {}
 
 	virtual int mesh_get_blend_shape_count(RID p_mesh) const = 0;
 
@@ -103,6 +110,7 @@ public:
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) {} // GPU-driven cluster LOD hierarchy (Forward+ only).
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {} // Foliage hierarchy for geometry pages (Forward+ only).
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {} // Its leaf cards (Forward+ only).
+	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) {} // Forward+ and Mobile.
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) {} // What its shader stops drawing by distance (Forward+ only).
 	// Where an exported game finds the page files its export packed (GeometryPagesExportPlugin); the editor writes there.
 	static constexpr const char *GEOMETRY_PAGES_SHIPPED_DIR = "res://.godot/geometry_pages";
@@ -209,6 +217,10 @@ public:
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) {}
 	virtual double multimesh_get_animation_time(RID p_multimesh) const { return 0.0; }
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) {}
+	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const { return 0; }
+	const HashSet<RID> &get_animated_multimeshes() const { return animated_multimeshes; }
+	// Where the MultiMesh is drawn this frame, and the pixels a figure's pose may lag by: before the poses are written.
+	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {}
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones);
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced);
@@ -231,8 +243,11 @@ public:
 
 	virtual void multimesh_set_visible_instances(RID p_multimesh, int p_visible);
 	virtual int multimesh_get_visible_instances(RID p_multimesh) const;
+	virtual bool multimesh_is_animation_playing(RID p_multimesh) const { return false; } // Baked bone animation (crowds).
 
 	virtual AABB multimesh_get_aabb(RID p_multimesh);
+	// Whether multimesh_get_aabb() would have to work it out again: only reads, on any thread.
+	virtual bool multimesh_is_aabb_dirty(RID p_multimesh) const { return false; }
 
 	virtual RID _multimesh_allocate() = 0;
 	virtual void _multimesh_initialize(RID p_rid) = 0;
@@ -295,6 +310,7 @@ public:
 	virtual void skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_skeleton = false) = 0;
 	virtual int skeleton_get_bone_count(RID p_skeleton) const = 0;
 	virtual void skeleton_bone_set_transform(RID p_skeleton, int p_bone, const Transform3D &p_transform) = 0;
+	virtual void skeleton_set_bone_transforms(RID p_skeleton, const Vector<float> &p_transforms) = 0;
 	virtual Transform3D skeleton_bone_get_transform(RID p_skeleton, int p_bone) const = 0;
 	virtual void skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) = 0;
 	virtual Transform2D skeleton_bone_get_transform_2d(RID p_skeleton, int p_bone) const = 0;

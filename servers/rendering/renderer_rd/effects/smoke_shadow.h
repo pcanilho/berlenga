@@ -33,7 +33,7 @@ class SmokeShadow {
 public:
 	enum Mode {
 		MODE_DISABLED,
-		MODE_ONE_LAYER, // (t, t z, t z^2): one Gaussian layer per texel
+		MODE_ONE_LAYER, // (t, t z, -, 1 - front): a Beer shadow map, one even layer per texel
 		MODE_FOURIER, // Fourier opacity mapping, three terms (Jansen and Bavoil 2010)
 	};
 

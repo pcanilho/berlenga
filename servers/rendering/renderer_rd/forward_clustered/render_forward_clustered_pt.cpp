@@ -190,59 +190,41 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
-		rt_flags |= SceneShaderRaytracing::compute_scene_elision_flags();
+		rt_flags |= raytracing->scene_elision_flags();
 		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
 
-		// A variant's first build runs on a worker thread instead of stalling this
-		// frame (seconds on a desktop GPU). Meanwhile trace with the variant that
-		// leaves nothing out when it is ready, else with the last variant when it
-		// still fits this view (and leaves out no feature the scene now holds),
-		// otherwise draw this frame raster.
+		// A variant's first build runs on a worker thread instead of stalling this frame (seconds on a desktop GPU), and
+		// what it has just built holds no material's hit group yet: its surfaces would stay out of the scene until its
+		// rebuild lands (seconds to minutes). Meanwhile trace with another variant that draws this frame the same, or
+		// the last one while it still fits, otherwise draw this frame raster.
 		SceneShaderRaytracing *rt_shader = raytracing->get_shader();
-		const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
-		// The last variant stands in only for a subset of this frame's features: one switched off since has had its
-		// resources released this frame (light reuse's reservoirs, the timing image, ...; render_raytracing.cpp frees
-		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
-		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
-		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
-		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
-		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
-				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
-				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
-		if (rt_shader->request_pipeline_bundle(rt_flags)) {
-			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
-			// the scene until its rebuild lands (seconds to minutes). Until then trace with a variant that holds
-			// them all, when one fits.
-			if (!rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_complete(full_rt_flags)) {
-					rt_flags = full_rt_flags;
-				} else if (last_fits && rt_shader->is_pipeline_bundle_complete(last_traced_rt_flags)) {
-					rt_flags = last_traced_rt_flags;
-				}
-			}
+		const uint32_t own_rt_flags = rt_flags;
+		const bool own_ready = rt_shader->request_pipeline_bundle(own_rt_flags);
+		// With indirect light reuse the passes' variant too (below): one without the other would drop the reuse, or trace nothing.
+		const bool own_passes_ready = !(own_rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) || rt_shader->request_pipeline_bundle(SceneShaderRaytracing::ir_pass_flags(own_rt_flags));
+		const uint32_t trace_rt_flags = rt_shader->find_variant_to_trace(own_rt_flags, last_traced_rt_flags, own_ready && own_passes_ready);
+		if (trace_rt_flags != UINT32_MAX) {
+			rt_flags = trace_rt_flags;
+		} else if (!own_ready) {
+			use_rt = false;
+		}
+		if (own_ready) {
 			// Keep the variant that leaves nothing out built, so a material that brings a left-out feature back (a
 			// snowy area streamed in) is traced with it at once, not drawn raster while it builds. Not on a CPU device:
 			// its driver keeps every hit group's compiled code in system memory and links the whole pipeline into one
 			// program, so this standby set doubles the memory and its link alone needs gigabytes; a variant takes it
 			// minutes to build in any case. The frames traced are the same (this variant only stands by). Only once the
 			// traced variant holds every material that has arrived: built beside it while the scene loads, it doubled
-			// each rebuild and kept the traced one waiting for the single build lane.
+			// each rebuild and kept the traced one waiting for the single build lane. One that leaves nothing out and has
+			// more fog than this scene does as well.
 			static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 			// Not without async compilation either: there each build holds the frame (the standby alone held one
 			// 25 s on the 4090), and a returning feature builds its variant then.
 			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
-			if (rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				rt_shader->request_pipeline_bundle(full_rt_flags);
-			}
-		} else {
-			if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(full_rt_flags)) {
-				rt_flags = full_rt_flags;
-			} else if (last_fits) {
-				rt_flags = last_traced_rt_flags;
-			} else {
-				use_rt = false;
+			if (own_rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(own_rt_flags)) {
+				rt_shader->request_pipeline_bundle(rt_shader->find_standby_variant(full_rt_flags));
 			}
 		}
 		// Indirect light reuse's passes run in a variant of their own (RT_FLAG_IR_PASSES), so the trace's raygen holds
@@ -268,6 +250,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			if (RenderRaytracing::path_wavefront_wanted(rt_flags) && rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_wavefront_flags(rt_flags))) {
 				rt_shader->request_wavefront_kernels(SceneShaderRaytracing::path_wavefront_flags(rt_flags));
 			}
+		}
+		// The transparents' light grid's variant (one raygen, beside any path core): until it is built, transparents take
+		// the raster lights.
+		if (use_rt && SceneShaderRaytracing::light_grid_wanted()) {
+			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(rt_flags));
 		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
@@ -426,7 +413,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// textures read by transparent shaders, compositor effects, MSAA, several views) is given the whole size, at
 	// once, and the controller holds it there while the feature is in use. Set every frame, before the render size
 	// is read below.
+	const Size2i vrs_render_size = rb->get_render_size();
 	_dynamic_render_size_hold(rb, p_render_data, nullptr);
+	if (rb->get_render_size() != vrs_render_size) {
+		_update_vrs(rb); // The shading rates were laid out for the smaller part.
+	}
 
 	const Size2i render_size = rb->get_render_size();
 	const Rect2i render_rect(Point2i(), render_size);
@@ -493,7 +484,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
 			rt_state->sky_after_trace = pt_sky_after_trace;
-			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color);
+			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color, rt_flags);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
 		// No RT shader available: free DLSS RR buffers so DLSS falls back to SR.
@@ -655,7 +646,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 
 	// Built after the fog update, which the trace samples.
+	const uint32_t light_grid_flags = SceneShaderRaytracing::light_grid_flags(rt_flags);
 	if (rt_state) {
+		rt_state->light_cache_idle_frames = render_list[RENDER_LIST_ALPHA].elements.is_empty() ? MIN(rt_state->light_cache_idle_frames + 1, RTViewportState::LIGHT_CACHE_KEPT_FRAMES) : 0;
+		rt_state->light_cache_wanted = SceneShaderRaytracing::light_grid_wanted() && rt_state->light_cache_idle_frames < RTViewportState::LIGHT_CACHE_KEPT_FRAMES &&
+				raytracing->get_shader()->is_pipeline_bundle_ready(light_grid_flags) && raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags).is_valid();
 		rt_uniform_set = raytracing->update_uniform_set(rt_state, p_render_data, rt_flags);
 	}
 
@@ -818,7 +813,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		{
 			static constexpr uint32_t RC_RESOLVE_SIDE = 256;
 			// Its own entry in the GPU profile (--gpu-profile): the time up to "PT Trace Begin".
-			RD::get_singleton()->capture_timestamp("PT Cache Resolve");
+			RENDER_TIMESTAMP("PT Cache Resolve");
 			RD::RaytracingListID resolve_list = RD::get_singleton()->raytracing_list_begin();
 			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(resolve_list, rt_pipeline);
 			RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, rt_uniform_set, 0);
@@ -861,6 +856,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const bool path_wavefront = path_core && RenderRaytracing::path_wavefront_wanted(rt_flags) && !rt_state->volume_active && rt_state->path_wf_capacity == rt_state->path_queue_paths && rt_state->path_wf_capacity > 0 &&
 				!rt_state->scene_uniforms.is_empty() && raytracing->get_shader()->is_pipeline_bundle_ready(path_wf_flags) &&
 				raytracing->get_shader()->get_raytracing_pipeline(path_wf_flags).is_valid() && raytracing->get_shader()->request_wavefront_kernels(path_wf_flags);
+		// In every frame, timed or not: the trace's own time sizes the dispatches of the next ones.
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		if (path_core) {
 			const RID camera_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags);
@@ -963,6 +959,57 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)) + " " + itos(int64_t(content_change_trace)));
 
+		// A measuring aid: the frame's rays again with next to no shader work (render_raytracing_ray_cost.h).
+		if (RTRayCost::wanted() > 0) {
+			if (ray_cost == nullptr) {
+				ray_cost = memnew(RTRayCost);
+			}
+			ray_cost->dispatch(rt_state, p_render_data, Size2i((int)width, (int)height), raytracing->rt_get_texture(rb.ptr()));
+			RENDER_TIMESTAMP("Pathtracer After Ray Cost");
+		}
+
+		// The transparents' light grid (scene_raytracing_raygen.glsl plight_update()): how far each tile sees in the depth
+		// the trace just wrote, one sky and bounce ray for each block of cells, then the cells up to there. A list each, so each waits for the last.
+		if (rt_state->light_cache_active) {
+			// A material without the depth test shows through walls and reads the cells behind them: refresh every cell.
+			bool every_cell = false;
+			for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_ALPHA].elements) {
+				if (surf->shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED) {
+					every_cell = true;
+					break;
+				}
+			}
+			const RID grid_pipeline = raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags);
+			const RID grid_hit_sbt = raytracing->get_shader()->get_hit_sbt(light_grid_flags);
+			static constexpr uint32_t RT_PASS_GRID_REACH = 10u; // raytracing_common_inc.glsl
+			static constexpr uint32_t RT_PASS_GRID_BOUNCE = 11u;
+			static constexpr uint32_t RT_PASS_GRID_CELLS = 12u;
+			const bool bounce = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/bounce");
+			// A thread a block, in rows of the frame's width.
+			const Vector3i grid = rt_state->light_cache_size;
+			const uint32_t block = rt_state->light_cache_block;
+			const uint32_t blocks = Math::division_round_up((uint32_t)grid.x, block) * Math::division_round_up((uint32_t)grid.y, block) * (grid.z / block);
+			for (uint32_t pass = RT_PASS_GRID_REACH; pass <= RT_PASS_GRID_CELLS; pass++) {
+				if (pass == RT_PASS_GRID_BOUNCE && !bounce) {
+					continue;
+				}
+				RENDER_TIMESTAMP(pass == RT_PASS_GRID_REACH ? "PT Light Grid Reach" : (pass == RT_PASS_GRID_BOUNCE ? "PT Light Grid Bounce" : "PT Light Grid Cells"));
+				const uint32_t rows = pass == RT_PASS_GRID_BOUNCE ? Math::division_round_up(blocks, (uint32_t)width) : (uint32_t)height;
+				RD::RaytracingListID grid_list = RD::get_singleton()->raytracing_list_begin();
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(grid_list, grid_pipeline);
+				RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, rt_uniform_set, 0);
+				if (bindless_set.is_valid()) {
+					RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, bindless_set, 1);
+				}
+				for (uint32_t y = 0; y < rows; y += band_rows) {
+					const uint32_t band[10] = { y, (uint32_t)height, every_cell ? 1u : 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, 0u, reuse_grid, prev_size };
+					RD::get_singleton()->raytracing_list_set_push_constant(grid_list, band, sizeof(band));
+					RD::get_singleton()->raytracing_list_trace_rays(grid_list, 0, grid_hit_sbt, (uint32_t)width, MIN(band_rows, rows - y), 1);
+				}
+				RD::get_singleton()->raytracing_list_end();
+			}
+		}
+
 		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
 		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
 		// pass resamples with this frame's partners' and shades. Each is one dispatch over the whole frame of the passes'
@@ -1015,6 +1062,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				sky.draw_sky(sky_draw_list, rb, p_render_data->environment, sky_fb, time, sky_luminance_multiplier, sky_brightness_multiplier);
 				RD::get_singleton()->draw_list_end();
 				RD::get_singleton()->draw_command_end_label();
+				// Where no camera ray reached the sky, for the next frame's sky passes.
+				sky.update_hidden_mask(rb, raytracing->rt_get_sky_mask_source(rb.ptr()));
 			}
 			RENDER_TIMESTAMP("PT Sky Composite");
 			raytracing->sky_after_trace_composite(rb.ptr());
@@ -1161,6 +1210,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 		}
 	}
+	// The traced depth's jitter, over the part of the buffers rendered this frame: what is tested against it at the output
+	// size is drawn without.
+	const Vector2 transparency_jitter_uv = p_render_data->scene_data->taa_jitter * 0.5f * (render_uv.has_area() ? render_uv.size : Size2(1, 1));
 	if (transparency_layer) {
 		Vector<Color> layer_clear;
 		layer_clear.push_back(Color(0, 0, 0, 0));
@@ -1168,7 +1220,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		RD::get_singleton()->draw_list_end();
 		if (particles_at_output) {
 			Size2i target = rb->get_target_size();
-			copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv);
+			copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv, true, transparency_jitter_uv);
 			RD::get_singleton()->draw_list_begin(_transparency_layer_fb(rb.ptr(), true), RD::DRAW_CLEAR_COLOR_0, layer_clear);
 			RD::get_singleton()->draw_list_end();
 		}
@@ -1185,6 +1237,12 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	if ((!pt_transparency || pt_overlays) && raytracing && rb.is_valid()) {
 		pt_light_cache.enabled = raytracing->rt_get_light_cache(p_render_data, pt_light_cache.irradiance, pt_light_cache.direction, pt_light_cache.z_near, pt_light_cache.z_far);
 		pt_light_cache.particle_anisotropy = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/pathtracing/transparent_lighting/particle_anisotropy"), -0.95f, 0.95f);
+	}
+
+	if ((!pt_transparency || pt_overlays) && visible_draws->has_requests(render_scenario)) {
+		// What the pass below reads (the water's caustics map), against the traced depth.
+		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
+		_process_visible_draws(p_render_data, depth_resolved && rb_data.is_valid(), render_size != screen_size ? render_rect : p_render_data->render_region);
 	}
 
 	if (!pt_transparency || pt_overlays) {
@@ -1285,7 +1343,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			Size2i target = rb->get_target_size();
 			if (!particles_at_output) {
 				// The traced depth at the output size (the particles' pass made it already).
-				copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv);
+				copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv, true, transparency_jitter_uv);
 			}
 			RID output_depth = rb->get_texture(RB_SCOPE_DLSS_RR, RB_TEX_TRANSPARENCY_DEPTH_OUTPUT);
 			RID multiply_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(1, rb->get_upscaled_texture(), RID(), RID(), output_depth);
@@ -1381,6 +1439,7 @@ bool RenderForwardClusteredPT::_setup_rt() {
 }
 
 void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {
+	visible_draws->process_traced(render_scenario); // rays leave the view: whatever waits to be seen is needed, and now
 	FrameCpuStats::pass("RT Capture Plan");
 	raytracing->prepare_vertex_captures(p_render_data, p_rt_flags, rt_capture_requests);
 	_update_rt_capture_preloads();
@@ -1435,8 +1494,19 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(rt_capture_framebuffer);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
+	RTCaptureRecordState record_state;
+	// Each capture writes its own output, so any order will do: by shader, material and mesh, for the fewest changes of
+	// state between draws. A meadow captures over a thousand plant tiles a frame from a few dozen meshes.
+	rt_capture_order.resize(rt_capture_requests.size());
 	for (uint32_t i = 0; i < rt_capture_requests.size(); i++) {
-		rt_capture_requests[i].recorded = _record_rt_capture(draw_list, i);
+		const RTCaptureRequest &request = rt_capture_requests[i];
+		const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
+		const void *drawn = request.dice_surface ? request.dice_surface : (request.cage_corners ? request.cage_corners : surf->surface);
+		rt_capture_order[i] = { uint64_t(uintptr_t(surf->shader)), surf->material_uniform_set.get_id(), uint64_t(uintptr_t(drawn)), i };
+	}
+	rt_capture_order.sort();
+	for (const RTCaptureOrder &order : rt_capture_order) {
+		rt_capture_requests[order.request].recorded = _record_rt_capture(draw_list, order.request, record_state);
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
@@ -1518,17 +1588,26 @@ void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(
 // Records the capture draw of request p_element: a non-indexed point draw of every vertex of every instance (of vertex
 // 0 of every instance for a rest record pass).
 // False while its shader variant or pipeline is still compiling; the surface is then skipped for this frame.
-bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element) {
+bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element, RTCaptureRecordState &r_state) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RTCaptureRequest &request = rt_capture_requests[p_element];
 	const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
 	SceneShaderForwardClustered::ShaderData *shader = surf->shader;
 	const SceneShaderForwardClustered::PipelineVersion version = SceneShaderForwardClustered::PIPELINE_VERSION_RT_CAPTURE;
-	if (!_rt_capture_variant_ready(shader)) {
+	if (r_state.shader != shader) {
+		r_state.shader = shader;
+		r_state.shader_ready = _rt_capture_variant_ready(shader);
+		r_state.multimesh_flags = UINT32_MAX;
+		if (r_state.shader_ready) {
+			r_state.input_mask = _rt_capture_input_mask(shader);
+			r_state.shader_rid = shader->get_shader_variant(version, 0, false);
+		}
+	}
+	if (!r_state.shader_ready) {
 		return false;
 	}
 
-	const uint64_t input_mask = _rt_capture_input_mask(shader);
+	const uint64_t input_mask = r_state.input_mask;
 	RID vertex_array;
 	RD::VertexFormatID vertex_format = 0;
 	RID dice_args;
@@ -1548,24 +1627,44 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(surf->surface, input_mask, false, false, vertex_array, vertex_format);
 	}
 
-	const SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key = _rt_capture_pipeline_key(surf, vertex_format);
-	const RID pipeline = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), false, RSE::PIPELINE_SOURCE_SPECIALIZATION);
-	if (pipeline.is_null()) {
+	// The instance flags _rt_capture_pipeline_key() reads.
+	const uint32_t multimesh_flags = surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+	if (r_state.multimesh_flags != multimesh_flags || r_state.vertex_format != vertex_format) {
+		const SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key = _rt_capture_pipeline_key(surf, vertex_format);
+		r_state.pipeline = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), false, RSE::PIPELINE_SOURCE_SPECIALIZATION);
+		r_state.multimesh_flags = multimesh_flags;
+		r_state.vertex_format = vertex_format;
+	}
+	if (r_state.pipeline.is_null()) {
 		return false;
 	}
 
 	RD *rd = RD::get_singleton();
-	rd->draw_list_bind_render_pipeline(p_draw_list, pipeline);
+	rd->draw_list_bind_render_pipeline(p_draw_list, r_state.pipeline);
 	rd->draw_list_bind_vertex_array(p_draw_list, vertex_array);
-	rd->draw_list_bind_uniform_set(p_draw_list, surf->owner->transforms_uniform_set.is_valid() ? surf->owner->transforms_uniform_set : scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
-	if (surf->material_uniform_set.is_valid() && rd->uniform_set_is_valid(surf->material_uniform_set)) {
+	// A set bound twice in a row is bound again for the driver at the next draw: only changed ones.
+	const RID transforms_set = surf->owner->transforms_uniform_set.is_valid() ? surf->owner->transforms_uniform_set : scene_shader.default_vec4_xform_uniform_set;
+	if (r_state.bound_transforms != transforms_set) {
+		r_state.bound_transforms = transforms_set;
+		rd->draw_list_bind_uniform_set(p_draw_list, transforms_set, TRANSFORMS_UNIFORM_SET);
+	}
+	if (surf->material_uniform_set.is_valid() && r_state.bound_material != surf->material_uniform_set && rd->uniform_set_is_valid(surf->material_uniform_set)) {
+		r_state.bound_material = surf->material_uniform_set;
 		rd->draw_list_bind_uniform_set(p_draw_list, surf->material_uniform_set, MATERIAL_UNIFORM_SET);
 	}
-	const RID capture_uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader->get_shader_variant(version, 0, false), RT_CAPTURE_UNIFORM_SET,
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, request.output.is_valid() ? request.output : raytracing->get_capture_arena()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
-	rd->draw_list_bind_uniform_set(p_draw_list, capture_uniform_set, RT_CAPTURE_UNIFORM_SET);
+	const RID output = request.output.is_valid() ? request.output : raytracing->get_capture_arena();
+	if (r_state.capture_shader != r_state.shader_rid || r_state.output != output) {
+		r_state.capture_shader = r_state.shader_rid;
+		r_state.output = output;
+		r_state.capture_set = UniformSetCacheRD::get_singleton()->get_cache(r_state.shader_rid, RT_CAPTURE_UNIFORM_SET,
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, output),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
+	}
+	if (r_state.bound_capture != r_state.capture_set) {
+		r_state.bound_capture = r_state.capture_set;
+		rd->draw_list_bind_uniform_set(p_draw_list, r_state.capture_set, RT_CAPTURE_UNIFORM_SET);
+	}
 
 	SceneState::PushConstant push_constant = {};
 	push_constant.base_index = p_element;
@@ -1798,7 +1897,9 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// ready the raster ambient stays.
 	SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 	const uint32_t full_flags = _rt_gi_flags(p_render_data->environment);
-	uint32_t flags = full_flags | SceneShaderRaytracing::compute_scene_elision_flags();
+	// Gas and water stay compiled in: no variant stands by here, so either arriving would leave the raster ambient on
+	// screen until its variant is built.
+	uint32_t flags = full_flags | (raytracing->scene_elision_flags() & ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA));
 	if (rt_shader->request_pipeline_bundle(flags)) {
 		if (!rt_shader->is_pipeline_bundle_complete(flags) && full_flags != flags && rt_shader->is_pipeline_bundle_complete(full_flags)) {
 			flags = full_flags;
@@ -1829,7 +1930,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	_rt_gi_ensure_gi_buffers(rb.ptr(), false);
 
 	RD::get_singleton()->draw_command_begin_label("Ray-Traced GI");
-	rd->capture_timestamp("RTGI Begin");
+	RENDER_TIMESTAMP_MEASURED("RTGI Begin");
 	_record_rt_captures(p_render_data, flags, p_samplers, p_uniform_buffer_index);
 	RTViewportState *rt_state = raytracing->build_tlas(p_render_data, flags, rt_capture_requests);
 	if (!rt_state) {
@@ -1841,7 +1942,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		raytracing->build_decal_volumes(rt_state, p_render_data);
 	}
 	rt_state->sky_screen_enabled = false;
-	raytracing->update_scene_ubo(rt_state, p_render_data, render, p_default_bg_color);
+	raytracing->update_scene_ubo(rt_state, p_render_data, render, p_default_bg_color, flags);
 	const uint32_t frame = rt_state->frame_counter - 1;
 	// The trace reads what the batch built (as the path traced frame waits before its fog and trace).
 	rd->untracked_barrier();
@@ -1853,7 +1954,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
-	rd->capture_timestamp("RTGI Build");
+	RENDER_TIMESTAMP_MEASURED("RTGI Build");
 
 	{
 		RID bindless_set = raytracing->get_bindless_uniform_set();
@@ -1899,7 +2000,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, (uint32_t)extent.y, 1);
 		rd->raytracing_list_end();
 	}
-	rd->capture_timestamp("RTGI Gather");
+	RENDER_TIMESTAMP_MEASURED("RTGI Gather");
 	// The path tracer's barrier after its trace (phase 3's end, top of this file), which the gather lacked: the
 	// captures and merges of later views and the plants' MultiMesh updates and BLAS builds of the next frame rewrite
 	// the vertex buffers and BLASes the gather's hits read through device addresses, which the graph cannot see.
@@ -2032,7 +2133,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	// The block passes cover the reflection half too (the shader keeps each pass to its own half).
 	const Size2i extent(p_blocks.x, p_blocks.y * (p_reflections ? 2 : 1));
 	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, extent);
-	rd->capture_timestamp("RTGI Temporal");
+	RENDER_TIMESTAMP_MEASURED("RTGI Temporal");
 	// Anti-firefly into the raw images (read already), then spatial: horizontal into temp, vertical back into the raw
 	// images. The history stays unclamped and unblurred, so it keeps the samples' whole energy.
 	run(Pass{ 3, 0, 1, 0 }, cur0, cur1, cur0, cur1, raw0, raw1, extent);
@@ -2043,10 +2144,10 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		run(Pass{ 1, 0, 1 << i, 0 }, final0, final1, final0, final1, temp0, temp1, extent);
 		run(Pass{ 1, 1, 1 << i, 0 }, temp0, temp1, temp0, temp1, raw0, raw1, extent);
 	}
-	rd->capture_timestamp("RTGI Spatial");
+	RENDER_TIMESTAMP_MEASURED("RTGI Spatial");
 	// Resolve over the drawn part (the internal size without dynamic resolution) into the GI ambient and reflection buffers.
 	run(Pass{ 2, 0, 1, 0 }, final0, final1, final0, final1, ambient, rb->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION), p_full);
-	rd->capture_timestamp("RTGI Resolve");
+	RENDER_TIMESTAMP_MEASURED("RTGI Resolve");
 }
 
 void RenderForwardClusteredPT::_composite_transparency(const RenderDataRD *p_render_data, bool p_particles_at_output) {
@@ -2104,6 +2205,9 @@ RenderForwardClusteredPT::RenderForwardClusteredPT() {
 RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	if (rt_capture_framebuffer.is_valid()) {
 		RD::get_singleton()->free_rid(rt_capture_framebuffer);
+	}
+	if (ray_cost) {
+		memdelete(ray_cost);
 	}
 	if (fog_shadows) {
 		memdelete(fog_shadows);

@@ -1267,6 +1267,8 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 		if (trace) {
 			SlowCallTrace::owner_id = (uint64_t)n->get_instance_id();
 		}
+		const ObjectID stats_id = unlikely(FrameCpuStats::enabled()) ? n->get_instance_id() : ObjectID();
+		const uint64_t stats_from = stats_id.is_valid() ? OS::get_singleton()->get_ticks_usec() : 0;
 		if (p_physics) {
 			if (n->is_physics_processing_internal()) {
 				n->notification(Node::NOTIFICATION_INTERNAL_PHYSICS_PROCESS);
@@ -1281,6 +1283,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 			if (n->is_processing()) {
 				n->notification(Node::NOTIFICATION_PROCESS);
 			}
+		}
+		if (unlikely(stats_id.is_valid())) {
+			FrameCpuStats::node_step(stats_id, p_physics, OS::get_singleton()->get_ticks_usec() - stats_from);
 		}
 		if (trace) {
 			SlowCallTrace::owner_id = 0;

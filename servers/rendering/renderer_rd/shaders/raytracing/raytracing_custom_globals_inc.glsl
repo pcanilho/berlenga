@@ -53,6 +53,8 @@ vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
 // ASSEMBLY_MATRIX: the hit instance's object-to-world, without a merged record's transform (RenderingServer.mesh_set_parts).
 mat4 assembly_matrix = mat4(1.0);
+// ASSEMBLY_PART_MATRIX: the merged record's own transform in that space (a part's in its owner's).
+mat4 assembly_part_matrix = mat4(1.0);
 // ASSEMBLY_CUSTOM: the owner record's custom data (FLAG_ASSEMBLY), else the MultiMesh record's; filled by hit setup
 // only when the material uses INSTANCE_CUSTOM or ASSEMBLY_CUSTOM.
 vec4 assembly_custom = vec4(0.0);
@@ -83,6 +85,7 @@ vec3 emission = vec3(0.0);
 // BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
 vec4 bake_output_unused;
 uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this hit wants (0 none); the camera's hits store it
+bool needs_full_hit = false; // NEEDS_FULL_HIT: a cheap hit (RT_CHEAP_HIT_GROUP) that only the whole shader can shade
 float emission_indirect = 1.0;
 vec3 normal_map = vec3(0.5, 0.5, 1.0);
 vec3 bent_normal_map = vec3(0.5, 0.5, 1.0); // written by BENT_NORMAL_MAP, unused: the path tracer traces the ambient light itself

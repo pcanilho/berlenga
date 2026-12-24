@@ -77,8 +77,17 @@ private:
 		uint8_t hi[4][STEEP_CELLS * STEEP_CELLS] = {};
 	};
 
+	// Which of the ground's two shaders a chunk, tile or batch is drawn with (_update_page_shader).
+	struct PageShade {
+		uint8_t on = 0; // 1 the page shader, without the blend per pixel; 2 the page shader for the pixels it serves
+		uint64_t blend_until = 0; // some pixel needed the blend: the full shader until this frame
+		uint64_t seen = 0; // the last report on its ground
+		uint64_t since = 0; // reports have come without a long gap since
+	};
+
 	struct Chunk {
 		RID instance;
+		PageShade shade;
 		float min_h = 0.0f;
 		float max_h = 0.0f;
 		SteepCells steep;
@@ -149,6 +158,7 @@ private:
 	};
 	struct TileDraw {
 		RID instance;
+		PageShade shade;
 		uint64_t mesh_key = UINT64_MAX;
 		int mask = 0;
 		LocalVector<uint8_t> masks; // a batch's pieces' masks
@@ -246,12 +256,19 @@ private:
 	// scene owns it (the first that draws a TerrainMaterial3D).
 	Ref<TerrainVirtualTexture> virtual_texture;
 	uint64_t vt_heights_frame = 0;
+	bool vt_heights_dirty = true; // a chunk's height range may have changed since the pages last read them
+	Vector2 vt_heights_lift; // the node's height and the relief they were read with
 	Vector3 vt_grid_origin; // the grid's first point in world xz, and the node's y
 	static void _vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo, float &r_hi, float *r_side_lo, float *r_side_hi, uint8_t &r_face);
 	Ref<Material> vt_material; // the material the pages were baked with
 	void _vt_material_changed();
 	static Landscape3D *vt_owner;
 	void _update_virtual_texture(Camera3D *p_camera);
+	void _update_page_shader(bool p_path_traced);
+	RID page_drawn; // the colour pass material of ground on its pages (_update_page_shader)
+	Vector3i page_reports; // the last readback's ground cells: served by a page, page not held, page cannot serve it
+	int page_split_draws = 0; // drawn with both, each on its own pixels
+	int page_shader_draws = 0; // chunks, tiles and batches drawn with the page shader (get_stats)
 	void _clear_virtual_texture();
 	bool cast_shadows = true;
 	// The ground as an occluder for the camera pass's occlusion culling (docs/ideas/far-ring-occlusion-streaming.md,

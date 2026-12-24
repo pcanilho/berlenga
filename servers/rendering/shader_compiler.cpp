@@ -1656,6 +1656,17 @@ void ShaderCompiler::_add_function_reads(const StringName &p_function, HashSet<S
 	}
 }
 
+bool ShaderCompiler::is_code_valid(RSE::ShaderMode p_mode, const String &p_code) {
+	SL::ShaderCompileInfo info;
+	info.functions = ShaderTypes::get_singleton()->get_functions(p_mode);
+	info.render_modes = ShaderTypes::get_singleton()->get_modes(p_mode);
+	info.stencil_modes = ShaderTypes::get_singleton()->get_stencil_modes(p_mode);
+	info.shader_types = ShaderTypes::get_singleton()->get_types();
+	info.global_shader_uniform_type_func = _get_global_shader_uniform_type;
+	SL parser;
+	return parser.compile(p_code, info) == OK;
+}
+
 Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, IdentifierActions *p_actions, const String &p_path, GeneratedCode &r_gen_code) {
 	SL::ShaderCompileInfo info;
 	info.functions = ShaderTypes::get_singleton()->get_functions(p_mode);

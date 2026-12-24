@@ -30,6 +30,7 @@
 #include "plant_survey.h"
 #include "vegetation_field_3d.h"
 #include "vegetation_mist_3d.h"
+#include "vegetation_motion_bound.h"
 #include "vegetation_pollen_3d.h"
 #include "leaf_fall_3d.h"
 #include "pollen_cloud_3d.h"
@@ -100,6 +101,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 		{ "grass_mow_rect", "vec4" },
 		{ "grass_trample_map", "sampler2D" },
 		{ "grass_trample_rect", "vec4" },
+		{ "grass_trample_live", "vec4" }, // The part of it that holds any press, x, z and size; size 0: none.
 		// PhysXFireSpread3D's plant state (vegetation_fire.h); set only while a fire burns.
 		{ "fire_state_map", "sampler2D" },
 		{ "fire_char_map", "sampler2D" },
@@ -139,4 +141,5 @@ void uninitialize_vegetation_module(ModuleInitializationLevel p_level) {
 	PlantGenerator::free_shaders();
 	GrassField3D::free_gpu_fill();
 	VegetationField3D::free_floor_scans();
+	VegetationMotionBound::free_bend_map();
 }
