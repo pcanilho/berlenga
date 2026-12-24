@@ -319,7 +319,7 @@ Error RenderingDevice::_acceleration_structure_scratch_buffer_create(Acceleratio
 	}
 
 	if (!p_acceleration_structure->scratch_buffer) {
-		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_KEEP_RESIDENT_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 		ERR_FAIL_COND_V(!p_acceleration_structure->scratch_buffer, ERR_CANT_CREATE);
 
 		buffer_memory.add(scratch_size);
@@ -1417,7 +1417,7 @@ Error RenderingDevice::_acceleration_structure_scratch_reallocate(uint64_t p_siz
 		scratch.size = 0;
 	}
 
-	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_KEEP_RESIDENT_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!scratch.buffer, ERR_CANT_CREATE);
 	scratch.size = p_size;
 	scratch.used = 0;
