@@ -884,10 +884,17 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			r_fail="$r_fail $name"
 		fi
 	done
+	# 24 Dec (4090): the visibility resolve needs triangle IDs, so it turned the valley's plain depth prepass into the one that
+	# writes normals. Nothing read them, yet the terrain's whole material ran for them, layer over layer: 48 ms a frame. Here a
+	# ground with a long fragment() and no effect that reads normals: 13 times the plain depth pass's time then, 2.6 now.
+	if ! VK_ICD_FILENAMES=$ICD python3 tools/raster_switches.py --godot "$GODOT" --out "$OUT/raster_ids_only" --jobs 1 --timeout 600 --resolution 320x180 \
+		--only visibility_resolve_multimesh,visibility_resolve --min 50 --most-depth-time 6 -- --no-ao --costly-ground --shots=20; then
+		r_fail="$r_fail ids_only"
+	fi
 	if [ -n "$r_fail" ]; then
 		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
 	else
-		result PASS "smoke raster speed-ups (10 scenes the same with each speed-up on and off)"
+		result PASS "smoke raster speed-ups (11 scenes the same with each speed-up on and off, no colour work in a depth pass)"
 	fi
 fi
 

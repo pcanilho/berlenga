@@ -213,7 +213,7 @@ CPU cull does (`MeshStorage::instance_get_declared_reach()`). Test: `tools/raste
 
 ## Phase 3: MultiMeshes and moving plants (24 Dec 2026)
 
-`rendering/forward_clustered/visibility_resolve_multimesh`, off: on the 4090 it gains nothing in the meadow by itself and costs 48 ms on the valley's floor, all of it in the depth pass (software-raster.md). It turns the "worst case" of the
+`rendering/forward_clustered/visibility_resolve_multimesh`, off until the 4090 has timed it with the prepass below: with `prepass_compute_raster`, which needs it, it gains 2.2 ms a frame in the meadow, nothing by itself, and cost 48 ms on the valley's floor before that prepass (software-raster.md). It turns the "worst case" of the
 decision above round. A plant's wind already runs for every vertex of every triangle the colour pass draws, and most of its
 triangles show less than a pixel. In the meadow (1280x720) the colour pass draws 4.4 million triangles, about 7.7 million
 `vertex()` runs, for 603,000 covered pixels, 90% of them moving plants. Three corners for each triangle a pixel block
@@ -270,4 +270,5 @@ frame, all of it in the depth prepass: 52.6 ms against 4.8. The resolve pass its
   with the resolve on as off (409,463, 892,207 and 362,272), so it is what runs per pixel that differed, not what is drawn.
 - **To tell which form ran:** the performance report's `prepass_writes`. 0: depth; 1: depth and IDs; 2: normals; 3: normals and
   IDs. Only 2 and 3 run whole materials.
-- **Test:** `tools/raster_switches.py --only visibility_resolve_multimesh -- --no-ao`. The pictures match with it on and off.
+- **Test:** `tools/raster_switches.py --only visibility_resolve_multimesh -- --no-ao`. The pictures match with it on and off, as they
+  did with the fault: `--costly-ground` with `--most-depth-time 6` compares the pass's time instead, 13 times the plain one before.
