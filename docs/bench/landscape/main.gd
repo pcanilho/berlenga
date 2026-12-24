@@ -11407,11 +11407,13 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft",
+		"still-shot"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
 # --time-walk=S walks that shot's timed frames at S m/s; --go lets the weather run through them.
+# A walk streams its plants and grass as play does; --still-shot=1 on its line walks with the stills' mode on.
 # DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
 var _shot_now := {}
 var _weather_scale := 1.0 # the weather's own time_scale, while a still holds it
@@ -11776,6 +11778,18 @@ func _time_realtime() -> void:
 	var walk_step := float(args.get("walk", "0"))
 	var walk_speed := float(args.get("time-walk", "0"))
 	var walk := walk_step > 0.0 or walk_speed > 0.0
+	# A walk streams as play does. The shots' still mode (settle, freeze) fills every grass tile in the frame that asks for
+	# it and builds the plants' draw blocks with no limit a frame. --still-shot=1 keeps it.
+	var stills: Array[Node] = []
+	if walk and args.get("still-shot", "0") != "1":
+		for n in find_children("*", "Node3D", true, false):
+			if "still_shot" in n and n.still_shot:
+				n.still_shot = false
+				stills.append(n)
+	var walk_cover := get_node_or_null("Cover")
+	var walk_tiles := [0, 0]
+	if walk and walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
+		walk_tiles[0] = walk_cover.get_stream_tile_count()
 	var walk_home := cam.position
 	var walk_dir := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
 	var walk_metres := 0.0
@@ -11864,7 +11878,12 @@ func _time_realtime() -> void:
 			slow += 1 if v > 2.0 * sorted[sorted.size() / 2] else 0
 		if walk_step > 0.0:
 			_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk_step, walk_metres, ms.size()])
-		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size()])
+		if walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
+			walk_tiles[1] = walk_cover.get_stream_tile_count()
+		# Plant tiles 0: the walk had no plants yet, and its times say nothing of them.
+		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d plant_tiles=%d-%d still_off=%d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size(), walk_tiles[0], walk_tiles[1], stills.size()])
+		for n in stills:
+			n.still_shot = true
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
 	for line in _ground_report(water_start):
