@@ -367,12 +367,12 @@ float GroundDeformField::add_amount(const Columns &p_columns, Vector3 p_position
 	if (!valid || p_radius <= 0.0f || p_depth == 0.0f) {
 		return 0.0f;
 	}
-	writes++;
 	p_depth *= amount_scale(p_position, p_radius, amount_tent);
-	if (stamp_sink) {
+	if (stamp_sink) { // lands in the GPU's field: these arrays change with the read back
 		stamp_sink->amount(p_columns, p_position, p_radius, p_depth, p_cell);
 		return 0.0f;
 	}
+	writes++;
 	const int n = resolution;
 	const float t = texel();
 	const float reach = p_radius;
@@ -573,11 +573,11 @@ float GroundDeformField::press(const Columns &p_columns, Vector3 p_position, flo
 	if (!valid || p_radius <= 0.0f || (p_box && (p_half.x <= 0.0f || p_half.y <= 0.0f))) {
 		return 0.0f;
 	}
-	writes++;
-	if (stamp_sink) {
+	if (stamp_sink) { // lands in the GPU's field: these arrays change with the read back
 		stamp_sink->stamp(p_columns, p_position, p_radius, p_half, p_yaw, p_box, p_bottom, p_sink, p_round, p_contact_tolerance, p_velocity);
 		return 0.0f;
 	}
+	writes++;
 	// A box flagged round is a boot's sole.
 	const bool sole = p_box && p_round;
 	if (sole) {

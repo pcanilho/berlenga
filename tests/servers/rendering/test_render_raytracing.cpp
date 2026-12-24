@@ -549,6 +549,54 @@ TEST_CASE("[RenderRaytracing] Shadow group overflow never merges world casters i
 	ERR_PRINT_ON;
 }
 
+TEST_CASE("[RenderRaytracing] Shadow group table takes the tiny lane's bit back for a sixth group") {
+	RTShadowGroupTable table;
+	table.tiny_enabled = true;
+	table.reset();
+	for (uint32_t layer = 0; layer < 6; layer++) {
+		table.register_caster_mask(1u << layer);
+	}
+	uint8_t seen = 0;
+	for (uint32_t layer = 0; layer < 6; layer++) {
+		CHECK(table.tiny_bit != 0); // Until the sixth asks for it.
+		const uint8_t bit = table.group_bits_for_layers(1u << layer);
+		CHECK((seen & bit) == 0);
+		seen |= bit;
+		CHECK((table.tiny_bit & seen) == 0);
+	}
+	CHECK(table.tiny_bit == 0);
+	for (uint32_t layer = 0; layer < 6; layer++) {
+		CHECK(table.ray_mask_for_caster_mask(1u << layer) == RTShadowGroupTable::group_bit(layer));
+	}
+	table.reset();
+	CHECK(table.tiny_bit != 0);
+}
+
+TEST_CASE("[RenderRaytracing] An entry on the tiny lane has its own mask back after the build") {
+	const uint8_t tiny = RTShadowGroupTable::group_bit(5);
+	LocalVector<RD::AccelerationStructureInstance> entries;
+	entries.resize(2);
+	entries[0].mask = 0x05;
+	entries[1].mask = 0x09;
+	RTTinyLane lane;
+	CHECK(!lane.move(0, entries[0].mask, false, tiny));
+	CHECK(lane.move(1, entries[1].mask, true, tiny));
+	CHECK(entries[1].mask == tiny);
+	lane.restore(entries);
+	CHECK(entries[0].mask == 0x05);
+	CHECK(entries[1].mask == 0x09);
+	// Still small, with another mask written in between: no change of lane, and the new mask is the one kept.
+	entries[1].mask = 0x11;
+	CHECK(!lane.move(1, entries[1].mask, true, tiny));
+	CHECK(entries[1].mask == tiny);
+	lane.restore(entries);
+	CHECK(entries[1].mask == 0x11);
+	// The camera came closer.
+	CHECK(lane.move(1, entries[1].mask, false, tiny));
+	CHECK(entries[1].mask == 0x11);
+	CHECK(!lane.has(1));
+}
+
 TEST_CASE("[RenderRaytracing] Instance data layout packs stride and field offsets") {
 	CHECK(rt_pack_instance_data_layout(20, 12, 16) == (20u | (12u << 8) | (16u << 16)));
 	const uint32_t no_fields = rt_pack_instance_data_layout(12, UINT32_MAX, UINT32_MAX);
@@ -655,8 +703,10 @@ TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment 
 						"	}\n}\n";
 	ShaderLanguage language;
 	CHECK(language.compile(read, info) == OK);
+	CHECK(language.compile("shader_type spatial;\nvoid fragment() { if (RAY_CHEAP_HIT) { NEEDS_FULL_HIT = true; } }\n", info) == OK);
 
 	ERR_PRINT_OFF;
+	CHECK(language.compile("shader_type spatial;\nvoid fragment() { RAY_CHEAP_HIT = true; }\n", info) != OK);
 	CHECK(language.compile("shader_type spatial;\nvoid fragment() { RAY_IS_PRIMARY = false; }\n", info) != OK);
 	CHECK(language.compile("shader_type spatial;\nvoid vertex() { bool p = RAY_IS_PRIMARY; }\n", info) != OK);
 	ERR_PRINT_ON;

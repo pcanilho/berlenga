@@ -32,13 +32,16 @@
 
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
+#include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/forward_mobile/cluster_compact_rd.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
+#define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
 
 class ClusterBuilderRD;
 class ClusterBuilderSharedDataRD;
@@ -216,6 +219,7 @@ private:
 	bool volumetric_fog_supported = false; // rendering/environment/volumetric_fog/mobile/enabled, read at startup.
 	ClusterBuilderSharedDataRD *fog_cluster_shared = nullptr;
 	ClusterBuilderRD *current_fog_cluster_builder = nullptr; // Set while this frame's light buffers are filled.
+	RD::DataFormat color_format = RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32; // rendering/viewport/mobile_color_format, chosen at startup.
 	bool sdfgi_supported = false; // rendering/global_illumination/sdfgi/mobile/enabled, read at startup.
 	uint32_t fog_positional_light_count = 0; // This frame's omni + spot + area lights, for the fog's light loop.
 	void _sdfgi_prepare(RenderDataRD *p_render_data);
@@ -392,6 +396,7 @@ private:
 		uint32_t shadow_uniform_count = 0;
 
 		LocalVector<ShadowPass> shadow_passes;
+		LocalVector<const ShadowPass *> shadow_pass_order; // _render_shadow_end()'s, kept for its memory
 
 		void grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append);
 	} scene_state;
@@ -483,6 +488,7 @@ private:
 			};
 			uint32_t value;
 		};
+		uint32_t cluster_job; // 1 + the ClusterCompactRD job drawing it, 0: none.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -500,6 +506,9 @@ protected:
 	virtual void _update_shader_quality_settings() override;
 
 	virtual RD::DataFormat _render_buffers_get_preferred_color_format() override;
+	virtual RD::DataFormat _render_buffers_get_alpha_color_format() override;
+	virtual RD::DataFormat _render_buffers_get_map_color_format() override;
+	static RD::DataFormat _choose_color_format();
 	virtual bool _render_buffers_can_be_storage() override;
 
 	virtual RID _render_buffers_get_normal_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
@@ -518,6 +527,11 @@ protected:
 	} ssao_quality;
 	bool _ssao_wanted(const RenderDataRD *p_render_data) const;
 	void _process_ssao(RenderDataRD *p_render_data);
+
+	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
+	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
+	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
 
 	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
@@ -687,10 +701,11 @@ protected:
 	virtual void material_bake_prepare(RID p_framebuffer) override;
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	// Per-record visibility ranges (RendererSceneCull) follow the MultiMesh cull (docs/ideas/mobile-multimesh-culling.md).
-	virtual bool supports_multimesh_record_ranges() const override { return _mm_cull_enabled(); }
+	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const override { return _mm_cull_enabled(); }
+	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) override;
-	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) override;
+	virtual bool _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) override;
 
 	/* Forward ID */
 
@@ -781,6 +796,8 @@ public:
 				uint32_t use_separate_post_pass : 1;
 				uint32_t use_hdr_render_target : 1;
 				uint32_t use_ldr_render_target : 1;
+				uint32_t use_transparent_render_target : 1; // in the alpha color format
+				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
 			};
 		};
@@ -794,6 +811,7 @@ public:
 	static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 	static constexpr uint32_t MM_CULL_MAX_BANDS = 8; // multimesh_cull.glsl's lod_edge holds 7 band edges
 	static constexpr uint32_t MM_CULL_MAX_COMMANDS = (1u << 19) - 1; // RenderElementInfo::cull_command
+	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 7; // MODE_CULL: set 0's five, the records and their states
 
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
@@ -808,8 +826,7 @@ public:
 		RID counter_buffer;
 		RID command_buffer;
 		RID command_counter_buffer;
-		RID dummy_buffers[11]; // set 0 bindings 5 to 15 (Forward+'s clusters, occlusion, marks, views, batches)
-		RID dummy_set; // set 1 for a view's job without records (never dispatched)
+		RID no_list_buffer; // the scene's binding 36 while no list exists
 		RID occlusion_buffer; // set 2's UBO, enabled 0
 		RID occlusion_set;
 		RID frame_set;
@@ -825,6 +842,7 @@ public:
 		LocalVector<RID> job_multimesh;
 		LocalVector<uint32_t> commands;
 		LocalVector<uint32_t> command_counters;
+		LocalVector<uint8_t> command_shadow; // 1: a shadow view's (BERLENGA_MM_CULL_STATS)
 		HashMap<uint64_t, uint32_t> job_of;
 		uint32_t list_used = 0;
 		uint32_t jobs_dispatched = 0;
@@ -834,10 +852,15 @@ public:
 		bool view_valid = false;
 		bool view_shadow = false;
 		bool view_shadow_lod = false; // the view's LOD picks take shadow-only levels (RenderSceneDataRD::shadow_pass)
+		float view_shadow_texel = 0.0f; // a cascade's texel in world metres, for the thinning (0: none)
 		uint32_t view_id = 0;
 		Plane view_planes[6];
 		uint32_t view_plane_count = 0;
 		Vector3 view_eye; // the main camera: LOD and ranges go by it, in shadow views too
+		// A shadow layer drawn for a cache (lod_distance_multiplier 0): what it draws must not depend on the camera.
+		bool view_camera_free = false;
+		Vector3 shadow_record_eye; // view_eye in kept shadow layers
+		bool lamp_moving_casters = false; // the shadow view being filled is drawn every frame, not kept (_mm_cull_set_view())
 		float view_lod_multiplier = 1.0f;
 		float view_lod_threshold = 0.0f;
 		float view_lod_floor = 0.0f; // a shadow view's LOD floor
@@ -854,9 +877,16 @@ public:
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
 	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip);
+	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
 	void _mm_cull_dispatch(bool p_shadows);
 	RID _mm_cull_list_buffer() const;
+
+	// Heavy meshes drawn by the clusters a view needs (docs/ideas/mobile-cluster-culling.md).
+	ClusterCompactRD *cluster_compact = nullptr;
+	bool _clusters_enabled() const;
+	void _clusters_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD &p_scene_data);
+	uint32_t _cluster_element(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index);
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};

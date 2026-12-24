@@ -740,7 +740,7 @@ float grass_mud_apply(vec4 p_mud, vec3 p_w, float p_up, inout vec3 r_albedo) {
 void GrassField3D::_build_material() {
 	// Meadow blades: past the path tracer's rest distance each blade may be traced as one of a few shared rest shapes
 	// (get_rest_variant_custom()), not a capture of its own (docs/ideas/grass.md, "Rest variants").
-	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled;\n\n";
+	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster;\n\n";
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
 	code += "uniform vec2 fallback_wind;\nuniform float wind_response;\nuniform float view_facing;\nuniform vec4 fade_band;\n";
@@ -4625,7 +4625,9 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		bool operator<(const Want &o) const { return d < o.d; }
 	};
 	LocalVector<Want> want;
-	HashSet<Vector3i> wanted;
+	// Kept tiles carry this update's stamp: no set to fill and free again every frame.
+	const uint64_t stamp = ++tile_stamp;
+	int missing = 0; // Wanted tiles with none of this generation yet.
 	const float top_size = RING_TILE * float(1 << top);
 	const Vector2i lo(int(Math::floor((p_center.x - far_ring_range) / top_size)), int(Math::floor((p_center.y - far_ring_range) / top_size)));
 	const Vector2i hi(int(Math::floor((p_center.x + far_ring_range) / top_size)), int(Math::floor((p_center.y + far_ring_range) / top_size)));
@@ -4652,9 +4654,13 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 			}
 			continue;
 		}
-		wanted.insert(k);
-		const RingTile *existing = ring_tiles.getptr(k);
-		if (!existing || existing->generation != generation || d_near < existing->built_near) {
+		RingTile *existing = ring_tiles.getptr(k);
+		if (existing) {
+			existing->wanted = stamp;
+		}
+		const bool stale = !existing || existing->generation != generation;
+		missing += stale ? 1 : 0;
+		if (stale || d_near < existing->built_near) {
 			want.push_back({ k, d_near });
 		}
 	}
@@ -4668,6 +4674,9 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 			break;
 		}
 		RingTile *existing = ring_tiles.getptr(w.key);
+		if (!existing || existing->generation != generation) {
+			missing--;
+		}
 		if (existing) {
 			_free_ring_tile(*existing);
 			ring_tiles.erase(w.key);
@@ -4678,6 +4687,7 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
 		tile_builds.y++;
 		_build_ring_tile(w.key, MAX(w.d - 0.25f * RING_TILE * float(1 << w.key.z), 0.0f), p_map, tile);
+		tile.wanted = stamp;
 		ring_tiles.insert(w.key, tile);
 	}
 	const uint64_t t1 = OS::get_singleton()->get_ticks_usec();
@@ -4685,18 +4695,10 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		ring_build_msec = double(t1 - t0) / 1000.0;
 	}
 	// Tiles no longer wanted go once every wanted one is built, so a split or a merge never leaves a hole.
-	bool complete = true;
-	for (const Vector3i &k : wanted) {
-		const RingTile *t = ring_tiles.getptr(k);
-		if (!t || t->generation != generation) {
-			complete = false;
-			break;
-		}
-	}
-	if (complete) {
+	if (missing == 0) {
 		LocalVector<Vector3i> drop;
 		for (const KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
-			if (!wanted.has(kv.key)) {
+			if (kv.value.wanted != stamp) {
 				drop.push_back(kv.key);
 			}
 		}
@@ -4768,6 +4770,9 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 					}
 					if (v > 0.0f) {
 						v *= _burn_cover(r.ptr(), x, z);
+					}
+					if (v > 0.0f) {
+						v *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
 					}
 					if (under && v > 0.0f) {
 						v *= 1.0f - under->get_sward_shade_at(p);
@@ -4879,6 +4884,9 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 				}
 				if (suit > 0.0f) {
 					suit *= _burn_cover(r.ptr(), x, z);
+				}
+				if (suit > 0.0f) {
+					suit *= WorldContracts::ground()->plant_share_at(p);
 				}
 				if (under && suit > 0.0f) {
 					suit *= 1.0f - under->get_sward_shade_at(p);
@@ -5089,10 +5097,31 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 		if (!p_map->get_map_rect().has_point(q)) {
 			return 0.0f;
 		}
-		suit = p_rules->get_suitability(p_map, Vector3(x, get_global_position().y, z)) * _burn_cover(p_rules, x, z);
+		const Vector3 p(x, get_global_position().y, z);
+		suit = p_rules->get_suitability(p_map, p) * _burn_cover(p_rules, x, z);
+		if (suit > 0.0f) {
+			suit *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
+		}
 	}
 	if ((!crop_mask.is_empty() || !crop_mask.hedges.is_empty()) && crop_mask.contains(q)) {
 		suit = 0.0f;
+	}
+	const float half = p_cell * 0.5f;
+	const Rect2 ground(x - half, z - half, p_cell, p_cell);
+	const bool kept = !exclusions.is_empty() && exclusions.any_in(ground);
+	const bool holed = !holes.is_empty() && holes.any_in(ground.grow(OBSTACLE_MARGIN));
+	if (suit >= 0.15f && (kept || holed)) {
+		// A keep-out area (WorldExclusion3D, a run-time ground edit) or an opening in the terrain: the share of the column's ground still under sward,
+		// about a point a metre, as the areas of edits hold one.
+		const int samples = CLAMP(int(Math::ceil(p_cell)), 1, 4);
+		float kept_out = 0.0f;
+		for (int j = 0; j < samples; j++) {
+			for (int i = 0; i < samples; i++) {
+				const Vector2 at = q + Vector2((i + 0.5f) / samples - 0.5f, (j + 0.5f) / samples - 0.5f) * p_cell;
+				kept_out += holed && _blade_in_hole(p_map, at.x, at.y, get_global_position().y) ? 1.0f : (kept ? exclusions.keep_out(at) : 0.0f);
+			}
+		}
+		suit *= 1.0f - kept_out / float(samples * samples);
 	}
 	if (suit < 0.15f) {
 		return 0.0f;
@@ -5272,19 +5301,99 @@ void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3
 	RayShellArea *area = ray_shell_areas.getptr(key);
 	if (!area) {
 		RayShellArea a;
+		a.builder = this;
 		a.shell = _make_ray_shell(key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, a.tris); // 1 m columns.
-		if (!a.shell) {
-			return;
-		}
-		// Hosted by a tile linked to it, so it leaves with the last of them (_detach_ray_shell() moves it on).
 		a.world = get_global_transform(); // Its vertices are in this field's space.
-		p_mmi->add_child(a.shell, false, INTERNAL_MODE_BACK);
-		a.shell->set_global_transform(a.world);
-		ray_shell_areas.insert(key, a);
+		if (a.shell) {
+			// Hosted by a tile linked to it, so it leaves with the last of them (_detach_ray_shell() moves it on).
+			p_mmi->add_child(a.shell, false, INTERNAL_MODE_BACK);
+			a.shell->set_global_transform(a.world);
+		}
+		ray_shell_areas.insert(key, a); // A bare one too: its tiles are linked once sward stands there again.
 		area = ray_shell_areas.getptr(key);
 	}
 	area->targets.push_back(p_mmi);
-	_link_ray_shell(p_mmi, area->shell);
+	if (area->shell) {
+		_link_ray_shell(p_mmi, area->shell);
+	}
+}
+
+// The sward on p_area changed: the stand-ins over it are built again at the next update.
+void GrassField3D::_ray_shells_changed(const Rect2 &p_area) {
+	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		if (Rect2(Vector2(kv.key) * RAY_SHELL_AREA, Vector2(RAY_SHELL_AREA, RAY_SHELL_AREA)).intersects(p_area.grow(1.0f))) {
+			kv.value.stale = true;
+		}
+	}
+}
+
+// The stand-in's new mesh, or none (the renderer drops the links with the instance). In place: the tiles linked to it keep
+// their link, whether they are built again or not.
+void GrassField3D::_show_ray_shell(RayShellArea &r_area, const Ref<ArrayMesh> &p_mesh) {
+	ray_shell_triangles -= r_area.tris;
+	r_area.tris = 0;
+	if (p_mesh.is_null()) {
+		if (r_area.shell) {
+			r_area.shell->get_parent()->remove_child(r_area.shell);
+			memdelete(r_area.shell);
+			r_area.shell = nullptr;
+		}
+		return;
+	}
+	r_area.tris = p_mesh->surface_get_array_index_len(0) / 3;
+	ray_shell_triangles += r_area.tris;
+	r_area.world = get_global_transform(); // Its vertices are in this field's space.
+	const bool back = r_area.shell == nullptr; // Sward again where there was none: every tile there is linked anew.
+	if (back) {
+		r_area.shell = memnew(MeshInstance3D);
+		r_area.shell->set_name("RayShell");
+		r_area.targets[0]->add_child(r_area.shell, false, INTERNAL_MODE_BACK);
+	}
+	r_area.shell->set_mesh(p_mesh);
+	r_area.shell->set_global_transform(r_area.world);
+	if (back) {
+		for (MultiMeshInstance3D *target : r_area.targets) {
+			GrassField3D *field = Object::cast_to<GrassField3D>(target->get_parent());
+			(field ? field : this)->_link_ray_shell(target, r_area.shell);
+		}
+	}
+}
+
+void GrassField3D::_update_stale_ray_shells(TerrainDataMap3D *p_map) {
+	if (!_ray_shells_wanted()) {
+		return;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		RayShellArea &area = kv.value;
+		if (!area.stale) {
+			continue;
+		}
+		if (area.builder != this) {
+			// Another field's, whose map may not reach here. One it left behind goes to a field with a tile on it.
+			bool mine = false;
+			if (!area.builder || !area.builder->_ray_shells_wanted()) {
+				for (const MultiMeshInstance3D *target : area.targets) {
+					mine = mine || target->get_parent() == this;
+				}
+			}
+			if (!mine) {
+				continue;
+			}
+			if (area.builder) {
+				area.builder->ray_shell_triangles -= area.tris;
+				area.tris = 0;
+			}
+			area.builder = this;
+		}
+		if (OS::get_singleton()->get_ticks_usec() - t0 > uint64_t(RING_BUDGET_MSEC * 1000.0f)) {
+			last_built++; // Left for later updates.
+			continue;
+		}
+		area.stale = false;
+		int columns = 0;
+		_show_ray_shell(area, _shell_mesh(kv.key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, true, columns));
+	}
 }
 
 void GrassField3D::_detach_ray_shell(MultiMeshInstance3D *p_mmi) {
@@ -5294,18 +5403,14 @@ void GrassField3D::_detach_ray_shell(MultiMeshInstance3D *p_mmi) {
 			continue;
 		}
 		a.targets.erase(p_mmi);
-		if (a.shell->get_parent() == p_mmi) {
-			if (a.targets.is_empty()) {
-				ray_shell_triangles -= a.tris;
-				p_mmi->remove_child(a.shell);
-				memdelete(a.shell); // The renderer drops the links.
-				ray_shell_areas.erase(kv.key);
-			} else {
-				// To another tile linked to it, in the same place; its links stay.
-				a.shell->reparent(a.targets[0], false);
-				if (a.shell->is_inside_tree()) {
-					a.shell->set_global_transform(a.world);
-				}
+		if (a.targets.is_empty()) {
+			(a.builder ? a.builder : this)->_show_ray_shell(a, Ref<ArrayMesh>());
+			ray_shell_areas.erase(kv.key);
+		} else if (a.shell && a.shell->get_parent() == p_mmi) {
+			// To another tile linked to it, in the same place; its links stay.
+			a.shell->reparent(a.targets[0], false);
+			if (a.shell->is_inside_tree()) {
+				a.shell->set_global_transform(a.world);
 			}
 		}
 		return;
@@ -5363,6 +5468,8 @@ void GrassField3D::_free_shell_tile(ShellTile &p_tile) {
 		memdelete(p_tile.mi);
 		p_tile.mi = nullptr;
 	}
+	shell_column_count -= p_tile.columns;
+	p_tile.columns = 0;
 }
 
 void GrassField3D::_free_shell() {
@@ -5389,7 +5496,7 @@ void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_ma
 	shell_material->set_shader_parameter("shell_center", p_center);
 	shell_material->set_shader_parameter("shell_band", Vector4(in_end, in_band, out_end, out_band));
 	const float start = in_end - in_band;
-	HashSet<Vector2i> wanted;
+	const uint64_t stamp = ++tile_stamp;
 	struct Want {
 		Vector2i key;
 		int cells;
@@ -5411,8 +5518,10 @@ void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_ma
 			// Columns about 1.5 m wide, 3 m past 300 m (a few pixels at 1080p either way).
 			const int cells = d_near < 300.0f ? 42 : 21;
 			const Vector2i k(x, z);
-			wanted.insert(k);
-			const ShellTile *existing = shell_tiles.getptr(k);
+			ShellTile *existing = shell_tiles.getptr(k);
+			if (existing) {
+				existing->wanted = stamp;
+			}
 			if (!existing || existing->generation != generation || existing->cells != cells) {
 				want.push_back({ k, cells, d_near });
 			}
@@ -5434,11 +5543,12 @@ void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		ShellTile tile;
 		tile_builds.z++;
 		_build_shell_tile(w.key, w.cells, p_map, tile);
+		tile.wanted = stamp;
 		shell_tiles.insert(w.key, tile);
 	}
 	LocalVector<Vector2i> drop;
 	for (const KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
-		if (!wanted.has(kv.key)) {
+		if (kv.value.wanted != stamp) {
 			drop.push_back(kv.key);
 		}
 	}
@@ -5462,6 +5572,7 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 	r_tile.mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mi->set_name(vformat("GrassShell_%d_%d", p_key.x, p_key.y));
 	add_child(r_tile.mi, false, INTERNAL_MODE_BACK);
+	r_tile.columns = columns;
 	shell_column_count += columns;
 }
 
@@ -5898,7 +6009,7 @@ void GrassField3D::_lodge_place(const Vector3 &p_center) {
 	lodge_dir = dir;
 	lodge_origin = want;
 	lodge_placed = true;
-	lodge_dirty = true;
+	_lodge_upload(); // Now: the sweep that would send it can take seconds, or stand still with the weather.
 }
 
 // One cell over p_dt weather seconds. The lodging risk follows the cereal lodging model's moment balance (Baker et al.
@@ -5911,6 +6022,9 @@ void GrassField3D::_lodge_step_cell(int p_i, const Vector3 &p_pos, float p_dt, c
 	const Vector3 w = p_weather->wind_at(p_pos, 2.0f);
 	const Vector2 u(w.x, w.z);
 	const float speed = u.length();
+	if (a <= 0.0f && speed <= p_ucrit * 0.45f) {
+		return; // Standing, in a wind that lays nothing down: most cells, most of the time.
+	}
 	const float wet = CLAMP(p_weather->surface_wetness_at(p_pos), 0.0f, 1.0f);
 	float target = 0.0f;
 	if (speed > p_ucrit * 0.45f) {
@@ -6498,6 +6612,7 @@ void GrassField3D::_burn_dirty(const Rect2 &p_area) {
 			kv.value.generation = generation - 1;
 		}
 	}
+	_ray_shells_changed(a);
 	ground_baked = false; // The ground tint (grass_ground_map) over the burn.
 }
 
@@ -7984,10 +8099,20 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	_update_rings(c, map);
 	const uint64_t tu2 = OS::get_singleton()->get_ticks_usec();
 	_update_shell(c, map);
+	_update_stale_ray_shells(map);
 	static const bool update_prof = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1";
 	if (update_prof && (built > 0 || tu2 - tu1 > 2000)) {
 		print_line(vformat("GRASS_UPDATE_PROF before_loop=%.1f free=%.1f build=%.1f near=%.1f ms (rocks %.1f) rings=%.1f ms shell=%.1f ms built=%d", (t_want - t0) / 1000.0, free_usec / 1000.0, build_usec / 1000.0, (tu1 - t0) / 1000.0, rocks_usec / 1000.0, (tu2 - tu1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - tu2) / 1000.0, built));
 	}
+}
+
+void GrassField3D::_publish_wind() {
+	if (crop != CROP_NONE || !is_inside_tree()) {
+		return;
+	}
+	// The fallback wind and the response for the other plants (PlantGenerator's shader), so they sway with the grass.
+	RenderingServer::get_singleton()->global_shader_parameter_set("grass_wind", Vector4(fallback_wind.x, fallback_wind.y, wind_response, 0.0f));
+	VegetationMotionBound::set_wind_response(wind_response > 0.0f ? wind_response / 0.12f : 1.0f); // as plant_lean()
 }
 
 // Ground tint: where grass grows the ground under it takes the grass's colour, so the gaps
@@ -8011,10 +8136,7 @@ void GrassField3D::_bake_ground(TerrainDataMap3D *p_map) {
 		crop_ground_dirty = true; // The fields' own ground (crop_ground()).
 		return;
 	}
-	if (is_inside_tree()) {
-		// The fallback wind for the other plants (PlantGenerator's shader), so they sway with the grass.
-		RenderingServer::get_singleton()->global_shader_parameter_set("grass_wind", Vector4(fallback_wind.x, fallback_wind.y, wind_response, 0.0f));
-	}
+	_publish_wind();
 	if (!ground_tint_enabled || !is_inside_tree()) {
 		return;
 	}
@@ -9046,13 +9168,9 @@ void GrassField3D::_trample_step(double p_delta) {
 		const float keep = trample_recovery > 0.0f ? Math::pow(0.5f, float(p_delta) / trample_recovery) : 0.0f;
 		float largest = 0.0f;
 		for (Vector2 &b : trample) {
-			b *= keep;
-			largest = MAX(largest, b.length_squared());
+			largest = MAX(largest, VegetationMotionBound::bend_relax(b, keep));
 		}
-		if (largest < 1e-6f) {
-			for (Vector2 &b : trample) {
-				b = Vector2();
-			}
+		if (largest <= 0.0f) {
 			trample_active = false;
 			_trample_upload(); // Upload the relaxed field once.
 		}
@@ -9179,37 +9297,51 @@ void GrassField3D::_trample_upload() {
 		return;
 	}
 	const int res = trample_resolution;
-	RenderingServer *rs = RenderingServer::get_singleton();
 	if (!trample_enabled || (int)trample.size() != res * res) {
 		material->set_shader_parameter("trample_rect", Vector4());
-		rs->global_shader_parameter_set("grass_trample_rect", Vector4());
+		VegetationMotionBound::retract_bend_map(this);
+		trample_sent.clear();
 		return;
 	}
-	Vector<uint8_t> data;
-	data.resize(res * res * 4);
-	uint16_t *w = (uint16_t *)data.ptrw();
-	for (int i = 0; i < res * res; i++) {
-		w[i * 2 + 0] = Math::make_half_float(trample[i].x);
-		w[i * 2 + 1] = Math::make_half_float(trample[i].y);
+	// The map follows the camera a texel at a time, and with nothing pressed it reads zero wherever it lies: nothing to
+	// send, and no plant or blade to draw anew.
+	if (trample_texture.is_valid() && material->get_shader_parameter("trample_map") == Variant(trample_texture) &&
+			(int)trample_sent.size() == res * res && !VegetationMotionBound::bend_map_pressed(trample_sent) && !VegetationMotionBound::bend_map_pressed(trample)) {
+		return;
 	}
+	const bool moved = trample_sent_origin != trample_origin;
+	bool changed = false;
 	{
 		// The texels this upload changes, in the world, redraw the cached shadows of what they bend: the tiles here
 		// and every pressable plant (PlantGenerator's shader reads the same map). A bent blade reaches past its root
 		// by its height.
 		Rect2 dirty;
-		if (VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty)) {
+		changed = VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty);
+		if (changed) {
 			_motion_bump_rect(dirty.grow(MAX(blade_height.x, blade_height.y) * 1.2f));
 		}
 	}
-	if (trample_image.is_valid() && trample_image->get_width() == res) {
-		trample_image->set_data(res, res, false, Image::FORMAT_RGH, data);
-	} else {
-		trample_image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
-	}
-	if (trample_texture.is_valid() && trample_texture->get_width() == res) {
-		trample_texture->update(trample_image);
-	} else {
-		trample_texture = ImageTexture::create_from_image(trample_image);
+	// The texture is sent only when it differs: a steady current keeps the field active without changing it. A map that
+	// moved holds the same prints in other texels.
+	const bool send = changed || moved || trample_texture.is_null() || trample_texture->get_width() != res;
+	if (send) {
+		Vector<uint8_t> data;
+		data.resize(res * res * 4);
+		uint16_t *w = (uint16_t *)data.ptrw();
+		for (int i = 0; i < res * res; i++) {
+			w[i * 2 + 0] = Math::make_half_float(trample[i].x);
+			w[i * 2 + 1] = Math::make_half_float(trample[i].y);
+		}
+		if (trample_image.is_valid() && trample_image->get_width() == res) {
+			trample_image->set_data(res, res, false, Image::FORMAT_RGH, data);
+		} else {
+			trample_image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
+		}
+		if (trample_texture.is_valid() && trample_texture->get_width() == res) {
+			trample_texture->update(trample_image);
+		} else {
+			trample_texture = ImageTexture::create_from_image(trample_image);
+		}
 	}
 	if (material->get_shader_parameter("trample_map") != Variant(trample_texture)) {
 		material->set_shader_parameter("trample_map", trample_texture);
@@ -9218,8 +9350,7 @@ void GrassField3D::_trample_upload() {
 	const Vector4 trect(trample_origin.x * texel, trample_origin.y * texel, trample_size, trample_size);
 	material->set_shader_parameter("trample_rect", trect);
 	// The same field for every other plant (PlantGenerator's shader): one trample for the ground cover.
-	rs->global_shader_parameter_set("grass_trample_map", trample_texture->get_rid());
-	rs->global_shader_parameter_set("grass_trample_rect", trect);
+	VegetationMotionBound::publish_bend_map(this, MAX(blade_height.x, blade_height.y), trample_image, trect, VegetationMotionBound::bend_map_live_rect(trample, trample_origin, res, texel), send);
 }
 
 void GrassField3D::set_trample_enabled(bool p_enabled) {
@@ -9235,6 +9366,7 @@ void GrassField3D::set_trample_enabled(bool p_enabled) {
 void GrassField3D::set_trample_size(float p_size) {
 	trample_size = MAX(p_size, 1.0f);
 	trample.clear();
+	trample_sent.clear(); // Its texels were of another size.
 }
 
 void GrassField3D::set_trample_resolution(int p_resolution) {
@@ -9252,6 +9384,7 @@ void GrassField3D::set_editor_preview(bool p_enable) {
 	}
 	set_process_internal(editor_preview);
 	if (!editor_preview) {
+		VegetationMotionBound::retract_bend_map(this);
 		for (KeyValue<Vector2i, Tile> &kv : tiles) {
 			_free_tile(kv.value);
 		}
@@ -9294,6 +9427,7 @@ void GrassField3D::update_at(const Vector3 &p_center) {
 // rebuild.
 void GrassField3D::rebuild() {
 	generation++;
+	_ray_shells_changed(Rect2(-1e7f, -1e7f, 2e7f, 2e7f));
 	blade_mesh.unref();
 	blade_mesh_plain = false;
 	crop_mesh_far.unref();
@@ -9343,7 +9477,12 @@ void GrassField3D::_notification(int p_what) {
 				}
 			}
 		} break;
+		case NOTIFICATION_DISABLED: {
+			VegetationMotionBound::retract_bend_map(this); // Its prints stay as they are, unseen by the plants, until it steps again.
+		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			VegetationMotionBound::retract_bend_map(this);
+			trample_sent.clear(); // Sent again if it comes back.
 			_flood_release(); // the viewport's shared flood map loses a user
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &GrassField3D::_on_exclusions_changed);
@@ -9371,6 +9510,13 @@ void GrassField3D::_notification(int p_what) {
 			for (KeyValue<Vector2i, Tile> &kv : tiles) {
 				if (kv.value.mmi) {
 					_detach_ray_shell(kv.value.mmi);
+				}
+			}
+			for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+				if (kv.value.builder == this) {
+					ray_shell_triangles -= kv.value.tris;
+					kv.value.tris = 0;
+					kv.value.builder = nullptr;
 				}
 			}
 			if (crop_nodes.has(this)) {
@@ -9444,9 +9590,14 @@ void GrassField3D::_notification(int p_what) {
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
 				if (wm->has_provider()) {
-					lodge_clock += get_process_delta_time() * wm->time_scale();
+					const double weather_dt = get_process_delta_time() * wm->time_scale();
+					lodge_clock += weather_dt;
 					_lodge_place(cam->get_global_position());
-					_lodge_rows(LODGE_ROWS_PER_FRAME, cam->get_global_position());
+					// The sweep keeps the weather's time, not the frame's: a row's step takes the time since its last one.
+					lodge_rows_due = MIN(lodge_rows_due + weather_dt * LODGE_N / LODGE_SWEEP_S, double(LODGE_ROWS_PER_FRAME));
+					const int rows = int(lodge_rows_due);
+					lodge_rows_due -= rows;
+					_lodge_rows(rows, cam->get_global_position());
 				}
 			}
 			phase(4);
@@ -9525,18 +9676,29 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 	holes.read(gen);
 	if (!holes.is_empty()) {
 		generation++; // Holes cut before this field found them.
+		_ray_shells_changed(Rect2(-1e7f, -1e7f, 2e7f, 2e7f)); // shared by several tiles, so none is freed as they rebuild
 	}
 }
 
-// The ground under p_area was cleared or opened: the far rings' tiles over it are built again too, and a settled
-// still_shot field takes the change.
+// The ground under p_area was cleared or opened: the far rings' and the far shell's tiles over it are built again too,
+// the path tracing stand-ins with the tiles they stand for, and a settled still_shot field takes the change.
 void GrassField3D::_rings_changed(const Rect2 &p_area) {
+	// A ring tile's path tracing stand-in reads the columns past its border too: a metre more.
+	const Rect2 blades = p_area.grow(1.0f);
 	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
 		const float size = RING_TILE * float(1 << kv.key.z);
-		if (Rect2(kv.key.x * size, kv.key.y * size, size, size).intersects(p_area)) {
+		if (Rect2(kv.key.x * size, kv.key.y * size, size, size).intersects(blades)) {
 			kv.value.generation = generation - 1;
 		}
 	}
+	// A tile's border columns wall themselves off from the next tile's: a column (up to 3 m) more.
+	const Rect2 columns = p_area.grow(3.0f);
+	for (KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
+		if (Rect2(Vector2(kv.key) * SHELL_TILE, Vector2(SHELL_TILE, SHELL_TILE)).intersects(columns)) {
+			kv.value.generation = generation - 1;
+		}
+	}
+	_ray_shells_changed(p_area);
 	still_frozen = false;
 	still_quiet = 0;
 }
@@ -9919,6 +10081,7 @@ void GrassField3D::_set_season_height(float p_height) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("season_height", season_height);
 	}
+	_motion_bump_tiles();
 	for (Ref<ShaderMaterial> m : { shell_material, ray_shell_material }) {
 		if (m.is_valid()) {
 			m->set_shader_parameter("season_height", season_height);
@@ -10006,13 +10169,14 @@ void GrassField3D::set_fallback_wind(const Vector2 &p_wind) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("fallback_wind", fallback_wind);
 	}
-	ground_baked = false; // Republishes grass_wind for the other plants.
+	_publish_wind();
 }
 void GrassField3D::set_wind_response(float p_response) {
 	wind_response = MAX(p_response, 0.0f);
 	if (material.is_valid()) {
 		material->set_shader_parameter("wind_response", wind_response);
 	}
+	_publish_wind();
 }
 
 void GrassField3D::set_gpu_fill(bool p_enabled) {

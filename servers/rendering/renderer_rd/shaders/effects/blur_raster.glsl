@@ -140,10 +140,12 @@ void main() {
 #ifdef MODE_MIPMAP
 
 	vec2 pix_size = blur.dest_pixel_size;
-	vec4 color = texture(source_color, uv_interp + vec2(-0.5, -0.5) * pix_size);
-	color += texture(source_color, uv_interp + vec2(0.5, -0.5) * pix_size);
-	color += texture(source_color, uv_interp + vec2(0.5, 0.5) * pix_size);
-	color += texture(source_color, uv_interp + vec2(-0.5, 0.5) * pix_size);
+	// With dynamic resolution the taps stop inside the drawn part, as a sampler's clamp does at a texture's edge.
+	vec2 uv_max = all(equal(blur.source_part, vec2(1.0))) ? vec2(2.0) : blur.source_part - 0.5 / vec2(textureSize(source_color, 0));
+	vec4 color = texture(source_color, min(uv_interp + vec2(-0.5, -0.5) * pix_size, uv_max));
+	color += texture(source_color, min(uv_interp + vec2(0.5, -0.5) * pix_size, uv_max));
+	color += texture(source_color, min(uv_interp + vec2(0.5, 0.5) * pix_size, uv_max));
+	color += texture(source_color, min(uv_interp + vec2(-0.5, 0.5) * pix_size, uv_max));
 	frag_color = color / 4.0;
 
 #endif
@@ -185,12 +187,16 @@ void main() {
 	vec2 end = max(1.0 / blur.source_pixel_size - vec2(4.0), vec2(0.0));
 	block_pos = clamp(block_pos, vec2(0.0), end);
 
+	// Dynamic resolution: the drawn part is spread over the whole glow chain, so the glow keeps its size on screen
+	// while the scale moves, and the later passes and the tonemap read it as ever.
+	vec2 to_uv = blur.source_pixel_size * blur.source_part;
+
 	// We skipped a level, so gather 16 closest samples now.
 
-	vec4 color = textureLod(source_color, (block_pos + vec2(1.0, 1.0)) * blur.source_pixel_size, 0.0);
-	color += textureLod(source_color, (block_pos + vec2(1.0, 3.0)) * blur.source_pixel_size, 0.0);
-	color += textureLod(source_color, (block_pos + vec2(3.0, 1.0)) * blur.source_pixel_size, 0.0);
-	color += textureLod(source_color, (block_pos + vec2(3.0, 3.0)) * blur.source_pixel_size, 0.0);
+	vec4 color = textureLod(source_color, (block_pos + vec2(1.0, 1.0)) * to_uv, 0.0);
+	color += textureLod(source_color, (block_pos + vec2(1.0, 3.0)) * to_uv, 0.0);
+	color += textureLod(source_color, (block_pos + vec2(3.0, 1.0)) * to_uv, 0.0);
+	color += textureLod(source_color, (block_pos + vec2(3.0, 3.0)) * to_uv, 0.0);
 	frag_color = color * 0.25;
 
 	// Apply strength a second time since it usually gets added at each level.

@@ -36,6 +36,8 @@ layout(push_constant, std430) uniform Params {
 	vec2 inv_size;
 	float threshold;
 	float reserved;
+	vec2 part_uv_max; // Dynamic resolution: the drawn part's last texel centre (2 for a whole frame).
+	vec2 pad;
 }
 params;
 
@@ -70,22 +72,28 @@ layout(push_constant, std430) uniform Params {
 	vec2 inv_size;
 	float threshold;
 	float reserved;
+	vec2 part_uv_max; // Dynamic resolution: the drawn part's last texel centre (2 for a whole frame).
+	vec2 pad;
 }
 params;
 
 #define SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR 2.0
 
+vec3 read_color(vec2 uv) {
+	return texture(color_tex, min(uv, params.part_uv_max)).rgb;
+}
+
 void main() {
 	vec2 threshold = vec2(params.threshold);
 
 	vec4 delta;
-	vec3 C = texture(color_tex, tex_coord).rgb;
+	vec3 C = read_color(tex_coord);
 
-	vec3 Cleft = texture(color_tex, offset[0].xy).rgb;
+	vec3 Cleft = read_color(offset[0].xy);
 	vec3 t = abs(C - Cleft);
 	delta.x = max(max(t.r, t.g), t.b);
 
-	vec3 Ctop = texture(color_tex, offset[0].zw).rgb;
+	vec3 Ctop = read_color(offset[0].zw);
 	t = abs(C - Ctop);
 	delta.y = max(max(t.r, t.g), t.b);
 
@@ -95,21 +103,21 @@ void main() {
 		discard;
 	}
 
-	vec3 Cright = texture(color_tex, offset[1].xy).rgb;
+	vec3 Cright = read_color(offset[1].xy);
 	t = abs(C - Cright);
 	delta.z = max(max(t.r, t.g), t.b);
 
-	vec3 Cbottom = texture(color_tex, offset[1].zw).rgb;
+	vec3 Cbottom = read_color(offset[1].zw);
 	t = abs(C - Cbottom);
 	delta.w = max(max(t.r, t.g), t.b);
 
 	vec2 max_delta = max(delta.xy, delta.zw);
 
-	vec3 Cleftleft = texture(color_tex, offset[2].xy).rgb;
+	vec3 Cleftleft = read_color(offset[2].xy);
 	t = abs(Cleft - Cleftleft);
 	delta.z = max(max(t.r, t.g), t.b);
 
-	vec3 Ctoptop = texture(color_tex, offset[2].zw).rgb;
+	vec3 Ctoptop = read_color(offset[2].zw);
 	t = abs(Ctop - Ctoptop);
 	delta.w = max(max(t.r, t.g), t.b);
 

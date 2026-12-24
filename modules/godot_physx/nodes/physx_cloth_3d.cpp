@@ -34,6 +34,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/3d/physics/area_3d.h"
 #include "scene/resources/3d/world_3d.h"
@@ -49,6 +50,7 @@
 #include "modules/world/world_contracts.h"
 
 void PhysXCloth3D::_apply_solver_settings() {
+	_gather();
 	XPBDClothSolver::Settings s;
 	s.substeps = MAX(substeps, 1);
 	s.stretch_compliance = XPBDClothSolver::stiffness_to_compliance(stiffness, XPBDClothSolver::STRETCH_COMPLIANCE_MAX);
@@ -68,6 +70,7 @@ void PhysXCloth3D::_apply_solver_settings() {
 }
 
 void PhysXCloth3D::_rebuild() {
+	_gather();
 	_destroy();
 	stepped = false;
 	built_xform = is_inside_tree() ? get_global_transform() : Transform3D();
@@ -98,6 +101,7 @@ void PhysXCloth3D::_rebuild() {
 	solver.reset(get_global_transform());
 
 	mesh = RenderingServer::get_singleton()->mesh_create();
+	drawn = RenderingServerTypes::SurfaceData();
 	set_base(mesh);
 
 	// Prefer the PhysX GPU deformable surface; fall back to the solver above.
@@ -178,6 +182,7 @@ bool PhysXCloth3D::_try_build_gpu() {
 }
 
 void PhysXCloth3D::_destroy() {
+	_await_solver(); // its last step is dropped
 	built = false;
 	if (gpu_cloth.is_valid()) {
 		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
@@ -195,6 +200,10 @@ void PhysXCloth3D::_destroy() {
 		PhysicsServer3D::get_singleton()->free_rid(collision_sphere);
 		collision_sphere = RID();
 	}
+	if (collision_box.is_valid()) {
+		PhysicsServer3D::get_singleton()->free_rid(collision_box);
+		collision_box = RID();
+	}
 	solver.clear();
 #ifdef GODOT_PHYSX_FLOW
 	burn.reset();
@@ -208,6 +217,7 @@ void PhysXCloth3D::_destroy() {
 }
 
 void PhysXCloth3D::_resolve_pins() {
+	_gather();
 	pinned_index_cache.clear();
 	const int n = solver.vertex_count();
 	for (int i = 0; i < n; i++) {
@@ -393,6 +403,7 @@ Vector3 PhysXCloth3D::_sample_wind(double p_delta) {
 }
 
 void PhysXCloth3D::_step(double p_delta) {
+	_gather();
 	if (!built || !simulating || p_delta <= 0.0) {
 		return;
 	}
@@ -474,25 +485,64 @@ void PhysXCloth3D::_step(double p_delta) {
 		solver.settings.water_drag = 0.0f;
 	}
 	_eddy_air(wind_now);
-	if (collision_enabled) {
+	task.collide = collision_enabled;
+	if (task.collide) {
 		pre_step_positions = solver.get_positions();
 	}
-	const int torn = solver.step((float)p_delta, gravity, wind_now);
-	if (torn > 0) {
+	task.delta = (float)p_delta;
+	task.gravity = gravity;
+	task.wind = wind_now;
+	task.id = WorkerThreadPool::get_singleton()->add_native_task(&PhysXCloth3D::_solver_task, this, true, "PhysXCloth3D");
+	callable_mp(this, &PhysXCloth3D::_gather).call_deferred(); // the queue is flushed at the end of this tick
+}
+
+void PhysXCloth3D::_solver_task(void *p_cloth) {
+	PhysXCloth3D *cloth = static_cast<PhysXCloth3D *>(p_cloth);
+	cloth->task.torn = cloth->solver.step(cloth->task.delta, cloth->task.gravity, cloth->task.wind);
+}
+
+bool PhysXCloth3D::_await_solver() {
+	if (task.id != WorkerThreadPool::INVALID_TASK_ID) {
+		// A pool thread may not wait for a task older than its own: the solver is still writing then.
+		const Error err = WorkerThreadPool::get_singleton()->wait_for_task_completion(task.id);
+		ERR_FAIL_COND_V_MSG(err != OK, false, "PhysXCloth3D can't be used from another thread while it simulates.");
+		task.id = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	return true;
+}
+
+// The rest of a tick, once the solver is done: what needs the scene, on the main thread.
+void PhysXCloth3D::_gather() {
+	if (task.id == WorkerThreadPool::INVALID_TASK_ID) {
+		return; // taken in already
+	}
+	if (!_await_solver()) {
+		return; // the deferred call takes it in
+	}
+	if (task.collide) {
+		_collide();
+	}
+#ifdef GODOT_PHYSX_FLOW
+	_step_burn(task.delta);
+#endif
+	_update_mesh();
+	if (task.torn > 0) {
 		const Transform3D inv = get_global_transform().affine_inverse();
-		const LocalVector<Vector3> &at = solver.get_last_tears();
+		const LocalVector<Vector3> at(solver.get_last_tears()); // a copy: a listener may change the cloth
 		for (uint32_t i = 0; i < at.size(); i++) {
 			emit_signal(SNAME("torn"), inv.xform(at[i]));
 		}
 	}
+}
 
-	if (collision_enabled) {
-		_collide();
-	}
-#ifdef GODOT_PHYSX_FLOW
-	_step_burn(p_delta);
-#endif
-	_update_mesh();
+float PhysXCloth3D::get_max_strain() const {
+	const_cast<PhysXCloth3D *>(this)->_gather();
+	return solver.get_max_strain();
+}
+
+int PhysXCloth3D::get_vertex_count() const {
+	const_cast<PhysXCloth3D *>(this)->_gather();
+	return solver.vertex_count();
 }
 
 // Rain in, evaporation out (ClothWetness); the catch from how the cloth faces the rain.
@@ -596,6 +646,7 @@ void PhysXCloth3D::set_burn_through_time(float p_v) {
 }
 
 void PhysXCloth3D::ignite(const Vector3 &p_position) {
+	_gather();
 #ifdef GODOT_PHYSX_FLOW
 	ERR_FAIL_COND_MSG(gpu_cloth.is_valid(), "PhysXCloth3D.ignite() needs the CPU solver; set simulation_mode to SIM_CPU.");
 	if (built) {
@@ -605,6 +656,7 @@ void PhysXCloth3D::ignite(const Vector3 &p_position) {
 }
 
 int PhysXCloth3D::get_burnt_count() const {
+	const_cast<PhysXCloth3D *>(this)->_gather();
 #ifdef GODOT_PHYSX_FLOW
 	return burn.get_burnt_count();
 #else
@@ -613,6 +665,7 @@ int PhysXCloth3D::get_burnt_count() const {
 }
 
 int PhysXCloth3D::get_burning_count() const {
+	const_cast<PhysXCloth3D *>(this)->_gather();
 #ifdef GODOT_PHYSX_FLOW
 	return burn.get_burning_count();
 #else
@@ -684,6 +737,31 @@ void PhysXCloth3D::_couple_flow(double p_delta) {
 #endif
 }
 
+void PhysXCloth3D::_clear_mesh() {
+	drawn = RenderingServerTypes::SurfaceData();
+	RenderingServer::get_singleton()->mesh_clear(mesh);
+}
+
+// The same triangles as drawn last only move: their vertices are written into the surface that is there, which keeps
+// their last positions (motion vectors). A tear changes the triangles, and the surface is made anew.
+void PhysXCloth3D::_draw_mesh(const Array &p_arrays) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingServerTypes::SurfaceData surface;
+	const Error err = rs->mesh_create_surface_data_from_arrays(&surface, RSE::PRIMITIVE_TRIANGLES, p_arrays, Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE);
+	ERR_FAIL_COND(err != OK);
+	const bool same = drawn.vertex_count > 0 && surface.format == drawn.format && surface.vertex_count == drawn.vertex_count && surface.index_data == drawn.index_data && surface.attribute_data.size() == drawn.attribute_data.size();
+	if (same) {
+		rs->mesh_surface_update_vertex_region(mesh, 0, 0, surface.vertex_data);
+		if (surface.attribute_data != drawn.attribute_data) {
+			rs->mesh_surface_update_attribute_region(mesh, 0, 0, surface.attribute_data);
+		}
+	} else {
+		rs->mesh_clear(mesh);
+		rs->mesh_add_surface(mesh, surface);
+	}
+	drawn = surface;
+}
+
 void PhysXCloth3D::_update_gpu_mesh() {
 	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
 	if (!server || gpu_cloth.is_null() || mesh.is_null()) {
@@ -695,9 +773,8 @@ void PhysXCloth3D::_update_gpu_mesh() {
 	if (tris < 0) {
 		return; // unchanged
 	}
-	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
 	if (tris == 0 || wpos.size() < 3) {
+		_clear_mesh();
 		return;
 	}
 
@@ -737,13 +814,13 @@ void PhysXCloth3D::_update_gpu_mesh() {
 		arrays[RSE::ARRAY_TEX_UV] = render_uvs;
 	}
 	arrays[RSE::ARRAY_INDEX] = render_indices;
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_draw_mesh(arrays);
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {
 		box.expand_to(render_verts[i]);
 	}
-	rs->mesh_set_custom_aabb(mesh, box.grow(0.2));
+	RenderingServer::get_singleton()->mesh_set_custom_aabb(mesh, box.grow(0.2));
 }
 
 void PhysXCloth3D::_collide() {
@@ -777,6 +854,28 @@ void PhysXCloth3D::_collide() {
 	LocalVector<Vector3> &vel = solver.velocities_mut();
 	const int n = solver.vertex_count();
 	const bool swept = (int)pre_step_positions.size() == n;
+	// Nothing near the whole cloth's path: no vertex's two queries can find anything (most curtains, flags and sheets).
+	if (n > 0) {
+		AABB path(pos[0], Vector3());
+		for (int i = 0; i < n; i++) {
+			path.expand_to(pos[i]);
+			if (swept) {
+				path.expand_to(pre_step_positions[i]);
+			}
+		}
+		path = path.grow(radius + gap + 0.01f);
+		if (collision_box.is_null()) {
+			collision_box = ps->box_shape_create();
+		}
+		ps->shape_set_data(collision_box, path.size * 0.5f);
+		PhysicsDirectSpaceState3D::ShapeParameters near = params;
+		near.shape_rid = collision_box;
+		near.transform = Transform3D(Basis(), path.get_center());
+		PhysicsDirectSpaceState3D::ShapeResult found;
+		if (path.is_finite() && ss->intersect_shape(near, &found, 1) == 0) {
+			return;
+		}
+	}
 	for (int i = 0; i < n; i++) {
 		if (solver.is_pinned(i)) {
 			continue;
@@ -850,13 +949,11 @@ void PhysXCloth3D::_update_mesh() {
 	if (mesh.is_null()) {
 		return;
 	}
-	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
-
 	const LocalVector<Vector3> &wpos = solver.get_positions();
 	const LocalVector<int> &tri = solver.get_indices();
 	const int n = wpos.size();
 	if (n < 3 || tri.size() < 3) {
+		_clear_mesh();
 		return;
 	}
 
@@ -909,17 +1006,17 @@ void PhysXCloth3D::_update_mesh() {
 		const RID m = burn.get_material(get_material_override());
 		if (m != burn_override && m.is_valid()) {
 			burn_override = m;
-			rs->instance_geometry_set_material_override(get_instance(), m);
+			RenderingServer::get_singleton()->instance_geometry_set_material_override(get_instance(), m);
 		}
 	}
 #endif
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_draw_mesh(arrays);
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {
 		box.expand_to(render_verts[i]);
 	}
-	rs->mesh_set_custom_aabb(mesh, box.grow(solver.vertex_radius() * 4.0f));
+	RenderingServer::get_singleton()->mesh_set_custom_aabb(mesh, box.grow(solver.vertex_radius() * 4.0f));
 }
 
 // Lets pinned vertices go mid-simulation, without the reset that changing pin_mode or
@@ -929,6 +1026,7 @@ void PhysXCloth3D::_update_mesh() {
 // cuts one segment; calling it with a lengthening segment over a few frames makes the rip run.
 // CPU solver only: the GPU deformable surface can't drop constraints.
 int PhysXCloth3D::tear(const Vector3 &p_from, const Vector3 &p_to) {
+	_gather();
 	if (!built) {
 		return 0;
 	}
@@ -943,6 +1041,7 @@ int PhysXCloth3D::tear(const Vector3 &p_from, const Vector3 &p_to) {
 // Holds pinned vertices at new places (local space), as pegs set closer than the cloth is wide so it hangs in swags
 // between them. CPU solver; lasts until the pins are next resolved.
 void PhysXCloth3D::move_pins(const PackedInt32Array &p_vertices, const PackedVector3Array &p_positions) {
+	_gather();
 	ERR_FAIL_COND(p_vertices.size() != p_positions.size());
 	ERR_FAIL_COND_MSG(gpu_cloth.is_valid(), "PhysXCloth3D.move_pins() needs the CPU solver; set simulation_mode to SIM_CPU.");
 	if (!built) {
@@ -958,6 +1057,7 @@ void PhysXCloth3D::move_pins(const PackedInt32Array &p_vertices, const PackedVec
 }
 
 int PhysXCloth3D::release_pins(const PackedInt32Array &p_vertices) {
+	_gather();
 	if (!built) {
 		return 0;
 	}
@@ -990,6 +1090,7 @@ int PhysXCloth3D::release_pins(const PackedInt32Array &p_vertices) {
 }
 
 PackedVector3Array PhysXCloth3D::get_pinned_positions() const {
+	const_cast<PhysXCloth3D *>(this)->_gather();
 	PackedVector3Array out;
 	if (!built) {
 		return out;
@@ -1006,6 +1107,7 @@ PackedVector3Array PhysXCloth3D::get_pinned_positions() const {
 }
 
 void PhysXCloth3D::reset() {
+	_gather();
 	if (!built) {
 		return;
 	}
@@ -1395,4 +1497,5 @@ PhysXCloth3D::PhysXCloth3D() {
 }
 
 PhysXCloth3D::~PhysXCloth3D() {
+	_await_solver();
 }

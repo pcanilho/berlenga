@@ -175,7 +175,7 @@
 			PBD when a CUDA device is available, MPM otherwise.
 		</constant>
 		<constant name="SOLVER_PBD" value="1" enum="SolverBackend">
-			PhysX 5's position-based fluid. Requires CUDA. Supports the anisotropic surface.
+			PhysX 5's position-based fluid. Requires CUDA: without it (phones, other GPU vendors) the fluid runs on [constant SOLVER_MPM]. Supports the anisotropic surface.
 		</constant>
 		<constant name="SOLVER_MPM" value="2" enum="SolverBackend">
 			Material-point-method fluid on plain GPU compute, for machines without CUDA. Block-sparse boundless grid; couples through [member mpm_colliders] / [member mpm_auto_colliders].

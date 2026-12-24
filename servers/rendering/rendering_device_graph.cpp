@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/os/os.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
@@ -92,6 +93,45 @@ String RenderingDeviceGraph::_usage_to_string(ResourceUsage p_usage) {
 		default:
 			ERR_FAIL_V_MSG("Invalid", vformat("Invalid resource usage %d.", p_usage));
 	}
+}
+
+bool RenderingDeviceGraph::join_buffer_usages(ResourceUsage p_held, ResourceUsage p_usage, ResourceUsage &r_usage, BitField<RDD::BarrierAccessBits> &r_second_access) {
+	r_usage = p_held;
+	if (p_held == p_usage) {
+		return false;
+	}
+	// The write stays the tracked usage: what comes after the list has to wait for it.
+	const bool take_new = _is_write_usage(p_usage) && !_is_write_usage(p_held);
+	if (take_new) {
+		r_usage = p_usage;
+	}
+	r_second_access = r_second_access | _usage_to_access_bits(take_new ? p_held : p_usage);
+	return take_new;
+}
+
+void RenderingDeviceGraph::_add_list_second_usage(InstructionList &r_list, ResourceTracker *p_tracker, ResourceUsage &r_list_usage, ResourceUsage p_usage) {
+	if (p_tracker->buffer_driver_id.id == 0) {
+		// A texture has one layout during a list.
+#ifdef DEV_ENABLED
+		ERR_FAIL_MSG(vformat("A texture can't have more than one type of usage in the same list. Its usage is %s and the requested usage is %s.", _usage_to_string(r_list_usage), _usage_to_string(p_usage)));
+#else
+		return;
+#endif
+	}
+	if (join_buffer_usages(r_list_usage, p_usage, r_list_usage, r_list.second_access)) {
+		const int64_t index = r_list.command_trackers.find(p_tracker);
+		ERR_FAIL_COND(index < 0);
+		r_list.command_tracker_usages[index] = p_usage;
+	}
+}
+
+void RenderingDeviceGraph::_add_list_second_access(const InstructionList &p_list, RecordedCommand *r_command) {
+	if (p_list.second_access.is_empty()) {
+		return;
+	}
+	// The write may lie behind a barrier that made it visible to the tracked usage only, so it is named again.
+	r_command->memory_barrier.src_access = r_command->memory_barrier.src_access | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
+	r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | p_list.second_access;
 }
 
 bool RenderingDeviceGraph::_is_write_usage(ResourceUsage p_usage) {
@@ -552,14 +592,18 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 				resource_tracker->texture_slice_command_index = p_command_index;
 			}
 
-			if (resource_tracker->parent->usage == RESOURCE_USAGE_NONE) {
+			// A texture cleared or copied to whole, then used by slices alone, must not keep its copy layout: every slice would
+			// return to it, and wait on that copy, in every frame.
+			const bool parent_only_copied_to = resource_tracker->parent->usage == RESOURCE_USAGE_COPY_TO && new_resource_usage != RESOURCE_USAGE_COPY_TO && resource_tracker->parent->dirty_shared_list == nullptr;
+			if (resource_tracker->parent->usage == RESOURCE_USAGE_NONE || parent_only_copied_to) {
 				if (resource_tracker->parent->texture_driver_id.id != 0) {
 					// If the resource is a texture, we transition it entirely to the layout determined by the first slice that uses it.
-					_add_texture_barrier_to_command(resource_tracker->parent->texture_driver_id, RDD::BarrierAccessBits(0), new_usage_access, RDG::RESOURCE_USAGE_NONE, new_resource_usage, resource_tracker->parent->texture_subresources, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
+					_add_texture_barrier_to_command(resource_tracker->parent->texture_driver_id, resource_tracker->parent->usage_access, new_usage_access, resource_tracker->parent->usage, new_resource_usage, resource_tracker->parent->texture_subresources, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
 				}
 
 				// If the parent hasn't been used yet, we assign the usage of the slice to the entire resource.
 				resource_tracker->parent->usage = new_resource_usage;
+				resource_tracker->parent->usage_access.clear(); // The copy was waited for above.
 
 				// Also assign the usage to the slice and consider it a write operation. Consider the parent's current usage access as its own.
 				resource_tracker->usage = new_resource_usage;
@@ -2576,6 +2620,16 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	}
 	replay_allows_split = true;
 
+	for (uint32_t g = 0; any_group && g < ASYNC_GROUP_MAX; g++) {
+		if (group_used[g]) {
+			const uint32_t first = fork_index[g] < level_count ? r_level_starts[fork_index[g]] : r_sorted_commands.size();
+			const uint32_t last = join_index[g] < level_count ? r_level_starts[join_index[g]] : r_sorted_commands.size();
+			perf_feature_add(PERF_ASYNC_GROUPS, 1);
+			perf_feature_add(PERF_ASYNC_BESIDE, last > first ? last - first : 0);
+			perf_feature_add(PERF_ASYNC_EARLY, (early_mask >> g) & 1u);
+		}
+	}
+
 	if (stats_logging) {
 		stats_planned_frames++;
 		stats_segments += segment_count;
@@ -3153,6 +3207,7 @@ void RenderingDeviceGraph::begin() {
 	command_list_nodes.clear();
 	read_slice_list_nodes.clear();
 	write_slice_list_nodes.clear();
+	discardable_attachments.clear();
 	command_count = 0;
 	command_label_count = 0;
 	command_timestamp_index = -1;
@@ -3167,6 +3222,7 @@ void RenderingDeviceGraph::begin() {
 	}
 	command_synchronization_pending = false;
 	command_label_index = -1;
+	command_label_stack.clear();
 	frames[frame].secondary_command_buffers_used = 0;
 	draw_instruction_list.index = 0;
 	compute_instruction_list.index = 0;
@@ -3504,12 +3560,9 @@ void RenderingDeviceGraph::add_raytracing_list_usage(ResourceTracker *p_tracker,
 		raytracing_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->raytracing_list_index = raytracing_instruction_list.index;
 		p_tracker->raytracing_list_usage = p_usage;
+	} else if (p_tracker->raytracing_list_usage != p_usage) {
+		_add_list_second_usage(raytracing_instruction_list, p_tracker, p_tracker->raytracing_list_usage, p_usage);
 	}
-#ifdef DEV_ENABLED
-	else if (p_tracker->raytracing_list_usage != p_usage) {
-		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same raytracing list. Raytracing list usage is %d and the requested usage is %d.", p_tracker->raytracing_list_usage, p_usage));
-	}
-#endif
 }
 
 void RenderingDeviceGraph::add_raytracing_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
@@ -3529,6 +3582,7 @@ void RenderingDeviceGraph::add_raytracing_list_end() {
 	command->self_stages = raytracing_instruction_list.stages;
 	command->instruction_data_size = instruction_data_size;
 	memcpy(command->instruction_data(), raytracing_instruction_list.data.ptr(), instruction_data_size);
+	_add_list_second_access(raytracing_instruction_list, command);
 	_add_command_to_graph(raytracing_instruction_list.command_trackers.ptr(), raytracing_instruction_list.command_tracker_usages.ptr(), raytracing_instruction_list.command_trackers.size(), command_index, command);
 }
 
@@ -3621,12 +3675,9 @@ void RenderingDeviceGraph::add_compute_list_usage(ResourceTracker *p_tracker, Re
 		compute_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->compute_list_index = compute_instruction_list.index;
 		p_tracker->compute_list_usage = p_usage;
+	} else if (p_tracker->compute_list_usage != p_usage) {
+		_add_list_second_usage(compute_instruction_list, p_tracker, p_tracker->compute_list_usage, p_usage);
 	}
-#ifdef DEV_ENABLED
-	else if (p_tracker->compute_list_usage != p_usage) {
-		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same compute list. Compute list usage is %s and the requested usage is %s.", _usage_to_string(p_tracker->compute_list_usage), _usage_to_string(p_usage)));
-	}
-#endif
 }
 
 void RenderingDeviceGraph::add_compute_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
@@ -3654,7 +3705,34 @@ void RenderingDeviceGraph::_census_add_list(bool p_compute) {
 	row.indirect_draws += census_list.indirect_draws;
 	row.dispatches += census_list.dispatches;
 	row.pipeline_binds += census_list.pipeline_binds;
+	row.threads += census_list.threads;
 	census_list = CensusRow();
+}
+
+// Once the frame is recorded: a store is only certain when no later command is left that could read the attachment.
+void RenderingDeviceGraph::_census_add_attachments() {
+	MutexLock lock(census_mutex);
+	for (uint32_t i = 0; i < command_count; i++) {
+		const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+		if (command->type != RecordedCommand::TYPE_DRAW_LIST) {
+			continue;
+		}
+		const RecordedDrawListCommand *draw_list = static_cast<const RecordedDrawListCommand *>(command);
+		if (draw_list->framebuffer_cache == nullptr) {
+			continue; // The window's own.
+		}
+		const LocalVector<uint32_t> &texel_bytes = draw_list->framebuffer_cache->texel_bytes;
+		const uint64_t texels = uint64_t(draw_list->region.get_area());
+		uint64_t load_bytes = 0;
+		uint64_t store_bytes = 0;
+		for (uint32_t a = 0; a < draw_list->trackers_count && a < texel_bytes.size(); a++) {
+			load_bytes += draw_list->load_ops()[a] == RDD::ATTACHMENT_LOAD_OP_LOAD ? texels * texel_bytes[a] : 0;
+			store_bytes += draw_list->store_ops()[a] == RDD::ATTACHMENT_STORE_OP_STORE ? texels * texel_bytes[a] : 0;
+		}
+		CensusRow &row = census_rows[_census_label(command->label_index) + " [draw]"];
+		row.load_bytes += load_bytes;
+		row.store_bytes += store_bytes;
+	}
 }
 
 void RenderingDeviceGraph::_census_print() {
@@ -3663,7 +3741,10 @@ void RenderingDeviceGraph::_census_print() {
 		String label;
 		CensusRow row;
 		bool operator<(const Entry &p_other) const {
-			return row.draws + row.indirect_calls + row.dispatches + row.barrier_calls > p_other.row.draws + p_other.row.indirect_calls + p_other.row.dispatches + p_other.row.barrier_calls;
+			return weight() > p_other.weight();
+		}
+		uint64_t weight() const {
+			return row.draws + row.indirect_calls + row.dispatches + row.barrier_calls + (row.load_bytes + row.store_bytes) / (1024 * 1024);
 		}
 	};
 	LocalVector<Entry> entries;
@@ -3678,15 +3759,19 @@ void RenderingDeviceGraph::_census_print() {
 		total.pipeline_binds += E.value.pipeline_binds;
 		total.barrier_calls += E.value.barrier_calls;
 		total.full_barrier_calls += E.value.full_barrier_calls;
+		total.threads += E.value.threads;
+		total.load_bytes += E.value.load_bytes;
+		total.store_bytes += E.value.store_bytes;
 	}
 	entries.sort();
 	const double n = double(MAX(census_frames, 1u));
-	print_line(vformat("PASS CENSUS (per frame, mean of %d frames): lists %.1f, draws %.1f, indirect calls %.1f (%.1f draws), dispatches %.1f, pipeline binds %.1f, barrier calls %.1f (%.1f full)",
-			census_frames, total.lists / n, total.draws / n, total.indirect_calls / n, total.indirect_draws / n, total.dispatches / n, total.pipeline_binds / n, total.barrier_calls / n, total.full_barrier_calls / n));
+	const double mb = n * 1e6;
+	print_line(vformat("PASS CENSUS (per frame, mean of %d frames): lists %.1f, draws %.1f, indirect calls %.1f (%.1f draws), dispatches %.1f, pipeline binds %.1f, barrier calls %.1f (%.1f full), compute threads %.0f, attachments loaded %.2f MB, stored %.2f MB",
+			census_frames, total.lists / n, total.draws / n, total.indirect_calls / n, total.indirect_draws / n, total.dispatches / n, total.pipeline_binds / n, total.barrier_calls / n, total.full_barrier_calls / n, total.threads / n, total.load_bytes / mb, total.store_bytes / mb));
 	for (uint32_t i = 0; i < entries.size() && i < 40; i++) {
 		const CensusRow &r = entries[i].row;
-		print_line(vformat("\t%s: lists %.1f, draws %.1f, indirect %.1f (%.1f draws), dispatches %.1f, binds %.1f, barriers %.1f (%.1f full)",
-				entries[i].label, r.lists / n, r.draws / n, r.indirect_calls / n, r.indirect_draws / n, r.dispatches / n, r.pipeline_binds / n, r.barrier_calls / n, r.full_barrier_calls / n));
+		print_line(vformat("\t%s: lists %.1f, draws %.1f, indirect %.1f (%.1f draws), dispatches %.1f, binds %.1f, barriers %.1f (%.1f full), threads %.0f, load %.2f MB, store %.2f MB",
+				entries[i].label, r.lists / n, r.draws / n, r.indirect_calls / n, r.indirect_draws / n, r.dispatches / n, r.pipeline_binds / n, r.barrier_calls / n, r.full_barrier_calls / n, r.threads / n, r.load_bytes / mb, r.store_bytes / mb));
 	}
 	census_rows.clear();
 	census_frames = 0;
@@ -3708,6 +3793,7 @@ void RenderingDeviceGraph::add_compute_list_end() {
 	command->self_stages = compute_instruction_list.stages;
 	command->instruction_data_size = instruction_data_size;
 	memcpy(command->instruction_data(), compute_instruction_list.data.ptr(), instruction_data_size);
+	_add_list_second_access(compute_instruction_list, command);
 	_add_command_to_graph(compute_instruction_list.command_trackers.ptr(), compute_instruction_list.command_tracker_usages.ptr(), compute_instruction_list.command_trackers.size(), command_index, command);
 	if (shader_label) {
 		end_label();
@@ -3933,12 +4019,9 @@ void RenderingDeviceGraph::add_draw_list_usage(ResourceTracker *p_tracker, Resou
 		draw_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->draw_list_index = draw_instruction_list.index;
 		p_tracker->draw_list_usage = p_usage;
+	} else if (p_tracker->draw_list_usage != p_usage) {
+		_add_list_second_usage(draw_instruction_list, p_tracker, p_tracker->draw_list_usage, p_usage);
 	}
-#ifdef DEV_ENABLED
-	else if (p_tracker->draw_list_usage != p_usage) {
-		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same draw list. Draw list usage is %s and the requested usage is %s.", _usage_to_string(p_tracker->draw_list_usage), _usage_to_string(p_usage)));
-	}
-#endif
 }
 
 void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
@@ -3990,13 +4073,16 @@ void RenderingDeviceGraph::add_draw_list_end() {
 				bool resource_has_parent = resource_tracker->parent != nullptr;
 				ResourceTracker *search_tracker = resource_has_parent ? resource_tracker->parent : resource_tracker;
 				search_tracker->reset_if_outdated(tracking_frame);
-				bool resource_was_modified_this_frame = search_tracker->write_command_or_list_index >= 0;
+				bool resource_was_modified_this_frame = search_tracker->write_command_or_list_index >= 0 || carried_attachments.has(search_tracker);
 				load_ops[i] = resource_was_modified_this_frame ? RDD::ATTACHMENT_LOAD_OP_LOAD : RDD::ATTACHMENT_LOAD_OP_DONT_CARE;
 			} else {
 				load_ops[i] = RDD::ATTACHMENT_LOAD_OP_LOAD;
 			}
 
 			store_ops[i] = resource_tracker->is_discardable ? RDD::ATTACHMENT_STORE_OP_DONT_CARE : RDD::ATTACHMENT_STORE_OP_STORE;
+			if (resource_tracker->is_discardable) {
+				discardable_attachments.push_back(resource_tracker->parent != nullptr ? resource_tracker->parent : resource_tracker);
+			}
 		} else {
 			load_ops[i] = RDD::ATTACHMENT_LOAD_OP_DONT_CARE;
 			store_ops[i] = RDD::ATTACHMENT_STORE_OP_DONT_CARE;
@@ -4011,6 +4097,7 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	}
 
 	memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
+	_add_list_second_access(draw_instruction_list, command);
 	_add_command_to_graph(draw_instruction_list.command_trackers.ptr(), draw_instruction_list.command_tracker_usages.ptr(), draw_instruction_list.command_trackers.size(), command_index, command);
 }
 
@@ -4209,12 +4296,35 @@ void RenderingDeviceGraph::begin_label(const Span<char> &p_label_name, const Col
 	command_label_chars[command_label_offset + command_label_size] = '\0';
 	command_label_colors.push_back(p_color);
 	command_label_offsets.push_back(command_label_offset);
+	command_label_stack.push_back(command_label_index);
 	command_label_index = command_label_count;
 	command_label_count++;
 }
 
 void RenderingDeviceGraph::end_label() {
+	// What follows an inner label still belongs to the one around it.
 	command_label_index = -1;
+	if (!command_label_stack.is_empty()) {
+		command_label_index = command_label_stack[command_label_stack.size() - 1];
+		command_label_stack.resize(command_label_stack.size() - 1);
+	}
+}
+
+void RenderingDeviceGraph::carry_discardable_attachments() {
+	for (uint32_t i = 0; i < command_count; i++) {
+		RecordedDrawListCommand *command = reinterpret_cast<RecordedDrawListCommand *>(&command_data[command_data_offsets[i]]);
+		if (command->type != RecordedCommand::TYPE_DRAW_LIST) {
+			continue;
+		}
+		for (uint32_t j = 0; j < command->trackers_count; j++) {
+			if (command->trackers()[j] != nullptr) {
+				command->store_ops()[j] = RDD::ATTACHMENT_STORE_OP_STORE;
+			}
+		}
+	}
+	for (const ResourceTracker *tracker : discardable_attachments) {
+		carried_attachments.insert(tracker);
+	}
 }
 
 void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool) {
@@ -4454,8 +4564,11 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 				stats_ping_pongs_max = MAX(stats_ping_pongs_max, ping_pongs);
 			}
 
-			if (census_period > 0 && ++census_frames >= census_period) {
-				_census_print();
+			if (census_period > 0) {
+				_census_add_attachments();
+				if (++census_frames >= census_period) {
+					_census_print();
+				}
 			}
 			if (stats_logging && ++stats_frames % 120 == 0) {
 				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels, %d groups started beside the previous frame's tail, %d leading copies moved before them), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",

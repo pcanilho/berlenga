@@ -38,11 +38,13 @@
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/templates/local_vector.h"
+#include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_rt_material_state.h"
+#include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/variant_converters.h"
 
 #include "modules/modules_enabled.gen.h"
@@ -1957,6 +1959,9 @@ Vector<StringName> MaterialStorage::global_shader_parameter_get_list() const {
 void MaterialStorage::global_shader_parameter_set(const StringName &p_name, const Variant &p_value) {
 	ERR_FAIL_COND(!global_shader_uniforms.variables.has(p_name));
 	GlobalShaderUniforms::Variable &gv = global_shader_uniforms.variables[p_name];
+	if (gv.override.get_type() == Variant::NIL && gv.value != p_value) {
+		_global_shadow_shape_changed(p_name);
+	}
 	gv.value = p_value;
 	if (gv.buffer_index < 0) {
 		_global_texture_mark_dirty(p_name, gv);
@@ -2014,6 +2019,9 @@ void MaterialStorage::global_shader_parameter_set_override(const StringName &p_n
 
 	GlobalShaderUniforms::Variable &gv = global_shader_uniforms.variables[p_name];
 
+	if (gv.override != p_value) {
+		_global_shadow_shape_changed(p_name);
+	}
 	gv.override = p_value;
 
 	if (gv.buffer_index >= 0) {
@@ -2028,6 +2036,18 @@ void MaterialStorage::global_shader_parameter_set_override(const StringName &p_n
 	} else {
 		_global_texture_mark_dirty(p_name, gv);
 	}
+}
+
+void MaterialStorage::global_shader_parameter_set_region(const StringName &p_name, const Rect2 &p_region) {
+	GlobalShaderUniforms::Variable *gv = global_shader_uniforms.variables.getptr(p_name);
+	ERR_FAIL_NULL(gv);
+	gv->has_region = true;
+	gv->region = p_region.abs();
+}
+
+const Rect2 *MaterialStorage::global_shader_uniform_get_region(const StringName &p_name) const {
+	const GlobalShaderUniforms::Variable *gv = global_shader_uniforms.variables.getptr(p_name);
+	return gv && gv->has_region ? &gv->region : nullptr;
 }
 
 Variant MaterialStorage::global_shader_parameter_get(const StringName &p_name) const {
@@ -2349,6 +2369,7 @@ void MaterialStorage::shader_free(RID p_rid) {
 
 		//clear data if exists
 		if (shader->data) {
+			_shadow_globals_update(p_rid, nullptr);
 			memdelete(shader->data);
 		}
 	}
@@ -2371,11 +2392,15 @@ void MaterialStorage::Shader::update_rt_hashes() {
 		code_rt_hash_b = 0;
 		return;
 	}
-	const CharString utf8 = source.utf8();
+	shader_code_rt_hash(source, code_rt_hash, code_rt_hash_b);
+}
+
+void MaterialStorage::shader_code_rt_hash(const String &p_code, uint64_t &r_a, uint64_t &r_b) {
+	const CharString utf8 = p_code.utf8();
 	uint64_t digest[2];
 	CryptoCore::md5((const uint8_t *)utf8.get_data(), utf8.length(), (unsigned char *)digest);
-	code_rt_hash = digest[0];
-	code_rt_hash_b = digest[1];
+	r_a = digest[0];
+	r_b = digest[1];
 }
 
 void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
@@ -2445,12 +2470,16 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 					shader->data->set_default_texture_parameter(E.key, E2.value, E2.key);
 				}
 			}
+			for (const KeyValue<int, PackedStringArray> &E : shader->region_gates) {
+				shader->data->set_region_gate(E.key, E.value);
+			}
 		}
 	}
 
 	if (shader->data) {
 		shader->data->set_path_hint(shader->path_hint);
 		shader->data->set_code(p_code);
+		_shadow_globals_update(p_shader, shader->data);
 		// rt_* fields are seeded from raster inside `set_code`; the
 		// authoritative RT classification arrives via the follow-up
 		// `shader_set_code_rt` from the resource layer.
@@ -2467,6 +2496,8 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 void MaterialStorage::shader_set_code_rt(RID p_shader, const String &p_code_rt) {
 	Shader *shader = shader_owner.get_or_null(p_shader);
 	ERR_FAIL_NULL(shader);
+
+	MutexLock lock(*shader->mutex); // Loading threads add their materials to the owners meanwhile.
 
 	const bool changed = shader->code_rt != p_code_rt;
 	shader->code_rt = p_code_rt;
@@ -2503,6 +2534,86 @@ void MaterialStorage::shader_set_path_hint(RID p_shader, const String &p_path) {
 	if (shader->data) {
 		shader->data->set_path_hint(p_path);
 	}
+}
+
+void MaterialStorage::shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) {
+	Shader *shader = shader_owner.get_or_null(p_shader);
+	ERR_FAIL_NULL(shader);
+	ERR_FAIL_INDEX(p_gate, RSE::SHADER_REGION_GATE_MAX);
+
+	shader->region_gates[p_gate] = p_regions;
+	if (shader->data) {
+		shader->data->set_region_gate(p_gate, p_regions);
+	}
+}
+
+void MaterialStorage::ShaderData::set_region_gate(int p_gate, const PackedStringArray &p_regions) {
+	for (uint32_t i = 0; i < regions.size();) {
+		if (regions[i].gate == p_gate) {
+			regions.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
+	region_gates &= ~(1u << p_gate);
+	regions_frame = UINT64_MAX;
+	for (const String &r : p_regions) {
+		Region region;
+		region.gate = p_gate;
+		region.global = r.get_slicec(':', 0);
+		const String mode = r.get_slice_count(":") > 1 ? r.get_slicec(':', 1) : String("rect");
+		if (mode == "square") {
+			region.mode = REGION_SQUARE;
+		} else if (mode == "set") {
+			region.mode = REGION_SET;
+		} else {
+			ERR_CONTINUE_MSG(mode != "rect", vformat("Shader region gate: unknown mode \"%s\" (rect, square or set).", mode));
+		}
+		regions.push_back(region);
+		region_gates |= 1u << p_gate;
+	}
+}
+
+uint32_t MaterialStorage::ShaderData::region_off(const AABB &p_world_aabb) {
+	if (region_gates == 0) {
+		return 0;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (regions_frame != frame) {
+		regions_frame = frame;
+		regions_everywhere = 0;
+		region_rects.clear();
+		for (const Region &r : regions) {
+			const Variant v = MaterialStorage::get_singleton()->global_shader_parameter_get_internal(r.global);
+			const uint32_t bit = 1u << r.gate;
+			if (v.get_type() == Variant::VECTOR4) {
+				const Vector4 rect = v;
+				if (!(rect.z > 0.0)) {
+					continue;
+				}
+				if (r.mode == REGION_SET) {
+					regions_everywhere |= bit;
+				} else {
+					region_rects.push_back(Pair<uint32_t, Rect2>(bit, Rect2(rect.x, rect.y, rect.z, r.mode == REGION_SQUARE ? rect.z : rect.w)));
+				}
+			} else if (v.get_type() == Variant::RID) {
+				regions_everywhere |= RID(v).is_valid() ? bit : 0;
+			} else if (v.get_type() == Variant::OBJECT) {
+				regions_everywhere |= v.get_validated_object() ? bit : 0;
+			} else {
+				regions_everywhere |= v.booleanize() ? bit : 0;
+			}
+		}
+	}
+	uint32_t reached = regions_everywhere;
+	// 2 m for what vertex() moves past the box.
+	const Rect2 box = Rect2(p_world_aabb.position.x, p_world_aabb.position.z, p_world_aabb.size.x, p_world_aabb.size.z).grow(2.0);
+	for (const Pair<uint32_t, Rect2> &r : region_rects) {
+		if (!(reached & r.first) && box.intersects(r.second, true)) {
+			reached |= r.first;
+		}
+	}
+	return region_gates & ~reached;
 }
 
 String MaterialStorage::shader_get_code(RID p_shader) const {
@@ -2606,7 +2717,7 @@ void MaterialStorage::shader_embedded_set_unlock() {
 
 void MaterialStorage::_material_rt_invalidate(Material *p_material) {
 	p_material->rt_invalidation_counter++;
-	material_rt_version++;
+	material_rt_version.increment();
 }
 
 void MaterialStorage::_material_set_rt_state_bits(Material *p_material, int64_t p_bits) {
@@ -2727,6 +2838,12 @@ void MaterialStorage::material_free(RID p_rid) {
 	_material_set_rt_state_bits(material, 0);
 	material_set_shader(p_rid, RID()); //clean up shader
 	material->dependency.deleted_notify(p_rid);
+
+	{
+		// Loading threads queue their materials' updates meanwhile.
+		MutexLock lock(material_update_list_mutex);
+		material->update_element.remove_from_list();
+	}
 
 	material_owner.free(p_rid);
 }
@@ -2857,6 +2974,10 @@ void MaterialStorage::material_set_param(RID p_material, const StringName &p_par
 	if (material->shader && material->shader->data) { //shader is valid
 		bool is_texture = material->shader->data->is_parameter_texture(p_param);
 		_material_queue_update(material, !is_texture, is_texture);
+		if (material->shader->data->shadow_inputs.has(p_param) && !material->shader->data->is_animated()) {
+			MutexLock lock(shadow_shape_mutex);
+			shadow_shape_materials.insert(material->self);
+		}
 	} else {
 		_material_queue_update(material, true, true);
 	}
@@ -2898,6 +3019,86 @@ void MaterialStorage::material_set_render_priority(RID p_material, int priority)
 	material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MATERIAL);
 }
 
+void MaterialStorage::ShaderData::set_shadow_inputs(const ShaderCompiler::GeneratedCode &p_code, const String &p_source, bool p_moves_vertices, bool p_cuts_out) {
+	shadow_inputs.clear();
+	if (p_moves_vertices || p_cuts_out) {
+		shadow_inputs = p_code.vertex_reads;
+	}
+	if (p_cuts_out) {
+		for (const StringName &name : p_code.fragment_reads) {
+			shadow_inputs.insert(name);
+		}
+		if (shader_camera_cutout_skips_shadows(p_source)) {
+			// Set every frame as the player walks; no shadow shows them.
+			shadow_inputs.erase(SNAME("camera_cutout"));
+			shadow_inputs.erase(SNAME("camera_cutout_floor"));
+		}
+	}
+}
+
+// Under the shader's mutex: which global parameters shape its casters. p_data null: none (the shader goes).
+void MaterialStorage::_shadow_globals_update(RID p_shader, const ShaderData *p_data) {
+	MutexLock lock(shadow_shape_mutex);
+	for (KeyValue<StringName, HashSet<RID>> &E : shadow_global_shaders) {
+		E.value.erase(p_shader);
+	}
+	if (!p_data) {
+		return;
+	}
+	for (const StringName &name : p_data->shadow_inputs) {
+		const ShaderLanguage::ShaderNode::Uniform *uniform = p_data->uniforms.getptr(name);
+		if (uniform && uniform->scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_GLOBAL) {
+			shadow_global_shaders[name].insert(p_shader);
+		}
+	}
+}
+
+void MaterialStorage::_global_shadow_shape_changed(const StringName &p_name) {
+	MutexLock lock(shadow_shape_mutex);
+	const HashSet<RID> *readers = shadow_global_shaders.getptr(p_name);
+	if (readers && !readers->is_empty()) {
+		shadow_shape_globals.insert(p_name);
+	}
+}
+
+void MaterialStorage::notify_shadow_shapes() {
+	HashSet<RID> materials;
+	HashSet<RID> shaders;
+	{
+		MutexLock lock(shadow_shape_mutex);
+		if (shadow_shape_materials.is_empty() && shadow_shape_globals.is_empty()) {
+			return;
+		}
+		materials = shadow_shape_materials;
+		shadow_shape_materials.clear();
+		for (const StringName &name : shadow_shape_globals) {
+			if (const HashSet<RID> *readers = shadow_global_shaders.getptr(name)) {
+				for (const RID &reader : *readers) {
+					shaders.insert(reader);
+				}
+			}
+		}
+		shadow_shape_globals.clear();
+	}
+	for (const RID &rid : shaders) {
+		Shader *shader = shader_owner.get_or_null(rid);
+		if (!shader) {
+			continue;
+		}
+		MutexLock lock(*shader->mutex);
+		if (shader->data && !shader->data->is_animated()) { // an animated caster is drawn again every frame already
+			for (const Material *material : shader->owners) {
+				materials.insert(material->self);
+			}
+		}
+	}
+	for (const RID &rid : materials) {
+		if (Material *material = material_owner.get_or_null(rid)) {
+			material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
+		}
+	}
+}
+
 bool MaterialStorage::material_is_animated(RID p_material) {
 	Material *material = material_owner.get_or_null(p_material);
 	ERR_FAIL_NULL_V(material, false);
@@ -2909,6 +3110,14 @@ bool MaterialStorage::material_is_animated(RID p_material) {
 		}
 	}
 	return false; //by default nothing is animated
+}
+
+bool MaterialStorage::material_shadow_follows_camera(RID p_material) {
+	const Material *material = material_owner.get_or_null(p_material);
+	if (!material || !material->shader || !material->shader->data) {
+		return false;
+	}
+	return material->shader->data->shadow_follows_main_camera() || (material->next_pass.is_valid() && material_shadow_follows_camera(material->next_pass));
 }
 
 bool MaterialStorage::material_casts_shadows(RID p_material) {

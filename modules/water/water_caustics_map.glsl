@@ -70,6 +70,9 @@ float ocean_fade(vec2 xz) {
 
 layout(location = 0) in vec2 in_xz;
 
+// The triangle that clears the map ahead of an indirect draw, which may turn out empty (RendererRD::VisibleDraws).
+layout(constant_id = 0) const bool CLEAR = false;
+
 layout(location = 0) out vec2 v_flat_xz;
 // 0 = refracted caustics, 1 = the flat water mask (see main()).
 layout(location = 1) flat out int v_mode;
@@ -105,6 +108,12 @@ float sample_h(vec2 world_xz) {
 }
 
 void main() {
+	if (CLEAR) {
+		v_flat_xz = vec2(0.0);
+		v_mode = 2;
+		gl_Position = vec4(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0, 0.0, 1.0);
+		return;
+	}
 	vec2 xz = in_xz;
 	float h = sample_h(xz);
 
@@ -262,6 +271,10 @@ float wet_at(vec2 xz) {
 }
 
 void main() {
+	if (v_mode == 2) {
+		out_color = vec4(0.0, 0.0, 0.0, 1.0);
+		return;
+	}
 	if (v_mode == 1) {
 		out_color = vec4(0.0, wet_at(v_flat_xz), 0.0, 0.0);
 		return;

@@ -84,6 +84,9 @@ LightStorage::~LightStorage() {
 	for (const KeyValue<int, ShadowCubemap> &E : shadow_cubemaps) {
 		RD::get_singleton()->free_rid(E.value.cubemap);
 	}
+	if (lamp_faces.texture.is_valid()) {
+		RD::get_singleton()->free_rid(lamp_faces.texture);
+	}
 
 	singleton = nullptr;
 }
@@ -657,7 +660,7 @@ RID LightStorage::light_instance_create(RID p_light) {
 	return li;
 }
 
-bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers, bool p_pair, bool p_sampled) {
+bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers, bool p_pair) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, false);
 	const bool pair = p_pair && !p_cube;
@@ -665,7 +668,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	// as many exist as the light's cached cascades (and the layers made ahead for it) use.
 	const int layers = pair ? LightInstance::SHADOW_CACHE_POOL : (p_cube ? 6 : CLAMP(p_layers, 1, 6));
 	const bool made_before = pair ? li->shadow_cache_pair : (li->shadow_cache.is_valid() && RD::get_singleton()->texture_is_valid(li->shadow_cache));
-	if (made_before && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair && li->shadow_cache_sampled == p_sampled) {
+	if (made_before && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair) {
 		return false;
 	}
 	light_instance_free_shadow_cache(p_light_instance);
@@ -674,7 +677,6 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	li->shadow_cache_cube = p_cube;
 	li->shadow_cache_layers = layers;
 	li->shadow_cache_pair = pair;
-	li->shadow_cache_sampled = p_sampled;
 	li->shadow_cache_fresh = 0;
 	if (pair) {
 		return true;
@@ -685,10 +687,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	tf.height = p_size.y;
 	tf.texture_type = p_cube ? RD::TEXTURE_TYPE_CUBE : (layers > 1 ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D);
 	tf.array_layers = layers;
-	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
-	if (p_sampled) {
-		tf.usage_bits |= RD::TEXTURE_USAGE_SAMPLING_BIT;
-	}
+	tf.usage_bits = p_cube ? get_cubemap_depth_usage_bits() : get_shadow_atlas_depth_usage_bits();
 	li->shadow_cache = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(li->shadow_cache, "Shadow Still Casters Cache");
 	for (int i = 0; i < layers; i++) {
@@ -708,10 +707,7 @@ RID LightStorage::_shadow_cache_pair_make(LightInstance *p_li, const char *p_nam
 	tf.height = p_li->shadow_cache_size.y;
 	tf.texture_type = RD::TEXTURE_TYPE_2D;
 	tf.array_layers = 1;
-	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
-	if (p_li->shadow_cache_sampled) {
-		tf.usage_bits |= RD::TEXTURE_USAGE_SAMPLING_BIT;
-	}
+	tf.usage_bits = get_shadow_atlas_depth_usage_bits();
 	RID tex = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(tex, p_name);
 	if (p_framebuffer) {
@@ -784,6 +780,18 @@ RID LightStorage::light_instance_get_shadow_cache_scratch(RID p_light_instance) 
 	return li->shadow_cache_scratch;
 }
 
+RID LightStorage::light_instance_get_shadow_cache_movers(RID p_light_instance, int p_cascade) {
+	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL_V(li, RID());
+	ERR_FAIL_COND_V(!li->shadow_cache_pair, RID());
+	ERR_FAIL_INDEX_V(p_cascade, RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES, RID());
+	RID &tex = li->shadow_cache_movers[p_cascade];
+	if (!tex.is_valid() || !RD::get_singleton()->texture_is_valid(tex)) {
+		tex = _shadow_cache_pair_make(li, "Shadow Kept Cascade (without movers)", false, nullptr);
+	}
+	return tex;
+}
+
 void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL(li);
@@ -807,6 +815,12 @@ void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 		RD::get_singleton()->free_rid(li->shadow_cache_scratch);
 	}
 	li->shadow_cache_scratch = RID();
+	for (RID &tex : li->shadow_cache_movers) {
+		if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
+			RD::get_singleton()->free_rid(tex);
+		}
+		tex = RID();
+	}
 	li->shadow_cache_size = Size2i();
 	li->shadow_cache_pair = false;
 	li->shadow_cache_fresh = 0;
@@ -1039,19 +1053,20 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						? light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY]
 						: 0.0;
 
-				float angular_diameter = light->param[RSE::LIGHT_PARAM_SIZE];
-				if (angular_diameter > 0.0) {
+				float sun_radius = light->param[RSE::LIGHT_PARAM_SIZE];
+				if (sun_radius > 0.0) {
 					// I know tan(0) is 0, but let's not risk it with numerical precision.
 					// technically this will keep expanding until reaching the sun, but all we care
 					// is expand until we reach the radius of the near plane (there can't be more occluders than that)
-					angular_diameter = Math::tan(Math::deg_to_rad(angular_diameter));
+					// The size is the disc's angular diameter: a blocker's shadow widens by the radius to either side.
+					sun_radius = Math::tan(Math::deg_to_rad(sun_radius * 0.5f));
 					if (light->has_shadow_in(RSE::SHADOW_RENDERER_RASTERIZER) && light->param[RSE::LIGHT_PARAM_SHADOW_BLUR] > 0.0) {
 						// Only enable PCSS-like soft shadows if blurring is enabled.
 						// Otherwise, performance would decrease with no visual difference.
 						r_directional_light_soft_shadows = true;
 					}
 				} else {
-					angular_diameter = 0.0;
+					sun_radius = 0.0;
 				}
 
 				light_data.bake_mode = light->bake_mode;
@@ -1133,9 +1148,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					RSE::LightDirectionalShadowMode smode = light->directional_shadow_mode;
 
 					light_data.soft_shadow_scale = light->param[RSE::LIGHT_PARAM_SHADOW_BLUR];
-					light_data.softshadow_angle = angular_diameter;
+					light_data.softshadow_angle = sun_radius;
 
-					if (angular_diameter <= 0.0) {
+					if (sun_radius <= 0.0) {
 						light_data.soft_shadow_scale *= RendererSceneRenderRD::get_singleton()->directional_shadow_quality_radius_get(); // Only use quality radius for PCF
 					}
 
@@ -1162,7 +1177,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						light_data.shadow_normal_bias[j] = light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * light_instance->shadow_transform[j].shadow_texel_size;
 						light_data.shadow_transmittance_bias[j] = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS] / 100.0 * bias_scale;
 						light_data.shadow_z_range[j] = light_instance->shadow_transform[j].farplane;
-						light_data.shadow_range_begin[j] = light_instance->shadow_transform[j].range_begin;
+						light_data.shadow_soft_reach[j] = light_instance->shadow_transform[j].bias_scale; // The window's depth, without a cached one's slack.
 						RendererRD::MaterialStorage::store_camera(shadow_mtx, light_data.shadow_matrices[j]);
 
 						Vector2 uv_scale = light_instance->shadow_transform[j].uv_scale;
@@ -2133,7 +2148,7 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 		}
 		atlas->reflections.resize(atlas->count);
 		for (int i = 0; i < atlas->count; i++) {
-			atlas->reflections.write[i].data.update_reflection_data(atlas->reflection_texture_size, mipmaps, false, atlas->reflection, i, update_always, RendererSceneRenderRD::get_singleton()->get_sky()->roughness_layers, RendererSceneRenderRD::get_singleton()->_render_buffers_get_preferred_color_format(), atlas->uv_border_size);
+			atlas->reflections.write[i].data.update_reflection_data(atlas->reflection_texture_size, mipmaps, false, atlas->reflection, i, update_always, RendererSceneRenderRD::get_singleton()->get_sky()->roughness_layers, get_reflection_probe_color_format(), atlas->uv_border_size);
 		}
 
 		for (int i = 0; i < 6; i++) {
@@ -2405,7 +2420,7 @@ void LightStorage::update_reflection_probe_buffer(RenderDataRD *p_render_data, c
 }
 
 RD::DataFormat LightStorage::get_reflection_probe_color_format() {
-	return RendererSceneRenderRD::get_singleton()->_render_buffers_get_preferred_color_format();
+	return RendererSceneRenderRD::get_singleton()->_render_buffers_get_map_color_format();
 }
 
 uint32_t LightStorage::get_reflection_probe_color_usage_bits(bool p_storage) {
@@ -3117,8 +3132,10 @@ RD::DataFormat LightStorage::get_shadow_atlas_depth_format(bool p_16_bits) {
 	return p_16_bits ? RD::DATA_FORMAT_D16_UNORM : RD::DATA_FORMAT_D32_SFLOAT;
 }
 
+// Shared by the lights' kept layers (light_instance_ensure_shadow_cache()), which are copied from: usage is part of a
+// framebuffer's format, so with one set of bits the casters' pipelines, compiled ahead for the atlas, draw both.
 uint32_t LightStorage::get_shadow_atlas_depth_usage_bits() {
-	return RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	return RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
 }
 
 /* DIRECTIONAL SHADOW */
@@ -3270,12 +3287,43 @@ RID LightStorage::get_cubemap_fb(int p_size, int p_pass) {
 	return cubemap->side_fb[p_pass];
 }
 
+void LightStorage::get_lamp_faces(const Size2i &p_size, RID &r_texture, RID &r_framebuffer) {
+	const Size2i size = lamp_faces.size.max(p_size);
+	if (size != lamp_faces.size) {
+		if (lamp_faces.texture.is_valid()) {
+			RD::get_singleton()->free_rid(lamp_faces.texture); // And its framebuffer.
+		}
+		RD::TextureFormat tf;
+		tf.format = get_cubemap_depth_format();
+		tf.width = size.x;
+		tf.height = size.y;
+		tf.usage_bits = get_cubemap_depth_usage_bits();
+		lamp_faces.texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(lamp_faces.texture, "Lamp Shadow Faces");
+		lamp_faces.framebuffer = RD::get_singleton()->framebuffer_create({ lamp_faces.texture });
+		lamp_faces.size = size;
+	}
+	r_texture = lamp_faces.texture;
+	r_framebuffer = lamp_faces.framebuffer;
+}
+
+int LightStorage::shadow_atlas_get_light_instance_size(RID p_atlas, RID p_light_instance) {
+	const ShadowAtlas *atlas = shadow_atlas_owner.get_or_null(p_atlas);
+	ERR_FAIL_NULL_V(atlas, 0);
+	const uint32_t *key = atlas->shadow_owners.getptr(p_light_instance);
+	if (!key) {
+		return 0;
+	}
+	const uint32_t quadrant = (*key >> QUADRANT_SHIFT) & 0x3;
+	return (atlas->size >> 1) / MAX(atlas->quadrants[quadrant].subdivision, 1u);
+}
+
 RD::DataFormat LightStorage::get_cubemap_depth_format() {
 	return RD::get_singleton()->texture_is_format_supported_for_usage(RD::DATA_FORMAT_D32_SFLOAT, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) ? RD::DATA_FORMAT_D32_SFLOAT : RD::DATA_FORMAT_X8_D24_UNORM_PACK32;
 }
 
 uint32_t LightStorage::get_cubemap_depth_usage_bits() {
-	return RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	return RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT; // One set with the kept layers, as the atlas's.
 }
 
 bool LightStorage::get_shadow_cubemaps_used() const {

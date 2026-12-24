@@ -4351,7 +4351,7 @@ void RenderingDeviceDriverD3D12::command_bind_push_constants(CommandBufferID p_c
 
 // ----- CACHE -----
 
-bool RenderingDeviceDriverD3D12::pipeline_cache_create(const Vector<uint8_t> &p_data) {
+bool RenderingDeviceDriverD3D12::pipeline_cache_create(const String &p_directory, uint64_t p_max_size) {
 	return false;
 }
 
@@ -4359,12 +4359,8 @@ void RenderingDeviceDriverD3D12::pipeline_cache_free() {
 	ERR_FAIL_MSG("Not implemented.");
 }
 
-size_t RenderingDeviceDriverD3D12::pipeline_cache_query_size() {
-	ERR_FAIL_V_MSG(0, "Not implemented.");
-}
-
-Vector<uint8_t> RenderingDeviceDriverD3D12::pipeline_cache_serialize() {
-	ERR_FAIL_V_MSG(Vector<uint8_t>(), "Not implemented.");
+void RenderingDeviceDriverD3D12::pipeline_cache_save(uint64_t p_min_growth, bool p_closing) {
+	ERR_FAIL_MSG("Not implemented.");
 }
 
 /*******************/
@@ -5969,6 +5965,8 @@ uint64_t RenderingDeviceDriverD3D12::limit_get(Limit p_limit) {
 			return D3D12_REQ_TEXTURECUBE_DIMENSION;
 		case LIMIT_MAX_TEXTURES_PER_SHADER_STAGE:
 			return device_limits.max_srvs_per_shader_stage;
+		case LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE:
+			return D3D12_UAV_SLOT_COUNT; // Of the lowest resource binding tier.
 		case LIMIT_MAX_UNIFORM_BUFFER_SIZE:
 			return 65536;
 		case LIMIT_MAX_VIEWPORT_DIMENSIONS_X:
@@ -6039,6 +6037,7 @@ uint64_t RenderingDeviceDriverD3D12::api_trait_get(ApiTrait p_trait) {
 bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 	switch (p_feature) {
 		case SUPPORTS_HALF_FLOAT:
+		case SUPPORTS_SHADER_16_BIT_TYPES:
 			return shader_capabilities.native_16bit_ops;
 		case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:
 			return true;

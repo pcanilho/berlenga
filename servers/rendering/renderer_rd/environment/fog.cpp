@@ -423,6 +423,7 @@ void Fog::FogShaderData::set_code(const String &p_code) {
 		version = fog_singleton->volumetric_fog.shader.version_create();
 	} else {
 		pipeline.free();
+		pixel_pipeline.free();
 	}
 
 	fog_singleton->volumetric_fog.shader.version_set_compute_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_COMPUTE], gen_code.defines);
@@ -697,7 +698,7 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 	// Per-pixel fog volumes are drawn over the opaque scene after it is rasterised or traced (the path tracer composites
 	// them over its output, so they keep their detail there too).
-	const bool pixel_allowed = true;
+	const bool pixel_allowed = p_settings.pixel_volumes;
 	fog->pixel_volumes.clear();
 	fog->pixel_reach = 0.0f;
 
@@ -1326,10 +1327,12 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 	params.use_temporal_reprojection = RendererSceneRenderRD::get_singleton()->environment_get_volumetric_fog_temporal_reprojection(p_settings.env);
 	params.temporal_blend = RendererSceneRenderRD::get_singleton()->environment_get_volumetric_fog_temporal_reprojection_amount(p_settings.env);
 
+	params.sky_radiance_scale = 1.0f;
 	if (sky_rid.is_valid()) {
 		float uv_border_size = p_settings.sky->sky_get_uv_border_size(sky_rid);
 		params.sky_border_size[0] = uv_border_size;
 		params.sky_border_size[1] = 1.0f - uv_border_size * 2.0f;
+		params.sky_radiance_scale = p_settings.sky->sky_get_radiance_scale(sky_rid);
 	}
 
 	{

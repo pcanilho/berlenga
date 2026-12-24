@@ -45,10 +45,18 @@ class StreetWater3D : public Node3D {
 	mutable Mutex readback_mutex;
 	PackedByteArray rb_data;
 	int rb_n = 0;
+	int rb_layout = 0; // counts the window's layouts, so a map of an earlier one read back late is dropped
 	Vector2i rb_origin;
 	float rb_cell = 1.0f;
-	void _rt_on_readback(const PackedByteArray &p_data, int p_n, Vector2i p_origin, float p_cell);
+	void _forget_readback();
+	void _rt_on_readback(const PackedByteArray &p_data, int p_n, Vector2i p_origin, float p_cell, int p_layout);
+	// Water space to the world: the frame's, moved along by what shift_frame() has added up to.
 	Transform3D _frame_xform() const;
+	Transform3D _frame_node_xform() const;
+	// shift_frame()'s sum, kept within one window: a whole window's shift leaves every cell on its texel.
+	double shift_x = 0.0;
+	double shift_z = 0.0;
+	Vector2i shifted_cells; // the cells taken out of it, so a map read back late still finds its place
 	TypedArray<NodePath> height_sources;
 	StringName height_group; // every node in it is a height source too (streets streamed in and out)
 	float rain_rate = 0.0f; // mm/h
@@ -100,7 +108,7 @@ class StreetWater3D : public Node3D {
 	int rt_n = 0;
 	int rt_load_bytes = 0;
 	bool rt_failed = false;
-	void _rt_frame(int p_n, const PackedByteArray &p_records, const PackedFloat32Array &p_items, const PackedFloat32Array &p_loads, int p_readback, Vector2i p_origin, float p_cell);
+	void _rt_frame(int p_n, const PackedByteArray &p_records, const PackedFloat32Array &p_items, const PackedFloat32Array &p_loads, int p_readback, Vector2i p_origin, float p_cell, int p_layout);
 	void _rt_free();
 
 	Vector3 _follow_point() const;
@@ -124,6 +132,9 @@ public:
 	NodePath get_follow_path() const { return follow_path; }
 	void set_frame_path(const NodePath &p_v) {
 		frame_path = p_v;
+		shift_x = 0.0;
+		shift_z = 0.0;
+		_forget_readback();
 		placed = false;
 	}
 	NodePath get_frame_path() const { return frame_path; }
@@ -165,11 +176,14 @@ public:
 	void clear_sphere(int64_t p_owner);
 	// Pour p_volume m3 over a disc round a world point at the next step (a drip, a bucket).
 	void add_water(const Vector3 &p_world_position, float p_volume, float p_radius = 0.05f);
+	// The frame (frame_path) has jumped back along the ground it carries, as a city strip that wraps to its next stretch
+	// does: what was at p_offset in it is now at its origin. The water stays where it is in the world, waves and all.
+	void shift_frame(const Vector3 &p_offset);
 	// Start over: measure the beds again, dry.
 	void reset();
 
 	Ref<Texture2DRD> get_map() const { return map; }
-	// x, z: world position of the window's corner; then its size and cell (m).
+	// x, z: water space position of the window's corner; then its size and cell (m).
 	Vector4 get_water_window() const;
 	float get_cost_ms() const { return cost_ms; }
 	static String get_shader_include();

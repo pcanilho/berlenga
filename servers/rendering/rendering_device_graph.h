@@ -284,6 +284,7 @@ public:
 		uint32_t height = 0;
 		LocalVector<RDD::TextureID> textures;
 		LocalVector<ResourceTracker *> trackers;
+		LocalVector<uint32_t> texel_bytes; // Of each attachment, all samples and layers. For the pass census.
 		HashMap<uint64_t, FramebufferStorage> storage_map;
 		void *render_pass_creation_user_data = nullptr;
 	};
@@ -358,6 +359,7 @@ private:
 		LocalVector<ResourceTracker *> command_trackers;
 		LocalVector<ResourceUsage> command_tracker_usages;
 		BitField<RDD::PipelineStageBits> stages = {};
+		BitField<RDD::BarrierAccessBits> second_access = {}; // Reads of buffers the list also uses another way (join_buffer_usages()).
 		int32_t index = 0;
 
 		void clear() {
@@ -365,6 +367,7 @@ private:
 			command_trackers.clear();
 			command_tracker_usages.clear();
 			stages.clear();
+			second_access.clear();
 		}
 	};
 
@@ -948,6 +951,7 @@ private:
 	LocalVector<Color> command_label_colors;
 	LocalVector<uint32_t> command_label_offsets;
 	int32_t command_label_index = -1;
+	LocalVector<int32_t> command_label_stack; // The labels around the current one.
 	String unlabelled_list_name; // The current compute list's shader, while no label is open (name_compute_list).
 	DrawInstructionList draw_instruction_list;
 	ComputeInstructionList compute_instruction_list;
@@ -957,6 +961,10 @@ private:
 	LocalVector<RecordedCommandListNode> command_list_nodes;
 	LocalVector<RecordedSliceListNode> read_slice_list_nodes;
 	LocalVector<RecordedSliceListNode> write_slice_list_nodes;
+	// Discardable attachments (and their parents) drawn to by the graph being recorded, and those a graph flushed in the
+	// middle of this frame stored: see carry_discardable_attachments(). Compared, never read through: they may be freed.
+	LocalVector<const ResourceTracker *> discardable_attachments;
+	HashSet<const ResourceTracker *> carried_attachments;
 	int32_t command_timestamp_index = -1;
 	int32_t command_synchronization_index = -1;
 	LocalVector<int32_t> frame_compute_list_commands; // Compute lists recorded this frame, waited on by ray tracing lists.
@@ -1047,7 +1055,9 @@ private:
 	bool stats_critical_chains = false;
 	// Pass census (RD_PASS_CENSUS=N): per labelled pass (labels need --gpu-markers), the draw and compute lists,
 	// direct and indirect draws, dispatches, pipeline binds and pipeline barrier calls recorded, printed every N frames
-	// as a per-frame mean. Finds where a front-end bound frame spends its commands.
+	// as a per-frame mean. Finds where a front-end bound frame spends its commands. Also the bytes of the attachments each
+	// pass loads and stores, which is what a tile based GPU moves between its tiles and main memory (textures, geometry and
+	// compute come on top).
 	struct CensusRow {
 		uint64_t lists = 0;
 		uint64_t draws = 0;
@@ -1057,6 +1067,9 @@ private:
 		uint64_t pipeline_binds = 0;
 		uint64_t barrier_calls = 0;
 		uint64_t full_barrier_calls = 0;
+		uint64_t threads = 0; // Of direct dispatches.
+		uint64_t load_bytes = 0; // Attachments read into and written out of tile memory: on a phone, traffic to main memory.
+		uint64_t store_bytes = 0;
 	};
 	uint32_t census_period = 0;
 	uint32_t census_frames = 0;
@@ -1065,6 +1078,7 @@ private:
 	CensusRow census_list; // The draw or compute list being recorded.
 	String _census_label(int32_t p_label_index) const;
 	void _census_add_list(bool p_compute);
+	void _census_add_attachments();
 	void _census_print();
 	uint64_t stats_frames = 0;
 	uint64_t stats_planned_frames = 0;
@@ -1094,6 +1108,8 @@ private:
 
 	static String _usage_to_string(ResourceUsage p_usage);
 	static bool _is_write_usage(ResourceUsage p_usage);
+	static void _add_list_second_usage(InstructionList &r_list, ResourceTracker *p_tracker, ResourceUsage &r_list_usage, ResourceUsage p_usage);
+	static void _add_list_second_access(const InstructionList &p_list, RecordedCommand *r_command);
 	static RDD::TextureLayout _usage_to_image_layout(ResourceUsage p_usage);
 	static RDD::BarrierAccessBits _usage_to_access_bits(ResourceUsage p_usage);
 	bool _check_command_intersection(ResourceTracker *p_resource_tracker, int32_t p_previous_command_index, int32_t p_command_index) const;
@@ -1206,6 +1222,7 @@ public:
 	// p_critical_chains (RD_GRAPH_STATS=3): also print, for the first ray trace and the frame's last level, the chain
 	// of commands each waits for last (at each step the predecessor on the highest level), to find false waits.
 	void set_pass_census(uint32_t p_period) { census_period = p_period; }
+	void census_add_threads(uint64_t p_threads) { census_list.threads += p_threads; }
 	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false) {
 		stats_logging = p_enabled;
 		stats_overlap_details = p_enabled && p_overlap_details;
@@ -1242,6 +1259,10 @@ public:
 	void add_raytracing_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size);
 	void add_raytracing_list_trace_rays(const RDD::ShaderBindingTable &p_raygen_sbt, const RDD::ShaderBindingTable &p_miss_sbt, const RDD::ShaderBindingTable &p_hit_sbt, const RDD::ShaderBindingTable &p_callable_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth);
 	void add_raytracing_list_uniform_set_prepare_for_use(RDD::ShaderID p_shader, RDD::UniformSetID p_uniform_set, uint32_t set_index);
+	// A buffer used two ways in one list, as a storage buffer that also holds the list's indirect arguments: r_usage is
+	// the one tracked (the write, if either writes), and the other's access is added to r_second_access, which the
+	// list's barrier makes the earlier writes visible to. Returns whether p_usage takes p_held's place.
+	static bool join_buffer_usages(ResourceUsage p_held, ResourceUsage p_usage, ResourceUsage &r_usage, BitField<RDD::BarrierAccessBits> &r_second_access);
 	void add_raytracing_list_usage(ResourceTracker *p_tracker, ResourceUsage p_usage);
 	void add_raytracing_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages);
 	void add_raytracing_list_end();
@@ -1296,6 +1317,10 @@ public:
 	void name_compute_list(const String &p_shader_name);
 	void begin_label(const Span<char> &p_label_name, const Color &p_color);
 	void end_label();
+	// Before end(), when the frame goes on in another graph: its passes may read what this one drew, which this one can't
+	// see. Discardable attachments are stored, and loaded by the next pass that draws to them.
+	void carry_discardable_attachments();
+	void clear_carried_attachments() { carried_attachments.clear(); }
 	void end(bool p_reorder_commands, bool p_full_barriers, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool);
 	static ResourceTracker *resource_tracker_create();
 	static void resource_tracker_free(ResourceTracker *p_tracker);

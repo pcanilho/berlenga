@@ -78,7 +78,7 @@
 // (bent at a front face; bsdf_pdf 1 when it was), and nothing for any other surface.
 const uint CAUSTIC_PHOTON_FLAG = (1u << 18);
 
-layout(set = 0, binding = RT_CAUSTICS_BINDING, std430) coherent buffer CausticsBuffer {
+layout(set = 0, binding = RT_CAUSTICS_BINDING, std430) RT_TABLE_COHERENT buffer CausticsBuffer {
 	uint data[];
 }
 rt_caustics;
@@ -86,6 +86,9 @@ rt_caustics;
 // RT_PARAM_CAUSTICS_STATE: 0 off, else 1 + the slot written this frame + 4 when last frame's is valid
 // + 8 times (the cascades in use - 1) + 32 with the column map (light shafts).
 bool rt_caustics_enabled() {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_CAUSTICS)) {
+		return false;
+	}
 	return get_rt_param(RT_PARAM_CAUSTICS_STATE) > 0.5 && uint(rt_caustics.data.length()) >= RT_CAUSTICS_UINTS;
 }
 

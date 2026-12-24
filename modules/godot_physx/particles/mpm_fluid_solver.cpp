@@ -30,6 +30,7 @@
 
 #include "mpm_fluid_solver.h"
 
+#include "../godot_physx_compute_needs.h"
 #include "mpm_bs_bdispatch.glsl.gen.h"
 #include "mpm_bs_binsert.glsl.gen.h"
 #include "mpm_bs_clear.glsl.gen.h"
@@ -971,15 +972,26 @@ MPMFluidSolver::MPMFluidSolver() {
 		// synchronously on this thread (the old path -- fine for automated tests,
 		// where nothing is being rendered anyway).
 		if (!DisplayServer::can_create_rendering_device()) {
+			missing = godot_physx_missing_for_compute(nullptr, String());
 			gpu.unref();
 			return;
 		}
 		gpu->rd = rs->create_local_rendering_device();
 		if (gpu->rd == nullptr) {
+			missing = godot_physx_missing_for_compute(nullptr, String());
 			gpu.unref();
 			return;
 		}
 		gpu->local = true;
+	}
+	missing = godot_physx_missing_for_compute(gpu->rd, String(mpm_bs_diffuse_spawn_shader_glsl));
+	if (!missing.is_empty()) {
+		if (gpu->local) {
+			memdelete(gpu->rd);
+		}
+		gpu->rd = nullptr;
+		gpu.unref();
+		return;
 	}
 	_dispatch(callable_mp(gpu.ptr(), &MPMFluidSolverGPU::rt_compile).bind(gpu));
 }
@@ -1039,7 +1051,14 @@ void MPMFluidSolver::_compute_scales() {
 		// undersized that case. 2x + a much bigger floor, still nowhere near
 		// the 2^21 hard ceiling.
 		const int64_t want = (int64_t)MAX(settings.particle_target, 1) * 2 + 16384;
-		max_blocks = (int)CLAMP(want, (int64_t)4096, (int64_t)(1 << 21));
+#if defined(ANDROID_ENABLED) || defined(IOS_ENABLED)
+		// A shader may see 128 MB of a storage buffer (Vulkan's guarantee, and what the Android Vulkan Profile 2025
+		// still asks for): the grid's largest, 16 bytes a cell and 64 cells a block, stays within it.
+		const int64_t most = (int64_t)1 << 17;
+#else
+		const int64_t most = (int64_t)1 << 21;
+#endif
+		max_blocks = (int)CLAMP(want, (int64_t)4096, most);
 		hash_slots = (int)next_pow2((uint32_t)MAX(max_blocks * 3, 1024));
 	} else {
 		max_blocks = 0;

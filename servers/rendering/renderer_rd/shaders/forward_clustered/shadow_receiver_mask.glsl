@@ -24,7 +24,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 struct Mask {
 	vec4 to_light[3]; // rows of the world to light 3x4 (the light looks down its -z)
 	vec4 extent; // half_x, half_y (the cascade's window), grow_x, grow_y
-	vec4 range; // receiver_near, receiver_far (view depths this cascade serves), how far behind a seen surface it receives (transmittance), 0
+	vec4 range; // receiver_near, receiver_far (view depths this cascade serves), how far behind a seen surface it receives (transmittance), how far the camera may move while the cascade is kept (0: drawn every frame)
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Masks {
@@ -193,6 +193,71 @@ void main() {
 	vec4 world = camera.inv_view_projection * vec4(ndc, depth, 1.0);
 	vec3 pos = world.xyz / world.w;
 	float view_depth = dot(pos - camera.origin.xyz, camera.forward.xyz);
+	// A cascade kept for the next frame also receives what this pixel's surface may uncover by then: within the parallax
+	// of the camera's allowed move at its depth, the farther surfaces seen beside it go on behind it. One pixel in 16, the
+	// cells being far coarser.
+	// What comes into the view past the frame's edge may stand behind a surface that reaches the edge, however wide: along
+	// the edge's rays everything hidden counts, as far as the farthest surface seen on those rows of the frame (the
+	// cascade's grown cells reach past the edge).
+	bvec2 border = bvec2(p.x == 0 || p.x == camera.size.x - 1, p.y == 0 || p.y == camera.size.y - 1);
+	bool edge = (border.x && (p.y & 15) == 0) || (border.y && (p.x & 15) == 0) || all(border);
+	if (camera.up.w > 0.0 && (edge || all(equal(p & 3, ivec2(1))))) {
+		float move = 0.0;
+		for (int i = 0; i < camera.size.z; i++) {
+			move = max(move, masks.data[i].range.w);
+		}
+		vec3 ray = (pos - camera.origin.xyz) / max(view_depth, 0.01);
+		float parallax = move * float(camera.size.y) * 0.5 / (camera.up.w * max(view_depth, 0.01)); // pixels
+		// Eight ways, in steps short enough to look between near stems.
+		for (int k = 0; k < 48 && parallax >= 1.0; k++) {
+			float angle = float(k & 7) * 0.785398163;
+			ivec2 q = p + ivec2(round(vec2(cos(angle), sin(angle)) * parallax * float((k >> 3) + 1) / 6.0));
+			if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, camera.size.xy))) {
+				continue;
+			}
+			float beside = texelFetch(depth_buffer, q, 0).r;
+			if (beside <= 0.0 || beside >= depth) {
+				continue; // The sky, or nearer.
+			}
+			vec4 w = camera.inv_view_projection * vec4((vec2(q) + 0.5) / vec2(camera.size.xy) * 2.0 - 1.0, beside, 1.0);
+			float beside_depth = dot(w.xyz / w.w - camera.origin.xyz, camera.forward.xyz);
+			vec3 behind = camera.origin.xyz + ray * beside_depth;
+			for (int i = 0; i < camera.size.z; i++) {
+				if (masks.data[i].range.w > 0.0 && beside_depth >= masks.data[i].range.x && beside_depth <= masks.data[i].range.y) {
+					vec3 lc = to_light_point(uint(i), behind);
+					lc.z -= masks.data[i].range.z;
+					mark_light(uint(i), lc, vec3(0.0), ivec2(-1));
+				}
+			}
+		}
+		float hidden_to = 0.0;
+		if (edge) {
+			float farthest = 1.0;
+			for (int k = 0; k < 48; k++) {
+				ivec2 q = ivec2((k * 2 + 1) * camera.size.x / 96, clamp(p.y + (k % 3) * 8 - 8, 0, camera.size.y - 1));
+				farthest = min(farthest, texelFetch(depth_buffer, q, 0).r);
+			}
+			vec4 w = camera.inv_view_projection * vec4(ndc, max(farthest, 1e-9), 1.0);
+			hidden_to = farthest <= 0.0 ? 1e30 : dot(w.xyz / w.w - camera.origin.xyz, camera.forward.xyz);
+		}
+		for (int i = 0; i < camera.size.z && edge; i++) {
+			Mask m = masks.data[i];
+			float from = max(view_depth, m.range.x);
+			float to = min(hidden_to, m.range.y);
+			if (m.range.w <= 0.0 || from >= to) {
+				continue;
+			}
+			vec3 a = to_light_point(uint(i), camera.origin.xyz + ray * from);
+			vec3 b = to_light_point(uint(i), camera.origin.xyz + ray * to);
+			// Steps no longer than the grown cells reach.
+			int steps = clamp(int(ceil(length(b.xy - a.xy) / min(m.extent.z, m.extent.w))), 1, 128);
+			for (int k = 0; k <= steps; k++) {
+				vec3 lc = mix(a, b, float(k) / float(steps));
+				lc.z -= m.range.z;
+				mark_light(uint(i), lc, vec3(0.0), ivec2(-1));
+			}
+		}
+	}
 	for (int i = 0; i < camera.size.z; i++) {
 		if (view_depth < masks.data[i].range.x || view_depth > masks.data[i].range.y) {
 			continue;

@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "tests/test_macros.h"
+#include "tests/test_tools.h"
 
 TEST_FORCE_LINK(test_rid)
 
@@ -103,6 +104,46 @@ TEST_CASE("[RID] 'get_local_index'") {
 	CHECK(RID::from_uint64(1).get_local_index() == 1);
 	CHECK(RID::from_uint64(4'294'967'295).get_local_index() == 4'294'967'295);
 	CHECK(RID::from_uint64(4'294'967'297).get_local_index() == 1);
+}
+
+TEST_CASE("[RID_Owner] Elements still being made") {
+	RID_Owner<int, true> owner;
+	RID buffer[4];
+
+	const RID old = owner.make_rid(1);
+	const RID made = owner.make_rid(2);
+	owner.free(old);
+	const RID half_made = owner.allocate_rid();
+	REQUIRE(half_made.get_local_index() == old.get_local_index());
+
+	// The old RID is just not valid any more: no error, though its slot is between two owners.
+	ErrorDetector ed;
+	CHECK(owner.get_or_null(old) == nullptr);
+	CHECK_FALSE(owner.owns(old));
+	CHECK_FALSE(ed.has_error);
+
+	// Using the one still being made is an error.
+	ERR_PRINT_OFF;
+	CHECK(owner.get_or_null(half_made) == nullptr);
+	ERR_PRINT_ON;
+	CHECK(ed.has_error);
+
+	// Walks leave it out, and never write past the buffer.
+	CHECK(owner.get_rid_count() == 2);
+	REQUIRE(owner.get_owned_list().size() == 1);
+	CHECK(owner.get_owned_list()[0] == made);
+	CHECK(owner.fill_owned_buffer(buffer, 4) == 1);
+	CHECK(buffer[0] == made);
+
+	owner.initialize_rid(half_made, 3);
+	REQUIRE(owner.get_or_null(half_made) != nullptr);
+	CHECK(*owner.get_or_null(half_made) == 3);
+	CHECK(owner.get_owned_list().size() == 2);
+	CHECK(owner.fill_owned_buffer(buffer, 4) == 2);
+	CHECK(owner.fill_owned_buffer(buffer, 1) == 1);
+
+	owner.free(half_made);
+	owner.free(made);
 }
 
 #ifdef THREADS_ENABLED

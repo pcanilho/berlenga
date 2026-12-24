@@ -45,6 +45,7 @@
 #include "cloth/physx_skin_wetness_3d.h"
 #include "cloth/physx_skinned_cloth_3d.h"
 #ifdef GODOT_PHYSX_FLOW
+#include "flow/flow_puffs.h"
 #include "flow/physx_building_fire_3d.h"
 #include "flow/physx_burnable_3d.h"
 #include "flow/physx_cave_mist_3d.h"
@@ -210,6 +211,7 @@ void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		PhysXFlowRenderEffect::free_shared();
 		PhysXFlowTracedEffect::free_shared();
 		PhysXBurnable3D::free_materials();
+		FlowPuffs::free_shared();
 	}
 #endif
 }

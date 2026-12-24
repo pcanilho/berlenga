@@ -54,10 +54,12 @@ public:
 		DRAW_END_FRAME_WAIT, // of which: the frame pacing fence wait (GPU still on an older frame)
 		DRAW_NOTIFIERS, // visibility notifiers
 		DRAW_POST_STEPS, // frame drawn callbacks, profile readback
+		RENDER_QUEUE, // the render thread's queued server calls, _draw left out (Separate thread model)
 		// Frame setup (RendererSceneCull::update and canvas update).
 		SETUP_INDEXERS, // BVH incremental optimisation
 		SETUP_SCENE_RENDER, // dirty skies, fog settings
 		SETUP_DIRTY_INSTANCES, // _update_dirty_instance for every queued instance
+		SETUP_PAIRING, // then pairing them with the lights, probes and decals they meet
 		SETUP_RES_GLOBALS, // global shader uniforms
 		SETUP_RES_MATERIALS, // queued material updates
 		SETUP_RES_MULTIMESHES, // dirty MultiMesh uploads and AABB rebuilds
@@ -66,11 +68,18 @@ public:
 		SETUP_PARTS_REFRESH, // MultiMesh mesh parts refresh
 		SETUP_PARTICLE_COLLIDERS,
 		SETUP_CANVAS,
+		// Shadow maps on the render thread, after the scene cull listed their casters (part of DRAW_VIEWPORTS).
+		SHADOW_LIST, // each view's surfaces listed, with their levels of detail
+		SHADOW_SORT,
+		SHADOW_INSTANCES, // instance data written, equal neighbours joined into instanced draws
+		SHADOW_SETS, // cull jobs sent, instance buffers flushed, a uniform set per pass
+		SHADOW_RECORD, // draws recorded into the RenderingDevice's lists
 		PART_MAX,
 	};
 
 	enum Count {
 		DIRTY_INSTANCES, // instances processed by update_dirty_instances
+		DIRTY_PAIR_CHANGES, // pairs won and lost
 		DIRTY_AABB, // of which with an AABB update
 		DIRTY_DEPENDENCIES, // of which with a dependency (materials, mesh) update
 		DIRTY_SET_TRANSFORM, // instance_set_transform calls that changed the transform
@@ -85,6 +94,9 @@ public:
 		MULTIMESH_AABB_REBUILDS,
 		MULTIMESH_AABB_INSTANCES, // instances read by those rebuilds
 		SKELETONS_UPDATED,
+		SHADOW_PASSES, // render passes of shadow maps
+		SHADOW_ELEMENTS, // surfaces listed in them, one per view each is in
+		SHADOW_DRAWS, // draws they were joined into
 		COUNT_MAX,
 	};
 
@@ -99,9 +111,14 @@ public:
 	static _FORCE_INLINE_ bool enabled() { return interval > 0; }
 
 	static void add(Part p_part, uint64_t p_usec);
+	// The render thread ran its queue for p_usec, _draw() included: RENDER_QUEUE gets what was not in draw_usec.
+	static void queue_run(uint64_t p_usec);
+	static inline std::atomic<uint64_t> draw_usec{ 0 }; // _draw() since the last queue_run()
 	static void count(Count p_count, uint64_t p_n = 1);
 	// One processed dirty instance: its base type, CPU time and owner (the node that made it, 0 if none).
 	static void dirty_instance(int p_base_type, uint64_t p_usec, ObjectID p_owner);
+	// One node's step in the frame (its internal and own notification): the FRAME_CPU_NODES line names the costliest.
+	static void node_step(ObjectID p_node, bool p_physics, uint64_t p_usec);
 	// One material update: its shader (path, or the head of its code) and CPU time.
 	static void material_update(const String &p_shader, uint64_t p_usec);
 	// One material_set_param call that queued an update: the parameter, and whether its value is the one it had.
