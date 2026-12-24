@@ -4118,6 +4118,19 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 		}
 		declared.insert(am->get_instance_id());
 	}
+	bool rigged = false;
+#ifdef VEGETATION_HAS_TREE_WIND
+	rigged = TreeWind3D::get_mesh_bone_count(am) > 0;
+#endif
+	const float flutter = rigged ? -1.0f : TreeGenerator::get_shoot_displacement(am);
+	if (flutter >= 0.0f) {
+		// A shrub or a tree without bones moves by its leaves' flutter alone: a box and clusters no larger than that.
+		const AABB still = am->get_aabb();
+		am->set_meta(SNAME("vertex_rest_aabb"), still);
+		am->set_custom_aabb(still.grow(flutter));
+		RS::get_singleton()->mesh_set_motion_bounds(am->get_rid(), AABB(), 0.0f, flutter, Vector2());
+		return;
+	}
 	const Ref<ShaderMaterial> mat = am->surface_get_material(0);
 	if (mat.is_null()) {
 		return; // Crown hulls (StandardMaterial3D) do not move.
