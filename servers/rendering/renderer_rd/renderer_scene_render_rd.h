@@ -70,6 +70,14 @@ protected:
 	RendererRD::Luminance *luminance = nullptr;
 	RendererRD::SMAA *smaa = nullptr;
 	RendererRD::ToneMapper *tone_mapper = nullptr;
+
+	// The clouds' sky visibility and optical depth for the scene shaders (cloud_sky_inc.glsl), from the
+	// weather_cloud_sky_map and weather_cloud_sky_rect shader globals. _update_cloud_sky() brings the buffer up to date and
+	// returns the map: white, with the buffer off, without one.
+	RID cloud_sky_buffer;
+	float cloud_sky_data[8] = {};
+	static RID _cloud_sky_texture(float r_data[8]);
+	RID _update_cloud_sky();
 	RendererRD::FSR *fsr = nullptr;
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
@@ -96,6 +104,7 @@ protected:
 
 	// p_adaptive_full_rate: an Adaptive viewport shades this frame at 1x1 (path traced frames: only overlays rasterize).
 	void _update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_adaptive_full_rate = false);
+	void _vrs_adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, bool p_internal, bool p_temporal_upscale);
 
 	virtual void setup_render_buffer_data(Ref<RenderSceneBuffersRD> p_render_buffers) = 0;
 

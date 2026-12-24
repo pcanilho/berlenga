@@ -1701,6 +1701,9 @@ int ShaderRD::check_all_variants(const String &p_dump_dir) {
 				if (ss.source.contains("#define STENCIL_WRITE_USED\n")) {
 					writes += " stencil_write";
 				}
+				if (ss.source.contains("#define DEPTH_TEST_DISABLED_USED\n") || ss.source.contains("#define DEPTH_DRAW_NEVER_USED\n")) {
+					writes += " no_depth_write";
+				}
 				index->store_line(file + "\t" + jobs[ss.first_job].label + "\t" + writes.strip_edges());
 			}
 		}

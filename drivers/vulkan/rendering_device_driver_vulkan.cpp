@@ -40,6 +40,7 @@
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/vulkan_hooks.h"
+#include "servers/rendering/rendering_server_enums.h"
 
 #include <thirdparty/misc/smolv.h>
 
@@ -1698,7 +1699,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 }
 
 void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
-	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM;
+	// Adaptive rates (Viewport.VRS_ADAPTIVE) go by tile, as the shading rate attachment does; the density map is read
+	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
+	// SceneTree defines the setting, Adaptive by default, after the device exists.
+	const bool adaptive = VulkanHooks::get_singleton() == nullptr && (!ProjectSettings::get_singleton()->has_setting("rendering/vrs/mode") || int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE);
+	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using
 		// this technique. Performance as a result is higher than when using fragment shading rate.
@@ -10710,6 +10715,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return physical_device_features.fragmentStoresAndAtomics;
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
 			return raytracing_capabilities.raytracing_pipeline_support && (raytracing_capabilities.invocation_reorder_support || raytracing_capabilities.invocation_reorder_nv_support);
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV:

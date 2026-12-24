@@ -252,9 +252,6 @@ protected:
 	// The clouds' sky visibility (the weather_cloud_sky_map and weather_cloud_sky_rect shader globals, set 0 bindings
 	// 25 and 26): the surfaces' sky light dims under thick cloud. White and off without them.
 	RID cloud_sky_texture_bound;
-	RID cloud_sky_buffer;
-	float cloud_sky_data[8] = {};
-	RID _cloud_sky_texture(float r_data[8]);
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
@@ -1323,44 +1320,8 @@ protected:
 
 	// Instance state pass (docs/ideas/gpu-driven-plants.md): every MultiMesh this frame's passes draw whose material has
 	// an instance_state() gets it run once, before the first pass. Called at the top of each view's render.
-	// DispatchParams in instance_state.glsl.
-	struct InstanceStateParams {
-		float model[12];
-		float prev_model[12];
-		uint32_t count;
-		uint32_t stride;
-		uint32_t color_offset;
-		uint32_t custom_offset;
-		uint32_t current_base;
-		uint32_t previous_base;
-		uint32_t per;
-		uint32_t format_2d;
-		uint32_t records_address[2]; // Batched only (rendering/gpu_driven/instance_state_batched).
-		uint32_t states_address[2];
-		uint32_t first_group; // The job's first workgroup in its batch.
-		uint32_t pad[3];
-	};
-	static_assert(sizeof(InstanceStateParams) == 160);
-	struct InstanceStateDispatch {
-		RID multimesh;
-		RID material;
-		RID pipeline;
-		RID records;
-		RID states;
-		uint32_t count = 0;
-		uint32_t order = 0; // Gather order: ties in the batched sort.
-		bool batched = false;
-		InstanceStateParams params;
-	};
-	LocalVector<InstanceStateDispatch> instance_state_dispatches;
-	LocalVector<uint8_t> instance_state_params;
-	RID instance_state_params_buffer;
-	uint32_t instance_state_params_capacity = 0;
 	SafeNumeric<uint32_t> instance_state_draws[2][2]; // BERLENGA_MM_CULL_STATS=1: [shadow pass][state written this frame]
 	SafeNumeric<uint32_t> motion_one_call_draws[2]; // The same: MultiMesh motion pass draws [one call for the whole draw].
-	RID instance_state_frame_buffer;
-	RID instance_state_frame_set;
-	void _gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame);
 	void _update_instance_states(RenderDataRD *p_render_data);
 
 	// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): while a camera or shadow pass's render list

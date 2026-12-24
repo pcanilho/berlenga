@@ -2933,6 +2933,9 @@
 		<constant name="SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV" value="23" enum="Features">
 			Whether the path tracer's shaders use NVIDIA's spelling of shader execution reordering ([code]VK_NV_ray_tracing_invocation_reorder[/code], [code]GL_NV_shader_invocation_reorder[/code]) rather than [code]VK_EXT_ray_tracing_invocation_reorder[/code]: on Vulkan, when the device has the NV extension and its [code]rayTracingInvocationReorder[/code] feature, unless the environment variable [code]BERLENGA_PT_SER_EXTENSION=ext[/code] asks for the EXT one where both are present.
 		</constant>
+		<constant name="SUPPORTS_FRAGMENT_PIPELINE_STORES" value="25" enum="Features">
+			Support for storage buffer and image writes from fragment shaders. On Vulkan, requires the [code]fragmentStoresAndAtomics[/code] feature.
+		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.
 		</constant>

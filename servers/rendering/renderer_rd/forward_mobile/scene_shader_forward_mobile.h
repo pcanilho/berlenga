@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/instance_state_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_mobile/scene_forward_mobile.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -157,7 +158,14 @@ public:
 				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
 				uint32_t use_screen_space_shadows : 1; // Contact shadows of the first directional light (mobile/screen_space_shadows).
 				uint32_t float_color_dither : 1; // The color buffer is B10G11R11: rounds with noise, against bands.
-				uint32_t padding_3 : 28;
+				uint32_t page_feedback : 1; // This draw's turn to ask for pages (PageFeedbackRD).
+				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
+				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
+				uint32_t sss_specular_only : 1; // Skin's reflections, without the light its blur spreads (_process_sss()).
+				uint32_t sss_diffuse_only : 1; // Skin's light to blur, its strength in the alpha.
+				uint32_t instance_state_per : 3; // vec4s per record of the MultiMesh's instance state, written this frame; 0: none.
+				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
+				uint32_t padding_3 : 12;
 			};
 		};
 	};
@@ -275,8 +283,15 @@ public:
 		bool uses_alpha_antialiasing = false;
 		bool uses_depth_prepass_alpha = false;
 		bool uses_discard = false;
+		bool writes_depth = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes.
 		bool discard_only_camera_cutout = false;
+		bool has_camera_cutout = false; // it calls camera_cutout_discard()
+		// Its discards only cut a side page's bake or the camera cut-out: with camera_cutout_off it takes coarse shading rates.
+		bool discard_only_bake_or_cutout = false;
+		bool uses_page_feedback = false;
+		// The shader's instance_state() (docs/ideas/mobile-instance-state.md), for instance_state_pass.
+		RendererRD::InstanceStateRD::Program instance_state;
 		bool uses_roughness = false;
 		bool uses_normal = false;
 		bool uses_tangent = false;
@@ -364,6 +379,8 @@ public:
 		virtual void set_render_priority(int p_priority);
 		virtual void set_next_pass(RID p_pass);
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
+		// The material's uniforms and textures for instance_state_pass, made on first use.
+		RID instance_state_uniform_set;
 		virtual ~MaterialData();
 	};
 
@@ -376,6 +393,9 @@ public:
 
 	SceneForwardMobileShaderRD shader;
 	ShaderCompiler compiler;
+	// Not initialized (so every vertex() works the values out itself) where the GPU allows too few storage buffers a stage.
+	RendererRD::InstanceStateRD instance_state_pass; // docs/ideas/mobile-instance-state.md
+	static RendererRD::InstanceStateRD::Material _instance_state_material(RID p_material);
 	bool use_fp16 = false;
 	bool emulate_point_size = false;
 
