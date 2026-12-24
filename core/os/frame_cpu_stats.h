@@ -30,6 +30,9 @@
 // rendering server's frame setup (RenderingServer.get_frame_setup_time_cpu()) into its steps, with what made
 // instances and resources dirty. Off (the default) costs one branch per scope.
 //
+// BERLENGA_FRAME_CPU_LONG_MS=N (with it or alone): one FRAME_CPU_LONG line for every frame whose main loop work takes
+// N ms or more, with that frame's own parts, counts and costliest nodes and passes.
+//
 // Why: REALTIME_CPU's process_ms is the longest iteration of each second including RenderingServer::draw and the
 // frame pacing fence wait (Safe thread model), so it says neither where the CPU goes nor whether the frame waits on
 // the GPU. This line does: "wait" parts are fence waits, every other part is CPU work on its thread.
@@ -102,11 +105,13 @@ public:
 	static constexpr int BASE_TYPES = 16;
 	static constexpr int TOP_OBJECTS = 8;
 
-	static inline int interval = 0; // frames per report, 0 = off
+	static inline int interval = 0; // frames per report, 0 = none
+	static inline uint64_t long_usec = 0; // a frame at least this long gets a FRAME_CPU_LONG line of its own, 0 = none
+	static inline bool active = false; // either of them
 	static inline bool initialized = false;
 
 	static void init_from_environment();
-	static _FORCE_INLINE_ bool enabled() { return interval > 0; }
+	static _FORCE_INLINE_ bool enabled() { return active; }
 
 	static void add(Part p_part, uint64_t p_usec);
 	// The render thread ran its queue for p_usec, _draw() included: RENDER_QUEUE gets what was not in draw_usec.
@@ -115,6 +120,8 @@ public:
 	static void count(Count p_count, uint64_t p_n = 1);
 	// One processed dirty instance: its base type, CPU time and owner (the node that made it, 0 if none).
 	static void dirty_instance(int p_base_type, uint64_t p_usec, ObjectID p_owner);
+	// One node's step in the frame (its internal and own notification): the FRAME_CPU_NODES line names the costliest.
+	static void node_step(ObjectID p_node, bool p_physics, uint64_t p_usec);
 	// One material update: its shader (path, or the head of its code) and CPU time.
 	static void material_update(const String &p_shader, uint64_t p_usec);
 	// One material_set_param call that queued an update: the parameter, and whether its value is the one it had.
@@ -144,6 +151,8 @@ private:
 	static std::atomic<uint64_t> type_usec[BASE_TYPES];
 	static std::atomic<uint64_t> type_count[BASE_TYPES];
 	static int frames;
+
+	static void report_long_frame(const uint64_t *p_usec, const uint64_t *p_counts);
 };
 
 class FrameCpuScope {
