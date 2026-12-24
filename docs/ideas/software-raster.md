@@ -230,10 +230,11 @@ Turning the setting off at run time gives the hardware's draws back, so one laun
 ### Checked
 
 `docs/bench/compute_raster` on lavapipe, 960x540, the pass on against off: swaying tufts, flowers and sails past the
-triangle limit, a mirrored node, boards, a cut-out material and clustered spheres. 35 to 55 of 518,400 pixels differ with
-four cascades and 195 with one, scattered single pixels in both directions (two runs with it off: 13). They are texels
-whose centre lies on an edge, or depths one rounding step apart. A first launch still compiles shaders and draws the
-plants at another time: compare warm ones.
+triangle limit, a mirrored node, boards, a cut-out material and clustered spheres. 35 of 518,400 pixels differ with four
+cascades and 122 with one, scattered single pixels in both directions: texels whose centre lies on an edge, or depths one
+rounding step apart. With the limit on lamps' maps lifted, a spot light standing among the plants differs in 26: the
+perspective divide holds, and triangles that cross the near plane go to the hardware's list, which clips them. That is
+what the camera's depth pass needs next.
 
 ### Sources
 

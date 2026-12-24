@@ -12,15 +12,14 @@ extends Node3D
 
 var atlas := false
 var splits := 4
-var spot := false
 var frames := 40
 var out := ""
 var n := 0
+var swaying: Array[ShaderMaterial] = []
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--atlas": atlas = true
-		elif a == "--spot": spot = true
 		elif a.begins_with("--splits="): splits = int(a.substr(9))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
@@ -39,16 +38,6 @@ func _ready() -> void:
 	sun.directional_shadow_max_distance = 60.0
 	sun.directional_shadow_mode = [DirectionalLight3D.SHADOW_ORTHOGONAL, DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS][[1, 2, 4].find(splits)]
 	add_child(sun)
-	if spot:
-		sun.visible = false
-		var lamp := SpotLight3D.new()
-		lamp.position = Vector3(3, 0.9, 3)
-		lamp.rotation_degrees = Vector3(-12, 20, 0)
-		lamp.spot_range = 40.0
-		lamp.spot_angle = 50.0
-		lamp.light_energy = 12.0
-		lamp.shadow_enabled = true
-		add_child(lamp)
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(80, 80)
@@ -95,9 +84,10 @@ func sway_material(cut_out: bool) -> ShaderMaterial:
 shader_type spatial;
 render_mode cull_disabled;
 uniform float reach = 0.35;
+uniform float clock = 0.0; // Frames since the scene started: TIME also counts those of the boot splash.
 uniform sampler2D gusts : repeat_enable;
 void vertex() {
-	float t = TIME + INSTANCE_CUSTOM.x * 6.28;
+	float t = clock + TIME * 0.0 + INSTANCE_CUSTOM.x * 6.28;
 	float h = max(VERTEX.y, 0.0);
 	float gust = textureLod(gusts, MODEL_MATRIX[3].xz * 0.05, 0.0).r;
 	VERTEX.xz += vec2(sin(t), cos(t * 0.7)) * reach * min(h * h, 1.0) * (0.5 + gust);
@@ -114,6 +104,7 @@ void fragment() {
 	var m := ShaderMaterial.new()
 	m.shader = shader
 	m.set_shader_parameter("gusts", ImageTexture.create_from_image(noise))
+	swaying.push_back(m)
 	return m
 
 func tuft_mesh() -> ArrayMesh:
@@ -162,6 +153,8 @@ func petal_mesh(pole_height: float) -> ArrayMesh:
 
 func _process(_delta: float) -> void:
 	n += 1
+	for m in swaying:
+		m.set_shader_parameter("clock", n / 30.0)
 	if n == frames:
 		await RenderingServer.frame_post_draw
 		if out != "":
