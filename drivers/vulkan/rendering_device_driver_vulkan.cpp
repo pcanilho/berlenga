@@ -2532,6 +2532,18 @@ bool RenderingDeviceDriverVulkan::_can_have_own_memory() {
 	return count < MIN(physical_device_properties.limits.maxMemoryAllocationCount, 4096u) / 2;
 }
 
+// A pool holds one type of memory, and memory of its own must be new: neither falls back on what else there is, as VMA
+// does by itself (system memory when video memory is full, a block when there are too many memory objects). True after a
+// failure that is worth another try without them.
+static bool _allocate_anywhere(VkResult p_err, VmaAllocationCreateInfo &r_info) {
+	if (p_err == VK_SUCCESS || (r_info.pool == VK_NULL_HANDLE && !(r_info.flags & VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT))) {
+		return false;
+	}
+	r_info.pool = VK_NULL_HANDLE;
+	r_info.flags &= ~VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+	return true;
+}
+
 /*****************/
 /**** BUFFERS ****/
 /*****************/
@@ -2800,7 +2812,10 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	if (!Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
 		alloc_create_info.preferredFlags &= ~vma_flags_to_remove;
 		alloc_create_info.usage = vma_usage;
-		VkResult err = min_address_alignment ? vmaCreateBufferWithAlignment(allocator, &create_info, &alloc_create_info, min_address_alignment, &vk_buffer, &allocation, &alloc_info) : vmaCreateBuffer(allocator, &create_info, &alloc_create_info, &vk_buffer, &allocation, &alloc_info);
+		VkResult err = VK_SUCCESS;
+		do {
+			err = min_address_alignment ? vmaCreateBufferWithAlignment(allocator, &create_info, &alloc_create_info, min_address_alignment, &vk_buffer, &allocation, &alloc_info) : vmaCreateBuffer(allocator, &create_info, &alloc_create_info, &vk_buffer, &allocation, &alloc_info);
+		} while (_allocate_anywhere(err, alloc_create_info));
 		ERR_FAIL_COND_V_MSG(err, BufferID(), vformat("Can't create buffer of size: %d (VkResult error %d).", p_size, err));
 	} else {
 		VkResult err = vkCreateBuffer(vk_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER), &vk_buffer);
@@ -2809,9 +2824,13 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 			VkMemoryRequirements requirements = {};
 			vkGetBufferMemoryRequirements(vk_device, vk_buffer, &requirements);
 			requirements.alignment = MAX(requirements.alignment, min_address_alignment);
-			err = vmaAllocateMemory(allocator, &requirements, &alloc_create_info, &allocation, &alloc_info);
+			do {
+				err = vmaAllocateMemory(allocator, &requirements, &alloc_create_info, &allocation, &alloc_info);
+			} while (_allocate_anywhere(err, alloc_create_info));
 		} else {
-			err = vmaAllocateMemoryForBuffer(allocator, vk_buffer, &alloc_create_info, &allocation, &alloc_info);
+			do {
+				err = vmaAllocateMemoryForBuffer(allocator, vk_buffer, &alloc_create_info, &allocation, &alloc_info);
+			} while (_allocate_anywhere(err, alloc_create_info));
 		}
 		ERR_FAIL_COND_V_MSG(err, BufferID(), vformat("Can't allocate memory for buffer of size: %d (VkResult error %d).", p_size, err));
 		err = vmaBindBufferMemory2(allocator, allocation, 0, vk_buffer, nullptr);
@@ -3165,6 +3184,9 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 	const uint64_t memory_size = uint64_t(image_size) * create_info.arrayLayers * create_info.samples;
 	if (p_format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT) {
 		// Often no memory at all: left to the allocator.
+	} else if (memory_size <= OWN_MEMORY_MIN_SIZE && (create_info.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT))) {
+		// Left to the allocator too: drivers ask for memory of its own for what the GPU draws or writes to, which VMA
+		// passes over in a pool of fixed blocks. These images are few, and don't come and go with the camera.
 	} else if (memory_size <= OWN_MEMORY_MIN_SIZE) {
 		uint32_t mem_type_index = 0;
 		vmaFindMemoryTypeIndexForImageInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
@@ -3181,12 +3203,17 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 
 	if (!Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
 		alloc_create_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-		VkResult err = vmaCreateImage(allocator, &create_info, &alloc_create_info, &vk_image, &allocation, &alloc_info);
+		VkResult err = VK_SUCCESS;
+		do {
+			err = vmaCreateImage(allocator, &create_info, &alloc_create_info, &vk_image, &allocation, &alloc_info);
+		} while (_allocate_anywhere(err, alloc_create_info));
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't create Vulkan image in memory for use with extra GPU memory tracking (VkResult error %d).", err));
 	} else {
 		VkResult err = vkCreateImage(vk_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_IMAGE), &vk_image);
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't create Vulkan image (VkResult error %d).", err));
-		err = vmaAllocateMemoryForImage(allocator, vk_image, &alloc_create_info, &allocation, &alloc_info);
+		do {
+			err = vmaAllocateMemoryForImage(allocator, vk_image, &alloc_create_info, &allocation, &alloc_info);
+		} while (_allocate_anywhere(err, alloc_create_info));
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't allocate memory for Vulkan image (VkResult error %d).", err));
 		err = vmaBindImageMemory2(allocator, allocation, 0, vk_image, nullptr);
 		ERR_FAIL_COND_V_MSG(err, TextureID(), vformat("Couldn't bind memory to Vulkan image (VkResult error %d).", err));

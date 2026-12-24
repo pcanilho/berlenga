@@ -32,6 +32,12 @@ so none empties. The next view's resources fit the holes only in part, and new b
 Few resources are over 2 MB, and they hold most of the memory: in the valley about 160 of 66,000 hold half of it.
 NVIDIA's drivers allow 4,096 memory objects, so past 2,048 large resources go into 32 MB blocks.
 
+What the GPU draws or writes to (colour, depth and storage images) stays out of the pools at every size: drivers ask for
+memory of its own for it, and the allocator passes that over in a pool of fixed blocks.
+
+A pool holds one type of memory, so it has no way to system memory when video memory is full. A create that fails is
+tried again without a pool or memory of its own, as every create was made before.
+
 `rendering/rendering_device/vulkan/memory_by_size` (on) turns it off: 256 MB blocks, no memory of their own.
 
 ## Measured
