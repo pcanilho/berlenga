@@ -33,6 +33,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/hashfuncs.h"
 #include "core/templates/local_vector.h"
 
@@ -115,14 +116,22 @@ void PipelineCacheStore::_read_index() {
 		parts.clear();
 		return;
 	}
+	HashSet<uint64_t> known;
 	const uint64_t count = f->get_64();
 	for (uint64_t i = 0; i < count && !f->eof_reached(); i++) {
 		const uint64_t key = f->get_64();
 		const uint64_t last_used = f->get_64();
 		Part **part = parts.getptr(key);
 		if (part) {
-			(*part)->last_used = last_used; // A part the index doesn't know stays at 0, the first to go.
+			(*part)->last_used = last_used;
+			known.insert(key);
 			clock = MAX(clock, last_used);
+		}
+	}
+	// A part the index doesn't know was written after it, by another instance or a launch that was killed: as good as new.
+	for (KeyValue<uint64_t, Part *> &E : parts) {
+		if (!known.has(E.key)) {
+			E.value->last_used = clock;
 		}
 	}
 }
@@ -150,6 +159,8 @@ void PipelineCacheStore::_write_index() {
 	index_saved_usec = OS::get_singleton()->get_ticks_usec();
 	if (!_replace_file(directory.path_join(INDEX_FILE), bytes, Vector<uint8_t>())) {
 		WARN_PRINT_ONCE(vformat("Can't write the pipeline cache's index in %s.", directory));
+		MutexLock lock(mutex);
+		index_dirty = true;
 	}
 }
 

@@ -36,7 +36,6 @@ TEST_FORCE_LINK(test_pipeline_cache_store)
 #include "core/io/file_access.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
-#include "core/templates/hash_set.h"
 #include "core/templates/safe_refcount.h"
 #include "servers/rendering/pipeline_cache_store.h"
 #include "tests/test_utils.h"
@@ -244,6 +243,28 @@ TEST_CASE("[PipelineCacheStore] Damaged and missing files only cost their own pa
 			CHECK(launch.use(shader));
 		}
 	}
+}
+
+TEST_CASE("[PipelineCacheStore] Two instances on one directory") {
+	const String directory = _empty_directory("two_instances");
+	{
+		Launch launch(directory, 100000);
+		launch.use(1);
+		launch.use(2);
+	}
+	{
+		Launch first(directory, 100000);
+		first.use(3);
+		{
+			Launch second(directory, 100000);
+			CHECK_FALSE(second.use(4));
+		}
+		// The index written last, by the first instance, doesn't know 4.
+	}
+	// 4 counts as used lately all the same: 1 and 2 go before it.
+	Launch launch(directory, 2 * PART_SIZE);
+	CHECK(launch.use(3));
+	CHECK(launch.use(4));
 }
 
 TEST_CASE("[PipelineCacheStore] Saves wait for enough growth, and objects leave memory once saved") {
