@@ -31,6 +31,7 @@
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
 #                       then docs/bench/mobile_parity (hair, strands, impostors, see-through cards before
 #                       the sky, and that weather haze keeps its thickness without volumetric fog), Mobile against Forward+;
+#                       then docs/bench/material_parity: every material feature and light option, Mobile against Forward+;
 #                       then docs/bench/crowds (states.tscn): animated MultiMeshes changed while on screen, on the three
 #                       renderers; then docs/bench/raster_switches: eight scenes drawn with each raster speed-up they could upset off
 #                       and on must match (tools/raster_switches.py);
@@ -444,7 +445,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		done
 		grep -q 'DYNRES forced scale' "$OUT/smoke_xr_dynres_part$up.log" || x_fail="$x_fail never_scaled$up"
 		cmp_out="$cmp_out
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smoke_xr_dynres_native$up" noglow glow ssao glass smaa dof --min-psnr 38)"
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smoke_xr_dynres_native$up" noglow glow ssao glass smaa dof skin --min-psnr 38)"
 	done
 	bench_restore docs/bench/xr_smoke
 	echo "$cmp_out"
@@ -452,7 +453,7 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smo
 	if [ -n "$x_fail" ]; then
 		result FAIL "smoke dynamic resolution in VR:$x_fail (see $OUT/smoke_xr_dynres_*.log)"
 	else
-		result PASS "smoke dynamic resolution in VR (12 stills against views of that size)"
+		result PASS "smoke dynamic resolution in VR (14 stills against views of that size)"
 	fi
 fi
 
@@ -506,7 +507,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,skin,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,skin,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -522,7 +523,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	for part in part native; do
 		launch_watched 900 300 "$OUT/smoke_mobile_dynres_$part.log" "$BAD_M|DYNRES held" "" env VK_ICD_FILENAMES=$ICD $([ $part = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
 			--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
-			--shots=msaa,ssao,cutout,glow,screen,fxaa,smaa,dof,effect --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
+			--shots=msaa,ssao,cutout,glow,screen,fxaa,smaa,dof,effect,lens,night,skin --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
 		rc=$?
 		if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_dynres_$part.log"; then
 			m_fail="$m_fail dynres_$part(rc=$rc)"
@@ -545,26 +546,36 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	[ "$(grep -c 'pipelines compiled at draw time: 0$' "$OUT/smoke_mobile_mobile_lit.log")" = 2 ] || m_fail="$m_fail late_pipelines"
 	grep -q 'DYNRES forced scale' "$OUT/smoke_mobile_dynres_part.log" || m_fail="$m_fail dynres_never_scaled"
 	bench_restore docs/bench/mobile_smoke
+	# Page requests come from what is seen: a draw that writes them is depth tested late, so a hidden surface runs too.
+	bench_snapshot docs/bench/phone_ground
+	launch_watched 900 300 "$OUT/smoke_mobile_pages.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD PAGE_FEEDBACK_DEBUG=1 xvfb-run -a "$GODOT" --path docs/bench/phone_ground \
+		--rendering-driver vulkan --rendering-method mobile --resolution 320x180 --fixed-fps 30 -- --cache=8 --hidden --out="$OUT/smoke_mobile_pages"
+	rc=$?
+	bench_restore docs/bench/phone_ground
+	asked=$(grep 'read back' "$OUT/smoke_mobile_pages.log" | tail -n1)
+	if [ $rc -ne 0 ] || ! grep -q '800000000000005:' <<<"$asked" || grep -q '800000000000007:' <<<"$asked"; then
+		m_fail="$m_fail page_requests(rc=$rc)"
+	fi
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi glow --min-psnr 26)
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
 	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
 	# fog with half the sky's light 21, the sky read back twice as bright 15, no lens falloff 11, daylight colours at night 26,
 	# lamps' kept shadows of a plant's near and far forms together 23, a sky layer's alpha doubled 12, depth of field softening what is in focus 33.
 	cmp_out="$cmp_out
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges skyfog skybake dof lens night canvas layer --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout hole fading skin ranges skyfog skybake dof lens night canvas layer --min-psnr 38)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" smoke=smokelocal --min-psnr 30)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_forward_plus" "$OUT/smoke_mobile_forward_plus" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_uncached" "$OUT/smoke_mobile_uncached" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" wire smoke --min-psnr 28)
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao cutout screen fxaa smaa dof effect --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao cutout screen fxaa smaa dof effect lens night skin --min-psnr 38)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" glow --min-psnr 30)"
 	echo "$cmp_out"
 	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (27 stills against Forward+ or their own reference, 9 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (27 stills against Forward+ or their own reference, 12 at dynamic resolution, Compatibility drew, no shader or graph errors)"
 	fi
 fi
 
@@ -595,6 +606,33 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_parity/project.godot ]; then
+	echo "== smoke: every material feature and light option (Mobile against Forward+)"
+	BAD_M='SCRIPT ERROR|Error compiling|undeclared identifier|compilation error|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'
+	bench_snapshot docs/bench/material_parity
+	m_fail=""
+	for method in mobile forward_plus; do
+		log="$OUT/smoke_material_parity_$method.log"
+		launch_watched 900 300 "$log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/material_parity \
+			--rendering-driver vulkan --rendering-method $method --resolution 480x270 --fixed-fps 30 -- --out="$OUT/smoke_material_parity_$method"
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_M" "$log" || ! grep -q '^MATERIALS done' "$log"; then
+			m_fail="$m_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/material_parity
+	# Every shot agrees at 41 dB or more. Before: transmit and skin 18 (their shader did not compile on Mobile), aniso 34
+	# (metal brushed across bent the sky's reflection the wrong way), clouds 23 (full sun past the cloud shadow map).
+	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_material_parity_mobile" "$OUT/smoke_material_parity_forward_plus" base aniso rim backlight coat normal height detail burley wrap toon triplanar ao emission vertex_lit transmit skin soft area projector sun_projector decal proximity clouds refraction alpha hash shadow_only fog height_fog adjust agx glow blur blur_skin blur_msaa blur_screen blur_fog --min-psnr 38)"
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
+	if [ -n "$m_fail" ]; then
+		result FAIL "smoke materials and light options:$m_fail (see $OUT/smoke_material_parity_*.log)"
+	else
+		result PASS "smoke materials and light options (38 stills against Forward+)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_parity/project.godot ]; then
 	echo "== smoke: hair, strands, HLOD impostors, see-through cards and weather haze, Mobile against Forward+ (lavapipe)"
 	bench_snapshot docs/bench/mobile_parity
@@ -602,11 +640,14 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# clear: 23 Dec, Forward+ shaded see-through surfaces with the screen-space sun shadow of what is behind them (19.7 dB;
 	# 49.8 fixed). haze: Mobile without volumetric fog lost most of the rain haze; the bench checks the amount itself, and
 	# the pictures differ (Forward+ lights the air), so the still only has to be near.
-	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20; do
+	# plants, grass: 24 Dec, their wind from the instance state pass; the same picture with it off, where every vertex works
+	# it out itself, and the pass has to have run. grass also holds --fixed-fps to one start: a launch that began a frame
+	# later drew the wind 1/30 s on, 36 dB from the others (docs/ideas/boot-splash-progress.md, Fixed rate).
+	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34; do
 		name=${subject%%:*}
 		for method in mobile forward_plus; do
 			log="$OUT/smoke_parity_${method}_$name.log"
-			launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+			launch_watched 600 300 "$log" "$FATAL_RE" "" env BERLENGA_INSTANCE_STATE_STATS=1 VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
 				--rendering-driver vulkan --rendering-method $method --resolution 320x180 --fixed-fps 30 -- --subject=$name --out="$OUT/smoke_parity_${method}_$name.png"
 			rc=$?
 			if [ $rc -ne 0 ] || grep -qE 'SCRIPT ERROR|failed to compile' "$log" || ! grep -q '^MOBILE_PARITY done err=0' "$log"; then
@@ -617,11 +658,21 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$cmp_out"
 		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail still_$name"
 	done
+	for run in plants:45 grass:45; do
+		name=${run%%:*}
+		log="$OUT/smoke_parity_nostate_$name.log"
+		launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+			--rendering-driver vulkan --rendering-method mobile --resolution 320x180 --fixed-fps 30 -- --subject=$name --no-state --out="$OUT/smoke_parity_nostate_$name.png"
+		cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_parity_mobile" "$OUT/smoke_parity_nostate" $name --min-psnr ${run##*:})
+		echo "$cmp_out"
+		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail state_off_$name"
+		grep -q '^INSTANCE_STATE jobs=[1-9]' "$OUT/smoke_parity_mobile_$name.log" || p_fail="$p_fail no_state_$name"
+	done
 	bench_restore docs/bench/mobile_parity
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke Mobile parity:$p_fail (see $OUT/smoke_parity_*.log)"
 	else
-		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards and haze as on Forward+)"
+		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants and grass as on Forward+)"
 	fi
 fi
 

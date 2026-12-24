@@ -224,6 +224,7 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 	if (vrs_render_size != Size2i()) {
 		vrs_render_size = Size2i(-1, -1); // The rates written so far go with the old image: no size matches, so they are laid out again.
 	}
+	vrs_adaptive_kept_frame = UINT64_MAX;
 	// Berlenga: Adaptive gets its rate image only where the renderer writes it every frame (Forward+, VK_KHR
 	// fragment shading rate) and for a single view; elsewhere the viewport renders as with VRS disabled.
 	const bool adaptive = vrs_mode == RSE::VIEWPORT_VRS_ADAPTIVE;

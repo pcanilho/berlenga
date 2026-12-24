@@ -2857,7 +2857,7 @@ global uniform sampler2D terrain_vt_indirection : filter_nearest, repeat_disable
 global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
 global uniform vec4 terrain_vt_params; // x level 0's texel (m) over the 3D resolution scale, y levels, z the atlas's size (texels), w 1 when ready, 2 with the next coarser page read where one is missing
 global uniform vec4 terrain_vt_sun; // xyz toward the sun the pages' ledge horizons are baked for, w 1 once every page holds one
-global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5, w 1 with side pages + 2 with page feedback
+global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are block compressed, w 1 with side pages + 2 with page feedback
 
 // A side page's slot from the hash table (open addressing, 8 linear probes, as TerrainVirtualTexture builds it);
 // -1 when not resident. Entries: lateral, height and slab index; a = slot + 4096 (level * 4 + side), -1 empty.
@@ -3129,9 +3129,14 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p
 		// another side) are not baked: every layer was cleared to zero there, so the filtered values are the baked
 		// ones times the baked share (as premultiplied alpha), divided back out below. A read mostly off the baked
 		// texels is left out.
+#if CURRENT_RENDERER == RENDERER_MOBILE
+		vec4 a0 = textureGrad(terrain_vt_atlas0, uv, gx, gy);
+		float cov = a0.a;
+#else
 		vec4 a1 = textureGrad(terrain_vt_atlas1, uv, gx, gy);
 		vec2 a2 = textureGrad(terrain_vt_atlas2, uv, gx, gy).rg;
 		float cov = mix(a1.a, a2.g, bc);
+#endif
 		if (cov < (any && side < 0 ? 1e-3 : 0.5)) {
 			if (any && side >= 0) {
 				side = -1;
@@ -3145,26 +3150,48 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p
 		tap++;
 		lv = coarser ? lv : lv0; // the next read starts at its own level again
 		float hz = 0.0;
+#if CURRENT_RENDERER == RENDERER_MOBILE
+		vec4 d0 = textureGrad(terrain_vt_atlas4, uv, gx, gy);
+#endif
 		if (side >= 0 || p_depth || (p_side >= 0 && !any && !coarser)) {
 			// A side page holds the first face its camera met in the slab: another face of the slab (behind it, or a
 			// ridge in front) reads a depth that is not its own and keeps the blend per pixel. From above (the relief's
 			// ledges, a side's hidden face) the height, folded over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
 			// filter's footprint on a tilted face).
+#if CURRENT_RENDERER == RENDERER_MOBILE
+			float off = abs(d0.b / cov - dep);
+#else
 			vec4 d0 = textureGrad(terrain_vt_atlas6, uv, gx, gy);
 			float off = abs(mix(d0.b, d0.r, bc) / cov - dep);
+#endif
 			off *= 272.0;
 			if (off > 4.0 && !any) {
 				why = 2.0;
 				continue;
 			}
+#if CURRENT_RENDERER == RENDERER_MOBILE
+			hz = d0.a;
+#else
 			hz = mix(d0.a, d0.g, bc);
+#endif
 		}
+#if CURRENT_RENDERER == RENDERER_MOBILE
+		// Five atlases, not seven: the roughness rides with the porosity, the rest four channels to a block.
+		vec2 n2 = textureGrad(terrain_vt_atlas1, uv, gx, gy).rg;
+		vec4 a2 = textureGrad(terrain_vt_atlas2, uv, gx, gy);
+		a2.rg = mix(a2.ba, a2.rg, bc);
+		r0 += vec4(a0.rgb, a2.r);
+		r1 += vec4(n2, a2.g, cov);
+		r2 += textureGrad(terrain_vt_atlas3, uv, gx, gy);
+		r3 += vec4(d0.rg, hz, 0.0);
+#else
 		vec4 a3 = textureGrad(terrain_vt_atlas3, uv, gx, gy);
 		vec2 a4 = textureGrad(terrain_vt_atlas4, uv, gx, gy).rg;
 		r0 += textureGrad(terrain_vt_atlas0, uv, gx, gy);
 		r1 += vec4(a1.rg, mix(a1.b, a2.r, bc), cov);
 		r2 += vec4(a3.rg, mix(a3.ba, a4, bc));
 		r3 += vec4(textureGrad(terrain_vt_atlas5, uv, gx, gy).rg, hz, 0.0);
+#endif
 		held += 1.0;
 	}
 	r_side = side;
@@ -3367,13 +3394,11 @@ void fragment() {
 	// pixels whose projection looks most along it (as below, where the pages are read). The bake pass draws both sides
 	// of every face, so without this the camera's first face in the slab was as often a back face, the far wall of a
 	// gully or another fold, and the faces that read the page found another face's depth.
-	if (IN_BAKE_PASS && mod(terrain_vt_params2.w, 2.0) > 0.5 && INV_VIEW_MATRIX[2].y < 0.5) {
-		// A guard band of faces that look nearly as much along it (an atlas's gutter): the filter's footprint of a pixel
-		// at the edge of its side's faces finds them baked.
-		float bk_along = dot(tm_pn, INV_VIEW_MATRIX[2].xyz);
-		if (bk_along < 0.8 * max(max(abs(tm_pn.x), abs(tm_pn.z)), tm_pn.y)) {
-			discard;
-		}
+	float bk_along = IN_BAKE_PASS ? dot(tm_pn, INV_VIEW_MATRIX[2].xyz) : 1.0;
+	// A guard band of faces that look nearly as much along it (an atlas's gutter): the filter's footprint of a pixel at
+	// the edge of its side's faces finds them baked.
+	if (IN_BAKE_PASS && mod(terrain_vt_params2.w, 2.0) > 0.5 && INV_VIEW_MATRIX[2].y < 0.5 && bk_along < 0.8 * max(max(abs(tm_pn.x), abs(tm_pn.z)), tm_pn.y)) {
+		discard;
 	}
 	// Biplanar projection from 35 degrees (cos 0.82), not the cliff slope (50): below that both of Quilez's weights
 	// fall on the top axis anyway (the second axis's weight is zero under 35 degrees, so gentle ground costs no second
@@ -4113,8 +4138,14 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// In the page's axes (its camera's back the third, unsaid): detail bent past the camera's plane lies in it.
 		c += "\t\tbk_n = normalize(bk_n - bk_ax * min(dot(bk_n, bk_ax), 0.0));\n";
 		c += "\t\tvec2 bk_nn = bk_ax.y > 0.5 ? bk_n.xz : (abs(bk_ax.x) > 0.5 ? bk_n.zy : bk_n.xy);\n";
+		// The Mobile renderer packs its pages into five atlases (TerrainVirtualTextureGPU's compact layout).
+		c += "#if CURRENT_RENDERER == RENDERER_MOBILE\n";
+		c += "\t\tBAKE_OUTPUT0 = vec4(sqrt(clamp(albedo, vec3(0.0), vec3(1.0))), 1.0);\n";
+		c += "\t\tBAKE_OUTPUT1 = vec4(bk_nn * 0.5 + 0.5, clamp(rough, 0.0, 1.0), clamp(porosity, 0.0, 1.0));\n";
+		c += "#else\n";
 		c += "\t\tBAKE_OUTPUT0 = vec4(sqrt(clamp(albedo, vec3(0.0), vec3(1.0))), clamp(rough, 0.0, 1.0));\n";
 		c += "\t\tBAKE_OUTPUT1 = vec4(bk_nn * 0.5 + 0.5, clamp(porosity, 0.0, 1.0), 1.0);\n";
+		c += "#endif\n";
 		c += "\t\tBAKE_OUTPUT2 = vec4(tm_rock_b, max(tm_stone_b - tm_rock_b, 0.0), tm_sand_b, clamp(tm_bare_g, 0.0, 1.0));\n";
 		// 3.b: a side page's face: its depth from the bake camera over the slot's width; from above, the height over
 		// the slot's width, wrapped (the relief's ledges: which of two surfaces at one point the page holds).
@@ -4732,7 +4763,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// crowned too, under the trees), fading in over at most half that reach.
 		c += canopy_start_from_trees ? R"(	float cn_fade = vegetation_tree_reach > 0.0 ? min(tm_canopy_fade, 0.5 * vegetation_tree_reach) : tm_canopy_fade;
 	float cn_start = vegetation_tree_reach > 0.0 ? vegetation_tree_reach - cn_fade : tm_canopy_start;
-)" : R"(	float cn_fade = tm_canopy_fade;
+)"
+									 : R"(	float cn_fade = tm_canopy_fade;
 	float cn_start = tm_canopy_start;
 )";
 		c += R"(	if (terrain_canopy_rect.z > 0.0) {
@@ -5238,8 +5270,7 @@ void TerrainMaterial3D::_update_params() {
 		if (mud_scan->get_height_texture().is_valid()) {
 			rs->global_shader_parameter_set("ground_mud_height", mud_scan->get_height_texture()->get_rid());
 		}
-		rs->global_shader_parameter_set("ground_mud_params", Vector4(1.0f / mud_scan->get_tile_size(), mud_scan->get_normal_texture().is_valid() ? mud_scan->get_normal_strength() : 0.0f,
-				mud_scan->get_roughness_texture().is_valid() ? mud_scan->get_roughness_mean() : 0.0f, 1.0f));
+		rs->global_shader_parameter_set("ground_mud_params", Vector4(1.0f / mud_scan->get_tile_size(), mud_scan->get_normal_texture().is_valid() ? mud_scan->get_normal_strength() : 0.0f, mud_scan->get_roughness_texture().is_valid() ? mud_scan->get_roughness_mean() : 0.0f, 1.0f));
 	}
 	// The sand scans for the plain-material ground patch's sand and the path tracer (material.cpp ground_sand_detail()):
 	// the sand layer's scan and the beach overlay's, with the beach band (sea level, beach height) the shader's beach
@@ -5264,8 +5295,7 @@ void TerrainMaterial3D::_update_params() {
 			if (l->get_height_texture().is_valid()) { // its puddles and drying (ground_mud_prepare())
 				rs->global_shader_parameter_set(names[k][4], l->get_height_texture()->get_rid());
 			}
-			rs->global_shader_parameter_set(names[k][3], Vector4(1.0f / l->get_tile_size(), l->get_normal_texture().is_valid() ? l->get_normal_strength() : 0.0f,
-					l->get_roughness_texture().is_valid() ? l->get_roughness_mean() : 0.0f, 1.0f));
+			rs->global_shader_parameter_set(names[k][3], Vector4(1.0f / l->get_tile_size(), l->get_normal_texture().is_valid() ? l->get_normal_strength() : 0.0f, l->get_roughness_texture().is_valid() ? l->get_roughness_mean() : 0.0f, 1.0f));
 		}
 		if (overlays[OVERLAY_BEACH].is_valid() && overlays[OVERLAY_BEACH]->get_albedo_texture().is_valid()) {
 			rs->global_shader_parameter_set("ground_beach_band", Vector4(sea_level, beach_height, 0.0f, 1.0f));

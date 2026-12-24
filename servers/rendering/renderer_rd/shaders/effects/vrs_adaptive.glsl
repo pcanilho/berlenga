@@ -12,6 +12,9 @@
 // MODE_ANALYSE runs at the end of frame N on the tonemapped image: one workgroup per rate tile, E_x, E_y and the mean
 // linear luma of the tile's internal (render resolution) pixels. MODE_RATE runs in frame N+1 after the depth prepass:
 // one thread per tile, its depth reprojected into frame N with the camera matrices, writes the shading rate image.
+// MODE_MOVE runs before MODE_RATE where frame N+1 has no depth yet (a tiler without a prepass) and the camera moved:
+// frame N's tiles are carried forward by frame N's own depth (MODE_KEEP, at the end of frame N, five points a tile), each into the four tiles around where it lands, the finest
+// rate winning (the scatter with an atomic of FSR 2's "Reconstruct previous depth", which carries depth the same way).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -121,25 +124,60 @@ void main() {
 
 #endif // MODE_ANALYSE
 
-#ifdef MODE_RATE
+// The tile's five samples: its centre and four inset corners.
+const vec2 TILE_SAMPLES[5] = vec2[](vec2(0.5, 0.5), vec2(0.2, 0.2), vec2(0.8, 0.2), vec2(0.2, 0.8), vec2(0.8, 0.8));
 
-#include "motion_vector_inc.glsl"
+#ifdef MODE_KEEP
+
+layout(set = 0, binding = 0) uniform sampler2D depth_buffer;
+layout(r32f, set = 0, binding = 1) uniform restrict writeonly image2D tile_depths; // five texels a tile, side by side
+
+layout(push_constant, std430) uniform Params {
+	ivec2 render_size; // The part of the internal-size buffers drawn this frame, at the origin (dynamic resolution).
+	ivec2 tile_size;
+}
+params;
+
+void main() {
+	ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(tile * params.tile_size, params.render_size))) {
+		return;
+	}
+	for (int i = 0; i < 5; i++) {
+		vec2 px = min((vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size), vec2(params.render_size) - 0.5);
+		imageStore(tile_depths, ivec2(tile.x * 5 + i, tile.y), vec4(texelFetch(depth_buffer, ivec2(px), 0).x));
+	}
+}
+
+#endif // MODE_KEEP
+
+#if defined(MODE_RATE) || defined(MODE_MOVE)
 
 #define FLAG_VALID 1u // frame N's analysis is there (else every tile shades at full rate)
 #define FLAG_REPROJECT 2u // the depth is this frame's (after the prepass): reproject into frame N
 #define FLAG_QUARTER 4u // the device shades 4-wide coarse pixels
 #define FLAG_STATS 8u // count the tiles per rate (BERLENGA_VRS_STATS)
+#define FLAG_FAR 16u // with FLAG_REPROJECT, no depth: every point is far, which is exact for a turning camera
+#define FLAG_MOVED 32u // MODE_MOVE carried frame N's tiles to this frame: read them in place
 
 layout(set = 0, binding = 0) uniform sampler2D tile_stats;
-layout(set = 0, binding = 1) uniform sampler2D depth_buffer;
+layout(set = 0, binding = 1) uniform sampler2D depth_buffer; // MODE_RATE: this frame's; MODE_MOVE: MODE_KEEP's tile_depths of frame N
+// Per tile of this frame, the worst error ratio along x and along y of what landed there (float bits, 0: nothing did).
+layout(set = 0, binding = 4, std430) buffer restrict Moved {
+	uint data[];
+}
+moved;
+
+#ifdef MODE_RATE
 layout(r8ui, set = 0, binding = 2) uniform restrict writeonly uimage2D rate_image;
 layout(set = 0, binding = 3, std430) buffer restrict Stats {
 	uint counts[16];
 }
 stats;
+#endif
 
 layout(push_constant, std430) uniform Params {
-	mat4 reprojection; // This frame's clip space to frame N's (debug_effects.cpp's motion vector reprojection).
+	mat4 reprojection; // This frame's clip space to frame N's (debug_effects.cpp's motion vector reprojection); MODE_MOVE: the inverse.
 	ivec2 tiles; // The rate image's size.
 	ivec2 tile_size;
 	ivec2 render_size; // The part of the internal-size buffers this frame draws, at the origin (dynamic resolution).
@@ -151,6 +189,46 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+#endif // MODE_RATE || MODE_MOVE
+
+#ifdef MODE_MOVE
+
+void main() {
+	ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(tile * params.tile_size, params.analysed_size)) || any(greaterThanEqual(tile, params.tiles))) {
+		return;
+	}
+	vec4 s = texelFetch(tile_stats, tile, 0);
+	// A tile without a pixel, or ratios of 1 and more, are full rate wherever they land.
+	vec2 ratio = s.w < 0.5 ? vec2(1.0) : clamp(s.xy / max(params.sensitivity * (s.z + params.environment_luminance), 1e-6), vec2(1e-6), vec2(1.0));
+	uvec2 bits = floatBitsToUint(ratio);
+	ivec2 drawn = min((params.render_size + params.tile_size - 1) / params.tile_size, params.tiles);
+	for (int i = 0; i < 5; i++) {
+		vec2 px = min((vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size), vec2(params.analysed_size) - 0.5);
+		float depth = max(texelFetch(depth_buffer, ivec2(tile.x * 5 + i, tile.y), 0).x, 1e-6); // the sky (0, reverse Z) as a far point
+		vec4 clip = params.reprojection * vec4(px / vec2(params.analysed_size) * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+		if (clip.w <= 0.0) {
+			continue; // now behind the camera
+		}
+		vec2 to = clamp((clip.xy / clip.w * 0.5 + 0.5) * vec2(params.render_size) / vec2(params.tile_size) - 0.5, vec2(-2.0), vec2(params.tiles) + 2.0);
+		ivec2 base = ivec2(floor(to));
+		for (int j = 0; j < 4; j++) {
+			ivec2 t = base + ivec2(j & 1, j >> 1);
+			if (all(greaterThanEqual(t, ivec2(0))) && all(lessThan(t, drawn))) {
+				int at = (t.y * params.tiles.x + t.x) * 2;
+				atomicMax(moved.data[at], bits.x);
+				atomicMax(moved.data[at + 1], bits.y);
+			}
+		}
+	}
+}
+
+#endif // MODE_MOVE
+
+#ifdef MODE_RATE
+
+#include "motion_vector_inc.glsl"
+
 // The quarter rate's error relative to the half rate's (eq. 14, fitted to the 1/f spectrum of natural images).
 const float QUARTER_K = 2.13;
 
@@ -160,6 +238,12 @@ bool tile_ratio(ivec2 p_prev_tile, out vec2 r_ratio) {
 	if (any(lessThan(p_prev_tile, ivec2(0))) || any(greaterThanEqual(p_prev_tile, params.tiles))) {
 		r_ratio = vec2(1e6);
 		return false;
+	}
+	if ((params.flags & FLAG_MOVED) != 0u) {
+		int at = (p_prev_tile.y * params.tiles.x + p_prev_tile.x) * 2;
+		uvec2 bits = uvec2(moved.data[at], moved.data[at + 1]);
+		r_ratio = bits.x == 0u ? vec2(1e6) : uintBitsToFloat(bits);
+		return bits.x != 0u; // nothing landed: just revealed
 	}
 	vec4 s = texelFetch(tile_stats, p_prev_tile, 0);
 	if (s.w < 0.5) {
@@ -194,18 +278,20 @@ void main() {
 	if ((params.flags & FLAG_VALID) != 0u && params.sensitivity > 0.0) {
 		// Five samples: the tile's centre and four inset corners, each reprojected into frame N (camera motion; a
 		// disocclusion or a sample off the previous screen keeps the tile at full rate, as Yang et al. section 4).
-		const vec2 offs[5] = vec2[](vec2(0.5, 0.5), vec2(0.2, 0.2), vec2(0.8, 0.2), vec2(0.2, 0.8), vec2(0.8, 0.8));
 		vec2 rendered = vec2(params.render_size);
 		bool ok = true;
 		worst = vec2(0.0);
 		ivec2 centre_prev = tile; // In frame N's grid, which another render size lays out differently.
 		for (int i = 0; i < 5 && ok; i++) {
-			vec2 px = min((vec2(tile) + offs[i]) * vec2(params.tile_size), rendered - 0.5);
+			vec2 px = min((vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size), rendered - 0.5);
 			vec2 uv = px / rendered;
 			vec2 prev_uv = uv;
 			if ((params.flags & FLAG_REPROJECT) != 0u) {
 				// The sky lies at depth 0 (reverse Z): a far point instead, so the reprojection stays finite.
-				float depth = max(texelFetch(depth_buffer, ivec2(px), 0).x, 1e-6);
+				float depth = 1e-6;
+				if ((params.flags & FLAG_FAR) == 0u) {
+					depth = max(texelFetch(depth_buffer, ivec2(px), 0).x, depth);
+				}
 				prev_uv = uv + derive_motion_vector(uv, depth, params.reprojection);
 			}
 			if (any(isnan(prev_uv)) || any(isinf(prev_uv))) {
@@ -213,6 +299,9 @@ void main() {
 				break;
 			}
 			ivec2 prev_tile = ivec2(floor(prev_uv * vec2(params.analysed_size) / vec2(params.tile_size)));
+			if ((params.flags & FLAG_MOVED) != 0u) {
+				prev_tile = tile;
+			}
 			if (i == 0) {
 				centre_prev = prev_tile;
 			}

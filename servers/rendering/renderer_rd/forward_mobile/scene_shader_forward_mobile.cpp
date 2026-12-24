@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/math/math_defs.h"
+#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -73,6 +74,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_blend_alpha = false;
 	uses_depth_prepass_alpha = false;
 	uses_discard = false;
+	writes_depth = false;
+	uses_page_feedback = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -83,6 +86,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	unshaded = false;
 	uses_vertex = false;
+	uses_vertex_id = false;
 	uses_position = false;
 	uses_sss = false;
 	uses_transmittance = false;
@@ -146,6 +150,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;
 
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
+	actions.usage_flag_pointers["DEPTH"] = &writes_depth;
+	actions.write_flag_pointers["PAGE_FEEDBACK"] = &uses_page_feedback;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
@@ -158,6 +164,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["ANISOTROPY"] = &uses_tangent;
 	actions.usage_flag_pointers["ANISOTROPY_FLOW"] = &uses_tangent;
 
+	actions.usage_flag_pointers["VERTEX_ID"] = &uses_vertex_id;
 	actions.usage_flag_pointers["POINT_SIZE"] = &uses_point_size;
 	actions.usage_flag_pointers["POINT_COORD"] = &uses_point_size;
 
@@ -200,7 +207,9 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 		ERR_FAIL_MSG("Shader compilation failed.");
 	}
 
+	has_camera_cutout = code.contains("bool camera_cutout_discard(");
 	discard_only_camera_cutout = uses_discard && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code);
+	discard_only_bake_or_cutout = uses_discard && (discard_only_camera_cutout || SceneShaderRaytracing::discards_only_raster_passes(code));
 
 	if (version.is_null()) {
 		version = SceneShaderForwardMobile::singleton->shader.version_create(false);
@@ -232,16 +241,6 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
 
-#ifdef DEBUG_ENABLED
-	if (uses_sss) {
-		WARN_PRINT_ONCE_ED("Subsurface scattering is only available when using the Forward+ renderer.");
-	}
-
-	if (uses_transmittance) {
-		WARN_PRINT_ONCE_ED("Transmittance is only available when using the Forward+ renderer.");
-	}
-#endif
-
 #if 0
 	print_line("**compiling shader:");
 	print_line("**defines:\n");
@@ -272,11 +271,14 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	}
 
 	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
+
+	SceneShaderForwardMobile::singleton->instance_state_pass.compile(instance_state, code, path, ubo_size, texture_uniforms.size());
 }
 
 bool SceneShaderForwardMobile::ShaderData::is_animated() const {
 	// A cut-out moves with TIME read in vertex() too, through a varying. The camera cut-out cuts no shadow.
-	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera();
+	// An instance_state() writes a state vertex() reads every frame, from TIME or not (cached shadows redraw it).
+	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera() || instance_state.valid;
 }
 
 bool SceneShaderForwardMobile::ShaderData::casts_shadows() const {
@@ -408,6 +410,11 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	RD::PipelineRasterizationState raster_state;
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
+	// Variable rate shading leaves these at 1x1, by Forward+'s rule (docs/ideas/adaptive-vrs.md): a coarse pixel's
+	// discard or DEPTH holds for all its pixels, and screen readers refract pixel by pixel. The ubershader stands in for
+	// a pipeline still compiling, without its specialization, so it takes no chance.
+	const bool discard_compiled_out = discard_only_bake_or_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
+	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !discard_compiled_out) || writes_depth || uses_screen_texture || p_pipeline_key.shader_specialization.record_fade || p_pipeline_key.ubershader;
 
 	RD::PipelineMultisampleState multisample_state;
 	multisample_state.sample_count = RD::get_singleton()->framebuffer_format_get_texture_samples(p_pipeline_key.framebuffer_format_id, 0);
@@ -565,6 +572,7 @@ SceneShaderForwardMobile::ShaderData::~ShaderData() {
 		ERR_FAIL_NULL(SceneShaderForwardMobile::singleton);
 		SceneShaderForwardMobile::singleton->shader.version_free(version);
 	}
+	SceneShaderForwardMobile::singleton->instance_state_pass.free_program(instance_state);
 }
 
 RendererRD::MaterialStorage::ShaderData *SceneShaderForwardMobile::_create_shader_func() {
@@ -586,7 +594,12 @@ bool SceneShaderForwardMobile::MaterialData::update_parameters(const HashMap<Str
 	if (shader_data->version.is_valid()) {
 		RID base_shader = SceneShaderForwardMobile::singleton->shader.version_get_shader(shader_data->version, (SceneShaderForwardMobile::singleton->use_fp16 ? SHADER_VERSION_MAX * 2 : 0));
 		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
-		return update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, base_shader, RenderForwardMobile::MATERIAL_UNIFORM_SET, true, true);
+		const RID old_set = uniform_set;
+		const bool changed = update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, base_shader, RenderForwardMobile::MATERIAL_UNIFORM_SET, true, true);
+		if (changed || uniform_set != old_set) {
+			RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set); // Made again from the new textures on next use.
+		}
+		return changed;
 	} else {
 		return false;
 	}
@@ -594,6 +607,18 @@ bool SceneShaderForwardMobile::MaterialData::update_parameters(const HashMap<Str
 
 SceneShaderForwardMobile::MaterialData::~MaterialData() {
 	free_parameters_uniform_set(uniform_set);
+	RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set);
+}
+
+RendererRD::InstanceStateRD::Material SceneShaderForwardMobile::_instance_state_material(RID p_material) {
+	RendererRD::InstanceStateRD::Material r;
+	MaterialData *md = static_cast<MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(p_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (md && md->shader_data && md->shader_data->instance_state.valid) {
+		r.data = md;
+		r.program = &md->shader_data->instance_state;
+		r.uniform_set = &md->instance_state_uniform_set;
+	}
+	return r;
 }
 
 RendererRD::MaterialStorage::MaterialData *SceneShaderForwardMobile::_create_material_func(ShaderData *p_shader) {
@@ -735,11 +760,10 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["IN_SHADOW_PASS"] = "IN_SHADOW_PASS";
 		actions.renames["SHADOW_TEXEL"] = "global_shadow_texel"; // scene_forward_mobile.glsl
 		actions.renames["PREVIOUS_FRAME"] = "false";
-		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
 		for (int i = 0; i < 4; i++) {
-			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "instance_state_read(" + itos(i) + "u)";
 		}
-		actions.renames["INSTANCE_STATE_VALID"] = "false";
+		actions.renames["INSTANCE_STATE_VALID"] = "instance_state_valid()";
 		// No one-call motion vectors here (step 3g): PREVIOUS_VERTEX goes to a dummy.
 		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
 		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
@@ -757,11 +781,11 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
-		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["NEEDS_FULL_HIT"] = "needs_full_hit_unused";
-		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
+		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
-			actions.renames["REGION_REACH" + itos(i)] = "true";
+			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
@@ -920,6 +944,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";
+		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n";
 		actions.usage_defines["DEPTH"] = "#define DEPTH_USED\n";
 
 		actions.render_mode_defines["skip_vertex_transform"] = "#define SKIP_TRANSFORM_USED\n";
@@ -1163,6 +1188,7 @@ SceneShaderForwardMobile::~SceneShaderForwardMobile() {
 	RD::get_singleton()->free_rid(default_vec4_xform_buffer);
 	RD::get_singleton()->free_rid(default_material_feedback_buffer);
 	RD::get_singleton()->free_rid(shadow_sampler);
+	instance_state_pass.free();
 
 	material_storage->shader_free(overdraw_material_shader);
 	material_storage->shader_free(default_shader);

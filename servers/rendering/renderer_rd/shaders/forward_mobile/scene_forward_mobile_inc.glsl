@@ -251,6 +251,35 @@ bool sc_float_color_dither() {
 	return (sc_packed_3() & 8U) != 0;
 }
 
+// This draw's turn to ask for pages (PAGE_FEEDBACK, PageFeedbackRD).
+bool sc_page_feedback() {
+	return (sc_packed_3() & 16U) != 0;
+}
+
+// Out of the camera cut-out's reach (CAMERA_CUTOUT_REACH).
+bool sc_camera_cutout_off() {
+	return (sc_packed_3() & 32U) != 0;
+}
+
+// None of a region gate's regions reaches this draw (shader_set_region_gate): REGION_REACHn is false.
+bool sc_region_off(uint p_gate) {
+	return ((sc_packed_3() >> (6U + p_gate)) & 1U) != 0;
+}
+
+// A surface with subsurface scattering in two draws: its reflections, then the light the blur spreads.
+bool sc_sss_specular_only() {
+	return (sc_packed_3() & 16384U) != 0;
+}
+
+bool sc_sss_diffuse_only() {
+	return (sc_packed_3() & 32768U) != 0;
+}
+
+// vec4s per record of the MultiMesh's instance state, written this frame (INSTANCE_STATE_VALID); 0: none.
+uint sc_instance_state_per() {
+	return (sc_packed_3() >> 16U) & 7U;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -386,6 +415,14 @@ layout(set = 0, binding = 19) uniform texture3D volume_shadow_texture; // 18: th
 layout(set = 0, binding = 20) uniform texture2D smoke_shadow_a;
 layout(set = 0, binding = 21) uniform texture2D smoke_shadow_b;
 
+// The clouds' sky visibility (WeatherMap3D's cloud sky map), as in scene_forward_clustered_inc.glsl; see cloud_sky_inc.glsl.
+layout(set = 0, binding = 22) uniform texture2D cloud_sky_texture;
+layout(set = 0, binding = 23, std140) uniform CloudSkyDataBlock {
+	vec4 rect; // corner x, z, 1 / size, the followed point's height
+	vec4 info; // x: 1 when on
+}
+cloud_sky_data;
+
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
@@ -461,7 +498,7 @@ layout(set = 1, binding = 33) uniform texture2D ao_buffer;
 #endif
 // Screen-space sun shadows of the first directional light (ScreenSpaceShadows), read where sc_use_screen_space_shadows().
 // Two eyes have none, but declare it: their depth prepass is drawn with the set made for one view.
-layout(set = 1, binding = 37) uniform texture2D screen_space_shadow;
+layout(set = 1, binding = 38) uniform texture2D screen_space_shadow;
 
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 
@@ -486,6 +523,17 @@ layout(set = 1, binding = 25, std430) buffer restrict MaterialFeedbackBuffer {
 	uint data[];
 }
 material_feedback;
+#endif
+
+#ifdef PAGE_FEEDBACK_SUPPORTED
+// Page feedback (PAGE_FEEDBACK, PageFeedbackRD): one request per 4 x 4 pixel cell, 8 x 8 in a view larger than 1920 x 1080.
+#define PAGE_FEEDBACK_CELLS (480u * 270u)
+#define PAGE_FEEDBACK_TURNS 8u
+// Two words a cell, the request; after all of them one word a cell, the depth of the pixel that made it.
+layout(set = 1, binding = 37, std430) buffer restrict PageFeedbackBuffer {
+	uint data[];
+}
+page_feedback_buffer;
 #endif
 
 #ifdef MODE_RENDER_SDF
@@ -522,5 +570,14 @@ layout(set = 2, binding = 0, std430) restrict readonly buffer Transforms {
 	vec4 data[];
 }
 transforms;
+
+#ifdef INSTANCE_STATE_SUPPORTED
+// Instance state (docs/ideas/mobile-instance-state.md): written by the material's instance_state() in compute once a
+// frame. data[0]: vec4s per record, records, time stamps; then the current half (records x vec4s), then the previous.
+layout(set = 2, binding = 1, std430) restrict readonly buffer InstanceStates {
+	highp vec4 data[];
+}
+instance_states;
+#endif
 
 /* Set 3 User Material */

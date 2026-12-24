@@ -1283,6 +1283,8 @@ public:
 		// 16-bit floats and ints in shaders that need them. SUPPORTS_HALF_FLOAT is the same, except on a driver that
 		// miscompiles the scene's half-precision variants (Mesa lavapipe), where it is off and this is on.
 		SUPPORTS_SHADER_16_BIT_TYPES,
+		// Storage buffers and images written by fragment shaders (Vulkan fragmentStoresAndAtomics).
+		SUPPORTS_FRAGMENT_PIPELINE_STORES,
 	};
 
 	enum SubgroupOperations {

@@ -142,6 +142,8 @@ void RenderingQuality::_register_phone_rows() {
 	// Textures: a phone shares its 4-8 GB (2022-24 mid range; 4 GB from the Apple A14) with the system and the CPU.
 	// The desktop budgets (1.5 and 3 GB) would leave little; these keep about an eighth of 4 GB and a sixth of 6 GB.
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_mb", 512, 1024, keep, keep);
+	// The ground's page cache: 67, 90, 118 and 185 MB (docs/ideas/terrain-virtual-texture.md, "Pages on phones").
+	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 12, 14, 16, 20);
 
 	// Shadows: Unreal's lowest shadow scalability caps a cascade at 512 texels (BaseScalability ShadowQuality@0,
 	// r.Shadow.MaxCSMResolution); the directional atlas holds the cascades two by two, so 1024.
