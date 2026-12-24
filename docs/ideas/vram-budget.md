@@ -112,8 +112,9 @@ from 9.5 to 21.6 GB and the GPU was lost. Nothing leaked: the engine held 14 to 
 allocator's blocks, 0.45 GB growing to 6.5 ([gpu-memory-holes](gpu-memory-holes.md)).
 
 Of the 17.0 GB of a rest with its plants hidden, 2.3 GB were storage buffers without a name. Now a buffer or texture made
-without one reports the file and line that made it (`std::source_location`), so that no sum is nobody's. Whose they were,
-and what became of them:
+without one reports the file and line that made it, so that no sum is nobody's. Whose they were,
+and what became of them (the first row's size from that launch, the others' from a raster run of the same scene on
+lavapipe):
 
 | Buffer | Held | Now |
 |---|---|---|
