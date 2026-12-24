@@ -9087,18 +9087,85 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 	if (!map || !map->is_baked()) {
 		return 0.0f;
 	}
-	// An uprooted tree's root pit is bare soil: no sward (GrassField3D.undergrowth_field).
-	{
-		const Vector2 xz(p_global_position.x, p_global_position.z);
-		const VegetationField3D *other = canopy_field.is_empty() ? nullptr : Object::cast_to<VegetationField3D>(get_node_or_null(canopy_field));
-		if (_pit_at(xz) || (other && other != this && other->_pit_at(xz))) {
-			return 1.0f;
-		}
-	}
+	const VegetationField3D *other = canopy_field.is_empty() ? nullptr : Object::cast_to<VegetationField3D>(get_node_or_null(canopy_field));
 	SwardRead own_read;
 	if (!p_read) {
 		sward_begin(own_read);
 		p_read = &own_read;
+	}
+	return _sward_point(map, other != this ? other : nullptr, p_global_position, r_litter, *p_read, nullptr, 0);
+}
+
+bool VegetationField3D::sward_grid(const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade, VegetationSwardGround &r_ground) const {
+	const uint32_t count = uint32_t(p_side * p_side);
+	r_shade.resize(count);
+	const TerrainDataMap3D *map = biome.is_null() || !is_inside_tree() ? nullptr : Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
+	if (!map || !map->is_baked()) {
+		for (float &v : r_shade) {
+			v = 0.0f;
+		}
+		return false;
+	}
+	const VegetationField3D *other = canopy_field.is_empty() ? nullptr : Object::cast_to<VegetationField3D>(get_node_or_null(canopy_field));
+	SwardRead read;
+	sward_begin(read);
+	uint64_t rules = 5381;
+	for (const PlantSpecies *sp : read.species) {
+		// Whether it shades the sward at all decides if it is weighed; by how much, and its density, are read each time.
+		rules = sp->hash_site_rules(hash_djb2_one_64(sp->get_sward_shade() > 0.0f, rules));
+	}
+	const auto point = [&](uint32_t p_i) {
+		return p_origin + Vector3(int(p_i) % p_side * p_step, 0.0f, int(p_i) / p_side * p_step);
+	};
+	const bool kept = r_ground.bake == map->get_bake_count() && r_ground.map == map->get_instance_id() && r_ground.rules == rules && r_ground.first.size() == read.species.size() && r_ground.origin == p_origin && r_ground.step == p_step && r_ground.side == p_side;
+	if (!kept) {
+		r_ground.bake = map->get_bake_count();
+		r_ground.map = map->get_instance_id();
+		r_ground.rules = rules;
+		r_ground.origin = p_origin;
+		r_ground.step = p_step;
+		r_ground.side = p_side;
+		r_ground.first.resize(read.species.size());
+		LocalVector<PlantSpecies::Site> sites;
+		sites.resize(count);
+		for (uint32_t i = 0; i < count; i++) {
+			PlantSpecies::read_site(map, point(i), sites[i]);
+		}
+		LocalVector<float> suits; // Then copied, so the kept array holds no more than it needs.
+		for (uint32_t s = 0; s < read.species.size(); s++) {
+			const uint32_t first = suits.size();
+			bool any = false;
+			if (read.species[s]->get_sward_shade() > 0.0f) {
+				suits.resize(first + count);
+				for (uint32_t i = 0; i < count; i++) {
+					suits[first + i] = read.species[s]->get_site_suitability(sites[i]);
+					any = any || suits[first + i] > 0.0f;
+				}
+			}
+			if (!any) {
+				suits.resize(first);
+			}
+			r_ground.first[s] = any ? int(first) : -1;
+		}
+		r_ground.suits.reset();
+		r_ground.suits.resize(suits.size());
+		for (uint32_t i = 0; i < suits.size(); i++) {
+			r_ground.suits[i] = suits[i];
+		}
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		r_shade[i] = _sward_point(map, other != this ? other : nullptr, point(i), nullptr, read, &r_ground, i);
+	}
+	return kept;
+}
+
+// sward_at() at one point; p_other: the canopy field, unless it is this one. With p_ground the ground's suitability is
+// taken from its point p_point instead of the map.
+float VegetationField3D::_sward_point(const TerrainDataMap3D *p_map, const VegetationField3D *p_other, const Vector3 &p_pos, Color *r_litter, const SwardRead &p_read, const VegetationSwardGround *p_ground, uint32_t p_point) const {
+	// An uprooted tree's root pit is bare soil: no sward (GrassField3D.undergrowth_field).
+	const Vector2 at(p_pos.x, p_pos.z);
+	if (_pit_at(at) || (p_other && p_other->_pit_at(at))) {
+		return 1.0f;
 	}
 	float transmit = 1.0f;
 	float bare = 1.0f;
@@ -9112,31 +9179,37 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 	float slope_keep = -1.0f;
 	// The ground's fields are the same for every species: read once.
 	PlantSpecies::Site own_site;
-	const PlantSpecies::Site *site = p_read->site_read ? &p_read->site : nullptr;
-	for (const PlantSpecies *sp : p_read->species) {
+	const PlantSpecies::Site *site = p_read.site_read ? &p_read.site : nullptr;
+	for (uint32_t s = 0; s < p_read.species.size(); s++) {
+		const PlantSpecies *sp = p_read.species[s];
 		const float lit = r_litter ? sp->get_litter_color().a : 0.0f;
 		if (sp->get_sward_shade() <= 0.0f && lit <= 0.0f) {
 			continue;
 		}
-		if (!site) {
-			PlantSpecies::read_site(map, p_global_position, own_site);
-			site = &own_site;
+		float suit;
+		if (p_ground) {
+			suit = p_ground->first[s] < 0 ? 0.0f : p_ground->suits[p_ground->first[s] + p_point];
+		} else {
+			if (!site) {
+				PlantSpecies::read_site(p_map, p_pos, own_site);
+				site = &own_site;
+			}
+			suit = sp->get_site_suitability(*site);
 		}
-		float v = sp->get_density() * sp->get_site_suitability(*site);
+		float v = sp->get_density() * suit;
 		if (v > 0.0f && _context_only(sp)) {
 			// Edge brambles, clearing raspberry, burn regrowth: only where their context holds (the last setup's grids).
-			v *= _context_weight(sp, Vector2(p_global_position.x, p_global_position.z));
+			v *= _context_weight(sp, Vector2(p_pos.x, p_pos.z));
 		}
 		if (v > 0.0f && sp->uses_shade()) {
 			if (shade < 0.0f) {
-				const Vector2 xz(p_global_position.x, p_global_position.z);
+				const Vector2 xz(p_pos.x, p_pos.z);
 				float own;
 				{
 					RWLockRead guard(crown_lock);
 					own = _shade_at(xz);
 				}
-				const VegetationField3D *other = canopy_field.is_empty() ? nullptr : Object::cast_to<VegetationField3D>(get_node_or_null(canopy_field));
-				const float os = (other && other != this) ? other->get_shade_at(p_global_position) : 0.0f;
+				const float os = p_other ? p_other->get_shade_at(p_pos) : 0.0f;
 				shade = 1.0f - (1.0f - own) * (1.0f - os);
 			}
 			v *= sp->rule_weight(PlantSpecies::RULE_SHADE, shade);
@@ -9147,14 +9220,14 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 		v = Math::smoothstep(0.25f, 0.85f, CLAMP(v, 0.0f, 1.0f));
 		if (v > 0.0f && context_valid && !context.sand.is_empty() && !sp->uses_dune() && !sp->uses_coast() && !sp->uses_sand_mobility() && !sp->uses_water_table()) {
 			if (sand_keep < 0.0f) {
-				sand_keep = 1.0f - CLAMP((context.sand_at(Vector2(p_global_position.x, p_global_position.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);
+				sand_keep = 1.0f - CLAMP((context.sand_at(Vector2(p_pos.x, p_pos.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);
 			}
 			v *= sand_keep;
 		}
 		transmit *= 1.0f - sp->get_sward_shade() * v;
 		if (lit > 0.0f && v > 0.0f) {
 			if (slope_keep < 0.0f) {
-				slope_keep = 1.0f - Math::smoothstep(Math::deg_to_rad(40.0f), Math::deg_to_rad(50.0f), map->get_slope_at(p_global_position));
+				slope_keep = 1.0f - Math::smoothstep(Math::deg_to_rad(40.0f), Math::deg_to_rad(50.0f), p_map->get_slope_at(p_pos));
 			}
 			const Color lc = sp->get_litter_color();
 			const float c = lit * v * slope_keep;

@@ -340,6 +340,29 @@ float PlantSpecies::get_site_suitability(const Site &p_site, bool p_patches) con
 	return w;
 }
 
+uint64_t PlantSpecies::hash_site_rules(uint64_t p_prev) const {
+	uint64_t h = p_prev;
+	for (int i = 0; i < RULE_MAX; i++) {
+		h = hash_djb2_one_float_64(ranges[i].x, h);
+		h = hash_djb2_one_float_64(ranges[i].y, h);
+		h = hash_djb2_one_float_64(fades[i], h);
+	}
+	// get_patch_weight() and what it calls.
+	for (const float v : { patch_scale, patch_cover, drift_scale, drift_cover, drift_floor, patch_ring, ride_width }) {
+		h = hash_djb2_one_float_64(v, h);
+	}
+	for (const int v : { patch_seed, int(patch_invert), coupe_rotation, coupe_ages.x, coupe_ages.y }) {
+		h = hash_djb2_one_64(uint64_t(int64_t(v)), h);
+	}
+	h = hash_djb2_one_64(patch_anchors.size(), h);
+	for (const Vector3 &a : patch_anchors) {
+		h = hash_djb2_one_float_64(a.x, h);
+		h = hash_djb2_one_float_64(a.y, h);
+		h = hash_djb2_one_float_64(a.z, h);
+	}
+	return h;
+}
+
 static float patch_hash(int p_x, int p_z, int p_seed) {
 	uint32_t h = uint32_t(p_x) * 0x8DA6B343u ^ uint32_t(p_z) * 0xD8163841u ^ uint32_t(p_seed) * 0xCB1AB31Fu;
 	h ^= h >> 15;

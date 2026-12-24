@@ -9,14 +9,17 @@ extends SceneTree
 # 4. What changes in play while tiles are on their way (a burn, a keep-out area, stones, a worn path) leaves the same blades
 #    as in a field that never has any on their way.
 # 5. A map baked again on the way leaves the same blades; a field, its map or its canopy freed with tiles on their way does no harm.
+# 6. Under an undergrowth's shade a tile keeps what it knows of the ground: filled again, it has the blades a new field
+#    gives it, also after the undergrowth's rules, its density or the ground have changed.
 # Prints PASS/FAIL lines and quits.
 
 const SETTLE_MOST := 120
 const STOPS: Array[Vector3] = [Vector3(0, 30, 0), Vector3(21, 30, 4), Vector3(50, 30, 30), Vector3(50, 30, 90), Vector3(-40, 30, 40)]
 
 class Hills extends Node3D:
+	var height := 6.0
 	func get_height(at: Vector3) -> float:
-		return 6.0 * sin(at.x * 0.03) * cos(at.z * 0.041) + 0.05 * at.x
+		return height * sin(at.x * 0.03) * cos(at.z * 0.041) + 0.05 * at.x
 
 var fails := 0
 var cam: Camera3D
@@ -190,8 +193,73 @@ func path(g: GrassField3D) -> Callable:
 	return func() -> void: g.paths = []
 
 
+func shade_grids() -> Vector2i:
+	var c: Dictionary = RenderingServer.get_perf_feature_counters()
+	return Vector2i(c["grass_shade_grids"], c["grass_shade_grids_kept"])
+
+
+func undergrowth() -> void:
+	cam.position = STOPS[0]
+	var hills: Hills = root.get_node("Hills")
+	var bracken := PlantSpecies.new()
+	bracken.sward_shade = 0.9
+	bracken.patch_scale = 9.0
+	bracken.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(2.0, 90.0))
+	bracken.set_rule_fade(PlantSpecies.RULE_SLOPE, 2.0)
+	var biome := Biome.new()
+	biome.species = [bracken]
+	var under := VegetationField3D.new()
+	under.name = "Bracken"
+	under.populate_on_ready = false
+	under.biome = biome
+	root.add_child(under)
+	under.data_map = under.get_path_to(map)
+	var g := make_field(true)
+	g.undergrowth_field = g.get_path_to(under)
+	await settle(g)
+	var last := tiles(g)
+	var steps := {
+		"nothing": func() -> void: pass,
+		"its patches": func() -> void: bracken.patch_seed = 5,
+		"its slopes": func() -> void: bracken.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(7.0, 90.0)),
+		"its density": func() -> void: bracken.density = 0.6,
+		"the ground": func() -> void:
+			hills.height = 9.0
+			map.bake(),
+	}
+	for what in steps:
+		steps[what].call()
+		var before := shade_grids()
+		g.rebuild()
+		await settle(g)
+		var n := shade_grids() - before
+		var again := tiles(g)
+		var fresh := make_field(true)
+		fresh.undergrowth_field = fresh.get_path_to(under)
+		await settle(fresh)
+		var new := tiles(fresh)
+		fresh.free()
+		var wrong := 0
+		for k in new:
+			wrong += int(not again.has(k) or again[k] != new[k])
+		check("undergrowth, %s changed: the blades of a new field" % what, wrong == 0 and new.size() > 40, [new.size(), wrong])
+		check("undergrowth, %s changed: other blades than before" % what, (again == last) == (what == "nothing"), again == last)
+		var keeps: bool = what in ["nothing", "its density"]
+		check("undergrowth, %s changed: tiles that knew their ground" % what, n.x > 40 and n.y == (n.x if keeps else 0), n)
+		last = again
+	g.free()
+	under.free()
+	hills.height = 6.0
+	map.bake()
+
+
 func run() -> void:
 	make_map()
+	await undergrowth()
+	if "--undergrowth" in OS.get_cmdline_user_args(): # this case alone
+		print("RESULT %s" % ("PASS" if fails == 0 else "FAIL %d" % fails))
+		quit(1 if fails > 0 else 0)
+		return
 	var a := make_field(true)
 	var at_once: Array = await walk(a)
 	a.free()

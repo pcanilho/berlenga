@@ -775,6 +775,7 @@ void TerrainDataMap3D::_bake_apply(void *p_work) {
 	for (int c = 0; c < CHANNEL_MAX; c++) {
 		channels[c] = std::move(work->ch[c]);
 	}
+	bake_count++;
 	baked_geology = work->geology;
 	baked_resolution = n;
 	baked_origin = work->rect.position;
@@ -1037,6 +1038,7 @@ Error TerrainDataMap3D::bake_climate() {
 	climate_sx.resize(sx.size());
 	memcpy(climate_sx.ptr(), sx.data(), sx.size() * sizeof(float));
 
+	bake_count++;
 	climate_resolution = n;
 	climate_origin = rect.position;
 	climate_cell = cell;

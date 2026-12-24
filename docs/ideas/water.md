@@ -4106,6 +4106,15 @@ lakes answer `WorldWater.high_water_at` through `contract_water_high_water_at`.
   the beach (the swash's). Every water surface without outlets and with shore_waves answers this, so fixed-level lakes
   get their wind-wave strandline too. No tides or surge in the sea yet: when they come, the still level becomes the
   spring high tide plus the surge.
+- **Only near the water (24 Dec 2026).** The sea answered for every place in its reach, 4 km inland too, and read the ground four
+  times for the beach's slope each time: most of what the grass fields' flood maps cost. A reader can now say how low
+  its ground is, `high_water_at(position, least)`: a water whose highest mark anywhere (`contract_water_high_water_top()`:
+  for the sea the run-up on the steepest beach) lies below that is not asked. The flood maps pass the lowest ground of a cell and
+  the eight round it, less 20 m. Ground above the mark never showed it. What changes
+  is the border between two waters' marks (a river's with the sea's, a high lake's with a river's), where the bilinear
+  map mixed two heights up to 361 m apart: compared at each metre on nine maps of the valley walk, 57 to 90 of 147,456
+  places lose their mark, none of them under the mark of its own cell, and 269 to 479 gain one, 88 to 97% of them under
+  it. Places that disagree with their own cell's mark fall from 1,203-1,380 to 839-968 a map.
 
 ## White water round bodies in the water (24 Nov, Paulo: "only if realistic")
 

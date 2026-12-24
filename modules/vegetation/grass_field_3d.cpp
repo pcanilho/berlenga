@@ -4318,7 +4318,8 @@ GrassField3D::TileFill *GrassField3D::_fill_begin(TerrainDataMap3D *p_map) {
 	job->to_local = get_global_transform().affine_inverse();
 	if (p_map) {
 		const Rect2 map_rect = p_map->get_map_rect();
-		if (height_image.is_null() || height_rect != map_rect) {
+		if (height_image.is_null() || height_rect != map_rect || height_bake != p_map->get_bake_count()) {
+			height_bake = p_map->get_bake_count();
 			height_image = p_map->get_channel_image(TerrainDataMap3D::CHANNEL_HEIGHT);
 			height_rect = map_rect;
 		}
@@ -4427,6 +4428,40 @@ void GrassField3D::_fill_drop() {
 }
 
 // What a near tile's fill needs from the main thread.
+// The undergrowth's shade on the sward (VegetationField3D::sward_grid()) over a tile; r_shade stays empty without an
+// undergrowth.
+void GrassField3D::_sward_shade(const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade) {
+	const VegetationField3D *under = _get_undergrowth();
+	if (!under) {
+		return;
+	}
+	if (sward_kept_size > SWARD_KEPT_MAX) {
+		LocalVector<uint64_t> uses;
+		for (const KeyValue<Vector3i, SwardKept> &kv : sward_kept) {
+			uses.push_back(kv.value.used);
+		}
+		uses.sort();
+		const uint64_t oldest = uses[uses.size() / 2];
+		LocalVector<Vector3i> drop;
+		for (const KeyValue<Vector3i, SwardKept> &kv : sward_kept) {
+			if (kv.value.used <= oldest) {
+				drop.push_back(kv.key);
+				sward_kept_size -= kv.value.ground.size();
+			}
+		}
+		for (const Vector3i &k : drop) {
+			sward_kept.erase(k);
+		}
+	}
+	SwardKept &kept = sward_kept[p_key];
+	kept.used = fill_clock;
+	sward_kept_size -= kept.ground.size();
+	const bool known = under->sward_grid(p_origin, p_step, p_side, r_shade, kept.ground);
+	sward_kept_size += kept.ground.size();
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS, 1);
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS_KEPT, known);
+}
+
 GrassField3D::TileFill *GrassField3D::_begin_near(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
 	TileFill *job = _fill_begin(p_map);
 	job->tile = p_tile;
@@ -4440,16 +4475,7 @@ GrassField3D::TileFill *GrassField3D::_begin_near(const Vector2i &p_tile, int p_
 	const Rect2 rect(x0, z0, tile_size, tile_size);
 	// The undergrowth's shade on the sward (bracken, bramble), on a 1 m grid: the blades thin out under their stands.
 	const int lg = int(Math::ceil(tile_size)) + 1;
-	if (const VegetationField3D *under = _get_undergrowth()) {
-		VegetationField3D::SwardRead read;
-		under->sward_begin(read);
-		job->sward.resize(lg * lg);
-		for (int gz = 0; gz < lg; gz++) {
-			for (int gx = 0; gx < lg; gx++) {
-				job->sward[gz * lg + gx] = under->sward_at(Vector3(x0 + gx, 0.0f, z0 + gz), nullptr, &read);
-			}
-		}
-	}
+	_sward_shade(Vector3i(p_tile.x, p_tile.y, -1), Vector3(x0, 0.0f, z0), 1.0f, lg, job->sward);
 	// Worn paths: the walkers a year each blade gets, on a fine grid, which thin the blades and shorten and lay over the
 	// ones left.
 	if (!path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(rect.grow(path_grid.max_reach))) {
@@ -5273,16 +5299,8 @@ GrassField3D::TileFill *GrassField3D::_begin_ring(const Vector3i &p_key, float p
 	job->inside = true;
 	const float sg_step = MAX(size / 32.0f, FILL_SUIT_STEP);
 	const int sg_n = int(Math::ceil(size / sg_step)) + 1;
-	const VegetationField3D *under = p_map ? _get_undergrowth() : nullptr;
-	if (under) {
-		VegetationField3D::SwardRead read;
-		under->sward_begin(read);
-		job->sward.resize(sg_n * sg_n);
-		for (int j = 0; j < sg_n; j++) {
-			for (int i = 0; i < sg_n; i++) {
-				job->sward[j * sg_n + i] = under->sward_at(Vector3(rect.position.x + i * sg_step, job->ground_y, rect.position.y + j * sg_step), nullptr, &read);
-			}
-		}
+	if (p_map) {
+		_sward_shade(p_key, Vector3(rect.position.x, job->ground_y, rect.position.y), sg_step, sg_n, job->sward);
 	}
 	job->rocks = !obstacle_grid.is_empty();
 	if (job->rocks) {
@@ -6789,13 +6807,25 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			uint64_t slow_cpu_us = 0;
 			Vector3 slow_pos;
 			const uint64_t cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			// The ground's heights on the map's cells: a water that never reached near a cell's lowest ground is not asked.
+			// The lowest of the cells round it too, as a blade takes its mark from the four nearest.
+			const TerrainDataMap3D *ground = data_map.is_empty() ? nullptr : Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
+			const Rect2 ground_rect = ground && ground->is_baked() ? ground->get_map_rect() : Rect2();
 			while (fs.row < FLOOD_N) {
 				const int x = fs.col;
 				const int y = fs.row;
 				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
 				const uint64_t read_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
 				const uint64_t read_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
-				const Vector4 hw = water->high_water_at(pos);
+				float least = -Math::INF;
+				if (ground_rect.has_point(Vector2(pos.x - FLOOD_CELL, pos.z - FLOOD_CELL)) && ground_rect.has_point(Vector2(pos.x + FLOOD_CELL, pos.z + FLOOD_CELL))) {
+					least = Math::INF;
+					for (int k = 0; k < 9; k++) {
+						least = MIN(least, ground->get_height_at(pos + Vector3((k % 3 - 1) * FLOOD_CELL, 0.0f, (k / 3 - 1) * FLOOD_CELL)));
+					}
+					least -= FLOOD_CLEAR;
+				}
+				const Vector4 hw = water->high_water_at(pos, least);
 				if (slow_ms > 0.0f) {
 					const uint64_t read_us = OS::get_singleton()->get_ticks_usec() - read_t;
 					if (read_us > slow_us) {
@@ -6825,6 +6855,8 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 				fs.row = -1;
 				fs.origin = fs.pending_origin;
 				fs.any = fs.pending_any;
+				perf_feature_add(PERF_GRASS_FLOOD_MAPS, 1);
+				perf_feature_add(PERF_GRASS_FLOOD_MAPS_DRY, !fs.any);
 				fs.serial++;
 				if (fs.any) {
 					_flood_finish(fs.cells, fs.texture);
