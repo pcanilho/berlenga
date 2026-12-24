@@ -154,6 +154,8 @@ public:
 	void _dice_free_job(DiceJob &r_job);
 	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
 	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX);
+	bool _dice_takes(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX) const;
+	static uint32_t _dice_base_triangles(void *p_mesh_surface);
 	float _dice_edge_pixels(const AABB &p_world_box, uint32_t p_triangles) const;
 	float _dice_view_distance(const AABB &p_world_box) const;
 	float _dice_fade_distance(const void *p_surf, const Basis &p_basis) const;
