@@ -61,9 +61,28 @@ var _physics := 0.0
 var _began := Time.get_ticks_msec()
 var _scales := Scales.new()
 var _start := {}
+var _start_log: Thread # Once a second while the start goes on, which blocks the main thread for seconds at a time.
+var _started := false
+
+
+# Memory beside the pipelines being built at that moment: does the peak come with them?
+func _log_start() -> void:
+	var rows := []
+	while not _started and rows.size() < 180:
+		var row := {"ms": Time.get_ticks_msec(), "pipelines_in_flight": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT)}
+		var status := FileAccess.open("/proc/self/status", FileAccess.READ) # (Linux and Android.)
+		while status and not status.eof_reached():
+			var line := status.get_line()
+			if line.begins_with("VmRSS:") or line.begins_with("VmHWM:") or line.begins_with("VmSwap:"):
+				row[line.get_slice(":", 0)] = roundi(line.get_slice(":", 1).strip_edges().to_float() / 1024.0)
+		rows.append(row)
+		OS.delay_msec(1000)
+	_start.each_second = rows
 
 
 func _ready() -> void:
+	_start_log = Thread.new()
+	_start_log.start(_log_start)
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--laps="):
 			_laps = arg.get_slice("=", 1).split(",")
@@ -89,6 +108,12 @@ func _pipelines() -> Dictionary:
 	}
 
 
+func _exit_tree() -> void:
+	_started = true
+	if _start_log.is_started():
+		_start_log.wait_to_finish()
+
+
 func _on_tick() -> void:
 	if _tick_began == 0:
 		_tick_began = Time.get_ticks_usec()
@@ -105,6 +130,8 @@ func _on_frame() -> void:
 		_start.frame_60_ms = Time.get_ticks_msec()
 		_start.shaders_compiled = _counters().get("shader_variants_compiled", -1)
 		_start.pipelines = _pipelines()
+		_started = true
+		_start_log.wait_to_finish()
 		print("PHONE_START ", JSON.stringify(_start))
 	if _lap >= _laps.size() or first:
 		return
