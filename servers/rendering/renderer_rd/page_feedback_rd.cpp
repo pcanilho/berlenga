@@ -27,9 +27,9 @@ PageFeedbackRD *PageFeedbackRD::singleton = nullptr;
 
 void PageFeedbackRD::_create(int p_index) {
 	RD *rd = RD::get_singleton();
-	buffers[p_index] = rd->storage_buffer_create(CELLS * 8);
+	buffers[p_index] = rd->storage_buffer_create(_get_size());
 	rd->set_resource_name(buffers[p_index], "PageFeedback_" + itos(p_index));
-	rd->buffer_clear(buffers[p_index], 0, CELLS * 8);
+	rd->buffer_clear(buffers[p_index], 0, _get_size());
 }
 
 RID PageFeedbackRD::get_uniform_rid() {
@@ -71,7 +71,7 @@ void PageFeedbackRD::swap() {
 	if (buffers[next].is_null()) {
 		_create(next);
 	} else {
-		rd->buffer_clear(buffers[next], 0, CELLS * 8);
+		rd->buffer_clear(buffers[next], 0, _get_size());
 	}
 	current = next;
 }
