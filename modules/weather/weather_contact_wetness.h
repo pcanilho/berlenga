@@ -58,6 +58,7 @@ class WeatherContactWetness {
 	Box wet_box;
 	Box dirty_box;
 	Vector<uint8_t> bytes; // the uploaded R8 texels
+	bool dry_texels = true;
 	void _all_dirty() {
 		dirty = true;
 		dirty_box.clear();
@@ -89,4 +90,5 @@ public:
 	// Uploads the texels when they changed. Returns the texture (null until configured).
 	Ref<ImageTexture> upload();
 	Ref<ImageTexture> get_texture() const { return texture; }
+	bool is_dry() const { return dry_texels; } // Every texel of the uploaded map is 0.
 };

@@ -4676,6 +4676,9 @@
 		<member name="rendering/shading/region_gates" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer compiles an effect of a spatial shader out of a draw none of the effect's regions reaches (see [method RenderingServer.shader_set_region_gate]). The picture is the same; turn it off to compare the cost.
 		</member>
+		<member name="rendering/shading/skip_empty_effect_maps" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], materials skip a weather, snow or mud map while nothing lies on it anywhere: on a dry summer day no pixel and no path traced hit reads rain, frost, salt or snow that is not there. The nodes that write the maps (such as WeatherMap3D and SnowCover3D) check them when they change, so an effect shows in the same frame it turns up. The picture is the same; turn it off to compare the cost.
+		</member>
 		<member name="rendering/streaming/clas_pool_mb" type="int" setter="" getter="" default="0">
 			Size of the fixed video memory pool that the ray tracing structures of streamed geometry (cluster acceleration structures, one block per streamed group) are kept in, in megabytes. [code]0[/code] picks it from the video memory budget: one forty-eighth, between 256 MB and 2 GB. Created once at its full size, only on devices with cluster acceleration structures; a group is loaded only when its block is sure to fit. Read when the pool is created. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>

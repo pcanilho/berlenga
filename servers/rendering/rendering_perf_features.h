@@ -251,6 +251,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_MATERIAL_FEATURES, // The RT_MATERIAL_FEATURE_* bits of the last trace.
 	PERF_RT_OMM_TWO_STATE, // The hit shaders were built to read micromaps two-state on indirect rays.
 	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
+	PERF_EFFECT_MAPS, // Weather, snow and mud maps published to the materials,
+	PERF_EFFECT_MAPS_EMPTY, // and those with nothing on them, which the materials skip.
 	PERF_FEATURE_MAX,
 };
 
@@ -543,6 +545,8 @@ inline Dictionary perf_features_get() {
 		"rt_material_features",
 		"rt_omm_two_state",
 		"rt_sky_after_trace",
+		"effect_maps",
+		"effect_maps_empty",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

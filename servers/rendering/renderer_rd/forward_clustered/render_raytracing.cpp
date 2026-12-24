@@ -21400,7 +21400,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				}
 			}
 			RID contact_rd = contact_tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(contact_tex) : RID();
-			const bool has_contact = has_weather && contact_rd.is_valid() && crect.z > 0.0f;
+			const Variant contact_lies = ms->global_shader_parameter_get_internal(SNAME("weather_contact_lies"));
+			const bool has_contact = has_weather && (contact_lies.get_type() != Variant::BOOL || bool(contact_lies)) && contact_rd.is_valid() && crect.z > 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CONTACT_WET_MAP] = has_contact ? float(bindless_block->add_texture(contact_rd)) : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CONTACT_WET_X] = crect.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CONTACT_WET_Z] = crect.y;
@@ -21622,7 +21623,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				}
 			}
 			RID snow_rd = snow_tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(snow_tex) : RID();
-			const bool has_snow = snow_rd.is_valid() && rect.z > 0.0f && rect.w > 0.0f;
+			// Both tiers bare (EmptyEffectMaps): no snowpack, as snow_cover_at() takes it.
+			const Variant near_lies = ms->global_shader_parameter_get_internal(SNAME("snow_near_lies"));
+			const Variant world_lies = ms->global_shader_parameter_get_internal(SNAME("snow_world_lies"));
+			const bool bare = near_lies.get_type() == Variant::BOOL && !bool(near_lies) && world_lies.get_type() == Variant::BOOL && !bool(world_lies);
+			const bool has_snow = snow_rd.is_valid() && !bare && rect.z > 0.0f && rect.w > 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_MAP] = has_snow ? float(bindless_block->add_texture(snow_rd)) : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_RECT_X] = rect.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_RECT_Y] = rect.y;
@@ -21663,7 +21668,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				}
 			}
 			RID world_rd = world_tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(world_tex) : RID();
-			const bool has_world = world_rd.is_valid() && wrect.z > 0.0f && wrect.w > 0.0f;
+			const bool has_world = world_rd.is_valid() && !bare && wrect.z > 0.0f && wrect.w > 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_MAP] = has_world ? float(bindless_block->add_texture(world_rd)) : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_X] = wrect.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_Y] = wrect.y;

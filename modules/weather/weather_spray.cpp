@@ -37,6 +37,7 @@
 
 #include "core/object/class_db.h"
 #include "modules/world/world_contracts.h"
+#include "scene/resources/empty_effect_maps.h"
 #include "servers/rendering/rendering_server.h"
 
 static constexpr float SPRAY_COARSE_PER_M = 1.0f; // mm/h of coarse spray made per m of breaking, at 10 m/s
@@ -431,9 +432,11 @@ void WeatherMap3D::_spray_upload() {
 	data.resize(n * n * 2);
 	uint8_t *d = data.ptrw();
 	const float storage = MAX(surface_storage, 1e-3f);
+	bool salted = false;
 	for (int i = 0; i < n * n; i++) {
 		d[i * 2 + 0] = uint8_t(CLAMP(spray.film[i] / storage, 0.0f, 1.0f) * 255.0f + 0.5f);
 		d[i * 2 + 1] = uint8_t(CLAMP(1.0f - Math::exp(-spray.salt[i] / 10.0f), 0.0f, 1.0f) * 255.0f + 0.5f);
+		salted = salted || d[i * 2 + 1] != 0;
 	}
 	if (spray.image.is_null() || spray.image->get_width() != n) {
 		spray.image = Image::create_from_data(n, n, false, Image::FORMAT_RG8, data);
@@ -449,6 +452,7 @@ void WeatherMap3D::_spray_upload() {
 	}
 	const Rect2 r = get_sea_spray_rect();
 	_set_global("weather_spray_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	EmptyEffectMaps::publish(SNAME("weather_spray_lies"), true, salted); // the readers take its salt only
 }
 
 Rect2 WeatherMap3D::get_sea_spray_rect() const {

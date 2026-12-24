@@ -848,6 +848,16 @@
 			"gated_surfaces_off/gated_surfaces": 0.5
 		}
 	},
+	"rendering/shading/skip_empty_effect_maps": {
+		"valley_raster": {
+			"effect_maps": 5,
+			"effect_maps_empty/effect_maps": 0.5
+		},
+		"valley_pt": {
+			"effect_maps": 5,
+			"effect_maps_empty/effect_maps": 0.5
+		}
+	},
 	"rendering/streaming/mesh_levels": {
 		"uncounted": "Mobile: levels held of levels there are"
 	},

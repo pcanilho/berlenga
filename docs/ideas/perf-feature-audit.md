@@ -70,6 +70,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `cull_records_coarser` of `cull_records_drawn` | a fifth in a meadow | a few in a hundred: only a job shared by cascades still sorts its copies by level |
 | `cull_records_occluded`, `cull_records_unmarked` of `cull_records_prepass` | what the colour pass leaves out, by the depth over a plant's box and by the prepass's pixels (the visible-record filter). A run that skips drawing has no depth: 0, and marks that mean nothing | 0 |
 | `motion_copies_one_call` of `motion_copies` | the grass and the ground's plants, 9 in 10 copies of a meadow; not tree leaves, whose shader gives no `PREVIOUS_VERTEX` | 0: `vertex()` runs twice for every moving plant |
+| `effect_maps_empty` of `effect_maps` | most on a dry day without snow; none in a wet winter | 0 on a dry summer day: every material reads rain, frost and snow that are not there |
 | `gated_surfaces_off` of `gated_surfaces` | most, where wet, snowy or shored ground is in part of the view only | 0 |
 | `sky_frames_rested` of `sky_frames_total` (over the timed frames) | half | 0 |
 | `sky_frames_hidden_skipped` of `sky_frames_hidden_due` (over the timed frames) | all. Both can be 0 in a short run: 64 of every 320 frames draw the hidden sky too | 0 of some |
