@@ -11448,6 +11448,8 @@ func _apply_shot_sets(p_shot: Dictionary) -> void:
 		if String(sv[0]).ends_with("sky/specialized_compute"):
 			_sky_switched = true # it compiles on first use
 		_log("shot setting %s = %s" % [sv[0], str(ProjectSettings.get_setting(sv[0]))])
+	# Read once at startup for the root viewport: followed here, so shots can compare shading rates on and off.
+	get_viewport().vrs_mode = int(ProjectSettings.get_setting("rendering/vrs/mode", 0)) as Viewport.VRSMode
 
 
 # The ground material's --mat-prop properties; those an earlier shot set and this one does not go back.

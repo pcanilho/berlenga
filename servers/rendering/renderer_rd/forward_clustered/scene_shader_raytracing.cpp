@@ -157,7 +157,7 @@ bool SceneShaderRaytracing::_shadow_callables_enabled() {
 	return enabled;
 }
 
-// rendering/pathtracing/ignore_raster_only_discards (restart, on): see _discards_only_raster_passes().
+// rendering/pathtracing/ignore_raster_only_discards (restart, on): see discards_only_raster_passes().
 bool SceneShaderRaytracing::raster_only_discards_ignored() {
 	static const bool on = bool(GLOBAL_GET("rendering/pathtracing/ignore_raster_only_discards"));
 	return on;
@@ -171,7 +171,7 @@ bool SceneShaderRaytracing::raster_only_discards_ignored() {
 // ground, the most-hit surface, ran a 133k-instruction any-hit on every ray and its shadow callable on every
 // shadow ray (tools/rt_shader_stats, RDNA3). Conservative: any other discard, an || in a guard, or a guard that
 // cannot be read keeps the any-hit.
-bool SceneShaderRaytracing::_discards_only_raster_passes(const String &p_code) {
+bool SceneShaderRaytracing::discards_only_raster_passes(const String &p_code) {
 	// Comments blanked, same length.
 	String code = p_code;
 	{
@@ -1690,7 +1690,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.is_procedural = p_is_procedural;
 	// The camera cut-out's discard is raygen's to do (camera rays start past the cut, rt_cutout_tmin()): a shader whose
 	// only discards are that cut-out stays opaque, with no any-hit, as its shadow maps keep the shared material.
-	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code) && !(raster_only_discards_ignored() && _discards_only_raster_passes(p_code)));
+	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code) && !(raster_only_discards_ignored() && discards_only_raster_passes(p_code)));
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.albedo_opacity = opacity_albedo && detected_alpha_clip && !r_entry.bounds_medium && !p_is_procedural && !hair_strands &&
