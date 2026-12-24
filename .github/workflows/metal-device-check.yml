@@ -15,6 +15,7 @@ jobs:
       matrix:
         include:
           - { runner: macos-26-intel, arch: x86_64, key: x86 }
+          - { runner: macos-26, arch: arm64, key: arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     env:
@@ -74,7 +75,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/out"
-          export OUT="$RUNNER_TEMP/out" MTL_DEBUG_LAYER=1 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
+          export OUT="$RUNNER_TEMP/out" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
           bin=$(ls bin/godot.macos.template_debug.${{ matrix.arch }} | head -n 1)
           for driver in metal vulkan; do
             for method in forward_plus mobile; do
@@ -82,36 +83,17 @@ jobs:
               echo "== $TAG"
               python3 - "$bin" "$driver" "$method" > "$OUT/$TAG.log" 2>&1 <<'P' || true
           import subprocess, sys
+          # A run that hangs says where: every thread's stack after two minutes.
+          p = subprocess.Popen([sys.argv[1], "--verbose", "--rendering-driver", sys.argv[2], "--rendering-method", sys.argv[3], "--audio-driver", "Dummy", "--path", "docs/bench/metal_times"])
           try:
-              r = subprocess.run([sys.argv[1], "--verbose", "--rendering-driver", sys.argv[2], "--rendering-method", sys.argv[3], "--audio-driver", "Dummy", "--path", "docs/bench/metal_times"], timeout=900)
-              print("EXIT", r.returncode)
+              print("EXIT", p.wait(timeout=240))
           except subprocess.TimeoutExpired:
-              print("TIMEOUT")
+              print("TIMEOUT", flush=True)
+              print(subprocess.run(["sample", str(p.pid), "3", "-mayDie"], capture_output=True, text=True).stdout[:14000])
+              p.kill()
           P
-              head -c 20000 "$OUT/$TAG.log"
+              grep -vE "^\s+VK_|Shader cache miss" "$OUT/$TAG.log" | head -c 24000
             done
-          done
-
-      - name: Where it stops
-        if: ${{ !cancelled() }}
-        run: |
-          bin=$(ls bin/godot.macos.template_debug.${{ matrix.arch }} | head -n 1)
-          export OUT="$RUNNER_TEMP/out"
-          for driver in metal vulkan; do
-            echo "== lldb $driver"
-            TAG=lldb_$driver perl -e 'alarm 300; exec @ARGV' lldb --batch -o "settings set target.disable-aslr false" -o run -k "bt 40" -k "thread info" -k quit -- "$bin" --rendering-driver $driver --rendering-method mobile --audio-driver Dummy --path docs/bench/metal_times 2>&1 | tail -80 || true
-          done
-          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -2); do
-            echo "== $f"
-            python3 - "$f" <<'P'
-          import json, sys
-          s = open(sys.argv[1]).read().split("\n", 1)[1]
-          d = json.loads(s)
-          print(d.get("exception"), d.get("termination"), d.get("asi"))
-          im = d["usedImages"]
-          for fr in d.get("lastExceptionBacktrace", []) + d["threads"][d["faultingThread"]]["frames"][:40]:
-              print(im[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("symbolLocation"))
-          P
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
