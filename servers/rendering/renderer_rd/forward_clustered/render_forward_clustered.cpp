@@ -5719,6 +5719,11 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 	}
 }
 
+// How many of the depth pyramid's texels a box may cover on the level its occlusion test reads (multimesh_cull.glsl).
+static float _mm_cull_footprint_texels() {
+	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/gpu_driven/occlusion_footprint_texels"), 2, 16);
+}
+
 RID RenderForwardClustered::_mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer) {
 	MultiMeshCull &c = mm_cull;
 	RID texture = p_pyramid;
@@ -5764,7 +5769,7 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 		occlusion_data[16] = built->screen_texels.x;
 		occlusion_data[17] = built->screen_texels.y;
 		occlusion_data[18] = built->levels;
-		occlusion_data[19] = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") ? 1.0 : 0.0;
+		occlusion_data[19] = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") ? _mm_cull_footprint_texels() : 0.0;
 		rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
 		return built->texture;
 	}
@@ -5840,7 +5845,7 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 		occlusion_data[16] = depth_size.x * 0.5;
 		occlusion_data[17] = depth_size.y * 0.5;
 		occlusion_data[18] = levels;
-		occlusion_data[19] = mm_occlusion ? 1.0 : 0.0;
+		occlusion_data[19] = mm_occlusion ? _mm_cull_footprint_texels() : 0.0;
 	}
 	rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
 	if (pyramid.is_valid()) {
@@ -6583,7 +6588,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				data[16] = prev.screen_texels.x;
 				data[17] = prev.screen_texels.y;
 				data[18] = prev.levels;
-				data[19] = 1.0;
+				data[19] = _mm_cull_footprint_texels();
 				RD::get_singleton()->buffer_update(c.prev_occlusion_buffer, 0, sizeof(data), data);
 				c.prev_pyramid = prev.texture;
 				c.two_phase = true;
