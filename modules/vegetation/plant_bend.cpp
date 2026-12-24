@@ -120,6 +120,16 @@ void PlantGenerator::prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array>
 	}
 	p_mesh->set_meta(SNAME("plant_sway_front"), packed);
 	prime_pose_boxes(p_mesh, read);
+	const Ref<ArrayMesh> array_mesh = p_mesh;
+	if (!p_arrays && array_mesh.is_valid() && array_mesh->get_shadow_mesh().is_valid()) {
+		// Not made here (that primes its shadow mesh too): the shadow mesh's strips are wider.
+		const Ref<ArrayMesh> shadow = array_mesh->get_shadow_mesh();
+		TypedArray<Array> strips;
+		for (int s = 0; s < shadow->get_surface_count(); s++) {
+			strips.push_back(shadow->surface_get_arrays(s));
+		}
+		prime_pose_boxes(p_mesh, strips);
+	}
 }
 
 // The mesh's fronts, one per surface: its metadata, or its arrays read back once where it has none or its surfaces have
