@@ -613,11 +613,12 @@ void RainFall3D::_scan_scene() {
 	if (!is_inside_tree()) {
 		return;
 	}
-	Node *root = get_tree()->get_root();
+	const Vector<Node *> water = get_tree()->get_nodes_in_group(SNAME("_water_bodies"));
 	for (const char *type : { "PhysXWaterSurface3D", "PhysXRiver3D", "PhysXLiveWater3D" }) {
-		TypedArray<Node> water = root->find_children("*", type, true, false);
-		for (int i = 0; i < water.size(); i++) {
-			found_water.push_back(Object::cast_to<Node>(water[i])->get_instance_id());
+		for (const Node *n : water) {
+			if (n->is_class(type)) {
+				found_water.push_back(n->get_instance_id());
+			}
 		}
 	}
 }

@@ -466,6 +466,9 @@ private:
 	static void _leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_outline, PackedInt32Array &r_diamond);
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
 	static void _reduce_blades(const Builder &p_src, const Vector4i &p_part, int p_shape, bool p_own, Builder &r_out);
+	static void _reduce_solids(const Builder &p_src, const Vector4i &p_part, Builder &r_out, const LocalVector<float> *p_widths = nullptr, LocalVector<Vector4i> *r_pieces = nullptr);
+	static LocalVector<float> _solid_widths(const Builder &p_src, const Vector4i &p_part);
+	static float _solid_levels(Builder &r_part, const LocalVector<float> &p_errors, bool p_far, Dictionary &r_lods);
 	static float _blade_distance(const Builder &p_a, const Vector4i &p_pa, const Builder &p_b, const Vector4i &p_pb);
 	float _brush_coverage(const Builder &p_leaves, const LocalVector<Vector4i> &p_parts, float p_grow) const;
 	void _promote_lod1(Builder &r_b, Dictionary &r_lods) const;

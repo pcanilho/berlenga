@@ -4073,6 +4073,10 @@ static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms,
 // The mesh's own shape, not the box _declare_vertex_bound() grew for its sway: the field's shape stats (crown top,
 // spread, ground cover, far shell) read this, so they do not change with the declared bound.
 AABB VegetationField3D::_rest_aabb(const Ref<Mesh> &p_mesh) {
+	const Ref<ArrayMesh> plant = p_mesh;
+	if (plant.is_valid() && plant->has_meta(SNAME("plant_shape_aabb")) && plant->get_parts().is_empty()) {
+		return plant->get_meta(SNAME("plant_shape_aabb")); // Without the vertices that only its far levels use.
+	}
 	return p_mesh->has_meta(SNAME("vertex_rest_aabb")) ? AABB(p_mesh->get_meta(SNAME("vertex_rest_aabb"))) : p_mesh->get_aabb();
 }
 
@@ -8949,6 +8953,10 @@ Object *VegetationField3D::_get_rock_field() const {
 	return n && n->has_method(SNAME("get_obstacles")) ? n : nullptr;
 }
 
+bool VegetationField3D::_rocks_ready(const PlaceSetup &p_setup, const Rect2 &p_core) {
+	return rock_cache.ready(_get_rock_field(), p_core.grow(p_setup.rock_reach + rock_footprint_max));
+}
+
 bool VegetationField3D::_rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid) {
 	Object *rf = _get_rock_field();
 	if (!rf) {
@@ -9810,6 +9818,45 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 	return res;
 }
 
+// BERLENGA_SLOW_TICK_MS=N (the tree's slow step trace): a step of this field longer than N ms prints its parts over a
+// tenth of that, so a rare long step names its part.
+namespace {
+struct SlowStep {
+	float limit_ms = 0.0f;
+	uint64_t start = 0;
+	uint64_t last = 0;
+	String parts;
+
+	void begin() {
+		static const float ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+		limit_ms = ms;
+		if (limit_ms > 0.0f) {
+			start = last = OS::get_singleton()->get_ticks_usec();
+			parts = String();
+		}
+	}
+	void part(const char *p_name) {
+		if (limit_ms > 0.0f) {
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			if (now - last > uint64_t(limit_ms * 100.0f)) {
+				parts += vformat(" %s %.1f", p_name, double(now - last) / 1000.0);
+			}
+			last = now;
+		}
+	}
+	void end(const StringName &p_field) {
+		if (limit_ms > 0.0f) {
+			part("rest");
+			const double ms = double(last - start) / 1000.0;
+			if (ms > limit_ms) {
+				print_line(vformat("VEGETATION SLOW STEP %s frame %d: %.1f ms:%s", p_field, Engine::get_singleton()->get_process_frames(), ms, parts));
+			}
+		}
+	}
+};
+} // namespace
+static SlowStep slow_step; // The main thread's: fields step one after another.
+
 // Streaming (docs/ideas/vegetation-lod-streaming.md, "Built (2)"): tiles around a centre are placed
 // on WorkerThreadPool, nearest first, each over its halo so it comes out exactly as in populate().
 // The main thread adds a placed tile's species to the scene within stream_budget_msec a frame,
@@ -9998,14 +10045,19 @@ void VegetationField3D::_stream_update(double p_delta) {
 		_draw_blocks_clear();
 		draw_blocks_active = _draw_blocks_wanted();
 		_copy_context(stream_setup);
+		slow_step.part("setup");
 		_build_cover(stream_setup);
+		slow_step.part("setup_cover");
 		_build_canopy(stream_setup, true);
+		slow_step.part("setup_canopy");
 	}
+	slow_step.part("start");
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const uint64_t budget = uint64_t(stream_budget_msec * 1000.0f);
 	if (stream_maps_job && stream_maps_job->done.is_set()) {
 		_stream_maps_finish();
 	}
+	slow_step.part("maps_finish");
 	const Vector3 c3 = _stream_centre();
 	stream_eye = c3;
 	stream_eye_valid = true;
@@ -10080,6 +10132,8 @@ void VegetationField3D::_stream_update(double p_delta) {
 		memdelete(job);
 		stream_jobs.remove_at_unordered(i);
 	}
+
+	slow_step.part("tiles_landed");
 
 	// Tiles past the radius go; species past their range leave the scene, those within it join,
 	// nearest first, while the frame's budget lasts.
@@ -10284,6 +10338,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		stream_maps_dirty = true;
 		shelter_dirty = true;
 	}
+	slow_step.part("changes");
 	pending.sort();
 	for (const Pending &p : pending) {
 		StreamTile *t = stream_tiles[p.tile];
@@ -10325,6 +10380,8 @@ void VegetationField3D::_stream_update(double p_delta) {
 			break;
 		}
 	}
+
+	slow_step.part("commit");
 
 	// Missing tiles within the radius, nearest first, as many at once as there are workers.
 	const int max_jobs = MAX(1, WorkerThreadPool::get_singleton()->get_thread_count());
@@ -10383,6 +10440,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 				open.insert(p.tile);
 			}
 		}
+		int rocks_waiting = 0;
 		for (uint32_t i = 0; i < missing.size() && int(stream_jobs.size()) < max_jobs; i++) {
 			Rect2i tiles(missing[i].tile, Vector2i(1, 1));
 			if (widest > 1) {
@@ -10408,12 +10466,22 @@ void VegetationField3D::_stream_update(double p_delta) {
 					}
 				}
 			}
+			const Rect2 job_rect(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts);
+			if (!_rocks_ready(stream_setup, job_rect)) {
+				// Its stones are being placed on workers: the tile waits, not the frame.
+				if (++rocks_waiting + int(stream_jobs.size()) >= max_jobs) {
+					break;
+				}
+				continue;
+			}
 			StreamJob *job = memnew(StreamJob);
 			job->field = this;
 			job->tiles = tiles;
 			job->density = stream_setup.preview_density;
 			// A rock_field's stones round the tiles, fetched here on the main thread (RockField3D places its cells here).
+			slow_step.part("missing");
 			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts), job->rocks);
+			slow_step.part("rocks");
 			{
 				MutexLock lock(job->mutex); // Its first slice reads job->task once this is stored.
 				job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
@@ -10423,14 +10491,17 @@ void VegetationField3D::_stream_update(double p_delta) {
 	}
 	busy = busy || !stream_jobs.is_empty();
 	why |= stream_jobs.is_empty() ? 0 : 4;
+	slow_step.part("missing");
 	if (_update_far_shell(centre, t0, budget)) {
 		busy = true;
 		why |= 8;
 	}
+	slow_step.part("far_shell");
 	if (_update_far_trees(centre, t0, budget)) {
 		busy = true;
 		why |= 8;
 	}
+	slow_step.part("far_trees");
 	if (_stream_change_waiting()) {
 		// A burn, the holes or the stand changed and the tiles under it are not yet placed again (or the change is
 		// not yet looked at): not settled, so a still taken now would miss it (a pasture disc's dung and roughs).
@@ -10448,6 +10519,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		stream_maps_dirty = false;
 		stream_maps_wait = 0.5;
 	}
+	slow_step.part("maps_publish");
 	stream_frame_max_msec = MAX(stream_frame_max_msec, (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0);
 	const bool was_idle = stream_idle;
 	stream_idle = !busy && !stream_maps_dirty && !stream_maps_job && draw_blocks_rebuild.is_empty(); // Blocks waiting in cells: not settled yet.
@@ -11021,6 +11093,7 @@ void VegetationField3D::_notification(int p_what) {
 			_clear_generated();
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			slow_step.begin();
 			if (canopy_job && WorkerThreadPool::get_singleton()->is_group_task_completed(canopy_job->group)) {
 				_canopy_wait(); // a canopy build on workers lands
 			}
@@ -11032,7 +11105,9 @@ void VegetationField3D::_notification(int p_what) {
 				}
 				break;
 			}
+			slow_step.part("canopy_lands");
 			_contact_trample_step(get_process_delta_time());
+			slow_step.part("trample");
 			_motion_bound_step(get_process_delta_time());
 			// A few times a second: has path tracing been switched on or off?
 			impostor_check -= get_process_delta_time();
@@ -11045,11 +11120,14 @@ void VegetationField3D::_notification(int p_what) {
 					_draw_blocks_recommit(); // A gpu_driven setting changed.
 				}
 			}
+			slow_step.part("bounds_impostors");
 			_follow_burns(get_process_delta_time());
 			_follow_floods(get_process_delta_time());
 			_follow_hay(get_process_delta_time());
 			_follow_stand(get_process_delta_time());
+			slow_step.part("follow_burns_floods_hay_stand");
 			_follow_canopy_season(get_process_delta_time());
+			slow_step.part("canopy_season");
 			_follow_trails(get_process_delta_time());
 			if (variants_waiting && streaming && stream_setup_valid && stream_jobs.is_empty()) {
 				// A new burn, strike or browse disc (trees.md 5bc): deferred variants it needs grow on a worker; once in,
@@ -11089,6 +11167,7 @@ void VegetationField3D::_notification(int p_what) {
 					}
 				}
 			}
+			slow_step.part("variants_trails");
 			if (streaming) {
 				if (still_shot && still_frozen && _stream_centre().distance_to(still_at) >= 0.5f) {
 					still_frozen = false;
@@ -11102,6 +11181,7 @@ void VegetationField3D::_notification(int p_what) {
 					block_frame_overflow = 0;
 					block_frame_rebuilds = 0;
 					_draw_blocks_flush();
+					slow_step.part("draw_blocks");
 					stream_frame_usec = t1 - t0;
 					block_frame_usec = OS::get_singleton()->get_ticks_usec() - t1;
 					block_frame_nodes = draw_block_nodes_built - nodes_before;
@@ -11116,9 +11196,12 @@ void VegetationField3D::_notification(int p_what) {
 			if (!lazy_near.is_empty()) {
 				_lazy_near_update(_stream_centre());
 			}
+			slow_step.part("lazy_near");
 			if (_far_view_active()) {
 				_far_view_step();
+				slow_step.part("far_view");
 			}
+			slow_step.end(get_name());
 		} break;
 	}
 }

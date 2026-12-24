@@ -1043,6 +1043,7 @@ private:
 		uint32_t layout_hash = 0;
 		BitField<RDD::PipelineStageBits> stage_bits = {};
 		Vector<uint32_t> set_formats;
+		Vector<uint64_t> pre_raster_bindings; // Of each set, a bit for each binding the vertex work names. The last bit: 63 and up.
 	};
 
 	String _shader_uniform_debug(RID p_shader, int p_set = -1);
@@ -1262,6 +1263,7 @@ private:
 		LocalVector<AttachableTexture> attachable_textures; // Used for validation.
 		Vector<RDG::ResourceTracker *> draw_trackers;
 		Vector<RDG::ResourceUsage> draw_trackers_usage;
+		LocalVector<uint32_t> draw_trackers_binding; // Shorter than the trackers when some came later: those count as read by any stage.
 		HashMap<RID, RDG::ResourceUsage> untracked_usage;
 		LocalVector<SharedTexture> shared_textures_to_update;
 		LocalVector<RID> pending_clear_textures;
@@ -1329,6 +1331,7 @@ private:
 		RDD::ShaderID shader_driver_id;
 		uint32_t shader_layout_hash = 0;
 		Vector<uint32_t> set_formats;
+		Vector<uint64_t> pre_raster_bindings;
 		RDD::PipelineID driver_id;
 		BitField<RDD::PipelineStageBits> stage_bits = {};
 		uint32_t push_constant_size = 0;
@@ -1351,6 +1354,7 @@ private:
 		RDD::ShaderID shader_driver_id;
 		uint32_t shader_layout_hash = 0;
 		Vector<uint32_t> set_formats;
+		Vector<uint64_t> pre_raster_bindings;
 		RDD::PipelineID driver_id;
 		uint32_t push_constant_size = 0;
 		uint32_t local_group_size[3] = { 0, 0, 0 };
@@ -2013,6 +2017,8 @@ private:
 			RDD::UniformSetID uniform_set_driver_id;
 			RID uniform_set;
 			bool bound = false;
+			uint64_t pre_raster_bindings = 0; // What the pipeline's vertex work reads of it,
+			uint64_t pre_raster_tracked = 0; // and what the draw graph knows of since it was bound.
 		};
 
 		struct State {
@@ -2073,6 +2079,7 @@ private:
 	void _draw_list_start(const Rect2i &p_viewport);
 	void _draw_list_end(Rect2i *r_last_viewport = nullptr);
 	bool _draw_list_prepare_mesh_tasks();
+	void _draw_list_track_uniform_set(uint32_t p_index, const UniformSet *p_uniform_set);
 
 public:
 	enum DrawFlags {
@@ -2593,6 +2600,7 @@ private:
 	bool async_builds_settings_follow = false; // rendering/rendering_device/async_compute_builds_beside_draws unless RD_ASYNC_BUILDS_BESIDE_DRAWS is set.
 	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
 	bool engine_order_settings_follow = false; // rendering/rendering_device/engine_order unless RD_ENGINE_ORDER is set.
+	bool pass_overlap_settings_follow = false; // rendering/rendering_device/pass_overlap unless RD_PASS_OVERLAP is set.
 	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.
 	SafeFlag recording_settings_dirty;
 	void _on_project_settings_changed();

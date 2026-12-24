@@ -188,6 +188,17 @@ public:
 		float world_lo = 0.0f;
 		float world_hi = 0.0f;
 	};
+	// What drew the raster's ground pixels since the start, by their reports: the full material, a page, or the page shader without
+	// any page to read; and what they needed (report_need()).
+	struct GroundDrawn {
+		enum {
+			FULL,
+			PAGE,
+			NO_PAGE,
+		};
+		uint64_t by[3] = {};
+		uint64_t need[8] = {};
+	};
 	// A request or ground report of a page feedback readback, and how many of its cells (8 x 8 pixels) made it.
 	struct RequestCount {
 		uint64_t request;
@@ -217,7 +228,15 @@ private:
 	};
 
 	int atlas_pages = 24; // per side
-	int bake_budget = 16;
+	int bake_budget = 16; // pages a frame at most
+	int steady_budget = 16; // while most pixels have their page or the next coarser one (_bursts())
+	static constexpr float BURST_SHARE = 0.25f;
+	static constexpr uint64_t BURST_FRAMES = 30;
+	uint64_t burst_until = 0;
+	bool _bursts();
+	Vector3 motion_cam;
+	Vector3 motion; // the camera's, metres a frame
+	float _page_speed(uint64_t p_key, const Vector3 &p_cam, double p_pix);
 	bool compress = true; // BC3 / BC5 pages (6 bytes a texel) instead of 4 x RGBA8 (16)
 	float anisotropy = 4.0f; // what the pages' 4-texel borders allow: at most 8
 	float max_slope_cos = 0.6428f; // faces steeper than this (50 degrees) keep the blend per pixel
@@ -336,8 +355,18 @@ private:
 	void _walk_pages(const WalkView &p_view);
 	void _walk_run(void *p_userdata);
 	void _walk_launch(const WalkView &p_view);
+	GroundDrawn ground_drawn;
+	GroundDrawn stats_drawn_mark;
 	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
-	int ground_hits[2][2] = {}; // Path traced ones: on the landscape or round a character, served by a page or not.
+	enum GroundHit { // What shades a path traced camera hit (tm_vt_report).
+		HIT_PAGE,
+		HIT_LAYERED,
+		HIT_COARSER,
+		HIT_NO_PAGE,
+		HIT_MIXED,
+		HIT_MAX,
+	};
+	int ground_hits[2][HIT_MAX] = {}; // On the landscape and round a character, since the last statistics line.
 	LocalVector<RequestCount> ground_reports; // the last readback's reports on the shader the ground needs, each once
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
@@ -416,7 +445,7 @@ protected:
 public:
 	void set_atlas_pages(int p_pages);
 	int get_atlas_pages() const { return atlas_pages; }
-	void set_bake_budget(int p_pages);
+	void set_bake_budget(int p_pages, int p_steady = 0); // p_steady: 0 the same
 	void set_compress(bool p_compress);
 	bool get_compress() const { return compress; }
 	int get_bake_budget() const { return bake_budget; }
@@ -474,6 +503,7 @@ public:
 	// page does not show, 4 ground not baked there.
 	static constexpr real_t REPORT_CELL = 16.0;
 	const LocalVector<RequestCount> &get_ground_reports() const { return ground_reports; }
+	const GroundDrawn &get_ground_drawn() const { return ground_drawn; }
 	static bool next_coarser(); // rendering/terrain/virtual_texture/next_coarser
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
 	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
