@@ -183,6 +183,11 @@ void PlantGenerator::_build_hay_bale() {
 		}
 		_add_leaf(SURFACE_LEAF, Transform3D(f, at), l, 0.0f, 0.85f, Color(s, s, s));
 	}
+	// Held in the bale: a leaf's weight turned each strand's free end about the bale's own foot, 1.5 m below, and drew it out.
+	Vector2 *held = builders[SURFACE_LEAF].uv2s.ptrw();
+	for (int i = 0; i < builders[SURFACE_LEAF].uv2s.size(); i++) {
+		held[i].x = 0.0f;
+	}
 	// Twine: bands round the body, wound in a slow spiral across the width.
 	const int bands = kind == 2 ? 9 : 7;
 	for (int b = 0; b < bands; b++) {
