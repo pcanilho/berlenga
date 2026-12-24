@@ -24621,10 +24621,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						Builder simple;
 						simple.parts.reserve(b.parts.size());
 						HashMap<int, LocalVector<float>> moved;
+						HashMap<int, LocalVector<float>> widths; // Of the first of a kind, for all.
 						const uint32_t part_count = b.parts.size();
 						for (uint32_t i = 0; i < part_count; i++) {
 							const bool small = b.part_size[i] < 0.0f && b.parts[i].x < crown_big_end;
-							_reduce_solids(b, small ? b.parts[i] : Vector4i(b.parts[i].x, 0, b.parts[i].z, 0), simple);
+							if (small && !widths.has(b.parts[i].y)) {
+								widths[b.parts[i].y] = _solid_widths(b, b.parts[i]);
+							}
+							_reduce_solids(b, small ? b.parts[i] : Vector4i(b.parts[i].x, 0, b.parts[i].z, 0), simple, small ? &widths[b.parts[i].y] : nullptr);
 							LocalVector<float> *of = small ? &moved[b.parts[i].y] : nullptr;
 							if (of && of->size() < 24) {
 								of->push_back(_blade_distance(b, b.parts[i], simple, simple.parts[i]));
@@ -27372,9 +27376,11 @@ void TreeGenerator::_reduce_blades(const Builder &p_src, const Vector4i &p_part,
 // Small solid parts (a gorse pod: 60 triangles for 16 mm; a spine: a three-faced prism 2 mm thick) with the fewest faces that
 // cover what they covered. A convex body's mean projected area is a quarter of its surface, a flat face's half its own (Cauchy), and
 // two sides of a triangular tube hide the third from everywhere. So a spine becomes one triangle as wide as covers the same,
-// a rounded part two sides of a three-sided tube with its surface, and an open blade (a petal) a diamond of its area. How far
+// a rounded part two sides of a three-sided tube with its surface, and an open blade (a petal) a diamond of its area, each then sized by what is seen of it (_solid_widths()). How far
 // that moved the outline is measured (_blade_distance()), and it is drawn only where that is under the level's error.
-void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part, Builder &r_out) {
+// p_widths: how much wider each piece is drawn than that (_solid_widths()). r_pieces: each piece's first index and how many,
+// in p_src and in r_out.
+void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part, Builder &r_out, const LocalVector<float> *p_widths, LocalVector<Vector4i> *r_pieces) {
 	const int32_t *idx = p_src.indices.ptr() + p_part.x;
 	const Vector3 *verts = p_src.verts.ptr();
 	const int v_start = r_out.verts.size(), i_start = r_out.indices.size();
@@ -27389,6 +27395,16 @@ void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part,
 		return false;
 	};
 	int from = 0;
+	uint32_t piece = 0;
+	int drawn = i_start;
+	const auto next_piece = [&](int p_to) {
+		if (r_pieces) {
+			r_pieces->push_back(Vector4i(p_part.x + from, p_to - from, drawn, r_out.indices.size() - drawn));
+		}
+		drawn = r_out.indices.size();
+		from = p_to;
+		piece++;
+	};
 	while (from < p_part.y) {
 		// Each piece is grown whole; the faces of a spine have vertices of their own but meet at its tip.
 		int to = from, v0 = idx[from], v1 = v0;
@@ -27444,9 +27460,10 @@ void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part,
 			for (int k = from; k < to; k++) {
 				r_out.indices.push_back(idx[k] + at);
 			}
-			from = to;
+			next_piece(to);
 			continue;
 		}
+		const float width = p_widths && piece < p_widths->size() ? (*p_widths)[piece] : 1.0f;
 		const Vector3 dir = (tip - base) / length;
 		const auto off_axis = [&](const Vector3 &p_at) {
 			return p_at - base - dir * (p_at - base).dot(dir);
@@ -27496,7 +27513,7 @@ void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part,
 		};
 		if (open) {
 			const Vector3 n = facing.normalized();
-			const float half = surface / length; // Of a diamond with the blade's own area.
+			const float half = width * surface / length; // Of a diamond with the blade's own area.
 			const Vector3 middle = (base + tip) * 0.5f;
 			const Vector3 across = n.cross(dir).normalized() * half;
 			const int a = put(base, n), b = put(middle + across, n), c = put(tip, n), d = put(middle - across, n);
@@ -27506,14 +27523,14 @@ void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part,
 			// Whichever end is the point stays it.
 			const bool turned = thick[0] < thick[1];
 			const Vector3 at = turned ? tip : base;
-			const Vector3 side = wide * (0.5f * surface / length);
+			const Vector3 side = wide * (width * 0.5f * surface / length);
 			const int a = put(at - side, deep - wide * 0.6f), b = put(at + side, deep + wide * 0.6f), c = put(turned ? base : tip, deep);
 			tri(a, b, c, deep);
 		} else {
 			// Three corners round the axis; the side between the last and the first is left out.
 			const bool pointed[2] = { thick[0] < 0.25f * radius, thick[1] < 0.25f * radius };
 			const bool blunt = !pointed[0] && !pointed[1];
-			const float corner = surface / (length * (blunt ? 3.0f : 1.5f)) / Math::sqrt(3.0f);
+			const float corner = width * surface / (length * (blunt ? 3.0f : 1.5f)) / Math::sqrt(3.0f);
 			Vector3 around[3];
 			for (int k = 0; k < 3; k++) {
 				const float angle = float(Math::TAU) * k / 3.0f;
@@ -27543,9 +27560,107 @@ void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part,
 				}
 			}
 		}
-		from = to;
+		next_piece(to);
 	}
 	r_out.parts.push_back(Vector4i(i_start, r_out.indices.size() - i_start, v_start, r_out.verts.size() - v_start));
+}
+
+// How much wider than its own surface asks each piece of a part is drawn by _reduce_solids(): the pieces of a flower hide each
+// other and a cupped petal hides itself, so each is sized by what is seen of it. That is counted on a grid from 26 sides
+// (the faces, edges and corners of a cube), nearest piece first, in the part as it is and in its fewest faces.
+LocalVector<float> TreeGenerator::_solid_widths(const Builder &p_src, const Vector4i &p_part) {
+	static constexpr int GRID = 96;
+	static constexpr int ROUNDS = 4;
+	Vector3 centre;
+	for (int k = 0; k < p_part.y; k++) {
+		centre += p_src.verts[p_src.indices[p_part.x + k]] / p_part.y;
+	}
+	float radius = 1e-6f;
+	for (int k = 0; k < p_part.y; k++) {
+		radius = MAX(radius, float(p_src.verts[p_src.indices[p_part.x + k]].distance_to(centre)));
+	}
+	const float cell = radius * 2.2f / GRID;
+	LocalVector<int32_t> nearest;
+	LocalVector<float> depth;
+	nearest.resize(GRID * GRID);
+	depth.resize(GRID * GRID);
+	// The cells each piece shows, over all sides.
+	const auto seen = [&](const Builder &p_from, const LocalVector<Vector4i> &p_pieces, bool p_reduced, LocalVector<double> &r_cells) {
+		r_cells.clear();
+		r_cells.resize_initialized(p_pieces.size());
+		for (int side = 0; side < 27; side++) {
+			const Vector3 to_eye(side % 3 - 1, side / 3 % 3 - 1, side / 9 - 1);
+			if (side == 13) {
+				continue;
+			}
+			const Vector3 z = to_eye.normalized();
+			const Vector3 x = z.cross(Math::abs(z.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+			const Vector3 y = z.cross(x);
+			for (int c = 0; c < GRID * GRID; c++) {
+				nearest[c] = -1;
+				depth[c] = -1e20f;
+			}
+			for (uint32_t i = 0; i < p_pieces.size(); i++) {
+				const int first = p_reduced ? p_pieces[i].z : p_pieces[i].x;
+				const int count = p_reduced ? p_pieces[i].w : p_pieces[i].y;
+				for (int t = first; t + 2 < first + count; t += 3) {
+					Vector3 q[3];
+					for (int k = 0; k < 3; k++) {
+						const Vector3 at = p_from.verts[p_from.indices[t + k]] - centre;
+						q[k] = Vector3(at.dot(x) / cell + GRID * 0.5f, at.dot(y) / cell + GRID * 0.5f, at.dot(z));
+					}
+					const float area = float((q[1].x - q[0].x) * (q[2].y - q[0].y) - (q[1].y - q[0].y) * (q[2].x - q[0].x));
+					if (Math::abs(area) < 1e-8f) {
+						continue;
+					}
+					const int x0 = MAX(int(MIN(q[0].x, MIN(q[1].x, q[2].x))), 0), x1 = MIN(int(MAX(q[0].x, MAX(q[1].x, q[2].x))), GRID - 1);
+					const int y0 = MAX(int(MIN(q[0].y, MIN(q[1].y, q[2].y))), 0), y1 = MIN(int(MAX(q[0].y, MAX(q[1].y, q[2].y))), GRID - 1);
+					for (int cy = y0; cy <= y1; cy++) {
+						for (int cx = x0; cx <= x1; cx++) {
+							const float px = cx + 0.5f, py = cy + 0.5f;
+							const float w1 = float((px - q[0].x) * (q[2].y - q[0].y) - (py - q[0].y) * (q[2].x - q[0].x)) / area;
+							const float w2 = float((q[1].x - q[0].x) * (py - q[0].y) - (q[1].y - q[0].y) * (px - q[0].x)) / area;
+							if (w1 < 0.0f || w2 < 0.0f || w1 + w2 > 1.0f) {
+								continue;
+							}
+							const float d = float(q[0].z + (q[1].z - q[0].z) * w1 + (q[2].z - q[0].z) * w2);
+							const int c = cy * GRID + cx;
+							if (d > depth[c]) {
+								depth[c] = d;
+								nearest[c] = i;
+							}
+						}
+					}
+				}
+			}
+			for (int32_t i : nearest) {
+				if (i >= 0) {
+					r_cells[i] += 1.0;
+				}
+			}
+		}
+	};
+	LocalVector<float> widths;
+	LocalVector<double> whole, fewer;
+	for (int round = 0; round < ROUNDS; round++) {
+		Builder simple;
+		LocalVector<Vector4i> pieces;
+		_reduce_solids(p_src, p_part, simple, round > 0 ? &widths : nullptr, &pieces);
+		if (round == 0) {
+			widths.resize(pieces.size());
+			for (float &w : widths) {
+				w = 1.0f;
+			}
+			seen(p_src, pieces, false, whole);
+		}
+		seen(simple, pieces, true, fewer);
+		for (uint32_t i = 0; i < widths.size(); i++) {
+			if (whole[i] > 0.0 && fewer[i] > 0.0) {
+				widths[i] = CLAMP(widths[i] * float(whole[i] / fewer[i]), 0.25f, 2.0f);
+			}
+		}
+	}
+	return widths;
 }
 
 // The levels of a shared part made of small solids (gorse's spines, a flower, a pod): at p_errors its records thin
@@ -27556,7 +27671,8 @@ float TreeGenerator::_solid_levels(Builder &r_part, const LocalVector<float> &p_
 	Builder simple;
 	LocalVector<float> moved;
 	for (const Vector4i &part : r_part.parts) {
-		_reduce_solids(r_part, part, simple);
+		const LocalVector<float> widths = _solid_widths(r_part, part);
+		_reduce_solids(r_part, part, simple, &widths);
 		moved.push_back(_blade_distance(r_part, part, simple, simple.parts[simple.parts.size() - 1]));
 	}
 	if (moved.is_empty() || p_errors.is_empty()) {

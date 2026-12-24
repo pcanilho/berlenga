@@ -1558,8 +1558,9 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
   voxels where that errs less than triangles, and keeps a simplified leaf's area; both hold a simplification to a pixel.
   Here each part keeps its place and gets the fewest faces that cover the same: by Cauchy's formula a convex
   body shows on average a quarter of its surface and a flat face half its own, and two sides of a triangular tube hide the
-  third from everywhere. A spine is one triangle, a pod two sides of a tube (4 triangles), a petal a diamond of its area
-  (2, not 8). `_reduce_solids()` builds them and `_blade_distance()` measures how far the outline moved (90th percentile of a sample), which is
+  third from everywhere. A spine is one triangle, a pod two sides of a tube (4 triangles), a petal a diamond
+  (2, not 8). A flower's petals hide each other, so each piece's width is set by what is seen of it from 26 sides (`_solid_widths()`):
+  with their own areas a bush in flower was 5 of 255 too red at 5 to 12 m, now under 1. `_reduce_solids()` builds them and `_blade_distance()` measures how far the outline moved (90th percentile of a sample), which is
   the level's error: 2 mm for spines and pods (from about 3 m at 1080p), 6 mm for flowers. The thinned levels draw the same shapes.
   Gorse's spines, flowers and pods are shared parts: `ArrayMesh.part_thinning_error` tells the engine which levels of a part
   only change its shape, so no part is left out before the bush itself thins (1.08 cm). Full-grown bush in July, near mesh,

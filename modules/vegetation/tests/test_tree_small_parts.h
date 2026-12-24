@@ -27,7 +27,7 @@
 namespace TestTreeSmallParts {
 
 // Triangles and their area at a level of a surface (-1: the surface itself).
-static double small_parts_area(const Ref<ArrayMesh> &p_mesh, int p_surface, int p_level, int &r_triangles, float &r_error) {
+static double small_parts_area(const Ref<ArrayMesh> &p_mesh, int p_surface, int p_level, int &r_triangles, float &r_error, PackedVector3Array *r_corners = nullptr) {
 	const RenderingServerTypes::SurfaceData data = RenderingServer::get_singleton()->mesh_get_surface(p_mesh->get_rid(), p_surface);
 	const Array arrays = p_mesh->surface_get_arrays(p_surface);
 	const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
@@ -43,22 +43,64 @@ static double small_parts_area(const Ref<ArrayMesh> &p_mesh, int p_surface, int 
 	double area = 0.0;
 	for (int i = 0; i + 2 < count; i += 3) {
 		area += 0.5 * (at(i + 1) - at(i)).cross(at(i + 2) - at(i)).length();
+		for (int k = 0; r_corners && k < 3; k++) {
+			r_corners->push_back(at(i + k));
+		}
 	}
 	r_triangles = count / 3;
 	return area;
 }
 
-// The first level draws every part in a third of the faces or fewer. One flat face shows on average half its area and a closed
-// body a quarter of its own, so the faces' area falls to between half and two thirds; a flower's petals keep theirs.
+// How much of a grid of 160 x 160 cells round p_box a level covers, seen from the cube's three faces and four corners.
+static double small_parts_cover(const PackedVector3Array &p_corners, const AABB &p_box) {
+	static constexpr int GRID = 160;
+	const Vector3 centre = p_box.get_center();
+	const double cell = p_box.size.length() * 1.05 / GRID;
+	double cells = 0.0;
+	for (const Vector3 &side : { Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(1, 1, 1), Vector3(-1, 1, 1), Vector3(1, -1, 1), Vector3(1, 1, -1) }) {
+		const Vector3 z = side.normalized();
+		const Vector3 x = z.cross(Math::abs(z.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+		const Vector3 y = z.cross(x);
+		LocalVector<uint8_t> grid;
+		grid.resize_initialized(GRID * GRID);
+		for (int i = 0; i + 2 < p_corners.size(); i += 3) {
+			Vector2 q[3];
+			for (int k = 0; k < 3; k++) {
+				const Vector3 at = p_corners[i + k] - centre;
+				q[k] = Vector2(at.dot(x) / cell + GRID * 0.5, at.dot(y) / cell + GRID * 0.5);
+			}
+			for (int cy = MAX(int(MIN(q[0].y, MIN(q[1].y, q[2].y))), 0); cy <= MIN(int(MAX(q[0].y, MAX(q[1].y, q[2].y))), GRID - 1); cy++) {
+				for (int cx = MAX(int(MIN(q[0].x, MIN(q[1].x, q[2].x))), 0); cx <= MIN(int(MAX(q[0].x, MAX(q[1].x, q[2].x))), GRID - 1); cx++) {
+					const Vector2 c(cx + 0.5f, cy + 0.5f);
+					const real_t w0 = (q[1] - q[0]).cross(c - q[0]), w1 = (q[2] - q[1]).cross(c - q[1]), w2 = (q[0] - q[2]).cross(c - q[2]);
+					if ((w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0)) {
+						grid[cy * GRID + cx] = 1;
+					}
+				}
+			}
+		}
+		for (uint8_t covered : grid) {
+			cells += covered;
+		}
+	}
+	return cells;
+}
+
+// The first level draws every part in a third of the faces or fewer, and covers what the whole part does.
 static float check_small_parts(const Ref<ArrayMesh> &p_mesh, int p_surface) {
 	int whole_triangles = 0, triangles = 0;
 	float error = 0.0f;
-	const double whole = small_parts_area(p_mesh, p_surface, -1, whole_triangles, error);
-	const double first = small_parts_area(p_mesh, p_surface, 0, triangles, error);
+	PackedVector3Array whole, first;
+	small_parts_area(p_mesh, p_surface, -1, whole_triangles, error, &whole);
+	small_parts_area(p_mesh, p_surface, 0, triangles, error, &first);
 	CHECK(triangles * 3 <= whole_triangles + 3);
-	const bool closed = p_mesh->surface_get_name(p_surface) != "crown_parts" || whole_triangles == 60; // A spine or a pod.
-	CHECK(first > (closed ? 0.45 : 0.85) * whole);
-	CHECK(first < (closed ? 0.75 : 1.05) * whole);
+	AABB box(whole[0], Vector3());
+	for (const Vector3 &v : whole) {
+		box.expand_to(v);
+	}
+	const double cover = small_parts_cover(first, box) / small_parts_cover(whole, box);
+	CHECK(cover > 0.88);
+	CHECK(cover < 1.12);
 	return error;
 }
 
