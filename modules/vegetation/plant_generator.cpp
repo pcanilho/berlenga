@@ -9480,10 +9480,11 @@ vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0,
 			float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
 			float on = smoothstep(1.35, 1.35 * 1.3, lws);
 			// How far the leaf's own motion can take its tip on screen: the swing and the bending (the twist turns the
-			// normal alone: every vertex lies on its own axis). It fades out below half a pixel, so last frame's pose and
-			// the shadow passes, which need no normal, leave it out for most plants (Unreal stops animating what is small
-			// on screen). The normal keeps turning: far leaves twinkle in the light well past that.
-			float moves = card_len * sc / d * 935.0 * (1.3 * ab + 0.1 * on);
+			// normal alone: every vertex lies on its own axis). It fades out below half a pixel, or half a texel of the
+			// shadow map being drawn, so last frame's pose and the shadow passes, which need no normal, leave it out for
+			// most plants (Unreal stops animating what is small on screen). The normal keeps turning: far leaves twinkle
+			// in the light well past that.
+			float moves = card_len * sc * (1.3 * ab + 0.1 * on) / max(d / 935.0, SHADOW_TEXEL);
 			float moved = smoothstep(0.25, 0.5, moves);
 			if (lws > 0.3 && (moved > 0.0 || turn_n)) {
 				vec3 cell = floor(pivot / 0.35);
