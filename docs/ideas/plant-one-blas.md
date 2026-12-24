@@ -62,11 +62,13 @@ our own. Boxes opened and objects entered per ray, by hit group against by facin
 Wood is drawn one-sided and leaves two-sided, so a plant is mostly two objects. NVIDIA's trees are not these: the 4090 decides.
 
 ## Checked
-Lavapipe, `docs/bench/persistent_mm --scene=parts` (plants of five parts, half of them swaying), with the setting off against on, 0
-pixels of the stills differ: with and without slots, mesh_lod on and off, a walking camera, switched every 3 frames in the run, every BLAS moved
-(RD_BLAS_COMPACTION_MOVE_ALL). 144 part entries became 60. `tools/precheck.sh` runs it. Lavapipe says nothing about speed.
+Lavapipe, `docs/bench/persistent_mm --scene=parts` (plants of five parts and several materials, half of them swaying), with the
+setting off against on: 0 pixels of the stills differ. With and without slots, mesh_lod on and off, a walking camera, switched every 3
+frames in the run, every BLAS moved (RD_BLAS_COMPACTION_MOVE_ALL), shadow rays traced and inline. 77 part entries became 20. The
+bench's other scenes, which have no such plants but read the same hit table, pass too (two pixels at most, on blade edges of the grass
+tiles). `tools/precheck.sh` runs them. Lavapipe says nothing about speed.
 
 ## Open
-- The gain on the 4090: job next-batch-traced-plants.md.
+- The gain on the 4090: jobs next-batch-traced-plants.md (P9) and next-batch-plant-one-object.md.
 - Dropping the parts' own BLASes while their plant holds, if the memory matters.
 - Neighbouring culms still overlap each other: one BLAS a clump is the next step if the trace shows it.
