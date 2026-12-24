@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
@@ -3017,6 +3018,8 @@ bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
 	render_data.instances = &p_instances;
+	RenderingServerTypes::RenderInfo info;
+	render_data.render_info = &info;
 
 	Size2i screen_size = RD::get_singleton()->framebuffer_get_size(p_fb);
 	_setup_environment(&render_data, true, screen_size, screen_size, Color(), false, false);
@@ -3036,6 +3039,8 @@ bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), false, pass_mode, rp_uniform_set, scene_shader.default_specialization);
 		_render_list_with_draw_list(&render_list_params, p_fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL);
 	}
+	perf_feature_add(PERF_HEIGHT_FIELD_DRAWS, 1);
+	perf_feature_add(PERF_HEIGHT_FIELD_KTRIS, info.info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] / 1000);
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }

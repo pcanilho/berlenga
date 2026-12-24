@@ -34,6 +34,10 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_SLOTS_WRITTEN,
 	PERF_RT_ENTRIES_PER_FRAME, // Entries without a slot.
 	PERF_RT_SLOT_RESETS, // Times every slot was dropped, over the run.
+	PERF_RT_PLANS, // Instances planned, over the run, for their captures and for the acceleration structure.
+	PERF_RT_PLANS_ON_WORKERS, // Of those, wholly on a worker: the others were handed back to the render thread.
+	PERF_RT_CAPTURES, // Vertex captures listed, without those kept with their slot.
+	PERF_RT_CAPTURES_SETTLED, // Of those, found current on a worker and only bound.
 	PERF_RT_GPU_RECORDS, // Records the GPU writes, which the tiny far cull does not test.
 	PERF_RT_TINY_TESTED,
 	PERF_RT_TINY_CULLED,
@@ -44,6 +48,18 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_LIGHT_MEMORY,
 	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
+	// Copies of what vertex() moves (plants, grass), by what a hit on them has to work out. Counted when the counters were
+	// last asked for.
+	PERF_RT_MOVING_COPIES,
+	PERF_RT_MOVING_SHAPED, // Captured in their pose: the hit doesn't pose them again.
+	PERF_RT_MOVING_KEPT, // The hit reads what vertex() kept once a copy (RT_KEEP_0 to 2).
+	PERF_RT_MOVING_CAGED, // They follow a cage, or their plant's, and the hit works out the rest of their sway itself.
+	PERF_RT_MOVING_POSED_AGAIN, // The hit runs all of vertex() again.
+	PERF_RT_MOVING_STILL, // In view, traced as the mesh at rest.
+	PERF_RT_MOVING_OFF_VIEW, // Out of view, traced as the mesh at rest.
+	PERF_RT_MOVING_WAITING, // Not traced yet: their capture or hit shader is on its way.
+	PERF_RT_THIN_CASTER_COPIES, // Copies whose light only a share of the shadow rays filters.
+	PERF_RT_THIN_SHARE_PERCENT, // That share for light seen directly; after a bounce it is less.
 	// Rasterizer.
 	PERF_CULL_RECORDS, // MultiMesh records tested on the GPU, all views.
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
@@ -65,9 +81,17 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
+	PERF_GROUND_SEARCHES_WORKER, // Searches for the ground pages a view needs, over the run: on a worker,
+	PERF_GROUND_SEARCHES_KEPT, // the last frame's kept, for a view that stands still,
+	PERF_GROUND_SEARCHES_UPDATE, // and in the node's update (the first, and after a jump).
+	PERF_GROUND_PAGES_WANTED, // What the last search found.
+	PERF_GROUND_REQUESTS, // Page requests the picture sent back, counted on that worker.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
+	PERF_HEIGHT_FIELD_DRAWS, // Particle height fields (the rain's and the snow's shelter) drawn from the scene, over the run.
+	PERF_HEIGHT_FIELD_KTRIS, // Thousands of triangles sent for them, over the run.
+	PERF_SHELTER_IDLE, // Updates of RainFall3D and SnowFall3D that left theirs alone, nothing falling, over the run.
 	// Both.
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
@@ -75,6 +99,15 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_TEXTURES_STREAMED,
 	PERF_TEXTURES_MB, // What the streamed textures hold now.
 	PERF_TEXTURES_FULL_MB, // What they would hold with every mip.
+	// Work kept off the frame as the camera moves, all over the run (docs/ideas/perf-feature-audit.md, "On foot").
+	PERF_GROUND_MOVES, // Times GroundSurface3D's patch stepped to its next place.
+	PERF_GROUND_MOVES_AHEAD, // Of those, with every new height sampled in the frames before.
+	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
+	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
+	PERF_CONTACT_MAPS, // Contact maps the waters built.
+	PERF_CONTACT_MAPS_WORKER, // Of those, on a worker.
+	PERF_CONTACT_MAPS_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_CONTACT_MAPS_FAR, // Not built: moves of the camera with the water nowhere near.
 	// How much of what it is for each of these reaches (tools/perf_reach.json).
 	PERF_RT_REORDERING, // Shader execution reordering: 2 through NVIDIA's extension, 1 through the EXT one, 0 none.
 	PERF_RT_OMM_BUILT, // Of rt_omm_surfaces, those whose micromap is built.
@@ -100,6 +133,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
 	PERF_READBACK_PLANTS = 8, // Counted on the processor, but over every part.
+	PERF_READBACK_RT_MOVING = 16,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -165,6 +199,10 @@ inline Dictionary perf_features_get() {
 		"rt_slots_written",
 		"rt_entries_per_frame",
 		"rt_slot_resets",
+		"rt_plans",
+		"rt_plans_on_workers",
+		"rt_captures",
+		"rt_captures_settled",
 		"rt_gpu_records",
 		"rt_tiny_tested",
 		"rt_tiny_culled",
@@ -175,6 +213,16 @@ inline Dictionary perf_features_get() {
 		"rt_light_memory",
 		"rt_radiance_cells_percent",
 		"rt_radiance_ready_percent",
+		"rt_moving_copies",
+		"rt_moving_shaped",
+		"rt_moving_kept",
+		"rt_moving_caged",
+		"rt_moving_posed_again",
+		"rt_moving_still",
+		"rt_moving_off_view",
+		"rt_moving_waiting",
+		"rt_thin_caster_copies",
+		"rt_thin_share_percent",
 		"cull_records",
 		"cull_records_drawn",
 		"cull_jobs",
@@ -195,15 +243,31 @@ inline Dictionary perf_features_get() {
 		"resolved_multimeshes",
 		"shadow_views",
 		"shadow_views_masked",
+		"ground_searches_worker",
+		"ground_searches_kept",
+		"ground_searches_update",
+		"ground_pages_wanted",
+		"ground_requests",
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",
+		"height_field_draws",
+		"height_field_ktris",
+		"shelter_idle",
 		"async_groups",
 		"async_beside",
 		"async_early",
 		"textures_streamed",
 		"textures_mb",
 		"textures_full_mb",
+		"ground_moves",
+		"ground_moves_ahead",
+		"relief_moves",
+		"relief_moves_spread",
+		"contact_maps",
+		"contact_maps_worker",
+		"contact_maps_waited",
+		"contact_maps_far",
 		"rt_reordering",
 		"rt_omm_built",
 		"rt_grass_tiles",
@@ -224,6 +288,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING, std::memory_order_relaxed);
 	return counters;
 }

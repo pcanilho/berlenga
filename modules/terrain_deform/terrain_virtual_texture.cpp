@@ -335,6 +335,12 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 				ground_needs[report_path_traced(v)][report_need(v)] += r.cells;
 				ground_cells += r.cells;
 				ground_served += report_need(v) == 0 ? r.cells : 0;
+				if (report_path_traced(v)) {
+					const bool patch = report_patch(v);
+					ground_hits[patch][report_need(v) == 0] += r.cells;
+					ground_reports.push_back({ patch ? v ^ (uint64_t(1) << 26) : v, r.cells });
+					continue;
+				}
 				ground_reports.push_back(r);
 				continue;
 			}
@@ -668,6 +674,7 @@ void TerrainVirtualTexture::_walk_pages(const WalkView &p_view) {
 
 void TerrainVirtualTexture::_walk_run(void *p_userdata) {
 	if (!requests_raw.is_empty()) {
+		perf_feature_set(PERF_GROUND_REQUESTS, requests_raw.size());
 		requests_seen.clear();
 		for (uint64_t v : requests_raw) {
 			if (int *n = requests_seen.getptr(v)) {
@@ -694,6 +701,7 @@ void TerrainVirtualTexture::_walk_launch(const WalkView &p_view) {
 	}
 	walk_due = !walk.valid || !(p_view == walk.view);
 	walk_view = p_view;
+	perf_feature_add(walk_due ? PERF_GROUND_SEARCHES_WORKER : PERF_GROUND_SEARCHES_KEPT, 1);
 	if (walk_due || !requests_raw.is_empty()) {
 		walk_task = WorkerThreadPool::get_singleton()->add_template_task(this, &TerrainVirtualTexture::_walk_run, (void *)nullptr, true, SNAME("TerrainVirtualTextureWalk"));
 	}
@@ -796,6 +804,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	view.serial = range_serial;
 	if (!walk.valid || !ready || view.is_cut_from(walk.view)) {
 		_walk_pages(view);
+		perf_feature_add(PERF_GROUND_SEARCHES_UPDATE, 1);
 	}
 
 	// What a page's bake takes in: from above the page's square over its height range; a side page its lateral by its
@@ -911,6 +920,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	for (const KeyValue<uint64_t, Ask> &kv : asked) {
 		wanted_last_frame += walk.priorities.has(kv.key) ? 0 : 1;
 	}
+	perf_feature_set(PERF_GROUND_PAGES_WANTED, wanted_last_frame);
 	if ((frame % 60) == 0 && OS::get_singleton()->has_environment("TERRAIN_VT_STATS")) {
 		int top[MAX_LEVELS] = {}, sidec[MAX_LEVELS] = {}, out_view = 0;
 		int asked_count = 0;
@@ -948,6 +958,16 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			for (int i = 0; i < 8; i++) {
 				n[i] = 0;
 			}
+		}
+		const int hits[2] = { ground_hits[0][0] + ground_hits[0][1], ground_hits[1][0] + ground_hits[1][1] };
+		if (hits[0] + hits[1] > 0) {
+			// What the camera's hits on the ground run: round a character vertex() works out the place alone, on the
+			// landscape all its varyings but the relief's fade; a hit no page serves runs the whole material after the
+			// small one. Bounces never do.
+			print_line(vformat("GROUND_HITS sampled=%d patch=%d landscape=%d patch_whole=%d landscape_whole=%d (path traced camera hits: round a character with the short vertex code, on the landscape without its fade; whole: of each, those no page served)", hits[0] + hits[1], hits[1], hits[0], ground_hits[1][0], ground_hits[0][0]));
+		}
+		for (int i = 0; i < 4; i++) {
+			ground_hits[i / 2][i % 2] = 0;
 		}
 		if (feedback_active) {
 			// The share of the asking pixels whose page is held, and how many pages, most asked for first, cover a share.
