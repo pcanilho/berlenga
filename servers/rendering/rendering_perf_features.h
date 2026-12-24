@@ -53,6 +53,11 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
 	PERF_CULL_JOBS,
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
+	PERF_MESH_PARTS, // Instanced parts (a plant's leaves) of the MultiMesh records tested on the GPU, all views.
+	PERF_MESH_PARTS_DRAWN, // Of those, drawn: their record shows, and its distance keeps them. Read back as above.
+	PERF_STATE_RECORDS, // MultiMesh records (blades, plants) whose instance_state() ran, once for all their vertices.
+	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
+	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
 	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
@@ -162,6 +167,19 @@ inline void perf_feature_add(RenderingPerfFeature p_feature, int64_t p_value) {
 	rendering_perf_features[p_feature].fetch_add(p_value, std::memory_order_relaxed);
 }
 
+// For what a frame does once, in whichever of its renders comes first (a MultiMesh's instance state): the frame's sum,
+// which the next frame's first render publishes. Render thread.
+inline void perf_feature_add_render(RenderingPerfFeature p_feature, int64_t p_value, uint64_t p_frame) {
+	static uint64_t frames[PERF_FEATURE_MAX] = {};
+	static int64_t sums[PERF_FEATURE_MAX] = {};
+	if (frames[p_feature] != p_frame) {
+		perf_feature_set(p_feature, sums[p_feature]);
+		frames[p_feature] = p_frame;
+		sums[p_feature] = 0;
+	}
+	sums[p_feature] += p_value;
+}
+
 inline Dictionary perf_features_get() {
 	static const char *names[] = {
 		"rt_slots_kept",
@@ -186,6 +204,11 @@ inline Dictionary perf_features_get() {
 		"cull_records_drawn",
 		"cull_jobs",
 		"cull_uncut",
+		"mesh_parts",
+		"mesh_parts_drawn",
+		"state_records",
+		"state_records_whole",
+		"state_records_left",
 		"cluster_jobs",
 		"parts_tested",
 		"parts_drawn",

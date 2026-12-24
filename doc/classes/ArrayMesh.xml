@@ -225,7 +225,7 @@
 			Overrides the [AABB] with one defined by user for use with frustum culling. Especially useful to avoid unexpected culling when using a shader to offset vertices.
 		</member>
 		<member name="parts" type="MultiMesh[]" setter="set_parts" getter="get_parts" default="[]">
-			Multimeshes drawn as parts of this mesh, their instances placed in the mesh's space: an assembly, such as a tree's leafy shoots repeated from a few shared shapes. Every [MeshInstance3D] of this mesh draws them, and so does every instance of a [MultiMesh] of it (Forward+), in raster and in the path tracer. See [method RenderingServer.mesh_set_parts] for what part shaders receive.
+			Multimeshes drawn as parts of this mesh, their instances placed in the mesh's space: an assembly, such as a tree's leafy shoots repeated from a few shared shapes. Every [MeshInstance3D] of this mesh draws them, and so does every instance of a [MultiMesh] of it (Forward+ and Mobile), in raster and in the path tracer. See [method RenderingServer.mesh_set_parts] for what part shaders receive.
 		</member>
 		<member name="parts_thinning" type="float" setter="set_parts_thinning" getter="get_parts_thinning" default="1.0">
 			The share of each part multimesh's instances kept per level of detail, for a multimesh of this mesh. See [method RenderingServer.mesh_set_parts_thinning].

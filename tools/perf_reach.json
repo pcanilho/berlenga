@@ -52,7 +52,7 @@
 		}
 	},
 	"rendering/gpu_driven/cluster_culling_mobile": {
-		"uncounted": "Mobile: BERLENGA_MM_CULL_STATS"
+		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
 	},
 	"rendering/gpu_driven/cluster_lod": {
 		"uncounted": "clusters drawn from a coarser level, of those drawn"
@@ -72,7 +72,13 @@
 		"uncounted": "colour draws without their discard, of cut-out draws"
 	},
 	"rendering/gpu_driven/instance_state": {
-		"uncounted": "plants with a state written of plants drawn"
+		"meadow_raster": {
+			"state_records": 300000,
+			"state_records_whole": 250000
+		},
+		"valley_raster": {
+			"state_records": 1
+		}
 	},
 	"rendering/gpu_driven/instance_state_batched": {
 		"uncounted": "as instance_state"
@@ -97,6 +103,8 @@
 	"rendering/gpu_driven/multimesh_culling": {
 		"meadow_raster": {
 			"cull_records": 500000,
+			"mesh_parts": 1000000,
+			"mesh_parts_drawn": 50000,
 			"cull_jobs": 500
 		},
 		"valley_raster": {
@@ -105,7 +113,7 @@
 		}
 	},
 	"rendering/gpu_driven/multimesh_culling_mobile": {
-		"uncounted": "Mobile: BERLENGA_MM_CULL_STATS"
+		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
 	},
 	"rendering/gpu_driven/multimesh_lod": {
 		"uncounted": "records by level; the triangle counts of LANDSCAPE_PRIMS and GRASS_SHADOW_PRIMS show a loss"
