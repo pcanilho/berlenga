@@ -10047,6 +10047,11 @@ void fragment() {
 		back = texture(backlight_tex, UV).rgb;
 		if (!IN_ANY_HIT) {
 			normal_map = texture(normal_tex, UV).rgb;
+			if (!FRONT_FACING) {
+				// The engine turns the normal towards the viewer, not the tangents: a vein sunk into the upper side stands
+				// out of the underside.
+				normal_map.xy = 1.0 - normal_map.xy;
+			}
 		}
 	}
 	if (!IN_ANY_HIT) {

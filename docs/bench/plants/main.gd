@@ -553,7 +553,8 @@ func _checks() -> void:
 		_check(NAMES[p] + " plausible size", (aabb.end.y > -0.5 if on_face else aabb.end.y > 0.005) and aabb.end.y < top_max and aabb.size.x < wide_max, aabb)
 		# A sod lip hangs over a drop: its cut face and roots go down past the edge it stands on.
 		_check(NAMES[p] + " grows from the ground", aabb.position.y > (-1.05 if on_face else (-0.75 if NAMES[p] == "turf_lip" else -0.08)), aabb.position.y)
-		_check(NAMES[p] + " normal maps follow the leaves", _tangents_follow_uv(m) > 0.6, _tangents_follow_uv(m))
+		var frame := _tangents_follow_uv(m)
+		_check(NAMES[p] + " normal maps follow the leaves", frame.x > 0.6 and frame.y > 0.6, frame)
 		_check(NAMES[p] + " same seed, same plant", _tris(again) == _tris(m) and _box(again) == aabb, _tris(again))
 		_check(NAMES[p] + " other seed, other plant", _box(other) != aabb, _box(other))
 	# Forest floor sets per stand type: species with meshes, placed by shade or by water.
@@ -1308,10 +1309,11 @@ func _bloom_checks() -> void:
 	var pres := [P.get_presence(P.PRESET_WOOD_ANEMONE, seasons[45]), P.get_presence(P.PRESET_WOOD_ANEMONE, {"forcing": 200.0}), P.get_presence(P.PRESET_WOOD_ANEMONE, seasons[200]), P.get_presence(P.PRESET_FERN, seasons[200])]
 	_check("anemone above ground in spring only", pres[0] == 0.0 and pres[1] == 1.0 and pres[2] == 0.0 and pres[3] == 1.0, pres)
 
-# Mean cosine between the tangents and the way U runs over the triangles, on the surfaces with a normal map (1 without any).
+# Mean cosines on the surfaces with a normal map (1 without any): x between the tangents and the way U runs over the
+# triangles, y between the binormals and the way up in the texture, against V.
 # The lowest are needle litter (0.63) and sundew (0.74).
-func _tangents_follow_uv(m: Mesh) -> float:
-	var sum := 0.0
+func _tangents_follow_uv(m: Mesh) -> Vector2:
+	var sum := Vector2.ZERO
 	var area := 0.0
 	for si in m.get_surface_count():
 		var mat := m.surface_get_material(si) as ShaderMaterial
@@ -1319,6 +1321,7 @@ func _tangents_follow_uv(m: Mesh) -> float:
 			continue
 		var a := m.surface_get_arrays(si)
 		var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		var nm: PackedVector3Array = a[Mesh.ARRAY_NORMAL]
 		var t: PackedFloat32Array = a[Mesh.ARRAY_TANGENT]
 		var uv: PackedVector2Array = a[Mesh.ARRAY_TEX_UV]
 		var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
@@ -1332,9 +1335,11 @@ func _tangents_follow_uv(m: Mesh) -> float:
 				continue
 			var w := e1.cross(e2).length()
 			var along := ((e1 * d2.y - e2 * d1.y) / det).normalized()
-			sum += w * along.dot(Vector3(t[ix[i] * 4], t[ix[i] * 4 + 1], t[ix[i] * 4 + 2]))
+			var up := -((e2 * d1.x - e1 * d2.x) / det).normalized()
+			var tan := Vector3(t[ix[i] * 4], t[ix[i] * 4 + 1], t[ix[i] * 4 + 2])
+			sum += w * Vector2(along.dot(tan), up.dot(nm[ix[i]].cross(tan) * t[ix[i] * 4 + 3]))
 			area += w
-	return sum / area if area > 0.0 else 1.0
+	return sum / area if area > 0.0 else Vector2.ONE
 
 func _process(_d: float) -> void:
 	n += 1
