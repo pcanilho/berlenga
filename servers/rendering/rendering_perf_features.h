@@ -241,6 +241,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_TURNS_TOTAL, // Of shadow_views_total, those of cascades drawn only every few frames.
 	PERF_SHADOW_TURNS_MASKED_TOTAL, // Of those, drawn without the casters nothing seen receives, until the next turn.
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
+	PERF_RT_CAGE_JOBS_KEPT, // Plant copies on animated cages whose jobs stay on the GPU between frames.
+	PERF_RT_CAGE_JOBS_SENT, // Of those, sent again this frame: their level changed, or a neighbour's.
 	PERF_FEATURE_MAX,
 };
 
@@ -523,6 +525,8 @@ inline Dictionary perf_features_get() {
 		"shadow_turns_total",
 		"shadow_turns_masked_total",
 		"shadow_kept_movers_total",
+		"rt_cage_jobs_kept",
+		"rt_cage_jobs_sent",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
