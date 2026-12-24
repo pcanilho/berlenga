@@ -4290,10 +4290,13 @@ bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_co
 void RenderForwardClustered::_mm_cull_perf_features() {
 	const MultiMeshCull &c = mm_cull;
 	int64_t records = 0;
+	int64_t thinned = 0;
 	for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
 		records += c.jobs[i].count;
+		thinned += c.jobs[i].shadow_thin[0] > 0.0f ? c.jobs[i].count : 0;
 	}
 	perf_feature_set(PERF_CULL_RECORDS, records);
+	perf_feature_set(PERF_SHADOW_THINNED_RECORDS, thinned);
 	perf_feature_set(PERF_CULL_JOBS, c.jobs_dispatched);
 	perf_feature_set(PERF_CULL_UNCUT, c.uncut_draws);
 	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);

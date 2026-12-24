@@ -36,6 +36,7 @@
 #include "scene/scene_string_names.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/world/streaming_source_3d.h"
@@ -6517,6 +6518,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	material->call(SNAME("set_page_draw"), page.is_null() ? 0 : (flat ? 3 : (force ? 2 : (pick_mat.is_valid() ? 1 : 0)))); // TerrainMaterial3D::PageDraw
 	page_shader_draws = 0;
 	page_split_draws = 0;
+	int draws = 0;
 	auto pick = [&](RID p_instance, PageShade &r_s) {
 		if (p_instance.is_null()) {
 			return;
@@ -6527,6 +6529,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 			r_s.on = on;
 			RS::get_singleton()->instance_geometry_set_color_material(p_instance, on ? page : RID(), on == 2 ? pick_mat : RID());
 		}
+		draws++;
 		page_shader_draws += on == 1 ? 1 : 0;
 		page_split_draws += on == 2 ? 1 : 0;
 	};
@@ -6536,6 +6539,9 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	for (KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
 		pick(kv.value.instance, kv.value.shade);
 	}
+	perf_feature_set(PERF_GROUND_DRAWS, draws);
+	perf_feature_set(PERF_GROUND_DRAWS_PAGE, page_shader_draws);
+	perf_feature_set(PERF_GROUND_DRAWS_SPLIT, page_split_draws);
 }
 
 void Landscape3D::_vt_material_changed() {

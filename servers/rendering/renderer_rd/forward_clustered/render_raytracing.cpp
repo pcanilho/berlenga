@@ -7735,6 +7735,8 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 	if (!opened) {
 		_update_cull_band(p_state, p_render_data); // Before the slots are checked: a new band drops the culling instances' slots.
 		perf_feature_set(PERF_RT_GRASS_COPIES, 0);
+		perf_feature_set(PERF_RT_GRASS_TILES, 0);
+		perf_feature_set(PERF_RT_GRASS_PATCHES, 0);
 		_update_tiny_cull(p_state, p_render_data); // Before the shadow-caster groups are rebuilt: it reserves the tiny lane.
 		_persistent_open(p_state, p_render_data, p_ctx);
 		RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
@@ -11090,6 +11092,7 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 // changed. A part's own entry leaves the build (mask 0) and its row is copied after the plant's others.
 void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list) {
 	plant_instances_saved = 0;
+	plant_parts_merged = 0;
 	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
 	// A captured part traced by its own BLAS again, whose last bakes went to its plant's: built from the last one. Not a
 	// refit: it may never have been built.
@@ -11223,6 +11226,7 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 		plant_blas_stats[1] += p_count;
 		plant_blas_stats[4] += plant->captured ? 1 : 0;
 		plant_instances_saved += p_count - 1;
+		plant_parts_merged += p_count;
 	});
 
 	catch_up();
@@ -11320,6 +11324,7 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			plant_blas_stats[0]++;
 			plant_blas_stats[1] += plant.parts.size();
 			plant_instances_saved += plant.parts.size() - 1;
+			plant_parts_merged += plant.parts.size();
 		}
 	}
 }
@@ -11648,6 +11653,21 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state, const LocalVe
 	}
 }
 
+// For RenderingServer.get_perf_feature_counters(): how many of the plants' parts _merge_plant_parts() joined.
+void RenderRaytracing::_count_plant_parts(const RTPersistentInstances *p_persistent) const {
+	int64_t parts = 0;
+	for (const PlantPart &part : plant_parts) {
+		parts += !part.alone;
+	}
+	for (uint32_t i = 0; p_persistent && i < p_persistent->parts_end; i++) {
+		const RTPersistentInstances::PartEntry &part = p_persistent->parts[i];
+		parts += part.merge != UINT32_MAX && part.group != 0;
+	}
+	perf_feature_set(PERF_RT_PLANT_PARTS, parts);
+	perf_feature_set(PERF_RT_PLANT_PARTS_MERGED, plant_parts_merged);
+	perf_feature_set(PERF_RT_PLANTS_MERGED, plant_parts_merged - plant_instances_saved); // A plant saves all its parts but one.
+}
+
 // Lists the TLAS entries of the resting parts whose plants have a pose this frame: the GPU writes their records with it
 // (plant_poses.glsl), and their rows name it for their motion. The slots' are listed again only when one of them, a BLAS
 // address or the captured plants change.
@@ -11738,6 +11758,9 @@ void RenderRaytracing::_gather_plant_poses(RTViewportState *p_state, RTPersisten
 		poses.kept_relocation = UINT64_MAX; // Listed again once the slots are back.
 	}
 	poses.kept = poses.entries.size();
+	if (perf_feature_take_readback(PERF_READBACK_PLANTS)) {
+		_count_plant_parts(p_persistent);
+	}
 
 	const LocalVector<RD::AccelerationStructureInstance> &entries = p_persistent ? p_persistent->tlas : tlas_instance_scratch;
 	const uint32_t first = p_persistent ? p_persistent->tlas_end : 0;
@@ -11757,6 +11780,7 @@ void RenderRaytracing::_gather_plant_poses(RTViewportState *p_state, RTPersisten
 			motion_indices[row] = -2 - int32_t(pose);
 		}
 	}
+	perf_feature_set(PERF_RT_PARTS_SWAYED, poses.entries.size());
 	const uint32_t capacity = p_persistent ? p_persistent->tlas.size() : tlas_instance_scratch.size();
 	_ensure_tlas(p_state->tlas, p_state->tlas_max_instances, capacity + cage_record_count + poses.entries.size(), "RT TLAS");
 }
@@ -17181,6 +17205,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		return true; // Every blade of the tile is gone at rest.
 	}
 	perf_feature_add(PERF_RT_GRASS_COPIES, tile->live);
+	perf_feature_add(PERF_RT_GRASS_TILES, 1);
 	const uint32_t tile_slot = rt.rest_tile_table.size() / 8;
 	RD *rd = RD::get_singleton();
 	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
@@ -17247,6 +17272,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	// entry (raytracing_rest_patch_inc.glsl), so the variants' entries above serve it too.
 	const bool addressed = p_instance_data.address != 0; // The hit reads the copies' transforms from the instance data.
 	if (addressed && rt._rest_tile_patch(*tile, source, *variants, dirty_blas_list)) {
+		perf_feature_add(PERF_RT_GRASS_PATCHES, 1);
 		RT_GeometryData geom = rt.rest_variant_geometry[(*variants)[0]].geometry;
 		RTGeometrySources sources = rt.rest_variant_geometry[(*variants)[0]].sources;
 		const uint32_t blade_vertices = geom.vertex_count;

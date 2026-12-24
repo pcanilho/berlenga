@@ -13,6 +13,10 @@ The grass and landscape benches print one line after their timed frames, from `R
 
 `PERF_FEATURES frames=N rt_slots_kept=… rt_tiny_culled=… cull_records=… cull_records_drawn=… …`
 
+`tools/perf_reach.py check RUN_DIR` reads that line from the sentinel logs and fails when a speed-up reaches less than
+`tools/perf_reach.json` asks of it in that scene. The static checks of `tools/precheck.sh` fail when a speed-up is on by
+default and has no entry there: a counter with its least value, or the reason why nothing counts it.
+
 | Counter | Healthy | Broken when |
 |---|---|---|
 | `rt_slots_kept` / `rt_slots_written` | most entries kept | kept is 0 |
@@ -26,6 +30,15 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `cull_uncut` | few | most MultiMesh draws |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
+| `shadow_views` against `shadow_cascades` | below: the rest of the sun's cascades are kept from earlier frames | equal in every frame with a still camera |
+| `rt_reordering` | 2 (NVIDIA's extension) or 1 | 0 on a card that has shader execution reordering |
+| `rt_omm_built` against `rt_omm_surfaces` | equal once settled | 0, or stuck below |
+| `rt_grass_patches` against `rt_grass_tiles` | most | few with a still camera: blades traced one by one |
+| `rt_plant_parts_merged` against `rt_plant_parts` | most | 0 with plants whose leaves are instanced |
+| `rt_parts_swayed` | above 0 with such plants in wind | 0 |
+| `shadow_thinned_records` | above 0 with grass in the shadows | 0 |
+| `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all | both 0: the full ground shader draws everything |
+| `ground_served_percent` | above 90 | low: ground pixels find no baked page |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
