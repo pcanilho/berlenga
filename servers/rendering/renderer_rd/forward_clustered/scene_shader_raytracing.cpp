@@ -4471,6 +4471,14 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// Raygen looks up how a sharp reflection moves, once the pixel's paths are traced, not every closest hit. The
+	// environment variable BERLENGA_PT_REFLECTION_MOTION_LATE=0/1 overrides it for A/B launches.
+	const String reflection_motion_late = OS::get_singleton()->get_environment("BERLENGA_PT_REFLECTION_MOTION_LATE");
+	const bool motion_after_paths = reflection_motion_late.is_empty() ? bool(GLOBAL_GET("rendering/pathtracing/reflection_motion_after_paths")) : reflection_motion_late == "1";
+	print_line(vformat("Path tracing: a sharp reflection's motion is looked up %s.", motion_after_paths ? "after the paths" : "in the closest hit"));
+	if (motion_after_paths) {
+		defines += "\n#define RT_REFLECTION_MOTION_LATE\n";
+	}
 	// At most this many scattering events in water a path with its own phase function (-1: no limit); past them the
 	// path walks the similar medium (scene_raytracing_raygen.glsl rt_medium_similar()).
 	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an

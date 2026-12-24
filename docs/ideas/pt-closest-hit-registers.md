@@ -109,3 +109,71 @@ path calls it once. The per-group path (no bounces) keeps two calls: a two-step 
 | Hair, #457 / cut 2 | 64199 / 59364 (-8%) | 4178 / 3683 (-12%) |
 
 Image: bit-identical to #457 on all six materials bench scenes.
+
+## Cut 4: a sharp surface's specular motion in raygen (24 Dec 2026)
+
+Ray Reconstruction takes the motion of what a sharp surface reflects (`nvidia-pt-dev-nov.md`). Finding it takes a ray
+query with the alpha test and the hit triangle's previous pose, and every closest hit carried that code, though only
+the camera's hit on a surface below 0.25 roughness runs it: leaves, grass and ground never do. NVIDIA's advice behind
+the choice of place: a query object holds state for the whole traversal, and values kept across a trace are live state
+to be kept small ([RTX best practices](https://developer.nvidia.com/blog/best-practices-using-nvidia-rtx-ray-tracing/)).
+
+The hit now writes what the lookup needs into the pixel's own guide images (the surface's motion, its curvature) and
+sets a flag; `dlss_rr_finish_specular_motion()` in raygen does the lookup.
+
+Where raygen does it decides the outcome, because a pipeline runs at its largest program's registers. Right after the
+camera's trace, inside the path loop, the whole path's state is live across the query. After the last sample almost
+nothing is. The mirror replacement walk moved there too.
+
+| RADV, base material, Ray Reconstruction on | Instructions | VGPRs | Scratch (bytes) | Memory reads |
+|---|---|---|---|---|
+| Closest hit, before / after | 37947 / 33626 (-11%) | 216 / 204 | 22016 / 18944 | 4356 / 3283 (-25%) |
+| Raygen, before | 28709 | 192 | 17408 | 1696 |
+| Raygen, lookup right after the trace | 33655 | 253 | 37632 | |
+| Raygen, lookup after the samples | 34090 | 201 | 19712 | 2022 |
+| Grass blade's closest hit, before / after | 33482 / 29414 (-12%) | 225 / 213 | 24832 / 21760 | 6127 / 5347 (-13%) |
+| Same, bounces | 27664 / 25398 (-8%) | 225 / 213 | 24576 / 21504 | 4872 / 4336 (-11%) |
+
+Guides compared on lavapipe with flat, curved and moving mirrors, a wet floor, glass and a moving camera, for each
+`path_core`: albedos, normals and roughness bit-identical, motion within 0.001 pixels (it is rebuilt from the camera
+ray), final picture bit-identical. Not timed on hardware yet.
+
+On batch 6, with the flags of two real scenes (RADV compiles the traversal and every hit group into raygen at each trace,
+so raygen's own code is measured without hit groups):
+
+| Instructions / VGPRs / memory reads | Before | After |
+|---|---|---|
+| Valley (`0x2007f18a`), closest hit | 48999 / 225 / 6784 | 44104 / 213 / 5338 |
+| Valley, raygen's own code | 23051 / 150 / 669 | 24982 / 153 / 770 |
+| Valley, raygen with the hit groups in it | 191122 / 238 / 13020 | 212226 / 248 / 14310 |
+| Bamboo meadow (`0x2067f102`), closest hit | 42196 / 220 / 5252 | 37385 / 208 / 3933 |
+| Bamboo meadow, raygen's own code | 9326 / 130 / 264 | 11057 / 133 / 363 |
+| Bamboo meadow, raygen with the hit groups in it | 30012 / 188 / 1662 | 35532 / 195 / 1978 |
+
+So where a driver compiles raygen like RADV, the valley's largest program grows by 10 registers; where it calls the hit
+shaders, the largest one shrinks by 12. Only a run on the card tells which it is.
+
+`rendering/pathtracing/reflection_motion_after_paths` (restart, on) turns it off: the hit then does the lookup itself, as on
+batch 6. The environment variable `BERLENGA_PT_REFLECTION_MOTION_LATE=0/1` overrides it, and the log says at start-up
+where the lookup runs. The replacement walk of
+mirrors stays after the paths in both, so off is close to batch 6 but not equal: with the valley's flags the hit takes
+49681 / 225 / 6866, raygen with the hit groups in it 186324 / 244 / 12441.
+
+What the guides hold between the hit and raygen, on a pixel whose `DLSS_RR_SHARP_FLAG` is set (written by the camera ray's
+hit, or by the first layer in front of it, in `dlss_rr_hand_over_specular_motion()`): the specular motion's xy and the
+diffuse albedo's alpha are the surface's motion in trace space, the specular albedo's alpha is its curvature; on a metal the
+velocity holds its largest curvature and the marker 4096. Raygen puts both alphas back to 1. Every other pixel's alphas are 1.
+
+The parked values steer the result, so the guide images and the velocity are `coherent` and the hit ends its writes with
+a barrier: a reorder may continue the path on another shader core. A faint premultiplied layer that takes the motion
+over from a metal behind it writes its own velocity; left out, the marker (4096) reached the denoiser.
+
+The payload's normal is set only when the hit samples the path's next ray, which a half-clear layer does in a random share
+of the frames. So `shade_and_bounce()` writes the layer's own normal in the others too: without it, glass at 45 degrees
+took the normal of what stood behind it, in over 400 pixels of a test scene, wrong by up to 1 pixel, other pixels each frame.
+
+Known limit: hot air bends the camera's ray by millimetres (`rt_volume_bend()`), and raygen takes the unbent ray to the hit's
+distance. A mirror behind a fire differs from the hit's own lookup only along the outlines it reflects: about 45 pixels of
+480x270, by up to 1.7 pixels; everywhere else within 0.002. Following the bent ray again in raygen matches the hit but adds
+24000 instructions with the valley's flags. Keeping the distance to the surface's plane instead takes 7 more registers
+and changes nothing that can be seen.
