@@ -51,9 +51,6 @@ layout(set = 0, binding = 49, std430) restrict readonly buffer RTVolumeParamsBuf
 #define RTV_DIM_INV (uintBitsToFloat(rt_volume.level[7].xyz))
 #define RTV_NUM_LOCATIONS (rt_volume.level[1].w)
 #define RTV_NO_BLOCK 0xFFFFFFFFu
-#ifndef RT_GAS_WALK
-#define RT_GAS_WALK 0
-#endif
 
 bool rt_volume_enabled() {
 	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_VOLUME)) {
@@ -328,31 +325,6 @@ float rt_volume_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint
 	return hit;
 }
 
-#if RT_GAS_WALK == 2
-// The dense box a point lies in, looked for at every step.
-bool rt_volume_dense_fetch_any(vec3 p_pos, out vec2 r_temp_smoke) {
-	r_temp_smoke = vec2(0.0);
-	int count = int(rt_volume.emission.w + 0.5);
-	for (int i = 0; i < count; i++) {
-		vec4 o = uintBitsToFloat(rt_volume.level[2 * i]);
-		vec3 g = (p_pos - o.xyz) / o.w;
-		if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, vec3(rt_volume.level[2 * i + 1].xyz)))) {
-			continue;
-		}
-		r_temp_smoke = vec2(0.0, rt_volume_dense_fetch(i, p_pos));
-		return true;
-	}
-	return false;
-}
-
-float rt_volume_metre_exit(vec3 p_pos, vec3 p_dir) {
-	vec3 lo = floor(p_pos);
-	vec3 inv = 1.0 / p_dir;
-	vec3 t = max((lo - p_pos) * inv, (lo + 1.0 - p_pos) * inv);
-	return max(min(min(t.x, t.y), t.z), 0.0) + 1e-4;
-}
-#endif
-
 // Ratio tracking transmittance from p_origin along p_dir over p_t_max meters.
 // One loop with one way out and no jumps in it: a hit shader calls this right after a shadow ray, and with shader execution
 // reordering a large scene lost the device while this walk was in it (docs/ideas/pt-gas-steps.md).
@@ -362,74 +334,6 @@ float rt_volume_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout ui
 	if (!rt_volume_enabled() || !rt_volume_span(p_origin, p_dir, p_t_max, t0, t1)) {
 		return 1.0;
 	}
-#if RT_GAS_WALK == 1
-	// BERLENGA_PT_GAS_WALK=1: the steps as they were, to find the cause of a lost device.
-	vec3 origin = p_origin + rt_origin.xyz;
-	vec3 inv = 1.0 / p_dir;
-	float tr = 1.0;
-	float t = t0;
-	float t_end = t0;
-	float majorant = 0.0;
-	ivec3 cell = ivec3(0);
-	for (uint i = 0u; i < 256u; i++) {
-		if (t >= t_end) {
-			majorant = rt_volume_piece(origin, p_dir, inv, t, t_end, cell);
-		}
-		t = majorant > 0.0 ? t - log(max(1.0 - rand(rng_state), 1e-7)) / majorant : t_end;
-		if (min(t, t_end) >= t1) {
-			break;
-		}
-		if (t >= t_end) {
-			t = t_end;
-			continue;
-		}
-		tr *= max(1.0 - rt_volume_sigma_t(rt_volume_piece_fetch(origin + p_dir * t, cell).y) / majorant, 0.0);
-		if (tr < 0.1) {
-			// Russian roulette: keep the estimate unbiased while cutting long dark tails.
-			if (rand(rng_state) > tr) {
-				return 0.0;
-			}
-			tr = 1.0;
-		}
-	}
-	return tr;
-#elif RT_GAS_WALK == 2
-	// BERLENGA_PT_GAS_WALK=2: the walk before local majorants: one majorant for the whole grid, empty air crossed a block
-	// (between dense boxes a metre) at a time.
-	float upm = rt_volume.world_min.w;
-	float majorant = rt_volume.medium.x * rt_volume.medium.w;
-	if (majorant <= 0.0) {
-		return 1.0;
-	}
-	RTVolumeAccessor acc = rt_volume_accessor();
-	float tr = 1.0;
-	float t = t0;
-	for (uint i = 0u; i < 256u; i++) {
-		t -= log(max(1.0 - rand(rng_state), 1e-7)) / majorant;
-		if (t >= t1) {
-			break;
-		}
-		vec3 p = (p_origin + rt_origin.xyz + p_dir * t) * upm;
-		vec2 ts;
-		if (!(rt_volume_is_dense() ? rt_volume_dense_fetch_any(p, ts) : rt_volume_fetch(p, acc, ts))) {
-			t += rt_volume_is_dense() ? rt_volume_metre_exit(p, p_dir) : rt_volume_block_exit(p, p_dir, t, upm);
-			continue;
-		}
-		tr *= max(1.0 - rt_volume_sigma_t(ts.y) / majorant, 0.0);
-		if (tr < 0.1) {
-			if (rand(rng_state) > tr) {
-				return 0.0;
-			}
-			tr = 1.0;
-		}
-	}
-	return tr;
-#else
-#if RT_GAS_WALK == 3 // BERLENGA_PT_GAS_WALK=3: at most 16 steps.
-	const uint max_steps = 16u;
-#else
-	const uint max_steps = 256u;
-#endif
 	const vec3 origin = p_origin + rt_origin.xyz;
 	const vec3 inv = 1.0 / p_dir;
 	float tr = 1.0;
@@ -438,7 +342,7 @@ float rt_volume_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout ui
 	float majorant = 0.0;
 	ivec3 cell = ivec3(0);
 	bool inside = true;
-	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < max_steps && inside; i++) {
+	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < 256u && inside; i++) {
 		if (t >= t_end) {
 			majorant = rt_volume_piece(origin, p_dir, inv, t, t_end, cell);
 		}
@@ -446,11 +350,7 @@ float rt_volume_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout ui
 		t = min(next, t_end);
 		inside = t < t1;
 		if (inside && next < t_end) { // a collision in this piece
-#if RT_GAS_WALK == 4 // BERLENGA_PT_GAS_WALK=4: no texture read, every texel half its box's densest.
-			tr *= 0.5;
-#else
 			tr *= max(1.0 - rt_volume_sigma_t(rt_volume_piece_fetch(origin + p_dir * t, cell).y) / majorant, 0.0);
-#endif
 			if (tr < 0.1) {
 				// Russian roulette: keep the estimate unbiased while cutting long dark tails.
 				tr = rand(rng_state) > tr ? 0.0 : 1.0;
@@ -459,7 +359,6 @@ float rt_volume_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout ui
 		}
 	}
 	return tr;
-#endif
 }
 
 float rt_volume_hg(float p_cos, float p_g) {
