@@ -171,6 +171,12 @@
 				The evaporation rate from open ground at the weather point, in metres of water per second: Penman-Monteith over wet bare ground (FAO-56 equation 3) with the weather's net radiation ([method WorldWeather.net_radiation_at], albedo 0.15) and the soil heat flux of FAO-56 (0.1 of it by day, 0.5 at night), roughness 1 mm, no surface resistance; the aerodynamic term alone where the weather gives no radiation; none while it rains. Bare sand dries its pore water at this rate in stage 1, then slower as it nears air-dry (FAO-56 chapter 7; [method WorldWeather.soil_evaporation_reduction]).
 			</description>
 		</method>
+		<method name="get_gpu_water_steps" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many steps of the fields on the graphics card have run the standing water. It stays the same while no water stands, no rain falls and no print is deep enough for ground water to rise in it. The field near the player and the wide one count apart.
+			</description>
+		</method>
 		<method name="get_ground_edit_points" qualifiers="const">
 			<return type="int" />
 			<description>
