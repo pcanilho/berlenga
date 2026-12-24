@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "core/math/aabb.h"
+#include "core/templates/rid.h"
 #include "core/typedefs.h"
 
 // One MultiMesh's cull in one view, as multimesh_cull.glsl reads it (std430): shared by the Forward+ and Mobile
@@ -28,6 +30,8 @@ struct MultiMeshCullJobRD {
 	float aabb_size[4];
 	float lod_position[4]; // The box the records' level of detail is measured to: the mesh's own, without its motion.
 	float lod_size[4];
+	float near_position[4]; // The box a record nearer to lod_eye than w is culled by, 0: always aabb_position's.
+	float near_size[4];
 	float planes[6][4];
 	uint32_t count;
 	uint32_t stride;
@@ -67,4 +71,7 @@ struct MultiMeshCullJobRD {
 	// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
 	uint32_t assembly[4];
 };
-static_assert(sizeof(MultiMeshCullJobRD) == 368); // multimesh_cull.glsl Job, std430
+static_assert(sizeof(MultiMeshCullJobRD) == 400); // multimesh_cull.glsl Job, std430
+
+// A job's boxes for culling and for the level of detail (multimesh_cull_job_rd.cpp). p_parts: a mesh part's records' box.
+void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB *p_parts, float p_motion_bound, float p_motion_margin, bool p_camera_free);

@@ -57,6 +57,7 @@ public:
 	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 0);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
+	static AABB get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance = -1.0f);
 	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
 	// the simplification and dropped by the card reduction's own rule while the material runs it.
 	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);

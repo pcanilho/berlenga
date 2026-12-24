@@ -262,3 +262,94 @@ float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 	}
 	return bound;
 }
+
+// The box that holds every pose plant_pose() can give the mesh, in its units: every effect at its cap, each about its own
+// centre, where get_displacement_bound() is the length of the longest single move. A press or a wind of 1.3 rad turns an
+// organ about its foot, so a tall grass laid down reaches as far out as it was tall and no higher than it can stand; grown
+// by that move on every side its box was ten times the plant, and no hill or hedge hid it from the occlusion test.
+// p_distance: only the poses nearer to the main camera than that, before the far scale starts (its caller's to know), with
+// the leaf cards as grown there as a copy at half size has them. Negative: any distance, the far scale included.
+AABB PlantGenerator::get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance) {
+	ERR_FAIL_COND_V(p_mesh.is_null(), AABB());
+	static constexpr float PRESS_ANGLE = 1.3f; // The cap on the main bend.
+	static constexpr float SPRAY_MOVE = 0.42f; // 2 sin(a / 2) of the spray's swing at its cap, 0.25 x 1.3 + 0.1 rad.
+	static constexpr float FAR_SCALE = 1.6f; // vegetation_far_scale() at most.
+	static constexpr float SINK = 0.6f; // The dented ground a plant stands on; deeper, it is torn out.
+	Vector3 lo, hi; // The root too: the fire, the far fade and a torn-out plant shrink towards it.
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		bool rigid = false;
+		float rigid_weight = 0.6f;
+		bool card_reduction = true;
+		float stiffness = 1.0f;
+		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
+		if (mat.is_valid()) {
+			rigid = bool(mat->get_shader_parameter(SNAME("rigid_sway")));
+			const Variant cr = mat->get_shader_parameter(SNAME("card_reduction")); // Unset reads nil: the default (on).
+			card_reduction = cr.get_type() != Variant::BOOL || bool(cr);
+			const Variant rw = mat->get_shader_parameter(SNAME("rigid_weight"));
+			rigid_weight = rw.is_num() ? float(rw) : rigid_weight;
+			const Variant st = mat->get_shader_parameter(SNAME("stiffness"));
+			stiffness = st.is_num() ? float(st) : stiffness;
+		}
+		const float swing_cap = 0.6f * 1.2f / MAX(Math::sqrt(MAX(stiffness, 0.0f)), 0.3f); // Of a spread part's sideways swing.
+		const Array arrays = p_mesh->surface_get_arrays(s);
+		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+		const PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
+		const PackedFloat32Array custom0 = arrays[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(arrays[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
+		const bool has_uv2 = uv2.size() == verts.size();
+		const bool has_cards = custom0.size() == verts.size() * 4;
+		for (int i = 0; i < verts.size(); i++) {
+			const float w = rigid ? rigid_weight : (has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f);
+			Vector3 foot;
+			if (w > 0.0f && !rigid) {
+				const float turns = Math::floor(uv2[i].y);
+				const float dist = (uv2[i].y - turns) * 2.0f;
+				const float ha = (turns + 0.5f) / 1024.0f * float(Math::TAU);
+				foot = Vector3(Math::cos(ha) * dist, 0.0f, Math::sin(ha) * dist);
+			}
+			const bool card = has_cards && custom0[i * 4 + 3] >= 1.0f;
+			const Vector3 pivot = card ? Vector3(custom0[i * 4], custom0[i * 4 + 1], custom0[i * 4 + 2]) : verts[i];
+			float grown = 1.0f;
+			if (card && card_reduction) {
+				const float len = Math::floor(custom0[i * 4 + 3]) * 0.001f;
+				const float keep = p_distance < 0.0f ? 0.125f : CLAMP(len / MAX(p_distance * 2.0f, 0.01f) * 935.0f / 4.0f, 0.125f, 1.0f);
+				grown = 1.0f / Math::sqrt(keep);
+			}
+			// The card shrunk to its pivot, at rest and grown.
+			for (int k = card ? 0 : 2; k < 3; k++) {
+				const float scale = k == 0 ? 0.0f : (k == 1 ? 1.0f : grown);
+				const Vector3 v = pivot + (verts[i] - pivot) * scale;
+				const float ball = SPRAY_MOVE * verts[i].distance_to(pivot) * scale + 0.01f;
+				Vector3 a = v;
+				Vector3 b = v;
+				if (w > 0.0f) {
+					const Vector3 rel = v - foot;
+					const float r = rel.length();
+					const float bend = PRESS_ANGLE * w;
+					const float rise = r > 1e-6f ? Math::asin(CLAMP(float(rel.y) / r, -1.0f, 1.0f)) : 0.0f;
+					// Turned about its foot any way: no farther out than its lowest pose, nor than the turns carry it.
+					const float out = r * Math::cos(CLAMP(MAX(Math::abs(rise) - bend, 0.0f), 0.0f, float(Math::PI) * 0.5f));
+					const float move = 2.0f * r * (Math::sin(0.5f * bend) + (rigid ? 0.0f : Math::sin(MIN(0.5f * swing_cap * w, float(Math::PI) * 0.5f))));
+					for (int axis = 0; axis < 3; axis += 2) {
+						a[axis] = foot[axis] + MAX(-out, float(rel[axis]) - move);
+						b[axis] = foot[axis] + MIN(out, float(rel[axis]) + move);
+					}
+					b.y = r * Math::sin(MIN(rise + bend, float(Math::PI) * 0.5f));
+					a.y = r * Math::sin(MAX(rise - bend, -float(Math::PI) * 0.5f));
+					if (!rigid) {
+						a.y = MAX(a.y, MIN(v.y, (real_t)0.0)); // Never laid under the ground.
+						b.y = MAX(b.y, (real_t)(0.01f * w));
+					}
+				}
+				const Vector3 margin(ball, ball, ball);
+				lo = lo.min(a - margin);
+				hi = hi.max(b + margin);
+			}
+		}
+	}
+	const float scale = p_distance < 0.0f ? FAR_SCALE : 1.0f;
+	lo = lo * scale;
+	hi = hi * scale;
+	lo.y -= SINK;
+	return AABB(lo, hi - lo);
+}

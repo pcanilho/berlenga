@@ -312,26 +312,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 		MultiMeshCullJobRD job = {};
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-		// The mesh's box (custom AABB when set), grown by a third of its longest side for wind and other vertex motion,
-		// or by the material's declared vertex_motion_bound when larger.
-		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
-		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
-		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
-		lod_box.grow_by(layout.motion_margin); // Where the pose is, not a worst case.
-		job.aabb_position[0] = aabb.position.x;
-		job.aabb_position[1] = aabb.position.y;
-		job.aabb_position[2] = aabb.position.z;
-		job.aabb_position[3] = margin;
-		job.aabb_size[0] = aabb.size.x;
-		job.aabb_size[1] = aabb.size.y;
-		job.aabb_size[2] = aabb.size.z;
-		job.lod_position[0] = lod_box.position.x;
-		job.lod_position[1] = lod_box.position.y;
-		job.lod_position[2] = lod_box.position.z;
-		job.lod_size[0] = lod_box.size.x;
-		job.lod_size[1] = lod_box.size.y;
-		job.lod_size[2] = lod_box.size.z;
+		multimesh_cull_job_boxes(job, layout.mesh, nullptr, inst->motion_bound, layout.motion_margin, false);
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;

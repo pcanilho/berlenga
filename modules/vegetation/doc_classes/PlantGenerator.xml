@@ -90,7 +90,7 @@
 			<return type="float" />
 			<param index="0" name="mesh" type="Mesh" />
 			<description>
-				The most the plant shader can move any vertex of [param mesh] from its rest position (in the mesh's units), with every effect at its cap: a press laying a part down by 1.3 radians, the leaf cards' own turn, far cards grown as their neighbours drop out, and the far scale. Culling volumes grown by it hold the plant in every pose; [VegetationField3D] sets each plant mesh's custom AABB to its rest box grown by this.
+				The most the plant shader can move any vertex of [param mesh] from its rest position (in the mesh's units), with every effect at its cap: a press laying a part down by 1.3 radians, the leaf cards' own turn, far cards grown as their neighbours drop out, and the far scale. The bounds of a mesh's clusters grow by it (see [method RenderingServer.mesh_set_motion_bounds]); for the plant as a whole [method get_pose_aabb] is far tighter.
 			</description>
 		</method>
 		<method name="get_last_sets_cached" qualifiers="static">
@@ -149,6 +149,14 @@
 			<param index="1" name="season" type="Dictionary" />
 			<description>
 				The share of a wind-pollinated preset's plants shedding pollen on the day of [param season]: its flowering share ([method get_bloom_shares]) where its look has a flowering window, else its anthesis months by day of year (grasses late May to July, nettle and docks June to September). [code]0[/code] for insect-pollinated presets.
+			</description>
+		</method>
+		<method name="get_pose_aabb" qualifiers="static">
+			<return type="AABB" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="distance" type="float" default="-1.0" />
+			<description>
+				The box that holds every pose the plant shader can give [param mesh], in the mesh's units: a press or a wind turns each stem about its foot, so a plant reaches as far out as it is tall and no higher than it can stand. With a [param distance] in metres, only the poses nearer to the main camera than that, before far plants are scaled up; a negative one holds any distance. [VegetationField3D] sets each plant mesh's custom AABB to it.
 			</description>
 		</method>
 		<method name="get_presence" qualifiers="static">

@@ -4058,7 +4058,7 @@ static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms,
 
 // The plant shader moves vertices well past the rest pose (PlantGenerator::get_displacement_bound(): a press lays a part
 // down, far cards grow, the far scale), with no wind too. Culling trusts a mesh's AABB, so each plant mesh drawn here
-// declares a box that holds every pose as its custom AABB (Godot's contract for vertex-moving shaders; Unreal's Max
+// declares a box that holds every pose (PlantGenerator::get_pose_aabb()) as its custom AABB (Godot's contract for vertex-moving shaders; Unreal's Max
 // World Position Offset Displacement, by which Nanite grows its instance and cluster bounds): the CPU culler and the
 // GPU-driven cull (which also grows each cluster's sphere by it) then never drop a plant whose leaves still show.
 // Impostor quads lean as a whole (plant_impostor.cpp, at most 1.1 rad) and take the far scale. Meshes that already
@@ -4120,7 +4120,37 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 	}
 	// The root too: the shrinking effects (fire, the far fade, torn out) pull vertices towards it.
 	am->set_meta(SNAME("vertex_rest_aabb"), rest);
-	am->set_custom_aabb(rest.merge(AABB(Vector3(), Vector3())).grow(bound));
+	if (am->has_meta(SNAME("impostor_of"))) {
+		am->set_custom_aabb(rest.merge(AABB(Vector3(), Vector3())).grow(bound));
+		return;
+	}
+	am->set_custom_aabb(PlantGenerator::get_pose_aabb(am));
+	am->set_meta(SNAME("vertex_displacement"), bound);
+}
+
+// The box of the poses near the camera (RenderingServer.mesh_set_motion_bounds()), before the far scale of the plants it
+// is drawn with starts (vegetation_far_scale(), by a plant's custom data): the nearest start of the species that share it.
+void VegetationField3D::_declare_near_poses(const Ref<Mesh> &p_mesh, const Color &p_custom) {
+	if (p_mesh.is_null() || !p_mesh->has_meta(SNAME("vertex_displacement"))) {
+		return;
+	}
+	const float range = Math::floor(p_custom.g);
+	const float reach = Math::floor(p_custom.r);
+	float distance = 40.0f; // Farther out a plant's box is a few pixels either way, and the small leaves have grown.
+	if (range > 0.0f) {
+		distance = MIN(distance, range * (reach > range ? 0.5f : 0.35f));
+	}
+	static Mutex mutex;
+	static HashMap<ObjectID, float> declared;
+	{
+		MutexLock lock(mutex);
+		const float *before = declared.getptr(p_mesh->get_instance_id());
+		if (before && *before <= distance) {
+			return;
+		}
+		declared[p_mesh->get_instance_id()] = distance;
+	}
+	RS::get_singleton()->mesh_set_motion_bounds(p_mesh->get_rid(), PlantGenerator::get_pose_aabb(p_mesh, distance), distance, p_mesh->get_meta(SNAME("vertex_displacement")));
 }
 
 void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
@@ -4131,6 +4161,9 @@ void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &
 	}
 #endif
 	_declare_vertex_bound(p_mesh);
+	if (!p_customs.is_empty()) {
+		_declare_near_poses(p_mesh, p_customs[0]);
+	}
 	p_mm->set_instance_count(p_xforms.size());
 	for (uint32_t i = 0; i < p_xforms.size(); i++) {
 		p_mm->set_instance_transform(i, p_xforms[i]);
@@ -4584,6 +4617,9 @@ void VegetationField3D::_draw_block_prepare(const DrawBlock &p_blk, DrawBlock::M
 	r_member.packed.resize(r_member.xforms.size() * DRAW_BLOCK_STRIDE);
 	_draw_block_member_records(r_member.xforms, r_member.customs, r_member.packed.ptrw());
 	_declare_vertex_bound(p_blk.draw_mesh);
+	if (!r_member.customs.is_empty()) {
+		_declare_near_poses(p_blk.draw_mesh, r_member.customs[0]);
+	}
 	r_member.box = _draw_block_member_aabb(p_blk.draw_mesh->get_aabb(), r_member.xforms);
 	r_member.bias = _lod_scale(r_member.xforms);
 }
