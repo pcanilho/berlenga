@@ -274,6 +274,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 #define RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS 8192u // rendering/pathtracing/cheap_camera_hits
 #define RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS 16384u // rendering/pathtracing/diffuse_hit_groups
+#define RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT 65536u // rendering/pathtracing/ser_thin_shadow_hint (rt_thin_shadow_vertex_filters())
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23

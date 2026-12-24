@@ -2393,7 +2393,7 @@ void MaterialStorage::shader_free(RID p_rid) {
 
 void MaterialStorage::Shader::update_rt_hashes() {
 	const String &source = code_rt.is_empty() ? code : code_rt;
-	rt_named_features = (source.contains("TRANSMISSION") && source.contains("IOR") ? RT_NAMED_MEDIUM : 0u) | (source.contains("SSS_STRENGTH") ? RT_NAMED_SUBSURFACE : 0u);
+	rt_named_features = (source.contains("TRANSMISSION") && source.contains("IOR") ? RT_NAMED_MEDIUM : 0u) | (source.contains("SSS_STRENGTH") ? RT_NAMED_SUBSURFACE : 0u) | (source.contains("rt_thin_caster") ? RT_NAMED_THIN_CASTER : 0u);
 	if (source.is_empty()) {
 		code_rt_hash = 0;
 		code_rt_hash_b = 0;

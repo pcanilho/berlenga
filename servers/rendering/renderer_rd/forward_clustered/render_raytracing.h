@@ -3339,12 +3339,14 @@ private:
 	bool media_scan_unknown = true; // Found only for a custom shader whose entry is not known yet.
 	uint64_t media_seen_usec = 0; // When a material last bounded a medium for certain; 0 never.
 	bool subsurface_scan_found = true; // Custom shaders only.
+	bool thin_caster_scan_found = true; // BaseMaterial3D only.
 	uint64_t local_lights_seen_usec = 0; // When an omni, spot or area light or an emissive surface last lit a view; 0 never.
 	bool emission_in_use = false; // Whether a BaseMaterial3D had Emission on at the last look.
 	bool _has_local_lights(const RenderDataRD *p_render_data);
 	void _scan_material_media();
 	bool _materials_bound_media();
 	bool _materials_scatter_below_surface();
+	bool _materials_cast_thin_shadows();
 	void _touch_material_entry(RTMaterialCacheEntry &r_entry, uint32_t p_slot, uint32_t p_frame);
 	bool _custom_shader_slot_current(RTMaterialCacheEntry &r_entry, RID p_material_rid, uint32_t p_frame);
 	void _refresh_custom_shader_slots();

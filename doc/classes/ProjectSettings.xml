@@ -3938,6 +3938,9 @@
 		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is on, the path tracer also tells the reordering which bounce hits will likely end their path in [member rendering/pathtracing/radiance_cache] (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on. The image is the same. Read every frame.
 		</member>
+		<member name="rendering/pathtracing/ser_thin_shadow_hint" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is on, the path tracer also tells the reordering which hits' shadow rays filter through thin casters such as grass blades ([member rendering/pathtracing/thin_shadow_ray_share]), so that the rays that run a shader at every blade run together and the others do not wait for them. The image is the same. Used only while a material of that kind exists. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/specular_filtering" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's [member rendering/anti_aliasing/screen_space_roughness_limiter/enabled] does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing). Mirror-like objects smaller than a pixel, such as air bubbles or drops, then show their reflection of the sun as a sparkle with the right average brightness instead of losing it to samples too rare to find. Large or near curved surfaces keep their sharp reflections. Read every frame.
 		</member>

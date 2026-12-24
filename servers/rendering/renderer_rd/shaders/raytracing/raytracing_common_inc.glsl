@@ -502,10 +502,23 @@ bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, 
 // Set around a shadow ray that only asks whether the segment is clear (a ReSTIR reconnection): thin casters are solid.
 bool rt_shadow_clear_only = false;
 
+// One draw for all the shadow rays of a path vertex, from the random state its hit receives (p_rng). The ray generation
+// shader makes the same draw before it reorders the threads (rendering/pathtracing/ser_thin_shadow_hint), so that the
+// rays that run a shader at every blade share their groups, and a group of rays that need none never waits for one.
+bool rt_thin_shadow_vertex_filters(uint p_rng) {
+	return float(pcg_hash(pcg_hash(p_rng ^ 0x7468696eu)) >> 8u) * (1.0 / 16777216.0) < get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+}
+
+// The closest hit's draw: 1 its shadow rays stop at thin casters, 2 they filter through them, 0 each ray draws its own.
+uint rt_thin_shadow_choice = 0u;
+
 bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
 	if (rt_shadow_clear_only || !(share > 0.0)) {
 		return false; // Off: thin casters are not flagged opaque, and every ray filters through them.
+	}
+	if (rt_thin_shadow_choice != 0u) {
+		return rt_thin_shadow_choice == 2u;
 	}
 	const uvec3 o = floatBitsToUint(p_origin);
 	const uvec3 d = floatBitsToUint(p_direction);
