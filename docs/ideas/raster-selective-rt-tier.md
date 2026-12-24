@@ -270,11 +270,18 @@ traced. Two faults, both at rough and dark surfaces:
   the texel and the light was right, which gave it away. Now a tap must lie on the surface's plane (1% of the distance
   + 1 cm, as the spatial filter) and face within 45 degrees (SVGF, Schied et al., HPG 2017; NRD's current ReBLUR and
   ReLAX test plane distance and normal too), with SVGF's 3x3 search where all four fail (a block that spans an edge).
-  The history keeps its surface's normal (one RG16F image a frame, two in all) and plane offset.
+  The history keeps its surface's normal and distance (one RGBA16F image a frame, two in all) and plane offset.
+- Grass, leaves and hair are narrower than a block: the pixel gathered from lands on another blade every frame, nothing
+  passes those tests and the light starts anew each time. Where all nine fail, the 16 nearest blocks at about the same
+  distance serve, without the normal: AC Shadows' cure for its vegetation (Leblanc and Conte, SIGGRAPH 2025 Advances,
+  "Vegetation disocclusion": no normal weight, relaxed test, 16 pixels for 4), which there goes by a material mask.
 - Tried and dropped: reading the history at the block's own centre. It ends the blur, but still pictures turned blotchy.
 - The raster frame dims indirect specular by how dark the ambient light is (its stand-in for occlusion). The tier's
   reflected light already is what reaches the surface, so it was dimmed twice. For the tier's share only the
   material's AO counts now (Lagarde and de Rousiers 2014).
+- The rough reflection read from the L1 SH counted the part of its cosine lobe below the surface as black: under an even
+  sky it gives (1 + cos t) / 2 of the light at angle t from the normal. The raster BRDF term already leaves that part
+  out, so the SH is divided by it.
 - A pixel with no gathered neighbour on its surface no longer turns their light's direction to its own normal, which
   could give black.
 
@@ -286,7 +293,19 @@ traced. Two faults, both at rough and dark surfaces:
 | bench room, PSNR | 35.17 dB | 35.18 dB | | |
 
 What is left on a plain material is the diffuse model: the raster ambient is Lambert's, the path tracer's Burley's. With
-Lambert in both, undersides agree (3.9 and 3.9). The rough reflection taken from the L1 SH is still low under blocks
-(1.8 against 3.0 with a 0.5 specular).
+Lambert in both, undersides agree (3.9 and 3.9).
+
+| grass of 1 to 2 cm blades, software renderer | main | plane and normal test alone | with the 16 blocks |
+|---|---|---|---|
+| flicker of settled frames, sun and sky | 16% | 40% | 11% |
+| flicker, sky alone | 47% | 84% | 27% |
+
+| sky alone, Lambert, linear light (x1000) | before | after | path traced |
+|---|---|---|---|
+| floor | 23.7 | 24.4 | 25.0 |
+| grass | 9.0 | 10.8 | 15.0 |
+| grass, no specular | 6.5 | | 6.0 |
+
+What grass still lacks is specular at grazing angles, where the raster frame's own is below the path tracer's too.
 Seen, not changed: when the scene needs another pipeline variant (inline shadow rays switching on), the tier falls back
 to the raster ambient until that is built.
