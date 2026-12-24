@@ -438,5 +438,7 @@ func _judge() -> void:
 	for limit: Array in LIMITS:
 		if gb <= limit[0]:
 			number("google_play_limit_mb", int(limit[1] * 1024))
+			if _quick: # Its driver's gigabytes are no phone's.
+				break
 			check(most < limit[1] * 1024, "its peak of %d MB fits what Google Play allows on this phone (%d)" % [most, limit[1] * 1024])
 			break
