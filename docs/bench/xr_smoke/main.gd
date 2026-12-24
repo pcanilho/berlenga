@@ -106,6 +106,9 @@ func _shot(name: String) -> void:
 		image = image.get_region(Rect2i(Vector2i.ZERO, Vector2i(Vector2(image.get_size()) * _args["part"].to_float())))
 	image.save_png(path)
 	print("XR_SMOKE still %s" % path)
+	# Glow and SSAO on Compatibility each left both eyes black with no error in the log.
+	if image.get_pixelv(image.get_size() / 4).get_luminance() < 0.05:
+		print("XR_SMOKE FAIL the sky is black in %s" % name)
 	if name == "glass":
 		# The card at the view's middle shows what is behind it, tinted green. It was black on Compatibility.
 		var seen := image.get_pixelv(image.get_size() * Vector2i(50, 72) / 100)
