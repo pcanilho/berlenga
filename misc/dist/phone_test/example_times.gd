@@ -109,7 +109,7 @@ func _add(p_ms: float) -> void:
 	var row: Dictionary = _rows[key]
 	var viewport := get_viewport().get_viewport_rid()
 	var rate := DisplayServer.screen_get_refresh_rate()
-	if rate <= 0.0:
+	if not rate > 0.0: # (Unknown is -1, or not a number.)
 		rate = 60.0
 	row.target = roundi(minf(rate, Engine.max_fps) if Engine.max_fps > 0 else rate)
 	row.frames.append(p_ms)
