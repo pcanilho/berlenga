@@ -174,7 +174,8 @@ A jump of 200 m in the valley, 4 cloud cores and 32 pool threads, 338 tiles with
 | After | 5.7 s | 10 s | 14 s | 17 s |
 
 `docs/bench/plant_jump` times jumps on a small map, and its `--test` compares every streamed tile with one placement of the whole
-field: 393 of 393 hold the same plants, and none of 1,080 changed from the scheduling and halos before.
+field: 393 of 393 hold the same plants, and none of 1,080 changed from the scheduling and halos before. In the valley none of the 734 tiles
+compared at two places did.
 Not timed on the 4090 yet. A coarse stand-in (tiles placed without their halo, swapped when the right ones are in) would be there
 sooner still, but its plants would move under the player at every tile's edge; left out until a time from the 4090 asks for it.
 
@@ -369,6 +370,31 @@ priority order (`order_xz`), and dropped once it is a tile and a half past every
 species' committed eye come from the nearest view, so a second viewer gets the finest plants it needs. The
 far shell, far trees and maps still follow the camera. Bench: docs/bench/vegetation `--test`,
 "streaming sources".
+
+### The step over placed tiles (24 Dec)
+
+Every frame the field looks whether a placed tile needs a species added, thinned less or freed. On the 4090 that step of the
+valley's ground cover (133 species, 360 tiles) filled its whole allowance of 3 ms on every walking frame, and took 0.4 ms or
+less standing. Counted in `docs/bench/vegetation/tile_scan_test.gd` (130 species, 390 tiles, 4 m/s):
+
+- A tile holds 12 to 20 of the species. The others were "built" with nothing in them, and built again each time their share
+  of plants grew: over 110 a frame.
+- A tile was queued once for each species that waited, and each entry went through all species: 180 entries a frame for some
+  12 tiles.
+- The placement's scratch grids were freed with the job on the main thread: thousands of small lists, up to 6 ms in a frame.
+
+Now a tile keeps only the species it holds, side by side in memory (data-oriented design: Acton, CppCon 2014), is queued
+once, and the worker frees its own grids. A species with a crown stays in the list where a tile has none of it, because the
+far trees ask which species a tile stands for.
+
+| Step, microseconds (cloud) | Mean | Median | 95th percentile |
+| --- | --- | --- | --- |
+| Before | 1,230 | 857 | 3,479 |
+| After | 266 | 235 | 443 |
+
+The same plants stand: compared at eleven places over 20 m with the field at rest (`PLACED` lines). The counters
+`plant_kinds_looked` and `plant_kinds_built` show the step in any scene: looked at per frame should be near tiles x species
+held.
 
 ## 7. Shadow texel levels (9 Dec)
 

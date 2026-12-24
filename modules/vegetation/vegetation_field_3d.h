@@ -999,14 +999,21 @@ private:
 	float stream_radius = 200.0f;
 	float stream_budget_msec = 2.0f;
 	float stream_maps_radius = 96.0f;
+	struct TileSpecies { // One species in a tile. Side by side, as every tile's are looked over each frame.
+		int species = 0;
+		bool committed = false;
+		float keep = 1.0f; // The share of its plants (by rank) the tile's cells hold.
+		float cell = 0.0f; // The heavy-mesh cell size its cells were cut at (0: not heavy).
+		Vector3 eye; // The stream centre its skyline trees were judged from (trees.md 9c).
+		LocalVector<MultiMeshInstance3D *> nodes;
+		LocalVector<BlockRef> blocks; // Its records in draw blocks.
+	};
 	struct StreamTile {
 		TileOut out;
-		LocalVector<LocalVector<MultiMeshInstance3D *>> nodes; // Per species.
-		LocalVector<LocalVector<BlockRef>> blocks; // Per species: its records in draw blocks.
-		LocalVector<bool> committed;
-		LocalVector<float> committed_keep; // Per species: the share of its plants (by rank) the tile's cells hold.
-		LocalVector<Vector3> committed_eye; // Per species: the stream centre its skyline trees were judged from (trees.md 9c).
-		LocalVector<float> committed_cell; // Per species: the heavy-mesh cell size its cells were cut at (0: not heavy).
+		// The species with plants here, and those with crowns (_streamed_draws() asks for them wherever the tile is in
+		// their reach): some 15 of a biome's 130. The others have nothing to add, thin out or free.
+		LocalVector<TileSpecies> held;
+		bool shows(int p_species) const;
 		bool stale = false; // Placed before the ground (holes) or burn ages changed: its replacement is on the way.
 		bool preview = false; // Placed at the edit preview's density: placed again in full once the edit stops.
 		uint64_t flood_key = 0; // The flood marks over it when placed (_flood_key), for species that read them.
@@ -1018,7 +1025,8 @@ private:
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
 		LocalVector<TileOut> out;
-		PlaceRun run; // Where the placement stopped between slices.
+		PlaceRun *run = nullptr; // Where the placement stopped between slices; made and freed on the workers.
+		StreamGround *ground = nullptr; // stream_ground when queued.
 		real_t order = 0.0; // _stream_order(), kept up to date while the job waits in stream_queue.
 		SafeFlag done; // No worker touches the job any more.
 		SafeFlag cancel; // Its tiles are no longer wanted: `out` is not whole.
@@ -1077,7 +1085,7 @@ private:
 	static void _stream_maps_job(void *p_job);
 	void _stream_maps_finish();
 	void _stream_update(double p_delta);
-	void _stream_free_species(StreamTile *p_tile, int p_species);
+	void _stream_free_species(TileSpecies &r_held);
 	void _stream_clear();
 	void _stream_publish(const Vector2 &p_centre);
 	Vector3 _stream_centre() const;
