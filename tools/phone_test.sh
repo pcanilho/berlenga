@@ -54,6 +54,8 @@ join_scenes() {
 		s=${scenes[$i]}
 		cp -r "$root/docs/bench/$s" "$1/$s"
 		[ "$i" = 0 ] && sed "s,res://main.tscn,res://$s/main.tscn," "$1/$s/project.godot" > "$1/project.godot"
+		# (Which physics engine: mobile_smoke, first in an app, names none.)
+		grep -q "^3d/physics_engine=" "$1/project.godot" || { grep "^3d/physics_engine=" "$1/$s/project.godot" || true; } | sed '1s/^/\n[physics]\n\n/' >> "$1/project.godot"
 		rm "$1/$s/project.godot"
 		sed -i "s,\"res://,\"res://$s/," "$1/$s"/*.gd "$1/$s"/*.tscn
 		next=${scenes[$((i + 1))]:-}
