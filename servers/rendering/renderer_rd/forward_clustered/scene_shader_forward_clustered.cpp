@@ -51,6 +51,9 @@ void SceneShaderForwardClustered::ShaderData::_add_displacement_defines(Vector<S
 void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	//compile
 
+	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below.
+	pipeline_hash_map.clear_pipelines();
+
 	code = p_code;
 	ubo_size = 0;
 	uniforms.clear();
@@ -349,8 +352,6 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	print_line("\n**vertex_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX]);
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
-	pipeline_hash_map.clear_pipelines();
-
 	if (gen_code.uses_screen_texture) {
 		// The two-layer peel passes keep only screen-reading surfaces (see SCENE_DATA_FLAGS_PEEL_*).
 		gen_code.defines.push_back("#define SCREEN_TEXTURE_USED\n");

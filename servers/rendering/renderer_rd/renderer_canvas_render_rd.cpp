@@ -1562,8 +1562,9 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
 	uses_screen_texture = gen_code.uses_screen_texture;
 
-	if (version.is_null()) {
-		version = canvas_singleton->shader.canvas_shader.version_create(false);
+	RID new_version = version;
+	if (new_version.is_null()) {
+		new_version = canvas_singleton->shader.canvas_shader.version_create(false);
 	}
 
 #if 0
@@ -1583,12 +1584,18 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	print_line("\n**vertex_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX]);
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
-	canvas_singleton->shader.canvas_shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
-	canvas_singleton->_precompile_shader(this);
+	// Without shader.mutex: this can wait for shaders whose compiles need that lock.
+	canvas_singleton->shader.canvas_shader.version_set_code(new_version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
 
 	ubo_size = gen_code.uniform_total_size;
 	ubo_offsets = gen_code.uniform_offsets;
 	texture_uniforms = gen_code.texture_uniforms;
+
+	// A loading thread can be here while the render thread precompiles for every shader with a version
+	// (_precompile_note_key()), so the version shows only once it has its code.
+	MutexLock lock(canvas_singleton->shader.mutex);
+	version = new_version;
+	canvas_singleton->_precompile_shader(this);
 }
 
 bool RendererCanvasRenderRD::CanvasShaderData::is_animated() const {
