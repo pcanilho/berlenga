@@ -965,14 +965,17 @@ void LightStorage::set_max_lights(const uint32_t p_max_lights) {
 	uint32_t light_buffer_size = max_lights * sizeof(LightData);
 	omni_lights = memnew_arr(LightData, max_lights);
 	omni_light_buffer = RD::get_singleton()->storage_buffer_create(light_buffer_size);
+	RD::get_singleton()->set_resource_name(omni_light_buffer, "Omni lights");
 	omni_light_sort = memnew_arr(LightInstanceDepthSort, max_lights);
 	spot_lights = memnew_arr(LightData, max_lights);
 	spot_light_buffer = RD::get_singleton()->storage_buffer_create(light_buffer_size);
+	RD::get_singleton()->set_resource_name(spot_light_buffer, "Spot lights");
 	spot_light_sort = memnew_arr(LightInstanceDepthSort, max_lights);
 	//defines += "\n#define MAX_LIGHT_DATA_STRUCTS " + itos(max_lights) + "\n";
 
 	area_lights = memnew_arr(LightData, max_lights);
 	area_light_buffer = RD::get_singleton()->storage_buffer_create(light_buffer_size);
+	RD::get_singleton()->set_resource_name(area_light_buffer, "Area lights");
 	area_light_sort = memnew_arr(LightInstanceDepthSort, max_lights);
 
 	max_directional_lights = RendererSceneRender::MAX_DIRECTIONAL_LIGHTS;
@@ -2327,6 +2330,7 @@ void LightStorage::set_max_reflection_probes(const uint32_t p_max_reflection_pro
 	reflections = memnew_arr(ReflectionData, max_reflections);
 	reflection_sort = memnew_arr(ReflectionProbeInstanceSort, max_reflections);
 	reflection_buffer = RD::get_singleton()->storage_buffer_create(sizeof(ReflectionData) * max_reflections);
+	RD::get_singleton()->set_resource_name(reflection_buffer, "Reflection probes");
 }
 
 void LightStorage::update_reflection_probe_buffer(RenderDataRD *p_render_data, const PagedArray<RID> &p_reflections, const Transform3D &p_camera_inverse_transform, RID p_environment) {

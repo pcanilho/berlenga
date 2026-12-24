@@ -2061,6 +2061,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 	if (mesh->blend_shape_count > 0) {
 		s->blend_shape_buffer = RD::get_singleton()->storage_buffer_create(new_surface.blend_shape_data.size(), new_surface.blend_shape_data);
+		RD::get_singleton()->set_resource_name(s->blend_shape_buffer, "Mesh blend shapes");
 		s->blend_shape_buffer_size = new_surface.blend_shape_data.size();
 	}
 
@@ -3362,6 +3363,7 @@ void MeshStorage::_mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint3
 			weight = 0;
 		}
 		mi->blend_weights_buffer = RD::get_singleton()->storage_buffer_create(sizeof(float) * mi->blend_weights.size(), mi->blend_weights.span().reinterpret<uint8_t>());
+		RD::get_singleton()->set_resource_name(mi->blend_weights_buffer, "Mesh blend weights");
 		mi->weights_dirty = true;
 	}
 
@@ -4022,6 +4024,7 @@ void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, 
 			state_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The batched Instance State pass writes it by address.
 		}
 		multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size, {}, 0, state_flags);
+		RD::get_singleton()->set_resource_name(multimesh->state_buffer, "MultiMesh instance state");
 		// A zero header reads as no state until the first write.
 		RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, size);
 	}

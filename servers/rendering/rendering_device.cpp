@@ -2930,7 +2930,7 @@ void RenderingDevice::buffer_flush(RID p_buffer) {
 	driver->buffer_flush(buffer->driver_id);
 }
 
-RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<StorageBufferUsage> p_usage, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<StorageBufferUsage> p_usage, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
 	Buffer buffer;
@@ -2986,6 +2986,7 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 
 	buffer_memory.add(buffer.size);
 
+	buffer.creation_site = p_site;
 	RID id = storage_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -2993,7 +2994,7 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	return id;
 }
 
-RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data) {
+RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data, CreationSite p_site) {
 	uint32_t element_size = get_format_vertex_size(p_format);
 	ERR_FAIL_COND_V_MSG(element_size == 0, RID(), "Format requested is not supported for texture buffers");
 	uint64_t size_bytes = uint64_t(element_size) * p_size_elements;
@@ -3024,6 +3025,7 @@ RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat 
 
 	buffer_memory.add(size_bytes);
 
+	texture_buffer.creation_site = p_site;
 	RID id = texture_buffer_owner.make_rid(texture_buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -3035,7 +3037,7 @@ RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat 
 /**** TEXTURE ****/
 /*****************/
 
-RID RenderingDevice::texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data) {
+RID RenderingDevice::texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data, CreationSite p_site) {
 	// Some adjustments will happen.
 	TextureFormat format = p_format;
 
@@ -3241,6 +3243,7 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 
 	texture_memory.add(driver->texture_get_allocation_size(texture.driver_id));
 
+	texture.creation_site = p_site;
 	RID id = texture_owner.make_rid(texture);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -5330,7 +5333,7 @@ bool RenderingDevice::sampler_is_format_supported_for_filter(DataFormat p_format
 /**** VERTEX BUFFER ****/
 /***********************/
 
-RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
 	Buffer buffer;
@@ -5366,6 +5369,7 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 
 	buffer_memory.add(buffer.size);
 
+	buffer.creation_site = p_site;
 	RID id = vertex_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -5518,7 +5522,7 @@ RID RenderingDevice::vertex_array_create(uint32_t p_vertex_count, VertexFormatID
 	return id;
 }
 
-RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data, bool p_use_restart_indices, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data, bool p_use_restart_indices, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_index_count == 0, RID());
 
 	IndexBuffer index_buffer;
@@ -5581,6 +5585,7 @@ RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferForm
 
 	buffer_memory.add(index_buffer.size);
 
+	index_buffer.creation_site = p_site;
 	RID id = index_buffer_owner.make_rid(index_buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -5807,7 +5812,7 @@ uint64_t RenderingDevice::shader_get_vertex_input_attribute_mask(RID p_shader) {
 /**** UNIFORMS ****/
 /******************/
 
-RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits) {
+RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<BufferCreationBits> p_creation_bits, CreationSite p_site) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
 	Buffer buffer;
@@ -5840,6 +5845,7 @@ RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 
 	buffer_memory.add(buffer.size);
 
+	buffer.creation_site = p_site;
 	RID id = uniform_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
@@ -10103,6 +10109,17 @@ uint64_t RenderingDevice::get_memory_usage(MemoryType p_type) const {
 	}
 }
 
+// The name a resource goes by in the memory report: its own, or the place in the code that made it.
+static String _report_name(const String &p_debug_name, const RenderingDevice::CreationSite &p_site) {
+	if (!p_debug_name.is_empty()) {
+		return p_debug_name;
+	}
+	if (p_site.file == nullptr) {
+		return "(unnamed) from a script or extension";
+	}
+	return vformat("(unnamed) %s:%d", String::utf8(p_site.file).replace_char('\\', '/').get_file(), p_site.line);
+}
+
 void RenderingDevice::_log_memory_report() {
 	_THREAD_SAFE_METHOD_
 
@@ -10137,7 +10154,7 @@ void RenderingDevice::_log_memory_report() {
 		}
 		Entry entry;
 		entry.size = size;
-		entry.name = texture->debug_name.is_empty() ? String("(unnamed)") : texture->debug_name;
+		entry.name = _report_name(texture->debug_name, texture->creation_site);
 		entry.width = texture->width;
 		entry.height = texture->height;
 		entry.layers = texture->layers;
@@ -10210,7 +10227,7 @@ void RenderingDevice::_log_memory_report() {
 			}
 			Entry entry;
 			entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
-			entry.name = String(buffer_kinds[k]) + " " + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+			entry.name = String(buffer_kinds[k]) + " " + _report_name(buffer->debug_name, buffer->creation_site);
 			entries.push_back(entry);
 		}
 	}
@@ -10221,7 +10238,7 @@ void RenderingDevice::_log_memory_report() {
 		}
 		Entry entry;
 		entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
-		entry.name = String("index ") + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+		entry.name = String("index ") + _report_name(buffer->debug_name, buffer->creation_site);
 		entries.push_back(entry);
 	}
 	entries.sort();

@@ -292,7 +292,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_USE_VOXEL_GI (1 << 10)
 #define INSTANCE_FLAGS_PARTICLES (1 << 11)
 // Single-pass cascades: the cascade of an instance (bits 0-1, free since the stride left the flags), or for a GPU-culled
-// MultiMesh draw (bit 16, as particle trails only use those bits for particles) its records' cascades in CullListViews.
+// MultiMesh draw (bit 16, as particle trails only use those bits for particles) its records' cascades are in its list.
 #define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
 #define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
@@ -431,7 +431,7 @@ scene_data_block;
 
 // Merged shadow passes (sc_shadow_views()), of a sun's cascades or of the lamps' faces: per view, its rectangle of the
 // target in clip space (x min, x max, y min, y max, over w) and its scene data (RenderForwardClustered::SHADOW_VIEWS_*).
-// A pass over lamps (records.x) lists its instances in CullListViews: from element records.y on, the instance data each
+// A pass over lamps (records.x) lists its instances in ShadowRecordList: from element records.y on, the instance data each
 // draws with, and its view in the top 8 bits.
 layout(set = 1, binding = 49, std140) restrict readonly buffer ShadowViews {
 	uvec4 records;

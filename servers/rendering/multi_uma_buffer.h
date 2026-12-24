@@ -308,6 +308,7 @@ class MultiUmaBuffer : public MultiUmaBufferBase {
 					buffer = rd->uniform_buffer_create(info.size_bytes, Vector<uint8_t>(), RD::BUFFER_CREATION_DYNAMIC_PERSISTENT_BIT);
 					break;
 			}
+			rd->set_resource_name(buffer, debug_name);
 			buffers.push_back(buffer);
 		}
 	}

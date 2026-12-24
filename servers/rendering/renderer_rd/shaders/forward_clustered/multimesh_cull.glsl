@@ -105,13 +105,14 @@ struct Job {
 	uint visible_base;
 	// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own view;
 	// else bits 0-23 the first JobView, bits 24-27 how many (2-4). Each view tests its own planes, receiver mask and
-	// LOD band; the records it keeps go to list_offset + band * count * views, the view beside each in CullListViews.
+	// LOD band; the records it keeps go to its band's list (band_start()), the view in the entry's bits 22-23.
 	uint views;
 	// Coverage-preserving shadow thinning (Cook et al. 2007): x blade width, y least keep fraction, z the view's shadow
 	// texel (world metres; 0: none), w 0. Kept when hash(record position) < p = clamp(x / z, y, 1).
 	vec4 shadow_thin;
 	// x: a mesh part's job (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md), the part records each kept
 	// record draws: its commands draw kept x x instances, from first instance x x the band's list start. 0: none.
+	// y: a multi-view job's views in each band, 4 bits a band (band_start()).
 	uvec4 assembly;
 	vec4 lod_light; // a lamp's shadow view: xyz the lamp, w its texel LOD multiplier (docs/ideas/lamp-shadow-lod.md); w 0: none
 };
@@ -191,11 +192,6 @@ layout(set = 0, binding = 10, std430) restrict buffer VisibleMarks {
 }
 visible_marks;
 
-// Multi-view jobs: the view of each list entry, at the entry's own index (the scene shader reads it at binding 48).
-layout(set = 0, binding = 11, std430) restrict buffer CullListViews {
-	uint data[];
-}
-cull_list_views;
 
 layout(set = 0, binding = 12, std430) restrict readonly buffer JobViews {
 	JobView data[];
@@ -469,6 +465,20 @@ uint assembly_thin_parts(uint word, uint level) {
 	return parts;
 }
 
+// Where a band's list starts, from the job's list_offset (RenderForwardClustered::_mm_job_band_start()). A record is in
+// one band of each view, so a multi-view job's band has room for the records times the views that reach it: 4 bits a band
+// in assembly.y. No view reaches the bands others end at, and most cascades span one or two.
+uint band_start(Job j, uint p_band) {
+	if (j.views == 0u) {
+		return p_band * j.count;
+	}
+	uint views = 0u;
+	for (uint b = 0u; b < p_band; b++) {
+		views += (j.assembly.y >> (b * 4u)) & 0xFu;
+	}
+	return views * j.count;
+}
+
 void main() {
 #ifdef MODE_CULL
 #ifdef MM_CULL_BATCHED
@@ -648,31 +658,24 @@ void main() {
 				ordered_entry = index | (fade << 24u);
 			} else if (kept) {
 				uint slot = atomicAdd(counters.data[j.counter + band], 1u);
-				uint at = j.list_offset + band * j.count * view_count + slot;
-				lists.data[at] = index | (fade << 24u);
-#ifndef MM_CULL_BASIC
-				if (j.views != 0u) {
-					cull_list_views.data[at] = view;
-				}
-#endif
+				lists.data[j.list_offset + band_start(j, band) + slot] = index | (j.views != 0u ? view << 22u : 0u) | (fade << 24u);
 			}
 		}
 		if ((j.flags & MM_JOB_ORDERED) != 0u) {
-			// Every band's slot of this record in this view, in record order: its entry in its band, a hole in the others.
-			// MODE_ORDER closes the holes without moving the order.
+			// Every band's slot of this record, in record order: its entry in its band, a hole in the others. MODE_ORDER
+			// closes the holes without moving the order. (An ordered job has one view: shadows are not blended.)
 			for (uint b = 0u; b < j.lod_bands; b++) {
-				lists.data[j.list_offset + b * j.count * view_count + view * j.count + index] = b == ordered_band ? ordered_entry : MM_LIST_HOLE;
+				lists.data[j.list_offset + b * j.count + index] = b == ordered_band ? ordered_entry : MM_LIST_HOLE;
 			}
 		}
 	}
 #elif defined(MODE_ORDER)
-	// One workgroup per ordered job (job: its index): each band's slots, view after view and record after record, are
+	// One workgroup per ordered job (job: its index): each band's slots, record after record, are
 	// compacted in place in that order, a chunk of 64 at a time (stable stream compaction: Billeter, Olsson and Assarsson
 	// 2009). Each entry's rank in its chunk is the number of live slots before it; a slot moves only down, into a chunk
 	// already read, so the pass needs no second buffer. The band's counter becomes the count kept.
 	Job j = jobs.data[params.job];
-	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
-	const uint slots = j.count * view_count;
+	const uint slots = j.count;
 	const uint lane = gl_LocalInvocationID.x;
 	for (uint b = 0u; b < j.lod_bands; b++) {
 		const uint base = j.list_offset + b * slots;
@@ -691,11 +694,6 @@ void main() {
 			}
 			if (e != MM_LIST_HOLE) {
 				lists.data[base + kept + rank] = e;
-#ifndef MM_CULL_BASIC
-				if (j.views != 0u) {
-					cull_list_views.data[base + kept + rank] = i / j.count;
-				}
-#endif
 			}
 			kept += live;
 			memoryBarrierBuffer();

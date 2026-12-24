@@ -566,6 +566,7 @@ void ParticlesStorage::_particles_allocate_emission_buffer(Particles *particles)
 	particles->emission_buffer->particle_max = particles->amount;
 
 	particles->emission_storage_buffer = RD::get_singleton()->storage_buffer_create(particles->emission_buffer_data.size(), particles->emission_buffer_data);
+	RD::get_singleton()->set_resource_name(particles->emission_storage_buffer, "Particles emission");
 
 	if (RD::get_singleton()->uniform_set_is_valid(particles->particles_material_uniform_set)) {
 		//will need to be re-created
@@ -1255,6 +1256,7 @@ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p
 		}
 		size *= sizeof(float) * 2;
 		particles->particles_sort_buffer = RD::get_singleton()->storage_buffer_create(size);
+		RD::get_singleton()->set_resource_name(particles->particles_sort_buffer, "Particles sort");
 
 		{
 			Vector<RD::Uniform> uniforms;
@@ -1393,6 +1395,7 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 		uint32_t xform_size = particles->mode == RSE::PARTICLES_MODE_2D ? 2 : 3;
 		if (particles->particle_buffer.is_null()) {
 			particles->particle_buffer = RD::get_singleton()->storage_buffer_create((sizeof(ParticleData) + userdata_count * sizeof(float) * 4) * total_amount);
+			RD::get_singleton()->set_resource_name(particles->particle_buffer, "Particles state");
 			particles->userdata_count = userdata_count;
 			particles->restart_request = true;
 		}
@@ -1412,6 +1415,7 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 			instance_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		}
 		particles->particle_instance_buffer = RD::get_singleton()->storage_buffer_create(particle_instance_buffer_size, data, 0, instance_flags);
+		RD::get_singleton()->set_resource_name(particles->particle_instance_buffer, "Particles instances");
 
 		{
 			Vector<RD::Uniform> uniforms;
@@ -1527,10 +1531,12 @@ void ParticlesStorage::update_particles() {
 					RD::get_singleton()->free_rid(particles->frame_params_buffer);
 				}
 				particles->frame_params_buffer = RD::get_singleton()->storage_buffer_create(sizeof(ParticlesFrameParams) * trail_steps);
+				RD::get_singleton()->set_resource_name(particles->frame_params_buffer, "Particles frame params");
 			}
 
 			if (particles->trail_bind_poses.size() > 1 && particles->trail_bind_pose_buffer.is_null()) {
 				particles->trail_bind_pose_buffer = RD::get_singleton()->storage_buffer_create(sizeof(float) * 16 * particles->trail_bind_poses.size());
+				RD::get_singleton()->set_resource_name(particles->trail_bind_pose_buffer, "Particles trail bind poses");
 				particles->trail_bind_poses_dirty = true;
 			}
 

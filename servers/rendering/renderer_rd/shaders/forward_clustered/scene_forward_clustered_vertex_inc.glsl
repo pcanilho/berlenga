@@ -812,7 +812,7 @@ void vertex_stage_main() {
 		// Single-pass lamps: the instance is a face, its record says whose data it draws. The load stays in the buffer
 		// whatever the flag says (compilers may hoist it, see below).
 		const uint record_at = draw_call.instance_index - shadow_views.records.y + (sc_multimesh() ? 0u : uint(RAW_INSTANCE_INDEX));
-		listed_record = cull_list_views.data[min(shadow_records ? record_at : 0u, uint(cull_list_views.data.length()) - 1u)];
+		listed_record = shadow_record_list.data[min(shadow_records ? record_at : 0u, uint(shadow_record_list.data.length()) - 1u)];
 		draw_instance = shadow_records ? listed_record & 0xFFFFFFu : draw_instance;
 	}
 #endif
@@ -839,7 +839,14 @@ void vertex_stage_main() {
 #endif
 		vertex_assembly_scale = parts != 0u ? sqrt(float(parts) / float(kept)) : 1.0;
 		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
-		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : int(record_slot);
+		uint entry_record = cull_entry & 0xFFFFFFu;
+#ifdef SHADOW_VIEWS_USED
+		// A multi-view job's entry holds the cascade above its record (bits 22-23).
+		if (sc_shadow_views() && bool(instances.data[draw_instance].flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL)) {
+			entry_record = cull_entry & 0x3FFFFFu;
+		}
+#endif
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(entry_record) : int(record_slot);
 		vertex_record_fade = cull_entry >> 24u;
 #ifdef MODE_VISIBILITY_IDS
 		// A GPU-culled record's key: its slot in the job's list region (draw's list start + record), unique per job
@@ -968,8 +975,8 @@ void vertex_stage_main() {
 		// may hoist a load above the condition that guards it (lavapipe does), and a hoisted read at "0 - 1 + index"
 		// faulted (bamboo raster shot, 15 Dec). The view is kept inside the bound views for the same reason.
 		const bool view_from_cull = sc_multimesh() && bool(view_flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL) && cull_list != 0u;
-		const uint view_at = min(view_from_cull ? cull_list - 1u + uint(RAW_INSTANCE_INDEX) : 0u, uint(cull_list_views.data.length()) - 1u);
-		const uint view_listed = cull_list_views.data[view_at];
+		const uint view_at = min(view_from_cull ? cull_list - 1u + uint(RAW_INSTANCE_INDEX) : 0u, uint(cull_lists.data.length()) - 1u);
+		const uint view_listed = (cull_lists.data[view_at] >> 22u) & 3u;
 		uint view = shadow_records ? listed_record >> 24u : view_from_cull ? view_listed : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
 		view = min(view, uint(shadow_views.data.length()) - 1u);
 		shadow_view_interp = view;

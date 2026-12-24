@@ -419,7 +419,7 @@ protected:
 
 	// When changing any of these enums, remember to change the corresponding enums in the shader files as well.
 	enum {
-		// Single-pass cascades: the instance's cascade (bits 0-1); a culled MultiMesh's records' cascades in CullListViews
+		// Single-pass cascades: the instance's cascade (bits 0-1); a culled MultiMesh's records' cascades in its list
 		// (bit 16, which only particles use for their trail).
 		INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT = 0,
 		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
@@ -1420,7 +1420,6 @@ protected:
 		uint32_t job_view_needed = 0;
 		uint32_t job_views_uploaded = 0;
 		RID job_view_buffer;
-		RID list_view_buffer; // a uint per list entry: the view of a multi-view job's entry (cull binding 11, scene 48)
 		// Batched cull (gpu_driven/multimesh_cull_batched): one dispatch per run over a table of the run's jobs, each
 		// with its first workgroup and its MultiMesh's records and states by device address (cull binding 13).
 		struct BatchEntry {
@@ -1571,6 +1570,8 @@ protected:
 		uint32_t job_capacity = 0;
 		uint32_t command_capacity = 0;
 		uint32_t list_needed = 0;
+		uint32_t list_peak = 0; // the most needed in the last list_peak_renders renders
+		uint32_t list_peak_renders = 0;
 		uint32_t job_needed = 0;
 		uint32_t command_needed = 0;
 
@@ -1691,28 +1692,32 @@ protected:
 	uint32_t _mm_cull_multi_view_job(GeometryInstanceSurfaceDataCache *p_surface, const MultiMeshViewCull *p_views, const uint32_t *p_lods, uint32_t p_mask);
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
-	// Where band p_band's records start in a job's list, from its list offset: band x count x views, as the cull fill
-	// writes them (multimesh_cull.glsl). A mesh part's draws read from there (first instance, assembly_band_base).
+	// Where band p_band's records start in a job's list, from its list offset, as the cull fill writes them
+	// (multimesh_cull.glsl, band_start()): each band holds count records, or in a multi-view job count for each view that
+	// reaches the band. A mesh part's draws read from there (first instance, assembly_band_base).
 	static _FORCE_INLINE_ uint32_t _mm_job_band_start(const MultiMeshCull::Job &p_job, uint32_t p_band) {
-		const uint32_t views = p_job.views == 0 ? 1 : ((p_job.views >> 24) & 0xF);
-		return p_band * p_job.count * views;
+		if (p_job.views == 0) {
+			return p_band * p_job.count;
+		}
+		uint32_t views = 0;
+		for (uint32_t b = 0; b < p_band; b++) {
+			views += (p_job.assembly[1] >> (b * 4)) & 0xF;
+		}
+		return views * p_job.count;
 	}
 	// The MultiMesh cull's visible records of one GPU-culled draw (element cull_command != 0), for a GPU pass that draws
 	// the same records another way (paged MultiMesh copies, docs/ideas/cluster-blas-main.md): the same frustum, range,
 	// thinning and LOD bands as its indirect draws. Band b (0 to bands - 1, at LOD _mm_band_lod(lod_index, band_skip, b))
-	// lists list_buffer[list_offset + b * count * view_count + i] for i < counter_buffer[counter_index + b] (uints): the
-	// record in bits 0-23, its range fade in 24-31. A multi-view job (view_count > 1, single-pass shadow cascades) mixes
-	// its views; each entry's view is list_view_buffer at the same index. The prepass's phase 2 appends after the counts
+	// lists list_buffer[list_offset + b * count + i] for i < counter_buffer[counter_index + b] (uints): the record in
+	// bits 0-23, its range fade in 24-31. (Not a multi-view job's.) The prepass's phase 2 appends after the counts
 	// counter_snapshot_buffer holds at the same index (phase 1's). Written by _mm_cull_begin()'s and the passes' cull
 	// dispatches (multimesh_cull.glsl), so a pass reading it goes after them; valid for this frame.
 	struct MultiMeshVisibleList {
 		RID list_buffer;
-		RID list_view_buffer;
 		RID counter_buffer;
 		RID counter_snapshot_buffer;
 		uint32_t list_offset = 0;
-		uint32_t count = 0; // the MultiMesh's records (the list's stride per band and view)
-		uint32_t view_count = 1;
+		uint32_t count = 0; // the MultiMesh's records (the list's stride per band)
 		uint32_t bands = 1;
 		uint32_t counter_index = 0;
 		uint32_t job = 0;
@@ -1842,7 +1847,6 @@ protected:
 	void _mm_visible_marks(Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_stats_print();
 	RID _mm_cull_list_buffer() const;
-	RID _mm_cull_list_view_buffer() const;
 	// Multi-view jobs (single-pass shadow cascades): their views, 2 to 4; returns the Job.views value, 0 if out of room.
 	uint32_t _mm_cull_job_views_add(const MultiMeshCull::JobView *p_views, uint32_t p_count);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());

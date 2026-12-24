@@ -58,8 +58,8 @@ struct MultiMeshCullJobRD {
 	uint32_t visible_base;
 	// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own
 	// view; else bits 0-23 the first JobView (job_views, _mm_cull_job_views_add()), bits 24-27 how many (2-4).
-	// Its lists then hold lod_bands x count x views entries, band b at list_offset + b * count * views, each
-	// entry's view beside it in list_views at the same index; each band's counter is the total over views.
+	// Each band's list then has room for the records times the views that reach the band (assembly[1], 4 bits a band),
+	// each entry's view in its bits 22-23; each band's counter is the total over views.
 	uint32_t views;
 	// Coverage-preserving shadow thinning (Cook et al. 2007, stochastic simplification; grass blades): x the
 	// MultiMesh's blade width (multimesh_set_shadow_thinning(), 0: none), y its least keep fraction, z the shadow
