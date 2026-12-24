@@ -2507,7 +2507,7 @@ private:
 	HashMap<uint32_t, RTCageSurface *> cage_surfaces; // By surface cache key.
 	uint64_t cage_bytes_key = 0; // The cages' structures and relocation serial capture_budget.cage_bytes was added up for.
 	LocalVector<CageRequest> cage_requests;
-	// How long a cage may wait: its wanted_distance_squared, or infinity when its surface went.
+	// How long a cage may wait: its wanted_distance_squared, or infinity when its surface went or nobody asks for it.
 	float _cage_wait_rank(const CageRequest &p_request) const;
 	// A cage build's CPU half, run on a worker thread (_cage_build_task): every level's cage and its pieces encoded as a
 	// mesh surface. The render thread reads the mesh before and makes the meshes and BLASes after.

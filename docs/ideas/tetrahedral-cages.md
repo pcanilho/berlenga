@@ -173,10 +173,13 @@ cluster-based acceleration structures.
     29 ms of worker time and 2.75 MB each on average, the largest 320 ms and 23.5 MB. Three things held them up, none of
     them the work itself:
     - Eight builds under way at most, two of them on workers, started once a view, and each takes several frames to read
-      its mesh back: two a frame at best. Now as many as 32 MB of source meshes allow, 32 at most, eight on workers.
+      its mesh back: two a frame at best. Now as many as 32 MB of source meshes allow, 32 at most, on up to half
+      of the threads the worker pool gives to low priority tasks (2 to 8), which terrain and plant tiles share.
     - Three vertices a triangle. Pieces now share the vertices they have on the mesh's own vertices and edges, where
       every attribute is the same from both sides: 2 to 3 times fewer bytes to upload and to keep, the same picture.
-    - First come, first served. Now the nearest plants' go first.
+    - First come, first served. Now the nearest plants' go first, and those the camera left
+      behind last.
+    - Counted again, default settings, 32 worker threads: all 97 there by frame 40, before by frame 95.
     - Not done: the finished cages on disk. The paper cuts them in a preprocessing step, and the world cache could hold
       them, but it would save only the worker time: about a frame for a plant walked up to, about a second and a half of
       two threads at a start.

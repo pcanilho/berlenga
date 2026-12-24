@@ -5605,7 +5605,9 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 
 float RenderRaytracing::_cage_wait_rank(const CageRequest &p_request) const {
 	RTCageSurface *const *cage = cage_surfaces.getptr(p_request.cache_key);
-	return cage ? (*cage)->wanted_distance_squared : float(Math::INF);
+	// Not asked for lately (the camera went elsewhere): after those that are.
+	const bool wanted = cage && uint32_t(RSG::rasterizer->get_frame_number()) - (*cage)->wanted_frame <= 4;
+	return wanted ? (*cage)->wanted_distance_squared : float(Math::INF);
 }
 
 // Cage builds run in two halves. The render thread reads the mesh and starts a worker task for the CPU half (the cages
@@ -5671,16 +5673,20 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 
 	// Start queued builds: each holds its source mesh and its cages until finished, so they are held to a sum of source
 	// bytes, not to a number. Reading a mesh back takes a few frames whatever its size: eight at a time let a meadow's
-	// 175 small plants through at two a frame at best. A grove larger than the sum goes alone.
+	// small plants through at two a frame at best. The one that passes the sum still starts, however large.
 	static constexpr uint64_t MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 	static constexpr uint32_t MAX_BUILDS = 32;
-	static constexpr uint32_t MAX_RUNNING = 8; // Handed to the pool, which runs as many as it has threads for low priority.
+	// At most half of the threads the pool gives to low priority tasks: a large plant takes one for a third of a second,
+	// and terrain, streaming and plant tiles wait for the same threads.
+	static const float low_priority_ratio = GLOBAL_GET("threading/worker_pool/low_priority_thread_ratio");
+	const uint32_t max_running = CLAMP(uint32_t(pool->get_thread_count() * low_priority_ratio * 0.5f), 2u, 8u);
 	uint32_t running = 0;
 	for (const CageBuild *build : cage_builds) {
-		running += build->task >= 0 ? 1 : 0;
+		// One that is done and waits for its upload holds no thread.
+		running += build->task >= 0 && !build->waited && !pool->is_task_completed(build->task) ? 1 : 0;
 	}
 	for (CageBuild *build : cage_builds) {
-		if (running >= MAX_RUNNING) {
+		if (running >= max_running) {
 			break;
 		}
 		if (build->task < 0 && build->reading == 0) {
