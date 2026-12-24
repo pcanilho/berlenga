@@ -1336,33 +1336,12 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 // own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
 // filtered by the blended surfaces they peel (RT_SKY_VISIBILITY_MASK),
 // and through the simulated gas by its transmittance (ratio tracking), whose scattering the bounce ray would draw.
+// Traced by the lights' shadow ray function, the one place that reads a ray's light back from its payload.
 vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 #ifdef RT_STAGE_SHADE
 	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
 #else
-	PathPayload saved_payload = payload;
-	PathState shadow_ps;
-	shadow_ps.bsdf_pdf = 0.0;
-	shadow_ps.radiance = vec3(0.0);
-	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(0u) | SKY_SHADOW_FLAG;
-	shadow_ps.rng_state = rng_state;
-	shadow_ps.hit_t = 0.0;
-	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
-	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
-	path_pack(payload, shadow_ps);
-	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
-#ifdef USE_SER
-	hitObjectEXT hitObject;
-	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
-	payload = saved_payload;
-#else
-	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	// The miss shader copies the shadow ray's throughput to its radiance; a hit leaves it 0.
-	vec3 visibility = path_unpack(payload).radiance;
-	payload = saved_payload;
-#endif
+	const vec3 visibility = lights_trace_shadow_ray_pipeline(p_origin, p_dir, 10000.0, RT_SKY_VISIBILITY_MASK | RT_SHADOW_REQ_SKY, rng_state);
 	if (all(lessThanEqual(visibility, vec3(0.0)))) {
 		return vec3(0.0);
 	}
