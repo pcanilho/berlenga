@@ -1024,6 +1024,7 @@ private:
 	void _find_ground_boxes();
 	static constexpr float DICED = 2.0f; // pixels to a triangle of its grid: up to this no tile needs finer ones
 	static constexpr float RESOLVED = 0.5f; // pixels to the patch's finest spacing: under this nothing of it shows
+	bool _is_patch_in_view() const;
 	float _get_view_scale(const Rect2 &p_rect) const; // pixels to a metre at the nearest ground in p_rect; under 0: no view to judge by
 	// The patch's deformation was rewritten (a GPU blit or a CPU upload) since the patch material's
 	// ground_deform_serial was last bumped: the path tracer recaptures vertex() output when a material parameter

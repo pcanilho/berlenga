@@ -5120,6 +5120,23 @@ int GroundSurface3D::get_patch_triangle_count() const {
 	return fine_mesh.n > 0 ? fine_mesh.count / 3 : patch_triangles;
 }
 
+// Whether the camera's view meets the box the patch is culled by: "shown" alone did not tell of a box left at the wrong height.
+bool GroundSurface3D::_is_patch_in_view() const {
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	if (!cam || !mesh_instance || !mesh_instance->is_visible_in_tree()) {
+		return false;
+	}
+	const AABB own = mesh_instance->get_custom_aabb();
+	const AABB box = mesh_instance->get_global_transform().xform(own.has_surface() ? own : mesh_instance->get_aabb());
+	for (const Plane &plane : cam->get_frustum()) { // (the planes face out: a box wholly over one is culled)
+		if (plane.is_point_over(box.get_support(-plane.normal))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 Dictionary GroundSurface3D::get_patch_stats() const {
 	const FineMesh &m = fine_mesh;
 	int merged = 0;
@@ -5128,6 +5145,7 @@ Dictionary GroundSurface3D::get_patch_stats() const {
 	}
 	Dictionary d;
 	d["shown"] = int(mesh_instance && mesh_instance->is_visible()); // hidden far from the camera and where no ground has loaded
+	d["in_view"] = int(_is_patch_in_view());
 	d["triangles"] = get_patch_triangle_count();
 	d["triangles_all_fine"] = m.n > 0 ? m.capacity / 3 : patch_triangles;
 	d["fine_tiles"] = get_fine_tile_count();
