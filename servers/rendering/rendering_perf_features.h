@@ -123,6 +123,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_DRAWS_PAGE, // Of those, drawn whole with the page shader.
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
+	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
+	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
+	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
 	PERF_FEATURE_MAX,
 };
 
@@ -282,6 +285,9 @@ inline Dictionary perf_features_get() {
 		"ground_draws_page",
 		"ground_draws_split",
 		"ground_served_percent",
+		"cloud_bakes",
+		"cloud_bakes_drawn",
+		"cloud_bake_us",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

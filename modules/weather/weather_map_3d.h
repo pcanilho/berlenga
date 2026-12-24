@@ -381,6 +381,13 @@ private:
 	Ref<ImageTexture> gust_texture;
 	bool globals_added = false;
 
+	// The cumulus cells under one bake (WeatherClouds::CellTable), drawn by the first of its rows to run.
+	struct CloudCells {
+		WeatherClouds::CellTable table;
+		BinaryMutex mutex;
+		SafeFlag drawn;
+	};
+
 	// The cloud shadow: the sun's transmittance through the base shape over a square in the light's plane,
 	// baked on the worker threads and handed to the sun as its projector.
 	struct ShadowBake {
@@ -397,6 +404,8 @@ private:
 		Vector<uint8_t> bytes;
 		float *transmittance_w = nullptr; // taken on the main thread, so the rows never copy on write
 		uint8_t *bytes_w = nullptr;
+		CloudCells cells;
+		void draw_cells();
 		void row(uint32_t p_row, void *);
 	};
 	ShadowBake *shadow_bake = nullptr; // in flight
@@ -464,6 +473,10 @@ private:
 		uint8_t *occupied_w = nullptr;
 		WeatherClouds::State state_ahead;
 		bool evolving = false;
+		CloudCells cells;
+		CloudCells cells_ahead;
+		void draw_cells();
+		bool occupied_at(const Vector3 &p_pos) const;
 		float above(int p_level, float p_x, float p_z) const;
 		void row(uint32_t p_row, void *);
 		// The last stage, on the pool after the bottom level: the light grid's filtered levels, the empty-space
