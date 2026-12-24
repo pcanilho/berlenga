@@ -750,7 +750,7 @@
 			Print frames per second to standard output every second.
 		</member>
 		<member name="debug/settings/stdout/print_gpu_profile" type="bool" setter="" getter="" default="false">
-			Print GPU profile information to standard output every second. This includes how long each frame takes the GPU to render on average, broken down into different steps of the render pipeline, such as CanvasItems, shadows, glow, etc.
+			Print GPU profile information to standard output every second. This includes how long each frame takes the GPU to render on average, broken down into different steps of the render pipeline, such as CanvasItems, shadows, glow, etc. A line after it gives the mean of the even and of the odd frames, and the longest frame with the steps that took longer in it than on average.
 		</member>
 		<member name="debug/settings/stdout/verbose_stdout" type="bool" setter="" getter="" default="false">
 			Print more information to standard output when running. It displays information such as memory leaks, which scenes and resources are being loaded, etc. This can also be enabled using the [code]--verbose[/code] or [code]-v[/code] [url=$DOCS_URL/tutorials/editor/command_line_tutorial.html]command line argument[/url], even on an exported project. See also [method OS.is_stdout_verbose] and [method @GlobalScope.print_verbose].
@@ -1269,6 +1269,12 @@
 		</member>
 		<member name="filesystem/import/fbx2gltf/enabled.web" type="bool" setter="" getter="" default="false">
 			Override for [member filesystem/import/fbx2gltf/enabled] on the Web where FBX2glTF can't easily be accessed from Godot.
+		</member>
+		<member name="ground/patch/fine_triangles_where_marked" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [GroundSurface3D] draws the fine triangles in the middle of its patch only on the square metres that need them: those with prints, ruts or water, with wind ripples or open drying cracks, or steep enough for rock ledges. The rest is drawn with the patch's coarser grid, which shows the same surface with a sixteenth of the triangles. If [code]false[/code], the whole middle is drawn fine. Read every frame. A patch over an opening in the ground is always drawn fine.
+		</member>
+		<member name="ground/patch/large_triangles_where_even" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [GroundSurface3D] draws its patch with two triangles for each block of 4 x 4 quads (25 to 50 cm) where the ground is even and bare: no print, water, wind ripples, open drying cracks, ledges or terracettes, and a slope that changes by less than 0.8% over the block. If [code]false[/code], every quad is drawn. Read every frame. A patch over an opening in the ground is always drawn whole.
 		</member>
 		<member name="gui/common/default_scroll_deadzone" type="int" setter="" getter="" default="0">
 			Default value for [member ScrollContainer.scroll_deadzone], which will be used for all [ScrollContainer]s unless overridden.
@@ -4594,6 +4600,9 @@
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/enabled" type="bool" setter="" getter="" default="true">
 			Enable the shader cache, which stores compiled shaders to disk to prevent stuttering from shader compilation the next time the shader is needed.
+		</member>
+		<member name="rendering/shader_compiler/shader_cache/project_list" type="String" setter="" getter="" default="&quot;res://shaders.bin&quot;">
+			The project's list of shaders for the export's shader baker (the [code]shader_baker/enabled[/code] option of an export preset). The baker finds the materials saved in the project, but not shaders written at run time, by nodes such as [TerrainMaterial3D] and [GrassField3D] or by a script, which a player's first launch would compile on the device. The file is made by playing through the project with the [code]--record-shaders[/code] command line option; each such launch adds to it, and deleting it starts over. The option also records path tracing pipelines. It holds shader code, so it serves every platform and stays valid across engine versions. It isn't exported itself. A missing or unreadable file changes nothing.
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/strip_debug" type="bool" setter="" getter="" default="false">
 		</member>

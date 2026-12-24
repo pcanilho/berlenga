@@ -3343,6 +3343,11 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		vec2 cl_wts = terrain_cliff_relief.y > 0.0 ? tm_cl_weights_at(cl_w.xz) : vec2(0.0);
 		float cl_wt = cl_wts.x;
 		float cl_wb = cl_wts.y;
+		// The pixel's layers go by it too: by the patch's own normal, the wall of a print in level soil is steep enough for
+		// bare rock.
+		if (terrain_cliff_relief.y > 0.0) {
+			tm_cl_n = vec4(cl_nw, 0.0);
+		}
 		if (cl_ml > 1e-4 && (cl_wt > 0.0 || (cl_wb > 0.0 && terrain_bank_relief.x > 0.0))) {
 			vec3 cl_p = cl_w;
 			vec3 cl_m = vec3(cl_nw.x, 0.0, cl_nw.z) / cl_ml;
@@ -4977,7 +4982,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		BINORMAL = normalize((VIEW_MATRIX * vec4(cross(sn, snow_t), 0.0)).xyz);
 		float snow_pix = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
 		float snow_fp = PROJECTION_MATRIX[3][3] != 0.0 ? snow_pix : max(length(VERTEX) * snow_pix, tm_lod_fp);
-		snow_glint_apply(wp, wn, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS);
+		// At a path traced hit each grain is a facet of the base specular, which needs no coat lobe.
+		snow_glint_apply_specular(wp, wn, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS, ROUGHNESS, SPECULAR_NORMAL);
 	}
 )";
 	}

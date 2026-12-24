@@ -1,0 +1,246 @@
+# The ground patch round a walker (GroundSurface3D) draws its fine triangles only on the square metres that need them
+# (ground/patch/fine_triangles_where_marked, docs/ideas/ground-deform.md, "Fine triangles where marked"): none on bare
+# ground, those under a print from the frame it is pressed, all of them with the setting off or where the ground is steep
+# enough for ledges; and two triangles for each block of the grid's quads where the ground is even and bare
+# (ground/patch/large_triangles_where_even). After each change the mesh is closed: every edge inside it has a triangle on both sides, so no crack
+# can open between fine and coarse.
+# The fine triangles come with the print field on the graphics card, so not headless:
+# godot --resolution 64x64 --path docs/bench/landscape_edits --rendering-driver vulkan --script patch_tiles_test.gd
+extends SceneTree
+
+const SETTING := "ground/patch/fine_triangles_where_marked"
+const EVEN := "ground/patch/large_triangles_where_even"
+
+var fails := 0
+var ground: GroundSurface3D
+
+
+func check(ok: bool, what: String) -> void:
+	print("%s: %s" % ["PASS" if ok else "FAIL", what])
+	if not ok:
+		fails += 1
+
+
+func patch_mesh() -> ArrayMesh:
+	for child in ground.get_children(true):
+		if child is MeshInstance3D and child.mesh is ArrayMesh and child.mesh.get_surface_count() == 1:
+			return child.mesh
+	return null
+
+
+# The patch's edges with one triangle only that do not lie on its border, and its area seen from above. Vertices are
+# compared by place: where both grids meet, each has its own.
+func open_edges() -> Array:
+	var arrays := patch_mesh().surface_get_arrays(0)
+	var v: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var idx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	var place := {}
+	var id := PackedInt32Array()
+	id.resize(v.size())
+	var low := INF
+	for i in v.size():
+		id[i] = place.get_or_add(Vector2(v[i].x, v[i].z), i)
+		low = minf(low, v[i].x)
+	var edges := {}
+	var area := 0.0
+	for t in range(0, idx.size(), 3):
+		var a := v[idx[t]]
+		var b := v[idx[t + 1]]
+		var c := v[idx[t + 2]]
+		area += (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)
+		for e in 3:
+			var from := id[idx[t + e]]
+			var to := id[idx[t + (e + 1) % 3]]
+			if not edges.erase(to * v.size() + from): # the neighbour's, run the other way
+				edges[from * v.size() + to] = true
+	var open := 0
+	for e: int in edges:
+		var p := v[e / v.size()]
+		var q := v[e % v.size()]
+		if not (absf(absf(p.x) + low) < 1e-3 and absf(absf(q.x) + low) < 1e-3) and not (absf(absf(p.z) + low) < 1e-3 and absf(absf(q.z) + low) < 1e-3):
+			open += 1
+	return [open, absf(area) * 0.5, 4.0 * low * low, idx.size() / 3]
+
+
+func check_closed(what: String) -> void:
+	var r := open_edges()
+	check(r[0] == 0 and absf(r[1] - r[2]) < 0.01 * r[2] / 100.0, "%s: closed (%d open edges), %.3f of %.3f m2 covered" % [what, r[0], r[1], r[2]])
+	check(r[3] == ground.get_patch_triangle_count(), "%s: %d triangles, as it says (%d)" % [what, r[3], ground.get_patch_triangle_count()])
+
+
+func frames(n: int) -> void:
+	for i in n:
+		await process_frame
+
+
+func _initialize() -> void:
+	var world := Node3D.new()
+	get_root().add_child(world)
+	await process_frame
+	var gen := TerrainGenerator3D.new()
+	gen.generate_on_ready = false
+	gen.glacial_enabled = false
+	gen.glacial_converged = false
+	gen.tile_erosion_enabled = false
+	gen.strata_enabled = false
+	gen.dunes_enabled = false
+	gen.size = Vector2(512, 512)
+	gen.cell_size = 16.0
+	gen.seed = 3
+	gen.uplift = 0.05
+	world.add_child(gen)
+	gen.generate()
+	var land := Landscape3D.new()
+	land.spacing = 1.0
+	world.add_child(land)
+	land.source = land.get_path_to(gen)
+	land.rebuild()
+	land.load_all_heights()
+
+	var at := Vector3(40.0, 0.0, 30.0)
+	at.y = land.get_height(at)
+	var walker := Node3D.new()
+	world.add_child(walker)
+	walker.position = at
+	ground = GroundSurface3D.new()
+	ground.ground_type = GroundSurface3D.GROUND_SOIL
+	ground.material = TerrainMaterial3D.new()
+	ground.wind_ripples = false
+	ground.keep_ruts = false # else the last run's prints come back
+	world.add_child(ground)
+	ground.follow_target = ground.get_path_to(walker)
+	ground.height_source = ground.get_path_to(land)
+	for i in 8:
+		await physics_frame
+	await frames(4)
+
+	var bare: int = ground.get_patch_triangle_count()
+	check(ground.get_fine_tile_count() == 0, "bare ground: no fine tile (%d)" % ground.get_fine_tile_count())
+	check_closed("bare")
+
+	ProjectSettings.set_setting(EVEN, false)
+	await frames(2)
+	var grid: int = ground.get_patch_triangle_count()
+	check(bare * 3 < grid * 2, "even ground: %d triangles, %d with the grid whole" % [bare, grid])
+	check_closed("grid whole")
+	ProjectSettings.set_setting(SETTING, false)
+	await frames(2)
+	check_closed("both off")
+	ProjectSettings.set_setting(EVEN, true)
+	await frames(2)
+	var tiles: int = ground.get_fine_tile_count()
+	var full: int = ground.get_patch_triangle_count()
+	check(tiles == 64, "setting off: every tile fine (%d)" % tiles)
+	check(full > bare * 2, "setting off: %d triangles against %d" % [full, bare])
+	check_closed("off")
+	ProjectSettings.set_setting(SETTING, true)
+	await frames(2)
+	check(ground.get_patch_triangle_count() == bare, "on again: %d triangles" % ground.get_patch_triangle_count())
+	check_closed("on again")
+
+	# A print in one tile, one across the corner of four, and one at the edge of the fine part.
+	var held := 0
+	for step: Vector3 in [Vector3(0.5, 0, 0.5), Vector3(-2.0, 0, -1.0), Vector3(3.2, 0, 1.2)]:
+		var p := at + step
+		ground.press(p, 0.13, land.get_height(p) - 0.06)
+		await physics_frame
+		await frames(1)
+		var now: int = ground.get_fine_tile_count()
+		check(now > held and now <= held + 9, "a print at %s: %d fine tiles after %d" % [step, now, held])
+		held = now
+		check_closed("print at %s" % step)
+
+	# Up a crater's wall, steeper than ledges need: the tiles on it are fine with no print there.
+	var hole := at + Vector3(60, 0, 0)
+	land.add_crater(hole, 12.0)
+	land.flush_edits()
+	walker.position = hole + Vector3(9.0, 0, 0)
+	walker.position.y = land.get_height(walker.position)
+	for i in 12:
+		await physics_frame
+	await frames(8)
+	check(ground.get_fine_tile_count() > 0, "the crater's wall: %d fine tiles for its ledges" % ground.get_fine_tile_count())
+	check_closed("crater wall")
+
+	# With wind ripples the fine grid follows their cells, 1.25 cm: five to a quad of the grid, so none at its centre.
+	walker.position = at
+	ground.ground_type = GroundSurface3D.GROUND_SAND
+	ground.wind_ripples = true
+	for i in 12:
+		await physics_frame
+	await frames(8)
+	print("dry sand with ripples: %d fine tiles" % ground.get_fine_tile_count())
+	check_closed("ripples")
+	ProjectSettings.set_setting(SETTING, false)
+	await frames(2)
+	check(ground.get_patch_triangle_count() > full, "ripples, setting off: %d triangles" % ground.get_patch_triangle_count())
+	ProjectSettings.set_setting(SETTING, true)
+
+	# A fine part 8.5 m wide is not a whole number of tiles: the last ones are cut short.
+	ground.ripple_extent = 8.5
+	for i in 4:
+		await physics_frame
+	await frames(4)
+	var cut: int = ground.get_fine_tile_count()
+	check(cut > 0 and cut < 81, "8.5 m wide: %d of 81 tiles fine" % cut)
+	check_closed("8.5 m wide")
+	ground.press(at + Vector3(4.1, 0, 0.3), 0.13, at.y - 0.06)
+	await physics_frame
+	await frames(2)
+	check_closed("8.5 m wide, a print in a short tile")
+	ground.ripple_extent = 8.0
+
+	# A puddle on clay soil that has dried and cracked: the cracks are in the vertices, so its tiles are fine.
+	ground.ground_type = GroundSurface3D.GROUND_SOIL
+	ground.wind_ripples = false
+	ground.light_budget = true # a quarter of the texels
+	ground.runoff_channels = false # its steps are most of this test on a software GPU
+	ground.standing_water = true
+	ground.desiccation_cracks = true
+	var sky := WeatherMap3D.new()
+	sky.cloud_cover = 0.0
+	sky.rain_rate = 0.0
+	sky.humidity = 0.3
+	sky.temperature = 25.0
+	world.add_child(sky)
+	sky.snap_to_settings()
+	walker.position = Vector3(80.0, 0, 24.0) # no print there, and the light budget's patch, which moves 8 m at a time, centres on it
+	walker.position.y = land.get_height(walker.position)
+	for i in 12:
+		await physics_frame
+	await frames(8)
+	var pool := walker.position + Vector3(1.0, 0, 1.0)
+	var before: int = ground.get_fine_tile_count()
+	ground.add_puddle(pool, 0.8, 0.04)
+	for i in 30:
+		await physics_frame
+	ground.runoff_time_scale = 1e5 # days of drying in seconds
+	var stood := false # the water is read back from the graphics card some frames late
+	for i in 400:
+		await physics_frame
+		stood = stood or ground.get_standing_water_at(pool) > 0.01
+		if stood and ground.get_standing_water_at(pool) <= 0.0:
+			break
+	check(stood and ground.get_standing_water_at(pool) <= 0.0, "the puddle dried up")
+	ground.standing_water = false # only the clay it left dries on
+	ground.runoff_time_scale = 5e5
+	for i in 600:
+		await physics_frame
+		if ground.get_crack_at(pool).x > 0.9:
+			break
+	ground.runoff_time_scale = 0.0
+	check(ground.get_crack_at(pool).x > 0.0, "the dried puddle cracked: opening %.2f" % ground.get_crack_at(pool).x)
+	await create_timer(1.5).timeout # a tile stays fine for a second
+	await frames(4)
+	var cracked: int = ground.get_fine_tile_count()
+	check_closed("dried puddle")
+	ground.desiccation_cracks = false
+	for i in 30:
+		await physics_frame
+	await create_timer(1.5).timeout
+	await frames(4)
+	print("fine tiles: %d before the puddle, %d with its cracks, %d with cracks off" % [before, cracked, ground.get_fine_tile_count()])
+	check(cracked > ground.get_fine_tile_count(), "the cracks keep their tiles fine")
+
+	print("PATCH_TILES_RESULT %s" % ("PASS" if fails == 0 else "FAIL (%d)" % fails))
+	quit(0 if fails == 0 else 1)

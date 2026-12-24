@@ -2456,6 +2456,27 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	_surface_rt_invalidate(mesh->surfaces[p_surface]);
 }
 
+void MeshStorage::mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	_buffers_use(s);
+	_buffers_free_host(s); // The host copy's index array is made for the whole buffer, so it keeps its buffers.
+	ERR_FAIL_COND_MSG(s->index_buffer.is_null() || s->lod_count > 0, "Only a surface with indices and without levels of detail can draw a part of them.");
+	const bool index_16 = s->vertex_count <= 65536 && s->vertex_count > 0;
+	ERR_FAIL_COND_MSG(p_count < 1 || uint32_t(p_count) > s->index_buffer_size / (index_16 ? 2 : 4), "The index count is outside the surface's index buffer.");
+	if (uint32_t(p_count) == s->index_count) {
+		return;
+	}
+	RD::get_singleton()->free_rid(s->index_array);
+	s->index_count = p_count;
+	s->index_array = RD::get_singleton()->index_array_create(s->index_buffer, 0, s->index_count);
+	_meshlets_drop(s); // Both were made from all the indices, as in mesh_surface_update_index_region().
+	_surface_free_clusters(*s);
+	_surface_rt_invalidate(s);
+}
+
 RID MeshStorage::mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
