@@ -175,6 +175,15 @@ jobs:
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
 
+      # The two apps of phone-test-device.yml, which a lab's phones take, and the same steps as there.
+      - name: Rehearse the phones' run
+        if: ${{ !cancelled() && matrix.gpu == 'lavapipe' }}
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          tools/phone_test.sh export-device device --shots=lit,ssao --measure --times=24 --heat=30
+          tools/phone_test.sh run-device device out/device 900
+          cat out/device/heat.csv
+
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

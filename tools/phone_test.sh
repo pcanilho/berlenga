@@ -9,10 +9,14 @@
 #   tools/phone_test.sh emulator [gpu mode]               makes and boots an emulator (needs /dev/kvm)
 #   tools/phone_test.sh run APK OUT [seconds]             installs, runs and reads back from the one attached device
 #   tools/phone_test.sh compare OUT SHOT...               the stills against this machine's, at the device's size
+#   tools/phone_test.sh export-device DIR [scene arguments...]   app.apk and test.apk, for a lab's phones, which take a test
+#                                                         app (misc/dist/phone_test/device) and no commands
+#   tools/phone_test.sh run-device DIR OUT [seconds]      the same two on the one attached device
+#   tools/phone_test.sh check OUT                         that a run ended well, by its log
 #   tools/phone_test.sh export-ios DIR [scene arguments...]   an Xcode project (IOS_TEMPLATE: ios.zip)
 #   tools/phone_test.sh run-ios DIR OUT [seconds]         builds it and runs it in the iPhone simulator, on a Mac
 #
-# Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk), ANDROID_HOME (platform-tools,
+# Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk; for export-device android_release.apk), ANDROID_HOME (platform-tools,
 # build-tools; emulator and IMAGE for "emulator"), JAVA_HOME.
 # A scene ends with "MOBILE_SMOKE done" or "PHONE_SCENE <name> PASS" (or FAIL or UNSUPPORTED, and why), saves user://<name>_<shot>.png and
 # user://<name>_report.json, and prints no errors. <name> is its folder's, without "phone_".
@@ -39,7 +43,8 @@ full_path() {
 	python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
 
-# do_project PLATFORM TEMPLATE FILE: exports the scene with GODOT, log in FILE.log.
+# do_project PLATFORM TEMPLATE FILE: exports the scene with GODOT, log in FILE.log. With KEYSTORE, a release build whose
+# scene stops at its end where it would quit: the test app lives in its process.
 do_project() {
 	local platform=$1 template file work
 	template=$(full_path "$2")
@@ -50,6 +55,7 @@ do_project() {
 	cp -r "$root/docs/bench/$scene/." "$work"
 	cp "$root/misc/dist/phone_test/export_presets.cfg" "$work"
 	cp "$root/main/app_icon.png" "$work/icon.png"
+	[ -z "${KEYSTORE:-}" ] || sed -i -E 's/get_tree\(\)\.quit\(.*\)$/get_tree().paused = true/' "$work"/*.gd
 	python3 - "$work" "$platform" "$template" "$*" <<-'EOF'
 		import sys
 		work, platform, template, arguments = sys.argv[1:]
@@ -60,14 +66,15 @@ do_project() {
 		project = project.replace("[rendering]\n", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n", 1)
 		open(work + "/project.godot", "w").write(project)
 		options = {
-		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncommand_line/extra_args="--fixed-fps 30 -- %s"\n' % (template, arguments),
+		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncustom_template/release="%s"\ncommand_line/extra_args="--fixed-fps 30 -- %s"\n' % (template, template, arguments),
 		    "iOS": '\n[preset.1.options]\n\ncustom_template/debug="%s"\n' % template,
 		}[platform]
 		header, options = options.strip("\n").split("\n\n", 1)
 		presets = open(work + "/export_presets.cfg").read()
 		open(work + "/export_presets.cfg", "w").write(presets.replace(header + "\n", header + "\n\n" + options, 1))
 	EOF
-	"$GODOT" --headless --path "$work" --export-debug "$platform" "$file" > "$file.log" 2>&1 || true
+	GODOT_ANDROID_KEYSTORE_RELEASE_PATH=${KEYSTORE:-} GODOT_ANDROID_KEYSTORE_RELEASE_USER=phone_test GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=phone_test \
+		"$GODOT" --headless --path "$work" "--export-$([ -n "${KEYSTORE:-}" ] && echo release || echo debug)" "$platform" "$file" > "$file.log" 2>&1 || true
 	rm -rf "$work"
 }
 
@@ -81,6 +88,27 @@ do_export() {
 		die "no app was exported"
 	}
 	echo "exported $apk ($(wc -c < "$apk") bytes)"
+}
+
+# (A lab installs both apps, and Android lets one into the other's process only with the same signature.)
+do_export_device() {
+	local dir test
+	dir=$(full_path "$1")
+	shift
+	mkdir -p "$dir"
+	KEYSTORE=$dir/phone_test.keystore
+	rm -f "$KEYSTORE"
+	keytool -genkeypair -keystore "$KEYSTORE" -alias phone_test -storepass phone_test -keypass phone_test -keyalg RSA \
+		-keysize 2048 -validity 10000 -dname CN=phone_test 2> /dev/null
+	do_export "$dir/app.apk" "$@"
+	test=$root/misc/dist/phone_test/device
+	"$root/platform/android/java/gradlew" -q -p "$test" assembleDebugAndroidTest > "$dir/test.log" 2>&1 || {
+		tail -40 "$dir/test.log" >&2
+		die "the test app was not built"
+	}
+	"$ANDROID_HOME/build-tools/36.1.0/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:phone_test --out "$dir/test.apk" \
+		"$test"/build/outputs/apk/androidTest/debug/*.apk
+	rm -f "$KEYSTORE"
 }
 
 # The Xcode project, its scene arguments in Info.plist.
@@ -205,9 +233,32 @@ do_run() {
 	for f in $("$adb" shell run-as $app ls files 2> /dev/null | tr -d '\r' | grep "^${name}_"); do
 		"$adb" exec-out run-as $app cat "files/$f" > "$out/$f"
 	done
+	do_check "$out"
+	echo "finished in $SECONDS s"
+}
+
+# What a lab does with the two apps, on the attached device.
+do_run_device() {
+	local dir=$1 out=$2 limit=${3:-900}
+	mkdir -p "$out"
+	"$adb" uninstall $app > /dev/null 2>&1 || true
+	"$adb" install -t "$dir/app.apk" > "$out/install.log" 2>&1 && "$adb" install -t "$dir/test.apk" >> "$out/install.log" 2>&1 || {
+		cat "$out/install.log" >&2
+		die "the apps did not install"
+	}
+	"$adb" shell am instrument -w -r -e name "$name" -e seconds "$limit" $app.test/androidx.test.runner.AndroidJUnitRunner | tee "$out/instrument.txt"
+	"$adb" pull "/sdcard/Android/media/$app/phone_test/." "$out" > /dev/null || true
+	do_check "$out"
+	grep -q "^OK (1 test)" "$out/instrument.txt" || die "the test app failed"
+}
+
+# A run's log, memory.txt or heat.csv, in OUT.
+do_check() {
+	local out=$1
 	grep -E "MOBILE_SMOKE|PHONE_SCENE|E/godot" "$out/log.txt" | cut -c1-300 | head -60 || true
+	[ ! -f "$out/heat.csv" ] || cut -d, -f5 "$out/heat.csv" | grep -E "^[0-9]+$" > "$out/memory.txt" || true
 	[ -f "$out/memory.txt" ] && echo "most memory: $(grep -oE '[0-9]+' "$out/memory.txt" | sort -n | tail -1) KB"
-	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
+	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over its time"
 	! grep -q "PHONE_SCENE $name FAIL" "$out/log.txt" || die "the scene failed"
 	# (A processor that plays the GPU can take over 10 s for a submission. The engine reports that as an error, with the
 	# passes it was at; here the scene has ended by itself since. A lost device stops the engine.)
@@ -215,7 +266,6 @@ do_run() {
 			grep -qvE "ERROR: (GPU wait: .* and the device was not lost|.*[Bb]readcrumb)"; then
 		die "errors in the log"
 	fi
-	echo "finished in $SECONDS s"
 }
 
 do_compare() {
@@ -235,6 +285,9 @@ command=$1
 shift
 case $command in
 	export | emulator | run | compare) "do_$command" "$@" ;;
+	check) do_check "$@" ;;
+	export-device) do_export_device "$@" ;;
+	run-device) do_run_device "$@" ;;
 	export-ios) do_export_ios "$@" ;;
 	run-ios) do_run_ios "$@" ;;
 	*) die "unknown command $command" ;;

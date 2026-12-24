@@ -48,6 +48,8 @@
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 #   --measure        PREFIX_report.json: times, draws, triangles and memory of each shot over the second half of its
 #                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost
+#   --times=N        with --measure, once the stills are drawn: every shot again between two plain ones, N frames each and
+#                    without a still, whose times are steady enough to compare on a phone (rows marked timed)
 #   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
 # tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
@@ -79,6 +81,7 @@ var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
 var _heat_from := 0
+var _timed_from := -1 # The first of --times' shots, which only measure.
 var _attributes: CameraAttributesPractical
 var _compositor: Compositor
 var _backdrop: CanvasLayer
@@ -100,6 +103,9 @@ func _ready() -> void:
 				between.append_array(["lit", s])
 		between.append("lit")
 		_shots = between
+		if _args.has("times"):
+			_timed_from = _shots.size()
+			_shots.append_array(between)
 		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	if _args.has("heat"):
 		_shots.append("heat")
@@ -565,6 +571,7 @@ func _end_measure(shot: String) -> void:
 	row.video_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0, 0.1)
 	row.texture_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED) / 1048576.0, 0.1)
 	row.buffer_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0, 0.1)
+	row.timed = _timed_from >= 0 and _shot >= _timed_from
 	row.heat = OS.get_thermal_state() # OS.ThermalState: 0 nominal to 3 critical, -1 unknown
 	row.seconds = snappedf(Time.get_ticks_msec() / 1000.0, 0.1)
 	_measured.append(row)
@@ -603,7 +610,9 @@ func _process(_delta: float) -> void:
 		elif int(_sample.frame_ms) >= 10000:
 			_end_measure(shot)
 		return
-	if _args.has("measure") and _frame > int(_arg("frames", "24")) / 2:
+	var timed := _timed_from >= 0 and _shot >= _timed_from
+	var frames := int(_arg("times", "240") if timed else _arg("frames", "24"))
+	if _args.has("measure") and _frame > frames / 2:
 		_measure()
 	if shot == "ranges":
 		# Casters count as moving for 90 frames after they arrive, and only still ones are kept.
@@ -620,10 +629,15 @@ func _process(_delta: float) -> void:
 	else:
 		_cam.fov = 75.0
 	RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(0, 0.2, -1.0, 0.9 if shot == "hole" and _frame >= 12 else 0.0))
-	if shot == "ssao" and _frame == 12:
+	if shot == "ssao" and _frame == 12 and not timed:
 		_late_from = _draw_time_pipelines()
 		_add_late()
-	if _frame < int(_arg("frames", "24")) or (shot in ["ranges", "formsnear", "formsfar", "near", "farform"] and _frame < 134):
+	if timed:
+		if _frame >= frames:
+			_end_measure(shot)
+			_next_shot()
+		return
+	if _frame < frames or (shot in ["ranges", "formsnear", "formsfar", "near", "farform"] and _frame < 134):
 		return
 	# The still is of the frame before this one: an odd one, which keeps the far cascades of the frame before it.
 	if Engine.get_frames_drawn() % 2 == 1:
