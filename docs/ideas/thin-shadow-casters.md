@@ -296,9 +296,11 @@ transparent surface with the chance of its alpha. Here the alpha comes from the 
 Design (`rendering/pathtracing/thin_shadow_light_by_material`, on, read every frame; `lights_trace_thin_walk()`):
 
 1. Every ray traces with thin casters opaque and ends at the first thing found, as most do now. Nothing: lit. Solid: dark.
-2. A thin caster whose material tells its light T: the ray goes on with chance T, else dark. This ends nearly all of them.
+2. A thin caster whose material tells its light T: the ray goes on with chance T, or `thin_shadow_ray_share`
+   (0.1) if that is more, else dark. This ends nearly all of them. A ray that goes on is worth T over its chance. With
+   chance T alone the close grass (T about 0.04) was 9% noisier than before; the extra rays cost traces, not shaders.
 3. Those left walk from the origin through the opaque casters, nearest first: solid ends them, a leaf multiplies its T in,
-   and the ray stays with the chance that keeps its worth at 1.
+   and the ray stays with the chance that keeps its worth.
 4. Past the last leaf, one trace with only the non-opaque casters (glass, cut-outs, blended surfaces) finds their part.
 
 The mean is the product of the T, whichever leaf step 1 found, because step 3 starts over and divides by step 2's chance.
@@ -307,7 +309,7 @@ Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace aga
 - T lives in `RT_MaterialData::thin_light` (10 bits a colour, a spare word), so no blend class is needed for brighter
   leaves; class 7, the last one, stays free.
 - A BaseMaterial3D without an albedo texture tells T by its colours. A shader does by the material parameter
-  `rt_thin_caster_light`: GrassField3D sets the mean its blades ease to with distance, TreeGenerator the leaf's colour with
+  `rt_thin_caster_light`: GrassField3D averages the squared colour over a blade and over its fresh, dry and dead blades, TreeGenerator the leaf's colour with
   the season's share turned, times the back light. PlantGenerator's herbs and crops do not: petals, stems and leaves share
   one material.
 - The rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing then.
@@ -315,10 +317,10 @@ Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace aga
 
 Checked on lavapipe (no 4090 times yet):
 
-- Quads over white ground, 16 samples a frame, 40 frames, light under each against `thin_shadow_ray_share` 1 (exact, green
-  channel): one thin caster 0.0404 against 0.0414, two stacked 0.0019 and 0.0019, glass over or under one 0.0133 to 0.0138
-  against 0.0137, a solid under one 0. All within the noise. Standard deviation of a pixel at a share of 0.1: 0.047
-  against 0.048, and behind glass 0.016 against 0.029.
+- Quads over white ground, 40 frames of 17 samples, light under each against `thin_shadow_ray_share` 1 (exact, green
+  channel): one thin caster 0.0417 against 0.0420, two stacked 0.0018 and 0.0018, glass over or under one 0.0137 and 0.0136
+  against 0.0135 and 0.0139, a solid under one 0. All within the noise. Standard deviation of a pixel at a share of 0.1:
+  0.030 against 0.048 with the shaders, and behind glass 0.010 against 0.029.
 - An oak's crown against a sun 30 degrees up, 96 samples: means within 0.5% in each colour channel. At 4 samples the
   error against the long picture is 3.5% lower than at a share of 0.1.
 - Every shader stage compiles, the ones with thread reordering included.

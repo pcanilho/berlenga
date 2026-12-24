@@ -761,12 +761,13 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 //
 // Every ray first traces with the thin casters opaque and ends at whatever stops it. Something solid: no light. A thin
 // caster: the ray goes on with a chance equal to the light that caster lets through, which its material tells
-// (rt_entry_thin_light()), and then walks from leaf to leaf along the same line, each one's light multiplied in and each
-// one a chance to stop. What gets through counts for one, not for a sum of rare large values. Last, one trace that
+// (rt_entry_thin_light()), or to thin_shadow_ray_share if that is more: few rays of full worth are noisier than more of
+// less, and going on takes no shader. It then walks from leaf to leaf along the same line, each one's light multiplied in
+// and each one a chance to stop that keeps the ray's worth. Last, one trace that
 // skips every opaque caster asks the glass, cut-outs and blended surfaces on the way. This is stochastic transparency
 // (Enderton et al. 2010) with the alpha read from the material after the hit, where thin_shadow_ray_share draws before
-// the ray and has the surface's shader answer. The draw needs no division by a share, since it is made with
-// the light itself. Any chance would be right on average: the walk starts over from the ray's origin and divides by it.
+// the ray and has the surface's shader answer. Any chance is right on average: the walk starts over from the ray's
+// origin and divides by it.
 //
 // A caster whose material does not tell its light: thin_shadow_ray_share of the rays that reach it trace again over the
 // whole line with the shaders, as without this setting.
@@ -783,9 +784,12 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 	const uvec3 d = floatBitsToUint(p_direction);
 	// The draws hash the ray, as rt_thin_shadow_filters(): the other random numbers do not move.
 	uint draw = pcg_hash(o.x ^ pcg_hash(o.y ^ pcg_hash(o.z ^ pcg_hash(d.x ^ pcg_hash(d.y ^ pcg_hash(d.z ^ pcg_hash(r_rng ^ 0x6c656166u)))))));
+	// Smaller after a bounce, where the light reaches the pixel through less (rt_thin_shadow_vertex_share()).
+	const float share = rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
 	uint mode = RT_THIN_WALK_FIRST;
 	float t_min = 0.001;
 	float alive = 1.0; // The chance that the ray got this far.
+	float worth = 1.0; // What a ray that goes on carries: the light over the chance, kept from leaf to leaf.
 	vec3 light = vec3(1.0); // What the leaves walked past let through.
 	vec3 result = vec3(0.0);
 	[[dont_unroll]] for (uint leg = 0u; leg < RT_THIN_WALK_LEGS; leg++) {
@@ -854,16 +858,21 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 		const vec4 through = rt_entry_thin_light(entry);
 		float chance;
 		if (through.w < 0.5) {
-			chance = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+			chance = share;
 			mode = RT_THIN_WALK_SHADERS;
 			t_min = 0.001;
 		} else if (mode == RT_THIN_WALK_FIRST) {
 			// Not the nearest leaf, maybe, just the first one found: only the chance to go on comes from it.
-			chance = max(through.r, max(through.g, through.b));
+			const float passes = max(through.r, max(through.g, through.b));
+			chance = max(passes, share);
+			worth = passes / chance;
+			if (!(worth > 0.0)) {
+				break;
+			}
 			mode = RT_THIN_WALK_NEAREST;
 		} else {
 			light *= through.rgb;
-			chance = max(light.r, max(light.g, light.b)) / alive;
+			chance = max(light.r, max(light.g, light.b)) / (alive * worth);
 			t_min = uintBitsToFloat(floatBitsToUint(hit_t) + 1u); // Past this leaf: the next float.
 		}
 		if (chance < 1.0) {

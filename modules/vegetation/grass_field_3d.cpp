@@ -10048,19 +10048,40 @@ void GrassField3D::set_tile_size(float p_size) {
 }
 
 // The light an average blade lets through (linear): what the path tracer's shadow rays take for each of them
-// (rendering/pathtracing/thin_shadow_light_by_material). The mean colour the blades' fragment() eases to with distance,
-// times its BACKLIGHT, ALBEDO * 0.7. A crop's leaves, stems and ears differ too much for one value: its rays ask the shader.
+// (rendering/pathtracing/thin_shadow_light_by_material). The blades' fragment() colour times its BACKLIGHT, ALBEDO * 0.7,
+// averaged over a blade's face from base to tip and over the fresh, dry-tipped and dead blades of the sward: the mean of
+// the squared colour, as the mean colour squared is less. A crop's leaves, stems and ears differ too much for one value:
+// its rays ask the shader.
 void GrassField3D::_update_thin_light() {
 	if (material.is_null() || crop != CROP_NONE) {
 		return;
 	}
+	const Color base = base_color.srgb_to_linear();
+	const Color tip = tip_color.srgb_to_linear();
 	const Color dry = dry_color.srgb_to_linear();
-	const float dry_share = _dryness();
+	const float dry_share = CLAMP(_dryness(), 0.0f, 1.0f);
+	const float dead_share = CLAMP(MAX(dry_share * 0.3f, _dormant() * 0.85f), 0.0f, 1.0f);
+	const float dry_tip_share = MAX(dry_share - dead_share, 0.0f);
 	const float dry_luma = dry.r * 0.3f + dry.g * 0.59f + dry.b * 0.11f;
 	const Color straw = dry.lerp(Color(dry_luma, dry_luma * 0.96f, dry_luma * 0.88f), 0.5f) * 0.85f;
-	const Color tip = tip_color.srgb_to_linear().lerp(dry, dry_share * 0.6f);
-	const Color c = base_color.srgb_to_linear().lerp(tip, 0.6f).lerp(straw * 0.85f, MAX(dry_share * 0.3f, _dormant() * 0.85f));
-	material->set_shader_parameter("rt_thin_caster_light", Vector3(c.r * c.r, c.g * c.g, c.b * c.b) * 0.7f);
+	constexpr float DEAD_SPREAD = 1.021f; // Mean square of a dead blade's own brightness, 0.75 to 1.25.
+	constexpr float VEINS = 0.887f; // Mean square of the midrib, vein and edge shading across the blade.
+	constexpr int STEPS = 16;
+	Vector3 light;
+	float area = 0.0f;
+	for (int i = 0; i < STEPS; i++) {
+		const float t = (i + 0.5f) / STEPS;
+		const float width = 1.0f - 0.9f * t * t; // the blades' taper.
+		const float ramp = Math::smoothstep(0.0f, 1.0f, t);
+		const Color fresh = base.lerp(tip, ramp);
+		const Color dry_tipped = base.lerp(tip.lerp(dry, Math::smoothstep(0.3f, 1.0f, t)), ramp);
+		const Color dead = straw * Math::lerp(0.7f, 1.0f, ramp);
+		for (int k = 0; k < 3; k++) {
+			light[k] += width * ((1.0f - dead_share - dry_tip_share) * fresh[k] * fresh[k] + dry_tip_share * dry_tipped[k] * dry_tipped[k] + dead_share * DEAD_SPREAD * dead[k] * dead[k]);
+		}
+		area += width;
+	}
+	material->set_shader_parameter("rt_thin_caster_light", light * (0.7f * VEINS / area));
 }
 
 void GrassField3D::set_base_color(const Color &p_color) {
