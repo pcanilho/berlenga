@@ -908,7 +908,7 @@ private:
 	};
 	struct StreamJob {
 		VegetationField3D *field = nullptr;
-		Vector2i tile;
+		Rect2i tiles; // A block of them where many are missing.
 		float density = 1.0f; // stream_setup.preview_density when queued
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
@@ -920,6 +920,7 @@ private:
 		SafeFlag done;
 		SafeFlag cancel;
 	};
+	static constexpr int STREAM_BLOCK_MAX = 4; // A job's tiles, each way.
 	static constexpr uint64_t STREAM_SLICE_USEC = 4000; // A tile job's slice (whole halo tiles: one can run longer).
 	void _stream_job_finish(StreamJob *p_job, bool p_cancel);
 	HashMap<Vector2i, StreamTile *> stream_tiles;
