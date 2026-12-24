@@ -109,6 +109,10 @@ float wf_structure(vec2 p, float amount, float footprint, vec2 p_streak, float p
 	// Drawn out along the drift by 1 + p_stretch.
 	vec2 q = vec2(dot(q0, sd) / (1.0 + p_stretch), dot(q0, vec2(-sd.y, sd.x)));
 	float a = clamp(amount, 0.0, 1.0);
+	// No foam: the density is zero, and so is its crisp step while the step is narrower than its lowest threshold (0.07).
+	if (a <= 0.02 && (p_crisp <= 0.0 || footprint * p_detail_scale < 0.02)) {
+		return 0.0;
+	}
 	// Thin foam is translucent, thick foam opaque.
 	float density = smoothstep(0.02, 0.35, a);
 	if (p_crisp > 0.0) {
@@ -123,7 +127,7 @@ float wf_structure(vec2 p, float amount, float footprint, vec2 p_streak, float p
 		float outline = max(smoothstep(t_edge - w_edge, t_edge + w_edge, density) * mix(0.55, 1.0, smoothstep(0.35, 0.7, a)), 0.8 * density);
 		density = mix(density, outline, p_crisp);
 	}
-	// Water nearly without foam ends here (most of a calm sea's: old whitecaps fade for a long time). Below too, work is
+	// Foam too thin to pass its threshold ends here (old whitecaps fade for a long time). Below too, work is
 	// skipped only where its result is multiplied by zero, so no pixel changes.
 	if (density <= 0.0) {
 		return 0.0;
