@@ -259,8 +259,8 @@ float water_fade_noise(vec2 world_xz) {
 }
 )";
 
-// The table wf_lattice reads: the same hash the shader had, at 256 x 256 whole cells, so the pattern is the one it
-// always was near the origin and repeats after 256 cells of each octave (no two octaves share a size or an angle, so
+// The table wf_lattice reads: the same hash the shader had, at 256 x 256 whole cells. The pattern is the one it was
+// over cells 0 to 255 and repeats from there, below 0 too, for each octave (no two octaves share a size or an angle, so
 // their sum doesn't).
 inline Ref<Texture2D> water_foam_lattice() {
 	// Held by the shaders that read it: freed with the last of them.

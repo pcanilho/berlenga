@@ -886,6 +886,7 @@ private:
 	// (p_x, p_z) relative to the grid centre, and the surface point it moves to (relative to the node).
 	float _ocean_jacobian_at(float p_x, float p_z, float p_fade, Vector3 &r_point) const;
 	void _bake_shore_waves();
+	Vector<float> _shore_crest_near(float p_reach) const;
 	void _update_shore_material();
 	// The shore waves' height at (p_x, p_z) relative to the grid centre, and its rate of change.
 	float _shore_eta_at(float p_x, float p_z, float *r_rate = nullptr) const;
@@ -920,6 +921,7 @@ private:
 	float _shore_period() const;
 	float measured_sigma = -1.0f; // the simulated sea's rms height (m), from the CPU grids; < 0 until read
 	int sigma_countdown = 0;
+	void _update_surface_top();
 	float shore_baked_height = -1.0f; // the swell height the shore waves were last baked for (m)
 	float shore_crest = 0.0f; // the highest a shore wave can stand over the still water (m)
 	float shore_baked_period = 8.0f; // and their period (s)

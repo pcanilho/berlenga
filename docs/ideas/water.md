@@ -4763,7 +4763,7 @@ et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over m
 
 Arm's offline compiler (cycles on a Mali-G68, the phone tests' slower GPU) over every pass the ship demo draws in a
 frame put the sea's surface shader first, well ahead of the smoke, the fluid and the waves' own compute passes. With
-the demo's settings a pixel without foam costs about 125 cycles; one with foam cost up to 580. The difference is
+the demo's settings and every loop written out, a pixel without foam costs about 230 cycles; one with foam cost up to 690. The difference is
 `wf_structure()`: one call is a few hundred values of a hash (three layers of holes, each with four octave sums and
 nine cells of three values, then rafts, scum and grain), and a pixel can call it for the sea's foam and again for the
 shore's.
@@ -4777,24 +4777,70 @@ against 6.2 and 7.0 for the best hashes). No newer comparison on phone GPUs turn
 read), made once and shared by every water shader. A noise value is one gather of its four corners, blended in the
 shader with the same weights as before: the sampler's own filter has 8 bit weights, whose steps the foam's relief
 (the foam's screen derivatives) would show up close. Compatibility reads the four corners one by one. The pattern is
-the same as before within 256 cells of the origin and repeats past that, per octave; the octaves differ in size and
+the same as before over cells 0 to 255 and repeats from there (below 0 too), per octave; the octaves differ in size and
 angle, so their sum doesn't repeat with them.
+
+The table is each shader's default texture. The path tracer ignored those and read white, so a path traced river's foam
+came out as a flat sheet; it now falls back to the shader's default as rasterization does, for every custom shader.
 
 Parts multiplied by zero are skipped, which changes nothing: the bubble grain (past about 26 m from the camera), the
 rafts (18 m), the clumps (79 m), the strands and scum of thin foam, and every layer where the foam is too thin to pass its threshold.
 
 Inside a cell 16 bits are enough (`mediump`), which a phone does twice as many of.
 
-One call: about 225 cycles before, 65 after. The worst water pixel in the demo: 580 to 256. Over one lattice the new
+One call: about 220 cycles before, 70 after. The worst water pixel in the demo: 690 to 370. (The compiler counts a
+loop's body once: loops have to be written out before counting, `[[unroll]]` and spirv-opt's `--loop-unroll`.) Over one lattice the new
 noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 against 98.40 of 255.
 
 **Where it runs in the demo** (default settings, Mobile; share of the screen where the whole pattern is worked out,
 before and after): boat 13.1% and 10.7%, beach from above 20.6% and 14.2%, by the pier 45.8% and 26.0%. The water
 covers 41%, 59% and 54%.
 
-**Looked at and left.** The waves' shadows on the water (`wave_shadows`) march six steps a pixel over every wave
-layer: about 13 cycles in the demo, whose sea has one layer, but about 300 with all four. Not free on a phone with
-open sea; the next one to look at.
+**Next.** The water without its foam: "A pixel of surf works the wave out once" below.
+
+## A pixel of surf works the wave out once (phones, 24 Dec)
+
+**Problem.** The counts above left the surf out: the demo's surf shader is only built once its waves have been baked.
+With it, a water pixel without foam costs 414 cycles on a Mali-G68. Most of that is one function asked again and again:
+`shore_wave()` ran 11 or 12 times a pixel (once for the foam, four times for the normal's differences, once for each
+of the six steps toward the sun), and the still water's depth was looked up up to 11 times at one spot.
+
+**Method.** Split what changes slowly along a wave from what changes fast. Over a few metres only the phase moves; the
+height, the breaking stage and the shape of the front hardly do (the same split as in wave textures and other
+crest-following models: Jeschke and Wojtan 2017, "Water Wave Packets"; Jeschke et al. 2020, "Making Procedural Water
+Waves Boundary-aware"). A `ShoreTrain` holds the slow part for one spot, `shore_profile()` gives the wave at a phase.
+
+- **The march to the sun** reads the phase and the height anew at each step (one lookup for both trains) and takes the
+  rest from the pixel's own spot. Ripples and wakes are read as before. It ends where the ray stands above the
+  highest water it can meet, as a heightfield's maximum mipmaps end a ray (Tevs, Ihrke and Seidel 2008): the waves' and
+  ripples' highest point from the CPU's copies, the wakes' from theirs, and the surf's highest crest within 6.5 m, baked.
+- **The normal** takes three points round the pixel instead of four, 8 cm off, each with its own slow part. Moving only the
+  phase was cheaper still (206 cycles in all) but lost the glints where the wave dies against a pier: there the
+  height changes within a few centimetres, and the drawn surface with it. The phase comes from its gradient, not from
+  lookups, whose 8 bit filter weights are too coarse for differences this small.
+- **The depth** at the pixel's spot is looked up once. Water deeper than the edge can ever move skips the edge, swash and
+  wet sand (as the path tracer's any-hit does).
+
+**Counts.** Loops written out, surf, no foam, all six steps: 414 cycles before, 245 after. In the demo's harbour the surf
+reaches everywhere, so most rays still take five or six steps; without surf fewer are left.
+
+**Where it runs in the demo** (default settings, Mobile; share of the water that skips the shore's edge): boat 86%,
+beach from above 78%, by the pier 68%.
+
+**The look.** Without surf not one pixel changes (water bench, Mobile and Forward+). With surf, on one frozen moment of the
+demo, the march changes 0.3 to 1.1% of the pixels by more than 8 of 255 and the normal 1 to 4%, in the glints on steep faces.
+
+### The lip is the sea's water
+
+The breaking lip's sheet was painted in the water's flat tint while the sea round it showed the light and silt in the
+water, so breakers over a silty beach carried bright blue strips. In raster the lip is now a sheet of that same water:
+what lies behind shows through as much of it as the view crosses, and it scatters the light such a sheet does. The
+path tracer always did this. It also mirrored only sky, on both faces, where the sea beside it mirrors the beach: now
+only the face turned to the eye mirrors, and with the sea's own screen reflections. Where the sheet still rides the
+crest it is not drawn; it comes in as it parts from the wave.
+
+A pier's step no longer counts as the slope a wave breaks over. It made the waves plunge along the pier and end there as if
+cut; now the curl dies down over the last three metres before a wall.
 
 ## Caustic photons by need (path tracer, 24 Dec)
 

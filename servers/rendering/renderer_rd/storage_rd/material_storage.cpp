@@ -2780,6 +2780,7 @@ void MaterialStorage::shader_set_default_texture_parameter(RID p_shader, const S
 		for (Material *E : shader->owners) {
 			Material *material = E;
 			_material_queue_update(material, false, true);
+			_material_rt_invalidate(material); // The path tracer reads the shader's default too.
 		}
 	}
 }
@@ -3120,6 +3121,25 @@ Variant MaterialStorage::material_get_param(RID p_material, const StringName &p_
 	} else {
 		return Variant();
 	}
+}
+
+RID MaterialStorage::material_get_texture_param(RID p_material, const StringName &p_param) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	ERR_FAIL_NULL_V(material, RID());
+	if (const Variant *param = material->params.getptr(p_param)) {
+		if (param->get_type() == Variant::OBJECT || param->get_type() == Variant::RID) {
+			const RID texture = *param;
+			if (texture.is_valid()) {
+				return texture;
+			}
+		}
+	}
+	if (material->shader == nullptr) {
+		return RID();
+	}
+	const HashMap<int, RID> *defaults = material->shader->default_texture_parameter.getptr(p_param);
+	const RID *texture = defaults ? defaults->getptr(0) : nullptr;
+	return texture ? *texture : RID();
 }
 
 void MaterialStorage::material_set_next_pass(RID p_material, RID p_next_material) {
