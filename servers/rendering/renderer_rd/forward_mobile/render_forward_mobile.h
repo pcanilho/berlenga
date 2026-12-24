@@ -242,6 +242,7 @@ private:
 	RID render_base_uniform_set;
 	RID volume_shadow_texture_bound; // the textures render_base_uniform_set holds (smoke_shadow_inc.glsl)
 	RID smoke_shadow_bound[2];
+	RID cloud_sky_texture_bound; // the clouds' sky map render_base_uniform_set holds
 
 	/* Light map */
 

@@ -2302,7 +2302,58 @@ void RendererSceneRenderRD::init() {
 	resolve_effects = memnew(RendererRD::Resolve(!can_use_storage));
 }
 
+// The clouds' sky visibility map from the shader globals (WeatherMap3D publishes them), its rect in r_data
+// (corner x, z, 1 / size, the height its visibility is for; then 1 when on). White without one.
+RID RendererSceneRenderRD::_cloud_sky_texture(float r_data[8]) {
+	for (int i = 0; i < 8; i++) {
+		r_data[i] = 0.0f;
+	}
+	RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
+	static const StringName map_name = "weather_cloud_sky_map";
+	static const StringName rect_name = "weather_cloud_sky_rect";
+	const Variant rect_var = ms->global_shader_parameter_get_internal(rect_name);
+	const Vector4 rect = rect_var.get_type() == Variant::VECTOR4 ? Vector4(rect_var) : Vector4();
+	const Variant tex_var = ms->global_shader_parameter_get_internal(map_name);
+	RID tex;
+	if (tex_var.get_type() == Variant::RID) {
+		tex = tex_var;
+	} else if (tex_var.get_type() == Variant::OBJECT) {
+		Object *t = tex_var;
+		if (t) {
+			tex = t->call(SNAME("get_rid"));
+		}
+	}
+	RID rd = tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(tex) : RID();
+	if (rd.is_valid() && rect.z > 0.0f) {
+		r_data[0] = rect.x;
+		r_data[1] = rect.y;
+		r_data[2] = 1.0f / rect.z;
+		r_data[3] = rect.w;
+		r_data[4] = 1.0f;
+		return rd;
+	}
+	return RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
+}
+
+RID RendererSceneRenderRD::_update_cloud_sky() {
+	float sky_data[8];
+	const RID sky_texture = _cloud_sky_texture(sky_data);
+	if (!cloud_sky_buffer.is_valid()) {
+		cloud_sky_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(cloud_sky_data), Span<uint8_t>((const uint8_t *)cloud_sky_data, sizeof(cloud_sky_data)));
+	}
+	if (memcmp(sky_data, cloud_sky_data, sizeof(cloud_sky_data)) != 0) {
+		memcpy(cloud_sky_data, sky_data, sizeof(cloud_sky_data));
+		RD::get_singleton()->buffer_update(cloud_sky_buffer, 0, sizeof(cloud_sky_data), cloud_sky_data);
+	}
+	return sky_texture;
+}
+
 RendererSceneRenderRD::~RendererSceneRenderRD() {
+	if (cloud_sky_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(cloud_sky_buffer);
+		cloud_sky_buffer = RID();
+	}
+
 	if (forward_id_storage) {
 		memdelete(forward_id_storage);
 	}
