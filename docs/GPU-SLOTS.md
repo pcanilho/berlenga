@@ -14,7 +14,7 @@ The dated plan is in [GPU-SLOT-NEXT.md](GPU-SLOT-NEXT.md).
    python tools/run_slot.py slot.json --check --exe main=<editor> --repo main=<worktree of the build's commit>
    ```
 
-   It must print `SLOT_CHECK PASS`. It finds arguments, settings and variables the build does not know, missing files, and pictures written twice.
+   It must print `SLOT_CHECK PASS`. It finds arguments, settings and variables the build does not know, missing files, pictures written twice, and proof lines that neither the bench nor the engine prints. When a bench script comes from another commit, name that commit for every bench in the list, not only the first.
 4. **Queue more than fits:** at least 40 minutes of rows that can wait, so that the end of the slot is not idle.
 
 ## During the slot
