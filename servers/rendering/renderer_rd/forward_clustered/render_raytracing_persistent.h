@@ -25,8 +25,9 @@ namespace RendererSceneRenderImplementation {
 
 // Persistent instance slots (rendering/pathtracing/persistent_instances).
 //
-// Every traced mesh instance whose TLAS entries follow from its own state alone (no deformation, capture, camera
-// billboard or mesh LOD) owns a slot, by rt_index, with fixed ranges of TLAS instances and geometry rows. So does a
+// Every traced mesh instance whose TLAS entries follow from its own state alone (no deformation or camera billboard; a
+// mesh LOD until the camera nears its switch, lod_keep; a vertex capture while it is kept, SLOT_CAPTURED) owns a slot,
+// by rt_index, with fixed ranges of TLAS instances and geometry rows. So does a
 // MultiMesh whose surfaces all expand to one TLAS entry per record, or to a GPU record job (multimesh_tlas_records.glsl,
 // stage C: the slot keeps the job and its rows, and the job is queued again each frame as stored); its records'
 // changes renew the instance's rt_generation (DEPENDENCY_CHANGED_MULTIMESH_DATA). The slot records the instance's rt_generation when written.
@@ -50,7 +51,7 @@ struct RTPersistentInstances {
 		SLOT_RESTS = 1 << 3, // Holds rested stand-ins (Slot::rest_mask): kept while they stay rested.
 		SLOT_VALIDATE = 1 << 4, // BERLENGA_PERSISTENT_VALIDATE: would have been kept this frame; compared when written.
 		SLOT_MERGED = 1 << 5, // Holds merged surfaces (Slot::merged): their BLASes are baked every frame while it is kept.
-		SLOT_CAPTURED = 1 << 6, // Some of those are captured: kept once their captures are planned (slot_captures_hold()).
+		SLOT_CAPTURED = 1 << 6, // Some of those are captured, or a mesh instance's surfaces are: kept once their captures are planned (slot_captures_hold()).
 		SLOT_PARTS = 1 << 7, // A mesh part under MultiMesh records, rested: kept while no record of it is captured (slot_parts_hold()).
 		SLOT_PLANES = 1 << 8, // Of those, the far planes or cards of an assembly: written again once its other parts are captured.
 		SLOT_PLAIN = 1 << 9, // Its TLAS entries all have the instance's own transform, or a place under it (SLOT_COPIES): one that only moved is moved in place.
@@ -95,6 +96,7 @@ struct RTPersistentInstances {
 		Range places; // In copy_places, one per TLAS entry (SLOT_COPIES).
 		Transform3D node; // The instance's when its entries were written or last moved, and its world box's centre.
 		Vector3 center;
+		uint64_t capture_stamps = 0; // Of a mesh instance: its captures when written (RenderRaytracing::mesh_captures_rest()).
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
