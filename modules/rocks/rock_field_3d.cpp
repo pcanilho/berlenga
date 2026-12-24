@@ -5023,6 +5023,8 @@ RockField3D::GroupInstance RockField3D::_add_instance(const Ref<MultiMesh> &p_mu
 	GroupInstance gi;
 	gi.multimesh = p_multimesh;
 	gi.material = p_material;
+	gi.vis_end = p_visibility;
+	gi.vis_margin = p_margin;
 	gi.instance = RS::get_singleton()->instance_create2(p_multimesh->get_rid(), _scenario());
 	RS::get_singleton()->instance_attach_object_instance_id(gi.instance, get_instance_id());
 	RS::get_singleton()->instance_geometry_set_material_override(gi.instance, p_material.is_valid() ? p_material->get_rid() : RID());
@@ -5035,6 +5037,11 @@ RockField3D::GroupInstance RockField3D::_add_group_instance(const Ref<MultiMesh>
 	GroupInstance gi = _add_instance(p_multimesh, _material_for(p_library, p_detail), p_visibility, p_margin);
 	gi.library = p_library;
 	return gi;
+}
+
+void RockField3D::_set_lod_scale(GroupInstance &r_group, real_t p_scale) {
+	r_group.lod_scale = MAX(p_scale, real_t(0.001));
+	RS::get_singleton()->instance_geometry_set_lod_record_scale(r_group.instance, r_group.lod_scale);
 }
 
 void RockField3D::_free_instances(LocalVector<GroupInstance> &r_instances) {
@@ -5072,6 +5079,9 @@ TypedArray<Dictionary> RockField3D::get_drawn_groups() const {
 		}
 		d["multimesh"] = p_group.multimesh;
 		d["material"] = p_group.material;
+		d["lod_record_scale"] = p_group.lod_scale;
+		d["visibility_range_end"] = p_group.vis_end;
+		d["visibility_range_end_margin"] = p_group.vis_margin;
 		list.push_back(d);
 	});
 	return list;
@@ -6080,7 +6090,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 		}
 		cell.groups.push_back(grp);
 		cell.instances.push_back(_add_group_instance(mm, dg.library, vis, cs * 0.5, true));
-		RS::get_singleton()->instance_geometry_set_lod_record_scale(cell.instances[cell.instances.size() - 1].instance, MAX(lod_scale, real_t(0.001)));
+		_set_lod_scale(cell.instances[cell.instances.size() - 1], lod_scale);
 	}
 	for (uint32_t ti : single) {
 		_split_tile(cell, ti, true, vis, cs * 0.5);
@@ -6603,8 +6613,8 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 			lod_scale = MAX(lod_scale, xf.basis.get_scale_abs().x);
 		}
 		cell.groups.push_back(grp);
-		const GroupInstance gi = _add_group_instance(mm, cg.library, vis, cs * 0.5);
-		RS::get_singleton()->instance_geometry_set_lod_record_scale(gi.instance, MAX(lod_scale, real_t(0.001)));
+		GroupInstance gi = _add_group_instance(mm, cg.library, vis, cs * 0.5);
+		_set_lod_scale(gi, lod_scale);
 		cell.instances.push_back(gi);
 	}
 	// Collision for the stones big enough to stand on or trip over, near the target.

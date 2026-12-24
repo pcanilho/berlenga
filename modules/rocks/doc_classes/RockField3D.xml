@@ -79,7 +79,7 @@
 		<method name="get_drawn_groups" qualifiers="const">
 			<return type="Dictionary[]" />
 			<description>
-				Every group of stones drawn now, one [Dictionary] each: [code]library[/code] (a [String], the stones' family, rock type and size class, or [code]"pedestal"[/code] for the soil columns under them), [code]multimesh[/code] (the [MultiMesh], its stones in global space) and [code]material[/code]. For probes and reports: the groups are drawn straight by the [RenderingServer] and are not nodes.
+				Every group of stones drawn now, one [Dictionary] each: [code]library[/code] (a [String], the stones' family, rock type and size class, or [code]"pedestal"[/code] for the soil columns under them), [code]multimesh[/code] (the [MultiMesh], its stones in global space), [code]material[/code], and [code]lod_record_scale[/code], [code]visibility_range_end[/code] and [code]visibility_range_end_margin[/code] as on a [MultiMeshInstance3D]. For probes and reports: the groups are drawn straight by the [RenderingServer] and are not nodes.
 			</description>
 		</method>
 		<method name="get_frost_factors" qualifiers="const">

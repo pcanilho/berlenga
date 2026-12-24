@@ -211,6 +211,8 @@ private:
 		Ref<MultiMesh> multimesh;
 		Ref<Material> material;
 		uint32_t library = UINT32_MAX; // none: a pedestal's soil columns
+		float lod_scale = 1.0f; // the biggest stone's scale, by which the group's LOD is picked
+		float vis_end = 0.0f, vis_margin = 0.0f; // m: how far it is drawn
 	};
 	struct Cell {
 		LocalVector<GroupInstance> instances;
@@ -633,6 +635,7 @@ private:
 	void _collect_libraries(bool p_wait);
 	Color _stone_custom(const TerrainGenerator3D *p_gen, const Stone &p_stone, const Vector3 &p_axes, RandomPCG &r_rng) const;
 	GroupInstance _add_instance(const Ref<MultiMesh> &p_multimesh, const Ref<Material> &p_material, real_t p_visibility, real_t p_margin) const;
+	static void _set_lod_scale(GroupInstance &r_group, real_t p_scale);
 	GroupInstance _add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail = false);
 	static void _free_instances(LocalVector<GroupInstance> &r_instances);
 	template <typename F>

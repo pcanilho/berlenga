@@ -11105,6 +11105,9 @@ func _prim_report() -> void:
 	var rows := []
 	var per := {}
 	var lod_cache := {}
+	# [mesh, instances, box, LOD scale, range begin, its margin, range end, its margin, path, lod_bias]: what is drawn by
+	# nodes, then the rock field's groups, which have none.
+	var drawn := []
 	var stack: Array = [get_tree().root]
 	while stack.size() > 0:
 		var n: Node = stack.pop_back()
@@ -11122,14 +11125,25 @@ func _prim_report() -> void:
 		if mesh == null or cnt <= 0 or not (n as GeometryInstance3D).is_visible_in_tree():
 			continue
 		var gi := n as GeometryInstance3D
-		var ab := gi.global_transform * gi.get_aabb()
+		var lod_scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
+		drawn.append([mesh, cnt, gi.global_transform * gi.get_aabb(), lod_scale, gi.visibility_range_begin, gi.visibility_range_begin_margin, gi.visibility_range_end, gi.visibility_range_end_margin, str(n.get_path()).trim_prefix("/root/Main/"), gi.lod_bias])
+	if rocks != null and rocks.is_visible_in_tree():
+		var rocks_path := str(rocks.get_path()).trim_prefix("/root/Main/")
+		for g: Dictionary in rocks.get_drawn_groups():
+			var mm: MultiMesh = g["multimesh"]
+			if mm.mesh != null:
+				drawn.append([mm.mesh, mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count, mm.get_aabb(), g["lod_record_scale"], 0.0, 0.0, g["visibility_range_end"], g["visibility_range_end_margin"], rocks_path + "/" + g["library"], 1.0])
+	for item: Array in drawn:
+		var mesh: Mesh = item[0]
+		var cnt: int = item[1]
+		var ab: AABB = item[2]
 		var d := Vector3.ZERO.max(ab.position - cp).max(cp - ab.end).length()
 		var dc := (cp - ab.get_center()).length() # the renderer's visibility range distance: to the box's centre
-		if gi.visibility_range_end > 0.0 and dc > gi.visibility_range_end + gi.visibility_range_end_margin:
+		if item[6] > 0.0 and dc > item[6] + item[7]:
 			continue
-		if gi.visibility_range_begin > 0.0 and dc < gi.visibility_range_begin - gi.visibility_range_begin_margin:
+		if item[4] > 0.0 and dc < item[4] - item[5]:
 			continue
-		var scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
+		var scale: float = item[3]
 		var tris := 0
 		var lods := ""
 		for si in mesh.get_surface_count():
@@ -11152,10 +11166,10 @@ func _prim_report() -> void:
 				li = k + 1
 			tris += t
 			lods += "%d/%d " % [li, (c[1] as Array).size()]
-		var path := str(n.get_path()).trim_prefix("/root/Main/")
+		var path: String = item[8]
 		var sys := path.get_slice("/", 0)
 		per[sys] = int(per.get(sys, 0)) + tris * cnt
-		rows.append([tris * cnt, cnt, tris, d, lods, path.left(90), gi.lod_bias])
+		rows.append([tris * cnt, cnt, tris, d, lods, path.left(90), item[9]])
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	var tot := 0
 	for r in rows:
