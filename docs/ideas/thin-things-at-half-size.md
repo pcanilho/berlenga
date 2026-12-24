@@ -28,6 +28,7 @@ small blown leaves stay, against 2 in 3. What in the upscaler's inputs is to bla
   step softer than NVIDIA asks and inside the range it allows. It does not decide whether a leaf is hit. A 4090 A/B decides.
 
 ## Comparing on the same leaves
-`docs/bench/grass --shots` has two keys for this: `--go` lets the clock run again after a still, so that one launch takes several
-moments in motion, and `--leaf-pixels=N` sets `min_pixels` for a shot, held ones too. `--set` of the texture mipmap bias now works
-per shot.
+`docs/bench/grass --shots` has two keys for this: `--go` lets the clock run, after a still and through `--realtime`'s timed frames, so
+that one launch takes several moments in motion, and `--leaf-pixels=N` sets `min_pixels` for a shot, held ones too. `--set` of the
+texture mipmap bias now works per shot. Without `--go` the timed frames show a scene that stands still, as they always have: wind,
+clouds and leaves stop with the clock. The log's GRASS_CLOCK line says which it was.
