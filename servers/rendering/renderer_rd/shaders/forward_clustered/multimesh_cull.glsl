@@ -443,22 +443,23 @@ sw_list;
 
 /* SET 3: THE MESH'S CLUSTERS (MeshStorage, _mesh_build_clusters()) */
 
-struct Cluster {
-	vec4 sphere; // centre, radius
-	vec4 cone; // axis, cutoff (cos of the half angle)
-	vec4 apex;
-	uvec4 range; // first index, index count, longest triangle edge (float bits, mesh units; 0: not stored)
-	// Step 5c, cluster LOD: the bounds of the cluster's own group and of the finer group it was simplified from, and
-	// their errors (x: own, FLT_MAX when nothing coarser exists; y: finer, -1 for original geometry).
-	vec4 self_sphere;
-	vec4 refined_sphere;
-	vec4 errors;
-};
-
+// ClusterPack's rows and groups (encode_rows()), the ones cluster_compact.glsl reads on Mobile.
 layout(set = 3, binding = 0, std430) restrict readonly buffer Clusters {
-	Cluster data[];
+	uint data[];
 }
 clusters;
+
+#define CLUSTER_ROW(m_cluster) (4u + (m_cluster) * 10u)
+#define CLUSTER_GROUP(m_group) (clusters.data[1] + (m_group) * 5u)
+
+vec4 cluster_vec4(uint p_at) {
+	return uintBitsToFloat(uvec4(clusters.data[p_at], clusters.data[p_at + 1u], clusters.data[p_at + 2u], clusters.data[p_at + 3u]));
+}
+
+// First index and index count.
+uvec2 cluster_range(uint p_row) {
+	return uvec2(clusters.data[p_row + 5u], ((clusters.data[p_row + 6u] & 0xFFFFu) + 1u) * 3u);
+}
 
 #endif
 
@@ -854,7 +855,8 @@ void main() {
 		}
 		m = m * rec;
 	}
-	Cluster c = clusters.data[ci];
+	uint row = CLUSTER_ROW(ci);
+	vec4 sphere = cluster_vec4(row);
 	vec3 col_len = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
 	float scale = max(max(col_len.x, col_len.y), col_len.z);
 	// Cluster LOD (step 5c): drawn when its own group is too coarse for the view and the finer group it came from
@@ -862,23 +864,31 @@ void main() {
 	// The error measure is the one Godot's mesh LOD uses (RendererSceneCull: error over distance x multiplier
 	// against the screen threshold), from the main camera in every view, so shadows match what the camera draws, or
 	// coarser where a shadow map's own texel hides the difference (cluster_lod_distance()).
-	if (c.errors.x < 3.0e38 || c.errors.y >= 0.0) {
-		bool coarse_enough_refined = false;
+	// Step 5c: the bounds and errors of the cluster's own group (FLT_MAX where nothing coarser exists) and of the finer
+	// one it was simplified from (none for original triangles).
+	uint own_group = CLUSTER_GROUP(clusters.data[row + 7u]);
+	float own_error = uintBitsToFloat(clusters.data[own_group + 4u]);
+	uint finer = clusters.data[row + 8u];
+	if (own_error < 3.0e38 || finer != 0xFFFFFFFFu) {
+		bool finer_fine_enough = false;
 		bool self_too_coarse = true;
 		if (cj.lod_threshold > 0.0) {
-			if (c.errors.x < 3.0e38) {
-				self_too_coarse = c.errors.x * scale / cluster_lod_distance(cj, (m * vec4(c.self_sphere.xyz, 1.0)).xyz, c.self_sphere.w * scale) > cj.lod_threshold;
+			if (own_error < 3.0e38) {
+				vec4 own_sphere = cluster_vec4(own_group);
+				self_too_coarse = own_error * scale / cluster_lod_distance(cj, (m * vec4(own_sphere.xyz, 1.0)).xyz, own_sphere.w * scale) > cj.lod_threshold;
 			}
-			if (c.errors.y >= 0.0) {
-				coarse_enough_refined = c.errors.y * scale / cluster_lod_distance(cj, (m * vec4(c.refined_sphere.xyz, 1.0)).xyz, c.refined_sphere.w * scale) <= cj.lod_threshold;
+			if (finer != 0xFFFFFFFFu) {
+				uint finer_group = CLUSTER_GROUP(finer);
+				vec4 finer_sphere = cluster_vec4(finer_group);
+				finer_fine_enough = uintBitsToFloat(clusters.data[finer_group + 4u]) * scale / cluster_lod_distance(cj, (m * vec4(finer_sphere.xyz, 1.0)).xyz, finer_sphere.w * scale) <= cj.lod_threshold;
 			}
 		}
-		if (!self_too_coarse || (c.errors.y >= 0.0 && !coarse_enough_refined)) {
+		if (!self_too_coarse || (finer != 0xFFFFFFFFu && !finer_fine_enough)) {
 			return; // Another level of the hierarchy draws this part.
 		}
 	}
-	vec3 centre = (m * vec4(c.sphere.xyz, 1.0)).xyz;
-	float radius = (c.sphere.w + cj.displacement) * scale + cj.eye.w;
+	vec3 centre = (m * vec4(sphere.xyz, 1.0)).xyz;
+	float radius = (sphere.w + cj.displacement) * scale + cj.eye.w;
 	bool visible = true;
 	for (uint p = 0u; p < cj.plane_count; p++) {
 		if (dot(cj.planes[p].xyz, centre) - cj.planes[p].w > radius) {
@@ -886,14 +896,14 @@ void main() {
 			break;
 		}
 	}
-	// Backfacing cluster (meshoptimizer's cone, apex form): only for an unmirrored, near uniform scale, where the
-	// cone carries over unchanged, and only when nothing moves the vertices (the job leaves the flag off then).
+	// Backfacing cluster (meshoptimizer's cone, tested from the sphere, without the cone's apex): only for an unmirrored,
+	// near uniform scale, where the cone carries over unchanged, and only when nothing moves the vertices (the job leaves
+	// the flag off then).
 	if (visible && (cj.flags & 1u) != 0u && cj.eye.w == 0.0 && determinant(mat3(m)) > 0.0 && min(min(col_len.x, col_len.y), col_len.z) > scale * 0.99) {
-		vec3 apex = (m * vec4(c.apex.xyz, 1.0)).xyz;
-		vec3 axis = normalize(mat3(m) * c.cone.xyz);
-		vec3 to_apex = apex - cj.eye.xyz;
-		float d = length(to_apex);
-		if (d > 1e-5 && dot(to_apex / d, axis) >= c.cone.w) {
+		ivec4 packed_cone = (ivec4(int(clusters.data[row + 4u])) << ivec4(24, 16, 8, 0)) >> 24;
+		vec4 cone = vec4(packed_cone) / 127.0;
+		vec3 to_centre = centre - cj.eye.xyz;
+		if (dot(to_centre, mat3(m) * cone.xyz / scale) >= cone.w * length(to_centre) + radius) {
 			visible = false;
 		}
 	}
@@ -919,16 +929,18 @@ void main() {
 	if (visible && (cj.flags & 16u) != 0u && params.run != RUN_RECULL) {
 		float depth = dot(centre - cj.eye.xyz, -cj.planes[0].xyz);
 		bool in_front = dot(cj.planes[0].xyz, centre) - cj.planes[0].w < -radius;
+		uvec2 range = cluster_range(row);
+		float longest_edge = unpackHalf2x16(clusters.data[row + 6u]).y; // Mesh units.
 		float radius_px = radius * cj.sw_pixel_scale / max(depth, 1e-6);
-		float edge_px = radius_px * sqrt(6.2831853 / float(max(c.range.y / 3u, 1u)));
-		if ((cj.flags & 32u) != 0u && c.range.z != 0u) {
+		float edge_px = radius_px * sqrt(6.2831853 / float(range.y / 3u));
+		if ((cj.flags & 32u) != 0u && longest_edge > 0.0) {
 			// Nanite's test: the cluster's longest edge, projected at the cluster's nearest depth (conservative).
-			edge_px = uintBitsToFloat(c.range.z) * scale * cj.sw_pixel_scale / max(depth - radius, 1e-6);
+			edge_px = longest_edge * scale * cj.sw_pixel_scale / max(depth - radius, 1e-6);
 		}
 		if (in_front && radius_px <= SW_RASTER_MAX_CLUSTER_RADIUS_PX && edge_px <= cj.sw_max_edge) {
 			uint at = atomicAdd(sw_list.header[0], 1u);
 			if (at < sw_list.header[3]) {
-				sw_list.entries[at] = uvec4(job, c.range.x, c.range.y, 0u);
+				sw_list.entries[at] = uvec4(job, range, 0u);
 				return;
 			}
 		}
@@ -960,17 +972,17 @@ void main() {
 	if (n == 0u) {
 		return;
 	}
-	Cluster c = clusters.data[ci];
+	uvec2 range = cluster_range(CLUSTER_ROW(ci));
 	uint at = cj.command_offset + atomicAdd(cluster_counts.data[cj.count_slot], 1u) * 5u;
-	cluster_commands.data[at + 0u] = c.range.y;
+	cluster_commands.data[at + 0u] = range.y;
 	cluster_commands.data[at + 1u] = n;
-	cluster_commands.data[at + 2u] = c.range.x;
+	cluster_commands.data[at + 2u] = range.x;
 	cluster_commands.data[at + 3u] = 0u;
 	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
 	// is how far the cluster's own list sits past it.
 	// A lone mesh for the visibility resolve (flag 8): the cluster's first triangle (the vertex stage's
 	// INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE). One of a joined draw's lone meshes (flag 64): its place in the draw.
-	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 64u) != 0u ? cj.cluster_list : ((cj.flags & 8u) != 0u ? c.range.x / 3u : 0u));
+	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 64u) != 0u ? cj.cluster_list : ((cj.flags & 8u) != 0u ? range.x / 3u : 0u));
 #elif defined(MODE_MARK)
 	// Step 5j: one thread per pixel of the prepass's triangle IDs (job, command_count: the size). A GPU-culled record's
 	// key rides in y with bit 31 set (scene_forward_clustered.glsl).

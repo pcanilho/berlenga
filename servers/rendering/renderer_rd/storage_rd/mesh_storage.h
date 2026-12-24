@@ -242,7 +242,7 @@ private:
 			struct ClusterLevel {
 				RID index_buffer;
 				RID index_array;
-				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				RID table; // ClusterPack::encode_rows(): the clusters' rows and groups
 				RID pack; // ClusterPack, in place of the two above where only the Mobile renderer reads the clusters
 				// The software rasterizer's per-cluster vertex lists (_mesh_cluster_local_data()), device addressable;
 				// only built while software rasterization is on (none: it transforms each triangle's corners).
@@ -253,6 +253,9 @@ private:
 				Vector<uint8_t> table_host;
 				uint32_t index_count = 0;
 				bool index_16 = false;
+				// The level's own indices are in cluster order (ClusterOrder): the clusters draw from them, and
+				// index_buffer and index_array stay empty.
+				bool own_indices = false;
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
@@ -902,7 +905,7 @@ public:
 		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_dag;
 	}
 
-	// 64-byte rows of 5a grew to carry 5c's LOD bounds: multimesh_cull.glsl's Cluster.
+	// A cluster's row as it is built and as the path tracer reads it on the host; the GPU gets ClusterPack's smaller ones.
 	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
 	// Cluster LOD hierarchy groups, the unit a geometry pager moves (docs/ideas/cluster-blas-main.md, nvpro
 	// vk_lod_clusters): each fits one CLUSTER_PAGE_SIZE page as GeometryPageBuilder lays it out: a header, per group
@@ -925,7 +928,7 @@ public:
 		if (p_lod >= s->cluster_level_count) {
 			return 0;
 		}
-		r_index_array = s->cluster_levels[p_lod].index_array;
+		r_index_array = s->cluster_levels[p_lod].own_indices ? mesh_surface_get_index_array(p_surface, p_lod) : s->cluster_levels[p_lod].index_array;
 		r_table = s->cluster_levels[p_lod].table;
 		return s->cluster_levels[p_lod].count;
 	}
@@ -953,6 +956,10 @@ public:
 			return RID();
 		}
 		r_index_16 = s->cluster_index_16;
+		if (s->cluster_levels[p_lod].own_indices) {
+			const_cast<MeshStorage *>(this)->_buffers_use(s);
+			return p_lod == 0 ? s->index_buffer : s->lods[p_lod - 1].index_buffer;
+		}
 		return s->cluster_levels[p_lod].index_buffer;
 	}
 
@@ -1408,8 +1415,9 @@ public:
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
 		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
-		Vector<uint8_t> pack; // ClusterPack in place of the indices and the table, when ClusterBuild::pack
+		Vector<uint8_t> pack; // ClusterPack: its rows, or with ClusterBuild::pack the triangles too, in place of the indices
 		uint32_t count = 0;
+		bool own_indices = false; // `indices` is the level's own index data, already in cluster order
 	};
 	struct ClusterBuild {
 		RID mesh;

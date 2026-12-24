@@ -47,6 +47,7 @@
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/storage/cluster_order.h"
 #include "servers/rendering/storage/geometry_page_file.h"
 
 #include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
@@ -414,7 +415,7 @@ static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_s
 }
 
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
-// One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, multimesh_cull.glsl's Cluster): culling sphere,
+// One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, ClusterPack's input): culling sphere,
 // normal cone, cone apex, index range, then for cluster LOD the bounds of the cluster's own group and of the group
 // it was simplified from, and their errors (FLT_MAX: never coarse enough; -1: original geometry, nothing finer).
 // The cluster's longest triangle edge in mesh units (Nanite keeps it per cluster, FPackedCluster's
@@ -465,7 +466,9 @@ static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, ui
 
 // Clusters of one index set (the full mesh or one LOD). Returns the indices in cluster order, in the same index
 // format, and the table: 64 bytes per cluster (sphere, cone axis and cutoff, cone apex, first index and count).
-static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Vector<uint8_t> &p_index_data, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
+// r_own_indices: the index set is in cluster order as it is (ClusterOrder), and r_indices is p_index_data itself.
+static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Vector<uint8_t> &p_index_data, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, bool &r_own_indices) {
+	r_own_indices = false;
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 	const uint32_t index_size = p_index_16 ? 2 : 4;
 	const uint32_t index_count = p_index_data.size() / index_size;
@@ -487,8 +490,31 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 			return false;
 		}
 	}
-	const size_t max_vertices = 128;
-	const size_t max_triangles = 128;
+	LocalVector<uint32_t> starts;
+	if (ClusterOrder::read(indices.ptr(), index_count / 3, vertex_count, starts)) {
+		const uint32_t cluster_count = starts.size() - 1;
+		r_table.resize(cluster_count * MeshStorage::CLUSTER_ROW_SIZE);
+		uint8_t *tw = r_table.ptrw();
+		for (uint32_t c = 0; c < cluster_count; c++) {
+			const uint32_t first = starts[c] * 3;
+			const uint32_t corners = (starts[c + 1] - starts[c]) * 3;
+			// Two corners swapped for the cone, as below.
+			unsigned int flipped[ClusterOrder::MAX_TRIANGLES * 3];
+			for (uint32_t t = 0; t < corners; t += 3) {
+				flipped[t + 0] = indices[first + t + 0];
+				flipped[t + 1] = indices[first + t + 2];
+				flipped[t + 2] = indices[first + t + 1];
+			}
+			const meshopt_Bounds b = meshopt_computeClusterBounds(flipped, corners, p_positions.ptr(), vertex_count, sizeof(float) * 3);
+			_mesh_cluster_row(tw + c * MeshStorage::CLUSTER_ROW_SIZE, b, first, corners, nullptr, nullptr, FLT_MAX, -1.0f, _mesh_cluster_max_edge(&indices[first], corners, p_positions.ptr()));
+		}
+		r_indices = p_index_data;
+		r_count = cluster_count;
+		r_own_indices = true;
+		return true;
+	}
+	const size_t max_vertices = ClusterOrder::MAX_VERTICES;
+	const size_t max_triangles = ClusterOrder::MAX_TRIANGLES;
 	const size_t bound = meshopt_buildMeshletsBound(indices.size(), max_vertices, max_triangles);
 	LocalVector<meshopt_Meshlet> meshlets;
 	meshlets.resize(bound);
@@ -496,7 +522,7 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 	meshlet_vertices.resize(bound * max_vertices);
 	LocalVector<unsigned char> meshlet_triangles;
 	meshlet_triangles.resize(bound * max_triangles * 3);
-	const size_t count = meshopt_buildMeshlets(meshlets.ptr(), meshlet_vertices.ptr(), meshlet_triangles.ptr(), indices.ptr(), indices.size(), p_positions.ptr(), vertex_count, sizeof(float) * 3, max_vertices, max_triangles, 0.25f);
+	const size_t count = meshopt_buildMeshlets(meshlets.ptr(), meshlet_vertices.ptr(), meshlet_triangles.ptr(), indices.ptr(), indices.size(), p_positions.ptr(), vertex_count, sizeof(float) * 3, max_vertices, max_triangles, ClusterOrder::CONE_WEIGHT);
 	if (count == 0) {
 		return false;
 	}
@@ -1473,6 +1499,12 @@ static void _mesh_cluster_local_data(const Vector<uint8_t> &p_indices, bool p_in
 void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 	_cluster_build_levels(p_build);
 	if (!p_build->pack) {
+		for (ClusterBuildLevel &level : p_build->levels) {
+			level.pack = ClusterPack::encode_rows(level.table, level.count);
+			if (!p_build->dag) {
+				level.table = Vector<uint8_t>(); // A hierarchy's stays on the host, for the path tracer's cut.
+			}
+		}
 		return;
 	}
 	for (uint32_t l = 0; l < p_build->levels.size(); l++) {
@@ -1533,7 +1565,7 @@ void MeshStorage::_cluster_build_levels(ClusterBuild *p_build) {
 			break;
 		}
 		ClusterBuildLevel level;
-		if (!_mesh_build_clusters(positions, index_data, build->index_16, level.indices, level.table, level.count)) {
+		if (!_mesh_build_clusters(positions, index_data, build->index_16, level.indices, level.table, level.count, level.own_indices)) {
 			break;
 		}
 		if (build->local) {
@@ -1635,15 +1667,18 @@ void MeshStorage::process_cluster_builds() {
 					index_bits.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 					index_bits.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
 				}
-				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false, index_bits);
-				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
-				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
+				cl.own_indices = level.own_indices;
+				if (!cl.own_indices) {
+					cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false, index_bits);
+					cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
+					// Named for the memory report (RD_MEMORY_REPORT groups buffers by name), as the rest below.
+					RD::get_singleton()->set_resource_name(cl.index_buffer, "Mesh cluster index");
+				}
+				cl.table = RD::get_singleton()->storage_buffer_create(level.pack.size(), level.pack);
 				if (!level.local.is_empty() && cluster_index_flags.has_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
 					cl.local_buffer = RD::get_singleton()->storage_buffer_create(level.local.size(), level.local, 0, cluster_index_flags);
 					cl.local_triangles = index_count / 3;
 				}
-				// Named for the memory report (RD_MEMORY_REPORT groups buffers by name).
-				RD::get_singleton()->set_resource_name(cl.index_buffer, "Mesh cluster index");
 				RD::get_singleton()->set_resource_name(cl.table, "Mesh cluster table");
 				if (cl.local_buffer.is_valid()) {
 					RD::get_singleton()->set_resource_name(cl.local_buffer, "Mesh cluster vertex lists");
@@ -1706,7 +1741,9 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_f
 			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].pack);
 			continue;
 		}
-		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].index_buffer); // Its index array goes with it.
+		if (r_surface.cluster_levels[j].index_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].index_buffer); // Its index array goes with it.
+		}
 		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].table);
 		if (r_surface.cluster_levels[j].local_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].local_buffer);
@@ -2332,6 +2369,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
 	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
+	_surface_free_clusters(*mesh->surfaces[p_surface]); // Nor do the clusters: the surface draws whole from now on.
 
 	// Invalidate RT cache for this surface.
 	_surface_rt_invalidate(mesh->surfaces[p_surface]);
