@@ -148,7 +148,7 @@ Error RenderingContextDriverD3D12::_initialize_debug_layers() {
 }
 
 Error RenderingContextDriverD3D12::_create_dxgi_factory() {
-	const UINT dxgi_factory_flags = use_validation_layers() ? DXGI_CREATE_FACTORY_DEBUG : 0;
+	const UINT dxgi_factory_flags = 0; // This test branch: the runner has no DXGI debug component, only Direct3D's.
 
 	typedef HRESULT(WINAPI * PFN_DXGI_CREATE_DXGI_FACTORY2)(UINT, REFIID, void **);
 	PFN_DXGI_CREATE_DXGI_FACTORY2 dxgi_CreateDXGIFactory2 = (PFN_DXGI_CREATE_DXGI_FACTORY2)(void *)GetProcAddress(lib_dxgi, "CreateDXGIFactory2");

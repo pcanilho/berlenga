@@ -41,9 +41,7 @@
 #include <drivers/d3d12/godot_d3dx12.h>
 #include <wrl/client.h>
 
-#ifdef DEV_ENABLED
-#define CUSTOM_INFO_QUEUE_ENABLED 0
-#endif
+#define CUSTOM_INFO_QUEUE_ENABLED 1 // This test branch: the messages go to the log.
 
 class RenderingContextDriverD3D12;
 
