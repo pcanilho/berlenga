@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "core/math/aabb.h"
+#include "core/templates/rid.h"
 #include "core/typedefs.h"
 
 // One MultiMesh's cull in one view, as multimesh_cull.glsl reads it (std430): shared by the Forward+ and Mobile
@@ -25,9 +27,11 @@
 struct MultiMeshCullJobRD {
 	float node[12];
 	float aabb_position[4];
-	float aabb_size[4];
+	float aabb_size[4]; // w: how far above its place a copy may sit, in world units.
 	float lod_position[4]; // The box the records' level of detail is measured to: the mesh's own, without its motion.
 	float lod_size[4];
+	float near_position[4]; // The box a record nearer to lod_eye than w is culled by, 0: always aabb_position's.
+	float near_size[4]; // w: how far below it.
 	float planes[6][4];
 	uint32_t count;
 	uint32_t stride;
@@ -70,4 +74,8 @@ struct MultiMeshCullJobRD {
 	// LOD distance is at least its distance from here times w. w 0: none.
 	float lod_light[4];
 };
-static_assert(sizeof(MultiMeshCullJobRD) == 384); // multimesh_cull.glsl Job, std430
+static_assert(sizeof(MultiMeshCullJobRD) == 416); // multimesh_cull.glsl Job, std430
+
+// A job's boxes for culling and for the level of detail (multimesh_cull_job_rd.cpp). p_parts: a mesh part's records' box.
+// p_room: what the node leaves past the MultiMesh's own box, part of p_motion_bound too.
+void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB *p_parts, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);

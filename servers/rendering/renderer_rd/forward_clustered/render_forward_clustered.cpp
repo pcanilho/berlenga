@@ -4545,6 +4545,9 @@ float RenderForwardClustered::_mesh_declared_reach(RID p_mesh) {
 	if (p_mesh.is_null() || mesh_storage->mesh_get_custom_aabb(p_mesh) == AABB()) {
 		return -1.0f;
 	}
+	if (const RendererRD::MeshStorage::MotionBounds *declared = mesh_storage->mesh_get_motion_bounds(p_mesh)) {
+		return declared->displacement; // Its box holds the poses, not the way a vertex goes: a stem laid down stays near its foot.
+	}
 	const AABB rest = mesh_storage->mesh_get_rest_aabb(p_mesh);
 	const AABB bound = mesh_storage->mesh_get_custom_aabb(p_mesh);
 	const Vector3 below = rest.position - bound.position;
@@ -4844,30 +4847,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 		MultiMeshCull::Job job = {};
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
-		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
-		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
+		// A mesh part's box: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
-		AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		AABB lod_box = parts ? aabb : mesh_storage->mesh_get_lod_aabb(layout.mesh);
-		// What the instance declares its material moves a vertex (as UE's MaxWorldPositionOffsetDisplacement grows the
-		// bounds its shadow and instance culling test) is never cut: _instance_motion_margin().
-		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), _instance_motion_margin(inst));
-		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
-		lod_box.grow_by(layout.motion_margin); // Where the pose is, not a worst case.
-		job.aabb_position[0] = aabb.position.x;
-		job.aabb_position[1] = aabb.position.y;
-		job.aabb_position[2] = aabb.position.z;
-		job.aabb_position[3] = margin;
-		job.aabb_size[0] = aabb.size.x;
-		job.aabb_size[1] = aabb.size.y;
-		job.aabb_size[2] = aabb.size.z;
-		job.lod_position[0] = lod_box.position.x;
-		job.lod_position[1] = lod_box.position.y;
-		job.lod_position[2] = lod_box.position.z;
-		job.lod_size[0] = lod_box.size.x;
-		job.lod_size[1] = lod_box.size.y;
-		job.lod_size[2] = lod_box.size.z;
+		const AABB parts_box = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : AABB();
+		const float room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
+		multimesh_cull_job_boxes(job, layout.mesh, parts ? &parts_box : nullptr, _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;
@@ -5125,24 +5109,8 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 
 	MultiMeshCull::Job job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-	AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-	AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
-	const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), _instance_motion_margin(inst)); // as _mm_cull_element()
-	aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
-	lod_box.grow_by(layout.motion_margin); // Where the pose is, not a worst case.
-	job.aabb_position[0] = aabb.position.x;
-	job.aabb_position[1] = aabb.position.y;
-	job.aabb_position[2] = aabb.position.z;
-	job.aabb_position[3] = margin;
-	job.aabb_size[0] = aabb.size.x;
-	job.aabb_size[1] = aabb.size.y;
-	job.aabb_size[2] = aabb.size.z;
-	job.lod_position[0] = lod_box.position.x;
-	job.lod_position[1] = lod_box.position.y;
-	job.lod_position[2] = lod_box.position.z;
-	job.lod_size[0] = lod_box.size.x;
-	job.lod_size[1] = lod_box.size.y;
-	job.lod_size[2] = lod_box.size.z;
+	const float room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
+	multimesh_cull_job_boxes(job, layout.mesh, nullptr, _instance_motion_margin(inst), room, layout.motion_margin, v0.camera_free);
 	job.plane_count = 0; // the views' own
 	job.count = count;
 	job.stride = layout.stride;

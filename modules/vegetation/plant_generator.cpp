@@ -8389,6 +8389,8 @@ Ref<ArrayMesh> PlantGenerator::_shadow_texel_mesh(const Ref<ImporterMesh> &p_im,
 	Ref<ArrayMesh> sm;
 	sm.instantiate();
 	bool any = false;
+	TypedArray<Array> shadow_arrays;
+	shadow_arrays.resize(p_im->get_surface_count());
 	for (int s = 0; s < p_im->get_surface_count(); s++) {
 		Array arrays = p_im->get_surface_arrays(s);
 		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
@@ -8607,6 +8609,7 @@ Ref<ArrayMesh> PlantGenerator::_shadow_texel_mesh(const Ref<ImporterMesh> &p_im,
 					}
 					Array out = arrays.duplicate();
 					fa.store(out);
+					shadow_arrays[s] = out;
 					sm->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, out, TypedArray<Array>(), mono, p_mesh->surface_get_format(s) & ~uint64_t(Mesh::ARRAY_FORMAT_INDEX - 1));
 					any = true;
 				}
@@ -8619,6 +8622,9 @@ Ref<ArrayMesh> PlantGenerator::_shadow_texel_mesh(const Ref<ImporterMesh> &p_im,
 			a[Mesh::ARRAY_VERTEX] = PackedVector3Array({ Vector3(), Vector3(0, 0, 0.001f), Vector3(0.001f, 0, 0) });
 			sm->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a);
 		}
+	}
+	if (any) {
+		prime_pose_boxes(p_mesh, shadow_arrays); // The strips widened for the coarse cascades reach past the plant.
 	}
 	return any ? sm : Ref<ArrayMesh>();
 }
@@ -9166,6 +9172,7 @@ Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_p
 	}
 	code += shader_common_code();
 	code += GrassField3D::get_ground_opened_shader_code();
+	code += vformat("#define PLANT_LIFT %.3f\n#define PLANT_SINK %.3f\n", GROUND_LIFT, GROUND_SINK);
 	code += R"(
 global uniform sampler2D grass_trample_map;
 global uniform vec4 grass_trample_rect;
@@ -9551,7 +9558,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 	// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
 	v *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
 	if (go.z != 0.0) {
-		v -= inverse(mat3(model)) * vec3(0.0, go.z, 0.0);
+		v -= inverse(mat3(model)) * vec3(0.0, clamp(go.z, -PLANT_LIFT, PLANT_SINK), 0.0); // As far as the culling box allows for.
 	}
 	return v;
 }
@@ -14223,6 +14230,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_cards", "mesh", "error", "atlas_size"), &PlantGenerator::add_ray_cards, DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_displacement_bound", "mesh"), &PlantGenerator::get_displacement_bound);
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_pose_aabb", "mesh", "distance"), &PlantGenerator::get_pose_aabb, DEFVAL(-1.0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("set_cluster_foliage", "mesh"), &PlantGenerator::set_cluster_foliage);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_impostors", "species", "range", "frames", "frame_size"), &PlantGenerator::add_impostors, DEFVAL(8), DEFVAL(64));
 	BIND_ENUM_CONSTANT(FLOOR_BEECH);

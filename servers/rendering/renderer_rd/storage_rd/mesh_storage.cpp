@@ -2643,6 +2643,20 @@ void MeshStorage::mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface,
 	}
 }
 
+void MeshStorage::mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->motion_bounds.near_aabb = p_near_aabb;
+	mesh->motion_bounds.near_distance = p_near_distance;
+	mesh->motion_bounds.displacement = p_displacement;
+	mesh->motion_bounds.lift = p_lift;
+}
+
+const MeshStorage::MotionBounds *MeshStorage::mesh_get_motion_bounds(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh && mesh->motion_bounds.displacement >= 0.0f && mesh->custom_aabb != AABB() ? &mesh->motion_bounds : nullptr;
+}
+
 void MeshStorage::mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);

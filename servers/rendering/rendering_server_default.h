@@ -497,6 +497,7 @@ public:
 	FUNC2(mesh_set_rt_bone_parts, RID, bool)
 	FUNC2(mesh_set_cluster_foliage, RID, bool)
 	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
+	FUNC5(mesh_set_motion_bounds, RID, const AABB &, float, float, const Vector2 &)
 	FUNC3(mesh_surface_set_lod_drop_distances, RID, int, const Vector<Vector3> &)
 	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
