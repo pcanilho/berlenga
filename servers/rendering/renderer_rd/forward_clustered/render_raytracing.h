@@ -2372,6 +2372,7 @@ private:
 		LocalVector<uint32_t> tet_corners;
 		LocalVector<float> tet_rest_inverse;
 		uint32_t table_first = 0; // First tet in the shared tet table (cage_tet_buffer).
+		uint64_t table_serial = 0; // The serial it was written to the shared tables with.
 		uint32_t rid_version = 0;
 		uint32_t surface_counter = 0;
 		uint64_t serial = 0; // Of the build it holds, unique: rows kept from an earlier one never match (CageEntryKey).
@@ -2552,7 +2553,7 @@ private:
 	LocalVector<uint64_t> cage_record_sources;
 	HashMap<uint64_t, uint32_t> cage_record_source_slots;
 	uint32_t cage_record_sources_capacity = 0;
-	LocalVector<uint32_t> cage_table_corners; // Scratch for the shared tet table.
+	LocalVector<uint32_t> cage_table_corners; // The shared tet table; a cage that goes leaves a hole (_update_cage_table()).
 	LocalVector<float> cage_table_rest;
 	LocalVector<uint32_t> cage_table_blas; // Per table tet, its BLAS address as the record holds it (two words).
 	LocalVector<uint32_t> cage_table_levels; // Per level: first table tet, tet count, first tet within its cage, first interpolation.
@@ -2572,7 +2573,29 @@ private:
 		uint8_t level = 0;
 		uint32_t frame = 0;
 	};
-	HashMap<uint64_t, CageLod> cage_lod_levels;
+	// Side by side, as every copy's is read once a frame (_apply_cage_lod_readbacks()): the map gives a key's index.
+	LocalVector<CageLod> cage_lods;
+	LocalVector<uint32_t> cage_lods_free;
+	HashMap<uint64_t, uint32_t> cage_lod_levels;
+	CageLod *_find_cage_lod(uint64_t p_key) {
+		const uint32_t *index = cage_lod_levels.getptr(p_key);
+		return index ? &cage_lods[*index] : nullptr;
+	}
+	CageLod *_add_cage_lod(uint64_t p_key);
+	// BERLENGA_TLAS_CPU_STATS: since the last RT_CAGE_CPU line.
+	struct CageStats {
+		uint32_t tables_written = 0;
+		uint32_t cages_added = 0;
+		uint64_t levels_read = 0;
+		uint64_t level_lookups = 0;
+	} cage_stats;
+	// The keys of the last read-back in its order, and their indices: the next one's are nearly all the same, so few are
+	// looked up again. Emptied when a level is dropped.
+	struct CageLodSlot {
+		uint64_t key = 0;
+		uint32_t index = UINT32_MAX;
+	};
+	LocalVector<CageLodSlot> cage_lod_order;
 	// Keys whose level this frame's read-backs changed, for the jobs kept in persistent slots (stage C4); base: the
 	// changes cleared before (RTPersistentInstances::cage_lod_cursor counts the ones a view has taken).
 	LocalVector<uint64_t> cage_lod_changed;
@@ -3063,6 +3086,8 @@ private:
 	RTCpuVisibilityEstimator cpu_visibility_estimator;
 	uint64_t dynamic_scheduler_frame = UINT64_MAX;
 	LocalVector<RTSchedulerItem> dynamic_items; // Per-viewport scratch.
+	uint32_t captures_listed = 0; // This view, for the PERF_RT_CAPTURES counters.
+	uint32_t captures_settled = 0;
 	LocalVector<RTSchedulerAction> dynamic_actions; // Per-viewport scratch.
 	void _begin_dynamic_scheduler_frame();
 	void _schedule_dynamic_items(const RenderDataRD *p_render_data, const RTViewportState *p_state);
@@ -3403,6 +3428,7 @@ private:
 	uint64_t merged_bake_serial = 0; // RTMergedMMEntry::bake_serial.
 	uint64_t static_bake_serial = 0; // Another one with every bake of a merged entry that isn't a capture,
 	uint64_t plant_blas_serial = 0; // and its value when plant_blas was last held against it.
+	uint32_t plant_parts_merged = 0; // This view's: part entries traced in their plant's.
 	uint32_t plant_instances_saved = 0; // This view's: part entries left out of the TLAS, less the plants' own.
 	uint64_t plant_blas_triangles = 0; // Queued to build this frame.
 	uint32_t plant_blas_frame = UINT32_MAX;
@@ -3410,6 +3436,7 @@ private:
 	void _sweep_plant_blas();
 	void _drop_plant_blas(bool p_this_frame_only);
 	PlantBlas *_plant_blas_for(const PlantRun *p_run, uint32_t p_count, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list, bool &r_waits);
+	void _count_plant_parts(const RTPersistentInstances *p_persistent) const;
 	void _merge_plant_parts(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 
 	// Decal volumes. Every instance shares one AABB BLAS spanning the decal's uv_local box.

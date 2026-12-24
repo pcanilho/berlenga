@@ -25,6 +25,7 @@
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/os.h"
 #include "modules/world/drawn_pixel.h"
 #include "modules/world/world_contracts.h"
 #include "scene/3d/camera_3d.h"
@@ -351,6 +352,17 @@ int SeedDown3D::get_lying_count() const {
 		n += (s.alive && s.lying >= 0.0f) ? 1 : 0;
 	}
 	return n;
+}
+
+Dictionary SeedDown3D::get_step_counts() const {
+	Dictionary counts;
+	counts["moves"] = moves;
+	counts["physics_steps"] = physics_steps;
+	counts["usec"] = step_usec;
+	counts["aloft_moved"] = aloft_moved;
+	counts["aloft"] = get_aloft_count();
+	counts["lying"] = get_lying_count();
+	return counts;
 }
 
 int SeedDown3D::get_floating_count() const {
@@ -760,11 +772,13 @@ void SeedDown3D::_notification(int p_what) {
 			// had at the first.
 			const float step = float(get_physics_process_delta_time());
 			steps_due++;
+			physics_steps++;
 			if (!Engine::get_singleton()->is_last_physics_step()) {
 				break;
 			}
 			const int steps = steps_due;
 			steps_due = 0;
+			const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 			const float dt = step * steps;
 			const Vector3 cam = _camera_position();
 			source_timer -= dt;
@@ -775,12 +789,15 @@ void SeedDown3D::_notification(int p_what) {
 			const WorldWeather *wm = WorldContracts::weather();
 			_release(cam, dt, wm);
 			_step_seeds(step, steps, wm);
+			aloft_moved += flying.size();
 			const float r2 = (range * 1.5f) * (range * 1.5f);
 			for (Seed &s : seeds) {
 				if (s.alive && s.p.distance_squared_to(cam) > r2) {
 					s.alive = false; // Gone out of view: its slot for another.
 				}
 			}
+			step_usec += OS::get_singleton()->get_ticks_usec() - t0;
+			moves++;
 			upload_due = true;
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
@@ -815,6 +832,7 @@ void SeedDown3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("refresh_sources"), &SeedDown3D::refresh_sources);
 	ClassDB::bind_method(D_METHOD("get_source_count"), &SeedDown3D::get_source_count);
 	ClassDB::bind_method(D_METHOD("get_released_count"), &SeedDown3D::get_released_count);
+	ClassDB::bind_method(D_METHOD("get_step_counts"), &SeedDown3D::get_step_counts);
 	ClassDB::bind_method(D_METHOD("get_aloft_count"), &SeedDown3D::get_aloft_count);
 	ClassDB::bind_method(D_METHOD("get_lying_count"), &SeedDown3D::get_lying_count);
 	ClassDB::bind_method(D_METHOD("get_floating_count"), &SeedDown3D::get_floating_count);

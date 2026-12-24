@@ -821,8 +821,10 @@ own lists hold the copies that are left, so what was missing is the dispatch ove
 - Reach on the valley floor, default settings: all 275 cluster jobs in the batches, none alone; 23,345,249 pairs of the camera's
   become 248,156, and the clusters kept (272,974) and drawn (137,661) are the same. With gorse in shared parts (changelog
   "gorse"), which are no longer clusters, a whole frame has 7,316,075 pairs and tests 79,552 of them, in 3 dispatches for 569;
-  21,162 clusters kept on and off. `get_perf_feature_counters()` has `cluster_jobs_alone`, `cluster_pairs` and
+  21,162 clusters kept on and off. `get_perf_feature_counters()` has `cluster_jobs_tested`, `cluster_jobs_batched`, `cluster_pairs` and
   `cluster_pairs_tested`, summed over the frame's runs.
+- The sentinels' own views (cloud counts): the meadow 9,312,174 pairs to 69,888; the valley's usual high view 68,775 to 74,880 (whole
+  workgroups), so nothing to win there. `tools/perf_reach.json` holds both.
 - Not timed on a graphics card yet. No tree over the groups of a hierarchy: with the dropped copies gone, few pairs are left.
 
 ### Draw blocks: per-tile slot ranges (built, 9 Dec)
