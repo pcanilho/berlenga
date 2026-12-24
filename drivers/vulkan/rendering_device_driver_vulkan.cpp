@@ -4930,41 +4930,17 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	if (swappy_frame_pacer_enable) {
 		SwappyVk_initAndGetRefreshCycleDuration(get_jni_env(), static_cast<OS_Android *>(OS::get_singleton())->get_godot_java()->get_activity(), physical_device,
 				vk_device, swap_chain->vk_swapchain, &swap_chain->refresh_duration);
-		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, static_cast<OS_Android *>(OS::get_singleton())->get_native_window());
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, _swappy_get_swap_interval(swap_chain));
-
-		// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes.
-		const bool paced = present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
-		SwappyVk_enableFramePacing(swap_chain->vk_swapchain, paced);
-		SwappyVk_enableBlockingWait(swap_chain->vk_swapchain, paced);
+		// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes. Swappy still asks for
+		// a rate then, the one the screen started with, so it gets no window to ask through.
+		swap_chain->swappy_paced = present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
+		SwappyVk_enableFramePacing(swap_chain->vk_swapchain, swap_chain->swappy_paced);
+		SwappyVk_enableBlockingWait(swap_chain->vk_swapchain, swap_chain->swappy_paced);
+		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, swap_chain->swappy_paced ? static_cast<OS_Android *>(OS::get_singleton())->get_native_window() : nullptr);
+		_swappy_update_rate(swap_chain);
 
 		bool swappy_enabled = false;
 		SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_enabled);
-		static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_enabled && paced);
-
-		enum SwappyModes {
-			PIPELINE_FORCED_ON,
-			AUTO_FPS_PIPELINE_FORCED_ON,
-			AUTO_FPS_AUTO_PIPELINE,
-		};
-
-		// Swappy counts the time between two frames as work. Where frames are drawn only when something changes (the editor,
-		// low processor mode), it would take the pauses for a slow project and lower the rate.
-		const bool steady_frames = static_cast<OS_Android *>(OS::get_singleton())->get_preferred_frame_rate() > 0.0f;
-		switch (steady_frames ? swappy_mode : uint8_t(PIPELINE_FORCED_ON)) {
-			case PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(false);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-			case AUTO_FPS_PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-			case AUTO_FPS_AUTO_PIPELINE:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(true);
-				break;
-		}
+		static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_enabled && swap_chain->swappy_paced);
 	}
 #endif
 
@@ -5256,11 +5232,34 @@ bool RenderingDeviceDriverVulkan::swap_chain_get_hdr_output_supported(SwapChainI
 }
 
 #ifdef SWAPPY_FRAME_PACING_ENABLED
-uint64_t RenderingDeviceDriverVulkan::_swappy_get_swap_interval(const SwapChain *p_swap_chain) const {
+void RenderingDeviceDriverVulkan::_swappy_update_rate(const SwapChain *p_swap_chain) {
+	enum SwappyModes {
+		PIPELINE_FORCED_ON,
+		AUTO_FPS_PIPELINE_FORCED_ON,
+		AUTO_FPS_AUTO_PIPELINE,
+	};
+
 	// Not from the refresh rate the screen has now: Swappy asks the screen for the rate this gives, so a phone that
 	// starts at 60 Hz would never leave it.
 	const float frame_rate = static_cast<OS_Android *>(OS::get_singleton())->get_preferred_frame_rate();
-	return frame_rate > 0.0f ? uint64_t(1000000000.0 / frame_rate) : p_swap_chain->refresh_duration;
+	SwappyVk_setSwapIntervalNS(vk_device, p_swap_chain->vk_swapchain, frame_rate > 0.0f ? uint64_t(1000000000.0 / frame_rate) : p_swap_chain->refresh_duration);
+
+	// Swappy counts the time between two frames as work. Where frames are drawn only when something changes (the editor,
+	// low processor mode: no rate preferred), it would take the pauses for a slow project and lower the rate.
+	switch (frame_rate > 0.0f ? swappy_mode : uint8_t(PIPELINE_FORCED_ON)) {
+		case PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(false);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_AUTO_PIPELINE:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(true);
+			break;
+	}
 }
 #endif
 
@@ -5274,7 +5273,7 @@ void RenderingDeviceDriverVulkan::swap_chain_set_max_fps(SwapChainID p_swap_chai
 
 	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
 	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, _swappy_get_swap_interval(swap_chain));
+		_swappy_update_rate(swap_chain);
 	}
 #endif
 }

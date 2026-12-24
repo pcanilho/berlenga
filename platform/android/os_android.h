@@ -188,7 +188,12 @@ public:
 	// choose (the editor, low processor mode).
 	float get_preferred_frame_rate() const;
 	// Swappy asks the system for the rate itself, and lowers it when the game can't hold it.
-	void set_frame_pacer_asks_frame_rate(bool p_asks) { frame_pacer_asks_frame_rate = p_asks; }
+	void set_frame_pacer_asks_frame_rate(bool p_asks) {
+		if (frame_pacer_asks_frame_rate != p_asks) {
+			frame_pacer_asks_frame_rate = p_asks;
+			frame_rate_asked = false;
+		}
+	}
 
 	virtual Error shell_open(const String &p_uri) override;
 

@@ -968,13 +968,15 @@ float OS_Android::get_preferred_frame_rate() const {
 	}
 	float frame_rate = godot_io_java->get_screen_max_refresh_rate(0.0f);
 	const int max_fps = Engine::get_singleton()->get_max_fps();
-	return max_fps > 0 ? MIN(frame_rate, float(max_fps)) : frame_rate;
+	if (max_fps > 0 && max_fps < frame_rate) {
+		// The screen's own share where that is what is meant: on a 60.1 Hz screen a frame of exactly 1/60 s takes two refreshes.
+		const float share = frame_rate / Math::round(frame_rate / max_fps);
+		return Math::abs(share - max_fps) < max_fps * 0.01f ? share : float(max_fps);
+	}
+	return frame_rate;
 }
 
 void OS_Android::_update_preferred_frame_rate() {
-	if (frame_pacer_asks_frame_rate) {
-		return;
-	}
 	const int max_fps = Engine::get_singleton()->get_max_fps();
 	const bool low_processor = is_in_low_processor_usage_mode();
 	if (frame_rate_asked && frame_rate_asked_max_fps == max_fps && frame_rate_asked_low_processor == low_processor) {
@@ -982,7 +984,14 @@ void OS_Android::_update_preferred_frame_rate() {
 	}
 	frame_rate_asked = true;
 	frame_rate_asked_max_fps = max_fps;
+	const bool low_processor_changed = frame_rate_asked_low_processor != low_processor;
 	frame_rate_asked_low_processor = low_processor;
+	if (frame_pacer_asks_frame_rate) {
+		if (low_processor_changed) {
+			Engine::get_singleton()->set_max_fps(max_fps); // The pacer hears of a change of rate only through this.
+		}
+		return;
+	}
 	godot_io_java->set_preferred_frame_rate(get_preferred_frame_rate());
 }
 
