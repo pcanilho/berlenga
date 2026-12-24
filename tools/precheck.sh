@@ -1503,7 +1503,17 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite storm_base STORM_BASE docs/bench/weather 0 storm_base.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
 	# The sky reads its cloud textures until the next ones come: one freed before that is white, clouds all over (24 Dec).
-	run_suite held_textures HELD_TEXTURES docs/bench/weather 1 held_textures.gd
+	# The same run's cover maps go up from their worker: on the main thread each landed one was a step of 1.5 to 5 ms.
+	BERLENGA_SLOW_TICK_MS=1 run_suite held_textures HELD_TEXTURES docs/bench/weather 1 held_textures.gd
+	if [ -f "$OUT/test_held_textures.log" ]; then
+		long_steps=$(grep -cE 'WEATHER SLOW STEP.*step_cover_map' "$OUT/test_held_textures.log")
+		# 13 maps land in the run: 14 or 15 such steps when the main thread wrote them, 0 to 4 since (a busy machine).
+		if [ "$long_steps" -le 7 ]; then
+			result PASS "cloud cover map: $long_steps physics steps over 1 ms with it"
+		else
+			result FAIL "cloud cover map: $long_steps physics steps over 1 ms with it (at most 7): its upload is back on the main thread"
+		fi
+	fi
 	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
 	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
 	# Only a frame's last step writes the drawn cloth: one that stops before it must not keep an older picture.

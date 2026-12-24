@@ -2529,7 +2529,7 @@ longer every 90 frames (five shots, 13 of 13 such frames; none with the clock st
   many. The first bake and those after a jump of the camera's or the clock's still take all of them: the sky has no map until then.
 - High priority stays. As a low priority task it waited for minutes behind the long jobs.
 - The bake writes the texture's bytes on the worker and hands them over; the main thread copied 8 MB twice.
-- The texture a pair lets go of takes the next map, where each bake made a new one.
+- The texture a pair lets go of takes the next map, where each bake made a new one. (No longer: see "The cover map goes up from its worker".)
 
 The values are the same. `--verbose` prints each bake's time, its workers and whether the texture was kept.
 
@@ -2595,3 +2595,24 @@ Check: `docs/bench/weather/held_textures.gd` stops running weather four times an
 the table are alive and that the table has the sky's evolve (a minute on lavapipe, no sky drawn; in the Precheck's tests as
 `held_textures`). Without either change the sky's two maps are freed in 11 and 22 of 251 frames. With the first alone the table's are freed
 in 2 and 2 of 243 and it is late in 4 of 290. With both, none.
+
+## The cover map goes up from its worker (24 Dec 2026)
+
+Every three seconds a new cover map landed, and the main thread wrote its 8 MB into the texture the pair had let go of: a physics step
+of 1.5 to 5 ms on a cloud processor, a long frame every 90. Writing into a texture that exists is ordered with the frames that read it, so it
+belongs to the frame. A new texture is nobody's yet: the engine makes it on the calling thread and sends its texels over the transfer queue
+([Khronos' Vulkan tutorial](https://docs.vulkan.org/tutorial/latest/Synchronization/Transfer_Queues_Streaming/02_non_blocking_uploads.html) and Unity's
+[asynchronous texture upload](https://docs.unity3d.com/Manual/AsyncTextureUpload.html) do the same).
+
+The worker that bakes the last row now makes the texture, and the main thread takes over the reference. The spare texture is gone, 8 MB
+less held, and so is the list of retired ones, since the sky's material holds what it reads. The texels are the same.
+
+The cells' table, the shafts, the sky-view table and the sky's visibility copy the material's parameters once a step. A script that sets
+something of the weather in `_process` pushes the sky on to the next maps after that, and the copies would read freed ones for a frame. So
+the material also keeps the textures it has let go of until the step's copies are taken anew (`release_replaced_textures()`). The check pushes
+every frame half of the time: 2 of 223 frames without this, none with it. In such a frame the table is still of the evolve before, and the
+sky works its cells out itself.
+
+Check: `BERLENGA_SLOW_TICK_MS=1` with `docs/bench/weather/held_textures.gd` prints each weather step over 1 ms with its parts; the Precheck counts
+those with the cover map: 14 and 15 in a run before, 0 to 4 in six runs after, for 13 maps.
+Those left are the main thread put aside while it starts the worker, on four busy cores.
