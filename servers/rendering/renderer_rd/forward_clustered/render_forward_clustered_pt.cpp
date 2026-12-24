@@ -1453,6 +1453,7 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	// The instance data index of request i is i: it selects the request's draw parameters in the capture shader.
 	RenderList &capture_list = render_list[RENDER_LIST_SECONDARY];
 	capture_list.clear();
+	secondary_list_frame = RD::get_singleton()->get_frames_drawn();
 	// _fill_instance_data copies flags_cache, which only the raster list fill refreshes. With path tracing the
 	// opaque raster list skips most instances, so the flags a capture's vertex() reads are taken from base_flags:
 	// trail records per instance (particle trails, MultiMesh instance bones), particles, non-uniform scale.
