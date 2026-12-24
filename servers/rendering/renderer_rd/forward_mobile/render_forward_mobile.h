@@ -892,8 +892,8 @@ public:
 		bool color_only = false; // color_material: no other pass draws it.
 	};
 
-	// A color pass's framebuffer: with the post-process subpass or without, its color format and its rate image. A bit each
-	// in color_passes (_pipeline_color_pass()).
+	// A color pass's framebuffer: with the post-process subpass (into a render target of so many samples) or without, its
+	// color format and its rate image. A bit each in color_passes (_pipeline_color_pass()), by the view's own samples.
 	enum PipelineTarget {
 		PIPELINE_TARGET_LDR,
 		PIPELINE_TARGET_ALPHA, // A transparent viewport, in the alpha color format.
@@ -906,18 +906,20 @@ public:
 		PIPELINE_VRS_DEPTH_RESOLVE, // MSAA under Adaptive rates, which keep the depth.
 		PIPELINE_VRS_MAX
 	};
-	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = 2 * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
-	static constexpr uint32_t _pipeline_color_pass(bool p_subpass_post_pass, PipelineTarget p_target, PipelineVRS p_vrs) {
-		return 1u << (uint32_t(p_subpass_post_pass) + 2 * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
+	static constexpr uint32_t PIPELINE_SAMPLES_MAX = RD::TEXTURE_SAMPLES_8 + 1; // As RSE::ViewportMSAA.
+	static constexpr uint32_t PIPELINE_POST_PASS_MAX = 1 + PIPELINE_SAMPLES_MAX;
+	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = PIPELINE_POST_PASS_MAX * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
+	static_assert(PIPELINE_COLOR_PASS_MAX <= 64);
+	static constexpr uint64_t _pipeline_color_pass(bool p_subpass_post_pass, RD::TextureSamples p_target_samples, PipelineTarget p_target, PipelineVRS p_vrs) {
+		const uint32_t post_pass = p_subpass_post_pass ? 1 + uint32_t(p_target_samples) : 0;
+		return uint64_t(1) << (post_pass + PIPELINE_POST_PASS_MAX * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
 	}
 
 	struct GlobalPipelineData {
 		union {
-			uint64_t key;
+			uint32_t flags = 0;
 
 			struct {
-				uint32_t texture_samples : 3;
-				uint32_t target_samples : 3;
 				uint32_t use_reflection_probes : 1;
 				uint32_t use_lightmaps : 1;
 				uint32_t use_multiview : 1;
@@ -925,12 +927,35 @@ public:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
-				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
-				uint32_t use_sss : 1; // the light under skin, in its own target for the blur
+				uint32_t use_depth_prepass : PIPELINE_SAMPLES_MAX; // screen-space ambient occlusion: a bit for each of the views' samples
+				uint32_t use_sss : PIPELINE_SAMPLES_MAX; // the light under skin, in its own target for the blur: likewise
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
-				uint32_t color_passes; // _pipeline_color_pass()
 			};
 		};
+		uint64_t color_passes[PIPELINE_SAMPLES_MAX] = {}; // _pipeline_color_pass(), by RD::TextureSamples
+
+		bool has_color_passes() const {
+			uint64_t any = 0;
+			for (uint64_t passes : color_passes) {
+				any |= passes;
+			}
+			return any != 0;
+		}
+		void add(const GlobalPipelineData &p_data) {
+			flags |= p_data.flags;
+			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
+				color_passes[i] |= p_data.color_passes[i];
+			}
+		}
+		bool operator==(const GlobalPipelineData &p_data) const {
+			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
+				if (color_passes[i] != p_data.color_passes[i]) {
+					return false;
+				}
+			}
+			return flags == p_data.flags;
+		}
+		bool operator!=(const GlobalPipelineData &p_data) const { return !(*this == p_data); }
 	};
 
 	/* MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md) */
@@ -1079,9 +1104,14 @@ public:
 	HashMap<RID, WorldPipelineData> world_pipeline_data; // By scenario.
 	PipelineTarget root_pipeline_target = PIPELINE_TARGET_LDR;
 	// What the views in the main viewport's format draw with, for meshes and worlds that nothing has drawn yet. Its color
-	// passes are a guess until such a view has drawn.
+	// passes are a guess until such a view has drawn. Of views that differ in samples, the largest counts.
 	GlobalPipelineData root_pipeline_data = {};
 	bool root_pipeline_data_drawn = false;
+	RD::TextureSamples root_pipeline_samples = RD::TEXTURE_SAMPLES_1;
+	uint64_t root_pipeline_frame = 0;
+	int64_t root_pipeline_pixels = 0; // Of this frame's largest so far, and of the frame's before.
+	int64_t root_pipeline_pixels_before = 0;
+	bool _draws_as_root(PipelineTarget p_target, RD::TextureSamples p_samples, const Size2i &p_size);
 	GlobalPipelineData _pipeline_data_for(RID p_scenario) const;
 	// The bake pass's framebuffer format (material_bake_prepare()), for the pipelines of materials writing BAKE_OUTPUT.
 	RD::FramebufferFormatID material_bake_framebuffer_format = RD::INVALID_ID;
