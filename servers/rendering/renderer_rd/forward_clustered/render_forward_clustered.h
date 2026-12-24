@@ -1442,25 +1442,11 @@ protected:
 		// Mesh parts tested one by one (rendering/gpu_driven/part_culling, multimesh_cull.glsl's MODE_PART_*): per part job
 		// what its GPU test reads, the buffers it reaches by address, and the ranges of the commands (a header, then a
 		// range per command and per phase 2 copy). The lists of parts that show follow the records' in list_buffer.
-		struct PartJob {
-			uint32_t records_address[2];
-			uint32_t parts_address[2];
-			uint32_t records_size; // vec4s
-			uint32_t parts_size;
-			uint32_t custom_offset;
-			uint32_t state_base;
-			float box_centre[4]; // w: growth in the owner record's space (MultiMeshCullLayout::motion_margin)
-			float box_half[4]; // w: growth in the world's (the owner node's room)
-			uint32_t states_address[2]; // mesh_set_part_lean() only, with lean
-			uint32_t states_size;
-			uint32_t state_per;
-			float lean[4]; // x: the most it turns, y: its longest card
-		};
-		static_assert(sizeof(PartJob) == 96);
-		static constexpr uint32_t PART_HEADER_UINTS = 12;
-		static constexpr uint32_t PART_RANGE_UINTS = 8;
-		static constexpr uint32_t PART_GROUP_UINTS = 65; // per workgroup of 64 parts: its range, then its slots
-		static constexpr uint32_t PART_GROUPS_MAX = 32768; // 2 M parts, 8.5 MB; at most what one dispatch may hold
+		using PartJob = MultiMeshCullPartJobRD;
+		static constexpr uint32_t PART_HEADER_UINTS = MULTIMESH_CULL_PART_HEADER_UINTS;
+		static constexpr uint32_t PART_RANGE_UINTS = MULTIMESH_CULL_PART_RANGE_UINTS;
+		static constexpr uint32_t PART_GROUP_UINTS = MULTIMESH_CULL_PART_GROUP_UINTS;
+		static constexpr uint32_t PART_GROUPS_MAX = MULTIMESH_CULL_PART_GROUPS_MAX;
 		RID pipeline_part_setup;
 		RID pipeline_part_args;
 		RID pipeline_part_cull; // invalid without buffer device addresses

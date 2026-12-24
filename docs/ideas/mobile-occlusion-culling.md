@@ -60,6 +60,15 @@ frame in a row (a bake's views draw a few).
 the stencil (its readers' order), a partial render region, motion vectors handed to a headset (drawn before the pass), or a
 subsampled image. Blended MultiMeshes are drawn whole: phase two would break their order.
 
+**Leaves one by one.** A shrub's shoots and a bamboo's twigs are mesh parts, drawn with every plant that shows. In the
+MultiMeshes that take part they are tested on their own, as Forward+ does (stage C of moving-plants-stages.md, after Nanite
+Assemblies): after each phase's record cull, three passes give the kept plants' parts room in the list buffer, size an
+indirect dispatch and test each part's box against the view and the depth. The draw is one instance a listed part. The
+parts' hidden triangles count towards the MultiMesh's place in the second round and towards the line above. It needs buffer
+device addresses (99.9% of the Vulkan 1.2 devices reported for Android) and parts that declare their motion; the rest are
+drawn with their plant. The passes have a pipeline set of their own, as they too may read only 8 storage buffers.
+`rendering/gpu_driven/part_culling` turns it off, on both renderers.
+
 The compute reads no more storage buffers than before (8, which is all some phones allow): phase one's counts, the hidden
 ones and the lists' lengths are further parts of the counters buffer.
 
@@ -72,7 +81,19 @@ The bamboo meadow in a 7 m/s wind, 1280x720, default settings, the `OCCLUSION mo
 | first tested | 831 of 1162 (the trial) | 14,496 | 6,542,960 | 7 records | 29,643,070 |
 | next | 301 of 1155 | 12,340 | 6,431,986 | 0 | 29,824,639 |
 
-The picture is the same to the last bit. So it is in a test scene (9000 instances behind walls, a camera that dollies, turns
+With the leaves tested one by one, the `OCCLUSION mobile parts` line:
+
+| Frame | MultiMeshes with parts | Parts tested | Parts drawn | Without room | Their triangles | Drawn with their plants |
+| --- | --- | --- | --- | --- | --- | --- |
+| first tested | 605 | 643,339 | 92,765 | 0 | 3,258,187 | 12,426,954 |
+| next | 362 | 542,724 | 50,314 | 0 | 1,680,561 | 9,224,476 |
+
+So the second frame's camera draws 15.8 M triangles: 29.8 M without this, 23.3 M with plants tested whole. 421 MultiMeshes
+take part, as what their parts hide counts too.
+
+The picture is the same to the last bit with plants tested whole, and with the leaves too but for two pixels, by at most 3 of
+255 (one of the two also changes between two runs). A hazel, a rowan and three bamboos (`docs/bench/mobile_parity
+--subject=planted`) are the same to the last bit with it on, off, and with the leaves off. So it is in a test scene (9000 instances behind walls, a camera that dollies, turns
 and jumps) over 8 frames with nothing else, a colour adjustment, blended MultiMeshes, visibility ranges and a 0.7 scale;
 with ambient occlusion and with glow a pixel in two frames differs, as it does between two runs with the setting off.
 Standing still where 81,000 triangles are hidden, under the line of 230,400 at 640x360, it runs 2 frames, rests 120, runs 2,
@@ -80,11 +101,12 @@ rests 240.
 
 Not timed on a phone. The split costs more than the store and load: the second pass's vertices wait for the compute, and
 that for the first pass's fragments, a full stop between vertex and fragment work that otherwise overlap. So time the
-whole frame with the setting on and off, on a Mali and an Adreno, not the passes alone. What stays: a plant is tested whole, by a box with room for its sway; Forward+ also tests its leaves
-part by part, and hides about half of the meadow's triangles.
+whole frame with the setting on and off, on a Mali and an Adreno, not the passes alone. `docs/bench/phone_meadow` does that. What stays: the
+sun's shadow cascades draw every leaf of the plants they keep.
 
 ## Code
 
 `render_forward_mobile_occlusion.cpp`; `multimesh_cull.glsl` (`MM_CULL_BASIC`); `RenderListParameters::cull_phase`. Settings:
 `rendering/gpu_driven/occlusion_culling_mobile`, `occlusion_culling_mobile_min_hidden`. `BERLENGA_MM_CULL_STATS=1` prints an
-`OCCLUSION mobile` line a frame; the counters are `mobile_occlusion` and `mobile_occlusion_hidden_ktris`.
+`OCCLUSION mobile` line a frame; the counters are `mobile_occlusion`, `mobile_occlusion_hidden_ktris`, `parts_tested`,
+`parts_drawn` and `parts_uncut`.

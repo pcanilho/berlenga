@@ -147,6 +147,9 @@ private:
 				};
 				LocalVector<Job> jobs;
 				LocalVector<uint32_t> triangles; // per counter, of one record
+				LocalVector<uint32_t> part_triangles; // of one of its parts, over the surfaces
+				LocalVector<uint32_t> part_counts; // the surfaces that counted each hidden part
+				uint32_t parts_from = 0; // where the parts' counters start
 				uint64_t enough = 0;
 				bool every = false; // every MultiMesh took part
 			};
@@ -154,6 +157,7 @@ private:
 			uint32_t next_read = 0;
 		} occlusion;
 		void occlusion_read(const Vector<uint8_t> &p_counts, uint32_t p_read);
+		void parts_read(const Vector<uint8_t> &p_header);
 
 		// The froxel fog's light clusters (lights only); made the first time this viewport draws volumetric fog.
 		ClusterBuilderRD *fog_cluster_builder = nullptr;
@@ -938,9 +942,10 @@ public:
 	// MODE_CULL: set 0's six, the records and their states. Many phones allow exactly 8 a stage: one more here turns the culling off there.
 	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 8;
 	// The counter buffer's parts, each job_capacity x MM_CULL_MAX_BANDS counters (multimesh_cull.glsl, MM_CULL_BASIC).
-	static constexpr uint32_t MM_CULL_COUNTER_PARTS = 4;
+	static constexpr uint32_t MM_CULL_COUNTER_PARTS = 5;
 	static constexpr uint32_t MM_CULL_HIDDEN_PART = 2;
 	static constexpr uint32_t MM_CULL_REJECT_PART = 3;
+	static constexpr uint32_t MM_CULL_HIDDEN_PARTS_PART = 4; // mesh parts, of records that show
 
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
@@ -972,6 +977,24 @@ public:
 		bool two_phase_tested = false; // phase one had a pyramid to test against
 		uint32_t two_phase_jobs = 0; // the camera's jobs and commands
 		uint32_t two_phase_commands = 0;
+		// Mesh parts tested one by one, of the MultiMeshes in two phases (Forward+'s rendering/gpu_driven/part_culling): the
+		// parts' passes and the fill that draws their lists, with a set of their own. Without device addresses: none.
+		MultimeshCullShaderRD parts_shader;
+		RID parts_shader_version;
+		RID pipeline_part_setup;
+		RID pipeline_part_args;
+		RID pipeline_part_cull;
+		RID pipeline_part_fill;
+		RID parts_set;
+		RID part_job_buffer;
+		RID part_range_buffer;
+		LocalVector<MultiMeshCullPartJobRD> part_jobs;
+		LocalVector<RID> part_buffers; // reached by address
+		uint32_t part_job_capacity = 0;
+		uint32_t part_job_needed = 0;
+		uint32_t part_range_commands = 0; // the command capacity part_range_buffer was made for
+		uint32_t part_group_capacity = 0;
+		uint64_t part_groups_needed = 0;
 		LocalVector<uint64_t> job_occlusion_key; // which MultiMesh (and surface) a job is, from one frame to the next
 		RenderBufferDataForwardMobile *occlusion_data = nullptr; // while two_phase
 
@@ -1045,6 +1068,10 @@ public:
 	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
 	void _mm_cull_dispatch(bool p_shadows);
+	// 1 + the job that tests each of p_instance's parts, 0 where they are drawn with their record.
+	uint32_t _mm_cull_part_job(const GeometryInstanceForwardMobile *p_instance, const MultiMeshCullJobRD &p_job, float p_motion_margin, float p_room);
+	void _mm_parts_begin(bool p_remade);
+	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, RID p_occlusion_set);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer);
 	// Whether this render's opaque pass is drawn in two phases, before its jobs are made.
 	void _occlusion_begin(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, Ref<RenderBufferDataForwardMobile> p_data);
