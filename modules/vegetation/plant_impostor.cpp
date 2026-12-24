@@ -740,6 +740,11 @@ struct CrownLight {
 	float side_weight(int p_d, const Vector3 &p_n) const {
 		return wts[p_d] * MAX(dirs[p_d].dot(p_n), 0.0f);
 	}
+	// A direction's weight in the light through a leaf seen on its side facing p_n, as the material's BACKLIGHT draws it:
+	// whole from behind, and 1 - N.L of it from the front (raster's and the path tracer's formula alike).
+	float through_weight(int p_d, const Vector3 &p_n) const {
+		return wts[p_d] * (1.0f - MAX(dirs[p_d].dot(p_n), 0.0f));
+	}
 	// The directions' least-squares fit by 1, x, y - 0.5, z: r_fit[c][d] weighs direction d's value in coefficient c.
 	void sun_fit(float (&r_fit)[4][DIRS]) const {
 		double m[4][4 + DIRS] = {};
@@ -1876,9 +1881,6 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 		r_hr = MAX(Math::abs(half.dot(axes_r[p_k])), 1e-4f);
 		r_hu = MAX(Math::abs(half.dot(axes_u[p_k])), 1e-4f);
 	};
-	auto side_weight = [&](int p_d, const Vector3 &p_n) {
-		return crown.side_weight(p_d, p_n);
-	};
 
 	auto bake_plane = [&](uint32_t p_k) {
 		const Vector3 r = axes_r[p_k];
@@ -1969,8 +1971,8 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 								if (!leaf_lit(q, d)) {
 									continue;
 								}
-								lit_refl += side_weight(d, n);
-								lit_trans += side_weight(d, -n);
+								lit_refl += crown.side_weight(d, b.normal);
+								lit_trans += crown.through_weight(d, b.normal);
 							}
 							hits++;
 						}
@@ -2061,35 +2063,32 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 				const float qr = ((x + 0.5f) / size - 0.5f) * 2.0f * hr;
 				const float qu = (0.5f - (y + 0.5f) / size) * 2.0f * hu;
 				const Vector3 q = r * qr + u * qu;
-				float own[2] = { 0.0f, 0.0f }; // the planes' visibility on the +n and -n sides
-				float sky[2] = { 0.0f, 0.0f }; // the same weights unoccluded
-				for (int d = 0; d < 13; d++) {
-					const float tr = planes_trans(k, q, d);
-					for (int side = 0; side < 2; side++) {
-						const float w = side_weight(d, side == 0 ? axes_n[k] : -axes_n[k]);
-						own[side] += w * tr;
-						sky[side] += w;
-					}
+				float trans[CrownLight::DIRS]; // the planes' visibility along each direction
+				for (int d = 0; d < CrownLight::DIRS; d++) {
+					trans[d] = planes_trans(k, q, d);
 				}
 				const float threshold = (bayer[(y & 3) * 4 + (x & 3)] + 0.5f) / 16.0f;
 				for (int side = 0; side < 2; side++) {
 					const int ti = (side * 3 + k) * texels + y * size + x;
-					// The side's reflection takes the lights on its own side, its back light those on the other side. A
-					// half with no sky (a horizontal plane's underside) keeps the leaves as they are.
-					const int refl = side;
-					const int trans = 1 - side;
-					const float ratio_refl = sky[refl] > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own[refl], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					const float ratio_trans = sky[trans] > 1e-6f ? CLAMP(t_vis_trans[ti] / MAX(own[trans], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					// What the leaves pass on by reflection and transmission comes back as light (Goudriaan 1977: a canopy
-					// of leaves scattering sigma of what they intercept passes light as one of extinction k sqrt(1 - sigma)),
-					// so the visibilities' ratio is taken to that power, per channel with the leaves' own sigma.
-					const Vector3 sigma = (t_albedo[ti] * (Vector3(1, 1, 1) + t_back[ti])).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
-					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
-					auto scatter = [&](float p_ratio) {
-						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
-					};
-					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
-					const Vector3 back = t_back[ti] * scatter(ratio_trans) / RAY_BACK_MAX;
+					const Vector3 n = side == 0 ? axes_n[k] : -axes_n[k];
+					const Vector3 nt = t_normal[ti].length_squared() > 1e-12f ? t_normal[ti].normalized() : n;
+					// The light the side reflects and the light through it, each over the directions the material takes it
+					// from, about the normal it is drawn with. A side with no sky (a horizontal plane's underside) keeps
+					// the leaves as they are.
+					float own_refl = 0.0f;
+					float own_trans = 0.0f;
+					float sky_refl = 0.0f;
+					for (int d = 0; d < CrownLight::DIRS; d++) {
+						own_refl += crown.side_weight(d, nt) * trans[d];
+						own_trans += crown.through_weight(d, nt) * trans[d];
+						sky_refl += crown.side_weight(d, nt);
+					}
+					const float ratio_refl = sky_refl > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own_refl, 1e-3f), 0.0f, 4.0f) : 1.0f;
+					const float ratio_trans = CLAMP(t_vis_trans[ti] / MAX(own_trans, 1e-3f), 0.0f, 4.0f);
+					// Plain ratios: the light the leaves pass on to each other is traced between the planes, as between leaves.
+					const Vector3 alb = t_albedo[ti] * ratio_refl;
+					// Over the albedo written above, whose own ratio comes out again: the light through takes its side's alone.
+					const Vector3 back = t_back[ti] * (ratio_trans / MAX(ratio_refl, 1e-3f) / RAY_BACK_MAX);
 					const int64_t o = (int64_t(side * size + y) * atlas_w + k * size + x) * 4;
 					uint8_t *ad = ad_ptr + o;
 					ad[0] = to_srgb8(alb.x);
@@ -2097,9 +2096,6 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 					ad[2] = to_srgb8(alb.z);
 					ad[3] = coverage > threshold ? 255 : 0;
 					// Tangent space of the face seen: the back face's normal is -n, its tangent and binormal stay.
-					const Vector3 n = side == 0 ? axes_n[k] : -axes_n[k];
-					const Vector3 nrm = t_normal[ti];
-					const Vector3 nt = nrm.length_squared() > 1e-12f ? nrm.normalized() : n;
 					uint8_t *nd = nd_ptr + o;
 					nd[0] = uint8_t(Math::round(CLAMP(nt.dot(r) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
 					nd[1] = uint8_t(Math::round(CLAMP(nt.dot(u) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
@@ -2578,8 +2574,8 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 								if (!crown.leaf_lit(q, d)) {
 									continue;
 								}
-								lit_refl += crown.side_weight(d, n);
-								lit_trans += crown.side_weight(d, -n);
+								lit_refl += crown.side_weight(d, b.normal);
+								lit_trans += crown.through_weight(d, b.normal);
 							}
 							hits++;
 						}
@@ -2706,43 +2702,56 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 		const Card &card = cards[p_i];
 		const Vector3 centre = leaves[card.leaf].centre - crown.centre;
 		const int face = card.w * card.h;
+		// Each side's light over what the traced cards leave it, reflected and through: as add_ray_planes(), but one
+		// ratio of the sums a side. A texel's own swings with the few directions, and the mean of such ratios lies above
+		// the ratio of the means: single texels passed twice a leaf's light, and the crown half as much again.
+		float card_ratio[2][2];
+		for (int side = 0; side < 2; side++) {
+			const Vector3 n = side == 0 ? card.n : -card.n;
+			float leaf_refl = 0.0f;
+			float leaf_trans = 0.0f;
+			float own_refl = 0.0f;
+			float own_trans = 0.0f;
+			for (int y = 0; y < card.h; y++) {
+				for (int x = 0; x < card.w; x++) {
+					const float coverage = t_cov[card_first[p_i] / 2 + y * card.w + x];
+					if (coverage <= 0.0f) {
+						continue;
+					}
+					const uint32_t ti = card_first[p_i] + side * face + y * card.w + x;
+					const Vector3 nt = t_normal[ti].length_squared() > 1e-12f ? t_normal[ti].normalized() : n;
+					const float qr = ((x + 0.5f) / card.w - 0.5f) * 2.0f * card.hr;
+					const float qu = (0.5f - (y + 0.5f) / card.h) * 2.0f * card.hu;
+					const Vector3 q = centre + card.r * qr + card.u * qu;
+					leaf_refl += coverage * t_vis_refl[ti];
+					leaf_trans += coverage * t_vis_trans[ti];
+					for (int d = 0; d < CrownLight::DIRS; d++) {
+						if (card_lit(q, d)) {
+							own_refl += coverage * crown.side_weight(d, nt);
+							own_trans += coverage * crown.through_weight(d, nt);
+						}
+					}
+				}
+			}
+			// Unlit both ways (a side facing down): the leaves as they are.
+			card_ratio[side][0] = own_refl > 1e-6f ? CLAMP(leaf_refl / own_refl, 0.0f, 4.0f) : 1.0f;
+			card_ratio[side][1] = own_trans > 1e-6f ? CLAMP(leaf_trans / own_trans, 0.0f, 4.0f) : 1.0f;
+		}
 		for (int y = 0; y < card.h; y++) {
 			for (int x = 0; x < card.w; x++) {
 				const float coverage = t_cov[card_first[p_i] / 2 + y * card.w + x];
 				if (coverage <= 0.0f) {
 					continue;
 				}
-				const float qr = ((x + 0.5f) / card.w - 0.5f) * 2.0f * card.hr;
-				const float qu = (0.5f - (y + 0.5f) / card.h) * 2.0f * card.hu;
-				const Vector3 q = centre + card.r * qr + card.u * qu;
-				float own[2] = { 0.0f, 0.0f };
-				float sky[2] = { 0.0f, 0.0f };
-				for (int d = 0; d < CrownLight::DIRS; d++) {
-					const bool lit = card_lit(q, d);
-					for (int side = 0; side < 2; side++) {
-						const float w = crown.side_weight(d, side == 0 ? card.n : -card.n);
-						own[side] += lit ? w : 0.0f;
-						sky[side] += w;
-					}
-				}
 				const bool alpha = opaque(p_i, x, y);
 				for (int side = 0; side < 2; side++) {
 					const uint32_t ti = card_first[p_i] + side * face + y * card.w + x;
-					const int refl = side;
-					const int trans = 1 - side;
-					const float ratio_refl = sky[refl] > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own[refl], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					const float ratio_trans = sky[trans] > 1e-6f ? CLAMP(t_vis_trans[ti] / MAX(own[trans], 1e-3f), 0.0f, 4.0f) : 1.0f;
-					// Goudriaan 1977's scattering exponent, as add_ray_planes() takes it.
-					const Vector3 sigma = (t_albedo[ti] * (Vector3(1, 1, 1) + t_back[ti])).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
-					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
-					auto scatter = [&](float p_ratio) {
-						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
-					};
-					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
-					const Vector3 back = t_back[ti] * scatter(ratio_trans) / RAY_BACK_MAX;
 					const Vector3 n = side == 0 ? card.n : -card.n;
 					const Vector3 nrm = t_normal[ti];
 					const Vector3 nt = nrm.length_squared() > 1e-12f ? nrm.normalized() : n;
+					const Vector3 alb = t_albedo[ti] * card_ratio[side][0];
+					// Over the albedo written above, whose own ratio comes out again: the light through takes its side's alone.
+					const Vector3 back = t_back[ti] * (card_ratio[side][1] / MAX(card_ratio[side][0], 1e-3f) / RAY_BACK_MAX);
 					const uint8_t albedo8[4] = { to_srgb8(alb.x), to_srgb8(alb.y), to_srgb8(alb.z), uint8_t(alpha ? 255 : 0) };
 					const uint8_t normal8[4] = { uint8_t(Math::round(CLAMP(nt.dot(card.r) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), uint8_t(Math::round(CLAMP(nt.dot(card.u) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), uint8_t(Math::round(CLAMP(nt.dot(n) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), 255 };
 					const uint8_t back8[4] = { to_srgb8(back.x), to_srgb8(back.y), to_srgb8(back.z), 255 };
