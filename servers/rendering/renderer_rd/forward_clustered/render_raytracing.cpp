@@ -8998,6 +8998,19 @@ RTMaterialData *RenderRaytracing::touch_material(uint32_t p_slot) {
 	return entry->ptr;
 }
 
+uint32_t RenderRaytracing::scene_elision_flags() {
+	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags();
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
+		return flags;
+	}
+	// The same test as the caustics pass's (RT_PARAM_CAUSTICS_STATE): with it false the raygen's photon splats and
+	// caustic lookups are dead code, a quarter of its instructions.
+	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media())) {
+		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_CAUSTICS;
+	}
+	return flags;
+}
+
 // Whether any live material in the cache can bound a medium: a BaseMaterial3D with Transmission that is not
 // thin-walled, or a shader writing TRANSMISSION and IOR. Only those turn a path or a caustic photon into a medium
 // (MEDIUM_CHANGE_FLAG), so without one the camera medium probe and the caustics find nothing and are skipped.
