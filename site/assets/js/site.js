@@ -29,12 +29,15 @@ document.querySelector('.side a.on')?.scrollIntoView({ block: 'center' });
 const box = document.querySelector('[data-lightbox]');
 const boxImg = box.querySelector('img');
 const boxCap = box.querySelector('p');
+const boxVid = box.querySelector('video');
 function openBox(img) {
+  boxImg.hidden = false; boxVid.hidden = true;
   boxImg.src = img.dataset.full || img.currentSrc || img.src;
   boxImg.alt = img.alt;
   const host = img.closest('.pair') || img;
+  const shot = img.closest('.h-shot');
   const cap = host.closest('p')?.nextElementSibling || host.nextElementSibling;
-  boxCap.textContent = cap && cap.querySelector && cap.querySelector('em:only-child') ? cap.textContent : img.alt;
+  boxCap.textContent = shot ? shot.dataset.cap : cap && cap.querySelector && cap.querySelector('em:only-child') ? cap.textContent : img.alt;
   box.showModal();
 }
 document.querySelectorAll('.content img').forEach((img) => {
@@ -45,7 +48,17 @@ document.querySelectorAll('.content img').forEach((img) => {
   img.addEventListener('click', open);
   img.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
 });
-box.addEventListener('click', () => box.close());
+// The home hero's clips open larger too, from the moment that was tapped.
+document.querySelectorAll('.h-shot video').forEach((v) => v.addEventListener('click', () => {
+  boxImg.hidden = true; boxVid.hidden = false;
+  boxVid.poster = v.poster; boxVid.src = v.currentSrc || v.querySelector('source').src;
+  boxVid.currentTime = v.currentTime;
+  boxCap.textContent = v.closest('.h-shot').dataset.cap;
+  box.showModal();
+  boxVid.play().catch(() => {});
+}));
+box.addEventListener('click', (e) => { if (e.target !== boxVid) box.close(); });
+box.addEventListener('close', () => { boxVid.pause(); boxVid.removeAttribute('src'); boxVid.load(); });
 
 // Search (Pagefind, loaded on first use)
 const searchBox = document.querySelector('[data-searchbox]');
@@ -448,7 +461,9 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   });
 })();
 
-// Home hero: crossfade through the shots every 7 s; bars jump, hover pauses.
+// Home hero: crossfade through the shots every 7 s; bars and arrow keys
+// jump, hover pauses.
+// A shot with data-ms stays that long, and its clip plays from the start.
 // Reduced motion: no timer, the first shot holds and the bars still switch.
 document.querySelectorAll('[data-fade]').forEach(fig => {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -468,16 +483,26 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
     shots.forEach((s, j) => {
       s.classList.toggle('on', j === i);
       const v = s.querySelector('video');
-      if (v) { if (j === i && !still) v.play().catch(() => {}); else if (j !== i) v.pause(); }
+      if (v) { if (j === i && !still) { if (s.dataset.ms) v.currentTime = 0; v.play().catch(() => {}); } else if (j !== i) v.pause(); }
     });
     bars.forEach((b, j) => { b.classList.toggle('done', j < i); b.classList.remove('on'); });
     void bars[i].offsetWidth; bars[i].classList.add('on');
-    const s = shots[i]; cap.textContent = s.dataset.cap + ' ';
+    const s = shots[i], ms = +s.dataset.ms || 7000; bars[i].style.setProperty('--ms', ms + 'ms'); cap.textContent = s.dataset.cap + ' ';
     const a = document.createElement('a'); a.href = s.dataset.href; a.textContent = s.dataset.area + ' \u2192'; cap.append(a);
-    next(7000);
+    next(ms);
   }
   fig.addEventListener('mouseenter', () => { hover = true; fig.classList.add('paused'); clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); });
   fig.addEventListener('mouseleave', () => { hover = false; fig.classList.remove('paused'); next(left); });
+  // Left and right arrow keys step through the shots while the hero is in view,
+  // unless a field, a slider, a clip or an open dialog has the keys.
+  document.addEventListener('keydown', (e) => {
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (document.querySelector('dialog[open]') || e.target.closest?.('input,textarea,select,video,[contenteditable],[role="slider"]')) return;
+    const r = fig.getBoundingClientRect();
+    if (r.bottom <= 0 || r.top >= innerHeight) return;
+    e.preventDefault();
+    show((cur + (e.key === 'ArrowRight' ? 1 : shots.length - 1)) % shots.length);
+  });
   show(0);
 });
 
