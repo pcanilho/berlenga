@@ -150,5 +150,18 @@ rule of [cage-lod.md](cage-lod.md) past that). Not timed on the 4090 yet.
 `docs/bench/plant_pose --changeover=picture` freezes the wind and lets one bamboo change over: every step differs from the frame
 before by 20 levels of 255 (RMS), about half a pixel, and the last by 2, where it was 30 after steps of 5 with only the leaves
 eased in their shader. `--changeover=motion` changes the captured set and its size: the vectors show no movement, as with all captured.
-`RT_MEM_STATS=N` prints what the budget reaches (`RT_COPY_SPLIT`, `RT_CAPTURE_REACH`): the captures drawn and held back a frame, by
-whether their copies are picked one by one, belong to a MultiMesh that could rest, or can only be captured.
+
+Counted in the bamboo meadow (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200`, default settings, lavapipe, surfaces shaded in
+part with `BERLENGA_PT_HIT_WORK=1` so it fits a 16 GB machine): 956 MultiMeshes of plants with cages. Until its cages are built a MultiMesh is
+captured whole, so the first 200 frames are the dear ones:
+
+| Frame | Waiting for cages | On their cages | Split by copy | Vertices captured by copy | Captured whole | Captures held back |
+|---|---|---|---|---|---|---|
+| 10 | 868 | 88 | 7 | 39,000 | 2,683,000 | 430 of 526 |
+| 90 | 201 | 727 | 25 | 443,000 | 1,650,000 | 109 of 193 |
+| 215 | 201 | 751 | 8 | 293,000 | 0 | 0 of 12 |
+
+From then on only the nearest copies are captured, and all of them every frame. The 201 still waiting then had no capture
+either.
+`RT_MEM_STATS=N` prints these counts: `RT_COPY_SPLIT` (MultiMeshes by state) and `RT_CAPTURE_REACH` (captures drawn and held
+back, by why they are captured), with `cages_queued` beside the cages.

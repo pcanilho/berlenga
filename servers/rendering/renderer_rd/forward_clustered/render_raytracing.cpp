@@ -2385,7 +2385,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		bytes += uint64_t(kv.value->copies) * kv.key.index_count * 4;
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
-	print_line(vformat("RT_MEM_STATS frame=%d cages=%d cage_blas_mb=%.1f", p_frame, cages, cage_blas_bytes * mb));
+	print_line(vformat("RT_MEM_STATS frame=%d cages=%d cages_queued=%d cage_blas_mb=%.1f", p_frame, cages, cage_requests.size() + cage_builds.size(), cage_blas_bytes * mb));
 	{
 		// Grass rest variants: tiles with records, those tracing on their variants, their copies and live copies.
 		uint32_t rest_ready = 0;
@@ -9107,21 +9107,38 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	}
 	static const int reach_stats_interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
 	if (reach_stats_interval > 0 && RSG::rasterizer->get_frame_number() % uint32_t(reach_stats_interval) == 0) {
-		// What vertex_capture_triangle_budget reaches: the captures drawn and held back this frame, by whether their copies
-		// are picked one by one, are a MultiMesh's that could rest, or can only be captured.
-		uint32_t counts[3][2] = {};
-		uint64_t vertices[3][2] = {};
+		// What vertex_capture_triangle_budget reaches: the captures drawn and held back this frame, by why they are captured.
+		enum Kind {
+			BY_COPY, // The nearest copies of a MultiMesh.
+			WHOLE, // All copies of a MultiMesh are among the nearest.
+			WAITS, // Whole until the MultiMesh's cages are built.
+			NOT_BUDGETED, // It could rest, but its copies have no cages to follow.
+			NEVER_RESTS,
+			KINDS,
+		};
+		static const char *const names[KINDS] = { "nearest copies", "whole", "wait for cages", "without cages", "never rest" };
+		uint32_t counts[KINDS][2] = {};
+		uint64_t vertices[KINDS][2] = {};
 		for (uint32_t i = 0; i < capture_candidates.size(); i++) {
 			const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture_candidates[i].surf);
 			const RTVertexCapture::Layout &layout = capture_candidates[i].layout;
-			const int kind = layout.records_hash != 0 ? 0 : (_rests_far(surf) ? 1 : 2);
+			Kind kind = NOT_BUDGETED;
+			if (layout.records_hash != 0) {
+				kind = BY_COPY;
+			} else if (!_rests_far(surf)) {
+				kind = NEVER_RESTS;
+			} else if (const CopySplit *copies = copy_splits.getptr(surf->owner->data->base.get_id())) {
+				kind = copies->state == CopySplit::WAITS ? WAITS : WHOLE;
+			}
 			const int held = dynamic_actions[i] == RT_SCHEDULER_HOLD ? 1 : 0;
 			counts[kind][held]++;
 			vertices[kind][held] += layout.point_count();
 		}
-		print_line(vformat("RT_CAPTURE_REACH captures (thousand vertices) drawn, held: picked by copy %d (%d), %d (%d); could rest %d (%d), %d (%d); others %d (%d), %d (%d)",
-				counts[0][0], int64_t(vertices[0][0] / 1000), counts[0][1], int64_t(vertices[0][1] / 1000), counts[1][0], int64_t(vertices[1][0] / 1000), counts[1][1], int64_t(vertices[1][1] / 1000),
-				counts[2][0], int64_t(vertices[2][0] / 1000), counts[2][1], int64_t(vertices[2][1] / 1000)));
+		String line = "RT_CAPTURE_REACH captures drawn/held (thousand vertices):";
+		for (int k = 0; k < KINDS; k++) {
+			line += vformat("%s %s %d/%d (%d/%d)", k ? "," : "", names[k], counts[k][0], counts[k][1], int64_t(vertices[k][0] / 1000), int64_t(vertices[k][1] / 1000));
+		}
+		print_line(line);
 	}
 	_collect_cage_captures(p_render_data, mode, r_requests, arena_size);
 	_collect_capture_eases(r_requests, arena_size);
