@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 env:
-  ENGINE: 462461560feb8e56ad039add666ff66f1a81adbe
+  ENGINE: a9d7f38c16517ac618d8b4f3a290e5a4869ddc4e
 jobs:
   ios:
     name: iPhone release template (devices only)
@@ -19,10 +19,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.ENGINE }}
-      # The SDK sources are the same as main's; main's copy of the action finds main's saved libraries.
-      - run: |
-          git fetch -q --depth=1 origin da001eafcaf742caa450a33d27876b2dbd68b10e
-          git checkout FETCH_HEAD -- .github/actions/physx-sdk/action.yml
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
@@ -30,12 +26,21 @@ jobs:
           restore-keys: release-ios-templates|
       - uses: ./.github/actions/godot-deps
       - run: sh misc/scripts/install_vulkan_sdk_macos.sh
+      # This commit changes one of Flow's shaders (patch 0018), so the headers have to come from its own Android job.
+      - name: Wait for Flow's shader headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 90); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[]|select(.name=="flow-generated")]|length' || echo 0)
+            [ "$n" = 1 ] && exit 0
+            sleep 60
+          done
+          exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flow-generated
           path: ${{ runner.temp }}/flow-generated
-          run-id: 51548373207
-          github-token: ${{ github.token }}
       - uses: ./.github/actions/physx-sdk
         with:
           platform: ios
@@ -61,9 +66,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.ENGINE }}
-      - run: |
-          git fetch -q --depth=1 origin da001eafcaf742caa450a33d27876b2dbd68b10e
-          git checkout FETCH_HEAD -- .github/actions/physx-sdk/action.yml
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
@@ -78,6 +80,19 @@ jobs:
       - uses: ./.github/actions/physx-sdk
         with:
           platform: android
+      - name: Check and collect Flow's shader headers
+        run: |
+          cd ../physx-sdk/flow
+          # Libraries restored from the cache come without the sources; their key already holds the patch.
+          f=source/nvflowext/shaders/RadixSortPadCS.hlsl
+          if [ -f $f ]; then grep -n numthreads $f; grep -q "numthreads(512" $f; fi
+          mkdir -p "$RUNNER_TEMP/flow-generated" && cp -R _generated/linux-x86_64/release/. "$RUNNER_TEMP/flow-generated/"
+          ls -R "$RUNNER_TEMP/flow-generated" | grep RadixSortPad || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+          retention-days: 14
       - name: Build
         run: |
           scons platform=android arch=arm64 target=template_release optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
