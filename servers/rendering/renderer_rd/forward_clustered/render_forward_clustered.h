@@ -1115,6 +1115,8 @@ protected:
 	void _mesh_generate_replacement_pipelines(const GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global, SceneShaderForwardClustered::ShaderData *p_from, SceneShaderForwardClustered::ShaderData *p_to);
 	SurfacePipelineData _surface_pipeline_data(const GeometryInstanceSurfaceDataCache *p_surface_cache) const;
 	virtual bool _shader_replacement_ready(RID p_shader, RID p_replaced_shader) override;
+	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) override;
+	void _mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardClustered::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _update_dirty_geometry_instances();
 	void _update_dirty_geometry_pipelines();
 

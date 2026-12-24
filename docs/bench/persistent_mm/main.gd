@@ -29,6 +29,9 @@ extends Node3D
 #                   (merged ones and expanded ones) do the same, and one has a record edited on the way
 #                   lods: mesh instances with levels of detail, near to far. The camera walks past their switches in small steps and
 #                   jumps back, one instance walks away by itself, some change their lod_bias: seven stills side by side.
+#                   shaped: mesh instances whose vertex() makes their shape, as terrain pieces' does: captured once and kept, while
+#                   some sway and are captured every frame. The shape changes, one moves, one hides and shows, the camera walks:
+#                   seven stills side by side.
 #   --patches=on|off  rest, walk, cut, views: rendering/pathtracing/grass_patches
 #   --keep=on|off   rest, walk, cut, views: the blades' colour, which a stain map rewritten in place changes on the way
 #                   without moving a blade, is kept with their captures and records (RT_KEEP_0), or worked out at each hit:
@@ -232,6 +235,12 @@ func _ready() -> void:
 			second.add_child(eye)
 			eye.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
 		return
+	if scene == "shaped":
+		sun.rotation_degrees = Vector3(-30, 40, 0)
+		camera.fov = 50.0
+		camera.look_at_from_position(Vector3(0, 3.5, 5.0), Vector3(0, 0, -1.8))
+		_add_shaped()
+		return
 	if scene == "lods":
 		sun.rotation_degrees = Vector3(-40, 30, 0)
 		camera.fov = 40.0
@@ -372,6 +381,53 @@ func _add_lods() -> void:
 		mi.position = Vector3((i % 6 - 2.5) * (1.25 + 0.12 * (i / 6)), 0.32 * (i / 6), -1.3 * (i / 6))
 		add_child(mi)
 		movers.push_back(mi)
+
+
+# Pieces shaped by their shader: every fifth one sways with TIME.
+func _add_shaped() -> void:
+	var plane := PlaneMesh.new()
+	plane.size = Vector2.ONE * 1.1
+	plane.subdivide_width = 14
+	plane.subdivide_depth = 14
+	for sways in 2:
+		var shader := Shader.new()
+		shader.code = """shader_type spatial;
+uniform vec3 col : source_color = vec3(0.7, 0.5, 0.3);
+uniform float height = 0.3;
+void vertex() {
+	vec2 p = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+	VERTEX.y += height * sin(p.x * 3.0%s) * cos(p.y * 2.0);
+	NORMAL = normalize(vec3(-height * 3.0 * cos(p.x * 3.0%s) * cos(p.y * 2.0), 1.0, height * 2.0 * sin(p.x * 3.0%s) * sin(p.y * 2.0)));
+}
+void fragment() {
+	ALBEDO = col;
+}
+""".replace("%s", " + TIME * 4.0" if sways else "")
+		var m := ShaderMaterial.new()
+		m.shader = shader
+		mats.push_back(m)
+	mats[1].set_shader_parameter("col", Color(0.3, 0.6, 0.3))
+	for i in 40:
+		var mi := MeshInstance3D.new()
+		mi.mesh = plane
+		mi.material_override = mats[1 if i % 5 == 4 else 0]
+		mi.position = Vector3((i % 8 - 3.5) * 1.1, 0, -1.1 * (i / 8))
+		add_child(mi)
+		movers.push_back(mi)
+
+
+func _shaped_step() -> void:
+	if n >= 5 and n < 60:
+		camera.position.x += 0.01
+	if n == 25:
+		mats[0].set_shader_parameter("height", 0.5)
+	elif n >= 32 and n < 36:
+		movers[10].position.y += 0.1
+	elif n == 40:
+		movers[3].visible = false
+	elif n == 46:
+		movers[3].visible = true
+		mats[0].set_shader_parameter("col", EDITED)
 
 
 func _lods_step() -> void:
@@ -808,12 +864,15 @@ func _process(_delta: float) -> void:
 			add_child(late)
 		elif n == 50:
 			_edit_mesh()
-	if scene == "lods":
+	if scene in ["lods", "shaped"]:
 		if n in LODS_SHOTS:
 			await RenderingServer.frame_post_draw
 			shots.push_back(get_viewport().get_texture().get_image())
 			shots[-1].convert(Image.FORMAT_RGB8)
-		_lods_step()
+		if scene == "lods":
+			_lods_step()
+		else:
+			_shaped_step()
 	if not keep.is_empty() and stain and n in STAINS:
 		stain.update(_stain(n))
 	if scene == "rest":

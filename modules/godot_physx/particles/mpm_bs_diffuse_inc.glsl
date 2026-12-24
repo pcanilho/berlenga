@@ -22,13 +22,13 @@
 // the quadratic B-spline stencil, and the neighbour count that sorts a particle
 // is the grid's liquid fraction there (node mass over its mass at rest).
 
-layout(set = 0, binding = 14, std430) restrict buffer Diffuse {
+layout(set = 0, binding = 10, std430) restrict buffer Diffuse {
 	vec4 diffuse[];
 }; // 2 vec4 / slot: xyz position, w life left (<= 0: free) | xyz velocity, w bubble radius
-layout(set = 0, binding = 15, std430) restrict buffer DiffuseHead {
+layout(set = 0, binding = 11, std430) restrict buffer DiffuseHead {
 	uint dhead[];
 }; // [0] ring write head
-layout(set = 0, binding = 16, std430) restrict buffer DiffuseOut {
+layout(set = 0, binding = 12, std430) restrict buffer DiffuseOut {
 	vec4 dout[];
 }; // 1 vec4 / slot for drawing: xyz position, w drawn radius (0: none; negative: spray)
 

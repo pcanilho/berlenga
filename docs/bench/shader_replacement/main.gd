@@ -2,7 +2,8 @@ extends Node3D
 # Shaders that change during play (docs/ideas/pipeline-precompilation.md, "Shaders that change during play"):
 # ShaderMaterial.set_shader_when_ready() and Shader.set_code_when_ready() keep the old shader on screen until the new
 # one can be drawn without waiting. Every frame of the change is read back: it shows the old picture or the new one,
-# never neither, and no frame takes as long as the same change made at once.
+# never neither, and no frame takes as long as the same change made at once. RenderingServer.shader_prepare_for_mesh()
+# does the same for something that is not on screen yet: its owner shows it when told.
 #   --pt   path traced
 # Exits 1 on a failure; "SHADERSWAP_RESULT PASS" on success.
 
@@ -202,7 +203,46 @@ func _run() -> void:
 	await _settle()
 	_check(RenderingServer.get_rendering_not_ready_reasons() == 0, "a material freed while it waits leaves nothing behind")
 
+	print("RenderingServer.shader_prepare_for_mesh(): a new body")
+	var fresh := Shader.new()
+	var fresh_code := _code(OTHER, long)
+	var task := WorkerThreadPool.add_task(func() -> void:
+		fresh.code = fresh_code
+		fresh.get_rid())
+	var told := [false]
+	var longest := 0.0
+	var frames := 0
+	var asked := false
+	var last := Time.get_ticks_usec()
+	var start := Time.get_ticks_msec()
+	while not told[0] and Time.get_ticks_msec() - start < 60000:
+		if not asked and WorkerThreadPool.is_task_completed(task):
+			asked = true
+			WorkerThreadPool.wait_for_task_completion(task)
+			RenderingServer.shader_prepare_for_mesh(fresh.get_rid(), body2.mesh.get_rid(), true, func() -> void: told[0] = true)
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		longest = maxf(longest, (now - last) / 1000.0)
+		last = now
+		frames += 1
+	print("  longest frame %.0f ms, %d frames, %d ms until it may show" % [longest, frames, Time.get_ticks_msec() - start])
+	_check(told[0], "its owner is told")
+	if stall != INF:
+		_check(longest < stall * 0.5, "no frame waits for the compile (under half of the change at once)")
+	var before := _compiles()
+	body2.material_override = ShaderMaterial.new()
+	body2.material_override.shader = fresh
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	_check(_seen(1) == 1, "it shows at once then")
+	_check(_compiles() == before, "nothing it is drawn with was missing (%d compiled in its first frames)" % (_compiles() - before))
+
 	_finish()
+
+
+# Pipelines a draw had to wait for so far.
+func _compiles() -> int:
+	return RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW)
 
 
 func _finish() -> void:
