@@ -1,12 +1,21 @@
 # Berlenga: docs/bench/mobile_smoke as an iOS app in the iPhone simulator (tools/phone_test.sh). The simulator's engine has
 # no Metal (platform/ios/detect.py), so the app falls back to the Compatibility renderer: it proves that the iOS build
-# installs, starts and draws. The Mobile renderer through Metal: phone-test-mac.yml.
+# installs, starts and draws. The Mobile renderer through Metal: phone-test-mac.yml, or a real iPhone: the "phone-app"
+# artifact is an Xcode project that anyone can sign with a free Apple account. It draws every feature, times each, then
+# plays the physics scenes; its stills, reports and log are in the Files app, under "smoke".
 name: Phone test (iPhone)
 on:
   push:
     branches: ["claude/phone-test-*"]
     paths: [".github/workflows/phone-test-ios.yml", "docs/bench/mobile_smoke/**", "misc/dist/phone_test/**"]
   workflow_dispatch:
+    inputs:
+      editor:
+        description: Artifact number of a macOS editor
+        default: "17671845649"
+      template:
+        description: Artifact number of an iOS export template
+        default: "17680408464"
 
 permissions:
   actions: read
@@ -23,8 +32,8 @@ jobs:
     timeout-minutes: 90
     env:
       # A build-only release run: its macOS editor and its iOS template, which holds the simulator's libraries.
-      EDITOR: 17671845649
-      TEMPLATE: 17680408464
+      EDITOR: ${{ inputs.editor || '17671845649' }}
+      TEMPLATE: ${{ inputs.template || '17680408464' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +61,23 @@ jobs:
 
       - name: Export the app
         run: tools/phone_test.sh export-ios xcode --shots=lit --frames=8 --measure
+
+      - name: The app for a real iPhone, unsigned
+        run: |
+          SCENE=mobile_smoke+phone_physx+phone_physics+phone_cloth+phone_fluid+phone_lens+phone_water+phone_flow \
+            tools/phone_test.sh export-ios phone_app --times=240
+          xcodebuild -project phone_app/smoke.xcodeproj -scheme smoke -configuration Debug -sdk iphoneos \
+            -destination "generic/platform=iOS" -derivedDataPath phone_build CODE_SIGNING_ALLOWED=NO > phone_build.log 2>&1 || {
+            grep -E "error:|Undefined|ld:" phone_build.log | head -20
+            exit 1
+          }
+          du -sh phone_app phone_build/Build/Products/Debug-iphoneos/*.app
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-app
+          path: phone_app
+          retention-days: 14
 
       - name: Build and run the app
         run: tools/phone_test.sh run-ios xcode out 1500
