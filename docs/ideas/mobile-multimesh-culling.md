@@ -105,6 +105,25 @@ from its near to its far form. Instance state on against off: 36.2 dB, as on For
 Forward+ itself, plants, grass, hair, the planted slope and the far trees are the same to the byte as before. Headsets
 (`xr_smoke`): the posts' arms are drawn in both views.
 
+**What it reaches in the bamboo meadow** (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200 --raster`, default
+settings, lavapipe at 160x90; `PERF_FEATURES`, every view of a frame):
+
+| | Mobile | Forward+ |
+| --- | --- | --- |
+| Parts tested on the GPU (`mesh_parts`) | 56,467,088 | 52,778,248 |
+| Parts drawn (`mesh_parts_drawn`) | 1,859,970 | 795,028 |
+| Plants and blades that work out their wind once (`state_records`) | 676,844 | 676,655 |
+| Of them blades that keep their pose and colour (`state_records_whole`) | 613,946 | 613,946 |
+| Left to the vertices (`state_records_left`) | 0 | 0 |
+| MultiMesh draws not culled per record (`cull_uncut`) | 0 | 293 |
+
+Forward+ draws fewer because it also culls against what hides a plant and leaves out what casts no visible shadow. The
+leaves cost Mobile there 5.3 MB of video memory (878.3 to 883.6), and triangles: 7.5 million for the camera instead of
+4.1, 20.3 million for the sun's shadows instead of 6.1. No GPU time from a phone yet.
+
+The meadow's sky is darker round the sun than on Forward+: volumetric fog, which phones have off by default
+(`rendering/environment/volumetric_fog/mobile/enabled`). With it on the sky alone is 35.2 dB from Forward+, without 17.
+
 **Depth of field.** The meadow's still showed one more thing: leaves in focus before a blurred sky were blurred with it.
 Composing the half-size blur, the raster passes took a pixel's share from the blurred copy's blur size where it was the
 larger one; the compute version (Forward+) only does that for near blur, which is negative, and else goes by the pixel's
