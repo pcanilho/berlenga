@@ -3028,6 +3028,15 @@ func _test_parts() -> void:
 		check(good >= 6 and bonds.size() >= good - 1 and absf(sum / whole - 1.0) < 0.12, "%s fracture: %d pieces, %d bonds, pieces fill %.2f of the stone (field volume %.3f, mesh %.3f), %d triangles, %d ms" % [TYPES[ti], good, bonds.size(), sum / whole, vol, whole, tris, Time.get_ticks_msec() - tf])
 
 
+# Until the network's chunks round its target are there: by time, as frames without drawing pass faster than they land.
+func _streamed(net: CaveNetwork3D) -> void:
+	var t0 := Time.get_ticks_msec()
+	for i in 3:
+		await get_tree().process_frame
+	while net.is_streaming() and Time.get_ticks_msec() - t0 < 120000:
+		await get_tree().process_frame
+
+
 func _test() -> void:
 	if not args.has("test-world"): # --test-world: only part 3 (the field on a generated world)
 		_test_parts()
@@ -3251,19 +3260,13 @@ func _test() -> void:
 		net.stream_radius = 32.0
 		net.follow_target = net.get_path_to(walker)
 		var t_stream := Time.get_ticks_msec()
-		for i in 3000:
-			await get_tree().process_frame
-			if i > 2 and not net.is_streaming():
-				break
+		await _streamed(net)
 		var near_chunks := net.get_mesh_chunk_count()
 		var stream_ms := Time.get_ticks_msec() - t_stream
 		# (Why, when it finds nothing: where the target stands against the rock, and whether the network has caves.)
 		print("  cave streaming target %s: %.2f m from the rock (negative in air), %d caves, follow %s, streaming %s" % [walker.global_position, net.get_rock_distance(walker.global_position), net.get_cave_count(), net.get_node_or_null(net.follow_target) != null, net.is_streaming()])
 		walker.global_position += Vector3(400, 0, 0)
-		for i in 3000:
-			await get_tree().process_frame
-			if i > 2 and not net.is_streaming():
-				break
+		await _streamed(net)
 		var far_chunks := net.get_mesh_chunk_count()
 		check(near_chunks > far_chunks and far_chunks > 0, "cave streaming: %d chunks round a target 30 m in (%d ms with frames running), %d left (the entrance patch) with it 400 m away" % [near_chunks, stream_ms, far_chunks])
 		net.follow_target = NodePath()
