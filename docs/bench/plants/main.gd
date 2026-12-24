@@ -553,6 +553,7 @@ func _checks() -> void:
 		_check(NAMES[p] + " plausible size", (aabb.end.y > -0.5 if on_face else aabb.end.y > 0.005) and aabb.end.y < top_max and aabb.size.x < wide_max, aabb)
 		# A sod lip hangs over a drop: its cut face and roots go down past the edge it stands on.
 		_check(NAMES[p] + " grows from the ground", aabb.position.y > (-1.05 if on_face else (-0.75 if NAMES[p] == "turf_lip" else -0.08)), aabb.position.y)
+		_check(NAMES[p] + " normal maps follow the leaves", _tangents_follow_uv(m) > 0.6, _tangents_follow_uv(m))
 		_check(NAMES[p] + " same seed, same plant", _tris(again) == _tris(m) and _box(again) == aabb, _tris(again))
 		_check(NAMES[p] + " other seed, other plant", _box(other) != aabb, _box(other))
 	# Forest floor sets per stand type: species with meshes, placed by shade or by water.
@@ -1306,6 +1307,34 @@ func _bloom_checks() -> void:
 		_check("%s: flat in winter, croziers in May, full in July, no taller in December" % NAMES[p], hs[45] < 0.25 and hs[125] < hs[200] and hs[200] > tall and hs[345] <= hs[200], hs)
 	var pres := [P.get_presence(P.PRESET_WOOD_ANEMONE, seasons[45]), P.get_presence(P.PRESET_WOOD_ANEMONE, {"forcing": 200.0}), P.get_presence(P.PRESET_WOOD_ANEMONE, seasons[200]), P.get_presence(P.PRESET_FERN, seasons[200])]
 	_check("anemone above ground in spring only", pres[0] == 0.0 and pres[1] == 1.0 and pres[2] == 0.0 and pres[3] == 1.0, pres)
+
+# Mean cosine between the tangents and the way U runs over the triangles, on the surfaces with a normal map (1 without any).
+# The lowest are needle litter (0.63) and sundew (0.74).
+func _tangents_follow_uv(m: Mesh) -> float:
+	var sum := 0.0
+	var area := 0.0
+	for si in m.get_surface_count():
+		var mat := m.surface_get_material(si) as ShaderMaterial
+		if mat == null or mat.get_shader_parameter("normal_tex") == null:
+			continue
+		var a := m.surface_get_arrays(si)
+		var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		var t: PackedFloat32Array = a[Mesh.ARRAY_TANGENT]
+		var uv: PackedVector2Array = a[Mesh.ARRAY_TEX_UV]
+		var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
+		for i in range(0, ix.size(), 3):
+			var e1 := v[ix[i + 1]] - v[ix[i]]
+			var e2 := v[ix[i + 2]] - v[ix[i]]
+			var d1 := uv[ix[i + 1]] - uv[ix[i]]
+			var d2 := uv[ix[i + 2]] - uv[ix[i]]
+			var det := d1.cross(d2)
+			if absf(det) < 1e-9:
+				continue
+			var w := e1.cross(e2).length()
+			var along := ((e1 * d2.y - e2 * d1.y) / det).normalized()
+			sum += w * along.dot(Vector3(t[ix[i] * 4], t[ix[i] * 4 + 1], t[ix[i] * 4 + 2]))
+			area += w
+	return sum / area if area > 0.0 else 1.0
 
 func _process(_d: float) -> void:
 	n += 1
