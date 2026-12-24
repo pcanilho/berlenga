@@ -914,11 +914,7 @@ public:
 class WaterRasterReflections {
 	ObjectID sun;
 	int sun_search = 0;
-	RID sky_baked;
-	int sky_rebake = 0;
-	int sky_black_reads = 0; // readbacks in a row that came back black
-	Ref<WaterSkyReadback> sky_readback;
-	Ref<ImageTexture> sky_texture;
+	Ref<ImageTexture> sky_texture; // what the material holds: the shared bake of its sky
 	float sky_energy = 0.0f;
 	Vector3 sky_irradiance; // the baked sky's irradiance on a level surface
 	LocalVector<ObjectID> lamps; // the omni and spot lights nearest the camera, at most four

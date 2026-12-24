@@ -116,16 +116,113 @@ DirectionalLight3D *WaterRasterReflections::find_sun(Node3D *p_node) {
 	return s != nullptr && s->is_inside_tree() ? s : nullptr;
 }
 
-// The last sky panorama any water node baked, and the sky radiance from above. Held, not weakly: the editor frees and rebuilds every
-// generated water node when it re-solves the water, and with the last node went the bake, so the new sea drew
-// without a sky (black) for the frames its own readback took. Freed at module exit (free_shared()).
-static struct {
+// Each sky the water mirrors, baked once for all the water nodes under it (docs/ideas/valley-main-thread-cpu.md, "One sky
+// for all the water"): a valley's rivers, lakes and sea baked and read back a copy each, all in the same frame. Held, not
+// weakly: the editor frees and rebuilds every generated water node when it re-solves the water, and with the last node went
+// the bake, so the new sea drew without a sky (black) for the frames its own readback took. Freed at module exit
+// (free_shared()).
+struct WaterSkyBake {
 	RID sky;
+	uint64_t used = 0; // the process frame a water node last asked for it
+	uint64_t due = 0; // the process frame it is baked again
+	int black_reads = 0; // readbacks in a row that came back black
+	Ref<WaterSkyReadback> readback;
+	Ref<ImageTexture> texture; // updated in place, so the materials that hold it follow
+	Vector3 irradiance; // on a level surface
+};
+static LocalVector<WaterSkyBake> sky_bakes;
+static constexpr uint64_t SKY_BAKE_FRAMES = 240; // A lit sky again: it changes with the time of day.
+static constexpr uint64_t SKY_BAKE_BLACK_FRAMES = 10;
+static constexpr uint64_t SKY_BAKE_KEEP_FRAMES = 3600; // A sky no water mirrors any more goes after so long.
+
+// The last one that landed: what water under a sky with no bake yet takes meanwhile.
+static struct {
 	Ref<ImageTexture> texture;
 	Vector3 irradiance;
 	Color radiance;
 	bool has_radiance = false;
 } shared_sky_bake;
+
+static void _sky_bake_land(WaterSkyBake &r_bake, const Ref<Image> &p_pano, uint64_t p_frame) {
+	// A black readback (a sky the renderer has not drawn yet: the editor makes a new preview sky when its
+	// environment changes, as when the generated water is re-solved) keeps the last bake: dropping it drew
+	// the sea black, standing in for the sky behind the hills, until the new sky's readback landed.
+	const bool valid = p_pano.is_valid() && !p_pano->is_empty();
+	const bool lit = valid && p_pano->get_pixel(p_pano->get_width() / 2, p_pano->get_height() / 4).get_luminance() > 0.0f;
+	// But a sky still black after three readbacks (30 frames apart) is a dark sky, not an undrawn one: a
+	// night sky reads exactly 0 there. Left unbaked, the water drew its own colour as emission, which the
+	// night's exposure (x136,000 under starlight) blew out to pure white.
+	r_bake.black_reads = lit ? 0 : r_bake.black_reads + 1;
+	if (valid && (lit || r_bake.black_reads >= 3)) {
+		if (r_bake.texture.is_valid() && r_bake.texture->get_size() == p_pano->get_size() && r_bake.texture->get_format() == p_pano->get_format()) {
+			r_bake.texture->update(p_pano);
+		} else {
+			r_bake.texture = ImageTexture::create_from_image(p_pano);
+		}
+		// Irradiance on a level surface: the upper half of the panorama (rows from the zenith),
+		// each texel's radiance times cos(theta) and its solid angle.
+		const int w = p_pano->get_width();
+		const int h = p_pano->get_height();
+		const double d_theta = Math::PI / h;
+		const double d_phi = Math::TAU / w;
+		Vector3 e;
+		for (int j = 0; j < h / 2; j++) {
+			const double theta = (j + 0.5) * d_theta;
+			const double weight = Math::cos(theta) * Math::sin(theta) * d_theta * d_phi;
+			Color row;
+			for (int i = 0; i < w; i++) {
+				row += p_pano->get_pixel(i, j);
+			}
+			e += Vector3(row.r, row.g, row.b) * weight;
+		}
+		// A black night sky bakes to tiny negative texels (the radiance filter rings round zero), and a negative
+		// irradiance under the night's exposure drew the water green and magenta.
+		r_bake.irradiance = Vector3(MAX(e.x, 0.0), MAX(e.y, 0.0), MAX(e.z, 0.0));
+		shared_sky_bake.texture = r_bake.texture;
+		shared_sky_bake.irradiance = r_bake.irradiance;
+	}
+	// A black bake is read again soon, taken or not: a sky that was only not drawn yet (the first frames of a
+	// slow start) lights up on the next read, where waiting the lit sky's 240 frames left the day's sea black.
+	r_bake.due = p_frame + (lit ? SKY_BAKE_FRAMES : SKY_BAKE_BLACK_FRAMES);
+}
+
+// The bake of a sky, asked for again when it is due. Call it every frame the sky is mirrored.
+static const WaterSkyBake &_sky_bake(RID p_sky) {
+	const uint64_t frame = Engine::get_singleton()->get_process_frames();
+	WaterSkyBake *bake = nullptr;
+	for (WaterSkyBake &b : sky_bakes) {
+		if (b.sky == p_sky) {
+			bake = &b;
+			break;
+		}
+	}
+	if (!bake) {
+		for (uint32_t i = 0; i < sky_bakes.size();) {
+			if (frame - sky_bakes[i].used > SKY_BAKE_KEEP_FRAMES) {
+				sky_bakes.remove_at_unordered(i);
+			} else {
+				i++;
+			}
+		}
+		WaterSkyBake fresh;
+		fresh.sky = p_sky;
+		fresh.due = frame;
+		fresh.readback.instantiate();
+		sky_bakes.push_back(fresh);
+		bake = &sky_bakes[sky_bakes.size() - 1];
+	}
+	bake->used = frame;
+	Ref<Image> pano;
+	if (bake->readback->take(pano)) {
+		_sky_bake_land(*bake, pano, frame);
+	}
+	if (frame >= bake->due && !bake->readback->pending) {
+		bake->due = frame + SKY_BAKE_FRAMES; // Set again as it lands.
+		bake->readback->request(p_sky, false, Size2i(128, 64));
+		perf_feature_add(PERF_WATER_SKY_BAKES, 1);
+	}
+	return *bake;
+}
 
 bool WaterRasterReflections::get_shared_sky_radiance(Color &r_radiance) {
 	if (!shared_sky_bake.has_radiance) {
@@ -141,8 +238,8 @@ void WaterRasterReflections::set_shared_sky_radiance(const Color &p_radiance) {
 }
 
 void WaterRasterReflections::free_shared() {
+	sky_bakes.reset();
 	shared_sky_bake.texture.unref();
-	shared_sky_bake.sky = RID();
 	shared_sky_bake.has_radiance = false;
 	shared_lights.valid = false;
 	shared_lights.tree = nullptr;
@@ -202,69 +299,21 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 	float energy = 0.0f;
 	if (env.is_valid() && env->get_background() == Environment::BG_SKY && env->get_sky().is_valid()) {
 		const RID sky_rid = env->get_sky()->get_rid();
-		// Again every few seconds (a sky that changes with the time of day), and until the sky has been drawn
-		// once (before that the bake comes back black).
-		if (sky_readback.is_null()) {
-			sky_readback.instantiate();
-		}
-		if ((sky_rid != sky_baked || --sky_rebake <= 0) && !sky_readback->pending) {
-			sky_baked = sky_rid;
-			sky_readback->request(sky_rid, false, Size2i(128, 64));
-		}
-		Ref<Image> pano;
-		if (sky_readback->take(pano)) {
-			// A black readback (a sky the renderer has not drawn yet: the editor makes a new preview sky when its
-			// environment changes, as when the generated water is re-solved) keeps the last bake: dropping it drew
-			// the sea black, standing in for the sky behind the hills, until the new sky's readback landed.
-			const bool valid = pano.is_valid() && !pano->is_empty();
-			const bool lit = valid && pano->get_pixel(pano->get_width() / 2, pano->get_height() / 4).get_luminance() > 0.0f;
-			// But a sky still black after three readbacks (30 frames apart) is a dark sky, not an undrawn one: a
-			// night sky reads exactly 0 there. Left unbaked, the water drew its own colour as emission, which the
-			// night's exposure (x136,000 under starlight) blew out to pure white.
-			sky_black_reads = lit ? 0 : sky_black_reads + 1;
-			if (valid && (lit || sky_black_reads >= 3)) {
-				if (sky_texture.is_valid() && sky_texture->get_size() == pano->get_size() && sky_texture->get_format() == pano->get_format()) {
-					sky_texture->update(pano);
-				} else {
-					sky_texture = ImageTexture::create_from_image(pano);
-				}
-				p_material->set_shader_parameter("raster_sky_panorama", sky_texture);
-				// Irradiance on a level surface: the upper half of the panorama (rows from the zenith),
-				// each texel's radiance times cos(theta) and its solid angle.
-				const int w = pano->get_width();
-				const int h = pano->get_height();
-				const double d_theta = Math::PI / h;
-				const double d_phi = Math::TAU / w;
-				Vector3 e;
-				for (int j = 0; j < h / 2; j++) {
-					const double theta = (j + 0.5) * d_theta;
-					const double weight = Math::cos(theta) * Math::sin(theta) * d_theta * d_phi;
-					Color row;
-					for (int i = 0; i < w; i++) {
-						row += pano->get_pixel(i, j);
-					}
-					e += Vector3(row.r, row.g, row.b) * weight;
-				}
-				// A black night sky bakes to tiny negative texels (the radiance filter rings round zero), and a negative
-				// irradiance under the night's exposure drew the water green and magenta.
-				sky_irradiance = Vector3(MAX(e.x, 0.0), MAX(e.y, 0.0), MAX(e.z, 0.0));
-				sky_energy = 1.0f;
-				shared_sky_bake.sky = sky_rid;
-				shared_sky_bake.texture = sky_texture;
-				shared_sky_bake.irradiance = sky_irradiance;
+		// Baked again every few seconds (a sky that changes with the time of day), and until the sky has been drawn once
+		// (before that the bake comes back black). A new water node, or one under a new sky, takes the last bake there is
+		// until its own sky's lands, so it never mirrors a black sky.
+		const WaterSkyBake &bake = _sky_bake(sky_rid);
+		const bool own = bake.texture.is_valid();
+		const Ref<ImageTexture> &texture = own ? bake.texture : (sky_texture.is_valid() ? sky_texture : shared_sky_bake.texture);
+		if (texture.is_valid()) {
+			if (own || sky_energy <= 0.0f) {
+				sky_irradiance = own ? bake.irradiance : shared_sky_bake.irradiance;
 			}
-			// A black bake is read again soon, taken or not: a sky that was only not drawn yet (the first frames of a
-			// slow start) lights up on the next read, where waiting the lit sky's 240 frames left the day's sea black.
-			sky_rebake = lit ? 240 : 10;
-		}
-		// A new water node (a lake just dug in the editor, one streamed in, the sea rebuilt by a re-solve) has no
-		// bake of its own for its first frames: it takes the last one any water node baked (of this sky if it
-		// has one, else of the sky before it), so it never mirrors a black sky.
-		if (sky_energy <= 0.0f && shared_sky_bake.texture.is_valid()) {
-			sky_texture = shared_sky_bake.texture;
-			sky_irradiance = shared_sky_bake.irradiance;
+			if (texture != sky_texture) {
+				sky_texture = texture;
+				p_material->set_shader_parameter("raster_sky_panorama", sky_texture);
+			}
 			sky_energy = 1.0f;
-			p_material->set_shader_parameter("raster_sky_panorama", sky_texture);
 		}
 		// None baked yet (the sky not drawn yet): no mirror until it lands. The water draws its own colour then,
 		// as with raster_reflections off, not a black mirror of the missing sky.
