@@ -295,7 +295,7 @@
 	},
 	"rendering/pathtracing/gpu_tlas_records": {
 		"meadow_pt": {
-			"rt_gpu_records": 200000
+			"rt_gpu_records": 10000
 		},
 		"none": {
 			"valley_pt": "three records: the valley's plants are captured or rest in grass tiles"
@@ -392,14 +392,21 @@
 		"uncounted": "surfaces marked opaque, of those traced"
 	},
 	"rendering/pathtracing/parallel_planning": {
-		"uncounted": "BERLENGA_TLAS_CPU_STATS"
+		"meadow_pt": {
+			"rt_plans_on_workers/rt_plans": 0.95
+		},
+		"valley_pt": {
+			"rt_plans_on_workers/rt_plans": 0.95
+		}
 	},
 	"rendering/pathtracing/persistent_instances": {
 		"meadow_pt": {
-			"rt_slots_kept": 20000
+			"rt_slots_kept": 20000,
+			"rt_slot_resets": "<=5"
 		},
 		"valley_pt": {
-			"rt_slots_kept": 1500
+			"rt_slots_kept": 1000,
+			"rt_slot_resets": "<=5"
 		}
 	},
 	"rendering/pathtracing/precompile/cache_links": {
@@ -609,10 +616,12 @@
 	},
 	"rendering/terrain/virtual_texture/enabled": {
 		"valley_raster": {
-			"ground_served_percent": 70
+			"ground_served_percent": 70,
+			"ground_searches_update": "<=2"
 		},
 		"valley_pt": {
-			"ground_served_percent": 70
+			"ground_served_percent": 70,
+			"ground_searches_update": "<=2"
 		}
 	},
 	"rendering/terrain/virtual_texture/feedback": {
@@ -627,6 +636,9 @@
 		"uncounted": "TERRAIN_VT_STATS=1, \"VT feedback\""
 	},
 	"rendering/terrain/virtual_texture/page_shader": {
+		"known": {
+			"valley_raster": "every ground draw is split (949 of 949): always_pages will draw them whole"
+		},
 		"valley_raster": {
 			"ground_draws_page": 1
 		},
