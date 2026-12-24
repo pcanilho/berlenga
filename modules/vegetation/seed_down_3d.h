@@ -114,6 +114,10 @@ private:
 	int share_day = -1;
 	float source_timer = 0.0f;
 	int released = 0;
+	uint64_t moves = 0; // over the run (get_step_counts())
+	uint64_t physics_steps = 0;
+	uint64_t step_usec = 0;
+	uint64_t aloft_moved = 0;
 	RandomPCG rng;
 	Ref<Mesh> meshes[DRAWS];
 	Ref<MultiMesh> multimeshes[DRAWS];
@@ -165,6 +169,8 @@ public:
 	void refresh_sources();
 	int get_source_count() const { return sources.size(); }
 	int get_released_count() const { return released; }
+	// Totals over the run, for the benches: what the seeds' steps really did.
+	Dictionary get_step_counts() const;
 	int get_aloft_count() const;
 	int get_lying_count() const;
 	int get_floating_count() const;

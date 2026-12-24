@@ -21,6 +21,7 @@
 #include "core/math/random_pcg.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/multimesh.h"
@@ -157,6 +158,13 @@ private:
 	LocalVector<Vector3> kick_vel;
 	void _kick_step(float p_delta, const Vector3 &p_cam);
 	float step_ms = 0.0f;
+	uint64_t moves = 0; // over the run (get_step_counts())
+	uint64_t physics_steps = 0;
+	uint64_t step_usec = 0;
+	uint64_t aloft_moved = 0;
+	mutable SafeNumeric<uint64_t> flown_together;
+	mutable SafeNumeric<uint64_t> flown_groups;
+	mutable uint64_t flown_alone = 0;
 
 	Vector3 _camera_position() const;
 	float _ground_at(const Vector3 &p_p) const;
@@ -283,6 +291,8 @@ public:
 	void set_min_pixels(float p_v) { min_pixels = MAX(p_v, 0.0f); }
 	float get_min_pixels() const { return min_pixels; }
 	float get_step_time() const { return step_ms; }
+	// Totals over the run, for the benches: what the leaves' steps really did.
+	Dictionary get_step_counts() const;
 	// Per leaf, for checks: position, velocity, normal; lying flag in w of the position.
 	PackedVector4Array get_leaf_states() const;
 	PackedVector3Array get_leaf_velocities() const;

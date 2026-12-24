@@ -147,6 +147,12 @@
 				Lying leaves sliding along the ground now.
 			</description>
 		</method>
+		<method name="get_step_counts" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Totals since the start, for benches: [code]moves[/code], the [code]physics_steps[/code] they covered, their time in [code]usec[/code] and the leaves they moved in the air ([code]aloft_moved[/code]), with how many are [code]aloft[/code] and [code]lying[/code] now. [code]flown_together[/code] leaves flew in [code]flown_groups[/code] groups of up to four, [code]flown_alone[/code] one by one (while something burns). [code]lanes[/code] names the processor instructions that do it.
+			</description>
+		</method>
 		<method name="get_step_time" qualifiers="const">
 			<return type="float" />
 			<description>

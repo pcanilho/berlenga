@@ -685,7 +685,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 #ifdef RT_VALIDATION_ENABLED
 	trace = trace && raytracing->rtv_validate_trace(rt_state);
 #endif
+	if (trace && raytracing->get_shader()->holds_first_trace(rt_flags)) {
+		// A CPU device whose materials are still being compiled: the frame shows its clear colour.
+		trace = false;
+		RD::get_singleton()->draw_list_begin(rb_data->get_color_only_fb(), RD::DRAW_CLEAR_COLOR_0, Vector<Color>({ clear_color }));
+		RD::get_singleton()->draw_list_end();
+	}
 	if (trace) {
+		raytracing->get_shader()->mark_traced();
 		RD::get_singleton()->draw_command_begin_label("Raytracing");
 		RENDER_TIMESTAMP("TLAS Build");
 
