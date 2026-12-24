@@ -30,6 +30,8 @@
 
 static constexpr float MIST_HOLLOW_RADIUS = 10.0f; // Ring for the hollow index, metres.
 static constexpr float MIST_LEVEL_PERIOD = 0.5f; // Seconds between weather reads.
+// Block rows a rising face adds per m/s of wind past 3 (docs/ideas/ground-mist.md, "The pool, measured").
+static constexpr float FACE_ROWS_PER_WIND = 0.3f;
 static constexpr float MIST_TRACE = 0.0005f; // What a clearing cell couples to.
 static constexpr float MIST_SEEN = 0.002f; // Smoke under this can't be seen: 0.6% of the light over the whole patch.
 static constexpr float MIST_CLEARING = 15.0f; // Seconds to couple a dense layer (rate 0.5 a second) down to the trace.
@@ -182,13 +184,20 @@ float VegetationMist3D::weather_mist_level() const {
 	return MAX(shared >= 0.0f ? shared : humid * calm * clear * dark, hill);
 }
 
+float VegetationMist3D::_mean_wind(const Vector3 &p_centre) const {
+	const WorldWeather *wm = weather_map.is_empty() || !WorldContracts::weather()->has_provider() ? nullptr : WorldContracts::weather();
+	return wm ? float(wm->mean_wind_at(p_centre).length()) : 0.0f;
+}
+
 int VegetationMist3D::_blocks_for(const Vector3 &p_centre) {
 	// NVIDIA Flow's grid is sparse: blocks of 32x16x16 cells are allocated where gas or its air is, from a pool of
 	// max_blocks fixed when the grid is made. Over flat ground the layer (mist_depth, with as much again drifting
 	// up and past) crosses two block rows, and three times that holds it with the gas drifting past the cells' edge.
 	// Where the ground rises, the gas draining down it stands in the block rows (16 cells tall) along the face as
 	// well, once: that margin is there already, and a cliff in the patch must not multiply the whole patch
-	// (docs/ideas/ground-mist.md, "The pool, measured").
+	// (docs/ideas/ground-mist.md, "The pool, measured"). Mist stands in a strong wind too, where a ridge is in the
+	// cloud (weather_mist_level()'s hill fog): off a slope the wind carries it into rows of air over the falling
+	// ground, so the face's share grows with it. Over flat ground it stays in the layer's rows.
 	const float span = 2.0f * mist_range + mist_cell;
 	const float block_long = 32.0f * flow_cell_size;
 	const float block_area = block_long * (16.0f * flow_cell_size);
@@ -214,8 +223,9 @@ int VegetationMist3D::_blocks_for(const Vector3 &p_centre) {
 			n++;
 		}
 	}
+	const double face_rows = 1.5 + FACE_ROWS_PER_WIND * MAX(pool_wind - 3.0f, 0.0f);
 	const double layer = MAX(Math::ceil(2.0f * mist_depth / block_h) + 1.0f, 2.0f);
-	return CLAMP(int(Math::ceil(span * span / block_area * (3.0 * layer + 1.5 * face / n))), 64, 4096);
+	return CLAMP(int(Math::ceil(span * span / block_area * (3.0 * layer + face_rows * face / n))), 64, 4096);
 }
 
 void VegetationMist3D::_apply_flow_settings() {
@@ -226,6 +236,7 @@ void VegetationMist3D::_apply_flow_settings() {
 	const Node3D *target = _target();
 	const Vector3 at = target ? target->get_global_position() : get_global_position();
 	blocks_key = mist_key(at, mist_cell);
+	pool_wind = _mean_wind(at);
 	flow->set("max_blocks", _blocks_for(at));
 	flow->set("combustion", false);
 	flow->set("slow_interval", 0.1f); // The cells hold the layer where it is: a step per half cell the air crosses.
@@ -331,8 +342,11 @@ void VegetationMist3D::_step(float p_delta) {
 	const bool unseen = jumped || clearing <= 0.0f;
 	last_key = mid;
 	const int away = MAX(Math::abs(mid.x - blocks_key.x), Math::abs(mid.y - blocks_key.y));
-	if (away > r) {
+	// A rising wind asks again where the walker stands, 2 m/s at a time.
+	const float mean_wind = reread ? _mean_wind(centre) : pool_wind;
+	if (away > r || (mean_wind > 3.0f && mean_wind > pool_wind + 2.0f)) {
 		blocks_key = mid;
+		pool_wind = reread ? mean_wind : _mean_wind(centre);
 		const int need = _blocks_for(centre);
 		const int have = int(flow->get("max_blocks"));
 		if (need > have * 5 / 4 || (unseen && need < have * 4 / 5)) {
