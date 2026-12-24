@@ -1686,8 +1686,8 @@ protected:
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
 	// Tests each part of the kept records on its own after a record cull (MultiMeshCull::PartJob): the commands in
 	// [p_from, p_to) for p_run (multimesh_cull.glsl's RUN_*). _mm_parts_reset() starts a prepass's or a re-cull's lists.
-	void _mm_parts_reset();
-	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_from, uint32_t p_to, uint32_t p_run, RID p_occlusion_set);
+	void _mm_parts_reset(bool p_keep_totals = false);
+	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_from, uint32_t p_to, uint32_t p_run, bool p_camera_only, RID p_occlusion_set);
 	static bool _part_poses_declared(const GeometryInstanceForwardClustered *p_instance);
 	// The part job of a mesh part's cull job, plus one; 0: its parts are drawn with their record.
 	uint32_t _mm_cull_part_job(const GeometryInstanceForwardClustered *p_instance, const MultiMeshCull::Job &p_job, float p_motion_margin, float p_room);

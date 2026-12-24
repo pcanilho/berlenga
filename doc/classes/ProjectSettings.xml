@@ -3345,6 +3345,9 @@
 		<member name="rendering/gpu_driven/part_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (and [member rendering/gpu_driven/multimesh_culling] is on), the parts of a mesh drawn under a [MultiMesh]'s instances (see [method RenderingServer.mesh_set_parts]), such as a shrub's leafy shoots, are each tested on the GPU against the view and what hides them, in the camera's depth pre-pass and color pass, instead of all being drawn with any instance that shows. Only for parts whose mesh declares how far its shader moves it ([method RenderingServer.mesh_set_motion_bounds]), and on devices with buffer device addresses. The picture does not change. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/part_culling_shadows" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] (with [member rendering/gpu_driven/part_culling] on), the same parts are also tested one by one in the shadow maps: against each shadow view and, in a directional light's masked cascades (see [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters]), against where the camera sees anything their shadow can fall on. The picture does not change. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/prepass_occlusion" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/occlusion_culling] and [member rendering/gpu_driven/color_pass_occlusion] on), the camera's depth pre-pass draws its GPU-culled [MultiMesh] instances and mesh clusters in two phases: first those not hidden behind last frame's depth pyramid (seen from last frame's camera), then, against a pyramid of what the first phase drew, those of the hidden ones that turn out visible. The pre-pass depth is the same as when everything is drawn. Not used with MSAA, in reflection probes, with several views or with a partial render region. Read every frame.
 		</member>
