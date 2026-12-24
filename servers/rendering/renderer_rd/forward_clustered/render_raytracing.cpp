@@ -693,7 +693,7 @@ static void _rt_set_entry_material(RT_GeometryData &r_geometry, const RTMaterial
 }
 
 // One TLAS instance for RenderingDevice, relative to the trace origin; hit group slot p_sbt_offset of the pipeline
-// (its records start at RT_SBT_RAY_TYPES * slot).
+// (SceneShaderRaytracing::rt_sbt_record()).
 static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_transform, const Vector3 &p_origin, RID p_blas, uint32_t p_custom_index, uint32_t p_flags, uint8_t p_mask, uint32_t p_sbt_offset) {
 	RD::AccelerationStructureInstance inst;
 	inst.id = p_custom_index;
@@ -702,7 +702,7 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 	inst.blas = p_blas;
 	inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	inst.mask = p_mask;
-	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
+	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(p_sbt_offset)));
 	return inst;
 }
 
@@ -6529,7 +6529,7 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	RD::AccelerationStructureInstance instance;
 	instance.blas = p_cage.tet_blas[0];
 	instance.mask = p_mask;
-	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
+	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(p_sbt_offset)));
 	instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	uint32_t words[32] = {};
 	RD *rd = RD::get_singleton();
@@ -10480,7 +10480,9 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 // A part's entry as _merge_plant_parts() groups them: a run of one plant, and of one kind of TLAS instance, becomes one.
 struct RenderRaytracing::PlantRun {
 	uint64_t plant = 0; // Group and owner record.
-	uint64_t kind = 0; // The instance's hit group, mask and flags.
+	uint64_t kind = 0; // The instance's mask and flags.
+	uint32_t slot = 0; // Its hit group: one a geometry of the plant's BLAS (SceneShaderRaytracing::get_sbt_run()).
+	bool opaque = false; // Its opacity too.
 	RID merged;
 	uint32_t index = 0; // In plant_parts, or the slots' parts.
 
@@ -10491,12 +10493,16 @@ struct RenderRaytracing::PlantRun {
 		if (kind != p_other.kind) {
 			return kind < p_other.kind;
 		}
+		if (slot != p_other.slot) {
+			return slot < p_other.slot; // The same hit groups in the same order in every plant, for few runs of them.
+		}
 		return merged != p_other.merged ? merged < p_other.merged : index < p_other.index;
 	}
 };
 
-static uint64_t _rt_plant_run_kind(uint32_t p_sbt_offset, uint32_t p_flags, uint8_t p_mask) {
-	return (uint64_t(p_sbt_offset) << 32) | (uint64_t(p_flags & 0xFFFFFFu) << 8) | p_mask;
+// What a geometry can't have of its own: the ray mask and which sides a ray meets. Its opacity it can.
+static uint64_t _rt_plant_run_kind(uint32_t p_flags, uint8_t p_mask) {
+	return (uint64_t(p_flags & ~uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT)) << 8) | p_mask;
 }
 
 // Lets go of the plants' BLASes that no longer stand for their parts: one baked again or gone, or not used for a while.
@@ -10572,6 +10578,8 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 		const uint64_t content = captured ? entry->blas.get_id() : entry->bake_serial;
 		key = hash_murmur3_one_64(content, uint32_t(key));
 		check = hash_djb2_one_64(content, hash_djb2_one_64(p_run[i].merged.get_id(), check));
+		key = hash_murmur3_one_32(p_run[i].opaque, uint32_t(key));
+		check = hash_djb2_one_64(p_run[i].opaque, check);
 	}
 	key = (key << 32) | uint32_t(check);
 	const auto part_triangles = [&](uint32_t p_part) {
@@ -10595,7 +10603,7 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 	if (PlantBlas *found = plant_blas.getptr(key)) {
 		bool same = found->parts.size() == p_count && found->captured == captured;
 		for (uint32_t i = 0; same && i < p_count; i++) {
-			same = found->parts[i] == p_run[i].merged && (captured ? found->part_blas[i] == entries[i]->blas : found->serials[i] == entries[i]->bake_serial);
+			same = found->parts[i] == p_run[i].merged && found->opaque[i] == p_run[i].opaque && (captured ? found->part_blas[i] == entries[i]->blas : found->serials[i] == entries[i]->bake_serial);
 		}
 		if (!same) {
 			return nullptr; // Two plants under one key.
@@ -10632,6 +10640,10 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 	geometries.resize(p_count);
 	for (uint32_t i = 0; i < p_count; i++) {
 		geometries[i] = entries[i]->blas_geometry;
+		if (p_run[i].opaque) {
+			geometries[i].flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT);
+			geometries[i].geometry.triangles.micromap = RID(); // It would decide over the flag, as it can't over the instance's.
+		}
 		triangles += part_triangles(i);
 		// New parts are built this frame either way, in the plant's BLAS instead of theirs.
 		parts_build = parts_build && captured && r_dirty_blas_list.find(entries[i]->blas) >= 0;
@@ -10657,10 +10669,12 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 	plant.captured = captured;
 	plant.triangles = triangles;
 	plant.parts.resize(p_count);
+	plant.opaque.resize(p_count);
 	plant.serials.resize(p_count);
 	plant.part_blas.resize(p_count);
 	for (uint32_t i = 0; i < p_count; i++) {
 		plant.parts[i] = p_run[i].merged;
+		plant.opaque[i] = p_run[i].opaque;
 		plant.serials[i] = entries[i]->bake_serial;
 		plant.part_blas[i] = entries[i]->blas;
 		bool rebuilds = false;
@@ -10707,6 +10721,18 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 		return;
 	}
 
+	SceneShaderRaytracing *shader = SceneShaderRaytracing::get_singleton();
+	LocalVector<uint32_t> run_slots;
+	// The plant's slot, and whether all its parts are opaque; UINT32_MAX when the hit group table is full.
+	const auto run_slot = [&](const PlantRun *p_run, uint32_t p_count, bool &r_opaque) {
+		run_slots.resize(p_count);
+		r_opaque = true;
+		for (uint32_t i = 0; i < p_count; i++) {
+			run_slots[i] = p_run[i].slot;
+			r_opaque = r_opaque && p_run[i].opaque;
+		}
+		return shader->get_sbt_run(run_slots);
+	};
 	LocalVector<PlantRun> runs;
 	const auto each_run = [&](auto &&p_merge) {
 		runs.sort();
@@ -10735,7 +10761,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 		}
 		PlantRun run;
 		run.plant = (uint64_t(part.group) << 32) | part.record;
-		run.kind = _rt_plant_run_kind(tlas_instances.sbt_offsets[part.tlas], tlas_instances.flags[part.tlas], tlas_instances.masks[part.tlas]);
+		run.kind = _rt_plant_run_kind(tlas_instances.flags[part.tlas], tlas_instances.masks[part.tlas]);
+		run.slot = tlas_instances.sbt_offsets[part.tlas];
+		run.opaque = (tlas_instances.flags[part.tlas] & RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT) != 0;
 		run.merged = part.merged;
 		run.index = i;
 		runs.push_back(run);
@@ -10752,7 +10780,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			grow(bounds, tlas_instances.bounds[entry]);
 		}
 		bool waits = false;
-		const PlantBlas *plant = _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
+		bool opaque = false;
+		const uint32_t slot = run_slot(p_run, p_count, opaque);
+		const PlantBlas *plant = slot == UINT32_MAX ? nullptr : _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
 		if (!plant) {
 			plant_blas_stats[2] += p_count;
 			return;
@@ -10760,6 +10790,10 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 		tlas_instances.push_copy(tlas_instances, first, tlas_instances.masks[first]);
 		const uint32_t entry = tlas_instances.blass.size() - 1;
 		tlas_instances.blass[entry] = plant->blas;
+		tlas_instances.sbt_offsets[entry] = slot;
+		if (!opaque) {
+			tlas_instances.flags[entry] &= ~uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT);
+		}
 		tlas_instances.custom_indices[entry] = geometry_data.size();
 		tlas_instances.bounds[entry] = bounds;
 		for (uint32_t i = 0; i < p_count; i++) {
@@ -10770,8 +10804,8 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			geometry_data.push_back(row);
 			motion_indices.push_back(motion);
 			if (part.row < geometry_material_slots.size()) {
-				const uint32_t slot = geometry_material_slots[part.row];
-				geometry_material_slots.push_back(slot);
+				const uint32_t material_slot = geometry_material_slots[part.row];
+				geometry_material_slots.push_back(material_slot);
 			}
 			RT_VALIDATE(const RTGeometrySources sources = geometry_sources[part.row]; geometry_sources.push_back(sources));
 			if (part.coverage_records) {
@@ -10807,7 +10841,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			}
 			PlantRun run;
 			run.plant = (uint64_t(part.group) << 32) | part.record;
-			run.kind = _rt_plant_run_kind(uint32_t(uint64_t(entry.hit_sbt_range) & 0xFFFFFFFFu), uint32_t(entry.flags), entry.mask);
+			run.kind = _rt_plant_run_kind(uint32_t(entry.flags), entry.mask);
+			run.slot = SceneShaderRaytracing::rt_sbt_slot(uint32_t(uint64_t(entry.hit_sbt_range) & 0xFFFFFFFFu));
+			run.opaque = uint32_t(entry.flags) & RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT;
 			run.merged = p.part_merges[part.merge].merged;
 			run.index = i;
 			runs.push_back(run);
@@ -10825,7 +10861,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 				grow(bounds, p.tlas_bounds[entry]);
 			}
 			bool waits = false;
-			const PlantBlas *plant = _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
+			bool opaque = false;
+			const uint32_t slot = run_slot(p_run, p_count, opaque);
+			const PlantBlas *plant = slot == UINT32_MAX ? nullptr : _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
 			if (!plant) {
 				if (waits) {
 					p.plant_groups.insert(p.parts[p_run[0].index].group);
@@ -10841,6 +10879,10 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			RD::AccelerationStructureInstance entry = p.tlas[first];
 			entry.mask = p.tlas[first].mask;
 			entry.blas = plant->blas;
+			entry.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(slot)));
+			if (!opaque) {
+				entry.flags.clear_flag(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT);
+			}
 			entry.id = merged.row;
 			p.tlas[merged.tlas] = entry;
 			p.tlas_owner[merged.tlas] = p.tlas_owner[first];
@@ -11260,7 +11302,7 @@ void RenderRaytracing::_prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, con
 		inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_instances.flags[i]);
 		inst.mask = p_instances.masks[i];
 		uint32_t sbt_off = p_instances.sbt_offsets[i];
-		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
+		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(sbt_off)));
 	}
 }
 
@@ -14743,7 +14785,8 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 		}
 	}
 	RTMeshGroupEntry *group = nullptr;
-	if (p_members.size() > 1 && !any_lod && !any_cage) {
+	const uint32_t group_slot = p_members.size() > 1 && !any_lod && !any_cage ? rt_shader->get_sbt_run(p_group.key.sbt_offset, p_members.size()) : UINT32_MAX;
+	if (group_slot != UINT32_MAX) {
 		RTMeshGroupKey group_key;
 		group_key.mesh_id = p_inst.data->base.get_id();
 		group_key.surface_mask = p_group.surface_mask;
@@ -14766,6 +14809,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 	if (group) {
 		// Any-hit runs only on members without the opaque geometry flag.
 		RTSurfaceGroupKey instance_key = p_group.key;
+		instance_key.sbt_offset = group_slot;
 		instance_key.opaque = p_group.opaque_mask == p_group.surface_mask;
 		const uint32_t facing_flags = _push_tlas_instance(tlas_transform, group->blas, p_inst.transformed_aabb, instance_key, p_group.transparent, p_inst.mirror);
 		for (uint32_t m = 0; m < p_members.size(); m++) {
@@ -15719,6 +15763,11 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			merge_levels = 0;
 		}
 	}
+	RTSurfaceGroupKey bone_group_key = p_pending.key;
+	if (merge_levels > 0) {
+		bone_group_key.sbt_offset = rt_shader->get_sbt_run(p_pending.key.sbt_offset, bone_part_count);
+		merge_levels = bone_group_key.sbt_offset == UINT32_MAX ? 0 : merge_levels;
+	}
 	// A split owner's resting plants count their primary hits, so a hidden plant wakes once it shows again.
 	const bool counted = resting && resting->owner != 0 && RenderRaytracing::coverage_wanted();
 	uint32_t part_cache_key = 0;
@@ -15778,7 +15827,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 					const RTMeshGroupEntry *group = groups && groups->parts[g].size() > 1 ? &groups->entries[g] : nullptr;
 					const uint32_t members = group ? group->geometries.size() : 1u;
 					RTSurfaceData *single = group ? nullptr : bone_part_surfaces[groups ? groups->parts[g][0] : g];
-					const uint32_t facing_flags = _push_tlas_instance(part_world, group ? group->blas : single->blas, RenderRaytracing::RTInstanceBounds(part_world, copy_box), p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+					const uint32_t facing_flags = _push_tlas_instance(part_world, group ? group->blas : single->blas, RenderRaytracing::RTInstanceBounds(part_world, copy_box), group ? bone_group_key : p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 					for (uint32_t m = 0; m < members; m++) {
 						RT_GeometryData geom = group ? group->geometries[m] : single->geometry;
 						RTGeometrySources sources = group ? group->sources[m] : single->sources;
