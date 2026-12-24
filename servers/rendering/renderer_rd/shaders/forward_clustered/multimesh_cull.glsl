@@ -99,7 +99,7 @@ struct Job {
 	uint plane_count;
 	uint list_offset; // first uint of this job's index list
 	uint counter;
-	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED
+	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED; 32: a shadow view's
 	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
 	float state_time; // this frame's time, as the state's header holds it once written this frame
 	uint lod_bands; // LOD bands (step 3b): band b's list starts at list_offset + b * count, its counter at counter + b
@@ -538,7 +538,7 @@ layout(push_constant, std430) uniform Params {
 	uint command_count;
 	uint run;
 	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
-	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
+	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j); MODE_PART_SETUP: 1 to leave out shadow views' commands
 	uint group_base; // MM_CULL_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries)
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
 	uint pad3;
@@ -1014,6 +1014,9 @@ void main() {
 	if ((assembly.w >> 8u) == 0u) {
 		return;
 	}
+	if (params.visible_filter != 0u && (jobs.data[k / MM_BANDS].flags & 32u) != 0u) {
+		return; // Drawn already, and what each drew stays for MODE_FILL.
+	}
 	PartRange r = PartRange(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 	uint at = c;
 	uint records_kept = counters.data[k];
@@ -1137,6 +1140,11 @@ void main() {
 		for (uint p = 0u; visible && p < plane_count; p++) {
 			vec4 pl = jobs.data[job].planes[p];
 			visible = dot(pl.xyz, centre) - pl.w <= dot(abs(pl.xyz), extent);
+		}
+		// A shadow view's part whose shadow lands on nothing the camera sees.
+		const uint mask = jobs.data[job].receiver_mask;
+		if (visible && known && mask != 0xFFFFFFFFu && !shadow_received(mask, centre, extent)) {
+			visible = false;
 		}
 		// As the records are (MODE_CULL).
 		const uint flags = jobs.data[job].flags;
