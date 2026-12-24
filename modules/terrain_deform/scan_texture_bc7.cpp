@@ -25,7 +25,11 @@
 #include "core/os/os.h"
 #include "servers/rendering/rendering_device.h"
 
-#include "modules/modules_enabled.gen.h" // For bc7f.
+#include "modules/modules_enabled.gen.h" // For astcenc, bc7f.
+
+#ifdef MODULE_ASTCENC_ENABLED
+#include "modules/astcenc/image_compress_astcenc.h"
+#endif
 
 #ifdef MODULE_BC7F_ENABLED
 #include "modules/bc7f/image_compress_bc7f.h"
@@ -37,7 +41,8 @@
 static constexpr uint32_t SCAN_BC7_VERSION = 2;
 // The same for the normal maps' BC5 (modules/betsy's BC4 encoder, one block per channel).
 static constexpr uint32_t SCAN_BC5_VERSION = 1;
-// Devices without BC (phones): ASTC 4x4 for the rest (thirdparty/astcenc, medium preset) and EAC RG11 for the normal
+// Devices without BC (phones): ASTC 4x4 for the rest (thirdparty/astcenc, medium preset; its
+// quickest for baked pictures, which the key says) and EAC RG11 for the normal
 // maps (thirdparty/etcpak).
 static constexpr uint32_t SCAN_ASTC_VERSION = 1;
 static constexpr uint32_t SCAN_EAC_VERSION = 1;
@@ -140,7 +145,7 @@ bool scan_image_compress_bc7(const Ref<Image> &r_image) {
 #endif
 }
 
-static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, ScanKind p_kind) {
+static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, ScanKind p_kind, bool p_quick = false) {
 	ERR_FAIL_COND_V(p_image.is_null() || p_image->is_empty(), Ref<ImageTexture>());
 	const ScanCodec codec = p_image->is_compressed() ? SCAN_CODEC_NONE : _scan_codec(p_kind);
 	if (codec == SCAN_CODEC_NONE) {
@@ -214,6 +219,9 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, ScanKin
 		key.value(int32_t(h));
 		key.value(int32_t(img->get_format()));
 		key.value(uint8_t(mipmaps));
+		if (codec == SCAN_CODEC_ASTC && p_quick) {
+			key.value(uint8_t(1));
+		}
 		const Vector<uint8_t> src = img->get_data();
 		key.bytes(src.ptr(), src.size());
 		name = key.finish();
@@ -272,7 +280,11 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, ScanKin
 		case SCAN_CODEC_ASTC:
 			// 4x4 (8 bits a texel, as BC7): on the ground scans within a dB of BC7, where 6x6 loses 5 to 6 dB more
 			// (docs/ideas/texture-memory.md). Every channel kept, as BC7 keeps them.
+#ifdef MODULE_ASTCENC_ENABLED
+			err = image_compress_astc_4x4(c.ptr(), p_quick);
+#else
 			err = c->compress_from_channels(Image::COMPRESS_ASTC, Image::USED_CHANNELS_RGBA, Image::COMPRESS_PROFILE_MAX_QUALITY);
+#endif
 			break;
 		case SCAN_CODEC_EAC:
 			// x and y in EAC's two 11-bit channels (8 bits a texel, BC5's counterpart, z rebuilt by the readers as with
@@ -329,6 +341,10 @@ Image::Format scan_texture_get_format() {
 
 Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
 	return _scan_texture_create(p_image, SCAN_KIND_COLOUR);
+}
+
+Ref<ImageTexture> scan_texture_create_baked(const Ref<Image> &p_image) {
+	return _scan_texture_create(p_image, SCAN_KIND_COLOUR, true);
 }
 
 Ref<ImageTexture> scan_texture_create_tint(const Ref<Image> &p_image) {

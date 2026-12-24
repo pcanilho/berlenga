@@ -39,6 +39,10 @@
 // copy.
 Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image);
 
+// The same for pictures the engine bakes itself on the first launch, by the hundred (plants' leaves and far stand-ins):
+// ASTC with its encoder's quickest search, about four times faster for 0.5 to 1.5 dB. BC7 is the same either way.
+Ref<ImageTexture> scan_texture_create_baked(const Ref<Image> &p_image);
+
 // A tangent-space normal map as BC5 (x and y, 1 byte a texel; Unreal's TC_Normalmap, Godot's own normal-map import):
 // 33-49 dB of x and y on the ground scans, 2-5 dB over BC7. The blue channel reads 0, so every reader of these maps uses
 // only .xy (all do: the terrain layers' hex tiling, the mud, sand, beach and snow globals, the cliff, stone and cave

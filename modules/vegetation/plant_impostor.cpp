@@ -1060,7 +1060,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	// Block compressed, a quarter of the memory (as Hlod3D stores its impostors): BC7,
 	// or ASTC 4x4 on devices without it, kept in the world cache. The mips are the ones baked above.
 	auto atlas_texture = [p_compressed](const Ref<Image> &p_image) {
-		return p_compressed ? scan_texture_create(p_image) : ImageTexture::create_from_image(p_image);
+		return p_compressed ? scan_texture_create_baked(p_image) : ImageTexture::create_from_image(p_image);
 	};
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();

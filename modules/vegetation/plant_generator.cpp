@@ -7126,7 +7126,7 @@ Ref<ImageTexture> PlantGenerator::_shared_plant_texture(const Ref<Image> &p_imag
 	Ref<ImageTexture> made;
 	switch (p_kind) {
 		case PLANT_TEXTURE_ALBEDO:
-			made = scan_texture_create(p_image);
+			made = scan_texture_create_baked(p_image);
 			break;
 		case PLANT_TEXTURE_NORMAL:
 			made = scan_texture_create_normal(p_image);

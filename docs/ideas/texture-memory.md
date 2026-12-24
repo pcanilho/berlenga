@@ -122,7 +122,8 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    ASTC 4x4 keeps what BC7 keeps (39.1-49.1 dB on the colour) at the same byte a texel; each step to a larger block
    loses 3 dB, so the scans take 4x4. On normals EAC RG11 beats ASTC 4x4 in its two-channel mode by 0.7 to 1.2 dB, needs
    no swizzle (x and y land in red and green, as BC5's do, so every reader's .xy holds), and encodes in ~0.15 s a map
-   against ~15 s for astcenc. The fast ASTC preset saves only 2x on colour for up to 0.9 dB, so it stays at medium.
+   against ~15 s for astcenc. The fast ASTC preset saves only 2x on colour for up to 0.9 dB, so scans stay
+   at medium.
    Encoders: astcenc and etcpak, built into the Android and iOS templates (`astcenc_export_templates`,
    `etcpak_export_templates`); results go to the world cache, so only the first launch after a scan changes pays.
    `BERLENGA_SCANS_MOBILE_FORMATS=1` takes the phone formats on any device (decompressed at upload where the device
@@ -168,6 +169,14 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    renderers, a device without ray tracing), which a phone paid for on its first launch and kept in memory. All
    plant sets on the Mobile renderer, main of 24 Dec, four cores: grown in 49 s instead of 85, and 487 MB of video memory
    instead of 1,111, both changes together.
+
+   **On phones** the colour goes to ASTC 4x4, and its encoder was the largest cost of a first launch: 23 of the 36 s that
+   a woodland floor's plants took to grow with the phone formats, one picture after another on one core. `scan_texture`
+   now gives each picture to every thread of the pool (astcenc hands out its blocks itself), and pictures the engine
+   bakes take astcenc's quickest search instead of the medium one: 2.5 s of 16. The quickest search gives up 1.0 to
+   2.9 dB on leaf maps (49.9-53.9 dB against 52.8-55.3) and 0.5 to 0.8 dB on the far stand-ins' atlases; close-ups of
+   the leaves change by 0 to 2.4 dB, at 41 to 51 dB. Scans keep the medium search, on every thread. Basis Universal's
+   own quick ASTC packer is six times faster again, but loses 6 dB of the stand-ins' coverage and 4 dB of their normals.
 
 ## Checks
 
