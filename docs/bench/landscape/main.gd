@@ -575,7 +575,7 @@ func _ready() -> void:
 				prints.settle(float(args["silt-dry-days"]) * 86400.0, 6.0 * 3600.0)
 			for _i in 200: # the coloured deposits are re-baked every 5 s
 				await get_tree().physics_frame
-		get_viewport().disable_3d = false
+		get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 		if args.has("silt-bank-cam"):
 			# --silt-bank-cam: on the bank (--silt-bank-side 0/1) at the feed, --silt-cam-back (3) m past the waterline,
 			# eye --silt-cam-h (1.6) m, looking back across the drying silt to the water's edge, down along the river
@@ -780,6 +780,7 @@ func _ready() -> void:
 		_cove_props()
 	if args.get("plants", "1") != "0":
 		_build_cover()
+	_probe()
 	_build_mist_pollen()
 	if args.has("crop"):
 		_build_crop()
@@ -899,7 +900,7 @@ func _ready() -> void:
 		await get_tree().process_frame
 	# The checks draw (their probes read drawn frames); otherwise the main view stays undrawn through the cave and
 	# rock builds and the waits below until the capture (SubViewport bakes still render; ~24 s a frame on lavapipe).
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if not (args.has("test") or args.has("checks")):
 		get_viewport().disable_3d = true
 		# Undrawn frames still take long on lavapipe, and up to 8 physics ticks of GPU sims (water solvers, ground
@@ -1111,7 +1112,7 @@ func _ready() -> void:
 			_log("cover settle: %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
 	if cover != null and not cover.is_stream_idle():
 		_log("cover NOT SETTLED after %d frames" % sw)
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if args.has("grazing") and cover != null and cover.has_method("get_instances_near") and ClassDB.class_has_integer_constant("PlantGenerator", "PRESET_COW_PAT"):
 		# The dung the grazing set placed within --graze-count-r (20) m of the disc's centre (vegetation's check).
 		var gc3: Camera3D = get_viewport().get_camera_3d()
@@ -1151,7 +1152,7 @@ func _ready() -> void:
 		bw += 1
 		if bw % 10 == 0:
 			_log("far bake wait: %d frames, %d s, cover %s" % [bw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats()) if cover != null else "none"])
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	_log("grass far colours baked and cover idle after %d frames" % bw)
 	_mem_log("after first frames")
 	if args.has("cover-probe"):
@@ -1166,7 +1167,7 @@ func _ready() -> void:
 	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
 		await get_tree().process_frame
 		waited += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	Engine.max_physics_steps_per_frame = _phys_steps
 	if landscape != null:
 		# Landscape3D streams heights coarse first: load every chunk exactly before the picture.
@@ -1202,7 +1203,7 @@ func _ready() -> void:
 			cf += 1
 			if cf % 300 == 0:
 				_log("cluster builds wait: %d frames, %d s" % [cf, (Time.get_ticks_msec() - tc) / 1000])
-		get_viewport().disable_3d = false
+		get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 		_log("cluster builds %s after %d frames, %.1f s" % ["done" if (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) == 0 else "NOT done", cf, (Time.get_ticks_msec() - tc) / 1000.0])
 		_mem_log("after cluster builds")
 	if args.has("hide-class"):
@@ -1614,7 +1615,7 @@ func _ready() -> void:
 			while rocks.has_method("get_ground_detail_pending") and int(rocks.get_ground_detail_pending()) > 0 and rpw < 1200:
 				await get_tree().process_frame
 				rpw += 1
-			get_viewport().disable_3d = false
+			get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 			for i in int(args.get("rock-pair-draw", "24")):
 				await get_tree().process_frame
 			await RenderingServer.frame_post_draw
@@ -1640,7 +1641,7 @@ func _ready() -> void:
 				while rocks.has_method("get_ground_detail_pending") and int(rocks.get_ground_detail_pending()) > 0 and mpw < 1200:
 					await get_tree().process_frame
 					mpw += 1
-				get_viewport().disable_3d = false
+				get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 			for kv in String(args.get("mat-pair-prop", "")).split(";", false):
 				var pv := kv.split(":")
 				if pv[0].begins_with("tm_"): # a shader uniform (tm_varnish:0 for the cliff varnish's before frame)
@@ -1901,7 +1902,7 @@ func _frame_bracken() -> void:
 	while not cover.is_stream_idle() and n < 600:
 		await get_tree().process_frame
 		n += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	var idx := -1
 	for i in cover.biome.species.size():
 		if (cover.biome.species[i] as Resource).has_meta("bench_bracken"):
@@ -1938,7 +1939,7 @@ func _frame_bracken() -> void:
 	while not cover.is_stream_idle() and n < 600:
 		await get_tree().process_frame
 		n += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if veg != null and veg.streaming:
 		await _forest_settle()
 	_log("bracken: %d plants, patch of %d at %s, camera %s (side-lit), cover settled after %d frames" % [pts.size(), best_n, str(best.round()), str(cp.round()), n])
@@ -2023,7 +2024,7 @@ func _frame_log() -> void:
 	while not cover.is_stream_idle() and n < 600:
 		await get_tree().process_frame
 		n += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if veg.streaming:
 		await _forest_settle()
 	_log("log: %d logs near, picked %.1f m long, sun squareness score %.2f" % [nlogs, best_a.distance_to(best_b), best_score])
@@ -2123,7 +2124,7 @@ func _frame_mushrooms() -> void:
 	while not cover.is_stream_idle() and w < 600:
 		await get_tree().process_frame
 		w += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if veg.streaming:
 		await _forest_settle()
 	if args.get("mushrooms", "") == "off":
@@ -2336,7 +2337,7 @@ func _dig_root_pits() -> void:
 		while cover != null and not cover.is_stream_idle() and w < 600:
 			await get_tree().process_frame
 			w += 1
-		get_viewport().disable_3d = false
+		get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 		if veg.streaming:
 			await _forest_settle()
 
@@ -2434,7 +2435,7 @@ func _forest_settle() -> void:
 		await get_tree().process_frame
 		n += 1
 	veg.stream_budget_msec = budget
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	_log("forest: %d plants in %d tiles after %d frames, %d far trees from %.0f m" % [veg.get_plant_count(), veg.get_stream_tile_count(), n, veg.get_far_tree_count(), veg.get_tree_reach()])
 
 
@@ -4348,7 +4349,7 @@ func _link_shot(kind: String, off: bool) -> void:
 				for bd in mv[0]:
 					_log("tracks: %s water %s at the end" % [bd.name, str(weather.get_body_water(bd))])
 					bd.queue_free()
-			get_viewport().disable_3d = false
+			get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	_log("link %s %s set up in %d ms" % [kind, "off" if off else "on", Time.get_ticks_msec() - t])
 
 func _bake_snow_winter() -> void:
@@ -6640,6 +6641,29 @@ func _build_cover() -> void:
 # steep unpaved road's), little bare rock (exposure under 0.3), no water, at least 3 m over the sea and, with the
 # forest, no closed canopy over it. The flattest (its steepest step) wins, one that falls before one that rises.
 # Returns [start, heading (rad, the car's rotation.y)].
+var probe_n := 0
+
+
+func _probe() -> void:
+	var probe_t := Timer.new()
+	probe_t.wait_time = 5.0
+	probe_t.autostart = true
+	add_child(probe_t)
+	probe_t.timeout.connect(func():
+		if rocks and args.has("probe-kit") and probe_n in [4, 8, 12]:
+			if probe_n == 12: rocks.cliff_block_max_slope = rocks.cliff_block_max_slope * 0.8
+			else: rocks.cliff_recess = probe_n == 8
+			_log("KIT CHANGE %d" % probe_n)
+		var lf_n = get_node_or_null("LeafFall")
+		var sd_n = get_node_or_null("SeedDown")
+		probe_n += 1
+		if (probe_n == int(args.get("probe-seeds-at", "-1"))) and sd_n:
+			var pe: Vector3 = get_viewport().get_camera_3d().global_position
+			for pi in 1500:
+				sd_n.release_at(pe + Vector3(randf_range(-20, 20), randf_range(0, 8), randf_range(-20, 20)), pi % 3, 1)
+		_log("PROBE cover %s plants %d | leaves %d crowns %d kinds %d step %.2f ms | seeds src %d aloft %d lying %d" % [str(cover.get_stream_stats().get("tiles", -1)) if cover else "-", cover.get_plant_count() if cover else -1, lf_n.get_leaf_count() if lf_n else -1, lf_n.get_crown_count() if lf_n else -1, lf_n.get_kind_count() if lf_n else -1, lf_n.get_step_time() if lf_n else -1.0, sd_n.get_source_count() if sd_n else -1, sd_n.get_aloft_count() if sd_n else -1, sd_n.get_lying_count() if sd_n else -1]))
+
+
 func _buggy_track() -> Array:
 	var length := float(args.get("buggy-run", "70"))
 	var cx := float(args.get("treeline-x", "300"))
@@ -8532,7 +8556,7 @@ func _roof_slide_shot(sb: Object, root: Node3D, axis: int, other: int, lo: Vecto
 		get_viewport().disable_3d = true
 		for i in int(float(args.get("slide-wait", "120")) * Engine.physics_ticks_per_second):
 			await get_tree().physics_frame
-		get_viewport().disable_3d = false
+		get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 		_log("roof slide: settled after %s s, %.0f kg landed" % [args.get("slide-wait", "120"), float(sb.call("get_roof_landed"))])
 	else:
 		for i in int(args.get("slide-frames", "14")):
@@ -10327,7 +10351,7 @@ func _slush_prints() -> void:
 	weather.cloud_cover = cc
 	weather.snap_to_settings()
 	weather.advance(1.0)
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	for i in 10:
 		await get_tree().process_frame
 	_log("slush prints: air at the spot %.1f C during the rain" % weather.get_air_temperature_at(best))
@@ -10798,7 +10822,7 @@ func _snow_tracks(surf: Node3D, c3: Camera3D, fwd: Vector3) -> void:
 		await get_tree().physics_frame
 	for w in tyres:
 		w.queue_free()
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	for i in 10:
 		await get_tree().process_frame
 	var hole := a + dir * 0.7 * float(n / 2)
@@ -10974,7 +10998,7 @@ func _frame_colonnade() -> void:
 	while not cover.is_stream_idle() and n2 < 600:
 		await get_tree().process_frame
 		n2 += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if veg.streaming:
 		await _forest_settle()
 	_log("colonnade cam %.1f,%.1f,%.1f along the row %s to %s (sun across %.2f)" % [cp.x, cp.y, cp.z, str(a.round()), str(b.round()), absf(dir2.cross(sun_flat).y)])
@@ -11006,7 +11030,7 @@ func _frame_host() -> void:
 	while not cover.is_stream_idle() and n < 600:
 		await get_tree().process_frame
 		n += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if veg.streaming:
 		await _forest_settle()
 	_log("host cam %.1f,%.1f,%.1f at the mistletoe host %s" % [cp.x, cp.y, cp.z, str(best.round())])
@@ -11037,7 +11061,7 @@ func _frame_struck() -> void:
 	while not cover.is_stream_idle() and n < 600:
 		await get_tree().process_frame
 		n += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	if veg.streaming:
 		await _forest_settle()
 	_log("lightning cam %.1f,%.1f,%.1f at the struck spruce %s" % [cp.x, cp.y, cp.z, str(best.round())])
@@ -11572,7 +11596,7 @@ func _shot_setup() -> void:
 	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
 		await get_tree().process_frame
 		waited += 1
-	get_viewport().disable_3d = false
+	get_viewport().disable_3d = OS.get_cmdline_user_args().has("--no-draw")
 	_log("shot: cover %s %d frames, far colours in %d, snow in %d" % ["settled in" if cover == null or cover.is_stream_idle() else "NOT SETTLED after", sw, bw, waited])
 	if landscape != null:
 		landscape.load_all_heights()

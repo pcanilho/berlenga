@@ -10639,6 +10639,7 @@ void VegetationField3D::_on_holes_changed(const Rect2 &p_rect) {
 void VegetationField3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_vegetation_fields")); // for the nodes that look the fields up while the game runs
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &VegetationField3D::_on_exclusions_changed);
 				if (!wc->is_connected(SNAME("exclusions_changed"), cb)) {

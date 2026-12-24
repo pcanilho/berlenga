@@ -5109,6 +5109,7 @@ bool Main::iteration() {
 
 	GodotProfileZoneGrouped(_profile_zone, "physics");
 	for (int iters = 0; iters < advance.physics_steps; ++iters) {
+		Engine::get_singleton()->last_physics_step = iters + 1 >= advance.physics_steps;
 		GodotProfileZone("Physics Step");
 		GodotProfileZoneGroupedFirst(_physics_zone, "setup");
 		if (Input::get_singleton()->is_agile_input_event_flushing()) {
@@ -5151,7 +5152,8 @@ bool Main::iteration() {
 			PhysicsServer2D::get_singleton()->end_sync();
 #endif // PHYSICS_2D_DISABLED
 
-			Engine::get_singleton()->_in_physics = false;
+			Engine::get_singleton()->last_physics_step = true;
+	Engine::get_singleton()->_in_physics = false;
 			exit = true;
 			break;
 		}

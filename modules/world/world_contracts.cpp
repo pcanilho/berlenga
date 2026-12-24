@@ -17,6 +17,10 @@
 /**************************************************************************/
 
 #include "world_contracts.h"
+#include "core/os/os.h"
+#include "scene/main/node.h"
+#include "core/templates/hash_map.h"
+#include "core/string/print_string.h"
 #include "core/config/engine.h"
 
 #include "core/math/geometry_2d.h"
@@ -2096,6 +2100,20 @@ bool WorldGround::has_recess() const {
 	}
 	const LocalVector<WorldRecessProvider *> *list = WorldContracts::recess_providers_list();
 	return list && !list->is_empty();
+}
+
+bool WorldGround::is_recess_settled() const {
+	if (GDVIRTUAL_IS_OVERRIDDEN(_recess_at)) {
+		return false;
+	}
+	if (const LocalVector<WorldRecessProvider *> *list = WorldContracts::recess_providers_list()) {
+		for (const WorldRecessProvider *p : *list) {
+			if (!p->contract_recess_ready()) {
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 Vector2 WorldGround::recess_at(const Vector3 &p_position) const {

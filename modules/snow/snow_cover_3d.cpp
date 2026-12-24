@@ -297,6 +297,8 @@ void SnowCover3D::_allocate() {
 	cell_canopy.fill(0.0f);
 	cell_recess.resize(nn);
 	cell_recess.fill(0.0f);
+	cell_recess_y.resize(nn);
+	cell_recess_y.fill(NAN);
 	cell_canopy_load.resize(nn);
 	cell_canopy_load.fill(0.0f);
 	for (Vector<float> *f : { &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in }) {
@@ -469,7 +471,7 @@ void SnowCover3D::_shift(Vector2i p_new_origin) {
 	const Vector2i d = p_new_origin - origin_cell;
 	// The pack is history: cells that stay keep theirs. Cells entering the square take the world tier's pack
 	// where there is one, else the state of the nearest cell that was inside it.
-	Vector<float> *fields[] = { &cell_ground, &cell_edit, &cell_edge, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
+	Vector<float> *fields[] = { &cell_ground, &cell_edit, &cell_edge, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_recess_y, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
 	Vector<uint8_t> fresh;
 	fresh.resize(n * n);
 	for (Vector<float> *f : fields) {
@@ -2267,8 +2269,13 @@ void SnowCover3D::_refresh_cell_inputs(int p_from_row, int p_to_row, const Vecto
 	const bool recess = rg && rg->has_recess() && !(rq.generator && !rq.generator->has_result());
 	if (!recess && cell_recess.size() == nn) {
 		cell_recess.fill(0.0f);
+		cell_recess_y.fill(NAN);
 	}
+	// The recess stands until its producer reports a change (recess_changed), so a cell is read once at its height,
+	// not on every sweep: the kit's boxes are looked up around each point.
+	const bool recess_kept = recess && rg->is_recess_settled();
 	LocalVector<Vector3> rp;
+	LocalVector<int> ri;
 	LocalVector<Vector2> rr;
 	// Water: the data map's surface where it is deeper than a puddle. The pack over it lies at the water
 	// surface (on ice), so the cell's ground is lifted to it; materials on the bed below read it as covered
@@ -2280,9 +2287,12 @@ void SnowCover3D::_refresh_cell_inputs(int p_from_row, int p_to_row, const Vecto
 		if (recess) {
 			// A row at a time through the producer's batch read.
 			rp.clear();
+			ri.clear();
 			for (int x = 0; x < n; x++) {
-				if (!p_only || (*p_only)[z * n + x]) {
+				const int i = z * n + x;
+				if (p_only ? (*p_only)[i] != 0 : (!recess_kept || cell_recess_y[i] != cell_ground[i])) {
 					rp.push_back(_cell_center(x, z));
+					ri.push_back(i);
 				}
 			}
 			rr.resize(rp.size());
@@ -2290,13 +2300,12 @@ void SnowCover3D::_refresh_cell_inputs(int p_from_row, int p_to_row, const Vecto
 				rg->recess_points(rp.ptr(), int(rp.size()), rr.ptr());
 			}
 			float *rw = cell_recess.ptrw();
-			int k = 0;
-			for (int x = 0; x < n; x++) {
-				if (!p_only || (*p_only)[z * n + x]) {
-					rw[z * n + x] = rr[k].x > 0.0f ? CLAMP(rr[k].y, 0.0f, 1.0f) : 0.0f;
-					k++;
-				}
+			float *ry = cell_recess_y.ptrw();
+			for (uint32_t k = 0; k < ri.size(); k++) {
+				rw[ri[k]] = rr[k].x > 0.0f ? CLAMP(rr[k].y, 0.0f, 1.0f) : 0.0f;
+				ry[ri[k]] = recess_kept ? float(rp[k].y) : NAN;
 			}
+
 		}
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
@@ -4967,6 +4976,29 @@ void SnowCover3D::_on_ground_edited(const Rect2 &p_area) {
 	_upload();
 }
 
+// The cells in the box are read again as the updates sweep over them.
+void SnowCover3D::_on_recess_changed(const AABB &p_box) {
+	const int n = resolution;
+	if (cell_recess_y.size() != n * n) {
+		return;
+	}
+	const float cs = _cell_size();
+	const Vector3 end = p_box.get_end();
+	float *ry = cell_recess_y.ptrw();
+	for (int z = 0; z < n; z++) {
+		const float pz = (origin_cell.y + z + 0.5f) * cs;
+		if (pz < p_box.position.z || pz > end.z) {
+			continue;
+		}
+		for (int x = 0; x < n; x++) {
+			const float px = (origin_cell.x + x + 0.5f) * cs;
+			if (px >= p_box.position.x && px <= end.x) {
+				ry[z * n + x] = NAN;
+			}
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Queries
 
@@ -5637,8 +5669,13 @@ void SnowCover3D::_notification(int p_what) {
 					if (!g->is_connected(SNAME("ground_edited"), cb)) {
 						g->connect(SNAME("ground_edited"), cb);
 					}
+					const Callable rcb = callable_mp(this, &SnowCover3D::_on_recess_changed);
+					if (!g->is_connected(SNAME("recess_changed"), rcb)) {
+						g->connect(SNAME("recess_changed"), rcb);
+					}
 				}
 			}
+			cell_recess_y.fill(NAN); // the rocks may have changed while this was out of the tree
 			if (cell_swe.size() != resolution * resolution) {
 				_allocate();
 			}
@@ -5677,6 +5714,10 @@ void SnowCover3D::_notification(int p_what) {
 				const Callable cb = callable_mp(this, &SnowCover3D::_on_ground_edited);
 				if (g->is_connected(SNAME("ground_edited"), cb)) {
 					g->disconnect(SNAME("ground_edited"), cb);
+				}
+				const Callable rcb = callable_mp(this, &SnowCover3D::_on_recess_changed);
+				if (g->is_connected(SNAME("recess_changed"), rcb)) {
+					g->disconnect(SNAME("recess_changed"), rcb);
 				}
 			}
 			if (WeatherMap3D *weather = WeatherMap3D::get_active()) {
@@ -5945,6 +5986,7 @@ void SnowCover3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("shake_canopy", "position", "radius", "share"), &SnowCover3D::shake_canopy);
 	ClassDB::bind_method(D_METHOD("get_canopy_capacity_at", "position"), &SnowCover3D::get_canopy_capacity_at);
 	ClassDB::bind_method(D_METHOD("get_catch_texture"), &SnowCover3D::get_catch_texture);
+	ClassDB::bind_method(D_METHOD("_get_cell_recess"), &SnowCover3D::_get_cell_recess);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("canopy_capacity", "closure", "snow_density"), &SnowCover3D::canopy_capacity);
 	ClassDB::bind_method(D_METHOD("set_ground_collision_mask", "mask"), &SnowCover3D::set_ground_collision_mask);
 	ClassDB::bind_method(D_METHOD("get_ground_collision_mask"), &SnowCover3D::get_ground_collision_mask);

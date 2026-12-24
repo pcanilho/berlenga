@@ -17,6 +17,8 @@
 /**************************************************************************/
 
 #include "seed_down_3d.h"
+#include "core/os/os.h"
+#include "core/string/print_string.h"
 
 #include "plant_generator.h"
 #include "plant_species.h"
@@ -24,6 +26,7 @@
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "modules/world/world_contracts.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
@@ -85,10 +88,10 @@ void SeedDown3D::_refresh_sources(const Vector3 &p_camera) {
 	if (!is_inside_tree()) {
 		return;
 	}
-	const TypedArray<Node> found = get_tree()->get_root()->find_children("*", "VegetationField3D", true, false);
+	const Vector<Node *> found = get_tree()->get_nodes_in_group(SNAME("_vegetation_fields"));
 	const float r2 = range * range;
 	for (int f = 0; f < found.size(); f++) {
-		VegetationField3D *vf = Object::cast_to<VegetationField3D>(found[f].operator Object *());
+		VegetationField3D *vf = Object::cast_to<VegetationField3D>(found[f]);
 		if (!vf || vf->get_biome().is_null()) {
 			continue;
 		}
@@ -190,13 +193,116 @@ void SeedDown3D::release_at(const Vector3 &p_position, int p_kind, int p_count) 
 	}
 }
 
+// The world's answers for one chunk of the seeds. On worker threads.
+void SeedDown3D::_step_ahead(uint32_t p_chunk, const WorldWeather *p_weather) {
+	const uint32_t end = MIN((p_chunk + 1) * STEP_AHEAD_CHUNK, seeds.size());
+	for (uint32_t i = p_chunk * STEP_AHEAD_CHUNK; i < end; i++) {
+		const Seed &s = seeds[i];
+		if (!s.alive || (s.lying >= 0.0f && s.on_water)) {
+			continue;
+		}
+		StepAhead &a = step_ahead[i];
+		if (s.lying >= 0.0f) {
+			a.wind = p_weather->wind_at(s.p, 0.1f);
+			continue;
+		}
+		a.ground = _ground_at(s.p);
+		a.wind = p_weather->wind_at(s.p, MAX(float(s.p.y) - a.ground, 0.05f));
+		a.wetness = p_weather->surface_wetness_at(s.p);
+	}
+}
+
+// One step of every seed: the world read ahead, each seed moved in turn, then the ones aloft landed.
+void SeedDown3D::_step_seeds(float p_delta, const WorldWeather *p_weather) {
+	flying.clear();
+	uint32_t alive = 0;
+	for (const Seed &s : seeds) {
+		alive += s.alive ? 1 : 0;
+	}
+	if (alive == 0) {
+		return;
+	}
+	step_ahead.resize(seeds.size());
+	const uint32_t chunks = Math::division_round_up(uint32_t(seeds.size()), STEP_AHEAD_CHUNK);
+	// A script's weather (a stub) answers on the main thread only, and so does the node's own height, which stands in
+	// for the ground where there is no weather.
+	static uint64_t st[4][3] = {};
+	static int sk = 0;
+	const bool serial_now = (sk / 20) % 2 == 1;
+	const uint64_t st0 = OS::get_singleton()->get_ticks_usec();
+	if (!serial_now && p_weather->has_provider() && p_weather->get_script_instance() == nullptr && alive >= STEP_AHEAD_CHUNK) {
+		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		pool->wait_for_group_task_completion(pool->add_template_group_task(this, &SeedDown3D::_step_ahead, p_weather, chunks, -1, true, SNAME("SeedDown3D seeds")));
+	} else {
+		for (uint32_t c = 0; c < chunks; c++) {
+			_step_ahead(c, p_weather);
+		}
+	}
+	const uint64_t st1 = OS::get_singleton()->get_ticks_usec();
+	for (uint32_t i = 0; i < seeds.size(); i++) {
+		Seed &s = seeds[i];
+		if (!s.alive) {
+			continue;
+		}
+		const bool aloft = s.lying < 0.0f;
+		_step_seed(s, p_delta, p_weather, step_ahead[i]);
+		if (aloft) {
+			flying.push_back(i);
+		}
+	}
+	const uint64_t st2 = OS::get_singleton()->get_ticks_usec();
+	struct Report {
+		uint64_t a, b;
+		uint32_t n, f;
+		bool ser;
+		~Report() {
+			const uint64_t c = OS::get_singleton()->get_ticks_usec();
+			st[ser][0] += b >> 32;
+			st[ser][1] += b & 0xffffffff;
+			st[ser][2] += c - a;
+			if (++sk % 40 == 0) {
+				print_line(vformat("SEEDT alive %d aloft %d us a step: pool read %d move %d water %d | serial read %d move %d water %d", n, f, st[0][0] / 20, st[0][1] / 20, st[0][2] / 20, st[1][0] / 20, st[1][1] / 20, st[1][2] / 20));
+				memset(st, 0, sizeof(st));
+			}
+		}
+	} report{ st2, ((st1 - st0) << 32) | (st2 - st1), alive, uint32_t(flying.size()), serial_now };
+	if (flying.is_empty()) {
+		return;
+	}
+	// Landing: on open water it floats; on land it is caught in the grass or lies on bare ground.
+	const WorldWater *water = WorldContracts::water();
+	const bool wet = water->has_provider();
+	if (wet) {
+		flying_at.resize(flying.size());
+		flying_water.resize(flying.size());
+		for (uint32_t k = 0; k < flying.size(); k++) {
+			const Vector3 &p = seeds[flying[k]].p;
+			flying_at[k] = Vector3(p.x, step_ahead[flying[k]].ground, p.z);
+		}
+		water->heights_at(flying_at.ptr(), int(flying_at.size()), flying_water.ptr());
+	}
+	for (uint32_t k = 0; k < flying.size(); k++) {
+		Seed &s = seeds[flying[k]];
+		const float ground = step_ahead[flying[k]].ground;
+		const bool on_water = wet && Math::is_finite(flying_water[k]) && flying_water[k] > ground + 0.005f;
+		const float top = on_water ? flying_water[k] : ground;
+		if (s.p.y <= top) {
+			s.p.y = top + (on_water ? 0.002f : 0.004f);
+			s.lying = 0.0f;
+			s.on_water = on_water;
+			s.v = Vector3();
+			s.w_turb = 0.0f;
+		}
+	}
+}
+
 // Aloft the seed moves with the wind at its height and falls at its falling speed; the closing pappus of a damp
 // seed falls two to three times faster (Seale et al. 2022). Turbulence near the ground lifts and drops it: a
 // vertical gust w' as an Ornstein-Uhlenbeck process (Langevin model of dispersal; Nathan et al. 2002, Nature 418)
 // with sigma_w about 1.25 u* and u* about a tenth of the local wind (neutral surface layer), its Lagrangian time
 // about 0.5 z / sigma_w (Wilson and Sawford 1996), so the gusts near the grass are short. No drift correction for
 // the turbulence's change with height (Thomson 1987): a seed near the ground lingers a little too long.
-void SeedDown3D::_step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_weather) {
+void SeedDown3D::_step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_weather, const StepAhead &p_ahead) {
 	if (p_seed.lying >= 0.0f) {
 		p_seed.lying += p_delta;
 		if (p_seed.lying > lie_time) {
@@ -209,7 +315,7 @@ void SeedDown3D::_step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_w
 			return;
 		}
 		// Lifted out of the grass again by a gust past the lift speed.
-		const Vector3 w = p_weather->wind_at(p_seed.p, 0.1f);
+		const Vector3 &w = p_ahead.wind;
 		const float u = Vector2(w.x, w.z).length();
 		if (u > lift_speed && rng.randf() < p_delta * (u - lift_speed) * 0.5f) {
 			p_seed.lying = -1.0f;
@@ -217,11 +323,10 @@ void SeedDown3D::_step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_w
 		}
 		return;
 	}
-	const float ground = _ground_at(p_seed.p);
-	const float h = MAX(float(p_seed.p.y) - ground, 0.05f);
-	const Vector3 wind = p_weather->wind_at(p_seed.p, h);
+	const float h = MAX(float(p_seed.p.y) - p_ahead.ground, 0.05f);
+	const Vector3 &wind = p_ahead.wind;
 	const float u = Vector2(wind.x, wind.z).length();
-	const float wet = CLAMP(p_weather->surface_wetness_at(p_seed.p), 0.0f, 1.0f);
+	const float wet = CLAMP(p_ahead.wetness, 0.0f, 1.0f);
 	const float fall = _fall_speed(p_seed.kind) * (1.0f + 1.5f * wet);
 	const float sigma = 0.125f * u;
 	const float tl = CLAMP(0.5f * h / MAX(sigma, 0.05f), 0.05f, 2.0f); // Eddies grow with height: T_L about 0.5 z / sigma_w.
@@ -231,24 +336,6 @@ void SeedDown3D::_step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_w
 	p_seed.v = p_seed.v.lerp(air, MIN(1.0f, p_delta / 0.04f));
 	p_seed.p += p_seed.v * p_delta;
 	p_seed.spin += p_delta * (0.5f + u * 0.3f);
-	// Landing: on open water it floats; on land it is caught in the grass or lies on bare ground.
-	float top = ground;
-	const WorldWater *water = WorldContracts::water();
-	bool on_water = false;
-	if (water->has_provider()) {
-		const float wh = water->height_at(Vector3(p_seed.p.x, ground, p_seed.p.z));
-		if (Math::is_finite(wh) && wh > ground + 0.005f) {
-			top = wh;
-			on_water = true;
-		}
-	}
-	if (p_seed.p.y <= top) {
-		p_seed.p.y = top + (on_water ? 0.002f : 0.004f);
-		p_seed.lying = 0.0f;
-		p_seed.on_water = on_water;
-		p_seed.v = Vector3();
-		p_seed.w_turb = 0.0f;
-	}
 }
 
 void SeedDown3D::advance(float p_seconds, bool p_release) {
@@ -262,11 +349,7 @@ void SeedDown3D::advance(float p_seconds, bool p_release) {
 		if (p_release) {
 			_release(cam, dt, wm);
 		}
-		for (Seed &s : seeds) {
-			if (s.alive) {
-				_step_seed(s, dt, wm);
-			}
-		}
+		_step_seeds(dt, wm);
 	}
 }
 
@@ -424,7 +507,15 @@ void SeedDown3D::_ensure_draws() {
 
 void SeedDown3D::_upload() {
 	_ensure_draws();
+	int alive[KIND_MAX] = {};
+	for (const Seed &s : seeds) {
+		alive[s.kind] += s.alive ? 1 : 0;
+	}
 	for (int k = 0; k < KIND_MAX; k++) {
+		if (alive[k] == 0 && drawn[k] == 0) {
+			continue;
+		}
+		drawn[k] = alive[k];
 		Vector<float> buf;
 		buf.resize(MAX(max_seeds, 1) * 12);
 		float *w = buf.ptrw();
@@ -467,6 +558,7 @@ void SeedDown3D::_notification(int p_what) {
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				rng.seed(uint64_t(get_instance_id()));
 				set_physics_process_internal(true);
+				set_process_internal(true);
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
@@ -474,7 +566,7 @@ void SeedDown3D::_notification(int p_what) {
 				return;
 			}
 			if (still_shot) {
-				_upload();
+				upload_due = true;
 				return;
 			}
 			const float dt = float(get_physics_process_delta_time());
@@ -486,17 +578,21 @@ void SeedDown3D::_notification(int p_what) {
 			}
 			const WorldWeather *wm = WorldContracts::weather();
 			_release(cam, dt, wm);
+			_step_seeds(dt, wm);
 			const float r2 = (range * 1.5f) * (range * 1.5f);
 			for (Seed &s : seeds) {
-				if (!s.alive) {
-					continue;
-				}
-				_step_seed(s, dt, wm);
-				if (s.p.distance_squared_to(cam) > r2) {
+				if (s.alive && s.p.distance_squared_to(cam) > r2) {
 					s.alive = false; // Gone out of view: its slot for another.
 				}
 			}
-			_upload();
+			upload_due = true;
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			// The frame draws only where its last step left them.
+			if (upload_due) {
+				upload_due = false;
+				_upload();
+			}
 		} break;
 	}
 }

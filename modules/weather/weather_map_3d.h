@@ -163,6 +163,7 @@ private:
 	int season_cache_day = 0;
 	float season_cache_anomaly = 0.0f;
 	WeatherSeason::State season_cache;
+	const WeatherSeason::State &_season_now(); // today's at ground_height, worked out once a day
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
@@ -348,6 +349,14 @@ private:
 	CellPass cell_pass;
 
 	Gust gusts[GUST_COUNT];
+	struct GustLanes { // the same waves, an array of each number, for _gust_at()
+		float along[GUST_COUNT];
+		float across[GUST_COUNT];
+		float amplitude[GUST_COUNT];
+		float phase[GUST_COUNT];
+	};
+	GustLanes gust_lanes = {};
+	void _fill_gust_lanes();
 	float gust_sigma_scale = 1.0f; // turbulence intensity of the base wind, for shaders
 	double weather_time = 0.0;
 	double update_accum = 0.0; // weather seconds since the last cell update

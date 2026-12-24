@@ -144,6 +144,8 @@ public:
 	// rendering (RenderingServer::sync and draw, which hold for the display's interval under vsync). QualityBenchmark.
 	uint64_t get_main_thread_work_usec() const { return _main_thread_work_usec; }
 	uint64_t get_process_frames() const { return _process_frames; }
+	bool last_physics_step = true;
+	bool is_last_physics_step() const { return last_physics_step; }
 	bool is_in_physics_frame() const { return _in_physics; }
 	uint64_t get_frame_ticks() const { return _frame_ticks; }
 	double get_process_step() const { return _process_step; }

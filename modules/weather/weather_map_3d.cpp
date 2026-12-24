@@ -42,6 +42,8 @@
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
 
+#include "modules/world/wide_float.h"
+
 #include <cmath>
 
 WeatherMap3D *WeatherMap3D::active = nullptr;
@@ -106,6 +108,7 @@ void WeatherMap3D::_build_gusts(bool p_keep_phases) {
 			}
 		}
 	}
+	_fill_gust_lanes();
 }
 
 float WeatherMap3D::get_sigma_u(float p_wind10) const {
@@ -122,6 +125,15 @@ float WeatherMap3D::get_eddy_share() const {
 	return Math::sqrt(v / 3.0f);
 }
 
+void WeatherMap3D::_fill_gust_lanes() {
+	for (int i = 0; i < GUST_COUNT; i++) {
+		gust_lanes.along[i] = gusts[i].k.x;
+		gust_lanes.across[i] = gusts[i].k.y;
+		gust_lanes.amplitude[i] = gusts[i].amplitude;
+		gust_lanes.phase[i] = float(gusts[i].phase);
+	}
+}
+
 Vector3 WeatherMap3D::_gust_at(Vector3 p_position, Vector2 p_mean) const {
 	const float speed = p_mean.length();
 	if (speed < 1e-3f || gust_intensity <= 0.0f) {
@@ -135,10 +147,20 @@ Vector3 WeatherMap3D::_gust_at(Vector3 p_position, Vector2 p_mean) const {
 	const Vector2 p(p_position.x, p_position.z);
 	const float a = p.dot(ea);
 	const float c = p.dot(ec);
-	float g[3] = { 0, 0, 0 };
-	for (int i = 0; i < GUST_COUNT; i++) {
-		const Gust &gu = gusts[i];
-		g[i / GUSTS_PER_AXIS] += gu.amplitude * Math::cos(gu.k.x * a + gu.k.y * c + float(gu.phase));
+	float g[3];
+	static_assert(GUSTS_PER_AXIS == 8);
+	for (int axis = 0; axis < 3; axis++) {
+		// An axis's eight waves, four at a time.
+		WideFloat sum[2];
+		for (int half = 0; half < 2; half++) {
+			const int i = axis * GUSTS_PER_AXIS + half * 4;
+			WideFloat sine, cosine;
+			(WideFloat::load(gust_lanes.along + i) * a + WideFloat::load(gust_lanes.across + i) * c + WideFloat::load(gust_lanes.phase + i)).sincos(sine, cosine);
+			sum[half] = WideFloat::load(gust_lanes.amplitude + i) * cosine;
+		}
+		float w[4];
+		(sum[0] + sum[1]).store(w);
+		g[axis] = (w[0] + w[2]) + (w[1] + w[3]);
 	}
 	const Vector2 along = p_mean / speed;
 	const Vector2 across(-along.y, along.x);
@@ -169,35 +191,49 @@ float WeatherMap3D::_patch_at(Vector2 p_xz, float p_height) const {
 // and its lattice scrolls up through itself once per turnover time, size over sigma_u, so the eddies form and fade.
 namespace {
 
-uint32_t eddy_hash(int p_x, int p_y, int p_z) {
-	const uint32_t m = WeatherMap3D::EDDY_PERIOD - 1;
-	uint32_t h = (uint32_t(p_x) & m) * 73856093u ^ (uint32_t(p_y) & m) * 19349663u ^ (uint32_t(p_z) & m) * 83492791u;
-	h ^= h >> 16u;
-	h *= 0x7feb352du;
-	h ^= h >> 15u;
-	h *= 0x846ca68bu;
-	h ^= h >> 16u;
-	return h;
+// The lattice hashed at one corner of a cell, for the three noises (and one lane over): the seeds are the lanes.
+_FORCE_INLINE_ WideFloat eddy_corner(const WideInt &p_x, const WideInt &p_y, const WideInt &p_z) {
+	WideInt h = p_x ^ p_y ^ p_z;
+	h = h ^ h.shift_right<16>();
+	h = h * WideInt::all(0x7feb352du);
+	h = h ^ h.shift_right<15>();
+	h = h * WideInt::all(0x846ca68bu);
+	h = h ^ h.shift_right<16>();
+	return WideFloat::from_int(h & WideInt::all(0xffffffu)) / 16777216.0f;
 }
 
-// Value noise with its gradient (quintic fade, Quilez's analytic derivatives), centred on 0.
-float eddy_noise(const Vector3 &p_x, int p_seed, Vector3 &r_gradient) {
-	const float fx = Math::floor(p_x.x);
-	const float fy = Math::floor(p_x.y);
-	const float fz = Math::floor(p_x.z);
-	const int ix = int(fx) + p_seed * 31;
-	const int iy = int(fy) + p_seed * 57;
-	const int iz = int(fz) + p_seed * 113;
-	const Vector3 f(p_x.x - fx, p_x.y - fy, p_x.z - fz);
+// Three value noises at one point with their gradients (quintic fade, Quilez's analytic derivatives), centred on 0.
+void eddy_noises(const Vector3 &p_x, float r_value[4], Vector3 r_gradient[3]) {
+	typedef WideFloat F;
+	const float floor_x = Math::floor(p_x.x);
+	const float floor_y = Math::floor(p_x.y);
+	const float floor_z = Math::floor(p_x.z);
+	const uint32_t ix = uint32_t(int(floor_x)), iy = uint32_t(int(floor_y)), iz = uint32_t(int(floor_z));
+	const Vector3 f(p_x.x - floor_x, p_x.y - floor_y, p_x.z - floor_z);
 	const Vector3 u = f * f * f * (f * (f * 6.0f - Vector3(15, 15, 15)) + Vector3(10, 10, 10));
 	const Vector3 du = f * f * 30.0f * (f * (f - Vector3(2, 2, 2)) + Vector3(1, 1, 1));
-	auto v = [&](int dx, int dy, int dz) { return float(eddy_hash(ix + dx, iy + dy, iz + dz) & 0xffffffu) / 16777216.0f; };
-	const float a = v(0, 0, 0), b = v(1, 0, 0), c = v(0, 1, 0), d = v(1, 1, 0);
-	const float e = v(0, 0, 1), g = v(1, 0, 1), h = v(0, 1, 1), k = v(1, 1, 1);
-	const float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g;
-	const float k7 = -a + b + c - d + e - g - h + k;
-	r_gradient = du * Vector3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
-	return a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z - 0.5f;
+	const WideInt mask = WideInt::all(WeatherMap3D::EDDY_PERIOD - 1);
+	const WideInt x = WideInt::all(ix) + WideInt::of(0, 31, 62, 93);
+	const WideInt y = WideInt::all(iy) + WideInt::of(0, 57, 114, 171);
+	const WideInt z = WideInt::all(iz) + WideInt::of(0, 113, 226, 339);
+	const WideInt one = WideInt::all(1);
+	const WideInt px = WideInt::all(73856093u), py = WideInt::all(19349663u), pz = WideInt::all(83492791u);
+	const WideInt x0 = (x & mask) * px, x1 = ((x + one) & mask) * px;
+	const WideInt y0 = (y & mask) * py, y1 = ((y + one) & mask) * py;
+	const WideInt z0 = (z & mask) * pz, z1 = ((z + one) & mask) * pz;
+	const F a = eddy_corner(x0, y0, z0), b = eddy_corner(x1, y0, z0), c = eddy_corner(x0, y1, z0), d = eddy_corner(x1, y1, z0);
+	const F e = eddy_corner(x0, y0, z1), g = eddy_corner(x1, y0, z1), h = eddy_corner(x0, y1, z1), k = eddy_corner(x1, y1, z1);
+	const F k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g;
+	const F k7 = b - a + c - d + e - g - h + k;
+	const F ux = F::all(u.x), uy = F::all(u.y), uz = F::all(u.z);
+	float gradient[3][4];
+	((k1 + k4 * uy + k6 * uz + k7 * uy * uz) * float(du.x)).store(gradient[0]);
+	((k2 + k5 * uz + k4 * ux + k7 * uz * ux) * float(du.y)).store(gradient[1]);
+	((k3 + k6 * ux + k5 * uy + k7 * ux * uy) * float(du.z)).store(gradient[2]);
+	for (int i = 0; i < 3; i++) {
+		r_gradient[i] = Vector3(gradient[0][i], gradient[1][i], gradient[2][i]);
+	}
+	(a + k1 * ux + k2 * uy + k3 * uz + k4 * ux * uy + k5 * uy * uz + k6 * uz * ux + k7 * ux * uy * uz - 0.5f).store(r_value);
 }
 
 // The lattice turned off the axes (an orthonormal turn, Quilez's): value noise's gradient vanishes across its lattice
@@ -205,17 +241,15 @@ float eddy_noise(const Vector3 &p_x, int p_seed, Vector3 &r_gradient) {
 const Basis EDDY_TURN(0.0f, 0.8f, 0.6f, -0.8f, 0.36f, -0.48f, -0.6f, -0.48f, 0.64f);
 
 Vector3 eddy_raw_curl(const Vector3 &p_q, float p_ramp, float p_ramp_slope) {
-	Vector3 g0, g1, g2;
-	const Vector3 t = EDDY_TURN.xform(p_q);
-	const float n0 = eddy_noise(t, 0, g0);
-	eddy_noise(t, 1, g1);
-	const float n2 = eddy_noise(t, 2, g2);
-	g0 = EDDY_TURN.xform_inv(g0);
-	g1 = EDDY_TURN.xform_inv(g1);
-	g2 = EDDY_TURN.xform_inv(g2);
+	float n[4];
+	Vector3 g[3];
+	eddy_noises(EDDY_TURN.xform(p_q), n, g);
+	const Vector3 g0 = EDDY_TURN.xform_inv(g[0]);
+	const Vector3 g1 = EDDY_TURN.xform_inv(g[1]);
+	const Vector3 g2 = EDDY_TURN.xform_inv(g[2]);
 	// curl(r psi) = r curl(psi) + grad(r) x psi, grad(r) = (0, r', 0).
 	const Vector3 curl(g2.y - g1.z, g0.z - g2.x, g1.x - g0.y);
-	return curl * p_ramp + Vector3(p_ramp_slope * n2, 0.0f, -p_ramp_slope * n0);
+	return curl * p_ramp + Vector3(p_ramp_slope * n[2], 0.0f, -p_ramp_slope * n[0]);
 }
 
 // The raw curl's spread per horizontal component, measured once over the field.
@@ -1568,6 +1602,7 @@ void WeatherMap3D::_advance(double p_weather_dt, double p_real_dt) {
 		Gust &g = gusts[i];
 		g.phase = Math::fmod(g.phase - double(g.k.x) * cur_wind_speed * p_real_dt, Math::TAU);
 	}
+	_fill_gust_lanes();
 }
 
 void WeatherMap3D::advance(float p_seconds) {
@@ -1799,7 +1834,7 @@ int WeatherMap3D::get_day_of_year() const {
 // moisture and z its day's mean temperature at the ground (the cured share, WorldContracts::cured_share_for_season), w
 // 1 while published. Set again when the day (or the live anomaly) moves the season.
 void WeatherMap3D::_publish_season_global() {
-	const Dictionary s = get_season();
+	const WeatherSeason::State &s = _season_now();
 	const WeatherSeason::Climate cl = _season_climate();
 	// weather_climate_july: the July mean at the reference height and the July lapse rate, for the cold summer's bare
 	// share (WorldContracts::bare_share_for_july, wc_climate_july).
@@ -1808,7 +1843,7 @@ void WeatherMap3D::_publish_season_global() {
 		july_published = jul;
 		_set_global("weather_climate_july", jul, RSE::GLOBAL_VAR_TYPE_VEC4);
 	}
-	const Vector4 v(cl.precipitation, float(s.get("soil_moisture", 1.0f)), float(s.get("temperature", 10.0f)), 1.0f);
+	const Vector4 v(cl.precipitation, float(s.soil_moisture), float(s.temperature), 1.0f);
 	if (v.is_equal_approx(climate_published)) {
 		return;
 	}
@@ -1816,7 +1851,7 @@ void WeatherMap3D::_publish_season_global() {
 	_set_global("weather_climate", v, RSE::GLOBAL_VAR_TYPE_VEC4);
 }
 
-Dictionary WeatherMap3D::get_season() {
+const WeatherSeason::State &WeatherMap3D::_season_now() {
 	const int day = get_day_of_year();
 	if (!season_cached || day != season_cache_day || Math::abs(season_anomaly - season_cache_anomaly) > 0.25f) {
 		season_cache = WeatherSeason::compute(_season_climate(), ground_height, day, season_anomaly);
@@ -1824,7 +1859,11 @@ Dictionary WeatherMap3D::get_season() {
 		season_cache_anomaly = season_anomaly;
 		season_cached = true;
 	}
-	return WeatherSeason::to_dictionary(season_cache);
+	return season_cache;
+}
+
+Dictionary WeatherMap3D::get_season() {
+	return WeatherSeason::to_dictionary(_season_now());
 }
 
 Dictionary WeatherMap3D::get_season_at_height(float p_height) const {
