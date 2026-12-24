@@ -2884,6 +2884,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_skip_unlit) {
 		inject_define(sources, "#define RT_SHADOW_SKIP_UNLIT\n");
 	}
+	// rendering/pathtracing/hit_motion_once: a hit finds where its point was last frame once, for all that ask.
+	static const bool hit_motion_once = bool(GLOBAL_GET("rendering/pathtracing/hit_motion_once"));
+	if (hit_motion_once) {
+		inject_define(sources, "#define RT_HIT_MOTION_ONCE\n");
+	}
 	// rendering/pathtracing/shadow_single_site: the closest hit traces its light samples' shadow rays from one place.
 	static const bool shadow_single_site = bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site"));
 	if (shadow_single_site) {
