@@ -20724,8 +20724,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// while one of those maps is live, it answers for them again. Blades keep nearly all of theirs, and a burning tree's
 		// leaves are cut out, so they ask their shader anyway.
 		thin_light_covered = thin_light_by_material && _plants_may_be_covered();
-		// With the light from the material no draw is made before the hit, so there is nothing to sort by.
-		const bool thin_shadow_hint = !thin_light_by_material && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		// With the light from the material a traced shadow ray makes no draw before the hit, so there is nothing to sort by.
+		// Inline shadow rays know no light by material: the hit's draw decides for them, as without it.
+		const bool thin_shadow_hint = (!thin_light_by_material || (p_rt_flags & SceneShaderRaytracing::RT_FLAG_RAY_QUERY_SHADOWS_ENABLED)) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(thin_light_by_material ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL : 0u) |
 				(thin_light_covered ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED : 0u) |
