@@ -458,8 +458,11 @@ comes when it is ready (after 60 updates more the frame does wait): in the first
 up, 725 of 2,939 on a walk with four busy cores; now none did of 2,940.
 
 Still filled at once: a field's first tiles, `still_shot`, the editor, `max_tiles_per_frame` 0, and tiles that a hole, a
-crop field or a keep-out area cuts, whose shapes only the main thread may read. `docs/bench/grass/tile_fill_test.gd` holds
-the two ways against each other blade for blade. PERF_FEATURES counts `grass_tiles`, `grass_tiles_worker` and
+crop field or a keep-out area cuts, whose shapes only the main thread may read. What changes only part of the ground (a burn, a
+keep-out area, a hole, a mound) starts the tiles on their way there again (`_fill_outdate()`): they read the ground as it was,
+and once in place they would keep those blades for good. `docs/bench/grass/tile_fill_test.gd` holds
+the two ways against each other blade for blade, with a burn, a keep-out area, stones and a path that come and go while
+tiles are on their way. PERF_FEATURES counts `grass_tiles`, `grass_tiles_worker` and
 `grass_tiles_waited`.
 
 ### GPU grass per frame, checked again (6 Dec 2026)
