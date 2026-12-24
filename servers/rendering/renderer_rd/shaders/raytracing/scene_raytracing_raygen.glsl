@@ -3274,7 +3274,8 @@ void main() {
 			// (power heuristic). bsdf_pdf is the bounce's density there (sample_surface_continuation()); 0, or a
 			// medium or walk code under their flags, where the ray left a lobe no light sample draws.
 			// The light grid's rays share only emissive surfaces with light samples (plight_bounce()).
-			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active() && rt_launch_band.pass != RT_PASS_GRID_BOUNCE) {
+			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active() && rt_launch_band.pass != RT_PASS_GRID_BOUNCE &&
+					!rt_sky_pdf_counts_whole(ps.bsdf_pdf)) {
 				float a = ps.bsdf_pdf * ps.bsdf_pdf;
 				float pl = rt_sky_pdf(gl_WorldRayDirectionEXT);
 				sky_color *= a / (a + pl * pl);
