@@ -685,6 +685,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# (cages) writes only its own slots again. A pause in path tracing (cages) freed the cages of slots just kept, and
 	# a cage that went left the other kept slots reading its place in the shared tables: crashes.
 	# Mesh instances that only moved have their slots moved in place (moving).
+	# lods: mesh instances with levels of detail keep slots until the camera takes them past a switch. A level too long kept
+	# barely shows at this size, so the run with slots compares every kept slot with a fresh one (RT_PERSISTENT_MISMATCH).
 	# parts also holds a plant traced as one BLAS (merge_plant_parts, on) against an instance a part (off): exactly, and
 	# resting and swaying plants must both have been.
 	# rest: grass tiles at rest, each as one BLAS against an instance a blade (grass_patches). A blade edge may round to the
@@ -720,17 +722,18 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		for scene in mixed cages bare parts moving fall rest walk cut views; do
+		for scene in mixed cages bare parts lods moving fall rest walk cut views; do
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
+			validate=0; [ $scene = lods ] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
-			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
+			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 		done
 		wait
 	done
 	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare parts moving fall rest walk cut views; do
+	for scene in mixed cages bare parts lods moving fall rest walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -760,7 +763,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, meshes with levels of detail, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
 	fi
 fi
 
