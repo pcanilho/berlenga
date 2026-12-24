@@ -59,6 +59,7 @@ draw.
 | Same: cluster table | 6.5 MB | 2.4 MB |
 | Stand of brambles: cluster indices | 0.9 MB | 0.3 MB |
 | Same: pictures | | 61 dB, 19 of 518,400 pixels off by more than 16 |
+| Same: path traced, 2 and 24 samples | | 47 and 57 dB: noise, the averages match |
 
 The 6.5 MB left is one mesh with a hierarchy; with `cluster_lod` off none is left.
 
