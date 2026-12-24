@@ -29,12 +29,23 @@ candidates.
 Two scene-elision bits (spec constant RT_FLAGS, as the material elision bits 11-17):
 
 - RT_FLAG_SCENE_NO_VOLUME (bit 21): no simulated (PhysXFlow3D) or dense (PhysXWaterMist3D) volume was
-  published in the last 240 frames (RTVolumes::seen_recently()). rt_volume_enabled() folds to false.
+  published in the last five minutes (RTVolumes::seen_recently(), ELISION_WINDOW_USEC). rt_volume_enabled() folds to false.
 - RT_FLAG_SCENE_NO_MEDIA (bit 22): rendering/pathtracing/refraction is off, or no material bounds a medium. The
   camera's medium probe, the segments in water with their light and scattering, and the caustics fold. (On 9 Dec this
   bit covered the caustics alone.)
 - RT_FLAG_SCENE_NO_HAIR (bit 17, there before) now also asks that no material scatters light below its surface:
   rt_sss_walk() and the entry into it fold. Skin comes with hair, and no other bit of the variant key is free.
+
+Gas or water that was really there stays compiled in for five minutes after it goes: an unused variant is freed after
+20 s, so smoke or water that comes and goes would build its variant each time. A custom shader that is only not known
+yet keeps the code in for as long as it is unknown, no longer.
+
+The hit shaders read the same RT_FLAGS (shadows through gas, refraction, photons), so each new variant compiles every
+material's hit groups again, not the raygen alone.
+
+The caustics keep their state only while the traced variant holds the photons: a water material may be found after the
+frame picked its variant, and a map slot that turns without its photon pass is not cleared (seen as one frame 29% too
+bright). Ray-traced GI keeps gas and water compiled in: no complete variant stands by there.
 
 Both fold code that the frame would skip at run time anyway, so the image is unchanged. The variant that
 leaves nothing out stands by (except on CPU devices), so a fire that starts is traced with its gas from
