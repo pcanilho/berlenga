@@ -153,7 +153,7 @@ void main() {
 		}
 
 		// Shadow and bounce rays skip a copy smaller than this (RenderRaytracing::_apply_tiny_far_cull()).
-		tiny = job.tiny_mask_word != 0u && radius < view.tiny_eye.w * distance(centre, view.tiny_eye.xyz);
+		tiny = job.tiny_mask_word != 0u && radius > 0.0 && radius < view.tiny_eye.w * distance(centre, view.tiny_eye.xyz);
 
 		// mesh_surface_get_lod(): the coarsest level before the first one whose edge looks too long.
 		if (job.level_count > 1u) {

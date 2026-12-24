@@ -2012,6 +2012,7 @@ private:
 
 	RID_Owner<RTDeformedCacheEntry> deformed_pool;
 	RID_Owner<RTMergedMMEntry> merged_mm_pool;
+	LocalVector<RID> measured_mm_entries; // _measure_capture_memory()'s.
 	RTPoolSweep deformed_sweep; // TTL eviction of deformed_pool.
 	RTPoolSweep merged_mm_sweep; // TTL eviction of merged_mm_pool.
 	uint64_t merged_mm_resident_bytes = 0; // Last measure of merged_mm_pool (_evict_merged_mm_over_budget).
@@ -2623,6 +2624,30 @@ private:
 		uint64_t mm_change = 0;
 	};
 	LocalVector<RestRecordCopy> rest_record_copies;
+	// A tile whose records are missing or out of date (_collect_rest_records()).
+	struct RestRecordCandidate {
+		const void *surf = nullptr; // Its key in rest_tiles.
+		RTVertexCapture::Layout layout;
+		RTVertexCapture::Stamps inputs;
+		Transform3D transform;
+		float distance_squared = 0.0f;
+		uint64_t set = 0;
+		uint32_t variant_count = 0;
+		bool refresh = false; // Has records already: after the tiles without, oldest first.
+		uint32_t recorded_frame = 0;
+		Vector3 camera;
+		RID mm_buffer;
+		uint32_t mm_first = 0;
+		uint32_t mm_stride = 0;
+		uint64_t mm_change = 0;
+		bool operator<(const RestRecordCandidate &p_other) const {
+			if (refresh != p_other.refresh) {
+				return !refresh;
+			}
+			return refresh ? recorded_frame < p_other.recorded_frame : distance_squared < p_other.distance_squared;
+		}
+	};
+	LocalVector<RestRecordCandidate> rest_record_candidates; // Kept for its storage, as measured_mm_entries is.
 	// Live counts of the tiles compacted in one frame, read back a few frames later (_apply_rest_live_counts()).
 	struct RestLivePending {
 		LocalVector<const void *> tiles;
@@ -2665,6 +2690,8 @@ private:
 		uint32_t surface_counter = 0;
 		bool omm = false; // Its BLAS has an opacity micromap.
 	};
+	// Entering a variant may move the others, and RestPatchSet::first points into it: nothing may be entered between
+	// _update_rest_sets_ready() and the end of the TLAS build.
 	AHashMap<const void *, RestVariantGeometry> rest_variant_geometry;
 	LocalVector<uint32_t> rest_variant_table; // Per variant of a job: entry, mirrored entry, BLAS address (2 words).
 	LocalVector<uint32_t> rest_tile_table; // Per tile slot: instance data address (2), layout, records address (2), first record, live list, pad.

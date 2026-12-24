@@ -88,6 +88,24 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		RID bound_material;
 		RID bound_capture;
 	};
+	// The order captures are recorded in.
+	struct RTCaptureOrder {
+		uint64_t shader = 0;
+		uint64_t material = 0;
+		uint64_t mesh = 0;
+		uint32_t request = 0;
+
+		bool operator<(const RTCaptureOrder &p_other) const {
+			if (shader != p_other.shader) {
+				return shader < p_other.shader;
+			}
+			if (material != p_other.material) {
+				return material < p_other.material;
+			}
+			return mesh != p_other.mesh ? mesh < p_other.mesh : request < p_other.request;
+		}
+	};
+	LocalVector<RTCaptureOrder> rt_capture_order;
 	bool _record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element, RTCaptureRecordState &r_state);
 	bool _rt_capture_variant_ready(const SceneShaderForwardClustered::ShaderData *p_shader);
 	uint64_t _rt_capture_input_mask(SceneShaderForwardClustered::ShaderData *p_shader);
