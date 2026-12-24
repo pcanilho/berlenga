@@ -15,8 +15,6 @@ jobs:
       matrix:
         include:
           - { runner: macos-26-intel, arch: x86_64, key: x86 }
-          - { runner: macos-14, arch: arm64, key: arm }
-          - { runner: macos-26, arch: arm64, key: arm26 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     env:
@@ -89,6 +87,28 @@ jobs:
           P
               head -c 20000 "$OUT/$TAG.log"
             done
+          done
+
+      - name: Where it stops
+        if: ${{ !cancelled() }}
+        run: |
+          bin=$(ls bin/godot.macos.template_debug.${{ matrix.arch }} | head -n 1)
+          export OUT="$RUNNER_TEMP/out"
+          for driver in metal vulkan; do
+            echo "== lldb $driver"
+            TAG=lldb_$driver perl -e 'alarm 300; exec @ARGV' lldb --batch -o "settings set target.disable-aslr false" -o run -k "bt 40" -k "thread info" -k quit -- "$bin" --rendering-driver $driver --rendering-method mobile --audio-driver Dummy --path docs/bench/metal_times 2>&1 | tail -80 || true
+          done
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -2); do
+            echo "== $f"
+            python3 - "$f" <<'P'
+          import json, sys
+          s = open(sys.argv[1]).read().split("\n", 1)[1]
+          d = json.loads(s)
+          print(d.get("exception"), d.get("termination"), d.get("asi"))
+          im = d["usedImages"]
+          for fr in d.get("lastExceptionBacktrace", []) + d["threads"][d["faultingThread"]]["frames"][:40]:
+              print(im[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("symbolLocation"))
+          P
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
