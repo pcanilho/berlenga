@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--patch] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--ab=shading/region_gates,...] [--vt-truth]
+#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--patch] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--split-view] [--ab=shading/region_gates,...] [--vt-truth]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -222,11 +222,12 @@ func _initialize() -> void:
 			await process_frame
 	# --patch: the ground a character stands on (GroundSurface3D, 32 m round the camera), a dozen footprints ahead of it.
 	# --patch=coarse: with a sixteenth of its triangles, for a software driver (one thread runs its vertices).
+	var prints: GroundSurface3D
 	if args.has("patch"):
 		var walker := Node3D.new()
 		world.add_child(walker)
 		walker.position = Vector3(eye.x, land.get_height(eye), eye.z)
-		var prints := GroundSurface3D.new()
+		prints = GroundSurface3D.new()
 		prints.light_budget = true
 		prints.keep_ruts = false
 		prints.ground_type = GroundSurface3D.GROUND_SOIL
@@ -320,11 +321,29 @@ func _initialize() -> void:
 					times.append(RenderingServer.viewport_get_measured_render_time_gpu(rid))
 				times.sort()
 				var stats := land.get_stats()
-				var draws := get_root().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)
-				print("AB %s %s draws=%d page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", draws, stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
+				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
 				if turn < 2:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
 			ProjectSettings.set_setting(setting, true)
+	# --split-view: which pixels of the patch the page shader draws: grey in split_view.png, where its pick chooses them, and
+	# in split_flat.png, where it draws the whole patch (raster_flat_test).
+	if args.has("split-view") and prints:
+		var vt_setting := "rendering/terrain/virtual_texture/"
+		ProjectSettings.set_setting(vt_setting + "patch_page_shader", false)
+		await RenderingServer.frame_post_draw
+		for child in prints.get_children(true):
+			if child is MeshInstance3D and child.material_override is TerrainMaterial3D:
+				var ground: TerrainMaterial3D = child.material_override
+				RenderingServer.instance_geometry_set_color_material(child.get_instance(), ground.get_page_material(true), ground.get_page_pick_material())
+		for i in 12:
+			await RenderingServer.frame_post_draw
+		get_root().get_texture().get_image().save_png("%s/split_view.png" % out)
+		ProjectSettings.set_setting(vt_setting + "patch_page_shader", true)
+		ProjectSettings.set_setting(vt_setting + "raster_flat_test", true)
+		for i in 12:
+			await RenderingServer.frame_post_draw
+		get_root().get_texture().get_image().save_png("%s/split_flat.png" % out)
+		ProjectSettings.set_setting(vt_setting + "raster_flat_test", false)
 	# --vt-truth: what the pages do to the picture. The view with the pages read (vt_pages.png), with the blend per pixel
 	# (vt_blend.png), both through TAA, and the blend at 4 x 4 the pixels (vt_truth.png, to be averaged down). vt_missing.png:
 	# the pages read, with the blend where one is missing instead of the next coarser page (virtual_texture/next_coarser off).
