@@ -377,7 +377,7 @@
 		</member>
 		<member name="auto_rebuild" type="bool" setter="set_auto_rebuild" getter="is_auto_rebuild" default="true">
 			Rebuilds once the [member source] generator has a result and each time it generates again, in the editor too, and points a [TerrainMaterial3D] material at that generator.
-			Any other [member source], or [member height_image] without a source, is built once when the scene starts, after every node's [method Node._ready]. If the source has a [code]has_result()[/code] method that returns [code]false[/code], the landscape waits. If it has a [code]generated[/code] signal without arguments, the landscape rebuilds each time it is emitted. Without that signal, call [method rebuild] after the heights change.
+			Any other [member source], or [member height_image] without a source, is built once when the scene starts, after every node's [method Node._ready]. If the source has a [code]has_result()[/code] method that returns [code]false[/code], the landscape waits. If it has a [code]generated[/code] signal without arguments, the landscape rebuilds each time it is emitted. Without that signal, call [method rebuild] once the heights are ready or have changed: a landscape that waits is not told otherwise.
 		</member>
 		<member name="rebuild_button" type="Callable" setter="" getter="get_rebuild_button" default="Callable()">
 			Rebuilds the landscape.
