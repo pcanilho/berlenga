@@ -11484,7 +11484,7 @@ static void _rt_upload_persistent_rows(RID &r_buffer, uint32_t &r_capacity, cons
 
 // Gives this view's captured plants their poses' places, which they keep while they are captured: a row that names a pose
 // (its motion) outlives the frame.
-void RenderRaytracing::_open_plant_poses(RTViewportState *p_state) {
+void RenderRaytracing::_open_plant_poses(RTViewportState *p_state, const LocalVector<RTCaptureRequest> &p_requests) {
 	RTPlantPoses &poses = p_state->plant_poses;
 	poses.groups.clear();
 	poses.by_assembly.clear();
@@ -11493,6 +11493,14 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state) {
 	poses.count = 0;
 	poses.assembly_hash = 0;
 	poses.lost = false;
+	// One whose capture was not drawn this frame (its pipeline is still compiling) has no points: it is traced at rest.
+	for (uint32_t i = 0; i < plant_pose_captures.size();) {
+		if (get_cage_capture(plant_pose_captures[i].surf, p_requests)) {
+			i++;
+		} else {
+			plant_pose_captures.remove_at(i);
+		}
+	}
 	if (plant_pose_captures.is_empty() || !plant_poses_shader.pipeline.is_valid() || !cage_gpu_records || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sway_resting_parts")) {
 		poses.ranges.clear();
 		poses.end = 0;
@@ -11529,7 +11537,7 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state) {
 		group.first_pose = range->first;
 		group.first = poses.count;
 		group.count = capture.count;
-		group.has_history = known && range->frame == poses.frame - 1;
+		group.has_history = known && range->frame == poses.frame - 1 && poses.written == poses.frame - 1;
 		range->frame = poses.frame;
 		poses.count += capture.count;
 		poses.groups.push_back(group);
@@ -11744,6 +11752,9 @@ bool RenderRaytracing::_write_plant_poses(RTViewportState *p_state, Span<PlantPo
 	}
 	rd->compute_list_end();
 	rd->free_rid(uniform_set);
+	if (records) {
+		poses.written = poses.frame;
+	}
 	return true;
 }
 
@@ -17638,7 +17649,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	// GPU timestamps split what follows the capture draws (the "RT Vertex Capture" bucket ran to the BLAS build):
 	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
 	RENDER_TIMESTAMP("RT Gather Instances");
-	_open_plant_poses(state);
+	_open_plant_poses(state, r_captures);
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
 	cpu_t[2] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	RENDER_TIMESTAMP("RT Multimesh Merge");
