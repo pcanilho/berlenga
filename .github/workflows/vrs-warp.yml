@@ -73,6 +73,17 @@ jobs:
               -- --shots="$shots" --no-depth-test --frames=60 --out="$(cygpath -m "$PWD")/out/$name" "$@" > "out/$name.log" 2>&1 || status=1
             grep -E "MOBILE_VRS|PHONE_SCENE|ERROR|DYNRES" "out/$name.log" | sort | uniq -c | sort -k2,2 -s | head -40 || true
           }
+          # Test branch only: the device is lost in Mobile's glow shot since batch 6. With and without pass overlap (#1048), then
+          # with Direct3D's own checks on.
+          RD_PASS_OVERLAP=0 draw diag_overlap0 mobile 0.025 still,glow,glass --expect-coarse
+          RD_PASS_OVERLAP=1 draw diag_overlap1 mobile 0.025 still,glow,glass --expect-coarse
+          powershell -Command "Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0" || true
+          for overlap in 0 1; do
+            printf '[rendering]\n\nvrs/adaptive_sensitivity=0.025\n' > $scene/override.cfg
+            RD_PASS_OVERLAP=$overlap timeout 900 "$godot" --path $scene --gpu-validation --rendering-driver d3d12 --rendering-method mobile --audio-driver Dummy --resolution 480x270 --fixed-fps 60 \
+              -- --shots=still,glow --no-depth-test --frames=20 --out="$(cygpath -m "$PWD")/out/diag_debug$overlap" > out/diag_debug$overlap.log 2>&1 || true
+            grep -nE "ERROR|D3D12|WARN" out/diag_debug$overlap.log | cut -c1-400 | head -30
+          done
           # Without a depth test: WARP stops in every draw that has one under a rate image (#822).
           all=still,turn,msaa,glow,glass
           for method in mobile forward_plus; do
