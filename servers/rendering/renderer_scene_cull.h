@@ -1532,7 +1532,6 @@ public:
 			// The cascades culled and drawn this frame, a bit each: the others keep last frame's (the far cascades take
 			// turns, `far_cascades_every_other_frame`).
 			uint32_t drawn_cascades;
-			real_t texture_size = 0;
 
 		} shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
