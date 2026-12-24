@@ -83,8 +83,19 @@ to 5.2 ms, about 1.3 of them the sun's. The sun's share of the 22 to 26 ms trace
 |---|---|---|---|
 | trace, ms | 19.7 | 22.5 | 25.9 |
 
-If the cost followed the number of filtering rays, 0.25 would cost a quarter of what 1 does over none. Read on down to
-no filtering (about 19 ms), it costs half: about 3.5 ms where 1.7 would do.
+If the cost followed the number of filtering rays, 0.25 would cost a quarter of what 1 does over none. The three shots
+bend instead: 2.8 ms for the first 20 points, 3.4 for the last 75. A group of threads waits for its slowest ray, and at
+a share of 5 % a group of 32 already holds a filtering ray four times in five. So how much filtering costs in all is
+open. `T(s) = a + b (1 - (1 - s)^n) + c s`, n the rays that wait together, runs through all three shots for any n:
+
+| n | nothing filters | 0.1 | 0.5 |
+|---|---|---|---|
+| 4 | 18.7 ms | 20.6 | 24.4 |
+| 16 | 16.9 ms | 21.1 | 23.7 |
+| 32 | 11.3 ms | 21.5 | 23.7 |
+
+Shots at 0.1 and 0.5 tell small groups from whole ones. Below 0.05 the setting is held at 0.05, unless
+`BERLENGA_PT_THIN_SHARE_MIN` (environment, read at startup, a measuring aid) says less.
 
 **Technique: a coherence hint for shader execution reordering.** The random choice is made before the reorder and goes
 into the hint, so that hits whose shadow rays filter share groups:
