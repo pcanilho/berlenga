@@ -19436,6 +19436,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cheap_camera_hits") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_ray_by_share") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/diffuse_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS : 0u));
+		p_state->traced_features = uint32_t(rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES]);
+		p_state->traced_thin_share = rt_ubo.params[SceneShaderRaytracing::RT_PARAM_THIN_SHADOW_SHARE];
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {

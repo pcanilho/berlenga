@@ -1801,6 +1801,8 @@ struct RTDiceRecordSet {
 struct RTViewportState {
 	RenderSceneBuffersRD *render_buffers = nullptr;
 	RTTraceContent trace_content; // Of its last trace, for the trace's dispatch sizing.
+	uint32_t traced_features = 0; // RT_MATERIAL_FEATURE_* bits its last trace ran with (BERLENGA_PT_DISPATCH_LOG).
+	float traced_thin_share = 0.0f; // rendering/pathtracing/thin_shadow_ray_share as traced, 0: off (the same log).
 	RID tlas;
 	uint32_t tlas_max_instances = 0;
 	// This frame's cage block (RenderRaytracing::CageJob): TLAS index of its first record, and the device address of
