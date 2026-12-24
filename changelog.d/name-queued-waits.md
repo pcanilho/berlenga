@@ -1,0 +1,8 @@
+### Added
+
+- `BERLENGA_GPU_WAIT_MS` also prints `QUEUED CALL` lines (a long server call another thread queued, and the call that ended up running it) and `UPLOADS` lines (the server calls and nodes behind a frame's large uploads).
+- `BERLENGA_FRAME_CPU_STATS` names the two steps after the draw, so a wait in a `frame_post_draw` listener is told apart from the frame's own bookkeeping.
+
+### Fixed
+
+- `BERLENGA_GPU_WAIT_MS` set without `BERLENGA_SLOW_TICK_MS` was ignored in silence.

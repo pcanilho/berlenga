@@ -57,6 +57,13 @@ public:
 	// Main thread: the slowest calls of the current step, cleared by begin_step().
 	static void begin_step();
 	static void note_call(const char *p_name, uint64_t p_usec);
+	// A command another thread queued (CommandQueueMT) ran in p_usec: the first server call after it pays for it, whatever
+	// that call is, so the long ones get a QUEUED CALL line with their own name.
+	static void note_queued_call(const char *p_name, const char *p_payer, uint64_t p_usec);
+	// Bytes copied into the RenderingDevice's staging memory, by server call and node: a ring that many frames share, so one
+	// frame's large uploads make a later, small one wait for the card (GPU WAIT). frame_uploads_done() prints the frame's.
+	static void note_upload(uint64_t p_bytes);
+	static void frame_uploads_done();
 	static const Call *get_top_calls(); // TOP entries, slowest first after sort_top()
 	static void sort_top();
 };

@@ -2385,6 +2385,9 @@ Error RenderingDevice::_staging_buffer_allocate(StagingBuffers &p_staging_buffer
 	}
 
 	p_staging_buffers.used = true;
+	if (unlikely(SlowCallTrace::enabled) && &p_staging_buffers == &upload_staging_buffers && is_main_instance) {
+		SlowCallTrace::note_upload(r_alloc_size);
+	}
 
 	return OK;
 }
@@ -10593,6 +10596,10 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		FrameCpuStats::add(FrameCpuStats::DRAW_END_FRAME_WAIT, OS::get_singleton()->get_ticks_usec() - wait_begin);
 	} else {
 		_stall_for_frame(frame);
+	}
+
+	if (unlikely(SlowCallTrace::enabled) && is_main_instance) {
+		SlowCallTrace::frame_uploads_done();
 	}
 
 	if (recording_settings_dirty.is_set()) {
