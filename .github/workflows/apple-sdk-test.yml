@@ -1,0 +1,43 @@
+name: Apple SDK test (temporary)
+on:
+  push:
+    branches: [claude/project-thread-ue8044]
+    paths: [".github/workflows/apple-sdk-test.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sdk:
+    name: iOS and simulator SDKs without Homebrew
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 105af3f2f256b4e8f3f705f70f65cd72bb1f99ee
+      - uses: ./.github/actions/godot-deps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+          run-id: 51669199250
+          github-token: ${{ github.token }}
+      - uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios
+          flow-generated: ${{ runner.temp }}/flow-generated
+      # What a cache restore leaves: the libraries, without sources or .git.
+      - name: Keep only what the cache holds
+        run: |
+          cd ../physx-sdk
+          mkdir ../kept
+          tar cf - physx/install blast/_build/*/release/blast-sdk flow/include flow/_build/*/release | tar xf - -C ../kept
+          cd .. && rm -rf physx-sdk && mv kept physx-sdk
+          find physx-sdk -name '*.a' | sort
+      - uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios-simulator
+          flow-generated: ${{ runner.temp }}/flow-generated
+      - name: Check the libraries
+        run: |
+          find ../physx-sdk -path '*_build*' -name '*.a' -o -path '*install*' -name '*.a' | sort | while read -r f; do lipo -info "$f"; done
