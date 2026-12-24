@@ -38,6 +38,7 @@
 
 #include "core/math/math_funcs.h"
 #include "core/variant/dictionary.h"
+#include "core/variant/variant.h"
 
 #include <cmath>
 
