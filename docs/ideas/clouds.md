@@ -2338,3 +2338,25 @@ band:
 So 2 is the default since 23 Dec; the 4090 still has to time it. The panorama with the camera flying sideways at 60 m/s (--fly=60,0,0, 640x360, 240 frames):
 47.8 dB against the march, worst 60-row band 41.6 dB, the clouds in place; one far edge a little rougher at 7 times
 enlargement. Its speed is what is left to measure.
+
+## Clouds on the wind under the reprojection (24 Dec 2026)
+
+A near cumulus drifting on the wind smeared and kept a dotted fringe, however long the camera stood still. Three causes:
+- Clear sky has no distance, so beside a cloud it stood still while the cloud moved into it: the leading edge advanced only at
+  the pixels just drawn, as a grid of dots. A pixel without a distance now takes the nearest one of the 3x3 round it (velocity
+  dilation, Karis, "High Quality Temporal Supersampling", SIGGRAPH 2014). This was nearly all of it.
+- The drift reached the sky with the rest of the weather's state, four times a second (WeatherMap3D.update_rate): a cloud
+  overhead stepped 1.3 pixels at 360 lines, and each step left a grid in the half-filled blocks. What moves on the wind now goes out
+  every frame (set_cloud_motion); the clouds' growth stays at the state's rate, with the cover map that blends by it.
+- 4x4 blocks kept the sky at infinity: no drift and no parallax. They carry distances now, as 8x8 and 16x16 do.
+
+Measured on lavapipe, a cumulus overhead, 640x360, still camera, 210 frames, against the clouds with every pixel drawn (which are not
+free of noise themselves):
+
+| blocks | before | after |
+|---|---|---|
+| 8x8 (default) | 35.5 dB, worst tile 23.6 | 45.1 dB, worst tile 38.7 |
+| 4x4 | 44.9 dB, worst tile 36.6 | 47.5 dB, worst tile 39.5 |
+
+Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
+average. Same picture (45.5 dB both ways); the dilation covers it.
