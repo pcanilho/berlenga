@@ -399,10 +399,6 @@ void MeshStorage::mesh_set_blend_shape_count(RID p_mesh, int p_blend_shape_count
 	mesh->blend_shape_count = p_blend_shape_count;
 }
 
-// Step 5 (docs/ideas/gpu-driven-plants.md): a big triangle mesh split into clusters of up to 128 triangles
-// (meshoptimizer's meshlets, built for culling with a cone weight), the shape every GPU-driven renderer culls at
-// (Haar and Aaltonen 2015, AC Unity's 64-triangle clusters; Wihlidal 2016; Karis 2021, Nanite; Anvil's micropolygon
-// pipeline, GDC 2026). Returns the indices in cluster order, in the surface's index format, and the table.
 // LOD::draws_nothing. Such a level is a triangle or two: a longer one isn't read.
 bool MeshStorage::_lod_draws_nothing(const Vector<uint8_t> &p_index_data, bool p_index_16) {
 	const uint32_t count = p_index_data.size() / (p_index_16 ? sizeof(uint16_t) : sizeof(uint32_t));
@@ -418,6 +414,10 @@ bool MeshStorage::_lod_draws_nothing(const Vector<uint8_t> &p_index_data, bool p
 	return true;
 }
 
+// Step 5 (docs/ideas/gpu-driven-plants.md): a big triangle mesh split into clusters of up to 128 triangles
+// (meshoptimizer's meshlets, built for culling with a cone weight), the shape every GPU-driven renderer culls at
+// (Haar and Aaltonen 2015, AC Unity's 64-triangle clusters; Wihlidal 2016; Karis 2021, Nanite; Anvil's micropolygon
+// pipeline, GDC 2026). Returns the indices in cluster order, in the surface's index format, and the table.
 static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_surface, LocalVector<float> &r_positions) {
 	if (p_surface.primitive != RSE::PRIMITIVE_TRIANGLES || p_surface.index_count < 3 || p_surface.vertex_count == 0 || (p_surface.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(p_surface.format & RSE::ARRAY_FORMAT_VERTEX)) {
 		return false;
