@@ -30,13 +30,12 @@
 
 #pragma once
 
+#include "../cloth/cloth_wetness.h" // not Flow's: builds without flow_sdk need it too
 #include "../cloth/xpbd_cloth_solver.h"
 
 #include "core/object/worker_thread_pool.h"
 #include "scene/3d/visual_instance_3d.h"
 #include "servers/rendering/rendering_server_types.h"
-
-#include "../cloth/cloth_wetness.h" // not Flow's: builds without flow_sdk need it too
 #ifdef GODOT_PHYSX_FLOW
 #include "../flow/physx_cloth_burn.h"
 #endif
