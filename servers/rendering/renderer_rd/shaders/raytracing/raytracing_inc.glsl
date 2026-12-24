@@ -279,6 +279,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT 65536u // rendering/pathtracing/ser_thin_shadow_hint (rt_thin_shadow_vertex_filters())
 #define RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT 131072u // rendering/pathtracing/thin_shadow_share_by_throughput (rt_thin_shadow_vertex_share())
 #define RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL 262144u // rendering/pathtracing/thin_shadow_light_by_material (lights_trace_thin_walk())
+#define RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED 1048576u // fire, mud or snow may lie on plants now: herbs ask their shader (rt_entry_thin_light())
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23

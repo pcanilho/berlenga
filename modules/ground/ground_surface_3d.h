@@ -905,6 +905,7 @@ private:
 	Vector<uint8_t> wet_data;
 	Ref<ImageTexture> wet_texture;
 	bool wet_published = false;
+	bool plant_mud_published = false; // the global ground_plant_mud
 	bool sand_glints = true;
 	double wet_publish_accum = -0.18; // see puddle_accum
 	void _wet_publish(bool p_on);

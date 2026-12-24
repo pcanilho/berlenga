@@ -797,7 +797,7 @@ vec4 rt_entry_thin_light(uint p_entry, uint p_primitive) {
 	const uint code = materials[material_index].thin_light;
 	vec3 light = rt_thin_light_decode(code);
 	if ((code & RT_THIN_LIGHT_VERTEX_COLOR) != 0u) {
-		if (p_primitive == RT_TRIANGLE_UNKNOWN) {
+		if (p_primitive == RT_TRIANGLE_UNKNOWN || rt_material_feature(RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED)) {
 			return vec4(0.0);
 		}
 		GeometryData geom = geometries[p_entry];

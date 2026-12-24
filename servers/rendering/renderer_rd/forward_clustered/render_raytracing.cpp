@@ -4326,6 +4326,22 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 			c[RT_LEAF_COUNT_CUT_SHADERS], c[RT_LEAF_COUNT_CUT_SHADERS] / rays));
 }
 
+// Whether a fire, thrown mud or a snowpack may lie on plants now, by the globals PlantGenerator's fragment() reads them from.
+static bool _plants_may_be_covered() {
+	const RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
+	const auto live = [ms](const StringName &p_name) {
+		const Variant value = ms->global_shader_parameter_get_internal(p_name);
+		return (value.get_type() == Variant::VECTOR4 && Vector4(value).z > 0.0f) || (value.get_type() == Variant::COLOR && Color(value).b > 0.0f) || (value.get_type() == Variant::BOOL && bool(value));
+	};
+	if (live(SNAME("fire_char_rect")) || live(SNAME("ground_plant_mud"))) {
+		return true;
+	}
+	// A SnowCover3D keeps its maps set in summer too and says itself whether snow lies in the square round the camera;
+	// maps set without one count as snow.
+	const Variant lies = ms->global_shader_parameter_get_internal(SNAME("snow_lies"));
+	return (lies.get_type() == Variant::NIL || bool(lies)) && (live(SNAME("snow_map_rect")) || live(SNAME("snow_world_rect")));
+}
+
 // PERF_FEATURES' rt_leaf_materials, rt_thin_casters and rt_thin_light_known, by the geometry rows this frame traces. With
 // BERLENGA_PT_LEAF_COUNT also a line for each material that lets light through.
 void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
@@ -4397,7 +4413,7 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 			if (((flags >> RT_MAT_BLEND_CLASS_SHIFT) & 7u) == RT_MAT_BLEND_CLASS_THIN) {
 				thin++;
 				kind = "thin caster, light from its shader";
-				if (materials[m].thin_light >> 31) {
+				if ((materials[m].thin_light >> 31) && !(thin_light_covered && (materials[m].thin_light & RT_THIN_LIGHT_VERTEX_COLOR))) {
 					known++;
 					kind = "thin caster, light from the material";
 				}
@@ -19674,10 +19690,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		const bool scene_media = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media();
 		const bool thin_light_by_material = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		// PlantGenerator's herbs let no light through where they are burnt, muddy or under snow, which only their shader knows:
+		// while one of those maps is live, it answers for them again. Blades keep nearly all of theirs, and a burning tree's
+		// leaves are cut out, so they ask their shader anyway.
+		thin_light_covered = thin_light_by_material && _plants_may_be_covered();
 		// With the light from the material no draw is made before the hit, so there is nothing to sort by.
 		const bool thin_shadow_hint = !thin_light_by_material && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(thin_light_by_material ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL : 0u) |
+				(thin_light_covered ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED : 0u) |
 				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_share_by_throughput") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |
