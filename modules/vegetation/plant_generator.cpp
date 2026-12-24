@@ -8529,11 +8529,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v52"; // v52: trees' leaves wound for their upper face, far crowns shaded as the tree, branches as stiff as branch wood, tree meshes draw by their own levels (trees.md 8i, 8p, 9b), flattened trees keep their leaf surface (v47 to v51 on other branches); v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v56"; // v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b; v53 to v55 on other branches); v52: trees' leaves wound for their upper face, far crowns shaded as the tree, branches as stiff as branch wood, tree meshes draw by their own levels (trees.md 8i, 8p, 9b), flattened trees keep their leaf surface (v47 to v51 on other branches); v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v49"; // v49: trees' leaves wound for their upper face, far crowns shaded as the tree, branches as stiff as branch wood, tree meshes draw by their own levels (trees.md 8i, 8p, 9b), flattened trees keep their leaf surface (v44 to v48 on other branches); v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v53"; // v53: as sets v56 (v50 to v52 on other branches); v49: trees' leaves wound for their upper face, far crowns shaded as the tree, branches as stiff as branch wood, tree meshes draw by their own levels (trees.md 8i, 8p, 9b), flattened trees keep their leaf surface (v44 to v48 on other branches); v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -12348,6 +12348,11 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			// Card pivots, placed with their cards. Bytes (a crown's occlusion) are none, though they convert to as many floats.
 			const PackedFloat32Array pc0 = a[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(a[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
 			const bool has_c0 = pc0.size() == pv.size() * 4;
+			// A tree's instanced shoots carry their crown's shade of the sky per record (TreeGenerator, trees.md 9j), where a
+			// grown leaf has it in CUSTOM0.r.
+			const Ref<ShaderMaterial> psm = pm->surface_get_material(si);
+			const bool shaded = !has_c0 && mm->is_using_custom_data() && psm.is_valid() && float(psm->get_shader_parameter(SNAME("shoot_parts"))) > 0.5f;
+			PackedByteArray c0_bytes;
 			PackedFloat32Array c0;
 			PackedVector3Array v, n;
 			PackedVector2Array uv, uv2;
@@ -12368,6 +12373,15 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 					c0.push_back(pivot.y);
 					c0.push_back(pivot.z);
 					c0.push_back(pc0[q * 4 + 3]);
+				}
+				if (shaded) {
+					const uint8_t occ = uint8_t(Math::round(CLAMP(b[stride - 1], 0.0f, 1.0f) * 255.0f));
+					for (int q = 0; q < pv.size(); q++) {
+						c0_bytes.push_back(occ);
+						c0_bytes.push_back(0);
+						c0_bytes.push_back(0);
+						c0_bytes.push_back(255);
+					}
 				}
 				uv.append_array(a[Mesh::ARRAY_TEX_UV]);
 				uv2.append_array(a[Mesh::ARRAY_TEX_UV2]);
@@ -12396,8 +12410,10 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			arr[Mesh::ARRAY_INDEX] = ix;
 			if (has_c0) {
 				arr[Mesh::ARRAY_CUSTOM0] = c0;
+			} else if (shaded) {
+				arr[Mesh::ARRAY_CUSTOM0] = c0_bytes;
 			}
-			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0);
+			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : (shaded ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA8_UNORM) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0));
 			if (r_arrays) {
 				r_arrays->push_back(arr);
 			}

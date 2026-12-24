@@ -23792,7 +23792,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 		LocalVector<float> site_occ;
 		if (crown_occlusion > 0.0f && leaf_flutter > 0.0f && !site_points.is_empty()) {
-			_crown_occlusion(leaves, &shoot_occluders, &site_points, &site_occ);
+			_crown_occlusion(leaves, &shoot_occluders, &site_points, &site_occ, &crown_sky);
 		}
 		LocalVector<Vector3> bend_of[NP];
 		for (uint32_t k = 0; k < site_bend.size(); k++) {
@@ -24636,7 +24636,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			uint64_t surface_flags = compress_vertices ? Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES : 0;
 			if (s == 1 && crown_occlusion > 0.0f && leaf_flutter > 0.0f && !fallen && !fallen_branch) {
 				// The crown's own shade of the sky, for raster (trees.md 5bl): CUSTOM0.r, read by the leaf shader as AO.
-				const PackedByteArray occ = _crown_occlusion(b, shoot_occluders.is_empty() ? nullptr : &shoot_occluders);
+				const PackedByteArray occ = _crown_occlusion(b, shoot_occluders.is_empty() ? nullptr : &shoot_occluders, nullptr, nullptr, &crown_sky);
 				if (occ.size() == b.verts.size() * 4) {
 					arrays[Mesh::ARRAY_CUSTOM0] = occ;
 					surface_flags |= uint64_t(Mesh::ARRAY_CUSTOM_RGBA8_UNORM) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
@@ -25022,6 +25022,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			mesh->set_meta(SNAME("tree_far_hull"), hull);
 		}
 	}
+	crown_sky = CrownSky();
 	if (fire_crown[5] > 0.0f) {
 		// The crown's foliage profile for fire mortality (VegetationFire::tree_killed; trees.md 5ag).
 		PackedFloat32Array fc;
@@ -25677,7 +25678,7 @@ float bark_moss_noise(vec3 p_p, uint p_salt) {
 // distribution (Ross 1981), and sqrt(1 - sigma) with a leaf scattering coefficient sigma of 0.2 for visible light
 // (Goudriaan 1977) lets in the light the leaves pass on by reflection and transmission. A vertex reads its cell grid
 // trilinearly. CUSTOM0.r = (1 - visibility) x crown_occlusion, so a mesh without it (0) is unshaded.
-PackedByteArray TreeGenerator::_crown_occlusion(const Builder &p_b, const LocalVector<Vector4> *p_extra, const LocalVector<Vector3> *p_points, LocalVector<float> *r_points) const {
+PackedByteArray TreeGenerator::_crown_occlusion(const Builder &p_b, const LocalVector<Vector4> *p_extra, const LocalVector<Vector3> *p_points, LocalVector<float> *r_points, CrownSky *r_sky) const {
 	PackedByteArray out;
 	const int nv = p_b.verts.size();
 	const int ni = p_b.indices.size();
@@ -25747,8 +25748,13 @@ PackedByteArray TreeGenerator::_crown_occlusion(const Builder &p_b, const LocalV
 		wsum += wts[d];
 	}
 	const float k_ext = 0.5f * Math::sqrt(1.0f - 0.2f);
-	LocalVector<float> vis;
-	vis.resize(lad.size());
+	CrownSky sky;
+	sky.origin = org;
+	sky.cell = cell;
+	sky.dx = dx;
+	sky.dy = dy;
+	sky.dz = dz;
+	sky.vis.resize(lad.size());
 	for (int z = 0; z < dz; z++) {
 		for (int y = 0; y < dy; y++) {
 			for (int x = 0; x < dx; x++) {
@@ -25768,21 +25774,12 @@ PackedByteArray TreeGenerator::_crown_occlusion(const Builder &p_b, const LocalV
 					}
 					sum += wts[d] * Math::exp(-k_ext * tau);
 				}
-				vis[(z * dy + y) * dx + x] = sum / wsum;
+				sky.vis[(z * dy + y) * dx + x] = sum / wsum;
 			}
 		}
 	}
 	auto occ_at = [&](const Vector3 &p_p) {
-		const Vector3 q = (p_p - org) / cell - Vector3(0.5f, 0.5f, 0.5f);
-		const int x0 = CLAMP(int(Math::floor(q.x)), 0, dx - 2), y0 = CLAMP(int(Math::floor(q.y)), 0, dy - 2), z0 = CLAMP(int(Math::floor(q.z)), 0, dz - 2);
-		const float fx = CLAMP(q.x - x0, 0.0f, 1.0f), fy = CLAMP(q.y - y0, 0.0f, 1.0f), fz = CLAMP(q.z - z0, 0.0f, 1.0f);
-		auto at = [&](int x, int y, int z) { return vis[(z * dy + y) * dx + x]; };
-		const float c00 = Math::lerp(at(x0, y0, z0), at(x0 + 1, y0, z0), fx);
-		const float c10 = Math::lerp(at(x0, y0 + 1, z0), at(x0 + 1, y0 + 1, z0), fx);
-		const float c01 = Math::lerp(at(x0, y0, z0 + 1), at(x0 + 1, y0, z0 + 1), fx);
-		const float c11 = Math::lerp(at(x0, y0 + 1, z0 + 1), at(x0 + 1, y0 + 1, z0 + 1), fx);
-		const float vv = Math::lerp(Math::lerp(c00, c10, fy), Math::lerp(c01, c11, fy), fz);
-		return CLAMP((1.0f - vv) * crown_occlusion, 0.0f, 1.0f);
+		return CLAMP((1.0f - sky.at(p_p)) * crown_occlusion, 0.0f, 1.0f);
 	};
 	if (p_points && r_points) {
 		r_points->resize(p_points->size());
@@ -25799,7 +25796,25 @@ PackedByteArray TreeGenerator::_crown_occlusion(const Builder &p_b, const LocalV
 		o[i * 4 + 2] = 0;
 		o[i * 4 + 3] = 255;
 	}
+	if (r_sky) {
+		*r_sky = std::move(sky);
+	}
 	return out;
+}
+
+float TreeGenerator::CrownSky::at(const Vector3 &p_point) const {
+	if (vis.is_empty()) {
+		return 1.0f;
+	}
+	const Vector3 q = (p_point - origin) / cell - Vector3(0.5f, 0.5f, 0.5f);
+	const int x0 = CLAMP(int(Math::floor(q.x)), 0, dx - 2), y0 = CLAMP(int(Math::floor(q.y)), 0, dy - 2), z0 = CLAMP(int(Math::floor(q.z)), 0, dz - 2);
+	const float fx = CLAMP(q.x - x0, 0.0f, 1.0f), fy = CLAMP(q.y - y0, 0.0f, 1.0f), fz = CLAMP(q.z - z0, 0.0f, 1.0f);
+	auto corner = [&](int x, int y, int z) { return vis[(z * dy + y) * dx + x]; };
+	const float c00 = Math::lerp(corner(x0, y0, z0), corner(x0 + 1, y0, z0), fx);
+	const float c10 = Math::lerp(corner(x0, y0 + 1, z0), corner(x0 + 1, y0 + 1, z0), fx);
+	const float c01 = Math::lerp(corner(x0, y0, z0 + 1), corner(x0 + 1, y0, z0 + 1), fx);
+	const float c11 = Math::lerp(corner(x0, y0 + 1, z0 + 1), corner(x0 + 1, y0 + 1, z0 + 1), fx);
+	return Math::lerp(Math::lerp(c00, c10, fy), Math::lerp(c01, c11, fy), fz);
 }
 
 static bool _engine_has_rt_opacity_albedo() {
@@ -25812,6 +25827,44 @@ static bool _engine_has_rt_opacity_albedo() {
 		return false;
 	}();
 	return has;
+}
+
+// The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
+// spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
+// 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
+float TreeGenerator::_leaf_underside() const {
+	switch (preset) {
+		case PRESET_ROWAN:
+			return 0.5f;
+		case PRESET_CORK_OAK: // Grey felted below.
+		case PRESET_HOLM_OAK:
+			return 0.6f;
+		case PRESET_WILD_OLIVE: // Silvery scales below.
+			return 0.85f;
+		case PRESET_SALTBUSH: // Mealy grey on both faces.
+			return 0.4f;
+		case PRESET_CAROB: // Paler below.
+			return 0.3f;
+		case PRESET_WHITE_WILLOW:
+			return 0.75f;
+		case PRESET_SYCAMORE_MAPLE:
+		case PRESET_LIME:
+			return 0.35f;
+		case PRESET_CAMELLIA: // Abaxially pale green (FoC).
+		case PRESET_TEA:
+		case PRESET_AZALEA:
+			return 0.3f;
+		case PRESET_LOROPETALUM: // Discolorous, densely stellate-hairy below (FoC).
+			return 0.45f;
+		case PRESET_BEECH:
+		case PRESET_AMERICAN_BEECH:
+		case PRESET_BLACK_ALDER:
+		case PRESET_GREEN_ALDER:
+		case PRESET_ELDER:
+			return 0.12f;
+		default:
+			return 0.2f;
+	}
 }
 
 Ref<Material> TreeGenerator::_flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const {
@@ -25917,52 +25970,7 @@ vec3 plant_wind(vec3 wp, float h) {
 	}
 )";
 	code = code.insert(vx + String("void vertex() {").length(), body);
-	// The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
-	// spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
-	// 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
-	float leaf_underside = 0.2f;
-	switch (preset) {
-		case PRESET_ROWAN:
-			leaf_underside = 0.5f;
-			break;
-		case PRESET_CORK_OAK: // Grey felted below.
-		case PRESET_HOLM_OAK:
-			leaf_underside = 0.6f;
-			break;
-		case PRESET_WILD_OLIVE: // Silvery scales below.
-			leaf_underside = 0.85f;
-			break;
-		case PRESET_SALTBUSH: // Mealy grey on both faces.
-			leaf_underside = 0.4f;
-			break;
-		case PRESET_CAROB: // Paler below.
-			leaf_underside = 0.3f;
-			break;
-		case PRESET_WHITE_WILLOW:
-			leaf_underside = 0.75f;
-			break;
-		case PRESET_SYCAMORE_MAPLE:
-		case PRESET_LIME:
-			leaf_underside = 0.35f;
-			break;
-		case PRESET_CAMELLIA: // Abaxially pale green (FoC).
-		case PRESET_TEA:
-		case PRESET_AZALEA:
-			leaf_underside = 0.3f;
-			break;
-		case PRESET_LOROPETALUM: // Discolorous, densely stellate-hairy below (FoC).
-			leaf_underside = 0.45f;
-			break;
-		case PRESET_BEECH:
-		case PRESET_AMERICAN_BEECH:
-		case PRESET_BLACK_ALDER:
-		case PRESET_GREEN_ALDER:
-		case PRESET_ELDER:
-			leaf_underside = 0.12f;
-			break;
-		default:
-			break;
-	}
+	const float leaf_underside = _leaf_underside();
 	const String albedo_line = "ALBEDO = albedo.rgb * albedo_tex.rgb;";
 	const int al = code.find(albedo_line);
 	if (al >= 0) {
@@ -28124,6 +28132,7 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	struct Lobe {
 		Vector3 sum;
 		Vector3 sq;
+		float open = 0.0f, open_sq = 0.0f;
 		int n = 0;
 	};
 	LocalVector<Lobe> grid;
@@ -28143,6 +28152,9 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 			l.sq += p * p;
 			l.n++;
 			points++;
+			const float open = crown_sky.at(p);
+			l.open += open;
+			l.open_sq += open * open;
 		}
 	}
 	const LeafSeason ls = _tree_leaf_season();
@@ -28280,7 +28292,9 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	PackedVector3Array verts;
 	PackedVector3Array norms;
 	PackedColorArray cols;
+	PackedVector2Array uvs; // x: the sky the crown leaves open there, read through hull_sky; y: lobe or stem.
 	PackedInt32Array idx;
+	auto sky_uv = [&](float p_open, bool p_lobe) { return Vector2(0.25f + 0.5f * p_open, p_lobe ? 0.25f : 0.75f); };
 	// A unit icosahedron (12 vertices, 20 faces).
 	const float t = (1.0f + Math::sqrt(5.0f)) * 0.5f;
 	Vector3 ico[12] = { Vector3(-1, t, 0), Vector3(1, t, 0), Vector3(-1, -t, 0), Vector3(1, -t, 0), Vector3(0, -1, t), Vector3(0, 1, t),
@@ -28294,6 +28308,7 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	// it through wood), and the shoots between them, by their mean projected areas (a leaf half its one-sided area, a round
 	// shoot a quarter of its surface: Cauchy).
 	Color seen = leaf;
+	Color back(0, 0, 0);
 	if (leaf_area > 0.0f) {
 		Color through(0.55f, 0.85f, 0.35f); // Linear, over the albedo, as the leaf material's BACKLIGHT.
 		LeafOptics optics;
@@ -28310,9 +28325,24 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 		}
 		const float bare = float(wood / (wood + 0.5 * leaf_area));
 		const Color bark_lin = bark_color.srgb_to_linear();
-		seen = Color(leaf.r * (1.0f + 0.5f * through.r), leaf.g * (1.0f + 0.5f * through.g), leaf.b * (1.0f + 0.5f * through.b)).lerp(bark_lin, bare);
+		// Half of the leaves seen turn their paler underside, as the leaf shader draws it; needles have none.
+		Color under(1, 1, 1);
+		if (measured_leaf_optics(preset, optics)) {
+			under = optics.under;
+		} else if (params[PARAM_NEEDLES] <= 0.5f) {
+			const float l = 1.2f * (leaf.r * 0.299f + leaf.g * 0.587f + leaf.b * 0.114f);
+			const float share = _leaf_underside();
+			under = Color(Math::lerp(1.0f, 0.93f * l / MAX(leaf.r, 1e-4f), share), Math::lerp(1.0f, 1.04f * l / MAX(leaf.g, 1e-4f), share), Math::lerp(1.0f, 0.9f * l / MAX(leaf.b, 1e-4f), share));
+		}
+		const Color both((1.0f + under.r) * 0.5f, (1.0f + under.g) * 0.5f, (1.0f + under.b) * 0.5f);
+		// The mean of the tone each tree's crown takes by its place (trees.md 5bm), which the hull, one mesh, cannot.
+		const Color tone(0.92f, 0.94f, 0.89f);
+		seen = (leaf * both * tone).lerp(bark_lin, bare);
+		for (int k = 0; k < 3; k++) {
+			back[k] = through[k] * leaf[k] * tone[k] / MAX(seen[k], 1e-4f) * (1.0f - bare); // Over the colour, the leaves' light alone.
+		}
 	}
-	float covered = 0.0f, discs = 0.0f;
+	float covered = 0.0f, discs = 0.0f, lit = 0.0f;
 	int lobes = 0;
 	for (uint32_t gi = 0; gi < grid.size(); gi++) {
 		const Lobe &l = grid[gi];
@@ -28320,6 +28350,8 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 			continue;
 		}
 		const Vector3 c = l.sum / float(l.n);
+		// The sky the lobe's leaves get, each counted by how much of it is seen, which is about as much.
+		const float lobe_open = l.open > 0.0f ? l.open_sq / l.open : 1.0f;
 		const Vector3 var = l.sq / float(l.n) - c * c;
 		const Vector3 spread(Math::sqrt(MAX(var.x, 0.0f)) * 1.5f + pad, Math::sqrt(MAX(var.y, 0.0f)) * 1.5f + pad, Math::sqrt(MAX(var.z, 0.0f)) * 1.5f + pad);
 		const float rr = (spread.x + spread.z) * 0.5f;
@@ -28332,17 +28364,17 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 		// 20 px a tree) the needles' sub-pixel coverage reads denser; hide^0.35 matches there (stand plot, 20 Nov).
 		const float k = Math::pow(MAX(hide, 0.05f), 0.35f);
 		const Vector3 r = spread * k;
-		const float h = (c.y - box.position.y) / MAX(box.size.y, 1e-3f);
 		// The leaves inside a lobe shade each other: a leaf under L of leaf area gets e^(-kL) of the light (Beer's law, k = 0.5,
 		// Monsi and Saeki 1953) and is seen through as much, so the light on the leaves seen is the mean of e^(-kL) weighted by
 		// itself, (1 + e^(-kL)) / 2. The plain mean over every leaf, seen or not, drew the dense pines half as bright as they are.
 		const float self = 1.0f - 0.5f * hide;
-		// Low in the crown and deep inside it less sky reaches, against full light at the top; leaf clusters lit and shaded
-		// at random.
-		const float inner = 1.0f - CLAMP(Vector2(c.x, c.z).distance_to(Vector2(box.get_center().x, box.get_center().z)) / MAX(0.5f * MAX(box.size.x, box.size.z), 0.5f), 0.0f, 1.0f);
+		lit += self * disc;
+		// Leaf clusters lit and shaded at random.
 		const float patch = 0.85f + 0.3f * float(hash_murmur3_one_32(gi, uint32_t(seed) * 2654435761u + 0x68756c6cu) & 0xffff) / 65535.0f;
-		const float shade = Math::lerp(0.83f, 1.0f, h) * Math::lerp(1.0f, 0.85f, inner) * patch * self;
+		const float shade = patch * self;
 		const Color col(seen.r * shade, seen.g * shade, seen.b * shade);
+		// The colour above has the lobe's own shade from the sun in it; the grid's shade of the sky already has the lobe's.
+		const Vector2 sky = sky_uv(CLAMP((1.0f - (1.0f - lobe_open) * crown_occlusion) / self, 0.0f, 1.0f), true);
 		const int v0 = verts.size();
 		const float spin = float(hash_murmur3_one_32(gi, uint32_t(seed) + 0x7370696eu) & 0xffff) / 65535.0f * float(Math::TAU);
 		const Basis rot(Vector3(0, 1, 0), spin);
@@ -28354,6 +28386,7 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 			// halfway to the sky (20 Nov) they left far crowns two to four times too bright against the sun.
 			norms.push_back(Vector3(d.x / MAX(r.x, 1e-3f), d.y / MAX(r.y, 1e-3f), d.z / MAX(r.z, 1e-3f)).normalized());
 			cols.push_back(col);
+			uvs.push_back(sky);
 		}
 		const bool drawn = lobes == 0 || lobe_keep >= 0.999f || float(hash_murmur3_one_32(uint32_t(lobes), 0x6c6f6265u) & 0xffffu) / 65535.0f < lobe_keep;
 		for (int f = 0; drawn && f < 20; f++) {
@@ -28404,9 +28437,11 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 		verts.push_back(Vector3(0, base_y, 0) + d * trunk_r);
 		norms.push_back(d);
 		cols.push_back(bark);
+		uvs.push_back(sky_uv(1.0f, false));
 		verts.push_back(top + d * trunk_r * 0.4f);
 		norms.push_back(d);
 		cols.push_back(bark);
+		uvs.push_back(sky_uv(1.0f, false));
 	}
 	for (int k = 0; k < 4; k++) {
 		const int a0 = s0 + k * 2, a1 = s0 + ((k + 1) % 4) * 2;
@@ -28422,6 +28457,7 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	arr[Mesh::ARRAY_VERTEX] = verts;
 	arr[Mesh::ARRAY_NORMAL] = norms;
 	arr[Mesh::ARRAY_COLOR] = cols;
+	arr[Mesh::ARRAY_TEX_UV] = uvs;
 	arr[Mesh::ARRAY_INDEX] = idx;
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
@@ -28432,18 +28468,37 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	mesh->set_meta(SNAME("tree_far_hull_leaf_full"), leaf_full);
 	mesh->set_meta(SNAME("tree_far_hull_lobe_vertices"), s0);
 	mesh->set_meta(SNAME("tree_far_hull_lobe_keep"), MIN(lobe_keep, 1.0f));
-	if (hull_material.is_null()) {
-		hull_material.instantiate();
-		hull_material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
-		hull_material->set_roughness(0.55f);
-		hull_material->set_specular(0.5f); // Sheen of many leaves and needles facing the sky: the trees' highlights carry its blue (docs, 20 Nov: hull tips read yellow-green).
-		// Wet and glazed as the near crowns' leaves are, so a storm's crowns read the same past the hull range.
-		hull_material->set_feature(BaseMaterial3D::FEATURE_WETNESS, true);
-		hull_material->set_wetness_porosity(0.15f);
-		hull_material->set_wetness_canopy(true);
-		hull_material->set_glaze(true);
+	if (hull_sky.is_null()) {
+		PackedByteArray px;
+		px.push_back(0);
+		px.push_back(255);
+		hull_sky = ImageTexture::create_from_image(Image::create_from_data(2, 1, false, Image::FORMAT_L8, px));
 	}
-	mesh->surface_set_material(0, hull_material);
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	mat->set_roughness(1.0f);
+	mat->set_specular(0.5f);
+	// Wet and glazed as the near crowns' leaves are, so a storm's crowns read the same past the hull range.
+	mat->set_feature(BaseMaterial3D::FEATURE_WETNESS, true);
+	mat->set_wetness_porosity(0.15f);
+	mat->set_wetness_canopy(true);
+	mat->set_glaze(true);
+	mat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR);
+	// The crown's shade of the sky, as the near leaves' own AO is (trees.md 5bl): on the ambient light only, and not in the
+	// path tracer, whose lobes shade each other. UV.x is the share between the texture's two texels, 0 and 1.
+	mat->set_feature(BaseMaterial3D::FEATURE_AMBIENT_OCCLUSION, true);
+	mat->set_texture(BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION, hull_sky);
+	// The light through the leaves (UV.y: the lobes), none through the stem.
+	// A lobe's far side is dark by its own shadow, which on the lit side only the colour's self-shading stands for: taken out
+	// of this light, or it would be shaded twice.
+	Ref<Image> through_img = Image::create_empty(1, 2, false, Image::FORMAT_RGBF);
+	through_img->set_pixel(0, 0, back / MAX(discs > 0.0f ? lit / discs : 1.0f, 0.5f));
+	through_img->set_pixel(0, 1, Color(0, 0, 0));
+	mat->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);
+	mat->set_backlight(Color(0, 0, 0));
+	mat->set_texture(BaseMaterial3D::TEXTURE_BACKLIGHT, ImageTexture::create_from_image(through_img));
+	mesh->surface_set_material(0, mat);
 	mesh->set_meta(SNAME("hull_cover"), cover);
 	return mesh;
 }

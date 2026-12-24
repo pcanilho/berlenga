@@ -3844,7 +3844,54 @@ tree modelling"), as real closed geometry so path-traced shadows and sky occlusi
 | Stone pine | 1.26 | 0.69 | 1.15 | 2.15 |
 | Mean (geometric) | | 0.89 | 1.04 | 1.37 |
 
-  Left: needle crowns are still 1.4 to 2.2 times as bright as the tree against the sun, and up to 1.6 from the side; stone and maritime pine cover about 1.3 times it.
+- **Sky and light through the crown, 24 Dec.** The table above hid three things. It drew the tree at the map's origin, whose own
+  crown tone (5bm) is 1.13 times the plain leaf's green. It left pixels near black out of the mean, which made dark crowns
+  brighter and thinner than they are (the pines' cover of 1.3 was this: it is 1.0). And the sum of sun and sky hid two faults that
+  cancelled in part. Lit by the sun alone and by the sky alone, with the tone off and every pixel counted:
+  - *Sky.* The tree's leaves carry their crown's shade of the sky (5bl); the hull took the whole sky, 1.5 to 2.3 times the
+    tree's light. Each lobe now has the shade of its own leaves, from the same grid of 13 directions, each leaf counted by how much
+    of it is seen, which goes with the sky it gets: the sum of v^2 over the sum of v. It is the material's ambient occlusion, so
+    the sun and the path tracer do not take it. The two shades by height and by nearness to the axis, which stood for it in the colour, are gone.
+  - *Sun through the leaves.* Half of a broadleaf crown's light against the sun comes through its leaves, and the hull had an
+    even share of it in its colour: a sixth of the tree's sunlight was left behind the tree. It is the material's back light now, at the
+    leaf's own transmission, without the lobe's self-shading (its far side is dark by its own shadow).
+  - *Leaf undersides* are half of the leaves seen, paler as the leaf shader draws them. The *crown tone* is its mean, since a hull is one mesh.
+  - *Roughness* is 1, not 0.55: the leaves' normals spread over the whole sphere (Han et al. 2007, Frequency Domain Normal Map
+    Filtering: a pixel's gloss is as wide as the spread of its normals), and 0.55 drew a bright rim round each lobe against the sun.
+
+  Hull green over the tree's (its tone at the mean), sun and sky, one tree of each from 500 m:
+
+| | Cover | Sun in front | Beside | Behind |
+|---|---|---|---|---|
+| Oak | 0.96 | 1.09 | 1.13 | 0.92 |
+| Beech | 0.95 | 0.98 | 1.03 | 0.82 |
+| Birch | 1.00 | 1.16 | 1.16 | 0.94 |
+| Hazel | 1.04 | 1.20 | 1.09 | 0.91 |
+| Hawthorn | 0.95 | 1.14 | 1.21 | 1.01 |
+| Ash | 0.73 | 0.90 | 1.07 | 0.88 |
+| Horse chestnut | 0.88 | 0.95 | 1.00 | 0.89 |
+| Black alder | 1.10 | 1.05 | 1.04 | 0.82 |
+| Holly | 0.92 | 1.10 | 1.11 | 0.88 |
+| Cork oak | 0.96 | 1.18 | 1.17 | 0.89 |
+| Holm oak | 0.97 | 1.10 | 1.10 | 0.84 |
+| Carob | 0.88 | 0.96 | 0.93 | 0.89 |
+| Scots pine | 1.05 | 1.10 | 1.63 | 1.24 |
+| Norway spruce | 0.84 | 1.07 | 1.35 | 1.14 |
+| European larch | 0.94 | 1.21 | 1.30 | 1.00 |
+| Silver fir | 0.96 | 1.38 | 1.38 | 0.89 |
+| Yew | 0.93 | 1.28 | 1.22 | 0.97 |
+| Stone pine | 0.97 | 0.94 | 1.37 | 1.17 |
+| Maritime pine | 1.03 | 1.00 | 1.26 | 0.98 |
+| Mean (geometric) | | 1.09 | 1.18 | 0.94 |
+
+  The table of 23 December on this scale: 1.07, 1.25 and 1.65. Path traced, a birch's hull goes from 0.83, 0.61 and 0.36 of the
+  tree to 1.07, 0.97 and 0.56 (the sky mixed into the tree's edge pixels taken out by their blue); a larch's from 0.60, 0.39 and 0.20 to 0.69,
+  0.42 and 0.18 with that sky still in, so it is no closer behind.
+  Left: needle crowns 1.2 to 1.6 times the tree with the sun beside, and the crown tone of each tree, which steps to the mean where the hull takes over.
+- **Baked pictures of trees, 24 Dec.** `PlantGenerator.make_impostor()` keeps a crown's shade of the sky, but looked for the leaf
+  shader's line as it was before instanced shoots (9j), and the shoots' own shade lies in their records, which `flatten_parts()`
+  dropped. So HLOD3D's trees took the whole sky. Both are kept now, and a material's ambient occlusion texture with them; a larch's picture was
+  2.2 to 3.2 times the tree with the sun beside and behind it, and is 1.1 to 1.2.
 
 ### 9c. Skyline trees (built 20 Nov)
 
