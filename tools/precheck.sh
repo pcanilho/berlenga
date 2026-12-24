@@ -1102,11 +1102,6 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
-	# Trees under snow, ice and avalanches: a change to the branches' stiffness on 1 December left them nearly rigid under
-	# snow, and nothing ran these until 23 December.
-	for load in snow glaze avalanche; do
-		BENCH_TEST="--raster --storm --$load-test" run_suite trees_$load STORM docs/bench/trees 1
-	done
 	run_suite mist MIST docs/bench/mist 0
 	# Trees under snow, ice and avalanches: a change to the branches' stiffness on 1 December left them nearly rigid under
 	# snow, and nothing ran these until 23 December.
