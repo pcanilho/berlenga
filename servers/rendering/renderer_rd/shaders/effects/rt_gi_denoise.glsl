@@ -28,10 +28,11 @@ layout(rgba16f, set = 0, binding = 4) uniform restrict readonly image2D src2;
 layout(rgba16f, set = 0, binding = 5) uniform restrict readonly image2D src3;
 layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D dst0;
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D dst1;
-// The normal of each block's surface when its history was written, in that frame's view space (octahedral). The
-// reflection half gathers from the same pixels, so it reads the diffuse half's. Written by the temporal pass alone.
-layout(rg16f, set = 0, binding = 9) uniform restrict readonly image2D src_normal;
-layout(rg16f, set = 0, binding = 10) uniform restrict writeonly image2D dst_normal;
+// The surface of each block when its history was written: its normal in that frame's view space (octahedral) and its
+// distance from that camera. The reflection half gathers from the same pixels, so it reads the diffuse half's. Written
+// by the temporal pass alone.
+layout(rgba16f, set = 0, binding = 9) uniform restrict readonly image2D src_normal;
+layout(rgba16f, set = 0, binding = 10) uniform restrict writeonly image2D dst_normal;
 
 layout(set = 0, binding = 8, std140) uniform Params {
 	mat4 inv_projection; // this frame's, as the raster drew the depth
@@ -245,6 +246,24 @@ void add_history(ivec2 bt, vec3 p_pos, vec3 p_n, float p_weight, inout vec4 r_h0
 	r_weight += p_weight;
 }
 
+// The same for grass, leaves and hair, whose surfaces are narrower than a block: the pixel it gathers from lands on
+// another blade every frame, so no history lies on this one's plane and each frame would start anew (flicker). AC Shadows
+// drops the normal, relaxes the test and looks at 16 blocks for its vegetation (Leblanc and Conte, SIGGRAPH 2025
+// Advances, "Vegetation disocclusion"); here the geometry tells, not a material: it runs only where nothing nearby was
+// on the surface, which next to anything wider than a block or two does not happen.
+void add_history_near(ivec2 bt, float p_distance, float p_weight, inout vec4 r_h0, inout vec4 r_h1, inout float r_weight) {
+	if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.prev_block_size))) {
+		return;
+	}
+	vec4 t0 = imageLoad(src2, bt);
+	if (t0.a <= 0.0 || abs(imageLoad(src_normal, bt).z - p_distance) > 0.08 * p_distance + 0.05) {
+		return;
+	}
+	r_h0 += t0 * p_weight;
+	r_h1 += imageLoad(src3, bt) * p_weight;
+	r_weight += p_weight;
+}
+
 void temporal(ivec2 b) {
 	if (is_spec(b)) {
 		temporal_spec(b);
@@ -266,7 +285,7 @@ void temporal(ivec2 b) {
 	vec3 nv = view_normal(p);
 	vec3 nw = normalize(mat3(params.inv_view) * nv);
 	float plane = dot(nv, pv);
-	imageStore(dst_normal, b, vec4(oct_encode(nv), 0.0, 0.0));
+	imageStore(dst_normal, b, vec4(oct_encode(nv), length(pv), 0.0));
 
 	// The first image keeps the irradiance at the gather normal itself, E = pi L for a cosine draw (unbiased, no 1/cos
 	// weight); the second the luma L1 SH, L_1m = L Y_1m(w) / pdf(w), pdf = cos / pi, a grazing draw capped at cos 0.1.
@@ -305,6 +324,18 @@ void temporal(ivec2 b) {
 					ivec2 bt = b0 + ivec2(i % 3 - 1, i / 3 - 1);
 					vec2 d = vec2(bt) - bq;
 					add_history(bt, pp, n_prev, exp(-dot(d, d)), h0, h1, hw);
+				}
+			}
+			if (hw <= 1e-3) {
+				h0 = vec4(0.0);
+				h1 = vec4(0.0);
+				hw = 0.0;
+				b0 = ivec2(floor(bq)) - 1;
+				const float dist_prev = length(pp);
+				for (int i = 0; i < 16; i++) {
+					ivec2 bt = b0 + ivec2(i & 3, i >> 2);
+					vec2 d = vec2(bt) - bq;
+					add_history_near(bt, dist_prev, exp(-dot(d, d)), h0, h1, hw);
 				}
 			}
 		}
@@ -507,7 +538,12 @@ void resolve(ivec2 p) {
 	float r = pixel_roughness(p);
 	vec3 refl_dir = reflect(normalize(mat3(params.inv_view) * normalize(pv)), nw);
 	float ry = max(y0 + (2.0 * PI / 3.0) * SH_Y1 * dot(l1, refl_dir - ng), 0.0);
-	vec3 sh_spec = y0 > 1e-8 ? (l0 / PI) * (ry / y0) : vec3(0.0); // irradiance / pi along the reflection
+	// Irradiance / pi along the reflection, over the part of its cosine lobe that lies above the surface: the gather holds
+	// no light from below it, and the raster frame's BRDF term already leaves that part out. Under an even sky L the L1 SH
+	// gives L (1 + cos t) / 2 at angle t from the normal, half at a grazing view; without the division a floor's rough
+	// reflection of the sky came out at 60% of the path traced one.
+	float above = 0.5 + 0.5 * max(dot(refl_dir, ng), 0.0);
+	vec3 sh_spec = y0 > 1e-8 ? (l0 / PI) * (ry / (y0 * above)) : vec3(0.0);
 	float t = traced ? smoothstep(params.trace_cutoff - params.trace_fade, params.trace_cutoff, r) : 1.0;
 	vec3 traced_spec = vec3(0.0);
 	if (t < 1.0) {
