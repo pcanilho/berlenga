@@ -377,12 +377,12 @@ HitData compute_hit_data() {
 		rt_omm_shadow_footprint = get_total_bounces(payload.packed_bounces_flags) > 0u && rt_ray_is_diffuse(payload.packed_bounces_flags) ? 1e9 : rt_cone_width;
 #endif
 #ifdef RT_TEXTURE_STREAMING
-		if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u) {
+		if (RT_HIT_STEP != RT_HIT_STEP_LIGHT && (payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u) {
 			rt_streaming_report(h.geometry_idx);
 		}
 #endif
 #ifdef RT_GEOMETRY_HIT_STREAMING
-		if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u && (geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
+		if (RT_HIT_STEP != RT_HIT_STEP_LIGHT && (payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u && (geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
 				(payload.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
 			rt_geometry_hit_report(geom, uint(RT_HIT_PRIMITIVE_ID), rt_cone_width);
 		}
@@ -1299,7 +1299,7 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 #ifdef RT_STAGE_SHADE
 	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
 #else
-	PathPayload saved_payload = payload;
+	PathPayloadKept saved_payload = rt_payload_keep(payload);
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
@@ -1315,12 +1315,12 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
-	payload = saved_payload;
+	rt_payload_restore(payload, saved_payload);
 #else
 	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	// The miss shader copies the shadow ray's throughput to its radiance; a hit leaves it 0.
 	vec3 visibility = path_unpack(payload).radiance;
-	payload = saved_payload;
+	rt_payload_restore(payload, saved_payload);
 #endif
 	if (all(lessThanEqual(visibility, vec3(0.0)))) {
 		return vec3(0.0);
@@ -2292,7 +2292,26 @@ void rt_hit_work_end(vec3 p_shown) {
 }
 #endif
 
+#ifdef RT_SHARED_HIT_LIGHTING
+#include "raytracing_hit_surface_inc.glsl"
+#endif
+
+bool rt_surface_own_normal = false; // The material gave the hit a geometry normal of its own (a rested grass copy).
+
 void shade_and_bounce(HitData h, MaterialResult m) {
+#ifdef RT_SHARED_HIT_LIGHTING
+	if (RT_HIT_STEP == RT_HIT_STEP_MATERIAL) {
+		if (rt_surface_store(h, rt_surface_own_normal, m)) {
+			rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID); // once a hit: not where the whole shader follows
+		} else {
+			payload.hit_t = -FULL_HIT_SCALE * gl_HitTEXT;
+		}
+		return;
+	}
+	if (RT_HIT_STEP == RT_HIT_STEP_WHOLE) {
+		rt_leaf_count(RT_LEAF_COUNT_WHOLE_LIGHT);
+	}
+#endif
 #if defined(RT_HIT_WORK) && RT_HIT_WORK == 3
 	rt_hit_work_end((m.albedo + m.emissive + m.backlight) * (0.6 + 0.4 * m.normal.y) + vec3(m.roughness + m.metalness + m.specular) * 0.01);
 	return;

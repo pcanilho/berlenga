@@ -616,6 +616,13 @@ void SceneShaderRaytracing::invalidate_pipeline_bundles() {
 
 // Async bundle rebuild task (worker: SPIR-V + pipeline; main thread: SBT + swap). Single-lane globally.
 
+// BERLENGA_PT_EXECUTE_AGAIN=lavapipe (environment, read at startup): the picture check of shared_hit_lighting without a device
+// that has hit objects, on a software driver built with tools/lavapipe/execute-again.patch.
+static bool _emulate_execute_again() {
+	static const bool emulated = OS::get_singleton()->get_environment("BERLENGA_PT_EXECUTE_AGAIN").strip_edges() == "lavapipe";
+	return emulated;
+}
+
 struct SceneShaderRaytracing::PipelineBuildTask {
 	uint32_t rt_flags = 0;
 
@@ -627,6 +634,9 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	bool bounce_hit_groups = false; // rendering/pathtracing/bounce_hit_groups when the build started.
 	bool cheap_camera_hits = false; // rendering/pathtracing/cheap_camera_hits when the build started.
 	bool diffuse_hit_groups = false; // rendering/pathtracing/diffuse_hit_groups when the build started.
+	bool shared_hit_lighting = false; // Two-step shading (rt_shared_hit_lighting()) in a variant that can run a hit again.
+	LocalVector<uint32_t> step_hg; // Slot * RT_SBT_RAY_TYPES_WHOLE + ray type -> its hit group that ends with the material.
+	LocalVector<uint32_t> light_hg; // Ray type -> the one lighting step's hit group.
 	LocalVector<uint32_t> diffuse_hg; // As bounce_hg: its diffuse hit group (materials that read RAY_IS_DIFFUSE).
 	LocalVector<uint32_t> cheap_hg; // As bounce_hg: its cheap hit group (materials that read RAY_CHEAP_HIT).
 	LocalVector<uint32_t> bounce_hg; // Slot -> its bounce hit group in the pipeline, UINT32_MAX: none.
@@ -640,6 +650,7 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 		bool reads_cheap_hit = false; // Reads RAY_CHEAP_HIT: gets a cheap hit group too.
 		bool reads_ray_is_diffuse = false; // Reads RAY_IS_DIFFUSE: gets a diffuse hit group too.
 		bool is_procedural = false;
+		bool shades_whole = false; // The shared lighting has no words for its lobes: no material step (shared_hit_lighting).
 		String ch_src;
 		String ah_src;
 		String is_src;
@@ -3277,15 +3288,21 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 // The hit groups of the records of p_count slots from the p_first-th on, in the table's order (RT_SBT_DEFAULT_RUN). A slot
 // the pipeline does not have yet maps to its sentinel, hit group live_hg_count.
 void SceneShaderRaytracing::_fill_sbt_records(const PipelineBundle &p_bundle, uint32_t p_first, uint32_t p_count, LocalVector<uint32_t> &r_hit_groups) const {
-	r_hit_groups.resize(p_count * RT_SBT_RAY_TYPES);
+	r_hit_groups.resize(p_count * rt_sbt_ray_types);
 	for (uint32_t i = 0; i < p_count; i++) {
-		uint32_t slot = rt_sbt_slot((p_first + i) * RT_SBT_RAY_TYPES);
+		if (p_first + i == RT_SBT_LIGHT_SLOT) {
+			for (uint32_t t = 0; t < rt_sbt_ray_types; t++) {
+				r_hit_groups[i * rt_sbt_ray_types + t] = t < p_bundle.light_hit_groups.size() ? p_bundle.light_hit_groups[t] : p_bundle.live_hg_count;
+			}
+			continue;
+		}
+		uint32_t slot = rt_sbt_slot((p_first + i) * rt_sbt_ray_types);
 		if (slot >= RT_SBT_SLOTS) {
 			const uint32_t run_slot = slot - RT_SBT_SLOTS;
 			slot = run_slot < sbt_run_slots.size() ? sbt_run_slots[run_slot] : UINT32_MAX;
 		}
-		for (uint32_t t = 0; t < RT_SBT_RAY_TYPES; t++) {
-			r_hit_groups[i * RT_SBT_RAY_TYPES + t] = slot < p_bundle.live_hg_count ? p_bundle.slot_hit_groups[slot * RT_SBT_RAY_TYPES + t] : p_bundle.live_hg_count;
+		for (uint32_t t = 0; t < rt_sbt_ray_types; t++) {
+			r_hit_groups[i * rt_sbt_ray_types + t] = slot < p_bundle.live_hg_count ? p_bundle.slot_hit_groups[slot * rt_sbt_ray_types + t] : p_bundle.live_hg_count;
 		}
 	}
 }
@@ -3336,7 +3353,7 @@ uint32_t SceneShaderRaytracing::get_sbt_run(Span<uint32_t> p_slots) {
 	LocalVector<uint32_t> hit_groups_of_run;
 	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 		if (kv.value.hit_sbt.is_valid()) {
-			_fill_sbt_records(kv.value, record / RT_SBT_RAY_TYPES, count, hit_groups_of_run);
+			_fill_sbt_records(kv.value, record / rt_sbt_ray_types, count, hit_groups_of_run);
 			RD::get_singleton()->hit_sbt_range_update(kv.value.hit_sbt, kv.value.hit_sbt_range, record, hit_groups_of_run);
 		}
 	}
@@ -3359,7 +3376,7 @@ uint32_t SceneShaderRaytracing::get_sbt_run(uint32_t p_slot, uint32_t p_count) {
 bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, PipelineBundle &r_bundle, RID p_pipeline) {
 	RID new_pipeline = p_pipeline;
 
-	const uint32_t sbt_size = RT_SBT_RECORDS;
+	const uint32_t sbt_size = rt_sbt_records();
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -3376,13 +3393,13 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 	}
 
 	// Slot i maps to HG min(i,1) until full rebuild (custom TLAS-skipped meanwhile), for every ray type.
-	r_bundle.slot_hit_groups.resize(RT_SBT_RAY_TYPES);
+	r_bundle.slot_hit_groups.resize(rt_sbt_ray_types);
 	for (uint32_t &hit_group : r_bundle.slot_hit_groups) {
 		hit_group = 0;
 	}
 	r_bundle.live_hg_count = 1;
 	LocalVector<uint32_t> indices;
-	_fill_sbt_records(r_bundle, 0, sbt_size / RT_SBT_RAY_TYPES, indices);
+	_fill_sbt_records(r_bundle, 0, sbt_size / rt_sbt_ray_types, indices);
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	r_bundle.pipeline = new_pipeline;
@@ -3393,6 +3410,29 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 	r_bundle.live_ready_mask.push_back(true);
 	ready_version++;
 	return true;
+}
+
+// Whether a material's fragment code writes a lobe the shared lighting step has no words for (raytracing_hit_surface_inc.glsl):
+// a medium, light let straight through or hair. The rarer writes (subsurface, anisotropy) are met at the hit instead.
+static bool _writes_rare_lobe(const String &p_fragment_code) {
+	static const char *outputs[] = { "ior", "transmission", "hair" };
+	for (const char *output : outputs) {
+		const int length = String(output).length();
+		for (int from = p_fragment_code.find(output); from >= 0; from = p_fragment_code.find(output, from + length)) {
+			const bool begins = from == 0 || !is_ascii_identifier_char(p_fragment_code[from - 1]);
+			int end = from + length;
+			if (!begins || (end < p_fragment_code.length() && is_ascii_identifier_char(p_fragment_code[end]))) {
+				continue;
+			}
+			while (end < p_fragment_code.length() && p_fragment_code[end] == ' ') {
+				end++;
+			}
+			if (end + 1 < p_fragment_code.length() && p_fragment_code[end] == '=' && p_fragment_code[end + 1] != '=') {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_build_task(uint32_t p_rt_flags, PipelineBundle &p_bundle) {
@@ -3414,6 +3454,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->bounce_hit_groups = GLOBAL_GET("rendering/pathtracing/bounce_hit_groups");
 	task->cheap_camera_hits = GLOBAL_GET("rendering/pathtracing/cheap_camera_hits");
 	task->diffuse_hit_groups = GLOBAL_GET("rendering/pathtracing/diffuse_hit_groups");
+	task->shared_hit_lighting = rt_shared_hit_lighting() && ((p_rt_flags & RT_FLAG_SER_ENABLED) || _emulate_execute_again());
 	task->has_callables = ctx.has_callables;
 	{
 		RD::PipelineSpecializationConstant sc;
@@ -3437,6 +3478,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		si.reads_cheap_hit = slot.entry.render_mode_defines.contains(RT_CHEAP_HIT_USED_DEFINE);
 		si.reads_ray_is_diffuse = slot.entry.render_mode_defines.contains(RT_DIFFUSE_HIT_USED_DEFINE);
 		si.is_procedural = slot.entry.is_procedural;
+		si.shades_whole = slot.entry.is_procedural || _writes_rare_lobe(slot.entry.fragment_code);
 		si.has_custom_any_hit = slot.entry.uses_alpha_clip ||
 				(slot.entry.needs_full_any_hit && !slot.entry.is_procedural && !slot.entry.fragment_code.is_empty());
 
@@ -4062,7 +4104,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	}
 
 	// Cheap hit groups (rendering/pathtracing/cheap_camera_hits): a material that reads RAY_CHEAP_HIT again, its closest
-	// hit built with RT_CHEAP_HIT_GROUP true. The camera segment tries these first, record RT_SBT_RAY_TYPES * i + RT_SBT_RAY_TYPE_CHEAP.
+	// hit built with RT_CHEAP_HIT_GROUP true. The camera segment tries these first, record rt_sbt_ray_types * i + RT_SBT_RAY_TYPE_CHEAP.
 	LocalVector<uint32_t> &cheap_hg = p_task->cheap_hg;
 	cheap_hg.resize(n);
 	for (uint32_t i = 0; i < n; i++) {
@@ -4079,6 +4121,52 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		hg.closest_hit_shader.specialization_constants.push_back(sc);
 		cheap_hg[i] = hit_groups.size();
 		hit_groups.push_back(hg);
+	}
+
+	// Two-step shading (rendering/pathtracing/shared_hit_lighting, raytracing_hit_surface_inc.glsl): every hit group above
+	// again, its closest hit ending with the material (RT_HIT_STEP 1), then one lighting step for all of them (2), for the
+	// camera's hits and for later ones. The raygen's path segments run these; every other ray keeps the whole groups.
+	LocalVector<uint32_t> &step_hg = p_task->step_hg;
+	if (p_task->shared_hit_lighting) {
+		const auto with_step = [&](RD::HitGroup p_hit_group, int p_step) {
+			p_hit_group.callable_shader = RD::PipelineShader(); // looked up by slot, in the camera's records
+			RD::PipelineSpecializationConstant sc;
+			sc.constant_id = RT_HIT_STEP_CONSTANT_ID;
+			sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+			sc.int_value = p_step;
+			p_hit_group.closest_hit_shader.specialization_constants.push_back(sc);
+			hit_groups.push_back(p_hit_group);
+			return uint32_t(hit_groups.size() - 1);
+		};
+		step_hg.resize(n * RT_SBT_RAY_TYPES_WHOLE);
+		uint32_t stepped = 0;
+		uint32_t whole = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			const uint32_t of_type[RT_SBT_RAY_TYPES_WHOLE] = { i, bounce_hg[i], cheap_hg[i], diffuse_hg[i] };
+			const bool built = hit_groups[i].closest_hit_shader.is_valid();
+			const bool steps = built && !p_task->slots[i].shades_whole;
+			stepped += steps ? 1 : 0;
+			whole += built && !steps ? 1 : 0;
+			for (uint32_t t = 0; t < RT_SBT_RAY_TYPES_WHOLE; t++) {
+				uint32_t &step = step_hg[i * RT_SBT_RAY_TYPES_WHOLE + t];
+				if (of_type[t] == UINT32_MAX) {
+					step = step_hg[i * RT_SBT_RAY_TYPES_WHOLE]; // as the whole records: the camera's stands in
+				} else if (t == RT_SBT_RAY_TYPE_DIFFUSE && of_type[t] == bounce_hg[i]) {
+					step = step_hg[i * RT_SBT_RAY_TYPES_WHOLE + RT_SBT_RAY_TYPE_BOUNCE];
+				} else {
+					step = steps ? with_step(hit_groups[of_type[t]], 1) : of_type[t];
+				}
+			}
+		}
+		const uint32_t light_camera = with_step(hit_groups[0], 2);
+		const uint32_t light_bounce = bounce_hg[0] != UINT32_MAX ? with_step(hit_groups[bounce_hg[0]], 2) : light_camera;
+		p_task->light_hg.resize(RT_SBT_RAY_TYPES_WHOLE);
+		p_task->light_hg[0] = light_camera;
+		p_task->light_hg[RT_SBT_RAY_TYPE_BOUNCE] = light_bounce;
+		p_task->light_hg[RT_SBT_RAY_TYPE_CHEAP] = light_camera;
+		p_task->light_hg[RT_SBT_RAY_TYPE_DIFFUSE] = light_bounce;
+		perf_feature_set(PERF_RT_SHARED_LIGHT_GROUPS, stepped);
+		print_line(vformat("Path tracing: %d of %d material hit groups hand their surface to one lighting shader (shared_hit_lighting); %d shade it themselves.", stepped, stepped + whole, whole));
 	}
 
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
@@ -4146,7 +4234,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		}
 	}
 
-	const uint32_t sbt_size = RT_SBT_RECORDS;
+	const uint32_t sbt_size = rt_sbt_records();
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(p_task->new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -4168,11 +4256,11 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 
 	// A slot without a bounce hit group (the setting off, or not built) answers bounces with its camera one, which is still
 	// exact; the same without a cheap one.
-	bundle.slot_hit_groups.resize(n * RT_SBT_RAY_TYPES);
+	bundle.slot_hit_groups.resize(n * rt_sbt_ray_types);
 	for (uint32_t i = 0; i < bundle.slot_hit_groups.size(); i++) {
-		const uint32_t slot = i / RT_SBT_RAY_TYPES;
+		const uint32_t slot = i / rt_sbt_ray_types;
 		const LocalVector<uint32_t> *own = nullptr;
-		switch (i % RT_SBT_RAY_TYPES) {
+		switch (i % rt_sbt_ray_types) {
 			case RT_SBT_RAY_TYPE_BOUNCE: {
 				own = &p_task->bounce_hg;
 			} break;
@@ -4185,9 +4273,22 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		}
 		bundle.slot_hit_groups[i] = own && slot < own->size() && (*own)[slot] != UINT32_MAX ? (*own)[slot] : slot;
 	}
+	// The second four records of a slot: its material steps, or the same whole groups in a variant that has none.
+	bundle.light_hit_groups.clear();
+	if (rt_shared_hit_lighting()) {
+		for (uint32_t slot = 0; slot < n; slot++) {
+			for (uint32_t t = 0; t < RT_SBT_RAY_TYPES_WHOLE; t++) {
+				const uint32_t whole = bundle.slot_hit_groups[slot * rt_sbt_ray_types + t];
+				bundle.slot_hit_groups[slot * rt_sbt_ray_types + RT_SBT_RAY_TYPES_WHOLE + t] = p_task->step_hg.is_empty() ? whole : p_task->step_hg[slot * RT_SBT_RAY_TYPES_WHOLE + t];
+			}
+		}
+		for (uint32_t t = 0; t < rt_sbt_ray_types; t++) {
+			bundle.light_hit_groups.push_back(p_task->light_hg.is_empty() ? 0 : p_task->light_hg[t % RT_SBT_RAY_TYPES_WHOLE]);
+		}
+	}
 	bundle.live_hg_count = n;
 	LocalVector<uint32_t> indices;
-	_fill_sbt_records(bundle, 0, sbt_size / RT_SBT_RAY_TYPES, indices);
+	_fill_sbt_records(bundle, 0, sbt_size / rt_sbt_ray_types, indices);
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	if (bundle.hit_sbt.is_valid()) {
@@ -4449,6 +4550,17 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (const int64_t hit_work = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges().to_int(); hit_work >= 1 && hit_work <= 4) {
 		defines += vformat("\n#define RT_HIT_WORK %d\n", hit_work);
 		WARN_PRINT(vformat("BERLENGA_PT_HIT_WORK=%d: surfaces are shaded in part only (timing only).", hit_work));
+	}
+	// Two-step shading: the material's closest hit hands its surface to one lighting shader, which the raygen runs on the same
+	// hit object. Only where a hit can be run again: a device with reordering, or the emulation the picture check uses.
+	if (GLOBAL_GET("rendering/pathtracing/shared_hit_lighting") &&
+			((GLOBAL_GET("rendering/pathtracing/use_shader_execution_reordering") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER)) || _emulate_execute_again() || !OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").is_empty())) {
+		rt_sbt_ray_types = 2 * RT_SBT_RAY_TYPES_WHOLE;
+		defines += vformat("\n#define RT_SHARED_HIT_LIGHTING\n#define RT_SBT_LIGHT_RECORD %du\n", RT_SBT_LIGHT_SLOT * rt_sbt_ray_types);
+		if (_emulate_execute_again()) {
+			defines += "#define RT_EXECUTE_AGAIN_EMULATED\n";
+			WARN_PRINT("BERLENGA_PT_EXECUTE_AGAIN=lavapipe: hits run twice through tools/lavapipe/execute-again.patch; any other driver draws a wrong picture.");
+		}
 	}
 	// Shader execution reordering through NVIDIA's extension where the device has it (the SER variants only read it).
 	// The 4090 (driver 621.47) lost the device on the EXT path with rays hitting dense strand hair; NV is the path
