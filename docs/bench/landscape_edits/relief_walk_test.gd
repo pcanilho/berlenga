@@ -1,5 +1,6 @@
 # The relief and cliff maps round a walking camera (Landscape3D::_update_relief_map): a step draws only the rows and
-# columns the maps come onto, and must leave what drawing them whole at the same place leaves, to the bit.
+# columns the maps come onto, over many frames where the camera walks, and must leave what drawing them whole at the same
+# place leaves, to the bit.
 # godot --headless --path docs/bench/landscape_edits --script relief_walk_test.gd
 extends SceneTree
 
@@ -21,7 +22,8 @@ func settle() -> void:
 
 # The maps as kept so far against the same maps drawn whole (another relief height and back redraws them).
 func compare(what: String) -> void:
-	await settle()
+	for i in 80: # a step the camera is only just into is drawn over up to 64 frames
+		await process_frame
 	var kept: Array = land._get_relief_maps()
 	var relief := land.cliff_relief
 	land.cliff_relief = relief * 0.5
@@ -32,6 +34,38 @@ func compare(what: String) -> void:
 	check(kept[0] == whole[0] and kept[2] == whole[2], "%s: same place (%s)" % [what, whole[0]])
 	check(kept[1] == whole[1], "%s: relief map" % what)
 	check(kept[3] == whole[3] and kept[4] == whole[4], "%s: cliff map and feet" % what)
+
+
+# A walk by small steps, p_by a frame: the relief map moves some frames after the camera has come a step on, in one frame,
+# and never lies more than 24 m off.
+func walk(from: Vector2, by: Vector2, frames: int) -> Vector2:
+	var moves := 0
+	var changes := 0
+	var late := 0
+	var off := 0.0
+	var origin: Vector2 = land._get_relief_maps()[0]
+	var texels: PackedByteArray = land._get_relief_maps()[1]
+	for i in frames:
+		from += by
+		cam.position = Vector3(from.x, 100, from.y)
+		await process_frame
+		await process_frame
+		var maps: Array = land._get_relief_maps()
+		if maps[0] != origin:
+			moves += 1
+		elif maps[1] != texels:
+			changes += 1 # half drawn
+		var due := (from / 16.0).round() * 16.0
+		late += 1 if maps[0] + Vector2(64, 64) != due else 0
+		var d: Vector2 = (maps[0] + Vector2(64, 64) - from).abs()
+		off = maxf(off, maxf(d.x, d.y))
+		origin = maps[0]
+		texels = maps[1]
+	print("walk %s: %d moves of the map, %d frames before a move, at most %.1f m off" % [by, moves, late, off])
+	check(moves > 1 and late >= moves * 4, "a walk %s: the next rows take several frames" % by)
+	check(changes == 0, "a walk %s: the map in use is never half drawn" % by)
+	check(off <= 24.0, "a walk %s: the map follows" % by)
+	return from
 
 
 # Ridges about 60 degrees steep, p_period samples apart.
@@ -92,6 +126,23 @@ func _initialize() -> void:
 		cam.position = Vector3(at.x, 100, at.y)
 		await settle()
 	await compare("twenty steps")
+	for by: Vector2 in [Vector2(0.4, 0.0), Vector2(-0.3, 0.27)]:
+		at = await walk(at, by, 160)
+		await compare("a walk %s" % by)
+	for i in 23:
+		at.y += 0.4
+		cam.position.z = at.y
+		await process_frame
+	cam.position.z += 200.0 # a jump with a step half drawn
+	at.y += 200.0
+	await compare("a jump off a walk")
+	cam.position.x += 8.5 # a step begun, then the ground changes under it
+	await process_frame
+	await process_frame
+	land.add_crater(Vector3(at.x - 20.0, 0.0, at.y - 10.0), 6.0)
+	land.flush_edits()
+	at.x += 8.5
+	await compare("a crater in a half drawn step")
 	land.add_crater(Vector3(at.x + 20.0, 0.0, at.y - 10.0), 6.0) # an edit and a step before the maps are drawn again
 	land.flush_edits()
 	at += Vector2(16, 0)

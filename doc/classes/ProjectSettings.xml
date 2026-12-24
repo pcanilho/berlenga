@@ -3513,6 +3513,9 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_from" type="int" setter="" getter="" default="2">
 			The first cascade (from 0) [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame] draws every other frame and [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps in two parts: [code]2[/code] keeps the third and fourth of four splits.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the cascades kept between frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]) are drawn in those frames that have the most room, so that frames take the same time. What a cascade costs, and what else each frame draws, is measured on the GPU: when frames differ by more than 2%, each cascade tries another turn for some frames, and the turns with the shortest longest frame are kept. If [code]false[/code], the turns are fixed: the first kept cascade on even frames, the others on odd ones. How often a cascade is drawn is the same. For the first [DirectionalLight3D] with a shadow; not with path tracing nor on a CPU device, unless the [code]BERLENGA_SHADOW_TURNS[/code] environment variable is [code]1[/code] ([code]0[/code] turns it off anywhere). Read every frame.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/near_cascades_cached" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+, and Mobile with [member rendering/lights_and_shadows/mobile/cached_shadows].
 		</member>
