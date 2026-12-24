@@ -173,7 +173,7 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
   *A bare slope at 2 m, left without scans, right with scanned joints, fractures and grit.*
 
-- **Ground page cache** (`rendering/terrain/virtual_texture/enabled`, `cache_pages`, `page_shader`, `page_shader_split`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. On Forward+, ground whose pages are all held draws with a smaller shader.
+- **Ground page cache** (`rendering/terrain/virtual_texture/enabled`, `cache_pages`, `page_shader`, `page_shader_split`, `next_coarser`, `patch_pages`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. Ground whose pages are all held draws with a smaller shader; a page still missing shows the next coarser one meanwhile. The ground drawn round a character reads the pages too, wherever nothing has marked it.
 
 - **Ground pages by view** (`rendering/terrain/virtual_texture/feedback`): on Forward+, Mobile and path traced, the ground seen each frame names the pages it reads, and those pages load first; ground seen in a mirror or through water asks for its own.
 
