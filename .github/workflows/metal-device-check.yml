@@ -65,9 +65,9 @@ jobs:
         timeout-minutes: 90
         run: |
           scons platform=macos arch=${{ matrix.arch }} disable_path_overrides=no target=template_debug optimize=none lto=none debug_symbols=no accesskit=no \
-            cache_path="$SCONS_CACHE" cache_limit=7 -j2 drivers/metal
-          find drivers/metal -name '*.o' | sort
-          test "$(find drivers/metal -name '*.o' | wc -l)" -ge 9
+            cache_path="$SCONS_CACHE" cache_limit=7 -j2 bin/obj/drivers/metal
+          find bin/obj/drivers/metal -name '*.o' | sort
+          test "$(find bin/obj/drivers/metal -name '*.o' | wc -l)" -ge 9
 
       - name: Save build cache
         if: ${{ !cancelled() }}
