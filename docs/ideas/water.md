@@ -1136,14 +1136,33 @@ with the reflections cut along it.
 Real waves diffract there. Coastal models that carry rays rather than waves put that back by smoothing the wave field
 over a fraction of a wavelength: Holthuijsen, Herman and Booij, [Phase-decoupled refraction-diffraction for spectral wave
 models](https://repository.tudelft.nl/record/uuid:20b470ad-388c-47fa-9d5f-fcfe34b47369) (2003), used by
-[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html), about 1/5 to 2/5 of a wavelength wide. No newer
-method for a baked field was found; newer work in graphics carries the waves themselves, which costs a grid of
-amplitudes a frame.
+[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html).
 
-`_shore_diffract()` gives the phase one implicit diffusion step along each axis (a fifth of the local wavelength) before
-its gradient is taken. On an open beach the crests move by 1 to 4% of a wavelength, as waves shorten coming in (slopes
-of 3 to 12%, 5 to 8 s waves). Beside land the step isn't taken. It is part of the bake: nothing more is done a
-frame.
+The first try did that to the phase, one implicit diffusion step along each axis, skipped beside land. It made a new fault:
+the grid column touching the pier's end stayed as it was and the next one was smoothed in full, which left a crease beside
+the pier. The surface folded there and drew a white thread that stood still in deep water. Per layout, neighbouring cells
+whose direction of travel differs by more than half of k (sheet 160 x 160 over 120 x 44 m, 7.5 s waves):
+
+| Layout | Ray theory alone | Diffusion step | Rounded fronts |
+|---|---|---|---|
+| Pier along the waves | 17 | 86 | 0 |
+| Breakwater across them | 1 | 81 | 0 |
+| Open beach | 0 | 0 | 0 |
+
+`_shore_round_fronts()` instead gives the eikonal equation a little viscosity, |grad phase|^2 - v laplacian(phase) = k^2,
+which rounds fronts into each other and leaves a straight wave climbing by k. With phase = -v ln(psi) (Hopf and Cole) it
+is the linear screened Poisson equation v^2 laplacian(psi) = k^2 psi: Gurumoorthy, Peter, Guan and Rangarajan, [A fast
+eikonal equation solver using the Schrodinger wave equation](https://arxiv.org/abs/1403.1937) (2014), and for distances
+Belyaev and Fayolle, [Accuracy improvements for convolutional and differential distance function
+approximations](https://arxiv.org/abs/2412.09200) (2024). psi runs out of a float's range a few wavelengths in, so each
+cell is solved relative to its own phase, in the eikonal's own sweep order. Where a neighbour is land the wave runs on as
+it goes there. Two rounds from ray theory's answer move the phase by up to 0.07 radians (1% of a wave).
+
+The sweeps before it took the mean of a cell's two sides for both. On a grid of 0.75 x 0.28 m cells that made waves along
+x 47% too long, and as much too fast. They now take each side as it is.
+
+The bake takes 14 ms before and 18 ms after on a busy cloud core (160 x 160 cells), with its two wave trains on two
+threads. A tide or a new seabed baked it twice over; it does so once now, so those got cheaper.
 
 Not modelled: the lower waves right in the lee of a wide obstacle, and the crossing pattern where two fronts of equal
 height pass through each other.
