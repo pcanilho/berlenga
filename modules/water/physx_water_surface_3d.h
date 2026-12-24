@@ -763,6 +763,7 @@ private:
 		float time = 0.0f;
 		Transform3D to_local;
 		float origin_y = 0.0f;
+		Vector3 eye; // the camera
 		float winding = 1.0f;
 		bool enabled = false;
 		bool pending = false; // a compute not yet applied
@@ -783,11 +784,15 @@ private:
 		int triangles = 0;
 		float compute_ms = 0.0f;
 		int slots = 0; // breakers_gpu: ring slots this tick's pieces take
+		float nearest = INFINITY; // m from the eye to the nearest ring
+		AABB box; // round all the rings and what they throw (local)
 		Vector<float> rings; // breakers_gpu: 16 floats a slot (see the lip shader's lip_rings_tex)
 	} breaker_job;
 	// The lips shaped on the GPU (physics/physx_3d/water/breakers_gpu, read every frame; docs/ideas/water.md "The
 	// plunging lips' CPU cost", step 2): the CPU writes one record per ring, the lip shader builds the ring.
 	bool breaker_gpu_on = false;
+	float breaker_nearest = INFINITY; // BreakerJob::nearest of the lips drawn, and the eye it was measured from
+	Vector3 breaker_nearest_from;
 	bool breaker_gpu_root = false; // physics/physx_3d/water/breakers_gpu_root: ring roots on the GPU's surface height
 	int breaker_gpu_samples = 8; // physics/physx_3d/water/breakers_gpu_samples: cross-section samples (the CPU's 8)
 	int breaker_gpu_capacity = 0; // ring slots of the GPU mesh (0: the CPU's mesh)
@@ -1314,6 +1319,7 @@ private:
 	static constexpr int REST_UNREAD_FRAMES = 60;
 	static constexpr int REST_STEADY_FRAMES = 4; // two reads this close are one reader that goes on reading
 	mutable SafeFlag read_outside; // sample_height() and its kind were called from outside
+	void _note_read() const; // sets it, unless the reader only glances (WorldWaterGlance)
 	int unseen_frames = 0;
 	int unread_frames = 0;
 	int last_read_frames = REST_UNREAD_FRAMES;

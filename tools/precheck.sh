@@ -493,6 +493,26 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/lips.gd ]; then
+	echo "== smoke: a sea at rest while surf breaks far away (lavapipe)"
+	# 24 Dec: the distance to the breaking lips was taken to a box round the whole sea, so an unseen sea never rested.
+	p=docs/bench/water_visible
+	bench_snapshot "$p"
+	for m in "--at=25 --near" "--at=900" "--at=150 --glance" "--at=150 --read"; do
+		log="$OUT/smoke_lips_$(echo "$m" | tr -cd 'a-z0-9').log"
+		launch_watched 300 200 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 480x270x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+			--resolution 480x270 --fixed-fps 60 --script lips.gd -- $m --out="$OUT/smoke_lips.png"
+		rc=$?
+		if [ $rc -eq 0 ] && grep -q "LIPS_RESULT: PASS" "$log"; then
+			result PASS "smoke sea at rest, $m"
+		else
+			grep "\[lips\]\|ERROR" "$log" | head -5
+			result FAIL "smoke sea at rest, $m (rc=$rc; see $log)"
+		fi
+	done
+	bench_restore "$p"
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
 	echo "== smoke: GPU-culled MultiMesh with instance bones against skinned meshes (lavapipe)"
 	# 15 Dec: the cull tested each bone record of a rigged MultiMesh (TreeWind3D trees) as an instance and listed
@@ -683,6 +703,12 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	rc=$?
 	if [ $rc -ne 0 ] || ! grep -q 'LARGE_DOWNLOADS PASS' "$OUT/smoke_large_downloads.log"; then
 		m_fail="$m_fail large_downloads(rc=$rc)"
+	fi
+	# Buffers read back in the middle of a frame: each byte, and only unwritten ones beside the frame.
+	launch_watched 300 120 "$OUT/smoke_buffer_reads.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/buffer_reads --rendering-driver vulkan -s main.gd
+	rc=$?
+	if [ $rc -ne 0 ] || ! grep -q 'BUFFER_READS PASS' "$OUT/smoke_buffer_reads.log"; then
+		m_fail="$m_fail buffer_reads(rc=$rc)"
 	fi
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi glow --min-psnr 26)
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows

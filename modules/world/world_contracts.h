@@ -346,6 +346,24 @@ public:
 	virtual ~WorldWaterProvider() {}
 };
 
+// A reader that only draws a slow map from the water (wet ground, bent grass, spray) glances: while no view sees that
+// water, it may answer with heights and a flow a few frames old, instead of being kept in full motion for the
+// reader. What floats, swims or is moved by the water must not: it needs every step.
+class WorldWaterGlance {
+	static inline thread_local int depth = 0;
+
+public:
+	static bool is_active() { return depth > 0; }
+	explicit WorldWaterGlance(bool p_on = true) :
+			on(p_on) { depth += on; }
+	~WorldWaterGlance() { depth -= on; }
+	WorldWaterGlance(const WorldWaterGlance &) = delete;
+	WorldWaterGlance &operator=(const WorldWaterGlance &) = delete;
+
+private:
+	bool on;
+};
+
 class WorldWater : public RefCounted {
 	GDCLASS(WorldWater, RefCounted);
 

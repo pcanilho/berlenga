@@ -2859,7 +2859,7 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	create_info.size = p_size;
 	create_info.usage = p_usage & ~(uint64_t(BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT) | uint64_t(BUFFER_USAGE_KEEP_RESIDENT_BIT));
 	if (buffer_sharing_queue_family_indices.size() > 1) {
-		// Used by the async compute queue's family as well (RenderingDevice async compute).
+		// Used by the transfer and async compute queues' families as well (RenderingDevice::initialize()).
 		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
 		create_info.queueFamilyIndexCount = buffer_sharing_queue_family_indices.size();
 		create_info.pQueueFamilyIndices = buffer_sharing_queue_family_indices.ptr();

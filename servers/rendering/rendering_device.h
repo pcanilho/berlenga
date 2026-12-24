@@ -226,6 +226,7 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		int32_t contents_worker_index = -1; // As transfer_worker_index, but kept when a frame uses the buffer. -1: made empty.
 		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 		CreationSite creation_site; // Stands in for the name in that log until there is one.
 	};
@@ -2133,6 +2134,9 @@ public:
 	void draw_list_set_line_width(DrawListID p_list, float p_width);
 	void draw_list_set_push_constant(DrawListID p_list, const void *p_data, uint32_t p_data_size);
 
+	// A storage buffer the draws reach by device address rather than through a uniform set: declared so the frame graph
+	// orders them after its writes. Counts as a read in the vertex stage (before rasterization), not in the fragment stage alone.
+	void draw_list_add_buffer_read(DrawListID p_list, RID p_buffer);
 	void draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances = 1, uint32_t p_procedural_vertices = 0);
 	void draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
 	// Indexed indirect draws, as many as the uint32 at p_count_offset in the same buffer says (at most p_max_draw_count).
@@ -2326,7 +2330,7 @@ private:
 	void _release_transfer_worker(TransferWorker *p_transfer_worker);
 	void _end_transfer_worker(TransferWorker *p_transfer_worker);
 	void _submit_transfer_worker(TransferWorker *p_transfer_worker, VectorView<RDD::SemaphoreID> p_signal_semaphores = VectorView<RDD::SemaphoreID>());
-	void _wait_for_transfer_worker(TransferWorker *p_transfer_worker);
+	void _wait_for_transfer_worker(TransferWorker *p_transfer_worker, const char *p_reason = "transfer worker fence (resource upload)");
 	void _flush_barriers_for_transfer_worker(TransferWorker *p_transfer_worker);
 	void _check_transfer_worker_operation(uint32_t p_transfer_worker_index, uint64_t p_transfer_worker_operation);
 	void _check_transfer_worker_buffer(Buffer *p_buffer);
@@ -2336,6 +2340,11 @@ private:
 	void _submit_transfer_workers(RDD::CommandBufferID p_draw_command_buffer = RDD::CommandBufferID());
 	void _submit_transfer_barriers(RDD::CommandBufferID p_draw_command_buffer);
 	void _wait_for_transfer_workers();
+	struct BufferRead {
+		Buffer *buffer = nullptr;
+		RDD::BufferCopyRegion region;
+	};
+	bool _read_buffers_aside(const LocalVector<BufferRead> &p_reads, RDD::BufferID p_dst);
 	void _free_transfer_workers();
 
 	/***********************/
