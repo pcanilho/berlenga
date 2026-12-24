@@ -246,6 +246,8 @@ func _ready() -> void:
 			await _run_roof_tests()
 		elif only == "surface":
 			await _run_surface_tests()
+		elif only == "patch":
+			await _run_patch_tests()
 		elif only == "walls":
 			await _run_wall_tests()
 		elif only == "stones":
@@ -478,6 +480,7 @@ func _run_tests() -> void:
 
 	await _run_transport_tests()
 	await _run_surface_tests()
+	await _run_patch_tests()
 	await _run_crust_tests()
 	await _run_rotten_tests()
 	await _run_slush_tests()
@@ -2173,6 +2176,45 @@ func _shed(pos: Vector3, size: Vector3, height: float) -> StaticBody3D:
 	body.position = pos + Vector3(0, height, 0)
 	add_child(body)
 	return body
+
+
+## Ground that falls 1 m in 5 along X.
+class SlopeStub extends Node3D:
+	func get_height(p: Vector3) -> float:
+		return p.x * -0.2
+
+
+func _run_patch_tests() -> void:
+	print("The collision patch under something that drives over a slope")
+	await _setup("flat", 64.0, 128, -6.0)
+	var slope := SlopeStub.new()
+	slope.name = "Slope"
+	add_child(slope)
+	snow.height_source = NodePath("../Slope")
+	snow.refresh_heights()
+	var car := Marker3D.new()
+	car.name = "Car"
+	car.position.z = 0.03 # off the patch's own grid lines
+	add_child(car)
+	surface = SnowSurface3D.new()
+	surface.snow_cover = NodePath("../SnowCover3D")
+	surface.follow_target = NodePath("../Car")
+	add_child(surface)
+	for i in 30:
+		await get_tree().physics_frame
+	var worst := 0.0
+	var misses := 0
+	for i in 120:
+		car.position.x += 10.0 / 60.0
+		await get_tree().physics_frame
+		var from := car.position + Vector3(0, 50, 0)
+		var hit := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from, from + Vector3(0, -100, 0)))
+		if hit:
+			worst = maxf(worst, absf(hit.position.y - slope.get_height(car.position)))
+		else:
+			misses += 1
+	# It moves with its heights: a patch set down ahead of them holds the ground of where it was, up to 0.8 m off.
+	_check("the collision patch never leaves the slope", worst < 0.05 and misses == 0, "%.3f m off at worst, %d of 120 rays missed" % [worst, misses])
 
 
 func _run_shelter_tests() -> void:

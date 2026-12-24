@@ -1130,10 +1130,9 @@ void SnowSurface3D::_follow(Vector3 p_center) {
 	if (center != mesh_center || !mesh_instance->is_inside_tree() || mesh_instance->get_global_position() != Vector3(center.x, 0, center.y)) {
 		mesh_center = center;
 		mesh_instance->set_global_transform(Transform3D(Basis(), Vector3(center.x, 0.0f, center.y)));
-		if (body) {
-			body->set_global_transform(Transform3D(Basis(), Vector3(center.x, 0.0f, center.y)));
-			collision_dirty = true;
-		}
+		// The collision patch stays where it is until heights for the new place are in (_place_collision): moved ahead of
+		// them it held the old place's heights for up to 1 / collision_rate, and on a slope threw what stood on it.
+		collision_dirty = true;
 		_update_material();
 	}
 }
@@ -2107,6 +2106,18 @@ void SnowSurface3D::_update_material() {
 	material->set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b));
 }
 
+// Heights and place change together.
+void SnowSurface3D::_place_collision(const Vector<real_t> &p_heights, int p_width, float p_spacing, Vector2 p_center) {
+	body->set_global_transform(Transform3D(Basis(), Vector3(p_center.x, 0.0f, p_center.y)));
+	collision_node->set_scale(Vector3(p_spacing, p_spacing, p_spacing));
+	if (collision_shape->get_map_width() != p_width || collision_shape->get_map_depth() != p_width) {
+		collision_shape->set_map_width(p_width);
+		collision_shape->set_map_depth(p_width);
+	}
+	collision_shape->set_map_data(p_heights);
+	collision_dirty = false;
+}
+
 void SnowSurface3D::_update_collision() {
 	if (!body || collision_shape.is_null() || !collision_dirty) {
 		return;
@@ -2125,13 +2136,7 @@ void SnowSurface3D::_update_collision() {
 			hw[z * w + x] = _surface_at(wx, wz, cover) / sp;
 		}
 	}
-	collision_node->set_scale(Vector3(sp, sp, sp));
-	if (collision_shape->get_map_width() != w || collision_shape->get_map_depth() != w) {
-		collision_shape->set_map_width(w);
-		collision_shape->set_map_depth(w);
-	}
-	collision_shape->set_map_data(heights);
-	collision_dirty = false;
+	_place_collision(heights, w, sp, mesh_center);
 }
 
 SnowSurface3D *SnowSurface3D::active = nullptr;
@@ -2917,7 +2922,7 @@ void SnowSurface3D::_gpu_take() {
 	if (gpu_host.gpu->take_collision(heights, center) && body && collision_shape.is_valid()) {
 		const int cells = _gpu_collision_cells();
 		const int w = cells + 1;
-		if (heights.size() == w * w && center == mesh_center) {
+		if (heights.size() == w * w) {
 			const float sp = _texel() * 2.0f;
 			if (stone_relief && stone.valid) {
 				// The GPU field knows nothing of the stones' moats and tails (follow-up 57): added here.
@@ -2931,22 +2936,16 @@ void SnowSurface3D::_gpu_take() {
 					}
 				}
 			}
-			collision_node->set_scale(Vector3(sp, sp, sp));
-			if (collision_shape->get_map_width() != w || collision_shape->get_map_depth() != w) {
-				collision_shape->set_map_width(w);
-				collision_shape->set_map_depth(w);
-			}
 #ifdef REAL_T_IS_DOUBLE
 			Vector<real_t> heights_r;
 			heights_r.resize(heights.size());
 			for (int i = 0; i < heights.size(); i++) {
 				heights_r.write[i] = heights[i];
 			}
-			collision_shape->set_map_data(heights_r);
+			_place_collision(heights_r, w, sp, center);
 #else
-			collision_shape->set_map_data(heights);
+			_place_collision(heights, w, sp, center);
 #endif
-			collision_dirty = false;
 		}
 	}
 	gpu_host.take_field(field, 1);
