@@ -132,6 +132,7 @@ How the generator builds them (`textures`, `texture_size`, default 256):
   from the normals alone, which seldom followed the texture (mean cosine between a tangent and its U direction over
   the 128 presets: 0.09, now 0.97; `docs/bench/plants -- --test` checks each), and green pointed down, so veins could look
   raised as well as sunk. One set of tangents a vertex, shared by every distance level.
+  Seen from below the relief turns over: a vein sunk into the upper side stands out of the underside, as in a real leaf.
 - **Translucency** into the material's back light texture: the blade glows and the veins block
   it (Sousa, "Vegetation procedural animation and shading in Crysis", GPU Gems 3 ch. 16). The
   path tracer reads the same texture.

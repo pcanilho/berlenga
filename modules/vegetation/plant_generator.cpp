@@ -9971,6 +9971,11 @@ void fragment() {
 	back = texture(backlight_tex, UV).rgb;
 	if (!IN_ANY_HIT) {
 		NORMAL_MAP = texture(normal_tex, UV).rgb;
+		if (!FRONT_FACING) {
+			// The engine turns the normal towards the viewer, not the tangents: a vein sunk into the upper side stands out
+			// of the underside.
+			NORMAL_MAP.xy = 1.0 - NORMAL_MAP.xy;
+		}
 	}
 #endif
 	// Wear (vertex alpha): the blade yellows, then browns; dead tissue keeps the veins' pattern
