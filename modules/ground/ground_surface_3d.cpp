@@ -5031,7 +5031,9 @@ void GroundSurface3D::_update_fine_tiles() {
 			}
 		}
 	}
-	if (m.written && memcmp(want.ptr(), m.fine.ptr(), count) == 0 && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
+	// Without fine tiles both lists are null, which memcmp() may not be given even for no bytes: the compiler then took
+	// want for allocated and freed it.
+	if (m.written && (count == 0 || memcmp(want.ptr(), m.fine.ptr(), count) == 0) && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
 		return;
 	}
 	m.written = true;
