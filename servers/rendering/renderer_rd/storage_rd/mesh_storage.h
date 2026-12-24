@@ -246,6 +246,12 @@ private:
 			uint32_t index_buffer_size = 0;
 			RID index_array;
 			uint32_t index_count = 0;
+			// The indices of the full mesh and of every level, one after another, of which index_buffer and lods[].index_buffer
+			// are parts: one indirect call draws several levels from it (docs/ideas/gpu-driven-plants.md, "One call for all
+			// levels"). None without levels, or on a device without SUPPORTS_BUFFER_RANGES.
+			RID joined_index_buffer;
+			RID joined_index_array;
+			bool joined_index_edited = false; // The full mesh's part can change by itself: levels are drawn one by one.
 			float part_thinning_error = 0.0f; // Its mesh's (mesh_set_part_thinning_error()).
 
 			// mesh_set_rt_bone_parts(): the surface's triangles grouped by the bone that carries most of their weight,
@@ -261,6 +267,7 @@ private:
 				float drop_distance = 0.0;
 				float drop_error = 0.0;
 				uint32_t index_count = 0;
+				uint32_t joined_first_index = 0; // Where the level starts in joined_index_buffer.
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
 				RID index_array;
@@ -458,6 +465,7 @@ private:
 	HashMap<RID, Mesh::Surface *> buffer_rid_surfaces;
 	HashMap<RID, uint32_t> buffer_rid_holds;
 	void _buffers_map_rids(Mesh::Surface *p_surface, bool p_add);
+	static void _surface_create_index_buffers(Mesh::Surface *p_surface, RD::IndexBufferFormat p_format, const Vector<uint8_t> &p_indices, const LocalVector<Vector<uint8_t>> &p_lod_indices, BitField<RD::BufferCreationBits> p_flags);
 	struct BufferStats {
 		uint32_t released = 0; // Surfaces whose buffers are gone now.
 		uint64_t released_bytes = 0;
@@ -727,8 +735,12 @@ private:
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
 		// Instance state (docs/ideas/gpu-driven-plants.md): what a material's instance_state() writes in compute each
-		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous.
+		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous one's
+		// (state_previous), then the CULL flags. Held only while a frame draws the MultiMesh (_multimesh_release_states()).
 		RID state_buffer;
+		bool state_wanted = false; // A material of its mesh has an instance_state().
+		bool state_previous = false; // The renderer's motion pass reads the previous frame's half.
+		bool state_listed = false; // In multimesh_states_held.
 		uint32_t state_per = 0; // vec4s per record
 		uint64_t state_frame = UINT64_MAX; // Frame the state was last claimed in (one job a frame).
 		uint64_t state_written_frame = UINT64_MAX; // Frame a dispatch that writes the state was last recorded in: a claimed job may still be skipped.
@@ -775,6 +787,21 @@ private:
 	mutable RID_Owner<MultiMesh, true> multimesh_owner;
 
 	MultiMesh *multimesh_dirty_list = nullptr;
+
+	// MultiMeshes with an instance state buffer. A state is read only in the frame that writes it, so one no frame has
+	// drawn for STATE_KEEP_FRAMES gives its buffer back; the next frame that draws it makes it again.
+	static constexpr uint64_t STATE_KEEP_FRAMES = 240;
+	LocalVector<RID> multimesh_states_held;
+	uint64_t multimesh_states_released_frame = UINT64_MAX;
+	static uint32_t _multimesh_state_cull_offset(const MultiMesh *p_multimesh) { // vec4 where the CULL flags start.
+		return 1 + (p_multimesh->state_previous ? 2 : 1) * uint32_t(p_multimesh->instances) * p_multimesh->state_per;
+	}
+	static uint32_t _multimesh_state_vec4s(const MultiMesh *p_multimesh) {
+		return _multimesh_state_cull_offset(p_multimesh) + (uint32_t(p_multimesh->instances) + 3) / 4;
+	}
+	void _multimesh_create_state(RID p_rid, MultiMesh *p_multimesh);
+	void _multimesh_free_state(MultiMesh *p_multimesh);
+	void _multimesh_state_sets_changed(MultiMesh *p_multimesh);
 
 	struct MultiMeshAnimationShader {
 		struct PushConstant {
@@ -1477,6 +1504,24 @@ public:
 		}
 	}
 
+	// Whether indirect commands can name the surface's levels by their place in one index array.
+	_FORCE_INLINE_ bool mesh_surface_has_joined_levels(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return s->joined_index_array.is_valid() && !s->joined_index_edited;
+	}
+
+	_FORCE_INLINE_ RID mesh_surface_get_joined_index_array(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		const_cast<MeshStorage *>(this)->_buffers_use(s);
+		return s->joined_index_array;
+	}
+
+	// p_lod is 0 for the full mesh, else level index + 1.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_joined_first_index(void *p_surface, uint32_t p_lod) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return p_lod == 0 ? 0 : s->lods[p_lod - 1].joined_first_index;
+	}
+
 	_FORCE_INLINE_ uint32_t mesh_surface_get_rt_invalidation_counter(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->rt_invalidation_counter;
@@ -2058,13 +2103,18 @@ public:
 		uint32_t current_base = 0; // vec4 where this frame's records start
 		uint32_t previous_base = 0;
 		uint32_t per = 0;
+		uint32_t cull_offset = 0; // vec4 where the CULL flags start
+		bool previous = false; // The previous frame's half is written too.
 		bool format_2d = false;
 	};
-	// Makes sure the MultiMesh holds a state buffer of p_per vec4s per record (0: none). Its 3D uniform set is made
-	// again when the buffer changes, and the MultiMesh's dependents are told.
-	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
-	// True once per frame: the caller writes the state for p_frame.
-	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	// What the MultiMesh's materials write in instance_state(): p_per vec4s per record and the CULL flags (0 and false:
+	// nothing). p_previous: the renderer reads the previous frame's values too. The buffer is made by the first claim.
+	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull, bool p_previous);
+	// The buffer to write once per frame: the caller writes the state for p_frame. Null when it was claimed already.
+	RID multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	// Gives back the states of MultiMeshes that nothing has drawn for a while.
+	void multimesh_release_instance_states(uint64_t p_frame);
+	uint64_t multimesh_get_instance_state_memory(uint32_t &r_held) const; // Bytes, and the MultiMeshes that hold them.
 	// The state of every record is written this frame, before anything draws them.
 	void multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame);
 	bool multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const;

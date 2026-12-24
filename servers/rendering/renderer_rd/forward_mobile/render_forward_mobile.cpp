@@ -3476,6 +3476,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
 		element_info.cluster_job = _cluster_element(surface, element_info.lod_index);
+		element_info.joined_levels = 0;
 
 		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
 		// indirect, a command per LOD band, the vertex stage reading each record through the job's list.
@@ -3488,6 +3489,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 			if (command != 0) {
 				element_info.cull_command = command;
 				element_info.cull_bands = bands;
+				element_info.joined_levels = _mm_cull_joins_levels(surface);
 				list_word = list_offset + 1;
 			}
 		}
@@ -3883,6 +3885,9 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 	RID prev_index_array_rd;
 	RID prev_xforms_uniform_set;
 	bool should_request_redraw = false;
+	const bool multi_draw = RD::get_singleton()->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT);
+	uint32_t level_draws = 0; // PERF_CULL_LEVEL_DRAWS
+	uint32_t level_draws_joined = 0;
 
 	void *mesh_surface;
 	SceneShaderForwardMobile::ShaderData *shader = nullptr;
@@ -4116,7 +4121,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 		if (pipeline_valid) {
 			if (!emulate_point_size) {
-				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
+				index_array_rd = element_info.joined_levels ? mesh_storage->mesh_surface_get_joined_index_array(mesh_surface) : mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
 			} else {
 				index_array_rd = RID();
 			}
@@ -4194,8 +4199,15 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				const uint32_t first = element_info.cull_command - 1;
 				const MultiMeshCullJobRD &job = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS];
 				const uint32_t band_levels = job.assembly[2];
-				for (uint32_t b = 0; b < element_info.cull_bands; b++) {
-					if (b > 0) {
+				// One call for all bands where nothing but their commands differs: a mesh part's have push constants of their own.
+				const bool joined_call = multi_draw && element_info.joined_levels && inst->get_part_count() == 0;
+				const uint32_t call_draws = joined_call ? element_info.cull_bands : 1;
+				if (element_info.cull_bands > 1) {
+					level_draws += element_info.cull_bands;
+					level_draws_joined += joined_call ? element_info.cull_bands : 0;
+				}
+				for (uint32_t b = 0; b < element_info.cull_bands; b += call_draws) {
+					if (b > 0 && !element_info.joined_levels) {
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_levels, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
@@ -4208,10 +4220,10 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					if (p_params->cull_phase != MM_CULL_PHASE_TWO) {
-						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), call_draws, 5 * sizeof(uint32_t));
 					}
 					if (two_phases && p_params->cull_phase != MM_CULL_PHASE_ONE) {
-						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (mm_cull.command_capacity + first + b) * 5 * sizeof(uint32_t), 1, 0);
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (mm_cull.command_capacity + first + b) * 5 * sizeof(uint32_t), call_draws, 5 * sizeof(uint32_t));
 					}
 				}
 			} else if (element_info.cluster_job != 0) {
@@ -4228,6 +4240,11 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}
 		}
+	}
+
+	if (level_draws > 0) {
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS, level_draws, RSG::rasterizer->get_frame_number());
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS_JOINED, level_draws_joined, RSG::rasterizer->get_frame_number());
 	}
 
 	// Make the actual redraw request
@@ -4371,6 +4388,12 @@ void RenderForwardMobile::GeometryInstanceForwardMobile::pair_decal_instances(co
 void RenderForwardMobile::GeometryInstanceForwardMobile::set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) {
 	use_projector = p_projector;
 	use_soft_shadow = p_softshadow;
+}
+
+void RenderForwardMobile::GeometryInstanceForwardMobile::update_multimesh_uniform_set() {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID shader = RenderForwardMobile::get_singleton()->scene_shader.default_shader_rd;
+	transforms_uniform_set = get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(data->base, assembly_part, shader, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(data->base, shader, TRANSFORMS_UNIFORM_SET);
 }
 
 void RenderForwardMobile::GeometryInstanceForwardMobile::_mark_dirty() {
@@ -4707,15 +4730,18 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
 				ginstance->instance_state_refused = state.refused;
-				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull, false);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
 			// Instance bones: a particle_trails material skins each instance against its consecutive records.
 			ginstance->trail_steps = mesh_storage->multimesh_bones_per_instance(ginstance->data->base);
-			if (part && ginstance->data->dirty_dependencies) {
+			if (ginstance->data->dirty_dependencies) {
+				// Its uniform set follows the instance state's buffer through DEPENDENCY_CHANGED_MULTIMESH_STATE.
 				RSG::utilities->base_update_dependency(ginstance->data->base, &ginstance->data->dependency_tracker);
-				RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				if (part) {
+					RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				}
 			}
 
 		} break;
@@ -4780,7 +4806,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = ginstance->get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->update_multimesh_uniform_set();
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -5345,6 +5371,12 @@ void RenderForwardMobile::_geometry_instance_dependency_changed(Dependency::Depe
 		case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA: {
 			static_cast<RenderGeometryInstance *>(p_tracker->userdata)->_mark_dirty();
 			static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata)->data->dirty_dependencies = true;
+		} break;
+		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_STATE: {
+			GeometryInstanceForwardMobile *ginstance = static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata);
+			if (ginstance->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				ginstance->update_multimesh_uniform_set();
+			}
 		} break;
 		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES: {
 			GeometryInstanceForwardMobile *ginstance = static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata);

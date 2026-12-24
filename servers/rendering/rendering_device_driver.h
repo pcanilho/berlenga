@@ -204,6 +204,10 @@ public:
 	 * @return the buffer.
 	 */
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) = 0;
+	// A part of p_buffer as a buffer with its own size and address, no memory of its own. It is freed with buffer_free(),
+	// before p_buffer. p_offset is a multiple of RenderingDeviceCommons::BUFFER_RANGE_ALIGNMENT. Only with
+	// SUPPORTS_BUFFER_RANGES.
+	virtual BufferID buffer_create_range(BufferID p_buffer, uint64_t p_offset, uint64_t p_size) { return BufferID(); }
 	// Buffers created after this call are usable by every queue of these families without ownership transfers.
 	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {}
 	// Images created from now on are shared by these queue families (CONCURRENT on Vulkan). RenderingDevice sets it

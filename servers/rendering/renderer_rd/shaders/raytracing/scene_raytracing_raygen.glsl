@@ -5410,6 +5410,17 @@ void main() {
 		rt_sss_probe_hit(h);
 		return;
 	}
+#ifdef RT_CUSTOM_HIT_GROUP
+#ifndef TRANSMISSION_USED
+	if (rt_photon_met_solid(h)) {
+		return;
+	}
+#endif
+#else
+	if ((rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_TRANSMISSIVE) == 0u && rt_photon_met_solid(h)) {
+		return;
+	}
+#endif
 	write_primary_hit_depth(h.hit_pos); // the velocity follows in shade_and_bounce()
 #ifdef RT_DEBUG_ENABLED
 	if (int(get_rt_param(RT_PARAM_VIS_MODE)) != 0) {

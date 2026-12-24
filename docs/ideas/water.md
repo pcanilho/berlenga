@@ -4847,6 +4847,13 @@ maps here already did it a lamp at a time: one pixel in sixteen probes while the
 | the sun turned by 40 degrees, 2 and 20 frames after | 66, 68% | 213, 1 |
 | water appears in view, 2, 18 and 40 frames after | 74, 70, 69% | 2856, 0, 0 |
 
+**A photon on dry ground asks for a distance only** (24 Dec). A hit used to run its whole material before it reported a
+photon, though only a surface that lets light through has more to say than how far away it is. Now a shader that never
+writes `TRANSMISSION`, and a `BaseMaterial3D` without refraction or transmission, reports as soon as the triangle is
+known. `BERLENGA_PT_LEAF_COUNT` prints how many did (`RT_SUN_PHOTON_HIT_COUNT`): 91% with the bench's pool in view,
+where the rest met the water or glass. Pictures equal to the pixel before and after (dry lawn, pool and pool's edge
+with `--shaders --by-need=0`, on lavapipe). Not timed on a graphics card.
+
 **Limit.** Water that appears where the ground was dry has no caustics until a probe finds it (under 16 frames).
 Water that flows in from beside a wet tile has them at once. A puddle far smaller than a tile (1, 4 and 16 m) may be
 missed for a while; its share of the photons was too small to draw a line before.
