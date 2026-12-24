@@ -51,6 +51,15 @@
 			"cluster_jobs": 100
 		}
 	},
+	"rendering/gpu_driven/cluster_culling_batched": {
+		"meadow_raster": {
+			"cluster_jobs_batched/cluster_jobs_tested": 1,
+			"cluster_pairs/cluster_pairs_tested": 20
+		},
+		"valley_raster": {
+			"cluster_jobs_batched/cluster_jobs_tested": 1
+		}
+	},
 	"rendering/gpu_driven/cluster_culling_mobile": {
 		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
 	},

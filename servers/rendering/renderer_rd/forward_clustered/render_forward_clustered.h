@@ -1430,7 +1430,8 @@ protected:
 		uint32_t stat_cull_jobs = 0; // BERLENGA_MM_CULL_STATS=1: MM_CULL_DISPATCH line
 		uint32_t stat_cull_dispatches = 0;
 		uint32_t stat_cluster_dispatches = 0;
-		uint32_t cluster_jobs_alone = 0; // for the performance counters
+		uint32_t cluster_jobs_tested = 0; // for the performance counters
+		uint32_t cluster_jobs_batched = 0;
 		uint64_t cluster_pairs = 0;
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job (_mm_cull_worth_job()).
 		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
