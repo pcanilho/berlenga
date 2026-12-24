@@ -45,6 +45,9 @@
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/world_3d.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#ifndef NAVIGATION_3D_DISABLED
+#include "servers/navigation_3d/navigation_server_3d.h"
+#endif
 
 #include <cmath>
 #include "scene/3d/physics/static_body_3d.h"
@@ -400,17 +403,51 @@ static const uint32_t RF_KIT_VERSION = 3; // the kit's rules: bump with any chan
 static float box_recess_probe(float p_tmean, float p_width) {
 	return p_tmean + 0.15f - CLAMP(0.35f * p_width, 0.5f, 1.1f); // the step back's plane (its least front)
 }
-struct KitBoxLess {
-	_FORCE_INLINE_ bool operator()(const RockField3D::KitBox &p_a, const RockField3D::KitBox &p_b) const {
-		return p_a.cid != p_b.cid ? p_a.cid < p_b.cid : (p_a.column != p_b.column ? p_a.column < p_b.column : p_a.segment < p_b.segment);
-	}
-};
 static uint32_t rf_kit_hash(int64_t p_i, uint32_t p_salt) {
 	return hash_fmix32(hash_murmur3_one_32(uint32_t(p_i) ^ uint32_t(p_i >> 32) * 0x9e3779b1u, p_salt));
 }
 static float rf_kit_u01(uint32_t p_h) {
 	return float(p_h & 0xffffu) / 65535.0f;
 }
+// The up, strike and outward normal of the plane a gradient makes.
+static void rf_kit_plane(const Vector2 &p_slope, Vector3 &r_up, Vector3 &r_along, Vector3 &r_out) {
+	const float len = p_slope.length();
+	const Vector2 up = p_slope / len;
+	r_out = Vector3(-p_slope.x, 1.0f, -p_slope.y).normalized();
+	r_up = (Vector3(0, 1, 0) - r_out * r_out.y).normalized();
+	r_along = Vector3(-up.y, 0, up.x);
+}
+// The world axis a face's columns are counted along (x, else z), the column's hash and its own tilt, all the way up.
+static bool rf_kit_along_x(const Vector3 &p_along) {
+	return Math::abs(p_along.x) >= Math::abs(p_along.z);
+}
+static uint32_t rf_kit_column(int64_t p_column, bool p_along_x) {
+	return rf_kit_hash(p_column, p_along_x ? 0x9c35u : 0x4e1bu);
+}
+static float rf_kit_lean(int64_t p_column) {
+	return (rf_kit_u01(rf_kit_hash(p_column, 0x0b5eu)) - 0.5f) * 0.07f;
+}
+static RockField3D::KitBox rf_kit_box(const RockField3D::KitRecord &p_record) {
+	RockField3D::KitBox box;
+	box.surface = p_record.surface;
+	rf_kit_plane(p_record.slope, box.up, box.along, box.out);
+	box.half_up = p_record.half_up;
+	box.half_along = p_record.half_along;
+	box.front = p_record.front;
+	box.recess = p_record.recess;
+	box.lean = rf_kit_lean(p_record.column);
+	box.column = p_record.column;
+	box.segment = p_record.segment;
+	box.cid = rf_kit_column(p_record.column, rf_kit_along_x(box.along));
+	return box;
+}
+struct KitSorted {
+	uint32_t cid = 0;
+	RockField3D::KitRecord record;
+	_FORCE_INLINE_ bool operator<(const KitSorted &p_other) const {
+		return cid != p_other.cid ? cid < p_other.cid : (record.column != p_other.record.column ? record.column < p_other.record.column : record.segment < p_other.record.segment);
+	}
+};
 
 // Ground normal from the generator's height, by central differences.
 Vector3 ground_normal(const TerrainGenerator3D *p_gen, real_t p_x, real_t p_z, real_t p_e) {
@@ -1877,16 +1914,15 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 				const Rect2i squares(int(Math::floor(p_rect.position.x / RF_KIT_SQUARE)), int(Math::floor(p_rect.position.y / RF_KIT_SQUARE)),
 						int(Math::floor(p_rect.get_end().x / RF_KIT_SQUARE)) - int(Math::floor(p_rect.position.x / RF_KIT_SQUARE)) + 1,
 						int(Math::floor(p_rect.get_end().y / RF_KIT_SQUARE)) - int(Math::floor(p_rect.position.y / RF_KIT_SQUARE)) + 1);
-				_kit_ensure(gen, squares);
 				LocalVector<KitBox> boxes;
 				{
-					RWLockRead kl(kit_lock);
+					KitHold kl(this, gen, squares);
 					for (int sy = squares.position.y; sy < squares.get_end().y; sy++) {
 						for (int sx = squares.position.x; sx < squares.get_end().x; sx++) {
-							if (const LocalVector<KitBox> *list = kit_cache.getptr(Vector2i(sx, sy))) {
-								for (const KitBox &b : *list) {
-									if (p_rect.has_point(Vector2(b.surface.x, b.surface.z))) {
-										boxes.push_back(b);
+							if (const LocalVector<KitRecord> *list = kit_cache.getptr(Vector2i(sx, sy))) {
+								for (const KitRecord &rec : *list) {
+									if (p_rect.has_point(Vector2(rec.surface.x, rec.surface.z))) {
+										boxes.push_back(rf_kit_box(rec));
 									}
 								}
 							}
@@ -3648,12 +3684,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 /* Cells */
 
 void RockField3D::_free_cell(Cell &r_cell) {
-	for (MultiMeshInstance3D *mmi : r_cell.instances) {
-		if (mmi) {
-			mmi->queue_free();
-		}
-	}
-	r_cell.instances.clear();
+	_free_instances(r_cell.instances);
 	for (TilePlacement &tp : r_cell.tiles) {
 		for (const RID &r : tp.instances) {
 			RS::get_singleton()->free_rid(r);
@@ -3691,8 +3722,8 @@ void RockField3D::_split_tile(Cell &r_cell, uint32_t p_index, bool p_force, real
 		by_group[m.x].push_back(m.y);
 	}
 	tp.members.clear();
-	const real_t vis = p_vis > 0.0 ? p_vis : (r_cell.instances.is_empty() ? real_t(30.0) : r_cell.instances[0]->get_visibility_range_end());
-	const real_t margin = p_margin > 0.0 ? p_margin : (r_cell.instances.is_empty() ? real_t(1.0) : r_cell.instances[0]->get_visibility_range_end_margin());
+	const real_t vis = p_vis > 0.0 ? p_vis : real_t(r_cell.vis_end);
+	const real_t margin = p_margin > 0.0 ? p_margin : real_t(r_cell.vis_margin);
 	for (const KeyValue<int, LocalVector<int>> &kv : by_group) {
 		const Library *lib = libraries.getptr(r_cell.groups[kv.key].library);
 		if (!lib || r_cell.groups[kv.key].variant >= int(lib->meshes.size())) {
@@ -3727,7 +3758,6 @@ void RockField3D::_split_tile(Cell &r_cell, uint32_t p_index, bool p_force, real
 			grp.reach.push_back(src.reach[i]);
 			grp.near.push_back(false);
 			grp.broken.push_back(false);
-			grp.shapes.push_back(nullptr);
 		}
 		Ref<MultiMesh> mm;
 		mm.instantiate();
@@ -4983,19 +5013,118 @@ Color RockField3D::_stone_custom(const TerrainGenerator3D *p_gen, const Stone &p
 	return Color(p_stone.ground, p_stone.film + (at_sea ? 2.0f : 0.0f), p_stone.scale, float(rq + 64 * (qx + 256 * qz)));
 }
 
-MultiMeshInstance3D *RockField3D::_add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail) {
-	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-	mmi->set_multimesh(p_multimesh);
-	mmi->set_material_override(_material_for(p_library, p_detail));
-	// (For probes and reports: which shapes this draws, family / rock type / bin.)
-	mmi->set_meta(SNAME("rock_library"), vformat("%s/%s/%d", RockGenerator::get_family_name(key_family(p_library)), RockGenerator::get_rock_type_name(key_type(p_library)), key_bin(p_library)));
-	mmi->set_visibility_range_end(p_visibility);
-	mmi->set_visibility_range_end_margin(p_margin);
-	add_child(mmi, false, INTERNAL_MODE_BACK);
-	mmi->set_as_top_level(true);
-	mmi->set_global_transform(Transform3D());
-	return mmi;
+RID RockField3D::_scenario() const {
+	const Ref<World3D> world = is_inside_tree() ? get_world_3d() : Ref<World3D>();
+	return world.is_valid() ? world->get_scenario() : RID();
 }
+
+RockField3D::GroupInstance RockField3D::_add_instance(const Ref<MultiMesh> &p_multimesh, const Ref<Material> &p_material, real_t p_visibility, real_t p_margin) const {
+	GroupInstance gi;
+	gi.multimesh = p_multimesh;
+	gi.material = p_material;
+	gi.vis_end = p_visibility;
+	gi.vis_margin = p_margin;
+	gi.instance = RS::get_singleton()->instance_create2(p_multimesh->get_rid(), _scenario());
+	RS::get_singleton()->instance_attach_object_instance_id(gi.instance, get_instance_id());
+	RS::get_singleton()->instance_geometry_set_material_override(gi.instance, p_material.is_valid() ? p_material->get_rid() : RID());
+	RS::get_singleton()->instance_geometry_set_visibility_range(gi.instance, 0.0f, p_visibility, 0.0f, p_margin, RSE::VISIBILITY_RANGE_FADE_DISABLED);
+	RS::get_singleton()->instance_set_visible(gi.instance, is_visible_in_tree());
+	return gi;
+}
+
+RockField3D::GroupInstance RockField3D::_add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail) {
+	GroupInstance gi = _add_instance(p_multimesh, _material_for(p_library, p_detail), p_visibility, p_margin);
+	gi.library = p_library;
+	return gi;
+}
+
+void RockField3D::_set_lod_scale(GroupInstance &r_group, real_t p_scale) {
+	r_group.lod_scale = MAX(p_scale, real_t(0.001));
+	RS::get_singleton()->instance_geometry_set_lod_record_scale(r_group.instance, r_group.lod_scale);
+}
+
+void RockField3D::_free_instances(LocalVector<GroupInstance> &r_instances) {
+	for (const GroupInstance &gi : r_instances) {
+		RS::get_singleton()->free_rid(gi.instance);
+	}
+	r_instances.clear();
+}
+
+// Every group drawn now: the cells', the tail blocks' and the far blocks'.
+template <typename F>
+void RockField3D::_for_drawn(F p_function) const {
+	for (const HashMap<Vector3i, Cell> *map : { &cells, &tail_cells }) {
+		for (const KeyValue<Vector3i, Cell> &kv : *map) {
+			for (const GroupInstance &gi : kv.value.instances) {
+				p_function(gi);
+			}
+		}
+	}
+	for (const KeyValue<Vector3i, FarBlock> &kv : far_blocks) {
+		for (const GroupInstance &gi : kv.value.instances) {
+			p_function(gi);
+		}
+	}
+}
+
+TypedArray<Dictionary> RockField3D::get_drawn_groups() const {
+	TypedArray<Dictionary> list;
+	_for_drawn([&](const GroupInstance &p_group) {
+		Dictionary d;
+		if (p_group.library != UINT32_MAX) {
+			d["library"] = vformat("%s/%s/%d", RockGenerator::get_family_name(key_family(p_group.library)), RockGenerator::get_rock_type_name(key_type(p_group.library)), key_bin(p_group.library));
+		} else {
+			d["library"] = "pedestal";
+		}
+		d["multimesh"] = p_group.multimesh;
+		d["material"] = p_group.material;
+		d["lod_record_scale"] = p_group.lod_scale;
+		d["visibility_range_end"] = p_group.vis_end;
+		d["visibility_range_end_margin"] = p_group.vis_margin;
+		list.push_back(d);
+	});
+	return list;
+}
+
+// As MultiMeshInstance3D's: VoxelGI bakes what a node lists here (a transform in the node's space, then its mesh).
+Array RockField3D::get_meshes() const {
+	Array list;
+	const Transform3D to_local = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+	_for_drawn([&](const GroupInstance &p_group) {
+		const Ref<Mesh> mesh = p_group.multimesh->get_mesh();
+		if (mesh.is_null()) {
+			return;
+		}
+		const int visible = p_group.multimesh->get_visible_instance_count();
+		const int n = visible < 0 ? p_group.multimesh->get_instance_count() : visible;
+		for (int i = 0; i < n; i++) {
+			list.push_back(to_local * p_group.multimesh->get_instance_transform(i));
+			list.push_back(mesh);
+		}
+	});
+	return list;
+}
+
+#ifndef NAVIGATION_3D_DISABLED
+void RockField3D::navmesh_parse_init() {
+	ERR_FAIL_NULL(NavigationServer3D::get_singleton());
+	const RID parser = NavigationServer3D::get_singleton()->source_geometry_parser_create();
+	NavigationServer3D::get_singleton()->source_geometry_parser_set_callback(parser, callable_mp_static(&RockField3D::navmesh_parse_source_geometry));
+}
+
+// The drawn stones as obstacles, as a MultiMeshInstance3D gives its own.
+void RockField3D::navmesh_parse_source_geometry(const Ref<NavigationMesh> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData3D> p_source_geometry_data, Node *p_node) {
+	const RockField3D *field = Object::cast_to<RockField3D>(p_node);
+	if (!field || p_navigation_mesh->get_parsed_geometry_type() == NavigationMesh::PARSED_GEOMETRY_STATIC_COLLIDERS) {
+		return;
+	}
+	const Transform3D to_global = field->get_global_transform();
+	const Array meshes = field->get_meshes();
+	for (int i = 0; i < meshes.size(); i += 2) {
+		p_source_geometry_data->add_mesh(meshes[i + 1], to_global * Transform3D(meshes[i]));
+	}
+}
+#endif
 
 /* Ground detail cells on worker threads */
 
@@ -5811,6 +5940,8 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 	// them (a view down a slope from 30 m up hid the cells by the class's reach as a bare band round the camera).
 	const real_t vis = 2.0 * (tail ? detail_tail_radius + _key_size(r_job.key) : layer_radius[layer] + cs);
 	Cell cell;
+	cell.vis_end = vis;
+	cell.vis_margin = cs * 0.5;
 	cell.min_size = r_job.min_size;
 	cell.mask = r_job.mask;
 	cell.stones = r_job.stones;
@@ -5819,8 +5950,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 	stone_count += cell.stones;
 	// The tiles: one MultiMesh per shape of each (not instanced per grain in the path tracer: the merged BLAS of its
 	// grains, which every placement shares), and per placement one RenderingServer instance per shape.
-	const Ref<World3D> world = get_world_3d();
-	const RID scenario = world.is_valid() ? world->get_scenario() : RID();
+	const RID scenario = _scenario();
 	auto build = [&](const DetailTile &p_tile, LocalVector<Ref<MultiMesh>> &r_mms, LocalVector<RID> &r_mats) {
 		for (const DetailTileShape &sh : p_tile.shapes) {
 			const Library *lib = libraries.getptr(sh.library);
@@ -5917,11 +6047,9 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 			grp.reach = std::move(dg.reach);
 			grp.near.resize(n);
 			grp.broken.resize(n);
-			grp.shapes.resize(n);
 			for (int k = 0; k < n; k++) {
 				grp.near[k] = false;
 				grp.broken[k] = false;
-				grp.shapes[k] = nullptr;
 				if (dg.place[k] >= 0 && dg.place[k] < int(cell.tiles.size())) {
 					cell.tiles[dg.place[k]].members.push_back(Vector2i(int(cell.groups.size()), k));
 				}
@@ -5951,11 +6079,9 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 		grp.reach = std::move(dg.reach);
 		grp.near.resize(n);
 		grp.broken.resize(n);
-		grp.shapes.resize(n);
 		for (int k = 0; k < n; k++) {
 			grp.near[k] = false;
 			grp.broken[k] = false;
-			grp.shapes[k] = nullptr;
 		}
 		real_t lod_scale = 0.0;
 		for (const Transform3D &xf : grp.xforms) {
@@ -5963,7 +6089,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 		}
 		cell.groups.push_back(grp);
 		cell.instances.push_back(_add_group_instance(mm, dg.library, vis, cs * 0.5, true));
-		cell.instances[cell.instances.size() - 1]->set_lod_record_scale(MAX(lod_scale, real_t(0.001)));
+		_set_lod_scale(cell.instances[cell.instances.size() - 1], lod_scale);
 	}
 	for (uint32_t ti : single) {
 		_split_tile(cell, ti, true, vis, cs * 0.5);
@@ -5987,15 +6113,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 		RS::get_singleton()->multimesh_set_rt_instanced(mm->get_rid(), true);
 		RS::get_singleton()->multimesh_set_rt_offscreen_cull(mm->get_rid(), RF_DETAIL_RT_CULL_DEG);
 		RS::get_singleton()->multimesh_set_buffer(mm->get_rid(), buf);
-		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-		mmi->set_multimesh(mm);
-		mmi->set_material_override(pedestal_material);
-		mmi->set_visibility_range_end(vis);
-		mmi->set_visibility_range_end_margin(cs * 0.5);
-		add_child(mmi, false, INTERNAL_MODE_BACK);
-		mmi->set_as_top_level(true);
-		mmi->set_global_transform(Transform3D());
-		cell.instances.push_back(mmi);
+		cell.instances.push_back(_add_instance(mm, pedestal_material, vis, cs * 0.5));
 		pedestal_stones[2].add(uint64_t(n));
 	}
 	(tail ? tail_cells : cells).insert(r_job.key, cell);
@@ -6445,6 +6563,8 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 	stone_count += cell.stones;
 	// One MultiMesh per shape, its records in one upload.
 	const real_t vis = layer_radius[layer] + cs;
+	cell.vis_end = vis;
+	cell.vis_margin = cs * 0.5;
 	LocalVector<Vector2i> where; // stone -> (group, index in it)
 	where.resize(stones.size());
 	for (Vector2i &w : where) {
@@ -6478,11 +6598,9 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 		grp.keep_min = cg.big;
 		grp.near.resize(n);
 		grp.broken.resize(n);
-		grp.shapes.resize(n);
 		for (int k = 0; k < n; k++) {
 			grp.near[k] = false;
 			grp.broken[k] = false;
-			grp.shapes[k] = nullptr;
 			where[cg.members[k]] = Vector2i(int(cell.groups.size()), k);
 		}
 		// The LOD by each stone's own size: the shapes are built a unit across and each stone's scale lives in its
@@ -6494,8 +6612,8 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 			lod_scale = MAX(lod_scale, xf.basis.get_scale_abs().x);
 		}
 		cell.groups.push_back(grp);
-		MultiMeshInstance3D *gi = _add_group_instance(mm, cg.library, vis, cs * 0.5);
-		gi->set_lod_record_scale(MAX(lod_scale, real_t(0.001)));
+		GroupInstance gi = _add_group_instance(mm, cg.library, vis, cs * 0.5);
+		_set_lod_scale(gi, lod_scale);
 		cell.instances.push_back(gi);
 	}
 	// Collision for the stones big enough to stand on or trip over, near the target.
@@ -6508,6 +6626,19 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 	const bool coast = coast_collision && layer == LAYER_COAST;
 	if (near || coast) {
 		StaticBody3D *body = nullptr;
+		// Every stone of a shape shares its hull (cooked once), scaled by the stone's transform. The shapes have no nodes.
+		auto add_shape = [&](const Ref<Shape3D> &p_shape, const Transform3D &p_xform) {
+			if (!body) {
+				body = memnew(StaticBody3D);
+				body->set_collision_layer(collision_layer);
+				body->set_collision_mask(0);
+				body->set_as_top_level(true);
+			}
+			const uint32_t owner = body->create_shape_owner(nullptr);
+			body->shape_owner_set_transform(owner, p_xform);
+			body->shape_owner_add_shape(owner, p_shape);
+			return owner;
+		};
 		for (uint32_t si = 0; si < stones.size(); si++) {
 			const Stone &st = stones[si];
 			if (2.0f * st.scale < collision_min_size) {
@@ -6516,28 +6647,19 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 			if (!near && key_family(st.library) < RockGenerator::FAMILY_SEA_STACK) {
 				continue;
 			}
-			const Library *lib = libraries.getptr(st.library);
+			Library *lib = libraries.getptr(st.library);
 			if (!lib || st.variant >= lib->hulls.size() || lib->hulls[st.variant].is_empty()) {
 				continue;
-			}
-			if (!body) {
-				body = memnew(StaticBody3D);
-				body->set_collision_layer(collision_layer);
-				body->set_collision_mask(0);
-				add_child(body, false, INTERNAL_MODE_BACK);
-				body->set_as_top_level(true);
-				body->set_global_transform(Transform3D());
 			}
 			const Transform3D xf(st.basis, st.position);
 			if (key_family(st.library) >= RockGenerator::FAMILY_SEA_STACK) {
 				// A coast form is not convex (an arch's opening, a stack's notch, a platform's pools): its own
 				// triangles. Not breakable (no shape registered for it).
 				if (st.variant < lib->meshes.size() && lib->meshes[st.variant].is_valid()) {
-					Library *wlib = libraries.getptr(st.library);
-					if (wlib->trimesh.size() < wlib->meshes.size()) {
-						wlib->trimesh.resize(wlib->meshes.size());
+					if (lib->trimesh.size() < lib->meshes.size()) {
+						lib->trimesh.resize(lib->meshes.size());
 					}
-					if (wlib->trimesh[st.variant].is_null()) {
+					if (lib->trimesh[st.variant].is_null()) {
 						Ref<ConcavePolygonShape3D> shape;
 						shape.instantiate();
 						const Array arrays = lib->meshes[st.variant]->surface_get_arrays(0);
@@ -6549,31 +6671,37 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 							faces.write[k] = v[idx[k]];
 						}
 						shape->set_faces(faces);
-						wlib->trimesh[st.variant] = shape;
+						lib->trimesh[st.variant] = shape;
 					}
-					CollisionShape3D *cs3 = memnew(CollisionShape3D);
-					cs3->set_shape(wlib->trimesh[st.variant]);
-					cs3->set_transform(xf);
-					body->add_child(cs3);
+					add_shape(lib->trimesh[st.variant], xf);
 					coast_seabed_dirty = coast_seabed_dirty || layer == LAYER_COAST;
 				}
 				continue;
 			}
-			const PackedVector3Array &hull = lib->hulls[st.variant];
-			Vector<Vector3> pts;
-			pts.resize(hull.size());
-			for (int k = 0; k < hull.size(); k++) {
-				pts.write[k] = xf.xform(hull[k]);
+			if (lib->convex.size() < lib->hulls.size()) {
+				lib->convex.resize(lib->hulls.size());
 			}
-			Ref<ConvexPolygonShape3D> shape;
-			shape.instantiate();
-			shape->set_points(pts);
-			CollisionShape3D *cs3 = memnew(CollisionShape3D);
-			cs3->set_shape(shape);
-			body->add_child(cs3);
+			if (lib->convex[st.variant].is_null()) {
+				Ref<ConvexPolygonShape3D> shape;
+				shape.instantiate();
+				shape->set_points(lib->hulls[st.variant]);
+				lib->convex[st.variant] = shape;
+			}
+			const uint32_t owner = add_shape(lib->convex[st.variant], xf);
 			if (where[si].x >= 0) {
-				cell.groups[where[si].x].shapes[where[si].y] = cs3;
+				Group &grp = cell.groups[where[si].x];
+				if (grp.shapes.is_empty()) {
+					grp.shapes.resize(grp.xforms.size());
+					for (uint32_t &s : grp.shapes) {
+						s = Group::NO_SHAPE;
+					}
+				}
+				grp.body = body;
+				grp.shapes[where[si].y] = owner;
 			}
+		}
+		if (body) {
+			add_child(body, false, INTERNAL_MODE_BACK); // with its shapes: the physics server builds its actor once
 		}
 		cell.body = body;
 	}
@@ -6895,12 +7023,7 @@ void RockField3D::_far_job(void *p_job) {
 }
 
 void RockField3D::_free_far(FarBlock &r_block) {
-	for (MultiMeshInstance3D *mmi : r_block.instances) {
-		if (mmi) {
-			mmi->queue_free();
-		}
-	}
-	r_block.instances.clear();
+	_free_instances(r_block.instances);
 }
 
 void RockField3D::_far_commit(FarJob &r_job) {
@@ -6964,10 +7087,8 @@ void RockField3D::build_far() {
 int RockField3D::get_far_stone_count() const {
 	int n = 0;
 	for (const KeyValue<Vector3i, FarBlock> &kv : far_blocks) {
-		for (const MultiMeshInstance3D *mmi : kv.value.instances) {
-			if (mmi && mmi->get_multimesh().is_valid()) {
-				n += mmi->get_multimesh()->get_instance_count();
-			}
+		for (const GroupInstance &gi : kv.value.instances) {
+			n += gi.multimesh->get_instance_count();
 		}
 	}
 	return n;
@@ -7920,7 +8041,7 @@ void RockField3D::_update_breakable() {
 				if (f && f->state != 0) {
 					continue;
 				}
-				if (!grp.broken[k] && grp.shapes[k] && grp.xforms[k].origin.distance_to(tp) - grp.reach[k] < break_prepare_radius) {
+				if (!grp.broken[k] && grp.has_shape(k) && grp.xforms[k].origin.distance_to(tp) - grp.reach[k] < break_prepare_radius) {
 					_start_fracture(key);
 					building++;
 					break;
@@ -8264,8 +8385,8 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	const Transform3D orig = p_grp.xforms[p_k];
 	p_grp.broken[p_k] = true;
 	p_grp.multimesh->set_instance_transform(p_k, Transform3D(Basis().scaled(Vector3(0, 0, 0)), orig.origin));
-	if (CollisionShape3D *shape = Object::cast_to<CollisionShape3D>(p_grp.shapes[p_k])) {
-		shape->set_disabled(true);
+	if (p_grp.has_shape(p_k)) {
+		p_grp.body->shape_owner_set_disabled(p_grp.shapes[p_k], true);
 	}
 	broken_stones.insert(Vector3i((orig.origin * 100.0f).round()));
 	close_dirty = true;
@@ -9107,7 +9228,7 @@ void RockField3D::_update_react(double p_delta) {
 						}
 						const Library *lib = libraries.getptr(g.library);
 						for (uint32_t k = 0; k < g.xforms.size(); k++) {
-							if (g.broken[k] || g.near[k] || g.shapes[k]) {
+							if (g.broken[k] || g.near[k] || g.has_shape(k)) {
 								continue;
 							}
 							const Vector3 o = g.xforms[k].origin;
@@ -9526,7 +9647,7 @@ void RockField3D::rebuild() {
 	}
 	restore_broken();
 	fractures.clear();
-	obstacle_cache.clear();
+	_forget_obstacles();
 	{
 		MutexLock lock(rivers_lock);
 		rivers_ready = false;
@@ -9934,7 +10055,143 @@ static Vector3i rf_obstacle_zone(const Vector3i &p_cell, real_t p_cell_size) {
 	return Vector3i(p_cell.x, fdiv(p_cell.y), fdiv(p_cell.z));
 }
 
-PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_size) {
+void RockField3D::_keep_obstacles(const Vector3i &p_key, ObstacleCell &&p_cell) {
+	ObstacleZone &zone = obstacle_zones[rf_obstacle_zone(p_key, _cell_size(Layer(p_key.x)))];
+	// The arrays, and about what the map holds for a cell.
+	const uint64_t bytes = p_cell.obstacles.size() * (sizeof(Vector4) + 2 * sizeof(float)) + sizeof(ObstacleCell) + 64;
+	zone.cells.push_back(p_key);
+	zone.bytes += bytes;
+	zone.used = obstacle_query;
+	obstacle_bytes += bytes;
+	obstacle_cache.insert(p_key, std::move(p_cell));
+}
+
+void RockField3D::_forget_obstacles() {
+	obstacle_cache.clear();
+	obstacle_zones.clear();
+	obstacle_sources.clear();
+	obstacle_bytes = 0;
+}
+
+void RockField3D::_trim_obstacles() {
+	if (obstacle_bytes <= OBSTACLE_BUDGET) {
+		return;
+	}
+	struct Old {
+		uint64_t used = 0;
+		Vector3i key;
+		bool operator<(const Old &p_other) const { return used != p_other.used ? used < p_other.used : key < p_other.key; }
+	};
+	LocalVector<Old> order;
+	for (const KeyValue<Vector3i, ObstacleZone> &kv : obstacle_zones) {
+		order.push_back({ kv.value.used, kv.key });
+	}
+	order.sort();
+	for (const Old &old : order) {
+		if (obstacle_bytes <= OBSTACLE_BUDGET) {
+			break;
+		}
+		const ObstacleZone &zone = obstacle_zones[old.key];
+		uint32_t stored = 0;
+		if (const LocalVector<ObstacleSource> *sources = obstacle_sources.getptr(old.key)) {
+			for (const ObstacleSource &source : *sources) {
+				stored += source.cells.size();
+			}
+		}
+		if (stored != zone.cells.size()) {
+			continue; // Some of it is not in the world cache.
+		}
+		for (const Vector3i &k : zone.cells) {
+			obstacle_cache.erase(k);
+		}
+		obstacle_bytes -= zone.bytes;
+		obstacle_zones.erase(old.key);
+	}
+}
+
+// One entry of the world cache: per cell its count, then the obstacles, sizes and heights.
+bool RockField3D::_load_obstacles(const String &p_name, uint32_t p_count, LocalVector<ObstacleCell> &r_cells) {
+	Vector<uint8_t> data;
+	if (!WorldCache::load_any("rocks", p_name, data)) {
+		return false;
+	}
+	const uint8_t *r = data.ptr();
+	const uint8_t *end = r + data.size();
+	r_cells.resize(p_count);
+	for (ObstacleCell &cell : r_cells) {
+		uint32_t n = 0;
+		if (end - r < int64_t(sizeof(n))) {
+			return false;
+		}
+		memcpy(&n, r, sizeof(n));
+		r += sizeof(n);
+		if (size_t(end - r) < size_t(n) * (sizeof(Vector4) + 2 * sizeof(float))) {
+			return false;
+		}
+		cell.obstacles.resize(n);
+		cell.sizes.resize(n);
+		cell.heights.resize(n);
+		memcpy(cell.obstacles.ptr(), r, sizeof(Vector4) * n);
+		r += sizeof(Vector4) * n;
+		memcpy(cell.sizes.ptr(), r, sizeof(float) * n);
+		r += sizeof(float) * n;
+		memcpy(cell.heights.ptr(), r, sizeof(float) * n);
+		r += sizeof(float) * n;
+	}
+	return r == end;
+}
+
+template <typename F>
+void RockField3D::_visit_obstacles(const Rect2 &p_rect, F p_visit) {
+	for (int l = 0; l < LAYER_MAX; l++) {
+		if (!layer_enabled[l] || (l == LAYER_CLIFF && !ledge_slabs) || _is_detail(l)) {
+			continue;
+		}
+		const real_t cs = _cell_size(Layer(l));
+		const int x0 = int(Math::floor(p_rect.position.x / cs)), x1 = int(Math::floor(p_rect.get_end().x / cs));
+		const int z0 = int(Math::floor(p_rect.position.y / cs)), z1 = int(Math::floor(p_rect.get_end().y / cs));
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				if (const ObstacleCell *cell = obstacle_cache.getptr(Vector3i(l, x, z))) {
+					p_visit(*cell);
+				}
+			}
+		}
+	}
+}
+
+void RockField3D::_ensure_obstacles(const Rect2 &p_rect) {
+	obstacle_query++;
+	// The zones that went, back from the world cache as they were.
+	for (int l = 0; l < LAYER_MAX; l++) {
+		if (!layer_enabled[l] || (l == LAYER_CLIFF && !ledge_slabs) || _is_detail(l) || obstacle_sources.is_empty()) {
+			continue;
+		}
+		const real_t cs = _cell_size(Layer(l));
+		const Vector3i from = rf_obstacle_zone(Vector3i(l, int(Math::floor(p_rect.position.x / cs)), int(Math::floor(p_rect.position.y / cs))), cs);
+		const Vector3i to = rf_obstacle_zone(Vector3i(l, int(Math::floor(p_rect.get_end().x / cs)), int(Math::floor(p_rect.get_end().y / cs))), cs);
+		for (int z = from.z; z <= to.z; z++) {
+			for (int x = from.y; x <= to.y; x++) {
+				const Vector3i key(l, x, z);
+				LocalVector<ObstacleSource> *sources = obstacle_zones.has(key) ? nullptr : obstacle_sources.getptr(key);
+				if (!sources) {
+					continue;
+				}
+				for (uint32_t i = 0; i < sources->size();) {
+					const ObstacleSource &source = (*sources)[i];
+					LocalVector<ObstacleCell> got;
+					if (!_load_obstacles(source.name, source.cells.size(), got)) {
+						sources->remove_at(i); // The world cache let go of it: its cells are placed again.
+						continue;
+					}
+					for (uint32_t c = 0; c < got.size(); c++) {
+						_keep_obstacles(source.cells[c], std::move(got[c]));
+					}
+					i++;
+				}
+			}
+		}
+	}
 	// The cells not cached yet: placed on the worker threads in batches (a whole-world query places thousands).
 	LocalVector<Vector3i> missing;
 	for (int l = 0; l < LAYER_MAX; l++) {
@@ -9949,6 +10206,14 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 				const Vector3i key(l, x, z);
 				if (!obstacle_cache.has(key)) {
 					missing.push_back(key);
+				}
+			}
+		}
+		const Vector3i zone0 = rf_obstacle_zone(Vector3i(l, x0, z0), cs), zone1 = rf_obstacle_zone(Vector3i(l, x1, z1), cs);
+		for (int z = zone0.z; z <= zone1.z; z++) {
+			for (int x = zone0.y; x <= zone1.y; x++) {
+				if (ObstacleZone *zone = obstacle_zones.getptr(Vector3i(l, x, z))) {
+					zone->used = obstacle_query;
 				}
 			}
 		}
@@ -9972,44 +10237,15 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 			key.value(z.key);
 			key.array(z.value.ptr(), z.value.size());
 			const String name = key.finish();
-			Vector<uint8_t> data;
-			bool ok = WorldCache::load_any("rocks", name, data);
 			LocalVector<ObstacleCell> got;
-			if (ok) {
-				// Per cell: count, then the obstacles, sizes and heights.
-				const uint8_t *r = data.ptr();
-				const uint8_t *end = r + data.size();
-				for (uint32_t c = 0; c < z.value.size() && ok; c++) {
-					uint32_t n = 0;
-					if (end - r < int64_t(sizeof(n))) {
-						ok = false;
-						break;
-					}
-					memcpy(&n, r, sizeof(n));
-					r += sizeof(n);
-					const size_t need = size_t(n) * (sizeof(Vector4) + 2 * sizeof(float));
-					if (size_t(end - r) < need) {
-						ok = false;
-						break;
-					}
-					ObstacleCell cell;
-					cell.obstacles.resize(n);
-					cell.sizes.resize(n);
-					cell.heights.resize(n);
-					memcpy(cell.obstacles.ptr(), r, sizeof(Vector4) * n);
-					r += sizeof(Vector4) * n;
-					memcpy(cell.sizes.ptr(), r, sizeof(float) * n);
-					r += sizeof(float) * n;
-					memcpy(cell.heights.ptr(), r, sizeof(float) * n);
-					r += sizeof(float) * n;
-					got.push_back(std::move(cell));
-				}
-				ok = ok && r == end;
-			}
-			if (ok) {
+			if (_load_obstacles(name, z.value.size(), got)) {
 				for (uint32_t c = 0; c < z.value.size(); c++) {
-					obstacle_cache.insert(z.value[c], std::move(got[c]));
+					_keep_obstacles(z.value[c], std::move(got[c]));
 				}
+				ObstacleSource source;
+				source.name = name;
+				source.cells = z.value;
+				obstacle_sources[z.key].push_back(source);
 			} else {
 				zone_names.insert(z.key, name);
 				for (const Vector3i &k : z.value) {
@@ -10091,7 +10327,7 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 					cell.heights.push_back(MAX(float(top - st.ground), 0.0f));
 				}
 			}
-			obstacle_cache.insert(missing[b0 + i], std::move(cell));
+			_keep_obstacles(missing[b0 + i], std::move(cell));
 		}
 	}
 	for (const KeyValue<Vector3i, String> &zn : zone_names) {
@@ -10110,28 +10346,44 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 			w += sizeof(float) * n;
 			memcpy(w, cell.heights.ptr(), sizeof(float) * n);
 		}
-		WorldCache::store("rocks", zn.value, data.ptr(), data.size());
-	}
-	PackedVector4Array out;
-	for (int l = 0; l < LAYER_MAX; l++) {
-		if (!layer_enabled[l] || (l == LAYER_CLIFF && !ledge_slabs) || _is_detail(l)) {
-			continue;
+		if (!WorldCache::store("rocks", zn.value, data.ptr(), data.size())) {
+			continue; // (No room on the disk: the zone stays.)
 		}
-		const real_t cs = _cell_size(Layer(l));
-		const int x0 = int(Math::floor(p_rect.position.x / cs)), x1 = int(Math::floor(p_rect.get_end().x / cs));
-		const int z0 = int(Math::floor(p_rect.position.y / cs)), z1 = int(Math::floor(p_rect.get_end().y / cs));
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const ObstacleCell *oc = obstacle_cache.getptr(Vector3i(l, x, z));
-				for (uint32_t k = 0; k < oc->obstacles.size(); k++) {
-					const Vector4 &o = oc->obstacles[k];
-					if (oc->sizes[k] >= p_min_size && p_rect.has_point(Vector2(o.x, o.z))) {
-						out.push_back(o);
+		ObstacleSource source;
+		source.name = zn.value;
+		source.cells = zones[zn.key];
+		obstacle_sources[zn.key].push_back(source);
+	}
+}
+
+PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_size) {
+	_ensure_obstacles(p_rect);
+	// Counted first, so the list is made once at its size.
+	int64_t count = 0;
+	PackedVector4Array out;
+	Vector4 *w = nullptr;
+	for (int pass = 0; pass < 2; pass++) {
+		_visit_obstacles(p_rect, [&](const ObstacleCell &p_cell) {
+			for (uint32_t k = 0; k < p_cell.obstacles.size(); k++) {
+				const Vector4 &o = p_cell.obstacles[k];
+				if (p_cell.sizes[k] >= p_min_size && p_rect.has_point(Vector2(o.x, o.z))) {
+					if (w) {
+						*w++ = o;
+					} else {
+						count++;
 					}
 				}
 			}
+		});
+		if (pass == 0) {
+			if (count == 0) {
+				break;
+			}
+			out.resize(count);
+			w = out.ptrw();
 		}
 	}
+	_trim_obstacles();
 	return out;
 }
 
@@ -10140,35 +10392,20 @@ Array RockField3D::get_wind_obstacles(const Rect2 &p_rect) {
 	if (!wind_obstacles || !_get_generator()) {
 		return out; // no ground yet: nothing placed (and nothing cached empty)
 	}
-	const PackedVector4Array obs = get_obstacles(p_rect, 0.7);
-	// get_obstacles fills the cache for the rect; read the heights back from it.
-	for (int l = 0; l < LAYER_MAX; l++) {
-		if (!layer_enabled[l] || (l == LAYER_CLIFF && !ledge_slabs) || _is_detail(l)) {
-			continue;
-		}
-		const real_t cs = _cell_size(Layer(l));
-		const int x0 = int(Math::floor(p_rect.position.x / cs)), x1 = int(Math::floor(p_rect.get_end().x / cs));
-		const int z0 = int(Math::floor(p_rect.position.y / cs)), z1 = int(Math::floor(p_rect.get_end().y / cs));
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const ObstacleCell *oc = obstacle_cache.getptr(Vector3i(l, x, z));
-				if (!oc) {
-					continue;
-				}
-				for (uint32_t k = 0; k < oc->obstacles.size(); k++) {
-					const Vector4 &o = oc->obstacles[k];
-					const float h = k < oc->heights.size() ? oc->heights[k] : 0.0f;
-					if (h < 0.5f || !p_rect.has_point(Vector2(o.x, o.z))) {
-						continue;
-					}
-					// The footprint's square, a little narrower than its disc (the same area).
-					const real_t r = o.w * 0.886;
-					out.push_back(AABB(Vector3(o.x - r, o.y, o.z - r), Vector3(2.0 * r, h, 2.0 * r)));
-				}
+	_ensure_obstacles(p_rect);
+	_visit_obstacles(p_rect, [&](const ObstacleCell &p_cell) {
+		for (uint32_t k = 0; k < p_cell.obstacles.size(); k++) {
+			const Vector4 &o = p_cell.obstacles[k];
+			const float h = k < p_cell.heights.size() ? p_cell.heights[k] : 0.0f;
+			if (h < 0.5f || !p_rect.has_point(Vector2(o.x, o.z))) {
+				continue;
 			}
+			// The footprint's square, a little narrower than its disc (the same area).
+			const real_t r = o.w * 0.886;
+			out.push_back(AABB(Vector3(o.x - r, o.y, o.z - r), Vector3(2.0 * r, h, 2.0 * r)));
 		}
-	}
-	(void)obs;
+	});
+	_trim_obstacles();
 	return out;
 }
 
@@ -11759,7 +11996,7 @@ void RockField3D::contract_stones_near(const Rect2 &p_rect, LocalVector<float> &
 // 3 m square proposes the segments near it; each segment is set by the square nearest its root (so none is lost
 // between two squares' planes), then fitted to the unrecessed drawn face (the heightfield plus the landscape's relief)
 // over its footprint. The squares round the 8 m square are read too, so each square finds the same winners.
-void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p_square, LocalVector<KitBox> &r_boxes) const {
+void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p_square, LocalVector<KitRecord> &r_records) const {
 	const Rect2 sq_rect(p_square.x * RF_KIT_SQUARE, p_square.y * RF_KIT_SQUARE, RF_KIT_SQUARE, RF_KIT_SQUARE);
 	const Rect2 world = p_gen->get_result_rect();
 	if (!world.intersects(sq_rect)) {
@@ -11785,10 +12022,9 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 	struct Candidate {
 		float dist2 = 1e30f;
 		Vector2 bp;
-		float yk = 0.0f, tier = 0.0f, width = 0.0f, lean = 0.0f;
-		Vector3 up, along, out;
-		int64_t column = 0, segment = 0;
-		uint32_t cid = 0;
+		Vector2 slope;
+		float yk = 0.0f, tier = 0.0f, width = 0.0f;
+		int32_t column = 0, segment = 0;
 	};
 	HashMap<Vector3i, Candidate> best; // (axis, column, segment)
 	const Rect2 grown = sq_rect.grow(reach + 0.5f);
@@ -11823,10 +12059,7 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 			}
 			const Vector2 kup = gk / glk;
 			const Vector2 kstrike(-kup.y, kup.x);
-			const Vector3 kn = Vector3(-gk.x, 1.0f, -gk.y).normalized();
-			const Vector3 kface_up = (Vector3(0, 1, 0) - kn * kn.y).normalized();
-			const Vector3 kx3 = Vector3(kstrike.x, 0, kstrike.y);
-			const bool kalong_x = Math::abs(kstrike.x) >= Math::abs(kstrike.y);
+			const bool kalong_x = rf_kit_along_x(Vector3(kstrike.x, 0, kstrike.y));
 			const float kcomp = kalong_x ? kstrike.x : kstrike.y;
 			const float ky0 = float(hc) - glk * reach, ky1 = float(hc) + glk * reach;
 			const float col_s = 3.2f; // m along the world axis: the mean column width
@@ -11835,7 +12068,7 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 			const int64_t j0 = int64_t(Math::floor((s_c - reach) / col_s)) - 1;
 			const int64_t j1 = int64_t(Math::floor((s_c + reach) / col_s)) + 1;
 			for (int64_t j = j0; j <= j1; j++) {
-				const uint32_t cid = rf_kit_hash(j, kalong_x ? 0x9c35u : 0x4e1bu);
+				const uint32_t cid = rf_kit_column(j, kalong_x);
 				const float ja = (float(j) + 0.45f * (rf_kit_u01(rf_kit_hash(j, 0x2d71u)) - 0.5f)) * col_s;
 				const float jb = (float(j + 1) + 0.45f * (rf_kit_u01(rf_kit_hash(j + 1, 0x2d71u)) - 0.5f)) * col_s;
 				const float width = (jb - ja) * Math::abs(kcomp); // across the face, metres
@@ -11848,7 +12081,6 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 				// two types meet, neighbouring squares may cut one column differently.)
 				const float seg = width * (granite_kit ? 1.0f + 0.6f * rf_kit_u01(cid) : 2.4f + 1.4f * rf_kit_u01(cid));
 				const float phase = rf_kit_u01(rf_kit_hash(j, 0x61f0u)) * seg;
-				const float lean = (rf_kit_u01(rf_kit_hash(j, 0x0b5eu)) - 0.5f) * 0.07f; // the column's own tilt, all the way up
 				const int64_t k0 = int64_t(Math::floor((ky0 - phase) / seg)) - 1, k1 = int64_t(Math::floor((ky1 - phase) / seg)) + 1;
 				for (int64_t k = k0; k <= k1; k++) {
 					const float yb0 = phase + (float(k) + 0.3f * (rf_kit_u01(rf_kit_hash(k, cid)) - 0.5f)) * seg;
@@ -11869,18 +12101,15 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 						cand.yk = yk;
 						cand.tier = yb1 - yb0;
 						cand.width = width;
-						cand.lean = lean;
-						cand.up = kface_up;
-						cand.along = kx3;
-						cand.out = kn;
-						cand.column = j;
-						cand.segment = k;
-						cand.cid = cid;
+						cand.slope = gk;
+						cand.column = int32_t(j);
+						cand.segment = int32_t(k);
 					}
 				}
 			}
 		}
 	}
+	LocalVector<KitSorted> sorted;
 	for (const KeyValue<Vector3i, Candidate> &kv : best) {
 		const Candidate &cd = kv.value;
 		if (!sq_rect.has_point(cd.bp) || !world.has_point(cd.bp)) {
@@ -11888,7 +12117,15 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 		}
 		const Vector3 surface(cd.bp.x, cd.yk, cd.bp.y);
 		const float half_up = 0.5f * cd.tier, half_along = 0.5f * cd.width;
-		const Vector3 &kn = cd.out;
+		KitRecord rec;
+		rec.surface = surface;
+		rec.slope = cd.slope;
+		rec.half_up = half_up;
+		rec.half_along = half_along;
+		rec.column = cd.column;
+		rec.segment = cd.segment;
+		KitBox box = rf_kit_box(rec);
+		const Vector3 &kn = box.out;
 		// The face over the footprint, square to the fitted plane (+ a ridge, - a groove), over the segment and most of
 		// a segment above and below it: neighbouring segments of a column then stand at much the same front, so none
 		// overhangs the one under it.
@@ -11898,7 +12135,7 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 		bool off = false;
 		for (int a = -3; a <= 3 && !off; a++) {
 			for (int b2 = -1; b2 <= 1; b2++) {
-				const Vector3 q = surface + cd.up * (0.6f * half_up * a) + cd.along * (0.9f * half_along * b2);
+				const Vector3 q = surface + box.up * (0.6f * half_up * a) + box.along * (0.9f * half_along * b2);
 				const real_t hq = kit_h(q);
 				if (!Math::is_finite(hq)) {
 					off = true;
@@ -11922,7 +12159,7 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 		if (cliff_recess) {
 			int inside = 0;
 			for (int a = -1; a <= 1; a++) {
-				const Vector3 q = surface + cd.up * (0.8f * half_up * a) + kn * (box_recess_probe(tsum / float(tn), cd.width) - 2.5f);
+				const Vector3 q = surface + box.up * (0.8f * half_up * a) + kn * (box_recess_probe(tsum / float(tn), cd.width) - 2.5f);
 				const real_t hq = kit_h(q);
 				inside += (Math::is_finite(hq) && hq >= q.y + 0.3f) ? 1 : 0;
 			}
@@ -11935,13 +12172,12 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 		if (MAX(tmid[0], tmid[2]) < tmid[1] - 0.6f * half_along) {
 			continue;
 		}
-		KitBox box;
 		if (cliff_recess) {
 			// The pillar's front at the face's mean, each segment by its own amount (the bed joints show as small
 			// steps); the drawn face steps back behind it by about a third of the column's width, so the ridges go and
 			// the pillar is the wall. No piece where the face would step back more than 3.5 m (a convex corner, a
 			// buttress) or the pillar would bridge a gully deeper than that.
-			box.front = tsum / float(tn) + 0.15f + 0.12f * rf_kit_u01(rf_kit_hash(cd.segment, cd.cid ^ 0x5e7au));
+			box.front = tsum / float(tn) + 0.15f + 0.12f * rf_kit_u01(rf_kit_hash(cd.segment, box.cid ^ 0x5e7au));
 			box.recess = box.front - CLAMP(0.35f * cd.width, 0.5f, 1.1f);
 			if (tmax - box.recess > 3.5f || box.front - tmin > 3.5f) {
 				continue;
@@ -11950,7 +12186,7 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 			// No recess: the front just proud of the highest ridge, set into the ridges (its back, about 0.7 of the
 			// column's width behind its front, reaches into the rock where the face stands out).
 			const float ext_in = 0.35f * cd.width;
-			box.front = tmax + 0.3f + 0.25f * ext_in + 0.1f * rf_kit_u01(rf_kit_hash(cd.segment, cd.cid ^ 0x5e7au));
+			box.front = tmax + 0.3f + 0.25f * ext_in + 0.1f * rf_kit_u01(rf_kit_hash(cd.segment, box.cid ^ 0x5e7au));
 			box.recess = box.front;
 			if (tmax > 2.4f || box.front - 2.0f * ext_in > tmax - 0.3f) {
 				continue;
@@ -11967,8 +12203,8 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 			int held = 0;
 			for (int b3 = -1; b3 <= 1; b3++) {
 				const float side = e2 == 0 ? 1.0f : (e2 == 1 ? -1.0f : 0.0f);
-				const Vector3 q = e2 < 2 ? surface + cd.up * (side * (half_up + 0.5f)) + cd.along * (0.8f * half_along * b3)
-										 : surface + cd.along * ((e2 == 2 ? 1.0f : -1.0f) * (half_along + 0.5f)) + cd.up * (0.8f * half_up * b3);
+				const Vector3 q = e2 < 2 ? surface + box.up * (side * (half_up + 0.5f)) + box.along * (0.8f * half_along * b3)
+										 : surface + box.along * ((e2 == 2 ? 1.0f : -1.0f) * (half_along + 0.5f)) + box.up * (0.8f * half_up * b3);
 				const real_t hq = kit_h(q);
 				// (Under the foot the face must reach the recessed plane: behind it the pillar's underside shows.)
 				if (Math::is_finite(hq) && float(hq - q.y) * kn.y >= (e2 == 1 ? box.recess : back)) {
@@ -11980,31 +12216,156 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 		if (!fits) {
 			continue;
 		}
-		box.surface = surface;
-		box.up = cd.up;
-		box.along = cd.along;
-		box.out = kn;
-		box.half_up = half_up;
-		box.half_along = half_along;
-		box.lean = cd.lean;
-		box.column = cd.column;
-		box.segment = cd.segment;
-		box.cid = cd.cid;
-		r_boxes.push_back(box);
+		rec.front = box.front;
+		rec.recess = box.recess;
+		sorted.push_back({ box.cid, rec });
 	}
 	// In one order whatever the map's: the cells lay them in this order.
-	r_boxes.sort_custom<KitBoxLess>();
+	sorted.sort();
+	r_records.resize(sorted.size());
+	for (uint32_t i = 0; i < sorted.size(); i++) {
+		r_records[i] = sorted[i].record;
+	}
+}
+
+void RockField3D::_kit_keep(const Vector2i &p_square, const LocalVector<KitRecord> &p_records, uint32_t p_base) const {
+	if (kit_cache.has(p_square)) {
+		return;
+	}
+	const uint64_t bytes = p_records.size() * sizeof(KitRecord) + sizeof(LocalVector<KitRecord>) + 48; // the map's own, about
+	const Vector2i at(p_square.x >> 2, p_square.y >> 2);
+	const bool first = !kit_zones.has(at);
+	KitZone &zone = kit_zones[at];
+	if (first) {
+		zone.base = p_base;
+	} else if (zone.base != p_base) {
+		zone.base = KIT_NO_BASE;
+	}
+	zone.bytes += bytes;
+	zone.used.set(kit_clock);
+	kit_bytes += bytes;
+	kit_cache.insert(p_square, p_records);
+}
+
+uint32_t RockField3D::_kit_base_index(const String &p_base) const {
+	if (p_base.is_empty()) {
+		return KIT_NO_BASE;
+	}
+	for (uint32_t i = kit_bases.size(); i > 0; i--) { // the latest is the likeliest
+		if (kit_bases[i - 1] == p_base) {
+			return i - 1;
+		}
+	}
+	kit_bases.push_back(p_base);
+	return kit_bases.size() - 1;
+}
+
+void RockField3D::_kit_trim() const {
+	if (kit_bytes <= KIT_BUDGET) {
+		return;
+	}
+	struct Old {
+		uint64_t used = 0;
+		Vector2i zone;
+		bool operator<(const Old &p_other) const { return used != p_other.used ? used < p_other.used : zone < p_other.zone; }
+	};
+	LocalVector<Old> order;
+	for (const KeyValue<Vector2i, KitZone> &kv : kit_zones) {
+		if (kv.value.base != KIT_NO_BASE && kv.value.used.get() < kit_clock) { // Not those added just now: their reader comes for them next.
+			order.push_back({ kv.value.used.get(), kv.key });
+		}
+	}
+	order.sort();
+	for (const Old &old : order) {
+		if (kit_bytes <= KIT_BUDGET / 8 * 7) { // Some room, so not every zone added sorts them all again.
+			break;
+		}
+		for (int k = 0; k < 16; k++) {
+			kit_cache.erase(Vector2i(old.zone.x * 4 + (k & 3), old.zone.y * 4 + (k >> 2)));
+		}
+		const KitZone &zone = kit_zones[old.zone];
+		kit_gone[old.zone] = zone.base;
+		kit_bytes -= zone.bytes;
+		kit_zones.erase(old.zone);
+	}
+}
+
+RockField3D::KitHold::KitHold(const RockField3D *p_field, const TerrainGenerator3D *p_gen, const Rect2i &p_squares) :
+		field(p_field) {
+	bool built = true;
+	while (true) {
+		field->kit_lock.read_lock();
+		bool all = true;
+		for (int sy = p_squares.position.y; all && sy < p_squares.get_end().y; sy++) {
+			for (int sx = p_squares.position.x; all && sx < p_squares.get_end().x; sx++) {
+				all = field->kit_cache.has(Vector2i(sx, sy));
+			}
+		}
+		if (all || !built) {
+			break;
+		}
+		field->kit_lock.read_unlock();
+		// (Again when another thread's squares pushed these out before they were read.)
+		built = field->_kit_ensure(p_gen, p_squares);
+	}
+	for (int zy = p_squares.position.y >> 2; zy <= (p_squares.get_end().y - 1) >> 2; zy++) {
+		for (int zx = p_squares.position.x >> 2; zx <= (p_squares.get_end().x - 1) >> 2; zx++) {
+			KitZone *zone = field->kit_zones.getptr(Vector2i(zx, zy));
+			if (zone && zone->used.get() != field->kit_clock) {
+				zone->used.set(field->kit_clock);
+			}
+		}
+	}
+}
+
+// One zone's 16 squares from the world cache.
+bool RockField3D::_kit_load(const String &p_base, const Vector2i &p_zone, HashMap<Vector2i, LocalVector<KitRecord>> &r_squares) const {
+	Vector<uint8_t> data;
+	if (!WorldCache::load_any("rocks_kit", _kit_zone_name(p_base, p_zone), data)) {
+		return false;
+	}
+	LocalVector<KitRecord> lists[16];
+	const uint8_t *r = data.ptr();
+	size_t left = size_t(data.size());
+	for (LocalVector<KitRecord> &list : lists) {
+		uint32_t n = 0;
+		if (left < sizeof(n)) {
+			return false;
+		}
+		memcpy(&n, r, sizeof(n));
+		r += sizeof(n);
+		left -= sizeof(n);
+		if (left < size_t(n) * sizeof(KitRecord)) {
+			return false;
+		}
+		list.resize(n);
+		if (n > 0) {
+			memcpy(list.ptr(), r, size_t(n) * sizeof(KitRecord));
+		}
+		r += size_t(n) * sizeof(KitRecord);
+		left -= size_t(n) * sizeof(KitRecord);
+	}
+	if (left != 0) {
+		return false;
+	}
+	for (int k = 0; k < 16; k++) {
+		r_squares.insert(Vector2i(p_zone.x * 4 + (k & 3), p_zone.y * 4 + (k >> 2)), std::move(lists[k]));
+	}
+	kit_stats[1].add(16);
+	return true;
 }
 
 // Builds the kit's squares not yet built (outside the lock: a square reads the landscape's relief, which a mesh worker
 // asking for the recess may hold a lock of its own around).
-void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const {
+bool RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const {
 	// Not before the terrain has a result: squares fitted to no heights are empty, and kept (in memory and in the world
 	// cache) they left the wall without pillars or recess for good. The caller finds nothing and asks again later.
 	if (!p_gen || !p_gen->has_result()) {
-		return;
+		return false;
 	}
 	LocalVector<Vector2i> missing;
+	HashMap<Vector2i, uint32_t> gone; // zones to bring back as they were
+	LocalVector<String> gone_bases;
 	uint32_t epoch = 0;
 	{
 		RWLockRead kl(kit_lock);
@@ -12013,18 +12374,56 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 			for (int sx = p_squares.position.x; sx < p_squares.get_end().x; sx++) {
 				if (!kit_cache.has(Vector2i(sx, sy))) {
 					missing.push_back(Vector2i(sx, sy));
+					const Vector2i zone(sx >> 2, sy >> 2);
+					const uint32_t *went = kit_zones.has(zone) ? nullptr : kit_gone.getptr(zone);
+					if (went && !gone.has(zone)) {
+						gone.insert(zone, gone_bases.size());
+						gone_bases.push_back(kit_bases[*went]);
+					}
 				}
 			}
 		}
 	}
 	if (missing.is_empty()) {
-		return;
+		return true;
+	}
+	if (!gone.is_empty()) {
+		HashMap<Vector2i, LocalVector<KitRecord>> back;
+		LocalVector<Vector2i> lost; // The world cache let go of them: built again below.
+		for (const KeyValue<Vector2i, uint32_t> &kv : gone) {
+			if (!_kit_load(gone_bases[kv.value], kv.key, back)) {
+				lost.push_back(kv.key);
+			}
+		}
+		RWLockWrite kl(kit_lock);
+		if (kit_epoch != epoch) {
+			return false;
+		}
+		kit_clock++;
+		for (const KeyValue<Vector2i, LocalVector<KitRecord>> &kv : back) {
+			_kit_keep(kv.key, kv.value, _kit_base_index(gone_bases[gone[Vector2i(kv.key.x >> 2, kv.key.y >> 2)]]));
+		}
+		for (const Vector2i &z : lost) {
+			kit_gone.erase(z);
+			kit_zones_tried.erase(z);
+		}
+		_kit_trim();
+		for (uint32_t i = 0; i < missing.size();) {
+			if (kit_cache.has(missing[i])) {
+				missing.remove_at_unordered(i);
+			} else {
+				i++;
+			}
+		}
+		if (missing.is_empty()) {
+			return true;
+		}
 	}
 	// The world cache: each missing square's zone, loaded whole when it was stored from the same inputs; a zone not
 	// there is built whole (its other squares too) and stored.
 	const uint32_t serial = kit_base_serial.get();
 	String base;
-	HashMap<Vector2i, LocalVector<KitBox>> loaded;
+	HashMap<Vector2i, LocalVector<KitRecord>> loaded;
 	LocalVector<Vector2i> zones_built; // zones built whole here, to store
 	if (_kit_base_get(base)) {
 		HashSet<Vector2i> zones;
@@ -12034,7 +12433,7 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 		{
 			RWLockWrite kl(kit_lock);
 			if (kit_epoch != epoch) {
-				return; // reset meanwhile: the caller finds nothing and asks again
+				return false; // reset meanwhile: the caller finds nothing and asks again
 			}
 			for (HashSet<Vector2i>::Iterator it = zones.begin(); it != zones.end();) {
 				const Vector2i z = *it;
@@ -12047,40 +12446,7 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 			}
 		}
 		for (const Vector2i &z : zones) {
-			const String name = _kit_zone_name(base, z);
-			Vector<uint8_t> data;
-			bool ok = WorldCache::load_any("rocks_kit", name, data);
-			HashMap<Vector2i, LocalVector<KitBox>> got;
-			if (ok) {
-				const uint8_t *r = data.ptr();
-				size_t left = size_t(data.size());
-				for (int k = 0; k < 16 && ok; k++) {
-					uint32_t n = 0;
-					ok = left >= sizeof(n);
-					if (ok) {
-						memcpy(&n, r, sizeof(n));
-						r += sizeof(n);
-						left -= sizeof(n);
-						ok = left >= size_t(n) * sizeof(KitBox);
-					}
-					if (ok) {
-						LocalVector<KitBox> &list = got[Vector2i(z.x * 4 + (k & 3), z.y * 4 + (k >> 2))];
-						list.resize(n);
-						if (n > 0) {
-							memcpy(list.ptr(), r, size_t(n) * sizeof(KitBox));
-						}
-						r += size_t(n) * sizeof(KitBox);
-						left -= size_t(n) * sizeof(KitBox);
-					}
-				}
-				ok = ok && left == 0;
-			}
-			if (ok) {
-				for (KeyValue<Vector2i, LocalVector<KitBox>> &kv : got) {
-					loaded.insert(kv.key, kv.value);
-				}
-				kit_stats[1].add(16);
-			} else {
+			if (!_kit_load(base, z, loaded)) {
 				zones_built.push_back(z);
 			}
 		}
@@ -12106,17 +12472,17 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 	// the squares go to the workers: each is the same boxes whichever thread builds it. On a worker (the cells' and
 	// the landscape's own jobs, already spread over the pool) they are built here.
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	LocalVector<LocalVector<KitBox>> built;
+	LocalVector<LocalVector<KitRecord>> built;
 	built.resize(missing.size());
 	if (missing.size() > 1 && WorkerThreadPool::get_singleton()->get_thread_index() < 0) {
 		struct KitJob {
 			const RockField3D *field;
 			const TerrainGenerator3D *gen;
 			const LocalVector<Vector2i> *squares;
-			LocalVector<LocalVector<KitBox>> *boxes;
+			LocalVector<LocalVector<KitRecord>> *records;
 			static void run(void *p_job, uint32_t p_index) {
 				const KitJob *job = static_cast<const KitJob *>(p_job);
-				job->field->_kit_square(job->gen, (*job->squares)[p_index], (*job->boxes)[p_index]);
+				job->field->_kit_square(job->gen, (*job->squares)[p_index], (*job->records)[p_index]);
 			}
 		} job{ this, p_gen, &missing, &built };
 		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
@@ -12129,6 +12495,7 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 	kit_stats[0].add(missing.size());
 	kit_stats[2].add(OS::get_singleton()->get_ticks_usec() - t0);
 	// Stored only when nothing the kit reads changed while it built (the base still the one keyed).
+	HashSet<Vector2i> unwritten;
 	if (!zones_built.is_empty() && kit_base_serial.get() == serial) {
 		HashMap<Vector2i, uint32_t> at;
 		for (uint32_t i = 0; i < missing.size(); i++) {
@@ -12137,32 +12504,35 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 		for (const Vector2i &z : zones_built) {
 			LocalVector<uint8_t> data;
 			for (int k = 0; k < 16; k++) {
-				const LocalVector<KitBox> &list = built[at[Vector2i(z.x * 4 + (k & 3), z.y * 4 + (k >> 2))]];
+				const LocalVector<KitRecord> &list = built[at[Vector2i(z.x * 4 + (k & 3), z.y * 4 + (k >> 2))]];
 				const uint32_t n = list.size();
 				const uint32_t o = data.size();
-				data.resize(o + sizeof(n) + size_t(n) * sizeof(KitBox));
+				data.resize(o + sizeof(n) + size_t(n) * sizeof(KitRecord));
 				memcpy(data.ptr() + o, &n, sizeof(n));
 				if (n > 0) {
-					memcpy(data.ptr() + o + sizeof(n), list.ptr(), size_t(n) * sizeof(KitBox));
+					memcpy(data.ptr() + o + sizeof(n), list.ptr(), size_t(n) * sizeof(KitRecord));
 				}
 			}
-			WorldCache::store("rocks_kit", _kit_zone_name(base, z), data.ptr(), data.size());
+			if (!WorldCache::store("rocks_kit", _kit_zone_name(base, z), data.ptr(), data.size())) {
+				unwritten.insert(z); // (No room on the disk: the zone stays.)
+			}
 		}
 	}
 	RWLockWrite kl(kit_lock);
 	if (kit_epoch != epoch) {
-		return;
+		return false;
 	}
+	kit_clock++;
+	const uint32_t of = _kit_base_index(base);
+	const uint32_t built_of = kit_base_serial.get() == serial ? of : KIT_NO_BASE; // as they were stored above
 	for (uint32_t i = 0; i < missing.size(); i++) {
-		if (!kit_cache.has(missing[i])) {
-			kit_cache.insert(missing[i], built[i]);
-		}
+		_kit_keep(missing[i], built[i], unwritten.has(Vector2i(missing[i].x >> 2, missing[i].y >> 2)) ? KIT_NO_BASE : built_of);
 	}
-	for (const KeyValue<Vector2i, LocalVector<KitBox>> &kv : loaded) {
-		if (!kit_cache.has(kv.key)) {
-			kit_cache.insert(kv.key, kv.value);
-		}
+	for (const KeyValue<Vector2i, LocalVector<KitRecord>> &kv : loaded) {
+		_kit_keep(kv.key, kv.value, of);
 	}
+	_kit_trim();
+	return true;
 }
 
 // The zone's name in the world cache: the base (the generator's result and the drawn relief, worked out on the main
@@ -12172,7 +12542,7 @@ String RockField3D::_kit_zone_name(const String &p_base, const Vector2i &p_zone)
 	const CharString b = p_base.utf8();
 	key.bytes(b.get_data(), b.length());
 	key.value(RF_KIT_VERSION);
-	key.value(uint32_t(sizeof(KitBox)));
+	key.value(uint32_t(sizeof(KitRecord)));
 	key.value(float(cliff_block_max_slope));
 	key.value(uint8_t(cliff_recess));
 	key.value(RF_KIT_SQUARE);
@@ -12420,14 +12790,15 @@ Dictionary RockField3D::get_kit_stats() const {
 	d["build_ms"] = double(kit_stats[2].get()) / 1000.0;
 	RWLockRead kl(kit_lock);
 	int64_t boxes = 0;
-	for (const KeyValue<Vector2i, LocalVector<KitBox>> &kv : kit_cache) {
+	for (const KeyValue<Vector2i, LocalVector<KitRecord>> &kv : kit_cache) {
 		boxes += kv.value.size();
 	}
 	d["squares"] = int64_t(kit_cache.size());
+	d["kept_mb"] = double(kit_bytes) / 1048576.0;
 	d["boxes"] = boxes;
 	// Every held box, by square (a check that loaded and built squares are the same boxes).
 	LocalVector<Vector2i> keys;
-	for (const KeyValue<Vector2i, LocalVector<KitBox>> &kv : kit_cache) {
+	for (const KeyValue<Vector2i, LocalVector<KitRecord>> &kv : kit_cache) {
 		if (!kv.value.is_empty()) {
 			keys.push_back(kv.key);
 		}
@@ -12436,7 +12807,8 @@ Dictionary RockField3D::get_kit_stats() const {
 	uint32_t hh = 0x5eed;
 	for (const Vector2i &k : keys) {
 		hh = hash_murmur3_one_32(uint32_t(k.x), hash_murmur3_one_32(uint32_t(k.y), hh));
-		for (const KitBox &b : kit_cache[k]) {
+		for (const KitRecord &rec : kit_cache[k]) {
+			const KitBox b = rf_kit_box(rec);
 			const float f[] = { float(b.surface.x), float(b.surface.y), float(b.surface.z), float(b.up.x), float(b.up.y), float(b.up.z), float(b.along.x), float(b.along.y), float(b.along.z), float(b.out.x), float(b.out.y), float(b.out.z), b.half_up, b.half_along, b.front, b.recess, b.lean };
 			for (float v : f) {
 				hh = hash_murmur3_one_float(v, hh);
@@ -12458,6 +12830,10 @@ void RockField3D::_kit_reset(bool p_notify) {
 		RWLockWrite kl(kit_lock);
 		had = !kit_cache.is_empty();
 		kit_cache.clear();
+		kit_zones.clear();
+		kit_gone.clear();
+		kit_bases.clear();
+		kit_bytes = 0;
 		kit_zones_tried.clear();
 		kit_epoch++;
 	}
@@ -12506,15 +12882,14 @@ Vector2 RockField3D::_recess_query(const Vector3 &p_position, Vector3 *r_out) co
 	}
 	const Vector2i sq(int(Math::floor(p_position.x / RF_KIT_SQUARE)), int(Math::floor(p_position.z / RF_KIT_SQUARE)));
 	const Rect2i squares(sq - Vector2i(1, 1), Vector2i(3, 3)); // a box's outline reaches under 6 m in plan from its root
-	_kit_ensure(gen, squares);
 	const float edge = 0.3f; // m: a neighbour carries the recess on over the joint
 	const float fade = 0.5f; // m: within the outline where no neighbour continues the wall (no overhang)
-	RWLockRead kl(kit_lock);
-	const LocalVector<KitBox> *lists[9];
+	KitHold kl(this, gen, squares);
+	const LocalVector<KitRecord> *lists[9];
 	int nl = 0;
 	for (int sy = squares.position.y; sy < squares.get_end().y; sy++) {
 		for (int sx = squares.position.x; sx < squares.get_end().x; sx++) {
-			if (const LocalVector<KitBox> *list = kit_cache.getptr(Vector2i(sx, sy))) {
+			if (const LocalVector<KitRecord> *list = kit_cache.getptr(Vector2i(sx, sy))) {
 				if (!list->is_empty()) {
 					lists[nl++] = list;
 				}
@@ -12522,8 +12897,16 @@ Vector2 RockField3D::_recess_query(const Vector3 &p_position, Vector3 *r_out) co
 		}
 	}
 	// Whether a box covers the point: inside its outline grown by the joint margin, near its plane.
-	auto covers = [&](const KitBox &p_b, float &r_u, float &r_v, float &r_t) {
-		const Vector3 d = p_position - p_b.surface;
+	auto covers = [&](const KitRecord &p_record, KitBox &p_b, float &r_u, float &r_v, float &r_t) {
+		const Vector3 d = p_position - p_record.surface;
+		// Most boxes lie beside the point: told from the distance along the strike, with a centimetre for rounding,
+		// before the box's axes are worked out.
+		const real_t across = d.z * p_record.slope.x - d.x * p_record.slope.y;
+		const real_t half = p_record.half_along + edge + 0.01f;
+		if (across * across > half * half * p_record.slope.length_squared()) {
+			return false;
+		}
+		p_b = rf_kit_box(p_record);
 		r_u = d.dot(p_b.up);
 		r_v = d.dot(p_b.along);
 		r_t = d.dot(p_b.out);
@@ -12532,9 +12915,10 @@ Vector2 RockField3D::_recess_query(const Vector3 &p_position, Vector3 *r_out) co
 	Vector2 best;
 	float best_score = 0.0f;
 	for (int li = 0; li < nl; li++) {
-		for (const KitBox &a : *lists[li]) {
+		for (const KitRecord &rec_a : *lists[li]) {
+			KitBox a;
 			float u, v, t;
-			if (!covers(a, u, v, t)) {
+			if (!covers(rec_a, a, u, v, t)) {
 				continue;
 			}
 			float fu = CLAMP((a.half_up - Math::abs(u)) / fade, 0.0f, 1.0f);
@@ -12542,12 +12926,13 @@ Vector2 RockField3D::_recess_query(const Vector3 &p_position, Vector3 *r_out) co
 			if (fu < 1.0f || fv < 1.0f) {
 				// Up and down the next segment of the column carries it on; across, the next column.
 				for (int lj = 0; lj < nl && (fu < 1.0f || fv < 1.0f); lj++) {
-					for (const KitBox &b : *lists[lj]) {
-						if (&b == &a) {
+					for (const KitRecord &rec_b : *lists[lj]) {
+						if (&rec_b == &rec_a) {
 							continue;
 						}
+						KitBox b;
 						float ub, vb, tb;
-						if (!covers(b, ub, vb, tb)) {
+						if (!covers(rec_b, b, ub, vb, tb)) {
 							continue;
 						}
 						if (b.column == a.column && b.cid == a.cid) {
@@ -13029,8 +13414,21 @@ void RockField3D::_notification(int p_what) {
 				_update_sockets(get_physics_process_delta_time());
 			}
 		} break;
+		case NOTIFICATION_ENTER_WORLD: {
+			// Another world (its viewport's changed): what is drawn goes with it.
+			const RID scenario = _scenario();
+			_for_drawn([&](const GroupInstance &p_group) { RS::get_singleton()->instance_set_scenario(p_group.instance, scenario); });
+			for (const KeyValue<Vector3i, Cell> &kv : cells) {
+				for (const TilePlacement &tp : kv.value.tiles) {
+					for (const RID &r : tp.instances) {
+						RS::get_singleton()->instance_set_scenario(r, scenario);
+					}
+				}
+			}
+		} break;
 		case NOTIFICATION_VISIBILITY_CHANGED: {
 			const bool vis = is_visible_in_tree();
+			_for_drawn([&](const GroupInstance &p_group) { RS::get_singleton()->instance_set_visible(p_group.instance, vis); });
 			for (KeyValue<Vector3i, Cell> &kv : cells) {
 				for (TilePlacement &tp : kv.value.tiles) {
 					for (const RID &r : tp.instances) {
@@ -13089,6 +13487,8 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_rt_instanced_cells"), &RockField3D::is_rt_instanced_cells);
 	ClassDB::bind_method(D_METHOD("get_rt_stats"), &RockField3D::get_rt_stats);
 	ClassDB::bind_method(D_METHOD("get_kit_stats"), &RockField3D::get_kit_stats);
+	ClassDB::bind_method(D_METHOD("get_drawn_groups"), &RockField3D::get_drawn_groups);
+	ClassDB::bind_method(D_METHOD("get_meshes"), &RockField3D::get_meshes);
 	ClassDB::bind_method(D_METHOD("set_far_widen", "enabled"), &RockField3D::set_far_widen);
 	ClassDB::bind_method(D_METHOD("is_far_widen"), &RockField3D::is_far_widen);
 	ClassDB::bind_method(D_METHOD("get_far_cover_texture"), &RockField3D::get_far_cover_texture);
@@ -13214,6 +13614,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("finish_streaming", "max_msec"), &RockField3D::finish_streaming, DEFVAL(600000.0));
 	ClassDB::bind_method(D_METHOD("clear"), &RockField3D::clear);
 	ClassDB::bind_method(D_METHOD("get_obstacles", "rect", "min_size"), &RockField3D::get_obstacles, DEFVAL(0.25));
+	ClassDB::bind_method(D_METHOD("get_obstacle_memory"), &RockField3D::get_obstacle_memory);
 	ClassDB::bind_method(D_METHOD("get_wind_obstacles", "rect"), &RockField3D::get_wind_obstacles);
 	ClassDB::bind_method(D_METHOD("set_wind_obstacles", "enabled"), &RockField3D::set_wind_obstacles);
 	ClassDB::bind_method(D_METHOD("is_wind_obstacles_enabled"), &RockField3D::is_wind_obstacles_enabled);

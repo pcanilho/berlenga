@@ -420,43 +420,47 @@ bool WorldCache::load_any(const char *p_stage, const String &p_name, Vector<uint
 	return true;
 }
 
-void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size) {
+bool WorldCache::store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size) {
 	if (!is_enabled()) {
-		return;
+		return false;
 	}
 	if (uint64_t(p_size) > MAX_RAW) {
-		return; // A piece no load would take.
+		return false; // A piece no load would take.
 	}
 	Vector<uint8_t> dst;
 	dst.resize(Compression::get_max_compressed_buffer_size(int64_t(p_size), Compression::MODE_ZSTD));
 	const int64_t packed = p_size > 0 ? Compression::compress(dst.ptrw(), p_data, int64_t(p_size), Compression::MODE_ZSTD) : 0;
 	if (packed < 0 || packed > int64_t(UINT32_MAX)) {
-		return; // The header holds the packed size in 32 bits.
+		return false; // The header holds the packed size in 32 bits.
 	}
 	if (!make_shard(p_name)) {
-		return;
+		return false;
 	}
 	// Written beside its name and moved over it, so a reader never sees half a piece.
 	const String path = piece_path(p_stage, p_name);
 	const String tmp = path + "." + itos(OS::get_singleton()->get_process_id()) + "." + itos(int64_t(Thread::get_caller_id() & 0x7fffffff)) + ".tmp";
+	bool written = false;
 	{
 		Ref<FileAccess> f = FileAccess::open(tmp, FileAccess::WRITE);
 		if (f.is_null()) {
-			return;
+			return false;
 		}
 		f->store_32(FILE_MAGIC);
 		f->store_64(p_size);
 		f->store_32(uint32_t(packed));
 		f->store_32(0);
-		f->store_buffer(dst.ptr(), packed);
+		written = f->store_buffer(dst.ptr(), packed);
+		f->flush();
+		written = written && f->get_error() == OK; // (A full disk shows here.)
 	}
-	if (DirAccess::rename_absolute(tmp, path) != OK) {
+	if (!written || DirAccess::rename_absolute(tmp, path) != OK) {
 		DirAccess::remove_absolute(tmp);
-		return;
+		return false;
 	}
 	stored_count.increment();
 	note_store(p_stage, p_name, HEADER_SIZE + uint64_t(packed));
 	keep_budget(path, HEADER_SIZE + uint64_t(packed));
+	return true;
 }
 
 uint64_t WorldCache::get_loaded() {

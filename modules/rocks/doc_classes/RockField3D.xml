@@ -76,6 +76,12 @@
 				The far cover map the terrain reads as [code]rock_far_cover_map[/code]: 256 x 256 texels of 32 m centred on the target, rgb the stones' weathered colour, alpha their plan cover (rockfall blocks, glacial boulders on till and coarse river beds). Null while [member far_radius] is 0.
 			</description>
 		</method>
+		<method name="get_drawn_groups" qualifiers="const">
+			<return type="Dictionary[]" />
+			<description>
+				Every group of stones drawn now, one [Dictionary] each: [code]library[/code] (a [String], the stones' family, rock type and size class, or [code]"pedestal"[/code] for the soil columns under them), [code]multimesh[/code] (the [MultiMesh], its stones in global space), [code]material[/code], and [code]lod_record_scale[/code], [code]visibility_range_end[/code] and [code]visibility_range_end_margin[/code] as on a [MultiMeshInstance3D]. For probes and reports: the groups are drawn straight by the [RenderingServer] and are not nodes.
+			</description>
+		</method>
 		<method name="get_frost_factors" qualifiers="const">
 			<return type="Dictionary" />
 			<param index="0" name="position" type="Vector3" />
@@ -209,6 +215,12 @@
 				Microseconds the last contact map took to draw on its worker thread.
 			</description>
 		</method>
+		<method name="get_meshes" qualifiers="const">
+			<return type="Array" />
+			<description>
+				The drawn stones as an [Array] of alternating [Transform3D]s (in the field's own space) and [Mesh]es. [VoxelGI] bakes the stones from it. The list is long over a wide field.
+			</description>
+		</method>
 		<method name="get_moss_pending" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -227,12 +239,18 @@
 				Triangles in the moss shells drawn now.
 			</description>
 		</method>
+		<method name="get_obstacle_memory" qualifiers="const">
+			<return type="int" />
+			<description>
+				The memory of the placement cells kept for [method get_obstacles] and [method get_wind_obstacles], in bytes: 16 MB at most between queries, unless the world cache is off.
+			</description>
+		</method>
 		<method name="get_obstacles">
 			<return type="PackedVector4Array" />
 			<param index="0" name="rect" type="Rect2" />
 			<param index="1" name="min_size" type="float" default="0.25" />
 			<description>
-				Stones in [param rect] of b-axis diameter at least [param min_size], as [code](x, ground y, z, footprint radius)[/code], for vegetation obstacles and water flow. Placement is deterministic, so this works for cells not built yet. Each placement cell is placed once and kept (16 bytes a stone) until [method rebuild], so repeated and overlapping queries are fast. Cliff blocks are left out.
+				Stones in [param rect] of b-axis diameter at least [param min_size], as [code](x, ground y, z, footprint radius)[/code], for vegetation obstacles and water flow. Placement is deterministic, so this works for cells not built yet. The placement cells asked for lately are kept until [method rebuild], so repeated and overlapping queries are fast: 16 MB of them where the world cache can give back the others, all of them where it is off. Cliff blocks are left out.
 			</description>
 		</method>
 		<method name="get_loose_count" qualifiers="const">
@@ -264,7 +282,7 @@
 		<method name="get_kit_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				The cliff kit's squares (8 m in plan): [code]squares_built[/code] and [code]build_ms[/code] (built from the face), [code]squares_loaded[/code] (read from the world cache: zones of 4 by 4 squares keyed by the generator's result, the drawn relief, [member cliff_block_max_slope] and [member cliff_recess]), [code]squares[/code] and [code]boxes[/code] held now. See [member cliff_kit].
+				The cliff kit's squares (8 m in plan): [code]squares_built[/code] and [code]build_ms[/code] (built from the face), [code]squares_loaded[/code] (read from the world cache: zones of 4 by 4 squares keyed by the generator's result, the drawn relief, [member cliff_block_max_slope] and [member cliff_recess]), [code]squares[/code] and [code]boxes[/code] held now, and what they take ([code]kept_mb[/code]): 16 MB at most where the world cache can give them back. See [member cliff_kit].
 			</description>
 		</method>
 		<method name="get_rt_stats" qualifiers="const">
