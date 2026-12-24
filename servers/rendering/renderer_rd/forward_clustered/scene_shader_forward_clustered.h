@@ -186,6 +186,9 @@ public:
 				uint32_t shadow_views : 1; // A light's cascades in one pass (ShadowViews; docs/ideas/shadow-caching.md).
 				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
+				uint32_t instance_state_valid : 1; // The MultiMesh's instance state was written this frame: vertex() needs no fallback.
+				uint32_t motion_one_call : 1; // Nothing but time and the camera changed since last frame: PREVIOUS_VERTEX is certain to hold.
+				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
 			};
 		};
 
@@ -261,6 +264,16 @@ public:
 			STENCIL_COMPARE_MAX // Not an actual operator, just the amount of operators.
 		};
 
+		// The colour pass's draws of an instance that shares its pixels between two materials
+		// (RenderingServer.instance_geometry_set_color_material()), told apart by the stencil's highest bit.
+		enum ColorSplit : uint32_t {
+			COLOR_SPLIT_NONE, // the draws of everything else
+			COLOR_SPLIT_PICK, // the pick material, depth only: marks what it does not discard
+			COLOR_SPLIT_PICKED, // the colour material, on the marked pixels
+			COLOR_SPLIT_REST, // the instance's own material, on the others
+		};
+		static constexpr uint32_t COLOR_SPLIT_STENCIL = 0x80;
+
 		struct PipelineKey {
 			RD::VertexFormatID vertex_format_id;
 			RD::FramebufferFormatID framebuffer_format_id;
@@ -272,7 +285,9 @@ public:
 			ShaderSpecialization shader_specialization = {};
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
+			uint32_t color_split = COLOR_SPLIT_NONE;
 			uint32_t mesh_shading = 0; // 1: the variant with task and mesh stages (vertex_format_id INVALID_ID); 2: its page variant.
+			uint32_t own_depth = 0; // An opaque colour pass without a depth prepass before it: tests and writes depth itself.
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -288,6 +303,8 @@ public:
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
 				h = hash_murmur3_one_32(mesh_shading, h);
+				h = hash_murmur3_one_32(own_depth, h);
+				h = hash_murmur3_one_32(color_split, h);
 				return hash_fmix32(h);
 			}
 		};
@@ -372,6 +389,7 @@ public:
 		bool uses_depth_texture = false;
 		bool uses_normal_texture = false;
 		bool uses_time = false;
+		bool uses_previous_vertex = false;
 		bool uses_vertex_time = false;
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;

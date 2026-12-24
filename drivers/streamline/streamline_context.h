@@ -184,6 +184,12 @@ public:
 	bool dlssg_frames_missing_warned = false;
 	uint32_t dlssg_window_presented = 0;
 	uint32_t dlssg_window_rendered = 0;
+	// Frame generation shows nothing while the window is behind another program's: counted apart, told once.
+	static bool window_in_front(); // The foreground window is this process's.
+	bool dlssg_in_front = true;
+	bool dlssg_behind_told = false;
+	uint32_t dlssg_behind_frames = 0;
+	uint32_t dlssg_behind_presented = 0;
 	void dlssg_check_frames_shown(uint32_t p_presented);
 	// Tags for this frame's token: the deprecated slSetTag ties a tag to Streamline's own
 	// frame count, which frame generation, reading the tags at present, may not match.

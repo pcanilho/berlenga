@@ -354,7 +354,10 @@ void RenderingDeviceDriverMetal::command_queue_free(CommandQueueID p_cmd_queue) 
 
 RDD::CommandPoolID RenderingDeviceDriverMetal::command_pool_create(CommandQueueFamilyID p_cmd_queue_family, CommandBufferType p_cmd_buffer_type) {
 	DEV_ASSERT(p_cmd_buffer_type == COMMAND_BUFFER_TYPE_PRIMARY);
-	return CommandPoolID(reinterpret_cast<uint64_t>(device_queue.get()));
+	CommandPool *pool = memnew(CommandPool);
+	pool->queue = device_queue.get();
+	pool->transfer = p_cmd_queue_family.id == COMMAND_QUEUE_FAMILY_TRANSFER_BIT;
+	return CommandPoolID(pool);
 }
 
 bool RenderingDeviceDriverMetal::command_pool_reset(CommandPoolID p_cmd_pool) {
@@ -362,14 +365,14 @@ bool RenderingDeviceDriverMetal::command_pool_reset(CommandPoolID p_cmd_pool) {
 }
 
 void RenderingDeviceDriverMetal::command_pool_free(CommandPoolID p_cmd_pool) {
-	// Nothing to free - the device_queue is managed by SharedPtr.
+	memdelete((CommandPool *)(p_cmd_pool.id));
 }
 
 #pragma mark - Command Buffers
 
 RDD::CommandBufferID RenderingDeviceDriverMetal::command_buffer_create(CommandPoolID p_cmd_pool) {
-	MTL::CommandQueue *queue = reinterpret_cast<MTL::CommandQueue *>(p_cmd_pool.id);
-	MDCommandBuffer *obj = memnew(MDCommandBuffer(queue, this));
+	const CommandPool *pool = (const CommandPool *)(p_cmd_pool.id);
+	MDCommandBuffer *obj = memnew(MDCommandBuffer(pool->queue, pool->transfer, this));
 	command_buffers.push_back(obj);
 	return CommandBufferID(obj);
 }

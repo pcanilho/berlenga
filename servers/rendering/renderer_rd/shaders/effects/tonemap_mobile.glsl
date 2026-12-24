@@ -94,7 +94,8 @@ layout(push_constant, std430) uniform Params {
 	vec4 tonemapper_params;
 
 	float output_max_value;
-	float pad[3];
+	float pad;
+	vec2 part_uv_scale; // dynamic resolution: from the buffers' UV to the drawn part's (whole / part), else 1
 }
 params;
 
@@ -276,7 +277,7 @@ vec3 gather_glow() {
 #else
 vec3 gather_glow() {
 	vec2 uv = gl_FragCoord.xy * params.dest_pixel_size;
-	return textureLod(source_glow, uv, 0.0).rgb * params.luminance_multiplier;
+	return textureLod(source_glow, uv * params.part_uv_scale, 0.0).rgb * params.luminance_multiplier;
 }
 #endif // !USE_MULTIVIEW
 
@@ -408,6 +409,17 @@ float QUALITY(float q) {
 float rgb2luma(vec3 rgb) {
 	return sqrt(dot(rgb, vec3(0.299, 0.587, 0.114)));
 }
+
+#ifndef USE_MULTIVIEW
+// With dynamic resolution the taps stop inside the drawn part, as the sampler's clamp does at a texture's edge.
+bool fxaa_part() {
+	return any(notEqual(params.part_uv_scale, vec2(1.0)));
+}
+vec4 fxaa_tap(vec2 uv) {
+	return textureLod(source_color, fxaa_part() ? min(uv, 1.0 / params.part_uv_scale - 0.5 * params.src_pixel_size) : uv, 0.0);
+}
+#define FXAA_TAP_OFFSET(m_x, m_y) (fxaa_part() ? fxaa_tap(uv_interp + vec2(m_x, m_y) * params.src_pixel_size) : textureLodOffset(source_color, uv_interp, 0.0, ivec2(m_x, m_y)))
+#endif
 
 vec3 do_fxaa(vec3 color, float exposure, vec2 uv_interp) {
 	const float EDGE_THRESHOLD_MIN = 0.0312;
@@ -560,10 +572,10 @@ vec3 do_fxaa(vec3 color, float exposure, vec2 uv_interp) {
 	return finalColor;
 
 #else
-	float lumaUp = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(0, 1)).xyz * exposure * params.luminance_multiplier);
-	float lumaDown = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(0, -1)).xyz * exposure * params.luminance_multiplier);
-	float lumaLeft = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(-1, 0)).xyz * exposure * params.luminance_multiplier);
-	float lumaRight = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(1, 0)).xyz * exposure * params.luminance_multiplier);
+	float lumaUp = rgb2luma(FXAA_TAP_OFFSET(0, 1).xyz * exposure * params.luminance_multiplier);
+	float lumaDown = rgb2luma(FXAA_TAP_OFFSET(0, -1).xyz * exposure * params.luminance_multiplier);
+	float lumaLeft = rgb2luma(FXAA_TAP_OFFSET(-1, 0).xyz * exposure * params.luminance_multiplier);
+	float lumaRight = rgb2luma(FXAA_TAP_OFFSET(1, 0).xyz * exposure * params.luminance_multiplier);
 
 	float lumaCenter = rgb2luma(color);
 
@@ -576,10 +588,10 @@ vec3 do_fxaa(vec3 color, float exposure, vec2 uv_interp) {
 		return color;
 	}
 
-	float lumaDownLeft = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(-1, -1)).xyz * exposure * params.luminance_multiplier);
-	float lumaUpRight = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(1, 1)).xyz * exposure * params.luminance_multiplier);
-	float lumaUpLeft = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(-1, 1)).xyz * exposure * params.luminance_multiplier);
-	float lumaDownRight = rgb2luma(textureLodOffset(source_color, uv_interp, 0.0, ivec2(1, -1)).xyz * exposure * params.luminance_multiplier);
+	float lumaDownLeft = rgb2luma(FXAA_TAP_OFFSET(-1, -1).xyz * exposure * params.luminance_multiplier);
+	float lumaUpRight = rgb2luma(FXAA_TAP_OFFSET(1, 1).xyz * exposure * params.luminance_multiplier);
+	float lumaUpLeft = rgb2luma(FXAA_TAP_OFFSET(-1, 1).xyz * exposure * params.luminance_multiplier);
+	float lumaDownRight = rgb2luma(FXAA_TAP_OFFSET(1, -1).xyz * exposure * params.luminance_multiplier);
 
 	float lumaDownUp = lumaDown + lumaUp;
 	float lumaLeftRight = lumaLeft + lumaRight;
@@ -624,8 +636,8 @@ vec3 do_fxaa(vec3 color, float exposure, vec2 uv_interp) {
 	vec2 uv1 = currentUv - offset * QUALITY(0);
 	vec2 uv2 = currentUv + offset * QUALITY(0);
 
-	float lumaEnd1 = rgb2luma(textureLod(source_color, uv1, 0.0).xyz * exposure * params.luminance_multiplier);
-	float lumaEnd2 = rgb2luma(textureLod(source_color, uv2, 0.0).xyz * exposure * params.luminance_multiplier);
+	float lumaEnd1 = rgb2luma(fxaa_tap(uv1).xyz * exposure * params.luminance_multiplier);
+	float lumaEnd2 = rgb2luma(fxaa_tap(uv2).xyz * exposure * params.luminance_multiplier);
 	lumaEnd1 -= lumaLocalAverage;
 	lumaEnd2 -= lumaLocalAverage;
 
@@ -643,11 +655,11 @@ vec3 do_fxaa(vec3 color, float exposure, vec2 uv_interp) {
 	if (!reachedBoth) {
 		for (int i = 2; i < ITERATIONS; i++) {
 			if (!reached1) {
-				lumaEnd1 = rgb2luma(textureLod(source_color, uv1, 0.0).xyz * exposure * params.luminance_multiplier);
+				lumaEnd1 = rgb2luma(fxaa_tap(uv1).xyz * exposure * params.luminance_multiplier);
 				lumaEnd1 = lumaEnd1 - lumaLocalAverage;
 			}
 			if (!reached2) {
-				lumaEnd2 = rgb2luma(textureLod(source_color, uv2, 0.0).xyz * exposure * params.luminance_multiplier);
+				lumaEnd2 = rgb2luma(fxaa_tap(uv2).xyz * exposure * params.luminance_multiplier);
 				lumaEnd2 = lumaEnd2 - lumaLocalAverage;
 			}
 			reached1 = abs(lumaEnd1) >= gradientScaled;
@@ -700,7 +712,7 @@ vec3 do_fxaa(vec3 color, float exposure, vec2 uv_interp) {
 		finalUv.x += finalOffset * stepLength;
 	}
 
-	vec3 finalColor = textureLod(source_color, finalUv, 0.0).xyz * exposure * params.luminance_multiplier;
+	vec3 finalColor = fxaa_tap(finalUv).xyz * exposure * params.luminance_multiplier;
 	return finalColor;
 
 #endif
@@ -753,7 +765,7 @@ void main() {
 	if (use_glow && !glow_mode_softlight) {
 		vec3 glow = gather_glow() * params.glow_intensity;
 		if (use_glow_map) {
-			glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			glow = mix(glow, texture(glow_map, uv_interp * params.part_uv_scale).rgb * glow, params.glow_map_strength);
 		}
 
 		if (glow_mode_mix) {
@@ -777,7 +789,7 @@ void main() {
 		// can exceed a 1.0 output value.
 		vec3 glow = gather_glow() * params.glow_intensity;
 		if (use_glow_map) {
-			glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			glow = mix(glow, texture(glow_map, uv_interp * params.part_uv_scale).rgb * glow, params.glow_map_strength);
 		}
 		glow = apply_tonemapping(glow);
 		color.rgb = apply_glow(color.rgb, glow, params.white);

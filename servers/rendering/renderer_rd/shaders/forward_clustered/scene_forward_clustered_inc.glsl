@@ -23,6 +23,12 @@
 #endif
 #endif
 
+// The versions a light's cascades are drawn with in one pass (sc_shadow_views()): PASS_MODE_SHADOW's plain depth pass
+// alone. Every other version leaves out the cascade's index and the four clip distances, vertex outputs it never needs.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
+#define SHADOW_VIEWS_USED
+#endif
+
 #if !defined(TANGENT_USED) && (defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED))
 #define TANGENT_USED
 #endif
@@ -194,6 +200,16 @@ bool sc_material_feedback() {
 	return ((sc_packed_1() >> 13) & 1U) != 0;
 }
 
+// None of a region gate's regions reaches this draw (shader_set_region_gate): REGION_REACHn is false and the code behind
+// it compiles out.
+bool sc_region_off(uint p_gate) {
+#ifdef REGION_GATES
+	return ((sc_packed_1() >> (21U + p_gate)) & 1U) != 0;
+#else
+	return false;
+#endif
+}
+
 // The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
 bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
@@ -212,10 +228,23 @@ bool sc_color_after_prepass() {
 	return ((sc_packed_1() >> 18) & 1U) != 0;
 }
 
+// Every record's instance state was written this frame, for both of its halves (docs/ideas/gpu-driven-plants.md, step 5n):
+// INSTANCE_STATE_VALID is a constant and what vertex() does without a state compiles out.
+bool sc_instance_state_valid() {
+	return ((sc_packed_1() >> 19) & 1U) != 0;
+}
+
 // The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
 // so early depth tests stay for every other draw).
 bool sc_dither_fade() {
 	return ((sc_packed_1() >> 17) & 1U) != 0;
+}
+
+// The motion pass draws a MultiMesh whose vertices, records and transform are last frame's: the CPU knows it per draw, so
+// vertex() gives last frame's position in its one call (PREVIOUS_VERTEX), with no test, no second set of attributes and
+// transforms to read, and no second call compiled in.
+bool sc_motion_one_call() {
+	return ((sc_packed_1() >> 20) & 1U) != 0;
 }
 
 // A directional light's cascades drawn in one pass over the atlas (docs/ideas/shadow-caching.md, single-pass
@@ -400,10 +429,14 @@ layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
 }
 scene_data_block;
 
-// Single-pass cascades (sc_shadow_views()): per cascade, its scene data and its rectangle of the atlas in clip space
-// (xy: scale, zw: offset). Bound to a one-element dummy otherwise.
+// Merged shadow passes (sc_shadow_views()), of a sun's cascades or of the lamps' faces: per view, its rectangle of the
+// target in clip space (x min, x max, y min, y max, over w) and its scene data (RenderForwardClustered::SHADOW_VIEWS_*).
+// A pass over lamps (records.x) lists its instances in CullListViews: from element records.y on, the instance data each
+// draws with, and its view in the top 8 bits.
 layout(set = 1, binding = 49, std140) restrict readonly buffer ShadowViews {
-	vec4 rect[4];
+	uvec4 records;
+	vec4 rect[128];
+	vec4 origin[128]; // xy: the target's pixel its fragment coordinates count from
 	SceneData data[];
 }
 shadow_views;

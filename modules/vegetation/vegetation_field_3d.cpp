@@ -4445,13 +4445,21 @@ MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, in
 }
 
 bool VegetationField3D::_draw_blocks_wanted() const {
-	// Only where the renderer takes ranges, LOD and culling per record (RenderForwardClustered, steps 2, 3b and 4);
+	// Only where the renderer takes ranges, LOD and culling per record (RenderForwardClustered, steps 2, 3b and 4, and
+	// RenderForwardMobile under its own switch, docs/ideas/mobile-multimesh-culling.md; Compatibility never does);
 	// the path tracer keeps the tiles' cells (its merged BLASes are sized by them). Required, not an optimisation: a
 	// block's node range ends at its centre + 0.75 x its span (_cell_node()), so only the per-record range test
 	// (multimesh_cull.glsl, step 4) ends each plant at its own reach, as its tile's cell did. A MultiMesh under 64
 	// records is not tested per record: the plant shader still shrinks each plant out by its own distance before
 	// reach, so its node end (centre + 0.75 x span) only has to lie past every plant's reach, which it does.
-	return draw_block_size > 0.0f && !impostors_traced && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_culling")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_visibility_range")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_lod"));
+	const String rendering_method = OS::get_singleton()->get_current_rendering_method();
+	bool culls_records = false;
+	if (rendering_method == "forward_plus") {
+		culls_records = GLOBAL_GET("rendering/gpu_driven/multimesh_culling");
+	} else if (rendering_method == "mobile") {
+		culls_records = GLOBAL_GET("rendering/gpu_driven/multimesh_culling_mobile");
+	}
+	return draw_block_size > 0.0f && !impostors_traced && culls_records && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_visibility_range")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_lod"));
 }
 
 VegetationField3D::BlockRef VegetationField3D::_draw_block_add(const Vector4i &p_key, const Ref<Mesh> &p_draw_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
@@ -10744,8 +10752,9 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 	}
 	motion_bound_clock = 0.5;
 	const float speed = VegetationMotionBound::wind_speed_bound();
-	if (speed != motion_bound_speed) {
+	if (speed != motion_bound_speed || VegetationMotionBound::wind_response() != motion_bound_response) {
 		motion_bound_speed = speed;
+		motion_bound_response = VegetationMotionBound::wind_response();
 		motion_offsets.clear();
 	}
 	for (int i = 0; i < get_child_count(true); i++) {

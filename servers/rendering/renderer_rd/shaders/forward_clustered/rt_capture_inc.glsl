@@ -25,7 +25,7 @@ struct RTCaptureDraw {
 	float pixel;
 	// dice_off_view()'s scale and sides.
 	float off_view_scale;
-	vec4 view_sides;
+	vec4 view_sides; // The rest record pass, never diced: the main camera's position its records are made from.
 };
 
 #define RT_CAPTURE_FLAG_NORMAL (1u << 0)
@@ -95,6 +95,11 @@ bool rt_capture_in_rest() {
 
 bool rt_capture_records() {
 	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_RECORDS);
+}
+
+// The rest record pass sees the main camera where its tile's records keep it (RT_REST_VIEW_ERROR), not where it is now.
+vec3 rt_capture_main_camera(vec3 p_camera) {
+	return rt_capture_records() ? rt_capture_params.data[draw_call.instance_index].view_sides.xyz : p_camera;
 }
 
 // A negative p_variant (or p_culled) drops the copy from the rested tile.

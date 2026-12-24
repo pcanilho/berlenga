@@ -66,7 +66,7 @@ struct DirectionalLightData {
 	float size;
 	float specular;
 	uint mask;
-	float softshadow_angle;
+	float softshadow_angle; // The tangent of the angular radius (0: no size).
 	float soft_shadow_scale;
 	bool blend_splits;
 	float shadow_opacity;
@@ -79,7 +79,7 @@ struct DirectionalLightData {
 	vec4 shadow_normal_bias;
 	vec4 shadow_transmittance_bias;
 	vec4 shadow_z_range;
-	vec4 shadow_range_begin;
+	vec4 shadow_soft_reach; // How far from a receiver, in metres, a sized sun's blockers are looked for.
 	vec4 shadow_split_offsets;
 	mat4 shadow_matrix1;
 	mat4 shadow_matrix2;

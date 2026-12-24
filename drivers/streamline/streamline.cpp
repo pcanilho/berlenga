@@ -229,8 +229,12 @@ void Streamline::emit_marker(StreamlineMarkerType marker) {
 			return;
 	}
 
-	if (sl_context.last_token && sl_marker != sl::PCLMarker::eMaximum) {
-		sl_context.pcl_marker(sl_context.last_token, sl_marker);
+	// The render and present markers must name the frame whose constants and tags were set (DLSS-G guide 8.0). With a
+	// separate render thread the main thread's token is already the next frame's.
+	const bool from_render = marker == STREAMLINE_MARKER_BEGIN_RENDER || marker == STREAMLINE_MARKER_END_RENDER || marker == STREAMLINE_MARKER_BEGIN_PRESENT || marker == STREAMLINE_MARKER_END_PRESENT;
+	sl::FrameToken *token = from_render && sl_context.render_token ? sl_context.render_token : sl_context.last_token;
+	if (token && sl_marker != sl::PCLMarker::eMaximum) {
+		sl_context.pcl_marker(token, sl_marker);
 	}
 #endif
 }
@@ -327,6 +331,7 @@ Dictionary Streamline::get_frame_generation_state() {
 	state["smooth_motion"] = ctx.driver_profile.after[NvidiaDriverProfile::SETTING_SMOOTH_MOTION].value != 0;
 	state["smooth_motion_loaded"] = StreamlineContext::smooth_motion_loaded();
 	state["frames_missing"] = ctx.dlssg_frames_missing;
+	state["window_in_front"] = StreamlineContext::window_in_front();
 	if (ctx.slDLSSGGetState == nullptr || ctx.dlssg_viewport == sl::ViewportHandle(-1)) {
 		return state;
 	}

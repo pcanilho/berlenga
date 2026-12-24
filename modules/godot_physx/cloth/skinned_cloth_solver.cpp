@@ -33,6 +33,7 @@
 #include "../godot_physx_compute_needs.h"
 #include "../godot_physx_render_thread.h"
 #include "skinned_cloth.glsl.gen.h"
+#include "solver_pass_batch.h"
 
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
@@ -148,6 +149,7 @@ void SkinnedClothSolverGPU::free_shared() {
 }
 
 void SkinnedClothSolverGPU::rt_free_buffers() {
+	SolverPassBatch::flush();
 	if (rd == nullptr) {
 		return;
 	}
@@ -189,6 +191,7 @@ void SkinnedClothSolverGPU::rt_free(Ref<SkinnedClothSolverGPU> p_self) {
 void SkinnedClothSolverGPU::rt_build(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_rest, PackedFloat32Array p_rest_normals, PackedInt32Array p_skin_idx, PackedFloat32Array p_skin_w,
 		PackedFloat32Array p_constraints, PackedInt32Array p_batch_offsets, PackedFloat32Array p_tethers,
 		PackedInt32Array p_adj_offsets, PackedInt32Array p_adj_pairs, int p_bone_count) {
+	SolverPassBatch::flush();
 	if (rd == nullptr || shader.is_null()) {
 		return;
 	}
@@ -284,6 +287,7 @@ void SkinnedClothSolverGPU::rt_reset(Ref<SkinnedClothSolverGPU> p_self) {
 }
 
 void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_bones, PackedFloat32Array p_capsules, PackedFloat32Array p_boxes, PackedFloat32Array p_params, int p_substeps) {
+	SolverPassBatch::flush_owner(this);
 	if (rd == nullptr || !built.is_set() || uniform_set.is_null()) {
 		return;
 	}
@@ -306,21 +310,16 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	const bool self_collision = p_params.size() > 24 && p_params[24] > 0.0f;
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params);
 
-	if (!local) {
-		RENDER_TIMESTAMP("Cloth solve");
-	}
 	PassConstants pc = { MODE_SKIN, 0, 0, 0.0f };
-	RD::ComputeListID cl = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(cl, pipeline);
-	rd->compute_list_bind_uniform_set(cl, uniform_set, 0);
+	SolverPassBatch::Chain chain;
+	chain.pipeline = pipeline;
+	chain.uniform_set = uniform_set;
 	auto run = [&](int p_mode, int p_start, int p_count, float p_frac, int p_threads) {
 		pc.mode = p_mode;
 		pc.batch_start = p_start;
 		pc.batch_count = p_count;
 		pc.frac = p_frac;
-		rd->compute_list_set_push_constant(cl, &pc, sizeof(pc));
-		rd->compute_list_dispatch(cl, groups_for(p_threads), 1, 1);
-		rd->compute_list_add_barrier(cl);
+		chain.add(pc, groups_for(p_threads));
 	};
 	if (needs_reset) {
 		run(MODE_RESET, 0, 0, 1.0f, n);
@@ -349,13 +348,7 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 		run(MODE_LIMITS, 0, 0, frac, n);
 	}
 	run(MODE_OUTPUT, 0, 0, 1.0f, n);
-	rd->compute_list_end();
-	if (local) {
-		rd->submit();
-		rd->sync();
-	} else {
-		RENDER_TIMESTAMP("< Cloth solve");
-	}
+	SolverPassBatch::add(rd, local, this, SolverPassBatch::KIND_CLOTH, std::move(chain));
 }
 
 /* ===================================================================== */
@@ -438,6 +431,7 @@ void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFlo
 	if (gpu.is_null()) {
 		return;
 	}
+	SolverPassBatch::connect();
 	const int substeps = MAX(p_substeps, 1);
 	const float dt = (float)(MIN(p_delta, 1.0 / 20.0) / substeps);
 	// Velocity kept per substep from a per-second damping fraction.

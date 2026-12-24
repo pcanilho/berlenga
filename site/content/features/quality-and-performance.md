@@ -6,7 +6,7 @@ summary: "Quality levels, background shader compiles, long stills and engine fix
 aliases: ["/features/other/"]
 ---
 
-- Cached shadows, time-sliced reflection probes; `is_pathtracing_ready()`, `get_rendering_not_ready_reasons()` (mesh cluster builds included, so captures can wait for them), video memory queries; leak, crash and device-fault fixes.
+- Cached shadows, time-sliced reflection probes; `is_pathtracing_ready()`, `get_rendering_not_ready_reasons()` (mesh cluster builds included, so captures can wait for them), video memory queries, per-frame counters of what each speed-up did (`RenderingServer.get_perf_feature_counters()`); leak, crash and device-fault fixes.
 - **Quality levels** (`rendering/quality/level`, `RenderingQuality`): one Low, Medium, High and Ultra ladder, with per-group overrides for textures, geometry, shadows, path tracing and reflections.
 - **First-run quality pick** (`rendering/quality/auto_detect`, `QualityBenchmark`): a timed fly-through picks the highest level that holds the frame rate, on a first run and after a graphics card change, never over the player's own choice.
 - **Shaders compile in the background** (`rendering/pathtracing/async_shader_compilation`): path tracing draws a surface with the default material while its own shader compiles, instead of leaving it out.
@@ -22,7 +22,11 @@ aliases: ["/features/other/"]
 - **Fewer GPU switches** (`rendering/rendering_device/engine_order`): the render graph orders each frame's independent work so it switches between copy, draw and compute as few times as it can; frames are unchanged.
 - **Thermal state** (`OS.get_thermal_state()`, `get_thermal_headroom()`, `thermal_state_changed`): how hot the device runs, from Android's thermal status and headroom or Apple's thermal state.
 - **Thermal quality steps** (`rendering/quality/thermal/enabled`, off by default; `RenderingQuality.get_thermal_step()`): a hot device lowers dynamic resolution's largest scale first, then caps the frame rate.
-- **Dynamic resolution on Mobile** (`rendering/scaling_3d/dynamic_resolution`): under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers.
+- **Dynamic resolution on Mobile** (`rendering/scaling_3d/dynamic_resolution`): under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, bounced light and shaders that read the screen. SMAA, depth of field, compositor effects and VR hold it at full size.
 - **GSR 1 upscaling** (`Viewport.SCALING_3D_MODE_GSR`; `rendering/scaling_3d/gsr_edge_direction`): a spatial upscaler in one fragment pass.
 - **FSR 1 on Mobile** (`Viewport.SCALING_3D_MODE_FSR`): the Mobile renderer upscales with FSR 1, as Forward+ does.
 - **Phone quality rows** (`rendering/quality/level`): under the Mobile renderer, the quality ladder also sets the texture budget, sun shadow atlas, fog grid and SDFGI cascades.
+- **Shared 2D shapes** (`rendering/2d/batching/shared_polygon_buffers`): 2D polygons, circles and lines share a few large buffers, so shapes redrawn every frame make none of their own.
+- **Reflection probes by face** (`rendering/reflections/reflection_probes/no_depth_prepass_max_size`, `update_always_faces_per_frame`): on Forward+, small probe faces record each solid object once, and faces updated a few a frame are shared out evenly.
+- **Cached particle height fields** (`rendering/particles/cache_heightfield_colliders`): rain and other particles that collide with roofs and cars keep what stands still and redraw only what moves.
+- **Leaner plant draws** (`rendering/gpu_driven/instance_state_specialization`, `motion_specialization`): on Forward+, plants whose wind is already worked out draw without the per-vertex wind code, with the same image.

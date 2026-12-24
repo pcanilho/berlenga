@@ -91,6 +91,14 @@
    "about": "With `rendering/rendering_device/acceleration_structure/dynamic_compaction` on, dynamic geometry under `rt_blas_update` Auto is refitted instead of rebuilt every `rendering/pathtracing/dynamic_rebuild_interval_frames` updates, and rebuilt only when its bounds' surface area exceeds this many times the area at its last rebuild (spreading particles, large deformations)."
   },
   {
+   "name": "rendering/pathtracing/emissive_light_pool",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the points on emissive surfaces that `rendering/pathtracing/emissive_lights` sends light rays to are drawn once per frame in a short pass before the trace, and each shaded point picks one of them.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
    "name": "rendering/pathtracing/emissive_lights",
    "type": "bool",
    "default": "true",
@@ -817,6 +825,14 @@
    "about": "If `true`, the instances of a MultiMesh traced with one top-level entry each (see `rendering/pathtracing/multimesh_merged_blas_max_triangles`) have their top-level records written on the GPU each frame from the MultiMesh's own buffer, with each instance's level of detail (`rendering/pathtracing/mesh_lod_per_record`) and off-screen culling (`RenderingServer.multimesh_set_rt_offscreen_cull`) picked there too, so the CPU adds one job per MultiMesh surface instead of one record per instance."
   },
   {
+   "name": "rendering/pathtracing/grass_patches",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a MultiMesh whose material rests on shared variants (`render_mode rt_vertex_rest_variants`, see `RenderingServer.instance_set_rt_rest_variants`) is traced past the rest distance as one bottom-level acceleration structure of all its resting blades, and so as one top-level instance, instead of one instance per blade.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
    "name": "rendering/pathtracing/max_dispatch_time_ms",
    "type": "float",
    "default": "100.0",
@@ -1160,10 +1176,11 @@
   {
    "name": "Emissive surfaces as lights",
    "settings": [
-    "rendering/pathtracing/emissive_lights"
+    "rendering/pathtracing/emissive_lights",
+    "emissive_light_pool"
    ],
    "note": "",
-   "what": "",
+   "what": "glowing meshes light the scene, their triangles picked by the light they send; the points light rays go to are drawn once a frame, before the trace.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1266,7 +1283,7 @@
     "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; while the sun and camera hold nearly still, the far cascades take turns, each redrawn every other frame, so no frame draws them all.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1279,6 +1296,39 @@
    ],
    "note": "",
    "what": "the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Single-pass lamp shadows",
+   "settings": [
+    "rendering/lights_and_shadows/positional_shadow/single_pass_lamps"
+   ],
+   "note": "",
+   "what": "on Forward+, what moves in the shadows of all spot and omni lights is drawn in one pass, and a mesh several lights see is one instanced draw.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Soft sun shadows",
+   "settings": [
+    "DirectionalLight3D.light_angular_distance"
+   ],
+   "note": "",
+   "what": "on Forward+, shadows blur as wide as a sun of that size makes them, matching path tracing.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Shadow detail by texel",
+   "settings": [
+    "rendering/mesh_lod/lod_change/shadow_texel_lod"
+   ],
+   "note": "",
+   "what": "lamps and suns draw each caster no finer than their shadow map can show. Generated trees and shrubs carry simpler shadow-only levels for it, with every leaf keeping its place and area.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -2047,7 +2097,7 @@
     "rendering/terrain/virtual_texture/enabled"
    ],
    "note": "",
-   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.",
+   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. On Forward+, ground whose pages are all held draws with a smaller shader.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -2058,7 +2108,7 @@
     "rendering/terrain/virtual_texture/feedback"
    ],
    "note": "",
-   "what": "on Forward+ and path traced, the ground seen each frame names the pages it reads, and those pages load first.",
+   "what": "on Forward+ and path traced, the ground seen each frame names the pages it reads, and those pages load first; ground seen in a mirror or through water asks for its own.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -2659,6 +2709,20 @@
    ],
    "note": "",
    "what": "oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.",
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Street marks"
+  },
+  {
+   "name": "Street water",
+   "settings": [
+    "StreetWater3D",
+    "follow_path",
+    "soak_rate",
+    "shift_frame()"
+   ],
+   "note": "",
+   "what": "rain runs off the road into ruts, hollows and gutters and stands as puddles; tyres and feet throw it aside and leave wakes, and damp marks stay where it dried.",
    "page": "ground",
    "title": "Prints, mud and sand",
    "topic": "Street marks"
@@ -4262,7 +4326,7 @@
     "far_thinning"
    ],
    "note": "",
-   "what": "far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).",
+   "what": "far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Near leaves, wood and buds carry levels of their own, with every leaf in place. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).",
    "page": "trees",
    "title": "Trees",
    "topic": "Wood and leaves"
@@ -6280,7 +6344,8 @@
   {
    "name": "Shadow caster culling",
    "settings": [
-    "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters"
+    "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters",
+    "cull_hidden_casters_kept_cascades"
    ],
    "note": "",
    "what": "casters whose shadows fall only where nothing is seen are skipped.",
@@ -6294,7 +6359,7 @@
     "rendering/gpu_driven/multimesh_culling_mobile"
    ],
    "note": "",
-   "what": "the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, as Forward+ does.",
+   "what": "the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, in VR too, as Forward+ does.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -6317,6 +6382,20 @@
    ],
    "note": "",
    "what": "on Forward+, leaves the plant shader has shrunk to nothing leave the draw.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Effects only where they reach",
+   "settings": [
+    "rendering/shading/region_gates",
+    "RenderingServer.shader_set_region_gate()",
+    "REGION_REACH0",
+    "REGION_REACH7"
+   ],
+   "note": "",
+   "what": "on Forward+, effects such as snow, prints and crops are compiled out of the ground draws none of them reaches.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -6481,6 +6560,17 @@
    ],
    "note": "",
    "what": "far trees on their crossed planes trace as one structure per ground cell instead of one entry per tree.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Grass tiles as one",
+   "settings": [
+    "rendering/pathtracing/grass_patches"
+   ],
+   "note": "",
+   "what": "a resting grass tile traces as one structure of all its blades, baked on the GPU and again only when a blade's place changes.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -7031,7 +7121,7 @@
     "rendering/scaling_3d/dynamic_resolution"
    ],
    "note": "",
-   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers.",
+   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, bounced light and shaders that read the screen. SMAA, depth of field, compositor effects and VR hold it at full size.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7066,6 +7156,52 @@
    ],
    "note": "",
    "what": "under the Mobile renderer, the quality ladder also sets the texture budget, sun shadow atlas, fog grid and SDFGI cascades.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Shared 2D shapes",
+   "settings": [
+    "rendering/2d/batching/shared_polygon_buffers"
+   ],
+   "note": "",
+   "what": "2D polygons, circles and lines share a few large buffers, so shapes redrawn every frame make none of their own.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Reflection probes by face",
+   "settings": [
+    "rendering/reflections/reflection_probes/no_depth_prepass_max_size",
+    "update_always_faces_per_frame"
+   ],
+   "note": "",
+   "what": "on Forward+, small probe faces record each solid object once, and faces updated a few a frame are shared out evenly.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Cached particle height fields",
+   "settings": [
+    "rendering/particles/cache_heightfield_colliders"
+   ],
+   "note": "",
+   "what": "rain and other particles that collide with roofs and cars keep what stands still and redraw only what moves.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Leaner plant draws",
+   "settings": [
+    "rendering/gpu_driven/instance_state_specialization",
+    "motion_specialization"
+   ],
+   "note": "",
+   "what": "on Forward+, plants whose wind is already worked out draw without the per-vertex wind code, with the same image.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7446,10 +7582,11 @@
   {
    "name": "Moving strand hair",
    "settings": [
-    "PhysXHair3D"
+    "PhysXHair3D",
+    "teleport_distance"
    ],
    "note": "",
-   "what": "AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres.",
+   "what": "AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres. A head put somewhere else in one frame starts over in its groomed pose there.",
    "page": "hair",
    "title": "Hair",
    "topic": "Strands"
@@ -7475,16 +7612,17 @@
    "topic": "Strands"
   },
   {
-   "name": "Distance LOD",
+   "name": "Level of detail",
    "settings": [
     "PhysXHair3D",
     "lod_enabled",
+    "lod_strands_per_pixel",
     "lod_start_distance",
     "lod_end_distance",
     "lod_strand_ratio"
    ],
    "note": "",
-   "what": "far away, fewer and wider strands with the same look; simulation and path tracing keep every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).",
+   "what": "hair that is small on screen gets fewer and wider strands with the same look and the same movement. Raster only; path tracing keeps every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).",
    "page": "hair",
    "title": "Hair",
    "topic": "Strands"
