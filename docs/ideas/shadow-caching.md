@@ -417,3 +417,22 @@ drawn, so it came too late. A layer that leads the sun no longer starts the next
 
 Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). Forward+ only: the
 Mobile renderer keeps its far cascades as before.
+
+Counted in the same meadow at 60 fps, 1280x720 (million triangles, a line for each of four frames in a row):
+
+| | 1st | 2nd | 3rd | 4th cascade | frame |
+|---|---|---|---|---|---|
+| all drawn | 15.2 | 11.8 | 6.9 | 2.1 | 36.0 |
+| kept, frame 1 | 15.2 | 13.0 | | | 28.2 |
+| kept, frame 2 | 15.2 | | 8.3 | | 23.5 |
+| kept, frame 3 | 15.2 | 13.0 | | | 28.2 |
+| kept, frame 4 | 15.2 | | | 2.3 | 17.5 |
+
+On average 24.4. Keeping only the third and fourth for a second frame, as before, comes to 31.5. A kept cascade draws a tenth
+more when its turn comes, since its receivers are padded for the camera's next frames.
+
+Pictures against the same frames with every cascade drawn: 44 to 49 dB. What differs is single leaves of far bamboo, whose
+shadows are up to three frames old: in that part of the picture 0.1 to 0.6 of 255 on average, where the leaves' own
+motion changes 10 to 11 from one frame to the next, and the change from frame to frame is the same with and without. In
+`docs/bench/shadow_cache` (`--fixed-fps 60`, `--set=far_cascades_every_other_frame:false` for the reference) the worst
+128-pixel tile is at 41.7 to 46.6 dB, also around the frame on which its boxes start (`--mover-from`) or stop.
