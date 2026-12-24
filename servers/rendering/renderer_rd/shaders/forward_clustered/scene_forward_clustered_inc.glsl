@@ -88,6 +88,10 @@ layout(push_constant, std430) uniform DrawCall {
 	uvec2 states_address;
 	uvec2 parts_address; // Not a part under records: any that can be read.
 	uint raster_pack; // Copies per workgroup, over 1 only for a level of one small meshlet.
+	uint raster_cull_list; // 1 + the draw's cull list offset, for the visibility IDs (compute_raster_visibility_inc.glsl).
+	uint raster_clusters; // Drawn by clusters: 1 + its first command, 0: whole.
+	uint raster_cluster_sums; // The first of its commands' sums.
+	uint raster_cluster_table; // The word of the meshlet buffer where the clusters' table starts.
 	uint raster_pad;
 #endif
 }

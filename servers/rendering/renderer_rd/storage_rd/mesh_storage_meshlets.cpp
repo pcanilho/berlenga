@@ -23,11 +23,16 @@
 //   header (16 words):   vertex buffer address, attribute buffer address (2 words each), position stride, byte offset
 //                        of the normal stream, normal stride, attribute stride, attribute byte offsets (color | uv << 16,
 //                        uv2 | custom0 << 16, custom1 | custom2 << 16, custom3), arrays present and custom formats, vertex count
-//                        (the mesh stage fetches vertices from it, docs in scene_forward_clustered_mesh_inc.glsl)
+//                        (the mesh stage fetches vertices from it, docs in scene_forward_clustered_mesh_inc.glsl), then from a
+//                        triangle word to the word that holds its place in the level's index buffer (0: none kept)
 //   record i (8 words):  center.xyz, radius (floats), cone axis xyz + cutoff (4 x snorm8), first vertex word,
 //                        first triangle word, vertex_count | triangle_count << 8
 //   vertex words:        mesh vertex index per meshlet vertex
 //   triangle words:      one word per triangle, local corners i0 | i1 << 8 | i2 << 16
+//   place words:         where the camera's compute rasterizer needs them for the visibility IDs, one per triangle
+//
+// A cluster level (cluster_meshlets()) has the same layout with its clusters' triangles, each with its place in its
+// cluster in bits 24-31 of its word, then a word per cluster: count | first meshlet << 8.
 //
 // Word offsets are absolute in the buffer. meshlet_lods[0] covers the full index buffer, meshlet_lods[1..] the LODs.
 // 64 vertices and 124 triangles a meshlet: meshoptimizer's recommendation for NVIDIA (multiple of 4 triangles under
@@ -61,6 +66,7 @@ struct MeshletJob {
 	Vector<Vector<uint8_t>> lod_index_data;
 	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // INVALID_TASK_ID while queued.
 	uint32_t queued_frames = 0; // meshlets_process() calls spent in the queue.
+	bool places = false; // Keep each triangle's place in its level's index buffer.
 	bool wants_read = false; // Asked for after the surface was made: its geometry comes back from the GPU first.
 	uint64_t read_id = 0; // In meshlet_reads; 0: not reading.
 	uint32_t reads_left = 0;
@@ -113,6 +119,105 @@ void MeshStorage::mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, 
 	w[14] = p_vertex_count;
 }
 
+// A triangle by its vertices, whichever corner comes first.
+struct MeshletTriangle {
+	uint32_t v[3] = {};
+
+	MeshletTriangle() {}
+	MeshletTriangle(uint32_t p_a, uint32_t p_b, uint32_t p_c) {
+		const uint32_t given[3] = { p_a, p_b, p_c };
+		const uint32_t least = p_a <= p_b && p_a <= p_c ? 0 : (p_b <= p_c ? 1 : 2);
+		for (uint32_t c = 0; c < 3; c++) {
+			v[c] = given[(least + c) % 3];
+		}
+	}
+	bool operator==(const MeshletTriangle &p_other) const { return v[0] == p_other.v[0] && v[1] == p_other.v[1] && v[2] == p_other.v[2]; }
+	static uint32_t hash(const MeshletTriangle &p_triangle) { return hash_fmix32(hash_murmur3_one_32(p_triangle.v[2], hash_murmur3_one_32(p_triangle.v[1], hash_murmur3_one_32(p_triangle.v[0])))); }
+};
+
+// On a cluster build's worker: the compute rasterizer's meshlets of a cluster level, whose clusters hold up to 128
+// vertices. A cluster's triangles come in an order that keeps neighbours together, so each run of them that names no
+// more than a meshlet's vertices is one. Returns the word its table of clusters starts at, 0 when it has none.
+uint32_t MeshStorage::cluster_meshlets(uint64_t p_format, uint32_t p_vertex_count, const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_table, uint32_t p_count, LocalVector<uint32_t> &r_words) {
+	const uint32_t index_count = p_indices.size() / (p_index_16 ? 2 : 4);
+	const uint8_t *ir = p_indices.ptr();
+	LocalVector<uint32_t> counts; // Per meshlet: vertices | triangles << 8.
+	LocalVector<uint32_t> vertices;
+	LocalVector<uint32_t> triangles;
+	LocalVector<uint32_t> clusters;
+	clusters.resize(p_count);
+	for (uint32_t c = 0; c < p_count; c++) {
+		uint32_t range[2]; // First index and index count (_mesh_cluster_row()).
+		memcpy(range, p_table.ptr() + c * CLUSTER_ROW_SIZE + 48, sizeof(range));
+		ERR_FAIL_COND_V(range[1] % 3 != 0 || range[1] / 3 > 256 || uint64_t(range[0]) + range[1] > index_count, 0);
+		const uint32_t first_meshlet = counts.size();
+		uint32_t first_vertex = vertices.size();
+		uint32_t in_meshlet = 0;
+		for (uint32_t t = 0; t < range[1] / 3; t++) {
+			uint32_t at[3];
+			for (uint32_t attempt = 0; attempt < 2; attempt++) {
+				const uint32_t held = vertices.size();
+				for (uint32_t k = 0; k < 3; k++) {
+					const uint32_t i = range[0] + t * 3 + k;
+					uint32_t vertex;
+					if (p_index_16) {
+						uint16_t x;
+						memcpy(&x, ir + i * 2, 2);
+						vertex = x;
+					} else {
+						memcpy(&vertex, ir + i * 4, 4);
+					}
+					uint32_t v = first_vertex;
+					while (v < vertices.size() && vertices[v] != vertex) {
+						v++;
+					}
+					if (v == vertices.size()) {
+						vertices.push_back(vertex);
+					}
+					at[k] = v - first_vertex;
+				}
+				if (vertices.size() - first_vertex <= MESHLET_MAX_VERTICES && in_meshlet < MESHLET_MAX_TRIANGLES) {
+					break;
+				}
+				// It starts the next one.
+				vertices.resize(held);
+				counts.push_back((held - first_vertex) | (in_meshlet << 8));
+				first_vertex = held;
+				in_meshlet = 0;
+			}
+			triangles.push_back(at[0] | (at[1] << 8) | (at[2] << 16) | (t << 24));
+			in_meshlet++;
+		}
+		if (in_meshlet > 0) {
+			counts.push_back((vertices.size() - first_vertex) | (in_meshlet << 8));
+		}
+		const uint32_t count = counts.size() - first_meshlet;
+		ERR_FAIL_COND_V(count > 255 || first_meshlet >= (1u << 24), 0);
+		clusters[c] = count | (first_meshlet << 8);
+	}
+	const uint32_t vertex_base = MESHLET_HEADER_WORDS + counts.size() * MESHLET_RECORD_WORDS;
+	const uint32_t triangle_base = vertex_base + vertices.size();
+	const uint32_t cluster_base = triangle_base + triangles.size();
+	r_words.resize(cluster_base + clusters.size());
+	uint32_t *w = r_words.ptr();
+	memset(w, 0, vertex_base * sizeof(uint32_t));
+	mesh_fetch_header(p_format, p_vertex_count, w); // But for the buffers' addresses.
+	uint32_t vertex = vertex_base;
+	uint32_t triangle = triangle_base;
+	for (uint32_t m = 0; m < counts.size(); m++) {
+		uint32_t *r = w + MESHLET_HEADER_WORDS + m * MESHLET_RECORD_WORDS;
+		r[5] = vertex;
+		r[6] = triangle;
+		r[7] = counts[m];
+		vertex += counts[m] & 0xFF;
+		triangle += counts[m] >> 8;
+	}
+	memcpy(w + vertex_base, vertices.ptr(), vertices.size() * sizeof(uint32_t));
+	memcpy(w + triangle_base, triangles.ptr(), triangles.size() * sizeof(uint32_t));
+	memcpy(w + cluster_base, clusters.ptr(), clusters.size() * sizeof(uint32_t));
+	return cluster_base;
+}
+
 void MeshStorage::_meshlets_build_job(void *p_job) {
 	MeshletJob *job = static_cast<MeshletJob *>(p_job);
 	const RendererMeshStorage::MeshletFuncs &f = RendererMeshStorage::meshlet_funcs;
@@ -147,6 +252,7 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 	LocalVector<RendererMeshStorage::MeshletBounds> all_bounds;
 	LocalVector<uint32_t> all_vertices;
 	LocalVector<uint32_t> all_triangles;
+	LocalVector<uint32_t> all_places;
 
 	LocalVector<uint32_t> indices;
 	LocalVector<RendererMeshStorage::MeshletDesc> meshlets;
@@ -185,6 +291,15 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 		meshlet_triangles.resize(indices.size());
 		const size_t count = indices.is_empty() ? 0 : f.build(meshlets.ptr(), meshlet_vertices.ptr(), meshlet_triangles.ptr(), indices.ptr(), indices.size(), positions, job->vertex_count, position_stride, MESHLET_MAX_VERTICES, MESHLET_MAX_TRIANGLES, MESHLET_CONE_WEIGHT);
 
+		// The meshlets reorder the triangles and may turn their corners round.
+		HashMap<MeshletTriangle, uint32_t, MeshletTriangle> place_of;
+		if (job->places) {
+			place_of.reserve(indices.size() / 3);
+			for (uint32_t t = 0; t < indices.size(); t += 3) {
+				place_of.insert(MeshletTriangle(indices[t], indices[t + 1], indices[t + 2]), t / 3); // Two alike cover the same pixels.
+			}
+		}
+
 		job->lod_offsets.push_back(all_meshlets.size());
 		job->lod_counts.push_back(uint32_t(count));
 		double edges = 0.0;
@@ -216,13 +331,17 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 			}
 			for (uint32_t t = 0; t < d.triangle_count; t++) {
 				all_triangles.push_back(uint32_t(mt[t * 3 + 0]) | (uint32_t(mt[t * 3 + 1]) << 8) | (uint32_t(mt[t * 3 + 2]) << 16));
+				if (job->places) {
+					const uint32_t *place = place_of.getptr(MeshletTriangle(mv[mt[t * 3 + 0]], mv[mt[t * 3 + 1]], mv[mt[t * 3 + 2]]));
+					all_places.push_back(place ? *place : 0);
+				}
 			}
 		}
 	}
 
 	const uint32_t vertex_base = MESHLET_HEADER_WORDS + all_meshlets.size() * MESHLET_RECORD_WORDS;
 	const uint32_t triangle_base = vertex_base + all_vertices.size();
-	job->words.resize(triangle_base + all_triangles.size());
+	job->words.resize(triangle_base + all_triangles.size() + all_places.size());
 	uint32_t *w = job->words.ptr();
 	for (uint32_t m = 0; m < all_meshlets.size(); m++) {
 		const RendererMeshStorage::MeshletBounds &b = all_bounds[m];
@@ -237,6 +356,10 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 	}
 	// Header, but for the buffer addresses (filled in at upload).
 	mesh_fetch_header(job->format, job->vertex_count, w);
+	if (all_places.size()) {
+		w[15] = all_triangles.size();
+		memcpy(w + triangle_base + all_triangles.size(), all_places.ptr(), all_places.size() * 4);
+	}
 	if (all_vertices.size()) {
 		memcpy(w + vertex_base, all_vertices.ptr(), all_vertices.size() * 4);
 	}
@@ -265,6 +388,7 @@ void MeshStorage::_meshlets_request(Mesh::Surface *p_surface, const RenderingSer
 	job->aabb = p_data.aabb;
 	job->vertex_data = p_data.vertex_data;
 	job->index_data = p_data.index_data;
+	job->places = compute_raster_camera;
 	for (int i = 0; i < p_data.lods.size(); i++) {
 		job->lod_index_data.push_back(p_data.lods[i].index_data);
 	}
@@ -288,6 +412,7 @@ void MeshStorage::mesh_surface_want_meshlets(void *p_surface) {
 	job->format = s->format;
 	job->vertex_count = s->vertex_count;
 	job->aabb = s->aabb;
+	job->places = compute_raster_camera;
 	job->wants_read = true;
 	s->meshlet_job = job;
 	meshlet_queue.push_back(s);

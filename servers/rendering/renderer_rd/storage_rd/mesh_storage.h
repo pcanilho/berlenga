@@ -282,6 +282,8 @@ private:
 				// only built while software rasterization is on (none: it transforms each triangle's corners).
 				RID local_buffer;
 				uint32_t local_triangles = 0;
+				RID meshlets; // cluster_meshlets(), for the compute rasterizer.
+				uint32_t meshlets_table = 0; // Its word where the clusters' table starts.
 				uint32_t count = 0;
 				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
 				Vector<uint8_t> table_host;
@@ -553,6 +555,7 @@ private:
 
 	bool meshlets_enabled = false; // The mesh shading path draws them.
 	bool compute_raster_enabled = false; // The compute rasterizer does (render_compute_raster.cpp).
+	bool compute_raster_camera = false; // In the camera's depth prepass too, not in shadow maps alone.
 	// A surface's build starts after it has lived this many frames (surfaces replaced sooner never build).
 	static constexpr uint32_t MESHLET_SETTLE_FRAMES = 8;
 	LocalVector<Mesh::Surface *> meshlet_queue; // Not started, oldest first.
@@ -1576,6 +1579,8 @@ public:
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
 		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
+		LocalVector<uint32_t> meshlets; // cluster_meshlets(), when ClusterBuild::meshlets
+		uint32_t meshlets_table = 0;
 		Vector<uint8_t> pack; // ClusterPack: its rows, or with ClusterBuild::pack the triangles too, in place of the indices
 		uint32_t count = 0;
 		bool own_indices = false; // `indices` is the level's own index data, already in cluster order
@@ -1594,6 +1599,7 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		bool local = false; // also the software rasterizer's vertex lists
+		bool meshlets = false; // also the compute rasterizer's meshlets
 		bool pack = false; // ClusterPack alone: only the Mobile renderer reads them
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
 		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
@@ -1708,6 +1714,8 @@ public:
 	// no other surface gets them, so they take memory only where they are used.
 	void mesh_surface_want_meshlets(void *p_surface);
 	bool compute_raster_is_enabled() const { return compute_raster_enabled; }
+	bool compute_raster_draws_camera() const { return compute_raster_camera; }
+	static uint32_t cluster_meshlets(uint64_t p_format, uint32_t p_vertex_count, const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_table, uint32_t p_count, LocalVector<uint32_t> &r_words);
 	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
 	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
@@ -1728,7 +1736,21 @@ public:
 		uint32_t vertices = 0; // Of its first meshlet.
 		uint32_t triangles = 0;
 		float edge = 0.0f; // Mean longest edge of its triangles, in mesh units.
+		uint32_t clusters_at = 0; // A cluster level's: the word its table of clusters starts at.
 	};
+	// The meshlets of mesh_surface_get_clusters()'s level.
+	_FORCE_INLINE_ bool mesh_surface_get_cluster_meshlets(void *p_surface, uint32_t p_lod, MeshletLevel &r_level) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		const uint32_t level = s->cluster_dag ? 0 : p_lod;
+		if (level >= s->cluster_level_count || !s->cluster_levels[level].meshlets.is_valid()) {
+			return false;
+		}
+		const_cast<MeshStorage *>(this)->_buffers_use(s); // Their header holds the buffers' addresses.
+		r_level.buffer = s->cluster_levels[level].meshlets;
+		r_level.address = RD::get_singleton()->buffer_get_device_address(r_level.buffer);
+		r_level.clusters_at = s->cluster_levels[level].meshlets_table;
+		return true;
+	}
 	_FORCE_INLINE_ bool mesh_surface_get_meshlet_level(void *p_surface, uint32_t p_lod, MeshletLevel &r_level) const {
 		if (!mesh_surface_get_meshlets(p_surface, p_lod, r_level.address, r_level.first, r_level.count)) {
 			return false;

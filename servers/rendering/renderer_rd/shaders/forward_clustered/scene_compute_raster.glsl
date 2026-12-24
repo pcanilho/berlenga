@@ -9,10 +9,17 @@
 // thread rasterizes one of its triangles into a depth buffer (32-bit atomicMax, reversed Z) that
 // compute_raster_emit.glsl lays into the pass. A level of one small meshlet packs several copies into a workgroup.
 // Triangles over RASTER_SMALL_SPAN pixels go to a list the emit pass draws with the hardware.
+// MODE_RASTER_VISIBILITY, the camera's depth prepass: 64 bits a pixel, the depth above and below it the workgroup's
+// number in the pass (25 bits) and the triangle in it (7), as Nanite's visible cluster and triangle (Karis et al.,
+// SIGGRAPH 2021). No list of visible clusters is kept: compute_raster_visibility_inc.glsl finds the draw a number came
+// from by the sums the dispatches were made from.
 
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#ifdef MODE_RASTER_VISIBILITY
+#extension GL_EXT_shader_atomic_int64 : require
+#endif
 
 #define USE_COMPUTE_RASTER
 
@@ -55,16 +62,23 @@ float vs_point_size;
 #define RASTER_PACK_MAX 16u // RenderForwardClustered::COMPUTE_RASTER_PACK_MAX
 
 // clang-format off
+#ifdef MODE_RASTER_VISIBILITY
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer RasterDepth {
+	uint64_t data[];
+};
+#else
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer RasterDepth {
 	uint data[];
 };
+#endif
 
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer RasterDraws {
 	DrawCall data[];
 };
 
 // What the GPU made of the culled draws (software_raster.glsl, MODE_COMPUTE_RASTER_COUNT and _ARGS), per draw: its
-// instances, the first of them, and the workgroups of the draws before it in its block of 64.
+// instances (drawn by clusters: its commands), the first of them, and the workgroups of the draws before it in its block
+// of 64.
 struct RasterDrawCount {
 	uint instances;
 	uint first_instance;
@@ -82,7 +96,7 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Ras
 // A triangle for the hardware (compute_raster_emit.glsl): its corners in clip space, its view's rectangle and its fade.
 struct RasterBig {
 	vec4 clip[3];
-	uvec4 view; // x: 1 + the view (0: none), y: the record's fade
+	uvec4 view; // x: 1 + the view (0: none), y: the record's fade, z: MODE_RASTER_VISIBILITY, the pixel's low 32 bits
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer RasterBigList {
@@ -102,6 +116,10 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Ras
 	uvec2 big_address;
 	ivec2 size; // The pass's rectangle, in pixels.
 	ivec2 origin; // Its corner in the framebuffer.
+	uvec2 cluster_commands_address;
+	uvec2 cluster_sums_address;
+	uvec2 batches_address; // software_raster.glsl, Batch.
+	uvec2 pad;
 };
 
 layout(push_constant, std430) uniform Batch {
@@ -112,13 +130,14 @@ layout(push_constant, std430) uniform Batch {
 	uint first_block; // Its draws are blocks of their own: from 64 x first_block.
 	uint block_count;
 	uint draw_count;
-	uint pad;
+	uint index; // Its place in the pass's batches.
 }
 batch;
 // clang-format on
 
 shared uint s_block; // The last block, then the last draw of it, that starts at this workgroup or before it.
 shared uint s_draw;
+shared uint s_command; // Drawn by clusters: the same among its commands.
 
 shared vec4 s_clip[64];
 shared ivec2 s_window[64]; // 8 sub-pixel bits.
@@ -130,6 +149,9 @@ shared uint s_fade[RASTER_PACK_MAX];
 RasterDepth raster_depth;
 ivec2 raster_size;
 uint raster_fade;
+#ifdef MODE_RASTER_VISIBILITY
+uint raster_name;
+#endif
 vec2 raster_fade_origin;
 
 // The dithered crossfade the fragment stage would discard by (scene_forward_clustered.glsl, the record's fade).
@@ -144,7 +166,16 @@ void raster_write(int p_x, int p_y, float p_depth) {
 	if (raster_fade != 0u && raster_fade_discards(ivec2(p_x, p_y))) {
 		return;
 	}
+#ifdef MODE_RASTER_VISIBILITY
+	const uint64_t value = (uint64_t(floatBitsToUint(p_depth)) << 32) | uint64_t(raster_name);
+	const int at = p_y * raster_size.x + p_x;
+	// The pixel only ever grows, so an old value read here can at worst let the atomic run for nothing.
+	if (raster_depth.data[at] < value) {
+		atomicMax(raster_depth.data[at], value);
+	}
+#else
 	atomicMax(raster_depth.data[p_y * raster_size.x + p_x], floatBitsToUint(p_depth));
+#endif
 }
 
 #define RASTER_SMALL_TRIANGLES
@@ -159,8 +190,12 @@ void main() {
 	if (thread == 0u) {
 		s_block = 0u;
 		s_draw = 0u;
+		s_command = 0u;
 	}
 	barrier();
+#ifdef MODE_RASTER_VISIBILITY
+	const uint group_name = MeshWords(pass.batches_address).w[batch.index * 4u + 3u] + group + 1u;
+#endif
 	RasterBlocks blocks = RasterBlocks(batch.blocks_address);
 	for (uint b = thread; b < batch.block_count; b += 64u) {
 		if (blocks.data[batch.first_block + b] <= group) {
@@ -184,12 +219,34 @@ void main() {
 	instance_states = RasterVectors(draw_call.states_address);
 	assembly_parts = RasterVectors(draw_call.parts_address);
 
+	// Drawn by clusters: the command, one per cluster that shows, that holds the group.
+	const uint commands = draw_call.raster_clusters != 0u ? draw_instances.instances : 0u;
+	RasterBlocks cluster_sums = RasterBlocks(pass.cluster_sums_address);
+	for (uint c = thread; c < commands; c += 64u) {
+		if (cluster_sums.data[draw_call.raster_cluster_sums + c] <= group) {
+			atomicMax(s_command, c);
+		}
+	}
+	barrier();
+
+	MeshWords m = MeshWords(draw_call.meshlet_address);
 	const uint pack = draw_call.raster_pack;
+	uint first_instance = draw_instances.first_instance;
 	// The group's first copy, its copies and their meshlet.
 	uint first;
 	uint copies;
 	uint meshlet;
-	if (pack > 1u) {
+	const bool by_clusters = draw_call.raster_clusters != 0u; // The indices too: an address has no bounds, and a load may be moved up.
+	if (by_clusters) {
+		const uint at = by_clusters ? (draw_call.raster_clusters - 1u + s_command) * 5u : 0u;
+		MeshWords cluster_commands = MeshWords(pass.cluster_commands_address);
+		group -= cluster_sums.data[draw_call.raster_cluster_sums + s_command];
+		first_instance = cluster_commands.w[at + 4u];
+		const uint cluster = m.w[by_clusters ? draw_call.raster_cluster_table + (first_instance - draw_call.assembly_band_base) / max(draw_call.assembly_band_parts, 1u) : 0u];
+		first = group / (cluster & 0xFFu);
+		copies = commands > 0u && first < cluster_commands.w[at + 1u] ? 1u : 0u;
+		meshlet = (cluster >> 8u) + group % (cluster & 0xFFu);
+	} else if (pack > 1u) {
 		first = group * pack;
 		copies = first < draw_instances.instances ? min(pack, draw_instances.instances - first) : 0u;
 		meshlet = draw_call.meshlet_first;
@@ -202,7 +259,6 @@ void main() {
 		return; // The last row's rest: the whole workgroup.
 	}
 
-	MeshWords m = MeshWords(draw_call.meshlet_address);
 	const uint record = MESH_HEADER_WORDS + meshlet * MESH_RECORD_WORDS;
 	const uint vertices_at = m.w[record + 5u];
 	const uint triangles_at = m.w[record + 6u];
@@ -218,7 +274,7 @@ void main() {
 		const uint vertex = m.w[vertices_at + thread % vertices];
 		mesh_fetch_vertex(mesh_read_fetch(m), vertex);
 		vs_vertex_index = int(vertex);
-		vs_instance_index = int(draw_instances.first_instance + first + copy);
+		vs_instance_index = int(first_instance + first + copy);
 		vertex_stage_main();
 		vec4 clip = vs_position;
 		s_clip[thread] = clip;
@@ -240,6 +296,9 @@ void main() {
 		const uvec3 at = uvec3(corners & 0xFFu, (corners >> 8u) & 0xFFu, (corners >> 16u) & 0xFFu) + copy * vertices;
 		const uint view = s_view[copy];
 		raster_fade = s_fade[copy];
+#ifdef MODE_RASTER_VISIBILITY
+		raster_name = (group_name << 7u) | i;
+#endif
 		raster_fade_origin = vec2(pass.origin);
 		// The view's rectangle: whole pixels, so keeping to it is what the hardware's clip planes do.
 		ivec2 rect_min = ivec2(0);
@@ -273,11 +332,14 @@ void main() {
 				big.triangles[slot].clip[1] = s_clip[at.y];
 				big.triangles[slot].clip[2] = s_clip[at.z];
 				big.triangles[slot].view = uvec4(view, raster_fade | (draw_call.raster_flags << 8u), 0u, 0u);
+#ifdef MODE_RASTER_VISIBILITY
+				big.triangles[slot].view.z = raster_name;
+#endif
 				atomicMax(big.vertex_count, (slot + 1u) * 3u);
 				continue;
 			}
 			if (!placed) {
-				continue; // Behind the eye and no room left: the passes drawn here are orthographic, where w is 1.
+				continue; // Behind the eye and no room left (never in an orthographic view, where w is 1).
 			}
 		}
 
