@@ -154,7 +154,8 @@ public:
 			struct {
 				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
 				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
-				uint32_t padding_3 : 30;
+				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
+				uint32_t padding_3 : 29;
 			};
 		};
 	};
@@ -272,6 +273,7 @@ public:
 		bool uses_alpha_antialiasing = false;
 		bool uses_depth_prepass_alpha = false;
 		bool uses_discard = false;
+		bool writes_depth = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes.
 		bool discard_only_camera_cutout = false;
 		bool uses_roughness = false;
