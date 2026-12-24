@@ -161,6 +161,9 @@ layout(set = 1, binding = 36, std430) restrict readonly buffer CullLists {
 cull_lists;
 
 int vertex_instance_index;
+// SHADOW_TEXEL: only where the cull thins the records (cull_list_resolve()): a draw without a list draws every one, and a
+// material that widened them for the ones left out would cast several times the shadow.
+float global_shadow_texel = 0.0;
 // The record's visibility range fade (multimesh_cull.glsl, step 4) for the fragment's dither: bit 7 fades in, bits
 // 0-6 the share faded, 0 none.
 layout(location = 10) flat out uint record_fade_interp;
@@ -171,6 +174,7 @@ void cull_list_resolve() {
 	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
 	vertex_instance_index = cull_list != 0u ? int(entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
 	record_fade_interp = entry >> 24u;
+	global_shadow_texel = cull_list != 0u ? scene_data_block.data.shadow_texel : 0.0;
 }
 
 #if defined(MODE_RENDER_MOTION_VECTORS)
@@ -180,22 +184,29 @@ layout(location = 13) out highp vec4 prev_screen_position;
 
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
+#endif
+
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
+vec2 part_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
+	return uv;
+}
+
+#ifdef USE_MULTIVIEW
 #define ViewIndex gl_ViewIndex
 vec3 multiview_uv(vec2 uv) {
-	return vec3(uv, ViewIndex);
+	return vec3(part_uv(uv), ViewIndex);
 }
 ivec3 multiview_uv(ivec2 uv) {
 	return ivec3(uv, int(ViewIndex));
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
-// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
-	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
-	if (any(lessThan(share, vec2(1.0)))) {
-		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
-	}
-	return uv;
+	return part_uv(uv);
 }
 ivec2 multiview_uv(ivec2 uv) {
 	return uv;
@@ -916,6 +927,7 @@ void main() {
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
 uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
+bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -928,7 +940,10 @@ uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 no
 
 /* Include our forward mobile UBOs definitions etc. */
 #include "scene_forward_mobile_inc.glsl"
+
+#define global_shadow_texel scene_data_block.data.shadow_texel // SHADOW_TEXEL
 #include "../six_way_inc.glsl"
+#include "../float_color_dither_inc.glsl"
 
 /* Varyings */
 
@@ -1074,23 +1089,30 @@ vec4 textureArray_bicubic(texture2DArray tex, vec3 uv, vec2 texture_size) {
 
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
+#endif
+
+// A screen, depth or AO texture lookup's UV: the view's UV, scaled with dynamic resolution to the rendered part's
+// share of the buffers and kept half a texel inside it, as on Forward+. Here screen_pixel_size is the part's.
+vec2 part_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
+	return uv;
+}
+
+#ifdef USE_MULTIVIEW
 #define ViewIndex gl_ViewIndex
 vec3 multiview_uv(vec2 uv) {
-	return vec3(uv, ViewIndex);
+	return vec3(part_uv(uv), ViewIndex);
 }
 ivec3 multiview_uv(ivec2 uv) {
 	return ivec3(uv, int(ViewIndex));
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
-// A screen, depth or AO texture lookup's UV: the view's UV, scaled with dynamic resolution to the rendered part's
-// share of the buffers and kept half a texel inside it, as on Forward+. Here screen_pixel_size is the part's.
 vec2 multiview_uv(vec2 uv) {
-	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
-	if (any(lessThan(share, vec2(1.0)))) {
-		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
-	}
-	return uv;
+	return part_uv(uv);
 }
 ivec2 multiview_uv(ivec2 uv) {
 	return uv;
@@ -1306,7 +1328,7 @@ hvec4 fog_process(vec3 vertex) {
 		vec2 cube_uv = vec3_to_oct_with_border(cube_view, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
 		sky_fog_color = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), cube_uv, roughness_lod).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		fog_color = mix(fog_color, sky_fog_color, scene_data_block.data.fog_aerial_perspective);
+		fog_color = mix(fog_color, sky_fog_color * REFLECTION_MULTIPLIER, scene_data_block.data.fog_aerial_perspective);
 	}
 
 	if (sc_use_fog_sun_scatter()) {
@@ -1956,6 +1978,7 @@ void main() {
 	//apply energy conservation
 
 	hvec3 indirect_specular_light = hvec3(0.0);
+	hvec3 energy_compensation = hvec3(1.0);
 	hvec3 direct_specular_light = hvec3(0.0);
 	hvec3 diffuse_light = hvec3(0.0);
 	hvec3 ambient_light = hvec3(0.0);
@@ -2009,18 +2032,16 @@ void main() {
 
 		float ref_lod = vec3_to_oct_lod(dFdx(vec3(ref_vec)), dFdy(vec3(ref_vec)), scene_data_block.data.radiance_pixel_size);
 		vec2 ref_uv = vec3_to_oct_with_border(ref_vec, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
-		hvec3 indirect_sample_a = hvec3(textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, float(lod)), ref_lod).rgb);
-		hvec3 indirect_sample_b = hvec3(textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, float(lod) + 1.0), ref_lod).rgb);
-		indirect_specular_light = mix(indirect_sample_a, indirect_sample_b, blend);
+		vec3 indirect_sample_a = textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, float(lod)), ref_lod).rgb;
+		vec3 indirect_sample_b = textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, float(lod) + 1.0), ref_lod).rgb;
+		vec3 sky_light = mix(indirect_sample_a, indirect_sample_b, float(blend));
 #else // USE_RADIANCE_OCTMAP_ARRAY
 		float lod = sqrt(roughness) * MAX_ROUGHNESS_LOD;
 		vec2 ref_uv = vec3_to_oct_with_border(ref_vec, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
-		indirect_specular_light = hvec3(textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, lod).rgb);
+		vec3 sky_light = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, lod).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		indirect_specular_light *= REFLECTION_MULTIPLIER;
-		indirect_specular_light *= half(scene_data.IBL_exposure_normalization);
+		indirect_specular_light = half_map_light(sky_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
 		indirect_specular_light *= horizon * horizon;
-		indirect_specular_light *= half(scene_data.ambient_light_color_energy.a);
 	}
 
 #if defined(CUSTOM_RADIANCE_USED)
@@ -2037,15 +2058,14 @@ void main() {
 #ifdef USE_RADIANCE_OCTMAP_ARRAY
 			float ambient_lod = vec3_to_oct_lod(dFdx(ambient_dir), dFdy(ambient_dir), scene_data_block.data.radiance_pixel_size);
 			vec2 ambient_uv = vec3_to_oct_with_border(ambient_dir, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
-			hvec3 octmap_ambient = hvec3(textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ambient_uv, MAX_ROUGHNESS_LOD), ambient_lod).rgb);
+			vec3 octmap_ambient = textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ambient_uv, MAX_ROUGHNESS_LOD), ambient_lod).rgb;
 #else
 			float roughness_lod = MAX_ROUGHNESS_LOD;
 			vec2 ambient_uv = vec3_to_oct_with_border(ambient_dir, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
-			hvec3 octmap_ambient = hvec3(textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ambient_uv, roughness_lod).rgb);
+			vec3 octmap_ambient = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ambient_uv, roughness_lod).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-			octmap_ambient *= REFLECTION_MULTIPLIER;
-			octmap_ambient *= half(scene_data.IBL_exposure_normalization);
-			ambient_light = mix(ambient_light, octmap_ambient * half(scene_data.ambient_light_color_energy.a), half(scene_data.ambient_color_sky_mix));
+			hvec3 sky_ambient = half_map_light(octmap_ambient * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
+			ambient_light = mix(ambient_light, sky_ambient, half(scene_data.ambient_color_sky_mix));
 		}
 	}
 #endif // !USE_LIGHTMAP
@@ -2080,15 +2100,15 @@ void main() {
 
 		float ref_lod = vec3_to_oct_lod(dFdx(vec3(cc_radiance_ref_vec)), dFdy(vec3(cc_radiance_ref_vec)), scene_data_block.data.radiance_pixel_size);
 		vec2 ref_uv = vec3_to_oct_with_border(cc_radiance_ref_vec, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
-		hvec3 clearcoat_sample_a = hvec3(textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, lod), ref_lod).rgb);
-		hvec3 clearcoat_sample_b = hvec3(textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, lod + 1), ref_lod).rgb);
-		hvec3 clearcoat_light = mix(clearcoat_sample_a, clearcoat_sample_b, blend);
+		vec3 clearcoat_sample_a = textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, lod), ref_lod).rgb;
+		vec3 clearcoat_sample_b = textureLod(sampler2DArray(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ref_uv, lod + 1), ref_lod).rgb;
+		vec3 clearcoat_light = mix(clearcoat_sample_a, clearcoat_sample_b, float(blend));
 #else
 		vec2 ref_uv = vec3_to_oct_with_border(cc_radiance_ref_vec, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
-		hvec3 clearcoat_light = hvec3(textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, roughness_lod).rgb);
+		vec3 clearcoat_light = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, roughness_lod).rgb;
 
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		cc_specular_light += clearcoat_light * half(scene_data.IBL_exposure_normalization) * half(scene_data.ambient_light_color_energy.a);
+		cc_specular_light += half_map_light(clearcoat_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
 	}
 #endif // LIGHT_CLEARCOAT_USED
 #endif // !AMBIENT_LIGHT_DISABLED
@@ -2372,7 +2392,12 @@ void main() {
 		half a004 = min(r.x * r.x, exp2(half(-9.28) * ndotv)) * r.x + r.y;
 		hvec2 env = hvec2(-1.04, 1.04) * a004 + r.zw;
 
-		indirect_specular_light *= env.x * f0 + env.y * clamp(half(50.0) * f0.g, metallic, half(1.0));
+		// Light that bounces more than once between microfacets, which rough metal would lose, as on Forward+. The two
+		// terms together are what a white mirror of this roughness reflects.
+		// https://google.github.io/filament/Filament.html#listing_energycompensationimpl
+		energy_compensation = hvec3(1.0) + f0 * (half(1.0) / (env.x + env.y) - half(1.0));
+
+		indirect_specular_light *= energy_compensation * (env.x * f0 + env.y * clamp(half(50.0) * f0.g, metallic, half(1.0)));
 
 #ifdef LIGHT_CLEARCOAT_USED
 		half geo_NdotV = max(dot(geo_normal, view), half(0.0001)); // We want to use geometric normal, not normal_map
@@ -2557,7 +2582,22 @@ void main() {
 #undef BIAS_FUNC
 				}
 
-				shadows[i] = i == 0u ? shadow * half(sun_shadow) : shadow; // SUN_SHADOW
+				if (i == 0u) {
+					shadow *= half(sun_shadow); // SUN_SHADOW
+#ifndef USE_MULTIVIEW
+					if (sc_use_screen_space_shadows()) {
+						half contact_shadow = half(texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r);
+#ifdef LIGHT_BACKLIGHT_USED
+						// A leaf lit from behind does not shadow itself, as in Forward+ (docs/ideas/grass-shadow-lod.md).
+						vec3 contact_plane = cross(vertex_ddx, vertex_ddy);
+						contact_plane *= sign(dot(contact_plane, vec3(view))) / max(length(contact_plane), 1e-20);
+						contact_shadow = mix(half(1.0), contact_shadow, half(smoothstep(0.0, 0.25, dot(contact_plane, directional_lights.data[i].direction))));
+#endif
+						shadow *= contact_shadow;
+					}
+#endif
+				}
+				shadows[i] = shadow;
 			}
 
 #ifdef USE_LIGHTMAP
@@ -2613,7 +2653,7 @@ void main() {
 			light_compute(normal, hvec3(directional_lights.data[i].direction), view, saturateHalf(size_A),
 					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
 					true, shadow, f0, roughness, metallic, half(directional_lights.data[i].specular), albedo, alpha,
-					screen_uv, hvec3(1.0),
+					screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 					backlight,
 #endif
@@ -2649,7 +2689,7 @@ void main() {
 			break;
 		}
 
-		light_process_omni(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, hvec3(1.0),
+		light_process_omni(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
@@ -2681,7 +2721,7 @@ void main() {
 			break;
 		}
 
-		light_process_spot(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, hvec3(1.0),
+		light_process_spot(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
@@ -2713,7 +2753,7 @@ void main() {
 			break;
 		}
 
-		light_process_area(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, hvec3(1.0),
+		light_process_area(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
@@ -2935,7 +2975,7 @@ void main() {
 	out_color.rgb = mix(out_color.rgb, fog.rgb, fog.a);
 #endif // !FOG_DISABLED
 
-	// On mobile we use a UNORM buffer with 10bpp which results in a range from 0.0 - 1.0 resulting in HDR breaking
+	// A UNORM buffer with 10bpp (transparent viewports, phones without a good float format) has a range from 0.0 - 1.0 resulting in HDR breaking
 	// We divide by sc_luminance_multiplier to support a range from 0.0 - 2.0 both increasing precision on bright and darker images
 	out_color.rgb = out_color.rgb / sc_luminance_multiplier();
 #ifdef PREMUL_ALPHA_USED
@@ -2944,7 +2984,9 @@ void main() {
 
 	frag_color = out_color;
 
-	if (sc_use_material_debanding()) {
+	if (sc_float_color_dither()) {
+		frag_color.rgb = float_color_dither(vec3(frag_color.rgb), float_color_dither_noise(gl_FragCoord.xy));
+	} else if (sc_use_material_debanding()) {
 		// From https://alex.vlachos.com/graphics/Alex_Vlachos_Advanced_VR_Rendering_GDC2015.pdf
 		// and https://www.shadertoy.com/view/MslGR8 (5th one starting from the bottom)
 		// NOTE: `gl_FragCoord` is in pixels (i.e. not normalized UV).

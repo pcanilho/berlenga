@@ -30,6 +30,7 @@
 
 #include "skinned_cloth_solver.h"
 
+#include "../godot_physx_compute_needs.h"
 #include "../godot_physx_render_thread.h"
 #include "skinned_cloth.glsl.gen.h"
 #include "solver_pass_batch.h"
@@ -363,15 +364,26 @@ SkinnedClothSolver::SkinnedClothSolver() {
 	gpu->rd = rs->get_rendering_device();
 	if (gpu->rd == nullptr) {
 		if (!DisplayServer::can_create_rendering_device()) {
+			missing = godot_physx_missing_for_compute(nullptr, String());
 			gpu.unref();
 			return;
 		}
 		gpu->rd = rs->create_local_rendering_device();
 		if (gpu->rd == nullptr) {
+			missing = godot_physx_missing_for_compute(nullptr, String());
 			gpu.unref();
 			return;
 		}
 		gpu->local = true;
+	}
+	missing = godot_physx_missing_for_compute(gpu->rd, String(skinned_cloth_shader_glsl));
+	if (!missing.is_empty()) {
+		if (gpu->local) {
+			memdelete(gpu->rd);
+		}
+		gpu->rd = nullptr;
+		gpu.unref();
+		return;
 	}
 	_dispatch(callable_mp(gpu.ptr(), &SkinnedClothSolverGPU::rt_compile).bind(gpu));
 }

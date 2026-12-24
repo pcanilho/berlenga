@@ -80,7 +80,7 @@ void RenderGeometryInstanceBase::set_mesh_instance(RID p_mesh_instance) {
 }
 
 void RenderGeometryInstanceBase::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
-	bump_rt_generation();
+	bump_rt_transform_generation();
 	transform = p_transform;
 	mirror = p_transform.basis.determinant() < 0;
 	data->aabb = p_aabb;

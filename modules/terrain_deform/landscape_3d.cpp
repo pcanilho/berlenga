@@ -469,6 +469,7 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 // A chunk whose heights (its lowest point, its holes) may have changed: the occluder works out its cells again.
 void Landscape3D::_occ_mark(int p_chunk) {
 	occluder_dirty = true;
+	vt_heights_dirty = true;
 	if (occ_chunk_marked.size() != chunks.size()) {
 		occ_chunk_marked.resize_initialized(chunks.size());
 	}
@@ -5961,6 +5962,7 @@ bool Landscape3D::rebuild() {
 		}
 	}
 	chunks.resize(cw * ch);
+	vt_heights_dirty = true;
 	_build_breaklines();
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
@@ -6279,8 +6281,7 @@ void Landscape3D::_vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo,
 }
 
 void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
-	ProjectSettings *ps = ProjectSettings::get_singleton();
-	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && RenderingDevice::get_singleton() && material.is_valid() && material->get_class_name() == StringName("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
+	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && RenderingDevice::get_singleton() && material.is_valid() && material->get_class_name() == SNAME("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
 	if (!want || (vt_owner && vt_owner != this)) {
 		if (vt_owner == this) {
 			_clear_virtual_texture();
@@ -6305,28 +6306,28 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		vt_material->connect(CoreStringName(changed), changed);
 		vt_material->call("set_vt_driven", true); // bounces may read pages only (TerrainMaterial3D TM_VT_ANY)
 		if (GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader")) {
-			vt_material->call("get_page_material"); // its shader is built now, not when the first tile takes it
+			vt_material->call(SNAME("get_page_material")); // its shader is built now, not when the first tile takes it
 		}
 		virtual_texture->invalidate_all();
 	}
-	virtual_texture->set_atlas_pages(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/cache_pages")));
-	virtual_texture->set_bake_budget(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/bake_budget")));
-	virtual_texture->set_compress(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/compression")));
-	const bool side_pages = bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/side_pages"));
+	virtual_texture->set_atlas_pages(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/cache_pages"));
+	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"));
+	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
+	const bool side_pages = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/side_pages");
 	virtual_texture->set_side_pages(side_pages);
-	virtual_texture->set_paused(!bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/reads")));
-	virtual_texture->set_feedback(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/feedback")));
+	virtual_texture->set_paused(!GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads"));
+	virtual_texture->set_feedback(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/feedback"));
 	// A path traced view traces the ledges' shadows and reads no horizon: a moving sun then bakes no page again.
 	const Ref<World3D> w3d = p_camera->get_world_3d();
 	const Ref<Environment> env = p_camera->get_environment().is_valid() ? p_camera->get_environment() : (w3d.is_valid() ? (w3d->get_environment().is_valid() ? w3d->get_environment() : w3d->get_fallback_environment()) : Ref<Environment>());
 	const bool path_traced = p_camera->get_viewport()->is_using_pathtracing() && env.is_valid() && env->is_pathtracing_enabled();
-	virtual_texture->set_ledge_shadow(!path_traced && bool(material->get("cliff_self_shadow")));
-	virtual_texture->set_relief(bool(material->get("relief_displacement")) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
+	virtual_texture->set_ledge_shadow(!path_traced && bool(material->get(SNAME("cliff_self_shadow"))));
+	virtual_texture->set_relief(bool(material->get(SNAME("relief_displacement"))) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
 	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
-	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));
+	const float max_slope = GLOBAL_GET_CACHED(float, "rendering/terrain/virtual_texture/max_slope");
 	virtual_texture->set_max_slope(side_pages ? max_slope : MIN(max_slope, 50.0f));
 	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
-	virtual_texture->set_anisotropy(float(1 << CLAMP(int(ps->get_setting_with_override("rendering/textures/default_filters/anisotropic_filtering_level")), 0, 4)));
+	virtual_texture->set_anisotropy(float(1 << CLAMP(GLOBAL_GET_CACHED(int, "rendering/textures/default_filters/anisotropic_filtering_level"), 0, 4)));
 	const Transform3D gx = get_global_transform();
 	vt_grid_origin = Vector3(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
 	// The world's plan from the chunk grid (fixed between rebuilds; the meshes' bounds move as LODs and tiles build,
@@ -6334,10 +6335,13 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	const AABB bounds = gx.xform(get_aabb());
 	const real_t grid_cs = chunk_quads * spacing;
 	const AABB world(Vector3(gx.origin.x + origin.x, bounds.position.y, gx.origin.z + origin.y), Vector3(cw * grid_cs, bounds.size.y, ch * grid_cs));
-	// The chunks' height ranges (every 30 frames: they change only as heights stream in or are edited), widened by
-	// the relief the mesh carries (cliff and bank relief, terracettes).
-	if (vt_heights_frame == 0 || frame - vt_heights_frame >= 30) {
+	// The chunks' height ranges, read again once heights streamed in or were edited (every 30 frames at most: it walks
+	// every chunk), widened by the relief the mesh carries (cliff and bank relief, terracettes).
+	const Vector2 vt_lift(gx.origin.y, MAX(cliff_relief, bank_relief));
+	if (vt_heights_frame == 0 || ((vt_heights_dirty || vt_lift != vt_heights_lift) && frame - vt_heights_frame >= 30)) {
 		vt_heights_frame = frame;
+		vt_heights_dirty = false;
+		vt_heights_lift = vt_lift;
 		TerrainVirtualTexture::HeightGrid hg;
 		hg.width = cw;
 		hg.height = ch;
@@ -6457,11 +6461,11 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 		}
 	}
 	const bool flat = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_flat_test");
-	const RID page = allowed ? RID(material->call("get_page_material", flat)) : RID();
+	const RID page = allowed ? RID(material->call(SNAME("get_page_material"), flat)) : RID();
 	const bool force = flat || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
 	const bool changed = page != page_drawn;
 	page_drawn = page;
-	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call("get_page_pick_material")) : RID();
+	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
 	page_shader_draws = 0;
 	page_split_draws = 0;
 	auto pick = [&](RID p_instance, PageShade &r_s) {

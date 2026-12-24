@@ -184,6 +184,22 @@ smearing. Each texel holds a bend vector (direction and amount, 0 to 1) in world
   length-preserving bend keeps them from stretching. No per-blade state, so tiles can still be
   rebuilt at any time.
 
+**What the path tracer sees of it** (24 Dec 2026). The map follows the camera a texel (25 cm) at a time, and every plant's
+`vertex()` reads its globals, so each step used to make every resting plant ask for its traced geometry again. On the 4090
+a walk through the bamboo meadow froze for two frames of 300 to 400 ms, only ever at those steps, with nothing pressed (a 4090
+run has yet to confirm the cure). Now:
+
+- a map that holds no press is not sent again when it moves: it reads zero wherever it lies;
+- what changed is compared where it lies in the world, so a move alone redraws no cached shadow;
+- the plants' globals always name one texture, filled by one field at a time (`VegetationMotionBound::publish_bend_map`):
+  of the fields that hold a press the one with the tallest blades, then the largest map, whatever their order in the
+  tree. Each weighs a body by its own blades, so a lawn and a meadow hold different prints of it;
+- a map a steady current holds is sent once, and a field gives the globals back when it stops processing;
+- the globals reach only where there is a press (`RenderingServer.global_shader_parameter_set_region`), so a walker's
+  trail wakes the plants beside it and no others.
+
+Bench `docs/bench/trample_walk`.
+
 CPU, not compute: 16,384 texels relax and upload (half floats, 64 KB) in 0.13 ms a frame on the
 cloud CPU, and only the group scan once every texel is upright. A compute pass is only worth it for
 much larger or finer fields.

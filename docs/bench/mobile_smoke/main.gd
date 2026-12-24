@@ -11,6 +11,10 @@
 #          copy of the screen read in vertex()
 #   glow   a bright ball, whose glow keeps its size on screen with dynamic resolution
 #   fxaa   FXAA
+#   smaa   SMAA
+#   dof    near and far blur
+#   effect a compositor effect that draws over the picture and reads the depth (part_effect.gd), and says it supports
+#          dynamic resolution; with --undeclared it doesn't say so, and the frame must be held at the full size
 #   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
 #          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
 #          disc drawn over everything shows where the stencil is written)
@@ -24,6 +28,10 @@
 #          while a second camera at the other place draws the same lamps.
 #          near and farform are the pictures to match: the one form, without a range
 #   skyfog, skygi  volumetric fog, and SDFGI, lit by the sky alone
+#   lens   a wide physical lens' falloff toward the corners (natural_vignetting), night the eye's loss of colour in dim
+#          light (night_vision), through FXAA, whose edges read the picture a second time
+#   canvas the 3D scene over a 2D background (BG_CANVAS)
+#   layer  a sky shader whose half resolution pass writes an alpha, as clouds write their opacity
 #   smoke  the smoke shadow of particles in world coordinates, away from the origin; smokelocal the same particles in
 #          the emitter's, which must cast the same shadow
 # The log says how many pipelines were compiled at draw time in the ssao shot, where a new material arrives half way,
@@ -35,6 +43,10 @@
 #   --frames=N       frames per shot before its still (default 24)
 #   --uncached       the lights keep no still part of their shadows (mobile/cached_shadows off), and nothing moves
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
+#   --measure        PREFIX_report.json: times, draws, triangles and memory of each shot over the second half of its
+#                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost
+#   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
+# tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
 
 var _args := {}
@@ -50,6 +62,7 @@ var _glass: MeshInstance3D
 var _lens: MeshInstance3D
 var _lamp: StandardMaterial3D
 var _cam: Camera3D
+var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
 var _near_form: MultiMeshInstance3D
@@ -58,6 +71,14 @@ var _second_view: SubViewport
 var _smoke: GPUParticles3D
 var _smoke_local: GPUParticles3D
 var _late_from := -1
+var _measured: Array[Dictionary] = []
+var _sample := {}
+var _heat_from := 0
+var _attributes: CameraAttributesPractical
+var _compositor: Compositor
+var _backdrop: CanvasLayer
+var _plain_sky := ProceduralSkyMaterial.new()
+var _layer_sky := ShaderMaterial.new()
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -67,6 +88,16 @@ func _ready() -> void:
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	_shots = _arg("shots", "lit,far,fog,mist,msaa,ssao,glass,screen").split(",", false)
+	if _args.has("measure"):
+		var between := PackedStringArray()
+		for s in _shots:
+			if s != "lit":
+				between.append_array(["lit", s])
+		between.append("lit")
+		_shots = between
+		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	if _args.has("heat"):
+		_shots.append("heat")
 
 	var scaled := _arg("part", _arg("native", ""))
 	if not scaled.is_empty():
@@ -78,13 +109,24 @@ func _ready() -> void:
 		RenderingServer.set_debug_generate_wireframes(true) # Before any mesh is made.
 	_cam = Camera3D.new()
 	add_child(_cam)
+	# (The blur's reach is in pixels of the buffers, which --native makes smaller, where a part keeps it on screen.)
+	_attributes = CameraAttributesPractical.new()
+	_attributes.dof_blur_amount = 0.15 * (scaled.to_float() if _args.has("native") else 1.0)
+	_attributes.dof_blur_near_distance = 4.0
+	_attributes.dof_blur_near_transition = 1.0
+	_attributes.dof_blur_far_distance = 7.0
+	_attributes.dof_blur_far_transition = 2.0
+	var effect: CompositorEffect = load("res://part_effect.gd").new()
+	effect.supports_dynamic_resolution = not _args.has("undeclared")
+	_compositor = Compositor.new()
+	_compositor.compositor_effects = [effect]
 	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
 		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	sky.sky_material = ProceduralSkyMaterial.new()
+	sky.sky_material = _plain_sky
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
@@ -186,6 +228,7 @@ func _ready() -> void:
 	_second_view.size = Vector2i(64, 36)
 	_second_view.add_child(Camera3D.new())
 	add_child(_second_view)
+	_add_backgrounds()
 	_smoke = _add_smoke(false)
 	_smoke_local = _add_smoke(true)
 	_next_shot()
@@ -201,6 +244,32 @@ func _add_mist() -> void:
 	fm.edge_fade = 0.3
 	_mist.material = fm
 	add_child(_mist)
+
+func _add_backgrounds() -> void:
+	_backdrop = CanvasLayer.new()
+	_backdrop.layer = -1
+	var gradient := TextureRect.new()
+	var fill := GradientTexture2D.new()
+	fill.gradient = Gradient.new()
+	fill.gradient.colors = PackedColorArray([Color(0.2, 0.3, 0.6), Color(1.0, 0.8, 0.5)])
+	gradient.texture = fill
+	gradient.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_backdrop.add_child(gradient)
+	add_child(_backdrop)
+	var sh := Shader.new()
+	# (a third: one of the four alphas that two bits hold)
+	sh.code = """shader_type sky;
+render_mode use_half_res_pass;
+void sky() {
+	if (AT_HALF_RES_PASS) {
+		COLOR = vec3(0.9, 0.85, 0.8);
+		ALPHA = 1.0 / 3.0;
+	} else {
+		COLOR = mix(vec3(0.1, 0.2, 0.6), HALF_RES_COLOR.rgb, HALF_RES_COLOR.a);
+	}
+}
+"""
+	_layer_sky.shader = sh
 
 func _add_glass() -> void:
 	# A pale disc over the boxes' corners: any occlusion on it is that of the surfaces behind.
@@ -362,7 +431,10 @@ func _draw_time_pipelines() -> int:
 func _next_shot() -> void:
 	_shot += 1
 	_frame = 0
+	_sample = {}
 	if _shot >= _shots.size():
+		if _args.has("measure") or _args.has("heat"):
+			_write_report()
 		# The sky read back, as water mirrors it and LightmapGI bakes with it: PREFIX_skybake.png
 		var sky := RenderingServer.sky_bake_panorama(_env.sky.get_rid(), 1.0, false, Vector2i(64, 32)) as Image
 		if sky:
@@ -373,7 +445,7 @@ func _next_shot() -> void:
 		return
 	var s := _shots[_shot]
 	_cam.look_at_from_position(Vector3(0, 2.0, 5.5), Vector3(0, 0.6, -1.0))
-	_env.volumetric_fog_enabled = s in ["fog", "mist", "skyfog"]
+	_env.volumetric_fog_enabled = s in ["fog", "mist", "skyfog", "heat"]
 	_env.volumetric_fog_ambient_inject = 1.0 if s == "skyfog" else 0.0
 	_env.volumetric_fog_density = 0.0 if s == "mist" else 0.03
 	# A low sun alone: casters in the near cascades, and the boxes' shadows in the far ones.
@@ -403,16 +475,93 @@ func _next_shot() -> void:
 	_env.glow_intensity = 2.5 if s == "glow" else 0.3
 	_env.background_energy_multiplier = 0.1 if s == "glow" else 1.0
 	_sun.visible = not (s in ["glow", "formsnear", "formsfar", "near", "farform", "skyfog", "skygi"]) # The lamps' shadows alone.
-	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s == "fxaa" else Viewport.SCREEN_SPACE_AA_DISABLED
-	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire"]
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s in ["fxaa", "night"] else (Viewport.SCREEN_SPACE_AA_SMAA if s == "smaa" else Viewport.SCREEN_SPACE_AA_DISABLED)
+	_attributes.dof_blur_near_enabled = s == "dof"
+	_attributes.dof_blur_far_enabled = s == "dof"
+	_eye.natural_vignetting = s == "lens"
+	_eye.luminance_per_energy = 0.1 if s == "night" else 0.0
+	_cam.attributes = _attributes if s == "dof" else (_eye if s in ["lens", "night"] else null)
+	_cam.compositor = _compositor if s == "effect" else null
+	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire", "heat"]
+	_env.background_mode = Environment.BG_CANVAS if s == "canvas" else Environment.BG_SKY
+	_env.background_canvas_max_layer = -1
+	_backdrop.visible = s == "canvas"
+	_env.sky.sky_material = _layer_sky if s == "layer" else _plain_sky
 	_env.sdfgi_enabled = s in ["sdfgi", "skygi"]
-	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass"] else Viewport.MSAA_DISABLED
+	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass", "heat"] else Viewport.MSAA_DISABLED
+
+# Adds this frame to the shot's sums. The times are of the last frame the GPU has finished.
+func _measure() -> void:
+	var vp := get_viewport().get_viewport_rid()
+	var now := Time.get_ticks_usec()
+	if _sample.is_empty():
+		_sample = {frames = 0, late = 0, frame_ms = 0.0, slowest_ms = 0.0, cpu_ms = 0.0, gpu_ms = 0.0, draws = 0, shadow_draws = 0, triangles = 0, shadow_triangles = 0, last = now}
+		return
+	var ms := (now - int(_sample.last)) / 1000.0
+	_sample.last = now
+	_sample.frames += 1
+	_sample.frame_ms += ms
+	_sample.slowest_ms = maxf(_sample.slowest_ms, ms)
+	_sample.late += 1 if ms > 1.5 * 1000.0 / 60.0 else 0
+	_sample.cpu_ms += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
+	_sample.gpu_ms += RenderingServer.viewport_get_measured_render_time_gpu(vp)
+	var visible_pass := RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE
+	var shadow_pass := RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW
+	_sample.draws = RenderingServer.viewport_get_render_info(vp, visible_pass, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+	_sample.shadow_draws = RenderingServer.viewport_get_render_info(vp, shadow_pass, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+	_sample.triangles = RenderingServer.viewport_get_render_info(vp, visible_pass, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+	_sample.shadow_triangles = RenderingServer.viewport_get_render_info(vp, shadow_pass, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+
+func _end_measure(shot: String) -> void:
+	var n := maxi(int(_sample.get("frames", 0)), 1)
+	var row := {shot = shot, frames = n}
+	for key: String in ["frame_ms", "cpu_ms", "gpu_ms"]:
+		row[key] = snappedf(float(_sample.get(key, 0.0)) / n, 0.001)
+	for key: String in ["slowest_ms", "late", "draws", "shadow_draws", "triangles", "shadow_triangles"]:
+		row[key] = _sample.get(key, 0)
+	row.video_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0, 0.1)
+	row.texture_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED) / 1048576.0, 0.1)
+	row.buffer_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0, 0.1)
+	row.heat = OS.get_thermal_state() # OS.ThermalState: 0 nominal to 3 critical, -1 unknown
+	row.seconds = snappedf(Time.get_ticks_msec() / 1000.0, 0.1)
+	_measured.append(row)
+	print("MOBILE_SMOKE measured ", JSON.stringify(row))
+	_sample = {}
+
+func _write_report() -> void:
+	var size := get_viewport().get_visible_rect().size
+	var report := {
+		device = OS.get_model_name(),
+		system = "%s %s" % [OS.get_name(), OS.get_version()],
+		gpu = RenderingServer.get_video_adapter_name(),
+		driver = RenderingServer.get_video_adapter_api_version(),
+		renderer = RenderingServer.get_current_rendering_method(),
+		width = int(size.x),
+		height = int(size.y),
+		memory = OS.get_memory_info(),
+		shots = _measured,
+	}
+	var file := FileAccess.open(_arg("out", "user://mobile_smoke") + "_report.json", FileAccess.WRITE)
+	file.store_string(JSON.stringify(report, "\t"))
+	file.close()
 
 func _process(_delta: float) -> void:
 	if _shot < 0 or _shot >= _shots.size():
 		return
 	_frame += 1
 	var shot := _shots[_shot]
+	if shot == "heat":
+		if _frame == 1:
+			_heat_from = Time.get_ticks_msec()
+		_measure()
+		if Time.get_ticks_msec() - _heat_from >= int(_arg("heat", "0").to_float() * 1000.0):
+			_end_measure(shot)
+			_next_shot()
+		elif int(_sample.frame_ms) >= 10000:
+			_end_measure(shot)
+		return
+	if _args.has("measure") and _frame > int(_arg("frames", "24")) / 2:
+		_measure()
 	if shot == "ranges":
 		# Casters count as moving for 90 frames after they arrive, and only still ones are kept.
 		if _frame == 60:
@@ -439,6 +588,8 @@ func _process(_delta: float) -> void:
 	var path := "%s_%s.png" % [_arg("out", "user://mobile_smoke"), _shots[_shot]]
 	get_viewport().get_texture().get_image().save_png(path)
 	print("MOBILE_SMOKE shot %s %s" % [_shots[_shot], path])
+	if _args.has("measure"):
+		_end_measure(shot)
 	if shot in ["ssao", "ranges"]:
 		print("MOBILE_SMOKE %s pipelines compiled at draw time: %d" % [shot, _draw_time_pipelines() - _late_from])
 	_next_shot()

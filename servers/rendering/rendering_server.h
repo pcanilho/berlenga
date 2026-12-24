@@ -241,6 +241,7 @@ public:
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) = 0;
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) = 0;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) = 0;
+	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) = 0;
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) = 0;
 	// Editor export: the mesh's geometry page files, written into p_dir where missing (docs/ideas/geometry-streaming-pool.md).
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) = 0;
@@ -311,6 +312,7 @@ public:
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) = 0;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const = 0;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) = 0;
+	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
@@ -339,6 +341,8 @@ public:
 	virtual void skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_skeleton = false) = 0;
 	virtual int skeleton_get_bone_count(RID p_skeleton) const = 0;
 	virtual void skeleton_bone_set_transform(RID p_skeleton, int p_bone, const Transform3D &p_transform) = 0;
+	// Every bone of a 3D skeleton at once, 12 floats each (the rows of the 3x4 transform): one call a skeleton a frame.
+	virtual void skeleton_set_bone_transforms(RID p_skeleton, const Vector<float> &p_transforms) = 0;
 	virtual Transform3D skeleton_bone_get_transform(RID p_skeleton, int p_bone) const = 0;
 	virtual void skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) = 0;
 	virtual Transform2D skeleton_bone_get_transform_2d(RID p_skeleton, int p_bone) const = 0;

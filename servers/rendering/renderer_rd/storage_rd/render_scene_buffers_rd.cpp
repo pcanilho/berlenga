@@ -72,6 +72,7 @@ void RenderSceneBuffersRD::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_render_target"), &RenderSceneBuffersRD::get_render_target);
 	ClassDB::bind_method(D_METHOD("get_view_count"), &RenderSceneBuffersRD::get_view_count);
 	ClassDB::bind_method(D_METHOD("get_internal_size"), &RenderSceneBuffersRD::get_internal_size);
+	ClassDB::bind_method(D_METHOD("get_render_size"), &RenderSceneBuffersRD::get_render_size);
 	ClassDB::bind_method(D_METHOD("get_target_size"), &RenderSceneBuffersRD::get_target_size);
 	ClassDB::bind_method(D_METHOD("get_scaling_3d_mode"), &RenderSceneBuffersRD::get_scaling_3d_mode);
 	ClassDB::bind_method(D_METHOD("get_fsr_sharpness"), &RenderSceneBuffersRD::get_fsr_sharpness);
@@ -170,6 +171,7 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	render_target = p_config->get_render_target();
 	force_hdr = texture_storage->render_target_is_using_hdr(render_target);
+	needs_alpha = texture_storage->render_target_get_transparent(render_target);
 
 	target_size = p_config->get_target_size();
 	internal_size = p_config->get_internal_size();
@@ -240,6 +242,7 @@ void RenderSceneBuffersRD::configure_for_reflections(const Size2i p_reflection_s
 	render_size = p_reflection_size;
 	prev_render_size = p_reflection_size;
 	render_target = RID();
+	needs_alpha = false; // Drawn into the probe atlas, in get_reflection_probe_color_format().
 	scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	fsr_sharpness = 0.0;
 	msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
@@ -295,7 +298,7 @@ void RenderSceneBuffersRD::ensure_mfx(RendererRD::MFXSpatialEffect *p_effect) {
 	RendererRD::MFXSpatialEffect::CreateParams params = {
 		.input_size = internal_size,
 		.output_size = target_size,
-		.input_format = get_base_data_format(),
+		.input_format = get_display_data_format(), // It upscales the tonemapped image.
 		.output_format = output_format,
 	};
 
@@ -361,7 +364,11 @@ RID RenderSceneBuffersRD::create_texture_from_format(const StringName &p_context
 	NamedTexture &named_texture = named_textures[key];
 	named_texture.format = p_texture_format;
 	named_texture.is_unique = p_unique;
-	named_texture.texture = RD::get_singleton()->texture_create(p_texture_format, p_view);
+
+	// Under dynamic resolution a frame fills only a part of its buffers, and passes filter right up to that part's edge.
+	RD::TextureFormat format = p_texture_format;
+	format.clear_on_first_use = !format.is_discardable;
+	named_texture.texture = RD::get_singleton()->texture_create(format, p_view);
 
 	Array arr = { p_context, p_texture_name };
 	RD::get_singleton()->set_resource_name(named_texture.texture, String("RenderBuffer {0}/{1}").format(arr));
@@ -856,7 +863,8 @@ uint32_t RenderSceneBuffersRD::get_depth_usage_bits(bool p_resolve, bool p_msaa,
 			usage_bits |= RD::TEXTURE_USAGE_STORAGE_BIT;
 		} else if (RenderingDevice::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE)) {
 			// We're able to resolve depth in (sub)passes and we make use of this in our mobile renderer.
-			usage_bits |= RD::TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT;
+			// Its depth prepass (screen-space ambient occlusion) draws into it directly.
+			usage_bits |= RD::TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 		}
 	} else {
 		usage_bits |= RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -882,7 +890,6 @@ uint32_t RenderSceneBuffersRD::get_vrs_usage_bits() {
 }
 
 float RenderSceneBuffersRD::get_luminance_multiplier() const {
-	// On mobile renderer when not using HDR2D we need to scale HDR values by two
-	// to fit 0-2 range color values into a UNORM buffer.
-	return (force_hdr || can_be_storage) ? 1.0 : 2.0;
+	// A UNORM buffer (the Mobile renderer's 10-bit one) holds 0-2 range color values scaled by two.
+	return get_base_data_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 2.0 : 1.0;
 }

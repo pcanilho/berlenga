@@ -32,8 +32,11 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 	Uint32Buffer rt_cage_table = Uint32Buffer(rt_cage_base + uint64_t(rt_cage_row) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
 	// Tet entries shared across MultiMeshes hold no record address: the copy's MultiMesh comes from its source slot,
-	// whose address follows the per-record sources.
-	if (rt_geom.instance_data_address == 0ul && rt_cage_records.w != 0u) {
+	// whose address follows the per-record sources. Only the cage pass writes those slots, and every such entry's layout
+	// names a colour or INSTANCE_CUSTOM. An entry of the MultiMesh record pass has no address when its MultiMesh has
+	// neither: its slot was never written, and the address read through it lay up to 32 GB past the table.
+	bool rt_cage_fields = (rt_geom.instance_data_layout & 0xFFFF00u) != 0xFFFF00u;
+	if (rt_geom.instance_data_address == 0ul && rt_cage_fields && rt_cage_records.w != 0u) {
 		uint rt_cage_source = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) + uint64_t(rt_cage_row)) * 4ul).v[0];
 		Uint32Buffer rt_cage_address = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) * 2ul + uint64_t(rt_cage_source) * 2ul) * 4ul);
 		rt_geom.instance_data_address = uint64_t(rt_cage_address.v[1]) << 32ul | uint64_t(rt_cage_address.v[0]);
@@ -121,8 +124,14 @@ uv2_interp = rt_uv2;
 #if defined(RT_USES_CUSTOM_ATTRIBS) && defined(RT_HIT_ATTRIBS_DECLARED)
 // CUSTOM0-3 for vertex() (raster reads them per vertex; here they are interpolated at the hit).
 {
+#ifdef RT_STAGE_CLOSEST_HIT
+	uint rt_ci0 = rt_hit_indices.x;
+	uint rt_ci1 = rt_hit_indices.y;
+	uint rt_ci2 = rt_hit_indices.z;
+#else
 	uint rt_ci0, rt_ci1, rt_ci2;
 	get_triangle_indices(rt_geom, rt_ci0, rt_ci1, rt_ci2);
+#endif
 	vec3 rt_cbary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 	custom0_attrib = fetch_custom_attrib(rt_geom, 0u, rt_ci0, rt_ci1, rt_ci2, rt_cbary);
 	custom1_attrib = fetch_custom_attrib(rt_geom, 1u, rt_ci0, rt_ci1, rt_ci2, rt_cbary);
@@ -269,6 +278,15 @@ light_vertex = vertex;
 
 // A call so that `discard` (rewritten to `return`) only exits the fragment code.
 rt_run_fragment_shader();
+
+#ifdef RT_STAGE_CLOSEST_HIT
+// The cheap build of the material cannot shade this hit: the raygen traces it again with the whole shader. Nothing has
+// been written yet but the guides the whole shader writes again, and the payload is as it came but for hit_t.
+if (RT_CHEAP_HIT_GROUP && needs_full_hit) {
+	payload.hit_t = -FULL_HIT_SCALE * gl_HitTEXT;
+	return;
+}
+#endif
 
 #if defined(PAGE_FEEDBACK_USED) && defined(RT_STAGE_CLOSEST_HIT)
 // Page feedback, as the raster colour pass writes it (scene_forward_clustered.glsl): one pixel of each 8 x 8 cell, a

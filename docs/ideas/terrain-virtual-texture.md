@@ -832,6 +832,45 @@ minutes on one pipeline, so the start keeps its own call. main's TM_COMPACT_LOOP
 no longer matched these loops and warned; the table is gone and its setting,
 rendering/terrain/material/compact_shader_loops, now drops the [[dont_unroll]] marks.
 
+## The path tracer's camera hits (23 Dec)
+
+Valley, path traced, 4090 (A22): the camera's rays cost 60 of 78 ms, and leaving the blend out of every hit shader took
+that to 24, but reading the pages saved only 1.5. A hit whose page serves it still runs in the shader that holds the
+blend: 226,800 instructions and 252 registers against 45,000 and 144 without it (RADV).
+
+Others: Unreal's Ray Tracing Quality Switch gives ray traced hits a cheaper material by hand and accepts the
+difference (5.x docs); RTX Remix bakes a terrain's layers into one material for its rays (docs, current); id's advice for
+DOOM: The Dark Ages is few, small hit shaders, sorted (SER). All choose per material.
+
+Measured first (landscape_edits view.gd, steep ground, TERRAIN_VT_STATS=1): pages serve 98.8% of the camera's ground hits
+exactly; the other 1.2% (a page that holds another face) lie in nearly every tile. The raster's way, a small shader per
+tile once no pixel of it needs the blend, switched 1 tile of 64. So the choice is per hit:
+
+- A material that reads `RAY_CHEAP_HIT` gets a third hit group (record 3 of its slot) with it true at compile time. The
+  ground leaves the blend out there and reads its page with the same tests as the whole shader.
+- Where the page does not serve the hit the shader writes `NEEDS_FULL_HIT`; the closest hit answers with its distance and
+  touches nothing else of the payload, and the raygen traces that ray again from just short of the hit with the material's
+  own hit group. With SER the second trace has its own reorder, so those few rays run together.
+- Bounces, peels, probes and shadow rays never see the cheap group.
+
+Measured in the cloud: on against off differs as much as on against on (29.6 to 29.7 dB at the bench's noise, block
+means within 0.5 of 255). RADV, offline, the frame's variant: the ground's closest hit is 189,500 instructions, the cheap
+one 148,000 (bounces: 138,400). What is left is the overlays after the blend and the
+hit's own set-up and lights (48,400 on a plain material).
+
+Overlays: snow, trails and turned soil, salt bloom and rime keep only their test in the cheap build, and a hit that has any
+asks for the whole shader. 126,000 instructions, and 9,700 spilled registers against the whole shader's 16,300 (13,900 with
+the overlays in). Rain's wetness and frost stay in: a map read and a few sums, and rain covers all ground. With 60 mm of
+snow on the same view on against off again differs as on against on. So does a view with 20 mm of rime on one
+side and sea salt on the other (`--rime=20 --salt=0.8`, 25.9 dB against 25.8).
+
+Where most hits would be refused (a snowfield, a cliff its pages do not hold, pages not ready) they would each be traced
+twice. So one pixel of every 8 x 8 cell tries the cheap group each frame and leaves its answer in a buffer (set 0, binding
+64); the others of a refused cell start with the whole shader.
+
+`rendering/pathtracing/cheap_camera_hits` (on), switchable at run time. `view.gd --page-ab=N` draws on, off, on, off in
+one launch.
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test

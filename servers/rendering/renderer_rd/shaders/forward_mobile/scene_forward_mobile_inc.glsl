@@ -241,9 +241,19 @@ bool sc_use_ssao() {
 	return (sc_packed_3() & 2U) != 0;
 }
 
+// Screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows), from the depth prepass.
+bool sc_use_screen_space_shadows() {
+	return (sc_packed_3() & 4U) != 0;
+}
+
+// The color buffer is B10G11R11.
+bool sc_float_color_dither() {
+	return (sc_packed_3() & 8U) != 0;
+}
+
 // This draw's turn to ask for pages (PAGE_FEEDBACK, PageFeedbackRD).
 bool sc_page_feedback() {
-	return (sc_packed_3() & 4U) != 0;
+	return (sc_packed_3() & 16U) != 0;
 }
 
 // Out of the camera cut-out's reach (CAMERA_CUTOUT_REACH).
@@ -251,13 +261,13 @@ bool sc_camera_cutout_off() {
 #ifdef CAMERA_CUTOUT_LEFT_OUT
 	return true;
 #else
-	return (sc_packed_3() & 8U) != 0;
+	return (sc_packed_3() & 32U) != 0;
 #endif
 }
 
 // None of a region gate's regions reaches this draw (shader_set_region_gate): REGION_REACHn is false.
 bool sc_region_off(uint p_gate) {
-	return ((sc_packed_3() >> (4U + p_gate)) & 1U) != 0;
+	return ((sc_packed_3() >> (6U + p_gate)) & 1U) != 0;
 }
 
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
@@ -287,9 +297,13 @@ layout(constant_id = 3) const bool sc_emulate_point_size = false;
 // (vertex_instance_index, set at the top of the vertex stage's main()).
 #define INSTANCE_INDEX vertex_instance_index
 
-// Like the luminance multiplier, but it is only for sky and reflection probes
-// since they are always LDR.
-#define REFLECTION_MULTIPLIER half(2.0)
+// Like the luminance multiplier, but only for the sky's radiance map and the reflection probes, whose format is the same
+// for every viewport (RenderForwardMobile::_render_buffers_get_map_color_format()).
+#ifdef LIGHT_MAPS_10_BIT
+#define REFLECTION_MULTIPLIER 2.0
+#else
+#define REFLECTION_MULTIPLIER 1.0
+#endif
 
 /* Set 0: Base Pass (never changes) */
 
@@ -464,6 +478,9 @@ layout(set = 1, binding = 33) uniform texture2DArray ao_buffer;
 #else
 layout(set = 1, binding = 33) uniform texture2D ao_buffer;
 #endif
+// Screen-space sun shadows of the first directional light (ScreenSpaceShadows), read where sc_use_screen_space_shadows().
+// Two eyes have none, but declare it: their depth prepass is drawn with the set made for one view.
+layout(set = 1, binding = 38) uniform texture2D screen_space_shadow;
 
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 

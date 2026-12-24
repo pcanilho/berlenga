@@ -75,7 +75,11 @@ shared uint order_live[64];
 struct Job {
 	vec4 node[3]; // The drawing instance's transform, rows of a 3x4.
 	vec4 aabb_position; // The mesh's box; w: margin added to each side, in world units.
-	vec4 aabb_size;
+	vec4 aabb_size; // w: how far above its place a record may sit, in world units.
+	vec4 lod_position; // The mesh's box without its motion: a record's level of detail is measured to it.
+	vec4 lod_size;
+	vec4 near_position; // The box a record nearer to lod_eye than w is culled by (no far growth in it). w 0: none.
+	vec4 near_size; // w: how far below it.
 	vec4 planes[6]; // xyz: outward normal, w: d (outside where dot(n, p) > d).
 	uint count;
 	uint stride; // vec4s per record
@@ -367,7 +371,7 @@ layout(set = 2, binding = 1, std140) uniform Occlusion {
 	mat4 view_projection; // as the prepass drew (depth corrected, jittered): clip z / w is the depth it wrote
 	vec2 pyramid_size; // half the depth buffer's size: level-0 texels per screen (depth_pyramid.glsl's mapping)
 	float pyramid_levels;
-	float enabled;
+	float footprint_texels; // the most texels a box covers on the level read, 2 or more; 0: no test
 }
 occlusion;
 
@@ -395,19 +399,22 @@ bool occluded(vec3 p_centre, vec3 p_extent) {
 	vec2 last = ceil(occlusion.pyramid_size) - 1.0;
 	vec2 t0 = clamp((lo * 0.5 + 0.5) * occlusion.pyramid_size - 1.0, vec2(0.0), last);
 	vec2 t1 = clamp((hi * 0.5 + 0.5) * occlusion.pyramid_size + 1.0, vec2(0.0), last);
+	// The finest level where the footprint is at most footprint_texels across. At two, the texels read cover up to four
+	// times a square's footprint and more of a tall plant's, and one gap anywhere in them shows the plant; at eight, little
+	// more than the footprint itself (Nanite's is under four). Level 0 is a power of two, so every level halves the one
+	// below exactly and level k's texel is level 0's >> k.
 	float span = max(t1.x - t0.x, t1.y - t0.y);
-	// The level where the footprint is at most two texels across, so four reads cover it. Every level halves the
-	// one below exactly (power-of-two level 0), so level k's texel is level 0's >> k.
-	int level = clamp(int(ceil(log2(max(span, 1.0)))), 0, int(occlusion.pyramid_levels) - 1);
+	int level = clamp(int(ceil(log2(max(span / (occlusion.footprint_texels - 1.0), 1.0)))), 0, int(occlusion.pyramid_levels) - 1);
 	ivec2 a = ivec2(t0) >> level;
 	ivec2 b = ivec2(t1) >> level;
-	float farthest = 1.0;
 	for (int y = a.y; y <= b.y; y++) {
 		for (int x = a.x; x <= b.x; x++) {
-			farthest = min(farthest, texelFetch(depth_pyramid, ivec2(x, y), level).r);
+			if (texelFetch(depth_pyramid, ivec2(x, y), level).r <= nearest) {
+				return false; // It may show here.
+			}
 		}
 	}
-	return nearest < farthest;
+	return true;
 }
 
 #endif
@@ -516,10 +523,13 @@ void main() {
 	mat4 m = node * rec;
 
 	// The box in world space (Arvo 1990): centre moved, half extents through |M|.
-	vec3 half_size = j.aabb_size.xyz * 0.5;
-	vec3 centre = (m * vec4(j.aabb_position.xyz + half_size, 1.0)).xyz;
+	const bool is_near = distance(m[3].xyz, j.lod_eye.xyz) < j.near_position.w;
+	vec3 half_size = (is_near ? j.near_size.xyz : j.aabb_size.xyz) * 0.5;
+	vec3 centre = (m * vec4((is_near ? j.near_position.xyz : j.aabb_position.xyz) + half_size, 1.0)).xyz;
 	mat3 am = mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz));
 	vec3 extent = am * half_size + vec3(j.aabb_position.w);
+	centre.y += (j.aabb_size.w - j.near_size.w) * 0.5; // On ground that heaved or sank.
+	extent.y += (j.aabb_size.w + j.near_size.w) * 0.5;
 
 	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
 	for (uint view = 0u; view < view_count; view++) {
@@ -590,7 +600,7 @@ void main() {
 		// for the colour pass, and in the camera's two-phase prepass culled against last frame's pyramid (phase 1, which
 		// lists what it hides) then this frame's (phase 2, which appends what shows after phase 1's records).
 		bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || j.reject_offset != 0xFFFFFFFFu);
-		if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
+		if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
 			visible = false;
 			if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
 				uint r = atomicAdd(lists.data[j.reject_offset], 1u);
@@ -600,10 +610,13 @@ void main() {
 		if (visible) {
 			// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
 			// distance to the nearest point of its box, times the multiplier, at least the floor), with the record's own
-			// scale on the mesh's error as the instance's scale is. The box carries the margin, so it errs finer.
+			// scale on the mesh's error as the instance's scale is. The mesh's own box, not the culling one: that holds
+			// the farthest any effect moves a vertex, and every plant within that reach counted as at the camera.
 			uint band = 0u;
 			if (j.lod_bands > 1u) {
-				vec3 gap = max(max((centre - extent) - j.lod_eye.xyz, j.lod_eye.xyz - (centre + extent)), vec3(0.0));
+				vec3 lod_half = j.lod_size.xyz * 0.5;
+				vec3 lod_centre = (m * vec4(j.lod_position.xyz + lod_half, 1.0)).xyz;
+				vec3 gap = max(abs(j.lod_eye.xyz - lod_centre) - am * lod_half, vec3(0.0));
 				float rec_scale = max(max(length(rec[0].xyz), length(rec[1].xyz)), length(rec[2].xyz));
 				float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w);
 				if (j.lod_light.w > 0.0) {
@@ -768,7 +781,7 @@ void main() {
 		}
 	}
 	bool opaque_run = (cj.flags & 4u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || cj.drawn_bits != 0xFFFFFFFFu);
-	if (visible && ((cj.flags & 2u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
+	if (visible && ((cj.flags & 2u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, vec3(radius))) {
 		visible = false;
 	}
 	// Two-phase prepass: phase 1 marks the pairs it draws; phase 2 draws the pairs that show now and phase 1 did not

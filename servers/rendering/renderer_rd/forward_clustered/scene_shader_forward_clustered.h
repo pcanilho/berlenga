@@ -359,6 +359,9 @@ public:
 		// alpha_scissor_threshold) and anything else only cuts more, so opacity micromaps can be baked from those
 		// uniforms. Opaque micro-triangles are exact only when the camera cut-out is the shader's only discard.
 		bool rt_opacity_albedo = false;
+		// render_mode rt_thin_caster: BACKLIGHT passes only a small part of the light (a grass blade, a leaf), so the path
+		// tracer flags the uncut surface opaque and filters a share of the shadow rays through it.
+		bool rt_thin_caster = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;

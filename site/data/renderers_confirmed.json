@@ -179,6 +179,8 @@
 "physics#fuel-moisture-from-the-weather": "YYYY",
 "physics#gas-pushes-bodies": "YYYN",
 "physics#gas-steps-by-need": "YYYN",
+"physics#phone-limits-for-gas": "YYYN",
+"physics#smoke-without-flow": "NYYY",
 "physics#heat-shimmer": "YYYN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#particle-fluid-surface": "YYYN",

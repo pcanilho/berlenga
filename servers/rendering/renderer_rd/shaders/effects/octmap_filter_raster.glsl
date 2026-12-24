@@ -49,6 +49,9 @@ void main() {
 #VERSION_DEFINES
 
 #include "../oct_inc.glsl"
+#ifdef ROUND_R11G11B10
+#include "../float_color_dither_inc.glsl"
+#endif
 
 layout(push_constant, std430) uniform Params {
 	vec2 border_size;
@@ -220,4 +223,7 @@ void main() {
 
 	// Write out the result.
 	frag_color = vec4(max(vec3(0.0), color.rgb / color.a), 1.0);
+#ifdef ROUND_R11G11B10
+	frag_color.rgb = float_color_dither(frag_color.rgb, vec3(0.5)); // To the nearest: a GPU may round down, and the levels are made from each other.
+#endif
 }

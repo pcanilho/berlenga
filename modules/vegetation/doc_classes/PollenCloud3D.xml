@@ -89,6 +89,9 @@
 		<member name="max_grass_sources" type="int" setter="set_max_grass_sources" getter="get_max_grass_sources" default="6">
 			The most sward points shedding at once, nearest first.
 		</member>
+		<member name="min_optical_depth" type="float" setter="set_min_optical_depth" getter="get_min_optical_depth" default="0.05">
+			A source whose puff has a lower optical depth through its middle (its rate, [member smoke_per_source], the gas's density and its width) is counted but not simulated, since nobody can see it. At the defaults the sward is always under it (at most 0.04), so grass alone runs no Flow grid. Raise [member smoke_per_source] to make it show, or set [code]0[/code] to simulate every source.
+		</member>
 		<member name="range" type="float" setter="set_range" getter="get_range" default="60.0">
 			How far round the camera crowns shed, in metres (the sward within 30 m of it at most).
 		</member>

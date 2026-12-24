@@ -61,6 +61,11 @@
 #include "servers/rendering/rendering_server.h"
 
 PhysXParticleFluid3D::SolverBackend PhysXParticleFluid3D::_resolved_solver() const {
+	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+	const bool cuda = server && server->has_gpu();
+	if (solver == SOLVER_PBD && !cuda) {
+		return SOLVER_MPM; // PhysX's particles run on CUDA only: a scene made for them still pours elsewhere
+	}
 	if (solver != SOLVER_AUTO) {
 		return solver;
 	}
@@ -71,8 +76,7 @@ PhysXParticleFluid3D::SolverBackend PhysXParticleFluid3D::_resolved_solver() con
 	if (_is_granular()) {
 		return SOLVER_MPM;
 	}
-	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
-	return (server && server->has_gpu()) ? SOLVER_PBD : SOLVER_MPM;
+	return cuda ? SOLVER_PBD : SOLVER_MPM;
 }
 
 // particle_size inflates the MPM isosurface the way it does on the PBD path
@@ -731,7 +735,7 @@ void PhysXParticleFluid3D::_make_fluid() {
 
 		mpm = memnew(MPMFluidSolver);
 		if (!mpm->has_device()) {
-			WARN_PRINT_ONCE("PhysXParticleFluid3D: the MPM compute solver could not start (no RenderingDevice / compute support).");
+			WARN_PRINT_ONCE(vformat("PhysXParticleFluid3D is off, no liquid or grains are simulated: this device lacks %s.", mpm->get_missing()));
 		}
 		return;
 	}
@@ -1710,6 +1714,10 @@ void PhysXParticleFluid3D::_notification(int p_what) {
 				_editor_preview_enter();
 				set_process_internal(true);
 			} else {
+				if (screen_space && !PhysXFluidRenderEffect::is_supported()) {
+					WARN_PRINT_ONCE("PhysXParticleFluid3D: this GPU has no 32-bit image atomics, which Screen Space splats with: the liquid is drawn as an Isosurface.");
+					set_render_mode(RENDER_MODE_ISOSURFACE);
+				}
 				if (spawn_on_ready) {
 					spawn();
 				}
@@ -2270,7 +2278,7 @@ PackedStringArray PhysXParticleFluid3D::get_configuration_warnings() const {
 		warnings.push_back(RTR("The PhysX physics server is not active. Set the 3D physics engine to \"PhysX\", or set Solver to \"MPM (compute)\"."));
 	}
 	if (solver == SOLVER_PBD && server && !server->has_gpu()) {
-		warnings.push_back(RTR("Solver is \"PBD (CUDA)\" but no CUDA device is available (or Enhanced Determinism is on) -- the fluid will be inert. Use \"Auto\" or \"MPM (compute)\"."));
+		warnings.push_back(RTR("Solver is \"PBD (CUDA)\" but no CUDA device is available (or Enhanced Determinism is on): the fluid runs on the MPM compute solver. Set Solver to \"Auto\" or \"MPM (compute)\" to see its settings."));
 	}
 	if (on_mpm && (int)mpm_colliders.size() > 32) {
 		warnings.push_back(RTR("MPM coupling uses at most 32 colliders (rigid bodies plus any nearby debris chunks); the rest are ignored."));

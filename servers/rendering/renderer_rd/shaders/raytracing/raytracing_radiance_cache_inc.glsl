@@ -39,14 +39,26 @@
 // non-primary rough hit, not only the first bounce, once the path's footprint there (the ray cone, or the segment
 // after a diffuse scatter: Muller et al. 2021's area spread) covers half a cell (SHaRC: the voxel size).
 //
+// Old light has to leave a cell when a lamp goes off, a door shuts or a train moves on, also where few paths train.
+// The resolve therefore ages every cell each frame, three ways:
+//  - The mean's sample count decays (RT_RC_AGE_FRAMES), so the mean spans a bounded number of frames, as SHaRC's
+//    accumulatedFrameNumMax bounds it, and not only of samples: 64 samples can be many seconds in a seldom hit cell.
+//  - A cell unwritten for RT_RC_STALE frames is no longer read (SHaRC's staleFrameNumMax): the hit is shaded.
+//  - A second mean over a short window runs beside the long one, with the samples' variance. When the two differ by
+//    more than the noise explains, the light changed, and the long mean forgets in proportion. This is the multiscale
+//    mean estimator of surfel GI (Barre-Brisebois et al., "Hybrid Rendering for Real-Time Ray Tracing", Ray Tracing
+//    Gems 2019, ch. 25; Halen et al., "Global Illumination Based on Surfels", SIGGRAPH 2021 Advances). It matters
+//    most here because training paths end in the cache themselves, so old light is learnt again from other cells.
+//
 // Entry, 16 uints: key, frame last written, two accumulators of fixed-point RGB plus a
-// count, the frame (+1) a path last met a shiny surface in the cell as of the last resolve
-// (0: never; what readers test), the latest such frame this trace marked (atomicMax, folded
-// in by the next resolve, so a mark made during a trace never changes reads in that trace),
-// then the mean RGB and its sample count as floats.
+// count, the short mean and the variance of one sample (luminance, two halves), the latest
+// frame (+1) a path met a shiny surface in the cell (atomicMax, folded in by the next resolve,
+// so a mark made during a trace never changes reads in that trace), the mean RGB as floats,
+// then its sample count, the frames left of the shiny mark and bits of its key (rt_rc_pack_count()).
 
 #define RT_RC_BINDING 45
-layout(set = 0, binding = RT_RC_BINDING, std430) coherent buffer RadianceCacheBuffer {
+// Not coherent (RT_TABLE_COHERENT, raytracing_inc.glsl): the means a trace reads are rt_rc_resolve()'s, from before it.
+layout(set = 0, binding = RT_RC_BINDING, std430) RT_TABLE_COHERENT buffer RadianceCacheBuffer {
 	uint data[];
 }
 rt_rc;
@@ -60,7 +72,11 @@ rt_rc;
 #define RT_RC_CLAMP 64.0 // largest radiance one sample may add
 #define RT_RC_HISTORY 64.0 // samples the mean remembers
 #define RT_RC_MIN_SAMPLES 4.0 // samples before a cell is read
-#define RT_RC_STALE 32u // frames unwritten before a cell may be taken by another key
+#define RT_RC_STALE 32u // frames unwritten before a cell is no longer read and may be taken by another key
+#define RT_RC_AGE_FRAMES 64.0 // frames a mean's sample count fades over
+#define RT_RC_HGI_SLOWER 8.0 // the ray traced GI tier trains with about an eighth of the path tracer's samples
+#define RT_RC_SHORT_BLEND 0.08 // weight of one sample in the short mean (Halen et al. 2021)
+#define RT_RC_CHANGE_SIGMAS2 3.0 // squared standard errors between the means that count as noise
 #define RT_RC_TRAIN_EVERY 8u // one pixel in this many trains the cache
 #define RT_RC_MIN_ROUGHNESS 0.4 // shinier surfaces trace on: the cache holds no view direction
 #define RT_RC_SHINY_HOLD 64u // frames a shiny surface keeps its cell from being read before the material
@@ -90,6 +106,9 @@ bool rt_rc_is_training_pixel(uvec2 p_pixel) {
 	// their tails end in the history cache), at the same one in sixteen.
 	if (rt_launch_band.orca_phase != 0u) {
 		return rt_launch_band.orca_phase == 1u && rt_orca_is_sparse(p_pixel);
+	}
+	if (rt_launch_band.pass == RT_PASS_GRID_BOUNCE) {
+		return false; // the transparents' light grid only reads: its raygen records nothing (plight_bounce())
 	}
 	uint h = (p_pixel.x * 0x8da6b343u) ^ (p_pixel.y * 0xd8163841u) ^ (rt_rc_frame() * 0xcb1ab31fu);
 	h ^= h >> 15u;
@@ -132,6 +151,19 @@ uint rt_rc_key(vec3 p, vec3 N) {
 	return max(rt_rc_hash(h ^ (floatBitsToUint(cell) | (axis << 1u) | side)), 1u);
 }
 
+// The mean's sample count (half), the frames left of the shiny mark (7 bits, RT_RC_SHINY_HOLD at most) and 9 bits of the
+// key both belong to. A cell that takes a slot over changes its key at once, but a shader core may still hold the mean of
+// the cell before in its own cache (the buffer is not coherent, and the two are apart in it): under the new key that
+// mean counts as none.
+uint rt_rc_pack_count(uint p_key, float p_count, uint p_shiny) {
+	return (packHalf2x16(vec2(p_count, 0.0)) & 0xffffu) | (p_shiny << 16u) | (p_key << 23u);
+}
+
+// The count and the shiny mark (upper 16 bits) under key p_key, 0 when they are another cell's.
+uint rt_rc_own_count(uint p_key, uint p_packed) {
+	return ((p_packed ^ (p_key << 23u)) >> 23u) == 0u ? p_packed & 0x7fffffu : 0u;
+}
+
 uint rt_rc_home(uint p_key) {
 	return rt_rc_hash(p_key ^ 0x27d4eb2fu) % RT_RC_ENTRIES;
 }
@@ -148,10 +180,9 @@ vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
 		uint k = rt_rc.data[base];
 		if (k == key) {
 			r_base = base;
-			uint shiny = rt_rc.data[base + 10u];
-			r_shiny = shiny != 0u && rt_rc_frame() + 1u - shiny < RT_RC_SHINY_HOLD;
-			float n = uintBitsToFloat(rt_rc.data[base + 15u]);
-			if (n < RT_RC_MIN_SAMPLES) {
+			uint count = rt_rc_own_count(key, rt_rc.data[base + 15u]);
+			r_shiny = (count >> 16u) != 0u;
+			if (unpackHalf2x16(count).x < RT_RC_MIN_SAMPLES) {
 				return vec4(0.0);
 			}
 			return vec4(uintBitsToFloat(rt_rc.data[base + 12u]), uintBitsToFloat(rt_rc.data[base + 13u]), uintBitsToFloat(rt_rc.data[base + 14u]), 1.0);
@@ -170,6 +201,7 @@ void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 		return;
 	}
 	uint frame = rt_rc_frame();
+	uint stamp = max(frame, 1u); // 0: a slot claimed a moment ago
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
@@ -179,16 +211,27 @@ void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 			uint prev = atomicCompSwap(rt_rc.data[base], 0u, key);
 			ours = prev == 0u || prev == key;
 		} else if (!ours && frame - rt_rc.data[base + 1u] > RT_RC_STALE) {
-			// Unwritten for a while: hand the slot to this cell, from an empty mean.
-			if (atomicCompSwap(rt_rc.data[base], k, key) == k) {
-				rt_rc.data[base + 10u] = 0u;
-				rt_rc.data[base + 11u] = 0u;
-				rt_rc.data[base + 15u] = floatBitsToUint(0.0);
-				ours = true;
+			// Unwritten for a while: hand the slot to this cell, from an empty mean. Looked at again through atomics, as
+			// the plain reads may be older than this trace; the stamp is taken before the key, so of two newcomers one
+			// gets the slot.
+			k = atomicOr(rt_rc.data[base], 0u);
+			if (k != key) {
+				uint old_stamp = atomicOr(rt_rc.data[base + 1u], 0u);
+				if (old_stamp != 0u && frame - old_stamp > RT_RC_STALE &&
+						atomicCompSwap(rt_rc.data[base + 1u], old_stamp, stamp) == old_stamp) {
+					atomicExchange(rt_rc.data[base + 15u], 0u);
+					atomicExchange(rt_rc.data[base + 10u], 0u);
+					atomicExchange(rt_rc.data[base + 11u], 0u);
+					atomicExchange(rt_rc.data[base], key);
+					k = key;
+				}
 			}
+			ours = k == key;
 		}
 		if (ours) {
-			rt_rc.data[base + 1u] = frame;
+			if (rt_rc.data[base + 1u] != stamp) {
+				atomicExchange(rt_rc.data[base + 1u], stamp);
+			}
 			uint acc = base + 2u + 4u * (frame & 1u);
 			vec3 v = min(max(p_radiance, vec3(0.0)), vec3(RT_RC_CLAMP)) * RT_RC_SCALE;
 			// Dithered rounding keeps dim light from rounding away.
@@ -204,35 +247,70 @@ void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 }
 
 // Folds the accumulator last frame wrote, and last frame's shiny marks, into the slots this thread owns. Runs in its
-// own dispatch before the trace (RT_LAUNCH_RC_RESOLVE), never beside the paths that read the means.
-void rt_rc_resolve(uint p_thread, uint p_threads) {
+// own dispatch before the trace (RT_LAUNCH_RC_RESOLVE), never beside the paths that read the means. p_slower: how many
+// times longer the cells live where fewer samples train them, so that as many stay readable.
+void rt_rc_resolve(uint p_thread, uint p_threads, float p_slower) {
 	uint frame = rt_rc_frame();
 	uint parity = (frame + 1u) & 1u;
 	for (uint s = p_thread; s < RT_RC_ENTRIES; s += p_threads) {
 		uint base = s * RT_RC_ENTRY_UINTS;
-		uint marked = rt_rc.data[base + 11u];
-		if (marked != 0u) {
-			rt_rc.data[base + 10u] = max(rt_rc.data[base + 10u], marked);
-			rt_rc.data[base + 11u] = 0u;
-		}
-		uint acc = base + 2u + 4u * parity;
-		uint n = rt_rc.data[acc + 3u];
-		if (n == 0u) {
+		uint key = rt_rc.data[base];
+		if (key == 0u) {
 			continue;
 		}
+		uint packed_count = rt_rc.data[base + 15u];
+		uint count = rt_rc_own_count(key, packed_count);
+		uint shiny = count >> 16u;
+		shiny -= min(shiny, 1u);
+		if (rt_rc.data[base + 11u] != 0u) {
+			shiny = RT_RC_SHINY_HOLD;
+			rt_rc.data[base + 11u] = 0u;
+		}
+		float old_n = min(unpackHalf2x16(count).x, RT_RC_HISTORY) * (1.0 - 1.0 / (RT_RC_AGE_FRAMES * p_slower));
+		if (frame - rt_rc.data[base + 1u] > uint(float(RT_RC_STALE) * p_slower)) {
+			old_n = 0.0;
+		}
+		uint acc = base + 2u + 4u * parity;
+		uint samples = rt_rc.data[acc + 3u];
+		if (samples == 0u) {
+			uint aged = rt_rc_pack_count(key, old_n, shiny);
+			if (aged != packed_count) {
+				rt_rc.data[base + 15u] = aged;
+			}
+			continue;
+		}
+		float n = float(samples);
 		vec3 sum = vec3(uvec3(rt_rc.data[acc], rt_rc.data[acc + 1u], rt_rc.data[acc + 2u])) / RT_RC_SCALE;
 		rt_rc.data[acc] = 0u;
 		rt_rc.data[acc + 1u] = 0u;
 		rt_rc.data[acc + 2u] = 0u;
 		rt_rc.data[acc + 3u] = 0u;
-		float old_n = min(uintBitsToFloat(rt_rc.data[base + 15u]), RT_RC_HISTORY);
 		vec3 mean = vec3(uintBitsToFloat(rt_rc.data[base + 12u]), uintBitsToFloat(rt_rc.data[base + 13u]), uintBitsToFloat(rt_rc.data[base + 14u]));
-		float total = old_n + float(n);
+
+		// The short mean and the variance of one sample. The frame's n samples count as n steps of the blend.
+		const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+		float y = dot(sum, luma) / n;
+		vec2 recent = unpackHalf2x16(rt_rc.data[base + 10u]);
+		if (old_n < 1.0) {
+			recent = vec2(y, y * y);
+		} else {
+			float blend = 1.0 - pow(1.0 - RT_RC_SHORT_BLEND, n);
+			float before = y - recent.x;
+			recent.x += blend * before;
+			recent.y = mix(recent.y, before * (y - recent.x) * n, 0.5 * blend);
+			// The squared distance of the two means in units of its variance: about 1 while the light stands still.
+			float d = dot(mean, luma) - recent.x;
+			float error2 = recent.y * (blend / ((2.0 - blend) * n) + 1.0 / old_n);
+			old_n *= min(RT_RC_CHANGE_SIGMAS2 * error2 / max(d * d, 1e-12), 1.0);
+		}
+		rt_rc.data[base + 10u] = packHalf2x16(clamp(recent, vec2(0.0), vec2(65504.0)));
+
+		float total = old_n + n;
 		mean = (mean * old_n + sum) / total;
 		rt_rc.data[base + 12u] = floatBitsToUint(mean.r);
 		rt_rc.data[base + 13u] = floatBitsToUint(mean.g);
 		rt_rc.data[base + 14u] = floatBitsToUint(mean.b);
-		rt_rc.data[base + 15u] = floatBitsToUint(total);
+		rt_rc.data[base + 15u] = rt_rc_pack_count(key, min(total, RT_RC_HISTORY), shiny);
 	}
 }
 

@@ -77,8 +77,9 @@ void PhysXSteam::_build(Node3D *p_owner) {
 	flow->set_combustion(false);
 	flow->set_emission_strength(0.0f); // vapour near 100 C does not glow
 	flow->set_temperature_range(1.0f);
-	// Steam rises: water vapour is lighter than air (18 against 29 g/mol) and starts near 100 C.
-	flow->set_buoyancy(3.0f);
+	// Steam rises: water vapour is lighter than air (18 against 29 g/mol) and starts near 100 C. The heat's share: air at
+	// 100 C is 21 % lighter than at 20 C (1 - 293 / 373), at the hottest puff's 0.7 (step()).
+	flow->set_buoyancy(0.3f);
 	flow->set_cooling_rate(1.5f);
 	flow->set_vorticity(1.5f);
 	flow->set_smoke_color(Color(0.93f, 0.94f, 0.96f));
