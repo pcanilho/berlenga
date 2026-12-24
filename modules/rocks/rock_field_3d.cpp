@@ -10346,7 +10346,9 @@ void RockField3D::_ensure_obstacles(const Rect2 &p_rect) {
 			w += sizeof(float) * n;
 			memcpy(w, cell.heights.ptr(), sizeof(float) * n);
 		}
-		WorldCache::store("rocks", zn.value, data.ptr(), data.size());
+		if (!WorldCache::store("rocks", zn.value, data.ptr(), data.size())) {
+			continue; // (No room on the disk: the zone stays.)
+		}
 		ObstacleSource source;
 		source.name = zn.value;
 		source.cells = zones[zn.key];
