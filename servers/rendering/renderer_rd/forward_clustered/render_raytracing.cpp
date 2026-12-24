@@ -6400,13 +6400,14 @@ void RenderRaytracing::_rt_ir_pairing_tables(uint32_t *r_dst) {
 
 // The sky's importance map for its light sample (sky_importance.glsl; raytracing_sky_nee_inc.glsl): one workgroup
 // reads the radiance map the trace's miss shader reads and writes the map's levels, before the trace.
-void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array) {
+void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array, bool p_by_need) {
 	RD *rd = RD::get_singleton();
 	const int variant = p_array ? 1 : 0;
 	if (!sky_importance_shader.pipeline[variant].is_valid()) {
 		return;
 	}
-	if (!p_state->sky_importance_buffer.is_valid()) {
+	const bool has_last = p_state->sky_importance_buffer.is_valid();
+	if (!has_last) {
 		p_state->sky_importance_buffer = rd->storage_buffer_create(RT_SKY_IMPORTANCE_FLOATS * sizeof(float));
 		rd->set_resource_name(p_state->sky_importance_buffer, "RT Sky Importance");
 	}
@@ -6429,8 +6430,8 @@ void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_ra
 		float border_size;
 		uint32_t size;
 		uint32_t levels;
-		uint32_t pad;
-	} push = { p_border_size, uint32_t(RT_SKY_IMPORTANCE_SIZE), uint32_t(RT_SKY_IMPORTANCE_LEVELS), 0 };
+		uint32_t flags;
+	} push = { p_border_size, uint32_t(RT_SKY_IMPORTANCE_SIZE), uint32_t(RT_SKY_IMPORTANCE_LEVELS), (p_by_need ? 1u : 0u) | (has_last ? 2u : 0u) };
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, sky_importance_shader.pipeline[variant]);
 	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
@@ -17469,12 +17470,14 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	// fails rt_sky_nee_active()).
 	{
 		const bool sky_nee = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SKY_NEE_ENABLED) != 0;
+		// ReSTIR's reservoirs weigh the camera hit's own sky sample against its bounce (raytracing_restir_pt_inc.glsl).
+		const bool by_need = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_light_sampling_by_need") && (p_rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) == 0;
 		RID sky_rid = (p_render_data && p_render_data->environment.is_valid()) ? owner->environment_get_sky(p_render_data->environment) : RID();
 		if (sky_nee && sky_rid.is_valid()) {
 			const bool use_octmap_array = owner->is_using_radiance_octmap_array();
 			RID radiance_texture = use_octmap_array ? owner->sky.sky_get_radiance_texture_rd(sky_rid) : owner->sky.sky_get_radiance_2d_texture_rd(sky_rid);
 			if (radiance_texture.is_valid()) {
-				_update_sky_importance(p_state, radiance_texture, owner->sky.sky_get_uv_border_size(sky_rid), use_octmap_array);
+				_update_sky_importance(p_state, radiance_texture, owner->sky.sky_get_uv_border_size(sky_rid), use_octmap_array, by_need);
 			}
 		} else if (p_state->sky_importance_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(p_state->sky_importance_buffer);

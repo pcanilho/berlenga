@@ -2669,7 +2669,7 @@ private:
 		RID version_shader[2];
 		RID pipeline[2];
 	} sky_importance_shader;
-	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
+	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array, bool p_by_need);
 	// The emissive surfaces' triangles summed by the light they send, and the frame's pool of points on them
 	// (rendering/pathtracing/emissive_light_pool): emissive_pool.glsl.
 	enum EmissivePoolMode {

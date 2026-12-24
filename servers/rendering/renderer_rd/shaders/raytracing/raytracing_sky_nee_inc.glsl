@@ -17,7 +17,8 @@
 // with a floor of 1% of the mean brightness, so every direction keeps a density and the estimate stays unbiased
 // where the map and the sky differ (the fog colour, the clouds over the point).
 //
-// Binding 55, floats: [0] 1 when built, [1] the finest level's width N, [2] the level count, [3] the finest level's
+// Binding 55, floats: [0] 1 when built, [1] 1 where the camera's hits draw from it too, 0 where they leave the
+// sky to their bounce rays (rendering/pathtracing/sky_light_sampling_by_need), [2] what decided that, [3] the finest level's
 // total weight; then the levels from the finest (N x N, row-major) to 1 x 1.
 
 #define RT_SKY_NEE_BINDING 55
@@ -41,6 +42,21 @@ bool rt_sky_nee_active() {
 		return false;
 	}
 	return uint(rt_sky_importance.data.length()) >= RT_SKY_NEE_HEADER + RT_SKY_NEE_FLOATS && rt_sky_importance.data[0] == 1.0;
+}
+
+// rendering/pathtracing/sky_light_sampling_by_need: true while the sky is even enough for the camera's hits to leave it to
+// their bounce rays (sky_importance.glsl). Only with rt_sky_nee_active().
+bool rt_sky_is_even() {
+	return rt_sky_importance.data[1] == 0.0;
+}
+
+// The bounce ray's density (PathState::bsdf_pdf) with, in its lowest bit, whether the hit it left took no sky sample.
+float rt_sky_mark_pdf(float p_pdf, bool p_left_to_bounce) {
+	return uintBitsToFloat(p_left_to_bounce ? floatBitsToUint(p_pdf) | 1u : floatBitsToUint(p_pdf) & ~1u);
+}
+
+bool rt_sky_pdf_counts_whole(float p_pdf) {
+	return (floatBitsToUint(p_pdf) & 1u) != 0u;
 }
 
 // Equal-area octahedral map (Clarberg 2008; Falcor MathHelpers.slang), z up, square [-1, 1]^2.

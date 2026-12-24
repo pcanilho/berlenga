@@ -3047,7 +3047,8 @@ void main() {
 			// Found by the bounce ray at a point that also drew a direction from the sky: weighed against that draw
 			// (power heuristic). bsdf_pdf is the bounce's density there (sample_surface_continuation()); 0, or a
 			// medium or walk code under their flags, where the ray left a lobe no light sample draws.
-			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active()) {
+			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active() &&
+					!rt_sky_pdf_counts_whole(ps.bsdf_pdf)) {
 				float a = ps.bsdf_pdf * ps.bsdf_pdf;
 				float pl = rt_sky_pdf(gl_WorldRayDirectionEXT);
 				sky_color *= a / (a + pl * pl);
