@@ -10771,8 +10771,8 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			geometry_data.push_back(row);
 			motion_indices.push_back(motion);
 			if (part.row < geometry_material_slots.size()) {
-				const uint32_t slot = geometry_material_slots[part.row];
-				geometry_material_slots.push_back(slot);
+				const uint32_t material_slot = geometry_material_slots[part.row];
+				geometry_material_slots.push_back(material_slot);
 			}
 			RT_VALIDATE(const RTGeometrySources sources = geometry_sources[part.row]; geometry_sources.push_back(sources));
 			if (part.coverage_records) {

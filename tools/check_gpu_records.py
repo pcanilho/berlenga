@@ -11,6 +11,9 @@
 2. Struct layouts shared with GLSL. Where C++ says static_assert(sizeof(T) == N, "Must match Job in file.glsl") or
    "T must be N bytes for std430" (matched by name, T, or RT_T as T or RTT, among structs a buffer block holds), the
    GLSL struct's std430 size must be N too.
+3. Trace calls. Where raytracing_inc.glsl defines RT_SBT_STRIDE, each traceRayEXT() and hitObjectTraceRayEXT() must pass
+   it as sbtRecordStride: with 0, every geometry of a BLAS takes the first one's hit group, and only a plant or mesh
+   of several materials shows it.
 
     python3 tools/check_gpu_records.py [repo root]
 """
@@ -54,6 +57,35 @@ for f in SRC:
         problems.append(
             f"{rel(f)}:{n}: hit group offset built without {offset_rule} (use _rt_rd_instance()): {line.strip()[:140]}"
         )
+
+# 3. Trace calls.
+def call_arguments(text, start):
+    arguments, depth, begin = [], 1, start
+    for i in range(start, len(text)):
+        if text[i] in "([":
+            depth += 1
+        elif text[i] in ")]":
+            depth -= 1
+        if depth == 0 or (depth == 1 and text[i] == ","):
+            arguments.append(text[begin:i].strip())
+            begin = i + 1
+        if depth == 0:
+            return arguments
+    return arguments
+
+
+traces = 0
+RT_SHADERS = glob.glob(os.path.join(ROOT, "servers/rendering/renderer_rd/shaders/raytracing/*.glsl"))
+shader_text = {f: re.sub(r"//[^\n]*", "", open(f, errors="replace").read()) for f in sorted(RT_SHADERS)}
+if any(re.search(r"#define\s+RT_SBT_STRIDE\b", text) for text in shader_text.values()):
+    for f, text in shader_text.items():
+        for m in re.finditer(r"\b(traceRayEXT|hitObjectTraceRayEXT)\s*\(", text):
+            arguments = call_arguments(text, m.end())
+            stride = 4 if m.group(1) == "traceRayEXT" else 5  # The hit object comes first.
+            traces += 1
+            if len(arguments) != stride + 7 or arguments[stride] != "RT_SBT_STRIDE":
+                line = text.count("\n", 0, m.start()) + 1
+                problems.append(f"{rel(f)}:{line}: {m.group(1)}() without RT_SBT_STRIDE as its sbtRecordStride")
 
 # 2. Shared struct layouts.
 SCALAR = {"float": (4, 4), "int": (4, 4), "uint": (4, 4), "bool": (4, 4)}
@@ -173,5 +205,5 @@ for f in SRC:
 
 for p in problems:
     print("GPU RECORDS: " + p)
-print(f"check_gpu_records: {len(set(checked))} C++/GLSL struct pairs compared, {len(problems)} problem(s)")
+print(f"check_gpu_records: {len(set(checked))} C++/GLSL struct pairs compared, {traces} trace calls, {len(problems)} problem(s)")
 sys.exit(1 if problems else 0)
