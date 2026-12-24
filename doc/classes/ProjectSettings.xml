@@ -4606,6 +4606,9 @@
 			If [code]true[/code], a tile of which only some pixels find their page is drawn with both shaders, each on its own pixels: the one of [member rendering/terrain/virtual_texture/page_shader] and the full material. If [code]false[/code], one pixel without a page sends the whole tile to the full material.
 			[b]Note:[/b] Only in the Forward+ renderer. It needs the depth prepass, and gives way in views where a material uses the stencil.
 		</member>
+		<member name="rendering/terrain/virtual_texture/patch_pages" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the ground a [GroundSurface3D] draws round its target reads the pages wherever nothing has pressed, dug or wetted it and the page holds the same face; the rest is blended from the material's layers. If [code]false[/code], all of it is blended. Read when the ground's shader is built.
+		</member>
 		<member name="rendering/textures/basis_universal/rdo_dict_size" type="int" setter="" getter="" default="1024">
 			The dictionary size for Rate-Distortion Optimization (RDO) when importing textures as Basis Universal and when RDO is enabled, ranging from [code]64[/code] to [code]65536[/code]. Higher values reduce the file sizes further, but make encoding times significantly longer.
 		</member>
