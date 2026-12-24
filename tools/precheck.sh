@@ -733,6 +733,41 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/async_sky/project.godot ]; then
+	echo "== smoke: clouds after a jump of the camera (Forward+, Mobile, path traced)"
+	# 24 Dec: a cut, a respawn or a bench's next viewpoint kept the clouds' history of the place before. Torn edges stood in the
+	# sky for a second, and Forward+ showed black 8x8 blocks where the ground had hidden the sky (it skips what is hidden).
+	# Each launch jumps 600 m under clouds that stand still. Its first frame there must look like the settled sky of a camera
+	# that was there from the start.
+	BAD_J='SCRIPT ERROR|Error compiling|undeclared identifier|Uniform set|Validation Error|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'
+	bench_snapshot docs/bench/async_sky
+	j_fail=""
+	# Measured at the jump, without and with the cure: Forward+ 24 and 38 dB, Mobile 30 and 38, path traced 30 and 34.
+	for run in "forward_plus|forward_plus|250|36|--res=640x360" "mobile|mobile|100|35|--res=640x360" "path_traced|forward_plus|40|32|--res=320x180 --pt"; do
+		IFS='|' read -r name method at least bench_args <<<"$run"
+		for jump in "$at" 0; do
+			log="$OUT/smoke_sky_jump_${name}_$jump.log"
+			# shellcheck disable=SC2086 # the bench's arguments
+			launch_watched 600 300 "$log" "$BAD_J" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/async_sky --rendering-driver vulkan \
+				--rendering-method $method --fixed-fps 30 -- --segments --wall --still --density=0.02 --time-scale=0 --jump=$jump --jump-by=600 \
+				--shots=$at --frames=$((at + 2)) --out="$OUT/smoke_sky_jump_${name}_$jump.png" $bench_args
+			rc=$?
+			if [ $rc -ne 0 ] || grep -qE "$BAD_J" "$log"; then
+				j_fail="$j_fail $name(rc=$rc)"
+			fi
+		done
+		cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_sky_jump_${name}_$at" "$OUT/smoke_sky_jump_${name}_0" "$at" --min-psnr "$least")"
+		echo "$name: $cmp_out"
+		echo "$cmp_out" | grep -q ' PASS' && ! echo "$cmp_out" | grep -q ' FAIL' || j_fail="$j_fail $name(still)"
+	done
+	bench_restore docs/bench/async_sky
+	if [ -n "$j_fail" ]; then
+		result FAIL "smoke clouds after a jump:$j_fail (see $OUT/smoke_sky_jump_*.log)"
+	else
+		result PASS "smoke clouds after a jump (Forward+, Mobile and path traced look settled in the first frame)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_parity/project.godot ]; then
 	echo "== smoke: every material feature and light option (Mobile against Forward+)"
 	BAD_M='SCRIPT ERROR|Error compiling|undeclared identifier|compilation error|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'

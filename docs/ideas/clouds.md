@@ -2404,6 +2404,32 @@ Measured on lavapipe, on against off:
 - The cloud pass with the board in front: about 125 ms to 50 ms, the air pass about halved, with a third of the view
   still sky.
 
+### After a jump of the camera (24 Dec 2026)
+
+Two pictures of a 4090 run, each taken after the camera had been put elsewhere, showed torn cloud edges, and black squares of
+8 x 8 pixels past a ridge. Both are the reprojected half resolution pass:
+
+- The history followed the camera however far it went. 600 m to the side under a layer 1500 m up, it bent the clouds of the old
+  place over the new view and kept them for a second. Unreal and Unity drop the history at a camera cut, which their games or
+  cameras announce. Here a move of over 50 m in a frame, by which the layer also moves more than a sixteenth of the picture, starts the
+  history again. A fast flight's slow frame stays under it, and a turn alone never counts: the history is right there.
+- The mask of the hidden sky is read where a pixel's direction was, the history where its cloud was. After a jump these
+  are different places: a pixel could be left out as hidden and have its history off the screen, so nothing was drawn at
+  all. Hidden sky is now skipped only while the layer moves by no more than a block of the mask, and a pixel without
+  history shows the nearest edge of it and starts anew.
+
+`docs/bench/async_sky --jump=F` (640x360, lavapipe, still clouds), the first frame after the jump against the settled sky of a
+camera that was there from the start:
+
+| | before | now |
+|---|---|---|
+| Forward+ | 24.3 dB, 869 black pixels | 38.1 dB, none |
+| Mobile | 30.2 dB | 37.8 dB |
+| path traced (320x180) | 30.1 dB | 33.7 dB |
+
+A slow walk (`--move=0.1`) and a turn of 9 degrees a frame past the ridge (`--whip`) give the same picture to the bit as before.
+The Precheck repeats the three rows.
+
 ## Two frames' rays together, every second frame (23 Dec 2026)
 
 RTX 4090, 1920x1080 to 1440p, the tree of 22 Dec: the screen's cloud pass costs 2.7 to 3.1 ms in the meadow and the valley, raster and

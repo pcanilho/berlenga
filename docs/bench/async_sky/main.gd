@@ -19,6 +19,10 @@ extends Node3D
 # --sky-dirty moves its cover a little every frame so the radiance map updates every frame, as in play.
 # --wall: a ridge all round hides the sky below its uneven top, up to 25 degrees (rendering/environment/sky/skip_hidden:
 # the hidden sky is drawn rarely); --wall=H: up to H degrees. --reveal=F: the ridge goes at frame F.
+# --jump=F: at frame F the camera is --jump-by=M metres to the side (default 600), out of the ridge (--wall), as a cut or a
+# respawn puts it; --jump-turn=D: and turned by D degrees. The clouds' layer is 1500 m up (the --segments sky).
+# --whip=F: from frame F the camera turns by --whip-turn=D degrees (default 9) a frame for 10 frames, past the ridge.
+# --form=F: a clear sky until frame F, then the clouds are there (--segments), as when the weather's clock runs fast.
 # --time-scale=S: how fast the test sky moves (default 1; far faster than clouds do).
 # --shots=A,B,..: frames saved to --out with _A, _B.. before .png. --still: the camera does not turn. --move=M: it moves M
 # metres a frame. Compare with RD_SKY_SKIP_HIDDEN=0; RD_PIPELINE_STATS=1 --gpu-profile counts the passes' work.
@@ -27,6 +31,7 @@ var kv := {}
 var _wall: Node3D # --wall
 var cam: Camera3D
 var _weather_sky: Material # --weather-sky
+var _form_sky: ShaderMaterial # --form
 
 
 func _ready() -> void:
@@ -59,6 +64,8 @@ func _ready() -> void:
 		mat.set_shader_parameter("time_scale", float(kv["time-scale"]))
 	if kv.has("density"):
 		mat.set_shader_parameter("density", float(kv["density"]))
+	if kv.has("form"):
+		_form_sky = mat
 	var sky := Sky.new()
 	sky.sky_material = mat
 	sky.process_mode = Sky.PROCESS_MODE_REALTIME
@@ -121,6 +128,8 @@ func _ready() -> void:
 		pane.material_override = glass
 		add_child(pane)
 
+	if kv.has("jump") or kv.has("whip"):
+		RenderingServer.sky_set_reprojection_layer(sky.get_rid(), Vector3(), 1500.0)
 	cam = Camera3D.new()
 	cam.fov = 70
 	add_child(cam)
@@ -178,11 +187,15 @@ func _pose(f: int) -> void:
 		# (time-sliced) every frame.
 		_weather_sky.set_shader_parameter("cloud_cover", 0.6 + 0.0001 * sin(f * 0.1))
 	cam.position.x = f * float(kv.get("move", "0"))
-	if kv.has("still"):
-		cam.rotation_degrees = Vector3(12.0, 0.0, 0.0)
-		return
 	# A slow turn and a tilt: the reprojection's history moves, and the horizon (grazing rays) stays in frame.
-	cam.rotation_degrees = Vector3(12.0 + 4.0 * sin(f * 0.05), -f * 0.4, 0.0)
+	cam.rotation_degrees = Vector3(12.0, 0.0, 0.0) if kv.has("still") else Vector3(12.0 + 4.0 * sin(f * 0.05), -f * 0.4, 0.0)
+	if kv.has("jump") and f >= int(kv["jump"]):
+		cam.position.x += float(kv.get("jump-by", "600"))
+		cam.rotation_degrees.y += float(kv.get("jump-turn", "0"))
+	if kv.has("whip"):
+		cam.rotation_degrees.y += float(kv.get("whip-turn", "9")) * clampi(f - int(kv["whip"]) + 1, 0, 10)
+	if _form_sky:
+		_form_sky.set_shader_parameter("cover", 1.0 if f >= int(kv["form"]) else 0.0)
 
 
 # Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
