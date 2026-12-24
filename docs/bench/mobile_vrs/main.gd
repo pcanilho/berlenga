@@ -17,7 +17,7 @@
 #   --frames=N         frames per shot before its still (default 12)
 #   --expect-coarse    fail when nothing was shaded coarsely, or no cut-out surface the cut can't reach
 #   --no-depth-test    draws back to front without a depth test or a sky: WARP, Microsoft's software Direct3D 12 device, stops in
-#                      every draw that tests depth under a rate image (docs/bench/d3d12_rates). Nothing writes depth then, so
+#                      every draw that tests depth under a rate image (#822). Nothing writes depth then, so
 #                      `move` and `ssao` say nothing.
 #   --out=PREFIX       PREFIX_<shot>.png and PREFIX_<shot>_rates.png (default user://mobile_vrs)
 # The full-rate picture to compare with: the same launch with rendering/vrs/adaptive_sensitivity = 0 (override.cfg).

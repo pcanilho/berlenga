@@ -109,6 +109,30 @@ and Intel's VALAR and the Gears articles don't discuss it. So:
 - One coarse tile in 16, each of a 4x4 block in its turn, shades at full rate for a frame and is measured afresh. Where the
   analysed picture is accumulated (TAA, DLSS, FSR 2) a turn lasts 8 frames and the measurement is its last frame's. New
   detail in a coarse tile is seen after 16 frames at most (128 accumulated), and it costs 1/16 of what coarse rates save.
+- Under a moving camera a tile is judged by the worst of its samples, as before, but carries on the error at one point only.
+  Carrying the worst made errors spread a tile a frame: in a model of the tiles, quarter-rate tiles fell from 53% to none.
+  Always the centre is no answer either: below half a tile a frame it never leaves its tile, and the errors stand still
+  while the picture moves. So the point is another one every frame, the same in all tiles (stochastic filtering, Pharr et
+  al. 2024; R2 sequence, Roberts 2018). The model, noise moving at 0.3 / 1.3 tiles a frame:
+
+  | carried | quarter rate | coarser than its true error asks |
+  | --- | --- | --- |
+  | measured (ideal) | 53 / 54% | 0 / 0% |
+  | the worst | 0 / 0% | 0 / 0% |
+  | the centre | 44 / 37% | 3.2 / 2.9% |
+  | the moving point | 51 / 51% | 1.8 / 1.9% |
+
+  The passes themselves over 56 frames of a scrolling picture, coarse pixels averaged (lavapipe, 1280x720, 16 px tiles;
+  measured alone each frame would have 66% quarter tiles):
+
+  | pixels a frame | Forward+, worst / moving point | Mobile, worst / moving point |
+  | --- | --- | --- |
+  | 0 | 53 / 53% | 53 / 53% |
+  | 1 | 53 / 53% | 0 / 41% |
+  | 5 | 6 / 55% | 0 / 49% |
+  | 21 | 14 / 55% | 1 / 47% |
+
+  Tiles coarser than their own full-rate picture asks: 1.8% at most, and 3.7% at 1 pixel a frame on Forward+ (3.6% before).
 
 Counting only the pairs that straddle two coarse pixels was looked at (24 Dec review) and left out. Inside a 2x2 block
 half the pairs are zero, so the error reads 1/sqrt(2) of the difference two pixels apart. In an image with the 1/f
