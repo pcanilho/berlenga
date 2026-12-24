@@ -107,6 +107,36 @@ inline void perf_feature_set(RenderingPerfFeature p_feature, int64_t p_value) {
 	rendering_perf_features[p_feature].store(p_value, std::memory_order_relaxed);
 }
 
+// A frame can draw several scenes (small bakes, inset views): the counts that stand for one render are those of the
+// frame's largest by pixels times instances, at least half the largest of the frame before (dynamic resolution moves
+// it). Render thread only.
+struct RenderingPerfRender {
+	uint64_t frame = UINT64_MAX;
+	int64_t largest = 0; // Of this frame's renders so far.
+	int64_t largest_before = 0;
+	bool counted = false; // The render under way.
+};
+inline RenderingPerfRender rendering_perf_render;
+
+inline void perf_render_begin(uint64_t p_frame, int64_t p_size) {
+	RenderingPerfRender &r = rendering_perf_render;
+	if (r.frame != p_frame) {
+		r.frame = p_frame;
+		r.largest_before = r.largest;
+		r.largest = 0;
+	}
+	r.counted = p_size > 0 && p_size >= r.largest && p_size >= r.largest_before / 2;
+	r.largest = p_size > r.largest ? p_size : r.largest;
+}
+
+inline void perf_render_skip() { // A reflection probe's faces.
+	rendering_perf_render.counted = false;
+}
+
+inline bool perf_render_counted() {
+	return rendering_perf_render.counted;
+}
+
 inline void perf_feature_add(RenderingPerfFeature p_feature, int64_t p_value) {
 	rendering_perf_features[p_feature].fetch_add(p_value, std::memory_order_relaxed);
 }

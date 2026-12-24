@@ -5696,6 +5696,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	ERR_FAIL_COND(p_render_buffers.is_null());
 
+	if (p_reflection_probe.is_null()) {
+		const Size2i perf_size = p_render_buffers->get_render_size();
+		perf_render_begin(RSG::rasterizer->get_frame_number(), int64_t(perf_size.x) * perf_size.y * int64_t(scenario->instance_data.size()));
+	} else {
+		perf_render_skip();
+	}
+
 	render_pass++;
 
 	scene_render->set_scene_pass(render_pass);
@@ -5996,7 +6003,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				light->static_shadow_dirty = false;
 			}
 		}
-		if (p_reflection_probe.is_null()) {
+		if (perf_render_counted()) {
 			// Path tracing plans the cascades but gathers no caster and draws none.
 			perf_feature_set(PERF_SHADOW_VIEWS, cull.rt_enabled ? 0 : shadow_views);
 			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, cull.rt_enabled ? 0 : shadow_views_masked);

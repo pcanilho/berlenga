@@ -13,6 +13,14 @@ The grass and landscape benches print one line after their timed frames, from `R
 
 `PERF_FEATURES frames=N rt_slots_kept=… rt_tiny_culled=… cull_records=… cull_records_drawn=… …`
 
+A frame can draw more than one scene (the grass's far colour bake draws three small ones): the counts of one render are those of
+the largest, by pixels times instances.
+
+To count in the cloud, set `BERLENGA_SKIP_GPU=1` for raster (draws left out, culling still runs) or `=2` for path tracing
+(traces and structure builds left out too: what the GPU counts then reads 0). A path traced meadow on Mesa's software
+driver needs `sysctl -w vm.max_map_count=1048576`: each descriptor set there is a mapping of its own, and past the 65,530
+Linux allows the driver crashes.
+
 `tools/perf_reach.py check RUN_DIR` reads that line from the sentinel logs and fails when a speed-up reaches less than
 `tools/perf_reach.json` asks of it in that scene. The static checks of `tools/precheck.sh` fail when a speed-up is on by
 default and has no entry there: a counter with its least value, or the reason why nothing counts it.
