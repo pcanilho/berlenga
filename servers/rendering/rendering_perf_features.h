@@ -123,6 +123,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
 	PERF_HEIGHT_FIELD_KTRIS, // Thousands of triangles sent for them, over the run.
 	PERF_SHELTER_IDLE, // Updates of RainFall3D and SnowFall3D that left theirs alone, nothing falling, over the run.
+	PERF_SNOW_FALL_ASLEEP, // Updates of SnowFall3D that ended there, no snow in the air, over the run,
+	PERF_SNOW_COVER_ASLEEP, // and of SnowCover3D that left out what only snow and ice read.
 	// Both.
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
@@ -355,6 +357,8 @@ inline Dictionary perf_features_get() {
 		"height_field_whole",
 		"height_field_ktris",
 		"shelter_idle",
+		"snow_fall_asleep",
+		"snow_cover_asleep",
 		"async_groups",
 		"async_beside",
 		"async_early",
