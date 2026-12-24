@@ -498,3 +498,22 @@ curve or the sections turn, and keeps one box for each stretch and one for the w
 Checked beside the full search at 500,000 places round 24 rivers from nearly flat to steeper than 45 degrees: none refused
 that the search accepts. `docs/bench/river/reach_test.gd` repeats the check against its own search and fails when the
 height term is left out.
+
+## One sky for all the water (24 December 2026)
+
+A water surface mirrors the sky from a small picture of it (128 x 64, `WaterRasterReflections`), baked on the card, read
+back and summed for the light it sends on level water. Every river, lake and sea kept its own, although they lie under the
+same sky: the valley's 17 or so waters were made in the same frame, so each 240th frame baked, read back, summed and
+uploaded about 17 equal pictures in one frame. In the cloud that is about 0.9 ms of the main thread for each (an estimate
+from call stacks).
+
+Unreal's sky light works from one capture of the scene's sky, which everything it lights reads. `_sky_bake()` does the same:
+one bake for each sky, asked for by the first water that needs it in the frame it is due, held by all of them as one texture
+that is updated in place.
+
+- A water that comes later (a lake dug in the editor, a river streamed in) takes the picture there is, with no bake.
+- Under a new sky the water keeps the last picture until the new sky's lands, as before.
+- A black picture is read again every 10 frames and taken after three, as before, counted once for the sky and not by each water.
+- A sky no water asked for in 3,600 frames is let go when the next new one comes.
+
+Counter: `water_sky_bakes` (the landscape bench's PERF_FEATURES). Test: `docs/bench/water_surface/sky_bake_test.gd`.
