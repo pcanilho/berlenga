@@ -26429,15 +26429,15 @@ vec3 plant_wind(vec3 wp, float h) {
 	LeafOptics optics;
 	if (al >= 0 && measured_leaf_optics(preset, optics)) {
 		// Measured lower face over upper (trees.md 5bq).
-		code = code.insert(al + albedo_line.length(), vformat(R"(
+		code = code.insert(al + albedo_line.length(), R"(
 	if (!FRONT_FACING) {
-		ALBEDO *= vec3(%.3f, %.3f, %.3f);
-	})", optics.under.r, optics.under.g, optics.under.b));
+		ALBEDO *= leaf_under;
+	})");
 		// Light through is the leaf's whatever face is seen: over the lower face's albedo there.
 		const String under_back = "	BACKLIGHT = (backlight.rgb + backlight_tex);\n";
 		const int ub = code.find(under_back);
 		if (ub >= 0) {
-			code = code.insert(ub + under_back.length(), vformat("	if (!FRONT_FACING) {\n		BACKLIGHT /= vec3(%.3f, %.3f, %.3f);\n	}\n", optics.under.r, optics.under.g, optics.under.b));
+			code = code.insert(ub + under_back.length(), "	if (!FRONT_FACING) {\n		BACKLIGHT /= leaf_under;\n	}\n");
 		}
 	} else if (al >= 0 && leaf_underside > 0.0f) {
 		code = code.insert(al + albedo_line.length(), R"(
@@ -26522,7 +26522,7 @@ float tree_wind_speed(vec4 s, float h) {
 	return i < 0.5 ? mix(s.x, s.y, t) : (i < 1.5 ? mix(s.y, s.z, t) : mix(s.z, s.w, t));
 }
 )";
-	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
+	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform vec3 leaf_under = vec3(1.0);\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
 	// The path tracer: flutter is a raster motion of millimetres; the traced leaves keep their
 	// shape and follow the bones. A static tree is traced from its rest mesh (no capture), a
 	// rigged one is captured only when its bones move (as the plain material was), never because
@@ -26574,6 +26574,9 @@ float tree_wind_speed(vec4 s, float h) {
 		m->set_shader_parameter("leaf_cols", float(leaf_scan_cols[preset] + (leaf_scan_aspect[preset] > 0.0f ? 1 : 0)));
 	}
 	m->set_shader_parameter("leaf_underside", leaf_underside);
+	if (measured_leaf_optics(preset, optics)) {
+		m->set_shader_parameter("leaf_under", Vector3(optics.under.r, optics.under.g, optics.under.b)); // the bakes read it too
+	}
 	if (_leaves_are_thin_casters(p_base)) {
 		m->set_shader_parameter("rt_thin_caster_light", _leaf_mean_light(p_base));
 	}
