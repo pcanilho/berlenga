@@ -22,7 +22,9 @@
 #include "core/math/projection.h"
 #include "core/math/transform_3d.h"
 #include "core/object/ref_counted.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
+#include "core/templates/a_hash_map.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/safe_refcount.h"
@@ -170,6 +172,11 @@ public:
 		float world_lo = 0.0f;
 		float world_hi = 0.0f;
 	};
+	// A request or ground report of a page feedback readback, and how many of its cells (8 x 8 pixels) made it.
+	struct RequestCount {
+		uint64_t request;
+		int cells;
+	};
 	// The ground's height range and steep faces' sides under a small rect, from the heights themselves (side pages
 	// finer than the grid's cells).
 	// The ground's height range, each side's steep faces' height range and which sides have any (bits +x, -x, +z,
@@ -187,6 +194,8 @@ private:
 	struct Want {
 		uint64_t key;
 		float priority; // smaller first
+		// By key where the priorities are equal: the order never hangs on the sort or on a hash table.
+		_FORCE_INLINE_ bool operator<(const Want &p_other) const { return priority != p_other.priority ? priority < p_other.priority : key < p_other.key; }
 	};
 
 	int atlas_pages = 24; // per side
@@ -260,8 +269,47 @@ private:
 	int feedback_cells_held = 0; // of those, the ones whose page was resident
 	int feedback_cells_next = 0; // and the ones that read the next coarser page instead
 	HashMap<uint64_t, FeedbackEntry> feedback_keys;
+	AHashMap<uint64_t, float> asked; // this frame's wants by feedback, and the coarsest level's, with their priority
+
+	// The view's work that only reads the ground runs on a worker between two updates (Unreal's virtual textures analyse
+	// their feedback and gather the requests on tasks the same way): the walk over every level's pages for those within
+	// the view's bands, and the count of a readback's requests, one per 8 x 8 pixels. update() takes both a frame later.
+	// The walk's pages only fill the slots the asked-for ones leave, so a frame's delay is a prefetch come a frame late;
+	// after a cut, or before the first pages, update() walks itself. A view that did not change keeps its walk.
+	struct WalkView {
+		Vector3 cam;
+		Vector3 forward;
+		Plane planes[6];
+		int plane_count = 0;
+		double pix = 0.0; // the output pixel's angle (rad)
+		Rect2 plan; // the world's
+		int base = 0;
+		double c_floor = 0.0;
+		bool sides = false;
+		bool relief = false;
+		uint32_t serial = 0; // range_serial
+		bool operator==(const WalkView &p_other) const;
+		bool is_cut_from(const WalkView &p_other) const;
+	};
+	static constexpr float IN_VIEW_OFFSET = 5e5f; // the priority of a page out of the view starts here
+	struct Walk {
+		WalkView view;
+		LocalVector<Want> pages; // best first, each once
+		AHashMap<uint64_t, float> priorities; // the same by key
+		bool valid = false;
+	};
+	Walk walk;
+	WalkView walk_view; // what the running task walks for
+	bool walk_due = false;
+	WorkerThreadPool::TaskID walk_task = WorkerThreadPool::INVALID_TASK_ID;
+	LocalVector<uint64_t> requests_raw; // a readback on its way to the task
+	AHashMap<uint64_t, int> requests_seen; // the task's own
+	LocalVector<RequestCount> requests; // counted, for the next update
+	void _walk_pages(const WalkView &p_view);
+	void _walk_run(void *p_userdata);
+	void _walk_launch(const WalkView &p_view);
 	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
-	LocalVector<uint64_t> ground_reports; // the last readback's reports on the shader the ground needs
+	LocalVector<RequestCount> ground_reports; // the last readback's reports on the shader the ground needs, each once
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
 	void _side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const;
@@ -345,7 +393,12 @@ public:
 	int get_bake_budget() const { return bake_budget; }
 	void set_heights(const HeightGrid &p_heights);
 	// The heights the fine range function reads have changed: every page's range is read again.
-	void ranges_changed() { range_serial++; }
+	void ranges_changed() {
+		walk_finish();
+		range_serial++;
+	}
+	// Waits for the worker that reads the ground: before the ground's grid or its heights are replaced.
+	void walk_finish();
 	// A footprint's level is the floor of its log2 size: its long axis is up to twice the anisotropy in that level's
 	// texels, and the filter reaches half of it each way from the texel. Past BORDER it reads the next slot's page.
 	void set_anisotropy(float p_anisotropy) { anisotropy = CLAMP(p_anisotropy, 1.0f, float(BORDER) - 0.5f); }
@@ -389,7 +442,7 @@ public:
 	// what the blend per pixel is needed for there: 0 nothing, 1 a page not held yet, 2 what no page holds, 3 a face its
 	// page does not show, 4 ground not baked there.
 	static constexpr real_t REPORT_CELL = 16.0;
-	const LocalVector<uint64_t> &get_ground_reports() const { return ground_reports; }
+	const LocalVector<RequestCount> &get_ground_reports() const { return ground_reports; }
 	static bool next_coarser(); // rendering/terrain/virtual_texture/next_coarser
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
 	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
