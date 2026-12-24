@@ -22,12 +22,14 @@ func check(ok: bool, what: String) -> void:
 func settle(land: Landscape3D) -> bool:
 	var builds := -1
 	var still := 0
-	for i in 600:
+	# By time: without a display 600 frames can pass before the first ground is built.
+	var start := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - start < 300_000:
 		await process_frame
 		var st := land.get_stats()
 		still = still + 1 if int(st["mesh_builds"]) == builds and not st["busy"] else 0
 		builds = int(st["mesh_builds"])
-		if still >= 10:
+		if still >= 10 and builds > 0:
 			return true
 	return false
 
