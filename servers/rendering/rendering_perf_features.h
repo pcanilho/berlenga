@@ -243,6 +243,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
 	PERF_RT_CAGE_JOBS_KEPT, // Plant copies on animated cages whose jobs stay on the GPU between frames.
 	PERF_RT_CAGE_JOBS_SENT, // Of those, sent again this frame: their level changed, or a neighbour's.
+	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
+	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
 	PERF_FEATURE_MAX,
 };
 
@@ -527,6 +529,8 @@ inline Dictionary perf_features_get() {
 		"shadow_kept_movers_total",
 		"rt_cage_jobs_kept",
 		"rt_cage_jobs_sent",
+		"rt_capture_draws",
+		"rt_capture_calls",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

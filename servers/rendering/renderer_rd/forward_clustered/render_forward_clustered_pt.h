@@ -82,6 +82,10 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		bool shader_ready = false;
 		uint64_t input_mask = 0;
 		RID shader_rid;
+		// The vertex array of mesh, a mesh surface the captures share.
+		const void *mesh = nullptr;
+		RID mesh_array;
+		RD::VertexFormatID mesh_format = 0;
 		// The pipeline of shader for this vertex format and these MultiMesh flags.
 		RD::VertexFormatID vertex_format = 0;
 		uint32_t multimesh_flags = UINT32_MAX;
@@ -90,11 +94,47 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		RID capture_shader;
 		RID output;
 		RID capture_set;
-		// Bound in the list.
-		RID bound_transforms;
-		RID bound_material;
-		RID bound_capture;
 	};
+	// What a capture's vertices read of their draw. Mirrors RTCaptureCall in rt_capture_inc.glsl.
+	struct RTCaptureCall {
+		uint32_t instance_index = 0;
+		uint32_t multimesh_motion_vectors_current_offset = 0;
+		uint32_t multimesh_motion_vectors_previous_offset = 0;
+		uint32_t assembly = 0;
+		uint32_t assembly_band_parts = 0;
+		uint32_t pad = 0;
+		uint64_t transforms_address = 0;
+		uint64_t states_address = 0;
+		uint64_t parts_address = 0;
+	};
+	static_assert(sizeof(RTCaptureCall) == 48, "Must match RTCaptureCall in rt_capture_inc.glsl.");
+	static constexpr uint32_t RT_CAPTURE_COPY_BITS = 18; // As in rt_capture_inc.glsl.
+	// VkDrawIndirectCommand
+	struct RTCaptureCommand {
+		uint32_t vertex_count = 0;
+		uint32_t instance_count = 0;
+		uint32_t first_vertex = 0;
+		uint32_t first_instance = 0;
+	};
+	// Captures drawn by one indirect call: neighbours in rt_capture_order with everything bound in common.
+	struct RTCaptureBatch {
+		RID pipeline;
+		RID vertex_array;
+		RID material_set;
+		RID capture_set;
+		RID dice_args; // A diced capture's own command, drawn alone.
+		uint32_t dice_args_offset = 0;
+		bool whole = false; // One capture of more copies than RT_CAPTURE_COPY_BITS count.
+		uint32_t first = 0; // In rt_capture_calls and rt_capture_commands.
+		uint32_t count = 0;
+	};
+	LocalVector<RTCaptureCall> rt_capture_calls;
+	LocalVector<RTCaptureCommand> rt_capture_commands;
+	LocalVector<RTCaptureBatch> rt_capture_batches;
+	LocalVector<RID> rt_capture_reads; // The buffers the calls name.
+	RID rt_capture_call_buffer;
+	RID rt_capture_command_buffer;
+	uint32_t rt_capture_call_capacity = 0;
 	// The order captures are recorded in.
 	struct RTCaptureOrder {
 		uint64_t shader = 0;
@@ -113,7 +153,8 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		}
 	};
 	LocalVector<RTCaptureOrder> rt_capture_order;
-	bool _record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element, RTCaptureRecordState &r_state);
+	bool _add_rt_capture(uint32_t p_element, RTCaptureRecordState &r_state);
+	void _reserve_rt_capture_calls(uint32_t p_count);
 	bool _rt_capture_variant_ready(const SceneShaderForwardClustered::ShaderData *p_shader);
 	uint64_t _rt_capture_input_mask(SceneShaderForwardClustered::ShaderData *p_shader);
 	SceneShaderForwardClustered::ShaderData::PipelineKey _rt_capture_pipeline_key(const GeometryInstanceSurfaceDataCache *p_surface_cache, RD::VertexFormatID p_vertex_format) const;
