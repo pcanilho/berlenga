@@ -26,6 +26,7 @@
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/templates/sort_array.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/main/viewport.h"
@@ -208,6 +209,61 @@ int LeafFall3D::get_buried_count() const {
 	return n;
 }
 
+void LeafFall3D::_forget_give_up() {
+	longest_made = false;
+	farthest_made = false;
+}
+
+void LeafFall3D::_give_up_push(LocalVector<GiveUp> &r_heap, float p_key, int p_index) {
+	GiveUp entry;
+	entry.key = p_key;
+	entry.index = p_index;
+	r_heap.push_back(entry);
+	SortArray<GiveUp, GiveUpLater>().push_heap(0, r_heap.size() - 1, 0, entry, r_heap.ptr());
+}
+
+// Full: the leaf that has lain longest; with none lying (a gale keeps them all aloft), the one farthest from the camera
+// if it is farther than the new one, so leaves far off do not starve the near crowns of the budget (the visible leaves
+// are the near ones). It leaves its heap: the caller puts the new leaf in its slot.
+int LeafFall3D::_leaf_to_give_up(const Vector3 &p_p) {
+	SortArray<GiveUp, GiveUpLater> sorter;
+	if (!longest_made) {
+		longest_made = true;
+		longest_lying.clear();
+		for (uint32_t i = 0; i < leaves.size(); i++) {
+			if (leaves[i].lying >= 0.0f) {
+				longest_lying.push_back({ leaves[i].lying, int(i) });
+			}
+		}
+		sorter.make_heap(0, longest_lying.size(), longest_lying.ptr());
+	}
+	if (!longest_lying.is_empty()) {
+		const int index = longest_lying[0].index;
+		sorter.pop_heap(0, longest_lying.size(), longest_lying.ptr());
+		longest_lying.resize(longest_lying.size() - 1);
+		return index;
+	}
+	if (!farthest_made) {
+		farthest_made = true;
+		farthest.resize(leaves.size());
+		for (uint32_t i = 0; i < leaves.size(); i++) {
+			farthest[i] = { float(leaves[i].p.distance_squared_to(spawn_cam)), int(i) };
+		}
+		sorter.make_heap(0, farthest.size(), farthest.ptr());
+	}
+	const float new_d = p_p.distance_squared_to(spawn_cam);
+	while (!farthest.is_empty() && farthest[0].key > new_d) {
+		const GiveUp top = farthest[0];
+		sorter.pop_heap(0, farthest.size(), farthest.ptr());
+		farthest.resize(farthest.size() - 1);
+		if (float(leaves[top.index].p.distance_squared_to(spawn_cam)) == top.key) {
+			return top.index;
+		}
+		// Else its slot went to a new leaf by the first heap since, and that one has its own entry.
+	}
+	return -1;
+}
+
 int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool p_lying) {
 	if (kinds.is_empty()) {
 		return -1;
@@ -220,27 +276,7 @@ int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool 
 		slot = leaves.size();
 		leaves.push_back(Leaf());
 	} else {
-		// Full: take the leaf that has lain longest; with none lying (a gale keeps them all aloft), the one farthest
-		// from the camera if it is farther than the new one, so leaves far off do not starve the near crowns of the
-		// budget (the visible leaves are the near ones).
-		int best = -1;
-		float longest = -1.0f;
-		int farthest = -1;
-		float far_d = p_p.distance_squared_to(spawn_cam);
-		for (uint32_t i = 0; i < leaves.size(); i++) {
-			if (leaves[i].lying > longest) {
-				longest = leaves[i].lying;
-				best = i;
-			}
-			const float d = leaves[i].p.distance_squared_to(spawn_cam);
-			if (d > far_d) {
-				far_d = d;
-				farthest = i;
-			}
-		}
-		if (best < 0) {
-			best = farthest;
-		}
+		const int best = _leaf_to_give_up(p_p);
 		if (best < 0) {
 			return -1;
 		}
@@ -275,11 +311,19 @@ int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool 
 		l.v = Vector3();
 	}
 	alive_count++;
+	if (longest_made && l.lying >= 0.0f) {
+		_give_up_push(longest_lying, l.lying, int(slot));
+	}
+	if (farthest_made) {
+		_give_up_push(farthest, l.p.distance_squared_to(spawn_cam), int(slot));
+	}
 	return int(slot);
 }
 
 void LeafFall3D::drop_leaf(const Vector3 &p_position, int p_kind) {
+	_forget_give_up();
 	_spawn(p_position, Vector3(), p_kind, false);
+	_forget_give_up();
 }
 
 // The part of a leaf's step that only reads the world and writes the leaf's own scratch, so leaves run on the worker
@@ -524,6 +568,7 @@ void LeafFall3D::_step(float p_delta) {
 	const WorldWeather *wm = WorldContracts::weather()->has_provider() ? WorldContracts::weather() : nullptr;
 	const Vector3 cam = _camera_position();
 	spawn_cam = cam;
+	_forget_give_up();
 	const float time_scale = wm ? wm->time_scale() : 1.0f;
 	if (auto_crowns) {
 		auto_timer -= p_delta;
@@ -651,6 +696,7 @@ void LeafFall3D::_step(float p_delta) {
 	}
 
 	_kick_step(p_delta, cam);
+	_forget_give_up();
 
 	// A script's weather (a stub) answers on the main thread only.
 	const bool ahead = wm && wm->get_script_instance() == nullptr && alive_count > 0;
@@ -731,6 +777,7 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 					continue; // buried in snow, or floating (the body pushes through it)
 				}
 				l.lying = -1.0f;
+				_forget_give_up();
 				const float draw_1 = rng.randf();
 				const float draw_2 = rng.randf();
 				l.v = sv * Math::lerp(0.4f, 0.9f, draw_2) + Vector3(0, (0.3f + 0.15f * MIN(sspeed, 10.0f)) * Math::lerp(0.5f, 1.0f, draw_1), 0);
