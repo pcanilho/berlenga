@@ -10536,6 +10536,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return physical_device_features.fragmentStoresAndAtomics;
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
 			return raytracing_capabilities.raytracing_pipeline_support && (raytracing_capabilities.invocation_reorder_support || raytracing_capabilities.invocation_reorder_nv_support);
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV:

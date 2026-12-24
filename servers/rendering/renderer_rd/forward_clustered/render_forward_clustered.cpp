@@ -34,6 +34,7 @@
 #include "core/object/callable_mp.h"
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
+#include "servers/rendering/renderer_rd/camera_cutout_reach.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -1895,38 +1896,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		}
 	}
 
-	// The camera cut-out (BaseMaterial3D camera_cutout, global camera_cutout): the span it can open, as the shader's
-	// camera_cutout_weight() draws it, a half-line from the target toward the camera. An instance whose bounds stay
-	// clear of it draws its depth prepass with the shared depth material (no discard, early depth test kept).
+	// The camera cut-out's reach (CameraCutoutReach): a draw out of it takes the shared depth material in the prepass.
 	// Bench A/B in one build (BERLENGA_CUTOUT_REACH, read once): 1 (default) tests each draw's reach; 0 keeps every
 	// cut-out draw on its discard (as before the reach test); 2 compiles the discard out of every draw (no cut at
 	// all: the cost floor without the cut-out, for measuring only).
 	static const int cutout_reach_mode = OS::get_singleton()->has_environment("BERLENGA_CUTOUT_REACH") ? OS::get_singleton()->get_environment("BERLENGA_CUTOUT_REACH").to_int() : 1;
-	bool cutout_on = false;
-	Vector3 cutout_target;
-	Vector3 cutout_axis;
-	float cutout_radius = 0.0;
-	float cutout_floor = 0.0;
+	CameraCutoutReach cutout;
 	if (p_render_list == RENDER_LIST_OPAQUE && !p_append && p_render_data->scene_data->view_count == 1) {
-		static const StringName cutout_name = "camera_cutout";
-		static const StringName cutout_floor_name = "camera_cutout_floor";
-		RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
-		const Variant cv = ms->global_shader_parameter_get_internal(cutout_name);
-		if (cv.get_type() == Variant::VECTOR4) {
-			const Vector4 c = cv;
-			if (c.w > 0.0) {
-				cutout_target = Vector3(c.x, c.y, c.z);
-				cutout_radius = c.w;
-				const Transform3D &ct = p_render_data->scene_data->cam_transform;
-				cutout_axis = p_render_data->scene_data->cam_orthogonal ? -ct.basis.get_column(Vector3::AXIS_Z) : cutout_target - ct.origin;
-				if (cutout_axis.length_squared() > 1e-8) {
-					cutout_axis.normalize();
-					cutout_on = true;
-					const Variant fv = ms->global_shader_parameter_get_internal(cutout_floor_name);
-					cutout_floor = fv.get_type() == Variant::FLOAT ? float(fv) : 0.0f;
-				}
-			}
-		}
+		cutout.setup(p_render_data->scene_data);
 	}
 	// Only the camera's own opaque list sets the reach: the shadow lists are filled after it and before its depth
 	// prepass (_pre_opaque_render), and must leave it as it is. Several views keep every cut-out on its own shader.
@@ -1948,17 +1925,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			// (another list: the camera's reach stays)
 		} else if (!cutout_test || cutout_reach_mode == 0) {
 			inst->in_camera_cutout = true;
-		} else if (!cutout_on || cutout_reach_mode == 2) {
-			inst->in_camera_cutout = false;
 		} else {
-			// Its bounding sphere (with 0.5 m for vertex motion) against the cut: within the radius of the axis, on the
-			// camera's side of the target's 0.5 m, above the floor.
-			const AABB &ab = inst->transformed_aabb;
-			const Vector3 q = ab.get_center() - cutout_target;
-			const float s = ab.size.length() * 0.5f + 0.5f;
-			const float rel = q.dot(cutout_axis);
-			const float d = (q - cutout_axis * rel).length();
-			inst->in_camera_cutout = d < cutout_radius + s && rel - s < -0.5f && ab.get_end().y + 0.5f > cutout_floor;
+			inst->in_camera_cutout = cutout_reach_mode != 2 && cutout.reaches(inst->transformed_aabb);
 			cutout_out_of_reach += inst->in_camera_cutout ? 0 : 1;
 		}
 
@@ -2148,7 +2116,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 		while (surf) {
 			if (surf->color_material && !surf->color_ready && p_render_list == RENDER_LIST_OPAQUE) {
-				surf->color_ready = !surf->color_material->shader_data->pipeline_hash_map.has_compilations_pending() && (!surf->pick_material || (!surf->pick_material->shader_data->pipeline_hash_map.has_compilations_pending() && !surf->shader->pipeline_hash_map.has_compilations_pending()));
+				// What its draws can't do without: the ubershaders, and of the surface's own shader those of the pixels left over
+				// from a split. Any other pipeline still compiling (a specialised one, another pass's) must not hold it up: a large
+				// ground shader's kept the split off for the first minutes of a launch.
+				using PipelineKey = SceneShaderForwardClustered::ShaderData::PipelineKey;
+				const auto general = [](const PipelineKey &p_key) { return p_key.ubershader != 0; };
+				const auto rest = [](const PipelineKey &p_key) { return p_key.ubershader != 0 && p_key.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST; };
+				SceneShaderForwardClustered::ShaderData *color_shader = surf->color_material->shader_data;
+				surf->color_ready = !color_shader->pipeline_hash_map.has_compilations_pending(general) && (!surf->pick_material || (!surf->pick_material->shader_data->pipeline_hash_map.has_compilations_pending(general) && !surf->shader->pipeline_hash_map.has_compilations_pending(rest)));
+				color_shader->log_color_ready(surf->color_ready, surf->pick_material != nullptr);
 			}
 			if (p_render_list == RENDER_LIST_OPAQUE) {
 				surf->region_off = region_gates && surf->shader ? surf->shader->region_off(inst->transformed_aabb) : 0;
@@ -2307,7 +2283,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	}
 
 	// Once a run (and every 600 frames with --verbose): how many draws the camera cut-out reaches, for benches.
-	if (cutout_on) {
+	if (cutout.on) {
 		static uint64_t cutout_reports = 0;
 		if (cutout_reports == 0 || (OS::get_singleton()->is_stdout_verbose() && cutout_reports % 600 == 0)) {
 			print_line(vformat("Camera cut-out (BERLENGA_CUTOUT_REACH=%d): %d of %d instances out of reach, their cut-out discard compiled out (CAMERA_CUTOUT_REACH false).", cutout_reach_mode, cutout_reach_mode == 2 ? (int)p_render_data->instances->size() : (int)cutout_out_of_reach, (int)p_render_data->instances->size()));

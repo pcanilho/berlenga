@@ -362,7 +362,7 @@ schemes (2024-2026) found none that replace it. Battlefield 3's distance-only re
 Built (behind rendering/terrain/virtual_texture/feedback, per frame, off until the cloud and PC A/Bs pass):
 - A spatial fragment output PAGE_FEEDBACK (uvec2): Forward+'s colour pass stores it for one pixel of each 8 x 8 cell,
   a different one each frame (frame_number x 37 mod 64), into a storage buffer (set 1, binding 47; 480 x 270 cells
-  cover 3840 x 2160, 1 MB). Depth, bake, mobile, Compatibility and path-traced variants drop it.
+  cover 3840 x 2160, 1 MB). Depth, bake, Compatibility and path-traced variants drop it (Mobile: "Pages on phones").
 - PageFeedbackRD (servers/rendering/renderer_rd): 3 buffers, the one written last frame read back with
   buffer_get_data_async, a cleared one bound for the next; requests = the non-zero cells.
 - The ground shader writes the 64-bit key of the page it wanted (level + 1 in the top bits), resident or not.
@@ -582,6 +582,36 @@ The pick is a draw of its own because of the depth test: the page shader asks fo
 shader that writes and discards cannot have its depth test run first, so hidden ground would be shaded too.
 A view with a material that uses the stencil, or without the depth prepass, draws all of such a tile with the full shader.
 Setting: `rendering/terrain/virtual_texture/page_shader_split` (on).
+
+### What the split's last pixels cost (24 Dec)
+
+Ask: the valley's usual view spends 15.0 ms on the opaque pass, 5.5 with every pixel on the page shader (4090, 24 Dec, 1920 x
+1080 drawn). What do the other 9 ms buy?
+
+- About 1% of the pixels need the full shader, and in the still they do: small patches where a page holds another surface.
+- 2,837 of 2,845 ground draws are split, but the split itself is cheap: the pick shader is 1,017 instructions and 60
+  registers on RADV (navi31, `terrain_shader_smoke`'s material), the page shader 16,124 and 120, the full one 136,447
+  and 252 with 1,755 spills. The prepass, the same geometry once more, takes 0.33 ms.
+- A cache of 40 pages a side served 0.3% more of the pixels and saved 1.6 ms: about 0.5 ms for each 0.1% of the screen.
+
+So the lever is fewer such pixels. Most of them (0.6 to 0.7%) reported another face's depth. In the side debug view
+(`landscape_edits --uplift=4 --up=0.5 --back=8`) these were two things:
+
+- Faces behind a ledge or a ridge of the same slab, which a side's page can't hold. They now read the page from above
+  where its height says it holds them. Ground is a height over the plan, so only what lies under an overhang is hidden
+  from there. Choosing the view that sees a face by a depth test is projective texturing's (Debevec et al. 1998); no newer
+  terrain talk found on it.
+- Whole contour lines on slopes read from above. The height was stored wrapped, and where it jumps from 1 to 0 the filter
+  gives values between that match nothing. It is folded back and forth now.
+
+| The view above, 640 x 360, lavapipe | Pixels with another face's depth | Pixels off by more than 8 of 255 |
+| --- | --- | --- |
+| Before | 330 | |
+| Hidden faces read the page from above | 187 | 29 |
+| And the height folded | 16 | 160 |
+
+The largest of those changes are single black pixels of the blend that are gone. Not timed on a graphics card yet: by the
+figure above the valley's 0.6 to 0.7% would be worth about 3 ms, if they are of these two kinds there too.
 
 ### Do the pages look right in the valley? (23 Dec)
 
@@ -817,7 +847,37 @@ RenderForwardMobile::_render_material sets scene_data.bake_pass. Its pipelines a
 first bake never waits on a compile at draw time. Lavapipe, same scene: the debug view now matches Forward+; cache on vs
 off changes the image by mean 0.65 (Forward+ 0.64); Mobile vs Forward+ differs by the same 1.17 with the cache on and
 off; with the cache on, the bake adds 5 surface-time pipeline compiles and no draw-time ones. GPU page feedback
-(PAGE_FEEDBACK) stays Forward+ only: Mobile keeps the distance rule. Phone timing waits for real devices.
+(PAGE_FEEDBACK) came to Mobile after this, see "Pages on phones" below. Phone timing waits for real devices.
+
+## Pages on phones (24 Dec)
+
+Mobile had the pages but not what makes them cheap: they were chosen by distance alone, stored in eight atlases, and no
+tile ever drew with the page-only shader (0 of 64 in the landscape edit bench, against 2 of 64 on Forward+).
+
+- Four bake layers in five atlases, 5 bytes a texel, against Forward+'s five layers in eight: albedo with coverage, layer
+  1's normal and its roughness with porosity apart, layers 2 and 3. The bake and the read share the packing
+  (CURRENT_RENDERER in TerrainMaterial3D's shader).
+- Compressed on the GPU after the bake (terrain_page_blocks.h): BC where the device has it, else ASTC 4x4 and EAC RG11.
+  `BERLENGA_SCANS_MOBILE_FORMATS=1` picks the phone formats on a desktop GPU.
+- Pages by view: PageFeedbackRD in the Mobile colour pass. A fragment store costs a tile renderer hidden surface removal,
+  so a draw writes in one frame of eight (is_turn()), one pixel of each 4 x 4 cell, and the buffer is read every eighth
+  frame. Needs fragmentStoresAndAtomics and 12 storage buffers a stage; without them the distance rule stays.
+- The page-only shader for whole tiles, compiled in the background as on Forward+. There is no per-pixel split and no
+  pick pass: both need the depth prepass Mobile does not have.
+- The cache is 12, 14, 16 and 20 pages a side by quality level (67, 90, 118 and 185 MB), and 4 pages bake a frame.
+- The coarsest level is always held, and no page is read before all of it is. At up to 8 x 8 pages over the world, and a
+  row and a column more off the page grid, that was up to 81 of the Low level's 144 pages, and a cache of 8 pages a side
+  could never start. It takes a fifth of the cache at most now; from 22 pages a side nothing changes.
+
+- Hidden ground is depth tested before it is shaded. Mobile's colour pass writes the depth, so a shader that may discard
+  cannot ask for early tests, and one that also writes a buffer (page feedback, texture streaming) is then tested after
+  it ran. The only discard most materials have is the camera cut-out's, which few games open. The renderer compiles it
+  out until `camera_cutout` first has a radius, then compiles those shaders again before that frame draws. A game that
+  opens a cut-out sets a radius in the project's default for it, so that nothing is compiled twice.
+  `tools/early_depth_gate.py` reads the compiled shaders: 40 of 40 that write a buffer were tested late, now the 20 left
+  are ubershaders, which cull faces by discarding and draw only until a material's own pipeline is ready.
+
+`docs/bench/phone_ground` checks all of it and runs on a phone through tools/phone_test.sh.
 
 ### Page feedback on by default (RTX 4090, 22 Dec)
 

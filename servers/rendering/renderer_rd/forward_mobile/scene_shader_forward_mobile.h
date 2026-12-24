@@ -155,7 +155,10 @@ public:
 				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
 				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
 				uint32_t float_color_dither : 1; // The color buffer is B10G11R11: rounds with noise, against bands.
-				uint32_t padding_3 : 29;
+				uint32_t page_feedback : 1; // This draw's turn to ask for pages (PageFeedbackRD).
+				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
+				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
+				uint32_t padding_3 : 19;
 			};
 		};
 	};
@@ -275,6 +278,13 @@ public:
 		bool uses_discard = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes.
 		bool discard_only_camera_cutout = false;
+		bool has_camera_cutout = false; // it calls camera_cutout_discard()
+		// Without the cut-out's discard, until one opens. This renderer's colour pass writes the depth: a shader that may
+		// discard can't ask for the depth test first, and one that writes to a buffer (texture streaming, PAGE_FEEDBACK)
+		// is then tested last. Tile GPUs also lose hidden surface removal to any discard.
+		bool camera_cutout_left_out = false;
+		virtual bool leaves_camera_cutout_out() const override { return camera_cutout_left_out; }
+		bool uses_page_feedback = false;
 		bool uses_roughness = false;
 		bool uses_normal = false;
 		bool uses_tangent = false;

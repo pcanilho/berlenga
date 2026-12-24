@@ -121,6 +121,9 @@ void PageFeedbackRD::begin_scene(uint64_t p_frame) {
 	if (asked == 0 || OS::get_singleton()->get_ticks_msec() - asked > 1000) {
 		return;
 	}
+	if (p_frame % turns != 0) {
+		return; // some draws have not had their turn yet
+	}
 	swapped_frame = p_frame;
 	swap();
 }
@@ -133,7 +136,8 @@ uint64_t PageFeedbackRD::take(uint64_t p_since, LocalVector<uint64_t> &r_keys) {
 	return serial;
 }
 
-PageFeedbackRD::PageFeedbackRD() {
+PageFeedbackRD::PageFeedbackRD(uint32_t p_turns) :
+		turns(p_turns) {
 	singleton = this;
 }
 

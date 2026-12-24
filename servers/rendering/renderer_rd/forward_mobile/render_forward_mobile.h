@@ -35,6 +35,7 @@
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
+#include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 
@@ -80,6 +81,7 @@ private:
 
 	SceneShaderForwardMobile scene_shader;
 	bool disable_ubershaders = false;
+	PageFeedbackRD *page_feedback = nullptr; // PAGE_FEEDBACK requests (virtual textures), set 1 binding 37
 
 	/* Render Buffer */
 
@@ -156,6 +158,7 @@ private:
 		uint32_t element_offset = 0;
 		uint32_t subpass = 0;
 		bool use_material_feedback = false;
+		uint64_t feedback_frame = UINT64_MAX; // the frame whose draws ask for pages in turn; UINT64_MAX: none does
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set, SceneShaderForwardMobile::ShaderSpecialization p_base_specialization, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -615,6 +618,16 @@ protected:
 		RID material_uniform_set_shadow;
 		SceneShaderForwardMobile::ShaderData *shader_shadow = nullptr;
 
+		// instance_geometry_set_color_material(): what the opaque colour pass draws instead, from the first frame none of its
+		// pipelines is compiling (color_ready).
+		SceneShaderForwardMobile::MaterialData *color_material = nullptr;
+		bool color_ready = false;
+		SceneShaderForwardMobile::MaterialData *get_color_material() const { return color_ready ? color_material : material; }
+		SceneShaderForwardMobile::ShaderData *get_color_shader() const { return color_ready ? color_material->shader_data : shader; }
+		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
+
+		uint8_t color_region_off = 0; // The camera's list: bit n, no region of gate n of the colour shader reaches it.
+
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardMobile *owner = nullptr;
 
@@ -631,6 +644,7 @@ protected:
 		RID transforms_uniform_set;
 		bool use_projector = false;
 		bool use_soft_shadow = false;
+		bool in_camera_cutout = true; // The camera's list: the camera cut-out may reach it (CameraCutoutReach).
 		bool store_transform_cache = true; // If true we copy our transform into our per-draw buffer, if false we use our transforms UBO and clear our per-draw transform.
 		uint32_t instance_count = 0;
 		uint32_t trail_steps = 1;
@@ -766,6 +780,7 @@ public:
 		bool uses_transparent = false;
 		bool uses_depth = false;
 		bool can_use_lightmap = false;
+		bool color_only = false; // color_material: no other pass draws it.
 	};
 
 	struct GlobalPipelineData {
@@ -880,7 +895,7 @@ public:
 	void _update_global_pipeline_data_requirements_from_project();
 	void _update_global_pipeline_data_requirements_from_light_storage();
 	void _geometry_instance_add_surface_with_material(GeometryInstanceForwardMobile *ginstance, uint32_t p_surface, SceneShaderForwardMobile::MaterialData *p_material, uint32_t p_material_id, uint32_t p_shader_id, RID p_mesh);
-	void _geometry_instance_add_surface_with_material_chain(GeometryInstanceForwardMobile *ginstance, uint32_t p_surface, SceneShaderForwardMobile::MaterialData *p_material, RID p_mat_src, RID p_mesh);
+	void _geometry_instance_add_surface_with_material_chain(GeometryInstanceForwardMobile *ginstance, uint32_t p_surface, SceneShaderForwardMobile::MaterialData *p_material, RID p_mat_src, RID p_mesh, bool p_base_pass = false);
 	void _geometry_instance_add_surface(GeometryInstanceForwardMobile *ginstance, uint32_t p_surface, RID p_material, RID p_mesh);
 	void _geometry_instance_update(RenderGeometryInstance *p_geometry_instance);
 	void _mesh_compile_pipeline_for_surface(SceneShaderForwardMobile::ShaderData *p_shader, void *p_mesh_surface, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardMobile::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);

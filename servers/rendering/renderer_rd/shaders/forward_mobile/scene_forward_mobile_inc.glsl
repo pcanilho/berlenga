@@ -246,6 +246,25 @@ bool sc_float_color_dither() {
 	return (sc_packed_3() & 4U) != 0;
 }
 
+// This draw's turn to ask for pages (PAGE_FEEDBACK, PageFeedbackRD).
+bool sc_page_feedback() {
+	return (sc_packed_3() & 8U) != 0;
+}
+
+// Out of the camera cut-out's reach (CAMERA_CUTOUT_REACH).
+bool sc_camera_cutout_off() {
+#ifdef CAMERA_CUTOUT_LEFT_OUT
+	return true;
+#else
+	return (sc_packed_3() & 16U) != 0;
+#endif
+}
+
+// None of a region gate's regions reaches this draw (shader_set_region_gate): REGION_REACHn is false.
+bool sc_region_off(uint p_gate) {
+	return ((sc_packed_3() >> (5U + p_gate)) & 1U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -486,6 +505,16 @@ layout(set = 1, binding = 25, std430) buffer restrict MaterialFeedbackBuffer {
 	uint data[];
 }
 material_feedback;
+#endif
+
+#ifdef PAGE_FEEDBACK_SUPPORTED
+// Page feedback (PAGE_FEEDBACK, PageFeedbackRD): one request per 4 x 4 pixel cell, 8 x 8 in a view larger than 1920 x 1080.
+#define PAGE_FEEDBACK_CELLS (480u * 270u)
+#define PAGE_FEEDBACK_TURNS 8u
+layout(set = 1, binding = 37, std430) buffer restrict writeonly PageFeedbackBuffer {
+	uvec2 data[];
+}
+page_feedback_buffer;
 #endif
 
 #ifdef MODE_RENDER_SDF

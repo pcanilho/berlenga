@@ -1272,6 +1272,8 @@ public:
 		// PhysX Flow's, need it on phones.
 		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
 		SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV, // Shader execution reordering through the NV extension (GL_NV_shader_invocation_reorder).
+		// Storage buffers and images written by fragment shaders (Vulkan fragmentStoresAndAtomics).
+		SUPPORTS_FRAGMENT_PIPELINE_STORES,
 	};
 
 	enum SubgroupOperations {
