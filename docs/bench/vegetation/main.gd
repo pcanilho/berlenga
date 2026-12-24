@@ -1902,6 +1902,16 @@ func _pollen_cloud_check() -> void:
 		pc.update_sources()
 		res.append([case, pc.get_conifer_sources(), snappedf(pc.get_release(), 0.01)])
 	var srcs: Array = pc.get_sources()
+	# A release too thin to see runs no Flow grid.
+	w.day = 150
+	var pc2 := PollenCloud3D.new()
+	pc2.max_grass_sources = 0
+	pc2.min_optical_depth = 100.0
+	add_child(pc2)
+	pc2.update_sources()
+	var thin: bool = pc2.get_conifer_sources() > 0 and not pc2.has_flow()
+	pc2.free()
+	w.day = 20
 	pc.update_sources()
 	var near_first := true
 	var eye := get_viewport().get_camera_3d().global_position if get_viewport().get_camera_3d() else Vector3.ZERO
@@ -1912,8 +1922,8 @@ func _pollen_cloud_check() -> void:
 		last = dd
 	_check("pollen clouds: dry windy air in flower sheds from the nearest conifer crowns; damp, calm or out of season none",
 			rf[0] > 0.99 and rf[1] == 0.0 and rf[2] == 0.0 and rf[3] < 0.05 and rf[4] == 0.0 and rf[5] > 0.99 and rf[6] == 0.0
-			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty(),
-			[rf, res, near_first])
+			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty() and thin,
+			[rf, res, near_first, thin])
 	pc.free()
 	f.free()
 	WorldContracts.clear_overrides()
@@ -2786,6 +2796,50 @@ func _rock_field_check() -> void:
 	rocks.free()
 	_check("rock_field: rocks fetched round each tile place exactly as the world-wide obstacles array (populated, streamed, litter drift, sward near and far rings)", ok, res)
 
+# A leaf's place in its kind's MultiMesh is its own while it lives: one that shifted would be drawn with a neighbour's
+# transform of the frame before, and its motion vector would point there.
+func _leaf_places(quad: Mesh) -> Array:
+	var lf: Node3D = ClassDB.instantiate("LeafFall3D")
+	lf.auto_crowns = false
+	lf.field_litter = 0.0
+	lf.lie_time = 1000.0
+	add_child(lf)
+	lf.add_kind(quad, 0.08, 0.003, 0.00025, 1.0)
+	await get_tree().physics_frame
+	lf.drop_leaf(Vector3(0, -1000.0, 0), 0) # under the ground: set on it at once
+	for i in 90:
+		await get_tree().physics_frame
+	for i in 10:
+		lf.drop_leaf(Vector3(1.0 + 0.2 * i, -1000.0, 1.0), 0)
+	for i in 10:
+		await get_tree().physics_frame
+	await get_tree().process_frame
+	var mm: MultiMesh = null
+	for c in lf.get_children(true):
+		if c is MultiMeshInstance3D:
+			mm = c.multimesh
+	var place := func(i: int) -> Vector3: return mm.get_instance_transform(i).origin
+	var before: Array = range(11).map(place)
+	lf.lie_time = 1.0 # past it: the first leaf only
+	for i in 4:
+		await get_tree().physics_frame
+	lf.lie_time = 1000.0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var after: Array = range(11).map(place)
+	var moved := 0
+	for i in range(1, 11):
+		moved += 0 if before[i].is_equal_approx(after[i]) else 1
+	var gone: bool = mm.get_instance_transform(0).basis.x.length() < 0.001
+	lf.drop_leaf(Vector3(5.0, -1000.0, 5.0), 0)
+	for i in 4:
+		await get_tree().physics_frame
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var filled: bool = absf(place.call(0).x - 5.0) < 0.01 and mm.visible_instance_count == 11
+	lf.queue_free()
+	return [moved == 0 and gone and filled, moved, gone, filled, mm.visible_instance_count]
+
 func _blowing_checks() -> void:
 	if not ClassDB.class_exists("LeafFall3D"):
 		return
@@ -2843,6 +2897,12 @@ func _blowing_checks() -> void:
 	_check("blowing leaves: still in light air, sliding downwind past the creep speed, few lifted under the lift speed",
 			calm_slide == 0 and most > 30 and moved > 0.25 and lifted < 10, [calm_slide, most, moved, lifted, lf.get_crept_count()])
 	lf.queue_free()
+	m.wind_speed = 0.0
+	m.snap_to_settings()
+	var kept: Array = await _leaf_places(quad)
+	_check("falling leaves: when one dies the others keep their places in the MultiMesh, and a new leaf takes the gap", kept[0], kept)
+	m.wind_speed = 12.0 # The wind back, for the litter's leaves.
+	m.snap_to_settings()
 	# The field's own litter: under and round its crowns the wind sets leaves sliding off it.
 	var wood := VegetationField3D.new()
 	wood.populate_on_ready = false
@@ -5796,7 +5856,7 @@ func _far_volume_stats() -> void:
 	for ch in field.get_children(true):
 		if ch is MultiMeshInstance3D and String(ch.name).begins_with("FarVolume"):
 			cells += 1
-			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3 * ch.multimesh.instance_count
 	print("VEG_FAR_VOLUME cells=%d triangles=%d" % [cells, tris])
 
 func _render_later() -> void:

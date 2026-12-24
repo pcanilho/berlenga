@@ -426,7 +426,8 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 		s.dead = to_linear(param_color(mat, SNAME("dead_color"), Color(0.36f, 0.24f, 0.11f)));
 		if (mat.is_valid() && mat->get_shader().is_valid()) {
 			const String code = mat->get_shader()->get_code();
-			// The tree leaf shader (TreeGenerator): crown occlusion in CUSTOM0.r is its AO (sky light only), a leaf's
+			// The tree leaf shader (TreeGenerator): crown occlusion in CUSTOM0.r is its AO (sky light only; the uniform says
+			// so, never the shader's text, which changed once and left every impostor without its crown's shade), a leaf's
 			// underside is paler, and each tree's crown takes a tone hashed from its position, which the impostor
 			// shader hashes alike from the instance's (the bake keeps where it applies).
 			const float occ_on = shader_declares(mat, "crown_occlusion_on") ? param_float(mat, SNAME("crown_occlusion_on"), 0.0f) : 0.0f;

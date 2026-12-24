@@ -9,7 +9,13 @@ extends Node3D
 #   --mode=static      unanimated MultiMesh of the same figures in rest pose (cost floor)
 #   --grid=N           N x N figures (default 3)
 #   --fps=N            baked frames a second (default 60; the pass curves between them)
+#   --bones=N          bones of the rig, at least its own 9; the rest skin nothing (default 9)
+#   --pose-px=P        pixels a figure's pose may lag by before it is written again (default: the project's 0.25; 0: every
+#                      figure, every frame)
 #   --time=T           freeze every clock at T seconds (match runs; default: play)
+#   --tick=S           move the crowd's clock S seconds every frame, whatever the frame takes: two runs then show the
+#                      same moment in the same frame (compare --pose-px stills)
+#   --pan=DEG          turns the camera that much every frame (figures coming into view)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
 #   --taa              TAA on (two motion-vector halves)
 #   --detail=N         subdivides the figure N times finer (3: 14,580 triangles, past the cluster culling threshold)
@@ -27,6 +33,8 @@ extends Node3D
 # frame to the next (vsync off: the real cost, whoever waits for whom), with its 99th percentile and slowest; cpu_ms and
 # gpu_ms the mean render CPU and the viewport's GPU time; gpu_all_ms the GPU time from the frame's first pass to its last,
 # with the pose pass, which runs ahead of the viewport's timer (Forward+ and Mobile); script_ms the bench script's own.
+# CROWD_POSED: figures whose bones were written a frame, and the bytes of bone data that is (80 a bone on Forward+ and
+# Mobile, 48 on Compatibility).
 # Not Performance.TIME_PROCESS: that is the slowest frame of the last whole second.
 
 const BONES := ["hips", "spine", "head", "l_thigh", "l_shin", "r_thigh", "r_shin", "l_arm", "r_arm"]
@@ -40,7 +48,12 @@ const SPACING := 1.4
 var mode := "crowd"
 var grid := 3
 var freeze := -1.0
+var tick := 0.0
+var pan := 0.0
 var bake_fps := 60.0
+var bones := 9
+var posed := 0.0
+var posed_max := 0
 var blend := 0.0
 var taa := false
 var frames := 40
@@ -74,6 +87,10 @@ var inside := false
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--mode="): mode = a.substr(7)
+		elif a.begins_with("--bones="): bones = int(a.substr(8))
+		elif a.begins_with("--pose-px="): ProjectSettings.set_setting("rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", float(a.substr(10)))
+		elif a.begins_with("--pan="): pan = float(a.substr(6))
+		elif a.begins_with("--tick="): tick = float(a.substr(7))
 		elif a.begins_with("--grid="): grid = int(a.substr(7))
 		elif a.begins_with("--fps="): bake_fps = float(a.substr(6))
 		elif a.begins_with("--time="): freeze = float(a.substr(7))
@@ -162,9 +179,9 @@ func _ready() -> void:
 			var c := _clip_of(i)
 			var bc := run if (blend > 0.0 and c == walk) else -1
 			mm.set_animated_instance(i, _placement(i), c, _offset_of(i), 1.0, bc, blend if bc >= 0 else 0.0)
-		if freeze >= 0.0:
+		if freeze >= 0.0 or tick > 0.0:
 			mm.animation_speed = 0.0
-			mm.animation_time = freeze
+			mm.animation_time = maxf(freeze, 0.0)
 		var mi := MultiMeshInstance3D.new()
 		mi.multimesh = mm
 		mi.scale = Vector3.ONE * node_scale
@@ -190,6 +207,10 @@ func _skeleton() -> Skeleton3D:
 			sk.set_bone_parent(b, PARENT[b])
 		sk.set_bone_rest(b, Transform3D(Basis(), REST[b]))
 		sk.set_bone_pose_position(b, REST[b])
+	for k in range(BONES.size(), bones): # Fingers, twist and face bones of a real rig: posed, and skinning nothing here.
+		var b := sk.add_bone("extra_%d" % k)
+		sk.set_bone_parent(b, 2)
+		sk.set_bone_rest(b, Transform3D.IDENTITY)
 	return sk
 
 func _bone_origin(b: int) -> Vector3:
@@ -367,6 +388,10 @@ func _blend_pose(ap: AnimationPlayer, t: float) -> void:
 
 func _process(delta: float) -> void:
 	n += 1
+	if mm and tick > 0.0:
+		mm.animation_time = n * tick
+	if pan != 0.0:
+		get_viewport().get_camera_3d().rotate_y(deg_to_rad(pan))
 	var t0 := Time.get_ticks_usec()
 	if n == 1:
 		start_us = t0
@@ -390,6 +415,10 @@ func _process(delta: float) -> void:
 		draws += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
 		for pass_type in [RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW]:
 			tris += RenderingServer.viewport_get_render_info(vp, pass_type, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+		if mm:
+			var written := RenderingServer.multimesh_get_animation_posed_count(mm.get_rid())
+			posed += written
+			posed_max = maxi(posed_max, written)
 		samples += 1
 	if n < frames or not warm or samples < frames / 2:
 		return
@@ -399,6 +428,9 @@ func _process(delta: float) -> void:
 		var last := frame_ms.size() - 1
 		var gpu_all := "%.3f" % (gpu_all_ms / gpu_all_samples) if gpu_all_samples > 0 else "-"
 		print("CROWD_COST mode=%s figures=%d frame_ms=%.3f frame_p99=%.3f frame_max=%.3f cpu_ms=%.3f gpu_ms=%.3f gpu_all_ms=%s script_ms=%.3f draws=%.0f tris=%.0f samples=%d" % [mode, grid * grid, frame_ms[last / 2], frame_ms[int(last * 0.99)], frame_ms[last], cpu_ms / samples, gpu_ms / samples, gpu_all, script_ms / samples, draws / samples, tris / samples, samples])
+	if mm and samples > 0:
+		var bone_bytes := 80 if RenderingServer.get_rendering_device() else 48
+		print("CROWD_POSED figures=%d posed=%.1f posed_max=%d bytes=%.0f bytes_all=%d" % [grid * grid, posed / samples, posed_max, posed / samples * mm.baked_animation.bone_count * bone_bytes, grid * grid * mm.baked_animation.bone_count * bone_bytes])
 	if mm:
 		print("CROWD_TIME animation_time=%.4f clip_time0=%.4f" % [mm.animation_time, mm.get_animated_instance_clip_time(0)])
 	elif not players.is_empty() and blend <= 0.0:

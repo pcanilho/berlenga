@@ -30,8 +30,9 @@ renderers cull, band and fade a record identically:
   data's spare float as on Forward+.
 - Visibility ranges per record with the dithered opaque crossfade (flat varying, fade in the entry's top byte), so
   RendererSceneCull's per-record range widening applies on Mobile too.
-- Not on Mobile: depth-pyramid occlusion, the two-phase prepass, cluster culling, mesh parts, multi-view jobs, the
-  visible-record filter (they need a depth prepass Mobile does not run, or features phones lack).
+- Not on Mobile: depth-pyramid occlusion, the two-phase prepass, clusters of MultiMeshes, multi-view jobs, the
+  visible-record filter (they need a depth prepass Mobile does not run, or features phones lack). Heavy lone meshes are
+  drawn by clusters: docs/ideas/mobile-cluster-culling.md.
 - Reflection probes keep drawing every record. Multiview (VR) culls against the frustum around both eyes and measures
   LODs and ranges from its origin (23 Dec); both eyes' pictures are identical with the cull on and off.
 - Settings shared with Forward+ (`rendering/gpu_driven/multimesh_culling`, `multimesh_visibility_range`).

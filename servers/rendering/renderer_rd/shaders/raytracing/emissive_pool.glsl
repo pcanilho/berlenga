@@ -9,8 +9,8 @@
 // normals and texture coordinates, a material and a texture, each from another place in memory. Capcom's RE Engine
 // draws its emissive samples ahead of the trace for the same reason (GDC 2026).
 //
-// First every triangle of theirs is weighed by its radiance and area over its squared distance from the camera, as RTXDI
-// (PrepareLights) and RTXPT turn each emissive triangle into a light of its own:
+// First every triangle of theirs is weighed. RTXDI (PrepareLights) and RTXPT also turn each emissive triangle into a light
+// of its own, weighed by its flux; dividing by its squared distance from the camera is ours, for want of their resampling:
 //   MODE_WEIGH  the weights of the triangles, or of bins of consecutive ones when there are many, summed within each group,
 //   MODE_SUM    the groups' weights summed the same way, twice, down to the one weight of them all,
 //   MODE_DRAW   a triangle by its weight, found through the three levels of sums, and a point on it uniformly.

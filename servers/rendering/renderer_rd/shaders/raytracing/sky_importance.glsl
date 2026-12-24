@@ -32,9 +32,24 @@ layout(push_constant, std430) uniform Params {
 	float border_size; // scene data radiance_border_size
 	uint size; // N, a power of two
 	uint levels; // log2(N) + 1
-	uint pad;
+	uint flags; // SKY_BY_NEED, SKY_HAS_LAST
 }
 params;
+
+// rendering/pathtracing/sky_light_sampling_by_need: whether the camera's hits need a direction drawn from this map beside
+// their bounce ray. Of the two ways to find the sky's light, the second moments for a diffuse surface under an open sky
+// (its bounce ray, drawn by the cosine: pi * integral L^2 cos; a draw from the map: integral L * integral L cos^2), summed
+// over a few normals. The share of samples by what each strategy buys: Grittmann et al., "Efficiency-Aware Multiple
+// Importance Sampling for Bidirectional Rendering Algorithms", 2022; Meyer et al., "MARS", 2024.
+#define SKY_BY_NEED 1u
+#define SKY_HAS_LAST 2u // importance.data[1] is the last frame's answer
+// The map is left out from here, where dropping its draw takes the noise up by at most sqrt(1 + 1 / 1.5) = 1.29, and back
+// below the second, so that a sky near the limit doesn't switch back and forth. A clear noon sky is 1.87, a low sun's 1.2.
+#define SKY_EVEN 1.5
+#define SKY_EVEN_KEEP 1.3
+#define SKY_NORMALS 9u
+
+shared vec2 moments[gl_WorkGroupSize.x];
 
 #define HEADER 4u
 
@@ -99,6 +114,29 @@ void main() {
 		barrier();
 	}
 
+	// For each test normal the two second moments, over the sky above the horizon (the ground hides the rest).
+	vec2 sum = vec2(0.0);
+	if ((params.flags & SKY_BY_NEED) != 0u) {
+		for (uint i = t; i < n * n; i += 256u) {
+			vec3 l = ea_decode((vec2(uvec2(i % n, i / n)) + 0.5) * inv_n * 2.0 - 1.0);
+			if (l.z <= 0.0) {
+				continue;
+			}
+			float y = importance.data[level_offset(0u) + i];
+			for (uint k = 0u; k < SKY_NORMALS; k++) {
+				// Up, then four walls and four slopes between.
+				float a = float(k & 3u) * (PI * 0.5);
+				vec3 side = vec3(cos(a), sin(a), 0.0);
+				vec3 normal = k == 8u ? vec3(0.0, 0.0, 1.0) : (k < 4u ? side : normalize(side + vec3(0.0, 0.0, 1.0)));
+				float c = max(dot(normal, l), 0.0);
+				sum += vec2(y * y * c, y * c * c);
+			}
+		}
+	}
+	moments[t] = sum;
+	memoryBarrierShared();
+	barrier();
+
 	// The floor: 1% of the mean on every finest texel, so 4^level of it on each texel of a level. A black sky keeps a
 	// uniform map.
 	float total = importance.data[level_offset(params.levels - 1u)];
@@ -114,8 +152,15 @@ void main() {
 	}
 	if (t == 0u) {
 		importance.data[0] = 1.0;
-		importance.data[1] = float(n);
-		importance.data[2] = float(params.levels);
+		vec2 m = vec2(0.0);
+		for (uint i = 0u; i < gl_WorkGroupSize.x; i++) {
+			m += moments[i];
+		}
+		// Both integrals' solid angle a texel is 4 pi / n^2; total still lacks its own.
+		float evenness = m.x > 0.0 ? (total * inv_n * inv_n * 4.0 * m.y) / m.x : 0.0;
+		bool left_out = (params.flags & SKY_HAS_LAST) != 0u && importance.data[1] == 0.0;
+		importance.data[1] = (params.flags & SKY_BY_NEED) != 0u && evenness >= (left_out ? SKY_EVEN_KEEP : SKY_EVEN) ? 0.0 : 1.0;
+		importance.data[2] = evenness;
 		importance.data[3] = total + floor_texel * float(n * n);
 	}
 }

@@ -1806,6 +1806,15 @@ the stacks, cliffs, hulls and far shore where the screen holds them, the sky pan
 `screen_reflections` uniform. Moonlight on raster water: `find_sun()` now picks the brightest shown directional light
 every second, so the moon takes over when a sky clock hides the sun.
 
+**Fixed (24 Dec): fans of sky behind reeds.** The march ended as a miss at the first silhouette it passed behind, so the
+water under every reed blade mirrored the bare sky where its neighbours mirrored the mountain. Now a step covered by
+something nearer the eye than the water itself is skipped (a ray leaving the eye can't meet it), and past any other
+silhouette the march goes on. Marching behind surfaces is an option of the kajiya renderer's depth march; the usual
+alternative, giving up to the probe or sky (Unity's URP and HDRP pages, read Dec 2026), is what drew the fans. It reads
+no more depth where nothing stands in front. Test: `docs/bench/water_surface/reeds_test.gd` (-s): the sky the reeds
+add to a lake that mirrors a dark hill, 22% of its pixels before and 0.2% after (lavapipe, 480 x 270). Not timed on a
+graphics card yet.
+
 ## Step 5j: multigrid flow bakes (11 Nov, audit item 10)
 
 The flow bakes solve a stream function: `div(grad(psi) / h) = 0` over the sea or lake's simulated square
@@ -2584,6 +2593,61 @@ orthographic light-space projection like a shadow map, so any receiver can look 
   bilinear taps): bilinear heights have one slope per texel and focused the light onto the texel edges as
   a square grid.
 - Only the first ocean cascade and the ripples shape the map (longer cascades barely focus at a few metres).
+
+**Drawn only where it is seen (23 Dec 2026).** On a 4090 the maps of a sea and its lakes took 1.5 to 2.1 ms a frame in a
+valley view that shows none of that water. The principle is Unreal's virtual shadow maps': the pixels of the depth
+buffer say what has to be drawn. HDRP's manual (17.2) says nothing on skipping hidden caustics, and no newer talk or
+shipped game on it was found.
+- `RendererRD::VisibleDraws` (Forward+): after the opaque pass, a compute pass tests every pixel's segment from the near
+  plane to the opaque depth against a box round the water each map lights, and writes the map's indirect draw
+  arguments, empty when no pixel sees into the box. The test and the draw are in the frame that reads the map, so there
+  is no readback and no stale map.
+- The box is the map's grid (or the simulated square, if the water ends there) plus the sideways shift of the view and
+  the sun down to 8 reference depths, where the pattern has faded.
+- A map already drawn since the last step is not drawn again for the next view or frame.
+- `get_caustics_texture()` hands the map to others, so from then on it is drawn every step. The Mobile renderer also
+  draws it every step.
+- Bench `docs/bench/water_visible`: a pool behind a wall draws nothing, and the first frame past the wall is the same,
+  bit for bit, as with the map drawn every step (also with 4x MSAA and at scale 0.67).
+- A path traced view whose trace peels no transparency layers draws the water in the transparent pass after it, so the
+  same test runs there, against the traced depth (bench `--pt`). So it does for what the camera is under water in. Until
+  the first draw the map holds even light.
+
+**Water at rest while no view sees it (23 Dec 2026).** On a 4090 the raster valley (1920x1080) spent 1.4 ms a frame on
+waves, foam and wet sand of a sea and lakes that its view hardly shows. What newer engines do:
+- Crest 5 (release notes 5.4 to 5.10, 2024 to 2026) drops all its passes when no water chunk is visible, and the wave
+  generation dispatches of culled water with them.
+- Unreal culls its water mesh by occlusion queries (`r.Water.WaterMesh.OcclusionCulling`), whose answers come frames
+  late, so tiles can pop in. Assassin's Creed Shadows' render graph (REAC 2025) skips passes whose producer says they
+  have nothing to make. No newer shipped game with published water timings was found.
+
+Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame stepping):
+- A surface rests once no view has seen it for 30 frames, nobody outside has read it steadily for 60 (`sample_height()`
+  and its kind, the water contracts: a floating body keeps its water awake; a question about a dry place, or one look
+  now and then, does not), and what stirred it has faded: three time constants
+  of the ripples' damping after the last body or splash, one second after a new level, bed, grid or spectrum. Breaking
+  lips, crest sheets and impact spray are placed from the heights read back, so near the camera they keep it awake too
+  (lips as near as makes the lag more than a pixel).
+- At rest it takes one full step in eight, without the ripples, which stand still. Foam, wet sand and the
+  readbacks then cover the eight frames' time. In the other seven only the clock moves.
+- The waves are a function of the clock alone. `VisibleDraws` takes them as indirect dispatches: if a pixel of the
+  view being drawn sees into the water's box, the transforms run in that frame, before the caustics map and
+  the surface that read them. So the first frame back shows the waves it would have shown.
+  The box reaches from the surface to the bed and to the caustics' depth, and to the camera when it is
+  under water deeper than both: the light round a diver comes through these waves.
+- A box that was seen is reported back some frames later, only to wake the water. Probes and stereo views count
+  all water in view as seen. A traced view (path tracing, or a raster view with ray-traced effects) counts all of the
+  world's water as seen, since its rays leave the view, and gets the waves before its acceleration structure is built.
+- `is_resting()` and `get_awake_reason()` say what a surface does.
+- Checked on lavapipe (`docs/bench/water_visible -- --hidden=130`, against `--awake`): with foam off the first frame past
+  the wall is the same bit for bit, plain, in a storm with three cascades, under water, with 4x MSAA and when path
+  tracing starts in that frame; with foam 1.2% of the pixels differ. A floating box behind the wall moves the same.
+  The swash of a beach at rest (`swash.gd`, 10 s) keeps its film within 1%, its reach within 1% and its wetness within 4%.
+  From 25 m down in 40 m of water (`--deep --shown=5`), looking at the floor, the water steps and the picture is the same
+  bit for bit.
+  In the landscape valley's usual view the sea and its three lakes all rest. 4090 times pending.
+- Known limits: in the first frame back foam and wet sand can be seven frames old, and so can the water's own
+  shadow map, which is drawn before the test.
 
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 

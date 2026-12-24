@@ -1,0 +1,56 @@
+# What one path traced ray costs: structures or shader
+
+24 Dec 2026. A measuring aid, not a feature. Everything here is read from the environment at startup and off without it.
+
+## Why
+
+NVIDIA's RTX Mega Geometry forest demo, run on the 4090 at eye height among its plants (1920x1080 for 2560x1440, 1
+sample), traces in 4.2 ms. Our meadow takes about 23.5 ms at the same size. With all its ray savings off (always a
+bounce, two light rays, 4 bounces) the demo still traces in 8.2 to 8.7 ms, so about 15 ms of the difference is not the
+number of rays but what each one costs. Its camera rays with their shading and no light rays take 1.8 to 2.2 ms.
+
+Two suspects, which need opposite work:
+
+- **The structures.** A ray through our grass and bamboo may cross many more boxes and triangles.
+- **The shaders.** Nsight shows the meadow's trace with the registers 87 to 97% full and 14 to 15 of 48 warps
+  resident (pt-core-occupancy.md). A thread that waits for a ray still holds the registers of the largest hit shader.
+  The demo's closest hit returns geometry only, one place shades it, its leaves read baked records, and nothing runs
+  an alpha test.
+
+## What is measured
+
+**`BERLENGA_PT_RAY_COST=1`** (render_raytracing_ray_cost.h, raytracing_ray_cost.glsl): after each frame's trace, a
+compute shader traces the same kinds of rays through the same top level structure with ray queries, every surface
+opaque, nothing fetched at the hit. One timestamp a set of rays, each set holding the one before:
+
+| Timestamp | Rays a pixel |
+|---|---|
+| PT Ray Cost Camera | the camera's |
+| Camera+Sun | and one to the sun |
+| Camera+Sun+Sky | and one to the sky |
+| +Bounce 1 | and a bounce ray |
+| +Bounce 1 Light | and the sun's and sky's rays from where it lands |
+| +Bounce 2 Light | and all of that once more: the path tracer's full set |
+
+The last line is the floor any shader could reach with these rays and these structures, short of sorting them (SER is
+not used). The bounce directions come from the ray and not the surface, so they scatter as widely as the real ones but
+do not land in the same places. `=2` also counts the triangles a ray would meet on its whole way (slow, for the cloud).
+A `PT_RAY_COST` line every 60 frames says how many rays of each kind hit, and how near.
+
+**`BERLENGA_PT_HIT_WORK=1..4`**: the path tracer's own closest hit cut short at compile time, so its registers go too.
+
+| Value | The hit does | Paths |
+|---|---|---|
+| 1 | its distance | camera ray only |
+| 2 | and its geometry (vertices, normal, UVs) | camera ray only |
+| 3 | and its material | camera ray only |
+| 4 | everything, over plain grey surfaces: no material code, no lobes past diffuse and specular | full paths |
+
+`GRASS_DIAG=bounce0` in the grass bench adds the first hit's lights to 3.
+
+## Reading it
+
+- "+Bounce 2 Light" near the path tracer's time: the structures are the cost. Then: fewer boxes and triangles a ray.
+- "+Bounce 2 Light" far below it: the shader is. 1 against "Camera" is what the pipeline costs before any shading (ray
+  generation, reordering, any-hits); 1 to 2 to 3 are geometry and material; 4 against the full trace is what every
+  material's code and lobes cost, held registers included.

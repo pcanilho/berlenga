@@ -30,6 +30,7 @@
 #include "plant_survey.h"
 #include "vegetation_field_3d.h"
 #include "vegetation_mist_3d.h"
+#include "vegetation_motion_bound.h"
 #include "vegetation_pollen_3d.h"
 #include "leaf_fall_3d.h"
 #include "pollen_cloud_3d.h"
@@ -140,4 +141,5 @@ void uninitialize_vegetation_module(ModuleInitializationLevel p_level) {
 	PlantGenerator::free_shaders();
 	GrassField3D::free_gpu_fill();
 	VegetationField3D::free_floor_scans();
+	VegetationMotionBound::free_bend_map();
 }

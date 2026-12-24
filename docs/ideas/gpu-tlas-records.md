@@ -63,6 +63,18 @@ in one place. The persistent slots' global key also hashes the switch, so a runt
 Lavapipe (no PR 454, no partitioned TLAS): GPU vs CPU records 0 px moving; `record_lod --flip=8,12` (slots off, then
 GPU records on, the PC shot order) 0 px vs a launch with GPU records from the start.
 
+## 24 Dec: moving copies
+
+Falling leaves (12,000 copies whose records change each frame) were the meadow's last copies written by the CPU: a row,
+an entry and a motion transform each. They now share the job's rows as still copies do. The rows' motion index points at
+the node's previous transform; the entry after it holds the address and stride of last frame's records, and the hit
+multiplies the two for its own copy (`rt_prev_world_pos()`), read only where a motion vector is written. The previous
+records are in the MultiMesh's buffer already, for the rasterizer's motion vectors. Not while a persistent slot is
+being stored: a slot keeps its rows.
+
+Lavapipe, `docs/bench/persistent_mm --scene=moving --fall --groups=16`, `--gpu-records=on` against `off`: picture and
+velocity texture equal to the bit. Meadow: 12,522 -> 553 instances a frame written by the CPU, rows sent 25,000 -> 14,000.
+
 ## PC
 
 Meadow and valley PT with `multimesh_merged_blas_max_triangles=256`: `gpu_tlas_records` on vs off with

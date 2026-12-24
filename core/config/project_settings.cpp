@@ -1851,8 +1851,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::BOOL, "rendering/rendering_device/pipeline_cache/enable"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/rendering_device/pipeline_cache/save_chunk_size_mb", PROPERTY_HINT_RANGE, "0.000001,64.0,0.001,or_greater"), 3.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/max_size_mb", PROPERTY_HINT_RANGE, "1,2047,1"), 1024);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/kept_builds", PROPERTY_HINT_RANGE, "1,16,1"), 3);
-	GLOBAL_DEF_RST("rendering/rendering_device/pipeline_cache/seed_from_previous_build", true);
+	GLOBAL_DEF_RST("rendering/rendering_device/pipeline_cache/max_size_mb.mobile", 128);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/vulkan/max_descriptors_per_pool", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 
 	// Read by the Vulkan driver before the rendering server starts: whether to ask for VK_EXT_opacity_micromap.
