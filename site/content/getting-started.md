@@ -101,7 +101,7 @@ Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics 
 
 ## Test scenes
 
-Each area has a bench project under [`docs/bench`](https://github.com/pcanilho/berlenga/tree/main/docs/bench):
+Small projects under [`examples`](https://github.com/pcanilho/berlenga/tree/main/examples) show how a scene is put together. Each area has a bench project under [`docs/bench`](https://github.com/pcanilho/berlenga/tree/main/docs/bench):
 
 ```sh
 godot --path docs/bench/landscape
