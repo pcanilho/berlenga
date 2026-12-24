@@ -4928,25 +4928,13 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		_shore_per_wave(r, r_height, r_stage);
 		r_xi = _bilinear_read(shore_iribarren.ptr(), p_cell) / Math::sqrt(MAX(r, 0.05f));
 	};
-	// Where two fronts of a train meet (round the end of a pier) their crests cross at an angle and neither throws a
-	// clean lip: it tapers off toward the meeting line. Along a single front the phase climbs by the local wave
-	// number k (|grad phase| = k(h), the eikonal equation); where two meet, by less. k from Eckart's explicit form
-	// of the dispersion relation (within 5%).
-	auto single_front = [&](int p_t, const _BilinearCell &p_cell, float p_grad) {
-		const float deep = shore_omega[p_t] * shore_omega[p_t] / g;
-		const float h = MAX(_bilinear_read(cell_depth.ptr(), p_cell), 0.05f);
-		const float k = deep / Math::sqrt(Math::tanh(deep * h));
-		return Math::smoothstep(0.6f, 0.9f, p_grad / k);
-	};
 	// How much lip there is at grid-relative p for train t (add_ring's own measure), without the surface.
 	auto alive_at = [&](int p_t, const Vector2 &p_rel) {
 		const float inside = 1.0f - Math::smoothstep(0.46f, 0.5f, float(MAX(Math::abs(p_rel.x / dom.x), Math::abs(p_rel.y / dom.y))));
 		float height, stage, xi_w;
-		const _BilinearCell cell = cell_at(p_rel);
-		wave_at(p_t, cell, height, stage, xi_w);
+		wave_at(p_t, cell_at(p_rel), height, stage, xi_w);
 		const float s = CLAMP(stage - 0.95f, 0.0f, 1.0f);
-		const float grad = Vector2(_bilinear_read(shore_grad_x[p_t].ptr(), cell), _bilinear_read(shore_grad_z[p_t].ptr(), cell)).length();
-		const float w = plunge_of(xi_w) * vary_at(p_rel.x + grid_center.x, p_rel.y + grid_center.y) * inside * single_front(p_t, cell, grad);
+		const float w = plunge_of(xi_w) * vary_at(p_rel.x + grid_center.x, p_rel.y + grid_center.y) * inside;
 		return w * Math::smoothstep(0.0f, 0.45f, s) * (1.0f - Math::smoothstep(0.75f, 1.0f, s));
 	};
 	// One cross-section at grid-relative p for train t, appended as a ring of RING vertices. Returns the outer
@@ -4962,7 +4950,7 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		const float s = CLAMP(stage - 0.95f, 0.0f, 1.0f);
 		Vector2 gv(_bilinear_read(shore_grad_x[p_t].ptr(), cell), _bilinear_read(shore_grad_z[p_t].ptr(), cell));
 		const float k = gv.length();
-		const float w = plunge_of(xi_w) * vary * inside * single_front(p_t, cell, k);
+		const float w = plunge_of(xi_w) * vary * inside;
 		const float grow = Math::smoothstep(0.0f, 0.45f, s);
 		const float sink = Math::smoothstep(0.5f, 0.85f, s);
 		const float alive = w * grow * (1.0f - Math::smoothstep(0.75f, 1.0f, s));
