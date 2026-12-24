@@ -740,6 +740,7 @@ private:
 	} fog_base;
 	Ref<Environment> fog_environment;
 	float applied_haze = -1.0f;
+	float haze_due = 0.0f; // s, the physics steps the haze layers have not drifted over yet
 	// The layers' exponential height fog past the froxels (density at the base, base, falloff, start).
 	Vector4 applied_height_fog = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
 	void _apply_haze();

@@ -681,6 +681,10 @@ lamps), batch 4 against this change:
   meadow does.
 - What is left has no single large part: plant cover 4,800 instructions, sand glitter 2,900, wetness 2,900, damp sand
   2,500, salt crust 1,900 and so on. Not measured on a GPU yet.
+- Snow's sparkle was the raster grid at a hit too, on the coat lobe, which the full material's shader then carried in
+  summer as well (the small ones compile it out). It is the path tracer's own now, each grain a facet
+  (`snow_glint_apply_specular()`): 127,852 -> 122,769 instructions and 280 -> 270 registers once that function no longer
+  reads `snow_exact_glints` (PR 935), the same size as before until then.
 
 ## Compatibility (22 Dec, the material failed to link on GL)
 
