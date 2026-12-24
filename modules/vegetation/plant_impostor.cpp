@@ -26,6 +26,7 @@
 #include "plant_species.h"
 #include "grass_field_3d.h"
 
+#include "modules/terrain_deform/scan_texture_bc7.h"
 #include "modules/weather/weather_map_3d.h"
 
 #include "core/object/worker_thread_pool.h"
@@ -745,7 +746,13 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
 		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
 		if (flat.is_valid() && flat != p_mesh) {
-			return make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light);
+			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light);
+			if (impostor.is_valid()) {
+				// The plant itself, not the flat copy it was baked from: the impostor kept every leaf of that copy in
+				// memory, drawn by no one but the path tracer, which draws the parts.
+				impostor->set_meta(SNAME("impostor_of"), p_mesh);
+			}
+			return impostor;
 		}
 	}
 	const int frames = CLAMP(p_frames, 2, 32);
@@ -1120,6 +1127,25 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	return mesh;
 }
 
+// The impostor's atlases block compressed, a quarter of their memory (Epic's ImpostorBaker and Hlod3D's impostors store
+// theirs so): BC7, or ASTC 4x4 on devices without it, the result kept in the world cache. Mips are kept as baked.
+void PlantGenerator::_compress_impostor(const Ref<Mesh> &p_impostor) {
+	if (p_impostor.is_null() || p_impostor->get_surface_count() == 0) {
+		return;
+	}
+	const Ref<ShaderMaterial> mat = p_impostor->surface_get_material(0);
+	if (mat.is_null()) {
+		return;
+	}
+	for (const StringName &atlas : { SNAME("impostor_albedo"), SNAME("impostor_normal"), SNAME("impostor_shade") }) {
+		const Ref<Texture2D> tex = mat->get_shader_parameter(atlas);
+		const Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
+		if (img.is_valid() && !img->is_empty() && !img->is_compressed()) {
+			mat->set_shader_parameter(atlas, scan_texture_create(img));
+		}
+	}
+}
+
 // The species keeps its meshes up to the range and draws impostors of them beyond it, through
 // VegetationField3D's near/far cells (dithered crossfade; the path tracer gets the meshes).
 void PlantGenerator::add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames, int p_frame_size) {
@@ -1130,7 +1156,9 @@ void PlantGenerator::add_impostors(const Ref<Resource> &p_species, float p_range
 	TypedArray<Mesh> impostors;
 	for (int i = 0; i < meshes.size(); i++) {
 		const Ref<Mesh> m = meshes[i];
-		impostors.push_back(m.is_valid() ? Ref<Mesh>(make_impostor(m, p_frames, p_frame_size)) : Ref<Mesh>());
+		const Ref<Mesh> impostor = m.is_valid() ? Ref<Mesh>(make_impostor(m, p_frames, p_frame_size)) : Ref<Mesh>();
+		_compress_impostor(impostor);
+		impostors.push_back(impostor);
 	}
 	sp->set_near_meshes(meshes);
 	sp->set_meshes(impostors);
