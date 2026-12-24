@@ -228,8 +228,12 @@ the near field's own tiles, and a tile is fine only with one of these on it:
 - wind ripples that show, by blocks of 16 cells;
 - open drying cracks (`desiccation_cracks`): the vertices carry their slots, rims and curls as finely as the field's texels
   lie, and the shading only what is finer, so on coarser triangles they would be missing from both;
-- ground steep enough for the landscape's ledges (a normal's y under 0.80; ledges start at 0.766), when cliff or bank
-  relief is on, as far round as the relief is filtered.
+- the landscape's ledges, when cliff relief is on: where the relief contract (`WorldGround.cliff_share_at`, asked at the
+  25 cm lattice's points with any relief) gives the cliffs a share over 0. At 0 no ledge moves a vertex. First this went by the
+  ground's slope, a normal's y under 0.80, and 4.2 m round it: the lattice holds the terracettes, whose risers are as steep, so
+  a grassy valley slope kept all 64 tiles fine for ledges it has none of. Then it went by cliffs and banks together, which kept
+  56 of the 64 beside the valley's stream. Banks don't count now: their smallest slumps and hummocks are 0.7 to 0.9 m across
+  (`tm_bk_offset()`), and a chord of 6 cm misses such a curve by under 2 mm for each metre of `bank_relief`.
 
 A tile stays fine for a second after that. The rest is the coarse grid, a sixteenth of the triangles, and the coarse
 quads next to a fine tile are fanned to the fine vertices on their edge, so the two share every vertex and no crack can
@@ -249,12 +253,20 @@ to 205,504 (counted without ripples); perfectly even ground would take about 20,
 Choosing the triangles again takes the main thread 1 to 2.5 ms on the cloud machine, when a print reaches a new square
 metre or the patch moves; a frame with no change about 0.04 ms.
 
+**By distance (24 Dec).** In the valley's usual high view the bench counted 1.08 million triangles for a patch the camera looks
+at from 130 m: all 64 tiles fine, for the ledges of a 74 degree slope. Two causes:
+- The patch hides once its spacing is under half a pixel, measured to one box round all its ground. On a cliff that box is tens
+  of metres tall and holds the air beside the wall, camera included. Now the distance goes to the nearest of boxes of 4 x 4 lattice cells.
+- What asks for fine tiles never asked how large they are on screen. A tile whose grid quads span two pixels or less
+  draws the grid's now; the pixel's normal holds what is finer. Two pixels is the default size Unreal's Nanite tessellation dices to
+  (`r.Nanite.DicingRate`). At the default spacing, 1440 lines and 60 degrees that is from 39 m on, so nothing changes on foot.
+
 Settings `ground/patch/fine_triangles_where_marked` and `ground/patch/large_triangles_where_even` (on, read every
 frame). `GroundSurface3D.get_patch_triangle_count()` and `get_fine_tile_count()` tell what is drawn. Test: `docs/bench/landscape_edits/patch_tiles_test.gd` (every inside edge
 has a triangle on both sides, bare, with prints in one tile, across four and at the rim, and on a crater's wall).
 Pictures: `view.gd --raster --patch --ab=ground/patch/fine_triangles_where_marked,ground/patch/large_triangles_where_even`.
 The landscape bench prints after its timed frames what both did there: `GROUND_PATCH shown=1 triangles=… triangles_all_fine=…`
-(`shown=0`: hidden, none of them drawn)
+(`shown=0`: hidden, none of them drawn; `in_view=0`: outside the camera's view, or its cull box is)
 and what each square metre stays fine for (`get_patch_stats()`), and `GROUND_WATER steps=… of=…`, the puddle steps run of
 those that could have over the timed frames and what kept the water running (`get_gpu_water_stats()`).
 

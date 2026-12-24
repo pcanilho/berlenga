@@ -1,7 +1,7 @@
 # The ground patch round a walker (GroundSurface3D) draws its fine triangles only on the square metres that need them
 # (ground/patch/fine_triangles_where_marked, docs/ideas/ground-deform.md, "Fine triangles where marked"): none on bare
-# ground, those under a print from the frame it is pressed, all of them with the setting off or where the ground is steep
-# enough for ledges; and two triangles for each block of the grid's quads where the ground is even and bare
+# ground, those under a print from the frame it is pressed, all of them with the setting off or where the landscape's
+# ledges move the ground; and two triangles for each block of the grid's quads where the ground is even and bare
 # (ground/patch/large_triangles_where_even). After each change the mesh is closed: every edge inside it has a triangle on both sides, so no crack
 # can open between fine and coarse.
 # The fine triangles come with the print field on the graphics card, so not headless:
@@ -162,7 +162,7 @@ func _initialize() -> void:
 		check_closed("print at %s" % step)
 		check_stats("fine_for_prints")
 
-	# Up a crater's wall, steeper than ledges need: the tiles on it are fine with no print there.
+	# Up a crater's wall, as steep as a cliff but of soil just turned over, which has no ledges: the grid is enough.
 	var hole := at + Vector3(60, 0, 0)
 	land.add_crater(hole, 12.0)
 	land.flush_edits()
@@ -171,9 +171,9 @@ func _initialize() -> void:
 	for i in 12:
 		await physics_frame
 	await frames(8)
-	check(ground.get_fine_tile_count() > 0, "the crater's wall: %d fine tiles for its ledges" % ground.get_fine_tile_count())
+	check(ground.get_fine_tile_count() == 0, "the crater's wall: %d fine tiles, it has no ledges" % ground.get_fine_tile_count())
 	check_closed("crater wall")
-	check_stats("fine_for_ledges")
+	check_stats("")
 
 	# With wind ripples the fine grid follows their cells, 1.25 cm: five to a quad of the grid, so none at its centre.
 	walker.position = at
@@ -264,10 +264,74 @@ func _initialize() -> void:
 	for i in 30:
 		await physics_frame
 	check(ground.get_patch_stats()["shown"] == 1, "near the camera: shown")
+	eye.position.y += 20.0 # out of the patch's own box, and back before anything is worked out again
+	eye.look_at(walker.position, Vector3.FORWARD)
+	check(ground.get_patch_stats()["in_view"] == 1, "looking down: in view")
+	eye.look_at(eye.position + Vector3.UP, Vector3.FORWARD)
+	check(ground.get_patch_stats()["in_view"] == 0, "looking up: not in view")
+	eye.position.y -= 20.0
+	ground.press(walker.position + Vector3(0.5, 0, 0.5), 0.13, land.get_height(walker.position) - 0.06)
+	await create_timer(0.5).timeout
+	await frames(4)
+	check(ground.get_fine_tile_count() > 0, "near the camera: %d fine tiles round a print" % ground.get_fine_tile_count())
+	# Between the two its tiles draw the grid's triangles, whatever asks for finer ones: a grid quad is under two pixels.
+	ground.wind_ripples = false
+	ProjectSettings.set_setting("ground/patch/fine_triangles_where_marked", true)
+	var view := get_root().get_visible_rect().size.y
+	eye.position.y += view * ground.detail_spacing / (2.0 * tan(deg_to_rad(eye.fov) * 0.5)) # one pixel a quad
+	await create_timer(1.5).timeout # a tile stays fine for a second
+	await frames(4)
+	var halfway: Dictionary = ground.get_patch_stats()
+	check(halfway["shown"] == 1 and ground.get_fine_tile_count() == 0, "a pixel to a quad: shown, %d fine tiles" % ground.get_fine_tile_count())
 	eye.position.y += 1000.0
 	for i in 30:
 		await physics_frame
 	check(ground.get_patch_stats()["shown"] == 0, "1 km away: hidden")
+
+	# On a mountain side the tiles whose ground the landscape's ledges move are fine, with no print there. As the foot of one
+	# is reached some are and some are not.
+	eye.free()
+	gen.uplift = 4.0
+	gen.generate()
+	land.rebuild()
+	land.load_all_heights()
+	var least := 1.0
+	var foot := Vector3.INF
+	var deepest := 0.02
+	var bank := Vector3.INF
+	for z in range(-200, 201, 4):
+		for x in range(-200, 201, 4):
+			var p := Vector3(x, 0, z)
+			p.y = land.get_height(p)
+			var share := WorldContracts.get_ground().cliff_share_at(p)
+			if share > 0.01 and share < least:
+				least = share
+				foot = p
+			# A bank: the drawn ground moves there too, but no cliff is near the patch.
+			var moved := land.get_cliff_point(p).distance_to(p)
+			if share == 0.0 and moved > deepest:
+				var clear := true
+				for dz in range(-10, 11, 2):
+					for dx in range(-10, 11, 2):
+						clear = clear and WorldContracts.get_ground().cliff_share_at(p + Vector3(dx, 0, dz)) == 0.0
+				if clear:
+					deepest = moved
+					bank = p
+	check(bank.is_finite(), "a bank's slumps %.2f m deep at %s" % [deepest, bank])
+	walker.position = bank
+	for i in 30:
+		await physics_frame
+	await create_timer(1.5).timeout # fine tiles stay a second
+	await frames(8)
+	check(ground.get_fine_tile_count() == 0, "a bank: %d fine tiles, the grid follows its slumps" % ground.get_fine_tile_count())
+	check(foot.is_finite(), "a cliff's share %.2f at %s" % [least, foot])
+	walker.position = foot
+	for i in 30:
+		await physics_frame
+	await frames(8)
+	check(ground.get_fine_tile_count() > 0, "the foot of a cliff: %d fine tiles" % ground.get_fine_tile_count())
+	check_closed("cliff")
+	check_stats("fine_for_ledges")
 
 	print("PATCH_TILES_RESULT %s" % ("PASS" if fails == 0 else "FAIL (%d)" % fails))
 	quit(0 if fails == 0 else 1)

@@ -90,9 +90,11 @@
 #define RB_TEX_RT_GI_RAW_RADIANCE SNAME("raw_radiance")
 #define RB_TEX_RT_GI_RAW_DIRECTION SNAME("raw_direction")
 #define RB_TEX_RT_GI_HISTORY_0A SNAME("history_0a") // L0 radiance SH (rgb), history length
-#define RB_TEX_RT_GI_HISTORY_1A SNAME("history_1a") // luma L1 SH (xyz), mean hit distance
+#define RB_TEX_RT_GI_HISTORY_1A SNAME("history_1a") // luma L1 SH (xyz), the surface plane's offset from the camera
 #define RB_TEX_RT_GI_HISTORY_0B SNAME("history_0b")
 #define RB_TEX_RT_GI_HISTORY_1B SNAME("history_1b")
+#define RB_TEX_RT_GI_NORMAL_A SNAME("normal_a") // the history's surface normal, octahedral, view space
+#define RB_TEX_RT_GI_NORMAL_B SNAME("normal_b")
 #define RB_TEX_RT_GI_TEMP_0 SNAME("temp_0")
 #define RB_TEX_RT_GI_TEMP_1 SNAME("temp_1")
 
@@ -708,7 +710,9 @@ enum {
 	// (raytracing_caustics_inc.glsl).
 	RT_CAUSTICS_LAMPS = 4,
 	RT_CAUSTICS_LAMP_RES = 256,
-	RT_CAUSTICS_UINTS = RT_CAUSTICS_RES * RT_CAUSTICS_RES * 3 * 3 + (RT_CAUSTICS_CASCADES - 1) * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 3 * 3 + 12 + 3 * RT_CAUSTICS_LAMPS * RT_CAUSTICS_LAMP_RES * RT_CAUSTICS_LAMP_RES * 3 + 3 * RT_CAUSTICS_LAMPS * 4,
+	// Then three slots of the tiles that met water, 16 x 16 a cascade (rendering/pathtracing/caustics_by_need).
+	RT_CAUSTICS_TILES = 16,
+	RT_CAUSTICS_UINTS = RT_CAUSTICS_RES * RT_CAUSTICS_RES * 3 * 3 + (RT_CAUSTICS_CASCADES - 1) * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 3 * 3 + 12 + 3 * RT_CAUSTICS_LAMPS * RT_CAUSTICS_LAMP_RES * RT_CAUSTICS_LAMP_RES * 3 + 3 * RT_CAUSTICS_LAMPS * 4 + 3 * RT_CAUSTICS_CASCADES * RT_CAUSTICS_TILES * RT_CAUSTICS_TILES,
 	// Then the column map for light shafts in the water (rendering/pathtracing/caustics_volume): three slots of
 	// VOLUME_RES x VOLUME_RES texels, 4 uints a texel (3 MiB, allocated with the rest so the setting can turn at run time).
 	RT_CAUSTICS_VOLUME_RES = 256,
@@ -2226,8 +2230,9 @@ private:
 		uint32_t frame = UINT32_MAX;
 		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
 		float grow_distance_squared = Math::INF; // Where the captures fit with the hysteresis margin to spare.
+		float fit_distance_squared = Math::INF; // Last frame's distance as found, before the hysteresis.
 		float held_distance_squared = Math::INF; // Last frame's distance, kept within the hysteresis band.
-		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take, of those weighed.
 		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
 		uint64_t reserved_near = 0; // Far-rest surfaces within the rest distance: budgeted nearest first, not reserved (printed only).
 		uint64_t reserved_never = 0; // Of which surfaces whose shader never rests.
@@ -2275,6 +2280,7 @@ private:
 	};
 	LocalVector<CaptureBudgetCopies> capture_budget_copies;
 	LocalVector<CaptureBudgetRecords> capture_budget_records;
+	AHashMap<uint64_t, uint64_t> capture_budget_part_triangles; // By MultiMesh RID id, of its plants' parts.
 	LocalVector<CaptureBudgetCopy> capture_budget_pool;
 	// What a run of instances adds to the budget (_update_capture_budget_records()).
 	struct CaptureBudgetChunk {
@@ -2283,6 +2289,8 @@ private:
 			uint64_t reserved = 0;
 			uint64_t reserved_near = 0;
 			uint64_t reserved_never = 0;
+			uint32_t left_out = 0;
+			uint32_t past_limit = 0;
 		} sums;
 		LocalVector<CaptureBudgetCandidate> candidates;
 		LocalVector<CaptureBudgetCopies> copies;
@@ -2301,7 +2309,7 @@ private:
 	LocalVector<CaptureBudgetChunk> capture_budget_chunks;
 	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
 	void _update_capture_budget(const RenderDataRD *p_render_data);
-	void _update_capture_budget_records(const RenderDataRD *p_render_data);
+	bool _update_capture_budget_records(const RenderDataRD *p_render_data, float p_limit_squared, bool p_read_all = false);
 	bool _copies_have_cages(const void *p_inst, uint32_t p_mode, bool &r_waits) const;
 	void _budget_copies(uint64_t p_triangle_budget);
 	void _measure_capture_memory(uint32_t p_frame);
