@@ -1085,6 +1085,10 @@ void RendererSceneCull::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_lev
 	}
 }
 
+void RendererSceneCull::mesh_set_part_thinning_error(RID p_mesh, float p_error) {
+	RSG::mesh_storage->mesh_set_part_thinning_error(p_mesh, p_error);
+}
+
 void RendererSceneCull::mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {
 	const bool valid = p_planes.is_valid() && p_error > 0.0f && RSG::utilities->get_base_type(p_planes) == RSE::INSTANCE_MULTIMESH;
 	if (valid) {

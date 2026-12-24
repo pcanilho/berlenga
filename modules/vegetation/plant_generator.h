@@ -337,7 +337,18 @@ private:
 	static bool _card_triangle(const Builder &p_builder, const LocalVector<int> &p_tris, const LocalVector<int> &p_verts, int p_pivot, float p_max_error, float p_roll, CardSurface::Added &r_added, float &r_error);
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
 	struct CardBlades;
-	static int _card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards);
+	// One way to draw every card of a surface, card by card, and how far each then lies from the card itself.
+	struct CardDrawings {
+		LocalVector<int> indices;
+		LocalVector<int> start; // Each card's first index, and the end.
+		LocalVector<float> errors; // Empty: no level draws them.
+		void draw(uint32_t p_card, LocalVector<int> &r_out) const {
+			for (int k = start[p_card]; k < start[p_card + 1]; k++) {
+				r_out.push_back(indices[k]);
+			}
+		}
+	};
+	static int _card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const CardDrawings &p_flat, float p_flat_from, const CardDrawings &p_one, CardSurface &r_cards);
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
 	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean);
 	Vector2 _wind_bend() const;

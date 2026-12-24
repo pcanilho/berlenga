@@ -40,7 +40,7 @@ struct MultiMeshCullJobRD {
 	uint32_t plane_count;
 	uint32_t list_offset;
 	uint32_t counter;
-	uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER)
+	uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER); 32: a shadow view's
 	uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
 	float state_time;
 	uint32_t lod_bands; // LOD levels the records are sorted into (step 3b), 1: all at the element's own
@@ -67,8 +67,8 @@ struct MultiMeshCullJobRD {
 	// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 	float shadow_thin[4];
 	// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
-	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] bits 0-7 the
-	// surface's shadow-only levels, bits 8-31 one more than its part job when each part is tested on its own
+	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels of the bands after it (MultiMeshBandLevels), [3] bits 0-7 the
+	// surface's levels that thin nothing, bits 8-31 one more than its part job when each part is tested on its own
 	// (MultiMeshCull::PartJob): band b's records each draw assembly_thin_parts([0], its level, [3] & 0xFF) part records.
 	uint32_t assembly[4];
 	// A lamp's shadow view: xyz the lamp, w its texel LOD multiplier (RenderSceneDataRD::shadow_lod_multiplier). A record's
@@ -77,6 +77,65 @@ struct MultiMeshCullJobRD {
 };
 static_assert(sizeof(MultiMeshCullJobRD) == 416); // multimesh_cull.glsl Job, std430
 
+// Which levels of detail a job's bands draw. A job has eight bands; a MultiMesh that reaches from the camera's feet to 100 m
+// spans up to 16 levels, and the first eight in a row left every record past the eighth at that level, many times the
+// triangles it needed. The bands take the levels that save the most instead: each level is worth the triangles it saves over
+// the one before it, times the ground its records lie on, and the least worth goes first. A record whose own level is left
+// out draws the next finer one.
+struct MultiMeshBandLevels {
+	static constexpr uint32_t MAX_LEVEL = 31; // A mask of levels: _mm_band_lod().
+
+	uint32_t first = 0; // Band 0's level, always drawn.
+	uint32_t last = 0; // The coarsest a record may need.
+	double triangles[MAX_LEVEL + 1] = {}; // Per level, in any unit, times the parts the level keeps (MeshStorage::mesh_surface_get_drawn_index_count()).
+	float ground[MAX_LEVEL + 1] = {}; // The area its records lie on.
+	bool usable[MAX_LEVEL + 1] = {};
+
+	// The ground one view's records take of each level: p_start(level) is where a level starts, in the same units as p_far.
+	template <typename F>
+	void add_view(uint32_t p_first, uint32_t p_last, float p_far, F p_start) {
+		float from = 0.0f;
+		uint32_t level = p_first;
+		for (uint32_t l = p_first + 1; l <= p_last; l++) {
+			if (!usable[l]) {
+				continue;
+			}
+			const float start = CLAMP(p_start(l), from, p_far);
+			ground[level] += start * start - from * from;
+			from = start;
+			level = l;
+		}
+		ground[level] += p_far * p_far - from * from;
+	}
+
+	// The levels after the first that p_bands bands draw, a bit each. Takes the ground of what it leaves out.
+	uint32_t pick(uint32_t p_bands);
+};
+
+// The level band p_band draws: band 0 p_first, then those of p_levels (MultiMeshBandLevels::pick()) in order.
+_FORCE_INLINE_ uint32_t multimesh_band_lod(uint32_t p_first, uint32_t p_levels, uint32_t p_band) {
+	if (p_band == 0) {
+		return p_first;
+	}
+	for (uint32_t b = 1; b < p_band; b++) {
+		p_levels &= p_levels - 1;
+	}
+	uint32_t level = 0;
+	while (level < 31 && !(p_levels & (1u << level))) {
+		level++;
+	}
+	return level;
+}
+
+// How many bands draw p_levels, the first with them.
+_FORCE_INLINE_ uint32_t multimesh_band_count(uint32_t p_levels) {
+	uint32_t bands = 1;
+	for (; p_levels; p_levels &= p_levels - 1) {
+		bands++;
+	}
+	return bands;
+}
+
 // A job's boxes for culling and for the level of detail (multimesh_cull_job_rd.cpp). p_parts: a mesh part's records' box.
 // p_room: what the node leaves past the MultiMesh's own box, part of p_motion_bound too.
 void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB *p_parts, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
@@ -84,7 +143,7 @@ void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB 
 // The same for a mesh part's job (MeshStorage::multimesh_get_assembly_word()): the box of p_part's records in the
 // owner's record, grown by the scale its thinning gives them at p_deepest_lod, the coarsest level the job draws. A
 // part's materials that declare how far they move it (p_poses_declared: no override) need no margin that fits any shader.
-void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_shadow_only_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
+void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_whole_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
 
 // The last render's jobs for RenderingServer.get_perf_feature_counters(), if perf_render_counted() said so of it. How many records and
 // parts the GPU kept is copied back only for the frame after the counters were read, without a stall. p_counters: a
