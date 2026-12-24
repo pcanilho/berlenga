@@ -4158,6 +4158,8 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 	capture_budget.cage_bytes = cage_bytes;
 }
 
+static bool rt_persistent_validate();
+
 // rendering/pathtracing/vertex_capture_memory_budget_mb (docs/ideas/capture-memory-budget.md): the per-copy geometry of
 // captured plants in view (each copy's positions and normals, and its BLAS) is capped as Unreal caps resident ray
 // tracing geometry (r.RayTracing.ResidentGeometryMemoryPoolSizeInMB). The nearest far-rest surfaces keep their captures
@@ -4173,7 +4175,21 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		return; // Once a frame: every view and pass of it rests the same surfaces.
 	}
 	record_splits.clear();
-	_update_capture_budget_records(p_render_data);
+	// A quarter past where it ran out last frame, which a moving camera stays within.
+	static constexpr float LIMIT_MARGIN = 1.25f * 1.25f;
+	const float limit_squared = capture_budget.fit_distance_squared * LIMIT_MARGIN;
+	if (!_update_capture_budget_records(p_render_data, limit_squared)) {
+		perf_feature_add(PERF_RT_BUDGET_WHOLE, 1);
+		_update_capture_budget_records(p_render_data, Math::INF);
+	} else if (unlikely(rt_persistent_validate()) && limit_squared < Math::INF) {
+		const float fit = capture_budget.distance_squared;
+		const float grow = capture_budget.grow_distance_squared;
+		_update_capture_budget_records(p_render_data, Math::INF);
+		if (fit != capture_budget.distance_squared || grow != capture_budget.grow_distance_squared) {
+			ERR_PRINT(vformat("BERLENGA_PERSISTENT_VALIDATE: the capture budget ends at %f m, %f m from every plant.", Math::sqrt(fit), Math::sqrt(capture_budget.distance_squared)));
+		}
+	}
+	capture_budget.fit_distance_squared = capture_budget.distance_squared;
 	// Hysteresis: the distance shrinks at once to where the captures fit, and grows back only as far as they fit with
 	// the margin to spare. Without it a capture at the edge flips every few frames: resting it lowers the measured
 	// bytes per estimated byte (each entry's fixed overheads), which lets it back in (a 6 m hazel stand flipped its
@@ -4554,7 +4570,10 @@ static void _rt_for_chunks(uint32_t p_chunks, const F &p_run) {
 	pool->wait_for_group_task_completion(pool->add_native_group_task(call, const_cast<F *>(&p_run), int(p_chunks), -1, true));
 }
 
-void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_render_data) {
+// Only the nearest captures decide where the budget runs out: a meadow asks for sixteen times what it gets. So surfaces past
+// p_limit_squared that may rest are left out unread, and false says that the budget reached further, or for too few of them:
+// the answer is then to be worked out without a limit (INF).
+bool RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_render_data, float p_limit_squared) {
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	capture_budget.distance_squared = Math::INF;
 	capture_budget.grow_distance_squared = Math::INF;
@@ -4568,7 +4587,7 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 		budget_mb = budget_env.to_int();
 	}
 	if (budget_mb < 0 || rest_view.distance <= 0.0f || !p_render_data->rt_instances) {
-		return; // -1: no cap.
+		return true; // -1: no cap.
 	}
 	if (budget_mb == 0) {
 		// Automatic: a sixteenth of the device's video memory budget, 256 MB to 1 GB (1 GB on a 24 GB card). Shipped
@@ -4599,14 +4618,18 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
 	const float rest_distance_squared = rest_view.distance * rest_view.distance;
 	const uint32_t instance_count = instances.size();
+	// Splits by record go with levels of detail (_record_split_of()).
+	const bool can_split = lod.threshold > 0.0f && !lod.orthogonal;
+	const float limit_squared = MAX(p_limit_squared, rest_distance_squared);
+	const uint8_t kind_key = uint8_t(mode) << 1 | (can_split ? 1 : 0);
 	// Every plant of the scene is weighed each frame, bound by cache misses on the scattered instances: by chunks on the
 	// worker pool. Those split by record make or refresh their split, so they wait for the serial pass (p_serial).
 	const auto weigh = [&](uint32_t i, bool p_serial, CaptureBudgetChunk &r_chunk) {
 		LocalVector<Candidate> &candidates = r_chunk.candidates;
 		uint64_t &total = r_chunk.sums.total;
 		uint64_t &reserved = r_chunk.sums.reserved;
-		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
-				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
+		RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+				static_cast<RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
 		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES) {
 			return;
 		}
@@ -4618,6 +4641,28 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 		// Off view, far-rest surfaces past the rest distance rest already; those within it are candidates in view or
 		// not (they cast the near shadows). Surfaces that never rest are reserved out of the budget first.
 		const bool near = distance_squared <= rest_distance_squared;
+		if (distance_squared > limit_squared) {
+			if (!inst->surface_caches) {
+				// Nothing drawn, or waiting for its surfaces, which come without a new rt_generation.
+				r_chunk.sums.left_out++;
+				return;
+			}
+			if (inst->rt_budget_generation != inst->rt_generation || inst->rt_budget_key != kind_key) {
+				// Read once per change of the instance: whether all it could ask for may rest, as a whole.
+				bool rests = true;
+				for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf && rests; surf = surf->next) {
+					const bool splits = can_split && ((inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) != 0 || (surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) != 0);
+					rests = !surf->shader || !is_capture_surface(surf, mode) || (_rests_far(surf) && !splits);
+				}
+				inst->rt_budget_generation = inst->rt_generation;
+				inst->rt_budget_key = kind_key;
+				inst->rt_budget_rests = rests;
+			}
+			if (inst->rt_budget_rests) {
+				r_chunk.sums.left_out++;
+				return;
+			}
+		}
 		RTInstanceSource source;
 		const bool multimesh = inst->data->base_type == RSE::INSTANCE_MULTIMESH;
 		// Most instances have no capture surface: what only those need is worked out at the first one.
@@ -4650,11 +4695,11 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 			// rigged plant's records (step 7e) split by plant: the plants that rest are traced rigid, in their bind pose.
 			if (far_rest && kept_parts != 0 && (inst->rt_motion_rest_frame == frame || _owner_rests_by_motion(inst, lod))) {
 				// Every owner record rests by its motion alone, as the split would find one by one.
-				const_cast<RenderForwardClustered::GeometryInstanceForwardClustered *>(inst)->rt_motion_rest_frame = frame;
+				inst->rt_motion_rest_frame = frame;
 				continue;
 			}
 			const bool bone_split = multimesh && uses_trails && kept_parts == 0 && _rt_bone_records(inst->data->base);
-			const bool splits = (far_rest && kept_parts != 0) || bone_split;
+			const bool splits = can_split && ((far_rest && kept_parts != 0) || bone_split);
 			if (splits && !p_serial) {
 				candidates.resize(first_candidate); // The instance as a whole, later.
 				r_chunk.sums = before;
@@ -4734,16 +4779,20 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 			weigh(i, true, chunks[0]);
 		}
 	}
+	uint32_t left_out = 0;
 	for (uint32_t c = 0; c < chunk_count; c++) {
 		const CaptureBudgetChunk &chunk = chunks[c];
 		total += chunk.sums.total;
 		reserved += chunk.sums.reserved;
+		left_out += chunk.sums.left_out;
 		capture_budget.reserved_near += chunk.sums.reserved_near;
 		capture_budget.reserved_never += chunk.sums.reserved_never;
 		for (const Candidate &candidate : chunk.candidates) {
 			candidates.push_back(candidate);
 		}
 	}
+	perf_feature_set(PERF_RT_BUDGET_INSTANCES, instance_count);
+	perf_feature_set(PERF_RT_BUDGET_WEIGHED, instance_count - left_out);
 	capture_budget.estimate = total;
 	capture_budget.reserved = reserved;
 	if (list_reserved) {
@@ -4760,7 +4809,7 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 	// (_update_capture_budget()).
 	const double grow_room = room * (1.0 - CAPTURE_BUDGET_HYSTERESIS);
 	if (double(total) * ratio <= grow_room) {
-		return;
+		return left_out == 0;
 	}
 	candidates.sort();
 	if (double(total) * ratio > room && OS::get_singleton()->is_stdout_verbose() && frame % 120 == 0) {
@@ -4772,7 +4821,7 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 	if (room <= 0.0) {
 		// The captures that cannot rest fill the budget alone: every far-rest surface rests.
 		capture_budget.distance_squared = 0.0f;
-		return;
+		return left_out == 0 || grow_room <= 0.0;
 	}
 	double sum = 0.0;
 	for (const Candidate &c : candidates) {
@@ -4785,6 +4834,7 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 			break;
 		}
 	}
+	return left_out == 0 || capture_budget.distance_squared <= limit_squared;
 }
 
 // Cages for every rested surface with rendering/pathtracing/tet_cages; without it, only for those in view that the

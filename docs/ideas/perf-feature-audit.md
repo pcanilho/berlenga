@@ -30,6 +30,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_slots_kept` / `rt_slots_written` | most entries kept | kept is 0 |
 | `rt_slot_resets` (over the timed frames) | 0 or a few | near `frames` |
 | `rt_plans_on_workers` against `rt_plans` (over the timed frames) | nearly all | far below: materials aren't checked before the workers start, and each instance of them is planned again on the render thread |
+| `rt_budget_weighed` against `rt_budget_instances`, `rt_budget_whole` (over the timed frames) | weighed well below where plants ask for more than the capture budget; whole 0 or a few | weighed equal to instances in a meadow, or whole near `frames`: the limit of the last frame does not hold |
 | `rt_captures_settled` against `rt_captures` | nearly all in a still scene | far below: the render thread decides them one by one (RT_CAPTURE_PLAN says why) |
 | `rt_gpu_records` against `rt_tiny_tested` | tested covers both | records far above tested: the cull does not see them |
 | `rt_tiny_culled` | above 0 in open views | 0 |

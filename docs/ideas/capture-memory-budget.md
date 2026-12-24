@@ -106,3 +106,20 @@ world position offset in ray tracing for at most r.RayTracing.Geometry.Instanced
 (capped at 256), bucketed by camera distance (a 5 m cluster radius), off by default
 (r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO 0; engine source, InstancedStaticMesh.cpp,
 GetDynamicRayTracingInstances). Built only if the 4090 rerun shows the cages' trace cost or look needs it.
+
+## Weighed only as far as it reaches (24 Dec)
+
+The budget is worked out once a frame from every instance in the ray list, and the walked grass bench asks for about
+sixteen times what it gets. Only the nearest captures decide where it runs out, so `_update_capture_budget_records()`
+now takes a limit: a quarter past last frame's distance. An instance beyond it whose captures may all rest is left out
+unread. That answer is kept on the instance (`rt_budget_rests`) until its `rt_generation` changes. Surfaces that never
+rest, and those split by record, are weighed at any distance, since they take room first or refresh their split.
+
+The result is the same as weighing everything, as long as the distance found lies within the limit: what was left out
+sorts behind it. When it does not (the budget grew, a camera cut, plants removed), the frame weighs everything after all.
+`BERLENGA_PERSISTENT_VALIDATE=1` works out both each frame and prints an error where they differ.
+
+Grass bench, path traced, clocks running, camera walking, lavapipe without GPU work: 3,780 of 26,604
+instances weighed a frame, no frame of 900 weighed everything (`rt_budget_whole`), and no difference in a walk of 300
+timed frames with the check on, nor while it settled before them. The step went from 6.0% to 2.2% of the main thread's
+samples. Not timed on a GPU yet. Where the budget holds everything there is no limit, and the step costs what it did.

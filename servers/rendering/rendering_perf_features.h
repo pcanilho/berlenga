@@ -123,6 +123,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_DRAWS_PAGE, // Of those, drawn whole with the page shader.
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
+	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
+	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest lie past where it runs out.
+	PERF_RT_BUDGET_WHOLE, // Frames that had to look again, into every one, over the run.
 	PERF_FEATURE_MAX,
 };
 
@@ -282,6 +285,9 @@ inline Dictionary perf_features_get() {
 		"ground_draws_page",
 		"ground_draws_split",
 		"ground_served_percent",
+		"rt_budget_instances",
+		"rt_budget_weighed",
+		"rt_budget_whole",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

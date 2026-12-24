@@ -2202,8 +2202,9 @@ private:
 		uint32_t frame = UINT32_MAX;
 		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
 		float grow_distance_squared = Math::INF; // Where the captures fit with the hysteresis margin to spare.
+		float fit_distance_squared = Math::INF; // Last frame's distance as found, before the hysteresis.
 		float held_distance_squared = Math::INF; // Last frame's distance, kept within the hysteresis band.
-		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take, of those weighed.
 		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
 		uint64_t reserved_near = 0; // Far-rest surfaces within the rest distance: budgeted nearest first, not reserved (printed only).
 		uint64_t reserved_never = 0; // Of which surfaces whose shader never rests.
@@ -2230,6 +2231,7 @@ private:
 			uint64_t reserved = 0;
 			uint64_t reserved_near = 0;
 			uint64_t reserved_never = 0;
+			uint32_t left_out = 0;
 		} sums;
 		LocalVector<CaptureBudgetCandidate> candidates;
 		LocalVector<uint32_t> serial; // Instances left for the serial pass.
@@ -2244,7 +2246,7 @@ private:
 	LocalVector<CaptureBudgetChunk> capture_budget_chunks;
 	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
 	void _update_capture_budget(const RenderDataRD *p_render_data);
-	void _update_capture_budget_records(const RenderDataRD *p_render_data);
+	bool _update_capture_budget_records(const RenderDataRD *p_render_data, float p_limit_squared);
 	void _measure_capture_memory(uint32_t p_frame);
 
 public:

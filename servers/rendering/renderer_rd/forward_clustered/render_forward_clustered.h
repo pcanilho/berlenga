@@ -930,6 +930,11 @@ protected:
 		// Frame in which the capture budget found every owner record of this mesh part under MultiMesh records resting by its
 		// motion bound alone (RenderRaytracing::_owner_rests_by_motion()): no split by record is made for it.
 		uint32_t rt_motion_rest_frame = UINT32_MAX;
+		// Whether all its captures may rest as a whole past the rest distance, found for this rt_generation and key
+		// (RenderRaytracing::_update_capture_budget_records()).
+		uint64_t rt_budget_generation = 0;
+		uint8_t rt_budget_key = UINT8_MAX;
+		bool rt_budget_rests = false;
 		// Renewed whenever surface_caches or the procedural state change; never repeats across instances or over time.
 		uint64_t rt_surfaces_version = 0;
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
