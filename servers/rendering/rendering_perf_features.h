@@ -161,6 +161,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GRASS_TILES, // Tiles of blades built, near and far (GrassField3D).
 	PERF_GRASS_TILES_WORKER, // Of those, filled on a worker.
 	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
+	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
+	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
 	PERF_FEATURE_MAX,
 };
 
@@ -359,6 +362,9 @@ inline Dictionary perf_features_get() {
 		"grass_tiles",
 		"grass_tiles_worker",
 		"grass_tiles_waited",
+		"cloud_bakes",
+		"cloud_bakes_drawn",
+		"cloud_bake_us",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
