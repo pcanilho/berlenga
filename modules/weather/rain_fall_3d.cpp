@@ -35,6 +35,7 @@
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/3d/world_3d.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // Shared by the particle shader and the drop's material: sizes and the splash's shape.
@@ -660,8 +661,8 @@ void RainFall3D::_ensure_children() {
 	make(drip, drip_process);
 	if (shelter_enabled && !shelter) {
 		shelter = memnew(GPUParticlesCollisionHeightField3D);
+		shelter_placed = false;
 		shelter->set_as_top_level(true);
-		shelter->set_follow_camera_enabled(true);
 		shelter->set_resolution(GPUParticlesCollisionHeightField3D::RESOLUTION_1024);
 		shelter->set_heightfield_mask(shelter_mask);
 		add_child(shelter, false, INTERNAL_MODE_FRONT);
@@ -964,10 +965,6 @@ void RainFall3D::_update(double p_delta) {
 	}
 	fall->set_global_transform(Transform3D(Basis(), center));
 	drip->set_global_transform(Transform3D(Basis(), center));
-	if (shelter && shelter->get_global_position() != center) {
-		// Only on a move: any transform change redraws the heightfield.
-		shelter->set_global_position(center);
-	}
 	fall_process->set_shader_parameter("ratio", cur_ratio);
 	fall_process->set_shader_parameter("slots", float(MAX(max_drops, 1)));
 	fall->set_active_amount(ParticleShare::active_amount(max_drops, cur_ratio, fall->get_active_amount()));
@@ -985,8 +982,7 @@ void RainFall3D::_update(double p_delta) {
 	drip_process->set_shader_parameter("drip_idle", drip_rate > 1e-4f ? MAX(float(max_drips) / drip_rate - fall_time, 0.05f) : 1e6f);
 	_push_haze();
 	// While drops fall (and a few seconds after, for the last ones down) the shelter is drawn again every frame, so
-	// they stop on whatever stands under them now. With nothing falling nothing reads it, and it is redrawn only when
-	// it moves or changes size.
+	// they stop on whatever stands under them now. With nothing falling nothing reads it.
 	if (cur_ratio > 0.0f || (drips_enabled && drip_rate > 1e-4f)) {
 		shelter_live = 10.0;
 	} else {
@@ -999,8 +995,24 @@ void RainFall3D::_update(double p_delta) {
 	}
 	// The drips sleep once the last ones are down.
 	drip->set_active_amount(ParticleShare::active_amount(max_drips, shelter_live > 0.0 ? 1.0f : 0.0f, drip->get_active_amount()));
-	if (shelter && shelter_live > 0.0) {
-		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+	if (shelter) {
+		// The field is the whole scene under it drawn from above, on every move: with nothing in the air it stays where it
+		// was, out of the way of other particles, and is drawn again before the first drop of the next rain reads it
+		// (RendererSceneCull::render_particle_colliders() runs ahead of the particles).
+		const bool used = shelter_live > 0.0 || !shelter_placed; // The first draw, at start-up, readies its pipelines.
+		perf_feature_add(PERF_SHELTER_IDLE, !used);
+		if (shelter->is_visible() != used) {
+			shelter->set_visible(used);
+		}
+		if (used) {
+			if (shelter->get_global_position() != center) {
+				shelter->set_global_position(center);
+			}
+			if (shelter_live > 0.0) {
+				RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+			}
+			shelter_placed = true;
+		}
 	}
 	// The stop height grid (snow and water, 64 x 64 reads) is read by the drops only, so like the shelter it is kept
 	// while drops fall and a few seconds after; idle, it is dropped and made again on the first frame that has drops.

@@ -427,6 +427,11 @@ void RenderRaytracing::_omm_process() {
 	}
 
 	perf_feature_set(PERF_RT_OMM_SURFACES, omm_entries.size());
+	uint32_t built = 0;
+	for (const KeyValue<RTOmmKey, RTOmmEntry *> &kv : omm_entries) {
+		built += kv.value->state == RTOmmEntry::STATE_BUILT;
+	}
+	perf_feature_set(PERF_RT_OMM_BUILT, built);
 	perf_feature_set(PERF_RT_OMM_KNOWN_PERCENT, omm_stats.known + omm_stats.unknown > 0 ? int64_t(100 * uint64_t(omm_stats.known) / (uint64_t(omm_stats.known) + uint64_t(omm_stats.unknown))) : 0);
 	if (OS::get_singleton()->is_stdout_verbose() && frames_drawn % 300 == 0 && !omm_entries.is_empty()) {
 		const double coverage = omm_stats.known + omm_stats.unknown > 0 ? double(omm_stats.known) / double(omm_stats.known + omm_stats.unknown) : 0.0;

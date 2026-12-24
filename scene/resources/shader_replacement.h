@@ -21,6 +21,7 @@
 #include "core/object/ref_counted.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/shader.h"
 
@@ -46,6 +47,9 @@ class ShaderReplacement : public RefCounted {
 	uint32_t waiting = 0;
 	bool pending = false;
 
+	static SafeFlag closing;
+	static SafeNumeric<uint32_t> in_flight; // started, _compiled() not called yet
+
 	void _run(Ref<ShaderReplacement> p_self);
 	void _compiled(const Ref<ShaderReplacement> &p_self);
 	void _item_ready();
@@ -65,6 +69,9 @@ public:
 
 	// False where a frame must show what was asked for in that frame (movie writing): switch at once there.
 	static bool is_wanted();
+
+	// At exit, while the rendering server is still there: waits for what the workers are at and drops it.
+	static void finish();
 
 	~ShaderReplacement();
 };
