@@ -9949,7 +9949,7 @@ void RenderingDeviceDriverVulkan::command_bind_compute_uniform_sets(CommandBuffe
 }
 
 void RenderingDeviceDriverVulkan::command_compute_dispatch(CommandBufferID p_cmd_buffer, uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
-	if (_skip_gpu(2)) {
+	if (_skip_gpu(2) && !_skip_gpu(3)) {
 		return;
 	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
@@ -9957,7 +9957,7 @@ void RenderingDeviceDriverVulkan::command_compute_dispatch(CommandBufferID p_cmd
 }
 
 void RenderingDeviceDriverVulkan::command_compute_dispatch_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset) {
-	if (_skip_gpu(2)) {
+	if (_skip_gpu(2) && !_skip_gpu(3)) {
 		return;
 	}
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
