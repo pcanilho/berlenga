@@ -256,6 +256,8 @@ private:
 	// scene owns it (the first that draws a TerrainMaterial3D).
 	Ref<TerrainVirtualTexture> virtual_texture;
 	uint64_t vt_heights_frame = 0;
+	bool vt_heights_dirty = true; // a chunk's height range may have changed since the pages last read them
+	Vector2 vt_heights_lift; // the node's height and the relief they were read with
 	Vector3 vt_grid_origin; // the grid's first point in world xz, and the node's y
 	static void _vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo, float &r_hi, float *r_side_lo, float *r_side_hi, uint8_t &r_face);
 	Ref<Material> vt_material; // the material the pages were baked with
