@@ -56,6 +56,8 @@
 
 #include <cstring>
 
+// Set for a material that writes HAIR (usage define, kept in its render_mode_defines).
+#define RT_HAIR_USED_DEFINE "#define HAIR_USED"
 // Set for a material that reads RAY_CHEAP_HIT (usage define, kept in its render_mode_defines).
 #define RT_CHEAP_HIT_USED_DEFINE "#define RAY_CHEAP_HIT_USED"
 // The same for RAY_IS_DIFFUSE.
@@ -1802,7 +1804,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", RT_HAIR_USED_DEFINE, "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	if (discards_ignored && !detected_alpha_clip) {
 		r_entry.render_mode_defines += String(RT_DISCARDS_IGNORED_DEFINE) + "\n";
 	}
@@ -3557,7 +3559,11 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		}
 		// Read by the includes, so they go right after the stage's #version. A material with rest variants (render_mode
 		// rt_vertex_rest_variants) reads a rested copy's hit; every other hit group leaves that code out.
-		const String stage_defines = entry.rest_variants ? String("#define RT_REST_VARIANTS\n") : String();
+		// So does a shader's writing HAIR (RT_HIT_HAIR, raytracing_closest_hit_common_inc.glsl).
+		String stage_defines = entry.rest_variants ? String("#define RT_REST_VARIANTS\n") : String();
+		if (entry.render_mode_defines.contains(RT_HAIR_USED_DEFINE)) {
+			stage_defines += String(RT_HAIR_USED_DEFINE) + "\n";
+		}
 		const auto insert_defines = [](const String &p_source, const String &p_defines) {
 			return p_defines.is_empty() ? p_source : p_source.insert(p_source.find("\n", p_source.find("#version")) + 1, p_defines);
 		};
@@ -4973,6 +4979,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.usage_defines["ALPHA_TEXTURE_COORDINATE"] = "@ALPHA_ANTIALIASING_EDGE";
 
 		actions.usage_defines["SSS_STRENGTH"] = "#define ENABLE_SSS\n";
+		actions.usage_defines["HAIR"] = String(RT_HAIR_USED_DEFINE) + "\n"; // Its hit shaders keep the fibre scattering.
 		actions.usage_defines["SSS_TRANSMITTANCE_DEPTH"] = "#define ENABLE_TRANSMITTANCE\n";
 		actions.usage_defines["BACKLIGHT"] = "#define LIGHT_BACKLIGHT_USED\n";
 		actions.usage_defines["SCREEN_UV"] = "#define SCREEN_UV_USED\n";

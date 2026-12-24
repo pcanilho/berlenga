@@ -64,6 +64,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_MOVING_OFF_VIEW, // Out of view, traced as the mesh at rest.
 	PERF_RT_MOVING_FAR, // Past the capture distance in a MultiMesh split by it, in view or not: at rest.
 	PERF_RT_MOVING_WAITING, // Not traced yet: their capture or hit shader is on its way.
+	PERF_RT_MOVING_SHADERS, // Different shaders of the moving copies: rays that hit different ones can't be shaded together.
 	PERF_RT_THIN_CASTER_COPIES, // Copies whose light only a share of the shadow rays filters.
 	PERF_RT_THIN_SHARE_PERCENT, // That share for light seen directly; after a bounce it is less.
 	PERF_RT_BOUNCE_HITS, // First bounces that hit a surface since the last read, counted in one pixel of 64.
@@ -350,6 +351,7 @@ inline Dictionary perf_features_get() {
 		"rt_moving_off_view",
 		"rt_moving_far",
 		"rt_moving_waiting",
+		"rt_moving_shaders",
 		"rt_thin_caster_copies",
 		"rt_thin_share_percent",
 		"rt_bounce_hits",
