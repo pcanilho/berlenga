@@ -194,6 +194,11 @@
 			"cull_records_drawn/cull_records": "<=0.7"
 		}
 	},
+	"rendering/gpu_driven/multimesh_joined_draws": {
+		"valley_raster": {
+			"cull_level_draws_joined/cull_level_draws": 0.85
+		}
+	},
 	"rendering/gpu_driven/multimesh_lod": {
 		"meadow_raster": {
 			"cull_records_coarser/cull_records_drawn": 0.1
