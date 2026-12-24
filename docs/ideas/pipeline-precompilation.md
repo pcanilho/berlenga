@@ -548,6 +548,11 @@ Two causes, both in what the code is keyed on:
   compiled. The code can't differ: no instruction sees them. A hand-kept mask per stage (RT_HIT_STAGE_FLAGS_MASK) stays
   for what C++ shares, but no longer has to be right for speed.
 
+Counted on lavapipe with five shader materials (BERLENGA_RT_LIBRARY_LOG=1), same pictures to the pixel:
+- a leaf with canopy wetness appears: 12 libraries compiled before, 2 now (the base hit shader's, camera and bounce).
+- the same materials met in the opposite order: 4 of the 5 materials' SPIR-V hashes changed before, none now.
+Not timed on the 4090 yet.
+
 A library is linked only into pipelines whose layout is defined identically (VUID-VkRayTracingPipelineCreateInfoKHR),
 so the library's key now holds a hash of the layout: until now the differing flags kept variants apart by accident.
 
