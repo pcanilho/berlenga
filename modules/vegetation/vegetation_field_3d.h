@@ -1049,9 +1049,11 @@ private:
 	void _stream_job_cancel(StreamJob *p_job);
 	StreamGround *stream_ground = nullptr; // What new jobs share; replaced when the setup or the ground under it changes.
 	LocalVector<StreamGround *> stream_ground_old; // Replaced ones that jobs still read.
-	uint32_t stream_ground_trim = 0; // The species _stream_ground_trim() looks at next.
+	uint32_t stream_ground_trim = 0; // The species _stream_ground_trim() looks at next; past the last: at rest.
+	Vector2 stream_ground_trim_at; // Where the centre was when it last began.
+	static constexpr float STREAM_GROUND_TRIM = 32.0f; // How far the centre moves before it begins again (m).
 	void _stream_ground_reset();
-	void _stream_ground_trim();
+	void _stream_ground_trim(const Vector2 &p_centre);
 	HashMap<Vector2i, StreamTile *> stream_tiles;
 	LocalVector<StreamJob *> stream_jobs;
 	PlaceSetup stream_setup;

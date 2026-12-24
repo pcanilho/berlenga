@@ -10197,15 +10197,22 @@ void VegetationField3D::_stream_ground_reset() {
 	}
 }
 
-// Drops the shared ground no tile in reach needs, a species a frame; what a job may be reading stays.
-void VegetationField3D::_stream_ground_trim() {
+// Drops the shared ground no tile in reach needs, once the centre has moved on, a species a frame (about 0.1 ms); what a
+// job may be reading stays.
+void VegetationField3D::_stream_ground_trim(const Vector2 &p_centre) {
 	if (!stream_ground || stream_ground->species.is_empty()) {
 		return;
 	}
-	stream_ground_trim = (stream_ground_trim + 1) % stream_ground->species.size();
+	if (stream_ground_trim >= stream_ground->species.size()) {
+		if (p_centre.distance_to(stream_ground_trim_at) < STREAM_GROUND_TRIM) {
+			return;
+		}
+		stream_ground_trim = 0;
+		stream_ground_trim_at = p_centre;
+	}
 	const float ts = stream_setup.tile_size;
 	const float halo = stream_setup.species[stream_ground_trim].halo + ts;
-	StreamGround::Species &gs = *stream_ground->species[stream_ground_trim];
+	StreamGround::Species &gs = *stream_ground->species[stream_ground_trim++];
 	MutexLock lock(gs.mutex);
 	LocalVector<Vector2i> gone;
 	for (const KeyValue<Vector2i, GroundTile *> &kv : gs.tiles) {
@@ -10908,7 +10915,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		}
 		_stream_runners_start();
 	}
-	_stream_ground_trim();
+	_stream_ground_trim(centre);
 	busy = busy || !stream_jobs.is_empty();
 	why |= stream_jobs.is_empty() ? 0 : 4;
 	if (_update_far_shell(centre, t0, budget)) {
