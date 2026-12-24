@@ -45,6 +45,7 @@
 #define RB_SCOPE_VRS SNAME("VRS")
 
 #define RB_TEXTURE SNAME("texture")
+#define RB_VRS_ADAPTIVE_TILES SNAME("adaptive_tiles") // Berlenga: adaptive VRS analysis, one texel per rate tile.
 #define RB_TEX_COLOR SNAME("color")
 #define RB_TEX_COLOR_MSAA SNAME("color_msaa")
 #define RB_TEX_COLOR_UPSCALED SNAME("color_upscaled")
@@ -74,9 +75,13 @@ private:
 	bool force_hdr = false;
 	uint32_t max_cluster_elements = 512;
 	RD::DataFormat preferred_data_format = RD::DATA_FORMAT_MAX;
+	RD::DataFormat alpha_data_format = RD::DATA_FORMAT_MAX;
+	bool needs_alpha = false;
 	RendererRD::VRS *vrs = nullptr;
 	uint64_t auto_exposure_version = 1;
 	RSE::ViewportVRSMode vrs_mode = RSE::VIEWPORT_VRS_DISABLED;
+	uint64_t vrs_adaptive_analysed_frame = UINT64_MAX; // Berlenga: the RD frame whose image RB_VRS_ADAPTIVE_TILES holds.
+	Size2i vrs_adaptive_analysed_size; // And the render size that frame drew.
 	Size2i vrs_render_size; // The render size the rate image is laid out for (dynamic resolution); zero until written, -1 when the image was remade since.
 
 	// Our render target represents our final destination that we display on screen.
@@ -204,10 +209,20 @@ public:
 	uint32_t get_max_cluster_elements() { return max_cluster_elements; }
 	void set_preferred_data_format(const RD::DataFormat p_preferred_data_format) { preferred_data_format = p_preferred_data_format; }
 	RD::DataFormat get_preferred_data_format() const { return preferred_data_format; }
-	RD::DataFormat get_base_data_format() const { return force_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : preferred_data_format; }
+	// The format for what the preferred one can't hold: alpha (transparent viewports, reflection probes) and colors
+	// already encoded for the display. The same as the preferred format unless that one has no alpha.
+	void set_alpha_data_format(const RD::DataFormat p_alpha_data_format) { alpha_data_format = p_alpha_data_format; }
+	RD::DataFormat get_base_data_format() const { return force_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : (needs_alpha ? alpha_data_format : preferred_data_format); }
+	RD::DataFormat get_display_data_format() const { return force_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : alpha_data_format; }
 	float get_luminance_multiplier() const;
 	void set_vrs(RendererRD::VRS *p_vrs) { vrs = p_vrs; }
 	RSE::ViewportVRSMode get_vrs_mode() { return vrs_mode; }
+	void set_vrs_adaptive_analysed(uint64_t p_frame, const Size2i &p_render_size) {
+		vrs_adaptive_analysed_frame = p_frame;
+		vrs_adaptive_analysed_size = p_render_size;
+	}
+	uint64_t get_vrs_adaptive_analysed_frame() const { return vrs_adaptive_analysed_frame; }
+	Size2i get_vrs_adaptive_analysed_size() const { return vrs_adaptive_analysed_size; }
 	void set_vrs_render_size(const Size2i &p_size) { vrs_render_size = p_size; }
 	Size2i get_vrs_render_size() const { return vrs_render_size; }
 

@@ -312,6 +312,12 @@ public:
 		void _create_pipeline(PipelineKey p_pipeline_key);
 		PipelineHashMapRD<PipelineKey, ShaderData, void (ShaderData::*)(PipelineKey)> pipeline_hash_map;
 
+		// instance_geometry_set_color_material(): one log line when a shader first draws in place of a surface's own, with how
+		// long that waited for its pipelines. Timings taken before it are of the slower shader.
+		uint64_t color_wait_from = 0;
+		bool color_ready_logged = false;
+		void log_color_ready(bool p_ready, bool p_split);
+
 		RID version;
 
 		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_PAGES_MAX;
@@ -353,9 +359,14 @@ public:
 		// alpha_scissor_threshold) and anything else only cuts more, so opacity micromaps can be baked from those
 		// uniforms. Opaque micro-triangles are exact only when the camera cut-out is the shader's only discard.
 		bool rt_opacity_albedo = false;
+		// render_mode rt_thin_caster: BACKLIGHT passes only a small part of the light (a grass blade, a leaf), so the path
+		// tracer flags the uncut surface opaque and filters a share of the shadow rays through it.
+		bool rt_thin_caster = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;
+		// Every discard sits in a page bake or the camera cut-out: none runs in a colour pass the cut cannot reach.
+		bool discard_only_bake_or_cutout = false;
 		// The shader has the camera cut-out (BaseMaterial3D camera_cutout, get_camera_cutout_functions_code()).
 		bool has_camera_cutout = false;
 		bool uses_roughness = false;

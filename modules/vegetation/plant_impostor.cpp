@@ -225,6 +225,8 @@ struct BakeSurface {
 	Vector3 dead; // Linear.
 	Ref<Image> albedo;
 	Ref<Image> backlight;
+	Ref<Image> ao; // A BaseMaterial3D's ambient occlusion (a tree's far hull reads its crown's shade of the sky through one).
+	int ao_channel = 0;
 	// An alpha-scissor cut-out (BaseMaterial3D's, or a shader converted from one): samples whose albedo alpha is
 	// under it are not leaf. -1: no cut (the plant shader's cards are their outline).
 	float cut = -1.0f;
@@ -257,7 +259,7 @@ bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, in
 	Vector3 albedo = p_s.base * Vector3(col.r, col.g, col.b);
 	Vector3 back = p_s.back;
 	float alpha = p_s.base_alpha;
-	if (p_s.uvs.size() && (p_s.albedo.is_valid() || p_s.backlight.is_valid())) {
+	if (p_s.uvs.size() && (p_s.albedo.is_valid() || p_s.backlight.is_valid() || p_s.ao.is_valid())) {
 		const Vector2 uv = (p_s.uvs[p_i0] * p_bary.x + p_s.uvs[p_i1] * p_bary.y + p_s.uvs[p_i2] * p_bary.z) * p_s.uv_scale + p_s.uv_offset;
 		if (p_s.albedo.is_valid()) {
 			const Color t = sample_bilinear(p_s.albedo, uv);
@@ -267,6 +269,9 @@ bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, in
 		if (p_s.backlight.is_valid()) {
 			const Color b = sample_bilinear(p_s.backlight, uv);
 			back = Vector3(b.r, b.g, b.b);
+		}
+		if (p_s.ao.is_valid()) {
+			r_out.visibility = CLAMP(sample_bilinear(p_s.ao, uv)[p_s.ao_channel], 0.0f, 1.0f);
 		}
 	}
 	// Wear, as the plant shader: yellow, then brown.
@@ -345,9 +350,20 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 						bi->decompress();
 					}
 					bi->clear_mipmaps();
-					bi->convert(Image::FORMAT_RGBA8);
+					bi->convert(bi->get_format() >= Image::FORMAT_RF && bi->get_format() <= Image::FORMAT_RGBE9995 ? Image::FORMAT_RGBAF : Image::FORMAT_RGBA8);
 					s.backlight = bi;
 				}
+			}
+			const Ref<Texture2D> at = std_mat->get_feature(BaseMaterial3D::FEATURE_AMBIENT_OCCLUSION) && !std_mat->get_flag(BaseMaterial3D::FLAG_AO_ON_UV2) ? std_mat->get_texture(BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION) : Ref<Texture2D>();
+			if (at.is_valid() && at->get_image().is_valid()) {
+				Ref<Image> ai = at->get_image()->duplicate();
+				if (ai->is_compressed()) {
+					ai->decompress();
+				}
+				ai->clear_mipmaps();
+				ai->convert(Image::FORMAT_RGBA8);
+				s.ao = ai;
+				s.ao_channel = std_mat->get_ao_texture_channel() == BaseMaterial3D::TEXTURE_CHANNEL_GRAYSCALE ? 0 : int(std_mat->get_ao_texture_channel());
 			}
 			s.uv_scale = Vector2(std_mat->get_uv1_scale().x, std_mat->get_uv1_scale().y);
 			s.uv_offset = Vector2(std_mat->get_uv1_offset().x, std_mat->get_uv1_offset().y);
@@ -410,11 +426,12 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 		s.dead = to_linear(param_color(mat, SNAME("dead_color"), Color(0.36f, 0.24f, 0.11f)));
 		if (mat.is_valid() && mat->get_shader().is_valid()) {
 			const String code = mat->get_shader()->get_code();
-			// The tree leaf shader (TreeGenerator): crown occlusion in CUSTOM0.r is its AO (sky light only), a leaf's
+			// The tree leaf shader (TreeGenerator): crown occlusion in CUSTOM0.r is its AO (sky light only; the uniform says
+			// so, never the shader's text, which changed once and left every impostor without its crown's shade), a leaf's
 			// underside is paler, and each tree's crown takes a tone hashed from its position, which the impostor
 			// shader hashes alike from the instance's (the bake keeps where it applies).
 			const float occ_on = shader_declares(mat, "crown_occlusion_on") ? param_float(mat, SNAME("crown_occlusion_on"), 0.0f) : 0.0f;
-			if (occ_on > 0.0f && code.contains("crown_occ = CUSTOM0.r")) {
+			if (occ_on > 0.0f) {
 				s.occlusion = custom0_red(p_mesh, i, arrays);
 				for (float &o : s.occlusion) {
 					o *= occ_on;
@@ -767,7 +784,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	// Sky visibility (the leaf shader's AO) and the share of the per-tree crown tone, for trees whose leaves carry them.
 	bool has_shade = false;
 	for (const BakeSurface &s : surfaces) {
-		has_shade = has_shade || s.occlusion.size() || s.tint > 0.0f;
+		has_shade = has_shade || s.occlusion.size() || s.ao.is_valid() || s.tint > 0.0f;
 	}
 	// With filtered light, also the length of the texel's mean normal (1: one facing; near 0: leaves every way), so
 	// the light is that of the leaves' spread of normals, not of their mean.
@@ -1078,6 +1095,11 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		if (r.get_type() == Variant::FLOAT) {
 			mat->set_shader_parameter("roughness", r);
 		}
+	}
+
+	const Ref<BaseMaterial3D> src_std = p_mesh->surface_get_material(0);
+	if (src_std.is_valid() && p_mesh->get_surface_count() == 1 && src_std->get_texture(BaseMaterial3D::TEXTURE_ROUGHNESS).is_null()) {
+		mat->set_shader_parameter("roughness", src_std->get_roughness());
 	}
 
 	// One quad; the vertex shader turns it to the view.

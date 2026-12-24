@@ -17,8 +17,14 @@ extends Node3D
 # --taa: TAA on (a frame tail for async_compute_frame_overlap).
 # --weather-sky: the engine's WeatherSkyMaterial (cover 0.6) on a default Sky instead of the test shader;
 # --sky-dirty moves its cover a little every frame so the radiance map updates every frame, as in play.
+# --wall: a ridge all round hides the sky below its uneven top, up to 25 degrees (rendering/environment/sky/skip_hidden:
+# the hidden sky is drawn rarely); --wall=H: up to H degrees. --reveal=F: the ridge goes at frame F.
+# --time-scale=S: how fast the test sky moves (default 1; far faster than clouds do).
+# --shots=A,B,..: frames saved to --out with _A, _B.. before .png. --still: the camera does not turn. --move=M: it moves M
+# metres a frame. Compare with RD_SKY_SKIP_HIDDEN=0; RD_PIPELINE_STATS=1 --gpu-profile counts the passes' work.
 
 var kv := {}
+var _wall: Node3D # --wall
 var cam: Camera3D
 var _weather_sky: Material # --weather-sky
 
@@ -49,6 +55,8 @@ func _ready() -> void:
 		mat.set_shader_parameter("show_cost", true)
 	if kv.has("pt") or kv.has("ab"):
 		mat.set_shader_parameter("time_scale", 0.0) # a still sky: A/B shots compare
+	if kv.has("time-scale"):
+		mat.set_shader_parameter("time_scale", float(kv["time-scale"]))
 	if kv.has("density"):
 		mat.set_shader_parameter("density", float(kv["density"]))
 	var sky := Sky.new()
@@ -86,6 +94,20 @@ func _ready() -> void:
 		box.position = Vector3(-4 + i * 2, -1.5 + i * 0.4, -8)
 		add_child(box)
 
+	if kv.has("wall"):
+		_wall = Node3D.new()
+		add_child(_wall)
+		var top := 25.0 if kv["wall"] == "1" else float(kv["wall"])
+		for i in 72:
+			var peak := MeshInstance3D.new()
+			peak.mesh = BoxMesh.new()
+			var h := 40.0 * tan(deg_to_rad(top * (0.75 + 0.25 * sin(i * 1.7))))
+			peak.mesh.size = Vector3(4.0, 40.0 + h, 1.0)
+			var a := TAU * i / 72.0
+			peak.position = Vector3(sin(a) * 40.0, (h - 40.0) * 0.5, -cos(a) * 40.0)
+			peak.rotation.y = -a
+			_wall.add_child(peak)
+
 	if kv.has("pt"):
 		# Sky seen through a blended layer: the sky weight goes through the transparency peel.
 		var pane := MeshInstance3D.new()
@@ -115,9 +137,14 @@ func _ready() -> void:
 			waited += 1
 		print("ASYNC_SKY_PT_READY frames=%d" % waited)
 	var frames := int(kv.get("frames", "48"))
+	var shots := Array(String(kv.get("shots", "")).split(",", false)).map(func(v: String) -> int: return int(v))
 	for f in frames:
 		_pose(f)
+		if _wall and kv.has("reveal"):
+			_wall.visible = f < int(kv["reveal"])
 		await RenderingServer.frame_post_draw
+		if shots.has(f):
+			get_viewport().get_texture().get_image().save_png(String(kv["out"]).trim_suffix(".png") + "_%d.png" % f)
 	if kv.has("time-frames"):
 		var vp := get_viewport().get_viewport_rid()
 		RenderingServer.viewport_set_measure_render_time(vp, true)
@@ -150,6 +177,10 @@ func _pose(f: int) -> void:
 		# --sky-dirty: a sky parameter moves every frame, as the weather's do in play, so the radiance map updates
 		# (time-sliced) every frame.
 		_weather_sky.set_shader_parameter("cloud_cover", 0.6 + 0.0001 * sin(f * 0.1))
+	cam.position.x = f * float(kv.get("move", "0"))
+	if kv.has("still"):
+		cam.rotation_degrees = Vector3(12.0, 0.0, 0.0)
+		return
 	# A slow turn and a tilt: the reprojection's history moves, and the horizon (grazing rays) stays in frame.
 	cam.rotation_degrees = Vector3(12.0 + 4.0 * sin(f * 0.05), -f * 0.4, 0.0)
 

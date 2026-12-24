@@ -3,13 +3,14 @@ extends Node3D
 # Draws a grid of quads, each with a material of its own that reads one global texture, one array and one colour, and
 # checks what is on screen after every kind of change (docs/ideas/frame-setup-material-updates.md).
 #
-#   godot --path docs/bench/material_updates --rendering-driver vulkan -- [--test] [--pt] [--materials=N]
+#   godot --path docs/bench/material_updates --rendering-driver vulkan -- [--test] [--pt] [--wide] [--materials=N]
 #     --test         check and quit: MATERIALS_RESULT PASS|FAIL
 #     --pt           path traced
+#     --wide         materials of more than 512 bytes, which the path tracer keeps in buffers of their own
 #     --materials=N  quads and materials (400)
 #
-# It ends with STEADY_FRAMES frames in which three publishers set the global texture and every material gets its
-# parameters again, unchanged. With BERLENGA_FRAME_CPU_STATS=20 those frames must rebuild no material:
+# It ends with STEADY_FRAMES frames in which three publishers set the global texture, an instance is freed after each
+# of them and every material gets its parameters again, unchanged. With BERLENGA_FRAME_CPU_STATS=20 those frames must rebuild no material:
 #   tools/material_updates_gate.py LOG
 
 const GLOBAL := "bench_shared_map"
@@ -19,8 +20,9 @@ render_mode unshaded;
 global uniform sampler2D bench_shared_map : source_color, filter_nearest;
 uniform vec4 tint = vec4(1.0);
 uniform float gains[2];
+WIDE
 void fragment() {
-	ALBEDO = texture(bench_shared_map, vec2(0.5)).rgb * tint.rgb * gains[0];
+	ALBEDO = texture(bench_shared_map, vec2(0.5)).rgb * tint.rgb * gains[0]EXTRA;
 }
 """
 
@@ -49,7 +51,11 @@ func _ready() -> void:
 	var red := _texture(Color.RED)
 	RenderingServer.global_shader_parameter_add(GLOBAL, RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D, red.get_rid())
 	var shader := Shader.new()
-	shader.code = SHADER
+	# Its last element is read, so that a block cut short or left behind shows.
+	shader.code = SHADER.replace("WIDE", "uniform vec4 wide[48];" if args.has("wide") else "").replace("EXTRA", " * wide[47].rgb" if args.has("wide") else "")
+	var wide := PackedColorArray()
+	wide.resize(48)
+	wide.fill(Color.WHITE)
 	var count := int(args.get("materials", "400"))
 	var columns := ceili(sqrt(count * 16.0 / 9.0))
 	var rows := ceili(float(count) / columns)
@@ -60,6 +66,8 @@ func _ready() -> void:
 		material.shader = shader
 		material.set_shader_parameter("tint", Color.WHITE)
 		material.set_shader_parameter("gains", PackedFloat32Array([1.0, 1.0]))
+		if args.has("wide"):
+			material.set_shader_parameter("wide", wide)
 		materials.push_back(material)
 		var tile := MeshInstance3D.new()
 		tile.mesh = quad
@@ -158,13 +166,45 @@ func _run(red: ImageTexture) -> void:
 		material.set_shader_parameter("gains", gains)
 	await _check("array changed in place", Color.WHITE)
 
+	# Instances freed with changes still waiting (mesh, material, place, skeleton) leave nothing behind.
+	var scenario := get_world_3d().scenario
+	var cover := QuadMesh.new()
+	cover.size = Vector2(100.0, 100.0)
+	var skeleton := RenderingServer.skeleton_create()
+	RenderingServer.skeleton_allocate_data(skeleton, 1)
+	for i in 16:
+		var instance := RenderingServer.instance_create2(cover.get_rid(), scenario)
+		if i % 2:
+			await RenderingServer.frame_post_draw
+		RenderingServer.instance_set_transform(instance, Transform3D(Basis(), Vector3(0.0, 0.0, 1.0 + i * 0.1)))
+		RenderingServer.instance_geometry_set_material_override(instance, materials[i].get_rid())
+		RenderingServer.instance_attach_skeleton(instance, skeleton)
+		RenderingServer.instance_set_base(instance, cover.get_rid() if i % 3 else RID())
+		RenderingServer.free_rid(instance)
+	RenderingServer.free_rid(skeleton)
+	cover = null
+	await _check("instances freed with changes waiting", Color.WHITE)
+
+	# A new value every frame, for longer than frames are in flight: every frame shows its own.
+	var settled := settle
+	settle = 1
+	for i in 12:
+		var color: Color = [Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW, Color.MAGENTA][i % 5]
+		for material in materials:
+			material.set_shader_parameter("tint", color)
+		await _check("a new value every frame, frame %d" % i, color)
+	settle = settled
+
 	print("MATERIALS_STEADY")
 	for material in materials:
 		material.set_shader_parameter("tint", Color.GREEN)
+	var quad_rid: RID = (get_child(1) as MeshInstance3D).mesh.get_rid()
 	for i in STEADY_FRAMES:
-		_publish(red)
-		_publish(blue)
-		_publish(white)
+		# Between two publishers an instance is freed, as streamed tiles are: it must not apply what is set so far.
+		for texture in [red, blue, white]:
+			var passing_by := RenderingServer.instance_create2(quad_rid, scenario)
+			_publish(texture)
+			RenderingServer.free_rid(passing_by)
 		for material in materials:
 			RenderingServer.material_set_param(material.get_rid(), "tint", Color.GREEN)
 		await RenderingServer.frame_post_draw

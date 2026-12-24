@@ -80,6 +80,17 @@ public:
 	// cluster c's are override_positions[3 * (cluster_position_first[c] + i)] for its i-th local vertex, numbered in
 	// first use by its indices, unless cluster_position_first[c] is INVALID_POSITIONS (or the vector is empty), when it
 	// reads the mesh's positions.
+	// What a mesh declares its shader's motion by (mesh_set_motion_bounds()): its custom AABB then holds every pose at any
+	// distance, so a cull adds no margin of its own.
+	struct MotionBounds {
+		AABB near_aabb; // Every pose nearer than near_distance to the main camera, where nothing has grown yet.
+		float near_distance = 0.0f;
+		float displacement = -1.0f; // The most one vertex moves, in the mesh's units. Negative: not declared.
+		Vector2 lift; // How far a whole copy may sit above and below where it is placed, in world units along Y.
+			float lean_max = 0.0f; // mesh_set_part_lean(): the most a part turns about its plant's foot; 0: it does not.
+		float lean_card = 0.0f; // and its longest leaf card, which turns about its own base
+	};
+
 	// Leaf cards a mesh's shader shrinks out with distance (mesh_set_cluster_foliage_cards()): card triangles carry
 	// CUSTOM0 = (pivot, card length in mm + rank in [0, 1)), and a card is gone where its length x reach / rank is
 	// nearer than the camera; cards of rank min_rank or less never go. reach 0: no cards.
@@ -231,7 +242,8 @@ private:
 			struct ClusterLevel {
 				RID index_buffer;
 				RID index_array;
-				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				RID table; // ClusterPack::encode_rows(): the clusters' rows and groups
+				RID pack; // ClusterPack, in place of the two above where only the Mobile renderer reads the clusters
 				// The software rasterizer's per-cluster vertex lists (_mesh_cluster_local_data()), device addressable;
 				// only built while software rasterization is on (none: it transforms each triangle's corners).
 				RID local_buffer;
@@ -241,6 +253,9 @@ private:
 				Vector<uint8_t> table_host;
 				uint32_t index_count = 0;
 				bool index_16 = false;
+				// The level's own indices are in cluster order (ClusterOrder): the clusters draw from them, and
+				// index_buffer and index_array stay empty.
+				bool own_indices = false;
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
@@ -278,6 +293,7 @@ private:
 			RID material;
 
 			uint32_t rt_invalidation_counter = 0; // Bump on geometry changes for RT cache invalidation.
+			uint32_t rt_content_counter = 0; // rt_invalidation_counter at the last change other than moved vertices.
 
 			// Meshlets for the mesh shading raster path, built on a worker after the surface is added
 			// (docs/ideas/raster-mesh-shader-clusters.md). meshlet_lods[0] is the full index buffer, then one
@@ -318,6 +334,7 @@ private:
 		uint32_t surface_count = 0;
 
 		bool has_bone_weights = false;
+		bool has_moving_vertices = false; // Any surface _surface_moves().
 
 		AABB aabb;
 		AABB custom_aabb;
@@ -339,6 +356,7 @@ private:
 		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
 		bool cluster_foliage = false;
 		ClusterCards cluster_cards; // mesh_set_cluster_foliage_cards()
+		MotionBounds motion_bounds; // mesh_set_motion_bounds()
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -406,6 +424,19 @@ private:
 	static void _meshlets_build_job(void *p_job);
 
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(rt_invalidation_version.increment()); }
+	void _surface_rt_invalidate(Mesh::Surface *p_surface, bool p_moved_only = false) {
+		p_surface->rt_invalidation_counter = _next_rt_invalidation_counter();
+		if (!p_moved_only) {
+			p_surface->rt_content_counter = p_surface->rt_invalidation_counter;
+		}
+	}
+
+	// A surface whose vertices the CPU moves (cloth, soft bodies: ARRAY_FLAG_USE_DYNAMIC_UPDATE). Its instances get
+	// vertex buffers of their own, as skinned ones do, which keep the positions drawn before: motion vectors in both
+	// renderers, and an acceleration structure that is refitted instead of built anew.
+	static bool _surface_moves(uint64_t p_format) {
+		return (p_format & RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) && (p_format & RSE::ARRAY_FORMAT_VERTEX) && !(p_format & (RSE::ARRAY_FLAG_USE_2D_VERTICES | RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES));
+	}
 
 	/* Mesh Instance API */
 
@@ -467,6 +498,7 @@ private:
 		AABB aabb;
 		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
 		float reach = 0.0f;
+		float record_scale = 1.0f; // The longest axis of any record's basis.
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -529,7 +561,13 @@ private:
 			double time = 0.0;
 			float speed = 1.0f;
 			uint64_t frame = UINT64_MAX; // Frame the records were last written in.
-			bool written = false; // Records match the current inputs (a paused animation needs no pass).
+			bool written = false; // Every record matches the current inputs (a paused animation needs no pass).
+			MultiMeshPoseSchedule schedule;
+			LocalVector<uint32_t> poses; // This frame's, from the schedule.
+			uint32_t posed_count = 0; // Figures written in the last frame.
+			uint32_t figure_count = 0; // Drawn, when last written.
+			RID pose_list; // The same on the GPU, when it is not every figure in order.
+			uint32_t pose_list_capacity = 0;
 			RID uniform_set;
 			RID uniform_set_records; // The records buffer uniform_set was made for.
 			LocalVector<Transform3D> root_frames; // Bone 0's skin matrix per frame, for the cull margin.
@@ -558,7 +596,9 @@ private:
 			uint32_t record_base;
 
 			float time;
-			uint32_t pad[3];
+			uint32_t previous_base;
+			uint32_t pose_count;
+			uint32_t use_list;
 		};
 
 		MultimeshAnimationShaderRD shader;
@@ -567,9 +607,9 @@ private:
 		RID pipeline;
 	} multimesh_animation_shader;
 
-	HashSet<RID> animated_multimeshes;
 	uint64_t animated_multimeshes_frame = UINT64_MAX;
 	void _multimesh_free_animation(MultiMesh *multimesh);
+	static LocalVector<AABB> _mesh_get_bone_aabbs(const Mesh *p_mesh);
 
 	void _multimesh_make_local(MultiMesh *multimesh) const;
 	void _multimesh_enable_motion_vectors(MultiMesh *multimesh);
@@ -696,6 +736,17 @@ public:
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const override;
 
 	virtual RenderingServerTypes::SurfaceData mesh_get_surface(RID p_mesh, int p_surface) const override;
+	// The same surface without waiting for the GPU, without its LOD indices and blend shapes: r_data gets everything
+	// but the arrays, and p_callback(data, part) one of them in a later frame, for each part returned (a bit per
+	// SurfaceReadPart; 0: not possible, use mesh_get_surface()). mesh_surface_read_part() puts it in r_data.
+	enum SurfaceReadPart {
+		SURFACE_READ_VERTEX,
+		SURFACE_READ_ATTRIBUTE,
+		SURFACE_READ_SKIN,
+		SURFACE_READ_INDEX,
+	};
+	uint32_t mesh_surface_read_async(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData &r_data, const Callable &p_callback) const;
+	static void mesh_surface_read_part(RenderingServerTypes::SurfaceData &r_data, SurfaceReadPart p_part, const PackedByteArray &p_bytes);
 
 	virtual RID mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface) const override;
 	virtual RID mesh_surface_get_attribute_buffer_rd_rid(RID p_mesh, int p_surface) const override;
@@ -725,6 +776,13 @@ public:
 	static void group_rt_bone_parts(const uint8_t *p_skin, uint32_t p_skin_stride, bool p_eight_weights, const uint8_t *p_indices, uint32_t p_index_count, bool p_index_16, Vector<uint8_t> &r_indices, LocalVector<Vector3i> &r_parts);
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
+	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) override;
+	virtual void mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card_length) override;
+	// Null: the mesh declares none, and its custom AABB may leave some of its shader's motion out.
+	const MotionBounds *mesh_get_motion_bounds(RID p_mesh) const;
+	// The same of a part's mesh (mesh_set_parts()), which needs no custom AABB: its rest box grown by the displacement
+	// holds its poses.
+	const MotionBounds *mesh_get_part_motion_bounds(RID p_mesh) const;
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
@@ -788,6 +846,7 @@ public:
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
 	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
 	AABB mesh_get_rest_aabb(RID p_mesh) const;
+	AABB mesh_get_lod_aabb(RID p_mesh) const;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;
@@ -846,7 +905,7 @@ public:
 		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_dag;
 	}
 
-	// 64-byte rows of 5a grew to carry 5c's LOD bounds: multimesh_cull.glsl's Cluster.
+	// A cluster's row as it is built and as the path tracer reads it on the host; the GPU gets ClusterPack's smaller ones.
 	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
 	// Cluster LOD hierarchy groups, the unit a geometry pager moves (docs/ideas/cluster-blas-main.md, nvpro
 	// vk_lod_clusters): each fits one CLUSTER_PAGE_SIZE page as GeometryPageBuilder lays it out: a header, per group
@@ -869,9 +928,21 @@ public:
 		if (p_lod >= s->cluster_level_count) {
 			return 0;
 		}
-		r_index_array = s->cluster_levels[p_lod].index_array;
+		r_index_array = s->cluster_levels[p_lod].own_indices ? mesh_surface_get_index_array(p_surface, p_lod) : s->cluster_levels[p_lod].index_array;
 		r_table = s->cluster_levels[p_lod].table;
 		return s->cluster_levels[p_lod].count;
+	}
+
+	// The surface's clusters as one small buffer (ClusterPack), at the level mesh_surface_get_clusters() would take.
+	// Returns their count; 0 where it has none.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_cluster_pack(void *p_surface, uint32_t p_lod, RID &r_pack) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		const uint32_t level = s->cluster_dag ? 0 : p_lod;
+		if (level >= s->cluster_level_count || !s->cluster_levels[level].pack.is_valid()) {
+			return 0;
+		}
+		r_pack = s->cluster_levels[level].pack;
+		return s->cluster_levels[level].count;
 	}
 
 	// The index buffer behind mesh_surface_get_clusters()'s index array (device addressable where ray tracing is), and
@@ -885,6 +956,10 @@ public:
 			return RID();
 		}
 		r_index_16 = s->cluster_index_16;
+		if (s->cluster_levels[p_lod].own_indices) {
+			const_cast<MeshStorage *>(this)->_buffers_use(s);
+			return p_lod == 0 ? s->index_buffer : s->lods[p_lod - 1].index_buffer;
+		}
 		return s->cluster_levels[p_lod].index_buffer;
 	}
 
@@ -1181,6 +1256,12 @@ public:
 		return s->rt_invalidation_counter;
 	}
 
+	// The same without moved vertices, for what reads them from a mesh instance's own buffers.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_rt_content_counter(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->rt_content_counter;
+	}
+
 	// Advances whenever any mesh surface's rt_invalidation_counter is assigned.
 	uint64_t mesh_get_rt_invalidation_version() const { return rt_invalidation_version.get(); }
 
@@ -1334,7 +1415,9 @@ public:
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
 		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
+		Vector<uint8_t> pack; // ClusterPack: its rows, or with ClusterBuild::pack the triangles too, in place of the indices
 		uint32_t count = 0;
+		bool own_indices = false; // `indices` is the level's own index data, already in cluster order
 	};
 	struct ClusterBuild {
 		RID mesh;
@@ -1345,6 +1428,7 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		bool local = false; // also the software rasterizer's vertex lists
+		bool pack = false; // ClusterPack alone: only the Mobile renderer reads them
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
 		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
 		ClusterCards cards; // The mesh's leaf cards (foliage only).
@@ -1390,16 +1474,22 @@ public:
 	static void _foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);
+	static void _cluster_build_levels(ClusterBuild *p_build);
 	void _cluster_builds_submit();
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
 	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only, bool p_plain = false);
 	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
-	// start). Off, no surface queues a cluster build: Mobile would keep each build's copy of the arrays for the life of
-	// the mesh and never use it.
+	// start, Mobile with cluster_culling_mobile). Off, no surface queues a cluster build: each would keep its copy of the
+	// arrays for the life of the mesh and never use it. p_draw_only (Mobile): a compute pass reads the clusters' indices,
+	// and nothing streams or ray traces them, so no pages, host copies or vertex lists are kept.
 	bool cluster_builds_enabled = false;
-	void set_cluster_builds_enabled(bool p_enabled) { cluster_builds_enabled = p_enabled; }
+	bool cluster_builds_draw_only = false;
+	void set_cluster_builds_enabled(bool p_enabled, bool p_draw_only = false) {
+		cluster_builds_enabled = p_enabled;
+		cluster_builds_draw_only = p_draw_only;
+	}
 	// Attaches the builds the workers finished and starts the next (RendererCompositorRD::begin_frame(), once a frame,
 	// whether or not any viewport draws 3D: a build waiting on a drawn frame held the queue through a loading screen).
 	void process_cluster_builds(); // Also pumps geometry streaming once a frame.
@@ -1488,6 +1578,8 @@ public:
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
+	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
+	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) override;
 	// Once per frame, before culling: advance and write the records of every animated MultiMesh.
 	void _update_animated_multimeshes();
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;
@@ -1508,6 +1600,7 @@ public:
 
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override;
 	float instance_get_declared_reach(RID p_base, bool p_multimesh, const AABB &p_box, const Transform3D &p_transform);
+	virtual bool multimesh_is_aabb_dirty(RID p_multimesh) const override;
 
 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
 
@@ -1570,7 +1663,7 @@ public:
 	}
 
 	// Baked bone animation whose clock runs: every frame differs, as with a shader that uses TIME.
-	_FORCE_INLINE_ bool multimesh_is_animation_playing(RID p_multimesh) const {
+	virtual bool multimesh_is_animation_playing(RID p_multimesh) const override {
 		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm && mm->animation && mm->animation->speed != 0.0f && mm->animation->instance_count > 0;
 	}
@@ -1691,6 +1784,10 @@ public:
 		// the cull grows the box by this in the records' space.
 		float motion_margin = 0.0f;
 	};
+	// How far a part MultiMesh's records can move a vertex, in their owner's space, by what their mesh declares
+	// (mesh_get_part_motion_bounds()) and with the scale thinning may give them; negative: not declared.
+	float multimesh_get_part_displacement(RID p_multimesh) const;
+	uint32_t multimesh_get_custom_vec4(RID p_multimesh) const; // vec4s into a record; 0xFFFFFFFF: none
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device
@@ -1770,6 +1867,7 @@ public:
 	virtual void skeleton_set_base_transform_2d(RID p_skeleton, const Transform2D &p_base_transform) override;
 	virtual int skeleton_get_bone_count(RID p_skeleton) const override;
 	virtual void skeleton_bone_set_transform(RID p_skeleton, int p_bone, const Transform3D &p_transform) override;
+	virtual void skeleton_set_bone_transforms(RID p_skeleton, const Vector<float> &p_transforms) override;
 	virtual Transform3D skeleton_bone_get_transform(RID p_skeleton, int p_bone) const override;
 	virtual void skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) override;
 	virtual Transform2D skeleton_bone_get_transform_2d(RID p_skeleton, int p_bone) const override;

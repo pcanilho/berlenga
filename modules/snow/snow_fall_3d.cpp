@@ -20,6 +20,7 @@
 
 #include "snow_cover_3d.h"
 
+#include "modules/weather/particle_share.h"
 #include "modules/weather/weather_map_3d.h"
 #include "modules/world/world_contracts.h"
 
@@ -39,7 +40,8 @@ uniform vec3 box_center;
 uniform vec3 box_size = vec3(16.0, 10.0, 16.0);
 uniform vec3 eye;
 uniform float pixel_angle = 0.001;
-uniform float ratio = 0.0;
+uniform float ratio = 0.0; // Share of the particles falling: the first ones.
+uniform float slots = 1.0; // All of them.
 uniform vec3 still_wind;
 uniform sampler2D ground_tex : filter_linear, repeat_disable;
 uniform vec4 ground_rect;
@@ -143,7 +145,7 @@ void start() {
 	// paints blots across the lens.
 	float tail = 1.0 - exp(-lambda * max(3.2 - dm_min, 0.0));
 	float dm = dm_min - log(max(1.0 - snow_rand(s + 3u) * tail, 1e-6)) / lambda;
-	CUSTOM = vec4(dm, snow_rand(s + 4u) * 6.2831853, 0.7 + 0.6 * snow_rand(s + 5u), snow_rand(snow_hash(INDEX * 2654435761u + 17u)));
+	CUSTOM = vec4(dm, snow_rand(s + 4u) * 6.2831853, 0.7 + 0.6 * snow_rand(s + 5u), (float(INDEX) + 0.5) / slots); // Shown in order (see RainFall3D).
 	TRANSFORM = mat4(vec4(0.0), vec4(0.0), vec4(0.0), vec4(p, 1.0));
 	COLOR = vec4(1.0, 1.0, 1.0, 0.0);
 }
@@ -171,7 +173,13 @@ void process() {
 	} else if (COLLIDED || p.y < g || rel.y < -0.5 * box_size.y) {
 		// Landed (the snowpack takes it) or sheltered: back in at the top.
 		rel.y = 0.5 * box_size.y - 0.5 * snow_rand(s + 3u);
-		rel.xz = (vec2(snow_rand(s), snow_rand(s + 1u)) - 0.5) * box_size.xz;
+		if (RESTART) {
+			// Begun under the ground or a roof: somewhere above it instead, as had it fallen all along.
+			float low = max(g, COLLIDED ? p.y + max(COLLISION_DEPTH, 0.0) / max(COLLISION_NORMAL.y, 0.2) : p.y) - box_center.y;
+			rel.y = mix(min(low, 0.5 * box_size.y), 0.5 * box_size.y, snow_rand(s + 4u));
+		} else {
+			rel.xz = (vec2(snow_rand(s), snow_rand(s + 1u)) - 0.5) * box_size.xz;
+		}
 	} else if (rel.y > 0.5 * box_size.y) {
 		rel.y -= box_size.y;
 	}
@@ -223,7 +231,7 @@ void snow_spawn(inout vec4 c, inout vec3 p, uint s) {
 
 void start() {
 	uint s = snow_hash(INDEX * 6151u + RANDOM_SEED);
-	vec4 c = vec4(0.0, 0.0, 1.0, snow_rand(snow_hash(INDEX * 2654435761u + 31u)));
+	vec4 c = vec4(0.0, 0.0, 1.0, (float(INDEX) + 0.5) / slots);
 	vec3 p;
 	snow_spawn(c, p, s);
 	c.y = snow_rand(s + 9u); // staggered ages
@@ -569,6 +577,8 @@ void SnowFall3D::_update(double p_delta) {
 	fall_process->set_shader_parameter("eye", eye);
 	fall_process->set_shader_parameter("pixel_angle", pixel_angle);
 	fall_process->set_shader_parameter("ratio", cur_ratio);
+	fall_process->set_shader_parameter("slots", float(MAX(max_flakes, 1)));
+	fall->set_active_amount(ParticleShare::active_amount(max_flakes, cur_ratio, fall->get_active_amount()));
 	fall_process->set_shader_parameter("lambda", flake_size_slope(MAX(cur_rate, 0.01f)));
 	fall_process->set_shader_parameter("dm_min", snow_melted_diameter(min_flake_size));
 	fall_process->set_shader_parameter("size_scale", flake_size_scale);
@@ -603,6 +613,8 @@ void SnowFall3D::_update(double p_delta) {
 	blow_process->set_shader_parameter("eye", eye);
 	blow_process->set_shader_parameter("pixel_angle", pixel_angle);
 	blow_process->set_shader_parameter("ratio", cur_blow);
+	blow_process->set_shader_parameter("slots", float(MAX(max_blowing, 1)));
+	blow->set_active_amount(ParticleShare::active_amount(max_blowing, cur_blow, blow->get_active_amount()));
 	// Saltation layer depth from the friction velocity (Pomeroy and Gray 1990: h = 0.08436 u*^1.27),
 	// u* from the 10 m wind over the weather map's current roughness (WeatherMap3D.get_roughness_now: 0.5 mm over
 	// snow), snow's own 0.5 mm without a map; lifted snow climbs higher in stronger wind.

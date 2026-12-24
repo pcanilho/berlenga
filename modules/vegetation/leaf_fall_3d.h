@@ -67,6 +67,7 @@ private:
 		uint8_t on = 0; // what it lies on: SURFACE_*
 		bool buried = false; // snow fell over it
 		bool alive = false;
+		int place = -1; // its instance in its kind's MultiMesh, kept while it lives; -1 until it is first drawn
 	};
 	enum {
 		SURFACE_GROUND,
@@ -152,6 +153,9 @@ private:
 	void _fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const;
 	void _step_leaf(Leaf &p_leaf, float p_delta, const class WorldWeather *p_weather, const StepAhead *p_ahead);
 	LocalVector<Vector<float>> upload_buffers; // per kind
+	// The leaf drawn at each place of each kind (an index into leaves), -1 where one died: the leaves after it keep
+	// their places, so each is drawn with its own transform of the frame before.
+	LocalVector<LocalVector<int>> places;
 	bool upload_pending = false;
 	void _rebuild_draws();
 	void _upload();

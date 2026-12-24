@@ -62,6 +62,7 @@ public:
 		SETUP_INDEXERS, // BVH incremental optimisation
 		SETUP_SCENE_RENDER, // dirty skies, fog settings
 		SETUP_DIRTY_INSTANCES, // _update_dirty_instance for every queued instance
+		SETUP_PAIRING, // then pairing them with the lights, probes and decals they meet
 		SETUP_RES_GLOBALS, // global shader uniforms
 		SETUP_RES_MATERIALS, // queued material updates
 		SETUP_RES_MULTIMESHES, // dirty MultiMesh uploads and AABB rebuilds
@@ -81,6 +82,7 @@ public:
 
 	enum Count {
 		DIRTY_INSTANCES, // instances processed by update_dirty_instances
+		DIRTY_PAIR_CHANGES, // pairs won and lost
 		DIRTY_AABB, // of which with an AABB update
 		DIRTY_DEPENDENCIES, // of which with a dependency (materials, mesh) update
 		DIRTY_SET_TRANSFORM, // instance_set_transform calls that changed the transform

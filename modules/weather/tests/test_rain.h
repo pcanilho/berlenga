@@ -21,6 +21,7 @@
 // The rain's relations (docs/ideas/rain.md) against their published values.
 
 #include "../rain_fall_3d.h"
+#include "../weather_contact_wetness.h"
 #include "../weather_map_3d.h"
 #include "../weather_runoff_3d.h"
 
@@ -92,6 +93,45 @@ TEST_CASE("[Weather][Rain] SCS curve number and flow speeds") {
 	// TR-55 unpaved shallow flow: 16.13 sqrt(s) ft/s.
 	CHECK(WeatherRunoff3D::shallow_flow_velocity(0.04f) == doctest::Approx(16.1345f * 0.3048f * 0.2f).epsilon(0.01));
 	CHECK(WeatherRunoff3D::channel_velocity(10.0f) > WeatherRunoff3D::channel_velocity(1.0f));
+}
+
+TEST_CASE("[Weather][Rain] A shore's grid wets the texels its bilinear cells cover, and no others") {
+	// A thin slanted band over a grid that is finer, then coarser than the square's texels, partly outside the square.
+	for (const int n : { 200, 37 }) {
+		const Rect2 rect(-31.3f, -22.7f, 71.0f, 58.0f);
+		LocalVector<float> cells;
+		cells.resize(n * n);
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				const float off = Math::abs(x - (0.25f * n + 0.4f * z));
+				cells[z * n + x] = z % 11 == 5 ? 0.0f : MAX(0.8f - 0.3f * off, 0.0f);
+			}
+		}
+		WeatherContactWetness wet;
+		wet.configure(128, 64.0f);
+		wet.follow(Vector3());
+		wet.add_grid(cells.ptr(), n, n, rect);
+		const Rect2 square = wet.rect();
+		int wrong = 0;
+		int wetted = 0;
+		for (int z = 0; z < 128; z++) {
+			for (int x = 0; x < 128; x++) {
+				const Vector2 p = square.position + Vector2(x + 0.5f, z + 0.5f) * 0.5f;
+				const Vector2 g = (p - rect.position) / rect.size * n - Vector2(0.5f, 0.5f);
+				float v = 0.0f;
+				if (g.x >= -0.5f && g.y >= -0.5f && g.x <= n - 0.5f && g.y <= n - 0.5f) {
+					const int ix = int(Math::floor(g.x));
+					const int iz = int(Math::floor(g.y));
+					auto at = [&](int p_x, int p_z) { return cells[CLAMP(p_z, 0, n - 1) * n + CLAMP(p_x, 0, n - 1)]; };
+					v = Math::lerp(Math::lerp(at(ix, iz), at(ix + 1, iz), float(g.x - ix)), Math::lerp(at(ix, iz + 1), at(ix + 1, iz + 1), float(g.x - ix)), float(g.y - iz));
+				}
+				wrong += Math::abs(wet.sample(Vector3(p.x, 0.0f, p.y)) - v) > 1e-3f;
+				wetted += v > 0.0f;
+			}
+		}
+		CHECK(wetted > 100);
+		CHECK(wrong == 0);
+	}
 }
 
 } // namespace TestRain

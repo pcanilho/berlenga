@@ -96,6 +96,8 @@ struct Settings {
 	bool combustion = true;
 	// Copy temperature and smoke back to the CPU this step.
 	bool readback = false;
+	// Write the NanoVDB copy of the fields that readback reads. The renderers read the block textures themselves.
+	bool export_fields = false;
 
 	// Flow's renderer. The colormap maps temperature (0..temperature_range)
 	// to linear RGB; opacity comes from smoke. Light direction points toward
@@ -147,8 +149,7 @@ struct ScatterSource {
 // p_offscreen: run Flow's view-independent lighting pass first. Several views
 // in one Flow frame (an XR camera's eyes) run it for the first one only.
 uint64_t grid_render_rd(Grid *p_grid, const float p_view[16], const float p_projection[16], uint32_t p_width, uint32_t p_height, uint64_t p_depth_rid, uint32_t p_depth_width, uint32_t p_depth_height, uint64_t p_color_rid, ScatterSource *r_scatter = nullptr, bool p_offscreen = true);
-// For the path tracer: runs Flow's view-independent render preparation (the
-// offscreen pass) without its ray march, and fills r_source with the density
+// For the path tracer: fills r_source, without any pass of Flow's own, with the density
 // atlas and sparse table the path tracer samples. They stay valid until
 // grid_render_rd_finish, which must follow in the same frame.
 bool grid_prepare_rd(Grid *p_grid, ScatterSource *r_source);
@@ -161,7 +162,7 @@ void grid_render_rd_finish(Grid *p_grid);
 uint32_t grid_active_blocks(Grid *p_grid);
 // The box round the grid's allocated blocks (meters), from the last step; false when it has none. Render thread.
 bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]);
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed);
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_traffic, uint64_t &r_frame, uint64_t &r_completed);
 void grid_destroy(Grid *p_grid);
 // One simulation step. Emitter order must stay stable between steps (Flow
 // tracks each emitter's previous transform by index, for motion blur and

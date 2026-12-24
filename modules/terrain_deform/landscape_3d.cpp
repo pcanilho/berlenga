@@ -469,6 +469,7 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 // A chunk whose heights (its lowest point, its holes) may have changed: the occluder works out its cells again.
 void Landscape3D::_occ_mark(int p_chunk) {
 	occluder_dirty = true;
+	vt_heights_dirty = true;
 	if (occ_chunk_marked.size() != chunks.size()) {
 		occ_chunk_marked.resize_initialized(chunks.size());
 	}
@@ -2130,7 +2131,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 	if (bl_segs.is_empty()) {
 		return;
 	}
-	LocalVector<float> best;
+	LocalVector<float> best, best_off;
 	for (const TerrainBreaklineMesh::Segment &s : bl_segs) {
 		const Vector2 lo = (Vector2(MIN(s.a.x, s.b.x), MIN(s.a.y, s.b.y)) - origin) / spacing - Vector2(1, 1);
 		const Vector2 hi = (Vector2(MAX(s.a.x, s.b.x), MAX(s.a.y, s.b.y)) - origin) / spacing + Vector2(1, 1);
@@ -2141,6 +2142,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 		}
 		if (best.is_empty()) {
 			best.resize(size_t(p_w) * p_h);
+			best_off.resize(size_t(p_w) * p_h);
 			for (float &b : best) {
 				b = 1e30f;
 			}
@@ -2151,11 +2153,17 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 				float t;
 				const float d = TerrainBreaklineMesh::distance(s, p, t);
 				float &b = best[size_t(j) * p_w + i];
-				if (d >= float(spacing) || d >= b) {
+				float &bo = best_off[size_t(j) * p_w + i];
+				const float side = s.side(p);
+				const float off = Math::abs(side) / MAX(float(s.a.distance_to(s.b)), 1e-6f);
+				// Beside a bend both segments are equally near: the one the point stands more squarely off has the
+				// right side (TerrainBreaklineMesh::nearest).
+				if (d >= float(spacing) || d > b + 1e-4f || (d >= b - 1e-4f && off <= bo)) {
 					continue;
 				}
 				b = d;
-				r_h[size_t(j) * p_stride + i] = s.side(p) >= 0.0f ? s.top(t) : s.bottom(t);
+				bo = off;
+				r_h[size_t(j) * p_stride + i] = side >= 0.0f ? s.top(t) : s.bottom(t);
 			}
 		}
 	}
@@ -2264,8 +2272,7 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 		const real_t area = (pb - pa).cross(pc - pa);
 		for (Piece &pc_ : pieces) {
 			snap(pc_, ls.ptr(), cand.ptr(), int(cand.size()));
-			bool top = false;
-			side_of(pc_, ls.ptr(), top);
+			const Vector2 mid = centre(pc_);
 			pv.clear();
 			for (const Vertex &v : pc_) {
 				if (v.seg < 0) {
@@ -2273,12 +2280,13 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					continue;
 				}
 				const Segment &g = ls[v.seg];
-				float hh;
-				float ht = g.top(v.t), hb = g.bottom(v.t);
-				if (taper(v.p, hh)) {
-					ht = hb = hh;
-				}
-				hh = top ? ht : hb;
+				float edge_h = 0.0f;
+				const bool closed_here = taper(v.p, edge_h);
+				// The piece's side of this vertex's own line (another line may bound the piece too).
+				float nd, nt;
+				const int ns = nearest(ls.ptr(), int(ls.size()), mid, g.line, nd, nt);
+				const bool top = ns >= 0 && ls[ns].side(mid) > 0.0f;
+				const float hh = closed_here ? edge_h : (top ? g.top(v.t) : g.bottom(v.t));
 				pv.push_back(int(r_verts.size()));
 				r_verts.push_back(Vector3(v.p.x, hh, v.p.y));
 				if (p_norms) {
@@ -2287,16 +2295,42 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					const real_t wc = 1.0 - wa - wb;
 					r_norms.push_back((p_norms[va] * wa + p_norms[vb] * wb + p_norms[vc] * wc).normalized());
 				}
-				wall_points.push_back({ v.seg, v.t, v.p, ht, hb });
+				// A wall point on every segment through here: at a bend both walls start from it.
+				for (int id : cand) {
+					float st;
+					if (id == v.seg) {
+						st = v.t;
+					} else if (distance(ls[id], v.p, st) > spacing * 1e-3) {
+						continue;
+					}
+					wall_points.push_back({ id, st, v.p, closed_here ? edge_h : ls[id].top(st), closed_here ? edge_h : ls[id].bottom(st) });
+				}
 			}
-			for (uint32_t k = 1; k + 1 < pv.size(); k++) {
-				const Vector2 a2(r_verts[pv[0]].x, r_verts[pv[0]].z), b2(r_verts[pv[k]].x, r_verts[pv[k]].z), c2(r_verts[pv[k + 1]].x, r_verts[pv[k + 1]].z);
-				if (Math::abs((b2 - a2).cross(c2 - a2)) < 1e-9) {
+			// Fanned from the vertex that leaves the fewest triangles without area: a vertex on a straight side must be
+			// a corner of one, or the piece beside it, which has it, stands off this one there.
+			const uint32_t np = pv.size();
+			auto flat = [&](uint32_t p_from, uint32_t p_k) {
+				const Vector3 &a = r_verts[pv[p_from]], &b = r_verts[pv[(p_from + p_k) % np]], &c = r_verts[pv[(p_from + p_k + 1) % np]];
+				return Math::abs(Vector2(b.x - a.x, b.z - a.z).cross(Vector2(c.x - a.x, c.z - a.z))) < 1e-9;
+			};
+			uint32_t from = 0, fewest = UINT32_MAX;
+			for (uint32_t f = 0; f < np && fewest > 0; f++) {
+				uint32_t n_flat = 0;
+				for (uint32_t k = 1; k + 1 < np; k++) {
+					n_flat += flat(f, k) ? 1 : 0;
+				}
+				if (n_flat < fewest) {
+					fewest = n_flat;
+					from = f;
+				}
+			}
+			for (uint32_t k = 1; k + 1 < np; k++) {
+				if (flat(from, k)) {
 					continue;
 				}
-				r_idx.push_back(pv[0]);
-				r_idx.push_back(pv[k]);
-				r_idx.push_back(pv[k + 1]);
+				r_idx.push_back(pv[from]);
+				r_idx.push_back(pv[(from + k) % np]);
+				r_idx.push_back(pv[(from + k + 1) % np]);
 			}
 		}
 	}
@@ -5961,6 +5995,7 @@ bool Landscape3D::rebuild() {
 		}
 	}
 	chunks.resize(cw * ch);
+	vt_heights_dirty = true;
 	_build_breaklines();
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
@@ -6279,8 +6314,7 @@ void Landscape3D::_vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo,
 }
 
 void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
-	ProjectSettings *ps = ProjectSettings::get_singleton();
-	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && RenderingDevice::get_singleton() && material.is_valid() && material->get_class_name() == StringName("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
+	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && RenderingDevice::get_singleton() && material.is_valid() && material->get_class_name() == SNAME("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
 	if (!want || (vt_owner && vt_owner != this)) {
 		if (vt_owner == this) {
 			_clear_virtual_texture();
@@ -6305,28 +6339,28 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		vt_material->connect(CoreStringName(changed), changed);
 		vt_material->call("set_vt_driven", true); // bounces may read pages only (TerrainMaterial3D TM_VT_ANY)
 		if (GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader")) {
-			vt_material->call("get_page_material"); // its shader is built now, not when the first tile takes it
+			vt_material->call(SNAME("get_page_material")); // its shader is built now, not when the first tile takes it
 		}
 		virtual_texture->invalidate_all();
 	}
-	virtual_texture->set_atlas_pages(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/cache_pages")));
-	virtual_texture->set_bake_budget(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/bake_budget")));
-	virtual_texture->set_compress(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/compression")));
-	const bool side_pages = bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/side_pages"));
+	virtual_texture->set_atlas_pages(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/cache_pages"));
+	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"));
+	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
+	const bool side_pages = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/side_pages");
 	virtual_texture->set_side_pages(side_pages);
-	virtual_texture->set_paused(!bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/reads")));
-	virtual_texture->set_feedback(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/feedback")));
+	virtual_texture->set_paused(!GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads"));
+	virtual_texture->set_feedback(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/feedback"));
 	// A path traced view traces the ledges' shadows and reads no horizon: a moving sun then bakes no page again.
 	const Ref<World3D> w3d = p_camera->get_world_3d();
 	const Ref<Environment> env = p_camera->get_environment().is_valid() ? p_camera->get_environment() : (w3d.is_valid() ? (w3d->get_environment().is_valid() ? w3d->get_environment() : w3d->get_fallback_environment()) : Ref<Environment>());
 	const bool path_traced = p_camera->get_viewport()->is_using_pathtracing() && env.is_valid() && env->is_pathtracing_enabled();
-	virtual_texture->set_ledge_shadow(!path_traced && bool(material->get("cliff_self_shadow")));
-	virtual_texture->set_relief(bool(material->get("relief_displacement")) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
+	virtual_texture->set_ledge_shadow(!path_traced && bool(material->get(SNAME("cliff_self_shadow"))));
+	virtual_texture->set_relief(bool(material->get(SNAME("relief_displacement"))) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
 	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
-	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));
+	const float max_slope = GLOBAL_GET_CACHED(float, "rendering/terrain/virtual_texture/max_slope");
 	virtual_texture->set_max_slope(side_pages ? max_slope : MIN(max_slope, 50.0f));
 	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
-	virtual_texture->set_anisotropy(float(1 << CLAMP(int(ps->get_setting_with_override("rendering/textures/default_filters/anisotropic_filtering_level")), 0, 4)));
+	virtual_texture->set_anisotropy(float(1 << CLAMP(GLOBAL_GET_CACHED(int, "rendering/textures/default_filters/anisotropic_filtering_level"), 0, 4)));
 	const Transform3D gx = get_global_transform();
 	vt_grid_origin = Vector3(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
 	// The world's plan from the chunk grid (fixed between rebuilds; the meshes' bounds move as LODs and tiles build,
@@ -6334,10 +6368,13 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	const AABB bounds = gx.xform(get_aabb());
 	const real_t grid_cs = chunk_quads * spacing;
 	const AABB world(Vector3(gx.origin.x + origin.x, bounds.position.y, gx.origin.z + origin.y), Vector3(cw * grid_cs, bounds.size.y, ch * grid_cs));
-	// The chunks' height ranges (every 30 frames: they change only as heights stream in or are edited), widened by
-	// the relief the mesh carries (cliff and bank relief, terracettes).
-	if (vt_heights_frame == 0 || frame - vt_heights_frame >= 30) {
+	// The chunks' height ranges, read again once heights streamed in or were edited (every 30 frames at most: it walks
+	// every chunk), widened by the relief the mesh carries (cliff and bank relief, terracettes).
+	const Vector2 vt_lift(gx.origin.y, MAX(cliff_relief, bank_relief));
+	if (vt_heights_frame == 0 || ((vt_heights_dirty || vt_lift != vt_heights_lift) && frame - vt_heights_frame >= 30)) {
 		vt_heights_frame = frame;
+		vt_heights_dirty = false;
+		vt_heights_lift = vt_lift;
 		TerrainVirtualTexture::HeightGrid hg;
 		hg.width = cw;
 		hg.height = ch;
@@ -6453,11 +6490,11 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 		}
 	}
 	const bool flat = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_flat_test");
-	const RID page = allowed ? RID(material->call("get_page_material", flat)) : RID();
+	const RID page = allowed ? RID(material->call(SNAME("get_page_material"), flat)) : RID();
 	const bool force = flat || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
 	const bool changed = page != page_drawn;
 	page_drawn = page;
-	const RID pick_mat = page.is_valid() && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call("get_page_pick_material")) : RID();
+	const RID pick_mat = page.is_valid() && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
 	page_shader_draws = 0;
 	page_split_draws = 0;
 	auto pick = [&](RID p_instance, PageShade &r_s) {

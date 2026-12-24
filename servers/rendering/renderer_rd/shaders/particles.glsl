@@ -68,7 +68,7 @@ struct FrameParams {
 
 	uint frame;
 	float amount_ratio;
-	uint pad1;
+	uint woken_from; // Slots from here on were asleep: they start anew.
 	uint pad2;
 
 	uint random_seed;
@@ -268,7 +268,9 @@ void main() {
 	bool restart_color = false;
 	bool restart_custom = false;
 
-	if (params.clear) {
+	bool woken = particle >= frame_history.data[0].woken_from && !params.trail_pass && params.trail_size == 1;
+
+	if (params.clear || woken) {
 		PARTICLE.color = vec4(1.0);
 		PARTICLE.custom = vec4(0.0);
 		PARTICLE.velocity = vec3(0.0);
@@ -424,6 +426,11 @@ void main() {
 					local_delta = (FRAME.system_phase - restart_phase) * params.lifetime;
 				}
 			}
+		}
+
+		// A woken slot waits for its turn in the cycle; with all of a cycle's particles living at once, it joins them now.
+		if (woken && FRAME.explosiveness >= 1.0) {
+			restart = true;
 		}
 
 		if (params.trail_pass) {

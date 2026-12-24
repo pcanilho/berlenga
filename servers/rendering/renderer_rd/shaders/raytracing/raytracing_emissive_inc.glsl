@@ -2,11 +2,7 @@
 //
 // Requires: raytracing_hit_inc.glsl, rt_light_grid[] (raytracing_lights_inc.glsl).
 
-// The pool's points and the uints of each: [0..2] its place in the trace's space, [3] its density over the lights'
-// surface (0: emits nothing), [4] its colour (10 bits a channel) over the largest channel in [5], and in the top bits
-// the surface's facing, [6] the triangle's normal and [7] the shading normal (octahedral).
-#define RT_EMISSIVE_POOL_RECORDS 65536u
-#define RT_EMISSIVE_POOL_UINTS 8u
+#include "raytracing_emissive_pool_inc.glsl"
 
 // A vertex's object-space position (as gl_ObjectToWorldEXT takes it): compressed surfaces
 // store unorm16 fractions of their AABB (the BLAS geometry transform decodes them), others floats.
@@ -37,18 +33,11 @@ vec3 fetch_object_position(in GeometryData geom, uint idx) {
 // Their triangles' weights are summed in groups of this many, three levels of them (emissive_pool.glsl).
 #define RT_EMISSIVE_GROUP 256u
 
-uint rt_emissive_count() {
-	uint b = rt_light_grid[9];
-	return b == 0u ? 0u : rt_light_grid[b];
-}
-
-// The weight of all their triangles; 0 while nothing has summed it, and no light is drawn.
-float rt_emissive_total() {
-	return uintBitsToFloat(rt_light_grid[rt_light_grid[9] + 2u]);
-}
-
 // The entry sampling geometry p_geometry_idx, plus 1; 0 when it is not sampled as a light.
 uint rt_emissive_entry_of(uint p_geometry_idx) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS)) {
+		return 0u;
+	}
 	uint b = rt_light_grid[9];
 	if (b == 0u) {
 		return 0u;
@@ -110,13 +99,6 @@ void rt_emissive_triangle(uint p_base, GeometryData p_geom, uint p_prim, out vec
 	r_p0 = rt_emissive_to_world(p_base, fetch_object_position(p_geom, r_i0));
 	r_p1 = rt_emissive_to_world(p_base, fetch_object_position(p_geom, r_i1));
 	r_p2 = rt_emissive_to_world(p_base, fetch_object_position(p_geom, r_i2));
-}
-
-// A density over the light's surface as one over solid angle, p_d the way from the shaded point to it.
-float rt_emissive_solid_angle_pdf(float p_pdf_area, vec3 p_normal, vec3 p_d) {
-	float d2 = dot(p_d, p_d);
-	float cos_l = abs(dot(p_normal, p_d)) * inversesqrt(max(d2, 1e-12));
-	return cos_l > 1e-6 ? p_pdf_area * d2 / cos_l : 0.0;
 }
 
 // How likely a triangle is picked, for each unit of its area and before the division by rt_emissive_total(): its
@@ -186,11 +168,6 @@ uint rt_emissive_pick_bin(float p_u, out float r_rest) {
 	uint place = rt_emissive_find(rt_emissive_level(2u), r_rest);
 	place = place * RT_EMISSIVE_GROUP + rt_emissive_find(rt_emissive_level(1u) + place * RT_EMISSIVE_GROUP, r_rest);
 	return place * RT_EMISSIVE_GROUP + rt_emissive_find(rt_emissive_level(0u) + place * RT_EMISSIVE_GROUP, r_rest);
-}
-
-// Whether a surface with this facing (RTEmissiveCandidate::facing) and shading normal emits against p_L.
-bool rt_emissive_faces(uint p_facing, vec3 p_normal, vec3 p_L) {
-	return (p_facing & 1u) != 0u || (dot(p_normal, -p_L) > 0.0) != ((p_facing & 2u) != 0u);
 }
 
 // A triangle drawn from an emissive surface.

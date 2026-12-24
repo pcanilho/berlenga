@@ -449,6 +449,10 @@ public:
 		bool is_resolve_buffer = false;
 		bool is_discardable = false;
 		bool is_subsampled = false;
+		// Cleared to zero the first time it's used, on every driver: for a texture that may be filled only in part, and read
+		// with filtering up to that part's edge (dynamic resolution). Its memory is recycled, and a NaN or infinity left in
+		// it spreads into the picture even at a filter weight of zero. Ignored with initial data and on transient textures.
+		bool clear_on_first_use = false;
 
 		bool operator==(const TextureFormat &b) const {
 			if (format != b.format) {
@@ -474,6 +478,8 @@ public:
 			} else if (is_resolve_buffer != b.is_resolve_buffer) {
 				return false;
 			} else if (is_discardable != b.is_discardable) {
+				return false;
+			} else if (clear_on_first_use != b.clear_on_first_use) {
 				return false;
 			} else {
 				return true;
@@ -828,6 +834,9 @@ public:
 		float depth_bias_slope_factor = 0.0f;
 		float line_width = 1.0f;
 		uint32_t patch_control_points = 1;
+		// Berlenga: shade at 1x1 whatever the shading rate attachment asks (draws that can discard: under coarse
+		// shading a discard drops the whole coarse pixel; draws that write depth; docs/ideas/adaptive-vrs.md).
+		bool full_rate_shading = false;
 	};
 
 	struct PipelineMultisampleState {
@@ -1266,6 +1275,9 @@ public:
 		// PhysX Flow's, need it on phones.
 		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
 		SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV, // Shader execution reordering through the NV extension (GL_NV_shader_invocation_reorder).
+		// 16-bit floats and ints in shaders that need them. SUPPORTS_HALF_FLOAT is the same, except on a driver that
+		// miscompiles the scene's half-precision variants (Mesa lavapipe), where it is off and this is on.
+		SUPPORTS_SHADER_16_BIT_TYPES,
 	};
 
 	enum SubgroupOperations {

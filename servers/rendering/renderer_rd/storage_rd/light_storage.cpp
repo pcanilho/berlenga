@@ -780,6 +780,18 @@ RID LightStorage::light_instance_get_shadow_cache_scratch(RID p_light_instance) 
 	return li->shadow_cache_scratch;
 }
 
+RID LightStorage::light_instance_get_shadow_cache_movers(RID p_light_instance, int p_cascade) {
+	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL_V(li, RID());
+	ERR_FAIL_COND_V(!li->shadow_cache_pair, RID());
+	ERR_FAIL_INDEX_V(p_cascade, RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES, RID());
+	RID &tex = li->shadow_cache_movers[p_cascade];
+	if (!tex.is_valid() || !RD::get_singleton()->texture_is_valid(tex)) {
+		tex = _shadow_cache_pair_make(li, "Shadow Kept Cascade (without movers)", false, nullptr);
+	}
+	return tex;
+}
+
 void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL(li);
@@ -803,6 +815,12 @@ void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 		RD::get_singleton()->free_rid(li->shadow_cache_scratch);
 	}
 	li->shadow_cache_scratch = RID();
+	for (RID &tex : li->shadow_cache_movers) {
+		if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
+			RD::get_singleton()->free_rid(tex);
+		}
+		tex = RID();
+	}
 	li->shadow_cache_size = Size2i();
 	li->shadow_cache_pair = false;
 	li->shadow_cache_fresh = 0;
@@ -947,14 +965,17 @@ void LightStorage::set_max_lights(const uint32_t p_max_lights) {
 	uint32_t light_buffer_size = max_lights * sizeof(LightData);
 	omni_lights = memnew_arr(LightData, max_lights);
 	omni_light_buffer = RD::get_singleton()->storage_buffer_create(light_buffer_size);
+	RD::get_singleton()->set_resource_name(omni_light_buffer, "Omni lights");
 	omni_light_sort = memnew_arr(LightInstanceDepthSort, max_lights);
 	spot_lights = memnew_arr(LightData, max_lights);
 	spot_light_buffer = RD::get_singleton()->storage_buffer_create(light_buffer_size);
+	RD::get_singleton()->set_resource_name(spot_light_buffer, "Spot lights");
 	spot_light_sort = memnew_arr(LightInstanceDepthSort, max_lights);
 	//defines += "\n#define MAX_LIGHT_DATA_STRUCTS " + itos(max_lights) + "\n";
 
 	area_lights = memnew_arr(LightData, max_lights);
 	area_light_buffer = RD::get_singleton()->storage_buffer_create(light_buffer_size);
+	RD::get_singleton()->set_resource_name(area_light_buffer, "Area lights");
 	area_light_sort = memnew_arr(LightInstanceDepthSort, max_lights);
 
 	max_directional_lights = RendererSceneRender::MAX_DIRECTIONAL_LIGHTS;
@@ -2130,7 +2151,7 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 		}
 		atlas->reflections.resize(atlas->count);
 		for (int i = 0; i < atlas->count; i++) {
-			atlas->reflections.write[i].data.update_reflection_data(atlas->reflection_texture_size, mipmaps, false, atlas->reflection, i, update_always, RendererSceneRenderRD::get_singleton()->get_sky()->roughness_layers, RendererSceneRenderRD::get_singleton()->_render_buffers_get_preferred_color_format(), atlas->uv_border_size);
+			atlas->reflections.write[i].data.update_reflection_data(atlas->reflection_texture_size, mipmaps, false, atlas->reflection, i, update_always, RendererSceneRenderRD::get_singleton()->get_sky()->roughness_layers, get_reflection_probe_color_format(), atlas->uv_border_size);
 		}
 
 		for (int i = 0; i < 6; i++) {
@@ -2309,6 +2330,7 @@ void LightStorage::set_max_reflection_probes(const uint32_t p_max_reflection_pro
 	reflections = memnew_arr(ReflectionData, max_reflections);
 	reflection_sort = memnew_arr(ReflectionProbeInstanceSort, max_reflections);
 	reflection_buffer = RD::get_singleton()->storage_buffer_create(sizeof(ReflectionData) * max_reflections);
+	RD::get_singleton()->set_resource_name(reflection_buffer, "Reflection probes");
 }
 
 void LightStorage::update_reflection_probe_buffer(RenderDataRD *p_render_data, const PagedArray<RID> &p_reflections, const Transform3D &p_camera_inverse_transform, RID p_environment) {
@@ -2402,7 +2424,7 @@ void LightStorage::update_reflection_probe_buffer(RenderDataRD *p_render_data, c
 }
 
 RD::DataFormat LightStorage::get_reflection_probe_color_format() {
-	return RendererSceneRenderRD::get_singleton()->_render_buffers_get_preferred_color_format();
+	return RendererSceneRenderRD::get_singleton()->_render_buffers_get_map_color_format();
 }
 
 uint32_t LightStorage::get_reflection_probe_color_usage_bits(bool p_storage) {

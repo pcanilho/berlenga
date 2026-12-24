@@ -18,6 +18,7 @@
 
 #include "rain_fall_3d.h"
 
+#include "particle_share.h"
 #include "weather_map_3d.h"
 
 #include "modules/world/world_contracts.h"
@@ -77,7 +78,8 @@ uniform vec3 box_center;
 uniform vec3 box_size = vec3(24.0, 14.0, 24.0);
 uniform vec3 eye;
 uniform float pixel_angle = 0.001;
-uniform float ratio = 0.0;
+uniform float ratio = 0.0; // Share of the particles falling: the first ones.
+uniform float slots = 1.0; // All of them.
 uniform float weight = 1.0; // drops each drawn streak stands for
 uniform vec3 still_wind;
 uniform sampler2D ground_tex : filter_linear, repeat_disable;
@@ -255,7 +257,9 @@ void rain_spawn(inout vec4 c, inout vec3 p, inout vec3 v, uint s, bool top) {
 
 void start() {
 	uint s = rain_hash(INDEX * 7919u + RANDOM_SEED);
-	vec4 c = vec4(0.0, -0.5, rain_rand(s + 9u), rain_rand(rain_hash(INDEX * 2654435761u + 17u)));
+	// Shown while its share of the drops is within ratio: in order, so the drops shown are the first ones and the rest
+	// can sleep (GPUParticles3D.active_amount).
+	vec4 c = vec4(0.0, -0.5, rain_rand(s + 9u), (float(INDEX) + 0.5) / slots);
 	vec3 p;
 	vec3 v;
 	rain_spawn(c, p, v, s, false);
@@ -266,7 +270,7 @@ void start() {
 }
 
 // The step, as a function: a processor function cannot return early.
-void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec4 o_col, bool i_collided, vec3 i_cn, float i_cd, float i_dt, float i_time, uint i_index) {
+void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec4 o_col, bool i_collided, vec3 i_cn, float i_cd, float i_dt, float i_time, uint i_index, bool i_started) {
 	vec4 c = o_custom;
 	vec3 p = o_xf[3].xyz;
 	vec3 v = o_vel;
@@ -318,6 +322,15 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 	vec3 body_n;
 	bool on_body = body_count > 0 && rain_hit_body(p, body_q, body_n);
 	bool landed = i_collided || p.y < gr.x || on_body;
+	if (i_started && landed && !drip_mode) {
+		// Begun under the ground or a roof: somewhere above it instead, as had it fallen all along. A sky full of drops
+		// waking at once must not splash in one frame, nor all come down from the top of the box together.
+		float top = box_center.y + 0.5 * box_size.y;
+		float low = max(gr.x, i_collided ? p.y + max(i_cd, 0.0) / max(i_cn.y, 0.2) : p.y);
+		p.y = mix(min(low, top), top, rain_rand(s + 5u));
+		rel = p - box_center;
+		landed = false;
+	}
 	if (landed) {
 		if (p.y < gr.x) {
 			p.y = gr.x;
@@ -379,7 +392,7 @@ void process() {
 	mat4 xf = TRANSFORM;
 	vec3 v = VELOCITY;
 	vec4 col = COLOR;
-	rain_step(c, xf, v, col, COLLIDED, COLLISION_NORMAL, COLLISION_DEPTH, DELTA, TIME, INDEX);
+	rain_step(c, xf, v, col, COLLIDED, COLLISION_NORMAL, COLLISION_DEPTH, DELTA, TIME, INDEX, RESTART);
 	CUSTOM = c;
 	TRANSFORM = xf;
 	VELOCITY = v;
@@ -956,6 +969,8 @@ void RainFall3D::_update(double p_delta) {
 		shelter->set_global_position(center);
 	}
 	fall_process->set_shader_parameter("ratio", cur_ratio);
+	fall_process->set_shader_parameter("slots", float(MAX(max_drops, 1)));
+	fall->set_active_amount(ParticleShare::active_amount(max_drops, cur_ratio, fall->get_active_amount()));
 	fall_process->set_shader_parameter("weight", cur_weight);
 	fall_process->set_shader_parameter("lambda", drop_size_slope(MAX(cur_rate, RAIN_FIT_FLOOR)));
 	fall_process->set_shader_parameter("d_min", min_drop_size);
@@ -963,9 +978,9 @@ void RainFall3D::_update(double p_delta) {
 	if (drips_enabled) {
 		_update_sources(center, p_delta);
 	}
-	_update_bodies(center);
 	const float fall_time = 1.5f;
 	drip_process->set_shader_parameter("ratio", 1.0f);
+	drip_process->set_shader_parameter("slots", float(MAX(max_drips, 1)));
 	drip_process->set_shader_parameter("drip_d", drip_size);
 	drip_process->set_shader_parameter("drip_idle", drip_rate > 1e-4f ? MAX(float(max_drips) / drip_rate - fall_time, 0.05f) : 1e6f);
 	_push_haze();
@@ -977,6 +992,13 @@ void RainFall3D::_update(double p_delta) {
 	} else {
 		shelter_live = MAX(shelter_live - p_delta, 0.0);
 	}
+	if (shelter_live > 0.0) {
+		_update_bodies(center); // Only drops read them, and the search costs a physics query a frame.
+	} else {
+		body_count = 0;
+	}
+	// The drips sleep once the last ones are down.
+	drip->set_active_amount(ParticleShare::active_amount(max_drips, shelter_live > 0.0 ? 1.0f : 0.0f, drip->get_active_amount()));
 	if (shelter && shelter_live > 0.0) {
 		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
 	}
