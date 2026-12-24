@@ -195,6 +195,7 @@ private:
 	String detail_code;
 	bool grass_tint_enabled = true;
 	bool vt_driven = false; // a Landscape3D drives a virtual texture with this material (TM_VT_ANY may drop the blend)
+	bool ground_patch = false; // The shader parameter ground_deform_patch: GroundSurface3D's copy (_shader_parameter_set()).
 	Ref<Shader> page_shader; // get_page_material()
 	Ref<ShaderMaterial> page_material;
 	Ref<Shader> pick_shader; // get_page_pick_material()

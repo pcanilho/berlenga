@@ -36,12 +36,12 @@
 #include "water_fft.glsl.gen.h"
 #include "water_fft_rows.glsl.gen.h"
 #include "water_flow_offset.glsl.gen.h"
-#include "water_surface_waves.glsl.gen.h"
 #include "water_foam.glsl.gen.h"
 #include "water_ripple.glsl.gen.h"
 #include "water_shore_foam.glsl.gen.h"
 #include "water_spectrum_evolve.glsl.gen.h"
 #include "water_spectrum_init.glsl.gen.h"
+#include "water_surface_waves.glsl.gen.h"
 #include "water_swash.glsl.gen.h"
 
 #include "core/config/project_settings.h"
@@ -49,9 +49,10 @@
 #include "core/object/callable_mp.h"
 #include "core/os/memory.h"
 #include "servers/display/display_server.h"
+#include "servers/rendering/renderer_rd/effects/visible_draws.h"
+#include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
-#include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -183,6 +184,13 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 		pipeline_caustics = rd->render_pipeline_create(shader_caustics, fb_format, caustics_vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
 		ERR_FAIL_COND(pipeline_caustics.is_null());
 
+		RD::PipelineSpecializationConstant clear_constant;
+		clear_constant.constant_id = 0;
+		clear_constant.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		clear_constant.bool_value = true;
+		pipeline_caustics_clear = rd->render_pipeline_create(shader_caustics, fb_format, caustics_vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0, 0, { clear_constant });
+		ERR_FAIL_COND(pipeline_caustics_clear.is_null());
+
 		RD::SamplerState ss;
 		ss.min_filter = RD::SAMPLER_FILTER_LINEAR;
 		ss.mag_filter = RD::SAMPLER_FILTER_LINEAR;
@@ -199,6 +207,10 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 }
 
 void WaterSolverGPU::_rt_free_buffers() {
+	if (RendererRD::VisibleDraws::get_singleton() != nullptr) {
+		RendererRD::VisibleDraws::get_singleton()->remove(this);
+	}
+	_rt_drop_request();
 	_rt_free_surface_waves();
 	RID *usets[] = { &uset_atob, &uset_btoa, &uset_spectrum_init, &uset_spectrum_evolve,
 		&uset_fft_spec_to_a, &uset_fft_atob, &uset_fft_btoa, &uset_fft_dz_to_c, &uset_fft_ctod, &uset_fft_dtoc,
@@ -798,7 +810,10 @@ void WaterSolverGPU::rt_reinit_spectrum(Ref<WaterSolverGPU> p_self, float p_wind
 }
 
 void WaterSolverGPU::_rt_build_caustics_grid() {
-	const int n = MAX(ocean_grid_resolution * 4, CAUSTICS_GRID_MIN_RESOLUTION);
+	caustics_map_size = CLAMP(int(GLOBAL_GET("physics/physx_3d/water/caustics_map_size")), 128, 4096);
+	// A smaller map takes a coarser grid too: at the full one, its triangles would be smaller than its texels.
+	const int full = MAX(ocean_grid_resolution * 4, CAUSTICS_GRID_MIN_RESOLUTION);
+	const int n = caustics_map_size >= CAUSTICS_MAP_SIZE ? full : MAX(full * caustics_map_size / CAUSTICS_MAP_SIZE, CAUSTICS_GRID_MIN_RESOLUTION / 2);
 	const int vertex_count = n * n;
 	Vector<float> vertices;
 	vertices.resize(vertex_count * 2);
@@ -837,8 +852,8 @@ void WaterSolverGPU::_rt_build_caustics_grid() {
 
 	RD::TextureFormat texture_format;
 	texture_format.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
-	texture_format.width = CAUSTICS_MAP_SIZE;
-	texture_format.height = CAUSTICS_MAP_SIZE;
+	texture_format.width = caustics_map_size;
+	texture_format.height = caustics_map_size;
 	texture_format.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	tex_caustics = rd->texture_create(texture_format, RD::TextureView());
 
@@ -851,6 +866,9 @@ void WaterSolverGPU::_rt_build_caustics_grid() {
 	Vector<RID> attachments;
 	attachments.push_back(tex_caustics);
 	caustics_framebuffer = rd->framebuffer_create(attachments, framebuffer_format);
+	// Even light until the first draw, which waits for a view that sees the water.
+	rd->draw_list_begin(caustics_framebuffer, RD::DRAW_CLEAR_COLOR_0, Vector<Color>({ Color(0, 0, 0, 1) }));
+	rd->draw_list_end();
 
 	buf_caustics_params = rd->uniform_buffer_create(CAUSTICS_PARAMS_BYTES);
 	Vector<RD::Uniform> uniforms;
@@ -1119,6 +1137,142 @@ void WaterSolverGPU::rt_build(Ref<WaterSolverGPU> p_self, int p_grid_resolution,
 	built.set_to(true);
 }
 
+void WaterSolverGPU::_rt_upload_ocean_time(float p_depth) {
+	const int on = ocean_grid_resolution;
+	Vector<uint8_t> eb;
+	eb.resize(OCEAN_EVOLVE_PARAMS_BYTES);
+	uint8_t *w = eb.ptrw();
+	auto put_f = [&](int off, float v) { memcpy(w + off, &v, sizeof(float)); };
+	auto put_i = [&](int off, int32_t v) { memcpy(w + off, &v, sizeof(int32_t)); };
+	put_f(0, ocean_domain_size.x);
+	put_f(4, ocean_domain_size.y);
+	put_f(8, p_depth);
+	put_f(12, (float)ocean_time_accum);
+	put_i(16, on);
+	put_i(20, 0);
+	put_i(24, 0);
+	put_i(28, 0);
+	rd->buffer_update(buf_ocean_evolve_params, 0, OCEAN_EVOLVE_PARAMS_BYTES, eb.ptr());
+}
+
+void WaterSolverGPU::_rt_waves(RID p_args, uint32_t p_grid_offset, uint32_t p_lines_offset) {
+	const int on = ocean_grid_resolution;
+	auto over_grid = [&](RD::ComputeListID p_list) {
+		if (p_args.is_valid()) {
+			rd->compute_list_dispatch_indirect(p_list, p_args, p_grid_offset);
+		} else {
+			rd->compute_list_dispatch(p_list, groups_for(on), groups_for(on), 1);
+		}
+	};
+	auto over_lines = [&](RD::ComputeListID p_list) {
+		if (p_args.is_valid()) {
+			rd->compute_list_dispatch_indirect(p_list, p_args, p_lines_offset);
+		} else {
+			rd->compute_list_dispatch(p_list, 1, on, 4);
+		}
+	};
+	// The spectrum's evolution and every FFT pass in one compute list, barriers between them: the per-stage
+	// passes take their stage on a push constant, so no buffer copy splits the list.
+	RD::ComputeListID cl = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(cl, pipeline_spectrum_evolve);
+	rd->compute_list_bind_uniform_set(cl, uset_spectrum_evolve, 0);
+	over_grid(cl);
+	rd->compute_list_add_barrier(cl);
+	if (uset_fft_rows.is_valid()) {
+		rd->compute_list_bind_compute_pipeline(cl, pipeline_fft_rows);
+		rd->compute_list_bind_uniform_set(cl, uset_fft_rows, 0);
+		over_lines(cl);
+		rd->compute_list_add_barrier(cl);
+		rd->compute_list_bind_uniform_set(cl, uset_fft_cols, 0);
+		over_lines(cl);
+	} else {
+		rd->compute_list_bind_compute_pipeline(cl, pipeline_fft);
+		bool first = true;
+		bool cur_is_a = false;
+		for (int dir = 0; dir < 2; dir++) {
+			for (int p = 0; p < ocean_log2n; p++) {
+				const int32_t push[4] = { on, 1 << (p + 1), dir == 0 ? 1 : 0, 0 };
+				// Both chains (height + x displacement, z displacement) share each
+				// pass's params and ping-pong in lockstep.
+				RID usets_pass[4];
+				if (first) {
+					usets_pass[0] = uset_fft_spec_to_a;
+					usets_pass[1] = uset_fft_dz_to_c;
+					usets_pass[2] = uset_fft_c_to_e;
+					usets_pass[3] = uset_fft_d_to_g;
+					first = false;
+					cur_is_a = true;
+				} else {
+					usets_pass[0] = cur_is_a ? uset_fft_atob : uset_fft_btoa;
+					usets_pass[1] = cur_is_a ? uset_fft_ctod : uset_fft_dtoc;
+					usets_pass[2] = cur_is_a ? uset_fft_etof : uset_fft_ftoe;
+					usets_pass[3] = cur_is_a ? uset_fft_gtoh : uset_fft_htog;
+					cur_is_a = !cur_is_a;
+				}
+				if (dir > 0 || p > 0) {
+					rd->compute_list_add_barrier(cl);
+				}
+				for (const RID &pass_uset : usets_pass) {
+					rd->compute_list_bind_uniform_set(cl, pass_uset, 0);
+					rd->compute_list_set_push_constant(cl, push, sizeof(push));
+					over_grid(cl);
+				}
+			}
+		}
+	}
+	// Always lands in fft_b (and fft_d, fft_f, fft_h) -- 2*log2(N) passes is
+	// always even (see the header's note).
+	rd->compute_list_add_barrier(cl);
+	// Into the real RD textures for zero-copy rendering.
+	rd->compute_list_bind_compute_pipeline(cl, pipeline_blit_ocean);
+	rd->compute_list_bind_uniform_set(cl, uset_blit_ocean, 0);
+	over_grid(cl);
+	rd->compute_list_end();
+}
+
+void WaterSolverGPU::rt_waves_indirect(RID p_args, uint32_t p_grid_offset, uint32_t p_lines_offset) {
+	ERR_FAIL_COND(uset_blit_ocean.is_null());
+	RENDER_TIMESTAMP("Water waves come into view");
+	_rt_waves(p_args, p_grid_offset, p_lines_offset);
+	RENDER_TIMESTAMP(">Water waves end");
+}
+
+void WaterSolverGPU::rt_rest(Ref<WaterSolverGPU> p_self, double p_delta, float p_depth, RID p_scenario, AABB p_box) {
+	if (rd == nullptr || !shaders_ok || buf_params.is_null()) {
+		return;
+	}
+	owed_delta += p_delta;
+	owed_steps++;
+	ocean_time_accum += p_delta;
+	_rt_upload_ocean_time(p_depth);
+	RendererRD::VisibleDraws *visible_draws = RendererRD::VisibleDraws::get_singleton();
+	const int on = ocean_grid_resolution;
+	const Vector3i grid(groups_for(on), groups_for(on), 1);
+	waves_requested = visible_draws != nullptr && visible_draws->request_dispatch(&waves_requested, callable_mp(this, &WaterSolverGPU::rt_waves_indirect), p_scenario, p_box, grid, Vector3i(1, on, 4), callable_mp(this, &WaterSolverGPU::rt_seen));
+	if (!waves_requested) {
+		_rt_waves(); // every slot is taken: nobody will ask, so now
+	}
+}
+
+void WaterSolverGPU::rt_watch(Ref<WaterSolverGPU> p_self, RID p_scenario, AABB p_box) {
+	RendererRD::VisibleDraws *visible_draws = RendererRD::VisibleDraws::get_singleton();
+	if (!p_box.has_volume() || visible_draws == nullptr) {
+		_rt_drop_request();
+		return;
+	}
+	waves_requested = visible_draws->watch(&waves_requested, p_scenario, p_box, callable_mp(this, &WaterSolverGPU::rt_seen));
+	if (!waves_requested) {
+		seen.set(); // every slot is taken: never told, so it never rests
+	}
+}
+
+void WaterSolverGPU::_rt_drop_request() {
+	if (waves_requested && RendererRD::VisibleDraws::get_singleton() != nullptr) {
+		RendererRD::VisibleDraws::get_singleton()->remove(&waves_requested);
+	}
+	waves_requested = false;
+}
+
 void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_deltas, float p_depth, float p_damping, float p_gravity, float p_water_level, float p_ripple_amplitude, PackedFloat32Array p_spheres, PackedInt32Array p_sphere_counts, PackedFloat32Array p_impulses, PackedInt32Array p_impulse_counts, bool p_rest, int64_t p_serial, bool p_disturbed, float p_rest_threshold) {
 	if (rd == nullptr || !shaders_ok || buf_params.is_null() || p_deltas.is_empty()) {
 		return;
@@ -1142,7 +1296,10 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 	// Ripple layer: one sub-step per tick, each with that tick's dt and bodies (the wave equation's coefficient is
 	// clamped per step, so one big dt would not be the same water). The sphere / impulse buffers are re-uploaded only
 	// when a tick's data differs from the one before.
-	double step_delta = 0.0; // the summed dt of every tick in this call
+	double step_delta = owed_delta; // the summed dt of every tick in this call and of the resting steps before it
+	const int steps_covered = owed_steps + 1;
+	owed_delta = 0.0;
+	owed_steps = 0;
 	const int ticks = p_deltas.size();
 	if (!p_rest) {
 		int sphere_at = 0;
@@ -1235,9 +1392,11 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 		}
 		end_list();
 	}
+	double tick_delta = 0.0;
 	for (int t = 0; t < ticks; t++) {
-		step_delta += p_deltas[t];
+		tick_delta += p_deltas[t];
 	}
+	step_delta += tick_delta;
 
 	// Advected ripple coordinates: carried by the velocity the ripple passes just wrote, once per step. A step that
 	// skipped the ripple solve (rest) or a clock that jumped (a pause, the materials' hourly wrap) restarts them.
@@ -1269,14 +1428,14 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 	}
 
 	// Dispersive surface waves (water_surface_waves.glsl): pack, forward FFT, exact Airy step at four depths, inverse
-	// FFTs, unpack, once a step over the step's whole time.
-	if (surface_waves && has_base_flux && step_delta > 0.0) {
+	// FFTs, unpack, once a step over the step's whole time. They stand still with the ripples.
+	if (surface_waves && has_base_flux && !p_rest && tick_delta > 0.0) {
 		if (surface_wave_n == 0 || surface_wave_clear) {
 			_rt_build_surface_waves();
 		}
 		if (surface_wave_n > 0 && rd->uniform_set_is_valid(uset_sw[0]) && rd->uniform_set_is_valid(uset_sw_inv_cols)) {
-			surface_wave_time += (float)step_delta;
-			const float dt = MIN((float)step_delta, 0.1f);
+			surface_wave_time += (float)tick_delta;
+			const float dt = MIN((float)tick_delta, 0.1f);
 			float sp[12] = { dt, (float)domain_size.x / (float)surface_wave_n, _init_gravity, fmodf(surface_wave_time, 3600.0f),
 				(float)domain_size.x, (float)domain_size.y, surface_wave_strength, 0.3f,
 				0.15f, 0.4f, 1.0f, 2.5f };
@@ -1326,92 +1485,16 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 	for (int t = 0; t < ticks; t++) {
 		ocean_time_accum += p_deltas[t];
 	}
-	{
-		Vector<uint8_t> eb;
-		eb.resize(OCEAN_EVOLVE_PARAMS_BYTES);
-		uint8_t *w = eb.ptrw();
-		auto put_f = [&](int off, float v) { memcpy(w + off, &v, sizeof(float)); };
-		auto put_i = [&](int off, int32_t v) { memcpy(w + off, &v, sizeof(int32_t)); };
-		put_f(0, ocean_domain_size.x);
-		put_f(4, ocean_domain_size.y);
-		put_f(8, p_depth);
-		put_f(12, (float)ocean_time_accum);
-		put_i(16, on);
-		put_i(20, 0);
-		put_i(24, 0);
-		put_i(28, 0);
-		rd->buffer_update(buf_ocean_evolve_params, 0, OCEAN_EVOLVE_PARAMS_BYTES, eb.ptr());
-	}
-	// The spectrum's evolution and every FFT pass in one compute list, barriers between them: the per-stage
-	// passes take their stage on a push constant, so no buffer copy splits the list.
-	{
-		RD::ComputeListID cl = rd->compute_list_begin();
-		rd->compute_list_bind_compute_pipeline(cl, pipeline_spectrum_evolve);
-		rd->compute_list_bind_uniform_set(cl, uset_spectrum_evolve, 0);
-		rd->compute_list_dispatch(cl, groups_for(on), groups_for(on), 1);
-		rd->compute_list_add_barrier(cl);
-		if (uset_fft_rows.is_valid()) {
-			rd->compute_list_bind_compute_pipeline(cl, pipeline_fft_rows);
-			rd->compute_list_bind_uniform_set(cl, uset_fft_rows, 0);
-			rd->compute_list_dispatch(cl, 1, on, 4);
-			rd->compute_list_add_barrier(cl);
-			rd->compute_list_bind_uniform_set(cl, uset_fft_cols, 0);
-			rd->compute_list_dispatch(cl, 1, on, 4);
-		} else {
-			rd->compute_list_bind_compute_pipeline(cl, pipeline_fft);
-			bool first = true;
-			bool cur_is_a = false;
-			for (int dir = 0; dir < 2; dir++) {
-				for (int p = 0; p < ocean_log2n; p++) {
-					const int32_t push[4] = { on, 1 << (p + 1), dir == 0 ? 1 : 0, 0 };
-					// Both chains (height + x displacement, z displacement) share each
-					// pass's params and ping-pong in lockstep.
-					RID usets_pass[4];
-					if (first) {
-						usets_pass[0] = uset_fft_spec_to_a;
-						usets_pass[1] = uset_fft_dz_to_c;
-						usets_pass[2] = uset_fft_c_to_e;
-						usets_pass[3] = uset_fft_d_to_g;
-						first = false;
-						cur_is_a = true;
-					} else {
-						usets_pass[0] = cur_is_a ? uset_fft_atob : uset_fft_btoa;
-						usets_pass[1] = cur_is_a ? uset_fft_ctod : uset_fft_dtoc;
-						usets_pass[2] = cur_is_a ? uset_fft_etof : uset_fft_ftoe;
-						usets_pass[3] = cur_is_a ? uset_fft_gtoh : uset_fft_htog;
-						cur_is_a = !cur_is_a;
-					}
-					if (dir > 0 || p > 0) {
-						rd->compute_list_add_barrier(cl);
-					}
-					for (const RID &pass_uset : usets_pass) {
-						rd->compute_list_bind_uniform_set(cl, pass_uset, 0);
-						rd->compute_list_set_push_constant(cl, push, sizeof(push));
-						rd->compute_list_dispatch(cl, groups_for(on), groups_for(on), 1);
-					}
-				}
-			}
-		}
-		rd->compute_list_end();
-	}
-	// Always lands in fft_b (and fft_d, fft_f, fft_h) -- 2*log2(N) passes is
-	// always even (see the header's note).
+	_rt_upload_ocean_time(p_depth);
+	_rt_waves();
 
 	stamp("Water blits");
-	// Blit both layers into their real RD textures for zero-copy rendering (a resting ripple layer's texture already
-	// holds its last height).
+	// The ripple layer into its real RD texture for zero-copy rendering (a resting one's already holds its last height).
 	if (!p_rest) {
 		RD::ComputeListID cl = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(cl, pipeline_blit_ripple);
 		rd->compute_list_bind_uniform_set(cl, uset_blit_ripple, 0);
 		rd->compute_list_dispatch(cl, groups_for(n), groups_for(n), 1);
-		rd->compute_list_end();
-	}
-	{
-		RD::ComputeListID cl = rd->compute_list_begin();
-		rd->compute_list_bind_compute_pipeline(cl, pipeline_blit_ocean);
-		rd->compute_list_bind_uniform_set(cl, uset_blit_ocean, 0);
-		rd->compute_list_dispatch(cl, groups_for(on), groups_for(on), 1);
 		rd->compute_list_end();
 	}
 	stamp("Water foam");
@@ -1490,7 +1573,8 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 	// Wet sand for the weather's contact wetness, every 8th step (it changes over seconds).
 	bool read_swash = false;
 	if (swash_wet_wanted.is_set() && tex_swash.is_valid()) {
-		if (--swash_read_countdown <= 0) {
+		swash_read_countdown -= steps_covered;
+		if (swash_read_countdown <= 0) {
 			swash_read_countdown = 8;
 			read_swash = true;
 		}
@@ -1643,11 +1727,13 @@ void WaterSolverGPU::rt_on_ocean_dz(const PackedByteArray &p_data, Ref<WaterSolv
 	}
 }
 
-void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_sun_direction, Vector3 p_light_right, Vector3 p_light_up, Vector3 p_origin, float p_half_extent, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario) {
+void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_sun_direction, Vector3 p_light_right, Vector3 p_light_up, Vector3 p_origin, float p_half_extent, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario, AABB p_seen_box) {
 	if (rd == nullptr || !shaders_ok || uset_caustics.is_null() || caustics_framebuffer.is_null()) {
 		return;
 	}
-	if (!local && !RSG::viewport->has_3d_viewport(p_scenario)) {
+	// Forward+ draws the map while it draws a view that sees water the map lights, after the depth test for that.
+	RendererRD::VisibleDraws *visible_draws = local || !p_seen_box.has_volume() ? nullptr : RendererRD::VisibleDraws::get_singleton();
+	if (!local && visible_draws == nullptr && !RSG::viewport->has_3d_viewport(p_scenario)) {
 		// No viewport draws the surface's world in 3D this frame, so nothing shows the map: it waits for the first
 		// frame that draws it.
 		caustics_deferred.set();
@@ -1676,11 +1762,18 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	put_f(68, ocean_domain_size.y);
 	put_f(72, ocean_grid_resolution);
 	put_f(76, ocean_grid_resolution);
-	put_f(80, CAUSTICS_MAP_SIZE);
-	put_f(84, CAUSTICS_MAP_SIZE);
+	put_f(80, caustics_map_size);
+	put_f(84, caustics_map_size);
 	put_f(88, caustics_foam_shade);
 	put_v3(96, p_origin, 0.0f);
 	rd->buffer_update(buf_caustics_params, 0, CAUSTICS_PARAMS_BYTES, params.ptr());
+
+	if (visible_draws != nullptr && visible_draws->request(this, callable_mp(this, &WaterSolverGPU::rt_draw_caustics_indirect), p_scenario, p_seen_box, caustics_index_count, 2)) {
+		return;
+	}
+	if (!local && RendererRD::VisibleDraws::get_singleton() != nullptr) {
+		RendererRD::VisibleDraws::get_singleton()->remove(this); // from here on drawn every step
+	}
 
 	Vector<Color> clear_colors;
 	clear_colors.push_back(Color(0, 0, 0, 1));
@@ -1688,7 +1781,7 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 		RENDER_TIMESTAMP("Water caustics");
 	}
 	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer, RD::DRAW_CLEAR_COLOR_0, clear_colors);
-	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
+	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, caustics_map_size, caustics_map_size));
 	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics);
 	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
 	rd->draw_list_bind_vertex_array(draw_list, caustics_vertex_array);
@@ -1699,6 +1792,23 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	if (!local) {
 		RENDER_TIMESTAMP("< Water caustics");
 	}
+}
+
+void WaterSolverGPU::rt_draw_caustics_indirect(RID p_args, uint32_t p_clear_offset, uint32_t p_draw_offset) {
+	ERR_FAIL_COND(uset_caustics.is_null() || caustics_framebuffer.is_null());
+	rd->capture_timestamp("Water caustics");
+	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer);
+	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
+	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics_clear);
+	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
+	rd->draw_list_bind_vertex_array(draw_list, caustics_vertex_array);
+	rd->draw_list_draw_indirect(draw_list, false, p_args, p_clear_offset);
+	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics);
+	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
+	rd->draw_list_bind_index_array(draw_list, caustics_index_array);
+	rd->draw_list_draw_indirect(draw_list, true, p_args, p_draw_offset);
+	rd->draw_list_end();
+	rd->capture_timestamp(">Water caustics end");
 }
 
 void WaterSolverGPU::rt_on_ripple_height(const PackedByteArray &p_data, double p_time, Ref<WaterSolverGPU> p_self, int64_t p_serial) {
@@ -1833,7 +1943,7 @@ void WaterSolverGPU::rt_free(Ref<WaterSolverGPU> p_self) {
 		rd->sync();
 	}
 	_rt_free_buffers();
-	RID *pipelines[] = { &pipeline_ripple, &pipeline_spectrum_init, &pipeline_spectrum_evolve, &pipeline_fft, &pipeline_fft_rows, &pipeline_blit_ripple, &pipeline_blit_ocean, &pipeline_foam, &pipeline_shore_foam, &pipeline_swash, &pipeline_flow_offset, &pipeline_surface_waves, &pipeline_caustics };
+	RID *pipelines[] = { &pipeline_caustics_clear, &pipeline_ripple, &pipeline_spectrum_init, &pipeline_spectrum_evolve, &pipeline_fft, &pipeline_fft_rows, &pipeline_blit_ripple, &pipeline_blit_ocean, &pipeline_foam, &pipeline_shore_foam, &pipeline_swash, &pipeline_flow_offset, &pipeline_surface_waves, &pipeline_caustics };
 	for (RID *pipeline : pipelines) {
 		if (pipeline->is_valid()) {
 			rd->free_rid(*pipeline);
@@ -1916,6 +2026,7 @@ void WaterSolver::_dispatch(const Callable &p_call) const {
 }
 
 void WaterSolver::reinit_spectrum(float p_wind_speed, Vector2 p_wind_direction, float p_wave_amplitude, float p_fetch) {
+	changed = true;
 	settings.wind_speed = p_wind_speed;
 	settings.wind_direction = p_wind_direction;
 	settings.wave_amplitude = p_wave_amplitude;
@@ -1924,6 +2035,7 @@ void WaterSolver::reinit_spectrum(float p_wind_speed, Vector2 p_wind_direction, 
 }
 
 void WaterSolver::set_spreading(int p_spreading, float p_swell) {
+	changed = true;
 	settings.wave_spreading = p_spreading;
 	settings.swell = p_swell;
 	if (gpu.is_null()) {
@@ -1934,6 +2046,7 @@ void WaterSolver::set_spreading(int p_spreading, float p_swell) {
 }
 
 void WaterSolver::set_remote_swell(const Vector4 &p_swell) {
+	changed = true;
 	settings.remote_swell = p_swell;
 	if (gpu.is_null()) {
 		return;
@@ -1944,6 +2057,7 @@ void WaterSolver::set_remote_swell(const Vector4 &p_swell) {
 
 void WaterSolver::recenter(Vector2 p_grid_center) {
 	flush_ticks(); // ticks recorded so far ran on the old centre (their bodies are relative to it)
+	changed = true;
 	settings.grid_center = p_grid_center;
 	for (SphereSlot &s : sphere_slots) {
 		s = SphereSlot();
@@ -1958,6 +2072,7 @@ void WaterSolver::recenter(Vector2 p_grid_center) {
 
 void WaterSolver::update_seabed(const PackedFloat32Array &p_cell_depth) {
 	flush_ticks(); // ticks recorded so far ran on the old seabed
+	changed = true;
 	settings.cell_depth = p_cell_depth;
 	if (gpu.is_null()) {
 		return;
@@ -1968,6 +2083,7 @@ void WaterSolver::update_seabed(const PackedFloat32Array &p_cell_depth) {
 
 void WaterSolver::set_base_flux(const PackedFloat32Array &p_flux, float p_wall_friction) {
 	flush_ticks(); // ticks recorded so far ran on the old flow
+	stirred = stirred || p_flux != base_flux; // the live velocities start over from the new flow
 	base_flux = p_flux;
 	wall_friction = p_wall_friction;
 	ripple_resting = false;
@@ -2043,6 +2159,7 @@ RID WaterSolver::get_velocity_texture_rd_rid() const {
 
 void WaterSolver::configure(const Settings &p_settings) {
 	flush_ticks(); // the old surface takes the ticks it already had (the ocean clock survives a rebuild)
+	changed = true;
 	_clear_queue();
 	ripple_resting = false;
 	settings = p_settings;
@@ -2112,10 +2229,12 @@ void WaterSolver::queue_tick(double p_delta) {
 	queued_impulse_counts.push_back(impulses.size() / 4);
 	if (!impulses.is_empty()) {
 		queued_disturbed = true;
+		stirred = true;
 	}
 	for (int i = 0; i + 4 < spheres.size(); i += SPHERE_FLOATS) {
 		if (spheres[i + 3] != 0.0f || spheres[i + 4] != 0.0f) {
 			queued_disturbed = true;
+			stirred = true;
 			break;
 		}
 	}
@@ -2128,6 +2247,47 @@ void WaterSolver::queue_tick(double p_delta) {
 }
 
 void WaterSolver::flush_ticks() {
+	_flush(false);
+}
+
+bool WaterSolver::can_rest() const {
+	return is_available() && !gpu->local && RendererRD::VisibleDraws::get_singleton() != nullptr;
+}
+
+void WaterSolver::watch(RID p_scenario, const AABB &p_seen_box) {
+	if (is_available() && !gpu->local) {
+		_dispatch(callable_mp(gpu.ptr(), &WaterSolverGPU::rt_watch).bind(gpu, p_scenario, p_seen_box));
+	}
+}
+
+bool WaterSolver::take_seen() {
+	if (gpu.is_valid() && gpu->seen.is_set()) {
+		gpu->seen.clear();
+		return true;
+	}
+	return false;
+}
+
+void WaterSolver::flush_rest(bool p_refresh, RID p_scenario, const AABB &p_seen_box) {
+	if (p_refresh) {
+		_flush(true);
+		return;
+	}
+	if (queued_deltas.is_empty()) {
+		return;
+	}
+	if (is_available()) {
+		double delta = 0.0;
+		for (const double d : queued_deltas) {
+			delta += d;
+		}
+		ripple_resting = true;
+		_dispatch(callable_mp(gpu.ptr(), &WaterSolverGPU::rt_rest).bind(gpu, delta, settings.depth, p_scenario, p_seen_box));
+	}
+	_clear_queue();
+}
+
+void WaterSolver::_flush(bool p_rest) {
 	if (queued_deltas.is_empty()) {
 		return;
 	}
@@ -2136,7 +2296,7 @@ void WaterSolver::flush_ticks() {
 		return;
 	}
 	step_serial++;
-	ripple_resting = rest_threshold > 0.0f && base_flux.is_empty() && !queued_disturbed && gpu->ripple_quiet.get() >= REST_QUIET_READBACKS; // (a current never rests)
+	ripple_resting = p_rest || (rest_threshold > 0.0f && base_flux.is_empty() && !queued_disturbed && gpu->ripple_quiet.get() >= REST_QUIET_READBACKS); // (a current never rests)
 	_dispatch(callable_mp(gpu.ptr(), &WaterSolverGPU::rt_step).bind(gpu, queued_deltas, settings.depth, settings.damping, settings.gravity, settings.water_level, settings.ripple_amplitude, queued_spheres, queued_sphere_counts, queued_impulses, queued_impulse_counts, ripple_resting, step_serial, queued_disturbed, rest_threshold));
 	_clear_queue();
 }
@@ -2225,7 +2385,7 @@ bool WaterSolver::submit_wave(const Vector3 &p_world_pos, const Vector2 &p_direc
 	return true;
 }
 
-void WaterSolver::render_caustics(const Vector3 &p_origin, const Vector3 &p_sun_direction, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario) {
+void WaterSolver::render_caustics(const Vector3 &p_origin, const Vector3 &p_sun_direction, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario, const AABB &p_seen_box) {
 	if (!settings.caustics_enabled || !is_available()) {
 		return;
 	}
@@ -2240,7 +2400,7 @@ void WaterSolver::render_caustics(const Vector3 &p_origin, const Vector3 &p_sun_
 	p_reference_depth = MAX(p_reference_depth, 0.1f);
 	p_ior = MAX(p_ior, 1.001f);
 	caustics_half_extent = MAX(settings.ocean_domain_size.x, settings.ocean_domain_size.y) * 0.5f * WaterSolverGPU::CAUSTICS_TILE_MARGIN + p_reference_depth * 0.75f;
-	_dispatch(callable_mp(gpu.ptr(), &WaterSolverGPU::rt_render_caustics).bind(gpu, sun_direction, caustics_light_right, caustics_light_up, caustics_origin, caustics_half_extent, p_reference_depth, p_ior, p_open_beyond, p_scenario));
+	_dispatch(callable_mp(gpu.ptr(), &WaterSolverGPU::rt_render_caustics).bind(gpu, sun_direction, caustics_light_right, caustics_light_up, caustics_origin, caustics_half_extent, p_reference_depth, p_ior, p_open_beyond, p_scenario, p_seen_box));
 }
 
 RID WaterSolver::get_ripple_height_texture_rd_rid() const {

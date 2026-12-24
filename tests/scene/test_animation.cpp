@@ -32,6 +32,7 @@
 
 TEST_FORCE_LINK(test_animation)
 
+#include "core/math/random_number_generator.h"
 #include "scene/resources/animation.h"
 
 namespace TestAnimation {
@@ -87,6 +88,44 @@ TEST_CASE("[Animation] Create value track") {
 	CHECK(animation->bezier_track_interpolate(0, 0.0) == doctest::Approx(0.0));
 	CHECK(animation->try_blend_shape_track_interpolate(0, 0.0, nullptr) == ERR_INVALID_PARAMETER);
 	ERR_PRINT_ON;
+}
+
+TEST_CASE("[Animation] Find the key at or before a time") {
+	Ref<RandomNumberGenerator> rng;
+	rng.instantiate();
+	rng->set_seed(4711);
+	// Even keys (baked at 30 a second), uneven ones, and bunches with long gaps.
+	for (int spacing = 0; spacing < 3; spacing++) {
+		Ref<Animation> animation = memnew(Animation);
+		const int track = animation->add_track(Animation::TYPE_ROTATION_3D);
+		LocalVector<double> times;
+		double at = 0.0;
+		for (int i = 0; i < 200; i++) {
+			times.push_back(at);
+			animation->rotation_track_insert_key(track, at, Quaternion());
+			at += spacing == 0 ? 1.0 / 30.0 : (spacing == 1 ? rng->randf_range(0.01, 0.3) : (i % 20 == 0 ? 5.0 : 0.02));
+		}
+		animation->set_length(at);
+		REQUIRE(animation->track_get_key_count(track) == 200);
+
+		int wrong = 0;
+		for (int i = 0; i < 5000; i++) {
+			// On a key, or anywhere from before the first to past the last.
+			const double time = i % 4 == 0 ? animation->track_get_key_time(track, i % 200) : rng->randf_range(-0.5, at + 0.5);
+			int before = -1;
+			for (int k = 0; k < 200; k++) {
+				const double key = animation->track_get_key_time(track, k);
+				if (key <= time || Math::is_equal_approx(time, key)) {
+					before = k;
+				}
+			}
+			int after = before >= 0 && Math::is_equal_approx(time, animation->track_get_key_time(track, before)) ? before : before + 1;
+			after = after < 200 ? after : -1;
+			wrong += animation->track_find_key(track, time, Animation::FIND_MODE_NEAREST) != before;
+			wrong += animation->track_find_key(track, time, Animation::FIND_MODE_NEAREST, false, true) != after;
+		}
+		CHECK_MESSAGE(wrong == 0, "Spacing ", spacing);
+	}
 }
 
 TEST_CASE("[Animation] Create 3D position track") {

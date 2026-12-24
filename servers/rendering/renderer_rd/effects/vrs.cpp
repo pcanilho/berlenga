@@ -241,7 +241,10 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	if (carry) {
 		flags |= ADAPTIVE_FLAG_MOVED;
 	}
-	if (!(flags & ADAPTIVE_FLAG_FAR) && RD::get_singleton()->vrs_get_max_fragment_size().x >= 4 && RD::get_singleton()->vrs_get_max_fragment_size().y >= 4) {
+	// 2x2 at most under a temporal upscaler (DLSS, FSR 2, XeSS): it rebuilds detail above the render size from jittered
+	// samples, and quarter rates flicker there (Intel's VALAR with XeSS keeps to 2x2 for that reason).
+	const bool upscaled = p_render_buffers->get_internal_size() != p_render_buffers->get_target_size() && RSE::scaling_3d_mode_type(p_render_buffers->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
+	if (!upscaled && !(flags & ADAPTIVE_FLAG_FAR) && RD::get_singleton()->vrs_get_max_fragment_size().x >= 4 && RD::get_singleton()->vrs_get_max_fragment_size().y >= 4) {
 		flags |= ADAPTIVE_FLAG_QUARTER;
 	}
 	if (adaptive_stats) {

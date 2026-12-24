@@ -35,6 +35,7 @@
 #include "core/math/math_defs.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -50,6 +51,9 @@ void SceneShaderForwardClustered::ShaderData::_add_displacement_defines(Vector<S
 
 void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	//compile
+
+	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below.
+	pipeline_hash_map.clear_pipelines();
 
 	code = p_code;
 	ubo_size = 0;
@@ -81,6 +85,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_position_raster_only = false;
 	uses_discard = false;
 	rt_opacity_albedo = false;
+	rt_thin_caster = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -179,6 +184,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["rt_vertex_far_rigid"] = &rt_capture.far_rigid;
 	actions.render_mode_flags["rt_vertex_rest_variants"] = &rt_capture.rest_variants;
 	actions.render_mode_flags["rt_opacity_albedo"] = &rt_opacity_albedo;
+	actions.render_mode_flags["rt_thin_caster"] = &rt_thin_caster;
 	actions.render_mode_values["rt_blas_auto"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_AUTO);
 	actions.render_mode_values["rt_blas_refit"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REFIT);
 	actions.render_mode_values["rt_blas_rebuild"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REBUILD);
@@ -268,6 +274,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	}
 
 	discard_only_camera_cutout = uses_discard && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code);
+	discard_only_bake_or_cutout = uses_discard && (discard_only_camera_cutout || SceneShaderRaytracing::discards_only_raster_passes(code));
 	has_camera_cutout = code.contains("bool camera_cutout_discard(");
 
 	if (version.is_null()) {
@@ -314,6 +321,10 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
+	if (declares_displacement_max) {
+		// The vertex template lowers the relief near the main camera (displacement_fade()), whatever vertex() reads.
+		shadow_inputs.insert(SNAME("MAIN_CAM_INV_VIEW_MATRIX"));
+	}
 	uses_normal |= uses_normal_map;
 	uses_normal |= uses_bent_normal_map;
 	uses_tangent |= uses_normal_map;
@@ -343,8 +354,6 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	print_line("\n**vertex_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX]);
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
-	pipeline_hash_map.clear_pipelines();
-
 	if (gen_code.uses_screen_texture) {
 		// The two-layer peel passes keep only screen-reading surfaces (see SCENE_DATA_FLAGS_PEEL_*).
 		gen_code.defines.push_back("#define SCREEN_TEXTURE_USED\n");
@@ -870,8 +879,9 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
 	// Berlenga: a draw that can discard shades at 1x1 under adaptive VRS (World of Warcraft 2024, NVIDIA Adaptive
 	// Shading 2019: a coarse pixel's discard drops all its pixels, and its coarser derivatives pick blurrier mips). The
-	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), so those keep VRS.
-	const bool cutout_discard_compiled_out = discard_only_camera_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
+	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), and a page bake's
+	// (IN_BAKE_PASS: the terrain's side pages) outside the bake, so those keep VRS: the ground is most of a landscape.
+	const bool cutout_discard_compiled_out = discard_only_bake_or_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
 	// The dithered visibility-range fade discards per pixel in the colour pass too (sc_dither_fade, not gated by
 	// color_after_prepass): a coarse discard there would drop pixels the prepass kept, leaving holes. The MultiMesh
 	// record crossfade skips its colour-pass discard after the prepass, so it keeps VRS. Screen-reading surfaces
@@ -1094,6 +1104,20 @@ RID SceneShaderForwardClustered::ShaderData::_get_shader_variant(uint16_t p_shad
 void SceneShaderForwardClustered::ShaderData::_clear_vertex_input_mask_cache() {
 	for (uint32_t i = 0; i < VERTEX_INPUT_MASKS_SIZE; i++) {
 		vertex_input_masks[i].store(0);
+	}
+}
+
+void SceneShaderForwardClustered::ShaderData::log_color_ready(bool p_ready, bool p_split) {
+	if (color_ready_logged) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (color_wait_from == 0) {
+		color_wait_from = now;
+	}
+	if (p_ready) {
+		color_ready_logged = true;
+		print_line(vformat("Colour pass shader ready%s: drawn from %.1f s after launch, %.1f s after the first surface asked for it.", p_split ? " (split per pixel)" : "", now / 1000.0, (now - color_wait_from) / 1000.0));
 	}
 }
 
@@ -1703,6 +1727,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
+		actions.renames["NEEDS_FULL_HIT"] = "needs_full_hit_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
 			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";

@@ -38,6 +38,8 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 
 	vec4 subsample_indices;
+	vec2 part_uv_max; // Dynamic resolution: the drawn part's last texel centre (2 for a whole frame).
+	vec2 pad;
 }
 params;
 
@@ -79,6 +81,8 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 
 	vec4 subsample_indices;
+	vec2 part_uv_max; // Dynamic resolution: the drawn part's last texel centre (2 for a whole frame).
+	vec2 pad;
 }
 params;
 
@@ -101,6 +105,14 @@ params;
 #define SMAA_SEARCHTEX_SIZE vec2(66.0, 33.0)
 #define SMAA_SEARCHTEX_PACKED_SIZE vec2(64.0, 16.0)
 #define SMAA_CORNER_ROUNDING_NORM (float(SMAA_CORNER_ROUNDING) / 100.0)
+
+// The edges past the drawn part are another frame's: read as the sampler reads past a texture's border.
+vec4 read_edges(vec2 uv) {
+	return textureLod(edges_tex, min(uv, params.part_uv_max), 0.0);
+}
+
+// (the offset must be a constant)
+#define read_edges_offset(m_uv, m_offset) textureLodOffset(edges_tex, min(m_uv, params.part_uv_max - vec2(m_offset) * params.inv_size), 0.0, m_offset)
 
 void SMAAMovc(bvec2 cond, inout vec2 variable, vec2 value) {
 	if (cond.x) {
@@ -127,7 +139,7 @@ vec2 SMAASearchDiag1(vec2 tex_coord, vec2 dir, out vec2 e) {
 	while (coord.z < float(SMAA_MAX_SEARCH_STEPS_DIAG - 1) &&
 			coord.w > 0.9) {
 		coord.xyz = fma(t, vec3(dir, 1.0), coord.xyz);
-		e = textureLod(edges_tex, coord.xy, 0.0).rg;
+		e = read_edges(coord.xy).rg;
 		coord.w = dot(e, vec2(0.5, 0.5));
 	}
 	return coord.zw;
@@ -141,7 +153,7 @@ vec2 SMAASearchDiag2(vec2 tex_coord, vec2 dir, out vec2 e) {
 			coord.w > 0.9) {
 		coord.xyz = fma(t, vec3(dir, 1.0), coord.xyz);
 
-		e = textureLod(edges_tex, coord.xy, 0.0).rg;
+		e = read_edges(coord.xy).rg;
 		e = SMAADecodeDiagBilinearAccess(e);
 
 		coord.w = dot(e, vec2(0.5, 0.5));
@@ -177,8 +189,8 @@ vec2 SMAACalculateDiagWeights(vec2 tex_coord, vec2 e, vec4 subsample_indices) {
 	if (d.x + d.y > 2.0) {
 		vec4 coords = fma(vec4(-d.x + 0.25, d.x, d.y, -d.y - 0.25), params.inv_size.xyxy, tex_coord.xyxy);
 		vec4 c;
-		c.xy = textureLodOffset(edges_tex, coords.xy, 0.0, ivec2(-1, 0)).rg;
-		c.zw = textureLodOffset(edges_tex, coords.zw, 0.0, ivec2(1, 0)).rg;
+		c.xy = read_edges_offset(coords.xy, ivec2(-1, 0)).rg;
+		c.zw = read_edges_offset(coords.zw, ivec2(1, 0)).rg;
 		c.yxwz = SMAADecodeDiagBilinearAccess(c.xyzw);
 
 		vec2 cc = fma(vec2(2.0, 2.0), c.xz, c.yw);
@@ -189,7 +201,7 @@ vec2 SMAACalculateDiagWeights(vec2 tex_coord, vec2 e, vec4 subsample_indices) {
 	}
 
 	d.xz = SMAASearchDiag2(tex_coord, vec2(-1.0, -1.0), end);
-	if (textureLodOffset(edges_tex, tex_coord, 0.0, ivec2(1, 0)).r > 0.0) {
+	if (read_edges_offset(tex_coord, ivec2(1, 0)).r > 0.0) {
 		d.yw = SMAASearchDiag2(tex_coord, vec2(1.0, 1.0), end);
 		d.y += float(end.y > 0.9);
 	} else {
@@ -199,9 +211,9 @@ vec2 SMAACalculateDiagWeights(vec2 tex_coord, vec2 e, vec4 subsample_indices) {
 	if (d.x + d.y > 2.0) {
 		vec4 coords = fma(vec4(-d.x, -d.x, d.y, d.y), params.inv_size.xyxy, tex_coord.xyxy);
 		vec4 c;
-		c.x = textureLodOffset(edges_tex, coords.xy, 0.0, ivec2(-1, 0)).g;
-		c.y = textureLodOffset(edges_tex, coords.xy, 0.0, ivec2(0, -1)).r;
-		c.zw = textureLodOffset(edges_tex, coords.zw, 0.0, ivec2(1, 0)).gr;
+		c.x = read_edges_offset(coords.xy, ivec2(-1, 0)).g;
+		c.y = read_edges_offset(coords.xy, ivec2(0, -1)).r;
+		c.zw = read_edges_offset(coords.zw, ivec2(1, 0)).gr;
 		vec2 cc = fma(vec2(2.0, 2.0), c.xz, c.yw);
 
 		SMAAMovc(bvec2(step(0.9, d.zw)), cc, vec2(0.0, 0.0));
@@ -230,7 +242,7 @@ float SMAASearchXLeft(vec2 tex_coord, float end) {
 	while (tex_coord.x > end &&
 			e.g > 0.8281 &&
 			e.r == 0.0) {
-		e = textureLod(edges_tex, tex_coord, 0.0).rg;
+		e = read_edges(tex_coord).rg;
 		tex_coord = fma(-vec2(2.0, 0.0), params.inv_size.xy, tex_coord);
 	}
 
@@ -243,7 +255,7 @@ float SMAASearchXRight(vec2 tex_coord, float end) {
 	while (tex_coord.x < end &&
 			e.g > 0.8281 &&
 			e.r == 0.0) {
-		e = textureLod(edges_tex, tex_coord, 0.0).rg;
+		e = read_edges(tex_coord).rg;
 		tex_coord = fma(vec2(2.0, 0.0), params.inv_size.xy, tex_coord);
 	}
 
@@ -256,7 +268,7 @@ float SMAASearchYUp(vec2 tex_coord, float end) {
 	while (tex_coord.y > end &&
 			e.r > 0.8281 &&
 			e.g == 0.0) {
-		e = textureLod(edges_tex, tex_coord, 0.0).rg;
+		e = read_edges(tex_coord).rg;
 		tex_coord = fma(-vec2(0.0, 2.0), params.inv_size.xy, tex_coord);
 	}
 
@@ -269,7 +281,7 @@ float SMAASearchYDown(vec2 tex_coord, float end) {
 	while (tex_coord.y < end &&
 			e.r > 0.8281 &&
 			e.g == 0.0) {
-		e = textureLod(edges_tex, tex_coord, 0.0).rg;
+		e = read_edges(tex_coord).rg;
 		tex_coord = fma(vec2(0.0, 2.0), params.inv_size.xy, tex_coord);
 	}
 
@@ -294,10 +306,10 @@ void SMAADetectHorizontalCornerPattern(inout vec2 weights, vec4 coord, vec2 d) {
 	rounding /= left_right.x + left_right.y;
 
 	vec2 factor = vec2(1.0, 1.0);
-	factor.x -= rounding.x * textureLodOffset(edges_tex, coord.xy, 0.0, ivec2(0, 1)).r;
-	factor.x -= rounding.y * textureLodOffset(edges_tex, coord.zw, 0.0, ivec2(1, 1)).r;
-	factor.y -= rounding.x * textureLodOffset(edges_tex, coord.xy, 0.0, ivec2(0, -2)).r;
-	factor.y -= rounding.y * textureLodOffset(edges_tex, coord.zw, 0.0, ivec2(1, -2)).r;
+	factor.x -= rounding.x * read_edges_offset(coord.xy, ivec2(0, 1)).r;
+	factor.x -= rounding.y * read_edges_offset(coord.zw, ivec2(1, 1)).r;
+	factor.y -= rounding.x * read_edges_offset(coord.xy, ivec2(0, -2)).r;
+	factor.y -= rounding.y * read_edges_offset(coord.zw, ivec2(1, -2)).r;
 
 	weights *= clamp(factor, 0.0, 1.0);
 }
@@ -309,17 +321,17 @@ void SMAADetectVerticalCornerPattern(inout vec2 weights, vec4 coord, vec2 d) {
 	rounding /= left_right.x + left_right.y;
 
 	vec2 factor = vec2(1.0, 1.0);
-	factor.x -= rounding.x * textureLodOffset(edges_tex, coord.xy, 0.0, ivec2(1, 0)).g;
-	factor.x -= rounding.y * textureLodOffset(edges_tex, coord.zw, 0.0, ivec2(1, 1)).g;
-	factor.y -= rounding.x * textureLodOffset(edges_tex, coord.xy, 0.0, ivec2(-2, 0)).g;
-	factor.y -= rounding.y * textureLodOffset(edges_tex, coord.zw, 0.0, ivec2(-2, 1)).g;
+	factor.x -= rounding.x * read_edges_offset(coord.xy, ivec2(1, 0)).g;
+	factor.x -= rounding.y * read_edges_offset(coord.zw, ivec2(1, 1)).g;
+	factor.y -= rounding.x * read_edges_offset(coord.xy, ivec2(-2, 0)).g;
+	factor.y -= rounding.y * read_edges_offset(coord.zw, ivec2(-2, 1)).g;
 
 	weights *= clamp(factor, 0.0, 1.0);
 }
 
 void main() {
 	weights = vec4(0.0, 0.0, 0.0, 0.0);
-	vec2 e = textureLod(edges_tex, tex_coord, 0.0).rg;
+	vec2 e = read_edges(tex_coord).rg;
 
 	if (e.g > 0.0) { // Edge at north.
 		weights.rg = SMAACalculateDiagWeights(tex_coord, e, params.subsample_indices);
@@ -330,7 +342,7 @@ void main() {
 			coords.y = offset[1].y;
 			d.x = coords.x;
 
-			float e1 = textureLod(edges_tex, coords.xy, 0.0).r;
+			float e1 = read_edges(coords.xy).r;
 
 			coords.z = SMAASearchXRight(offset[0].zw, offset[2].y);
 			d.y = coords.z;
@@ -339,7 +351,7 @@ void main() {
 
 			vec2 sqrt_d = sqrt(d);
 
-			float e2 = textureLodOffset(edges_tex, coords.zy, 0.0, ivec2(1, 0)).r;
+			float e2 = read_edges_offset(coords.zy, ivec2(1, 0)).r;
 
 			weights.rg = SMAAArea(sqrt_d, e1, e2, params.subsample_indices.y);
 
@@ -357,7 +369,7 @@ void main() {
 		coords.x = offset[0].x;
 		d.x = coords.y;
 
-		float e1 = textureLod(edges_tex, coords.xy, 0.0).g;
+		float e1 = read_edges(coords.xy).g;
 
 		coords.z = SMAASearchYDown(offset[1].zw, offset[2].w);
 		d.y = coords.z;
@@ -366,7 +378,7 @@ void main() {
 
 		vec2 sqrt_d = sqrt(d);
 
-		float e2 = textureLodOffset(edges_tex, coords.xz, 0.0, ivec2(0, 1)).g;
+		float e2 = read_edges_offset(coords.xz, ivec2(0, 1)).g;
 
 		weights.ba = SMAAArea(sqrt_d, e1, e2, params.subsample_indices.x);
 

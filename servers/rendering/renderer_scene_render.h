@@ -318,6 +318,8 @@ public:
 	// Whether render_scene draws a shadow kept in two parts (RenderShadowData::cached). A renderer that
 	// does not is handed every caster in `instances`.
 	virtual bool supports_cached_shadows() const { return false; }
+	// Draws what moves into a directional cascade it keeps for some frames (RenderShadowData::mover_instances).
+	virtual bool supports_kept_cascade_movers() const { return false; }
 	// Whether the renderer gives each record of a big MultiMesh its own visibility range: its GPU cull, with the setting that
 	// turns that cull on. Only then may the culler keep a MultiMesh while any record may be in range; others fade the
 	// MultiMesh whole.
@@ -334,6 +336,14 @@ public:
 		// (`instances`), drawn into a copy of their own only when `static_redraw`, and those
 		// that move (`dynamic_instances`), drawn over that copy every time the light redraws.
 		PagedArray<RenderGeometryInstance *> dynamic_instances;
+		// A directional cascade kept for some frames (docs/ideas/shadow-caching.md, "Swaying casters kept"): the casters
+		// that go places, drawn every frame over a copy of the cascade without them. `mover_save` makes that copy from the
+		// atlas (which then holds none of them), `mover_restore` puts it back first, and with `movers_only` the cascade is
+		// kept this frame: nothing else of it is drawn.
+		PagedArray<RenderGeometryInstance *> mover_instances;
+		bool movers_only = false;
+		bool mover_save = false;
+		bool mover_restore = false;
 		bool cached = false;
 		bool static_redraw = true;
 		// A directional cascade drawn for this frame's camera alone (cull_hidden_casters): its casters that move
@@ -400,6 +410,8 @@ public:
 	};
 	// The smoke casters of the next render_scene() (valid until it returns); renderers without smoke shadows ignore it.
 	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
+	// The scenario the next render_scene() draws.
+	virtual void set_render_scenario(RID p_scenario) {}
 
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;

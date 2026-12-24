@@ -31,10 +31,10 @@
 #include "physx_skinned_cloth_3d.h"
 
 #include "core/config/engine.h"
-#include "core/object/callable_mp.h"
-#include "core/object/class_db.h"
 #include "core/math/face3.h"
 #include "core/math/geometry_3d.h"
+#include "core/object/callable_mp.h"
+#include "core/object/class_db.h"
 #include "core/templates/hash_map.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
@@ -1060,9 +1060,10 @@ void PhysXSkinnedCloth3D::_try_build() {
 
 	solver = memnew(SkinnedClothSolver);
 	if (!solver->is_available()) {
+		WARN_PRINT_ONCE(vformat("PhysXSkinnedCloth3D is off, garments follow their bones without being simulated: this device lacks %s.", solver->get_missing()));
 		memdelete(solver);
 		solver = nullptr;
-		ERR_FAIL_MSG("PhysXSkinnedCloth3D: no RenderingDevice -- compute cloth needs a GPU renderer.");
+		return;
 	}
 	solver->build(rest, rest_normals, skin_idx, skin_w, con_data, batch_offsets, tethers, adj_offsets, adj_pairs, bind_bones.size());
 	particle_count = n;

@@ -104,6 +104,7 @@ private:
 
 	String write_movie_path;
 	String shader_cache_path;
+	bool recording_pathtracing_pipelines = false;
 
 	static constexpr int SERVER_SYNC_FRAME_COUNT_WARNING = 5;
 	int server_syncs = 0;
@@ -213,6 +214,9 @@ public:
 
 	void set_shader_cache_path(const String &p_path);
 	String get_shader_cache_path() const;
+	// --record-pathtracing-pipelines
+	void set_recording_pathtracing_pipelines(bool p_recording) { recording_pathtracing_pipelines = p_recording; }
+	bool is_recording_pathtracing_pipelines() const { return recording_pathtracing_pipelines; }
 
 	bool is_abort_on_gpu_errors_enabled() const;
 	bool is_validation_layers_enabled() const;

@@ -30,7 +30,8 @@ renderer had no lens falloff.
 `CameraAttributes.natural_vignetting`: cos^4 of the field angle from the camera's own projection, in the tonemap
 pass before tone mapping (tonemap.glsl natural_vignetting()), so the raster and the path tracer get the same falloff.
 It is on by default for CameraAttributesPhysical (a real lens), off for Practical. Orthographic and multiview views are
-skipped. Forward+ only.
+skipped. Forward+, and Mobile since 24 Dec 2026 (compiled in only when it is on; with dynamic resolution the axis is the
+drawn part's middle). Not in Compatibility.
 
 Not built, no general measurement: aperture-dependent mechanical vignetting (it needs per-lens data like Lenstip's
 table) and the sensor's angular response. Checked by `docs/bench/sky --vignette-test`.

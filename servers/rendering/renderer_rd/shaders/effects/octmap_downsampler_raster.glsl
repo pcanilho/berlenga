@@ -65,6 +65,9 @@ void main() {
 #VERSION_DEFINES
 
 #include "../oct_inc.glsl"
+#ifdef ROUND_R11G11B10
+#include "../float_color_dither_inc.glsl"
+#endif
 
 layout(push_constant, std430) uniform Params {
 	float border_size;
@@ -109,5 +112,8 @@ void main() {
 	frag_color += textureLod(source_octmap, vec2(u1, v1) * 0.5f + 0.5f, 0.0) * weights[3];
 #else
 	frag_color = textureLod(source_octmap, uv_interp, 0.0);
+#endif
+#ifdef ROUND_R11G11B10
+	frag_color.rgb = float_color_dither(frag_color.rgb, vec3(0.5)); // To the nearest: a GPU may round down, and the levels are made from each other.
 #endif
 }

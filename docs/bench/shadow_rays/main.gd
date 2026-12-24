@@ -17,6 +17,8 @@ extends Node3D
 #                                   (every card filters a shadow ray, as blades do)
 #     --roulette=X                  rendering/pathtracing/shadow_transmittance_roulette (0 = off)
 #     --haze                        aerosol haze medium: the raygen's own haze light samples trace shadow rays
+#     --thin=SHARE                  the custom blades are thin casters (render_mode rt_thin_caster) and this share of the
+#                                   shadow rays filters through them (rendering/pathtracing/thin_shadow_ray_share)
 #     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
 #     --frames=N                    frames rendered before the still and timing (8)
@@ -73,6 +75,8 @@ func _ready() -> void:
 	frames = int(args.get("frames", "8"))
 	if args.has("roulette"):
 		ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", float(args["roulette"]))
+	if args.has("thin"):
+		ProjectSettings.set_setting("rendering/pathtracing/thin_shadow_ray_share", float(args["thin"]))
 	time_frames = int(args.get("time", "0"))
 	out = args.get("out", out)
 	_log("shadow rays %s" % mode)
@@ -324,6 +328,8 @@ func _forest() -> void:
 		if args.has("solid-blade"):
 			# A grass blade as the meadow's: no cut-out (the blade's outline is its geometry), only BACKLIGHT.
 			sh.code = BLADE_SHADER.replace("\tALPHA = step(abs(UV.x - 0.5) * 2.0, 1.0 - UV.y * UV.y);\n\tALPHA_SCISSOR_THRESHOLD = 0.5;\n", "")
+		if args.has("thin"):
+			sh.code = sh.code.replace("render_mode cull_disabled;", "render_mode cull_disabled, rt_thin_caster;")
 		leaf = ShaderMaterial.new()
 		leaf.shader = sh
 	else:

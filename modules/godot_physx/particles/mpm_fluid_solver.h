@@ -248,6 +248,8 @@ public:
 	// A RenderingDevice is present (independent of whether a particle block has
 	// been seeded or the pipelines have finished compiling).
 	bool has_device() const { return gpu.is_valid() && gpu->rd != nullptr; }
+	// Why not, for the user ("" while it can run).
+	const String &get_missing() const { return missing; }
 	// Ready to step: device up and the render thread has finished building buffers
 	// for the current configure().
 	bool is_available() const { return has_device() && gpu->built.is_set(); }
@@ -327,6 +329,7 @@ public:
 
 private:
 	Ref<MPMFluidSolverGPU> gpu;
+	String missing; // what the device lacks, see get_missing()
 
 	Settings settings;
 	Transform3D domain_xform;

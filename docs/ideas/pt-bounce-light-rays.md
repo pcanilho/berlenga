@@ -106,3 +106,28 @@ Same launch, per-frame settings, meadow PT at 0.75 as in next-batch-meadow-shots
 23 Dec, 4090, meadow PT at 0.75, two launches (base 44.3-44.9 ms): the hint 41.7 and 42.5 ms, the selection 46.6 and
 46.5 ms. Valley PT GPU time 89.5-90.4 ms: hint 87.2, selection 89.7. So the hint is on by default and the selection
 stays off: fewer rays, but the choice costs more than the ray it saves.
+
+## 24 Dec 2026: one place for both rays
+
+**Why the selection was slower.** Taken from the code, not measured: the choice between the light and the sky falls per
+pixel, but the two rays were still traced from two places in the closest hit, `rt_shadow_resolve()` for the light and
+`rt_sky_visibility()` for the sky. The GPU runs pixels in groups of 32, and a group runs every trace that at least one of
+its pixels needs. With a chance near one half, nearly every group holds both choices, so it still waited for both traces
+and paid for the choice on top.
+
+**What the reference does.** NVIDIA's RTX Mega Geometry forest demo (`raytrace_beauty_gi.rgen.glsl`) draws one direction
+from sun and sky together and sends it through one ray query, `shadowRayVisible()`, noted there as the single call site.
+RE Engine (GDC 2026) traces one light ray at the second and third bounce.
+
+**Built.** With `bounce_light_selection` on, a sky sample that is kept takes the light's place in the shadow queue
+(`rt_shadow_queue_sky()`), and one that has no light to compete with goes there too. The queue's one trace takes its mask
+and ray flags per ray, so the sky's ray keeps the bounce ray's mask, its two-state micromaps and its rule that everything
+stops it. The estimate is the one from before. The camera's hit and mirrors keep both rays, which would show as noise
+there. With inline shadow rays the lights' queries stay inline and the sky's ray keeps its own trace, so this gains
+nothing in that mode. Off by default until the 4090 says otherwise.
+
+**Cloud check.** Materials bench (clearcoat, 320x180, 8 spp, 3 bounces, 12 frames, lavapipe): on is byte for byte the
+old on, and off is byte for byte the old off. The change moves rays between places in the shader and nothing else.
+
+**4090 line.** `bounce_light_selection` 0/1 interleaved x2 in one launch: PT trace ms of the meadow and the valley, then
+100% crops after Ray Reconstruction and a walking clip.
