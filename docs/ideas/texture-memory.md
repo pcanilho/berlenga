@@ -128,6 +128,15 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    `BERLENGA_SCANS_MOBILE_FORMATS=1` takes the phone formats on any device (decompressed at upload where the device
    cannot sample them), for checks in the cloud. Phone load times need a real device.
 
+7. **Impostor atlases (24 Dec).** `PlantGenerator.add_impostors()` kept its atlases as RGBA8: eight of 2048 x 2048 with mips
+   for four bamboos, 170 MB, the largest item of the meadow. They now go through `scan_texture_create` (BC7, ASTC 4x4
+   on phones), as Hlod3D already compressed its own. 43 MB. The mips are the baked ones, with their coverage. Seven
+   culms against the sky, BC7 and ASTC against RGBA8: 42.2 and 41.2 dB at 25 m, 45.6 and 44.6 at 45 m, 50.1 and 49.9
+   at 90 m; the outlines are the same to the eye at five times size. The impostor also pointed (`impostor_of`) at the
+   flat copy it was baked from when the plant is made of instanced parts, and so kept every leaf of it in vertex
+   buffers: it now points at the plant, which is also what the path tracer should draw. The meadow at 1600 x 720 on the
+   Mobile renderer: 1,084 to 792 MB of video memory, and mesh vertices, attributes and indices from 222 to 79 MB.
+
 ## Checks
 
 - Off (`--set=rendering/textures/scans/compress:false`) gives main's frame pixel for pixel.
