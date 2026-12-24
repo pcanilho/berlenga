@@ -4,7 +4,7 @@ extends "res://main.gd"
 # nearly all shine) apart. Scale 0.5 without min_pixels is the control: it must read 1.00.
 #
 #   godot --path docs/bench/blown_leaves res://light.tscn --resolution 960x540 -- [--sun=DEGREES] [--seed=N] [--pt] [--tree=N] [--no-limiter]
-#     --sun=0 is behind the camera, 90 to the side, 180 in front. Take the mean of 5 seeds: one is off by up to 5%, blue 10%.
+#     --sun=0 is behind the camera, 90 to the side, 180 in front. Take the mean of 5 seeds: one is off by up to 5%, blue 10%. In front blue is off by up to 40%: 24 seeds.
 #     --tree=N: the leaves of a TreeGenerator preset (0 oak, 3 Scots pine, 24 white pine), not bamboo's.
 #     --no-limiter: without the roughness limiter, which dulls a leaf whose normal turns from pixel to pixel.
 
