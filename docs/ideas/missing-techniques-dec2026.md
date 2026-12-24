@@ -56,12 +56,14 @@ Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a u
 | Scene | Rate | Mean, 0 to 255, against rate 1 | RMS |
 |---|---|---|---|
 | Leaf forest, 4,000 cards | 0.75 | -0.03 | 1.9 |
-| | 0.5 | -0.04 | 3.2 |
+| | 0.5 | -0.04 | 2.7 |
 | | 0.25 | -0.20 | 5.5 |
 | Glass, cut-outs, lamps | 0.5 | -0.01 | 1.3 |
+| The same with skin, wax and polished balls | 0.5 | -0.02 | 1.1 |
 
-The differences are the noise left at 64 samples; the tone curve turns noise into a slightly lower mean. One run each at
-16 samples: 1,079 ms a frame at 1, 899 at 0.5.
+The differences are the noise left at 64 samples; the tone curve turns noise into a slightly lower mean. The rows at 0.75 and 0.25,
+the glass row and the times are from before reflections kept every sample. One run each at 16 samples: 1,079 ms a frame
+at 1, 899 at 0.5.
 
 **With other settings.** `sky_light_sampling_by_need` (on) leaves an even sky to the bounce ray alone, so under it a
 pixel without a bounce has no sky light that frame: judged on the 4090 with it on and off. What makes each bounce
