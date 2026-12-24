@@ -69,6 +69,12 @@ device addresses (99.9% of the Vulkan 1.2 devices reported for Android) and part
 drawn with their plant. The passes have a pipeline set of their own, as they too may read only 8 storage buffers.
 `rendering/gpu_driven/part_culling` turns it off, on both renderers.
 
+**Twigs outside the picture** need no depth, so no second round: every MultiMesh whose box crosses the edge of the view has
+its parts tested against it, in the one cull before the pass, whether anything is hidden or not. So this holds with MSAA,
+several views and a scene where occlusion rests, too. A plant close by is where most triangles are, and most of a tall one
+is above or beside the picture. A MultiMesh wholly in view has nothing to gain and is left out of it, blended ones keep
+their records' order and are drawn as before, and shadow views draw every part.
+
 The compute reads no more storage buffers than before (8, which is all some phones allow): phase one's counts, the hidden
 ones and the lists' lengths are further parts of the counters buffer.
 
