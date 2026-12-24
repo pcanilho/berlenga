@@ -122,11 +122,37 @@ lavapipe):
 | Instance buffers of bakes and height maps, one each, as long as the largest shadow pass needs | 292 MB in 212 | one, which each adds its elements to; what no frame used for 240 frames goes |
 | The caustics grid's vertices and indices | 32 MB a water | one patch of 32 x 32 quads drawn in instances, 12 KB |
 | The caustics map's two empty channels | 16 MB a water | gone |
-| Standing water on two deformable grounds | 170 MB | the ground's to decide |
+| The prints' two fields (main and near) of one ground | 170 MB | 32 MB until they are used: next section |
 | MultiMesh instance state, particles | 216 MB | in use |
 
 Budget: 10 GB with plants, 8 without: the meadow's lines, with 2 GB of meshes. `tools/vram_gate.py LOG --scene valley`
 judges the process total too.
+
+## Ground prints: made on first use
+
+A deformable ground keeps two fields of 512 x 512 texels (`GroundDeformGPU`: 32 m around the camera, and a finer 8 m).
+The report named their buffers by line only, and the largest was not the standing water it was taken for:
+
+| Per field | Held | On dry, firm ground now |
+|---|---|---|
+| Kept tiles: prints the field has moved away from, 1,024 tiles (`max_cached_tiles`) | 48 MB | room for the tiles in use, doubling from 16 (0.8 MB); none until the first is kept |
+| Standing water, its flow and its clay | 18 MB | none until water can stand: the first rain, seepage, `add_water`, or a kept tile that carries some |
+| Waves in liquid mud | 4 MB | none until a step runs them |
+| The field itself, slumping, read back, cover | 16 MB | the same |
+
+Snow's kept tiles (16 MB) work the same way.
+
+- The shader is one pipeline for both cases. A push constant says whether the water is there; a missing one reads as
+  zero, which is what the cleared buffer held. So the first rain compiles nothing: it makes and clears two buffers.
+- The kept tiles grow as a dynamic array does: twice the room, the old tiles copied over on the GPU. A slot is taken
+  from the lowest free one, so room follows the tiles held, and it grows seven times at most.
+- Once made they stay until the field is made anew: the ground that had rain will have it again.
+- Sparse textures (Vulkan sparse binding) were the alternative for the kept tiles. Binding pages is a queue operation of
+  its own, is missing on many phones, and saves nothing over a buffer whose slots are filled from the front.
+
+Measured on lavapipe with `docs/bench/ground -- --test=buffers` (soil, both fields; buffers with the bench's own patch):
+209 to 70 MB dry, 4.5 MB for 80 kept tiles, 36 MB with the first water. The 64 prints and the 3 l of water come back
+from the kept tiles as they were. The step that makes the water's buffers took no longer than the steps around it.
 
 ## Reductions, largest first
 
