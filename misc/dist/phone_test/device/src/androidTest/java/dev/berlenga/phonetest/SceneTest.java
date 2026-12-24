@@ -104,9 +104,9 @@ public class SceneTest {
 		assertTrue(String.join("\n", failed), failed.isEmpty());
 	}
 
-	/** Copies what the scenes saved since the last call and has not changed for p_quiet ms. */
+	/** Copies what the scenes saved since the last call and has not changed for p_quiet ms. (The engine's own folders lie there too: physx_cooked.) */
 	private void copyNew(Context p_context, String[] p_names, File p_out, long p_quiet) throws IOException {
-		File[] files = p_context.getFilesDir().listFiles((dir, file) -> Arrays.stream(p_names).anyMatch(name -> file.startsWith(name + "_")));
+		File[] files = p_context.getFilesDir().listFiles(file -> file.isFile() && Arrays.stream(p_names).anyMatch(name -> file.getName().startsWith(name + "_")));
 		for (File file : files == null ? new File[0] : files) {
 			long changed = file.lastModified();
 			if (System.currentTimeMillis() - changed >= p_quiet && !Objects.equals(copied.get(file.getName()), changed)) {
