@@ -196,6 +196,9 @@ private:
 	// camera's, for a cascade's texel LOD floor.
 	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, bool p_open_pass = true, bool p_close_pass = true, bool p_clear_region = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D(), const RendererSceneRender::RenderShadowData *p_shadow_data = nullptr, const Size2i &p_viewport_size = Size2i());
 	void _render_shadow_begin();
+	uint64_t secondary_list_frame = UINT64_MAX; // The frame whose elements render_list[RENDER_LIST_SECONDARY] holds.
+	uint32_t _fill_secondary_list(const RenderDataRD &p_render_data, PassMode p_pass_mode);
+	RenderListParameters _secondary_list_parameters(uint32_t p_from, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set);
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D(), const Size2i &p_viewport_size = Size2i());
 	// Cached shadows (docs/ideas/mobile-shadow-caching.md): the last pass appended first takes `p_from` (a whole
 	// cached texture, or one layer of a cube) into its framebuffer's texture `p_to` at `p_to_pos`; an extra copy of its
@@ -360,6 +363,9 @@ private:
 
 		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY") };
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
+		// What the secondary list was filled with, the only list filled in parts, as Forward+'s: an append that has to map a
+		// new buffer copies the elements before it from here.
+		LocalVector<InstanceData> secondary_mirror;
 
 		// !BAS! We need to change lightmaps, we're not going to do this with a buffer but pushing the used lightmap in
 		LightmapData lightmaps[MAX_LIGHTMAPS];
@@ -699,6 +705,7 @@ protected:
 		RID assembly_part;
 		bool assembly_single_owner = false;
 		uint32_t assembly = 0;
+		RID scenario;
 		_FORCE_INLINE_ uint32_t get_part_count() const { return assembly & RendererRD::MeshStorage::ASSEMBLY_PART_COUNT_MASK; }
 
 		// lightmap
@@ -730,6 +737,7 @@ protected:
 
 		virtual void _mark_dirty() override;
 
+		virtual void set_scenario(RID p_scenario) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) override;
 		virtual void set_lightmap_capture(const Color *p_sh9) override;
@@ -753,6 +761,7 @@ protected:
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
 
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) override;
+	virtual void scenario_freed(RID p_scenario) override;
 	virtual void material_bake_prepare(RID p_framebuffer) override;
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	// Per-record visibility ranges (RendererSceneCull) follow the MultiMesh cull (docs/ideas/mobile-multimesh-culling.md).
@@ -833,9 +842,28 @@ public:
 		bool color_only = false; // color_material: no other pass draws it.
 	};
 
+	// A color pass's framebuffer: with the post-process subpass or without, its color format and its rate image. A bit each
+	// in color_passes (_pipeline_color_pass()).
+	enum PipelineTarget {
+		PIPELINE_TARGET_LDR,
+		PIPELINE_TARGET_ALPHA, // A transparent viewport, in the alpha color format.
+		PIPELINE_TARGET_HDR,
+		PIPELINE_TARGET_MAX
+	};
+	enum PipelineVRS {
+		PIPELINE_VRS_NONE,
+		PIPELINE_VRS,
+		PIPELINE_VRS_DEPTH_RESOLVE, // MSAA under Adaptive rates, which keep the depth.
+		PIPELINE_VRS_MAX
+	};
+	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = 2 * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
+	static constexpr uint32_t _pipeline_color_pass(bool p_subpass_post_pass, PipelineTarget p_target, PipelineVRS p_vrs) {
+		return 1u << (uint32_t(p_subpass_post_pass) + 2 * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
+	}
+
 	struct GlobalPipelineData {
 		union {
-			uint32_t key;
+			uint64_t key;
 
 			struct {
 				uint32_t texture_samples : 3;
@@ -847,16 +875,10 @@ public:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
-				uint32_t use_vrs : 1;
-				uint32_t use_vrs_depth_resolve : 1; // MSAA under Adaptive rates, which keep the depth
-				uint32_t use_subpass_post_pass : 1;
-				uint32_t use_separate_post_pass : 1;
-				uint32_t use_hdr_render_target : 1;
-				uint32_t use_ldr_render_target : 1;
-				uint32_t use_transparent_render_target : 1; // in the alpha color format
 				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
 				uint32_t use_sss : 1; // the light under skin, in its own target for the blur
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
+				uint32_t color_passes; // _pipeline_color_pass()
 			};
 		};
 	};
@@ -869,7 +891,8 @@ public:
 	static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 	static constexpr uint32_t MM_CULL_MAX_BANDS = 8; // multimesh_cull.glsl's lod_edge holds 7 band edges
 	static constexpr uint32_t MM_CULL_MAX_COMMANDS = (1u << 19) - 1; // RenderElementInfo::cull_command
-	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 7; // MODE_CULL: set 0's five, the records and their states
+	// MODE_CULL: set 0's six, the records and their states. Many phones allow exactly 8 a stage: one more here turns the culling off there.
+	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 8;
 
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
@@ -884,6 +907,7 @@ public:
 		RID counter_buffer;
 		RID command_buffer;
 		RID command_counter_buffer;
+		RID receiver_buffer; // The sun cascades' receiver grids (docs/ideas/mobile-shadow-receivers.md).
 		RID no_list_buffer; // the scene's binding 36 while no list exists
 		RID occlusion_buffer; // set 2's UBO, enabled 0
 		RID occlusion_set;
@@ -904,7 +928,8 @@ public:
 		LocalVector<RID> job_multimesh;
 		LocalVector<uint32_t> commands;
 		LocalVector<uint32_t> command_counters;
-		LocalVector<uint8_t> command_shadow; // 1: a shadow view's (BERLENGA_MM_CULL_STATS)
+		LocalVector<uint32_t> command_shadow; // 0: the camera's, else the shadow view's place in stat_views, from 1 (BERLENGA_MM_CULL_STATS)
+		LocalVector<Vector2> stat_views; // Per shadow view: how many metres wide (0: a lamp's), and 1 for a layer that is kept.
 		LocalVector<uint32_t> command_parts; // The part records each kept record draws, 1 for a MultiMesh's own mesh (stats)
 		HashMap<uint64_t, uint32_t> job_of;
 		uint32_t list_used = 0;
@@ -931,7 +956,19 @@ public:
 		float view_lod_floor = 0.0f; // a shadow view's LOD floor
 		float frame_time = 0.0f;
 		bool record_ranges = false;
+
+		// A sun cascade's grid of what the camera sees in it, from the culling (RenderShadowData::receiver_grid).
+		static constexpr uint32_t RECEIVER_MASK_MAX = 8;
+		struct ReceiverMask { // multimesh_cull.glsl
+			float to_light[12];
+			float extent[4]; // half the window's width and height; how much a caster grows by either way
+			float grid[RenderShadowData::RECEIVER_GRID * RenderShadowData::RECEIVER_GRID];
+		};
+		LocalVector<const RenderShadowData *> receiver_mask_owner; // Which mask is whose, while this frame's shadows are set up.
+		uint32_t view_receiver_mask = 0xFFFFFFFF; // the shadow view's, for casters drawn for this camera alone
 	} mm_cull;
+	void _mm_receiver_masks_upload(const RenderDataRD *p_render_data);
+	uint32_t _mm_receiver_mask_of(const RenderShadowData *p_shadow_data) const;
 
 	bool _mm_cull_enabled() const;
 	void _mm_cull_init();
@@ -956,6 +993,19 @@ public:
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};
+	// What a world's own views draw with. A small view in a format of its own (the boot splash, a baked helper texture)
+	// would otherwise have every surface of the game compile its pipelines in that format as well.
+	struct WorldPipelineData {
+		GlobalPipelineData compiled = {};
+		GlobalPipelineData required = {};
+	};
+	HashMap<RID, WorldPipelineData> world_pipeline_data; // By scenario.
+	PipelineTarget root_pipeline_target = PIPELINE_TARGET_LDR;
+	// What the views in the main viewport's format draw with, for meshes and worlds that nothing has drawn yet. Its color
+	// passes are a guess until such a view has drawn.
+	GlobalPipelineData root_pipeline_data = {};
+	bool root_pipeline_data_drawn = false;
+	GlobalPipelineData _pipeline_data_for(RID p_scenario) const;
 	// The bake pass's framebuffer format (material_bake_prepare()), for the pipelines of materials writing BAKE_OUTPUT.
 	RD::FramebufferFormatID material_bake_framebuffer_format = RD::INVALID_ID;
 
@@ -1012,6 +1062,8 @@ public:
 	virtual bool is_volumetric_supported() const override;
 	// Cached sun and lamp shadows, with rendering/lights_and_shadows/mobile/cached_shadows (docs/ideas/mobile-shadow-caching.md).
 	virtual bool supports_cached_shadows() const override { return _cached_shadows_enabled(); }
+	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
+	virtual bool shadow_receiver_masks_from_culling() const override { return true; }
 	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) override;
 	virtual uint32_t get_max_elements() const override;
 

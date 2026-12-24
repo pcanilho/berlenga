@@ -50,6 +50,7 @@ public:
 	virtual void set_color_material(RID p_material, RID p_pick_material) = 0;
 	virtual void set_surface_materials(const Vector<RID> &p_materials) = 0;
 	virtual void set_mesh_instance(RID p_mesh_instance) = 0;
+	virtual void set_scenario(RID p_scenario) {} // Whose views draw it. RID(): none.
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) = 0;
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) = 0;
 	virtual void set_lod_bias(float p_lod_bias) = 0;
@@ -128,6 +129,10 @@ public:
 	// picked per record counts the record's own instead.
 	float lod_record_scale = 1.0;
 	_FORCE_INLINE_ float lod_instance_scale() const { return lod_model_scale * lod_bias * lod_record_scale; }
+	// Where levels are picked per record: how many levels the records span is judged at the far end of the box for one
+	// this much smaller than the mesh. Judged for the mesh at its built size, stones a fifth of it would all stay at the
+	// nearest one's level.
+	_FORCE_INLINE_ float lod_far_record_scale() const { return MIN(lod_record_scale, 1.0f); }
 	float motion_bound = -1.0f;
 	float sorting_offset = 0.0;
 	bool use_aabb_center = true;

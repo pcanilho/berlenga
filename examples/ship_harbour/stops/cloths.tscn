@@ -1,0 +1,169 @@
+[gd_scene format=3]
+
+[ext_resource type="Material" path="res://materials/planks_y.tres" id="1_jgi88"]
+[ext_resource type="Material" path="res://materials/rope.tres" id="2_p8pgg"]
+[ext_resource type="Material" path="res://materials/red_cloth.tres" id="3_j70i0"]
+[ext_resource type="Script" path="res://stops/sheet.gd" id="4_qi4pf"]
+[ext_resource type="Material" path="res://materials/yellow_cloth.tres" id="5_tivm8"]
+[ext_resource type="Material" path="res://materials/blue_cloth.tres" id="6_x0vev"]
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_ulyd8"]
+material = ExtResource("1_jgi88")
+top_radius = 0.16
+bottom_radius = 0.16
+height = 11.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_3al7k"]
+material = ExtResource("1_jgi88")
+top_radius = 0.16
+bottom_radius = 0.16
+height = 11.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_ev5ft"]
+material = ExtResource("2_p8pgg")
+top_radius = 0.04
+bottom_radius = 0.04
+height = 11.2
+radial_segments = 6
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_n7m07"]
+material = ExtResource("1_jgi88")
+top_radius = 0.16
+bottom_radius = 0.16
+height = 11.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_3prbi"]
+material = ExtResource("1_jgi88")
+top_radius = 0.16
+bottom_radius = 0.16
+height = 11.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_m7g6c"]
+material = ExtResource("2_p8pgg")
+top_radius = 0.04
+bottom_radius = 0.04
+height = 11.2
+radial_segments = 6
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_r2o21"]
+material = ExtResource("1_jgi88")
+top_radius = 0.16
+bottom_radius = 0.16
+height = 11.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_dbjwe"]
+material = ExtResource("1_jgi88")
+top_radius = 0.16
+bottom_radius = 0.16
+height = 11.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_wufil"]
+material = ExtResource("2_p8pgg")
+top_radius = 0.04
+bottom_radius = 0.04
+height = 11.2
+radial_segments = 6
+rings = 1
+
+[node name="Cloths" type="Node3D" unique_id=1307254398]
+
+[node name="PoleNorth1" type="MeshInstance3D" parent="." unique_id=75535691]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, -5.6)
+mesh = SubResource("CylinderMesh_ulyd8")
+
+[node name="PoleSouth1" type="MeshInstance3D" parent="." unique_id=2073154835]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 5.6)
+mesh = SubResource("CylinderMesh_3al7k")
+
+[node name="Line1" type="MeshInstance3D" parent="." unique_id=346670776]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 8.4, 0)
+mesh = SubResource("CylinderMesh_ev5ft")
+
+[node name="Sheet1" type="PhysXCloth3D" parent="." unique_id=1318734337]
+transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, 0, 5.05, 0)
+material_override = ExtResource("3_j70i0")
+grid_columns = 45
+grid_rows = 33
+grid_size = Vector2(9, 6.6)
+substeps = 6
+stiffness = 0.95
+density = 0.3
+wind = Vector3(-1.5, 0, 0)
+wind_turbulence = 0.6
+weather_wind = false
+tear_factor = 1.05
+weather_wetting = false
+burnable = false
+script = ExtResource("4_qi4pf")
+
+[node name="PoleNorth2" type="MeshInstance3D" parent="." unique_id=1195669274]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 3, -5.6)
+mesh = SubResource("CylinderMesh_n7m07")
+
+[node name="PoleSouth2" type="MeshInstance3D" parent="." unique_id=921952138]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 3, 5.6)
+mesh = SubResource("CylinderMesh_3prbi")
+
+[node name="Line2" type="MeshInstance3D" parent="." unique_id=479253250]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, -4, 8.4, 0)
+mesh = SubResource("CylinderMesh_m7g6c")
+
+[node name="Sheet2" type="PhysXCloth3D" parent="." unique_id=1131656686]
+transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, -4, 5.05, 0)
+material_override = ExtResource("5_tivm8")
+grid_columns = 45
+grid_rows = 33
+grid_size = Vector2(9, 6.6)
+substeps = 6
+stiffness = 0.95
+density = 0.3
+wind = Vector3(-1.5, 0, 0)
+wind_turbulence = 0.6
+weather_wind = false
+tear_factor = 1.05
+weather_wetting = false
+burnable = false
+script = ExtResource("4_qi4pf")
+
+[node name="PoleNorth3" type="MeshInstance3D" parent="." unique_id=405370600]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8, 3, -5.6)
+mesh = SubResource("CylinderMesh_r2o21")
+
+[node name="PoleSouth3" type="MeshInstance3D" parent="." unique_id=208760996]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8, 3, 5.6)
+mesh = SubResource("CylinderMesh_dbjwe")
+
+[node name="Line3" type="MeshInstance3D" parent="." unique_id=1088661315]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, -8, 8.4, 0)
+mesh = SubResource("CylinderMesh_wufil")
+
+[node name="Sheet3" type="PhysXCloth3D" parent="." unique_id=1317997321]
+transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, -8, 5.05, 0)
+material_override = ExtResource("6_x0vev")
+grid_columns = 45
+grid_rows = 33
+grid_size = Vector2(9, 6.6)
+substeps = 6
+stiffness = 0.95
+density = 0.3
+wind = Vector3(-1.5, 0, 0)
+wind_turbulence = 0.6
+weather_wind = false
+tear_factor = 1.05
+weather_wetting = false
+burnable = false
+script = ExtResource("4_qi4pf")

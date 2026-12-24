@@ -82,6 +82,8 @@ class GodotPhysXSpace3D {
 	HashSet<GodotPhysXParticleFluid3D *> fluids;
 	HashSet<GodotPhysXCloth3D *> cloths;
 	HashSet<GodotPhysXSoftBody3D *> soft_bodies;
+	LocalVector<GodotPhysXSoftBody3D *> soft_solves; // the ones step() advances on the CPU
+	real_t soft_solve_step = 0.0;
 	LocalVector<GodotPhysXBody3D *> sync_bodies; // to notify in the next call_queries()
 	// Static actors waiting to enter the scene together (see queue_static_actor), with their world bounds.
 	struct PendingStatic {
@@ -275,6 +277,7 @@ private:
 	void _apply_area_overrides();
 	// Push dynamic bodies standing on separation rays out of what the rays touch.
 	void _apply_separation_rays(real_t p_step);
+	void _solve_soft_body(uint32_t p_index, void *);
 	// Manual area-vs-area overlap poll (PhysX reports no trigger-trigger event
 	// to drive this from instead -- see GodotPhysXArea3D's header comment).
 	void _detect_area_overlaps();

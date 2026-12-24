@@ -32,10 +32,12 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererSceneRenderImplementation;
@@ -115,19 +117,24 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 	const GeometryInstanceSurfaceDataCache *surf = render_list[list].elements[p_element];
 	const RenderElementInfo &info = render_list[list].element_info[p_element];
 	const GeometryInstanceForwardClustered *inst = surf->owner;
+	uint8_t &left = r_work.left[p_element];
+	left = info.page_job != 0 ? ComputeRaster::LEFT_PAGES : (info.cull_command == 0 ? ComputeRaster::LEFT_UNCUT : ComputeRaster::LEFT_OTHER);
 	if (info.cull_command == 0 || info.page_job != 0 || inst->instance_count == 0) {
 		return false;
 	}
 	SceneShaderForwardClustered::ShaderData *shader = p_view.visibility ? surf->shader : surf->shader_shadow;
 	if (p_view.visibility && surf->one_of_passes) {
 		r_work.stat_refused[0]++;
+		left = ComputeRaster::LEFT_MATERIAL;
 		return false; // The hardware draws the other passes, against its own depth to the last bit.
 	}
 	if (p_view.visibility && (info.resolve_bits == 0 || surf->prepass_motion || (shader && shader->has_camera_cutout && inst->in_camera_cutout))) {
+		left = ComputeRaster::LEFT_FORWARD;
 		return false; // Drawn forward, with its motion vectors, or cut per pixel.
 	}
 	if (!shader || !shader->compute_raster_ok() || surf->is_raster_diced() || surf->has_raster_dice_copies() || surf->primitive != RSE::PRIMITIVE_TRIANGLES || inst->mesh_instance.is_valid() || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
 		r_work.stat_refused[0]++;
+		left = ComputeRaster::LEFT_MATERIAL;
 		return false;
 	}
 	void *mesh_surface = p_view.visibility ? surf->surface : (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow);
@@ -148,6 +155,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 		if (mm_cull.cluster_job_group[info.cluster_job - 1 + b] != 1 || !mesh_storage->mesh_surface_get_cluster_meshlets(surf->surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b])) {
 			mesh_storage->mesh_surface_want_cluster_meshlets(surf->surface);
 			r_work.stat_refused[3]++;
+			left = ComputeRaster::LEFT_CLUSTERS;
 			return false;
 		}
 	}
@@ -156,6 +164,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
 			mesh_storage->mesh_surface_want_meshlets(mesh_surface);
 			r_work.stat_refused[1]++;
+			left = levels[b].address != 0 ? ComputeRaster::LEFT_HEAVY : ComputeRaster::LEFT_MESH;
 			return false;
 		}
 		float texel = p_view.texel;
@@ -166,6 +175,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 		}
 		if (levels[b].edge > COMPUTE_RASTER_MAX_EDGE * texel) {
 			r_work.stat_refused[2]++;
+			left = ComputeRaster::LEFT_LARGE;
 			return false;
 		}
 	}
@@ -188,6 +198,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 	const RID pipeline = shader->compute_raster_pipelines.get_pipeline(key, key.hash(), wait, RSE::PIPELINE_SOURCE_SPECIALIZATION);
 	if (pipeline.is_null()) {
 		r_work.stat_waiting++;
+		left = ComputeRaster::LEFT_WAITING;
 		return false;
 	}
 
@@ -222,6 +233,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 	most_groups += bands; // Each band's last pack may be part full.
 	if (p_view.visibility && r_work.groups + most_groups > COMPUTE_RASTER_MAX_GROUPS) {
 		r_work.stat_over_limit++;
+		left = ComputeRaster::LEFT_LIMIT;
 		return false;
 	}
 	r_work.groups += most_groups;
@@ -278,6 +290,7 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 		}
 		r_work.draws.push_back(draw);
 	}
+	left = ComputeRaster::LEFT_NOTHING;
 	return true;
 }
 
@@ -314,10 +327,18 @@ void RenderForwardClustered::_compute_raster_shadows() {
 	ComputeRaster::Work &work = compute_raster.shadows;
 	compute_raster.pass_of.clear();
 	// Off at run time: the hardware again, for comparisons in one launch (turning it on needs the meshlets built at load).
-	if (!RendererRD::MeshStorage::get_singleton()->compute_raster_is_enabled() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_compute_raster") || !_compute_raster_initialize()) {
+	const bool enabled = RendererRD::MeshStorage::get_singleton()->compute_raster_is_enabled() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_compute_raster") && _compute_raster_initialize();
+	if (!enabled && !compute_raster.tally_wanted) {
 		return;
 	}
 	work.begin(render_list[RENDER_LIST_SECONDARY].elements.size());
+	if (!enabled) {
+		if (work.left.size() > 0) {
+			memset(work.left.ptr(), ComputeRaster::LEFT_OFF, work.left.size());
+		}
+		_compute_raster_tally_shadows();
+		return;
+	}
 	const RenderList &list_elements = render_list[RENDER_LIST_SECONDARY];
 	compute_raster.pass_of.resize(scene_state.shadow_passes.size());
 	for (uint32_t i = 0; i < scene_state.shadow_passes.size(); i++) {
@@ -329,6 +350,7 @@ void RenderForwardClustered::_compute_raster_shadows() {
 		const uint64_t bytes = uint64_t(pass.rect.size.x) * pass.rect.size.y * sizeof(uint32_t);
 		if (work.depth_bytes + bytes > COMPUTE_RASTER_MAX_DEPTH_BYTES) {
 			work.stat_over_limit++;
+			memset(work.left.ptr() + pass.element_from, ComputeRaster::LEFT_LIMIT, pass.element_count);
 			continue;
 		}
 		ComputeRaster::View view;
@@ -346,6 +368,9 @@ void RenderForwardClustered::_compute_raster_shadows() {
 		}
 		if (triangles < COMPUTE_RASTER_MIN_TRIANGLES) {
 			memset(work.drawn.ptr() + pass.element_from, 0, pass.element_count);
+			for (uint32_t e = pass.element_from; e < pass.element_from + pass.element_count; e++) {
+				work.left[e] = work.left[e] == ComputeRaster::LEFT_NOTHING ? ComputeRaster::LEFT_FEW : work.left[e];
+			}
 			work.draws.resize(draw_from);
 			continue;
 		}
@@ -360,6 +385,9 @@ void RenderForwardClustered::_compute_raster_shadows() {
 		work.depth_bytes += bytes;
 	}
 	_compute_raster_print("COMPUTE_RASTER", work);
+	if (compute_raster.tally_wanted) {
+		_compute_raster_tally_shadows();
+	}
 	if (work.passes.is_empty()) {
 		return;
 	}
@@ -378,7 +406,14 @@ void RenderForwardClustered::_compute_raster_camera_begin(const RenderDataRD *p_
 	const RenderList &opaque = render_list[RENDER_LIST_OPAQUE];
 	work.begin(opaque.elements.size());
 	compute_raster.camera_normals = p_normal_roughness.is_valid();
-	if (!p_wanted || !RendererRD::MeshStorage::get_singleton()->compute_raster_draws_camera() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_compute_raster") || !visibility_resolve.multimeshes || !_compute_raster_initialize()) {
+	const bool enabled = RendererRD::MeshStorage::get_singleton()->compute_raster_draws_camera() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_compute_raster");
+	if (compute_raster.tally_wanted && opaque.elements.size() > 0) {
+		memset(work.left.ptr(), enabled ? ComputeRaster::LEFT_FORWARD : ComputeRaster::LEFT_OFF, opaque.elements.size());
+	}
+	if (!p_wanted || !enabled || !visibility_resolve.multimeshes || !_compute_raster_initialize()) {
+		if (compute_raster.tally_wanted) {
+			_compute_raster_tally(work, RENDER_LIST_OPAQUE, 0, opaque.elements.size(), true);
+		}
 		return;
 	}
 	const RD::FramebufferFormatID normals_format = p_normal_roughness.is_valid() ? RD::get_singleton()->framebuffer_get_format(FramebufferCacheRD::get_singleton()->get_cache(p_normal_roughness)) : RD::INVALID_ID;
@@ -399,6 +434,7 @@ void RenderForwardClustered::_compute_raster_camera_begin(const RenderDataRD *p_
 			// Both resolves shade by the colour pass's material, its batches by what that compiles out.
 			if (surf->get_color_shader() != surf->shader || surf->get_color_uniform_set() != surf->material_uniform_set || surf->color_region_off != surf->region_off) {
 				work.stat_refused[4]++;
+				work.left[e] = ComputeRaster::LEFT_NORMALS;
 				continue;
 			}
 			const uint32_t flags = surf->owner->base_flags;
@@ -414,6 +450,7 @@ void RenderForwardClustered::_compute_raster_camera_begin(const RenderDataRD *p_
 			specialization.region_off = surf->region_off;
 			if (!surf->shader->visibility_resolve_normal_roughness_request(normals_format, specialization)) {
 				work.stat_waiting++;
+				work.left[e] = ComputeRaster::LEFT_WAITING;
 				continue;
 			}
 			visibility_resolve.prepass_specialization[e] = specialization;
@@ -430,7 +467,10 @@ void RenderForwardClustered::_compute_raster_camera_begin(const RenderDataRD *p_
 		}
 	}
 	if (triangles < COMPUTE_RASTER_MIN_TRIANGLES) {
-		memset(work.drawn.ptr(), 0, work.drawn.size());
+		for (uint32_t e = 0; e < work.drawn.size(); e++) {
+			work.left[e] = work.drawn[e] ? ComputeRaster::LEFT_FEW : work.left[e];
+			work.drawn[e] = 0;
+		}
 		work.draws.clear();
 	} else {
 		ComputeRaster::Pass pass;
@@ -441,6 +481,9 @@ void RenderForwardClustered::_compute_raster_camera_begin(const RenderDataRD *p_
 		work.depth_bytes = uint64_t(p_size.x) * p_size.y * sizeof(uint64_t);
 	}
 	_compute_raster_print("COMPUTE_RASTER_CAMERA", work);
+	if (compute_raster.tally_wanted) {
+		_compute_raster_tally(work, RENDER_LIST_OPAQUE, 0, opaque.elements.size(), true);
+	}
 	if (!work.passes.is_empty()) {
 		_compute_raster_upload(work, COMPUTE_RASTER_CAMERA_BIG_TRIANGLES);
 	}
@@ -463,6 +506,81 @@ void RenderForwardClustered::_compute_raster_camera(const RenderDataRD *p_render
 	_compute_raster_emit(draw_list, rd->framebuffer_get_format(framebuffer), work, 0, true);
 	rd->draw_list_end();
 	rd->draw_command_end_label();
+}
+
+// What compute drew of a pass's elements and what it left to the hardware, for PERF_FEATURES. A MultiMesh's triangles
+// are known only with the GPU's counts, a frame later.
+void RenderForwardClustered::_compute_raster_tally(const ComputeRaster::Work &p_work, RenderListType p_list, uint32_t p_from, uint32_t p_count, bool p_camera) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RenderList &list = render_list[p_list];
+	PackedInt32Array &rows = compute_raster.tally_rows[p_camera];
+	compute_raster.tally_sums[p_camera].resize_initialized(ComputeRaster::LEFT_MAX);
+	int64_t *sums = compute_raster.tally_sums[p_camera].ptrw();
+	for (uint32_t e = p_from; e < p_from + p_count; e += MAX(list.element_info[e].repeat, 1u)) {
+		const RenderElementInfo &info = list.element_info[e];
+		const GeometryInstanceSurfaceDataCache *surf = list.elements[e];
+		if (info.cull_command == 0) {
+			// Not culled, so it has no place in a list compute could read.
+			const uint8_t left = p_work.left[e] == ComputeRaster::LEFT_PAGES || info.page_job != 0 ? ComputeRaster::LEFT_PAGES : ComputeRaster::LEFT_UNCUT;
+			sums[left] += int64_t(mesh_storage->mesh_surface_get_index_count(surf->surface, info.lod_index) / 3) * MAX(surf->owner->instance_count, 1u) * MAX(info.repeat, 1u);
+			continue;
+		}
+		const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[info.cull_command - 1] / MM_CULL_MAX_BANDS];
+		for (uint32_t b = 0; b < info.cull_bands; b++) {
+			const uint32_t command = info.cull_command - 1 + b;
+			const uint32_t parts = (job.assembly[0] & ASSEMBLY_PART_COUNT_MASK) ? assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3] & 0xFF) : 1;
+			rows.push_back(mm_cull.command_counters[command]);
+			rows.push_back(mm_cull.commands[command * 5] / 3 * parts);
+			rows.push_back(p_work.left[e]);
+		}
+	}
+}
+
+// The sun's cascades drawn this frame, without the layers only copied.
+void RenderForwardClustered::_compute_raster_tally_shadows() {
+	for (const SceneState::ShadowPass &pass : scene_state.shadow_passes) {
+		if (!pass.copy_only && pass.pass_mode == PASS_MODE_SHADOW && pass.texel > 0.0f) {
+			_compute_raster_tally(compute_raster.shadows, RENDER_LIST_SECONDARY, pass.element_from, pass.element_count, false);
+		}
+	}
+}
+
+// Asks for the counts of the tallied draws as the GPU has them at this point, without a stall: the camera's before the
+// colour pass's re-cull starts them over, the rest before the next render's culls do.
+bool RenderForwardClustered::_compute_raster_tally_read_back(bool p_camera) {
+	PackedInt32Array &rows = compute_raster.tally_rows[p_camera];
+	PackedInt64Array &sums = compute_raster.tally_sums[p_camera];
+	const bool counted = !sums.is_empty() && mm_cull.jobs_dispatched > 0;
+	if (counted) {
+		RD::get_singleton()->buffer_get_data_async(mm_cull.counter_buffer, callable_mp_static(&RenderForwardClustered::_compute_raster_tally_read).bind(rows, sums, p_camera), 0, mm_cull.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+	}
+	rows.clear();
+	sums.clear();
+	return counted;
+}
+
+void RenderForwardClustered::_compute_raster_tally_read(const Vector<uint8_t> &p_data, const PackedInt32Array &p_rows, const PackedInt64Array &p_sums, bool p_camera) {
+	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	const uint32_t count = p_data.size() / sizeof(uint32_t);
+	int64_t triangles[ComputeRaster::LEFT_MAX];
+	for (uint32_t i = 0; i < ComputeRaster::LEFT_MAX; i++) {
+		triangles[i] = p_sums[i];
+	}
+	for (int64_t i = 0; i + 2 < p_rows.size(); i += 3) {
+		if (uint32_t(p_rows[i]) < count) {
+			triangles[p_rows[i + 2]] += int64_t(counts[p_rows[i]]) * p_rows[i + 1];
+		}
+	}
+	static const char *reasons[ComputeRaster::LEFT_MAX] = { "compute", "other", "uncut", "pages", "forward", "material", "mesh", "heavy", "large", "clusters", "normals", "waiting", "limit", "few", "off" };
+	int64_t all = 0;
+	String line = p_camera ? "COMPUTE_RASTER_REACH camera ktris:" : "COMPUTE_RASTER_REACH shadows ktris:";
+	for (uint32_t i = 0; i < ComputeRaster::LEFT_MAX; i++) {
+		all += triangles[i];
+		line += vformat(" %s=%d", reasons[i], triangles[i] / 1000);
+	}
+	perf_feature_set(p_camera ? PERF_COMPUTE_CAMERA_KTRIS : PERF_COMPUTE_SHADOW_KTRIS, triangles[ComputeRaster::LEFT_NOTHING] / 1000);
+	perf_feature_set(p_camera ? PERF_COMPUTE_CAMERA_ALL_KTRIS : PERF_COMPUTE_SHADOW_ALL_KTRIS, all / 1000);
+	print_verbose(line);
 }
 
 void RenderForwardClustered::_compute_raster_print(const char *p_name, const ComputeRaster::Work &p_work) {
