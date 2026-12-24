@@ -241,11 +241,14 @@ do_run() {
 
 do_compare() {
 	local out=$1 size
+	local also=()
 	shift
+	# mobile_smoke also saves the sky read back from the GPU, whatever its shots: SwiftShader's was black (24 Dec 2026).
+	[ -f "$out/${scene}_skybake.png" ] && also=(skybake)
 	size=$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("%dx%d" % (r["width"], r["height"]))' "$out/${scene}_report.json")
 	"$GODOT" --path "$root/docs/bench/$scene" --rendering-driver vulkan --rendering-method mobile --resolution "$size" \
 		--fixed-fps 30 -- "--shots=$(IFS=,; echo "$*")" --measure "--out=$(realpath "$out")/desktop" > "$out/desktop.log" 2>&1
-	python3 "$root/tools/mobile_smoke_compare.py" "$out/$scene" "$out/desktop" "$@" --min-psnr "${MIN_PSNR:-26}"
+	python3 "$root/tools/mobile_smoke_compare.py" "$out/$scene" "$out/desktop" "$@" "${also[@]}" --min-psnr "${MIN_PSNR:-26}"
 }
 
 [ $# -ge 1 ] || die "a command is missing (see the head of this file)"
