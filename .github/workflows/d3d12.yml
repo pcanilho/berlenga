@@ -74,7 +74,7 @@ jobs:
           "$godot" --headless --path $scene --import > out/import.log 2>&1
           status=0
           for method in forward_plus mobile; do
-            timeout 1500 "$godot" --verbose --path $scene --rendering-driver d3d12 --rendering-method $method \
+            timeout 1500 "$godot" --verbose --path $scene --rendering-driver d3d12 --rendering-method $method --audio-driver Dummy \
               -- --out="$(cygpath -m "$PWD")/out/$method" --expect-rates > out/$method.log 2>&1 || status=1
             echo "== $method"
             grep -E "D3D12 [0-9]|D3D12_SMOKE" out/$method.log || true
