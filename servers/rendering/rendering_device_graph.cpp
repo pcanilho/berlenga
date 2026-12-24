@@ -301,12 +301,24 @@ int32_t RenderingDeviceGraph::_add_to_command_list(int32_t p_command_index, int3
 	return next_index;
 }
 
-void RenderingDeviceGraph::_add_adjacent_command(int32_t p_previous_command_index, int32_t p_command_index, RecordedCommand *r_command) {
+void RenderingDeviceGraph::_add_adjacent_command(int32_t p_previous_command_index, int32_t p_command_index, BitField<RDD::PipelineStageBits> p_stages, BitField<RDD::PipelineStageBits> &r_previous_stages) {
 	const uint32_t previous_command_data_offset = command_data_offsets[p_previous_command_index];
 	RecordedCommand &previous_command = *reinterpret_cast<RecordedCommand *>(&command_data[previous_command_data_offset]);
 	previous_command.adjacent_command_list_index = _add_to_command_list(p_command_index, previous_command.adjacent_command_list_index);
-	previous_command.next_stages = previous_command.next_stages | r_command->self_stages;
-	r_command->previous_stages = r_command->previous_stages | previous_command.self_stages;
+	previous_command.next_stages = previous_command.next_stages | p_stages;
+	r_previous_stages = r_previous_stages | previous_command.self_stages;
+}
+
+void RenderingDeviceGraph::_add_adjacent_command(int32_t p_previous_command_index, int32_t p_command_index, RecordedCommand *r_command) {
+	_add_adjacent_command(p_previous_command_index, p_command_index, r_command->self_stages, r_command->previous_stages);
+	r_command->pre_raster_previous_stages = r_command->pre_raster_previous_stages | r_command->previous_stages;
+}
+
+BitField<RDD::PipelineStageBits> RenderingDeviceGraph::_stages_after_pre_raster(BitField<RDD::PipelineStageBits> p_stages) {
+	constexpr int64_t PRE_RASTER_STAGES = RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT | RDD::PIPELINE_STAGE_VERTEX_INPUT_BIT | RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT |
+			RDD::PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | RDD::PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT | RDD::PIPELINE_STAGE_GEOMETRY_SHADER_BIT |
+			RDD::PIPELINE_STAGE_TASK_SHADER_BIT | RDD::PIPELINE_STAGE_MESH_SHADER_BIT;
+	return BitField<RDD::PipelineStageBits>(int64_t(p_stages) & ~PRE_RASTER_STAGES);
 }
 
 int32_t RenderingDeviceGraph::_add_to_slice_read_list(int32_t p_command_index, Rect2i p_subresources, int32_t p_list_index) {
@@ -418,8 +430,19 @@ void RenderingDeviceGraph::_add_scope_command(int32_t p_command_index) {
 }
 
 void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_trackers, ResourceUsage *p_resource_usages, uint32_t p_resource_count, int32_t p_command_index, RecordedCommand *r_command) {
+	// Pass overlap (docs/ideas/pass-overlap.md): a tile GPU works on a pass's geometry while it still shades the pass before,
+	// unless a barrier makes the vertex work wait too. So a draw list has two: one for what its vertex work reads, as before,
+	// and one for the rest (attachments, what the fragments sample) that only the stages after it wait behind.
+	const BitField<RDD::PipelineStageBits> late_stages = _stages_after_pre_raster(r_command->self_stages);
+	r_command->split_barriers = pass_overlap && r_command->type == RecordedCommand::TYPE_DRAW_LIST && !late_stages.is_empty() && int64_t(late_stages) != int64_t(r_command->self_stages);
+	const bool split = r_command->split_barriers;
+
 	// Assign the next stages derived from the stages the command requires first.
-	r_command->next_stages = r_command->self_stages;
+	r_command->next_stages = split ? late_stages : r_command->self_stages;
+	if (split) {
+		// A buffer the list reads in a second way: whether its vertex work does isn't known.
+		r_command->pre_raster_memory_barrier = r_command->memory_barrier;
+	}
 
 	if (async_scope >= 0) {
 		switch (r_command->type) {
@@ -591,6 +614,13 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		bool write_usage = _is_write_usage(new_resource_usage);
 		BitField<RDD::BarrierAccessBits> new_usage_access = _usage_to_access_bits(new_resource_usage);
 		bool is_resource_a_slice = resource_tracker->parent != nullptr;
+
+		ResourceTracker *root_tracker = is_resource_a_slice ? resource_tracker->parent : resource_tracker;
+		const bool pre_raster = split && root_tracker->pre_raster;
+		BitField<RDD::PipelineStageBits> &previous_stages = pre_raster ? r_command->pre_raster_previous_stages : r_command->previous_stages;
+		RDD::MemoryAccessBarrier &memory_barrier = pre_raster ? r_command->pre_raster_memory_barrier : r_command->memory_barrier;
+		const BitField<RDD::PipelineStageBits> waiting_stages = split && !pre_raster ? late_stages : r_command->self_stages;
+		const int32_t barrier_count_before = r_command->normalization_barrier_count + r_command->transition_barrier_count + r_command->buffer_barrier_count + r_command->acceleration_structure_barrier_count;
 		if (is_resource_a_slice) {
 			// This resource depends on a parent resource.
 			resource_tracker->parent->reset_if_outdated(tracking_frame);
@@ -606,7 +636,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			if (resource_tracker->parent->usage == RESOURCE_USAGE_NONE || parent_only_copied_to) {
 				if (resource_tracker->parent->texture_driver_id.id != 0) {
 					// If the resource is a texture, we transition it entirely to the layout determined by the first slice that uses it.
-					_add_texture_barrier_to_command(resource_tracker->parent->texture_driver_id, resource_tracker->parent->usage_access, new_usage_access, resource_tracker->parent->usage, new_resource_usage, resource_tracker->parent->texture_subresources, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
+					_add_texture_barrier_to_command(resource_tracker->parent->texture_driver_id, resource_tracker->parent->usage_access, new_usage_access, resource_tracker->parent->usage, new_resource_usage, resource_tracker->parent->texture_subresources, pre_raster, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
 				}
 
 				// If the parent hasn't been used yet, we assign the usage of the slice to the entire resource.
@@ -669,7 +699,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 							} else {
 								// Delete the slice from the dirty list and revert it to the usage of the parent.
 								if (current_tracker->texture_driver_id.id != 0) {
-									_add_texture_barrier_to_command(current_tracker->texture_driver_id, current_tracker->usage_access, new_usage_access, current_tracker->usage, resource_tracker->parent->usage, current_tracker->texture_subresources, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
+									_add_texture_barrier_to_command(current_tracker->texture_driver_id, current_tracker->usage_access, new_usage_access, current_tracker->usage, resource_tracker->parent->usage, current_tracker->texture_subresources, pre_raster, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
 
 									// Merge the area of the slice with the current tracking area of the command and indicate it's a write usage as well.
 									search_tracker_rect = search_tracker_rect.merge(current_tracker->texture_slice_or_dirty_rect);
@@ -729,7 +759,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 
 				if (current_tracker->texture_driver_id.id != 0) {
 					// Transition all slices to the layout of the parent resource.
-					_add_texture_barrier_to_command(current_tracker->texture_driver_id, current_tracker->usage_access, new_usage_access, current_tracker->usage, resource_tracker->usage, current_tracker->texture_subresources, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
+					_add_texture_barrier_to_command(current_tracker->texture_driver_id, current_tracker->usage_access, new_usage_access, current_tracker->usage, resource_tracker->usage, current_tracker->texture_subresources, pre_raster, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
 				}
 
 				current_tracker->in_parent_dirty_list = false;
@@ -753,19 +783,19 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 					resource_tracker->usage_access = RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
 				}
 
-				_add_texture_barrier_to_command(resource_tracker->texture_driver_id, resource_tracker->usage_access, new_usage_access, resource_tracker->usage, new_resource_usage, resource_tracker->texture_subresources, command_transition_barriers, r_command->transition_barrier_index, r_command->transition_barrier_count);
+				_add_texture_barrier_to_command(resource_tracker->texture_driver_id, resource_tracker->usage_access, new_usage_access, resource_tracker->usage, new_resource_usage, resource_tracker->texture_subresources, pre_raster, command_transition_barriers, r_command->transition_barrier_index, r_command->transition_barrier_count);
 			} else if (resource_tracker->buffer_driver_id.id != 0) {
 #if USE_BUFFER_BARRIERS
-				_add_buffer_barrier_to_command(resource_tracker->buffer_driver_id, resource_tracker->usage_access, new_usage_access, r_command->buffer_barrier_index, r_command->buffer_barrier_count);
+				_add_buffer_barrier_to_command(resource_tracker->buffer_driver_id, resource_tracker->usage_access, new_usage_access, pre_raster, r_command->buffer_barrier_index, r_command->buffer_barrier_count);
 #endif
 				// Memory barriers are pushed regardless of buffer barriers being used or not.
-				r_command->memory_barrier.src_access = r_command->memory_barrier.src_access | resource_tracker->usage_access;
-				r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | new_usage_access;
+				memory_barrier.src_access = memory_barrier.src_access | resource_tracker->usage_access;
+				memory_barrier.dst_access = memory_barrier.dst_access | new_usage_access;
 			} else if (resource_tracker->acceleration_structure_driver_id.id != 0) {
 				// Make sure the acceleration structure has been built before accessing it from raytracing shaders.
-				_add_acceleration_structure_barrier_to_command(resource_tracker->acceleration_structure_driver_id, resource_tracker->usage_access, new_usage_access, command_acceleration_structure_barriers, r_command->acceleration_structure_barrier_index, r_command->acceleration_structure_barrier_count);
-				r_command->memory_barrier.src_access = r_command->memory_barrier.src_access | resource_tracker->usage_access;
-				r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | new_usage_access;
+				_add_acceleration_structure_barrier_to_command(resource_tracker->acceleration_structure_driver_id, resource_tracker->usage_access, new_usage_access, pre_raster, command_acceleration_structure_barriers, r_command->acceleration_structure_barrier_index, r_command->acceleration_structure_barrier_count);
+				memory_barrier.src_access = memory_barrier.src_access | resource_tracker->usage_access;
+				memory_barrier.dst_access = memory_barrier.dst_access | new_usage_access;
 			} else {
 				DEV_ASSERT(false && "Resource tracker does not contain a valid buffer or texture ID.");
 			}
@@ -777,11 +807,29 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		// Always accumulate the stages of the tracker with the commands that use it.
 		search_tracker->current_frame_stages = search_tracker->current_frame_stages | r_command->self_stages;
 
+		if (_is_write_usage(new_resource_usage)) {
+			search_tracker->current_frame_write_stages = search_tracker->current_frame_write_stages | r_command->self_stages;
+		}
+
+		const bool has_barrier = r_command->normalization_barrier_count + r_command->transition_barrier_count + r_command->buffer_barrier_count + r_command->acceleration_structure_barrier_count > barrier_count_before;
+		BitField<RDD::PipelineStageBits> resource_previous_stages = {};
 		if (!search_tracker->previous_frame_stages.is_empty()) {
 			// Add to the command the stages the tracker was used on in the previous frame.
-			r_command->previous_stages = r_command->previous_stages | search_tracker->previous_frame_stages;
-			search_tracker->previous_frame_stages.clear();
+			if (!pass_overlap || has_barrier || write_usage) {
+				resource_previous_stages = search_tracker->previous_frame_stages;
+				search_tracker->previous_frame_stages.clear();
+			} else if (!search_tracker->previous_frame_waited) {
+				// A read of what the last frame read too: vertex work has only that frame's writes to wait for.
+				r_command->previous_stages = r_command->previous_stages | search_tracker->previous_frame_stages;
+				resource_previous_stages = search_tracker->previous_frame_write_stages;
+				search_tracker->previous_frame_waited = true;
+			}
 		}
+
+		// The stages of this command that an earlier one's barrier must cover: none of the vertex work's when the resource has
+		// a barrier here, or (a buffer) when a reader's barrier made it visible, not its writer's.
+		const bool buffer_read_in_place = resource_tracker->buffer_driver_id.id != 0 && !driver_buffers_require_transitions;
+		const BitField<RDD::PipelineStageBits> adjacent_stages = split && (has_barrier || buffer_read_in_place) ? late_stages : waiting_stages;
 
 		if (different_usage) {
 			// Even if the usage of the resource isn't a write usage explicitly, a different usage implies a transition and it should therefore be considered a write.
@@ -806,7 +854,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 							_check_discardable_attachment_dependency(search_tracker, write_list_node.command_index, p_command_index);
 
 							// Command is dependent on this command. Add this command to the adjacency list of the write command.
-							_add_adjacent_command(write_list_node.command_index, p_command_index, r_command);
+							_add_adjacent_command(write_list_node.command_index, p_command_index, adjacent_stages, resource_previous_stages);
 
 							if (resource_has_parent && write_usage && search_tracker_rect.encloses(write_list_node.subresources) && !write_usage_has_partial_coverage) {
 								// Eliminate redundant writes from the list.
@@ -835,7 +883,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 					ERR_FAIL_COND_MSG(!resource_has_parent, "Command can't have itself as a dependency.");
 				} else {
 					_check_discardable_attachment_dependency(search_tracker, search_tracker->write_command_or_list_index, p_command_index);
-					_add_adjacent_command(search_tracker->write_command_or_list_index, p_command_index, r_command);
+					_add_adjacent_command(search_tracker->write_command_or_list_index, p_command_index, adjacent_stages, resource_previous_stages);
 				}
 			}
 		}
@@ -869,7 +917,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 					}
 				} else {
 					// Add this command to the adjacency list of each command that was reading this resource.
-					_add_adjacent_command(read_full_command_index, p_command_index, r_command);
+					_add_adjacent_command(read_full_command_index, p_command_index, adjacent_stages, resource_previous_stages);
 				}
 
 				read_full_command_list_index = read_full_next_index;
@@ -905,7 +953,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 				if (!resource_has_parent || search_tracker_rect.intersects(read_list_node.subresources)) {
 					// Add this command to the adjacency list of each command that was reading this resource.
 					// We only add the dependency if there's an intersection between slices or this resource isn't a slice.
-					_add_adjacent_command(read_list_node.command_index, p_command_index, r_command);
+					_add_adjacent_command(read_list_node.command_index, p_command_index, adjacent_stages, resource_previous_stages);
 				}
 			}
 		} else if (resource_has_parent) {
@@ -915,10 +963,79 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			// We add a read dependency to the tracker to indicate this command reads from the entire resource.
 			search_tracker->read_full_command_list_index = _add_to_command_list(p_command_index, search_tracker->read_full_command_list_index);
 		}
+
+		previous_stages = previous_stages | resource_previous_stages;
+		if (driver_honors_barriers) {
+			_track_barrier_visibility(root_tracker, is_resource_a_slice, has_barrier, waiting_stages, resource_previous_stages, new_resource_usage, p_command_index, r_command, previous_stages, memory_barrier);
+		}
+	}
+
+	if (split) {
+		// Nothing for the vertex work to wait for: whatever a list's second usages named is in the other barrier.
+		if (r_command->pre_raster_previous_stages.is_empty()) {
+			r_command->pre_raster_memory_barrier = RDD::MemoryAccessBarrier();
+		}
 	}
 }
 
-void RenderingDeviceGraph::_add_texture_barrier_to_command(RDD::TextureID p_texture_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, ResourceUsage p_prev_usage, ResourceUsage p_next_usage, RDD::TextureSubresourceRange p_subresources, LocalVector<RDD::TextureBarrier> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count) {
+// Pass overlap: a barrier may leave out the vertex work of the draw list it stands before. Remembers what each barrier made
+// its resource visible to, and gives a later draw list that needs more a barrier from the same writer.
+void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tracker, bool p_slice, bool p_has_barrier, BitField<RDD::PipelineStageBits> p_stages, BitField<RDD::PipelineStageBits> p_previous_stages, ResourceUsage p_usage, int32_t p_command_index, RecordedCommand *r_command, BitField<RDD::PipelineStageBits> &r_previous_stages, RDD::MemoryAccessBarrier &r_memory_barrier) {
+	if (p_has_barrier) {
+		// A slice's barrier leaves the rest of its texture as it was: only what both reached counts for the whole.
+		const bool joined = p_slice && !p_root_tracker->barrier_visible_stages.is_empty();
+		p_root_tracker->barrier_visible_stages = joined ? BitField<RDD::PipelineStageBits>(int64_t(p_root_tracker->barrier_visible_stages) & int64_t(p_stages)) : p_stages;
+		// A layout transition is over for the stages that waited behind it, so they are what comes before a next barrier.
+		const BitField<RDD::PipelineStageBits> previous_stages = p_root_tracker->texture_driver_id.id != 0 ? p_previous_stages | p_stages : p_previous_stages;
+		p_root_tracker->barrier_previous_stages = joined ? p_root_tracker->barrier_previous_stages | previous_stages : previous_stages;
+		p_root_tracker->barrier_command_index = p_command_index;
+		return;
+	}
+	if (!r_command->split_barriers || p_root_tracker->barrier_visible_stages.is_empty()) {
+		return;
+	}
+
+	constexpr int64_t SHADER_STAGES = RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT | RDD::PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | RDD::PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT |
+			RDD::PIPELINE_STAGE_GEOMETRY_SHADER_BIT | RDD::PIPELINE_STAGE_TASK_SHADER_BIT | RDD::PIPELINE_STAGE_MESH_SHADER_BIT | RDD::PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+	int64_t usage_stages = 0;
+	switch (p_usage) {
+		case RESOURCE_USAGE_VERTEX_BUFFER_READ:
+		case RESOURCE_USAGE_INDEX_BUFFER_READ: {
+			usage_stages = RDD::PIPELINE_STAGE_VERTEX_INPUT_BIT;
+		} break;
+		case RESOURCE_USAGE_INDIRECT_BUFFER_READ: {
+			usage_stages = RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+		} break;
+		case RESOURCE_USAGE_ATTACHMENT_COLOR_READ_WRITE:
+		case RESOURCE_USAGE_ATTACHMENT_DEPTH_STENCIL_READ_WRITE:
+		case RESOURCE_USAGE_ATTACHMENT_FRAGMENT_SHADING_RATE_READ:
+		case RESOURCE_USAGE_ATTACHMENT_FRAGMENT_DENSITY_MAP_READ: {
+			return; // Read in the one place every barrier for that usage covers.
+		}
+		default: {
+			usage_stages = SHADER_STAGES;
+		} break;
+	}
+	const int64_t missing_stages = usage_stages & int64_t(p_stages) & ~int64_t(p_root_tracker->barrier_visible_stages);
+	if (missing_stages == 0) {
+		return;
+	}
+
+	if (p_root_tracker->texture_driver_id.id != 0 && p_root_tracker->barrier_command_index >= 0) {
+		// This frame's transition, which counts as a write: this command comes after it, so its barrier can cover both.
+		RecordedCommand *barrier_command = reinterpret_cast<RecordedCommand *>(&command_data[command_data_offsets[p_root_tracker->barrier_command_index]]);
+		barrier_command->next_stages = barrier_command->next_stages | BitField<RDD::PipelineStageBits>(missing_stages);
+	} else {
+		r_previous_stages = r_previous_stages | (p_root_tracker->barrier_previous_stages.is_empty() ? BitField<RDD::PipelineStageBits>(RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT) : p_root_tracker->barrier_previous_stages);
+		r_memory_barrier.src_access = r_memory_barrier.src_access | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
+		r_memory_barrier.dst_access = r_memory_barrier.dst_access | _usage_to_access_bits(p_usage);
+	}
+	if (!p_slice) {
+		p_root_tracker->barrier_visible_stages = p_root_tracker->barrier_visible_stages | BitField<RDD::PipelineStageBits>(missing_stages);
+	}
+}
+
+void RenderingDeviceGraph::_add_texture_barrier_to_command(RDD::TextureID p_texture_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, ResourceUsage p_prev_usage, ResourceUsage p_next_usage, RDD::TextureSubresourceRange p_subresources, bool p_pre_raster, LocalVector<RecordedBarrier<RDD::TextureBarrier>> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count) {
 	if (!driver_honors_barriers) {
 		return;
 	}
@@ -927,7 +1044,8 @@ void RenderingDeviceGraph::_add_texture_barrier_to_command(RDD::TextureID p_text
 		r_barrier_index = r_barrier_vector.size();
 	}
 
-	RDD::TextureBarrier texture_barrier;
+	RecordedBarrier<RDD::TextureBarrier> texture_barrier;
+	texture_barrier.pre_raster = p_pre_raster;
 	texture_barrier.texture = p_texture_id;
 	texture_barrier.src_access = p_src_access;
 	texture_barrier.dst_access = p_dst_access;
@@ -939,7 +1057,7 @@ void RenderingDeviceGraph::_add_texture_barrier_to_command(RDD::TextureID p_text
 }
 
 #if USE_BUFFER_BARRIERS
-void RenderingDeviceGraph::_add_buffer_barrier_to_command(RDD::BufferID p_buffer_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, int32_t &r_barrier_index, int32_t &r_barrier_count) {
+void RenderingDeviceGraph::_add_buffer_barrier_to_command(RDD::BufferID p_buffer_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, bool p_pre_raster, int32_t &r_barrier_index, int32_t &r_barrier_count) {
 	if (!driver_honors_barriers) {
 		return;
 	}
@@ -948,7 +1066,8 @@ void RenderingDeviceGraph::_add_buffer_barrier_to_command(RDD::BufferID p_buffer
 		r_barrier_index = command_buffer_barriers.size();
 	}
 
-	RDD::BufferBarrier buffer_barrier;
+	RecordedBarrier<RDD::BufferBarrier> buffer_barrier;
+	buffer_barrier.pre_raster = p_pre_raster;
 	buffer_barrier.buffer = p_buffer_id;
 	buffer_barrier.src_access = p_src_access;
 	buffer_barrier.dst_access = p_dst_access;
@@ -959,7 +1078,7 @@ void RenderingDeviceGraph::_add_buffer_barrier_to_command(RDD::BufferID p_buffer
 }
 #endif
 
-void RenderingDeviceGraph::_add_acceleration_structure_barrier_to_command(RDD::AccelerationStructureID p_acceleration_structure_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, LocalVector<RDD::AccelerationStructureBarrier> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count) {
+void RenderingDeviceGraph::_add_acceleration_structure_barrier_to_command(RDD::AccelerationStructureID p_acceleration_structure_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, bool p_pre_raster, LocalVector<RecordedBarrier<RDD::AccelerationStructureBarrier>> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count) {
 	if (!driver_honors_barriers) {
 		return;
 	}
@@ -968,7 +1087,8 @@ void RenderingDeviceGraph::_add_acceleration_structure_barrier_to_command(RDD::A
 		r_barrier_index = r_barrier_vector.size();
 	}
 
-	RDD::AccelerationStructureBarrier accel_barrier;
+	RecordedBarrier<RDD::AccelerationStructureBarrier> accel_barrier;
+	accel_barrier.pre_raster = p_pre_raster;
 	accel_barrier.acceleration_structure = p_acceleration_structure_id;
 	accel_barrier.src_access = p_src_access;
 	accel_barrier.dst_access = p_dst_access;
@@ -1809,6 +1929,22 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 		return;
 	}
 
+	bool split = false;
+	for (uint32_t i = 0; i < p_sorted_commands_count && !p_full_memory_barrier && !p_async_queue && !split; i++) {
+		split = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_sorted_commands[i].index]])->split_barriers;
+	}
+	if (split) {
+		// What vertex work reads first: a texture's transition may follow a slice's, and all of one texture's are in one part.
+		_record_barriers_part(p_command_buffer, p_sorted_commands, p_sorted_commands_count, false, r_barrier_group, false, BARRIER_PART_PRE_RASTER);
+		_record_barriers_part(p_command_buffer, p_sorted_commands, p_sorted_commands_count, false, r_barrier_group, false, BARRIER_PART_REST);
+	} else {
+		_record_barriers_part(p_command_buffer, p_sorted_commands, p_sorted_commands_count, p_full_memory_barrier, r_barrier_group, p_async_queue, BARRIER_PART_ALL);
+	}
+}
+
+void RenderingDeviceGraph::_record_barriers_part(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group, bool p_async_queue, BarrierPart p_part) {
+	const bool pre_raster_part = p_part == BARRIER_PART_PRE_RASTER;
+
 	r_barrier_group.clear();
 	r_barrier_group.src_stages = RDD::PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 	r_barrier_group.dst_stages = RDD::PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
@@ -1822,17 +1958,37 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 		print_line(vformat("Grouping barriers for #%d", command_index));
 #endif
 
+		if (pre_raster_part && !command->split_barriers) {
+			continue;
+		}
+		const auto in_part = [&](bool p_pre_raster) {
+			return p_part == BARRIER_PART_ALL || p_pre_raster == pre_raster_part;
+		};
+
 		// Merge command's stage bits with the barrier group.
-		r_barrier_group.src_stages = r_barrier_group.src_stages | command->previous_stages;
-		r_barrier_group.dst_stages = r_barrier_group.dst_stages | command->next_stages;
+		if (in_part(false)) {
+			r_barrier_group.src_stages = r_barrier_group.src_stages | command->previous_stages;
+			r_barrier_group.dst_stages = r_barrier_group.dst_stages | command->next_stages;
+		}
+		if (command->split_barriers && in_part(true)) {
+			r_barrier_group.src_stages = r_barrier_group.src_stages | command->pre_raster_previous_stages;
+			r_barrier_group.dst_stages = r_barrier_group.dst_stages | command->self_stages | command->next_stages;
+			r_barrier_group.memory_barrier.src_access = r_barrier_group.memory_barrier.src_access | command->pre_raster_memory_barrier.src_access;
+			r_barrier_group.memory_barrier.dst_access = r_barrier_group.memory_barrier.dst_access | command->pre_raster_memory_barrier.dst_access;
+		}
 
 		// Merge command's memory barrier bits with the barrier group.
-		r_barrier_group.memory_barrier.src_access = r_barrier_group.memory_barrier.src_access | command->memory_barrier.src_access;
-		r_barrier_group.memory_barrier.dst_access = r_barrier_group.memory_barrier.dst_access | command->memory_barrier.dst_access;
+		if (in_part(false)) {
+			r_barrier_group.memory_barrier.src_access = r_barrier_group.memory_barrier.src_access | command->memory_barrier.src_access;
+			r_barrier_group.memory_barrier.dst_access = r_barrier_group.memory_barrier.dst_access | command->memory_barrier.dst_access;
+		}
 
 		// Gather texture barriers.
 		for (int32_t j = 0; j < command->normalization_barrier_count; j++) {
-			const RDD::TextureBarrier &recorded_barrier = command_normalization_barriers[command->normalization_barrier_index + j];
+			const RecordedBarrier<RDD::TextureBarrier> &recorded_barrier = command_normalization_barriers[command->normalization_barrier_index + j];
+			if (!in_part(recorded_barrier.pre_raster)) {
+				continue;
+			}
 			r_barrier_group.normalization_barriers.push_back(recorded_barrier);
 #if PRINT_COMMAND_RECORDING
 			print_line(vformat("Normalization Barrier #%d", r_barrier_group.normalization_barriers.size() - 1));
@@ -1840,7 +1996,10 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 		}
 
 		for (int32_t j = 0; j < command->transition_barrier_count; j++) {
-			const RDD::TextureBarrier &recorded_barrier = command_transition_barriers[command->transition_barrier_index + j];
+			const RecordedBarrier<RDD::TextureBarrier> &recorded_barrier = command_transition_barriers[command->transition_barrier_index + j];
+			if (!in_part(recorded_barrier.pre_raster)) {
+				continue;
+			}
 			r_barrier_group.transition_barriers.push_back(recorded_barrier);
 #if PRINT_COMMAND_RECORDING
 			print_line(vformat("Transition Barrier #%d", r_barrier_group.transition_barriers.size() - 1));
@@ -1850,14 +2009,20 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 #if USE_BUFFER_BARRIERS
 		// Gather buffer barriers.
 		for (int32_t j = 0; j < command->buffer_barrier_count; j++) {
-			const RDD::BufferBarrier &recorded_barrier = command_buffer_barriers[command->buffer_barrier_index + j];
+			const RecordedBarrier<RDD::BufferBarrier> &recorded_barrier = command_buffer_barriers[command->buffer_barrier_index + j];
+			if (!in_part(recorded_barrier.pre_raster)) {
+				continue;
+			}
 			r_barrier_group.buffer_barriers.push_back(recorded_barrier);
 		}
 #endif
 
 		// Gather acceleration structure barriers.
 		for (int32_t j = 0; j < command->acceleration_structure_barrier_count; j++) {
-			const RDD::AccelerationStructureBarrier &recorded_barrier = command_acceleration_structure_barriers[command->acceleration_structure_barrier_index + j];
+			const RecordedBarrier<RDD::AccelerationStructureBarrier> &recorded_barrier = command_acceleration_structure_barriers[command->acceleration_structure_barrier_index + j];
+			if (!in_part(recorded_barrier.pre_raster)) {
+				continue;
+			}
 			r_barrier_group.acceleration_structure_barriers.push_back(recorded_barrier);
 		}
 	}
@@ -1924,6 +2089,12 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 	const VectorView<RDD::AccelerationStructureBarrier> acceleration_structure_barriers = !are_acceleration_structure_barriers_empty ? r_barrier_group.acceleration_structure_barriers : VectorView<RDD::AccelerationStructureBarrier>();
 
 	driver->command_pipeline_barrier(p_command_buffer, r_barrier_group.src_stages, r_barrier_group.dst_stages, memory_barriers, buffer_barriers, texture_barriers, acceleration_structure_barriers);
+	constexpr int64_t SHADING_STAGES = RDD::PIPELINE_STAGE_FRAGMENT_SHADER_BIT | RDD::PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | RDD::PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | RDD::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | RDD::PIPELINE_STAGE_ALL_GRAPHICS_BIT | RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	if (int64_t(r_barrier_group.src_stages) & SHADING_STAGES) {
+		const bool holds_vertices = int64_t(_stages_after_pre_raster(r_barrier_group.dst_stages)) != int64_t(r_barrier_group.dst_stages) || r_barrier_group.dst_stages.has_flag(RDD::PIPELINE_STAGE_ALL_GRAPHICS_BIT) || r_barrier_group.dst_stages.has_flag(RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT);
+		perf_feature_add(PERF_SHADING_BARRIERS, 1);
+		perf_feature_add(PERF_SHADING_BARRIERS_VERTEX, holds_vertices ? 1 : 0);
+	}
 	if (census_period > 0 && p_sorted_commands_count > 0) {
 		// Attributed to the level's first command (its label).
 		const RecordedCommand *first = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_sorted_commands[0].index]]);
@@ -4118,8 +4289,13 @@ void RenderingDeviceGraph::add_draw_list_uniform_set_prepare_for_use(RDD::Shader
 	instruction->set_index = set_index;
 }
 
-void RenderingDeviceGraph::add_draw_list_usage(ResourceTracker *p_tracker, ResourceUsage p_usage) {
+void RenderingDeviceGraph::add_draw_list_usage(ResourceTracker *p_tracker, ResourceUsage p_usage, bool p_pre_raster) {
 	p_tracker->reset_if_outdated(tracking_frame);
+
+	ResourceTracker *root_tracker = p_tracker->parent != nullptr ? p_tracker->parent : p_tracker;
+	root_tracker->reset_if_outdated(tracking_frame);
+	root_tracker->pre_raster = p_pre_raster || (root_tracker->pre_raster_list_index == draw_instruction_list.index && root_tracker->pre_raster);
+	root_tracker->pre_raster_list_index = draw_instruction_list.index;
 
 	if (p_tracker->draw_list_index != draw_instruction_list.index) {
 		draw_instruction_list.command_trackers.push_back(p_tracker);
@@ -4131,11 +4307,12 @@ void RenderingDeviceGraph::add_draw_list_usage(ResourceTracker *p_tracker, Resou
 	}
 }
 
-void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
+void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages, VectorView<uint32_t> p_bindings, uint64_t p_pre_raster_bindings) {
 	DEV_ASSERT(p_trackers.size() == p_usages.size());
 
 	for (uint32_t i = 0; i < p_trackers.size(); i++) {
-		add_draw_list_usage(p_trackers[i], p_usages[i]);
+		const bool pre_raster = i >= p_bindings.size() || (p_pre_raster_bindings >> MIN(p_bindings[i], 63u)) & 1;
+		add_draw_list_usage(p_trackers[i], p_usages[i], pre_raster);
 	}
 }
 
