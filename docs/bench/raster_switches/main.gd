@@ -686,12 +686,14 @@ func _process(_delta: float) -> void:
 		return
 	_frame += 1
 	_place()
+	RenderingServer.get_perf_feature_counters() # asks for the counts the GPU keeps, printed at the end
 	if _frame in _shots:
 		var f := _frame
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.save_png("%s_%d.png" % [_args.get("out", "user://switch"), f])
 		if f == _shots[-1]:
+			print("FEATURES ", RenderingServer.get_perf_feature_counters())
 			if _args.has("edges"):
 				print("RASTER_SWITCHES edge step ", _edge_step(image), " at ", image.get_size())
 				if _edge_step(image) > 0.05:

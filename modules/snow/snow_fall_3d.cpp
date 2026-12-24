@@ -21,6 +21,7 @@
 #include "snow_cover_3d.h"
 
 #include "modules/weather/particle_share.h"
+#include "modules/weather/shelter_place.h"
 #include "modules/weather/weather_map_3d.h"
 #include "modules/world/drawn_pixel.h"
 #include "modules/world/world_contracts.h"
@@ -33,6 +34,7 @@
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/gradient_texture.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // Shared by both particle shaders: a hash, the ground under the box and the snowpack.
@@ -470,8 +472,8 @@ void SnowFall3D::_ensure_children() {
 	}
 	if (shelter_enabled && !shelter) {
 		shelter = memnew(GPUParticlesCollisionHeightField3D);
+		shelter_placed = false;
 		shelter->set_as_top_level(true);
-		shelter->set_follow_camera_enabled(true);
 		shelter->set_resolution(GPUParticlesCollisionHeightField3D::RESOLUTION_512);
 		shelter->set_heightfield_mask(shelter_mask);
 		add_child(shelter, false, INTERNAL_MODE_FRONT);
@@ -489,7 +491,7 @@ void SnowFall3D::_ensure_children() {
 	blow->set_visibility_aabb(AABB(Vector3(-blow_extent * 0.5f, -50.0f, -blow_extent * 0.5f), Vector3(blow_extent, 100.0f, blow_extent)));
 	if (shelter) {
 		// Only on a change: setting the size redraws the heightfield (the frame's whole scene from above).
-		const Vector3 size(fall_extent.x, fall_extent.y * 2.0f, fall_extent.z);
+		const Vector3 size = ShelterPlace::size_for(Vector3(fall_extent.x, fall_extent.y * 2.0f, fall_extent.z));
 		if (shelter->get_size() != size) {
 			shelter->set_size(size);
 		}
@@ -596,10 +598,6 @@ void SnowFall3D::_update(double p_delta) {
 	}
 	fall_process->set_shader_parameter("streak_time", streak_time);
 	blow_process->set_shader_parameter("streak_time", streak_time);
-	if (shelter && shelter->get_global_position() != center) {
-		// Only on a move: any transform change redraws the heightfield.
-		shelter->set_global_position(center);
-	}
 
 	// Blowing: the wind at 10 m over the ground under the camera against the threshold of dry snow.
 	const float ground_y = ground_valid && cover ? cover->get_ground_height_at(center) : center.y - 2.0f;
@@ -651,15 +649,32 @@ void SnowFall3D::_update(double p_delta) {
 	} else {
 		blow_process->set_shader_parameter("snow_rect", Vector4());
 	}
-	// While flakes fall or blow (and a few seconds after) the shelter is drawn again every frame, so they stop on
-	// whatever stands under them now; with nothing in the air it is redrawn only when it moves or changes size.
+	// While flakes fall or blow (and a few seconds after) the shelter is brought up to date every frame, so they
+	// stop on whatever stands under them now; with nothing in the air nothing reads it.
 	if (cur_ratio > 0.0f || cur_blow > 0.0f) {
 		shelter_live = 10.0;
 	} else {
 		shelter_live = MAX(shelter_live - p_delta, 0.0);
 	}
-	if (shelter && shelter_live > 0.0) {
-		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+	if (shelter) {
+		// The field is the whole scene under it drawn from above, on every move: with nothing in the air it stays where it
+		// was, out of the way of other particles, and is drawn again before the first flake of the next snow reads it
+		// (RendererSceneCull::render_particle_colliders() runs ahead of the particles).
+		const bool used = shelter_live > 0.0 || !shelter_placed; // The first draw, at start-up, readies its pipelines.
+		perf_feature_add(PERF_SHELTER_IDLE, !used);
+		if (shelter->is_visible() != used) {
+			shelter->set_visible(used);
+		}
+		if (used) {
+			const Vector3 place = ShelterPlace::snapped(center);
+			if (shelter->get_global_position() != place) {
+				shelter->set_global_position(place);
+			}
+			if (shelter_live > 0.0) {
+				RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+			}
+			shelter_placed = true;
+		}
 	}
 }
 

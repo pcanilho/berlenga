@@ -188,15 +188,24 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 		uint64_t base_cpu = RSG::utilities->get_captured_timestamp_cpu_time(0);
 		uint64_t base_gpu = RSG::utilities->get_captured_timestamp_gpu_time(0);
+		uint64_t last_gpu = base_gpu;
 		for (uint32_t i = 0; i < RSG::utilities->get_captured_timestamps_count(); i++) {
 			uint64_t time_cpu = RSG::utilities->get_captured_timestamp_cpu_time(i);
 			uint64_t time_gpu = RSG::utilities->get_captured_timestamp_gpu_time(i);
 
 			String name = RSG::utilities->get_captured_timestamp_name(i);
 
-			if (name.begins_with("vp_")) {
+			if (name.begins_with("vp_") || name.begins_with(">vp_") || name.begins_with("<vp_")) {
 				RSG::viewport->handle_timestamp(name, time_cpu, time_gpu);
 			}
+
+			// One that the GPU has not written (0) reads as no time since the one before it.
+			if (time_gpu == 0) {
+				time_gpu = last_gpu;
+			} else if (base_gpu == 0) {
+				base_gpu = time_gpu;
+			}
+			last_gpu = time_gpu;
 
 			if (RSG::utilities->capturing_timestamps) {
 				new_profile.write[i].gpu_msec = double((time_gpu - base_gpu) / 1000) / 1000.0;
@@ -246,7 +255,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 				if (close > 0) {
 					continue;
 				}
-				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", pass.substr(1).strip_edges());
+				// The shadow turns' marker ends in a slot number, a new one each frame: one line for all of them.
+				const String group = pass.begins_with("<vp_turns_end ") ? String("vp_turns_end") : pass.substr(1).strip_edges();
+				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", group);
 			}
 
 			double time = frame_profile[next_in_lane[i]].gpu_msec - frame_profile[i].gpu_msec;

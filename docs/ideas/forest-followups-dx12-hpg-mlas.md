@@ -163,8 +163,8 @@ four times the texels for the same memory with no new path, so it went first (ca
 - Dithered two-state alpha survives BC7: 0 of 262,144 texels flipped (probe `/tmp/bc7p`).
 - Beech: card atlas 2048x1192 BC7 at the memory of the old 1024 RGBA8 one; card error 0.76 -> 0.39 m, so cards hold
   to half the distance they did. Rebake 10.8 s with compression.
-- Export templates have no BC7 encoder (`cvtt_export_templates` off), so games that bake plants at run time keep
-  1024 RGBA8 until the plant cache ships baked sets. Editor and cached sets get 2048 BC7.
+- Desktop export templates carry bc7f since 24 Dec (texture-memory.md, decision 8), so games that bake plants at run
+  time get the 2048 BC7 atlas too. On Mobile and Compatibility nothing traces, so cards and planes are not baked.
 - Stand (trees bench `--stands --plot=0 --far=400`, lavapipe 480x270 PT): cards on, band means 100.7 / 73.4 / 55.2 /
   54.0 against 100.8 / 73.6 / 55.3 / 54.0 with the 1024 RGBA8 cards; traced triangles (0.77 M) and plant BLAS memory
   (76.8 MB) unchanged. Sharpness gain is for the 4090 crops (next-batch-ptlas.md section 6).

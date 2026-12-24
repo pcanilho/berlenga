@@ -1,0 +1,27 @@
+diff --git a/flow/source/nvflowext/RadixSort.cpp b/flow/source/nvflowext/RadixSort.cpp
+index 41e5830..3472ab8 100644
+--- a/flow/source/nvflowext/RadixSort.cpp
++++ b/flow/source/nvflowext/RadixSort.cpp
+@@ -170,7 +170,7 @@ namespace
+             passParams.paramsIn = constantBuffer;
+             passParams.keyDst = NvFlowDynamicBuffer_getTransient(context, &ptr->keyBuffers[ptr->keyFrontIdx]);
+ 
+-            NvFlowUint3 gridDim = { 1u, 1u, 1u };
++            NvFlowUint3 gridDim = { 2u, 1u, 1u }; // of 512 threads
+ 
+             RadixSortPadCS_addPassCompute(context, &ptr->radixSortPadCS, gridDim, &passParams);
+         }
+diff --git a/flow/source/nvflowext/shaders/RadixSortPadCS.hlsl b/flow/source/nvflowext/shaders/RadixSortPadCS.hlsl
+index 90f1cd3..a4d34bc 100644
+--- a/flow/source/nvflowext/shaders/RadixSortPadCS.hlsl
++++ b/flow/source/nvflowext/shaders/RadixSortPadCS.hlsl
+@@ -31,7 +31,8 @@ ConstantBuffer<RadixSortCSParams> paramsIn;
+ 
+ RWStructuredBuffer<uint> keyDst;
+ 
+-[numthreads(1024, 1, 1)]
++// 512: the most that Arm's phone GPUs allow in a group. Two groups cover the block.
++[numthreads(512, 1, 1)]
+ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
+ {
+     uint threadIdx = dispatchThreadID.x;

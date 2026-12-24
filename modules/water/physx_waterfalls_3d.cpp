@@ -20,6 +20,7 @@
 
 #include "physx_river_3d.h"
 #include "physx_water_mist_3d.h"
+#include "water_drop_range.h"
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
@@ -128,6 +129,9 @@ GPUParticles3D *make_spray(const Transform3D &p_xf, float p_speed, float p_width
 	dm->set_roughness(0.25f);
 	drop->set_material(dm);
 	spray->set_draw_pass_mesh(0, drop);
+	const float range = WaterDropRange::end(spray->get_amount(), 0.06f); // The largest drops, by PARAM_SCALE.
+	spray->set_visibility_range_end(range);
+	spray->set_visibility_range_end_margin(0.05f * range);
 	return spray;
 }
 

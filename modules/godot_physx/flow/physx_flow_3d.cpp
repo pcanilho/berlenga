@@ -1984,6 +1984,11 @@ Dictionary PhysXFlow3D::get_stats() const {
 		d["frame_completed"] = completed;
 		d["active_blocks"] = FlowBackend::grid_active_blocks(grid);
 	}
+	int shared_built = 0;
+	int shared_reused = 0;
+	FlowContextRD::get_shared_counts(shared_built, shared_reused);
+	d["pipelines_built"] = shared_built;
+	d["pipelines_reused"] = shared_reused;
 	d["idle"] = idle.is_set();
 	d["unseen"] = unseen;
 	d["steps"] = stat_steps;

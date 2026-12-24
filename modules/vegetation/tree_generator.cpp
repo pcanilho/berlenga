@@ -6859,9 +6859,9 @@ float TreeGenerator::bark_height(BarkKind p_kind, float p_around, float p_along,
 	return raw * scale;
 }
 
-TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[BARK_MAX + 1];
+TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[SHARED_SLOTS];
 Mutex TreeGenerator::shared_bark_mutex;
-Ref<Texture2D> TreeGenerator::loaded_bark_textures[(TreeGenerator::BARK_MAX + 1) * 3];
+Ref<Texture2D> TreeGenerator::loaded_bark_textures[SHARED_SLOTS * 3];
 
 bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
@@ -6899,7 +6899,7 @@ Ref<Texture2D> TreeGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_
 		return Ref<Texture2D>();
 	}
 	const int key = p_loaded->get_meta(SNAME("_tree_bark_texture"));
-	if (key < 0 || key >= (BARK_MAX + 1) * 3) {
+	if (key < 0 || key >= SHARED_SLOTS * 3) {
 		return Ref<Texture2D>();
 	}
 	MutexLock lock(shared_bark_mutex);
@@ -16061,6 +16061,12 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	if (lichen_texture.is_valid()) {
 		return lichen_texture;
 	}
+	// The same for every tree: one for the process, as the barks and the moss.
+	BarkSet shared;
+	if (_shared_bark_get(SHARED_LICHEN, shared)) {
+		lichen_texture = shared.albedo;
+		return lichen_texture;
+	}
 	const int N = 512;
 	const float texel = LICHEN_TILE / N;
 	struct Colony {
@@ -16186,7 +16192,9 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	}
 	Ref<Image> img = Image::create_from_data(N, N, false, Image::FORMAT_RGBA8, data);
 	img->generate_mipmaps();
-	lichen_texture = ImageTexture::create_from_image(img);
+	shared.albedo = ImageTexture::create_from_image(img);
+	_shared_bark_put(SHARED_LICHEN, shared);
+	lichen_texture = shared.albedo;
 	return lichen_texture;
 }
 
@@ -16194,7 +16202,7 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 // centimetres across, dark in the gaps. Albedo multiplies the vertex colour, which carries the
 // green; the height also lifts the shell into cushions.
 const TreeGenerator::BarkSet &TreeGenerator::_moss_set() {
-	if (moss_set.albedo.is_valid() || _shared_bark_get(BARK_MAX, moss_set)) {
+	if (moss_set.albedo.is_valid() || _shared_bark_get(SHARED_MOSS, moss_set)) {
 		return moss_set;
 	}
 	const int N = 512;
@@ -16274,7 +16282,7 @@ const TreeGenerator::BarkSet &TreeGenerator::_moss_set() {
 	moss_set.normal = ImageTexture::create_from_image(ni);
 	moss_set.roughness = ImageTexture::create_from_image(ri);
 	moss_set.height = Image::create_from_data(N, N, false, Image::FORMAT_RF, hbytes);
-	_shared_bark_put(BARK_MAX, moss_set);
+	_shared_bark_put(SHARED_MOSS, moss_set);
 	return moss_set;
 }
 
@@ -25260,7 +25268,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// (TREE_LODS' keep), the kept ones grown to keep the leaf area (Cook et al. 2007).
 		mesh->set_parts_thinning(far_shoots ? 0.5f : 1.0f);
 		mesh->set_parts(parts);
-		if (far_shoots && ray_planes) {
+		if (far_shoots && ray_planes && PlantGenerator::wants_ray_proxies()) {
 			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
 			// Between them, cards (mega-geometry-forest.md step 5d): the shoots cut into an OBB tree whose leaves each bake
 			// onto three cards, at a quarter of the planes' error (so taken from four times as near).
@@ -26175,6 +26183,22 @@ bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_ba
 	return most <= 0.25f;
 }
 
+// The light an average leaf of the crown lets through (linear): what the path tracer's shadow rays take for each of them
+// (rendering/pathtracing/thin_shadow_light_by_material). The leaf's colour, the season's share of it turned, times the
+// back light. The albedo colour's headroom undoes the venation texture's mean, so neither counts; nor does the underside,
+// whose paler colour the shader divides out of the back light.
+Vector3 TreeGenerator::_leaf_mean_light(const Ref<StandardMaterial3D> &p_base) const {
+	const LeafSeason ls = _tree_leaf_season();
+	const Color tone = p_base->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_valid() ? Color(1, 1, 1) : p_base->get_albedo().srgb_to_linear();
+	const Color back = p_base->get_backlight().srgb_to_linear();
+	const float dead_back[3] = { 0.82f, 0.47f, 0.71f }; // leaf_dead_back in _flutter_material().
+	Vector3 light;
+	for (int i = 0; i < 3; i++) {
+		light[i] = Math::lerp(leaf_color[i], ls.color[i] * dead_back[i], ls.season_blend()) * tone[i] * back[i];
+	}
+	return light;
+}
+
 // The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
 // spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
 // 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
@@ -26498,7 +26522,7 @@ float tree_wind_speed(vec4 s, float h) {
 	return i < 0.5 ? mix(s.x, s.y, t) : (i < 1.5 ? mix(s.y, s.z, t) : mix(s.z, s.w, t));
 }
 )";
-	code = code.insert(vx, uniforms + "uniform float leaf_underside = 0.0;\nuniform vec3 leaf_under = vec3(1.0);\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
+	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform vec3 leaf_under = vec3(1.0);\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
 	// The path tracer: flutter is a raster motion of millimetres; the traced leaves keep their
 	// shape and follow the bones. A static tree is traced from its rest mesh (no capture), a
 	// rigged one is captured only when its bones move (as the plain material was), never because
@@ -26552,6 +26576,9 @@ float tree_wind_speed(vec4 s, float h) {
 	m->set_shader_parameter("leaf_underside", leaf_underside);
 	if (measured_leaf_optics(preset, optics)) {
 		m->set_shader_parameter("leaf_under", Vector3(optics.under.r, optics.under.g, optics.under.b)); // the bakes read it too
+	}
+	if (_leaves_are_thin_casters(p_base)) {
+		m->set_shader_parameter("rt_thin_caster_light", _leaf_mean_light(p_base));
 	}
 	m->set_shader_parameter("fire_crown_q", Vector4(fire_crown[0], fire_crown[1], fire_crown[2], fire_crown[3]));
 	m->set_shader_parameter("fire_crown_top", fire_crown[4]);
@@ -29766,12 +29793,25 @@ int TreeGenerator::get_near_mesh_count() const {
 	return n;
 }
 
+// A mesh growing on a worker asks the rendering server for bounds, and that call waits until the main thread runs the
+// server's queue: a main thread that only waited for the worker never would (a scene closed while a near tree grew hung).
+static void _wait_for_growth(WorkerThreadPool::TaskID p_task) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (Thread::is_main_thread()) {
+		while (!pool->is_task_completed(p_task)) {
+			RenderingServer::get_singleton()->sync();
+			OS::get_singleton()->delay_usec(200);
+		}
+	}
+	pool->wait_for_task_completion(p_task);
+}
+
 TreeGenerator::~TreeGenerator() {
 	if (near_task != WorkerThreadPool::INVALID_TASK_ID) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(near_task);
+		_wait_for_growth(near_task);
 	}
 	if (variant_task != WorkerThreadPool::INVALID_TASK_ID) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(variant_task);
+		_wait_for_growth(variant_task);
 	}
 }
 

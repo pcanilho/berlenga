@@ -4194,9 +4194,9 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	if (swappy_frame_pacer_enable) {
-		VkQueue selected_queue;
-		vkGetDeviceQueue(vk_device, family_index, picked_queue_index, &selected_queue);
-		SwappyVk_setQueueFamilyIndex(vk_device, selected_queue, family_index);
+		// The very handle the frames are presented with, not one asked for again: the Android emulator's driver gives a new
+		// one each time, and Swappy presents nothing on a queue it doesn't know.
+		SwappyVk_setQueueFamilyIndex(vk_device, queue_family[picked_queue_index].queue, family_index);
 	}
 #endif
 
@@ -4329,9 +4329,16 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		swapchains.clear();
 		image_indices.clear();
 
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+		bool swappy_paced = true; // Swappy knows only the swap chains it paces.
+#endif
+
 		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
 			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
 			swapchains.push_back(swap_chain->vk_swapchain);
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+			swappy_paced = swappy_paced && swap_chain->swappy_paced;
+#endif
 			DEV_ASSERT(swap_chain->image_index < swap_chain->images.size());
 			image_indices.push_back(swap_chain->image_index);
 		}
@@ -4355,7 +4362,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 
 		device_queue.submit_mutex.lock();
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swappy_paced) {
 			err = SwappyVk_queuePresent(device_queue.queue, &present_info);
 		} else {
 			err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
@@ -4709,11 +4716,12 @@ void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
 
 	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swap_chain->swappy_paced) {
 			// Swappy has a bug where the ANativeWindow will be leaked if we call
 			// SwappyVk_destroySwapchain, so we must release it by hand.
 			SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, nullptr);
 			SwappyVk_destroySwapchain(vk_device, swap_chain->vk_swapchain);
+			swap_chain->swappy_paced = false;
 		}
 #endif
 		device_functions.DestroySwapchainKHR(vk_device, swap_chain->vk_swapchain, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR));
@@ -4932,33 +4940,18 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_chain->extent = Size2i(extent.width, extent.height);
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-	if (swappy_frame_pacer_enable) {
+	// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes. Swappy stays out of it:
+	// one that only holds nothing back still asks the screen for a rate, the one it started with.
+	swap_chain->swappy_paced = swappy_frame_pacer_enable && present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
+	bool swappy_asks_frame_rate = false;
+	if (swap_chain->swappy_paced) {
 		SwappyVk_initAndGetRefreshCycleDuration(get_jni_env(), static_cast<OS_Android *>(OS::get_singleton())->get_godot_java()->get_activity(), physical_device,
 				vk_device, swap_chain->vk_swapchain, &swap_chain->refresh_duration);
 		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, static_cast<OS_Android *>(OS::get_singleton())->get_native_window());
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, swap_chain->refresh_duration);
-
-		enum SwappyModes {
-			PIPELINE_FORCED_ON,
-			AUTO_FPS_PIPELINE_FORCED_ON,
-			AUTO_FPS_AUTO_PIPELINE,
-		};
-
-		switch (swappy_mode) {
-			case PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(true);
-				break;
-			case AUTO_FPS_PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-			case AUTO_FPS_AUTO_PIPELINE:
-				SwappyVk_setAutoSwapInterval(false);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-		}
+		_swappy_update_rate(swap_chain);
+		SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_asks_frame_rate);
 	}
+	static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_asks_frame_rate);
 #endif
 
 	uint32_t image_count = 0;
@@ -5248,18 +5241,45 @@ bool RenderingDeviceDriverVulkan::swap_chain_get_hdr_output_supported(SwapChainI
 	return false;
 }
 
+#ifdef SWAPPY_FRAME_PACING_ENABLED
+void RenderingDeviceDriverVulkan::_swappy_update_rate(const SwapChain *p_swap_chain) {
+	enum SwappyModes {
+		PIPELINE_FORCED_ON,
+		AUTO_FPS_PIPELINE_FORCED_ON,
+		AUTO_FPS_AUTO_PIPELINE,
+	};
+
+	// Not from the refresh rate the screen has now: Swappy asks the screen for the rate this gives, so a phone that
+	// starts at 60 Hz would never leave it.
+	const float frame_rate = static_cast<OS_Android *>(OS::get_singleton())->get_preferred_frame_rate();
+	SwappyVk_setSwapIntervalNS(vk_device, p_swap_chain->vk_swapchain, frame_rate > 0.0f ? uint64_t(1000000000.0 / frame_rate) : p_swap_chain->refresh_duration);
+
+	// Swappy counts the time between two frames as work. Where frames are drawn only when something changes (the editor,
+	// low processor mode: no rate preferred), it would take the pauses for a slow project and lower the rate.
+	switch (frame_rate > 0.0f ? swappy_mode : uint8_t(PIPELINE_FORCED_ON)) {
+		case PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(false);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_AUTO_PIPELINE:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(true);
+			break;
+	}
+}
+#endif
+
 void RenderingDeviceDriverVulkan::swap_chain_set_max_fps(SwapChainID p_swap_chain, int p_max_fps) {
 	DEV_ASSERT(p_swap_chain.id != 0);
 
 #ifdef SWAPPY_FRAME_PACING_ENABLED
-	if (!swappy_frame_pacer_enable) {
-		return;
-	}
-
-	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
-	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
-		const uint64_t max_time = p_max_fps > 0 ? uint64_t((1000.0 * 1000.0 * 1000.0) / p_max_fps) : 0;
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, MAX(swap_chain->refresh_duration, max_time));
+	const SwapChain *swap_chain = (const SwapChain *)(p_swap_chain.id);
+	if (swap_chain->swappy_paced) {
+		_swappy_update_rate(swap_chain);
 	}
 #endif
 }
@@ -7175,10 +7195,63 @@ void RenderingDeviceDriverVulkan::command_bind_render_uniform_sets(CommandBuffer
 // BERLENGA_SKIP_GPU=1: raster draws are left out; 2: compute dispatches, traces and acceleration structure
 // builds too (records and vertices that a dispatch would write hold nothing valid). The scene's processor work stays (its
 // culling, lists and recording), but for these calls, for profiling where a software Vulkan driver would draw a frame
-// a minute. Pictures are empty, and with 2 so is all that is read back.
+// a minute. Pictures are empty, and with 2 so is all that is read back. The pipelines left unused are made of empty shaders.
 static bool _skip_gpu(int p_level) {
 	static const int level = OS::get_singleton()->get_environment("BERLENGA_SKIP_GPU").to_int();
 	return level >= p_level;
+}
+
+// The shader of a pipeline that BERLENGA_SKIP_GPU leaves unused: void main() {}. The big ones take a software driver
+// minutes each to compile, and what waits for a pipeline (ground captures, a mesh's first draw) then never comes.
+// Null for the stages whose shaders stay (mesh, tessellation).
+static VkShaderModule _empty_shader_module(VkDevice p_device, VkShaderStageFlagBits p_stage) {
+	uint32_t model = 0;
+	uint32_t mode[6] = {};
+	uint32_t mode_words = 0;
+	if (p_stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+		model = 4;
+		const uint32_t origin[3] = { (3 << 16) | 16, 1, 7 }; // OpExecutionMode %1 OriginUpperLeft
+		memcpy(mode, origin, sizeof(origin));
+		mode_words = 3;
+	} else if (p_stage == VK_SHADER_STAGE_COMPUTE_BIT) {
+		model = 5;
+		const uint32_t size[6] = { (6 << 16) | 16, 1, 17, 1, 1, 1 }; // OpExecutionMode %1 LocalSize 1 1 1
+		memcpy(mode, size, sizeof(size));
+		mode_words = 6;
+	} else if (p_stage != VK_SHADER_STAGE_VERTEX_BIT) {
+		return VK_NULL_HANDLE;
+	}
+	LocalVector<uint32_t> code;
+	const uint32_t head[] = {
+		0x07230203, 0x00010000, 0, 5, 0,
+		(2 << 16) | 17, 1, // OpCapability Shader
+		(3 << 16) | 14, 0, 1, // OpMemoryModel Logical GLSL450
+		(5 << 16) | 15, model, 1, 0x6e69616d, 0, // OpEntryPoint %1 "main"
+	};
+	const uint32_t body[] = {
+		(2 << 16) | 19, 2, // %2 = OpTypeVoid
+		(3 << 16) | 33, 3, 2, // %3 = OpTypeFunction %2
+		(5 << 16) | 54, 2, 1, 0, 3, // %1 = OpFunction %2 None %3
+		(2 << 16) | 248, 4, // %4 = OpLabel
+		(1 << 16) | 253, // OpReturn
+		(1 << 16) | 56, // OpFunctionEnd
+	};
+	for (uint32_t word : head) {
+		code.push_back(word);
+	}
+	for (uint32_t i = 0; i < mode_words; i++) {
+		code.push_back(mode[i]);
+	}
+	for (uint32_t word : body) {
+		code.push_back(word);
+	}
+	VkShaderModuleCreateInfo info = {};
+	info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+	info.codeSize = code.size() * sizeof(uint32_t);
+	info.pCode = code.ptr();
+	VkShaderModule module = VK_NULL_HANDLE;
+	vkCreateShaderModule(p_device, &info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &module);
+	return module;
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw(CommandBufferID p_cmd_buffer, uint32_t p_vertex_count, uint32_t p_instance_count, uint32_t p_base_vertex, uint32_t p_first_instance) {
@@ -7818,6 +7891,14 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 			}
 		}
 		pipeline_create_info.stageCount = kept;
+	}
+	if (_skip_gpu(1)) {
+		for (uint32_t i = 0; i < pipeline_create_info.stageCount; i++) {
+			if (const VkShaderModule empty_module = _empty_shader_module(vk_device, vk_pipeline_stages[i].stage)) {
+				vk_pipeline_stages[i].module = empty_module;
+				respv_shader_modules.push_back(empty_module);
+			}
+		}
 	}
 
 	const RenderPassInfo *render_pass = (const RenderPassInfo *)(p_render_pass.id);
@@ -10108,7 +10189,14 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	const PipelineCachePart cache_part(pipeline_cache_store, shader_info->spirv_hash);
+	VkShaderModule empty_module = VK_NULL_HANDLE;
+	if (_skip_gpu(2)) {
+		empty_module = _empty_shader_module(vk_device, VK_SHADER_STAGE_COMPUTE_BIT);
+		pipeline_create_info.stage.module = empty_module;
+		pipeline_create_info.stage.pNext = nullptr;
+	}
 	VkResult err = vkCreateComputePipelines(vk_device, cache_part, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
+	vkDestroyShaderModule(vk_device, empty_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
 	ERR_FAIL_COND_V_MSG(err, PipelineID(), vformat("Couldn't create Vulkan compute pipelines (VkResult error %d).", err));
 	if (pipeline_stats_enabled) {
 		_pipeline_stats_dump(vk_pipeline, "compute " + shader_info->name, nullptr, 0);
@@ -10139,6 +10227,9 @@ void RenderingDeviceDriverVulkan::timestamp_query_pool_free(QueryPoolID p_pool_i
 }
 
 void RenderingDeviceDriverVulkan::timestamp_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) {
+	// Vulkan leaves the results of queries that are not available as they are (VK_NOT_READY). They must read as 0, not as an
+	// older frame's.
+	memset(r_results, 0, sizeof(uint64_t) * p_query_count);
 	vkGetQueryPoolResults(vk_device, (VkQueryPool)p_pool_id.id, 0, p_query_count, sizeof(uint64_t) * p_query_count, r_results, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
 }
 
@@ -11039,6 +11130,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return physical_device_features.drawIndirectFirstInstance;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
 			return physical_device_features.shaderStorageImageReadWithoutFormat && physical_device_features.shaderStorageImageWriteWithoutFormat;
+		case SUPPORTS_PARTIAL_DEPTH_COPIES:
+			return true;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 #if (defined(MACOS_ENABLED) || defined(APPLE_EMBEDDED_ENABLED))
 			// MoltenVK has previously had issues with 32-bit atomics on images.

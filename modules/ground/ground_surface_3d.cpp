@@ -17,8 +17,10 @@
 /**************************************************************************/
 
 #include "ground_surface_3d.h"
+
 #include "ground_clods_3d.h"
 #include "ground_debris_flow_3d.h"
+#include "ground_shift.h"
 
 #include "core/config/engine.h"
 #include "core/io/dir_access.h"
@@ -51,6 +53,7 @@
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // The weather, through its contract (docs/ideas/world-contracts.md): null when nothing provides it, so the ground
@@ -432,6 +435,7 @@ float GroundSurface3D::_edge_distance(float p_x, float p_z) const {
 }
 
 void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
+	_ahead_finish();
 	const GroundHeightQuery q = _height_query();
 	LocalVector<float> next;
 	LocalVector<float> next_relief;
@@ -524,6 +528,8 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 		}
 	}
 	look_ready.x += ahead && asked == 0 && d != Vector2i();
+	perf_feature_add(PERF_GROUND_MOVES, d != Vector2i());
+	perf_feature_add(PERF_GROUND_MOVES_AHEAD, ahead && asked == 0 && d != Vector2i());
 	ahead_valid = ahead; // what it holds past a corner is for the next step
 	ground = next;
 	ground_relief = next_relief;
@@ -630,6 +636,16 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	}
 }
 
+// The box the patch is culled by. Its vertices are placed by the shader, so the mesh's own box is flat at height 0: this one
+// has to follow the heights, which also change under a patch that stands still (a height source set or ready later, an edit).
+void GroundSurface3D::_update_patch_bounds() {
+	if (!mesh_instance || !field.valid || ground_min > ground_max) {
+		return;
+	}
+	const Vector2 size = field.rect().size;
+	mesh_instance->set_custom_aabb(AABB(Vector3(-size.x * 0.5f, ground_min - skirt - 1.0f, -size.y * 0.5f), Vector3(size.x, ground_max - ground_min + skirt + 2.0f, size.y)));
+}
+
 void GroundSurface3D::_ground_changed() {
 	const int p_n = ground_n;
 	gpu_ground_dirty = true;
@@ -640,6 +656,7 @@ void GroundSurface3D::_ground_changed() {
 		ground_min = MIN(ground_min, h);
 		ground_max = MAX(ground_max, h);
 	}
+	_update_patch_bounds();
 	Vector<uint8_t> bytes;
 	bytes.resize(p_n * p_n * 4);
 	memcpy(bytes.ptrw(), ground.ptr(), p_n * p_n * 4);
@@ -661,7 +678,7 @@ void GroundSurface3D::_ground_changed() {
 		height_texture->update(height_image);
 	}
 	_update_land_normals();
-	fine_mesh.even_dirty = true;
+	fine_mesh.ground_dirty = true;
 }
 
 // The landscape's ENO and central-difference normals (Landscape3D::_normal_at, _normal_central_at) at its grid nodes
@@ -887,19 +904,8 @@ bool GroundSurface3D::_shift_cells(Vector2i p_move, const LocalVector<uint8_t> &
 		return false;
 	}
 	if (p_move != Vector2i()) {
-		LocalVector<Cell> next;
-		LocalVector<CellInput> next_inputs;
-		next.resize(n * n);
-		next_inputs.resize(n * n);
-		for (int z = MAX(0, -p_move.y); z < MIN(n, n - p_move.y); z++) {
-			for (int x = MAX(0, -p_move.x); x < MIN(n, n - p_move.x); x++) {
-				const int from = (z + p_move.y) * n + x + p_move.x;
-				next[z * n + x] = cells[from];
-				next_inputs[z * n + x] = cell_inputs[from];
-			}
-		}
-		cells = next;
-		cell_inputs = next_inputs;
+		ground_shift_window(cells.ptr(), n, p_move);
+		ground_shift_window(cell_inputs.ptr(), n, p_move);
 		if (cells_row >= 0) {
 			cells_row = CLAMP(cells_row - p_move.y, 0, n - 1);
 		}
@@ -4549,6 +4555,7 @@ void GroundSurface3D::_build_mesh() {
 			m.until[i] = 0.0;
 		}
 		m.blocks = (n - 1) / FineMesh::BLOCK_QUADS;
+		m.ground_dirty = true; // other tiles and blocks
 		m.merged.resize(m.blocks * m.blocks);
 		memset(m.merged.ptr(), 0, m.merged.size());
 		m.index_16 = verts.size() <= 65536;
@@ -4838,13 +4845,23 @@ void GroundSurface3D::_update_fine_tiles() {
 	if (m.n == 0 || mesh.is_null() || mesh->get_surface_count() == 0) {
 		return;
 	}
+	if (mesh_instance && !mesh_instance->is_visible()) {
+		perf_feature_add(PERF_GROUND_TILES_HIDDEN, 1);
+		return; // hidden in the physics step, and shown there again (_update_far()): this frame's process works them out
+	}
+	perf_feature_add(PERF_GROUND_TILES_UPDATES, 1);
 	const bool merge = GLOBAL_GET_CACHED(bool, "ground/patch/large_triangles_where_even");
 	const Vector4 cliff = Landscape3D::get_last_cliff_relief();
 	const Vector4 bank = Landscape3D::get_last_bank_relief();
-	if (merge && (m.even_dirty || center != m.center || cliff != m.cliff || bank.x != m.bank.x || bank.y != m.bank.y)) {
-		m.even_dirty = false;
+	if (m.ground_dirty || center != m.center || cliff != m.cliff || bank.x != m.bank.x || bank.y != m.bank.y) {
+		m.ground_dirty = false;
 		m.cliff = cliff;
 		m.bank = bank;
+		m.even_found = false;
+		m.ledges_found = false;
+	}
+	if (merge && !m.even_found) {
+		m.even_found = true;
 		_find_even_blocks();
 	}
 	LocalVector<uint8_t> merged;
@@ -4858,6 +4875,12 @@ void GroundSurface3D::_update_fine_tiles() {
 	const double now = OS::get_singleton()->get_ticks_usec() / 1000000.0;
 	LocalVector<uint8_t> want;
 	want.resize(count);
+	LocalVector<uint8_t> cause; // the first FineCause that asks for each tile
+	cause.resize(count);
+	for (uint8_t &c : cause) {
+		c = FINE_PRINTS;
+	}
+	FineCause marking = FINE_PRINTS;
 	const bool all = !GLOBAL_GET_CACHED(bool, "ground/patch/fine_triangles_where_marked");
 	for (uint8_t &w : want) {
 		w = all;
@@ -4873,6 +4896,9 @@ void GroundSurface3D::_update_fine_tiles() {
 		}
 		return lo;
 	};
+	// What mark() writes: a tile that needs its fine triangles, a block that keeps its small ones.
+	uint8_t *mark_fine = want.ptr();
+	uint8_t *mark_merged = merged.ptr();
 	auto mark = [&](const Rect2 &p_rect, bool p_grid_only = false) {
 		const Rect2 r(p_rect.position - center, p_rect.size);
 		if (merge && r.position.x < -m.coords[0] && r.position.y < -m.coords[0] && r.get_end().x > m.coords[0] && r.get_end().y > m.coords[0]) {
@@ -4880,7 +4906,7 @@ void GroundSurface3D::_update_fine_tiles() {
 			const int b1 = block_at(r.get_end().x);
 			const int c1 = block_at(r.get_end().y);
 			for (int z = block_at(r.position.y); z <= c1; z++) {
-				memset(&merged[z * m.blocks + b0], 0, b1 - b0 + 1);
+				memset(&mark_merged[z * m.blocks + b0], 0, b1 - b0 + 1);
 			}
 		}
 		if (p_grid_only) {
@@ -4892,7 +4918,11 @@ void GroundSurface3D::_update_fine_tiles() {
 		const int z1 = MIN((int)Math::floor((p_rect.position.y + p_rect.size.y - origin.y) / size), m.tiles - 1);
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
-				want[z * m.tiles + x] = 1;
+				uint8_t &w = mark_fine[z * m.tiles + x];
+				if (!w && mark_fine == want.ptr()) {
+					cause[z * m.tiles + x] = marking;
+				}
+				w = 1;
 			}
 		}
 	};
@@ -4935,6 +4965,7 @@ void GroundSurface3D::_update_fine_tiles() {
 	}
 	if (wind_ripples && ripples.valid && int(ripple_blocks.size()) == ripple_blocks_n * ripple_blocks_n) {
 		const float side = RIPPLE_BLOCK * ripples.cell;
+		marking = FINE_RIPPLES;
 		for (int i = 0; i < ripple_blocks_n * ripple_blocks_n; i++) {
 			if (ripple_blocks[i]) {
 				mark(Rect2((Vector2(ripples.origin) + Vector2(i % ripple_blocks_n, i / ripple_blocks_n) * RIPPLE_BLOCK) * ripples.cell, Vector2(side, side)).grow(ripples.cell));
@@ -4944,6 +4975,7 @@ void GroundSurface3D::_update_fine_tiles() {
 	if (!crack_shown.is_empty() && int(crack_shown.size()) == ground_n * ground_n) {
 		// Open drying cracks: slots, rims and curls the vertices carry as finely as the field's texels lie (material.cpp
 		// ground_deform_top()), the shading only what is finer. Their state blends into the lattice's next cells.
+		marking = FINE_CRACKS;
 		for (int z = 0; z < ground_n; z++) {
 			const uint8_t *row = &crack_shown[z * ground_n];
 			for (int x = 0; x < ground_n; x++) {
@@ -4958,23 +4990,46 @@ void GroundSurface3D::_update_fine_tiles() {
 		}
 	}
 	if (!all && m.tiles > 0 && ground_valid && (cliff.x > 0.0f || bank.x > 0.0f)) {
-		// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
-		const float reach = MAX(5.25f * MAX(cliff.x, bank.x), MAX(ground_spacing, cliff.y)); // and the landscape's grid
-		const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
-		const float width = size * m.tiles + 2.0f * reach;
-		const int x0 = MAX((int)Math::floor((origin.x - reach) / ground_spacing) - ground_origin.x, 0);
-		const int z0 = MAX((int)Math::floor((origin.y - reach) / ground_spacing) - ground_origin.y, 0);
-		const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 2);
-		const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 2);
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const float *h = &ground[z * ground_n + x];
-				const float dx = MAX(Math::abs(h[1] - h[0]), Math::abs(h[ground_n + 1] - h[ground_n]));
-				const float dz = MAX(Math::abs(h[ground_n] - h[0]), Math::abs(h[ground_n + 1] - h[1]));
-				if (dx * dx + dz * dz > steepest) {
-					mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2(ground_spacing, ground_spacing)).grow(reach));
+		// The ledges go by the ground alone: found again when it, the patch's place or the relief changes, kept otherwise.
+		if (!m.ledges_found || m.ledges_merge != merge) {
+			m.ledges_found = true;
+			m.ledges_merge = merge;
+			m.ledges.resize(count);
+			memset(m.ledges.ptr(), 0, count);
+			m.ledge_free.resize(m.blocks * m.blocks);
+			memset(m.ledge_free.ptr(), 1, m.ledge_free.size());
+			mark_fine = m.ledges.ptr();
+			mark_merged = m.ledge_free.ptr();
+			perf_feature_add(PERF_GROUND_LEDGE_SEARCHES, 1);
+			// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
+			const float reach = MAX(5.25f * MAX(cliff.x, bank.x), MAX(ground_spacing, cliff.y)); // and the landscape's grid
+			const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
+			const float width = size * m.tiles + 2.0f * reach;
+			const int x0 = MAX((int)Math::floor((origin.x - reach) / ground_spacing) - ground_origin.x, 0);
+			const int z0 = MAX((int)Math::floor((origin.y - reach) / ground_spacing) - ground_origin.y, 0);
+			const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 2);
+			const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 2);
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const float *h = &ground[z * ground_n + x];
+					const float dx = MAX(Math::abs(h[1] - h[0]), Math::abs(h[ground_n + 1] - h[ground_n]));
+					const float dz = MAX(Math::abs(h[ground_n] - h[0]), Math::abs(h[ground_n + 1] - h[1]));
+					if (dx * dx + dz * dz > steepest) {
+						mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2(ground_spacing, ground_spacing)).grow(reach));
+					}
 				}
 			}
+			mark_fine = want.ptr();
+			mark_merged = merged.ptr();
+		}
+		for (int i = 0; i < count; i++) {
+			if (m.ledges[i] && !want[i]) {
+				want[i] = 1;
+				cause[i] = FINE_LEDGES;
+			}
+		}
+		for (uint32_t i = 0; i < merged.size(); i++) {
+			merged[i] &= m.ledge_free[i];
 		}
 	}
 	if (center != m.center) {
@@ -4987,7 +5042,14 @@ void GroundSurface3D::_update_fine_tiles() {
 		if (want[i] && !all) {
 			m.until[i] = now + 1.0;
 		}
-		want[i] = want[i] || (!all && now < m.until[i]); // no flicker while a slope's last grains settle
+		if (!want[i] && !all && now < m.until[i]) {
+			want[i] = 1; // no flicker while a slope's last grains settle
+			cause[i] = FINE_SETTLING;
+		}
+	}
+	memset(fine_causes, 0, sizeof(fine_causes));
+	for (int i = 0; i < count && !all; i++) {
+		fine_causes[cause[i]] += want[i];
 	}
 	// No block over a fine tile.
 	const Rect2i middle(0, 0, m.hi - m.lo, m.hi - m.lo);
@@ -5008,7 +5070,9 @@ void GroundSurface3D::_update_fine_tiles() {
 			}
 		}
 	}
-	if (m.written && memcmp(want.ptr(), m.fine.ptr(), count) == 0 && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
+	// Without fine tiles both lists are null, which memcmp() may not be given even for no bytes: the compiler then took
+	// want for allocated and freed it.
+	if (m.written && (count == 0 || memcmp(want.ptr(), m.fine.ptr(), count) == 0) && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
 		return;
 	}
 	m.written = true;
@@ -5052,6 +5116,39 @@ int GroundSurface3D::get_fine_tile_count() const {
 
 int GroundSurface3D::get_patch_triangle_count() const {
 	return fine_mesh.n > 0 ? fine_mesh.count / 3 : patch_triangles;
+}
+
+Dictionary GroundSurface3D::get_patch_stats() const {
+	const FineMesh &m = fine_mesh;
+	int merged = 0;
+	for (uint8_t b : m.merged) {
+		merged += b;
+	}
+	Dictionary d;
+	d["shown"] = int(mesh_instance && mesh_instance->is_visible()); // hidden far from the camera and where no ground has loaded
+	d["triangles"] = get_patch_triangle_count();
+	d["triangles_all_fine"] = m.n > 0 ? m.capacity / 3 : patch_triangles;
+	d["fine_tiles"] = get_fine_tile_count();
+	d["tiles"] = m.tiles * m.tiles;
+	d["fine_for_prints"] = fine_causes[FINE_PRINTS];
+	d["fine_for_ripples"] = fine_causes[FINE_RIPPLES];
+	d["fine_for_cracks"] = fine_causes[FINE_CRACKS];
+	d["fine_for_ledges"] = fine_causes[FINE_LEDGES];
+	d["fine_settling"] = fine_causes[FINE_SETTLING];
+	d["merged_blocks"] = merged;
+	d["blocks"] = m.blocks * m.blocks;
+	return d;
+}
+
+Dictionary GroundSurface3D::get_gpu_water_stats() const {
+	Dictionary d;
+	d["steps"] = gpu_water_steps;
+	d["of"] = gpu_steps;
+	d["runoff"] = gpu_water_causes[WATER_RUNOFF];
+	d["rain"] = gpu_water_causes[WATER_RAIN];
+	d["standing"] = gpu_water_causes[WATER_STANDING];
+	d["seeping"] = gpu_water_causes[WATER_SEEPING];
+	return d;
 }
 
 void GroundSurface3D::_update_patch_material() {
@@ -5140,6 +5237,7 @@ Vector2i GroundSurface3D::_lattice_origin_at(const Vector2 &p_corner) const {
 
 // Which tile the followed point walks onto next, and the ground heights the patch will need there, a few each step.
 void GroundSurface3D::_look_ahead(const Vector3 &p_at, float p_delta) {
+	_ahead_finish();
 	const Vector2 at(p_at.x, p_at.z);
 	const float tile = field.tile_size();
 	const Vector2 v = p_delta > 0.0f ? (at - look_from) / p_delta : Vector2();
@@ -5228,18 +5326,88 @@ void GroundSurface3D::_look_ahead(const Vector3 &p_at, float p_delta) {
 	}
 	// Done by half the way to the edge.
 	int left = MAX(16, int(Math::ceil(ahead_left * p_delta / MAX(0.5f * MIN(tx, tz), p_delta))));
-	const GroundHeightQuery q = _height_query();
+	ahead_batch.clear();
 	for (; ahead_next < an * an && left > 0; ahead_next++) {
-		const int x = ahead_next % an;
-		const int z = ahead_next / an;
-		if (ahead_have[ahead_next] || !wanted(x, z)) {
+		if (ahead_have[ahead_next] || !wanted(ahead_next % an, ahead_next / an)) {
 			continue;
 		}
-		const float h = q.height(Vector3((go.x + x) * ground_spacing, 0.0f, (go.y + z) * ground_spacing), &ahead_relief[ahead_next]);
-		ahead_ground[ahead_next] = h;
-		ahead_have[ahead_next] = Math::is_finite(h); // no ground yet: asked again at the step
+		ahead_batch.push_back(ahead_next);
 		ahead_left--;
 		left--;
+	}
+	_ahead_start();
+}
+
+// This step's heights (ahead_batch) are read on a worker while the step goes on, and the step ends them (_ahead_finish()):
+// so nothing they read changes under them. Whatever a worker has not begun by then, or cannot ask (a script), is read here.
+void GroundSurface3D::_ahead_start() {
+	if (ahead_batch.is_empty()) {
+		return;
+	}
+	ahead_query = _height_query();
+	ahead_batch_next.store(0);
+	ahead_open = true;
+	if (ahead_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(ahead_task)) {
+			return; // An earlier step's, which the pool has not come to yet.
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(ahead_task);
+		ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	if (!ahead_query.is_thread_safe()) {
+		return;
+	}
+	ahead_state.store(AHEAD_WAITING);
+	ahead_task = WorkerThreadPool::get_singleton()->add_native_task(&GroundSurface3D::_ahead_run, this, true, "Ground heights ahead");
+}
+
+void GroundSurface3D::_ahead_run(void *p_self) {
+	GroundSurface3D *self = static_cast<GroundSurface3D *>(p_self);
+	uint32_t waiting = AHEAD_WAITING;
+	if (!self->ahead_state.compare_exchange_strong(waiting, AHEAD_RUNNING)) {
+		return; // The step it was for did without it.
+	}
+	const bool was_safe = is_current_thread_safe_for_nodes();
+	set_current_thread_safe_for_nodes(true); // The step that waits for this keeps the nodes read here as they are.
+	GroundHeightQuery q = self->ahead_query;
+	q.space = nullptr; // No ray from here: a point without another answer is asked again when it comes in.
+	perf_feature_add(PERF_GROUND_HEIGHTS_ON_WORKERS, self->_ahead_heights(q));
+	set_current_thread_safe_for_nodes(was_safe);
+}
+
+// Reads the batch's heights that nobody has taken yet, a few at a time. The count.
+int GroundSurface3D::_ahead_heights(const GroundHeightQuery &p_query) {
+	const uint32_t some = 8;
+	int done = 0;
+	for (;;) {
+		const uint32_t from = ahead_batch_next.fetch_add(some);
+		if (from >= ahead_batch.size()) {
+			return done;
+		}
+		const uint32_t to = MIN(from + some, ahead_batch.size());
+		for (uint32_t k = from; k < to; k++) {
+			const int i = ahead_batch[k];
+			const float h = p_query.height(Vector3((ahead_origin.x + i % ahead_n) * ground_spacing, 0.0f, (ahead_origin.y + i / ahead_n) * ground_spacing), &ahead_relief[i]);
+			ahead_ground[i] = h;
+			ahead_have[i] = Math::is_finite(h); // no ground yet: asked again at the step
+			done++;
+		}
+	}
+}
+
+void GroundSurface3D::_ahead_finish() {
+	if (!ahead_open) {
+		return;
+	}
+	ahead_open = false;
+	uint32_t waiting = AHEAD_WAITING;
+	const bool alone = ahead_task == WorkerThreadPool::INVALID_TASK_ID || ahead_state.compare_exchange_strong(waiting, AHEAD_IDLE) || waiting == AHEAD_IDLE;
+	perf_feature_add(PERF_GROUND_HEIGHTS_AHEAD, ahead_batch.size());
+	_ahead_heights(ahead_query);
+	if (!alone) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(ahead_task); // The few points it is at.
+		ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+		ahead_state.store(AHEAD_IDLE);
 	}
 }
 
@@ -5301,7 +5469,7 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	if (patch_moved) {
 		if (mesh_instance) {
 			mesh_instance->set_global_transform(Transform3D(Basis(), Vector3(c.x, 0.0f, c.y)));
-			mesh_instance->set_custom_aabb(AABB(Vector3(-r.size.x * 0.5f, ground_min - skirt - 1.0f, -r.size.y * 0.5f), Vector3(r.size.x, ground_max - ground_min + skirt + 2.0f, r.size.y)));
+			_update_patch_bounds();
 		}
 		// Mesh UVs are metres from the patch centre: keep the material's world mapping.
 		if (BaseMaterial3D *bm = Object::cast_to<BaseMaterial3D>(patch_material.ptr())) {
@@ -5792,20 +5960,7 @@ void GroundSurface3D::_ripple_job_launch(const LocalVector<float> &p_q, Vector2 
 }
 
 void GroundSurface3D::_shift_lattice(LocalVector<float> &r_values, Vector2i p_old_origin, Vector2i p_new_origin, int p_n, int p_stride) {
-	LocalVector<float> out;
-	out.resize(p_n * p_n * p_stride);
-	const Vector2i d = p_new_origin - p_old_origin;
-	for (int z = 0; z < p_n; z++) {
-		for (int x = 0; x < p_n; x++) {
-			const int sx = x + d.x;
-			const int sz = z + d.y;
-			const bool in = sx >= 0 && sz >= 0 && sx < p_n && sz < p_n;
-			for (int k = 0; k < p_stride; k++) {
-				out[(z * p_n + x) * p_stride + k] = in ? r_values[(sz * p_n + sx) * p_stride + k] : 0.0f;
-			}
-		}
-	}
-	r_values = out;
+	ground_shift_window(r_values.ptr(), p_n, p_new_origin - p_old_origin, p_stride);
 }
 
 // Sand and water (docs/ideas/sand.md, stage 4). Twice a second, on a 1 m grid over the lattice: the water over
@@ -6402,6 +6557,10 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 		for (int i = 0; i < n * n && !pmud; i++) {
 			pmud = plant_mud_state[i] > 0.0f;
 		}
+	}
+	if (pmud != plant_mud_published && (on || active == this)) {
+		_set_global("ground_plant_mud", pmud, RSE::GLOBAL_VAR_TYPE_BOOL); // the path tracer: herbs let less light through
+		plant_mud_published = pmud;
 	}
 	// Then, with coloured deposits (a debris fan's ash and char), their block (cover; linear colour; texel 5's tag
 	// 7.5): the ground shows the deposit in the colour the flow's sheet draws it with (material.cpp
@@ -8675,6 +8834,11 @@ void GroundSurface3D::_notification(int p_what) {
 				WorkerThreadPool::get_singleton()->wait_for_task_completion(ripple_task);
 				ripple_task = WorkerThreadPool::INVALID_TASK_ID;
 			}
+			_ahead_finish();
+			if (ahead_task != WorkerThreadPool::INVALID_TASK_ID) {
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(ahead_task);
+				ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+			}
 			if (ripple_ahead_task != WorkerThreadPool::INVALID_TASK_ID) {
 				WorkerThreadPool::get_singleton()->wait_for_task_completion(ripple_ahead_task);
 				ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
@@ -8713,6 +8877,20 @@ void GroundSurface3D::_notification(int p_what) {
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 			const double delta = get_physics_process_delta_time();
+			// BERLENGA_SLOW_TICK_MS=N (the tree's slow step trace): a step longer than N ms prints its parts over a tenth
+			// of that, so a rare long step names its part.
+			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+			String slow_parts;
+			uint64_t part_t = t0;
+			auto part = [&](const char *p_name) {
+				if (slow_ms > 0.0f) {
+					const uint64_t now = OS::get_singleton()->get_ticks_usec();
+					if (now - part_t > uint64_t(slow_ms * 100.0f)) {
+						slow_parts += vformat(" %s %.1f", p_name, double(now - part_t) / 1000.0);
+					}
+					part_t = now;
+				}
+			};
 			if (!active) {
 				active = this;
 				WorldContracts::register_ground(this);
@@ -8721,6 +8899,7 @@ void GroundSurface3D::_notification(int p_what) {
 				_sync_patch_params();
 			}
 			_update_far();
+			part("update_far");
 			// Paused (still shots): the field, its texture and every read stay as they are; nothing steps, follows or
 			// reads back, which on a software GPU is most of a frame.
 			if (simulation_paused) {
@@ -8728,63 +8907,95 @@ void GroundSurface3D::_notification(int p_what) {
 				break;
 			}
 			_follow(_follow_position());
+			part("follow");
 			_look_ahead(_follow_position(), float(delta)); // from the tile it is on now
+			part("look_ahead");
 			if (!buried_kicks.is_empty()) {
 				_buried_kicks_update();
 			}
 			_loose_update(float(delta));
+			part("loose_update");
 			_silt_wind_emit();
+			part("silt_wind_emit");
 			if (!pending_puddles.is_empty()) {
 				_puddles_update(delta);
+				part("puddles_update");
 			}
 			puddle_accum += delta;
 			if (puddle_accum >= 0.5) {
 				_wear_publish();
+				part("wear_publish");
 				_buried_update();
+				part("buried_update");
 				_world_puddles_update(puddle_accum);
+				part("world_puddles_update");
 				_peat_water_update(puddle_accum);
+				part("peat_water_update");
 				_silt_wind_update(float(puddle_accum));
+				part("silt_wind_update");
 				puddle_accum = 0.0;
 			}
 			wear_clock += delta;
 			cells_accum += delta;
 			if (cells_accum >= 2.0) {
 				_wear_update(cells_accum);
+				part("wear_update");
 				_trail_pug_update(float(cells_accum));
+				part("trail_pug_update");
 				_trail_wallow_update(float(cells_accum));
+				part("trail_wallow_update");
 				cells_accum = 0.0;
 				_update_cells_begin();
+				part("update_cells_begin");
 			}
 			if (cells_row >= 0) {
 				// Rows by time: a slow tick rate still ends the sweep before the next one starts.
 				_update_cells_rows(MAX(1, (int)Math::ceil(ground_n * delta / REFRESH_SECONDS - 1e-3)));
+				part("update_cells_rows");
 			}
 			water_accum += delta;
-			_water_sample(MIN(float(water_accum) / 0.5f, 1.0f));
-			if (water_accum >= 0.5) {
+			if (water_sweep_origin != ground_origin) {
+				water_sweep_origin = ground_origin;
+				water_from = water_accum - delta; // The patch has moved: its water is asked anew, over half a second from now.
+			}
+			_water_sample(CLAMP(float(water_accum - water_from) / 0.5f, 0.0f, 1.0f));
+			part("water_sample");
+			// (A patch that moves again before that is done, as under a car, waits a second at most.)
+			if (water_accum - water_from >= 0.5 || water_accum >= 1.0) {
 				_water_update(water_accum);
+				part("water_update");
 				_crack_update(water_accum);
+				part("crack_update");
 				_ice_update(water_accum);
+				part("ice_update");
 				_plant_mud_update(water_accum);
+				part("plant_mud_update");
 				_frost_update(water_accum);
+				part("frost_update");
 				_crust_update(water_accum);
+				part("crust_update");
 				water_accum = 0.0;
+				water_from = 0.0;
 			}
 			wet_publish_accum += delta;
 			if (wet_publish_accum >= 0.5) {
 				_wet_publish(true);
+				part("wet_publish");
 				wet_publish_accum = 0.0;
 			}
 			wind_accum += delta;
 			if (wind_accum >= 0.5) {
 				_wind_update(wind_accum);
+				part("wind_update");
 				_scours_heal(float(wind_accum) * ripple_time_scale, _wind_10m().length());
+				part("scours_heal");
 				wind_accum = 0.0;
 			}
 			if (swash_marks) {
 				swash_accum += delta;
 				if (swash_accum >= 0.1) {
 					_swash_update(swash_accum);
+					part("swash_update");
 					swash_accum = 0.0;
 				}
 			}
@@ -8792,6 +9003,7 @@ void GroundSurface3D::_notification(int p_what) {
 				runoff_accum += delta;
 				if (runoff_accum >= 0.5) {
 					_runoff_update(runoff_accum);
+					part("runoff_update");
 					runoff_accum = 0.0;
 				}
 			}
@@ -8800,9 +9012,11 @@ void GroundSurface3D::_notification(int p_what) {
 				_gpu_release();
 				field.invalidate();
 				_follow(_follow_position());
+				part("follow");
 			}
 			if (on_gpu && field.valid) {
 				_gpu_take();
+				part("gpu_take");
 				_bump_deform_serial();
 				Columns cols;
 				cols.surface = this;
@@ -8812,12 +9026,16 @@ void GroundSurface3D::_notification(int p_what) {
 				field.stamp_sink = &gpu_sink;
 				field.impact_sink = standing_water ? &water_impact_events : nullptr;
 				field.press_bodies(get_tree(), deform_groups, cols, character_mass, character_contact_area, contact_tolerance, delta);
+				part("press_bodies");
 				field.impact_sink = nullptr;
 				_water_impacts_update(delta);
 				field.stamp_sink = nullptr;
 				_plough_bodies();
+				part("plough_bodies");
 				_avalanche_update(delta);
+				part("avalanche_update");
 				_update_mats(delta);
+				part("update_mats");
 				age_accum += delta;
 				double age = 0.0;
 				if (age_accum >= 1.0) {
@@ -8831,6 +9049,7 @@ void GroundSurface3D::_notification(int p_what) {
 					readback = true;
 				}
 				_gpu_submit(delta, age, readback, false);
+				part("gpu_submit");
 			} else if (field.valid) {
 				Columns cols;
 				cols.surface = this;
@@ -8838,11 +9057,15 @@ void GroundSurface3D::_notification(int p_what) {
 				field.press_settle = c.deformable ? CLAMP(3.0f / MAX(c.rate, 1e-3f), 1.0f, 600.0f) : 1.0f;
 				field.impact_sink = standing_water ? &water_impact_events : nullptr;
 				field.press_bodies(get_tree(), deform_groups, cols, character_mass, character_contact_area, contact_tolerance, delta);
+				part("press_bodies");
 				field.impact_sink = nullptr;
 				_water_impacts_update(delta);
 				_plough_bodies();
+				part("plough_bodies");
 				_avalanche_update(delta);
+				part("avalanche_update");
 				_update_mats(delta);
+				part("update_mats");
 				auto ground_fn = [this](float x, float z) { return _ground_at(x, z); };
 				auto params_fn = [this](float x, float z, float &r_tan, float &r_rate, float &r_max) {
 					const Cell &cl = _cell_at(x, z);
@@ -8864,9 +9087,16 @@ void GroundSurface3D::_notification(int p_what) {
 			if (field.dirty && !on_gpu) {
 				_upload();
 			}
+			_ahead_finish();
+			part("ahead_finish");
 			_ripples_update(delta);
+			part("ripples_update");
 			_publish();
+			part("publish");
 			step_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+			if (slow_ms > 0.0f && step_msec > slow_ms) {
+				print_line(vformat("GROUND SLOW STEP %s frame %d: %.1f ms:%s", get_name(), Engine::get_singleton()->get_process_frames(), step_msec, slow_parts));
+			}
 		} break;
 	}
 }
@@ -11530,11 +11760,13 @@ void GroundSurface3D::_gpu_submit(double p_delta, double p_age, bool p_readback,
 	if (is_near_active()) {
 		_ruts_read_gpu(near_fld, rut_near, near_host, rut_near_pending);
 	}
+	gpu_cells_packed = false;
 	_gpu_submit_field(gpu_host, field, gpu_ground_dirty, gpu_cells_dirty, gpu_slow_accum, 1, terrain_margin + skirt_fade, p_delta, p_age, p_readback, p_sync);
 	if (is_near_active()) {
 		// The near field lies inside the main one's deformable middle: no edge margin of its own.
 		_gpu_submit_field(near_host, near_fld, near_ground_dirty, near_cells_dirty, near_slow_accum, _near_passes(), 0.0f, p_delta, p_age, p_readback, p_sync);
 	}
+	gpu_cells_bytes.clear();
 	if ((standing_water || _runoff_on_gpu()) && p_delta > 0.0 && !water_discs.is_empty()) {
 		// The discs this step applied (the first WATER_DISCS) are done; the rest wait for the next.
 		const int done = MIN((int)water_discs.size(), WATER_DISCS);
@@ -11628,10 +11860,16 @@ void GroundSurface3D::_gpu_submit_field(GroundDeformGPUHost &r_host, const Groun
 	}
 	PackedByteArray cell_bytes;
 	if (r_cells_dirty && ground_valid) {
-		cell_bytes = _gpu_cells();
+		// The main and the near field read the same cells: packed once for both.
+		if (!gpu_cells_packed) {
+			gpu_cells_bytes = _gpu_cells();
+			gpu_cells_hash = gpu_cells_bytes.size() > 0 ? hash_murmur3_buffer(gpu_cells_bytes.ptr(), gpu_cells_bytes.size()) : 0;
+			gpu_cells_packed = true;
+		}
+		cell_bytes = gpu_cells_bytes;
 		// The cells refresh every 2 s; most refreshes change nothing (dry still weather), and one that changes
 		// nothing would only re-upload them and keep a slide's minute of slumping going for ever.
-		const uint32_t hash = cell_bytes.size() > 0 ? hash_murmur3_buffer(cell_bytes.ptr(), cell_bytes.size()) : 0;
+		const uint32_t hash = gpu_cells_hash;
 		if (cell_bytes.size() > 0 && hash == r_host.cells_hash && !r_host.reset) {
 			r_cells_dirty = false;
 			cell_bytes.clear();
@@ -11681,6 +11919,7 @@ void GroundSurface3D::_gpu_submit_field(GroundDeformGPUHost &r_host, const Groun
 	// Standing water runs while there is some, rain falls, or ground water seeps into a print.
 	int water_passes = 0;
 	if ((standing_water || _runoff_on_gpu()) && p_delta > 0.0) {
+		gpu_steps++;
 		const WorldWeather *wm = _weather();
 		const bool rain = wm && wm->precipitation_at(Vector3(center.x, _ground_at(center.x, center.y), center.y)) > 0.0f;
 		const bool runoff = _runoff_on_gpu() && (rain || runoff_seep_any || water_seen > 0.0f);
@@ -11688,6 +11927,7 @@ void GroundSurface3D::_gpu_submit_field(GroundDeformGPUHost &r_host, const Groun
 			flags |= GroundDeformGPU::STEP_WATER;
 			water_passes = _water_passes(p_field, p_delta);
 			gpu_water_steps++;
+			gpu_water_causes[runoff ? WATER_RUNOFF : (rain ? WATER_RAIN : (water_seen > 0.0f || !water_discs.is_empty() ? WATER_STANDING : WATER_SEEPING))]++;
 		}
 		if (runoff) {
 			// The water cuts and fills the bed: the cuts' walls slump while it runs.
@@ -12448,6 +12688,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_ripples_ready"), &GroundSurface3D::is_ripples_ready);
 	ClassDB::bind_method(D_METHOD("get_ripple_steps"), &GroundSurface3D::get_ripple_steps);
 	ClassDB::bind_method(D_METHOD("get_gpu_water_steps"), &GroundSurface3D::get_gpu_water_steps);
+	ClassDB::bind_method(D_METHOD("get_gpu_water_stats"), &GroundSurface3D::get_gpu_water_stats);
 	ClassDB::bind_method(D_METHOD("get_ripple_heights"), &GroundSurface3D::get_ripple_heights);
 	ClassDB::bind_method(D_METHOD("get_ripple_origin"), &GroundSurface3D::get_ripple_origin);
 	ClassDB::bind_method(D_METHOD("get_ripple_cell"), &GroundSurface3D::get_ripple_cell);
@@ -12459,6 +12700,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ripple_show_at", "position"), &GroundSurface3D::get_ripple_show_at);
 	ClassDB::bind_method(D_METHOD("get_fine_tile_count"), &GroundSurface3D::get_fine_tile_count);
 	ClassDB::bind_method(D_METHOD("get_patch_triangle_count"), &GroundSurface3D::get_patch_triangle_count);
+	ClassDB::bind_method(D_METHOD("get_patch_stats"), &GroundSurface3D::get_patch_stats);
 	ClassDB::bind_method(D_METHOD("add_scour", "position", "radius", "amount"), &GroundSurface3D::add_scour);
 	ClassDB::bind_method(D_METHOD("get_scour_at", "position"), &GroundSurface3D::get_scour_at);
 	ClassDB::bind_method(D_METHOD("clear_scours"), &GroundSurface3D::clear_scours);

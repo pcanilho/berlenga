@@ -46,6 +46,7 @@ void XPBDClothSolver::clear() {
 	uvs.clear();
 	last_tears.clear();
 	bends.clear();
+	bends_dirty = false;
 	lra_pin.clear();
 	lra_dist.clear();
 	lra_dirty = true;
@@ -287,32 +288,53 @@ static float _cot(const Vector3 &p_a, const Vector3 &p_b) {
 // the energy rigidity / (A0 + A1) * |sum K_i x_i|^2 / 2 per edge. That normalisation is the one under which a sheet
 // bent to curvature k stores rigidity * k^2 / 2 per area, as a plate does (checked numerically on right-triangle and
 // equilateral meshes at 2.5 to 10 mm: 0.97 to 1.0, the rest is the border); Bergou's 3 / (A0 + A1) is for their
-// mean-curvature form, three times that. Rebuilt from the current triangles after any tear.
+// mean-curvature form, three times that. Rebuilt from the current triangles by the first step after any cut, however
+// many there were.
 void XPBDClothSolver::_build_bends() {
+	bends_dirty = false;
+	bend_builds++;
 	bends.clear();
 	if (settings.bend_model != BEND_ISOMETRIC || indices.size() < 6) {
 		return;
 	}
-	HashMap<uint64_t, int> first_opp; // packed (min, max) edge -> opposite corner of the first triangle seen
+	// Each edge's first triangle, as a list per lower vertex: a vertex has a handful of edges.
+	struct Edge {
+		int other = 0; // the higher vertex
+		int opp = 0; // the triangle's third corner
+		int next = -1;
+	};
+	LocalVector<Edge> edges;
+	edges.reserve(indices.size());
+	LocalVector<int> first;
+	first.resize(positions.size());
+	for (uint32_t i = 0; i < first.size(); i++) {
+		first[i] = -1;
+	}
 	for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
 		const int v[3] = { indices[t], indices[t + 1], indices[t + 2] };
 		for (int e = 0; e < 3; e++) {
 			const int a = v[e];
 			const int b = v[(e + 1) % 3];
 			const int opp = v[(e + 2) % 3];
-			const uint64_t k = ((uint64_t)MAX(a, b) << 32) | (uint32_t)MIN(a, b);
-			HashMap<uint64_t, int>::Iterator it = first_opp.find(k);
-			if (it == first_opp.end()) {
-				first_opp[k] = opp;
+			const int low = MIN(a, b);
+			const int high = MAX(a, b);
+			int found = first[low];
+			while (found >= 0 && edges[found].other != high) {
+				found = edges[found].next;
+			}
+			if (found < 0) {
+				edges.push_back({ high, opp, first[low] });
+				first[low] = edges.size() - 1;
 				continue;
 			}
-			if (it->value == opp) {
+			const int first_opp = edges[found].opp;
+			if (first_opp == opp) {
 				continue;
 			}
 			IsoBend bend;
 			bend.v[0] = a;
 			bend.v[1] = b;
-			bend.v[2] = it->value;
+			bend.v[2] = first_opp;
 			bend.v[3] = opp;
 			const Vector3 &x0 = rest_positions[a];
 			const Vector3 &x1 = rest_positions[b];
@@ -677,6 +699,10 @@ int XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &p
 	if (n == 0 || p_dt <= 0.0f) {
 		return 0;
 	}
+	if (bends_dirty) {
+		_build_bends();
+		_bend_stiffness_ratio();
+	}
 	const int substeps = substeps_for(p_dt);
 	const float sdt = p_dt / (float)substeps;
 	// damping is the fraction of velocity lost per second; it is applied every substep, so per substep time.
@@ -799,10 +825,11 @@ int XPBDClothSolver::tear(const Vector2 &p_from, const Vector2 &p_to) {
 		kept.push_back(b);
 		kept.push_back(c);
 	}
-	indices = kept;
-	_build_bends();
-	_bend_stiffness_ratio();
-	lra_dirty = true;
+	if (kept.size() != indices.size()) {
+		indices = kept;
+		bends_dirty = true;
+		lra_dirty = true;
+	}
 	return removed;
 }
 
@@ -928,8 +955,7 @@ bool XPBDClothSolver::_split_vertex(int p_v, int p_toward) {
 			constraints.remove_at_unordered(ci);
 		}
 	}
-	_build_bends();
-	_bend_stiffness_ratio();
+	bends_dirty = true;
 	lra_dirty = true;
 	last_tears.push_back(positions[p_v]);
 	return true;
@@ -985,8 +1011,7 @@ int XPBDClothSolver::burn_away(const LocalVector<uint8_t> &p_gone) {
 			_vertex_mass(v);
 		}
 	}
-	_build_bends();
-	_bend_stiffness_ratio();
+	bends_dirty = true;
 	lra_dirty = true;
 	return removed;
 }

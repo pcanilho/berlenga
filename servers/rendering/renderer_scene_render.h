@@ -60,6 +60,8 @@ public:
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
 	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
 	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
+	// Keeps the path tracer's own parts out of raster (RenderGeometryInstance::set_ray_only()).
+	virtual bool geometry_instance_supports_ray_only() const { return false; }
 
 	/* Lights matched up to Geometry Instances */
 	virtual uint32_t get_max_lights_total() = 0;
@@ -294,6 +296,8 @@ public:
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
 	// The GPU leaves out the MultiMesh records whose sun shadows fall only where nothing seen receives them.
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
+	// Those masks come from the culling (RenderShadowData::receiver_grid), not from a depth prepass of the renderer's own.
+	virtual bool shadow_receiver_masks_from_culling() const { return false; }
 
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
@@ -362,6 +366,10 @@ public:
 		float receiver_move = 0.0; // How far the camera may move while the cascade is kept (0: drawn every frame).
 		float receiver_grow = 0.0; // What the camera may move until a cascade kept for the next frame is drawn again.
 		float soft_expand = 0.0;
+		// With shadow_receiver_masks_from_culling(): RECEIVER_GRID x RECEIVER_GRID cells across the cascade, each the light
+		// depth of the deepest receiver there, -INF without any. Holds until the frame's shadows are set up.
+		static constexpr int RECEIVER_GRID = 64;
+		const float *receiver_grid = nullptr;
 		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
 		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.
 		LocalVector<Plane> caster_planes;
@@ -419,6 +427,7 @@ public:
 	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
 	// The scenario the next render_scene() draws.
 	virtual void set_render_scenario(RID p_scenario) {}
+	virtual void scenario_freed(RID p_scenario) {}
 
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;

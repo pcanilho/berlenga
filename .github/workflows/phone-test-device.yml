@@ -18,17 +18,21 @@ on:
         description: Branch or commit to test (it has tools/phone_test.sh)
         default: main
       scene:
-        description: Scene of docs/bench
+        description: Scene of docs/bench. Several in one test, one after the other - phone_physx+phone_cloth
         default: mobile_smoke
       arguments:
-        description: Its arguments. The comparison needs the stills of --shots
-        default: --shots=lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges --measure --times=240 --heat=600
+        description: Its arguments. Empty for mobile_smoke - its stills, every feature timed, ten minutes of heat
+        default: ""
       phones:
         description: A space between phones, a comma between substitutes; one test each. "none" builds nothing and only lists what there is
         default: a35x,a54x,a16x pa1q,pa3q,e1q
       minutes:
         description: Longest time on a phone (45 at most)
         default: "25"
+      bake:
+        description: The app carries its shaders, as an exported game should. Without them the phone compiles all at its first start
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -42,7 +46,7 @@ concurrency:
 
 env:
   SCENE: ${{ inputs.scene }}
-  ARGUMENTS: ${{ inputs.arguments }}
+  ARGUMENTS: ${{ inputs.arguments || inputs.scene == 'mobile_smoke' && '--shots=lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges --measure --times=240 --heat=600' || '' }}
   PHONES: ${{ inputs.phones }}
   MINUTES: ${{ inputs.minutes }}
 
@@ -66,7 +70,7 @@ jobs:
             cache: phone-test-device|
             fallback: release-android-template_release-single|
             options: platform=android arch=arm64 target=template_release generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes
-            out: platform/android/java/lib/libs/release/arm64-v8a
+            out: bin
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
@@ -98,8 +102,33 @@ jobs:
           ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
 
+      # (The editor has them too: it can only bake the shaders of nodes that it knows.)
+      - name: PhysX SDKs (the phones' or this machine's)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ${{ matrix.name == 'android' && 'android' || 'host' }}
+
+      - name: Swappy, where the release's templates have it
+        if: matrix.name == 'android'
+        run: |
+          ! grep -q install_swappy .github/workflows/release.yml || python3 misc/scripts/install_swappy_android.py
+
       - name: Build
-        run: scons ${{ matrix.options }} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
+        run: scons ${{ matrix.options }} ${PHYSX_SCONS_ARGS:-} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
+
+      # (The engine calls the template's Java classes by name, so both come from one commit.)
+      - name: Android template
+        if: matrix.name == 'android'
+        run: |
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          cd platform/android/java
+          # (Maven Central turns hosted runners away now and then.)
+          for wait in 60 120 180 0; do
+            ./gradlew generateGodotTemplates --no-daemon && break
+            [ $wait != 0 ] || exit 1
+            sleep $wait
+          done
+          unzip -l ../../../bin/android_release.apk 'lib/*'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -107,6 +136,7 @@ jobs:
           path: |
             ${{ matrix.out }}/godot.linuxbsd.*
             ${{ matrix.out }}/*.so*
+            ${{ matrix.out }}/android_release.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -116,10 +146,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      # The app around the engine library: its Android template.
-      RELEASE: build-a7f97b69
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,23 +158,21 @@ jobs:
           pattern: engine-*
           path: engine
 
-      - name: Android template with this engine
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Android SDK
         run: |
-          id=${RELEASE#build-}
-          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p "berlenga-export-templates-android-$id.tpz"
-          unzip -q "berlenga-export-templates-android-$id.tpz" templates/android_release.apk
-          mkdir -p lib/arm64-v8a
-          cp "$(find engine/engine-android -name 'libgodot*.so' | head -1)" lib/arm64-v8a/libgodot_android.so
-          zip -q -d templates/android_release.apk 'lib/*/libgodot_android.so' 'lib/x86*' 'lib/armeabi*'
-          zip -q -0 templates/android_release.apk lib/arm64-v8a/libgodot_android.so
-          unzip -l templates/android_release.apk 'lib/*'
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;36.1.0" "platforms;android-36" > /dev/null
 
+      - uses: ./.github/actions/apt-update
+        if: inputs.bake
+      - name: A Vulkan driver and a screen, which baking needs
+        if: inputs.bake
+        run: sudo apt-get install -yq mesa-vulkan-drivers xvfb libxcursor1 libxi6 libxrender1 libxrandr2 libxinerama1 libxkbcommon0 libgl1 > /dev/null
+
       - name: Export
+        env:
+          BAKE: ${{ inputs.bake && '1' || '' }}
         run: |
-          export JAVA_HOME=$JAVA_HOME_21_X64 ANDROID_TEMPLATE=$PWD/templates/android_release.apk
+          export JAVA_HOME=$JAVA_HOME_21_X64 ANDROID_TEMPLATE=$PWD/engine/engine-android/android_release.apk
           GODOT=$(find "$PWD/engine/engine-linux" -name 'godot.linuxbsd.editor.*' | head -1)
           chmod +x "$GODOT"
           export GODOT
@@ -185,7 +210,7 @@ jobs:
         run: |
           case $MINUTES in '' | *[!0-9]*) echo "minutes: a number"; exit 1 ;; esac
           [ "$MINUTES" -ge 3 ] && [ "$MINUTES" -le 45 ] || { echo "minutes: 3 to 45"; exit 1; }
-          case $SCENE in *[!a-z0-9_]*) echo "scene: a folder's name"; exit 1 ;; esac
+          case $SCENE in *[!a-z0-9_+]*) echo "scene: a folder's name, or several with + between"; exit 1 ;; esac
           [ "$PHONES" != none ] || exit 0
           asked=$(wc -w <<< "$PHONES")
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
@@ -254,7 +279,7 @@ jobs:
           read -ra devices <<< "$DEVICES"
           # (No video, metrics or account: they take time and heat of their own. No second attempt: it is a test too.)
           gcloud firebase test android run --type=instrumentation --app=apps/app.apk --test=apps/test.apk "${devices[@]}" \
-            --timeout="${MINUTES}m" --environment-variables="name=${SCENE#phone_},seconds=$((MINUTES * 60 - 60))" \
+            --timeout="${MINUTES}m" --environment-variables="name=${SCENE//phone_/},seconds=$((MINUTES * 60 - 60))" \
             --directories-to-pull=/sdcard/Android/media/dev.berlenga.phonetest/phone_test --results-dir="$DIR" \
             --no-record-video --no-performance-metrics --no-auto-google-login --no-use-orchestrator --num-flaky-test-attempts=0 \
             2>&1 | tee run.log || echo "failed=1" >> "$GITHUB_ENV"
@@ -324,8 +349,8 @@ jobs:
             echo "== $phone"
             [ -f "$out/log.txt" ] || { echo "$phone: no results" | tee -a "$GITHUB_STEP_SUMMARY"; failed=1; continue; }
             tools/phone_test.sh check "$out" || failed=1
-            [ "$SCENE" = mobile_smoke ] || continue
             tools/phone_test_report.py "$out" | tee -a "$GITHUB_STEP_SUMMARY" || failed=1
+            [ "$SCENE" = mobile_smoke ] || continue
             xvfb-run -a tools/phone_test.sh compare "$out" ${shots//,/ } > "$out/compare.txt" 2>&1 || failed=1
             cat "$out/compare.txt"
             { echo '```'; grep COMPARE "$out/compare.txt" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

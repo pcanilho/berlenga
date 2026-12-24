@@ -43,6 +43,7 @@
 #include "modules/modules_enabled.gen.h" // For vegetation.
 
 #ifdef MODULE_VEGETATION_ENABLED
+#include "modules/terrain_deform/scan_texture_bc7.h"
 #include "modules/vegetation/plant_generator.h"
 #include "modules/vegetation/vegetation_motion_bound.h"
 #endif
@@ -724,7 +725,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 26 : 25, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(scan_texture_have_bc7() ? 28 : 27, h); // the impostor baker's version here: bump when its output changes
 	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
@@ -818,9 +819,9 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 		im->set_shader_parameter(SNAME("wind_bend"), 0.0f); // plant_impostor.cpp's lean: no bend, no wind.
 		im->set_shader_parameter(SNAME("wind_lin"), 0.0f);
 	}
-	// Block compression where this build has an encoder (editor builds: BC7 by cvtt): a quarter of RGBA8's memory.
+	// Block compression where this build has an encoder (BC7, on computers): a quarter of RGBA8's memory.
 	// The atlases already carry their mips (the albedo's keep their coverage), which compress() keeps.
-	if (im.is_valid() && Image::_image_compress_bptc_func) {
+	if (im.is_valid() && scan_texture_have_bc7()) {
 		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade", "impostor_sun", "impostor_sun_facing" };
 		for (const char *name : atlases) {
 			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
@@ -829,8 +830,7 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 				continue;
 			}
 			img = img->duplicate();
-			const bool albedo = String(name) == "impostor_albedo";
-			if (img->compress(Image::COMPRESS_BPTC, albedo ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK) {
+			if (scan_image_compress_bc7(img)) {
 				im->set_shader_parameter(StringName(name), ImageTexture::create_from_image(img));
 			}
 		}
@@ -1083,7 +1083,9 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 		}
 		made_kinds++;
 		const int atlas = kind.frame_size * impostor_frames;
-		texels += int64_t(atlas) * atlas * 3; // three RGBA8 atlases (albedo, normal, shade)
+		const Ref<ShaderMaterial> impostor_material = kind.impostor->surface_get_material(0);
+		const bool has_sun = impostor_material.is_valid() && Object::cast_to<Texture2D>(impostor_material->get_shader_parameter("impostor_sun")) != nullptr;
+		texels += int64_t(atlas) * atlas * (has_sun ? 5 : 3); // RGBA8 atlases: albedo, normal, shade and, for leaves, the sun's two
 		Dictionary d;
 		d["triangles"] = _triangle_count(kind.mesh);
 		d["radius"] = kind.radius * kind.scale_max;
@@ -1158,7 +1160,7 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 	st["nodes"] = nodes;
 	st["instances"] = instances;
 	st["unhung"] = unhung;
-	st["texture_mb"] = double(texels) * (Image::_image_compress_bptc_func ? 1.0 : 4.0) * 4.0 / 3.0 / (1024.0 * 1024.0); // with mips
+	st["texture_mb"] = double(texels) * (scan_texture_have_bc7() ? 1.0 : 4.0) * 4.0 / 3.0 / (1024.0 * 1024.0); // with mips
 	st["per_kind"] = per_kind;
 	st["bake_msec"] = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	return st;

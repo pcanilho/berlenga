@@ -695,12 +695,46 @@ private:
 	HashMap<Vector3i, FarShellTile> far_shell_tiles;
 	int far_shell_columns = 0;
 	bool _update_far_shell(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
-	MeshInstance3D *_build_far_shell_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_columns);
+	struct FarShellKind {
+		Ref<PlantSpecies> sp;
+		float height;
+		Color color;
+		float cover; // At most.
+		float reach; // m: where its own plants end (its range, else the field's stream radius).
+	};
+	struct FarShellJob {
+		Vector3i key;
+		Vector2 centre;
+		float start = 0.0f;
+		float range = 0.0f;
+		bool clumps = true;
+		LocalVector<FarShellKind> kinds;
+		const TerrainDataMap3D *map = nullptr;
+		Rect2 rect;
+		float ground_y = 0.0f;
+		Transform3D to_local;
+		PackedVector3Array verts;
+		PackedVector3Array normals;
+		PackedColorArray colors;
+		PackedInt32Array indices;
+		int columns = 0;
+		uint64_t due = 0; // The update (far_shell_clock) that takes it.
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	static constexpr uint32_t FAR_SHELL_JOBS = 4;
+	static constexpr uint64_t FAR_SHELL_DUE = 12; // Updates from a tile's start to its place, however fast the workers are.
+	static constexpr uint64_t FAR_SHELL_LATE = 60; // Updates more when the workers are behind, before the frame waits.
+	uint64_t far_shell_clock = 0;
+	LocalVector<FarShellJob *> far_shell_jobs;
+	void _far_shell_kinds(LocalVector<FarShellKind> &r_kinds) const;
+	static void _far_shell_build(void *p_job);
+	void _far_shell_commit(const FarShellJob &p_job);
 	float _far_shell_start() const;
 	static Color _mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
 	static Color _mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays);
 	static Color _image_opaque_mean(const Ref<Image> &p_image);
 	static uint32_t _texture_look(const Ref<Texture2D> &p_texture);
+	void _drop_far_shell_jobs();
 	void _free_far_shell();
 	Ref<StandardMaterial3D> _far_volume_mat() const;
 	Ref<StandardMaterial3D> _far_leaf_mat() const; // Of _far_leaf_mesh().
@@ -1045,7 +1079,21 @@ private:
 	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
-	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	static void _write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	// The plants of the cells drawn with a mesh that get_instances_near() or get_trunks_near() asked for. Games ask a few
+	// times a second, and a MultiMesh read back waits until the render thread has drawn everything queued.
+	struct CellRecords {
+		uint32_t version = 0; // MultiMesh::get_records_version() they are of.
+		LocalVector<Transform3D> xforms;
+		LocalVector<Color> customs;
+	};
+	mutable HashMap<ObjectID, CellRecords> cell_records; // By MultiMesh.
+	mutable HashSet<ObjectID> asked_meshes;
+	mutable uint32_t cell_records_sweep = 256; // Entries at which those of freed MultiMeshes go.
+	CellRecords &_keep_cell_records(const Ref<MultiMesh> &p_mm) const;
+	const CellRecords &_cell_records(const Ref<MultiMesh> &p_mm) const;
+	const LocalVector<Transform3D> &_cell_transforms(const Ref<MultiMesh> &p_mm, LocalVector<Transform3D> &r_swaying) const;
 	static AABB _rest_aabb(const Ref<Mesh> &p_mesh);
 	static void _declare_near_poses(const Ref<Mesh> &p_mesh, const Color &p_custom);
 	static void _declare_vertex_bound(const Ref<Mesh> &p_mesh);
@@ -1140,6 +1188,7 @@ private:
 
 	const Pattern &_get_pattern(float p_spacing, int p_species);
 	void _clear_generated();
+	void _on_map_bake_applying();
 	void _on_map_baked();
 	void _queued_populate();
 

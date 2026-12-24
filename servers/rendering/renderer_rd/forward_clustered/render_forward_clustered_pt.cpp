@@ -105,6 +105,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
 
 #ifdef __GLIBC__
@@ -126,9 +127,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	if (PageFeedbackRD *pf = PageFeedbackRD::get_singleton()) {
 		pf->begin_scene(RD::get_singleton()->get_frames_drawn());
 	}
-
-	// Before the path tracer's captures run vertex() (docs/ideas/gpu-driven-plants.md).
-	_update_instance_states(p_render_data);
 
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
@@ -271,6 +269,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			rt_shader->set_traced_variant(rt_flags);
 		}
 	}
+	if (perf_render_counted()) {
+		// Of the variant traced, which is not this scene's own while that one builds.
+		uint32_t left_out = 0;
+		for (uint32_t bits = use_rt ? rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK : 0; bits; bits &= bits - 1) {
+			left_out++;
+		}
+		perf_feature_set(PERF_RT_FEATURES_LEFT_OUT, left_out);
+	}
+
 	const bool timing_enabled = use_rt &&
 			RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_debug_mode(p_render_data->environment) == SceneShaderRaytracing::RT_DEBUG_TIMING_HEATMAP &&
 			RD::get_singleton()->has_feature(RD::SUPPORTS_SHADER_DEVICE_CLOCK);
@@ -486,7 +493,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				environment_get_pathtracing_debug_mode(rt_environment) == 0;
 		raytracing->rt_ensure_sky_weight_texture(rb.ptr(), pt_sky_after_trace);
 
-		_record_rt_captures(p_render_data, rt_flags, samplers, scene_uniform_buffer_index);
+		_record_rt_captures(p_render_data, rt_flags, samplers, scene_uniform_buffer_index, true);
 		rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);
 		if (rt_state) {
 			if (rt_flags & SceneShaderRaytracing::RT_FLAG_DECALS_ENABLED) {
@@ -685,7 +692,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 #ifdef RT_VALIDATION_ENABLED
 	trace = trace && raytracing->rtv_validate_trace(rt_state);
 #endif
+	if (trace && raytracing->get_shader()->holds_first_trace(rt_flags)) {
+		// A CPU device whose materials are still being compiled: the frame shows its clear colour.
+		trace = false;
+		RD::get_singleton()->draw_list_begin(rb_data->get_color_only_fb(), RD::DRAW_CLEAR_COLOR_0, Vector<Color>({ clear_color }));
+		RD::get_singleton()->draw_list_end();
+	}
 	if (trace) {
+		raytracing->get_shader()->mark_traced();
 		RD::get_singleton()->draw_command_begin_label("Raytracing");
 		RENDER_TIMESTAMP("TLAS Build");
 
@@ -810,9 +824,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (dispatch_log) {
 			const uint64_t runs = (spp + run_samples - 1) / run_samples;
 			const uint64_t bands = (height + band_rows - 1) / band_rows;
-			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, features 0x%x, thin share %.3f, gas %s, primitives %d, pipeline %d, changed at trace %d",
 					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
-					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)rt_state->trace_content.primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)rt_state->traced_features, rt_state->traced_thin_share, rt_state->volume_active ? "on" : "off",
+					(int64_t)rt_state->trace_content.primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
 		}
 
 		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as
@@ -1448,11 +1463,47 @@ bool RenderForwardClusteredPT::_setup_rt() {
 	return true;
 }
 
-void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {
+// The poses (docs/ideas/gpu-driven-plants.md) a traced frame reads: only its captures run vertex(), and what is still drawn
+// over a traced view. The rest of the ray list, most of a meadow, rests or is hit in poses the hit shaders work out.
+void RenderForwardClusteredPT::_update_captured_instance_states(const RenderDataRD *p_render_data, bool p_traced_view) {
+	posed_instances.clear();
+	const auto add = [&](const GeometryInstanceSurfaceDataCache *p_surf) {
+		const GeometryInstanceForwardClustered *owner = p_surf->owner;
+		if (owner->instance_state_material.is_valid() && (posed_instances.is_empty() || posed_instances[posed_instances.size() - 1] != owner)) {
+			posed_instances.push_back(owner); // Once per MultiMesh: the gather drops the others.
+		}
+	};
+	for (const RTCaptureRequest &request : rt_capture_requests) {
+		add(static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf));
+	}
+	if (p_traced_view) { // Otherwise the raster passes wrote theirs.
+		for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_ALPHA].elements) {
+			add(surf);
+		}
+	}
+	// For tests: every pose in the ray list, as before 24 Dec 2026. The pictures must not change.
+	static const bool all = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_ALL") == "1";
+	if (unlikely(all) && p_render_data->rt_instances) {
+		for (uint32_t i = 0; i < p_render_data->rt_instances->size(); i++) {
+			posed_instances.push_back((*p_render_data->rt_instances)[i]);
+		}
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	scene_shader.instance_state_pass.update<GeometryInstanceForwardClustered>(p_render_data, posed_instances, frame);
+	int64_t unposed = 0;
+	for (const RTCaptureRequest &request : rt_capture_requests) {
+		const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
+		unposed += surf->shader && surf->shader->instance_state.valid && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH && !RendererRD::MeshStorage::get_singleton()->multimesh_has_instance_state(surf->owner->data->base, frame);
+	}
+	perf_feature_set(PERF_RT_CAPTURES_UNPOSED, unposed);
+}
+
+void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_traced_view) {
 	visible_draws->process_traced(render_scenario); // rays leave the view: whatever waits to be seen is needed, and now
 	FrameCpuStats::pass("RT Capture Plan");
 	raytracing->prepare_vertex_captures(p_render_data, p_rt_flags, rt_capture_requests);
 	_update_rt_capture_preloads();
+	_update_captured_instance_states(p_render_data, p_traced_view);
 	if (rt_capture_requests.is_empty()) {
 		return;
 	}
@@ -1521,6 +1572,7 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
+	raytracing->ease_captures(rt_capture_requests);
 	raytracing->copy_rest_records(rt_capture_requests);
 	raytracing->measure_capture_bounds(rt_capture_requests);
 }
@@ -1958,7 +2010,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 
 	RD::get_singleton()->draw_command_begin_label("Ray-Traced GI");
 	RENDER_TIMESTAMP_MEASURED("RTGI Begin");
-	_record_rt_captures(p_render_data, flags, p_samplers, p_uniform_buffer_index);
+	_record_rt_captures(p_render_data, flags, p_samplers, p_uniform_buffer_index, false);
 	RTViewportState *rt_state = raytracing->build_tlas(p_render_data, flags, rt_capture_requests);
 	if (!rt_state) {
 		RD::get_singleton()->draw_command_end_label();

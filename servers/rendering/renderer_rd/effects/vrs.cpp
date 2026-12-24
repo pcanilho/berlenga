@@ -332,7 +332,7 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	p_render_buffers->set_vrs_adaptive_rated_frame(frame);
 }
 
-void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview, const Rect2i &p_region) {
+void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview, const Rect2i &p_region, float p_texel_factor_scale) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -354,6 +354,7 @@ void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multi
 		// Default to 4x4 as it's not possible to query the max fragment size from RenderingDevice. This can be improved to use the largest size
 		// available if this code is moved over to RenderingDevice at some point.
 		push_constant.max_texel_factor = 2.0;
+		push_constant.texel_factor_scale = p_texel_factor_scale;
 	}
 
 	RID shader = vrs_shader.shader.version_get_shader(vrs_shader.shader_version, mode);
@@ -391,7 +392,9 @@ bool VRS::update_vrs_texture(RID p_vrs_fb, RID p_render_target, const Rect2i &p_
 				int layers = texture_storage->texture_get_layers(vrs_texture);
 				if (rd_texture.is_valid()) {
 					// Copy into our density buffer
-					copy_vrs(rd_texture, p_vrs_fb, layers > 1, p_region);
+					// Berlenga: Viewport.vrs_texture's colors are 85 apart, 255 / 3 (1, 2, 4 and 8 pixels). The XR interfaces'
+					// density below is a ramp made for two steps.
+					copy_vrs(rd_texture, p_vrs_fb, layers > 1, p_region, 3.0);
 					written = true;
 				}
 			}

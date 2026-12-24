@@ -649,6 +649,8 @@ global uniform vec4 terrain_sky_rect;
 global uniform vec4 terrain_sky_full; // the whole sky's
 global uniform vec4 terrain_sky_full2;
 global uniform float terrain_sky_full3;
+global uniform float terrain_sky_below; // the mean light the sky's lower half holds
+global uniform sampler2D terrain_ground_albedo : hint_default_black, filter_linear; // the level ground's albedo over terrain_sky_rect, 0 not known yet
 // On a large world the whole-world grid above is coarse, and a window of fine nodes follows the camera, its tiles
 // stored by index modulo the window (toroidal, so the texture repeats): rect = window x, z, size; grid = the
 // nodes' origin x, z, spacing and the texture's side in texels.
@@ -2991,6 +2993,12 @@ uvec2 tm_vt_report(int p_need, vec3 p_wp) {
 	return uvec2((15u << 28u) | (uint(p_need) << 24u) | (x >> 4u), (x << 28u) | z);
 }
 
+// For the statistics: a report from the ground round a character, whose hits take the short way through vertex(). The bit
+// under the page's sign, which equals it in any world under 500,000 km.
+uvec2 tm_vt_report_patch(uvec2 p_report, bool p_patch) {
+	return uvec2(p_report.x, p_patch ? p_report.y ^ (1u << 26u) : p_report.y);
+}
+
 const int TM_VT_TAPS = 5;
 // Down to this upward part of the normal (72 degrees) a side's hidden face reads the page from above: a texel there
 // spans 1 / 0.31 of itself down the slope, inside the 4 texels its height is compared to.
@@ -3548,6 +3556,7 @@ TM_SC_VT			}
 	// The path tracer's camera hits say so too (+ 8), only for the statistics (params2.w + 4: TERRAIN_VT_STATS).
 	if (!IN_BAKE_PASS && RAY_IS_PRIMARY && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > (IN_RAY_TRACING ? 3.5 : 1.5) && (tm_vt_column & 1u) == 1u) {
 		PAGE_FEEDBACK = tm_vt_report((!tm_vt_may ? (terrain_vt_params2.w > 3.5 ? TM_VT_NEED : 2) : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0))) + (IN_RAY_TRACING ? 8 : 0), wp);
+		TM_VT_PATCH_REPORT
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
 	// it folds away at compile time, and with it its registers. The pages-only diagnostic
@@ -4697,6 +4706,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// detail normal, then buries it; on steep faces (the heightfield's slope, tm_cn) in broken patches.
 		c += R"(	float snow = 0.0;
 	float snow_wet = 0.0;
+	vec2 ground_snow = vec2(0.0); // the pack on level ground here: covered share, albedo
 	if (TM_VT_CHEAP) {
 		sn = normalize(sn);
 		if (tm_snow > 0.0 && tm_snow_here(wp)) {
@@ -4704,6 +4714,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		}
 	} else {
 		vec4 snow_s = snow_cover_at(wp);
+		ground_snow = vec2(clamp(snow_s.x * tm_snow, 0.0, 1.0), snow_s.y);
 		if (snow_s.x * tm_snow <= 0.0) { // no pack here: nothing below changes anything
 			sn = normalize(sn);
 		} else {
@@ -4838,12 +4849,13 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// stands over the horizon's tangent, with a penumbra of the sun's half degree plus a grid cell's blur.
 		// Raster only: the path tracer traces the hills' shadows itself.
 		c += R"(#if !defined(RT)
-	if (terrain_sun_horizon_size.z > 0.0 && tm_far_shadow_start > 0.0) {
+	if (terrain_sun_horizon_size.z > 0.0 && (tm_far_shadow_start > 0.0 || tm_sky_occlusion > 0.0)) {
 		vec3 fs_l = sun_direction();
 		float fs_run = length(fs_l.xz);
 		float fs_dist = length(wp - CAMERA_POSITION_WORLD);
-		float fs_fade = smoothstep(tm_far_shadow_start, 2.0 * tm_far_shadow_start, fs_dist);
-		if (fs_fade > 0.0 && fs_run > 1e-4 && dot(fs_l, fs_l) > 0.5) {
+		float fs_fade = tm_far_shadow_start > 0.0 ? smoothstep(tm_far_shadow_start, 2.0 * tm_far_shadow_start, fs_dist) : 0.0;
+		// Nearer, only for the light the ground reflects (below).
+		if (fs_run > 1e-4 && dot(fs_l, fs_l) > 0.5) {
 			vec2 fs_d = terrain_sun_horizon_frame.xy;
 			vec2 fs_st = vec2(dot(wp.xz, fs_d), dot(wp.xz, vec2(-fs_d.y, fs_d.x))) - terrain_sun_horizon_frame.zw;
 			vec2 fs_uv = fs_st / terrain_sun_horizon_size.xy;
@@ -4870,6 +4882,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				// ground from shading itself on its own slope.
 				float fs_lit = smoothstep(fs_hz - 0.006, fs_hz + 0.014, fs_tan);
 				SUN_SHADOW *= mix(1.0, fs_lit, fs_fade);
+				GROUND_SUN = fs_lit; // the ground round here is shaded by the same hills
 			}
 		}
 	}
@@ -4881,7 +4894,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec2 sky_uv = (sky_g * (sky_size - 1.0) + 0.5) / sky_size;
 		vec4 sky_a = textureLod(terrain_sky_map, vec3(sky_uv, 0.0), 0.0);
 		vec4 sky_b = textureLod(terrain_sky_map, vec3(sky_uv, 1.0), 0.0);
-		float sky_c = textureLod(terrain_sky_map, vec3(sky_uv, 2.0), 0.0).x;
+		float sky_c = textureLod(terrain_sky_map, vec3(sky_uv, 2.0), 0.0).r;
 		if (terrain_sky_near_rect.z > 0.0) {
 			// The fine window, faded in over its outer 500 m so its edge never shows.
 			vec2 sky_in = wp.xz - terrain_sky_near_rect.xy;
@@ -4891,21 +4904,30 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				vec2 sky_nuv = ((wp.xz - terrain_sky_near_grid.xy) / terrain_sky_near_grid.z + 0.5) / terrain_sky_near_grid.w;
 				sky_a = mix(sky_a, textureLod(terrain_sky_near_map, vec3(sky_nuv, 0.0), 0.0), sky_w);
 				sky_b = mix(sky_b, textureLod(terrain_sky_near_map, vec3(sky_nuv, 1.0), 0.0), sky_w);
-				sky_c = mix(sky_c, textureLod(terrain_sky_near_map, vec3(sky_nuv, 2.0), 0.0).x, sky_w);
+				sky_c = mix(sky_c, textureLod(terrain_sky_near_map, vec3(sky_nuv, 2.0), 0.0).r, sky_w);
 			}
 		}
 		float sky_seen = max(tm_sky_irradiance(sky_a, sky_b, sky_c, sn), 0.0);
 		float sky_all = max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, sn), 1e-4);
-		// The hidden sky is replaced by ground lit like this one, not by black: the multi-bounce fit of Jimenez et
-		// al. 2016 (GTAO) on the ground's albedo.
-		float sky_v = clamp(sky_seen / sky_all, 0.0, 1.0);
-		float sky_alb = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-		float sky_ma = 2.0404 * sky_alb - 0.3324;
-		float sky_mb = -4.7951 * sky_alb + 0.6417;
-		float sky_mc = 2.7552 * sky_alb + 0.6903;
-		sky_v = max(sky_v, ((sky_v * sky_ma + sky_mb) * sky_v + sky_mc) * sky_v);
-		AO = mix(1.0, sky_v, tm_sky_occlusion);
+		SKY_VISIBILITY = mix(1.0, clamp(sky_seen / sky_all, 0.0, 1.0), tm_sky_occlusion); // not AO: global illumination finds the hills itself
 		AO_LIGHT_AFFECT = 0.0;
+		// Where this pixel does not see sky it sees ground, and the ground is lit: without that a face leaning over its
+		// own foot was black (docs/ideas/terrain-material.md, "Light from the ground"). The sky fills (1 + n.y) / 2 of a
+		// face's hemisphere over level ground, and of that the share seen past the horizons; the ground fills the rest.
+		// It has the level ground's albedo, not this face's: a pale rock on dark turf gets the turf's light, and one on
+		// snow the snow's. It gets the light that reaches level ground here, and lights itself in turn (the geometric
+		// series over the share of its own hemisphere that is ground).
+		float sky_half = 0.5 + 0.5 * sn.y;
+		float sky_open = clamp(sky_seen / max(sky_all - 3.141593 * terrain_sky_below * (1.0 - sky_half), 1e-4), 0.0, 1.0);
+		float sky_level = clamp(tm_sky_irradiance(sky_a, sky_b, sky_c, vec3(0.0, 1.0, 0.0)) / max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, vec3(0.0, 1.0, 0.0)), 1e-4), 0.0, 1.0);
+		vec2 ground_size = vec2(textureSize(terrain_ground_albedo, 0));
+		vec3 ground_rho = textureLod(terrain_ground_albedo, (sky_g * (ground_size - 1.0) + 0.5) / ground_size, 0.0).rgb;
+		ground_rho = dot(ground_rho, vec3(1.0)) > 0.0 ? ground_rho : albedo * (1.0 - metallic); // this pixel's until the map holds it
+)";
+		if (snow_enabled) {
+			c += "\t\tground_rho = mix(ground_rho, vec3(ground_snow.y), ground_snow.x);\n";
+		}
+		c += R"(		GROUND_BOUNCE = vec4(ground_rho * sky_level / (1.0 - ground_rho * (1.0 - sky_level)), (1.0 - sky_half * sky_open) * tm_sky_occlusion);
 	}
 #endif
 )";
@@ -4913,7 +4935,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (grass_tint_enabled) {
 		// The ground under the sward sees the sky through the blades (GrassField3D grass_ground_ao(): every layer's leaf
 		// area, where the blades are drawn). Raster only, as the sky occlusion: the path tracer meets the blades.
-		c += "#if !defined(RT)\n\tAO *= mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n#endif\n";
+		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
+		c += sky_occlusion_enabled ? "\tGROUND_BOUNCE.rgb *= sward_ao;\n#endif\n" : "#endif\n";
 	}
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular
 	// lies on the facet of the grain each sample hits; in raster the facets mirroring the sun are counted per pixel.
@@ -5084,6 +5107,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	_region_gate_code(c);
 	const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
 	c = c.replace("TM_VT_GATE", !ground_deform_enabled ? "" : (patch_pages ? "&& !(ground_deform_patch && tm_patch_touched(wp.xz))" : "&& !ground_deform_patch"));
+	// The branch vertex() takes at a hit on the ground round a character: its place alone, no normal, tangent or CUSTOM.
+	c = c.replace("\t\tTM_VT_PATCH_REPORT\n", ground_deform_enabled ? "\t\tif (IN_RAY_TRACING) {\n\t\t\tPAGE_FEEDBACK = tm_vt_report_patch(PAGE_FEEDBACK, ground_deform_patch && ground_deform_rect.z > 0.0);\n\t\t}\n" : "");
 	// Why the pages do not hold it, for the statistics alone (tm_vt_report).
 	c = c.replace("TM_VT_NEED", ground_deform_enabled ? (patch_pages ? "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch && tm_patch_touched(wp.xz) ? 6 : 2))" : "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch ? (tm_patch_touched(wp.xz) ? 6 : 5) : 2))") : "(tm_pn.y <= terrain_vt_params2.y ? 7 : 2)");
 	// The patch follows cliff relief every few cm, the landscape its pages were baked from every metre or so: a ledge's
@@ -5112,6 +5137,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 }
 
 void TerrainMaterial3D::_update_params() {
+	_ground_color_check(false);
 	set_shader_parameter("tm_geology", geology_enabled);
 	set_shader_parameter("tm_dune_tone_on", sand_dune_tone);
 	set_shader_parameter("tm_granule_on", sand_granule_ripples);
@@ -5503,6 +5529,7 @@ void TerrainMaterial3D::_rebuild_class_targets() {
 		WorldContracts::register_ground_color(this);
 		ground_color_registered = true;
 	}
+	_ground_color_check(true);
 	update_shader();
 	emit_changed(); // Landscape3D re-bakes its virtual texture's pages
 }
@@ -5568,6 +5595,7 @@ void TerrainMaterial3D::set_surface_tint_map(const Ref<Image> &p_map) {
 		WorldContracts::register_ground_color(this);
 		ground_color_registered = true;
 	}
+	_ground_color_check(true);
 	update_shader();
 	emit_changed();
 }
@@ -5664,6 +5692,31 @@ float TerrainMaterial3D::_get_displacement_max() const {
 		add(surface);
 	}
 	return MIN(bound, 0.25f); // Half of TerrainVirtualTexture::RELIEF_RANGE.
+}
+
+// Tells the readers of the ground's colour (WorldContracts::get_ground_color_version()) when a value
+// contract_ground_albedo_at() reads changed, and not for the material's other setters. p_maps: the class, tint or paint
+// maps changed.
+void TerrainMaterial3D::_ground_color_check(bool p_maps) {
+	uint32_t h = hash_murmur3_one_32(uint32_t(geology_enabled) | uint32_t(climate_bare_soil) << 1);
+	for (const float v : { float(rock_slope), float(cliff_slope), float(alluvium_area), float(sea_level), float(beach_height) }) {
+		h = hash_murmur3_one_float(v, h);
+	}
+	auto add = [&h](const Color &p_c) {
+		for (int i = 0; i < 4; i++) {
+			h = hash_murmur3_one_float(p_c[i], h);
+		}
+	};
+	for (const Color &c : { tundra_cover_color, cured_cover_color, bare_soil_color, bare_alluvium_color, bare_cold_color }) {
+		add(c);
+	}
+	for (int i = 0; i < TARGET_MAX; i++) {
+		add(_layer_mean(i));
+	}
+	if ((p_maps || h != ground_color_hash) && ground_color_registered) {
+		WorldContracts::ground_color_changed();
+	}
+	ground_color_hash = h;
 }
 
 Color TerrainMaterial3D::_layer_mean(int p_target) const {
@@ -5779,6 +5832,7 @@ void TerrainMaterial3D::bake_markings() {
 		WorldContracts::register_ground_color(this);
 		ground_color_registered = true;
 	}
+	_ground_color_check(true);
 	if (had != tex.is_valid()) {
 		update_shader();
 	} else {

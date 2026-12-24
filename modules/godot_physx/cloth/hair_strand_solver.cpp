@@ -28,6 +28,7 @@
 #include "core/object/callable_mp.h"
 #include "core/os/mutex.h"
 #include "servers/display/display_server.h"
+#include "servers/rendering/renderer_rd/compute_kit_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
@@ -99,9 +100,10 @@ struct PassConstants {
 	int32_t first;
 };
 
-Mutex shared_mutex;
-Ref<RDShaderFile> shared_spirv;
-RID shared_shader, shared_pipeline;
+const ComputeKitRD::Source kit_sources[] = {
+	{ "hair_strands", hair_strands_shader_glsl },
+};
+ComputeKitRD kit("HairStrandSolver", kit_sources);
 
 // Arrays one after another in one buffer, each starting on a vec4 and at least one long.
 struct PackedArrays {
@@ -152,52 +154,36 @@ void HairStrandSolverGPU::rt_compile(Ref<HairStrandSolverGPU> p_self) {
 	if (rd == nullptr) {
 		return;
 	}
-	MutexLock lock(shared_mutex);
-	if (!local && shared_shader.is_valid()) {
-		shader = shared_shader;
-		pipeline = shared_pipeline;
+	if (!local) {
+		// Made while the scene loaded, if it holds such a node (prepare()): else this waits, as its caller needs the
+		// textures at once.
+		if (kit.wait()) {
+			shader = kit.get_shader(0);
+			pipeline = kit.get_pipeline(0);
+		}
 		return;
 	}
-	if (shared_spirv.is_null()) {
-		Ref<RDShaderFile> sf;
-		sf.instantiate();
-		if (sf->parse_versions_from_text(hair_strands_shader_glsl) != OK) {
-			ERR_PRINT("HairStrandSolver: the compute shader failed to compile.");
-			return;
-		}
-		shared_spirv = sf;
+	Ref<RDShaderFile> sf;
+	sf.instantiate();
+	if (sf->parse_versions_from_text(hair_strands_shader_glsl) != OK) {
+		ERR_PRINT("HairStrandSolver: the compute shader failed to compile.");
+		return;
 	}
-	shader = rd->shader_create_from_spirv(shared_spirv->get_spirv_stages());
+	shader = rd->shader_create_from_spirv(sf->get_spirv_stages());
 	ERR_FAIL_COND(shader.is_null());
 	pipeline = rd->compute_pipeline_create(shader);
-	if (local) {
-		owns_shader = true;
-	} else {
-		shared_shader = shader;
-		shared_pipeline = pipeline;
+	owns_shader = true;
+}
+
+void HairStrandSolverGPU::prepare() {
+	RenderingDevice *device = RD::get_singleton();
+	if (device != nullptr && godot_physx_missing_for_compute(device, String(hair_strands_shader_glsl)).is_empty()) {
+		kit.start();
 	}
 }
 
 void HairStrandSolverGPU::free_shared() {
-	MutexLock lock(shared_mutex);
-	shared_spirv.unref();
-	if (shared_shader.is_null()) {
-		return;
-	}
-	const RID s = shared_shader;
-	const RID p = shared_pipeline;
-	shared_shader = RID();
-	shared_pipeline = RID();
-	godot_physx_run_on_render_thread([s, p]() {
-		RenderingDevice *device = RenderingServer::get_singleton() ? RenderingServer::get_singleton()->get_rendering_device() : nullptr;
-		if (device == nullptr) {
-			return;
-		}
-		if (p.is_valid()) {
-			device->free_rid(p);
-		}
-		device->free_rid(s);
-	});
+	kit.free_passes();
 }
 
 void HairStrandSolverGPU::rt_free_buffers() {

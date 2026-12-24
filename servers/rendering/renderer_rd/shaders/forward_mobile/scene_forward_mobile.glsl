@@ -168,11 +168,31 @@ float global_shadow_texel = 0.0;
 // 0-6 the share faded, 0 none.
 layout(location = 10) flat out uint record_fade_interp;
 
+#ifdef ASSEMBLY_PARTS_SUPPORTED
+// A mesh part under MultiMesh records: the part record this instance draws, and the scale its thinning gives it
+// (sqrt(part records / kept), MeshStorage::assembly_thin_parts()).
+uint vertex_assembly_part = 0u;
+float vertex_assembly_scale = 1.0;
+#endif
+
 // The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
 void cull_list_resolve() {
+	uint record_slot = uint(RAW_INSTANCE_INDEX);
+#ifdef ASSEMBLY_PARTS_SUPPORTED
+	uint parts = ASSEMBLY_PART_COUNT;
+	if (parts != 0u) {
+		// Records x part records instances: the record's slot, then the part. The draw's first instance is its band's first
+		// slot times every part record, each record drawing the first assembly_band_parts of them.
+		uint kept = max(draw_call.assembly_band_parts, 1u);
+		uint rel = record_slot - draw_call.assembly_band_base * parts;
+		record_slot = draw_call.assembly_band_base + rel / kept;
+		vertex_assembly_part = rel % kept;
+		vertex_assembly_scale = sqrt(float(parts) / float(kept));
+	}
+#endif
 	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
-	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
-	vertex_instance_index = cull_list != 0u ? int(entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
+	vertex_instance_index = int(cull_list != 0u ? entry & 0xFFFFFFu : record_slot);
 	record_fade_interp = entry >> 24u;
 	global_shadow_texel = cull_list != 0u ? scene_data_block.data.shadow_texel : 0.0;
 }
@@ -377,6 +397,13 @@ void vertex_shader(in vec3 vertex,
 
 	mat4 matrix;
 	mat4 read_model_matrix = model_matrix;
+	// ASSEMBLY_MATRIX, ASSEMBLY_CUSTOM: the plant (assembly) a vertex belongs to, in world space, and its custom data. A
+	// mesh part's are its owner's: the instance (a single instance's part), or the instance times the MultiMesh record it
+	// is drawn under. Any other draw is its own assembly: MODEL_MATRIX, INSTANCE_CUSTOM.
+	mat4 assembly_matrix = model_matrix;
+	// ASSEMBLY_PART_MATRIX: a part record's own transform, in its owner's space. Identity for any other draw.
+	mat4 assembly_part_matrix = mat4(1.0);
+	vec4 assembly_custom = vec4(0.0);
 
 	if (sc_multimesh()) {
 		//multimesh, instances are for it
@@ -428,6 +455,8 @@ void vertex_shader(in vec3 vertex,
 #endif
 
 		instance_custom = transforms.data[offset + 4];
+		assembly_matrix = model_matrix * transpose(matrix);
+		assembly_custom = instance_custom;
 
 #ifdef COLOR_USED
 		color_highp *= pcolor;
@@ -455,6 +484,32 @@ void vertex_shader(in vec3 vertex,
 		if (sc_multimesh_has_custom_data()) {
 			instance_custom = transforms.data[offset];
 		}
+
+		if (ASSEMBLY_OWNER_SINGLE) {
+			assembly_part_matrix = transpose(matrix);
+		} else {
+			assembly_matrix = model_matrix * transpose(matrix);
+			assembly_custom = instance_custom;
+		}
+#ifdef ASSEMBLY_PARTS_SUPPORTED
+		if (ASSEMBLY_PART_COUNT != 0u) {
+			// Under the record: owner space to the record's, then the part record's own colour and custom data. A thinned
+			// part grows about its own origin (the rows' w).
+			uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE;
+			vec4 k = vec4(vec3(vertex_assembly_scale), 1.0);
+			mat4 part_rows = mat4(assembly_parts.data[o + 0u] * k, assembly_parts.data[o + 1u] * k, assembly_parts.data[o + 2u] * k, vec4(0.0, 0.0, 0.0, 1.0));
+			assembly_part_matrix = transpose(part_rows);
+			matrix = part_rows * matrix;
+			o += 3u;
+			if (ASSEMBLY_PART_HAS_COLOR) {
+#ifdef COLOR_USED
+				color_highp *= assembly_parts.data[o];
+#endif
+				o += 1u;
+			}
+			instance_custom = ASSEMBLY_PART_HAS_CUSTOM ? assembly_parts.data[o] : vec4(0.0);
+		}
+#endif
 
 #endif
 		//transpose
@@ -1190,6 +1245,10 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 
 #include "../cloud_sky_inc.glsl"
 
+#ifdef GROUND_BOUNCE_USED
+#include "../ground_bounce_inc.glsl"
+#endif
+
 // sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
 // with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
 // that covers the point; callers that march through a medium jitter their steps instead.
@@ -1561,6 +1620,11 @@ void main() {
 #endif //LIGHT_VERTEX_USED
 	float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET
 	float sun_shadow = 1.0; // SUN_SHADOW: multiplies the first directional light's shadow (a surface's own relief)
+#ifdef GROUND_BOUNCE_USED
+	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE: the light the ground reflects onto the surface
+	float ground_sun = 1.0; // GROUND_SUN: the sun's share in it
+	float sky_visibility = 1.0; // SKY_VISIBILITY: the share of the sky's ambient light that reaches the surface
+#endif
 
 	mat3 model_normal_matrix;
 	if (bool(instances.data[draw_call.instance_index].flags & INSTANCE_FLAGS_NON_UNIFORM_SCALE)) {
@@ -2082,6 +2146,20 @@ void main() {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif // CUSTOM_IRRADIANCE_USED
+#ifdef GROUND_BOUNCE_USED
+	// The sky's light past what hides it, and kept apart the light the ground gives instead. SDFGI, lightmaps and probes
+	// below bring their own of both and take their place.
+	hvec3 ground_light = hvec3(0.0);
+	half ground_ao = half(1.0);
+	half ground_share = half(0.0); // what no SDFGI, lightmap or probe covers
+#ifndef USE_LIGHTMAP
+	ambient_light *= half(sky_visibility);
+	ground_share = half(1.0);
+	if (ground_bounce.a > 0.0) {
+		ground_light = half_map_light(ground_radiance(ground_bounce.rgb, ground_sun, vec3(vertex), sc_directional_lights(scene_data.directional_light_count), sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
+	}
+#endif // !USE_LIGHTMAP
+#endif // GROUND_BOUNCE_USED
 #ifdef SIX_WAY_USED
 	six_way_t = normalize(vec3(tangent));
 	six_way_b = normalize(vec3(binormal));
@@ -2131,6 +2209,9 @@ void main() {
 
 	//lightmap
 	if (bool(instances.data[draw_call.instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP_CAPTURE)) { //has lightmap capture
+#ifdef GROUND_BOUNCE_USED
+		ground_share = half(0.0);
+#endif
 		uint index = instances.data[draw_call.instance_index].gi_offset;
 
 		// The world normal.
@@ -2230,6 +2311,9 @@ void main() {
 		}
 
 		if (cascade < SDFGI_MAX_CASCADES) {
+#ifdef GROUND_BOUNCE_USED
+			ground_share = half(0.0);
+#endif
 			bool use_specular = true;
 			float blend;
 			vec3 diffuse, specular;
@@ -2241,6 +2325,9 @@ void main() {
 				if (cascade == sdfgi.max_cascades - 1) {
 					// Past the last cascade: fade to the environment's ambient and reflection.
 					diffuse = mix(diffuse, vec3(ambient_light), blend);
+#ifdef GROUND_BOUNCE_USED
+					ground_share = half(blend);
+#endif
 					specular = mix(specular, vec3(indirect_specular_light), blend);
 				} else {
 					vec3 diffuse2, specular2;
@@ -2264,6 +2351,11 @@ void main() {
 	// direct light by ssao_light_affect.
 	if (sc_use_ssao()) {
 		half ssao = half(texture(multiviewSampler(ao_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(screen_uv)).r);
+#ifdef GROUND_BOUNCE_USED
+		ground_ao = ssao;
+		// Of the hidden sky and what hides it nearby, the darker one, not both: the ambient light has the first already.
+		ssao = half(min(float(ssao) / max(mix(1.0, sky_visibility, float(ground_share)), 1e-3), 1.0));
+#endif
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
 	}
@@ -2341,6 +2433,9 @@ void main() {
 #if !defined(USE_LIGHTMAP)
 		if (ambient_accum.a > half(0.0)) {
 			ambient_light = ambient_accum.rgb;
+#ifdef GROUND_BOUNCE_USED
+			ground_share *= max(half(1.0) - ambient_accum.a, half(0.0)); // a probe holds the ground
+#endif
 		}
 #endif
 	} //Reflection probes
@@ -2365,6 +2460,15 @@ void main() {
 	indirect_specular_light *= specular_occlusion;
 #endif // BENT_NORMAL_MAP_USED
 #endif // USE_SPECULAR_OCCLUSION
+#ifdef GROUND_BOUNCE_USED
+	// After the specular occlusion, which takes little ambient light for little sky to reflect: the ground's light
+	// must not bring the sky's reflection back where the ground hides it. The ground reflects there instead.
+	if (ground_share > half(0.0) && ground_bounce.a > 0.0) {
+		vec3 ground_up = vec3(scene_data.view_matrix[0].y, scene_data.view_matrix[1].y, scene_data.view_matrix[2].y);
+		ambient_light += ground_light * (half(ground_bounce.a) * ground_share * ground_ao);
+		indirect_specular_light = mix(indirect_specular_light, ground_light * ground_ao, ground_share * half(ground_reflection_share(dot(ground_up, reflect(-vec3(view), vec3(normal))), float(roughness), ground_bounce.a)));
+	}
+#endif
 	ambient_light *= albedo.rgb;
 
 #endif // !AMBIENT_LIGHT_DISABLED
@@ -2594,6 +2698,7 @@ void main() {
 				if (i == 0u) {
 					shadow *= half(sun_shadow); // SUN_SHADOW
 #ifndef USE_MULTIVIEW
+#ifndef SCREEN_SPACE_SHADOWS_DISABLED
 					if (sc_use_screen_space_shadows()) {
 						half contact_shadow = half(texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r);
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2604,6 +2709,7 @@ void main() {
 #endif
 						shadow *= contact_shadow;
 					}
+#endif
 #endif
 				}
 				shadows[i] = shadow;

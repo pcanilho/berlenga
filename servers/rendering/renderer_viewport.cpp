@@ -685,6 +685,10 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 }
 
 void RendererViewport::_draw_viewport(Viewport *p_viewport) {
+	const bool time_turns = RSG::scene->viewport_wants_gpu_time(p_viewport->self);
+	if (time_turns) {
+		RSG::utilities->capture_timestamp(">vp_turns_begin");
+	}
 	if (p_viewport->measure_render_time || p_viewport->dynres.active) {
 		String rt_id = "vp_begin_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
@@ -1125,6 +1129,11 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		String rt_id = "vp_end_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
+	}
+	if (time_turns) {
+		turns_timed[turns_timed_next] = { p_viewport->self, RSG::rasterizer->get_frame_number() };
+		RSG::utilities->capture_timestamp("<vp_turns_end " + itos(turns_timed_next));
+		turns_timed_next = (turns_timed_next + 1) % TURNS_TIMED;
 	}
 }
 
@@ -2160,6 +2169,17 @@ bool RendererViewport::free(RID p_rid) {
 }
 
 void RendererViewport::handle_timestamp(String p_timestamp, uint64_t p_cpu_time, uint64_t p_gpu_time) {
+	if (p_timestamp == ">vp_turns_begin") {
+		turns_gpu_begin = p_gpu_time;
+		return;
+	}
+	if (p_timestamp.begins_with("<vp_turns_end ")) {
+		const TurnsTimed &timed = turns_timed[CLAMP(p_timestamp.get_slicec(' ', 1).to_int(), 0, TURNS_TIMED - 1)];
+		if (p_gpu_time > turns_gpu_begin) {
+			RSG::scene->viewport_set_gpu_time(timed.viewport, timed.frame, double(p_gpu_time - turns_gpu_begin) * 1e-6);
+		}
+		return;
+	}
 	RID *vp = timestamp_vp_map.getptr(p_timestamp);
 	if (!vp) {
 		return;
@@ -2172,12 +2192,17 @@ void RendererViewport::handle_timestamp(String p_timestamp, uint64_t p_cpu_time,
 
 	if (p_timestamp.begins_with("vp_begin")) {
 		viewport->time_cpu_begin = p_cpu_time;
-		viewport->time_gpu_begin = p_gpu_time;
+		viewport->time_gpu_begin_read = p_gpu_time;
 	}
 
 	if (p_timestamp.begins_with("vp_end")) {
 		viewport->time_cpu_end = p_cpu_time;
-		viewport->time_gpu_end = p_gpu_time;
+		// A time that the GPU has not written is 0. The last whole measurement stays then: half of one would read as the time
+		// since the device started, and dynamic resolution would drop to its floor.
+		if (viewport->time_gpu_begin_read > 0 && p_gpu_time >= viewport->time_gpu_begin_read) {
+			viewport->time_gpu_begin = viewport->time_gpu_begin_read;
+			viewport->time_gpu_end = p_gpu_time;
+		}
 	}
 }
 

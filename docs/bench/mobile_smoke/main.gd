@@ -47,7 +47,8 @@
 #   --uncached       the lights keep no still part of their shadows (mobile/cached_shadows off), and nothing moves
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 #   --measure        PREFIX_report.json: times, draws, triangles and memory of each shot over the second half of its
-#                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost
+#                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost.
+#                    With what each speed-up did (docs/ideas/perf-feature-audit.md), also as a PERF_FEATURES line a shot
 #   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
 # tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
@@ -78,6 +79,7 @@ var _smoke_local: GPUParticles3D
 var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
+var _features_start := {}
 var _heat_from := 0
 var _attributes: CameraAttributesPractical
 var _compositor: Compositor
@@ -538,6 +540,7 @@ func _measure() -> void:
 	var now := Time.get_ticks_usec()
 	if _sample.is_empty():
 		_sample = {frames = 0, late = 0, frame_ms = 0.0, slowest_ms = 0.0, cpu_ms = 0.0, gpu_ms = 0.0, draws = 0, shadow_draws = 0, triangles = 0, shadow_triangles = 0, last = now}
+		_features_start = RenderingServer.get_perf_feature_counters()
 		return
 	var ms := (now - int(_sample.last)) / 1000.0
 	_sample.last = now
@@ -566,9 +569,24 @@ func _end_measure(shot: String) -> void:
 	row.buffer_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0, 0.1)
 	row.heat = OS.get_thermal_state() # OS.ThermalState: 0 nominal to 3 critical, -1 unknown
 	row.seconds = snappedf(Time.get_ticks_msec() / 1000.0, 0.1)
+	row.features = _features(n)
 	_measured.append(row)
 	print("MOBILE_SMOKE measured ", JSON.stringify(row))
 	_sample = {}
+
+# What each speed-up did in the shot's last frame, the ones that count on (_total, sky_frames_) over its timed frames.
+func _features(frames: int) -> Dictionary:
+	var now := RenderingServer.get_perf_feature_counters()
+	var line := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
+	var reached := {}
+	for key: String in now:
+		var on := key.ends_with("_total") or key.begins_with("sky_frames_")
+		var value := int(now[key]) - (int(_features_start.get(key, 0)) if on else 0)
+		line.append("%s=%d" % [key, value])
+		if value != 0:
+			reached[key] = value
+	print(" ".join(line))
+	return reached
 
 func _write_report() -> void:
 	var size := get_viewport().get_visible_rect().size

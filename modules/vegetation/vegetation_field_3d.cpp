@@ -52,6 +52,7 @@
 #include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/multimesh.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
 
@@ -777,9 +778,12 @@ Array VegetationField3D::get_instances_near(int p_species, const Vector3 &p_posi
 		LocalVector<Transform3D> block_xforms;
 		LocalVector<Color> block_customs;
 		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
-		const int n = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() >= 0 ? mm->get_visible_instance_count() : mm->get_instance_count());
+		LocalVector<Transform3D> swaying;
+		const LocalVector<Transform3D> &records = block ? block_xforms : _cell_transforms(mm, swaying);
+		const int visible = block ? -1 : mm->get_visible_instance_count();
+		const int n = visible >= 0 ? MIN(visible, int(records.size())) : int(records.size());
 		for (int k = 0; k < n; k++) {
-			const Transform3D t = xf * (block ? block_xforms[k] : mm->get_instance_transform(k));
+			const Transform3D t = xf * records[k];
 			if (Vector2(t.origin.x, t.origin.z).distance_squared_to(c) > r2) {
 				continue;
 			}
@@ -4208,7 +4212,66 @@ static AABB _records_aabb(const Ref<Mesh> &p_mesh, const LocalVector<Transform3D
 	return box;
 }
 
+VegetationField3D::CellRecords &VegetationField3D::_keep_cell_records(const Ref<MultiMesh> &p_mm) const {
+	if (cell_records.size() >= cell_records_sweep) {
+		LocalVector<ObjectID> gone;
+		for (const KeyValue<ObjectID, CellRecords> &kv : cell_records) {
+			if (!ObjectDB::get_instance(kv.key)) {
+				gone.push_back(kv.key);
+			}
+		}
+		for (const ObjectID &id : gone) {
+			cell_records.erase(id);
+		}
+		cell_records_sweep = MAX(256u, cell_records.size() * 2);
+	}
+	CellRecords &records = cell_records[p_mm->get_instance_id()];
+	records.version = p_mm->get_records_version();
+	return records;
+}
+
+// A cell's plants, one a plant (a tree with bones draws one record a bone).
+const VegetationField3D::CellRecords &VegetationField3D::_cell_records(const Ref<MultiMesh> &p_mm) const {
+	const int bones = MAX(p_mm->get_bones_per_instance(), 1);
+	const uint32_t count = p_mm->get_instance_count() / bones;
+	const CellRecords *known = cell_records.getptr(p_mm->get_instance_id());
+	if (!known || known->version != p_mm->get_records_version() || known->xforms.size() != count) {
+		// Filled before its mesh was asked for the first time, or changed since: read back once.
+		asked_meshes.insert(p_mm->get_mesh()->get_instance_id());
+		CellRecords &records = _keep_cell_records(p_mm);
+		records.xforms.resize(count);
+		records.customs.resize(p_mm->is_using_custom_data() ? count : 0);
+		for (uint32_t i = 0; i < count; i++) {
+			records.xforms[i] = p_mm->get_instance_transform(i * bones);
+			if (!records.customs.is_empty()) {
+				records.customs[i] = p_mm->get_instance_custom_data(i * bones);
+			}
+		}
+		known = &records;
+	}
+	return *known;
+}
+
+// Where a cell draws its plants: trees that TreeWind3D moves stand where it last put them (felled ones collapsed).
+const LocalVector<Transform3D> &VegetationField3D::_cell_transforms(const Ref<MultiMesh> &p_mm, LocalVector<Transform3D> &r_swaying) const {
+#ifdef VEGETATION_HAS_TREE_WIND
+	if (p_mm->get_bones_per_instance() > 1 && TreeWind3D::get_drawn_trees(p_mm, r_swaying)) {
+		return r_swaying;
+	}
+#endif
+	return _cell_records(p_mm).xforms;
+}
+
 void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
+	_write_cell(p_mm, p_mesh, p_xforms, p_customs);
+	if (asked_meshes.has(p_mesh->get_instance_id())) {
+		CellRecords &records = _keep_cell_records(p_mm);
+		records.xforms = p_xforms;
+		records.customs = p_customs;
+	}
+}
+
+void VegetationField3D::_write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
 #ifdef VEGETATION_HAS_TREE_WIND
 	if (TreeWind3D::get_mesh_bone_count(p_mesh) > 0) {
 		TreeWind3D::fill_rest(p_mm, p_mesh, p_xforms, p_customs);
@@ -5755,28 +5818,30 @@ float far_shell_noise(float p_x, float p_z, float p_scale, uint32_t p_salt) {
 // [-1, 1]) is far from uniform: most of it sits near 0. Its quantile, from a table sampled once, so a threshold at
 // 1 - cover leaves the cover's share of the ground under clumps.
 float far_shell_clump_quantile(float p_v) {
-	static float table[257];
-	static bool built = false;
-	if (!built) {
-		LocalVector<float> v;
-		v.resize(256 * 256);
-		const float scales[3] = { 7.0f, 19.0f, 53.0f };
-		const float amps[3] = { 0.5f, 0.3f, 0.2f };
-		for (int j = 0; j < 256; j++) {
-			for (int i = 0; i < 256; i++) {
-				float d = 0.0f;
-				for (int o = 0; o < 3; o++) {
-					d += amps[o] * (far_shell_noise(i * 3.71f + 0.3f, j * 3.71f + 0.7f, scales[o], 0x68E31DA4u + uint32_t(o) * 0x9E3779B9u) - 0.5f) * 2.0f;
+	struct Table {
+		float at[257];
+		Table() {
+			LocalVector<float> v;
+			v.resize(256 * 256);
+			const float scales[3] = { 7.0f, 19.0f, 53.0f };
+			const float amps[3] = { 0.5f, 0.3f, 0.2f };
+			for (int j = 0; j < 256; j++) {
+				for (int i = 0; i < 256; i++) {
+					float d = 0.0f;
+					for (int o = 0; o < 3; o++) {
+						d += amps[o] * (far_shell_noise(i * 3.71f + 0.3f, j * 3.71f + 0.7f, scales[o], 0x68E31DA4u + uint32_t(o) * 0x9E3779B9u) - 0.5f) * 2.0f;
+					}
+					v[j * 256 + i] = d;
 				}
-				v[j * 256 + i] = d;
+			}
+			v.sort();
+			for (int k = 0; k <= 256; k++) {
+				at[k] = v[MIN(k * 256, int(v.size()) - 1)];
 			}
 		}
-		v.sort();
-		for (int k = 0; k <= 256; k++) {
-			table[k] = v[MIN(k * 256, int(v.size()) - 1)];
-		}
-		built = true;
-	}
+	};
+	static const Table built; // (the workers' tiles ask for it at the same time)
+	const float *table = built.at;
 	if (p_v <= table[0]) {
 		return 0.0f;
 	}
@@ -5817,7 +5882,16 @@ void VegetationField3D::set_far_shell_clumps(bool p_enabled) {
 	}
 }
 
+void VegetationField3D::_drop_far_shell_jobs() {
+	for (FarShellJob *job : far_shell_jobs) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+	}
+	far_shell_jobs.clear();
+}
+
 void VegetationField3D::_free_far_shell() {
+	_drop_far_shell_jobs();
 	for (KeyValue<Vector3i, FarShellTile> &kv : far_shell_tiles) {
 		if (kv.value.mi) {
 			if (kv.value.mi->get_parent()) {
@@ -6067,7 +6141,7 @@ float VegetationField3D::_far_shell_start() const {
 // Returns true while tiles are still to build.
 bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget) {
 	if (!far_shell || !stream_setup_valid || !stream_setup.map) {
-		if (!far_shell_tiles.is_empty()) {
+		if (!far_shell_tiles.is_empty() || !far_shell_jobs.is_empty()) {
 			_free_far_shell();
 		}
 		return false;
@@ -6075,10 +6149,30 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 	const float start = _far_shell_start();
 	const float end = far_shell_range;
 	if (end <= start) {
-		if (!far_shell_tiles.is_empty()) {
+		if (!far_shell_tiles.is_empty() || !far_shell_jobs.is_empty()) {
 			_free_far_shell();
 		}
 		return false;
+	}
+	// Tiles back from the workers, the old one of each shown until now.
+	far_shell_clock++;
+	for (uint32_t i = 0; i < far_shell_jobs.size();) {
+		FarShellJob *job = far_shell_jobs[i];
+		// Behind busy workers a tile comes when it is ready, the old one shown until then.
+		if (job->due > far_shell_clock || (job->due + FAR_SHELL_LATE > far_shell_clock && !WorkerThreadPool::get_singleton()->is_task_completed(job->task))) {
+			i++;
+			continue;
+		}
+		if (OS::get_singleton()->get_ticks_usec() - p_t0 > p_budget) {
+			break;
+		}
+		perf_feature_add(PERF_FAR_SHELL_TILES, 1);
+		perf_feature_add(PERF_FAR_SHELL_TILES_WORKER, 1);
+		perf_feature_add(PERF_FAR_SHELL_TILES_WAITED, !WorkerThreadPool::get_singleton()->is_task_completed(job->task));
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		_far_shell_commit(*job);
+		memdelete(job);
+		far_shell_jobs.remove_at(i);
 	}
 	struct Want {
 		Vector3i key;
@@ -6117,30 +6211,51 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 			}
 		}
 	}
+	// As the camera moves, every tile that holds the inner edge is built again each cell of the way: on workers, a few
+	// at a time, nearest first. The first ones are built at once, with the field.
+	const bool first = far_shell_tiles.is_empty() && far_shell_jobs.is_empty();
 	want.sort();
 	bool busy = false;
-	const bool first = far_shell_tiles.is_empty();
+	LocalVector<FarShellKind> kinds;
 	for (const Want &w : want) {
-		if (!first && OS::get_singleton()->get_ticks_usec() - p_t0 > p_budget) {
+		bool under_way = false;
+		for (const FarShellJob *job : far_shell_jobs) {
+			under_way = under_way || job->key == w.key;
+		}
+		if (under_way) {
+			continue;
+		}
+		if (far_shell_jobs.size() >= FAR_SHELL_JOBS) {
 			busy = true;
 			break;
 		}
-		FarShellTile tile;
-		tile.built_at = p_centre;
-		tile.mi = _build_far_shell_tile(w.key, p_centre, start, tile.columns);
-		FarShellTile *have = far_shell_tiles.getptr(w.key);
-		if (have) {
-			far_shell_columns -= have->columns;
-			if (have->mi) {
-				remove_child(have->mi);
-				memdelete(have->mi);
-			}
-			*have = tile;
-		} else {
-			far_shell_tiles.insert(w.key, tile);
+		if (kinds.is_empty()) {
+			_far_shell_kinds(kinds);
 		}
-		far_shell_columns += tile.columns;
+		FarShellJob *job = memnew(FarShellJob);
+		job->key = w.key;
+		job->centre = p_centre;
+		job->start = start;
+		job->range = far_shell_range;
+		job->clumps = far_shell_clumps;
+		job->kinds = kinds;
+		job->map = stream_setup.map;
+		job->rect = stream_setup.rect;
+		job->ground_y = get_global_position().y;
+		job->to_local = get_global_transform().affine_inverse();
+		if (first) {
+			_far_shell_build(job);
+			_far_shell_commit(*job);
+			perf_feature_add(PERF_FAR_SHELL_TILES, 1);
+			memdelete(job);
+		} else {
+			job->due = far_shell_clock + FAR_SHELL_DUE;
+			// High priority: behind the long background work it would come late, and the frame would wait.
+			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_far_shell_build, job, true, "VegetationField3D far shell");
+			far_shell_jobs.push_back(job);
+		}
 	}
+	busy = busy || !far_shell_jobs.is_empty();
 	LocalVector<Vector3i> drop;
 	for (const KeyValue<Vector3i, FarShellTile> &kv : far_shell_tiles) {
 		if (!wanted.has(kv.key)) {
@@ -6159,26 +6274,9 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 	return busy;
 }
 
-// One tile of the far shell. Each cell reads every ranged species' cover there: its suitability (with its patches)
-// times its density times the ground it hides (far_color alpha). The cell's canopy is their expected height (each
-// species' mesh at its mean scale, by its cover), varied by a hash so the stand is lumpy, and their mean far colour
-// by cover; the surface's corners take the mean of the cells round them, so it is one draped layer that thins down
-// into the ground where the cover thins, with no boxes (the "canopy height model" of remote sensing, and the far
-// grass shell's idea). It rises out of the ground over a band inside the streamed plants' thinning. Species that
-// need the crowns' shade, sand, a coast or pools are left out: their rules cannot be read this far out.
-MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_columns) {
-	r_columns = 0;
-	const PlaceSetup &su = stream_setup;
-	TerrainDataMap3D *map = su.map;
-	struct Kind {
-		const PlantSpecies *sp;
-		float height;
-		Color color;
-		float cover; // At most.
-		float reach; // m: where its own plants end (its range, else the field's stream radius).
-	};
-	LocalVector<Kind> kinds;
-	for (const PlaceSpecies &ps : su.species) {
+// The kinds of plant the far shell stands for, the same for all its tiles.
+void VegetationField3D::_far_shell_kinds(LocalVector<FarShellKind> &r_kinds) const {
+	for (const PlaceSpecies &ps : stream_setup.species) {
 		// Unranged species too: they end where the field stops streaming (a heath's gorse and heather would leave the
 		// ground bare past the stream radius otherwise).
 		if (ps.sp.is_null() || ps.far_color.a <= 0.0f || ps.meshes.is_empty() || ps.meshes[0].is_null() || ps.nebkha_slot >= 0) {
@@ -6221,27 +6319,40 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			const float k = MIN(la, 1.3f * lf) / la;
 			tone = Color(ps.far_albedo.r * k, ps.far_albedo.g * k, ps.far_albedo.b * k, 1.0f);
 		}
-		kinds.push_back({ sp, h, tone, cover, ps.range > 0.0f ? ps.range : stream_radius });
-		if (OS::get_singleton()->get_environment("VEG_FAR_SHELL_DEBUG") == "1" && p_key == Vector3i(0, 0, 0)) {
+		r_kinds.push_back({ ps.sp, h, tone, cover, ps.range > 0.0f ? ps.range : stream_radius });
+		if (OS::get_singleton()->get_environment("VEG_FAR_SHELL_DEBUG") == "1") {
 			print_line(vformat("far shell kind h %.2f cover %.2f spacing %.2f density %.2f", h, cover, sp->get_spacing(), sp->get_density()));
 		}
 	}
-	if (kinds.is_empty()) {
-		return nullptr;
+}
+
+// One tile of the far shell. Each cell reads every ranged species' cover there: its suitability (with its patches)
+// times its density times the ground it hides (far_color alpha). The cell's canopy is their expected height (each
+// species' mesh at its mean scale, by its cover), varied by a hash so the stand is lumpy, and their mean far colour
+// by cover; the surface's corners take the mean of the cells round them, so it is one draped layer that thins down
+// into the ground where the cover thins, with no boxes (the "canopy height model" of remote sensing, and the far
+// grass shell's idea). It rises out of the ground over a band inside the streamed plants' thinning. Species that
+// need the crowns' shade, sand, a coast or pools are left out: their rules cannot be read this far out.
+// On a worker, from the job alone: the map and the species are held as a placed tile's job holds them.
+void VegetationField3D::_far_shell_build(void *p_job) {
+	FarShellJob *job = static_cast<FarShellJob *>(p_job);
+	if (job->kinds.is_empty()) {
+		return;
 	}
-	const int level = p_key.z;
+	const int level = job->key.z;
 	float size = FAR_SHELL_TILE;
 	for (int l = 0; l < level; l++) {
 		size *= 4.0f;
 	}
 	const float cell = size / FAR_SHELL_CELLS;
 	float lo_d, hi_d;
-	far_shell_band(level, p_start, far_shell_range, lo_d, hi_d);
-	const float rise = p_start * 0.5f; // The band it rises out of the ground over, past p_start.
-	const int bx = p_key.x * FAR_SHELL_CELLS;
-	const int bz = p_key.y * FAR_SHELL_CELLS;
+	far_shell_band(level, job->start, job->range, lo_d, hi_d);
+	const float rise = job->start * 0.5f; // The band it rises out of the ground over, past job->start.
+	const int bx = job->key.x * FAR_SHELL_CELLS;
+	const int bz = job->key.y * FAR_SHELL_CELLS;
 	const int n = FAR_SHELL_CELLS + 2;
-	const float gy = get_global_position().y;
+	const float gy = job->ground_y;
+	const TerrainDataMap3D *map = job->map;
 	const uint32_t salt = 0x7F4A7C15u;
 	// Cells with a ring of neighbours, so the tiles' edges agree.
 	LocalVector<float> hgt;
@@ -6257,7 +6368,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			hgt[j * n + i] = 0.0f;
 			col[j * n + i] = Color(0, 0, 0, 0);
 			fill[j * n + i] = 0.0f;
-			if (!su.rect.has_point(q)) {
+			if (!job->rect.has_point(q)) {
 				continue;
 			}
 			const Vector3 at(q.x, gy, q.y);
@@ -6265,8 +6376,8 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			float sum = 0.0f;
 			float hs = 0.0f;
 			Color cs(0, 0, 0, 0);
-			const float dq = q.distance_to(p_centre);
-			for (const Kind &k : kinds) {
+			const float dq = q.distance_to(job->centre);
+			for (const FarShellKind &k : job->kinds) {
 				// Each kind takes over from its own plants only where they end (the last 15% of their range): inside
 				// it the solid shell showed between airy plants as a flat wall of peaks (landscape meadow view, 23 Nov,
 				// a 2.3 m tall grass drawn to 60 m under a shell from 48 m).
@@ -6296,7 +6407,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			float dev = 0.0f, act = 0.0f;
 			const float scales[3] = { 7.0f, 19.0f, 53.0f };
 			const float amps[3] = { 0.5f, 0.3f, 0.2f };
-			for (int o = 0; o < (far_shell_clumps ? 3 : 0); o++) {
+			for (int o = 0; o < (job->clumps ? 3 : 0); o++) {
 				const float a = 1.0f - Math::smoothstep(0.35f, 0.6f, cell / scales[o]);
 				if (a > 0.0f) {
 					dev += a * amps[o] * (far_shell_noise(q.x, q.y, scales[o], 0x68E31DA4u + uint32_t(o) * 0x9E3779B9u) - 0.5f) * 2.0f;
@@ -6323,7 +6434,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 	}
 	// Corners: the mean of the cells round them, on the ground (jittered by a hash shared with the neighbours).
 	float hc_top = 0.0f; // The tallest stand's full mass, for the clumps' shade.
-	for (const Kind &k : kinds) {
+	for (const FarShellKind &k : job->kinds) {
 		hc_top = MAX(hc_top, 0.4f * k.height);
 	}
 	const int m = FAR_SHELL_CELLS + 1;
@@ -6355,8 +6466,8 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 					}
 				}
 			}
-			const float d = Vector2(x, z).distance_to(p_centre);
-			const float up = rise > 0.0f ? CLAMP((d - p_start) / rise, 0.0f, 1.0f) : 1.0f;
+			const float d = Vector2(x, z).distance_to(job->centre);
+			const float up = rise > 0.0f ? CLAMP((d - job->start) / rise, 0.0f, 1.0f) : 1.0f;
 			ch[j * m + i] = 0.25f * hh * up * up * (3.0f - 2.0f * up);
 			cf[j * m + i] = 0.25f * ff;
 			cc[j * m + i] = w > 0.0f ? Color(c.r / w, c.g / w, c.b / w, CLAMP(w * 0.25f, 0.0f, 1.0f)) : Color(0, 0, 0, 0);
@@ -6407,11 +6518,11 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			corner[k].y += MIN(lift[k], MAX(ch[k], 0.0f));
 		}
 	}
-	PackedVector3Array verts;
-	PackedVector3Array normals;
-	PackedColorArray colors;
-	PackedInt32Array idx;
-	const Transform3D to_local = get_global_transform().affine_inverse();
+	PackedVector3Array &verts = job->verts;
+	PackedVector3Array &normals = job->normals;
+	PackedColorArray &colors = job->colors;
+	PackedInt32Array &idx = job->indices;
+	const Transform3D &to_local = job->to_local;
 	// One vertex a corner (shared), normals from the surface's slope.
 	LocalVector<int> vid;
 	vid.resize(m * m);
@@ -6430,11 +6541,11 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			}
 			// Each cell kept stands inside the band and has some cover above the ground.
 			const Vector2 mid = (Vector2(corner[k[0]].x, corner[k[0]].z) + Vector2(corner[k[2]].x, corner[k[2]].z)) * 0.5f;
-			const float dm = mid.distance_to(p_centre);
+			const float dm = mid.distance_to(job->centre);
 			if (top < lift_min || dm < lo_d || dm >= hi_d) {
 				continue;
 			}
-			r_columns++;
+			job->columns++;
 			for (int c = 0; c < 4; c++) {
 				if (vid[k[c]] >= 0) {
 					continue;
@@ -6476,7 +6587,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 		}
 	}
 	if (verts.is_empty()) {
-		return nullptr;
+		return;
 	}
 	// Winding check on the first triangle: facing up, or flip all.
 	{
@@ -6489,24 +6600,44 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			}
 		}
 	}
-	Array arrays;
-	arrays.resize(Mesh::ARRAY_MAX);
-	arrays[Mesh::ARRAY_VERTEX] = verts;
-	arrays[Mesh::ARRAY_NORMAL] = normals;
-	arrays[Mesh::ARRAY_COLOR] = colors;
-	arrays[Mesh::ARRAY_INDEX] = idx;
-	Ref<ArrayMesh> mesh;
-	mesh.instantiate();
-	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
-	mesh->surface_set_material(0, _far_volume_mat());
-	mesh->set_meta(SNAME("far_volume"), true);
-	MeshInstance3D *mi = memnew(MeshInstance3D);
-	mi->set_mesh(mesh);
-	// Under a pixel's shadow this far out; the path tracer traces them anyway.
-	mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-	mi->set_name(vformat("FarShell_%d_%d_%d", p_key.x, p_key.y, level));
-	add_child(mi, false, INTERNAL_MODE_BACK);
-	return mi;
+}
+
+// Puts a built tile on screen in place of the one before it.
+void VegetationField3D::_far_shell_commit(const FarShellJob &p_job) {
+	FarShellTile tile;
+	tile.built_at = p_job.centre;
+	tile.columns = p_job.columns;
+	if (!p_job.verts.is_empty()) {
+		Array arrays;
+		arrays.resize(Mesh::ARRAY_MAX);
+		arrays[Mesh::ARRAY_VERTEX] = p_job.verts;
+		arrays[Mesh::ARRAY_NORMAL] = p_job.normals;
+		arrays[Mesh::ARRAY_COLOR] = p_job.colors;
+		arrays[Mesh::ARRAY_INDEX] = p_job.indices;
+		Ref<ArrayMesh> mesh;
+		mesh.instantiate();
+		mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+		mesh->surface_set_material(0, _far_volume_mat());
+		mesh->set_meta(SNAME("far_volume"), true);
+		tile.mi = memnew(MeshInstance3D);
+		tile.mi->set_mesh(mesh);
+		// Under a pixel's shadow this far out; the path tracer traces them anyway.
+		tile.mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		tile.mi->set_name(vformat("FarShell_%d_%d_%d", p_job.key.x, p_job.key.y, p_job.key.z));
+		add_child(tile.mi, false, INTERNAL_MODE_BACK);
+	}
+	FarShellTile *have = far_shell_tiles.getptr(p_job.key);
+	if (have) {
+		far_shell_columns -= have->columns;
+		if (have->mi) {
+			remove_child(have->mi);
+			memdelete(have->mi);
+		}
+		*have = tile;
+	} else {
+		far_shell_tiles.insert(p_job.key, tile);
+	}
+	far_shell_columns += tile.columns;
 }
 
 // The maps from placed tiles (canopy, stand shade, forest floor, far colour), computed from the
@@ -9728,9 +9859,12 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 		LocalVector<Transform3D> block_xforms;
 		LocalVector<Color> block_customs;
 		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
-		const int count = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() < 0 ? mm->get_instance_count() : mm->get_visible_instance_count());
+		LocalVector<Transform3D> swaying;
+		const LocalVector<Transform3D> &records = block ? block_xforms : _cell_transforms(mm, swaying);
+		const int visible = block ? -1 : mm->get_visible_instance_count();
+		const int count = visible >= 0 ? MIN(visible, int(records.size())) : int(records.size());
 		for (int i = 0; i < count; i++) {
-			const Transform3D t = gx * (block ? block_xforms[i] : mm->get_instance_transform(i));
+			const Transform3D t = gx * records[i];
 			if (t.origin.distance_squared_to(p_center) > r2) {
 				continue;
 			}
@@ -9778,7 +9912,7 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 			d["species"] = sv ? sv->x : -1;
 			d["variant"] = sv ? sv->y : -1;
 			d["basis"] = t.basis;
-			d["custom"] = custom ? (block ? block_customs[i] : mm->get_instance_custom_data(i)) : Color();
+			d["custom"] = custom ? (block ? block_customs[i] : _cell_records(mm).customs[i]) : Color();
 			// A seed from where it stands: the same tree gives the same number whichever cell draws it.
 			d["seed"] = int(hash_murmur3_one_32(uint32_t(key.x), hash_murmur3_one_32(uint32_t(key.z))) & 0x7fffffff);
 			res.push_back(d);
@@ -10529,6 +10663,7 @@ void VegetationField3D::_editor_ready() {
 		const Callable cb = callable_mp(this, &VegetationField3D::_on_map_baked);
 		if (!map->is_connected(SNAME("baked"), cb)) {
 			map->connect(SNAME("baked"), cb);
+			map->connect(SNAME("bake_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
 		}
 		if (map->is_baked() && populate_on_ready && !streaming) {
 			queue_populate();
@@ -10710,6 +10845,16 @@ void VegetationField3D::_update_impostors(bool p_traced) {
 		if (mm.is_valid()) {
 			mm->set_mesh(p_traced ? Ref<Mesh>(impostor_meshes[i]->get_meta(SNAME("impostor_of"))) : impostor_meshes[i]);
 		}
+	}
+}
+
+// The map's data is about to be replaced: nothing of ours may still be reading it. The streamed plants go now, in place
+// of a moment later in _on_map_baked().
+void VegetationField3D::_on_map_bake_applying() {
+	_canopy_wait();
+	_drop_far_shell_jobs();
+	if (streaming) {
+		_stream_clear();
 	}
 }
 
@@ -10952,6 +11097,7 @@ void VegetationField3D::_notification(int p_what) {
 			if (map) {
 				// Repopulate whenever the map is baked again (terrain edits).
 				map->connect(SNAME("baked"), callable_mp(this, &VegetationField3D::_on_map_baked));
+				map->connect(SNAME("bake_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
 				_follow_holes(map);
 				if (map->is_baked() && populate_on_ready && !streaming) {
 					queue_populate();
@@ -10969,6 +11115,7 @@ void VegetationField3D::_notification(int p_what) {
 		case NOTIFICATION_EXIT_TREE: {
 			_canopy_wait(); // it reads the data map, which may leave with us
 			_far_picture_wait();
+			_drop_far_shell_jobs(); // so do these
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &VegetationField3D::_on_exclusions_changed);
 				if (wc->is_connected(SNAME("exclusions_changed"), cb)) {

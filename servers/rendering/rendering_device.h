@@ -250,12 +250,17 @@ private:
 	RID_Owner<Buffer, true> storage_buffer_owner;
 	RID_Owner<Buffer, true> texture_buffer_owner;
 
+	// A download larger than what is left of the staging memory goes in parts. A part is a request without a callback: the
+	// wait that frees the memory reads it into download_landed, and the request goes on with that.
 	struct BufferGetDataRequest {
 		uint32_t frame_local_index = 0;
 		uint32_t frame_local_count = 0;
 		Callable callback;
 		uint32_t size = 0;
+		Vector<uint8_t> landed;
+		uint32_t landed_size = 0; // Bytes of it that have landed.
 	};
+	Vector<uint8_t> download_landed;
 
 public:
 	struct BufferUpdateRange {
@@ -502,7 +507,20 @@ public:
 		uint32_t depth = 0;
 		uint32_t mipmaps = 0;
 		RDD::DataFormat format = RDD::DATA_FORMAT_MAX;
+		Vector<uint8_t> landed; // As in BufferGetDataRequest, each region in its place.
 	};
+
+	// A callback may ask for the next download. The lists it would go into are being read out then, and the frame's commands
+	// may not have begun, so it is recorded once they have.
+	struct DownloadAskedLanding {
+		RID rid;
+		Callable callback;
+		uint32_t offset_or_layer = 0;
+		uint32_t size = 0;
+		bool texture = false;
+	};
+	LocalVector<DownloadAskedLanding> downloads_asked_landing;
+	bool downloads_landing = false;
 
 public:
 	struct TextureView {
@@ -568,6 +586,7 @@ private:
 	VRSMethod vrs_method = VRS_METHOD_NONE;
 	DataFormat vrs_format = DATA_FORMAT_MAX;
 	Size2i vrs_texel_size;
+	bool vrs_attachment_drawable = true; // Berlenga: see vrs_is_attachment_drawable().
 	Size2i vrs_max_fragment_size = Size2i(1, 1); // Berlenga: the coarsest fragment the rate attachment can ask for.
 
 	static RDG::ResourceUsage _vrs_usage_from_method(VRSMethod p_method);
@@ -579,6 +598,7 @@ public:
 	VRSMethod vrs_get_method() const;
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
+	bool vrs_is_attachment_drawable() const { return vrs_attachment_drawable; } // Berlenga: the rate image can also be a color attachment (not on Direct3D 12).
 	Size2i vrs_get_max_fragment_size() const { return vrs_max_fragment_size; }
 
 	/*********************/
