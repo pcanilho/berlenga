@@ -11,6 +11,9 @@
 		},
 		"meadow_pt": {
 			"sky_frames_rested/sky_frames_total": 0.4
+		},
+		"valley_pt": {
+			"sky_frames_rested/sky_frames_total": 0.4
 		}
 	},
 	"rendering/environment/sky/async_compute": {
@@ -46,6 +49,9 @@
 		},
 		"meadow_pt": {
 			"sky_frames_hidden_skipped/sky_frames_total": 0.4
+		},
+		"valley_pt": {
+			"sky_frames_hidden_skipped/sky_frames_total": 0.4
 		}
 	},
 	"rendering/environment/sky/specialized_compute": {
@@ -67,7 +73,7 @@
 			"cluster_jobs": 50
 		},
 		"valley_raster": {
-			"cluster_jobs": 100
+			"cluster_jobs": 10
 		}
 	},
 	"rendering/gpu_driven/cluster_culling_mobile": {
@@ -275,8 +281,8 @@
 		"meadow_raster": {
 			"shadow_shared_jobs": 100
 		},
-		"valley_raster": {
-			"shadow_shared_jobs": 1
+		"none": {
+			"valley_raster": "34 plant jobs from up there, and none in two cascades drawn in the same frame"
 		}
 	},
 	"rendering/lights_and_shadows/group_shadow_cache_copies": {
@@ -628,8 +634,9 @@
 			"rt_thin_caster_copies": 100000,
 			"rt_thin_share_percent": "<=50"
 		},
-		"none": {
-			"valley_pt": "not measured there yet"
+		"valley_pt": {
+			"rt_thin_caster_copies": 100000,
+			"rt_thin_share_percent": "<=50"
 		}
 	},
 	"rendering/pathtracing/tiny_far_cull": {
@@ -676,7 +683,10 @@
 		"uncounted": "Mobile: every material"
 	},
 	"rendering/shading/region_gates": {
-		"uncounted": "draws with an effect compiled out, of draws with a gate"
+		"valley_raster": {
+			"gated_surfaces": 50,
+			"gated_surfaces_off/gated_surfaces": 0.5
+		}
 	},
 	"rendering/streaming/mesh_levels": {
 		"uncounted": "Mobile: levels held of levels there are"
