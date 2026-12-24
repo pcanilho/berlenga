@@ -6202,7 +6202,7 @@ void GroundSurface3D::_water_sample(float p_share) {
 		water_g_speed.resize(gn * gn);
 		water_g_contact.resize(gn * gn);
 		water_g_origin = ground_origin;
-		water_silt_row = MAX(water_silt_row, water_row); // these have laid this half second's silt
+		water_silt_row = MAX(water_silt_row, water_row); // these have laid this period's silt
 		water_row = 0;
 	}
 	const int rows = MIN((int)Math::ceil(p_share * gn), gn);
@@ -6260,7 +6260,7 @@ void GroundSurface3D::_water_sample(float p_share) {
 					}
 					// A river keeps its own record of what settles on its bed: the ground lays that (below) instead.
 					if (gz >= water_silt_row && ww->sediment_deposit_at(p).length_squared() <= 0.0f) {
-						_flood_silt(p, d, v, sed, 0.5f);
+						_flood_silt(p, d, v, sed, float(water_period));
 					}
 				}
 				if (flood_silt) {
@@ -6289,6 +6289,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 	const int sampled = water_row;
 	water_row = 0;
 	water_silt_row = 0;
+	water_period = p_delta;
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const int step = MAX(1, (int)Math::round(1.0f / ground_spacing));
 	const int gn = (n - 1) / step + 2;
