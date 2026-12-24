@@ -337,9 +337,17 @@ func _stand(p_seconds: float) -> void:
 	number("minutes", rows)
 
 
-# Real seconds: --fixed-fps counts others.
+# Real seconds, here and in the blocks: --fixed-fps counts drawn frames, and a timer would wait for those.
+func _wait(p_seconds: float) -> void:
+	var began := Time.get_ticks_usec()
+	var frames := 0
+	while Time.get_ticks_usec() - began < p_seconds * 1e6 or frames < 3:
+		await get_tree().process_frame
+		frames += 1
+
+
 func _block(p_key: String, p_speed: float) -> void:
-	await get_tree().create_timer(SETTLE, true, false, true).timeout
+	await _wait(SETTLE)
 	var viewport := get_viewport().get_viewport_rid()
 	var gpu := []
 	var frame := []
