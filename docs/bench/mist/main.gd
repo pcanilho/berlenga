@@ -11,6 +11,8 @@ extends Node3D
 #   --pool           the grid's block pool over flat ground, a 45 degree slope and a cliff, the camera jumping from
 #                    one to the next: blocks used against blocks held, and the pool back to size on flat ground
 #   --cliff=H        with --pool: the cliff's height in m (60)
+#   --places=a,b     with --pool: these grounds only (flat, slope, cliff)
+#   --blocks=N       with --pool: this pool in place of the node's, to see what the gas takes with room to spare
 #   --wind=V         with --pool: a wind of V m/s (default 0), which carries the gas past the cells
 #   --out=path.png   save the view after --frames drawn frames (default 480; Flow steps once a frame)
 #   --raster         raster (default); --spp=N path traced instead
@@ -24,6 +26,8 @@ var raster := true
 var spp := 8
 var frames := 480
 var wind := 0.0
+var blocks := 0 # --blocks=N
+var places: PackedStringArray = ["flat", "slope", "cliff", "flat"] # --places=a,b
 static var cliff := 60.0
 var fails := 0
 var dm: TerrainDataMap3D
@@ -69,6 +73,8 @@ func _ready() -> void:
 			raster = false
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--cliff="): cliff = float(a.substr(8))
+		elif a.begins_with("--places="): places = a.substr(9).split(",")
+		elif a.begins_with("--blocks="): blocks = int(a.substr(9))
 		elif a.begins_with("--wind="): wind = float(a.substr(7))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 	if view == "pool":
@@ -155,11 +161,13 @@ func _pool() -> void:
 		wm.snap_to_settings()
 		mist.weather_map = NodePath("../Weather")
 	var held := {}
-	for place: String in ["flat", "slope", "cliff", "flat"]:
+	for place: String in places:
 		var x: float = POOL_PLACES[place]
 		cam.global_position = Vector3(x, pool_height(x, 0) + 1.7, 0)
 		cam.look_at(cam.global_position + Vector3(0, -0.2, -1))
 		await _frames(3)
+		if blocks > 0:
+			mist.get_flow().set("max_blocks", blocks)
 		var pool := int(mist.get_flow().get("max_blocks"))
 		var peak := 0
 		var bytes := 0

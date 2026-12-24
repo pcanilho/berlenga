@@ -1856,9 +1856,11 @@ void PhysXFlow3D::set_max_blocks(int p_v) {
 	if (p_v == max_blocks) {
 		return;
 	}
+	const int budget = _get_block_budget();
 	max_blocks = p_v;
-	// The budget is fixed when the grid is made: start over with the new one.
-	if (grid != nullptr) {
+	// The budget is fixed when the grid is made: start over with the new one, where max_blocks_limit (phones) does
+	// not leave it as it was.
+	if (grid != nullptr && _get_block_budget() != budget) {
 		_stop();
 		_start();
 	}
