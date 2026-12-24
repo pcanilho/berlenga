@@ -4047,8 +4047,8 @@ static float _shore_cg(float p_omega, float p_h) {
 // a pier or an island) the direction of travel flips from one cell to the next: a hard line in the water. Real waves
 // diffract there. Coastal models that carry rays put it back by smoothing the wave field over a fraction of a wavelength
 // (Holthuijsen, Herman and Booij 2003, as in SWAN: about 1/5 to 2/5). Here the phase takes one implicit diffusion step,
-// row by row and then column by column (Peaceman and Rachford 1955). Its second difference is zero wherever the wave runs
-// straight, so only turns are rounded, and beside land it isn't taken, so walls don't bend the waves.
+// row by row and then column by column (Peaceman and Rachford 1955). It rounds the turns; straight waves shortening up a
+// beach move by 1 to 4% of their length. Beside land it isn't taken, so walls don't bend the waves.
 static void _shore_diffract(Vector<float> &r_phase, const LocalVector<float> &p_k, int p_n, const Vector2 &p_cell) {
 	constexpr float WIDTH = 0.2f; // of the local wavelength (a standard deviation)
 	float *phase = r_phase.ptrw();

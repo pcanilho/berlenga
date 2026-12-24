@@ -1141,8 +1141,8 @@ method for a baked field was found; newer work in graphics carries the waves the
 amplitudes a frame.
 
 `_shore_diffract()` gives the phase one implicit diffusion step along each axis (a fifth of the local wavelength) before
-its gradient is taken. The phase's second difference is zero where the wave runs straight, so an open beach is unchanged
-and only turns are rounded. Beside land the step isn't taken. It is part of the bake: nothing more is done a frame.
+its gradient is taken. On an open beach the crests move by 1 to 4% of a wavelength, as waves shorten coming in (slopes
+of 3 to 12%, 5 to 8 s waves).
 
 Not modelled: the lower waves right in the lee of a wide obstacle, and the crossing pattern where two fronts of equal
 height pass through each other.
