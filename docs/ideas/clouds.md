@@ -2472,7 +2472,6 @@ drift in fractions of a pixel a frame it showed as a darker patch behind the clo
 
 Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
 average. It did not cure the patch, and left the cloud's trailing edge ragged.
-<<<<<<< HEAD
 
 ## The resolve without its copies (24 Dec 2026)
 
@@ -2505,8 +2504,6 @@ longer every 90 frames (five shots, 13 of 13 such frames; none with the clock st
 - The texture a pair lets go of takes the next map, where each bake made a new one.
 
 The values are the same. `--verbose` prints each bake's time, its workers and whether the texture was kept.
-||||||| 9922c5fcfad
-=======
 
 ## The air in blocks under the reprojection (24 Dec 2026)
 
@@ -2521,4 +2518,3 @@ Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column 
 |---|---|---|
 | before, frame 200 | 6.9 | 0.3 |
 | after, frame 200 | 0.9 | 0.8 |
->>>>>>> refs/pr/1075
