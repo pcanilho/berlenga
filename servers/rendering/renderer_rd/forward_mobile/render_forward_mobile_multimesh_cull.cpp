@@ -278,6 +278,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 		const float scale = inst->lod_model_scale * inst->lod_bias;
 		const float drop_scale = _lod_drop_scale(inst);
+		const float record_scale = inst->lod_far_record_scale();
 		// mesh_surface_get_lod()'s pick at the farthest point. A level with a negative edge length is shadow-only:
 		// shadow views take it, camera views skip it, as _fill_render_list() does.
 		const float far_distance = MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor);
@@ -288,7 +289,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			if (edge < 0.0f && !c.view_shadow_lod) {
 				continue;
 			}
-			if (mesh_storage->mesh_surface_get_lod_start(draw_surface, l, scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
+			if (mesh_storage->mesh_surface_get_lod_start(draw_surface, l, scale * record_scale, c.view_lod_threshold, drop_scale * record_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
 				break;
 			}
 			far_lod = l;
