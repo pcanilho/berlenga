@@ -1889,6 +1889,22 @@ bool RenderForwardClusteredPT::raytraced_gi_is_used(RID p_env, RID p_viewport) c
 			RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
 }
 
+// One view without 3D MSAA. Asked before culling, so a viewport that cannot show the gather gathers no scene for its rays.
+bool RenderForwardClusteredPT::raytraced_gi_fits(const Ref<RenderSceneBuffers> &p_render_buffers) const {
+	const Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	if (rb.is_null()) {
+		return false;
+	}
+	if (rb->get_view_count() == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED) {
+		return true;
+	}
+	// A viewport may choose MSAA for itself (the boot splash does): only what the whole project draws with is worth a word.
+	if (rb->get_view_count() != 1 || GLOBAL_GET_CACHED(int, "rendering/anti_aliasing/quality/msaa_3d") != RSE::VIEWPORT_MSAA_DISABLED) {
+		WARN_PRINT_ONCE("Ray-traced GI needs one view without 3D MSAA; the raster ambient light is kept.");
+	}
+	return false;
+}
+
 bool RenderForwardClusteredPT::_rt_gi_wanted(const RenderDataRD *p_render_data) {
 	return p_render_data->rt_instances != nullptr && p_render_data->reflection_probe.is_null() && raytraced_gi_is_used(p_render_data->environment, p_render_data->viewport);
 }
@@ -1996,8 +2012,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	RD *rd = RD::get_singleton();
 	const Size2i full = rb->get_internal_size();
 
-	if (!_setup_rt() || rb_data.is_null() || rb->get_view_count() != 1 || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
-		WARN_PRINT_ONCE("Ray-traced GI needs one view without 3D MSAA and a ray tracing device; the raster ambient light is kept.");
+	if (!_setup_rt() || rb_data.is_null()) {
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
