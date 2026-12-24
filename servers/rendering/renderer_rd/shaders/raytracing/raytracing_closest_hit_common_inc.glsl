@@ -2020,9 +2020,13 @@ vec3 dlss_rr_diffuse_guide(MaterialResult m) {
 // reflects, which takes a ray query. Every hit shader carried that though few surfaces are sharp, so raygen does it once
 // the pixel's paths are traced and it holds nothing else (dlss_rr_finish_specular_motion()). Until then the pixel's own
 // guides hold what that needs: the surface's motion in the specular motion (xy) and the diffuse albedo's alpha (z), its
-// curvature in the specular albedo's alpha. Returns the path flags to set.
-uint dlss_rr_hand_over_specular_motion(HitData h, vec3 p_diffuse, vec3 p_specular, float p_curvature, float p_roughness) {
+// curvature in the specular albedo's alpha. A layer (p_layer) also takes the pixel's motion from a metal behind it that
+// still waits for its own. Returns the path flags to set.
+uint dlss_rr_hand_over_specular_motion(HitData h, vec3 p_diffuse, vec3 p_specular, float p_curvature, float p_roughness, bool p_layer) {
 	vec3 prev_hit_pos = rt_hit_prev_world_pos(h.hit_pos);
+	if (p_layer && imageLoad(rt_velocity_image, ivec2(RT_LAUNCH_ID.xy)).y == DLSS_RR_VELOCITY_OWED) {
+		imageStore(rt_velocity_image, ivec2(RT_LAUNCH_ID.xy), vec4(rt_motion_vector(h.hit_pos, prev_hit_pos), 0.0, 0.0));
+	}
 	if (p_roughness >= MAX_DENOISER_SPECULAR_HIT_THRESHOLD) {
 		dlss_rr_write_albedo_guides(p_diffuse, p_specular);
 		dlss_rr_write_specular_motion_vector(rt_motion_vector(h.hit_pos, prev_hit_pos));
@@ -2087,7 +2091,7 @@ uint dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 		return 0u;
 	}
 	float rr_roughness = dlss_rr_roughness(m);
-	return dlss_rr_hand_over_specular_motion(h, diffuse, specular, dlss_rr_mirror_curvature(h, rr_roughness).x, rr_roughness) | DLSS_RR_LAYER_MOTION_FLAG;
+	return dlss_rr_hand_over_specular_motion(h, diffuse, specular, dlss_rr_mirror_curvature(h, rr_roughness).x, rr_roughness, true) | DLSS_RR_LAYER_MOTION_FLAG;
 }
 #endif // DLSS_RR_ENABLED
 
@@ -2511,6 +2515,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			bool premultiplied = bclass == RT_BLEND_CLASS_PREMULT;
 			if (primary_first_layer && (dominant || premultiplied)) {
 				ps.packed_bounces_flags |= dlss_rr_composite_peel_guides(h, m, N, V, NdotV, depth_barrier ? material_alpha : peel_alpha, premultiplied);
+				memoryBarrierImage();
 			}
 #endif
 		}
@@ -2542,11 +2547,14 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			float rr_roughness = dlss_rr_roughness(m);
 			imageStore(dlss_rr_normal_roughness, pixel, vec4(N, rr_roughness));
 			vec2 curvature = dlss_rr_mirror_curvature(h, rr_roughness);
-			ps.packed_bounces_flags |= dlss_rr_hand_over_specular_motion(h, dlss_rr_diffuse_guide(m), dlss_rr_compute_specular_albedo(m, NdotV), curvature.x, rr_roughness);
+			ps.packed_bounces_flags |= dlss_rr_hand_over_specular_motion(h, dlss_rr_diffuse_guide(m), dlss_rr_compute_specular_albedo(m, NdotV), curvature.x, rr_roughness, false);
 			// Metals show nothing of their own, so primary motion follows the reflection (past the roughness limit the
 			// surface's, which the velocity holds already).
-			if ((ps.packed_bounces_flags & DLSS_RR_SHARP_FLAG) != 0u && m.metalness >= DLSS_RR_SPECULAR_ONLY_METALNESS) {
-				imageStore(rt_velocity_image, pixel, vec4(curvature.y, DLSS_RR_VELOCITY_OWED, 0.0, 0.0));
+			if ((ps.packed_bounces_flags & DLSS_RR_SHARP_FLAG) != 0u) {
+				if (m.metalness >= DLSS_RR_SPECULAR_ONLY_METALNESS) {
+					imageStore(rt_velocity_image, pixel, vec4(curvature.y, DLSS_RR_VELOCITY_OWED, 0.0, 0.0));
+				}
+				memoryBarrierImage();
 			}
 			// The path's next hit (or raygen's fallback walk) replaces these guides with the surface seen through the mirror,
 			// mapped through its plane: a mirror too curved for that over the reflection's length keeps its own guides and the
