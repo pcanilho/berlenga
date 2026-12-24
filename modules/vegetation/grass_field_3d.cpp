@@ -9301,11 +9301,16 @@ void GrassField3D::_trample_upload() {
 		return;
 	}
 	const int res = trample_resolution;
-	RenderingServer *rs = RenderingServer::get_singleton();
 	if (!trample_enabled || (int)trample.size() != res * res) {
 		material->set_shader_parameter("trample_rect", Vector4());
-		rs->global_shader_parameter_set("grass_trample_rect", Vector4());
-		rs->global_shader_parameter_set("grass_trample_live", Vector4());
+		VegetationMotionBound::retract_bend_map(this);
+		trample_sent.clear();
+		return;
+	}
+	// The map follows the camera a texel at a time, and with nothing pressed it reads zero wherever it lies: nothing to
+	// send, and no plant or blade to draw anew.
+	if (trample_texture.is_valid() && material->get_shader_parameter("trample_map") == Variant(trample_texture) &&
+			(int)trample_sent.size() == res * res && !VegetationMotionBound::bend_map_pressed(trample_sent) && !VegetationMotionBound::bend_map_pressed(trample)) {
 		return;
 	}
 	Vector<uint8_t> data;
@@ -9341,9 +9346,7 @@ void GrassField3D::_trample_upload() {
 	const Vector4 trect(trample_origin.x * texel, trample_origin.y * texel, trample_size, trample_size);
 	material->set_shader_parameter("trample_rect", trect);
 	// The same field for every other plant (PlantGenerator's shader): one trample for the ground cover.
-	rs->global_shader_parameter_set("grass_trample_map", trample_texture->get_rid());
-	rs->global_shader_parameter_set("grass_trample_rect", trect);
-	rs->global_shader_parameter_set("grass_trample_live", VegetationMotionBound::bend_map_live_rect(trample, trample_origin, res, texel));
+	VegetationMotionBound::publish_bend_map(this, trample_image, trect, VegetationMotionBound::bend_map_live_rect(trample, trample_origin, res, texel));
 }
 
 void GrassField3D::set_trample_enabled(bool p_enabled) {
@@ -9359,6 +9362,7 @@ void GrassField3D::set_trample_enabled(bool p_enabled) {
 void GrassField3D::set_trample_size(float p_size) {
 	trample_size = MAX(p_size, 1.0f);
 	trample.clear();
+	trample_sent.clear(); // Its texels were of another size.
 }
 
 void GrassField3D::set_trample_resolution(int p_resolution) {
@@ -9469,6 +9473,8 @@ void GrassField3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			VegetationMotionBound::retract_bend_map(this);
+			trample_sent.clear(); // Sent again if it comes back.
 			_flood_release(); // the viewport's shared flood map loses a user
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &GrassField3D::_on_exclusions_changed);
