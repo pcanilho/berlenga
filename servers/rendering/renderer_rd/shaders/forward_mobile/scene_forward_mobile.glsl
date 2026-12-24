@@ -929,6 +929,7 @@ uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 /* Include our forward mobile UBOs definitions etc. */
 #include "scene_forward_mobile_inc.glsl"
 #include "../six_way_inc.glsl"
+#include "../float_color_dither_inc.glsl"
 
 /* Varyings */
 
@@ -2904,7 +2905,7 @@ void main() {
 	out_color.rgb = mix(out_color.rgb, fog.rgb, fog.a);
 #endif // !FOG_DISABLED
 
-	// On mobile we use a UNORM buffer with 10bpp which results in a range from 0.0 - 1.0 resulting in HDR breaking
+	// A UNORM buffer with 10bpp (transparent viewports, phones without a good float format) has a range from 0.0 - 1.0 resulting in HDR breaking
 	// We divide by sc_luminance_multiplier to support a range from 0.0 - 2.0 both increasing precision on bright and darker images
 	out_color.rgb = out_color.rgb / sc_luminance_multiplier();
 #ifdef PREMUL_ALPHA_USED
@@ -2913,7 +2914,9 @@ void main() {
 
 	frag_color = out_color;
 
-	if (sc_use_material_debanding()) {
+	if (sc_float_color_dither()) {
+		frag_color.rgb = float_color_dither(vec3(frag_color.rgb), float_color_dither_noise(gl_FragCoord.xy));
+	} else if (sc_use_material_debanding()) {
 		// From https://alex.vlachos.com/graphics/Alex_Vlachos_Advanced_VR_Rendering_GDC2015.pdf
 		// and https://www.shadertoy.com/view/MslGR8 (5th one starting from the bottom)
 		// NOTE: `gl_FragCoord` is in pixels (i.e. not normalized UV).

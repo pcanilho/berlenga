@@ -154,7 +154,8 @@ public:
 			struct {
 				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
 				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
-				uint32_t padding_3 : 30;
+				uint32_t float_color_dither : 1; // The color buffer is B10G11R11: rounds with noise, against bands.
+				uint32_t padding_3 : 29;
 			};
 		};
 	};

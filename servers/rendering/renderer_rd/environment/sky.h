@@ -130,6 +130,9 @@ private:
 		float border_size[2]; // 8 - 88
 		float luminance_multiplier; // 4 - 92
 		float brightness_multiplier; // 4 - 96
+		float res_luminance_multiplier; // 4 - 100, what the half and quarter resolution colors were stored with
+		uint32_t float_color_dither; // 4 - 104, the target is B10G11R11
+		float pad[2]; // 8 - 112
 		// 128 is the max size of a push constant. We can replace "pad" but we can't add any more.
 	};
 
@@ -206,7 +209,7 @@ private:
 		virtual ~SkyShaderData();
 	};
 
-	void _render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0);
+	void _render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0, float p_res_luminance_multiplier = 0.0, bool p_float_color_dither = false);
 
 public:
 	struct SkySceneState {
@@ -539,7 +542,7 @@ public:
 	// The real-time radiance filter goes on the lighting async queue: rendering/environment/sky/async_radiance_filter,
 	// RD_SKY_FILTER_ASYNC=0/1 overrides it; needs compute filtering and the lighting lanes.
 	static bool radiance_filter_async_available();
-	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
+	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0, float p_res_luminance_multiplier = 0.0);
 
 	void invalidate_sky(Sky *p_sky);
 	void update_dirty_skys();
