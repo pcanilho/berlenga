@@ -45,6 +45,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_INLINE_SHADOWS,
 	PERF_RT_OMM_SURFACES, // Surfaces with an opacity micromap, waiting ones and failed ones too (rt_omm_built).
 	PERF_RT_OMM_KNOWN_PERCENT, // Micro-triangles that need no alpha test.
+	PERF_RT_LEAF_MATERIALS, // Traced materials that let light through without being cut out, blended or a medium.
+	PERF_RT_THIN_CASTERS, // Of those, the ones rays meet without a shader (thin_shadow_ray_share).
+	PERF_RT_THIN_LIGHT_KNOWN, // Of those, the ones whose light the material tells (thin_shadow_light_by_material).
 	PERF_RT_LIGHT_MEMORY,
 	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
@@ -177,6 +180,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_RT_MOVING = 16,
 	PERF_READBACK_CLUSTERS = 32,
 	PERF_READBACK_COMPUTE_RASTER = 64,
+	PERF_READBACK_LEAVES = 128, // Counted on the CPU, but only when asked for.
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -253,6 +257,9 @@ inline Dictionary perf_features_get() {
 		"rt_inline_shadows",
 		"rt_omm_surfaces",
 		"rt_omm_known_percent",
+		"rt_leaf_materials",
+		"rt_thin_casters",
+		"rt_thin_light_known",
 		"rt_light_memory",
 		"rt_radiance_cells_percent",
 		"rt_radiance_ready_percent",
@@ -371,6 +378,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES, std::memory_order_relaxed);
 	return counters;
 }

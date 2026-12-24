@@ -767,6 +767,7 @@ void GrassField3D::_build_material() {
 	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster;\n\n";
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
+	code += "uniform vec3 rt_thin_caster_light; // _update_thin_light(); declared so that copied materials keep it.\n";
 	code += "uniform vec2 fallback_wind;\nuniform float wind_response;\nuniform float view_facing;\nuniform vec4 fade_band;\n";
 	// The sward's mean height (a crop's at heading): the size of its coherent gust structures (grass_wind_fronts()).
 	code += "uniform float canopy_height = 0.5;\n";
@@ -2625,6 +2626,7 @@ void fragment() {
 	material->set_shader_parameter("dry_color", dry_color);
 	material->set_shader_parameter("dryness", _dryness());
 	material->set_shader_parameter("dormant", _dormant());
+	_update_thin_light();
 	material->set_shader_parameter("season_height", season_height);
 	material->set_shader_parameter("color_variation", color_variation);
 	material->set_shader_parameter("fallback_wind", fallback_wind);
@@ -10474,11 +10476,49 @@ void GrassField3D::set_tile_size(float p_size) {
 	GRASS_SET_REBUILD(tile_size, MAX(p_size, 1.0f))
 }
 
+// The light an average blade lets through (linear): what the path tracer's shadow rays take for each of them
+// (rendering/pathtracing/thin_shadow_light_by_material). The blades' fragment() colour times its BACKLIGHT, ALBEDO * 0.7,
+// averaged over a blade's face from base to tip and over the fresh, dry-tipped and dead blades of the sward: the mean of
+// the squared colour, as the mean colour squared is less. A crop's leaves, stems and ears differ too much for one value:
+// its rays ask the shader.
+void GrassField3D::_update_thin_light() {
+	if (material.is_null() || crop != CROP_NONE) {
+		return;
+	}
+	const Color base = base_color.srgb_to_linear();
+	const Color tip = tip_color.srgb_to_linear();
+	const Color dry = dry_color.srgb_to_linear();
+	const float dry_share = CLAMP(_dryness(), 0.0f, 1.0f);
+	const float dead_share = CLAMP(MAX(dry_share * 0.3f, _dormant() * 0.85f), 0.0f, 1.0f);
+	const float dry_tip_share = MAX(dry_share - dead_share, 0.0f);
+	const float dry_luma = dry.r * 0.3f + dry.g * 0.59f + dry.b * 0.11f;
+	const Color straw = dry.lerp(Color(dry_luma, dry_luma * 0.96f, dry_luma * 0.88f), 0.5f) * 0.85f;
+	constexpr float DEAD_SPREAD = 1.021f; // Mean square of a dead blade's own brightness, 0.75 to 1.25.
+	constexpr float VEINS = 0.887f; // Mean square of the midrib, vein and edge shading across the blade.
+	constexpr int STEPS = 16;
+	Vector3 light;
+	float area = 0.0f;
+	for (int i = 0; i < STEPS; i++) {
+		const float t = (i + 0.5f) / STEPS;
+		const float width = 1.0f - 0.9f * t * t; // the blades' taper.
+		const float ramp = Math::smoothstep(0.0f, 1.0f, t);
+		const Color fresh = base.lerp(tip, ramp);
+		const Color dry_tipped = base.lerp(tip.lerp(dry, Math::smoothstep(0.3f, 1.0f, t)), ramp);
+		const Color dead = straw * Math::lerp(0.7f, 1.0f, ramp);
+		for (int k = 0; k < 3; k++) {
+			light[k] += width * ((1.0f - dead_share - dry_tip_share) * fresh[k] * fresh[k] + dry_tip_share * dry_tipped[k] * dry_tipped[k] + dead_share * DEAD_SPREAD * dead[k] * dead[k]);
+		}
+		area += width;
+	}
+	material->set_shader_parameter("rt_thin_caster_light", light * (0.7f * VEINS / area));
+}
+
 void GrassField3D::set_base_color(const Color &p_color) {
 	base_color = p_color;
 	_queue_far_bake();
 	if (material.is_valid()) {
 		material->set_shader_parameter("base_color", base_color);
+		_update_thin_light();
 	}
 }
 void GrassField3D::set_tip_color(const Color &p_color) {
@@ -10486,6 +10526,7 @@ void GrassField3D::set_tip_color(const Color &p_color) {
 	_queue_far_bake();
 	if (material.is_valid()) {
 		material->set_shader_parameter("tip_color", tip_color);
+		_update_thin_light();
 	}
 }
 void GrassField3D::set_dry_color(const Color &p_color) {
@@ -10494,6 +10535,7 @@ void GrassField3D::set_dry_color(const Color &p_color) {
 	_queue_far_bake();
 	if (material.is_valid()) {
 		material->set_shader_parameter("dry_color", dry_color);
+		_update_thin_light();
 	}
 }
 void GrassField3D::set_color_variation(float p_amount) {
@@ -10512,6 +10554,7 @@ void GrassField3D::set_dryness(float p_dryness) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("dryness", _dryness());
 		material->set_shader_parameter("dormant", _dormant());
+		_update_thin_light();
 	}
 }
 
@@ -10638,6 +10681,7 @@ void GrassField3D::_season_step() {
 	if (material.is_valid()) {
 		material->set_shader_parameter("dryness", d);
 		material->set_shader_parameter("dormant", _dormant());
+		_update_thin_light();
 	}
 	if (ground_published && is_inside_tree()) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_dry", Vector4(dry_color.r, dry_color.g, dry_color.b, d));

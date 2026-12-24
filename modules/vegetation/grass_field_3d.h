@@ -691,6 +691,7 @@ private:
 	void _far_view_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format);
 	void _far_view_apply(const Color &p_ratio, int p_pairs);
 	Color _far_color_hand() const;
+	void _update_thin_light();
 
 	void _update_blade_shadow_mesh();
 	static Dictionary _blade_shadow_lods(int p_segments, float p_height, float p_width, float p_arch);

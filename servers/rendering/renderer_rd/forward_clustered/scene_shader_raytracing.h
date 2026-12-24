@@ -249,6 +249,7 @@ public:
 	// through thin casters. Only while a material of that kind is in use.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT = 65536;
 	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL = 262144; // rendering/pathtracing/thin_shadow_light_by_material.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
 	// rendering/pathtracing/radiance_cache_before_hit: with shader execution reordering, raygen ends bounces in the radiance
 	// cache before their hit program starts.

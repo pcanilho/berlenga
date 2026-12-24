@@ -4430,6 +4430,11 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_RADIANCE_OPAQUE\n";
 		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
 	}
+	// BERLENGA_PT_LEAF_COUNT=N (environment, read at startup), for proof and not for times: counts the shaders the hits' light
+	// rays run at leaves, blades and cut-outs (raytracing_leaf_count_inc.glsl), printed every N frames.
+	if (OS::get_singleton()->get_environment("BERLENGA_PT_LEAF_COUNT").strip_edges().to_int() > 0) {
+		defines += "\n#define RT_LEAF_COUNT\n";
+	}
 	// BERLENGA_PT_HIT_WORK=1 to 4 (environment, read at startup), timing only: how much of a surface's work the closest
 	// hit does, to split its cost (docs/ideas/pt-ray-cost.md, raytracing_closest_hit_common_inc.glsl).
 	if (const int64_t hit_work = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges().to_int(); hit_work >= 1 && hit_work <= 4) {
