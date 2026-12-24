@@ -166,7 +166,7 @@ launch_watched() {
 }
 
 echo "== static checks"
-for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py check_rng_order.py; do
+for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py check_rng_order.py check_instance_matrix.py; do
 	if python3 "tools/$c" "$ROOT"; then result PASS "$c"; else result FAIL "$c"; fi
 done
 

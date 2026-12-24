@@ -1234,20 +1234,22 @@ uniform bool has_shade = false;
 uniform bool instance_tint = false; // the instance colour tints the albedo, as it does the source's
 uniform bool hashed_cut = false; // cut by a stable hash, each pixel kept with the chance of its coverage, not at half
 
-varying vec2 v_quad; // metres on the quad, in the plant's space
-varying vec2 v_uv0;
-varying vec2 v_uv1;
-varying vec2 v_uv2;
-varying flat vec2 v_f0;
-varying flat vec2 v_f1;
+// Packed: a material has 32 varyings with the engine's own.
+varying vec4 v_quad_uv0; // xy: metres on the quad, in the plant's space; zw: the point in frame 0
+varying vec4 v_uv12; // the point in frames 1 and 2
+varying flat vec4 v_f01; // the three nearest frames
 varying flat vec2 v_f2;
-varying flat vec3 v_w;
-varying float v_light;
-varying flat vec3 v_d0;
+varying flat vec4 v_w; // the three frames' weights; w: vegetation_light_of()
+varying flat vec3 v_d0; // the frames' directions, turned as the plant is (world, unnormalised)
 varying flat vec3 v_d1;
 varying flat vec3 v_d2;
 varying vec3 v_world;
-varying flat float v_scale;
+// The plant's own transform, from vertex(): in a MultiMesh the MODEL_MATRIX of fragment() is the node's alone, so read
+// there it lit every plant as if it had never been turned.
+varying flat vec4 v_root; // the root (world); w: metres to a metre of the plant's space, with its far scale
+varying flat vec3 v_nx; // the plant's normals to the world's (the inverse transpose, for a crown stretched to a surveyed one)
+varying flat vec3 v_ny;
+varying flat vec3 v_nz;
 varying flat vec3 v_tone;
 varying flat vec3 v_tint;
 #ifdef FILTERED_LIGHT
@@ -1312,7 +1314,7 @@ void vertex() {
 	vec3 u;
 	vec3 view_d = normalize(vec3(to_view.x, max(to_view.y, 0.0), to_view.z) + vec3(0.0, 1e-4, 0.0));
 	frame_basis(view_d, r, u);
-	v_quad = VERTEX.xy * radius;
+	v_quad_uv0.xy = VERTEX.xy * radius;
 	vec3 p = centre + (VERTEX.x * r + VERTEX.y * u) * radius;
 	vec3 ray = ortho ? -to_view : normalize(p - cam_local);
 
@@ -1321,25 +1323,29 @@ void vertex() {
 	vec2 base = clamp(floor(g), vec2(0.0), vec2(frames - 2.0));
 	vec2 f = clamp(g - base, 0.0, 1.0);
 	if (f.x + f.y <= 1.0) {
-		v_f0 = base;
-		v_f1 = base + vec2(1.0, 0.0);
+		v_f01.xy = base;
+		v_f01.zw = base + vec2(1.0, 0.0);
 		v_f2 = base + vec2(0.0, 1.0);
-		v_w = vec3(1.0 - f.x - f.y, f.x, f.y);
+		v_w.xyz = vec3(1.0 - f.x - f.y, f.x, f.y);
 	} else {
-		v_f0 = base + vec2(1.0, 1.0);
-		v_f1 = base + vec2(1.0, 0.0);
+		v_f01.xy = base + vec2(1.0, 1.0);
+		v_f01.zw = base + vec2(1.0, 0.0);
 		v_f2 = base + vec2(0.0, 1.0);
-		v_w = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
+		v_w.xyz = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
 	}
 	vec3 d0;
 	vec3 d1;
 	vec3 d2;
-	v_uv0 = frame_uv(v_f0, p, ray, d0);
-	v_uv1 = frame_uv(v_f1, p, ray, d1);
-	v_uv2 = frame_uv(v_f2, p, ray, d2);
-	v_d0 = d0;
-	v_d1 = d1;
-	v_d2 = d2;
+	v_quad_uv0.zw = frame_uv(v_f01.xy, p, ray, d0);
+	v_uv12.xy = frame_uv(v_f01.zw, p, ray, d1);
+	v_uv12.zw = frame_uv(v_f2, p, ray, d2);
+	v_d0 = mat3(MODEL_MATRIX) * d0;
+	v_d1 = mat3(MODEL_MATRIX) * d1;
+	v_d2 = mat3(MODEL_MATRIX) * d2;
+	mat3 to_normal = transpose(to_local);
+	v_nx = to_normal[0];
+	v_ny = to_normal[1];
+	v_nz = to_normal[2];
 
 	// The plant's mean lean in the wind, as its mesh leans: the source's measured bend (PlantGenerator's plant_lean()),
 	// each point turned about the root by the lean times its share of the height, as the mesh's parts are.
@@ -1352,12 +1358,13 @@ void vertex() {
 		p.xz += wind.xz / ws * sin(ang * clamp(y / max(height, 0.05), 0.0, 1.0)) * y;
 	}
 	// Far distance, as the plant shader: thinned by rank, the survivors grown a little.
-	v_scale = 1.0;
-	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
+	float far_scale = 1.0;
+	v_w.w = vegetation_light_of(INSTANCE_CUSTOM.y);
 	if (INSTANCE_CUSTOM.y > 0.0) {
-		v_scale = st ? INSTANCE_STATE_0.w : vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
-		p *= v_scale;
+		far_scale = st ? INSTANCE_STATE_0.w : vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
+		p *= far_scale;
 	}
+	v_root = vec4(MODEL_MATRIX[3].xyz, length(MODEL_MATRIX[0].xyz) * far_scale);
 	VERTEX = p;
 	NORMAL = to_view;
 	v_world = (MODEL_MATRIX * vec4(p, 1.0)).xyz;
@@ -1411,33 +1418,33 @@ float hashed_threshold(vec2 q, float p_size, uint p_seed) {
 
 void fragment() {
 	// One set of derivatives for all three frames: they map the quad alike.
-	vec2 dx = dFdx(v_uv0);
-	vec2 dy = dFdy(v_uv0);
+	vec2 dx = dFdx(v_quad_uv0.zw);
+	vec2 dy = dFdy(v_quad_uv0.zw);
 	// Texture streaming's mip feedback: the nearest frame's atlas coordinates (all three atlases share them).
-	STREAMING_UV = (v_f0 + v_uv0) / frames;
-	vec4 a0 = frame_tex(impostor_albedo, v_f0, v_uv0, dx, dy);
-	vec4 a1 = frame_tex(impostor_albedo, v_f1, v_uv1, dx, dy);
-	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv2, dx, dy);
-	vec3 cw = v_w * vec3(a0.a, a1.a, a2.a);
+	STREAMING_UV = (v_f01.xy + v_quad_uv0.zw) / frames;
+	vec4 a0 = frame_tex(impostor_albedo, v_f01.xy, v_quad_uv0.zw, dx, dy);
+	vec4 a1 = frame_tex(impostor_albedo, v_f01.zw, v_uv12.xy, dx, dy);
+	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv12.zw, dx, dy);
+	vec3 cw = v_w.xyz * vec3(a0.a, a1.a, a2.a);
 	float cover = cw.x + cw.y + cw.z;
 	vec3 wn = cw / max(cover, 1e-4);
-	vec4 b0 = frame_tex(impostor_normal, v_f0, v_uv0, dx, dy);
-	vec4 b1 = frame_tex(impostor_normal, v_f1, v_uv1, dx, dy);
-	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv2, dx, dy);
+	vec4 b0 = frame_tex(impostor_normal, v_f01.xy, v_quad_uv0.zw, dx, dy);
+	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv12.xy, dx, dy);
+	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv12.zw, dx, dy);
 	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
 	vec3 back_albedo = albedo; // the leaf shader's back light takes no crown tone
 	float sky_vis = 1.0;
 	vec3 spread = vec3(1.0);
 	if (has_shade) {
-		vec3 s0 = frame_tex(impostor_shade, v_f0, v_uv0, dx, dy).rgb;
-		vec3 s1 = frame_tex(impostor_shade, v_f1, v_uv1, dx, dy).rgb;
-		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv2, dx, dy).rgb;
+		vec3 s0 = frame_tex(impostor_shade, v_f01.xy, v_quad_uv0.zw, dx, dy).rgb;
+		vec3 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv12.xy, dx, dy).rgb;
+		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv12.zw, dx, dy).rgb;
 		vec2 shade_s = s0.rg * wn.x + s1.rg * wn.y + s2.rg * wn.z;
 		sky_vis = shade_s.x;
 		albedo *= mix(vec3(1.0), v_tone, vec3(shade_s.y));
 		spread = vec3(s0.b, s1.b, s2.b);
 	}
-	albedo = vegetation_light_tint(albedo * v_tint, v_light);
+	albedo = vegetation_light_tint(albedo * v_tint, v_w.w);
 	// The mean normal over the three frames, each its texel's mean (shorter where the leaves face every way).
 	vec3 n_mean = oct_decode(b0.xy) * (wn.x * spread.x) + oct_decode(b1.xy) * (wn.y * spread.y) + oct_decode(b2.xy) * (wn.z * spread.z) + vec3(0.0, 1e-4, 0.0);
 	vec3 n_local = normalize(n_mean);
@@ -1450,15 +1457,15 @@ void fragment() {
 	float back = back_s / max(1.0 - back_s, 1.0 / 255.0);
 	// Pixel depth offset: the baked depth moves the fragment to the plant's surface, so the quad
 	// meets the ground and the grass as the mesh would.
-	float depth_local = ((b0.z * wn.x + b1.z * wn.y + b2.z * wn.z) * 2.0 - 1.0) * radius * v_scale * length(MODEL_MATRIX[0].xyz);
+	float depth_local = ((b0.z * wn.x + b1.z * wn.y + b2.z * wn.z) * 2.0 - 1.0) * radius * v_root.w;
 	// The shadow caster sits a little behind the surface it rebuilds from the light's frames, so
 	// the camera's frames (which rebuild it slightly differently) do not shadow themselves.
 	if (IN_SHADOW_PASS) {
-		depth_local -= radius * 0.08 * v_scale * length(MODEL_MATRIX[0].xyz);
+		depth_local -= radius * 0.08 * v_root.w;
 	}
 	bool ortho = PROJECTION_MATRIX[3][3] == 1.0;
 	vec3 ray = ortho ? vec3(0.0, 0.0, -1.0) : normalize(VERTEX);
-	vec3 d_view = normalize((VIEW_MATRIX * vec4(mat3(MODEL_MATRIX) * (v_d0 * wn.x + v_d1 * wn.y + v_d2 * wn.z), 0.0)).xyz);
+	vec3 d_view = normalize((VIEW_MATRIX * vec4(v_d0 * wn.x + v_d1 * wn.y + v_d2 * wn.z, 0.0)).xyz);
 	float along = max(dot(-ray, d_view), 0.2);
 	vec3 surface = VERTEX - ray * depth_local / along;
 	vec4 clip = PROJECTION_MATRIX * vec4(surface, 1.0);
@@ -1467,13 +1474,13 @@ void fragment() {
 	// and would be in its own shadow).
 	LIGHT_VERTEX = depth_offset ? surface : VERTEX;
 
-	vec3 n_world = normalize(mat3(MODEL_MATRIX) * n_local);
+	vec3 n_world = normalize(v_nx * n_local.x + v_ny * n_local.y + v_nz * n_local.z);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 	float rough = roughness;
 	float metallic = 0.0;
 	float specular = 0.35;
 	vec3 fire_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float burnt = fire_foliage_apply(fire_state_at(fire_w.xz), clamp(fire_w.y - MODEL_MATRIX[3].y, 0.0, 2.0 * radius), fract(v_uv0.x * 37.0 + v_uv0.y * 11.0), albedo, rough);
+	float burnt = fire_foliage_apply(fire_state_at(fire_w.xz), clamp(fire_w.y - v_root.y, 0.0, 2.0 * radius), fract(v_quad_uv0.z * 37.0 + v_quad_uv0.w * 11.0), albedo, rough);
 	back *= 1.0 - burnt;
 	weather_wetness_apply(max(weather_wetness_at(v_world), weather_canopy_wetness_at(v_world)), n_world.y, metallic, 0.15, albedo, rough);
 	weather_frost_apply(weather_frost_at(v_world), n_world.y, albedo, rough);
@@ -1486,14 +1493,14 @@ void fragment() {
 	float cut = 0.5;
 	if (hashed_cut) {
 		// Hit shaders have no derivatives: a pixel there is the path's footprint, at least a texel.
-		vec2 qx = dFdx(v_quad);
-		vec2 qy = dFdy(v_quad);
+		vec2 qx = dFdx(v_quad_uv0.xy);
+		vec2 qy = dFdy(v_quad_uv0.xy);
 		float px = max(length(qx), length(qy));
 		if (px <= 0.0) {
-			px = max(RAY_PATH_FOOTPRINT / max(length(MODEL_MATRIX[0].xyz), 1e-6), 2.0 * radius * frames / float(textureSize(impostor_albedo, 0).x));
+			px = max(RAY_PATH_FOOTPRINT / max(v_root.w, 1e-6), 2.0 * radius * frames / float(textureSize(impostor_albedo, 0).x));
 		}
-		uvec2 seed = uvec2(ivec2(floor(MODEL_MATRIX[3].xz * 16.0)));
-		cut = hashed_threshold(v_quad, px, (seed.x * 1597334677u) ^ (seed.y * 3812015801u));
+		uvec2 seed = uvec2(ivec2(floor(v_root.xz * 16.0)));
+		cut = hashed_threshold(v_quad_uv0.xy, px, (seed.x * 1597334677u) ^ (seed.y * 3812015801u));
 	}
 	if (cover < cut) {
 		discard;
