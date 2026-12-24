@@ -11490,7 +11490,7 @@ func _timing_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "ssao", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
 		"still-shot", "split-plant-shader"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
@@ -11704,6 +11704,7 @@ func _shot_setup() -> void:
 	if veg != null and veg.streaming and veg.far_trees != far_on:
 		veg.far_trees = far_on
 		_log("far trees %s" % ("shown" if far_on else "hidden"))
+	env.ssao_enabled = args.has("ssao")
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
 		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))

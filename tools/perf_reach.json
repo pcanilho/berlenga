@@ -868,7 +868,8 @@
 	},
 	"rendering/terrain/virtual_texture/always_pages": {
 		"valley_raster": {
-			"ground_pages_percent": 99
+			"ground_pages_percent": 99,
+			"normals_surfaces_color": 10
 		},
 		"none": {
 			"valley_pt": "raster only"
