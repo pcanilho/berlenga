@@ -460,6 +460,7 @@ protected:
 		// Those of MultiMeshes whose vertex() moves them write their motion vectors in the opaque colour pass instead
 		// (rendering/gpu_driven/color_pass_motion_vectors, step 3i), once the prepass has told which records show.
 		bool color_motion = false;
+		uint32_t motion_surfaces[2] = {}; // Written by the prepass, by the colour pass.
 		// This struct is loaded into Set 1 - Binding 1, populated at start of rendering a frame, must match with shader code
 		struct UBO {
 			uint32_t cluster_shift;

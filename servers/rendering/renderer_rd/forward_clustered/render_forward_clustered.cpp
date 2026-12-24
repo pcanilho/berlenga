@@ -2261,6 +2261,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 						surf->color_pass_inclusion_mask = 0;
 						surf->color_motion = scene_state.color_motion && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) && surf->shader && surf->shader->uses_vertex && !surf->is_color_split();
 						surf->prepass_motion = !surf->color_motion;
+						scene_state.motion_surfaces[surf->color_motion ? 1 : 0]++;
 					} else {
 						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_MOTION_VECTORS;
 						render_list[RENDER_LIST_MOTION].add_element(surf);
@@ -6803,7 +6804,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (scene_state.prepass_motion) {
 		scene_shader.enable_prepass_motion_shader_group();
 	}
+	scene_state.motion_surfaces[0] = scene_state.motion_surfaces[1] = 0;
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi || using_rtgi, using_motion_pass);
+	if (!is_reflection_probe) {
+		perf_feature_set(PERF_MOTION_IN_PREPASS, scene_state.motion_surfaces[0]);
+		perf_feature_set(PERF_MOTION_IN_COLOR, scene_state.motion_surfaces[1]);
+	}
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
