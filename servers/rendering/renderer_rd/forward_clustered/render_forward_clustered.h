@@ -1563,6 +1563,7 @@ protected:
 		// record no prepass pixel kept is left out of the colour and motion passes. Per job: whether it may be filtered
 		// (every element drawing from it is in the prepass and draws it whole), and the prepass job its marks come from.
 		bool visible_filter_view = false; // the camera's lists of this frame are being filled with the filter on
+		bool perf_counted = false; // the jobs below are of the render the counters stand for (perf_render_counted())
 		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
 		LocalVector<uint8_t> job_visible_ok;
@@ -2027,7 +2028,8 @@ protected:
 		Work camera;
 		// For the perf counters, of the one render after they were read: how many triangles compute drew, and why the
 		// hardware drew the others: the shadows' and the camera's.
-		bool tally_wanted = false;
+		bool tally_asked = false; // The counters were read since the last tally.
+		bool tally_wanted = false; // In this render.
 		PackedInt32Array tally_rows[2]; // Per draw the GPU culls, its counter, its triangles a record and its Left.
 		PackedInt64Array tally_sums[2]; // The other draws' triangles, by Left.
 		bool camera_normals = false; // A pass reads the normals of what camera drew: the resolve writes them.

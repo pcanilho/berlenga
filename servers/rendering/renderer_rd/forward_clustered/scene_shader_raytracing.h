@@ -817,6 +817,7 @@ public:
 
 		bool dirty = false;
 		bool initial_pipeline_built = false;
+		uint64_t built_tick = 0; // The traced frame `pipeline` was built in.
 		bool link_failed = false; // The last rebuild: materials are missing until the next one, which a new material starts.
 		// Built at start-up (_precompile_recorded_variants(), its place there from 1; 0: not): linked with the materials
 		// known by then even if no frame has asked for it yet, unless another built variant already stands in for it.
@@ -883,6 +884,11 @@ public:
 	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags) const;
+	// On a CPU device, before anything has been traced: true while this variant's pipeline still lacks materials that
+	// have arrived. Its driver compiles the whole pipeline to machine code at the first trace, so a pipeline about to be
+	// replaced costs as much as the last one (minutes, gigabytes); the frame is prepared and its trace left out.
+	bool holds_first_trace(uint32_t p_rt_flags) const;
+	void mark_traced() { traced_once = true; }
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
 	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with
@@ -989,6 +995,10 @@ private:
 	bool scene_features_settled = false;
 	uint64_t prediction_start_usec = 0;
 	uint64_t last_slot_fill_usec = 0;
+	uint64_t last_slot_fill_tick = 0; // The same moment in traced frames (bundle_tick).
+	bool traced_once = false;
+	bool _before_first_cpu_trace() const;
+	static constexpr uint64_t CPU_SETTLE_TICKS = 6; // Traced frames without a new material before a CPU device links and traces.
 	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
 	uint32_t frames_since_slot_fill = 0;
 	static constexpr uint64_t SCENE_FEATURES_SETTLE_USEC = 5000000; // No material arrived for this long: loaded.

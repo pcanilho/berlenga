@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+# This file is part of Berlenga. SPDX-License-Identifier: MPL-2.0
+"""Reach gate: a speed-up that is on must be seen working in the scenes it is for.
+
+    python3 tools/perf_reach.py static [ROOT]             every speed-up that is on by default has an entry
+    python3 tools/perf_reach.py check RUN_DIR [--only NAME ...]   the sentinel logs under RUN_DIR
+    python3 tools/perf_reach.py log NAME FILE             one log, as scene NAME
+
+Why: a setting's value does not prove that its code runs, or that it runs on what it is for. By 24 Dec the ground's page
+cache was merged on correct pictures and held a tenth of the pages path tracing wanted, the persistent slots kept 210 of
+the valley's 3,270 entries, and the assembled plants' parts were never culled one by one. All of it was "on".
+
+tools/perf_reach.json names, for each setting, the PERF_FEATURES counters (docs/ideas/perf-feature-audit.md) that show
+its work and the least they must reach in a scene:
+
+    "rendering/gpu_driven/part_culling": {"meadow_raster": {"parts_tested": 100000}, "none": {"valley_raster": "why"}}
+    "a/b": 0.5   a share: counter a over counter b
+    "known": {"valley_pt": "what is wrong, who has it"}   printed, and not a failure until it is fixed
+    "as_played": true    judged only in a log without GPU PROFILE lines, which keep async work on the main queue
+    "uncounted": "why"   on, with no counter: say what would show it
+    "picture": "what"    a look, not a speed-up
+
+static fails for a speed-up without an entry, an entry whose setting is gone or off, and a counter the engine does not
+have. check and log fail for a counter under its least, and for one the log does not print. Exit 1 on a failure, 2 when
+a log is missing or has no PERF_FEATURES line.
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCENES = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
+# Where speed-ups live. A new group of settings belongs here.
+GROUPS = (
+    "rendering/environment/sky/",
+    "rendering/gpu_driven/",
+    "rendering/lights_and_shadows/",
+    "rendering/mesh_lod/",
+    "rendering/pathtracing/",
+    "rendering/reflections/sky_reflections/",
+    "rendering/shading/",
+    "rendering/streaming/",
+    "rendering/terrain/",
+    "rendering/textures/stochastic_filtering",
+    "rendering/textures/streaming/",
+)
+WORDS = ("none", "known", "as_played", "uncounted", "picture")
+DEFINED = re.compile(r'GLOBAL_DEF\w*\(\s*(?:PropertyInfo\(\s*Variant::BOOL,\s*)?"(rendering/[^"]+)"[^;]*?,\s*(true|false)\s*\)\s*;')
+KEY_VALUE = re.compile(r"(\w+)=(-?\d+)")
+
+
+def load():
+    with open(os.path.join(HERE, "perf_reach.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def switches(root):
+    """Each boolean setting of GROUPS and whether it is on by default."""
+    out = {}
+    for top in ("servers", "modules", "scene", "drivers", "core"):
+        for directory, _dirs, files in os.walk(os.path.join(root, top)):
+            for name in files:
+                if not name.endswith(".cpp"):
+                    continue
+                with open(os.path.join(directory, name), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                if "GLOBAL_DEF" not in text:
+                    continue
+                for m in DEFINED.finditer(text):
+                    if m.group(1).startswith(GROUPS):
+                        out[m.group(1)] = m.group(2) == "true"
+    return out
+
+
+def engine_counters(root):
+    with open(os.path.join(root, "servers/rendering/rendering_perf_features.h"), encoding="utf-8") as f:
+        text = f.read()
+    return set(re.findall(r'"(\w+)",', text.split("names[] = {", 1)[1].split("};", 1)[0]))
+
+
+def check_static(root):
+    features = load()
+    on = switches(root)
+    have = engine_counters(root)
+    problems = []
+    for setting, default in sorted(on.items()):
+        if default and setting not in features:
+            problems.append("%s is on by default and has no entry: name its counter, or say why there is none" % setting)
+    for setting, entry in features.items():
+        if setting not in on:
+            problems.append("%s: no such setting" % setting)
+        elif not on[setting]:
+            problems.append("%s is off by default: take its entry out" % setting)
+        for word in entry:
+            if word not in WORDS and word not in SCENES:
+                problems.append("%s: %s is neither a scene nor a known word" % (setting, word))
+        if not any(word in entry for word in SCENES + ("uncounted", "picture", "none")):
+            problems.append("%s: the entry says nothing" % setting)
+        for scene in SCENES:
+            for rule in entry.get(scene, {}):
+                for counter in rule.split("/"):
+                    if counter not in have:
+                        problems.append("%s: the engine has no counter %s" % (setting, counter))
+    for p in problems:
+        print("perf_reach: " + p)
+    counted = sum(1 for e in features.values() if any(s in e for s in SCENES))
+    uncounted = sum(1 for e in features.values() if "uncounted" in e)
+    print("perf_reach: %d settings on, %d with a count, %d without one, %d problems" % (sum(on.values()), counted, uncounted, len(problems)))
+    return 1 if problems else 0
+
+
+def read_log(path):
+    """The last PERF_FEATURES line's counters (None: no line), and whether the log is of a profiled run."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", errors="replace")
+    lines = [line for line in text.splitlines() if "PERF_FEATURES frames=" in line]
+    return {k: int(v) for k, v in KEY_VALUE.findall(lines[-1])} if lines else None, "GPU PROFILE (" in text
+
+
+def measure(rule, counters):
+    """The rule's value; None when the log lacks one of its counters."""
+    names = rule.split("/")
+    if any(n not in counters for n in names):
+        return None
+    if len(names) == 1:
+        return counters[rule]
+    return counters[names[0]] / counters[names[1]] if counters[names[1]] else 0.0
+
+
+def check_log(scene, path):
+    counters, profiled = read_log(path)
+    if counters is None:
+        print("REACH %s: no PERF_FEATURES line in %s" % (scene, path))
+        return 2
+    failed = passed = 0
+    for setting, entry in load().items():
+        if scene not in entry:
+            continue
+        if entry.get("as_played") and profiled:
+            print("REACH %s: not judged under --gpu-profile: %s" % (scene, setting))
+            continue
+        for rule, least in entry[scene].items():
+            value = measure(rule, counters)
+            known = entry.get("known", {}).get(scene)
+            if value is not None and value >= least:
+                passed += 1
+                if known:
+                    print("REACH %s: reaches again, take its note out: %s (%s)" % (scene, setting, known))
+                continue
+            shown = "not printed" if value is None else "%g" % round(value, 3)
+            print("REACH %s: %s %s: %s %s, at least %g%s" % (scene, "KNOWN" if known else "FAIL", setting, rule, shown, least, " (%s)" % known if known else ""))
+            failed += not known
+    print("REACH %s: %d counts reached, %d failed" % (scene, passed, failed))
+    return 1 if failed else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("static")
+    p.add_argument("root", nargs="?", default=os.path.dirname(HERE))
+    p = sub.add_parser("check")
+    p.add_argument("run_dir")
+    p.add_argument("--only", nargs="*", default=SCENES, choices=SCENES)
+    p = sub.add_parser("log")
+    p.add_argument("scene", choices=SCENES)
+    p.add_argument("file")
+    a = ap.parse_args()
+    if a.mode == "static":
+        return check_static(a.root)
+    if a.mode == "log":
+        return check_log(a.scene, a.file)
+    results = []
+    for scene in a.only:
+        want = "SENT_%s.log" % scene
+        path = next((os.path.join(d, want) for d, _dirs, files in os.walk(a.run_dir) if want in files), None)
+        if path is None:
+            print("REACH %s: no %s under %s" % (scene, want, a.run_dir))
+        results.append(check_log(scene, path) if path else 2)
+    print("REACH " + ("FAIL" if 1 in results else "INCOMPLETE" if 2 in results else "PASS"))
+    return 1 if 1 in results else 2 if 2 in results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

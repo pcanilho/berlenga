@@ -511,6 +511,10 @@ void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
 	for (uint32_t i = 0; i < flying; i += 4) {
 		fly_plates(flights + i, MIN(flying - i, 4u), p_pass->delta, air_density);
 	}
+	if (flying > 0) {
+		flown_together.add(flying);
+		flown_groups.add((flying + 3) / 4);
+	}
 	if (p_pass->fire) {
 		return;
 	}
@@ -527,6 +531,7 @@ void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
 void LeafFall3D::_fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const {
 	const Flight flight = flight_of(p_kind.length, p_kind.area, p_kind.mass, p_kind.flutter, p_scale, p_air, air_density, p_delta, r_p, r_v, r_b, r_w);
 	fly_plates(&flight, 1, p_delta, air_density);
+	flown_alone++; // on the main thread only
 }
 
 void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_weather, const StepAhead *p_ahead) {
@@ -875,6 +880,7 @@ void LeafFall3D::_step(float p_delta) {
 		if (!l.alive) {
 			continue;
 		}
+		aloft_moved += l.lying < 0.0f ? 1 : 0;
 		_step_leaf(l, p_delta, wm, ahead && step_ahead[i].valid ? &step_ahead[i] : nullptr);
 		const bool far = l.p.distance_to(cam) > range * 1.5f;
 		const bool old = l.lying >= 0.0f && l.lying > lie_time;
@@ -884,7 +890,35 @@ void LeafFall3D::_step(float p_delta) {
 			alive_count--;
 		}
 	}
-	step_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0f;
+	const uint64_t usec = OS::get_singleton()->get_ticks_usec() - t0;
+	step_ms = usec / 1000.0f;
+	step_usec += usec;
+	moves++;
+}
+
+Dictionary LeafFall3D::get_step_counts() const {
+	int lying = 0;
+	for (const Leaf &l : leaves) {
+		lying += l.alive && l.lying >= 0.0f ? 1 : 0;
+	}
+	Dictionary counts;
+	counts["moves"] = moves;
+	counts["physics_steps"] = physics_steps;
+	counts["usec"] = step_usec;
+	counts["aloft_moved"] = aloft_moved;
+	counts["flown_together"] = flown_together.get();
+	counts["flown_groups"] = flown_groups.get();
+	counts["flown_alone"] = flown_alone;
+	counts["aloft"] = alive_count - lying;
+	counts["lying"] = lying;
+#if defined(WIDE_FLOAT_SSE)
+	counts["lanes"] = "SSE";
+#elif defined(WIDE_FLOAT_NEON)
+	counts["lanes"] = "NEON";
+#else
+	counts["lanes"] = "none"; // the same sums one number at a time
+#endif
+	return counts;
 }
 
 // Bodies kick up fallen leaves (docs/ideas/world-links.md): a foot or wheel moving through the litter throws the
@@ -1743,6 +1777,7 @@ void LeafFall3D::_notification(int p_what) {
 			_forget_give_up();
 			_kick_step(dt, spawn_cam);
 			step_due += dt;
+			physics_steps++;
 			if (Engine::get_singleton()->is_last_physics_step()) {
 				_step(step_due);
 				step_due = 0.0f;
@@ -1926,6 +1961,7 @@ void LeafFall3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_min_pixels", "pixels"), &LeafFall3D::set_min_pixels);
 	ClassDB::bind_method(D_METHOD("get_min_pixels"), &LeafFall3D::get_min_pixels);
 	ClassDB::bind_method(D_METHOD("get_step_time"), &LeafFall3D::get_step_time);
+	ClassDB::bind_method(D_METHOD("get_step_counts"), &LeafFall3D::get_step_counts);
 	ClassDB::bind_method(D_METHOD("get_leaf_states"), &LeafFall3D::get_leaf_states);
 	ClassDB::bind_method(D_METHOD("get_leaf_velocities"), &LeafFall3D::get_leaf_velocities);
 	ClassDB::bind_method(D_METHOD("get_leaf_normals"), &LeafFall3D::get_leaf_normals);
