@@ -104,7 +104,7 @@ class StreetWater3D : public Node3D {
 	RID buf_items;
 	RID buf_load;
 	RID tex_map;
-	LocalVector<RID> old_maps;
+	LocalVector<RID> old_maps; // Oldest first.
 	RID uset;
 	int rt_n = 0;
 	int rt_load_bytes = 0;
