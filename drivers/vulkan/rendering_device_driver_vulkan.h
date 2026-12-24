@@ -335,6 +335,24 @@ public:
 		bool is_dynamic() const { return frame_idx != UINT32_MAX; }
 	};
 
+#ifdef DEBUG_ENABLED
+	// The buffers shaders can read by address, and the last ones freed: a lost device's report (on_device_lost()) and
+	// the path tracer's address check (BERLENGA_PT_CHECK_ADDRESSES) name the buffer behind an address with them.
+	struct AddressedBuffer {
+		uint64_t address = 0;
+		uint64_t size = 0;
+		uint64_t created_frame = 0;
+		uint64_t freed_frame = 0;
+		String name;
+	};
+	static constexpr uint32_t FREED_BUFFERS_KEPT = 16384;
+	mutable Mutex addressed_buffers_mutex;
+	RBMap<uint64_t, AddressedBuffer> addressed_buffers; // Live, by address.
+	LocalVector<AddressedBuffer> freed_buffers; // A ring of the last FREED_BUFFERS_KEPT.
+	uint64_t freed_buffer_count = 0;
+	uint64_t addressed_buffers_frame = 0;
+#endif
+
 	struct BufferDynamicInfo : BufferInfo {
 		uint8_t *persistent_ptr = nullptr;
 #ifdef DEBUG_ENABLED
@@ -351,6 +369,7 @@ public:
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;
+	virtual String buffer_describe_device_address(uint64_t p_address) const override final;
 	virtual uint8_t *buffer_map(BufferID p_buffer) override final;
 	virtual void buffer_unmap(BufferID p_buffer) override final;
 	virtual uint8_t *buffer_persistent_map_advance(BufferID p_buffer, uint64_t p_frames_drawn) override final;

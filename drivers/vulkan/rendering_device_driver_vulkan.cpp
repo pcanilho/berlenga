@@ -2702,6 +2702,14 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 		address_info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
 		address_info.buffer = vk_buffer;
 		buf_info->device_address = vkGetBufferDeviceAddress(vk_device, &address_info);
+#ifdef DEBUG_ENABLED
+		MutexLock lock(addressed_buffers_mutex);
+		AddressedBuffer &addressed = addressed_buffers[buf_info->device_address];
+		addressed = AddressedBuffer();
+		addressed.address = buf_info->device_address;
+		addressed.size = p_size;
+		addressed.created_frame = addressed_buffers_frame;
+#endif
 	}
 
 	return BufferID(buf_info);
@@ -2726,6 +2734,22 @@ bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, Dat
 
 void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
+#ifdef DEBUG_ENABLED
+	if (buf_info->device_address != 0) {
+		MutexLock lock(addressed_buffers_mutex);
+		RBMap<uint64_t, AddressedBuffer>::Element *E = addressed_buffers.find(buf_info->device_address);
+		if (E) {
+			E->value().freed_frame = addressed_buffers_frame;
+			if (freed_buffers.size() < FREED_BUFFERS_KEPT) {
+				freed_buffers.push_back(E->value());
+			} else {
+				freed_buffers[freed_buffer_count % FREED_BUFFERS_KEPT] = E->value();
+			}
+			freed_buffer_count++;
+			addressed_buffers.erase(E);
+		}
+	}
+#endif
 	if (buf_info->vk_view) {
 		vkDestroyBufferView(vk_device, buf_info->vk_view, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER_VIEW));
 	}
@@ -2746,6 +2770,46 @@ void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 	} else {
 		VersatileResource::free(resources_allocator, buf_info);
 	}
+}
+
+String RenderingDeviceDriverVulkan::buffer_describe_device_address(uint64_t p_address) const {
+#ifdef DEBUG_ENABLED
+	MutexLock lock(addressed_buffers_mutex);
+	const auto label = [](const AddressedBuffer &p_buffer) {
+		return vformat("\"%s\" (0x%s, %d bytes, made in frame %d)", p_buffer.name.is_empty() ? String("unnamed") : p_buffer.name, String::num_uint64(p_buffer.address, 16), p_buffer.size, p_buffer.created_frame);
+	};
+	String text = vformat("frame %d: ", addressed_buffers_frame);
+	const RBMap<uint64_t, AddressedBuffer>::Element *below = addressed_buffers.find_closest(p_address);
+	const bool live = below && p_address - below->key() < below->value().size;
+	if (live) {
+		text += vformat("byte %d of the live buffer ", p_address - below->key()) + label(below->value());
+	}
+	// Newest first: the memory may have been used again since.
+	uint32_t listed = 0;
+	for (uint64_t i = freed_buffer_count; i > 0 && freed_buffer_count - i < freed_buffers.size() && listed < 4; i--) {
+		const AddressedBuffer &freed = freed_buffers[(i - 1) % FREED_BUFFERS_KEPT];
+		if (p_address >= freed.address && p_address - freed.address < freed.size) {
+			text += vformat("%sbyte %d of ", live || listed > 0 ? "; " : "", p_address - freed.address) + label(freed) + vformat(", freed in frame %d", freed.freed_frame);
+			listed++;
+		}
+	}
+	if (!live && listed == 0) {
+		text += vformat("in none of the %d live buffers nor of the last %d freed", addressed_buffers.size(), freed_buffers.size());
+		if (below) {
+			text += vformat("; %d bytes past the end of ", p_address - below->key() - below->value().size) + label(below->value());
+		}
+		const RBMap<uint64_t, AddressedBuffer>::Element *above = below ? below->next() : addressed_buffers.front();
+		if (above) {
+			text += vformat("; %d bytes before ", above->key() - p_address) + label(above->value());
+		}
+		if (!addressed_buffers.is_empty()) {
+			text += vformat("; live buffers span 0x%s to 0x%s", String::num_uint64(addressed_buffers.front()->key(), 16), String::num_uint64(addressed_buffers.back()->key() + addressed_buffers.back()->value().size, 16));
+		}
+	}
+	return text;
+#else
+	return String();
+#endif
 }
 
 uint64_t RenderingDeviceDriverVulkan::buffer_get_allocation_size(BufferID p_buffer) {
@@ -9942,6 +10006,11 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 			err_msg += "\n   Lower address   : " + itos(lower);
 			err_msg += "\n   Upper address   : " + itos(upper);
 			err_msg += "\n   Precision       : " + itos(addr_info->addressPrecision);
+#ifdef DEBUG_ENABLED
+			if (addr_info->addressType >= VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT && addr_info->addressType <= VK_DEVICE_FAULT_ADDRESS_TYPE_EXECUTE_INVALID_EXT) {
+				err_msg += "\n   Buffer          : " + buffer_describe_device_address(addr_info->reportedAddress);
+			}
+#endif
 		}
 	}
 
@@ -10134,6 +10203,11 @@ inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
 
 void RenderingDeviceDriverVulkan::begin_segment(uint32_t p_frame_index, uint32_t p_frames_drawn) {
 	// Per-frame segments are not required in Vulkan.
+#ifdef DEBUG_ENABLED
+	addressed_buffers_mutex.lock();
+	addressed_buffers_frame = p_frames_drawn;
+	addressed_buffers_mutex.unlock();
+#endif
 	_respv_parse_cache_release_idle();
 }
 
@@ -10160,6 +10234,15 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		case OBJECT_TYPE_BUFFER: {
 			const BufferInfo *buf_info = (const BufferInfo *)p_driver_id.id;
 			_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
+#ifdef DEBUG_ENABLED
+			if (buf_info->device_address != 0) {
+				MutexLock lock(addressed_buffers_mutex);
+				RBMap<uint64_t, AddressedBuffer>::Element *E = addressed_buffers.find(buf_info->device_address);
+				if (E) {
+					E->value().name = p_name;
+				}
+			}
+#endif
 			if (buf_info->vk_view) {
 				_set_object_name(VK_OBJECT_TYPE_BUFFER_VIEW, (uint64_t)buf_info->vk_view, p_name + " View");
 			}
@@ -10187,6 +10270,15 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 			if (asi->vk_acceleration_structure != VK_NULL_HANDLE) {
 				_set_object_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t)asi->vk_acceleration_structure, p_name);
 			}
+#ifdef DEBUG_ENABLED
+			if (asi->buffer) {
+				MutexLock lock(addressed_buffers_mutex);
+				RBMap<uint64_t, AddressedBuffer>::Element *E = addressed_buffers.find(((const BufferInfo *)asi->buffer.id)->device_address);
+				if (E) {
+					E->value().name = p_name;
+				}
+			}
+#endif
 			if (rt_validation_tracker) {
 				rt_validation_tracker->set_name(asi->cached_device_address, p_name);
 			}

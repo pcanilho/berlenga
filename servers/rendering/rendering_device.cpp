@@ -2831,7 +2831,11 @@ uint64_t RenderingDevice::buffer_get_device_address(RID p_buffer) {
 	return driver->buffer_get_device_address(buffer->driver_id);
 }
 
-#ifdef DEV_ENABLED
+String RenderingDevice::buffer_describe_device_address(uint64_t p_address) const {
+	return driver->buffer_describe_device_address(p_address);
+}
+
+#ifdef DEBUG_ENABLED
 void RenderingDevice::buffer_get_device_address_ranges(LocalVector<BufferAddressRange> &r_ranges) {
 	ERR_RENDER_THREAD_GUARD();
 

@@ -5869,6 +5869,89 @@ void RenderRaytracing::_radiance_cache_sample_read(const PackedByteArray &p_data
 	perf_feature_set(PERF_RT_RADIANCE_READY_PERCENT, used > 0 ? 100 * ready / used : 0);
 }
 
+#ifdef DEBUG_ENABLED
+// BERLENGA_PT_CHECK_ADDRESSES=1 (all builds but release templates): every device address this frame's trace can read, in the
+// kept rows as in the frame's own, must lie in a live buffer with room for what the row says is there. Strict validation
+// (RTValidation) checks the per-frame rows alone, with slots off. Each problem prints once: RT_BAD_ADDRESS.
+static bool rt_check_addresses() {
+	static const bool check = OS::get_singleton()->get_environment("BERLENGA_PT_CHECK_ADDRESSES").to_int() != 0;
+	return check;
+}
+
+struct RTAddressChecker {
+	LocalVector<RD::BufferAddressRange> ranges;
+	const RD::BufferAddressRange *last = nullptr;
+	uint32_t bad = 0;
+
+	RTAddressChecker() {
+		RD::get_singleton()->buffer_get_device_address_ranges(ranges);
+	}
+
+	void check(uint64_t p_address, uint64_t p_extent, const char *p_what, uint32_t p_index, const char *p_field) {
+		if (p_address == 0) {
+			return;
+		}
+		if (!last || p_address < last->address || p_address >= last->address + last->size) {
+			last = nullptr;
+			uint32_t lo = 0;
+			uint32_t hi = ranges.size();
+			while (lo < hi) {
+				const uint32_t mid = (lo + hi) / 2;
+				if (ranges[mid].address <= p_address) {
+					lo = mid + 1;
+				} else {
+					hi = mid;
+				}
+			}
+			if (lo > 0 && p_address < ranges[lo - 1].address + ranges[lo - 1].size) {
+				last = &ranges[lo - 1];
+			}
+		}
+		if (last && p_address + MAX(p_extent, uint64_t(1)) <= last->address + last->size) {
+			return;
+		}
+		if (++bad <= 8) {
+			print_line(vformat("RT_BAD_ADDRESS %s[%d].%s = 0x%s, %d bytes: %s", p_what, p_index, p_field, String::num_uint64(p_address, 16), p_extent,
+					RD::get_singleton()->buffer_describe_device_address(p_address)));
+		}
+	}
+
+	void check_row(const RT_GeometryData &p_row, const char *p_what, uint32_t p_index) {
+		const uint64_t vertices = p_row.vertex_count;
+		uint64_t extent = (p_row.flags & RT_GEOM_FLAG_PROCEDURAL) ? MAX(p_row.primitive_count, 1u) * 24ull : vertices * p_row.position_stride;
+		if (p_row.normal_byte_offset != RT_OFFSET_NONE) {
+			extent = MAX(extent, p_row.normal_byte_offset + vertices * p_row.normal_stride);
+		}
+		if (p_row.tangent_byte_offset != RT_OFFSET_NONE) {
+			extent = MAX(extent, p_row.tangent_byte_offset + vertices * p_row.tangent_stride);
+		}
+		check(p_row.vertex_buffer_address, extent, p_what, p_index, "vertices");
+		uint64_t attribute_rows = vertices;
+		if (p_row.flags & RT_GEOM_FLAG_SHARED_ATTRIBUTES) {
+			attribute_rows /= MAX(uint64_t(p_row.primitive_count / MAX(p_row.instance_data_primitive_divisor, 1u)), uint64_t(1));
+		}
+		// A grass patch's hit reads its variant's row for these.
+		if (!(p_row.flags & RT_GEOM_FLAG_REST_PATCH)) {
+			check(p_row.attribute_buffer_address, attribute_rows * p_row.attribute_stride, p_what, p_index, "attributes");
+		}
+		if (p_row.index_format != RT_INDEX_FORMAT_NONE) {
+			check(p_row.index_buffer_address, uint64_t(p_row.primitive_count) * 3 * (p_row.index_format == RT_INDEX_FORMAT_UINT16 ? 2 : 4), p_what, p_index, "indices");
+		}
+		check((uint64_t(p_row.prev_vertex_buffer_address_hi) << 32) | p_row.prev_vertex_buffer_address_lo, (p_row.flags & RT_GEOM_FLAG_DICED) ? uint64_t(p_row.primitive_count) * 4 : vertices * 12, p_what, p_index, "previous vertices");
+		const uint64_t record_bytes = (p_row.flags & RT_GEOM_FLAG_ASSEMBLY) ? sizeof(RTAssemblyRecords) : uint64_t(p_row.instance_data_layout & 0xFF) * sizeof(float);
+		check(p_row.instance_data_address, record_bytes, p_what, p_index, "instance data");
+		check(p_row.streamed_clusters_address, 4, p_what, p_index, "streamed clusters");
+		check(p_row.emissive_triangles_address, 4, p_what, p_index, "emissive triangles");
+	}
+
+	void check_part_records(const RTAssemblyRecords &p_records, const char *p_what, uint32_t p_index) {
+		check(p_records.part_address, uint64_t(p_records.part_layout & 0xFF) * sizeof(float) * MAX(p_records.parts, 1u), p_what, p_index, "part records");
+		check(p_records.owner_address, uint64_t(p_records.owner_layout & 0xFF) * sizeof(float), p_what, p_index, "owner records");
+		check(p_records.owner_list_address, 4, p_what, p_index, "owner list");
+	}
+};
+#endif
+
 // Uploads this frame's rest variant and rest tile tables (_add_rest_variant_records) for the record pass and hits.
 void RenderRaytracing::_upload_rest_tables(RTViewportState *p_state) {
 	p_state->rest_tile_table_address = 0;
@@ -5877,6 +5960,17 @@ void RenderRaytracing::_upload_rest_tables(RTViewportState *p_state) {
 		return;
 	}
 	RD *rd = RD::get_singleton();
+#ifdef DEBUG_ENABLED
+	if (rt_check_addresses()) {
+		RTAddressChecker checker;
+		for (uint32_t t = 0; t + 8 <= rest_tile_table.size(); t += 8) {
+			const uint32_t *tile = rest_tile_table.ptr() + t;
+			const uint32_t copies = tile[6] / 16;
+			checker.check(uint64_t(tile[1]) << 32 | tile[0], uint64_t(copies) * (tile[2] & 0xFF) * 4, "rest tile", t / 8, "instance data");
+			checker.check(uint64_t(tile[4]) << 32 | tile[3], uint64_t(copies) * 68, "rest tile", t / 8, "records");
+		}
+	}
+#endif
 	if (rest_tile_table.size() > rest_tile_table_capacity) {
 		_free_rid_if_valid(rest_tile_table_buffer);
 		rest_tile_table_capacity = rest_tile_table.size() + rest_tile_table.size() / 2;
@@ -10329,6 +10423,89 @@ void RenderRaytracing::_prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, con
 	}
 }
 
+#ifdef DEBUG_ENABLED
+void RenderRaytracing::_check_trace_addresses(const RTViewportState *p_state) {
+	RTAddressChecker checker;
+	RD *rd = RD::get_singleton();
+	uint32_t rows = geometry_data.size();
+	uint32_t lost = 0;
+	for (uint32_t i = 0; i < geometry_data.size(); i++) {
+		const RT_GeometryData &row = geometry_data[i];
+		checker.check_row(row, "frame row", i);
+		// The frame's part records share their buffer with owner lists, so only what a row names is read as one.
+		const uint64_t record = (row.instance_data_address - p_state->assembly_records_address) / sizeof(RTAssemblyRecords);
+		if ((row.flags & RT_GEOM_FLAG_ASSEMBLY) && row.instance_data_address >= p_state->assembly_records_address && record < p_state->assembly_records.size()) {
+			checker.check_part_records(p_state->assembly_records[record], "frame part records", uint32_t(record));
+		}
+	}
+	const auto check_blas = [&](RID p_blas, const char *p_what, uint32_t p_index) {
+		if (!rd->acceleration_structure_is_valid(p_blas) && ++lost <= 8) {
+			print_line(vformat("RT_BAD_ADDRESS %s[%d]: its BLAS is freed", p_what, p_index));
+		}
+	};
+	for (uint32_t i = 0; i < tlas_instances.blass.size(); i++) {
+		check_blas(tlas_instances.blass[i], "frame entry", i);
+	}
+	const RTPersistentInstances *p = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
+	if (p) {
+		for (uint32_t s = 0; s < p->slots.size(); s++) {
+			if (!(p->flags[s] & RTPersistentInstances::SLOT_ENABLED)) {
+				continue;
+			}
+			const RTPersistentInstances::Slot &slot = p->slots[s];
+			for (uint32_t i = slot.rows.begin; i < slot.rows.begin + slot.rows.count; i++) {
+				checker.check_row(p->rows[i], "kept row", i);
+			}
+			rows += slot.rows.count;
+			for (uint32_t i = slot.parts.begin; i < slot.parts.begin + slot.parts.count; i++) {
+				checker.check_part_records(p->part_records[i], "kept part records", i);
+			}
+			for (uint32_t i = slot.tlas.begin; i < slot.tlas.begin + slot.tlas.count; i++) {
+				if (p->tlas[i].mask != 0) {
+					check_blas(p->tlas[i].blas, "kept entry", i);
+				}
+			}
+		}
+		for (const RTPersistentInstances::RowBlock &block : p->row_blocks) {
+			for (uint32_t i = block.begin; block.live && block.refs > 0 && i < block.begin + block.count; i++) {
+				checker.check_row(p->rows[i], "shared row", i);
+			}
+		}
+	}
+	const Span<RT_MaterialData> materials = material_table.get_entries();
+	LocalVector<uint8_t> used;
+	used.resize_initialized(materials.size());
+	const auto check_material = [&](const RT_GeometryData &p_row, const char *p_what, uint32_t p_index) {
+		const uint32_t m = p_row.material_index & RT_MATERIAL_INDEX_MASK;
+		if (m >= materials.size()) {
+			if (++lost <= 8) {
+				print_line(vformat("RT_BAD_ADDRESS %s[%d]: material %d of %d", p_what, p_index, m, materials.size()));
+			}
+		} else if (!used[m]) {
+			used[m] = 1;
+			checker.check(materials[m].uniform_address, 4, "material", m, "uniforms");
+		}
+	};
+	for (uint32_t i = 0; i < geometry_data.size(); i++) {
+		check_material(geometry_data[i], "frame row", i);
+	}
+	for (uint32_t s = 0; p && s < p->slots.size(); s++) {
+		const RTPersistentInstances::Slot &slot = p->slots[s];
+		for (uint32_t i = slot.rows.begin; (p->flags[s] & RTPersistentInstances::SLOT_ENABLED) && i < slot.rows.begin + slot.rows.count; i++) {
+			check_material(p->rows[i], "kept row", i);
+		}
+	}
+	checker.check(p_state->rest_tile_table_address, 32, "view", 0, "rest tile table");
+	checker.check(p_state->cage_record_table_address, 4, "view", 0, "cage record table");
+	static uint32_t frames = 0;
+	static uint32_t bad_frames = 0;
+	bad_frames += checker.bad + lost > 0;
+	if (frames++ % 60 == 0 || checker.bad + lost > 0) {
+		print_line(vformat("RT_ADDRESS_CHECK frame %d: %d rows, %d buffers, %d bad addresses, %d lost; %d of %d checked frames had some", RSG::rasterizer->get_frame_number(), rows, checker.ranges.size(), checker.bad, lost, bad_frames, frames));
+	}
+}
+#endif
+
 void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 	// Grow-only uploads. Callers must not free these in prepare_frame().
 	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
@@ -10359,6 +10536,11 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 	_upload_coverage(p_state);
 	_rt_update_or_grow_storage(p_state->motion_transform_buffer, p_state->motion_transform_buffer_capacity,
 			motion_transforms.ptr(), motion_transforms.size() * sizeof(RT_InstanceMotionData), "RT Motion Transform Buffer");
+#ifdef DEBUG_ENABLED
+	if (rt_check_addresses()) {
+		_check_trace_addresses(p_state);
+	}
+#endif
 }
 
 // ---------------------------------------------------------------------------
