@@ -438,7 +438,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		done
 		grep -q 'DYNRES forced scale' "$OUT/smoke_xr_dynres_part$up.log" || x_fail="$x_fail never_scaled$up"
 		cmp_out="$cmp_out
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smoke_xr_dynres_native$up" noglow glow ssao glass smaa dof --min-psnr 38)"
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smoke_xr_dynres_native$up" noglow glow ssao glass smaa dof skin --min-psnr 38)"
 	done
 	bench_restore docs/bench/xr_smoke
 	echo "$cmp_out"
@@ -446,7 +446,7 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smo
 	if [ -n "$x_fail" ]; then
 		result FAIL "smoke dynamic resolution in VR:$x_fail (see $OUT/smoke_xr_dynres_*.log)"
 	else
-		result PASS "smoke dynamic resolution in VR (12 stills against views of that size)"
+		result PASS "smoke dynamic resolution in VR (14 stills against views of that size)"
 	fi
 fi
 
@@ -500,7 +500,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,skin,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,skin,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -516,7 +516,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	for part in part native; do
 		launch_watched 900 300 "$OUT/smoke_mobile_dynres_$part.log" "$BAD_M|DYNRES held" "" env VK_ICD_FILENAMES=$ICD $([ $part = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
 			--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
-			--shots=msaa,ssao,cutout,glow,screen,fxaa,smaa,dof,effect,lens,night --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
+			--shots=msaa,ssao,cutout,glow,screen,fxaa,smaa,dof,effect,lens,night,skin --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
 		rc=$?
 		if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_dynres_$part.log"; then
 			m_fail="$m_fail dynres_$part(rc=$rc)"
@@ -546,7 +546,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# lamps' kept shadows of a plant's near and far forms together 23, depth of field softening what is in focus 33, a sky
 	# layer's alpha doubled 12.
 	cmp_out="$cmp_out
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout hole fading ranges skyfog skybake dof lens night canvas layer --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout hole fading skin ranges skyfog skybake dof lens night canvas layer --min-psnr 38)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" smoke=smokelocal --min-psnr 30)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_forward_plus" "$OUT/smoke_mobile_forward_plus" formsnear=near formsfar=farform --min-psnr 36)
@@ -607,13 +607,13 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_restore docs/bench/material_parity
 	# Every shot agrees at 41 dB or more. Before: transmit and skin 18 (their shader did not compile on Mobile), aniso 34
 	# (metal brushed across bent the sky's reflection the wrong way), clouds 23 (full sun past the cloud shadow map).
-	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_material_parity_mobile" "$OUT/smoke_material_parity_forward_plus" base aniso rim backlight coat normal height detail burley wrap toon triplanar ao emission vertex_lit transmit skin soft area projector sun_projector decal proximity clouds refraction alpha hash shadow_only fog height_fog adjust agx glow --min-psnr 38)"
+	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_material_parity_mobile" "$OUT/smoke_material_parity_forward_plus" base aniso rim backlight coat normal height detail burley wrap toon triplanar ao emission vertex_lit transmit skin soft area projector sun_projector decal proximity clouds refraction alpha hash shadow_only fog height_fog adjust agx glow blur blur_skin blur_msaa blur_screen blur_fog --min-psnr 38)"
 	echo "$cmp_out"
 	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke materials and light options:$m_fail (see $OUT/smoke_material_parity_*.log)"
 	else
-		result PASS "smoke materials and light options (33 stills against Forward+)"
+		result PASS "smoke materials and light options (38 stills against Forward+)"
 	fi
 fi
 

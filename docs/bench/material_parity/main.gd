@@ -17,6 +17,7 @@ const SHOTS := [
 	"base", "aniso", "rim", "backlight", "coat", "normal", "height", "detail", "burley", "wrap", "toon", "triplanar",
 	"ao", "emission", "vertex_lit", "transmit", "skin", "soft", "area", "projector", "sun_projector", "decal", "proximity",
 	"clouds", "refraction", "alpha", "hash", "shadow_only", "fog", "height_fog", "adjust", "agx", "glow",
+	"blur", "blur_skin", "blur_msaa", "blur_screen", "blur_fog",
 ]
 
 var shots: Array = SHOTS
@@ -160,7 +161,8 @@ func _set_shot(p_shot: String) -> void:
 	lamp.light_size = 0.3 if soft else 0.0
 	spot.light_size = 0.3 if soft else 0.0
 
-	env.fog_enabled = p_shot in ["fog", "height_fog"]
+	env.fog_enabled = p_shot in ["fog", "height_fog", "blur_fog"]
+	get_viewport().msaa_3d = Viewport.MSAA_4X if p_shot == "blur_msaa" else Viewport.MSAA_DISABLED
 	env.fog_height_density = 1.2 if p_shot == "height_fog" else 0.0
 	env.adjustment_enabled = p_shot == "adjust"
 	env.glow_enabled = p_shot == "glow"
@@ -233,6 +235,19 @@ func _material(p_shot: String, p_index: int) -> StandardMaterial3D:
 			m.subsurf_scatter_transmittance_color = Color(1.0, 0.3, 0.2)
 			m.subsurf_scatter_transmittance_depth = 4.0
 			m.subsurf_scatter_transmittance_boost = 0.3
+		"blur", "blur_skin", "blur_msaa", "blur_screen", "blur_fog":
+			# Checks whose edges the light under the surface softens. The last ball stays sharp; "blur_screen" makes it a
+			# lens, which reads the picture before the see-through surfaces are drawn.
+			m.metallic = 0.0
+			m.albedo_color = Color.WHITE
+			m.albedo_texture = checker
+			m.subsurf_scatter_enabled = p_index != 3
+			m.subsurf_scatter_strength = 1.0
+			m.subsurf_scatter_skin_mode = p_shot == "blur_skin"
+			if p_index == 3 and p_shot == "blur_screen":
+				m.refraction_enabled = true
+				m.refraction_scale = 0.2
+				m.albedo_color.a = 0.3
 		"proximity":
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.proximity_fade_enabled = true

@@ -1226,14 +1226,7 @@ layout(location = 4) out float depth_output_buffer;
 
 #else // RENDER DEPTH
 
-#ifdef MODE_MULTIPLE_RENDER_TARGETS
-
-layout(location = 0) out vec4 diffuse_buffer; //diffuse (rgb) and roughness
-layout(location = 1) out vec4 specular_buffer; //specular and SSS (subsurface scatter)
-#else
-
 layout(location = 0) out vec4 frag_color;
-#endif // MODE_MULTIPLE_RENDER_TARGETS
 
 #endif // RENDER DEPTH
 
@@ -2926,28 +2919,6 @@ void main() {
 	diffuse_light *= half(1.0) - metallic;
 	ambient_light *= half(1.0) - metallic;
 
-#ifdef MODE_MULTIPLE_RENDER_TARGETS
-
-#ifdef MODE_UNSHADED
-	diffuse_buffer = vec4(albedo.rgb, 0.0);
-	specular_buffer = vec4(0.0);
-
-#else // MODE_UNSHADED
-
-#ifdef SSS_MODE_SKIN
-	sss_strength = -sss_strength;
-#endif // SSS_MODE_SKIN
-	diffuse_buffer = vec4(emission + diffuse_light + ambient_light, sss_strength);
-	specular_buffer = vec4(direct_specular_light + indirect_specular_light, metallic);
-#endif // MODE_UNSHADED
-
-#ifndef FOG_DISABLED
-	diffuse_buffer.rgb = mix(diffuse_buffer.rgb, fog.rgb, fog.a);
-	specular_buffer.rgb = mix(specular_buffer.rgb, vec3(0.0), fog.a);
-#endif // !FOG_DISABLED
-
-#else //MODE_MULTIPLE_RENDER_TARGETS
-
 #ifdef MODE_UNSHADED
 	hvec4 out_color = hvec4(albedo, alpha);
 #else // MODE_UNSHADED
@@ -2958,6 +2929,25 @@ void main() {
 	// Draw "fixed" fog before volumetric fog to ensure volumetric fog can appear in front of the sky.
 	out_color.rgb = mix(out_color.rgb, fog.rgb, fog.a);
 #endif // !FOG_DISABLED
+
+#if defined(ENABLE_SSS) && !defined(MODE_UNSHADED)
+	// Split lighting, for the blur of the light under the surface (Forward+'s separate specular target): the two draws
+	// add up to the color above. The fog goes with the light, as on Forward+.
+	if (sc_sss_specular_only()) {
+		out_color.rgb = direct_specular_light + indirect_specular_light;
+#ifndef FOG_DISABLED
+		out_color.rgb *= half(1.0) - half(fog.a);
+#endif
+	} else if (sc_sss_diffuse_only()) {
+		out_color = hvec4(emission + ambient_light + diffuse_light, half(sss_strength));
+#ifdef SSS_MODE_SKIN
+		out_color.a = -out_color.a;
+#endif
+#ifndef FOG_DISABLED
+		out_color.rgb = mix(out_color.rgb, fog.rgb, fog.a);
+#endif
+	}
+#endif
 
 	// A UNORM buffer with 10bpp (transparent viewports, phones without a good float format) has a range from 0.0 - 1.0 resulting in HDR breaking
 	// We divide by sc_luminance_multiplier to support a range from 0.0 - 2.0 both increasing precision on bright and darker images
@@ -2991,8 +2981,6 @@ void main() {
 		// to 10-bit quantization.
 		frag_color.rgb += (dither.rgb - 0.5) / 1023.0;
 	}
-
-#endif //MODE_MULTIPLE_RENDER_TARGETS
 
 #endif //MODE_RENDER_DEPTH
 

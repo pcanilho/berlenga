@@ -261,6 +261,15 @@ bool sc_region_off(uint p_gate) {
 	return ((sc_packed_3() >> (5U + p_gate)) & 1U) != 0;
 }
 
+// A surface with subsurface scattering in two draws: its reflections, then the light the blur spreads.
+bool sc_sss_specular_only() {
+	return (sc_packed_3() & 8192U) != 0;
+}
+
+bool sc_sss_diffuse_only() {
+	return (sc_packed_3() & 16384U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
