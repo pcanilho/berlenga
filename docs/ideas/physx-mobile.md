@@ -77,7 +77,7 @@ the Mobile renderer on Linux x86_64 with a software GPU. None has run on a phone
 | Destruction (Blast fracture and break) | processor | always there | `phone_physics` |
 | `PhysXCloth3D` | XPBD solver on worker threads | always there | `phone_cloth`, `phone_physx` |
 | `SoftBody3D` | XPBD solver on the processor | always there | `phone_cloth` |
-| `PhysXSkinnedCloth3D` (garments) | compute, 18 storage buffers | follows its bones, with a warning | `phone_cloth` |
+| `PhysXSkinnedCloth3D` (garments) | compute, 3 storage buffers | always there with Vulkan or Metal | `phone_cloth` |
 | `PhysXHair3D` (strands) | compute, 22 storage buffers | not drawn, with a warning | `phone_cloth` |
 | `PhysXParticleFluid3D`, `PhysXGranular3D` | MLS-MPM in compute, 14 storage buffers | nothing simulated, with a warning | `phone_fluid` |
 | Screen-space liquid look | compute, 32-bit image atomics | drawn as an isosurface, with a warning | `phone_fluid` |
@@ -91,6 +91,12 @@ Storage buffers a shader stage: Vulkan promises 4, the Android Vulkan Profile 20
 devices ([Android Vulkan Profiles](https://developer.android.com/ndk/guides/graphics/android-vulkan-profile)). Before
 23 Dec a device with too few failed inside the driver with no word on which feature was off.
 `godot_physx_missing_for_compute()` now counts what the shader declares against the device's limits first.
+
+Garments took 18 until 24 Dec and now take 3: what only the processor writes, the particles' arrays, and the hash of the
+self collision, each array a range of one buffer ([Khronos's Vulkan sample on descriptor and buffer management](https://docs.vulkan.org/samples/latest/samples/performance/descriptor_management/README.html)
+advises few large buffers too). The three are uint or vec4 arrays read through one function an array, so integers never pass through a
+float. Positions and normals of three moving skirts with bones, capsules, a box and self collision are the same bit for
+bit over 200 frames on lavapipe, and a frame costs the same there.
 
 A script that reads a cloth or sets a property of it every tick from `_physics_process` waits for its solver there, so
 that cloth gains nothing from the worker thread.
