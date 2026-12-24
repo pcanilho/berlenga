@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_render_raytracing)
 
 #ifdef RD_ENABLED
 
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Defines RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
@@ -144,6 +145,33 @@ TEST_CASE("[RenderRaytracing] Material table merges dirty entries into upload ra
 	REQUIRE(ranges.size() == 2);
 	CHECK(ranges[0].end == 10);
 	CHECK(ranges[1].begin == 20);
+}
+
+TEST_CASE("[Rendering] Index lists sort the same by bits and by comparing") {
+	LocalVector<uint32_t> list;
+	sort_unique_indices(list);
+	CHECK(list.is_empty());
+	uint32_t state = 12345;
+	for (const uint32_t count : { 1u, 63u, 64u, 500u, 5000u }) {
+		for (const uint32_t bound : { 1u, 64u, 65u, 20000u, 100000000u }) {
+			list.clear();
+			for (uint32_t i = 0; i < count; i++) {
+				state = state * 1664525u + 1013904223u;
+				list.push_back((state >> 3) % bound);
+			}
+			HashSet<uint32_t> all;
+			for (const uint32_t index : list) {
+				all.insert(index);
+			}
+			sort_unique_indices(list);
+			CHECK(list.size() == uint32_t(all.size()));
+			bool right = true;
+			for (uint32_t i = 0; i < list.size(); i++) {
+				right = right && all.has(list[i]) && (i == 0 || list[i] > list[i - 1]);
+			}
+			CHECK(right);
+		}
+	}
 }
 
 TEST_CASE("[RenderRaytracing] Material table grows with default materials and keeps entry 0 the default") {

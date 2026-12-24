@@ -44,6 +44,7 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/version.h"
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -1324,13 +1325,10 @@ Error RenderingDevice::_tlas_write_keyed(AccelerationStructure *p_tlas, Span<Acc
 
 	// Stage the touched records still in use, coalesced into runs of positions.
 	const uint32_t count = keyed.keys.size();
-	keyed.touched.sort();
-	uint32_t staged = 0;
-	for (uint32_t i = 0; i < keyed.touched.size(); i++) {
-		const uint32_t position = keyed.touched[i];
-		if (position < count && (staged == 0 || keyed.touched[staged - 1] != position)) {
-			keyed.touched[staged++] = position;
-		}
+	sort_unique_indices(keyed.touched);
+	uint32_t staged = keyed.touched.size();
+	while (staged > 0 && keyed.touched[staged - 1] >= count) {
+		staged--; // Of records gone since.
 	}
 	keyed.touched.resize(staged);
 
