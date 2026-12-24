@@ -140,10 +140,11 @@ a plain gradient for a sky. `_light()` in the bench now takes both from the plac
 - Sun: `SkyClock` (Meeus) at the box's own latitude and longitude, from its LV95 centre by swisstopo's approximate
   formulas. On 1 July at 09:30 it stands 35.5 degrees up at azimuth 93, from the right and a little behind this view, so
   the far shore and the hay rows are lit across. Exposed as an incident meter would.
-- Sky: `WeatherMap3D` and `WeatherSkyMaterial`, fair-weather cumulus over 0.3 of the sky (2 to 3 oktas). The base is
-  the lifting condensation level, 125 m per degree between temperature and dew point (Lawrence 2005, Bull. Am.
-  Meteorol. Soc. 86:225): 975 m over the lake for 17 C at 60% humidity. Those two and the cover are chosen for a fair
-  morning, not measured.
+- Sky: `WeatherMap3D` and `WeatherSkyMaterial`, fair-weather cumulus over 0.3 of the sky (2 to 3 oktas). The map puts
+  the base at the air's condensation level, 125 m per degree between temperature and dew point (Lawrence 2005, Bull. Am.
+  Meteorol. Soc. 86:225): 997 m over the lake for 17 C at 60% humidity. `cloud_base_height` stays at its default: it is
+  the base in the default air, so a base worked out for this air and set there counts the dryness twice (472 m). The
+  temperature, humidity and cover are chosen for a fair morning, not measured.
 - Clouds: every pixel drawn each frame (`cloud_reprojection` off). With it on, near cumulus smeared and kept a dotted
   fringe after 160 frames, at 1/60 s a frame too, and were nearly clean with the weather frozen: the 4x4 mode reprojects
   the sky as if at infinity and does not follow the clouds' drift (`sky.cpp`, the layer is used by 8x8 and 16x16 only).
