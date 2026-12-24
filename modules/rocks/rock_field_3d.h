@@ -291,10 +291,39 @@ private:
 	// rebuild. The pillars laid and the recess the landscape reads come from the same boxes.
 	mutable RWLock kit_lock;
 	mutable HashMap<Vector2i, LocalVector<KitRecord>> kit_cache;
+	// Past KIT_BUDGET the zones (4 x 4 squares, as the world cache stores them) read longest ago go. A zone goes only
+	// when all its squares are those of one entry of the world cache, and comes back from that entry: the pillars laid
+	// from its boxes stay as they are when the drawn relief changes later, so the boxes do too.
+	struct KitZone {
+		uint64_t bytes = 0;
+		uint32_t base = KIT_NO_BASE; // in kit_bases
+		SafeNumeric<uint64_t> used; // kit_clock when last read (set under the read lock)
+		KitZone() {}
+		KitZone(const KitZone &p_other) :
+				bytes(p_other.bytes), base(p_other.base), used(p_other.used.get()) {} // HashMap copies what it is given.
+	};
+	static constexpr uint32_t KIT_NO_BASE = UINT32_MAX; // not in the world cache, or of more than one entry
+	static constexpr uint64_t KIT_BUDGET = 16 * 1024 * 1024;
+	mutable LocalVector<String> kit_bases; // the bases (_kit_base_get) squares were read or stored under
+	mutable HashMap<Vector2i, uint32_t> kit_gone; // the zones that went, and their base
+	mutable HashMap<Vector2i, KitZone> kit_zones;
+	mutable uint64_t kit_bytes = 0;
+	mutable uint64_t kit_clock = 0; // counts the times squares were added
+	void _kit_keep(const Vector2i &p_square, const LocalVector<KitRecord> &p_records, uint32_t p_base) const; // these three under kit_lock
+	uint32_t _kit_base_index(const String &p_base) const;
+	void _kit_trim() const;
+	bool _kit_load(const String &p_base, const Vector2i &p_zone, HashMap<Vector2i, LocalVector<KitRecord>> &r_squares) const;
+	// Holds kit_lock for reading with every one of the squares in kit_cache, or, when the kit can't be built now (no
+	// ground yet, reset meanwhile), those there are.
+	struct KitHold {
+		const RockField3D *field;
+		KitHold(const RockField3D *p_field, const TerrainGenerator3D *p_gen, const Rect2i &p_squares);
+		~KitHold() { field->kit_lock.read_unlock(); }
+	};
 	uint32_t kit_epoch = 0; // counts resets: a square built across one is dropped
 	ObjectID kit_generator; // set on the main thread: the recess is read from mesh workers
 	void _kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p_square, LocalVector<KitRecord> &r_records) const;
-	void _kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const;
+	bool _kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const; // false: not now
 	void _kit_reset(bool p_notify);
 	// The kit's squares in the world cache (world_cache.h): zones of 4 x 4 squares (32 m) under a key of what the kit
 	// reads (the generator's result, the drawn relief, cliff_block_max_slope, cliff_recess). The relief and the

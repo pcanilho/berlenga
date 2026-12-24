@@ -282,7 +282,7 @@
 		<method name="get_kit_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				The cliff kit's squares (8 m in plan): [code]squares_built[/code] and [code]build_ms[/code] (built from the face), [code]squares_loaded[/code] (read from the world cache: zones of 4 by 4 squares keyed by the generator's result, the drawn relief, [member cliff_block_max_slope] and [member cliff_recess]), [code]squares[/code] and [code]boxes[/code] held now. See [member cliff_kit].
+				The cliff kit's squares (8 m in plan): [code]squares_built[/code] and [code]build_ms[/code] (built from the face), [code]squares_loaded[/code] (read from the world cache: zones of 4 by 4 squares keyed by the generator's result, the drawn relief, [member cliff_block_max_slope] and [member cliff_recess]), [code]squares[/code] and [code]boxes[/code] held now, and what they take ([code]kept_mb[/code]): 16 MB at most where the world cache can give them back. See [member cliff_kit].
 			</description>
 		</method>
 		<method name="get_rt_stats" qualifiers="const">

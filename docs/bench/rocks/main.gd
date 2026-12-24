@@ -2881,7 +2881,7 @@ func _densest(layer: int) -> Vector3:
 			best = k
 	print("%s: %d stones in the middle 1.6 km, densest 40 m square %d (%d ms)" % [LAYERS[layer], stones.size(), best_n, Time.get_ticks_msec() - t0])
 	if layer == RockField3D.LAYER_CLIFF:
-		# The cliff kit's squares: built or loaded from the world cache, and a hash of every box (cold and warm agree).
+		# The cliff kit's squares: built or loaded from the world cache, and a hash of every box held (cold and warm agree while all fit).
 		print("cliff kit: ", rocks.get_kit_stats())
 	if best_n <= 0:
 		return Vector3.ZERO
