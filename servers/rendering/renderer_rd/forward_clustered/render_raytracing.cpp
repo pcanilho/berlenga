@@ -2412,7 +2412,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 	}
 	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f merged_mtris=%.2f used_mtris=%.2f captured_mtris=%.2f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_evicted=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near candidates %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
 			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, merged_blas_bytes * mb, tris * 1e-6, used_tris * 1e-6, captured_tris * 1e-6, singles, singles_used, singles_bytes * mb, singles_blas_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted, capture_budget.over ? "yes" : "no", capture_budget.budget * mb, capture_budget.estimate * mb, capture_budget.reserved * mb, capture_budget.reserved_near * mb, capture_budget.reserved_never * mb, capture_budget.ratio, capture_budget.measured * mb,
-			capture_budget.distance_squared < Math::INF ? Math::sqrt(capture_budget.distance_squared) : -1.0f));
+			capture_budget.distance_squared < Math::INF ? Math::sqrt(MAX(capture_budget.distance_squared, 0.0f)) : -1.0f));
 	mem_stats_pending_surfaces = 0;
 	merged_mm_budget_evicted = 0;
 }
@@ -4282,7 +4282,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 			print_line(vformat("RT_COPY_SPLIT MultiMeshes whole %d waiting %d resting %d split %d, copies looked at %d captured %d (distance %.2f m)", by_state[CopySplit::WHOLE], by_state[CopySplit::WAITS], by_state[CopySplit::RESTS], by_state[CopySplit::SPLIT], copies, held, Math::sqrt(MAX(capture_budget.copies_distance_squared, 0.0f))));
 		}
 		if (records > 0) {
-			print_line(vformat("RT_RECORD_SPLIT owners %d records %d captured %d (budget distance %.1f m)", record_splits.size(), records, captured, Math::sqrt(capture_budget.distance_squared)));
+			print_line(vformat("RT_RECORD_SPLIT owners %d records %d captured %d (budget distance %.1f m)", record_splits.size(), records, captured, Math::sqrt(MAX(capture_budget.distance_squared, 0.0f))));
 		}
 	}
 }
