@@ -192,3 +192,24 @@ What the code has, and how cage animation fits it:
 - **Shading.** Normals already follow the instance transform's inverse transpose; the hit's vertex() re-run sees the
   rest attributes of the piece mesh, as it does for the plain rest mesh today.
 
+## Corners take the plant's motion, not one leaf's (24 Dec)
+
+A dump of the grass bench's cages in a 7 m/s wind (captured corners, jobs, tables) showed corners up to 2 m away from
+where the plant's bend puts them, on plants 1.8 m wide. The cause is the plant shader's leaf card block, not the wind. A
+card scales about its own pivot: past a few metres some cards shrink to nothing and the rest grow up to 2.8 times
+(card reduction). A cage corner stands up to a cell off the mesh with the inputs of its nearest vertex, so it ran the
+same code and was pulled onto that leaf's pivot, or thrown out from it, and took every leaf in the tets around it along. The
+card's swing about its base did the same at a smaller scale.
+
+Two costs came of it: far plants were traced torn, and the cage's level pick (cage-lod.md) read the tearing as sway,
+so those plants never left L0. In that dump 1,000 of 13,131 copies would sit at L0 at 1080p, with 88 % of the records.
+
+`IN_RT_CAGE` is a built-in, true only while a cage's corners are captured (a flag of the capture's draw, so no shader
+version is added). The plant shader leaves its card block out there. The bend, the trample, snow, fire and the far scale
+stay, and the cage's leaves keep their full size, all of them, as a rested or rigid copy's do. The paper's cages carry
+bones alone, which have no such term; it lists small motion and sharp deformations as what cages do not suit.
+
+Checked in the cages bench (`--plant=18 --face-grove --mode=cage --budget=1 --near=20 --far=36 --fov=14 --wind=7`, bramble
+leaves 20 to 28 m away): the corners' largest distance from the best affine fit of the plant's pose falls from 1.34 m
+to 0.21 m, which is the canes' own sway, and the mean difference to a full capture of every vertex from 7.3 to 6.1 levels of 255 (one
+frame, 2 samples). Bracken 2 to 14 m away: 5,030 records at frame 60 instead of 7,957.

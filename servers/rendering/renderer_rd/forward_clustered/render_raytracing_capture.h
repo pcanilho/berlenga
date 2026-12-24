@@ -262,6 +262,7 @@ public:
 		DRAW_FLAG_REST = 1u << 2,
 		DRAW_FLAG_IN_REST = 1u << 3, // IN_RT_REST true: rest variant captures and the rest record pass.
 		DRAW_FLAG_RECORDS = 1u << 4, // The rest record pass: 16 words a copy, written by its vertex 0.
+		DRAW_FLAG_IN_CAGE = 1u << 5, // IN_RT_CAGE true: a tetrahedral cage's corners.
 	};
 
 	// Must match RTCaptureDraw in rt_capture_inc.glsl (std430).
