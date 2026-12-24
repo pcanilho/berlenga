@@ -1522,6 +1522,55 @@ vec3 rt_fp16_unpack(uvec2 p) {
 	return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
 }
 
+// The radiance cache training records of a path (RT_RC_MAX_RECORDS at most). In the path core's variants they are the
+// path's own planes in the queue; in the trace's own variant, whose queue is unused, a ring of slots in the same buffer
+// (RenderRaytracing::RT_RC_RECORD_SLOTS). A path takes a slot with its first record and is done with it when it ends. The
+// ring wraps, and holds more slots than any GPU keeps training paths in flight, so no slot is taken twice at a time.
+#define RT_RCR_HEADER 4u
+#define RT_RCR_SLOTS 65536u // RT_RC_RECORD_SLOTS
+#define RT_RCR_SLOT_WORDS 32u // RT_RC_RECORD_SLOT_WORDS: 4 records of RT_PQ_RECORD_WORDS, then ORCA's point and direction
+#define RT_RCR_POINT 24u
+
+uint rt_rcr_take_slot() {
+	return atomicAdd(rt_path_queue.data[0], 1u) & (RT_RCR_SLOTS - 1u);
+}
+
+uint rt_rcr(uint p_slot, uint p_record, uint p_word) {
+	return RT_PATH_CORE_VARIANT ? rt_pq(RT_PQ_RC + p_record * RT_PQ_RECORD_WORDS + p_word, p_slot)
+								: RT_RCR_HEADER + p_slot * RT_RCR_SLOT_WORDS + p_record * RT_PQ_RECORD_WORDS + p_word;
+}
+
+void rt_rcr_store(uint p_slot, uint p_record, uint p_key, vec3 p_radiance, uvec2 p_throughput) {
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 0u)] = p_key;
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 1u)] = floatBitsToUint(p_radiance.x);
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 2u)] = floatBitsToUint(p_radiance.y);
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 3u)] = floatBitsToUint(p_radiance.z);
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 4u)] = p_throughput.x;
+	rt_path_queue.data[rt_rcr(p_slot, p_record, 5u)] = p_throughput.y;
+	memoryBarrierBuffer(); // Before the next reorder (rt_path_queue).
+}
+
+void rt_rcr_load(uint p_slot, uint p_record, out uint r_key, out vec3 r_radiance, out uvec2 r_throughput) {
+	r_key = rt_path_queue.data[rt_rcr(p_slot, p_record, 0u)];
+	r_radiance = uintBitsToFloat(uvec3(rt_path_queue.data[rt_rcr(p_slot, p_record, 1u)], rt_path_queue.data[rt_rcr(p_slot, p_record, 2u)], rt_path_queue.data[rt_rcr(p_slot, p_record, 3u)]));
+	r_throughput = uvec2(rt_path_queue.data[rt_rcr(p_slot, p_record, 4u)], rt_path_queue.data[rt_rcr(p_slot, p_record, 5u)]);
+}
+
+// ORCA's sparse pass only, which the path core does not run.
+void rt_rcr_store_point(uint p_slot, vec3 p_pos, vec3 p_dir) {
+	const uint at = RT_RCR_HEADER + p_slot * RT_RCR_SLOT_WORDS + RT_RCR_POINT;
+	for (uint i = 0u; i < 3u; i++) {
+		rt_path_queue.data[at + i] = floatBitsToUint(p_pos[i]);
+		rt_path_queue.data[at + 3u + i] = floatBitsToUint(p_dir[i]);
+	}
+}
+
+void rt_rcr_load_point(uint p_slot, out vec3 r_pos, out vec3 r_dir) {
+	const uint at = RT_RCR_HEADER + p_slot * RT_RCR_SLOT_WORDS + RT_RCR_POINT;
+	r_pos = uintBitsToFloat(uvec3(rt_path_queue.data[at], rt_path_queue.data[at + 1u], rt_path_queue.data[at + 2u]));
+	r_dir = uintBitsToFloat(uvec3(rt_path_queue.data[at + 3u], rt_path_queue.data[at + 4u], rt_path_queue.data[at + 5u]));
+}
+
 // The view's inverse and the pixel centre's camera ray, rebuilt from the scene data wherever the trace needs them:
 // held in variables they stayed live across every trace of the pixel's paths, values the raygen saved and restored
 // around each ray (docs/ideas/pt-register-survey.md; NVIDIA's Indiana Jones live state cuts, 2025).
@@ -1987,14 +2036,10 @@ void main() {
 		// The first bounce's surface, or with every bounce (rt_rc_every_bounce()) up to RT_RC_MAX_RECORDS rough vertices.
 		uint rc_records = rt_rc_every_bounce() ? RT_RC_MAX_RECORDS : 1u;
 		// Each record keeps its cell's key, as SHaRC keeps a cache index per vertex (SharcState), rather than the
-		// position and normal the key comes from: these arrays stay live across every trace of the path. 0: a vertex
-		// too fogged to train, which still takes its record.
-		uint rc_key[RT_RC_MAX_RECORDS];
-		vec3 rc_radiance[RT_RC_MAX_RECORDS];
-		uvec2 rc_throughput[RT_RC_MAX_RECORDS]; // fp16 (rt_fp16_pack()), as SHaRC keeps its sample weights
-		// ORCA keys the first record on where it is and the direction the ray reached it (rt_orca_insert()).
-		vec3 rc_pos0 = vec3(0.0);
-		vec3 rc_dir0 = vec3(0.0);
+		// position and normal the key comes from. 0: a vertex too fogged to train, which still takes its record. The records
+		// wait in memory (rt_rcr_store()), not in registers live across every trace of a path: only one pixel in
+		// RT_RC_TRAIN_EVERY_ALL ever has any.
+		uint rc_slot = 0u; // The records' place, taken with the first one.
 
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
@@ -2083,12 +2128,7 @@ void main() {
 			medium_scatters = rt_pq_load(RT_PQ_MEDIUM_SCATTERS, pq_path);
 #endif
 			rc_count = min(rt_pq_load(RT_PQ_RC_COUNT, pq_path), rc_records);
-			for (uint i = 0u; i < rc_count; i++) {
-				const uint f = RT_PQ_RC + i * RT_PQ_RECORD_WORDS;
-				rc_key[i] = rt_pq_load(f, pq_path);
-				rc_radiance[i] = rt_pq_load3(f + 1u, pq_path);
-				rc_throughput[i] = uvec2(rt_pq_load(f + 4u, pq_path), rt_pq_load(f + 5u, pq_path));
-			}
+			rc_slot = pq_path; // The records stay in the queue, where rt_rcr_store() put them.
 		} else if (rt_path_pass == RT_PASS_PATH_CAMERA) {
 			bounce_last = 0u;
 		}
@@ -2482,24 +2522,29 @@ void main() {
 				ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
 				if (rc_count < rc_records && ps.hit_t > 0.0) {
 					vec3 rc_p = ray_origin + ray_dir * ps.hit_t;
-					rc_key[rc_count] = rt_rc_key(rc_p, ps.offset_normal);
-					rc_pos0 = rc_count == 0u ? rc_p : rc_pos0;
-					rc_dir0 = rc_count == 0u ? ray_dir : rc_dir0;
-					rc_radiance[rc_count] = radiance_pre;
+					uint rc_key = rt_rc_key(rc_p, ps.offset_normal);
+					vec3 rc_radiance = radiance_pre;
 					// The light it sent back reached the path through the medium, so it is read before that.
 					vec3 rc_t = throughput_entry * medium_transmittance;
 					if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
 						// The cell keeps the surface's light without the fog the bounce segment laid over it, l = (L - fog) / a:
 						// folded into the record now (the radiance before it gains throughput * fog, the throughput takes a).
 						vec4 fog = rt_env_fog_at(rc_p);
-						rc_key[rc_count] = fog.a < RT_RC_FOG_MIN_TRANSMITTANCE ? 0u : rc_key[rc_count];
-						rc_radiance[rc_count] += rc_t * fog.rgb;
+						rc_key = fog.a < RT_RC_FOG_MIN_TRANSMITTANCE ? 0u : rc_key;
+						rc_radiance += rc_t * fog.rgb;
 						rc_t *= fog.a;
 					}
 					// A path too faint for fp16 (under its smallest normal value) does not train: the division below would
 					// amplify the rounding.
-					rc_key[rc_count] = max(rc_t.r, max(rc_t.g, rc_t.b)) < RT_FP16_MIN_NORMAL ? 0u : rc_key[rc_count];
-					rc_throughput[rc_count] = rt_fp16_pack(rc_t);
+					rc_key = max(rc_t.r, max(rc_t.g, rc_t.b)) < RT_FP16_MIN_NORMAL ? 0u : rc_key;
+					if (rc_count == 0u) {
+						rc_slot = RT_PATH_CORE_VARIANT ? pq_path : rt_rcr_take_slot();
+						if (orca_phase == 1u) {
+							// ORCA keys the first record on where it is and the direction the ray reached it (rt_orca_insert()).
+							rt_rcr_store_point(rc_slot, rc_p, ray_dir);
+						}
+					}
+					rt_rcr_store(rc_slot, rc_count, rc_key, rc_radiance, rt_fp16_pack(rc_t)); // fp16, as SHaRC keeps its sample weights
 					rc_count++;
 					rc_recorded = true;
 				}
@@ -2756,13 +2801,6 @@ void main() {
 			rt_pq_store(RT_PQ_MEDIUM_SCATTERS, pq_path, medium_scatters);
 #endif
 			rt_pq_store(RT_PQ_RC_COUNT, pq_path, rc_count);
-			for (uint i = 0u; i < rc_count; i++) {
-				const uint f = RT_PQ_RC + i * RT_PQ_RECORD_WORDS;
-				rt_pq_store(f, pq_path, rc_key[i]);
-				rt_pq_store3(f + 1u, pq_path, rc_radiance[i]);
-				rt_pq_store(f + 4u, pq_path, rc_throughput[i].x);
-				rt_pq_store(f + 5u, pq_path, rc_throughput[i].y);
-			}
 			return;
 		}
 #ifdef DLSS_RR_ENABLED
@@ -2776,20 +2814,27 @@ void main() {
 		if (rc_count > 0u) {
 			uint rc_rng = init_rng(pixel, frame_index, 7919u + sample_idx);
 			for (uint i = 0u; i < rc_count; i++) {
-				if (rc_key[i] == 0u) {
+				uint rc_key;
+				vec3 rc_radiance;
+				uvec2 rc_throughput;
+				rt_rcr_load(rc_slot, i, rc_key, rc_radiance, rc_throughput);
+				if (rc_key == 0u) {
 					continue;
 				}
-				vec3 t = rt_fp16_unpack(rc_throughput[i]);
-				vec3 past = ps.radiance - rc_radiance[i];
+				vec3 t = rt_fp16_unpack(rc_throughput);
+				vec3 past = ps.radiance - rc_radiance;
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 				// ORCA's sparse pass: record 0 goes into this frame's map, keyed on its point and ray direction (rc_pos0,
 				// rc_dir0; not rt_rc_key's normal axis). The records also train the history cache, whose training pixels
 				// are the sparse pixels while ORCA is on.
 				if (orca_phase == 1u && i == 0u) {
+					vec3 rc_pos0;
+					vec3 rc_dir0;
+					rt_rcr_load_point(rc_slot, rc_pos0, rc_dir0);
 					rt_orca_insert(rc_pos0, rc_dir0, l, rc_rng);
 				}
 				if (rt_rc_enabled()) {
-					rt_rc_write_key(rc_key[i], max(l, vec3(0.0)), rc_rng);
+					rt_rc_write_key(rc_key, max(l, vec3(0.0)), rc_rng);
 				}
 			}
 		}

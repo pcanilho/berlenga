@@ -3406,6 +3406,10 @@ public:
 	// The path queue's words a path: the raygen's RT_PQ_BASE_WORDS and RT_PQ_RECORD_WORDS a radiance cache record.
 	static constexpr uint32_t RT_PATH_QUEUE_BASE_WORDS = 33;
 	static constexpr uint32_t RT_PATH_QUEUE_RECORD_WORDS = 6;
+	// The radiance cache training records of the paths in flight, a ring in binding 60 while no path core uses it
+	// (scene_raytracing_raygen.glsl RT_RCR_*): 8 MB.
+	static constexpr uint32_t RT_RC_RECORD_SLOTS = 65536;
+	static constexpr uint32_t RT_RC_RECORD_SLOT_WORDS = 32;
 	// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the bounce passes as a wavefront, each
 	// bounce of a band of rows in four steps: extend (trace, the closest hit records its hit), sort by hit group, one
 	// compute shade kernel a hit group, resume (the rays the kernels cannot trace, then the segment's end). Path core 1's
