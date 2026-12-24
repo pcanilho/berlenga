@@ -324,7 +324,7 @@ struct PartJob {
 	uvec2 states_address;
 	uint states_size;
 	uint state_per;
-	vec4 lean; // x: the most a part turns about its plant's foot (0: it does not turn), y: its longest leaf card
+	vec4 lean; // x: the most a part turns about its plant's foot (0: it does not turn), y: its longest leaf card, z: 1: room for its cards at any distance
 };
 
 #ifdef MODE_PART_CULL
@@ -671,7 +671,7 @@ layout(push_constant, std430) uniform Params {
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
 	uint group_base; // MM_CULL_BATCHED, and MODE_CLUSTER_FILL with MM_CLUSTER_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries); MM_CULL_BASIC: the counters in a part of the counters buffer
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
-	uint pad3;
+	uint parts_keep_back; // MODE_PART_SETUP, MODE_PART_ARGS: 1 leaves as many workgroups as the pass before took to one still to come
 }
 params;
 
@@ -1200,7 +1200,10 @@ void main() {
 			atomicOr(visible_marks.data[key >> 5u], bit);
 		}
 	}
-#elif defined(MODE_PART_SETUP)
+#elif defined(MODE_PART_SETUP) || defined(MODE_PART_ARGS)
+	// args holds the pass before until MODE_PART_ARGS writes this one's.
+	const uint capacity = part_ranges.capacity - (params.parts_keep_back != 0u ? min(part_ranges.args[0], part_ranges.capacity - part_ranges.first - part_ranges.args[0]) : 0u);
+#ifdef MODE_PART_SETUP
 	// job: the first command of this dispatch; command_count: one past its last.
 	uint c = params.job + gl_GlobalInvocationID.x;
 	if (c >= params.command_count) {
@@ -1225,7 +1228,6 @@ void main() {
 	r.items = r.fresh + hidden;
 	uint groups = (r.items + 63u) / 64u;
 	if (groups > 0u) {
-		const uint capacity = part_ranges.capacity;
 		uint first = PART_UNCUT;
 		if (groups <= capacity && part_ranges.used < capacity) {
 			first = atomicAdd(part_ranges.used, groups);
@@ -1237,16 +1239,17 @@ void main() {
 		atomicAdd(part_ranges.uncut, r.first_group == PART_UNCUT ? r.items : 0u);
 	}
 	part_ranges.ranges[at] = r;
-#elif defined(MODE_PART_ARGS)
+#else // MODE_PART_ARGS
 	// One thread: the workgroups the setup before gave out.
 	if (gl_LocalInvocationID.x == 0u) {
 		// used is held at the capacity, where the passes of this frame's next phase carry on.
 		uint first = part_ranges.first + part_ranges.args[0];
-		uint used = min(part_ranges.used, part_ranges.capacity);
+		uint used = min(part_ranges.used, capacity);
 		part_ranges.first = first;
 		part_ranges.used = used;
 		part_ranges.args[0] = used - first;
 	}
+#endif
 #elif defined(MODE_PART_CULL)
 	if (gl_LocalInvocationID.x == 0u) {
 		part_visible = 0u;
@@ -1309,7 +1312,7 @@ void main() {
 			const float weight = pj.custom_offset != 0xFFFFFFFFu ? part_records.data[min((rel % per) * part_stride + pj.custom_offset, max(pj.parts_size, 1u) - 1u)].x : 1.0;
 			const float size = length(m[0].xyz);
 			const float part_size = length(part[0].xyz) * grown;
-			const float far = length(centre - jobs.data[job].lod_eye.xyz) + length(pj.box_half.xyz) * part_size * size;
+			const float far = pj.lean.z > 0.0 ? 1e6 : length(centre - jobs.data[job].lod_eye.xyz) + length(pj.box_half.xyz) * part_size * size;
 			mat3 turn;
 			float grow;
 			known = part_lean(pj, s0, s1, s2, weight, size, far, turn, grow);
@@ -1335,6 +1338,11 @@ void main() {
 			vec4 pl = jobs.data[job].planes[p];
 			visible = dot(pl.xyz, centre) - pl.w <= dot(abs(pl.xyz), extent);
 		}
+#ifdef MM_CULL_BASIC
+		if (visible && known && jobs.data[job].receiver_mask != 0xFFFFFFFFu) {
+			visible = shadow_received(jobs.data[job].receiver_mask, centre, extent);
+		}
+#endif
 		// As the records are (MODE_CULL).
 		const uint flags = jobs.data[job].flags;
 		const bool two_phase = (flags & 8u) != 0u && jobs.data[job].reject_offset != 0xFFFFFFFFu;
