@@ -28,6 +28,8 @@
 #   skyfog, skygi  volumetric fog, and SDFGI, lit by the sky alone
 #   lens   a wide physical lens' falloff toward the corners (natural_vignetting), night the eye's loss of colour in dim
 #          light (night_vision), through FXAA, whose edges read the picture a second time
+#   canvas the 3D scene over a 2D background (BG_CANVAS)
+#   layer  a sky shader whose half resolution pass writes an alpha, as clouds write their opacity
 #   smoke  the smoke shadow of particles in world coordinates, away from the origin; smokelocal the same particles in
 #          the emitter's, which must cast the same shadow
 # The log says how many pipelines were compiled at draw time in the ssao shot, where a new material arrives half way,
@@ -72,6 +74,9 @@ var _sample := {}
 var _heat_from := 0
 var _attributes: CameraAttributesPractical
 var _compositor: Compositor
+var _backdrop: CanvasLayer
+var _plain_sky := ProceduralSkyMaterial.new()
+var _layer_sky := ShaderMaterial.new()
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -119,7 +124,7 @@ func _ready() -> void:
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	sky.sky_material = ProceduralSkyMaterial.new()
+	sky.sky_material = _plain_sky
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
@@ -221,6 +226,7 @@ func _ready() -> void:
 	_second_view.size = Vector2i(64, 36)
 	_second_view.add_child(Camera3D.new())
 	add_child(_second_view)
+	_add_backgrounds()
 	_smoke = _add_smoke(false)
 	_smoke_local = _add_smoke(true)
 	_next_shot()
@@ -236,6 +242,32 @@ func _add_mist() -> void:
 	fm.edge_fade = 0.3
 	_mist.material = fm
 	add_child(_mist)
+
+func _add_backgrounds() -> void:
+	_backdrop = CanvasLayer.new()
+	_backdrop.layer = -1
+	var gradient := TextureRect.new()
+	var fill := GradientTexture2D.new()
+	fill.gradient = Gradient.new()
+	fill.gradient.colors = PackedColorArray([Color(0.2, 0.3, 0.6), Color(1.0, 0.8, 0.5)])
+	gradient.texture = fill
+	gradient.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_backdrop.add_child(gradient)
+	add_child(_backdrop)
+	var sh := Shader.new()
+	# (a third: one of the four alphas that two bits hold)
+	sh.code = """shader_type sky;
+render_mode use_half_res_pass;
+void sky() {
+	if (AT_HALF_RES_PASS) {
+		COLOR = vec3(0.9, 0.85, 0.8);
+		ALPHA = 1.0 / 3.0;
+	} else {
+		COLOR = mix(vec3(0.1, 0.2, 0.6), HALF_RES_COLOR.rgb, HALF_RES_COLOR.a);
+	}
+}
+"""
+	_layer_sky.shader = sh
 
 func _add_glass() -> void:
 	# A pale disc over the boxes' corners: any occlusion on it is that of the surfaces behind.
@@ -449,6 +481,10 @@ func _next_shot() -> void:
 	_cam.attributes = _attributes if s == "dof" else (_eye if s in ["lens", "night"] else null)
 	_cam.compositor = _compositor if s == "effect" else null
 	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire", "heat"]
+	_env.background_mode = Environment.BG_CANVAS if s == "canvas" else Environment.BG_SKY
+	_env.background_canvas_max_layer = -1
+	_backdrop.visible = s == "canvas"
+	_env.sky.sky_material = _layer_sky if s == "layer" else _plain_sky
 	_env.sdfgi_enabled = s in ["sdfgi", "skygi"]
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass", "heat"] else Viewport.MSAA_DISABLED
 
