@@ -69,6 +69,7 @@ struct State {
 	float rise_detail = 0.0f;
 	int storm_count = 0;
 	float storms[MAX_STORMS][4] = {}; // x, z, radius of the cloud shield, cover times growth
+	int storm_id[MAX_STORMS] = {}; // which storm is in the slot (WeatherMap3D's ids)
 	// Each storm's own cloud base (m above y = 0; <= 0: base_height), as a fire cloud's at its plume's
 	// condensation level. Columns round a storm blend to it as they join its cloud shield (base_at()).
 	float storm_base[MAX_STORMS] = {};

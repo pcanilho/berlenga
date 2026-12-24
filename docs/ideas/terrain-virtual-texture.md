@@ -583,6 +583,36 @@ shader that writes and discards cannot have its depth test run first, so hidden 
 A view with a material that uses the stencil, or without the depth prepass, draws all of such a tile with the full shader.
 Setting: `rendering/terrain/virtual_texture/page_shader_split` (on).
 
+### What the split's last pixels cost (24 Dec)
+
+Ask: the valley's usual view spends 15.0 ms on the opaque pass, 5.5 with every pixel on the page shader (4090, 24 Dec, 1920 x
+1080 drawn). What do the other 9 ms buy?
+
+- About 1% of the pixels need the full shader, and in the still they do: small patches where a page holds another surface.
+- 2,837 of 2,845 ground draws are split, but the split itself is cheap: the pick shader is 1,017 instructions and 60
+  registers on RADV (navi31, `terrain_shader_smoke`'s material), the page shader 16,124 and 120, the full one 136,447
+  and 252 with 1,755 spills. The prepass, the same geometry once more, takes 0.33 ms.
+- A cache of 40 pages a side served 0.3% more of the pixels and saved 1.6 ms: about 0.5 ms for each 0.1% of the screen.
+
+So the lever is fewer such pixels. Most of them (0.6 to 0.7%) reported another face's depth. In the side debug view
+(`landscape_edits --uplift=4 --up=0.5 --back=8`) these were two things:
+
+- Faces behind a ledge or a ridge of the same slab, which a side's page can't hold. They now read the page from above
+  where its height says it holds them. Ground is a height over the plan, so only what lies under an overhang is hidden
+  from there. Choosing the view that sees a face by a depth test is projective texturing's (Debevec et al. 1998); no newer
+  terrain talk found on it.
+- Whole contour lines on slopes read from above. The height was stored wrapped, and where it jumps from 1 to 0 the filter
+  gives values between that match nothing. It is folded back and forth now.
+
+| The view above, 640 x 360, lavapipe | Pixels with another face's depth | Pixels off by more than 8 of 255 |
+| --- | --- | --- |
+| Before | 330 | |
+| Hidden faces read the page from above | 187 | 29 |
+| And the height folded | 16 | 160 |
+
+The largest of those changes are single black pixels of the blend that are gone. Not timed on a graphics card yet: by the
+figure above the valley's 0.6 to 0.7% would be worth about 3 ms, if they are of these two kinds there too.
+
 ### Do the pages look right in the valley? (23 Dec)
 
 With the cache covering the view the valley's far cliffs changed: dark ledge lines and thin green bands where the blend
@@ -801,6 +831,45 @@ claimed. A first version folded the march's start into its loop (step -1, `conti
 minutes on one pipeline, so the start keeps its own call. main's TM_COMPACT_LOOPS replacements (compile time, PR 442)
 no longer matched these loops and warned; the table is gone and its setting,
 rendering/terrain/material/compact_shader_loops, now drops the [[dont_unroll]] marks.
+
+## The path tracer's camera hits (23 Dec)
+
+Valley, path traced, 4090 (A22): the camera's rays cost 60 of 78 ms, and leaving the blend out of every hit shader took
+that to 24, but reading the pages saved only 1.5. A hit whose page serves it still runs in the shader that holds the
+blend: 226,800 instructions and 252 registers against 45,000 and 144 without it (RADV).
+
+Others: Unreal's Ray Tracing Quality Switch gives ray traced hits a cheaper material by hand and accepts the
+difference (5.x docs); RTX Remix bakes a terrain's layers into one material for its rays (docs, current); id's advice for
+DOOM: The Dark Ages is few, small hit shaders, sorted (SER). All choose per material.
+
+Measured first (landscape_edits view.gd, steep ground, TERRAIN_VT_STATS=1): pages serve 98.8% of the camera's ground hits
+exactly; the other 1.2% (a page that holds another face) lie in nearly every tile. The raster's way, a small shader per
+tile once no pixel of it needs the blend, switched 1 tile of 64. So the choice is per hit:
+
+- A material that reads `RAY_CHEAP_HIT` gets a third hit group (record 3 of its slot) with it true at compile time. The
+  ground leaves the blend out there and reads its page with the same tests as the whole shader.
+- Where the page does not serve the hit the shader writes `NEEDS_FULL_HIT`; the closest hit answers with its distance and
+  touches nothing else of the payload, and the raygen traces that ray again from just short of the hit with the material's
+  own hit group. With SER the second trace has its own reorder, so those few rays run together.
+- Bounces, peels, probes and shadow rays never see the cheap group.
+
+Measured in the cloud: on against off differs as much as on against on (29.6 to 29.7 dB at the bench's noise, block
+means within 0.5 of 255). RADV, offline, the frame's variant: the ground's closest hit is 189,500 instructions, the cheap
+one 148,000 (bounces: 138,400). What is left is the overlays after the blend and the
+hit's own set-up and lights (48,400 on a plain material).
+
+Overlays: snow, trails and turned soil, salt bloom and rime keep only their test in the cheap build, and a hit that has any
+asks for the whole shader. 126,000 instructions, and 9,700 spilled registers against the whole shader's 16,300 (13,900 with
+the overlays in). Rain's wetness and frost stay in: a map read and a few sums, and rain covers all ground. With 60 mm of
+snow on the same view on against off again differs as on against on. So does a view with 20 mm of rime on one
+side and sea salt on the other (`--rime=20 --salt=0.8`, 25.9 dB against 25.8).
+
+Where most hits would be refused (a snowfield, a cliff its pages do not hold, pages not ready) they would each be traced
+twice. So one pixel of every 8 x 8 cell tries the cheap group each frame and leaves its answer in a buffer (set 0, binding
+64); the others of a refused cell start with the whole shader.
+
+`rendering/pathtracing/cheap_camera_hits` (on), switchable at run time. `view.gd --page-ab=N` draws on, off, on, off in
+one launch.
 
 ## Mobile renderer (22 Dec)
 

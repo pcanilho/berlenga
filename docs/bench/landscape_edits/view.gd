@@ -3,11 +3,12 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--ab=shading/region_gates,...] [--vt-truth]
+#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--ab=shading/region_gates,...] [--vt-truth]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
 var args := {}
+var stand_ins: Array[ImageTexture] = [] # --rime, --salt
 var land: Landscape3D
 var raster := false
 var grasses: Array[GrassField3D] = []
@@ -48,6 +49,11 @@ func _settle(what: String) -> void:
 	var share := vt.get_feedback_held_share() if vt else -1.0
 	if share >= 0.0:
 		print("%s: PAGE_CACHE hit=%.1f%% asked=%d held=%d size=%d" % [what, share * 100.0, vt.get_feedback_count(), vt.get_resident_count(), vt.get_capacity()])
+	# The ground's pixels by what they need of the full shader (raster, the last readback): nothing, a page on its way, the blend.
+	var need: Vector3i = land.get_stats().get("page_reports", Vector3i())
+	var all := need.x + need.y + need.z
+	if raster and all > 0:
+		print("%s: PAGE_NEED served=%.2f%% missing=%.2f%% blend=%.2f%% of %d reports; draws page=%d split=%d" % [what, need.x * 100.0 / all, need.y * 100.0 / all, need.z * 100.0 / all, all, land.get_stats()["page_shader_draws"], land.get_stats()["page_split_draws"]])
 	print("%s: settled after %d frames, %.1f s; VT %s, %d pages baked" % [what, n, (Time.get_ticks_msec() - start) / 1000.0, "on" if vt else "OFF", baked])
 
 
@@ -170,6 +176,26 @@ func _initialize() -> void:
 		snow.height_source = snow.get_path_to(land)
 		await process_frame
 		snow.add_snow(float(args["snow"]), 100.0, false)
+	# --rime=MM and --salt=0..1: stand-ins for WeatherMap3D's rime (left of the centre, grown toward the centre and the
+	# camera) and sea salt (right of it), each easing in from 1 to 4 m out, so one still holds both, their edges and bare ground.
+	if args.has("rime") or args.has("salt"):
+		var side := 64.0
+		var rime_map := Image.create(256, 256, false, Image.FORMAT_RGBAF)
+		var salt_map := Image.create(256, 256, false, Image.FORMAT_RGBAF)
+		var into := Vector2(1.0, 1.0).normalized() * float(args.get("rime", "0"))
+		for px in 256:
+			var off := (px + 0.5) / 256.0 * side - side * 0.5
+			var r_mm := into * smoothstep(-1.0, -4.0, off)
+			rime_map.fill_rect(Rect2i(px, 0, 1, 256), Color(0.0, 0.0, r_mm.x, r_mm.y))
+			salt_map.fill_rect(Rect2i(px, 0, 1, 256), Color(0.0, float(args.get("salt", "0")) * smoothstep(1.0, 4.0, off), 0.0, 1.0))
+		var dry := Image.create(4, 4, false, Image.FORMAT_RGBAF)
+		var over := Vector4(at.x - side * 0.5, at.z - side * 0.5, side, side)
+		stand_ins = [ImageTexture.create_from_image(rime_map), ImageTexture.create_from_image(salt_map), ImageTexture.create_from_image(dry)]
+		RenderingServer.global_shader_parameter_set("weather_frost_map", stand_ins[0].get_rid())
+		RenderingServer.global_shader_parameter_set("weather_spray_map", stand_ins[1].get_rid())
+		RenderingServer.global_shader_parameter_set("weather_state_map", stand_ins[2].get_rid())
+		RenderingServer.global_shader_parameter_set("weather_map_rect", over)
+		RenderingServer.global_shader_parameter_set("weather_spray_rect", over)
 	# --mirror: a mirror before the camera, showing the ground behind it (the path tracer's page requests).
 	if args.has("mirror"):
 		var glass := MeshInstance3D.new()
@@ -318,6 +344,21 @@ func _initialize() -> void:
 		env.pathtracing_enabled = true
 		await _settle("path traced")
 		get_root().get_texture().get_image().save_png("%s/crater_after_pt.png" % out)
+	# --page-ab=N: path traced, N frames each with the camera's ground hits on the blend-free shader first
+	# (rendering/pathtracing/cheap_camera_hits) and without, twice: on, off, on2, off2. A still of each at --page-spp=S
+	# samples; their times with --gpu-profile, the share of hits it serves with TERRAIN_VT_STATS=1 in the environment.
+	# --ab-setting=rendering/... switches another setting read every frame instead (rendering/pathtracing/diffuse_hit_groups).
+	if args.has("page-ab"):
+		for mode in ["on", "off", "on2", "off2"]:
+			ProjectSettings.set_setting(args.get("ab-setting", "rendering/pathtracing/cheap_camera_hits"), mode.begins_with("on"))
+			print("PAGE_AB %s" % mode)
+			for i in int(args["page-ab"]):
+				await RenderingServer.frame_post_draw
+			env.pathtracing_samples_per_pixel = int(args.get("page-spp", "4"))
+			for i in 3:
+				await RenderingServer.frame_post_draw
+			get_root().get_texture().get_image().save_png("%s/page_%s.png" % [out, mode])
+			env.pathtracing_samples_per_pixel = int(args.get("spp", "4"))
 	var st := land.get_stats()
 	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down; page shader on %d of %d draws" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep), st["page_shader_draws"], st["instances"]])
 	# --leave: the landscape goes as when a level closes; its page cache's memory must go with it (run it with

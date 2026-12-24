@@ -234,7 +234,9 @@ void PhysXGroundDust3D::_step() {
 	const Vector3 at = total > 0.0f ? mid / total : c;
 	const float floor_y = g->get_surface_height_at(at);
 	const Vector2 w10 = g->get_wind_10m();
-	air->set_enabled(w10.length_squared() > 1e-4f);
+	// Only while there is dust to carry: the box alone would keep an empty grid simulating.
+	wind_left = total > 0.0f ? 30.0f : MAX(wind_left - float(get_physics_process_delta_time()), 0.0f);
+	air->set_enabled(wind_left > 0.0f && w10.length_squared() > 1e-4f);
 	air->set_global_position(Vector3(at.x, floor_y + 2.0f, at.z));
 	air->set_velocity(Vector3(w10.x, 0, w10.y) * 0.75f);
 	air->set_couple_rate(wind_coupling);

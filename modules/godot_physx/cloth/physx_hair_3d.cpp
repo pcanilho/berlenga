@@ -1729,11 +1729,11 @@ void PhysXHair3D::_build() {
 
 	solver = memnew(HairStrandSolver);
 	if (!solver->is_available()) {
+		WARN_PRINT_ONCE(vformat("PhysXHair3D is off, strand hair is neither simulated nor drawn: this device lacks %s.", solver->get_missing()));
 		memdelete(solver);
 		solver = nullptr;
 		render_instance->queue_free();
 		render_instance = nullptr;
-		WARN_PRINT_ONCE("PhysXHair3D: no RenderingDevice, the hair can't be simulated or drawn.");
 		return;
 	}
 	solver->build(rest, strands, _follow_data(pts, counts, groom_strands), slot_points, render_points, card_first);

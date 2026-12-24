@@ -469,9 +469,9 @@ LocalVector<VegetationField3D *> LeafFall3D::_find_fields() const {
 			fields.push_back(f);
 		}
 	} else if (is_inside_tree()) {
-		const TypedArray<Node> found = get_tree()->get_root()->find_children("*", "VegetationField3D", true, false);
+		const Vector<Node *> found = get_tree()->get_nodes_in_group(SNAME("_vegetation_fields"));
 		for (int i = 0; i < found.size(); i++) {
-			VegetationField3D *f = Object::cast_to<VegetationField3D>(found[i].operator Object *());
+			VegetationField3D *f = Object::cast_to<VegetationField3D>(found[i]);
 			if (f) {
 				fields.push_back(f);
 			}
@@ -804,50 +804,96 @@ void LeafFall3D::_upload() {
 	if (multimeshes.size() != kinds.size()) {
 		_rebuild_draws();
 	}
-	LocalVector<int> counts;
-	counts.resize_initialized(kinds.size());
-	for (const Leaf &l : leaves) {
-		counts[l.kind] += l.alive ? 1 : 0;
-	}
-	LocalVector<float *> out;
-	out.resize_initialized(kinds.size());
+	places.resize(kinds.size());
+	LocalVector<LocalVector<int>> free_places;
+	free_places.resize(kinds.size());
 	for (uint32_t k = 0; k < kinds.size(); k++) {
-		if (counts[k] > multimeshes[k]->get_instance_count()) {
+		LocalVector<int> &at = places[k];
+		int live = 0;
+		for (uint32_t i = 0; i < at.size(); i++) {
+			if (at[i] >= 0) {
+				const Leaf *l = at[i] < int(leaves.size()) ? &leaves[at[i]] : nullptr;
+				if (!l || !l->alive || l->kind != k || l->place != int(i)) {
+					at[i] = -1;
+				}
+			}
+			live += at[i] >= 0 ? 1 : 0;
+		}
+		while (!at.is_empty() && at[at.size() - 1] < 0) {
+			at.resize(at.size() - 1);
+		}
+		if (at.size() > 64 && live * 2 < int(at.size())) {
+			// Mostly gaps (a gust's leaves have gone): close up, once.
+			int to = 0;
+			for (const int index : at) {
+				if (index >= 0) {
+					leaves[index].place = to;
+					at[to++] = index;
+				}
+			}
+			at.resize(to);
+		}
+		for (int i = int(at.size()) - 1; i >= 0; i--) {
+			if (at[i] < 0) {
+				free_places[k].push_back(i); // the lowest last: taken first
+			}
+		}
+	}
+	for (uint32_t i = 0; i < leaves.size(); i++) {
+		Leaf &l = leaves[i];
+		if (!l.alive || l.place >= 0) {
+			continue;
+		}
+		LocalVector<int> &gaps = free_places[l.kind];
+		if (!gaps.is_empty()) {
+			l.place = gaps[gaps.size() - 1];
+			gaps.resize(gaps.size() - 1);
+			places[l.kind][l.place] = i;
+		} else {
+			l.place = places[l.kind].size();
+			places[l.kind].push_back(i);
+		}
+	}
+	for (uint32_t k = 0; k < kinds.size(); k++) {
+		const LocalVector<int> &at = places[k];
+		const int count = at.size();
+		if (count > multimeshes[k]->get_instance_count()) {
 			// Room for the leaves this kind has, not for the whole budget: every upload writes all of it. The new buffer
 			// takes last frame's leaves first, so the frame that grows it keeps its motion vectors.
-			const int room = MIN(int(Math::next_power_of_2(uint32_t(MAX(counts[k], 64)))), MAX(max_leaves, counts[k]));
+			const int room = MIN(int(Math::next_power_of_2(uint32_t(MAX(count, 64)))), MAX(max_leaves, count));
 			multimeshes[k]->set_instance_count(room);
 			upload_buffers[k].resize_initialized(room * 12);
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
 		}
-		out[k] = upload_buffers[k].ptrw();
-	}
-	for (const Leaf &l : leaves) {
-		if (!l.alive) {
-			continue;
+		float *o = upload_buffers[k].ptrw();
+		for (int i = 0; i < count; i++, o += 12) {
+			if (at[i] < 0) {
+				// A gap: where the leaf died, too small to draw. Not zero, which a ray tracing instance cannot be.
+				const float tiny = 1e-4f;
+				o[0] = o[5] = o[10] = tiny;
+				o[1] = o[2] = o[4] = o[6] = o[8] = o[9] = 0.0f;
+				continue;
+			}
+			const Leaf &l = leaves[at[i]];
+			const Basis b = l.b.scaled(Vector3(l.scale, l.scale, l.scale));
+			o[0] = b.rows[0][0];
+			o[1] = b.rows[0][1];
+			o[2] = b.rows[0][2];
+			o[3] = l.p.x;
+			o[4] = b.rows[1][0];
+			o[5] = b.rows[1][1];
+			o[6] = b.rows[1][2];
+			o[7] = l.p.y;
+			o[8] = b.rows[2][0];
+			o[9] = b.rows[2][1];
+			o[10] = b.rows[2][2];
+			o[11] = l.p.z;
 		}
-		const Basis b = l.b.scaled(Vector3(l.scale, l.scale, l.scale));
-		float *&o = out[l.kind];
-		o[0] = b.rows[0][0];
-		o[1] = b.rows[0][1];
-		o[2] = b.rows[0][2];
-		o[3] = l.p.x;
-		o[4] = b.rows[1][0];
-		o[5] = b.rows[1][1];
-		o[6] = b.rows[1][2];
-		o[7] = l.p.y;
-		o[8] = b.rows[2][0];
-		o[9] = b.rows[2][1];
-		o[10] = b.rows[2][2];
-		o[11] = l.p.z;
-		o += 12;
-	}
-	for (uint32_t k = 0; k < kinds.size(); k++) {
-		if (counts[k] > 0) {
+		if (count > 0) {
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
 		}
-		if (multimeshes[k]->get_visible_instance_count() != counts[k]) {
-			multimeshes[k]->set_visible_instance_count(counts[k]);
+		if (multimeshes[k]->get_visible_instance_count() != count) {
+			multimeshes[k]->set_visible_instance_count(count);
 		}
 	}
 }

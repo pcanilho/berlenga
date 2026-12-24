@@ -75,6 +75,34 @@ TEST_CASE("[Skeleton3D] Test per-bone meta") {
 	memdelete(skeleton);
 }
 
+#ifndef DISABLE_DEPRECATED
+TEST_CASE("[Skeleton3D] Global pose without override") {
+	Skeleton3D *skeleton = memnew(Skeleton3D);
+	const Vector3 step(0, 1, 0);
+	for (int i = 0; i < 3; i++) {
+		skeleton->add_bone("bone" + itos(i));
+		skeleton->set_bone_parent(i, i - 1);
+		skeleton->set_bone_pose_position(i, step);
+	}
+
+	// No override yet: both are the same.
+	CHECK(skeleton->get_bone_global_pose(2).origin.is_equal_approx(step * 3));
+	CHECK(skeleton->get_bone_global_pose_no_override(2).origin.is_equal_approx(step * 3));
+
+	// Overriding a child: every bone still has its pose without the override, those above it included.
+	const Vector3 moved(5, 0, 0);
+	skeleton->set_bone_global_pose_override(1, Transform3D(Basis(), moved), 1.0, true);
+	CHECK(skeleton->get_bone_global_pose(2).origin.is_equal_approx(moved + step));
+	CHECK(skeleton->get_bone_global_pose_no_override(0).origin.is_equal_approx(step));
+	CHECK(skeleton->get_bone_global_pose_no_override(1).origin.is_equal_approx(step * 2));
+	CHECK(skeleton->get_bone_global_pose_no_override(2).origin.is_equal_approx(step * 3));
+
+	skeleton->clear_bones_global_pose_override();
+	CHECK(skeleton->get_bone_global_pose(2).origin.is_equal_approx(step * 3));
+	memdelete(skeleton);
+}
+#endif // DISABLE_DEPRECATED
+
 } // namespace TestSkeleton3D
 
 #endif // _3D_DISABLED

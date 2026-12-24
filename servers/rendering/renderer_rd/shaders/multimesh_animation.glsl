@@ -5,15 +5,16 @@
 #VERSION_DEFINES
 
 // Baked bone animation for MultiMesh crowds (docs/ideas/mobile-animated-crowds.md). One thread per bone of every
-// animated instance: sample the instance's clip (and the clip it blends to, on the same normalised phase) from the bone
-// animation buffer, on a Catmull-Rom curve through the four nearest baked frames, place it, and write the bone's record. The records are
-// MultiMesh instance bones (multimesh_set_bones_per_instance()), so the Forward+ and Mobile vertex shaders skin from
-// them as they do for particle trails, and culling, LODs, shadows and motion vectors read them as any record.
+// instance posed this frame (MultiMeshPoseSchedule picks them): sample the instance's clip (and the clip it blends to, on
+// the same normalised phase) from the bone animation buffer, on a Catmull-Rom curve through the four nearest baked
+// frames, place it, and write the bone's record. The records are MultiMesh instance bones
+// (multimesh_set_bones_per_instance()), so the Forward+ and Mobile vertex shaders skin from them as they do for particle
+// trails, and culling, LODs, shadows and motion vectors read them as any record.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // MultiMesh records, 5 vec4 each: three rows of the 3x4 transform, colour, custom data.
-layout(set = 0, binding = 0, std430) buffer restrict writeonly Records {
+layout(set = 0, binding = 0, std430) buffer restrict Records {
 	vec4 data[];
 }
 records;
@@ -37,6 +38,12 @@ layout(set = 0, binding = 3, std430) buffer restrict readonly Instances {
 }
 instances;
 
+// The figures this pass writes, when not all of them in order. The top bit: only copy the pose of the other half.
+layout(set = 0, binding = 4, std430) buffer restrict readonly Poses {
+	uint data[];
+}
+poses;
+
 layout(push_constant, std430) uniform Params {
 	uint instance_count;
 	uint bone_count;
@@ -44,9 +51,9 @@ layout(push_constant, std430) uniform Params {
 	uint record_base; // Record where this frame's half starts (the current motion-vector half).
 
 	float time;
-	uint pad0;
-	uint pad1;
-	uint pad2;
+	uint previous_base; // Where the other half starts.
+	uint pose_count;
+	bool use_list;
 }
 params;
 
@@ -97,11 +104,26 @@ float clip_length(uint p_clip) {
 
 void main() {
 	uint id = gl_GlobalInvocationID.x;
-	if (id >= params.instance_count * params.bone_count) {
+	if (id >= params.pose_count * params.bone_count) {
 		return;
 	}
 	uint instance = id / params.bone_count;
 	uint bone = id - instance * params.bone_count;
+	bool copy = false;
+	if (params.use_list) {
+		uint pose = poses.data[instance];
+		instance = pose & 0x7FFFFFFFu;
+		copy = pose != instance;
+	}
+	uint record = instance * params.bone_count + bone;
+	uint ro = (params.record_base + record) * 5u;
+	if (copy) {
+		uint po = (params.previous_base + record) * 5u;
+		for (uint i = 0u; i < 5u; i++) {
+			records.data[ro + i] = records.data[po + i];
+		}
+		return;
+	}
 	uint io = instance * 6u;
 
 	vec4 playback = instances.data[io + 5u];
@@ -127,7 +149,6 @@ void main() {
 	vec4 p0 = instances.data[io + 0u];
 	vec4 p1 = instances.data[io + 1u];
 	vec4 p2 = instances.data[io + 2u];
-	uint ro = (params.record_base + id) * 5u;
 	records.data[ro + 0u] = p0.x * s0 + p0.y * s1 + p0.z * s2 + vec4(0.0, 0.0, 0.0, p0.w);
 	records.data[ro + 1u] = p1.x * s0 + p1.y * s1 + p1.z * s2 + vec4(0.0, 0.0, 0.0, p1.w);
 	records.data[ro + 2u] = p2.x * s0 + p2.y * s1 + p2.z * s2 + vec4(0.0, 0.0, 0.0, p2.w);

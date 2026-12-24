@@ -1,0 +1,12 @@
+config_version=5
+
+[application]
+
+config/name="Sky light"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7")
+
+[rendering]
+
+renderer/rendering_method="mobile"
+reflections/reflection_atlas/reflection_size=128

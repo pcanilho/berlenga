@@ -26,7 +26,8 @@
 
 // MultiMesh culling, LOD and range fades per record on the Mobile renderer (docs/ideas/mobile-multimesh-culling.md):
 // Forward+'s cull (docs/ideas/gpu-driven-plants.md, steps 2a, 3b and 4) in the same shader, without the passes Mobile
-// does not have (depth prepass occlusion, cluster culling, mesh parts, multi-view jobs, the visible-record filter).
+// does not have (depth prepass occlusion, clusters of MultiMeshes, multi-view jobs, the visible-record filter). Heavy lone
+// meshes are drawn by clusters: docs/ideas/mobile-cluster-culling.md, ClusterCompactRD.
 // Haar and Aaltonen, "GPU-Driven Rendering Pipelines" (SIGGRAPH 2015); Wihlidal, "Optimizing the Graphics Pipeline
 // with Compute" (GDC 2016).
 
@@ -110,7 +111,11 @@ void RenderForwardMobile::_mm_cull_begin() {
 		for (uint32_t b = 0; b < MM_CULL_MAX_BANDS; b++) {
 			bands += (b ? "," : "") + itos(per_band[b]);
 		}
-		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands));
+		uint64_t triangles[2] = {}; // the camera's, the shadow views'
+		for (uint32_t i = 0; i < c.commands_dispatched; i++) {
+			triangles[c.command_shadow[i]] += uint64_t(c.commands[i * 5] / 3) * kept[c.command_counters[i]];
+		}
+		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1]));
 	}
 	if (!_mm_cull_enabled()) {
 		return;
@@ -162,6 +167,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 	c.job_multimesh.clear();
 	c.commands.clear();
 	c.command_counters.clear();
+	c.command_shadow.clear();
 	c.job_of.clear();
 	c.list_used = 0;
 	c.jobs_dispatched = 0;
@@ -205,9 +211,11 @@ void RenderForwardMobile::_mm_cull_set_view(const Projection &p_projection, cons
 	}
 	c.view_lod_floor = (p_scene_data && c.view_lod_threshold > 0.0f) ? p_scene_data->shadow_lod_floor : 0.0f;
 	c.view_shadow = p_shadow;
-	// Shadow-only LOD levels as _fill_render_list() picks them (mesh_surface_get_lod()'s shadow pass): Mobile's
-	// shadow views pick camera levels.
-	c.view_shadow_lod = p_scene_data && p_scene_data->shadow_pass;
+	// Shadow-only LOD levels as _fill_render_list() picks them (mesh_surface_get_lod()'s shadow pass).
+	static const bool shadow_levels = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
+	c.view_shadow_lod = p_shadow && shadow_levels;
+	// Shadow thinning (Job.shadow_thin.z): the cascade's texel, as SHADOW_TEXEL gives the blade material.
+	c.view_shadow_texel = (p_shadow && p_scene_data) ? p_scene_data->shadow_texel : 0.0f;
 	c.view_id++;
 	c.view_valid = true;
 }
@@ -242,7 +250,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	}
 	const bool ranges = _mm_cull_record_ranges(inst);
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	// A shadow view draws the shadow mesh (_render_list_template()).
+	// A shadow view draws the shadow mesh, with its own LODs (_fill_render_list(), _render_list_template()).
 	void *draw_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(draw_surface, p_lod_index);
 	if (index_count == 0) {
@@ -255,7 +263,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	uint32_t bands = 1;
 	uint32_t band_skip = 0;
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
-	if (c.first_instance && c.view_lod_threshold > 0.0f && mesh_storage->mesh_surface_has_lod(p_surface->surface)) {
+	if (c.first_instance && c.view_lod_threshold > 0.0f && mesh_storage->mesh_surface_has_lod(draw_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
 		for (int a = 0; a < 3; a++) {
@@ -264,23 +272,24 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			far_point[a] = Math::abs(c.view_eye[a] - lo) > Math::abs(c.view_eye[a] - hi) ? lo : hi;
 		}
 		const float scale = inst->lod_model_scale * inst->lod_bias;
+		const float drop_scale = _lod_drop_scale(inst);
 		// mesh_surface_get_lod()'s pick at the farthest point. A level with a negative edge length is shadow-only:
 		// shadow views take it, camera views skip it, as _fill_render_list() does.
 		const float far_distance = MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor);
-		const uint32_t lod_count = mesh_storage->mesh_surface_get_lod_count(p_surface->surface);
+		const uint32_t lod_count = mesh_storage->mesh_surface_get_lod_count(draw_surface);
 		uint32_t far_lod = 0;
 		for (uint32_t l = 1; l <= lod_count; l++) {
-			const float edge = mesh_storage->mesh_surface_get_lod_edge_length(p_surface->surface, l);
+			const float edge = mesh_storage->mesh_surface_get_lod_edge_length(draw_surface, l);
 			if (edge < 0.0f && !c.view_shadow_lod) {
 				continue;
 			}
-			if (Math::abs(edge) * scale / MAX(far_distance, 1e-6f) > c.view_lod_threshold) {
+			if (mesh_storage->mesh_surface_get_lod_start(draw_surface, l, scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
 				break;
 			}
 			far_lod = l;
 		}
 		if (!c.view_shadow_lod && p_lod_index == 0) {
-			while (band_skip < lod_count && band_skip < 15 && mesh_storage->mesh_surface_get_lod_edge_length(p_surface->surface, band_skip + 1) < 0.0f) {
+			while (band_skip < lod_count && band_skip < 15 && mesh_storage->mesh_surface_get_lod_edge_length(draw_surface, band_skip + 1) < 0.0f) {
 				band_skip++;
 			}
 		}
@@ -288,7 +297,8 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			bands = MIN(far_lod - p_lod_index - band_skip + 1, MM_CULL_MAX_BANDS);
 			for (uint32_t b = 1; b < bands; b++) {
 				// LOD l is taken when |edge_length| x scale / distance <= threshold.
-				band_edge[b - 1] = Math::abs(mesh_storage->mesh_surface_get_lod_edge_length(p_surface->surface, _mm_band_lod(p_lod_index, band_skip, b))) * scale / c.view_lod_threshold;
+				// Or where the shader draws none of what the level drops, if that is nearer.
+				band_edge[b - 1] = mesh_storage->mesh_surface_get_lod_start(draw_surface, _mm_band_lod(p_lod_index, band_skip, b), scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor);
 			}
 		} else {
 			band_skip = 0;
@@ -321,26 +331,15 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 		MultiMeshCullJobRD job = {};
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-		// The mesh's box (custom AABB when set), grown by a third of its longest side for wind and other vertex motion,
-		// or by what the instance declares its material moves a vertex when larger (its vertex_motion_bound, or the room
-		// its node leaves past the MultiMesh's box).
-		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		float reach = 0.0f;
+		// The room its node leaves past the MultiMesh's box, where a material moves its vertices.
+		float room = 0.0f;
 		for (const GeometryInstanceSurfaceDataCache *s = inst->surface_caches; s; s = s->next) {
 			if (s->shader && (s->shader->uses_vertex || s->shader->writes_modelview_or_projection)) {
-				reach = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
+				room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
 				break;
 			}
 		}
-		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), MAX(inst->motion_bound, reach));
-		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
-		job.aabb_position[0] = aabb.position.x;
-		job.aabb_position[1] = aabb.position.y;
-		job.aabb_position[2] = aabb.position.z;
-		job.aabb_position[3] = margin;
-		job.aabb_size[0] = aabb.size.x;
-		job.aabb_size[1] = aabb.size.y;
-		job.aabb_size[2] = aabb.size.z;
+		multimesh_cull_job_boxes(job, layout.mesh, nullptr, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;
@@ -375,6 +374,11 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.receiver_mask = 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF;
 		job.views = 0;
+		if (c.view_shadow_texel > 0.0f && layout.shadow_thin_width > 0.0f) {
+			job.shadow_thin[0] = layout.shadow_thin_width;
+			job.shadow_thin[1] = layout.shadow_thin_keep_min;
+			job.shadow_thin[2] = c.view_shadow_texel;
+		}
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = bands > 1 ? band_skip : 0;
 		c.list_used += uint32_t(entries);
@@ -398,6 +402,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		c.commands.push_back(0);
 		c.commands.push_back(b * job.count); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
+		c.command_shadow.push_back(c.view_shadow ? 1 : 0);
 	}
 	r_list_offset = job.list_offset;
 	r_bands = bands;
@@ -494,4 +499,63 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 
 RID RenderForwardMobile::_mm_cull_list_buffer() const {
 	return mm_cull.list_buffer.is_valid() ? mm_cull.list_buffer : mm_cull.no_list_buffer;
+}
+
+bool RenderForwardMobile::_clusters_enabled() const {
+	return cluster_compact && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling");
+}
+
+void RenderForwardMobile::_clusters_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD &p_scene_data) {
+	if (!_clusters_enabled()) {
+		return;
+	}
+	// As Forward+'s view_dag_threshold: the hierarchy's error against a share of the viewport's mesh LOD threshold, 0 (the
+	// original triangles) where LODs are off or the view is orthographic. Shadow views measure from the main camera; a
+	// kept layer (lod_distance_multiplier 0) by its texel alone.
+	const bool lod = !p_scene_data.cam_orthogonal && p_scene_data.screen_mesh_lod_threshold > 0.0f;
+	const float threshold = lod ? p_scene_data.screen_mesh_lod_threshold * float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/cluster_lod_threshold_scale")) : 0.0f;
+	// A shadow's edge is softened over texels wider than the camera's pixels: its casters are cut at half a pixel of error
+	// at least, not at the quarter High takes for what is seen itself. Coarser settings are past that already.
+	const float quality = GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/quality_scale");
+	const float shadow_scale = p_shadow && quality > 0.0f ? CLAMP(2.0f / quality, 1.0f, 2.0f) : 1.0f;
+	// Two eyes have no one point to face away from, and a shadow's casters face the light.
+	const bool cones = !p_shadow && !p_projection.is_orthogonal() && p_scene_data.view_count <= 1;
+	cluster_compact->set_view(p_projection, p_transform, p_shadow, cones, p_scene_data.main_cam_transform.origin, p_scene_data.lod_distance_multiplier, threshold * shadow_scale, p_scene_data.shadow_lod_floor);
+}
+
+// 1 + the job that draws the clusters of a heavy lone mesh, 0 where it is drawn whole: MultiMeshes (the meshes they repeat
+// are light on a phone), skinned meshes (their clusters' bounds are the rest pose's), blended ones (drawn in their
+// triangles' order), and any whose detail level at this distance is light already.
+uint32_t RenderForwardMobile::_cluster_element(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index) {
+	if (!cluster_compact || !cluster_compact->has_view()) {
+		return 0;
+	}
+	const GeometryInstanceForwardMobile *inst = p_surface->owner;
+	if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || inst->mesh_instance.is_valid() || (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
+		return 0;
+	}
+	const bool shadow = cluster_compact->is_shadow_view();
+	const SceneShaderForwardMobile::ShaderData *shader = shadow ? p_surface->shader_shadow : p_surface->shader;
+	void *drawn = shadow ? p_surface->surface_shadow : p_surface->surface;
+	if (!drawn || !shader || shader->uses_point_size) {
+		return 0;
+	}
+	static const uint32_t min_triangles = uint32_t(MAX(int(GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles")), 1));
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage->mesh_surface_get_index_count(drawn, p_lod_index) / 3 < min_triangles) {
+		return 0;
+	}
+	if (mesh_storage->mesh_surface_has_cluster_dag(drawn) && !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod")) {
+		return 0;
+	}
+	// How far vertex() may carry a vertex past its cluster's rest bounds: as the MultiMesh cull grows its boxes.
+	const bool moves = shader->uses_vertex || shader->writes_modelview_or_projection;
+	float margin = 0.0f;
+	if (moves) {
+		const RID mesh = inst->data->base;
+		margin = 0.33f * float(mesh_storage->mesh_get_aabb(mesh, RID()).get_longest_axis_size()) * inst->lod_model_scale;
+		margin = MAX(margin, MAX(inst->motion_bound, mesh_storage->instance_get_declared_reach(mesh, false, inst->data->aabb, inst->transform)));
+	}
+	const bool lod = !moves || mesh_storage->mesh_surface_cluster_lod_holds(drawn);
+	return cluster_compact->add(drawn, p_lod_index, inst->transform, margin, shader->cull_mode == RSE::CULL_MODE_BACK && !inst->mirror, lod, inst->lod_bias);
 }

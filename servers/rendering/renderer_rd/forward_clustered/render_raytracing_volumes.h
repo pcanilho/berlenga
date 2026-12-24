@@ -22,6 +22,7 @@
 #include "core/math/vector3.h"
 #include "core/math/vector3i.h"
 #include "core/os/mutex.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 
@@ -82,6 +83,7 @@ class RTVolumes {
 	static bool present;
 	static RTDenseVolumes dense;
 	static Mutex dense_mutex;
+	static SafeNumeric<uint64_t> last_seen_usec; // When a volume was last published; 0 never.
 
 public:
 	// Render thread. One volume per frame for now (the largest simulation in view).
@@ -92,4 +94,9 @@ public:
 	// with one traces that instead).
 	static void set_dense(const RTDenseVolumes &p_dense);
 	static bool get_dense(RTDenseVolumes &r_dense);
+	// Whether a volume (simulated or dense) was published within ELISION_WINDOW_USEC, for RT_FLAG_SCENE_NO_VOLUME. Does
+	// not consume the frame's volume. The window is long because each change builds a pipeline variant, and one unused
+	// for 20 s is freed: smoke that stops and starts again must find its own still in use.
+	static constexpr uint64_t ELISION_WINDOW_USEC = 300 * 1000000ull;
+	static bool seen_recently();
 };
