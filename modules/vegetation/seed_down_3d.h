@@ -62,6 +62,15 @@ private:
 		int preset = -1;
 	};
 
+	// What a seed asks of the world, read ahead of its step on the worker threads: the answers depend on where it is
+	// alone. The draws stay on the main thread, in the seeds' order.
+	struct StepAhead {
+		Vector3 wind; // at its height aloft, 10 cm up while it lies
+		float ground = 0.0f;
+		float wetness = 0.0f;
+	};
+	static constexpr uint32_t STEP_AHEAD_CHUNK = 64;
+
 	bool enabled = true;
 	bool still_shot = false; // Stills: hold the seeds where they are (drawn, not stepped).
 	int max_seeds = 1500;
@@ -70,6 +79,12 @@ private:
 	float lie_time = 90.0f; // s a seed lies before it is recycled
 	float lift_speed = 3.0f; // m/s at 10 cm that lifts a lying seed again
 	LocalVector<Seed> seeds;
+	LocalVector<StepAhead> step_ahead;
+	LocalVector<uint32_t> flying; // the seeds aloft this step, and where each asks for water
+	LocalVector<Vector3> flying_at;
+	LocalVector<float> flying_water;
+	bool upload_due = false; // drawn once a frame, however many steps it takes
+	int drawn[KIND_MAX] = {}; // seeds in each kind's buffer
 	int next_slot = 0;
 	LocalVector<Source> sources;
 	HashMap<int, float> seed_share; // preset -> share of its heads in seed today
@@ -87,7 +102,9 @@ private:
 	float _ground_at(const Vector3 &p_p) const;
 	void _refresh_sources(const Vector3 &p_camera);
 	void _release(const Vector3 &p_camera, float p_delta, const WorldWeather *p_weather);
-	void _step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_weather);
+	void _step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_weather, const StepAhead &p_ahead);
+	void _step_ahead(uint32_t p_chunk, const WorldWeather *p_weather);
+	void _step_seeds(float p_delta, const WorldWeather *p_weather);
 	void _ensure_draws();
 	void _upload();
 	Ref<Mesh> _make_mesh(int p_kind) const;

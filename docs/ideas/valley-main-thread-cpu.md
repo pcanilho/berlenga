@@ -426,3 +426,21 @@ gale, rolling bodies, scripted presses): every array, live tile, owed second and
 the same bytes as one built whole. Cloud CPU, ms a read back: still ground 2.4 to 0.6, rolling bodies 3.0 to 0.7,
 scripted presses 2.9 to 2.4. One map upload is about 1 ms, where building and uploading it took 2.2 for each step. The
 4090 numbers come with the next slope run.
+
+### Drifting seeds (24 December 2026)
+
+On the valley's slope the 4090's physics step doubled within a minute of the view standing still and fell back when it
+moved. SeedDown3D behaves that way: its seeds build up to 1,500 over lie_time (90 s) and go when the camera leaves
+them. In the valley, 1,500 seeds took 25 ms a step on a cloud core, most of it in WorldWater.height_at, which asks
+every river and lake in turn for each seed.
+
+Built, the double loop LeafFall3D already uses, and the batched water read of the shore plants (WorldWater.heights_at):
+1. Each seed's wind, ground and wetness are read first, on the worker threads. They depend on its place alone.
+2. The seeds then move on the main thread in their order, so the random draws are the same ones.
+3. The water under the seeds aloft is asked for in one batch, and they land.
+4. The seeds are written to the renderer once a drawn frame, and only the kinds that have any.
+
+Checked with the old and the new step run on the same seeds in the valley, 2.6 million seed steps: place, speed, gust,
+rest, turn and the random state are bit-identical. Cloud CPU, ms a step: 1,280 aloft 25.2 to 2.6, 255 aloft 6.6 to 1.0,
+800 lying 0.84 to 0.41. Whether the seeds are all of the slope's growth on the 4090 waits for its next slope launch,
+which names the time of each node.
