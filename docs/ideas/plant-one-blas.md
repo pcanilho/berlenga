@@ -22,10 +22,15 @@ wait on traversal.
 - Epic's Nanite Foliage page (assemblies of up to 65k part instances) says nothing on how they are ray traced.
 
 ## Design
-- **Which parts**: of one plant (the MultiMesh's instance and record), with the same hit group, ray mask, instance flags and
-  transform. The hit group table has a stride of 0 within a BLAS, so its geometries share one; a bamboo's leaves and wood end up in
-  one BLAS per material hit group. The far planes and cards stand for a whole plant and stay as they are; so do parts that emit
-  light (their light names their row) and transparent ones.
+- **Which parts**: of one plant (the MultiMesh's instance and record), with the same ray mask, facing flags and transform: what
+  belongs to a TLAS instance. The far planes and cards stand for a whole plant and stay as they are; so do parts that emit light
+  (their light names their row) and transparent ones.
+- **Several materials** (24 Dec): Vulkan picks a hit's record as the instance's offset + geometry index x the ray's stride + the
+  ray's offset. The stride was 0, so a BLAS had one hit group. It is now one slot (four records, one a ray type), so geometry g takes
+  the g-th slot after its instance's: `SceneShaderRaytracing::get_sbt_run()` lists the slots of a BLAS with several geometries once,
+  after the table's own. The first 64 slots of the table are all the default material's, so an ordinary mesh of several surfaces needs
+  no list. Inline shadow rays work out the same record for their callables. Opacity goes to the geometry (its opaque flag) when a
+  plant has both cut-out and opaque parts.
 - **The BLAS** holds one geometry a part, over the part's merged vertices, indices and micromap. Nothing is baked again.
 - **Hits need no shader change**: they find their row at custom index + geometry index. A plant's rows are copied one after another,
   and its parts' own entries get mask 0, which RenderingDevice leaves out of the build.
@@ -42,6 +47,19 @@ wait on traversal.
 ## Cost
 The parts keep their own BLASes, for the frames a plant can't be one: up to their memory again. All 3,285 merged BLASes of the
 meadow, other kinds included, took 491 MB (A13), so under that. The duplicated rows are 176 bytes a part.
+
+## What several materials save (24 Dec, counted, not timed)
+A dump of the meadow's TLAS while it loaded (71,559 instances, 11.2M triangles; lavapipe), traced offline through 8-wide trees of
+our own. Boxes opened and objects entered per ray, by hit group against by facing only:
+
+| Ray | boxes | objects |
+|---|---|---|
+| camera | 67.7 to 61.1 | 15.8 to 12.0 |
+| its sun ray | 36.8 to 32.8 | 10.2 to 7.2 |
+| first bounce | 69.6 to 62.7 | 16.2 to 11.7 |
+| its sun ray | 51.3 to 44.2 | 14.0 to 9.7 |
+
+Wood is drawn one-sided and leaves two-sided, so a plant is mostly two objects. NVIDIA's trees are not these: the 4090 decides.
 
 ## Checked
 Lavapipe, `docs/bench/persistent_mm --scene=parts` (plants of five parts, half of them swaying), with the setting off against on, 0
