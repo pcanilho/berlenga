@@ -320,6 +320,8 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // Sample mode 3: the transparents' light grid (RT_PASS_GRID_*), with any path core or none.
 #define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (3u << 26)))
 #define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
+#define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
+#define RT_FLAG_SCENE_NO_CAUSTICS (1u << 22) // Caustics off or no medium: rt_caustics_enabled() folds to false.
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
