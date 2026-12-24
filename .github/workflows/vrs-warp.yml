@@ -73,6 +73,24 @@ jobs:
               -- --shots="$shots" --out="$(cygpath -m "$PWD")/out/$name" "$@" > "out/$name.log" 2>&1 || status=1
             grep -E "MOBILE_VRS|PHONE_SCENE|ERROR|DYNRES" "out/$name.log" | sort | uniq -c | sort -k2,2 -s | head -40 || true
           }
+          # One kind of draw each under a rate texture, on four releases of WARP: which draw stops it, and since when.
+          cp bin/d3d10warp.dll warp_used.dll
+          "$godot" --headless --path docs/bench/d3d12_smoke --import > out/import_smoke.log 2>&1 || true
+          for version in 1.0.23 1.0.22 1.0.18 1.0.13; do
+            curl -sSfL -o warp_$version.zip "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.WARP/$version"
+            python -m zipfile -e warp_$version.zip warp_$version
+            cp "$(find warp_$version -path '*x64*' -name d3d10warp.dll | head -1)" bin/
+            for method in mobile forward_plus; do
+              for case in empty floor boxes no_depth_test no_depth_write transparent plain lit; do
+                log=out/case_${version}_${method}_$case.log
+                code=0
+                timeout 300 "$godot" --verbose --path docs/bench/d3d12_smoke --rendering-driver d3d12 --rendering-method $method --audio-driver Dummy \
+                  -- --rates-case=$case --expect-rates --out="$(cygpath -m "$PWD")/out/case_${version}_${method}_$case" > $log 2>&1 || code=$?
+                echo "CASE $version $method $case: exit $code, $(grep -E 'D3D12_SMOKE' $log | tr '\r\n' '  ') $(grep -cE 'ERROR:' $log) errors, $(grep -m1 -E '^D3D12 [0-9]' $log | tr -d '\r')"
+              done
+            done
+          done
+          cp warp_used.dll bin/d3d10warp.dll
           # The debug layer first: what Direct3D itself says about the still, ahead of any crash.
           for method in mobile forward_plus; do
             timeout 900 "$godot" --verbose --gpu-validation --path $scene --rendering-driver d3d12 --rendering-method $method --audio-driver Dummy --resolution 960x540 --fixed-fps 60 \
