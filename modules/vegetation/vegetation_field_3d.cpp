@@ -2107,6 +2107,7 @@ bool VegetationField3D::_make_setup(PlaceSetup &r_setup) {
 	r_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS, get_instance_id());
 	_read_biome(r_setup);
 	r_setup.obstacles = obstacle_grid;
+	r_setup.obstacles.rocks.unref(); // Workers read it: a job takes its own stones (_rocks_for).
 	r_setup.rocks_any = !obstacle_grid.is_empty() || _get_rock_field() != nullptr;
 	r_setup.paths = path_grid;
 	r_setup.crop_fields = GrassField3D::get_crop_field_mask();
@@ -8527,7 +8528,7 @@ Error VegetationField3D::populate() {
 					int(Math::ceil((rect.position.y + rect.size.y) / tile_size)) - int(Math::floor(rect.position.y / tile_size))));
 	// A rock_field: its stones over the whole map (the field places it all at once).
 	progress.step(RTR("Stones"), 1);
-	_rocks_for(setup, rect, setup.obstacles);
+	_rocks_for(setup, rect, true, setup.obstacles);
 	LocalVector<TileOut> outs;
 	// Placed in slices of a tenth of a second, so the dialog moves species by species (the result is one call's).
 	PlaceRun run;
@@ -8769,21 +8770,16 @@ float VegetationField3D::sample_lateral_cover(const Vector3 &p_position) const {
 
 void VegetationField3D::set_obstacles(const PackedVector4Array &p_obstacles) {
 	obstacles = p_obstacles;
-	obstacle_grid.build(obstacles);
 	RWLockWrite guard(rock_lock);
-	rock_grid.build(obstacles);
-	PackedVector4Array fetched;
-	rock_cache.gather_all(fetched);
-	rock_grid.add(fetched);
+	obstacle_grid.build(obstacles);
 }
 
-// The rock field's stones are fetched again from scratch (changed after streaming started: the tiles placed from
-// now on read them).
+// The rock field's stones are looked up again (changed after streaming started: the tiles placed from now on read
+// them), from the store of another field that read them since the rocks were last placed, if there is one.
 void VegetationField3D::set_rock_field(const NodePath &p_path) {
 	rock_field = p_path;
-	rock_cache.clear();
 	RWLockWrite guard(rock_lock);
-	rock_grid.build(obstacles);
+	obstacle_grid.rocks.unref();
 }
 
 void VegetationField3D::set_rock_obstacle_min(float p_size) {
@@ -8803,23 +8799,22 @@ Object *VegetationField3D::_get_rock_field() const {
 	return n && n->has_method(SNAME("get_obstacles")) ? n : nullptr;
 }
 
-bool VegetationField3D::_rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid) {
+bool VegetationField3D::_rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, bool p_share, VegetationObstacles &r_grid) {
 	Object *rf = _get_rock_field();
 	if (!rf) {
 		return false;
 	}
 	// Every stone whose footprint a placement in p_core can reach: its centre within the reach plus the widest footprint.
 	const Rect2 want = p_core.grow(p_setup.rock_reach + rock_footprint_max);
-	PackedVector4Array fresh;
-	if (rock_cache.fetch(rf, want, rock_obstacle_min, &fresh)) {
-		if (rock_cache.max_radius > rock_footprint_max) {
-			WARN_PRINT_ONCE(vformat("VegetationField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", rock_cache.max_radius, rock_footprint_max));
-		}
+	Ref<VegetationRocks> store = obstacle_grid.rocks;
+	if (store.is_null() || !store->reads(rf, rock_obstacle_min)) {
+		store = VegetationRocks::for_field(rf, rock_obstacle_min);
 		RWLockWrite guard(rock_lock);
-		if (rock_grid.is_empty()) {
-			rock_grid.build(obstacles);
-		}
-		rock_grid.add(fresh);
+		obstacle_grid.rocks = store;
+	}
+	store->fetch(rf, want);
+	if (store->get_max_radius() > rock_footprint_max) {
+		WARN_PRINT_ONCE(vformat("VegetationField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", store->get_max_radius(), rock_footprint_max));
 	}
 	PackedVector4Array near;
 	for (int i = 0; i < obstacles.size(); i++) {
@@ -8828,7 +8823,11 @@ bool VegetationField3D::_rocks_for(const PlaceSetup &p_setup, const Rect2 &p_cor
 			near.push_back(o);
 		}
 	}
-	rock_cache.gather(want, near);
+	if (p_share) {
+		r_grid.rocks = store;
+	} else {
+		store->gather(want, near);
+	}
 	r_grid.build(near);
 	return true;
 }
@@ -9518,9 +9517,10 @@ float VegetationField3D::get_litter_drift_at(const Vector3 &p_global_position) c
 	}
 	const TerrainDataMap3D *map = Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
 	const Vector2 wind = litter_skew.length_squared() > 1e-8f ? litter_skew.normalized() : Vector2();
-	if (!rock_field.is_empty()) {
-		RWLockRead rocks_guard(rock_lock); // The rocks fetched so far, round the placed tiles.
-		return _litter_drift(map, rock_grid, crown_grid, crowns, deadwood_grid, deadwood, other, xz, wind);
+	RWLockRead rocks_guard(rock_lock);
+	if (obstacle_grid.rocks.is_valid()) {
+		RWLockRead store_guard(obstacle_grid.rocks->lock); // The rocks fetched so far, round the placed tiles.
+		return _litter_drift(map, obstacle_grid, crown_grid, crowns, deadwood_grid, deadwood, other, xz, wind);
 	}
 	return _litter_drift(map, obstacle_grid, crown_grid, crowns, deadwood_grid, deadwood, other, xz, wind);
 }
@@ -10264,7 +10264,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			job->tiles = tiles;
 			job->density = stream_setup.preview_density;
 			// A rock_field's stones round the tiles, fetched here on the main thread (RockField3D places its cells here).
-			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts), job->rocks);
+			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts), false, job->rocks);
 			{
 				MutexLock lock(job->mutex); // Its first slice reads job->task once this is stored.
 				job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
