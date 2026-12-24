@@ -278,6 +278,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS 16384u // rendering/pathtracing/diffuse_hit_groups
 #define RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT 65536u // rendering/pathtracing/ser_thin_shadow_hint (rt_thin_shadow_vertex_filters())
 #define RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT 131072u // rendering/pathtracing/thin_shadow_share_by_throughput (rt_thin_shadow_vertex_share())
+#define RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL 262144u // rendering/pathtracing/thin_shadow_light_by_material (lights_trace_thin_walk())
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -641,6 +642,10 @@ const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
 // Shadow ray output (on camera and guide rays the bit is GUIDE_LAST_FLAG): the ray filtered through a thin caster
 // (RT_BLEND_CLASS_THIN), so its light is divided by RT_PARAM_THIN_SHADOW_SHARE (rt_thin_shadow_weight()).
 const uint SHADOW_THIN_PASSED_FLAG = (1u << 10);
+
+// oct_offset_nrm of a shadow ray that asks what stopped it, before its trace; the closest hit puts the TLAS geometry
+// entry there (without invocation reordering, whose hit object tells the caller itself).
+#define RT_SHADOW_HIT_NONE 0xFFFFFFFFu
 // A light's shadow ray carries that share in hit_t (0: it does not filter through thin casters, or draws no share).
 // Returns it once the ray has passed one, else 0.
 float rt_thin_share_passed(PathState p_ps) {

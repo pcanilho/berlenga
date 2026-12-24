@@ -25932,6 +25932,22 @@ bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_ba
 	return most <= 0.25f;
 }
 
+// The light an average leaf of the crown lets through (linear): what the path tracer's shadow rays take for each of them
+// (rendering/pathtracing/thin_shadow_light_by_material). The leaf's colour, the season's share of it turned, times the
+// back light. The albedo colour's headroom undoes the venation texture's mean, so neither counts; nor does the underside,
+// whose paler colour the shader divides out of the back light.
+Vector3 TreeGenerator::_leaf_mean_light(const Ref<StandardMaterial3D> &p_base) const {
+	const LeafSeason ls = _tree_leaf_season();
+	const Color tone = p_base->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_valid() ? Color(1, 1, 1) : p_base->get_albedo().srgb_to_linear();
+	const Color back = p_base->get_backlight().srgb_to_linear();
+	const float dead_back[3] = { 0.82f, 0.47f, 0.71f }; // leaf_dead_back in _flutter_material().
+	Vector3 light;
+	for (int i = 0; i < 3; i++) {
+		light[i] = Math::lerp(leaf_color[i], ls.color[i] * dead_back[i], ls.season_blend()) * tone[i] * back[i];
+	}
+	return light;
+}
+
 // The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
 // spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
 // 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
@@ -26306,6 +26322,9 @@ float tree_wind_speed(vec4 s, float h) {
 		m->set_shader_parameter("leaf_cols", float(leaf_scan_cols[preset] + (leaf_scan_aspect[preset] > 0.0f ? 1 : 0)));
 	}
 	m->set_shader_parameter("leaf_underside", leaf_underside);
+	if (_leaves_are_thin_casters(p_base)) {
+		m->set_shader_parameter("rt_thin_caster_light", _leaf_mean_light(p_base));
+	}
 	m->set_shader_parameter("fire_crown_q", Vector4(fire_crown[0], fire_crown[1], fire_crown[2], fire_crown[3]));
 	m->set_shader_parameter("fire_crown_top", fire_crown[4]);
 	m->set_shader_parameter("fire_dbh", fire_crown[5]);

@@ -249,6 +249,7 @@ public:
 	// through thin casters. Only while a material of that kind is in use.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT = 65536;
 	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL = 262144; // rendering/pathtracing/thin_shadow_light_by_material.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
 	// Hit SBT layout: four records a hit group slot, the camera's hit group, the bounce one, the cheap one and the diffuse
 	// one, chosen by traceRayEXT's sbtRecordOffset. sbtRecordStride is four too, so geometry g of a BLAS takes the g-th

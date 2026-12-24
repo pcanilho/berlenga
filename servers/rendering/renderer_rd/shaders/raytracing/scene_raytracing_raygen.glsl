@@ -5096,6 +5096,14 @@ void main() {
 		payload.hit_t = -CUTOUT_REPORT_SCALE * gl_HitTEXT;
 		return;
 	}
+#if !defined(USE_SER) && !defined(RT_STAGE_SHADE)
+	// A shadow ray that asks what stopped it (lights_trace_thin_walk()): the entry and the distance, nothing shaded.
+	if (is_shadow_ray(payload.packed_bounces_flags)) {
+		payload.oct_offset_nrm = RT_HIT_GEOMETRY_IDX;
+		payload.hit_t = gl_HitTEXT;
+		return;
+	}
+#endif
 #ifndef RT_STAGE_SHADE
 	// rendering/pathtracing/path_core 2's extend pass: record the hit for its shade kernel, shade nothing here.
 	if (payload.hit_t == RT_WF_RECORD_T) {

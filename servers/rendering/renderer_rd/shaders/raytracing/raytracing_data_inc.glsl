@@ -190,9 +190,9 @@ struct MaterialData {
 	uint hair_crown_xy; // fp16x2 hair_crown, object space.
 	uint hair_crown_z; // fp16 in bits 0-15; BaseMaterial3D snow_amount (16-23) and snow_max_slope / 90 (24-31), see rt_material_snow().
 	uint shadow_opacity; // fp16 alpha_scissor_threshold in bits 0-15; bit 16: shadows test the albedo alpha, see rt_material_albedo_opacity().
+	uint thin_light; // With RT_BLEND_CLASS_THIN: the light the surface lets through, see rt_material_thin_light().
 	uint reserved0; // std430 rounds the struct to its vec4 alignment (C++ RT_MaterialData::reserved).
 	uint reserved1;
-	uint reserved2;
 };
 
 // Bindless index of a MaterialData *_texture.

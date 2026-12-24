@@ -274,3 +274,51 @@ camera's hit and 0.29 to 0.33 after a bounce, about half of them in tree leaves,
   of 4x2 pixel groups in which a sun ray runs a leaf shader, within 0.03 ms: 14.0 ms + 7.1 ms a unit. That is three points
   and the best of four measures tried, so it is a prediction to test: 22.5 ms becomes 20.9 with this change, and 17.5 with
   a share of 0.1 as well.
+
+## Light through a leaf from its material (24 Dec 2026)
+
+With one roulette and tree leaves in, about 3 light rays in 100 still run a leaf's shader, and the count above says small
+groups wait for them: 17.5 ms against 14.0 with none at all. That is the most there is to gain, if the count is right.
+
+**Why not only draw later.** The first plan let the ray stop at a leaf, drew there with that material's own chance, and
+sent the rays that go on through the leaves' shaders. Its answer is exact, but the smallest useful chance is the light the
+leaf passes (0.04 for grass, 0.05 to 0.25 for tree leaves), so about 3 rays in 100 would still run a shader, as now.
+Only light known without the shader removes it.
+
+**Technique: stochastic transparency with the alpha as material data.** Enderton et al. (2010) stop a ray at a
+transparent surface with the chance of its alpha. Here the alpha comes from the hit's material, not from an any-hit.
+
+- NVIDIA's RTX Mega Geometry forest (HPG 2026) runs no any-hit and passes no light through leaves; it names that as future
+  work. Assassin's Creed Shadows (SIGGRAPH 2025) scales fully opaque leaves by their mean cover for its cheapest rays. This
+  is between the two: a mean per material, but each leaf on the way still counts. No shipped path tracer that does
+  the same was found (searched 24 Dec).
+
+Design (`rendering/pathtracing/thin_shadow_light_by_material`, on, read every frame; `lights_trace_thin_walk()`):
+
+1. Every ray traces with thin casters opaque and ends at the first thing found, as most do now. Nothing: lit. Solid: dark.
+2. A thin caster whose material tells its light T: the ray goes on with chance T, else dark. This ends nearly all of them.
+3. Those left walk from the origin through the opaque casters, nearest first: solid ends them, a leaf multiplies its T in,
+   and the ray stays with the chance that keeps its worth at 1.
+4. Past the last leaf, one trace with only the non-opaque casters (glass, cut-outs, blended surfaces) finds their part.
+
+The mean is the product of the T, whichever leaf step 1 found, because step 3 starts over and divides by step 2's chance.
+Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace again with the shaders.
+
+- T lives in `RT_MaterialData::thin_light` (10 bits a colour, a spare word), so no blend class is needed for brighter
+  leaves; class 7, the last one, stays free.
+- A BaseMaterial3D without an albedo texture tells T by its colours. A shader does by the material parameter
+  `rt_thin_caster_light`: GrassField3D sets the mean its blades ease to with distance, TreeGenerator the leaf's colour with
+  the season's share turned, times the back light. PlantGenerator's herbs and crops do not: petals, stems and leaves share
+  one material.
+- The rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing then.
+- What is lost: differences inside a material, in the passed light only. The leaf's own look is untouched.
+
+Checked on lavapipe (no 4090 times yet):
+
+- Quads over white ground, 16 samples a frame, 40 frames, light under each against `thin_shadow_ray_share` 1 (exact, green
+  channel): one thin caster 0.0404 against 0.0414, two stacked 0.0019 and 0.0019, glass over or under one 0.0133 to 0.0138
+  against 0.0137, a solid under one 0. All within the noise. Standard deviation of a pixel at a share of 0.1: 0.047
+  against 0.048, and behind glass 0.016 against 0.029.
+- An oak's crown against a sun 30 degrees up, 96 samples: means within 0.5% in each colour channel. At 4 samples the
+  error against the long picture is 3.5% lower than at a share of 0.1.
+- Every shader stage compiles, the ones with thread reordering included.

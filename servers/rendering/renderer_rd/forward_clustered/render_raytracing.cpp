@@ -711,6 +711,12 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 // never weighs more than the light itself.
 constexpr float RT_THIN_CASTER_MAX = 0.25f;
 
+// RT_MaterialData::thin_light.
+static uint32_t rt_thin_light_code(float p_r, float p_g, float p_b) {
+	const auto unorm10 = [](float p_value) { return uint32_t(CLAMP(p_value, 0.0f, 1.0f) * 1023.0f + 0.5f); };
+	return 0x80000000u | unorm10(p_r) | (unorm10(p_g) << 10) | (unorm10(p_b) << 20);
+}
+
 // Whether a surface gets the opaque geometry flag. Every ray accepts such a candidate without its any-hit, so with
 // opaque shadow traversal (SceneShaderRaytracing::opaque_shadow_traversal()) shadow rays drop gl_RayFlagsNoOpaqueEXT
 // and only a surface that lets no light through is flagged: not one cut by alpha scissor, blended or faded, nor glass,
@@ -10137,6 +10143,12 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		// intersection shader (CustomShaderEntry::albedo_opacity).
 		mat.shadow_opacity.threshold = 0;
 		mat.shadow_opacity.albedo = 0;
+		static const StringName thin_light_name = StringName("rt_thin_caster_light", true);
+		const Variant thin_light = material_storage->material_get_param(p_material_rid, thin_light_name);
+		if (thin_light.get_type() == Variant::VECTOR3) {
+			const Vector3 l = thin_light;
+			mat.thin_light = rt_thin_light_code(l.x, l.y, l.z);
+		}
 		{
 			// As the 8 Dec opaque-traversal branch had it (lavapipe parity at the noise floor): a cut-out surface is cut or
 			// opaque for shadows, its BACKLIGHT and TRANSMISSION only reach the shadow where it is not cut.
@@ -10341,6 +10353,12 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				// What rt_shadow_transmittance() passes at most: the textures only dim it, but texture_backlight adds.
 				mat_data->thin_caster = mat.backlight_texture.index == 0u &&
 						MAX(mat.albedo_color[0] * c.r, MAX(mat.albedo_color[1] * c.g, mat.albedo_color[2] * c.b)) <= RT_THIN_CASTER_MAX;
+				if (mat_data->thin_caster && mat.albedo_texture.index == 0u) {
+					// rt_shadow_transmittance() whole. An albedo texture's light is known only where it is sampled.
+					const float dielectric = 1.0f - CLAMP(rt_state.orm ? 1.0f : get_float("metallic", 0.0f), 0.0f, 1.0f);
+					const Color back = c.srgb_to_linear();
+					mat.thin_light = rt_thin_light_code(mat.albedo_color[0] * back.r * dielectric, mat.albedo_color[1] * back.g * dielectric, mat.albedo_color[2] * back.b * dielectric);
+				}
 			}
 		}
 		if (mat.backlight_texture.index != 0u) {
@@ -19097,8 +19115,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
 		}
 		const bool scene_media = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media();
-		const bool thin_shadow_hint = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		const bool thin_light_by_material = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		// With the light from the material no draw is made before the hit, so there is nothing to sort by.
+		const bool thin_shadow_hint = !thin_light_by_material && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
+				(thin_light_by_material ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL : 0u) |
 				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_share_by_throughput") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |

@@ -10,6 +10,13 @@ MaterialData rt_entry_material(uint p_geometry_idx) {
 	return mat;
 }
 
+// The light a thin caster lets through, by its material alone (C++ RT_MaterialData::thin_light): rgb, unorm10 each.
+// w: 1, or 0 when only the surface's own shader knows.
+vec4 rt_entry_thin_light(uint p_geometry_idx) {
+	const uint code = materials[geometries[p_geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].thin_light;
+	return vec4(vec3(uvec3(code, code >> 10u, code >> 20u) & 0x3FFu) * (1.0 / 1023.0), float(code >> 31u));
+}
+
 // RT_MAT_FLAG_* of the TLAS geometry entry p_geometry_idx.
 uint rt_entry_material_flags(uint p_geometry_idx) {
 	return materials[geometries[p_geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].flags | geometries[p_geometry_idx].material_flags;
