@@ -24616,20 +24616,29 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
 						// parts before big_end stay whole, those after it are LOD 0 only.
 						const int full = b.indices.size();
-						// Each kind of flower or pod (told by its triangle count) in its fewest faces once that moves it by no more than
+						// Each kind of flower or pod (told by how its triangles share corners) in its fewest faces once that moves it by no more than
 						// the level's error, measured on a sample.
 						Builder simple;
 						simple.parts.reserve(b.parts.size());
-						HashMap<int, LocalVector<float>> moved;
-						HashMap<int, LocalVector<float>> widths; // Of the first of a kind, for all.
+						HashMap<uint32_t, LocalVector<float>> moved;
+						HashMap<uint32_t, LocalVector<float>> widths; // Of the first of a kind, for all.
 						const uint32_t part_count = b.parts.size();
+						LocalVector<uint32_t> kinds;
+						kinds.resize_initialized(part_count);
 						for (uint32_t i = 0; i < part_count; i++) {
 							const bool small = b.part_size[i] < 0.0f && b.parts[i].x < crown_big_end;
-							if (small && !widths.has(b.parts[i].y)) {
-								widths[b.parts[i].y] = _solid_widths(b, b.parts[i]);
+							if (small) {
+								uint32_t kind = hash_murmur3_one_32(b.parts[i].y);
+								for (int k = 0; k < b.parts[i].y; k++) {
+									kind = hash_murmur3_one_32(b.indices[b.parts[i].x + k] - b.parts[i].z, kind);
+								}
+								kinds[i] = kind;
+								if (!widths.has(kind)) {
+									widths[kind] = _solid_widths(b, b.parts[i]);
+								}
 							}
-							_reduce_solids(b, small ? b.parts[i] : Vector4i(b.parts[i].x, 0, b.parts[i].z, 0), simple, small ? &widths[b.parts[i].y] : nullptr);
-							LocalVector<float> *of = small ? &moved[b.parts[i].y] : nullptr;
+							_reduce_solids(b, small ? b.parts[i] : Vector4i(b.parts[i].x, 0, b.parts[i].z, 0), simple, small ? &widths[kinds[i]] : nullptr);
+							LocalVector<float> *of = small ? &moved[kinds[i]] : nullptr;
 							if (of && of->size() < 24) {
 								of->push_back(_blade_distance(b, b.parts[i], simple, simple.parts[i]));
 							}
@@ -24638,8 +24647,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 							levels.push_back(level);
 						}
-						HashMap<int, float> simple_from;
-						for (KeyValue<int, LocalVector<float>> &kv : moved) {
+						HashMap<uint32_t, float> simple_from;
+						for (KeyValue<uint32_t, LocalVector<float>> &kv : moved) {
 							kv.value.sort();
 							const float error = MAX(kv.value[kv.value.size() * 9 / 10], 0.002f);
 							simple_from[kv.key] = error;
@@ -24679,7 +24688,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								if (u >= level.keep) {
 									continue;
 								}
-								const float *from = simple_from.getptr(pt.y);
+								const float *from = simple_from.getptr(kinds[i]);
 								const bool simpler = from && *from <= level.error;
 								if (!simpler && level.keep >= 1.0f) {
 									for (int k = 0; k < pt.y; k++) {
@@ -27864,7 +27873,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 			}
 			drawn = drawing.triangles;
 		}
-		const uint32_t thinned_from = levels.size() - tree_lods(is_shrub(preset), preset == PRESET_GORSE).size();
+		const uint32_t thinned_from = levels.size() - MIN(levels.size(), uint32_t(tree_lods(is_shrub(preset), preset == PRESET_GORSE).size()));
 		LocalVector<TreeLod> with;
 		for (uint32_t li = 0; li < levels.size(); li++) {
 			for (int d : own_levels) {
