@@ -8866,17 +8866,9 @@ String set_cache_name(const StringName &p_method, const Array &p_args) {
 }
 
 bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET_STAGE) {
-	Vector<uint8_t> bytes;
-	if (!WorldCache::load_any(p_stage, p_name, bytes) || bytes.is_empty()) {
-		return false;
-	}
 	const String path = set_temp_path(p_name);
-	{
-		Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
-		if (f.is_null()) {
-			return false;
-		}
-		f->store_buffer(bytes.ptr(), bytes.size());
+	if (!WorldCache::load_to_file(p_stage, p_name, path)) {
+		return false;
 	}
 	// Ignored by the resource cache, so every load is a fresh copy the caller may change.
 	const Ref<Resource> holder = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE_DEEP);
@@ -8938,10 +8930,7 @@ void set_store(const String &p_name, const Variant &p_result, const char *p_stag
 		err = ResourceSaver::save(holder, path);
 	}
 	if (err == OK) {
-		const Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(path);
-		if (!bytes.is_empty()) {
-			WorldCache::store(p_stage, p_name, bytes.ptr(), bytes.size());
-		}
+		WorldCache::store_file(p_stage, p_name, path);
 	}
 	DirAccess::remove_absolute(path);
 }
