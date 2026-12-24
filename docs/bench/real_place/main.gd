@@ -65,8 +65,8 @@ func ground_at(xz: Vector2) -> float:
 	return heights.get_pixel(i, j).r
 
 # The place's own light: the sun of its latitude, longitude, date and hour (SkyClock), under fair-weather cumulus
-# (WeatherMap3D) in the scattering sky. The cloud base is the lifting condensation level of the air at the ground, 125 m
-# for each degree between its temperature and its dew point (Espy; Lawrence 2005, Bull. Am. Meteorol. Soc. 86:225).
+# (WeatherMap3D) in the scattering sky. The map puts the cloud base at the air's own condensation level, 125 m for each
+# degree between its temperature and its dew point (Espy; Lawrence 2005, Bull. Am. Meteorol. Soc. 86:225).
 func _light() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.shadow_enabled = true
@@ -96,11 +96,11 @@ func _light() -> void:
 	weather.extent = 8192.0
 	weather.temperature = 17.0
 	weather.humidity = 0.6
-	weather.cloud_base_height = 125.0 * 7.8 # the dew point is 9.2 C (Magnus)
 	weather.cloud_cover = float(kv.get("clouds", "0.3")) # 2 to 3 oktas
 	add_child(weather)
 	weather.sky_clock = weather.get_path_to(clock)
 	weather.sun_light = weather.get_path_to(sun)
+	print("REAL_PLACE cloud base %.0f m above the lake" % weather.get_cloud_base_now())
 	var mat_sky := WeatherSkyMaterial.new()
 	# Every cloud pixel drawn each frame. Drawn a sixteenth at a time, the history is reprojected as if the sky were at
 	# infinity, so near cumulus drifting on the wind smear and keep a dotted fringe however long the shot settles.
@@ -423,6 +423,15 @@ func _form_width(key: String) -> float:
 		form_widths[key] = sum / meshes.size()
 	return form_widths[key]
 
+func _breakline_distance(p: Vector2) -> float:
+	var best := INF
+	for L in place["breaklines"]:
+		for k in L.size() - 1:
+			var a := to_xz(float(L[k]["x"]), float(L[k]["y"]))
+			var b := to_xz(float(L[k + 1]["x"]), float(L[k + 1]["y"]))
+			best = minf(best, p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b)))
+	return best
+
 func _test() -> void:
 	for f in 4:
 		await get_tree().physics_frame
@@ -430,14 +439,20 @@ func _test() -> void:
 	var bb: Array = place["bbox"]
 	var sp := float(place["spacing"])
 	var worst := 0.0
+	var beside := 0
 	for k in 200:
 		var i := (k * 37) % (heights.get_width() - 1)
 		var j := (k * 53) % (heights.get_height() - 1)
 		var want := heights.get_pixel(i, j).r
 		var x := -0.5 * (float(bb[2]) - float(bb[0])) + i * sp
 		var z := -0.5 * (float(bb[3]) - float(bb[1])) + j * sp
+		# Within a grid step of a breakline the ground takes the line's own heights: a step, where the grid has a slope.
+		if _breakline_distance(Vector2(x, z)) < sp:
+			beside += 1
+			continue
 		worst = maxf(worst, absf(land.get_height(Vector3(x, 0, z)) - want))
-	check(worst < 0.05, "ground at 200 survey samples within 5 cm (worst %.3f m)" % worst)
+	check(worst < 0.05, "ground at %d survey samples within 5 cm (worst %.3f m; %d beside a breakline left out)" % [200 - beside, worst, beside])
+	check(beside < 20, "few samples left out: %d" % beside)
 	check(place["trees"].size() > 50, "surveyed trees: %d" % place["trees"].size())
 	check(place["markings"].size() > 20, "road paint traced: %d" % place["markings"].size())
 	check(place["breaklines"].size() > 0, "breaklines: %d" % place["breaklines"].size())
