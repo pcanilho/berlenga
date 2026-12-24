@@ -8,6 +8,8 @@ extends Node3D
 #                   hold cage jobs alone; another plant's cage lands later. Then path tracing pauses for longer than an untraced
 #                   cage is kept, and goes on. Last, the first plant loses its cage and a third one's
 #                   lands, while the second keeps its slots.
+#                   bare: the grove with custom data, whose copies share their cage's rows, and copies in view without
+#                   colours or custom data, written by the GPU record pass
 #                   parts: tiles of plants drawn as five parts under MultiMesh records (ArrayMesh.parts), with levels of
 #                   detail and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
 #                   edited: four stills side by side.
@@ -117,7 +119,7 @@ func _init() -> void:
 		elif a == "--group-light": group_light = true
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--compare="): compare = a.substr(10)
-	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene == "cages")
+	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene in ["cages", "bare"])
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false) # Not repeatable to the bit.
 	# The automatic choice switches to inline shadow rays, a new pipeline variant, some frames in: when depends on how long
@@ -130,15 +132,16 @@ func _init() -> void:
 	if scene == "parts" and lod:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
-	if scene == "cages" or scene == "rest" or _follows_camera():
+	if scene in ["cages", "bare", "rest"] or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
 	if scene == "rest" or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1) # Rests tiles in view.
 
 
-func _add(p_mesh: Mesh, p_transforms: Array[Transform3D], p_material: Material) -> void:
+func _add(p_mesh: Mesh, p_transforms: Array[Transform3D], p_material: Material, p_custom := false) -> void:
 	var m := MultiMesh.new()
 	m.transform_format = MultiMesh.TRANSFORM_3D
+	m.use_custom_data = p_custom
 	m.mesh = p_mesh
 	m.instance_count = p_transforms.size()
 	for i in p_transforms.size():
@@ -172,10 +175,12 @@ func _ready() -> void:
 	sun.shadow_enabled = true
 	add_child(sun)
 	add_child(camera)
-	if scene == "cages":
+	if scene in ["cages", "bare"]:
 		sun.rotation_degrees = Vector3(-25, 0, 0)
 		camera.look_at_from_position(Vector3(0, 1.6, 4), Vector3(0, 0, 0))
 		_add_grove()
+		if scene == "bare":
+			_add_bare()
 		return
 	if scene == "parts":
 		sun.rotation_degrees = Vector3(-40, 30, 0)
@@ -265,7 +270,22 @@ void fragment() { ALBEDO = col; }"""
 		list.push_back(Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-4, 4), 1.0, rng.randf_range(5.5, 8))))
 	grove_arrays = column.get_mesh_arrays()
 	grove_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, grove_arrays)
-	_add(grove_mesh, list, mat)
+	_add(grove_mesh, list, mat, scene == "bare")
+
+
+# Lumps on the ground in view: still, one entry a copy, no colours or custom data.
+func _add_bare() -> void:
+	var lump := BoxMesh.new()
+	lump.size = Vector3.ONE * 0.3
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+varying vec4 custom;
+void vertex() { custom = INSTANCE_CUSTOM; }
+void fragment() { ALBEDO = vec3(0.6, 0.4, 0.2) + custom.rgb; }"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	_add(lump, _grid(16, -1.2, 0.2), mat)
+	RenderingServer.multimesh_set_rt_instanced((last as MultiMeshInstance3D).multimesh.get_rid(), true)
 
 
 # Another plant, whose cage lands while the first one's copies hold their slots (past the 1 m rest distance, or it takes none).
