@@ -2229,6 +2229,12 @@ bool VegetationField3D::_make_setup(PlaceSetup &r_setup) {
 		}
 		ps.halo = halo;
 	}
+	bool canopy_after = false;
+	for (int s = count - 1; s >= 0; s--) {
+		PlaceSpecies &ps = r_setup.species[s];
+		ps.canopy_after = canopy_after;
+		canopy_after = canopy_after || ps.crown_max > 0.0f || ps.deadwood_reach > 0.0f || ps.stone_reach > 0.0f;
+	}
 	r_setup.grid_cell = MAX(1.0f, r_setup.max_footprint * 2.0f);
 	r_setup.sun_mean = VegetationLight::sun_mean(map);
 	// Nebkha shrubs: each mound is crowned by one of them, picked by the mound's hash.
@@ -2713,6 +2719,144 @@ void VegetationField3D::_publish_deadwood(const LocalVector<const LocalVector<De
 	}
 }
 
+VegetationField3D::StreamGround::StreamGround(uint32_t p_species) {
+	species.resize(p_species);
+	for (Species *&sp : species) {
+		sp = memnew(Species);
+	}
+}
+
+VegetationField3D::StreamGround::~StreamGround() {
+	for (Species *sp : species) {
+		for (const KeyValue<Vector2i, GroundTile *> &kv : sp->tiles) {
+			if (kv.value && kv.value != &bare) {
+				memdelete(kv.value);
+			}
+		}
+		memdelete(sp);
+	}
+}
+
+// For a tile a job places anyway: whether its plants are the ones all others take.
+bool VegetationField3D::StreamGround::claim(int p_species, const Vector2i &p_tile) {
+	Species &sp = *species[p_species];
+	MutexLock lock(sp.mutex);
+	if (sp.tiles.has(p_tile)) {
+		return false;
+	}
+	sp.tiles.insert(p_tile, nullptr);
+	return true;
+}
+
+void VegetationField3D::StreamGround::erase(Species &r_species, const Vector2i &p_tile) {
+	GroundTile *t = r_species.tiles[p_tile];
+	if (t != &bare) {
+		memdelete(t);
+	}
+	r_species.tiles.erase(p_tile);
+}
+
+void VegetationField3D::PlaceRun::free_own_tiles() {
+	for (GroundTile *t : own_tiles) {
+		memdelete(t);
+	}
+	own_tiles.clear();
+	halo_tiles.clear();
+}
+
+// Whether a species' plants on a tile are the same whichever tiles are placed with it: not where it reads what its own
+// earlier plants left (a tree's shade, litter or root pits, which come in the order of the tiles), nor where its leaf
+// drifts are read before the last of what they gather against.
+bool VegetationField3D::_ground_shared(const PlaceSetup &p_setup, int p_species) const {
+	const PlaceSpecies &ps = p_setup.species[p_species];
+	const PlantSpecies *sp = ps.sp.ptr();
+	const bool drifts = sp->uses_litter() || sp->uses_litter_drift();
+	if (drifts && (ps.canopy_after || ps.deadwood_reach > 0.0f)) {
+		return false;
+	}
+	const bool shaded = drifts || sp->uses_shade() || sp->uses_conifer() || (sp->is_stone_top() && sp->get_stone_top_damp() != 0.0f);
+	return !(sp->get_canopy_radius() > 0.0f && shaded) && !(ps.stone_reach > 0.0f && ps.deadwood_reach <= 0.0f);
+}
+
+int VegetationField3D::_ground_next(PlaceRun &r_run, int p_species, const Rect2i &p_halo_tiles, const Rect2i &p_core, const Rect2 &p_reach, float p_tile_size, bool &r_claimed) {
+	StreamGround::Species &gs = *r_run.ground->species[p_species];
+	MutexLock lock(gs.mutex);
+	while (true) {
+		bool waiting = false;
+		for (int k = 0; k < int(r_run.halo_tiles.size()); k++) {
+			if (r_run.halo_tiles[k]) {
+				continue;
+			}
+			const Vector2i tile = p_halo_tiles.position + Vector2i(k % p_halo_tiles.size.x, k / p_halo_tiles.size.x);
+			if (p_core.has_point(tile)) {
+				continue; // Its plants are drawn, so it is placed here whoever else has it, once the rest is in.
+			}
+			GroundTile *const *known = gs.tiles.getptr(tile);
+			if (known) {
+				if (*known) {
+					r_run.halo_tiles[k] = *known;
+					r_run.ground->shared_count.increment();
+				} else {
+					waiting = true;
+				}
+				continue;
+			} else {
+				// Past this run's reach the earlier species are not all placed: such a tile is its own, for the points within it.
+				r_claimed = p_reach.encloses(Rect2(Vector2(tile) * p_tile_size, Vector2(p_tile_size, p_tile_size)));
+			}
+			if (r_claimed) {
+				gs.tiles.insert(tile, nullptr);
+			}
+			return k;
+		}
+		if (!waiting) {
+			return -1;
+		}
+		gs.placed.wait(lock); // One tile of one species: claimed only while a worker is at it.
+	}
+}
+
+void VegetationField3D::_ground_store(PlaceRun &r_run, int p_species, const Vector2i &p_tile, int p_index, bool p_claimed, GroundTile *p_ground) {
+	StreamGround &ground = *r_run.ground;
+	if (p_ground->is_empty()) {
+		memdelete(p_ground);
+		p_ground = &ground.bare;
+	}
+	if (p_index >= 0) {
+		r_run.halo_tiles[p_index] = p_ground;
+	}
+	if (p_claimed) {
+		StreamGround::Species &gs = *ground.species[p_species];
+		MutexLock lock(gs.mutex);
+		gs.tiles[p_tile] = p_ground;
+		gs.placed.notify_all();
+		ground.placed_count.increment();
+	} else {
+		if (p_ground != &ground.bare) {
+			r_run.own_tiles.push_back(p_ground);
+		}
+		ground.alone_count.increment();
+	}
+}
+
+VegetationField3D::BankEdge VegetationField3D::_ground_bank(StreamGround *p_ground, int p_species, const TerrainDataMap3D *p_map, const Vector2 &p_xz, bool p_face) {
+	if (p_ground) {
+		StreamGround::Species &gs = *p_ground->species[p_species];
+		MutexLock lock(gs.mutex);
+		if (const BankEdge *known = gs.banks.getptr(p_xz)) {
+			return *known;
+		}
+	}
+	BankEdge e;
+	e.drop = _bank_edge(p_map, p_xz, e.dir, e.ahead, p_face ? &e.face : nullptr);
+	if (p_ground) {
+		StreamGround::Species &gs = *p_ground->species[p_species];
+		MutexLock lock(gs.mutex);
+		gs.banks.insert(p_xz, e);
+	}
+	return e;
+}
+
 void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks) const {
 	PlaceRun run;
 	_place_run(p_setup, p_tiles, p_halo, r_tiles, p_rocks, run, 0);
@@ -2813,6 +2957,56 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 	const int map_tz0 = int(Math::floor(rect.position.y / ts));
 	const int map_tx1 = int(Math::ceil((rect.position.x + rect.size.x) / ts));
 	const int map_tz1 = int(Math::ceil((rect.position.y + rect.size.y) / ts));
+
+	// What a placed plant leaves to the later species: p_left, its tile's shared ground, and with p_take this run.
+	auto leave_plant = [&](GroundTile *p_left, bool p_take, const Vector2 &p_from, const Placed &p_placed) {
+		if (p_left) {
+			p_left->plants.push_back({ p_from, p_placed });
+		}
+		if (!p_take) {
+			return;
+		}
+		placed.push_back(p_placed);
+		grid[Vector2i(int(Math::floor(p_placed.xz.x / grid_cell)), int(Math::floor(p_placed.xz.y / grid_cell)))].push_back(placed.size() - 1);
+	};
+	auto leave_tree = [&](GroundTile *p_left, bool p_take, const Vector2 &p_from, const Crown &p_crown) {
+		if (p_left) {
+			p_left->trees.push_back({ p_from, p_crown });
+		}
+		if (!p_take) {
+			return;
+		}
+		local_crowns.push_back(p_crown);
+		local_crown_grid[Vector2i(int(Math::floor(p_crown.xz.x / CROWN_CELL)), int(Math::floor(p_crown.xz.y / CROWN_CELL)))].push_back(local_crowns.size() - 1);
+	};
+	auto leave_wood = [&](GroundTile *p_left, bool p_take, const Vector2 &p_from, const Deadwood &p_wood) {
+		if (p_left) {
+			p_left->wood.push_back({ p_from, p_wood });
+		}
+		if (!p_take) {
+			return;
+		}
+		local_deadwood.push_back(p_wood);
+		deadwood_insert(local_deadwood_grid, p_wood, local_deadwood.size() - 1, DEADWOOD_CELL);
+	};
+
+	auto take_tile = [&](const GroundTile &p_tile, const Rect2 &p_reach) {
+		for (const GroundTile::Plant &p : p_tile.plants) {
+			if (p_reach.has_point(p.from)) {
+				leave_plant(nullptr, true, p.from, p.placed);
+			}
+		}
+		for (const GroundTile::Tree &p : p_tile.trees) {
+			if (p_reach.has_point(p.from)) {
+				leave_tree(nullptr, true, p.from, p.crown);
+			}
+		}
+		for (const GroundTile::Wood &p : p_tile.wood) {
+			if (p_reach.has_point(p.from)) {
+				leave_wood(nullptr, true, p.from, p.wood);
+			}
+		}
+	};
 
 	const int first_species = r_run.next_species;
 	const int first_tile = r_run.next_tile;
@@ -2919,11 +3113,48 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 		const int tiles_w = MAX(tx1 - tx0, 0);
 		const int tiles_n = tiles_w * MAX(tz1 - tz0, 0);
 		const int tile_from = s == first_species ? first_tile : 0;
-		for (int tile_k = tile_from; tile_k < tiles_n; tile_k++) {
-			if (p_deadline_usec && (s > first_species || tile_k > first_tile) && OS::get_singleton()->get_ticks_usec() >= p_deadline_usec) {
+		// Shared ground: first the tiles round this run's own are placed, or taken from the jobs that did, in any order;
+		// then what each left is taken in rows, this run's own tiles placed in their turn, as one placement does it.
+		const bool shared = r_run.ground && p_halo && _ground_shared(p_setup, s);
+		const Rect2i halo_tiles(tx0, tz0, tiles_w, tiles_w > 0 ? tiles_n / tiles_w : 0);
+		if (r_run.halo_species != s) {
+			r_run.halo_species = s;
+			r_run.halo_in = !shared;
+			r_run.halo_tiles.resize(shared ? tiles_n : 0);
+			for (const GroundTile *&t : r_run.halo_tiles) {
+				t = nullptr;
+			}
+		}
+		int step = tile_from;
+		while (!r_run.halo_in || step < tiles_n) {
+			if (p_deadline_usec && (s > first_species || step > first_tile || !r_run.halo_in) && OS::get_singleton()->get_ticks_usec() >= p_deadline_usec) {
 				r_run.next_species = s;
-				r_run.next_tile = tile_k;
+				r_run.next_tile = step;
 				return false;
+			}
+			int tile_k = step;
+			bool claimed = false;
+			GroundTile *left = nullptr;
+			bool take = true; // What is placed goes to the later species of this run too.
+			if (!r_run.halo_in) {
+				tile_k = _ground_next(r_run, s, halo_tiles, p_tiles, reach_rect, ts, claimed);
+				if (tile_k < 0) {
+					r_run.halo_in = true;
+					continue;
+				}
+				take = false;
+			} else {
+				step++;
+			}
+			if (shared) {
+				if (const GroundTile *t = r_run.halo_tiles[tile_k]) {
+					take_tile(*t, reach_rect);
+					continue;
+				}
+				left = memnew(GroundTile);
+				if (take) {
+					claimed = r_run.ground->claim(s, Vector2i(tx0 + tile_k % tiles_w, tz0 + tile_k / tiles_w));
+				}
 			}
 			{
 				const int tz = tz0 + tile_k / tiles_w;
@@ -3029,6 +3260,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					if (!rect.has_point(xz) || (!in_core && !reach_rect.has_point(xz))) {
 						continue;
 					}
+					const Vector2 from = xz;
 					// Ordered dither: a point survives where its (per-tile shifted) rank is below
 					// the density there, so density changes smoothly and the pattern stays blue noise.
 					const float rank = (known_pt || nebkha_sp) ? 0.0f : (row_sp ? row_rank[i] : Math::fmod(pat.ranks[i] + shift, 1.0f));
@@ -3071,6 +3303,14 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						if (c < reach) {
 							rock_boost = sp->rock_foot_weight(c);
 						}
+					}
+					// What follows only lowers the suitability: a point its rank already rules out is done, before the
+					// rules that read the terrain's generator or trace the ground round it (with room for rounding).
+					// Leaf drifts read before the last crown or log are the exception: the first point to ask sets them.
+					const bool ranked = !known_pt && !((litter_rule || drift_rule) && ps.canopy_after);
+					const float most_keep = sp->get_density() * p_setup.preview_density * rock_boost * 1.001f;
+					if (ranked && rank >= most_keep * suit) {
+						continue;
 					}
 					float shade = 0.0f;
 					const bool damp_rule = sp->is_stone_top() && sp->get_stone_top_damp() != 0.0f;
@@ -3173,6 +3413,9 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							suit *= sp->rule_weight(PlantSpecies::RULE_BEACH, float(p_setup.coast->get_beach_at(cp)));
 						}
 					}
+					if (ranked && rank >= most_keep * suit) {
+						continue;
+					}
 					if (!sand_plant && p_setup.coast && suit > 0.0f) {
 						suit *= _salt_keep(p_setup.coast, p_setup.sea_y, xz);
 					}
@@ -3203,10 +3446,16 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						suit *= sp->rule_weight(PlantSpecies::RULE_HIGH_WATER, known ? ground - hw.x : 1000.0f);
 						suit *= sp->rule_weight(PlantSpecies::RULE_FLOOD_AGE, known ? hw.y / 365.25f : 10000.0f);
 					}
+					if (ranked && rank >= most_keep * suit) {
+						continue;
+					}
 					if (!known_pt && bank_edge_rule && suit > 0.0f) {
 						// The top edge of a cut bank or scarp in the drawn ground: stood on it, facing the drop.
-						const float drop = _bank_edge(map, xz, bank_dir, bank_ahead, ps.face_slopes.is_empty() ? nullptr : &bank_face);
-						suit *= sp->rule_weight(PlantSpecies::RULE_BANK_EDGE, drop);
+						const BankEdge edge = _ground_bank(r_run.ground, s, map, xz, !ps.face_slopes.is_empty());
+						bank_dir = edge.dir;
+						bank_ahead = edge.ahead;
+						bank_face = edge.face;
+						suit *= sp->rule_weight(PlantSpecies::RULE_BANK_EDGE, edge.drop);
 						if (suit > 0.0f && bank_dir != Vector2()) {
 							xz += bank_dir * bank_ahead;
 							p3 = Vector3(xz.x, 0.0f, xz.y);
@@ -3539,8 +3788,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						}
 					}
 					if (!known_pt) { // (a surveyed plant is in the grid from the start)
-						placed.push_back({ xz, fp, s, is_log, on_top });
-						grid[gc].push_back(placed.size() - 1);
+						leave_plant(left, take, from, { xz, fp, s, is_log, on_top });
 					}
 					scale *= rock_fit;
 					// A stand's margin: smaller plants leaning out to the open (PlantSpecies.margin_*).
@@ -3580,8 +3828,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						crown.species = s;
 						crown.scale = scale;
 						crown.y = map->get_height_at(p3) + _relief_y(p3);
-						local_crowns.push_back(crown);
-						local_crown_grid[Vector2i(int(Math::floor(xz.x / CROWN_CELL)), int(Math::floor(xz.y / CROWN_CELL)))].push_back(local_crowns.size() - 1);
+						leave_tree(left, take, from, crown);
 						if (out) {
 							out->crowns.push_back(crown);
 						}
@@ -3936,8 +4183,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 								log.b = la.lerp(lb, float(k + 1) / float(pieces));
 								log.radius = MAX(0.5f * (ax[8 + k] + ax[9 + k]) * scale - DEADWOOD_MOSS_LIFT, 0.01f);
 							}
-							local_deadwood.push_back(log);
-							deadwood_insert(local_deadwood_grid, log, local_deadwood.size() - 1, DEADWOOD_CELL);
+							leave_wood(left, take, from, log);
 							if (out) {
 								out->deadwood.push_back(log);
 							}
@@ -3952,8 +4198,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 								d.a = world.xform(Vector3(fa[f + 1], fa[f + 2], fa[f + 3]));
 								d.b = d.a + nb.xform(Vector3(fa[f + 4], fa[f + 5], fa[f + 6])).normalized() * 0.01f; // Kept short: the grid takes the a-b span.
 								d.radius = 0.0f;
-								local_deadwood.push_back(d);
-								deadwood_insert(local_deadwood_grid, d, local_deadwood.size() - 1, DEADWOOD_CELL);
+								leave_wood(left, take, from, d);
 								if (out) {
 									out->deadwood.push_back(d);
 								}
@@ -3966,8 +4211,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							d.a = d.b = world.xform(Vector3(pit[0], pit[1], pit[2]));
 							d.radius = pit[3] * scale;
 							d.pit = true;
-							local_deadwood.push_back(d);
-							deadwood_insert(local_deadwood_grid, d, local_deadwood.size() - 1, DEADWOOD_CELL);
+							leave_wood(left, take, from, d);
 							if (out) {
 								out->deadwood.push_back(d);
 							}
@@ -3981,8 +4225,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						d.radius = (MAX(st[3], st[5]) + ROOT_STONE_MARGIN) * scale;
 						d.pit = true;
 						d.stone = true;
-						local_deadwood.push_back(d);
-						deadwood_insert(local_deadwood_grid, d, local_deadwood.size() - 1, DEADWOOD_CELL);
+						leave_wood(left, take, from, d);
 						if (out) {
 							out->deadwood.push_back(d);
 						}
@@ -4015,8 +4258,12 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					}
 					out->count++;
 				}
+				if (left) {
+					_ground_store(r_run, s, tile, take ? -1 : tile_k, claimed, left);
+				}
 			}
 		}
+		r_run.free_own_tiles();
 	}
 	r_run.next_species = species_count;
 	return true;
@@ -9819,45 +10066,172 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 // low-priority task that queues the next as it ends: other low-priority work (the mist's steps, other fields' tiles)
 // takes its turn between them instead of waiting behind a whole tile (up to 2.3 s in the valley). Cooperative time
 // slicing of long jobs, as a job system wants them (Gyrling, "Parallelizing the Naughty Dog Engine Using Fibers",
-// GDC 2015: keep jobs short so none holds a worker; Unreal's UE::Tasks and Unity's jobs say the same). Each slice
-// waits for the one that queued it, so every task is waited for once; the main thread waits for the last.
-void VegetationField3D::_stream_job(void *p_job) {
-	StreamJob *job = static_cast<StreamJob *>(p_job);
+// GDC 2015: keep jobs short so none holds a worker; Unreal's UE::Tasks and Unity's jobs say the same).
+//
+// A slice belongs to no job: it takes the nearest one waiting (stream_queue). With a chain of slices per job, 32 jobs on
+// the 9 threads low-priority work may use advanced side by side and all ended together: 11 s after a camera jump not one
+// tile stood (4090, 24 Dec 2026). Each slice waits for the one that queued it, so every task is waited for once; the main thread
+// waits for the last (_stream_runners_reap()).
+void VegetationField3D::_stream_run(void *p_runner) {
+	StreamRunner *runner = static_cast<StreamRunner *>(p_runner);
+	VegetationField3D *field = runner->field;
 	WorkerThreadPool::TaskID prev;
 	{
-		MutexLock lock(job->mutex);
-		prev = job->prev_task;
-		job->prev_task = WorkerThreadPool::INVALID_TASK_ID;
+		MutexLock lock(field->stream_queue_mutex); // Held while this slice was queued: runner->task is stored by now.
+		prev = runner->prev_task;
+		runner->prev_task = WorkerThreadPool::INVALID_TASK_ID;
 	}
 	if (prev != WorkerThreadPool::INVALID_TASK_ID) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(prev); // Has queued this one and is returning.
 	}
-	if (!job->cancel.is_set()) {
-		const uint64_t deadline = OS::get_singleton()->get_ticks_usec() + STREAM_SLICE_USEC;
-		if (!job->field->_place_run(job->field->stream_setup, job->tiles, true, job->out, job->own_rocks ? &job->rocks : nullptr, job->run, deadline)) {
-			MutexLock lock(job->mutex);
-			job->prev_task = job->task;
-			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
+	StreamJob *job = nullptr;
+	{
+		MutexLock lock(field->stream_queue_mutex);
+		uint32_t best = 0;
+		for (uint32_t i = 0; i < field->stream_queue.size(); i++) {
+			if (!job || field->stream_queue[i]->order < job->order) {
+				job = field->stream_queue[i];
+				best = i;
+			}
+		}
+		if (!job) {
+			runner->ended = true; // Under the lock, so a job queued from here on gets a runner of its own.
 			return;
 		}
+		field->stream_queue.remove_at_unordered(best);
 	}
-	job->done.set();
+	const uint64_t deadline = OS::get_singleton()->get_ticks_usec() + STREAM_SLICE_USEC;
+	const bool whole = job->cancel.is_set() || field->_place_run(field->stream_setup, job->tiles, true, job->out, job->own_rocks ? &job->rocks : nullptr, job->run, deadline);
+	MutexLock lock(field->stream_queue_mutex);
+	if (whole || job->cancel.is_set()) {
+		job->done.set(); // The main thread may free it now.
+	} else {
+		field->stream_queue.push_back(job);
+	}
+	if (field->stream_queue.is_empty()) {
+		runner->ended = true;
+		return;
+	}
+	runner->prev_task = runner->task;
+	runner->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_run, runner, false, "VegetationField3D tile");
 }
 
-// Ends a tile's job: a slice under way finishes, the rest are not run (cancel), then the last one is waited for.
-void VegetationField3D::_stream_job_finish(StreamJob *p_job, bool p_cancel) {
-	if (p_cancel) {
-		p_job->cancel.set();
-		while (!p_job->done.is_set()) {
-			OS::get_singleton()->delay_usec(100);
+// A runner for every job, up to one a thread.
+void VegetationField3D::_stream_runners_start() {
+	MutexLock lock(stream_queue_mutex);
+	uint32_t live = 0;
+	for (const StreamRunner *runner : stream_runners) {
+		live += runner->ended ? 0 : 1;
+	}
+	const uint32_t most = MIN(stream_jobs.size(), uint32_t(MAX(1, WorkerThreadPool::get_singleton()->get_thread_count())));
+	for (; live < most && !stream_queue.is_empty(); live++) {
+		StreamRunner *runner = memnew(StreamRunner);
+		runner->field = this;
+		stream_runners.push_back(runner);
+		runner->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_run, runner, false, "VegetationField3D tile");
+	}
+}
+
+// Frees the runners that found nothing left to do; p_wait: all of them, once no job is left.
+void VegetationField3D::_stream_runners_reap(bool p_wait) {
+	for (uint32_t i = 0; i < stream_runners.size();) {
+		StreamRunner *runner = stream_runners[i];
+		bool ended;
+		{
+			MutexLock lock(stream_queue_mutex);
+			ended = runner->ended;
+		}
+		if (!ended) {
+			if (p_wait) {
+				OS::get_singleton()->delay_usec(100);
+			} else {
+				i++;
+			}
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(runner->task); // Returning, or has.
+		memdelete(runner);
+		stream_runners.remove_at_unordered(i);
+	}
+}
+
+// Ends a job whose tiles are not wanted: done at once if no worker is at it, else after the slice under way.
+void VegetationField3D::_stream_job_cancel(StreamJob *p_job) {
+	MutexLock lock(stream_queue_mutex);
+	p_job->cancel.set();
+	if (stream_queue.erase(p_job)) {
+		p_job->done.set();
+	}
+}
+
+// New shared ground for the jobs from here on: the setup, or something the plants read, changed (or no more is placed).
+void VegetationField3D::_stream_ground_reset() {
+	if (stream_ground) {
+		stream_ground_old.push_back(stream_ground);
+		stream_ground = nullptr;
+	}
+	for (uint32_t i = 0; i < stream_ground_old.size();) {
+		bool read = false;
+		for (const StreamJob *job : stream_jobs) {
+			read = read || job->run.ground == stream_ground_old[i];
+		}
+		if (read) {
+			i++;
+			continue;
+		}
+		memdelete(stream_ground_old[i]);
+		stream_ground_old.remove_at_unordered(i);
+	}
+	if (stream_setup_valid) {
+		stream_ground = memnew(StreamGround(stream_setup.species.size()));
+	}
+}
+
+// Drops the shared ground no tile in reach needs, a species a frame; what a job may be reading stays.
+void VegetationField3D::_stream_ground_trim() {
+	if (!stream_ground || stream_ground->species.is_empty()) {
+		return;
+	}
+	stream_ground_trim = (stream_ground_trim + 1) % stream_ground->species.size();
+	const float ts = stream_setup.tile_size;
+	const float halo = stream_setup.species[stream_ground_trim].halo + ts;
+	StreamGround::Species &gs = *stream_ground->species[stream_ground_trim];
+	MutexLock lock(gs.mutex);
+	LocalVector<Vector2i> gone;
+	for (const KeyValue<Vector2i, GroundTile *> &kv : gs.tiles) {
+		const Rect2 near = Rect2(Vector2(kv.key) * ts, Vector2(ts, ts));
+		if (!kv.value || stream_views.margin_xz(near) <= halo + ts * 2.0f) {
+			continue;
+		}
+		bool read = false;
+		for (const StreamJob *job : stream_jobs) {
+			read = read || Rect2(Vector2(job->tiles.position) * ts, Vector2(job->tiles.size) * ts).grow(halo).intersects(near);
+		}
+		if (!read) {
+			gone.push_back(kv.key);
 		}
 	}
-	WorkerThreadPool::TaskID last;
-	{
-		MutexLock lock(p_job->mutex);
-		last = p_job->task;
+	for (const Vector2i &tile : gone) {
+		stream_ground->erase(gs, tile);
 	}
-	WorkerThreadPool::get_singleton()->wait_for_task_completion(last);
+	LocalVector<Vector2> far_banks;
+	for (const KeyValue<Vector2, BankEdge> &kv : gs.banks) {
+		if (stream_views.margin_xz(Rect2(kv.key, Vector2())) > halo + ts * 2.0f) {
+			far_banks.push_back(kv.key);
+		}
+	}
+	for (const Vector2 &at : far_banks) {
+		gs.banks.erase(at);
+	}
+}
+
+// Tiles of one species' ground: placed for all, taken from another job, placed again by one job alone.
+Dictionary VegetationField3D::get_stream_ground_stats() const {
+	Dictionary d;
+	d["placed"] = stream_ground ? stream_ground->placed_count.get() : uint64_t(0);
+	d["shared"] = stream_ground ? stream_ground->shared_count.get() : uint64_t(0);
+	d["alone"] = stream_ground ? stream_ground->alone_count.get() : uint64_t(0);
+	return d;
 }
 
 // Skyline trees (trees.md 9c; silhouettes kept in simplification as Luebke and Erikson 1997 and Sander et al. 2000
@@ -9913,7 +10287,45 @@ Vector3 VegetationField3D::_stream_centre() const {
 
 real_t VegetationField3D::_stream_order(const Rect2 &p_rect) const {
 	const real_t o = stream_views.order_xz(p_rect);
-	return o < Math::INF ? o : real_t(256.0) + MAX(stream_views.margin_xz(p_rect), real_t(0.0));
+	return o < Math::INF ? o + (_stream_behind(p_rect) ? real_t(0.5) : real_t(0.0)) : real_t(256.0) + MAX(stream_views.margin_xz(p_rect), real_t(0.0));
+}
+
+// Out of the camera's sight, but for what lies within two tiles of it: such ground waits as if it were half the reach
+// farther away. Unreal's runtime scattering orders its cells by distance and view direction too (its 5.7 manual, "Using PCG
+// Generation Modes").
+bool VegetationField3D::_stream_behind(const Rect2 &p_rect) const {
+	if (stream_ahead == Vector2()) {
+		return false;
+	}
+	const Vector2 to = p_rect.get_center() - stream_ahead_from;
+	const real_t half = p_rect.size.length() * real_t(0.5);
+	const real_t len = to.length();
+	if (len <= half + 2.0f * stream_setup.tile_size) {
+		return false;
+	}
+	// The rect as a disc: its nearest direction to the view's axis.
+	const real_t off = Math::acos(CLAMP(to.dot(stream_ahead) / len, real_t(-1.0), real_t(1.0))) - Math::asin(MIN(half / len, real_t(1.0)));
+	return off > stream_ahead_angle;
+}
+
+void VegetationField3D::_stream_read_ahead() {
+	stream_ahead = Vector2();
+	const Camera3D *cam = Object::cast_to<Camera3D>(_stream_default_viewer());
+	if (!cam || cam->get_projection() != Camera3D::PROJECTION_PERSPECTIVE || !cam->is_inside_tree()) {
+		return;
+	}
+	const Vector3 f = -cam->get_global_transform().basis.get_column(2).normalized();
+	const Vector2 flat(f.x, f.z);
+	if (flat.length() < 0.7f) {
+		return; // Looks down or up: the ground all round is in sight, or none is.
+	}
+	const Vector2 view = cam->get_viewport()->get_visible_rect().size;
+	const float half = Math::deg_to_rad(cam->get_fov()) * 0.5f;
+	const float across = cam->get_keep_aspect_mode() == Camera3D::KEEP_HEIGHT && view.y > 0.0f ? Math::atan(Math::tan(half) * view.x / view.y) : half;
+	const Vector3 at = cam->get_global_position();
+	stream_ahead_from = Vector2(at.x, at.z);
+	stream_ahead = flat.normalized();
+	stream_ahead_angle = across / flat.length() + Math::deg_to_rad(10.0f); // Wider on the ground the more it is tilted.
 }
 
 Vector3 VegetationField3D::_stream_nearest_eye(const Rect2 &p_rect) const {
@@ -9956,10 +10368,14 @@ void VegetationField3D::_stream_clear() {
 	stream_setup_valid = false; // The maps job's result is dropped.
 	_stream_maps_finish();
 	for (StreamJob *job : stream_jobs) {
-		_stream_job_finish(job, true);
+		_stream_job_cancel(job);
+	}
+	_stream_runners_reap(true); // With no job waiting each ends after its slice, and every job is done.
+	for (StreamJob *job : stream_jobs) {
 		memdelete(job);
 	}
 	stream_jobs.clear();
+	_stream_ground_reset();
 	for (KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
 		for (uint32_t s = 0; s < kv.value->nodes.size(); s++) {
 			_stream_free_species(kv.value, s);
@@ -9994,6 +10410,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			return;
 		}
 		stream_setup_valid = true;
+		_stream_ground_reset();
 		impostors_traced = _path_traced();
 		_draw_blocks_clear();
 		draw_blocks_active = _draw_blocks_wanted();
@@ -10020,6 +10437,19 @@ void VegetationField3D::_stream_update(double p_delta) {
 	bool busy = false;
 	uint32_t why = 0;
 
+	_stream_read_ahead();
+	// The view moved: the jobs waiting are ordered from where it is now, and those out of its reach (it jumped) are dropped.
+	for (StreamJob *job : stream_jobs) {
+		const Rect2 tiles(Vector2(job->tiles.position) * ts, Vector2(job->tiles.size) * ts);
+		if (stream_views.margin_xz(tiles) > ts * 1.5f) {
+			_stream_job_cancel(job);
+		} else {
+			MutexLock lock(stream_queue_mutex);
+			job->order = _stream_order(tiles);
+		}
+	}
+	_stream_runners_reap(false);
+
 	// Placed tiles back from the workers.
 	for (uint32_t i = 0; i < stream_jobs.size();) {
 		StreamJob *job = stream_jobs[i];
@@ -10027,7 +10457,11 @@ void VegetationField3D::_stream_update(double p_delta) {
 			i++;
 			continue;
 		}
-		_stream_job_finish(job, false);
+		if (job->cancel.is_set()) {
+			memdelete(job);
+			stream_jobs.remove_at_unordered(i);
+			continue;
+		}
 		for (const TileOut &out : job->out) {
 			const Vector2i tile = out.tile;
 			StreamTile **existing = stream_tiles.getptr(tile);
@@ -10097,6 +10531,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		const float want = edit_burst ? EDIT_PREVIEW_DENSITY : 1.0f;
 		if (want != stream_setup.preview_density) {
 			stream_setup.preview_density = want;
+			_stream_ground_reset();
 		}
 		if (want >= 1.0f) {
 			for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
@@ -10107,7 +10542,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 	}
-		if (removal_dirty.has_area() && stream_jobs.is_empty()) {
+	if (removal_dirty.has_area() && stream_jobs.is_empty()) {
 		stream_setup.removals = plant_removals;
 		const Rect2 near = removal_dirty.grow(stream_setup.max_footprint + 0.5f);
 		for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
@@ -10116,6 +10551,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 		removal_dirty = Rect2();
+		_stream_ground_reset();
 	}
 	if (exclusion_dirty.has_area() && stream_jobs.is_empty()) {
 		// Keep-out areas moved (editor-tools.md C): the setup reads them again and the tiles there are placed again.
@@ -10127,6 +10563,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 		exclusion_dirty = Rect2();
+		_stream_ground_reset();
 	}
 	if (mask_dirty.has_area() && stream_jobs.is_empty()) {
 		// The density mask was painted (editor-tools.md B): the setup reads it again and the tiles there are placed again.
@@ -10148,6 +10585,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 		mask_dirty = Rect2();
+		_stream_ground_reset();
 	}
 	if (holes_dirty.has_area() && stream_jobs.is_empty()) {
 		stream_setup.holes.read(VegetationHoles::source_of(stream_setup.map));
@@ -10159,6 +10597,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 		holes_dirty = Rect2();
+		_stream_ground_reset();
 	}
 	// Burn ages changed: the grid samples the area again (all of it when it held no burn) and the tiles there are
 	// placed again with the new ages, each swapped in when its replacement is ready.
@@ -10189,6 +10628,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 		burn_dirty = Rect2();
+		_stream_ground_reset();
 		variants_waiting = true; // A new burn may need deferred fire variants.
 		_copy_context(su);
 	}
@@ -10227,6 +10667,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 		stand_dirty = Rect2();
+		_stream_ground_reset();
 		_copy_context(su);
 	}
 	struct Pending {
@@ -10414,13 +10855,15 @@ void VegetationField3D::_stream_update(double p_delta) {
 			job->density = stream_setup.preview_density;
 			// A rock_field's stones round the tiles, fetched here on the main thread (RockField3D places its cells here).
 			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts), job->rocks);
-			{
-				MutexLock lock(job->mutex); // Its first slice reads job->task once this is stored.
-				job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
-			}
+			job->order = _stream_order(Rect2(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts));
+			job->run.ground = stream_ground;
 			stream_jobs.push_back(job);
+			MutexLock lock(stream_queue_mutex);
+			stream_queue.push_back(job);
 		}
+		_stream_runners_start();
 	}
+	_stream_ground_trim();
 	busy = busy || !stream_jobs.is_empty();
 	why |= stream_jobs.is_empty() ? 0 : 4;
 	if (_update_far_shell(centre, t0, budget)) {
@@ -10780,6 +11223,14 @@ bool VegetationField3D::_stream_change_waiting() const {
 	return stand && stream_setup_valid && stand->get_stand_generation() != stand_seen;
 }
 
+TypedArray<Vector2i> VegetationField3D::get_stream_tiles() const {
+	TypedArray<Vector2i> r;
+	for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
+		r.push_back(kv.key);
+	}
+	return r;
+}
+
 int VegetationField3D::get_stream_pending() const {
 	if (!streaming) {
 		return 0;
@@ -10863,6 +11314,7 @@ void VegetationField3D::_follow_floods(double p_delta) {
 		return;
 	}
 	const float ts = stream_setup.tile_size;
+	bool moved = false;
 	for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
 		StreamTile *t = kv.value;
 		const uint64_t key = _flood_key(kv.key, ts);
@@ -10874,7 +11326,11 @@ void VegetationField3D::_follow_floods(double p_delta) {
 			t->stale = true; // Placed again; the old one shows until the new one is in.
 			t->flood_key = key;
 			flood_tiles++;
+			moved = true;
 		}
+	}
+	if (moved) {
+		_stream_ground_reset();
 	}
 	flood_follow = true;
 }
@@ -10905,6 +11361,7 @@ void VegetationField3D::_follow_hay(double p_delta) {
 			for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
 				kv.value->stale = true; // Placed again; the old one shows until the new one is in.
 			}
+			_stream_ground_reset();
 		}
 	} else if (!streaming && plant_count > 0) {
 		queue_populate();
@@ -11073,6 +11530,7 @@ void VegetationField3D::_notification(int p_what) {
 							const bool desert_shrub = old.desert_shrub;
 							const Vector2 colonnade = old.colonnade;
 							const float halo = old.halo;
+							const bool canopy_after = old.canopy_after;
 							const Ref<PlantSpecies> sp = old.sp;
 							stream_setup.species[s] = PlaceSpecies();
 							_setup_species(stream_setup, s, sp, pixel);
@@ -11081,11 +11539,13 @@ void VegetationField3D::_notification(int p_what) {
 							ps.desert_shrub = desert_shrub;
 							ps.colonnade = colonnade;
 							ps.halo = halo;
+							ps.canopy_after = canopy_after;
 						}
 						_copy_context(stream_setup);
 						for (KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
 							kv.value->stale = true;
 						}
+						_stream_ground_reset();
 					}
 				}
 			}
@@ -11110,6 +11570,7 @@ void VegetationField3D::_notification(int p_what) {
 						still_frozen = true;
 						still_at = _stream_centre();
 						patterns.clear();
+						_stream_ground_reset();
 					}
 				}
 			}
@@ -11482,6 +11943,8 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stream_budget_msec"), &VegetationField3D::get_stream_budget_msec);
 	ClassDB::bind_method(D_METHOD("set_stream_maps_radius", "radius"), &VegetationField3D::set_stream_maps_radius);
 	ClassDB::bind_method(D_METHOD("get_stream_maps_radius"), &VegetationField3D::get_stream_maps_radius);
+	ClassDB::bind_method(D_METHOD("get_stream_tiles"), &VegetationField3D::get_stream_tiles);
+	ClassDB::bind_method(D_METHOD("get_stream_ground_stats"), &VegetationField3D::get_stream_ground_stats);
 	ClassDB::bind_method(D_METHOD("get_stream_tile_count"), &VegetationField3D::get_stream_tile_count);
 	ClassDB::bind_method(D_METHOD("is_stream_idle"), &VegetationField3D::is_stream_idle);
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &VegetationField3D::set_still_shot);

@@ -135,10 +135,22 @@
 				The last streamed frame's main-thread cost: [code]stream_ms[/code] (tile placement and commits), [code]blocks_ms[/code] (draw blocks rebuilt, see [member draw_block_size]) and [code]block_nodes[/code] (block nodes built).
 			</description>
 		</method>
+		<method name="get_stream_ground_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				How often [member streaming] shares the ground its tiles are placed over, in tiles of one species since the setup last changed: [code]placed[/code] (placed once, for every job), [code]shared[/code] (taken from another job) and [code]alone[/code] (placed by one job for itself, at the edge of its reach).
+			</description>
+		</method>
 		<method name="get_stream_tile_count" qualifiers="const">
 			<return type="int" />
 			<description>
 				The number of placed tiles held around the centre while [member streaming].
+			</description>
+		</method>
+		<method name="get_stream_tiles" qualifiers="const">
+			<return type="Vector2i[]" />
+			<description>
+				The placed tiles held around the centre while [member streaming], in units of [member tile_size].
 			</description>
 		</method>
 		<method name="get_tree_reach" qualifiers="const">
