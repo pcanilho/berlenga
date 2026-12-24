@@ -19,8 +19,8 @@
 #define RT_LEAF_COUNT_SUN_PHOTONS_WET 13u // Photons and probes that entered water.
 #define RT_LEAF_COUNT_MOTION_HITS 14u // Hits that ask where their point was last frame (camera hits, guide rays).
 #define RT_LEAF_COUNT_MOTION_LOOKUPS 15u // Times it was worked out: one a hit with hit_motion_once.
-#define RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY 16u // Photons' and medium probes' hits that reported before their material ran,
-#define RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE 17u // and those that ran it: glass, water, leaves that write TRANSMISSION.
+#define RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY 28u // Photons' and medium probes' hits that reported before their material ran,
+#define RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE 29u // and those that ran it: glass, water, leaves that write TRANSMISSION.
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
