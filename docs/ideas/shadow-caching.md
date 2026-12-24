@@ -435,4 +435,12 @@ Pictures against the same frames with every cascade drawn: 44 to 49 dB. What dif
 shadows are up to three frames old: in that part of the picture 0.1 to 0.6 of 255 on average, where the leaves' own
 motion changes 10 to 11 from one frame to the next, and the change from frame to frame is the same with and without. In
 `docs/bench/shadow_cache` (`--fixed-fps 60`, `--set=far_cascades_every_other_frame:false` for the reference) the worst
-128-pixel tile is at 41.7 to 46.6 dB, also around the frame on which its boxes start (`--mover-from`) or stop.
+128-pixel tile is at 52 to 58 dB at walking pace (`--speed=0.02 --sun-turn=0.0002`), and at 38 dB on the one frame on which
+its boxes start (`--mover-from`), whose old shadows stand beside the new. At the bench's own 9 m/s a masked cascade is kept
+for one frame only; there it is at 41.7 to 46.6 dB.
+
+What keeps a cascade valid is the light's last draw into the atlas: it must have been the atlas's last draw, for the same
+viewport, and the cascade's rectangle must follow from the same size, number of shadowed lights, place among them and number
+of splits. Counting draws against frames is not enough: a view that skips the frame on which another draws has as many draws
+as frames. `--other-view=0 --mover-to=0` draws that case: the far shadows were gone for two frames (16.5 dB in the
+worst tile), and are at 51 dB and up now.

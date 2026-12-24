@@ -3006,7 +3006,7 @@ static CachedCascadeWindow _cached_cascade_window(const Basis &p_basis, const Ve
 	return w;
 }
 
-void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_index, uint32_t p_shadow_count, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect) {
+void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_index, uint32_t p_shadow_count, RID p_viewport, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect) {
 	// For later tight culling, the light culler needs to know the details of the directional light.
 	light_culler->prepare_directional_light(p_instance, p_shadow_index);
 
@@ -3466,6 +3466,15 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	const real_t kept_turn = CLAMP(last_turn * KEPT_CASCADE_TURN_AHEAD, KEPT_CASCADE_TURN, KEPT_CASCADE_TURN_MAX);
 	light->kept_view_frame = frame;
 	light->kept_view_basis = p_cam_transform.basis;
+	// Every view and scenario draws into one atlas: what is kept holds only while each draw into it since was this light's,
+	// for this viewport (a reflection probe has none).
+	if (light->atlas_draw + 1 != directional_atlas_draws || light->atlas_viewport != p_viewport || p_viewport.is_null()) {
+		for (InstanceLightData::KeptCascade &k : light->kept_cascades) {
+			k.light_count = 0;
+		}
+	}
+	light->atlas_draw = directional_atlas_draws;
+	light->atlas_viewport = p_viewport;
 	for (int i = kept_from; every_other && i < splits; i++) {
 		const int turn = i - kept_from;
 		const int frames = draw_interval(i);
@@ -3477,10 +3486,10 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// Its casters were culled to what the camera saw then, grown by KEPT_CASCADE_MOVE and k.turn: a camera that moved,
 		// turned or zoomed out past them may see a point whose casters were left out.
 		const bool looks_past = k.masked && (k.camera.distance_to(p_cam_transform.origin) > KEPT_CASCADE_MOVE || view_turn(k.camera_basis) > k.turn || k.camera_projection != p_cam_projection);
-		// Drawn since by this light's view alone, into the same rectangles of the same atlas.
+		// In the same rectangle of the atlas.
+		const bool same_rect = k.light_count == p_shadow_count && k.light_index == p_shadow_index && k.splits == splits && k.texture_size == texture_size;
 		const uint64_t age = frame - k.frame;
-		const bool same_atlas = directional_atlas_draws - k.atlas_draw == age && k.texture_size == texture_size && k.light_count == p_shadow_count;
-		if (age >= 1 && age < uint64_t(frames) && !k.redraw && same_atlas && k.camera.distance_to(p_cam_transform.origin) <= 2.0 && k.direction.dot(direction) >= 0.99999985 && !looks_past) { // 0.03 degrees
+		if (age >= 1 && age < uint64_t(frames) && !k.redraw && same_rect && k.camera.distance_to(p_cam_transform.origin) <= 2.0 && k.direction.dot(direction) >= 0.99999985 && !looks_past) { // 0.03 degrees
 			cull.shadows[p_shadow_index].drawn_cascades &= ~(1u << i);
 		}
 	}
@@ -3523,10 +3532,11 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			k.bias_scale = cascade.bias_scale;
 			k.range_begin = cascade.range_begin;
 			k.uv_scale = cascade.uv_scale;
-			k.frame = cull.rt_enabled ? 0 : frame; // Path tracing draws none.
+			k.frame = frame;
 			k.texture_size = texture_size;
-			k.light_count = p_shadow_count;
-			k.atlas_draw = directional_atlas_draws;
+			k.light_count = cull.rt_enabled ? 0 : p_shadow_count; // Path tracing draws none.
+			k.light_index = p_shadow_index;
+			k.splits = splits;
 			k.redraw = false;
 			k.movers_saved = false;
 			k.movers_drawn = false;
@@ -5709,7 +5719,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		directional_atlas_draws += lights_with_shadow.is_empty() ? 0 : 1;
 
 		for (int i = 0; i < lights_with_shadow.size(); i++) {
-			_light_instance_setup_directional_shadow(i, lights_with_shadow.size(), lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
+			_light_instance_setup_directional_shadow(i, lights_with_shadow.size(), p_viewport, lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
 		}
 	}
 
