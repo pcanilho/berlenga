@@ -365,6 +365,8 @@ public:
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;
+		// Every discard sits in a page bake or the camera cut-out: none runs in a colour pass the cut cannot reach.
+		bool discard_only_bake_or_cutout = false;
 		// The shader has the camera cut-out (BaseMaterial3D camera_cutout, get_camera_cutout_functions_code()).
 		bool has_camera_cutout = false;
 		bool uses_roughness = false;

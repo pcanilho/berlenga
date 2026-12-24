@@ -780,6 +780,19 @@ float GPUParticles3D::get_amount_ratio() const {
 	return amount_ratio;
 }
 
+void GPUParticles3D::set_active_amount(int p_amount) {
+	ERR_FAIL_COND_MSG(p_amount < 0, "Active amount of particles cannot be negative.");
+	if (active_amount == p_amount) {
+		return;
+	}
+	active_amount = p_amount;
+	RS::get_singleton()->particles_set_active_amount(particles, p_amount);
+}
+
+int GPUParticles3D::get_active_amount() const {
+	return active_amount;
+}
+
 void GPUParticles3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_emitting", "emitting"), &GPUParticles3D::set_emitting);
 	ClassDB::bind_method(D_METHOD("set_amount", "amount"), &GPUParticles3D::set_amount);
@@ -861,6 +874,8 @@ void GPUParticles3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_amount_ratio", "ratio"), &GPUParticles3D::set_amount_ratio);
 	ClassDB::bind_method(D_METHOD("get_amount_ratio"), &GPUParticles3D::get_amount_ratio);
+	ClassDB::bind_method(D_METHOD("set_active_amount", "amount"), &GPUParticles3D::set_active_amount);
+	ClassDB::bind_method(D_METHOD("get_active_amount"), &GPUParticles3D::get_active_amount);
 
 	ClassDB::bind_method(D_METHOD("request_particles_process", "process_time", "process_time_residual"), &GPUParticles3D::request_particles_process, DEFVAL(0.0));
 
@@ -870,6 +885,7 @@ void GPUParticles3D::_bind_methods() {
 	ADD_PROPERTY_DEFAULT("emitting", true); // Workaround for doctool in headless mode, as dummy rasterizer always returns false.
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "amount", PROPERTY_HINT_RANGE, "1,1000000,1,exp"), "set_amount", "get_amount"); // FIXME: Evaluate support for `exp` in integer properties, or remove this.
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "amount_ratio", PROPERTY_HINT_RANGE, "0,1,0.0001"), "set_amount_ratio", "get_amount_ratio");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "active_amount", PROPERTY_HINT_RANGE, "0,1000000,1,exp"), "set_active_amount", "get_active_amount");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "sub_emitter", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "GPUParticles3D"), "set_sub_emitter", "get_sub_emitter");
 	ADD_GROUP("Time", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lifetime", PROPERTY_HINT_RANGE, "0.01,600.0,0.01,or_greater,exp,suffix:s"), "set_lifetime", "get_lifetime");

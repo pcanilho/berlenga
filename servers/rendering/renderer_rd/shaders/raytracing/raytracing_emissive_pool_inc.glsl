@@ -11,6 +11,9 @@
 #define RT_EMISSIVE_POOL_UINTS 8u
 
 uint rt_emissive_count() {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS)) {
+		return 0u;
+	}
 	uint b = rt_light_grid[9];
 	return b == 0u ? 0u : rt_light_grid[b];
 }
