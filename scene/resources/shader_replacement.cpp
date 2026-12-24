@@ -123,6 +123,7 @@ Ref<Shader> ShaderReplacement::get_shader(uint32_t p_index) const {
 void ShaderReplacement::finish() {
 	closing.set();
 	while (in_flight.get() > 0) {
+		RenderingServer::get_singleton()->sync(); // What a worker asked the server for and waits on.
 		MessageQueue::get_main_singleton()->flush(); // Their _compiled(), which lets go of the shaders.
 		if (in_flight.get() > 0) {
 			OS::get_singleton()->delay_usec(500);
