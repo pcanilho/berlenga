@@ -3396,8 +3396,9 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardMobile *inst = static_cast<GeometryInstanceForwardMobile *>((*p_render_data->instances)[i]);
 
+		// (two views see past different sides of the cut: any open cut counts there)
 		if (cutout_fill) {
-			inst->in_camera_cutout = p_render_data->scene_data->view_count > 1 || cutout.reaches(inst->transformed_aabb);
+			inst->in_camera_cutout = (cutout.on && p_render_data->scene_data->view_count > 1) || cutout.reaches(inst->transformed_aabb);
 		}
 
 		Vector3 center = inst->transform.origin;
