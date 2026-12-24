@@ -459,6 +459,7 @@ private:
 		uint32_t build_count = 0;
 		bool async_compute = false; // May run on the async compute queue (see set_async_compute).
 		bool new_submission = false; // The next piece of the batch before it: it begins a queue submission of its own.
+		bool divided = false; // A piece of a divided batch, the first one included.
 
 		_FORCE_INLINE_ RecordedAccelerationStructureBuild *builds() {
 			return reinterpret_cast<RecordedAccelerationStructureBuild *>(&this[1]);
@@ -1004,6 +1005,7 @@ private:
 	bool frame_overlap = false;
 	int32_t frame_tail_command_index = -1;
 	uint32_t batch_pieces = 0; // Commands of this frame with RecordedAccelerationStructureBuildBatchCommand::new_submission.
+	uint32_t divided_batches = 0; // Recorded in this frame.
 	uint32_t tracker_set_current = 0;
 	HashSet<ResourceTracker *> tail_trackers[2];
 	HashSet<ResourceTracker *> group_trackers[2][ASYNC_GROUP_MAX];

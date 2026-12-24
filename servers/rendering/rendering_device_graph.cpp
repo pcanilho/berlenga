@@ -2299,9 +2299,10 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	}
 
 	// Command buffers for the most segments a frame can have (the parts add up to four cuts, and one per piece of a
-	// divided batch), made before anything is changed so a failure leaves the frame to the serial path.
+	// divided batch, whose pieces also stand apart from what comes before and after them), made before anything is
+	// changed so a failure leaves the frame to the serial path.
 	const uint32_t max_batch_pieces = MIN(batch_pieces, BATCH_PIECES_MAX);
-	while (r_command_buffer_pool.parallel_pools.size() < PARALLEL_RECORDING_MAX_SEGMENTS + 2 * ASYNC_GROUP_MAX + 1 + max_batch_pieces) {
+	while (r_command_buffer_pool.parallel_pools.size() < PARALLEL_RECORDING_MAX_SEGMENTS + 2 * ASYNC_GROUP_MAX + 1 + max_batch_pieces + 2 * divided_batches) {
 		RDD::CommandPoolID pool = driver->command_pool_create(command_queue_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
 		ERR_FAIL_COND_V(!pool, false);
 		RDD::CommandBufferID buffer = driver->command_buffer_create(pool);
@@ -2468,15 +2469,19 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		return part;
 	};
 
-	// Weigh the levels by recorded bytes; driver callbacks keep their level on the calling thread.
+	// Weigh the levels by recorded bytes; driver callbacks and the pieces of a divided batch keep their level on the
+	// calling thread.
 	thread_local LocalVector<uint64_t> level_weights;
 	thread_local LocalVector<uint8_t> level_has_callback;
+	thread_local LocalVector<uint8_t> level_has_piece;
 	level_weights.resize(level_count);
 	level_has_callback.resize(level_count);
+	level_has_piece.resize(level_count);
 	uint64_t total_weight = 0;
 	for (uint32_t l = 0; l < level_count; l++) {
 		uint64_t weight = 0;
 		bool has_callback = false;
+		bool has_piece = false;
 		for (uint32_t i = r_level_starts[l]; i < r_level_starts[l + 1]; i++) {
 			const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[r_sorted_commands[i].index]]);
 			weight += PARALLEL_RECORDING_COMMAND_BYTES;
@@ -2494,12 +2499,19 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 					// Callbacks (DLSS, Streamline, compositor hooks) are recorded on the render thread, as before.
 					has_callback = true;
 				} break;
+				case RecordedCommand::TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH: {
+					// A piece takes less time to record than to hand to another thread. It also keeps the first builds of a
+					// run off several threads at once: Mesa makes its build pipelines then, and can return a
+					// wrong one when two threads make the same one (vk_meta_cache_object()).
+					has_piece = has_piece || reinterpret_cast<const RecordedAccelerationStructureBuildBatchCommand *>(command)->divided;
+				} break;
 				default: {
 				} break;
 			}
 		}
 		level_weights[l] = weight;
 		level_has_callback[l] = has_callback;
+		level_has_piece[l] = has_piece;
 		total_weight += weight;
 	}
 
@@ -2526,7 +2538,7 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			empty.part = segments.size() > 0 ? segments[segments.size() - 1].part + 1 : 0;
 			segments.push_back(empty);
 		}
-		if (segments.is_empty() || segments[segments.size() - 1].part != part || (segments[segments.size() - 1].level_count > 0 && segment_weight >= target_weight)) {
+		if (segments.is_empty() || segments[segments.size() - 1].part != part || (segments[segments.size() - 1].level_count > 0 && (segment_weight >= target_weight || level_has_piece[l] != level_has_piece[l - 1]))) {
 			ParallelSegment next;
 			next.first_level = l;
 			next.part = part;
@@ -2535,7 +2547,7 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		}
 		ParallelSegment &current = segments[segments.size() - 1];
 		current.level_count++;
-		current.on_calling_thread = current.on_calling_thread || level_has_callback[l];
+		current.on_calling_thread = current.on_calling_thread || level_has_callback[l] || level_has_piece[l];
 		segment_weight += level_weights[l];
 	}
 	if (segments.is_empty()) {
@@ -3228,6 +3240,7 @@ void RenderingDeviceGraph::begin() {
 	// Frame overlap: this frame's sets become the previous frame's.
 	frame_tail_command_index = -1;
 	batch_pieces = 0;
+	divided_batches = 0;
 	previous_tail_valid = current_tail_valid;
 	previous_late_groups = current_late_groups;
 	current_tail_valid = false;
@@ -3360,6 +3373,7 @@ void RenderingDeviceGraph::add_tlas_build(RDD::AccelerationStructureID p_acceler
 
 void RenderingDeviceGraph::add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute, VectorView<uint32_t> p_piece_starts) {
 	int32_t previous_index = -1;
+	divided_batches += p_piece_starts.size() > 0 ? 1 : 0;
 	for (uint32_t p = 0; p <= p_piece_starts.size(); p++) {
 		const uint32_t first = p == 0 ? 0 : p_piece_starts[p - 1];
 		const uint32_t last = p < p_piece_starts.size() ? p_piece_starts[p] : p_builds.size();
@@ -3373,6 +3387,7 @@ void RenderingDeviceGraph::add_acceleration_structure_build_batch(VectorView<Rec
 		command->build_count = last - first;
 		command->async_compute = p_async_compute;
 		command->new_submission = p > 0;
+		command->divided = p_piece_starts.size() > 0;
 
 		RecordedAccelerationStructureBuild *builds = command->builds();
 		for (uint32_t i = first; i < last; i++) {
