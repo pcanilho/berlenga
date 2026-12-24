@@ -3144,7 +3144,8 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 
 			if (p_render_list == RENDER_LIST_OPAQUE) {
 				if (surf->color_material && !surf->color_ready) {
-					surf->color_ready = !surf->color_material->shader_data->pipeline_hash_map.has_compilations_pending();
+					// Its ubershaders, which any draw can use: the specialised ones follow in the background.
+					surf->color_ready = !surf->color_material->shader_data->pipeline_hash_map.has_compilations_pending([](const SceneShaderForwardMobile::ShaderData::PipelineKey &p_key) { return p_key.ubershader != 0; });
 				}
 				surf->color_region_off = region_gates && surf->get_color_shader() ? surf->get_color_shader()->region_off(inst->transformed_aabb) : 0;
 			}
