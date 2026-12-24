@@ -152,7 +152,47 @@ TEST_CASE("[RTBuildMemoryBudget] No memory left stops the frame, not the next") 
 	budget.begin_frame(2, 0);
 	CHECK(budget.last_frame_exhausted());
 	CHECK(budget.last_frame_waited());
+	CHECK_FALSE(budget.admit(1.0f, 100)); // The one that failed is passed over,
+	CHECK(budget.admit(1.0f, 100)); // the next has its turn.
+	budget.begin_frame(3, 0);
 	CHECK(budget.admit(1.0f, 100));
+}
+
+TEST_CASE("[RTBuildMemoryBudget] Pieces that fail each frame don't keep the others from their turn") {
+	RTBuildMemoryBudget budget;
+	bool built[6] = {};
+	for (uint32_t frame = 1; frame <= 8; frame++) {
+		budget.begin_frame(frame, 0);
+		for (uint32_t i = 0; i < 6; i++) {
+			if (built[i] || !budget.admit(1.0f, 100)) {
+				continue;
+			}
+			if (i == 0 || i == 2) { // Never fit.
+				budget.set_exhausted();
+			} else {
+				built[i] = true;
+			}
+		}
+	}
+	CHECK_FALSE(built[0]);
+	CHECK(built[1]);
+	CHECK_FALSE(built[2]);
+	CHECK(built[3]);
+	CHECK(built[4]);
+	CHECK(built[5]);
+}
+
+TEST_CASE("[RTBuildMemoryBudget] One is built a frame beside moving geometry that takes the whole limit") {
+	RTBuildMemoryBudget budget;
+	uint32_t built = 0;
+	for (uint32_t frame = 1; frame <= 4; frame++) {
+		budget.begin_frame(frame, MB);
+		budget.add_created(2 * MB);
+		for (uint32_t i = built; i < 4; i++) {
+			built += build(budget, 10.0f, 1000) ? 1 : 0;
+		}
+		CHECK(built == frame);
+	}
 }
 
 TEST_CASE("[RTBuildMemoryBudget] Built only refuses without counting") {

@@ -56,10 +56,13 @@ private:
 	uint64_t last_limit = 0; // what the nearer ones leave of the limit for it,
 	uint64_t last_created = 0; // and what was made there.
 	bool admitted_last = false;
+	bool admitted_any = false;
 	bool exhausted = false;
 	bool was_exhausted = false;
 	bool had_waiting = false;
 	bool built_only = false;
+	uint32_t passed_over = 0; // Asked first and refused, for what failed the frame before for want of memory:
+	uint32_t pass_over = 0; // as many as this.
 	uint64_t waiting_bytes[DISTANCES] = {};
 	// Bytes a triangle takes before compaction, as measured on what was made: by driver and by build flags.
 	double measured_bytes = 0.0;
@@ -104,6 +107,10 @@ public:
 		admitted_last = false;
 		_set_reach();
 		had_waiting = waiting > 0;
+		// The one that failed asks first again, and would keep the others from their turn if it failed each time.
+		pass_over = exhausted ? pass_over + (admitted_any ? 1 : 0) : 0;
+		passed_over = 0;
+		admitted_any = false;
 		was_exhausted = exhausted;
 		created = 0;
 		waiting = 0;
@@ -117,15 +124,21 @@ public:
 
 	// Whether geometry of p_triangles may be made now, p_distance from the camera. When not, it is counted as waiting:
 	// the caller leaves it out, or traces what it has in its place, and asks again next frame. The last one admitted may
-	// pass the limit by its own size, so one larger than the limit is still made.
+	// pass the limit by its own size, so one larger than the limit is still made. One is always admitted, whatever
+	// add_created() counted for what doesn't ask (moving geometry).
 	bool admit(float p_distance, uint64_t p_triangles, uint64_t p_buffer_bytes = 0) {
 		if (built_only) {
 			return false;
 		}
 		const uint32_t index = _distance_index(p_distance);
-		if (!exhausted && (limit == 0 || (created < limit && (index < last_distance || (index == last_distance && last_created < last_limit))))) {
-			admitted_last = index == last_distance;
-			return true;
+		const bool in_reach = index < last_distance || (index == last_distance && last_created < last_limit);
+		if (!exhausted && (limit == 0 || (in_reach && (created < limit || !admitted_any)))) {
+			if (passed_over >= pass_over) {
+				admitted_last = index == last_distance;
+				admitted_any = true;
+				return true;
+			}
+			passed_over++;
 		}
 		waiting++;
 		_count(p_distance, p_triangles, p_buffer_bytes);
@@ -154,8 +167,8 @@ public:
 		exhausted = true;
 		waiting++;
 	}
-	// Something the limit doesn't hold back met is_exhausted(): asked for again next frame.
-	void add_waiting() { waiting++; }
+	// Something the limit doesn't hold back met is_exhausted(), or something already counted this frame asks again.
+	void add_waiting() { waiting += built_only ? 0 : 1; }
 	bool is_exhausted() const { return exhausted; }
 
 	// While set, admit() refuses without counting: for surfaces whose group already waits.

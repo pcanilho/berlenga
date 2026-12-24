@@ -1139,6 +1139,8 @@ struct RTCacheEntry {
 	uint32_t cached_counter = 0;
 	uint32_t cached_rid_version = 0;
 	uint8_t failed_attempts = 0;
+	uint32_t waited_frame = UINT32_MAX; // Counted in RTBuildMemoryBudget then,
+	float waited_distance = 0.0f; // from this far.
 	uint64_t size_bytes = 0;
 };
 
@@ -3042,7 +3044,9 @@ private:
 	uint32_t _idle_frames_kept(uint32_t p_frames) const { return build_memory_short ? MIN(p_frames, 8u) : p_frames; }
 	void _count_new_blas(RID p_blas, Span<RD::AccelerationStructureGeometry> p_geometries);
 	RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list);
+	bool _note_memory_short();
 	bool _admit_surface(const void *p_surf, uint32_t p_lod);
+	bool _admit_cached(RTCacheEntry &r_entry, uint64_t p_triangles);
 	RTSurfaceData *_built_surface_level(uint32_t p_cache_key, uint32_t p_mesh_rid_version, uint32_t p_surface_invalidation_counter, uint32_t p_lod);
 	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
 	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
