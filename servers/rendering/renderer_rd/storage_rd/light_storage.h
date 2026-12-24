@@ -888,6 +888,8 @@ public:
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 		return li->shadow_transform[p_index].bias_scale;
 	}
+	// A directional cascade's depth and normal bias together (m), as update_light_buffers() gives them to its receivers.
+	float light_instance_get_directional_shadow_bias(RID p_light_instance, int p_index) const;
 	_FORCE_INLINE_ float light_instance_get_shadow_range(RID p_light_instance, int p_index) {
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 		return li->shadow_transform[p_index].farplane;

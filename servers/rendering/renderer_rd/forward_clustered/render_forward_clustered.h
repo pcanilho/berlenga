@@ -1241,6 +1241,7 @@ protected:
 	static constexpr uint32_t SHADOW_VIEWS_RECTS = 16;
 	static constexpr uint32_t SHADOW_VIEWS_ORIGINS = SHADOW_VIEWS_RECTS + SHADOW_VIEWS_MAX * 16;
 	static constexpr uint32_t SHADOW_VIEWS_HEADER = SHADOW_VIEWS_ORIGINS + SHADOW_VIEWS_MAX * 16;
+	float thin_caster_push = 0.0; // The shadow pass being set up (RenderSceneDataRD::thin_caster_push).
 	struct ShadowViewPending {
 		RID light;
 		RID framebuffer;
@@ -1251,6 +1252,7 @@ protected:
 		float zfar = 0.0;
 		bool reverse_cull_face = false;
 		bool use_pancake = false;
+		float thin_caster_push = 0.0;
 		bool flip_y = false;
 		float lod_distance_multiplier = 0.0;
 		float screen_mesh_lod_threshold = 0.0;

@@ -869,6 +869,19 @@ void LightStorage::light_instance_set_aabb(RID p_light_instance, const AABB &p_a
 	light_instance->aabb = p_aabb;
 }
 
+float LightStorage::light_instance_get_directional_shadow_bias(RID p_light_instance, int p_index) const {
+	const LightInstance *instance = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL_V(instance, 0.0f);
+	const Light *light = light_owner.get_or_null(instance->light);
+	ERR_FAIL_NULL_V(light, 0.0f);
+	float soft_scale = light->param[RSE::LIGHT_PARAM_SHADOW_BLUR];
+	if (light->param[RSE::LIGHT_PARAM_SIZE] <= 0.0f) {
+		soft_scale *= RendererSceneRenderRD::get_singleton()->directional_shadow_quality_radius_get();
+	}
+	const LightInstance::ShadowTransform &cascade = instance->shadow_transform[p_index];
+	return light->param[RSE::LIGHT_PARAM_SHADOW_BIAS] / 100.0f * cascade.bias_scale * soft_scale + light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * cascade.shadow_texel_size;
+}
+
 void LightStorage::light_instance_set_shadow_transform(RID p_light_instance, const Projection &p_projection, const Transform3D &p_transform, float p_far, float p_split, int p_pass, float p_shadow_texel_size, float p_bias_scale, float p_range_begin, const Vector2 &p_uv_scale) {
 	LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL(light_instance);

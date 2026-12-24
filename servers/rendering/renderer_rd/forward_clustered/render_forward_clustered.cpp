@@ -8139,6 +8139,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 	RID render_texture;
 	float zfar;
 
+	thin_caster_push = 0.0f;
 	bool use_pancake = false;
 	bool render_cubemap = false;
 	bool finalize_cubemap = false;
@@ -8158,6 +8159,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		}
 
 		use_pancake = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_PANCAKE_SIZE) > 0;
+		thin_caster_push = light_storage->light_instance_get_directional_shadow_bias(p_light, p_pass);
 		light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
 		light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
 
@@ -8298,6 +8300,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			_render_shadow_add_clear(p_framebuffer, p_rect);
 		}
 		ShadowViewPending view;
+		view.thin_caster_push = thin_caster_push;
 		view.light = p_light;
 		view.framebuffer = p_framebuffer;
 		view.rect = p_rect;
@@ -8333,6 +8336,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		RID directional_texture = light_storage->directional_shadow_get_texture();
 		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true);
 		ShadowViewPending view;
+		view.thin_caster_push = thin_caster_push;
 		view.light = p_light;
 		view.framebuffer = render_fb;
 		view.rect = atlas_rect;
@@ -8579,6 +8583,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_main_cam_transform;
 	scene_data.shadow_pass = true;
+	scene_data.thin_caster_push = thin_caster_push;
 	scene_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
 	scene_data.dice_spacing = raster_dice_spacing;
 	memcpy(scene_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
@@ -8821,6 +8826,7 @@ void RenderForwardClustered::_shadow_view_scene_data(const ShadowViewPending &p_
 	r_data.time_step = time_step;
 	r_data.main_cam_transform = p_view.main_cam_transform;
 	r_data.shadow_pass = true;
+	r_data.thin_caster_push = p_view.thin_caster_push;
 	r_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
 	r_data.dice_spacing = raster_dice_spacing;
 	memcpy(r_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
@@ -9433,6 +9439,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		const ShadowViewPending &view = p_views[v];
 		mm_cull.lamp_moving_casters = view.moving_casters;
 		shadow_append_pages_only = true;
+		thin_caster_push = 0.0f; // A lamp's.
 		_render_shadow_append(view.framebuffer, *view.instances, view.projection, view.transform, view.zfar, 0, 0, view.reverse_cull_face, false, false, view.use_pancake, view.lod_distance_multiplier, view.screen_mesh_lod_threshold, view.rect, view.flip_y, false, false, false, view.render_info, view.viewport_size, view.main_cam_transform);
 		shadow_append_pages_only = false;
 		mm_cull.lamp_moving_casters = false;
