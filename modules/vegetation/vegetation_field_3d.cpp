@@ -52,6 +52,7 @@
 #include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/multimesh.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
 
@@ -6099,6 +6100,8 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 		}
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
 		_far_shell_commit(*job);
+		perf_feature_add(PERF_FAR_SHELL_TILES, 1);
+		perf_feature_add(PERF_FAR_SHELL_TILES_WORKER, 1);
 		memdelete(job);
 		far_shell_jobs.remove_at(i);
 	}
@@ -6174,6 +6177,7 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 		if (first) {
 			_far_shell_build(job);
 			_far_shell_commit(*job);
+			perf_feature_add(PERF_FAR_SHELL_TILES, 1);
 			memdelete(job);
 		} else {
 			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_far_shell_build, job, false, "VegetationField3D far shell");
