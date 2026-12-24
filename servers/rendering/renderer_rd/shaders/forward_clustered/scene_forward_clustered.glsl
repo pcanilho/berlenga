@@ -35,17 +35,18 @@
 // The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws each material over the screen tiles that hold
 // it (visibility_resolve_tiles.glsl), a square point per tile, so no quad is shaded twice along a tile's diagonal. Its
 // fragment stage runs this vertex stage's body per triangle corner (scene_forward_clustered_vertex_inc.glsl).
+// In every variant, as they share one uniform set (visibility_resolve_default_shader_rd).
+layout(set = 1, binding = 57, std430) restrict readonly buffer VisibilityResolveTiles {
+	uint data[]; // Per material, its tiles: column, row in the high half.
+}
+visibility_resolve_tiles;
+
 #ifdef MODE_RENDER_NORMAL_ROUGHNESS
 void main() {
 	vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
 	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 #else
-layout(set = 1, binding = 57, std430) restrict readonly buffer VisibilityResolveTiles {
-	uint data[]; // Per material, its tiles: column, row in the high half.
-}
-visibility_resolve_tiles;
-
 void main() {
 	const float TILE = 8.0;
 	uint tile = visibility_resolve_tiles.data[gl_VertexIndex];
