@@ -4678,7 +4678,8 @@ void GroundSurface3D::_look_ahead(const Vector3 &p_at, float p_delta) {
 	look_tile = tx < tz ? Vector2i(turn.x, 0) : Vector2i(0, turn.y);
 	// Near a corner both edges come within a step or two of each other, too close to work out the second strip after the
 	// first is crossed, and a long frame crosses both at once: both strips and the corner between them are foretold.
-	look_corner = Math::abs(tx - tz) * speed < 1.0f;
+	// A margin keeps it from flipping, and the corner's cells with it, from step to step.
+	look_corner = Math::abs(tx - tz) * speed < (look_corner ? 1.5f : 1.0f);
 
 	const int n = ground_n;
 	const Vector2i way = look_corner ? turn : look_tile;
