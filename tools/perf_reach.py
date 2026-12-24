@@ -11,17 +11,18 @@ cache was merged on correct pictures and held a tenth of the pages path tracing 
 the valley's 3,270 entries, and the assembled plants' parts were never culled one by one. All of it was "on".
 
 tools/perf_reach.json names, for each setting, the PERF_FEATURES counters (docs/ideas/perf-feature-audit.md) that show
-its work and the least they must reach in a scene:
+its work and the least (or most) they must reach in a scene:
 
     "rendering/gpu_driven/part_culling": {"meadow_raster": {"parts_tested": 100000}, "none": {"valley_raster": "why"}}
     "a/b": 0.5   a share: counter a over counter b
+    "a": "<=5"   the most, not the least
     "known": {"valley_pt": "what is wrong, who has it"}   printed, and not a failure until it is fixed
     "as_played": true    judged only in a log without GPU PROFILE lines, which keep async work on the main queue
     "uncounted": "why"   on, with no counter: say what would show it
     "picture": "what"    a look, not a speed-up
 
 static fails for a speed-up without an entry, an entry whose setting is gone or off, and a counter the engine does not
-have. check and log fail for a counter under its least, and for one the log does not print. Exit 1 on a failure, 2 when
+have. check and log fail for a counter past its limit, and for one the log does not print. Exit 1 on a failure, 2 when
 a log is missing or has no PERF_FEATURES line.
 """
 
@@ -132,6 +133,12 @@ def measure(rule, counters):
     return counters[names[0]] / counters[names[1]] if counters[names[1]] else 0.0
 
 
+def limit_of(limit):
+    """A rule's limit as (value, whether it is the most)."""
+    most = isinstance(limit, str)
+    return float(limit.removeprefix("<=") if most else limit), most
+
+
 def check_log(scene, path):
     counters, profiled = read_log(path)
     if counters is None:
@@ -144,16 +151,17 @@ def check_log(scene, path):
         if entry.get("as_played") and profiled:
             print("REACH %s: not judged under --gpu-profile: %s" % (scene, setting))
             continue
-        for rule, least in entry[scene].items():
+        for rule, limit in entry[scene].items():
+            limit, most = limit_of(limit)
             value = measure(rule, counters)
             known = entry.get("known", {}).get(scene)
-            if value is not None and value >= least:
+            if value is not None and (value <= limit if most else value >= limit):
                 passed += 1
                 if known:
                     print("REACH %s: reaches again, take its note out: %s (%s)" % (scene, setting, known))
                 continue
             shown = "not printed" if value is None else "%g" % round(value, 3)
-            print("REACH %s: %s %s: %s %s, at least %g%s" % (scene, "KNOWN" if known else "FAIL", setting, rule, shown, least, " (%s)" % known if known else ""))
+            print("REACH %s: %s %s: %s %s, at %s %g%s" % (scene, "KNOWN" if known else "FAIL", setting, rule, shown, "most" if most else "least", limit, " (%s)" % known if known else ""))
             failed += not known
     print("REACH %s: %d counts reached, %d failed" % (scene, passed, failed))
     return 1 if failed else 0

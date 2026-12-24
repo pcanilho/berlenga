@@ -18,6 +18,12 @@ layout(push_constant, std430) uniform DrawCall {
 	uint instance_index;
 	uint multimesh_motion_vectors_current_offset;
 	uint multimesh_motion_vectors_previous_offset;
+	// Mesh parts (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md), as in scene_forward_clustered_inc.glsl:
+	// the part's word (MeshStorage::multimesh_get_assembly_word()), the first list slot of this draw's level of detail and
+	// the part records each record draws there.
+	uint assembly;
+	uint assembly_band_base;
+	uint assembly_band_parts;
 #ifdef UBERSHADER
 	uint sc_packed_0;
 	uint sc_packed_1;
@@ -278,6 +284,11 @@ bool sc_sss_diffuse_only() {
 // vec4s per record of the MultiMesh's instance state, written this frame (INSTANCE_STATE_VALID); 0: none.
 uint sc_instance_state_per() {
 	return (sc_packed_3() >> 16U) & 7U;
+}
+
+// A mesh part (draw_call.assembly).
+bool sc_assembly() {
+	return (sc_packed_3() & 1048576U) != 0;
 }
 
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
@@ -581,5 +592,18 @@ layout(set = 2, binding = 1, std430) restrict readonly buffer InstanceStates {
 }
 instance_states;
 #endif
+
+#ifdef ASSEMBLY_PARTS_SUPPORTED
+// The part records (owner space) of a mesh part drawn under MultiMesh records: each record's instances go through them.
+layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
+	vec4 data[];
+}
+assembly_parts;
+#define ASSEMBLY_PART_COUNT (sc_assembly() ? draw_call.assembly & 0xFFFFFFu : 0u)
+#define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)
+#define ASSEMBLY_PART_HAS_COLOR ((draw_call.assembly & (1u << 27u)) != 0u)
+#define ASSEMBLY_PART_HAS_CUSTOM ((draw_call.assembly & (1u << 28u)) != 0u)
+#endif
+#define ASSEMBLY_OWNER_SINGLE (sc_assembly() && (draw_call.assembly & (1u << 29u)) != 0u)
 
 /* Set 3 User Material */
