@@ -26,6 +26,7 @@
 #include "core/templates/local_vector.h"
 
 #include "modules/world/world_contracts.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 // A river's current laying the ground cover over (docs/ideas/world-links.md, flowing water → reeds, grass): a coarse
 // square of the drag the water puts on a submerged stem, from WorldWater's surface and flow, which the trample fields
@@ -41,12 +42,16 @@
 class WaterCurrentBend {
 	static constexpr int STRIDE = 4; // texels of the trample field per sample
 	static constexpr float PERIOD = 0.25f; // s until every sample was taken again (the current changes slowly)
+	static constexpr int QUIET_PASSES = 8; // A sample with no bend round it is taken every so many PERIODs (2 s).
 	static constexpr float RHO = 1000.0f, CD = 1.2f, WIDTH = 0.004f, EI = 5e-5f, STEM = 0.4f;
 
 	// The samples: a lattice on whole multiples of STRIDE texels in the world, so one stays where it is while the field
 	// follows the camera. A step samples only the rows and columns the lattice comes onto (as a geometry clipmap's
 	// update, Losasso and Hoppe 2004), and the rest is sampled again a few rows at a time, all of it in PERIOD: 0.25 s
-	// of current was one 3 ms step, and a walking camera took it on every texel it crossed.
+	// of current was one 3 ms step, and a walking camera took it on every texel it crossed. The sweep passes over most
+	// samples without a bend, their own or a neighbour's: only where the current holds blades down or is about to can the
+	// answer be another a quarter of a second later (a narrow band, as level set methods keep one: Adalsteinsson and
+	// Sethian 1995). Reading a river's surface is what a step costs.
 	struct Lattice {
 		Vector2i origin; // in samples
 		int n = 0; // samples a side
@@ -55,6 +60,7 @@ class WaterCurrentBend {
 		uint64_t step = 0; // the engine step the sweep last moved on in
 		float rows_due = 0.0f;
 		int row = 0; // the sweep's next
+		uint32_t pass = 0; // sweeps ended
 		bool valid = false;
 		bool any = false;
 		LocalVector<Vector2> coarse; // bend per sample
@@ -111,14 +117,28 @@ class WaterCurrentBend {
 			l.rows_due = MIN(l.rows_due + p_rows, float(n));
 			const int rows = int(l.rows_due);
 			l.rows_due -= rows;
+			const auto quiet = [&l, n](int p_x, int p_z) {
+				for (int z = MAX(p_z - 1, 0); z <= MIN(p_z + 1, n - 1); z++) {
+					for (int x = MAX(p_x - 1, 0); x <= MIN(p_x + 1, n - 1); x++) {
+						if (l.coarse[z * n + x] != Vector2()) {
+							return false;
+						}
+					}
+				}
+				return true;
+			};
 			for (int z = 0; z < n; z++) {
-				const bool due = Math::posmod(z - l.row, n) < rows || z + move.y < 0 || z + move.y >= n;
+				const int ahead = Math::posmod(z - l.row, n);
+				const bool due = ahead < rows;
+				const uint32_t turn = l.pass + (l.row + ahead >= n ? 1 : 0) + uint32_t(l.origin.x + 3 * (l.origin.y + z));
+				const bool fresh = z + move.y < 0 || z + move.y >= n; // Rows the lattice came onto.
 				for (int x = 0; x < n; x++) {
-					if (due || x + move.x < 0 || x + move.x >= n) {
+					if (fresh || x + move.x < 0 || x + move.x >= n || (due && ((turn + uint32_t(x)) % QUIET_PASSES == 0 || !quiet(x, z)))) {
 						todo.push_back(z * n + x);
 					}
 				}
 			}
+			l.pass += (l.row + rows) / n;
 			l.row = (l.row + rows) % n;
 		}
 		if (todo.is_empty() && l.valid) {
@@ -138,6 +158,7 @@ class WaterCurrentBend {
 		// On this thread, not the pool's: a main-thread wait for a worker group queues behind any long job on the pool
 		// (the valley's grass steps sat idle up to 100 ms for 1 ms of reads).
 		water->heights_at(points.ptr(), count, surfaces.ptr(), false);
+		perf_feature_add(PERF_GRASS_CURRENT_READS, count);
 		for (int i = 0; i < count; i++) {
 			const Vector3 &p = points[i];
 			const float surface = surfaces[i];
