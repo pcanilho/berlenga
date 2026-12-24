@@ -727,7 +727,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	python3 -c "import numpy, PIL" 2>/dev/null || python3 -m pip install --quiet numpy==2.5.5 pillow==13.0.0
 	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" "edges|clusters|60|--edges --shots=20" \
 		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" "backlit|contact_shadows|60|--backlit --shots=20" \
-		"cases|visibility_resolve,resolve_and_software|60|--cases --shots=20" "blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
+		"cases|visibility_resolve,resolve_and_software|60|--cases --shots=20" "displaced|visibility_resolve,visibility_resolve_multimesh|50|--displaced --shots=20" \
+		"blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
 		IFS='|' read -r name switches least bench_args <<<"$run"
 		# shellcheck disable=SC2086 # the bench's arguments
 		if ! VK_ICD_FILENAMES=$ICD python3 tools/raster_switches.py --godot "$GODOT" --out "$OUT/raster_$name" --jobs 2 --timeout 600 \
@@ -738,7 +739,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$r_fail" ]; then
 		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
 	else
-		result PASS "smoke raster speed-ups (8 scenes the same with each speed-up on and off)"
+		result PASS "smoke raster speed-ups (9 scenes the same with each speed-up on and off)"
 	fi
 fi
 

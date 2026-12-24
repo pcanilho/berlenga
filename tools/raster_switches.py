@@ -28,6 +28,7 @@ GPU = "gpu_driven/"
 # Name: the settings to flip, as (setting under rendering/, value).
 SWITCHES = {
     "visibility_resolve": [("forward_clustered/visibility_resolve", "true")],
+    "visibility_resolve_multimesh": [("forward_clustered/visibility_resolve", "true"), ("forward_clustered/visibility_resolve_multimesh", "true")],
     "software_raster": [(GPU + "software_raster", "true")],
     "resolve_and_software": [("forward_clustered/visibility_resolve", "true"), (GPU + "software_raster", "true")],
     "clusters": [(GPU + "cluster_culling", "false")],
