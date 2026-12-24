@@ -1826,7 +1826,6 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
 			render_list_params.framebuffer_format = fb_format;
 			render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
-			render_list_params.feedback_frame = is_reflection_probe ? UINT64_MAX : RD::get_singleton()->get_frames_drawn();
 
 			_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 		}
@@ -3236,6 +3235,8 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		}
 	}
 
+	const uint64_t feedback_frame = RD::get_singleton()->get_frames_drawn();
+
 	//fill list
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
@@ -3327,6 +3328,11 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 			surf->sort.uses_lightmap = 0;
 
 			if (p_render_list == RENDER_LIST_OPAQUE) {
+				if (feedback_frame != surf->feedback_frame && p_render_data->reflection_probe.is_null()) {
+					// At once when it comes into view, then in its turn.
+					surf->feedback_turn = feedback_frame != surf->feedback_frame + 1 || PageFeedbackRD::is_turn((uint64_t(uintptr_t(inst)) << 8) + surf->surface_index, feedback_frame);
+					surf->feedback_frame = feedback_frame;
+				}
 				if (surf->color_material && !surf->color_ready) {
 					// Its ubershaders, which any draw can use: the specialised ones follow in the background.
 					surf->color_ready = !surf->color_material->shader_data->pipeline_hash_map.has_compilations_pending([](const SceneShaderForwardMobile::ShaderData::PipelineKey &p_key) { return p_key.ubershader != 0; });
@@ -3541,7 +3547,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		pipeline_specialization.multimesh_format_2d = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
 		pipeline_specialization.multimesh_has_color = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
 		pipeline_specialization.multimesh_has_custom_data = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
-		pipeline_specialization.material_feedback = p_params->use_material_feedback && surf->material->material_feedback_rid.is_valid();
+		pipeline_specialization.material_feedback = p_params->use_material_feedback && surf->feedback_turn && surf->material->material_feedback_rid.is_valid();
 
 		SceneState::PushConstant push_constant;
 		push_constant.base_index = i + p_params->element_offset;
@@ -3593,7 +3599,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 #endif
 			if constexpr (p_pass_mode == PASS_MODE_COLOR) {
 				pipeline_specialization.region_off = surf->color_region_off;
-				pipeline_specialization.page_feedback = page_feedback && p_params->feedback_frame != UINT64_MAX && shader->uses_page_feedback && PageFeedbackRD::is_turn(uint64_t(inst->data->base.get_id()) ^ uint64_t(uintptr_t(inst)), p_params->feedback_frame);
+				pipeline_specialization.page_feedback = page_feedback && p_params->use_material_feedback && surf->feedback_turn && shader->uses_page_feedback;
 			}
 			mesh_surface = surf->surface;
 		}

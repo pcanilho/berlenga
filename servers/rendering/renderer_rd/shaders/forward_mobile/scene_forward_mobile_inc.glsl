@@ -258,11 +258,7 @@ bool sc_page_feedback() {
 
 // Out of the camera cut-out's reach (CAMERA_CUTOUT_REACH).
 bool sc_camera_cutout_off() {
-#ifdef CAMERA_CUTOUT_LEFT_OUT
-	return true;
-#else
 	return (sc_packed_3() & 32U) != 0;
-#endif
 }
 
 // None of a region gate's regions reaches this draw (shader_set_region_gate): REGION_REACHn is false.
