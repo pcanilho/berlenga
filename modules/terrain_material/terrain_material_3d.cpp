@@ -2975,7 +2975,9 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 			vec3 cl_p = cl_w;
 			vec3 cl_m = vec3(cl_nw.x, 0.0, cl_nw.z) / cl_ml;
 			vec3 cl_k = vec3(terrain_cliff_relief.x * cl_wt, terrain_bank_relief.x * cl_wb, terrain_cliff_relief.x * cl_wt);
-			if (!IN_RAY_TRACING) { // a hit eases them where it reads them, in the blend per pixel: eleven samples of the relief
+			// A hit eases them where it reads them, in the blend per pixel: eleven samples of the relief. The ledges' shadow
+			// after the blend, which never runs path traced (sun_direction() is zero), would read them uneased.
+			if (!IN_RAY_TRACING) {
 				cl_k.xy = tm_cl_scale(cl_p, cl_k.xy, cl_ml / max(cl_nw.y, 1e-3), cl_m);
 			}
 			tm_cl_p = vec4(cl_p, cl_k.x);
