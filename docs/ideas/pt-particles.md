@@ -2,7 +2,7 @@
 
 Rays reach a particle system wherever it stands, so the renderer simulates it, merges its drops into one mesh and builds
 that mesh's structure anew every frame, whether or not the camera or any ray could show it. This note says what that
-costs and which rule would cut it. The rule isn't built.
+costs, and the rule that cuts it for a waterfall's drops.
 
 ## Counted (24 Dec 2026)
 
@@ -38,10 +38,28 @@ drops of a few centimetres, so it counts as a large object.
   `.Radius`), and `r.RayTracing.Scene.UseTracingFeedback` rebuilds only geometry that rays hit.
 - No 2025 or 2026 talk on particles in path traced games turned up in a first search.
 
-## The rule to build
+## The rule (24 Dec 2026)
 
-- By the drop's size on screen, not the box's: the draw mesh's box times the largest scale of the process material.
-- Out of the camera's view only at first: a system in view is simulated for the raster passes anyway, and distant spray
-  in view still whitens a fall though each drop is under a pixel.
-- To check: a mirror and a lake that show a system behind the camera, and the shadow of a dense one.
-- To prove: a count in this valley at default settings of the systems left out, out of those above.
+A splash's flying drops end where all of them together cover less than one pixel (`modules/water/water_drop_range.h`): the
+largest drop's width times the root of their number, on a picture of 2160 lines and 60 degrees. 64 drops of 6 cm end at
+900 m, 1,211 at 3.9 km. It is the node's own visibility range, so raster, shadows and rays leave the system out alike
+and it isn't simulated either; a mirror or a lake, which show a thing no larger than it is, lose nothing. The puffs of fine spray
+beside the drops are far larger and stay.
+
+Counted in the valley as above, sprays only (20 systems of the 41):
+
+| From | Together under a pixel | Left out | Triangles left, all systems |
+|---|---|---|---|
+| usual view | 14 | 14 | 118,000 to 75,000 |
+| valley floor | 16 | 16 | 118,000 to 66,000 |
+| slope | 17 | 17 | 118,000 to 63,000 |
+
+(One of the 14 lies within the 5 % margin that keeps a system from flickering at its end: it stays if it was in range before.)
+Most of what is left is one spray of 58,128 triangles below the tallest fall, whose drops together cover 200 pixels from the usual view.
+In a test at 3840x2160, 64 drops at 900 m changed no pixel without antialiasing and one pixel by 0.47 with 8x MSAA.
+
+Why the sum and not one drop: distant spray whitens a fall though each drop is far under a pixel. Unreal's 1 degree would take
+out whole falls at 1440 lines, where it is 24 pixels.
+
+Not built: a rule in the renderer for any particle system. It would need each system's drop size, which custom process
+shaders don't tell.

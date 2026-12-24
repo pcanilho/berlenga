@@ -2590,8 +2590,13 @@ func _particle_report(p_points: String, p_frames: int) -> void:
 		var c := point.split_floats(",")
 		var eye := Vector3(c[0], c[1] if c[1] > 0.0 else height_at(c[0], c[2]) - c[1], c[2])
 		var rows := []
+		var ended := 0
 		for p: GPUParticles3D in systems:
 			if not p.is_visible_in_tree() or not p.emitting:
+				continue
+			var middle := (p.global_transform * p.visibility_aabb).get_center()
+			if p.visibility_range_end > 0.0 and eye.distance_to(middle) > p.visibility_range_end + p.visibility_range_end_margin:
+				ended += 1
 				continue
 			var triangles := 0
 			var drop := 0.0
@@ -2618,7 +2623,7 @@ func _particle_report(p_points: String, p_frames: int) -> void:
 				small[0] += 1
 				small[1] += r[3]
 			_log("PARTICLES %.0f m %s: %d drops, %d triangles, a drop up to %.2f m = %.2f px" % r)
-		_log("PARTICLES from %v: %d systems, %d triangles; under a pixel a drop: %d systems, %d triangles" % [eye, rows.size(), total, small[0], small[1]])
+		_log("PARTICLES from %v: %d systems, %d triangles; under a pixel a drop: %d systems, %d triangles; %d more are past their visibility range" % [eye, rows.size(), total, small[0], small[1], ended])
 
 
 func _log(s: String) -> void:
