@@ -120,7 +120,8 @@ Design (`rendering/pathtracing/ser_thin_shadow_hint`, on, read every frame):
   end traces no shadow ray and leaves the third bit at 0.
 - The bit exists only while a material that is a thin caster does, so that other scenes sort by the bits they had.
 - Switching the setting changes the order of the threads and nothing else: the picture is the same.
-- Rays that the ray generation shader casts itself (haze, ReSTIR's reconnections) draw for themselves as before.
+- Rays that the ray generation shader casts itself (haze, ReSTIR's reconnections) draw for themselves as before (with light
+  by material, below, they walk as the others do).
 
 Checked on lavapipe, which does not reorder, so this proves the picture and not the time: the forest bench above at a
 share of 0.25, one draw a hit against one a ray.
@@ -320,6 +321,20 @@ Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace aga
   On cluster structures the triangle is known only with NVIDIA's reordering extension; elsewhere the shader answers.
 - The rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing then.
 - What is lost: differences inside a material, in the passed light only. The leaf's own look is untouched.
+
+Reach, counted in the bamboo meadow at default settings (160x90, `--bamboo-shot --weather --wind=7,0 --day=200`,
+`BERLENGA_PT_LEAF_COUNT=4`):
+
+| | materials that tell their light | leaf shaders run a light ray |
+|---|---|---|
+| first form | 3 of 179 thin casters (grass only) | 0.038 |
+| copied materials keep the value, plants by vertex colour | 176 of 176 | 0.021, all from the ray generation shader's own rays |
+| those rays (haze) take the same way | 159 of 159 | 0 of 564,106 rays |
+
+(The number of materials traced differs from launch to launch as the scene fills in.) Two materials still ask their
+shaders, 266 times in those rays: hit group 14, not marked thin casters (which
+surface they are on is still open). `PERF_FEATURES` prints
+`rt_leaf_materials`, `rt_thin_casters` and `rt_thin_light_known`, and `tools/perf_reach.json` holds the least they must show.
 
 Checked on lavapipe (no 4090 times yet):
 

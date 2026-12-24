@@ -366,6 +366,9 @@ private:
 	bool mud_sliding = false; // round 10: some cell's mud layer is on ground steeper than it holds
 	bool water_seep = false; // some lattice cell's water table lies within a print's reach: seepage can fill one
 	float water_seen = 0.0f; // the deepest standing water at the last read back, m
+	float water_seen_main = 0.0f; // of the wide field and the near one
+	float water_seen_near = 0.0f;
+	int gpu_water_steps = 0; // steps that ran the standing water on the GPU, of either field
 	float _evaporation() const;
 	int _water_passes(const GroundDeformField &p_field, double p_delta) const;
 	int _morph_passes() const;
@@ -633,10 +636,14 @@ private:
 	Vector2 look_velocity; // m/s, smoothed
 	bool look_valid = false;
 	Vector2i look_tile; // the tile it comes onto next, less the one it is on (0 when it stands)
+	bool look_corner = false; // the edge after it comes at almost the same time
 	bool ahead_valid = false;
-	Vector2i ahead_origin; // the ground lattice's place there
+	Vector2i ahead_origin; // a square of the ground lattice that holds the patch now and there
+	int ahead_n = 0; // its points across
+	Vector2i ahead_way; // the tiles it is for, less the one it is on (both edges near a corner)
+	Vector2i ahead_from; // the lattice's place as it was laid out
 	int ahead_next = 0; // the next lattice point to look at
-	int ahead_taken = 0; // points taken so far
+	int ahead_left = 0; // points still to take
 	LocalVector<float> ahead_ground;
 	LocalVector<float> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
@@ -644,6 +651,8 @@ private:
 	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint32_t ripple_tmpl_gen = 0;
 	uint32_t ripple_ahead_gen = 0;
+	int ripple_ahead_n = 0; // cells across of what ripple_ahead.h holds (more than a window near a corner)
+	bool _ripples_foretold(const Vector2i &p_origin) const;
 	Vector2i look_ready; // tiles walked onto with the ground heights (x) and the ripples (y) ready, for tests
 	void _look_ahead(const Vector3 &p_at, float p_delta);
 	void _ripples_ahead();
@@ -721,6 +730,7 @@ private:
 	void _gpu_submit(double p_delta, double p_age, bool p_readback, bool p_sync);
 	int _mud_wave_passes(const GroundDeformField &p_field, double p_delta) const;
 	void _gpu_submit_field(GroundDeformGPUHost &r_host, const GroundDeformField &p_field, bool &r_ground_dirty, bool &r_cells_dirty, double &r_slow_accum, int p_passes, float p_edge_margin, double p_delta, double p_age, bool p_readback, bool p_sync);
+	bool _seep_reaches(GroundDeformGPUHost &r_host, const GroundDeformField &p_field) const;
 	void _gpu_take();
 	void _gpu_release();
 	PackedByteArray _gpu_params(const GroundDeformField &p_field, float p_edge_margin, double p_delta, double p_age, double p_slow) const;
@@ -1050,6 +1060,24 @@ private:
 	};
 	FineMesh fine_mesh;
 	int patch_triangles = 0;
+	enum FineCause {
+		FINE_PRINTS,
+		FINE_RIPPLES,
+		FINE_CRACKS,
+		FINE_LEDGES,
+		FINE_SETTLING,
+		FINE_CAUSES,
+	};
+	int fine_causes[FINE_CAUSES] = {}; // the fine tiles by what asked for them, for get_patch_stats()
+	enum WaterCause {
+		WATER_RUNOFF,
+		WATER_RAIN,
+		WATER_STANDING,
+		WATER_SEEPING,
+		WATER_CAUSES,
+	};
+	int gpu_steps = 0; // the fields' steps in which water could have run
+	int gpu_water_causes[WATER_CAUSES] = {}; // gpu_water_steps by what kept the water running
 	int _patch_mesh_triangles(int *r_indices) const; // the indices written
 	void _find_even_blocks();
 	void _update_fine_tiles();
@@ -1318,6 +1346,7 @@ public:
 	float get_ripple_show_at(const Vector3 &p_position) const;
 	int get_fine_tile_count() const;
 	int get_patch_triangle_count() const;
+	Dictionary get_patch_stats() const;
 	// A dust devil's foot sweeps the ripples off a disc (Reiss et al. 2011): p_amount of the ripples gone at its middle,
 	// fading over its outer 30%. Saltation rebuilds them over some ten minutes of a 10 m/s wind.
 	void add_scour(const Vector3 &p_position, float p_radius, float p_amount);
@@ -1555,6 +1584,8 @@ public:
 	float get_ripple_at(const Vector3 &p_position) const { return ripples.sample(p_position.x, p_position.z); }
 	bool is_ripples_ready() const { return wind_ripples && ripples.tmpl_ready; }
 	int get_ripple_steps() const { return ripple_steps; }
+	int get_gpu_water_steps() const { return gpu_water_steps; }
+	Dictionary get_gpu_water_stats() const;
 	PackedFloat32Array get_ripple_heights() const;
 	Vector2 get_ripple_origin() const { return Vector2(ripples.origin) * ripples.cell; }
 	float get_ripple_cell() const { return ripples.cell; }

@@ -102,6 +102,7 @@ private:
 	LocalVector<uint32_t> flying; // the seeds aloft this step, and where each asks for water
 	LocalVector<Vector3> flying_at;
 	LocalVector<float> flying_water;
+	int steps_due = 0; // physics steps the seeds have not been moved over yet
 	bool upload_due = false; // drawn once a frame, however many steps it takes
 	float min_pixels = 1.0f; // a seed is drawn at least about this wide, and fewer of them for the same cover; 0: off
 	Look looks[KIND_MAX];
@@ -113,6 +114,10 @@ private:
 	int share_day = -1;
 	float source_timer = 0.0f;
 	int released = 0;
+	uint64_t moves = 0; // over the run (get_step_counts())
+	uint64_t physics_steps = 0;
+	uint64_t step_usec = 0;
+	uint64_t aloft_moved = 0;
 	RandomPCG rng;
 	Ref<Mesh> meshes[DRAWS];
 	Ref<MultiMesh> multimeshes[DRAWS];
@@ -126,7 +131,7 @@ private:
 	void _release(const Vector3 &p_camera, float p_delta, const WorldWeather *p_weather);
 	void _step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_weather, const StepAhead &p_ahead);
 	void _step_ahead(uint32_t p_chunk, const WorldWeather *p_weather);
-	void _step_seeds(float p_delta, const WorldWeather *p_weather);
+	void _step_seeds(float p_delta, int p_steps, const WorldWeather *p_weather);
 	void _ensure_draws();
 	void _upload();
 	Ref<Mesh> _make_mesh(int p_kind) const;
@@ -164,6 +169,8 @@ public:
 	void refresh_sources();
 	int get_source_count() const { return sources.size(); }
 	int get_released_count() const { return released; }
+	// Totals over the run, for the benches: what the seeds' steps really did.
+	Dictionary get_step_counts() const;
 	int get_aloft_count() const;
 	int get_lying_count() const;
 	int get_floating_count() const;

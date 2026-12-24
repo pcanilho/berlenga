@@ -5,7 +5,9 @@ extends SceneTree
 # godot --headless --path docs/bench/river --script res://reach_test.gd
 # Sixteen winding rivers, nearly flat to steeper than 45 degrees, each asked at 6,000 places near and far, some high above
 # it. The full search is done again here (the nearest point of the curve, then across the section): a place in the middle
-# of the stream must have water, one past the banks none. Prints REACH_RESULT PASS or FAIL.
+# of the stream must have water, one past the banks none. Eight more double back on themselves in two places, where the
+# nearest point's section runs along the river: a place far along it must have no water either. Every river must have an
+# outline that turns most far places away. Prints REACH_RESULT PASS or FAIL.
 
 func _initialize() -> void:
 	_run()
@@ -17,14 +19,22 @@ func _run() -> void:
 	var missed := 0
 	var stray := 0
 	var wet := 0
-	for r in 16:
+	var far_wet := 0
+	var bare := 0
+	for r in 24:
+		var doubles := r >= 16
 		var steep: float = [0.02, 0.2, 0.8, 2.0][r % 4]
 		var curve := Curve3D.new()
 		var p := Vector3.ZERO
 		var heading := randf() * TAU
 		for i in 10:
 			var d := Vector3(cos(heading), 0, sin(heading))
-			curve.add_point(p, -d * 12.0, d * 12.0)
+			if doubles and i % 4 == 2:
+				curve.add_point(p) # a corner, almost straight back
+				heading += PI * randf_range(0.8, 0.97)
+				d = Vector3(cos(heading), 0, sin(heading))
+			else:
+				curve.add_point(p, -d * 12.0, d * 12.0)
 			p += d * randf_range(25.0, 60.0) + Vector3.DOWN * randf() * 45.0 * steep
 			heading += randf_range(-1.2, 1.2)
 		var river := PhysXRiver3D.new()
@@ -41,6 +51,7 @@ func _run() -> void:
 			await physics_frame
 		river.rebuild()
 		await physics_frame
+		bare += 0 if river.has_lookup_outline() else 1
 		var count := river.get_section_count()
 		var length := curve.get_baked_length()
 		var step := length / (count - 1)
@@ -66,15 +77,22 @@ func _run() -> void:
 			var t := clampf(s / step - i, 0.0, 1.0)
 			var centre := centres[i].lerp(centres[i + 1], t)
 			var side := sides[i].lerp(sides[i + 1], t).normalized()
-			var across := absf((Vector3(local.x, 0, local.z) - Vector3(centre.x, 0, centre.z)).dot(side))
+			var rel := Vector3(local.x, 0, local.z) - Vector3(centre.x, 0, centre.z)
+			var across := absf(rel.dot(side))
+			var along := absf(rel.dot(Vector3(-side.z, 0, side.x)))
 			var has := is_finite(river.sample_height(river.global_transform * local))
-			if across < 0.6 * HALF:
+			if doubles and across < 0.6 * HALF and along > 0.5 * HALF + 0.5 * step:
+				# In the water only by its nearest point's word: past the slope's own share of it, it must not be.
+				if along > 2.0 * HALF + river.bank_margin + step + 5.0 * absf(local.y - curve.sample_baked(s).y):
+					far_wet += 1 if has else 0
+			elif across < 0.6 * HALF:
 				wet += 1
 				missed += 0 if has else 1
 			elif across > HALF + river.bank_margin + 0.01:
 				stray += 1 if has else 0
 		river.free()
-	print("REACH rivers=16 wet=%d missed=%d stray=%d" % [wet, missed, stray])
-	var good := wet > 5000 and missed == 0 and stray == 0
+	var counts: Dictionary = PhysXRiver3D.get_lookup_counts()
+	print("REACH rivers=24 wet=%d missed=%d stray=%d far_wet=%d without_outline=%d asked=%d refused=%d found=%d" % [wet, missed, stray, far_wet, bare, counts.asked, counts.refused, counts.found])
+	var good := wet > 5000 and missed == 0 and stray == 0 and far_wet == 0 and bare == 0
 	print("REACH_RESULT %s" % ("PASS" if good else "FAIL"))
 	quit(0 if good else 1)

@@ -406,6 +406,9 @@ public:
 	virtual void update() = 0;
 	virtual void render_probes() = 0;
 	virtual void update_visibility_notifiers() = 0;
+	// The GPU time of a viewport's frames, by the renderer's frame number, wanted where some work can wait for a cheaper one.
+	virtual bool viewport_wants_gpu_time(RID p_viewport) const = 0;
+	virtual void viewport_set_gpu_time(RID p_viewport, uint64_t p_frame, float p_msec) = 0;
 
 	// A viewport now needs motion vectors (TAA, a temporal upscaler): the renderer may start compiling the shader
 	// variants that draw them, so materials do not all compile them on the first frame that needs them.

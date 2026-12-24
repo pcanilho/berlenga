@@ -59,6 +59,8 @@ extends Node3D
 #             (0.1: 4 m/s at 40 fps), so tiles stream in and are dropped; the picture is taken back at the start
 #   --go      with --realtime: the weather runs through the timed frames, as in play (clouds drift, wetness and wind maps
 #             change). Without it they are timed with the weather held for the still; wind, water and physics run in both
+#   --seeds-aloft=N  with --realtime: the timed frames start with N drifting seeds round the camera, always the same ones,
+#             and no plant looses more (a view gathers seeds the longer it stands, up to 1,500, and they cost physics)
 #   --stand  the camera is a walking player's view: stop with an error when nobody could stand there
 #   --pt-debug=N  one of the path tracer's debug views (Environment.PathtracingDebugMode)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
@@ -11405,7 +11407,7 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11736,6 +11738,7 @@ func _log_page_cache() -> void:
 func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
 	var features_start := RenderingServer.get_perf_feature_counters()
+	var water_start := prints.get_gpu_water_stats() if prints != null else {}
 	var ms := PackedFloat64Array()
 	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
@@ -11781,6 +11784,18 @@ func _time_realtime() -> void:
 		weather.time_scale = _weather_scale
 		for i in 30: # what the weather refreshes now and then comes into its rhythm
 			await get_tree().process_frame
+	var seed_down := get_node_or_null("SeedDown") if args.has("seeds-aloft") else null
+	var seed_rate := 0.0
+	if seed_down != null:
+		seed_rate = seed_down.release_rate
+		seed_down.release_rate = 0.0
+		seed_down.clear_seeds()
+		var srng := RandomNumberGenerator.new()
+		srng.seed = 1
+		for i in mini(int(args["seeds-aloft"]), seed_down.max_seeds):
+			seed_down.release_at(cam.global_position + Vector3(srng.randf_range(-20, 20), srng.randf_range(0, 8), srng.randf_range(-20, 20)), i % 3, 1)
+		_log("SEEDS_ALOFT start aloft=%d" % seed_down.get_aloft_count())
+	var world_start := _world_step_counts(self)
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		if walk and i > 0:
@@ -11808,6 +11823,9 @@ func _time_realtime() -> void:
 		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
 			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
 			break
+	if seed_down != null:
+		_log("SEEDS_ALOFT end aloft=%d lying=%d" % [seed_down.get_aloft_count(), seed_down.get_lying_count()])
+		seed_down.release_rate = seed_rate
 	if walk:
 		cam.position = walk_home
 	if args.has("go") and weather != null:
@@ -11849,6 +11867,10 @@ func _time_realtime() -> void:
 		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size()])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
+	for line in _ground_report(water_start):
+		_log(line)
+	for line in _world_step_report(self, world_start, ms.size()):
+		_log(line)
 	_water_rest_report()
 
 
@@ -11910,13 +11932,69 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early"]
+const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early",
+		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
+		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
+		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
+		"height_field_draws", "height_field_ktris", "shelter_idle"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
 	for k in now:
 		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
 	return " ".join(parts)
+
+# GROUND_PATCH: the triangles round the player of those a fine grid everywhere would have, and why square metres stay fine.
+# GROUND_WATER: the puddle steps run over the timed frames of those that could have, and what kept the water running.
+func _ground_report(water_start: Dictionary) -> PackedStringArray:
+	if prints == null:
+		return PackedStringArray(["GROUND_PATCH none (--prints=0)"])
+	var patch := PackedStringArray(["GROUND_PATCH"])
+	var stats := prints.get_patch_stats()
+	for k in stats:
+		patch.append("%s=%d" % [k, stats[k]])
+	var water := PackedStringArray(["GROUND_WATER"])
+	var now := prints.get_gpu_water_stats()
+	for k in now:
+		water.append("%s=%d" % [k, now[k] - water_start.get(k, 0)])
+	return PackedStringArray([" ".join(patch), " ".join(water)])
+
+# WORLD_STEP lines, after the timed frames: what the speed-ups of the leaves' and seeds' steps and of the rivers' place
+# lookups did over those frames. p_start is _world_step_counts() before them.
+#   moves near frames, physics_steps above it: moved once a frame, whatever the steps. together / groups near 4: the lanes
+#   are full. refused / asked: places a river turned away by its outline; searched is what still costs a curve search.
+static func _world_step_counts(root: Node) -> Dictionary:
+	var counts := {}
+	for kind in ["LeafFall3D", "SeedDown3D"]:
+		if ClassDB.class_exists(kind) and ClassDB.class_has_method(kind, "get_step_counts"):
+			for n in root.find_children("*", kind, true, false):
+				counts[n.get_instance_id()] = n.get_step_counts()
+	if ClassDB.class_exists("PhysXRiver3D") and ClassDB.class_has_method("PhysXRiver3D", "get_lookup_counts"):
+		counts["rivers"] = ClassDB.class_call_static("PhysXRiver3D", "get_lookup_counts")
+	return counts
+
+static func _world_step_report(root: Node, start: Dictionary, frames: int) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var per := 1.0 / maxf(1.0, frames)
+	var now := _world_step_counts(root)
+	for id in now:
+		var d: Dictionary = now[id].duplicate()
+		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found"]:
+			if d.has(k):
+				d[k] -= start.get(id, {}).get(k, 0)
+		if id is String:
+			var rivers := root.find_children("*", "PhysXRiver3D", true, false)
+			var outlined := rivers.filter(func(r): return r.has_lookup_outline()).size()
+			lines.append("WORLD_STEP rivers=%d with_outline=%d lookups_per_frame=%.0f refused=%.0f (%.1f%%) remembered=%.0f searched=%.0f found=%.0f" % [rivers.size(), outlined,
+					d.asked * per, d.refused * per, 100.0 * d.refused / maxf(1.0, d.asked), d.remembered * per, (d.asked - d.refused - d.remembered) * per, d.found * per])
+			continue
+		var n := instance_from_id(id)
+		var line := "WORLD_STEP %s frames=%d moves=%d physics_steps=%d ms_per_frame=%.3f ms_per_move=%.3f moved_aloft_per_move=%.0f aloft=%d lying=%d" % [n.get_class(), frames, d.moves, d.physics_steps,
+				d.usec * per / 1000.0, d.usec / 1000.0 / maxf(1.0, d.moves), d.aloft_moved / maxf(1.0, d.moves), d.aloft, d.lying]
+		if d.has("lanes"):
+			line += " lanes=%s together=%d groups=%d alone=%d" % [d.lanes, d.flown_together, d.flown_groups, d.flown_alone]
+		lines.append(line)
+	return lines
 
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)

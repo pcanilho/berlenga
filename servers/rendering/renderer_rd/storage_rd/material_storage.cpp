@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/shader_project_list.h"
 #include "servers/rendering/storage/variant_converters.h"
 
 #include "modules/modules_enabled.gen.h"
@@ -1609,6 +1610,8 @@ MaterialStorage::MaterialStorage() {
 }
 
 MaterialStorage::~MaterialStorage() {
+	ShaderProjectList::save();
+
 	memdelete_arr(global_shader_uniforms.buffer_values);
 	memdelete_arr(global_shader_uniforms.buffer_usage);
 	memdelete_arr(global_shader_uniforms.buffer_dirty_regions);
@@ -2439,6 +2442,7 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 	MutexLock lock(*shader->mutex);
 
 	shader->code = p_code;
+	ShaderProjectList::record(p_code);
 	const int cutout = p_code.find("camera_cutout_discard(");
 	shader->calls_camera_cutout = cutout >= 0 && p_code.find("camera_cutout_discard(", cutout + 1) >= 0;
 	shader->update_rt_hashes();

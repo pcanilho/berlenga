@@ -495,10 +495,14 @@ private:
 		float r = 0.0f;
 		int leaves = 0;
 		float keep = 1.0f; // The node's leaf keep: the shoot is kept with this chance (its leaves are not thinned).
+		bool bare = false; // Gorse: the spines round a shoot the bark already draws, no twig of their own.
 	};
 	LocalVector<ShootSite> shoot_sites;
 	bool shoots_on = false; // This build places its leafy twigs as shoots.
+	bool flowers_instanced = false; // And gorse's flowers and pods as parts.
+	bool gorse_far = false; // A gorse's far mesh (its near mesh split off): half of its parts' records.
 	LocalVector<Vector4> shoot_occluders; // Leaf area of the placed shoots (centre, area) for the crown occlusion.
+	Array flower_parts; // The same for gorse's flowers and pods (_grow_crown_parts()).
 	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build; the MultiMeshes become the mesh's parts.
 	static constexpr int SHOOT_PITCHES = 3;
 	static constexpr int SHOOT_COUNTS = 3; // Leaf count classes: two or fewer, three to five, six and more.
@@ -1153,6 +1157,7 @@ private:
 
 	float _nurse_scrub_height() const;
 	void _grow_year(int p_year);
+	float _gorse_spine_area() const;
 	void _shed(int p_year);
 	void _compute_radii();
 	void _fit_trunk_allometry(); // Stem to measured height-diameter data and uniform-stress form (trees.md 8i).

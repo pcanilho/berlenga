@@ -204,6 +204,11 @@ public:
 	int n = 0;
 	bool reset = true;
 	bool changed = true; // since the last read back
+	// Whether a print reaches the ground water (GroundSurface3D::_seep_reaches()), and what it was worked out from.
+	bool seep_reaches = true;
+	uint64_t seep_writes = UINT64_MAX;
+	uint32_t seep_cells = 0;
+	double moved = -1e9; // the time of the last tile move or reset: what came in is not read back yet
 
 	// Drops the GPU objects and everything that refers to them.
 	void release();

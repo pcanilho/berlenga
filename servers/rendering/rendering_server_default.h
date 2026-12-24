@@ -83,6 +83,11 @@ class RenderingServerDefault : public RenderingServer {
 	HashMap<String, float> print_gpu_profile_task_time;
 	uint64_t print_frame_profile_ticks_from = 0;
 	uint32_t print_frame_profile_frame_count = 0;
+	// The second's longest frame, pass by pass, and the sums of its even and odd frames: a mean hides both.
+	HashMap<String, float> print_gpu_profile_longest_task_time;
+	double print_gpu_profile_longest = 0.0;
+	double print_gpu_profile_parity_time[2] = {};
+	uint32_t print_gpu_profile_parity_count[2] = {};
 
 	mutable CommandQueueMT command_queue;
 

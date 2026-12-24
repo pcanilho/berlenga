@@ -225,17 +225,31 @@ func _test() -> void:
 	_check(flowering.far_color.r > summer.far_color.r + 0.1, "gorse far colour gold in flower (%s vs %s)" % [flowering.far_color, summer.far_color])
 	# Gorse's flowers and pods thin with distance (trees.md 5x.2): the coarsest level keeps a
 	# few per cent of them; drawn whole they were 1.7 million triangles at every distance.
+	# They are shared parts, a record each, and a level of detail keeps half the records of the one before.
 	var gm: ArrayMesh = flowering.meshes[0]
-	for si in gm.get_surface_count():
-		if gm.surface_get_name(si) != "crown_parts":
-			continue
-		var sd: Dictionary = RenderingServer.mesh_get_surface(gm.get_rid(), si)
-		var full := gm.surface_get_array_index_len(si)
-		var lods: Array = sd.get("lods", [])
-		var last := full
-		if not lods.is_empty():
-			last = lods[lods.size() - 1].index_data.size() / (4 if sd.vertex_count > 65535 else 2)
-		_check(lods.size() >= 2 and last * 10 < full, "gorse flowers and pods thin with distance (%d of %d indices at the coarsest of %d levels)" % [last, full, lods.size()])
+	var flowers := 0
+	var stored := 0
+	var levels := 99
+	for part: MultiMesh in gm.get_parts():
+		var pm: ArrayMesh = part.mesh
+		if pm.surface_get_name(0) == "crown_parts":
+			flowers += part.instance_count
+			stored += pm.surface_get_array_len(0)
+			levels = mini(levels, RenderingServer.mesh_get_surface(pm.get_rid(), 0).get("lods", []).size())
+	_check(flowers > 1000 and stored < 5000 and levels >= 3 and levels < 99 and gm.parts_thinning <= 0.5, "gorse flowers and pods are shared and thin with distance (%d of them from %d vertices, %d levels each keeping %.2f)" % [flowers, stored, levels, gm.parts_thinning])
+	# A bush's spines shade its own buds, so none grows without limit: a dense gorse stand leaves under 5% of the light
+	# (Valladares et al. 2003), some 6 m2 of spines over each m2 of ground, and one wind-clipped cushion had 23.
+	var cushions: PlantSpecies = TreeGenerator.make_shrub_species(31, TreeGenerator.SHRUB_CUSHION, 3, april)
+	var least := INF
+	var most := 0.0
+	for cm3: ArrayMesh in TreeGenerator.get_living_meshes(cushions):
+		var spines := 0
+		for part: MultiMesh in cm3.get_parts():
+			if part.mesh.surface_get_name(0) != "crown_parts":
+				spines += part.instance_count
+		least = minf(least, spines)
+		most = maxf(most, spines)
+	_check(least > 0.0 and most < least * 12.0, "gorse cushions stay within bounds of each other (%d to %d spine brushes)" % [least, most])
 	# Hedges (trees.md 5ad): a two-metre segment along x, 1.6-2.7 m tall, no random yaw.
 	for p in [6, 43, 5, 44, 45]:
 		var hs: PlantSpecies = TreeGenerator.make_shrub_species(p, TreeGenerator.SHRUB_HEDGE, 1, aug)

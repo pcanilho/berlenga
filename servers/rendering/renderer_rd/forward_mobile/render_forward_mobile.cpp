@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
@@ -3011,6 +3012,8 @@ bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
 	render_data.instances = &p_instances;
+	RenderingServerTypes::RenderInfo info;
+	render_data.render_info = &info;
 
 	Size2i screen_size = RD::get_singleton()->framebuffer_get_size(p_fb);
 	_setup_environment(&render_data, true, screen_size, screen_size, Color(), false, false);
@@ -3030,6 +3033,8 @@ bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), false, pass_mode, rp_uniform_set, scene_shader.default_specialization);
 		_render_list_with_draw_list(&render_list_params, p_fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL);
 	}
+	perf_feature_add(PERF_HEIGHT_FIELD_DRAWS, 1);
+	perf_feature_add(PERF_HEIGHT_FIELD_KTRIS, info.info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] / 1000);
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }
@@ -5214,10 +5219,7 @@ RenderForwardMobile::RenderForwardMobile() {
 		defines += "\n#define LIGHT_MAPS_10_BIT\n";
 	}
 
-	defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
-	if (is_using_radiance_octmap_array()) {
-		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
-	}
+	defines += get_setting_defines();
 	defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
@@ -5237,16 +5239,6 @@ RenderForwardMobile::RenderForwardMobile() {
 	if (RD::get_singleton()->has_feature(RD::SUPPORTS_FRAGMENT_PIPELINE_STORES) && max_storage_buffers >= 13) {
 		page_feedback = memnew(PageFeedbackRD(PageFeedbackRD::TURNS));
 		defines += "\n#define PAGE_FEEDBACK_SUPPORTED\n";
-	}
-
-	bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
-	if (force_vertex_shading) {
-		defines += "\n#define USE_VERTEX_LIGHTING\n";
-	}
-
-	bool specular_occlusion = GLOBAL_GET("rendering/reflections/specular_occlusion/enabled");
-	if (!specular_occlusion) {
-		defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
 	}
 
 	{
@@ -5273,14 +5265,6 @@ RenderForwardMobile::RenderForwardMobile() {
 		defines += "\n#define USE_DOUBLE_PRECISION \n";
 	}
 #endif
-	{
-#ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		bool texture_streaming = GLOBAL_GET("rendering/textures/streaming/enabled");
-		if (texture_streaming) {
-			defines += "\n#define TEXTURE_STREAMING\n";
-		}
-#endif
-	}
 
 	scene_shader.init(defines);
 

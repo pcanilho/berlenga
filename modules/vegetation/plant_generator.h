@@ -55,6 +55,9 @@ public:
 	// across, are each baked onto three crossed planes; sets ArrayMesh.ray_cards and ray_cards_error. False when it has
 	// no parts, they can't be read, or the cards would not trace under half of the parts' triangles.
 	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 0);
+	// Whether this run can path trace, and so whether add_ray_planes() and add_ray_cards() are worth their bake: Forward+
+	// on a device that traces rays, or with no device at all (a headless bake for another computer).
+	static bool wants_ray_proxies();
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
 	static constexpr float LEAN_MAX = 1.3f; // plant_pose(): the most a part turns about its foot (rad)
@@ -690,6 +693,12 @@ private:
 	HashMap<uint64_t, TextureSet> texture_cache;
 	LeafTexture _leaf_texture_spec(bool p_petal) const;
 	TextureSet _bake_leaf_texture(const LeafTexture &p_spec, uint32_t p_seed) const;
+	enum PlantTexture {
+		PLANT_TEXTURE_ALBEDO,
+		PLANT_TEXTURE_NORMAL,
+		PLANT_TEXTURE_BACKLIGHT,
+	};
+	static Ref<ImageTexture> _shared_plant_texture(const Ref<Image> &p_image, PlantTexture p_kind);
 	TextureSet _bake_moss_texture(uint32_t p_seed) const;
 
 protected:
@@ -751,6 +760,8 @@ public:
 	// Whether the mesh is a generated plant (its first surface drawn with the plant shader).
 	static bool is_plant_mesh(const Ref<Mesh> &p_mesh);
 	static Ref<Shader> shared_parts_shader(const Ref<Shader> &p_loaded); // The live parts shader for a loaded one's code.
+	// The live copy of a baked leaf or moss texture that came with a loaded set; null for any other texture.
+	static Ref<Texture2D> shared_texture_for_loaded(const Ref<Texture2D> &p_loaded);
 	static Ref<ArrayMesh> flatten_parts(const Ref<Mesh> &p_mesh); // Its instanced parts laid out as plain surfaces.
 	// Each part's first records only, area kept; r_arrays (optional) gets each surface's arrays as built, so a caller can
 	// read them without a read-back from the rendering server.
