@@ -40,6 +40,38 @@ what the device compiles.
   those lines in the source and in both cache keys. A new setting that becomes a define must go through it.
 - Nothing changes for a launch: the lines hold the same defines as before, and a comment.
 
+## Pipelines only for the formats a world draws with (24 Dec)
+
+A pipeline belongs to a render target's format. Godot 4.4 keeps one list of what views need, for all of them, and
+compiles every surface for each combination in it. The bench world's first frame, by pipeline (software rendering):
+
+| Color format | Whose | Built | Drawn with |
+| --- | --- | --- | --- |
+| The screen's | the world | 18 | 13 |
+| With alpha | the animated boot splash, 322x322 | 18 | 0 |
+| HDR | a helper texture of 96x96 | 15 | 2 |
+
+Those two rows were about half of all the time spent building pipelines.
+
+- Now each world (scenario) keeps the color passes its own views have drawn with, as exact combinations of format,
+  post-process subpass and rate image, and only its own surfaces compile for them. Lightmaps, reflection probes, stereo,
+  the depth prepass and skin are per world too. Shadow formats and page bakes stay shared.
+- A mesh that loads before its world has drawn compiles for the views in the main viewport's format.
+- Methods: Unreal's PSO precaching counts precached pipelines against used ones (`stat PSOPrecache`,
+  [5.9 docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)), and Epic
+  names the ones nobody uses as its cost: 30,000 compiled for 10,000 used in a Fortnite match (link in
+  pipeline-precompilation.md). No engine was found that documents this split per world.
+
+`docs/bench/mobile_loading`, exported, driver cache empty, two launches each:
+
+| | before | after |
+| --- | --- | --- |
+| Pipelines built for surfaces before the world's first frame | 67 | 38 |
+| World's first frame, from launch | 37.0 and 37.2 s | 30.9 and 32.3 s |
+| Processor time of the launch | 243 and 238 s | 131 and 133 s |
+
+`docs/bench/pipeline_formats` checks it, and that a view, probe or material that comes in later makes no draw wait.
+
 ## What it does not cover
 
 - **The device's own limits** that are defines: 12 storage buffers per stage (`instance_state()`), 13 with fragment writes

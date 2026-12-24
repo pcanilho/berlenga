@@ -699,6 +699,7 @@ protected:
 		RID assembly_part;
 		bool assembly_single_owner = false;
 		uint32_t assembly = 0;
+		RID scenario;
 		_FORCE_INLINE_ uint32_t get_part_count() const { return assembly & RendererRD::MeshStorage::ASSEMBLY_PART_COUNT_MASK; }
 
 		// lightmap
@@ -730,6 +731,7 @@ protected:
 
 		virtual void _mark_dirty() override;
 
+		virtual void set_scenario(RID p_scenario) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) override;
 		virtual void set_lightmap_capture(const Color *p_sh9) override;
@@ -753,6 +755,7 @@ protected:
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
 
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) override;
+	virtual void scenario_freed(RID p_scenario) override;
 	virtual void material_bake_prepare(RID p_framebuffer) override;
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	// Per-record visibility ranges (RendererSceneCull) follow the MultiMesh cull (docs/ideas/mobile-multimesh-culling.md).
@@ -833,9 +836,28 @@ public:
 		bool color_only = false; // color_material: no other pass draws it.
 	};
 
+	// A color pass's framebuffer: with the post-process subpass or without, its color format and its rate image. A bit each
+	// in color_passes (_pipeline_color_pass()).
+	enum PipelineTarget {
+		PIPELINE_TARGET_LDR,
+		PIPELINE_TARGET_ALPHA, // A transparent viewport, in the alpha color format.
+		PIPELINE_TARGET_HDR,
+		PIPELINE_TARGET_MAX
+	};
+	enum PipelineVRS {
+		PIPELINE_VRS_NONE,
+		PIPELINE_VRS,
+		PIPELINE_VRS_DEPTH_RESOLVE, // MSAA under Adaptive rates, which keep the depth.
+		PIPELINE_VRS_MAX
+	};
+	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = 2 * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
+	static constexpr uint32_t _pipeline_color_pass(bool p_subpass_post_pass, PipelineTarget p_target, PipelineVRS p_vrs) {
+		return 1u << (uint32_t(p_subpass_post_pass) + 2 * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
+	}
+
 	struct GlobalPipelineData {
 		union {
-			uint32_t key;
+			uint64_t key;
 
 			struct {
 				uint32_t texture_samples : 3;
@@ -847,16 +869,10 @@ public:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
-				uint32_t use_vrs : 1;
-				uint32_t use_vrs_depth_resolve : 1; // MSAA under Adaptive rates, which keep the depth
-				uint32_t use_subpass_post_pass : 1;
-				uint32_t use_separate_post_pass : 1;
-				uint32_t use_hdr_render_target : 1;
-				uint32_t use_ldr_render_target : 1;
-				uint32_t use_transparent_render_target : 1; // in the alpha color format
 				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
 				uint32_t use_sss : 1; // the light under skin, in its own target for the blur
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
+				uint32_t color_passes; // _pipeline_color_pass()
 			};
 		};
 	};
@@ -956,6 +972,17 @@ public:
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};
+	// What a world's own views draw with. A small view in a format of its own (the boot splash, a baked helper texture)
+	// would otherwise have every surface of the game compile its pipelines in that format as well.
+	struct WorldPipelineData {
+		GlobalPipelineData compiled = {};
+		GlobalPipelineData required = {};
+	};
+	HashMap<RID, WorldPipelineData> world_pipeline_data; // By scenario.
+	PipelineTarget root_pipeline_target = PIPELINE_TARGET_LDR;
+	uint32_t root_color_passes = 0; // Of the views in the main viewport's format, a guess until one has drawn.
+	bool root_color_passes_drawn = false;
+	GlobalPipelineData _pipeline_data_for(RID p_scenario) const;
 	// The bake pass's framebuffer format (material_bake_prepare()), for the pipelines of materials writing BAKE_OUTPUT.
 	RD::FramebufferFormatID material_bake_framebuffer_format = RD::INVALID_ID;
 

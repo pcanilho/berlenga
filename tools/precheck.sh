@@ -672,6 +672,23 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pipeline_formats/project.godot ]; then
+	echo "== smoke: Mobile builds a world's pipelines only for its own views (lavapipe)"
+	# 24 Dec: the boot splash's transparent view and a 96 pixel helper texture made a game build every surface's
+	# pipelines three times over before its first frame.
+	bench_snapshot docs/bench/pipeline_formats
+	log="$OUT/smoke_pipeline_formats.log"
+	launch_watched 300 120 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/pipeline_formats \
+		--rendering-driver vulkan --rendering-method mobile --resolution 160x90 --fixed-fps 30
+	grep '^PIPELINE_FORMATS' "$log"
+	bench_restore docs/bench/pipeline_formats
+	if grep -q '^PIPELINE_FORMATS done failed=0' "$log" && ! grep -qE 'SCRIPT ERROR|failed to compile' "$log"; then
+		result PASS "smoke pipelines per world (Mobile)"
+	else
+		result FAIL "smoke pipelines per world (Mobile) (see $log)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_parity/project.godot ]; then
 	echo "== smoke: hair, strands, HLOD impostors, see-through cards and weather haze, Mobile against Forward+ (lavapipe)"
 	bench_snapshot docs/bench/mobile_parity
