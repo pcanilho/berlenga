@@ -75,7 +75,8 @@ public:
 	void step(float p_q, Vector2 p_wind);
 	static void step_field(LocalVector<float> &r_h, LocalVector<float> &r_tmp, const LocalVector<float> *p_mask, int p_n, const GroundRipples &p_params, float p_q, Vector2 p_wind);
 	// Moves the window so cell 0 is at p_origin: what overlaps is kept, the rest comes from the template.
-	void move_to(Vector2i p_origin);
+	// p_filled: the template's cells at p_origin where they are worked out already (n x n), else null.
+	void move_to(Vector2i p_origin, const LocalVector<float> *p_filled = nullptr);
 	float sample(float p_x, float p_z) const; // m at a world position (0 outside)
 	float mean() const;
 
