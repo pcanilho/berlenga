@@ -158,6 +158,10 @@ bool SceneShaderRaytracing::_shadow_callables_enabled() {
 	return enabled;
 }
 
+// Marks a custom shader that has no any-hit because of raster_only_discards_ignored(). For the PERF_FEATURES line:
+// saved with the entry's defines, read by no shader.
+static const char *RT_DISCARDS_IGNORED_DEFINE = "#define RT_DISCARDS_IGNORED";
+
 // rendering/pathtracing/ignore_raster_only_discards (restart, on): see discards_only_raster_passes().
 bool SceneShaderRaytracing::raster_only_discards_ignored() {
 	static const bool on = bool(GLOBAL_GET("rendering/pathtracing/ignore_raster_only_discards"));
@@ -648,6 +652,8 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 		bool uses_alpha_clip = false;
 		bool has_custom_any_hit = false; // Module carries its own AH stage.
 		bool reads_cheap_hit = false; // Reads RAY_CHEAP_HIT: gets a cheap hit group too.
+		bool albedo_opacity = false; // Its any-hit tests the albedo's alpha alone (RT_ALBEDO_OPACITY).
+		bool discard_solid = false; // No any-hit, by ignore_raster_only_discards.
 		bool reads_ray_is_diffuse = false; // Reads RAY_IS_DIFFUSE: gets a diffuse hit group too.
 		bool is_procedural = false;
 		bool shades_whole = false; // The shared lighting has no words for its lobes: no material step (shared_hit_lighting).
@@ -1773,7 +1779,9 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.is_procedural = p_is_procedural;
 	// The camera cut-out's discard is raygen's to do (camera rays start past the cut, rt_cutout_tmin()): a shader whose
 	// only discards are that cut-out stays opaque, with no any-hit, as its shadow maps keep the shared material.
-	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code) && !(raster_only_discards_ignored() && discards_only_raster_passes(p_code)));
+	const bool may_cut = detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code);
+	const bool discards_ignored = may_cut && raster_only_discards_ignored() && discards_only_raster_passes(p_code);
+	r_entry.uses_alpha_clip = detected_alpha_clip || (may_cut && !discards_ignored);
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.albedo_opacity = opacity_albedo && detected_alpha_clip && !r_entry.bounds_medium && !p_is_procedural && !hair_strands &&
@@ -1795,6 +1803,9 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
 	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	if (discards_ignored && !detected_alpha_clip) {
+		r_entry.render_mode_defines += String(RT_DISCARDS_IGNORED_DEFINE) + "\n";
+	}
 	for (const String &define : gen_code.defines) {
 		for (const char *rt_define : rt_render_mode_defines) {
 			if (define.strip_edges() == rt_define) {
@@ -3496,6 +3507,8 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		PipelineBuildTask::SlotInput &si = task->slots[i];
 
 		si.uses_alpha_clip = slot.entry.uses_alpha_clip;
+		si.albedo_opacity = slot.entry.albedo_opacity && GLOBAL_GET("rendering/pathtracing/albedo_opacity_any_hit");
+		si.discard_solid = slot.entry.render_mode_defines.contains(RT_DISCARDS_IGNORED_DEFINE);
 		si.reads_cheap_hit = slot.entry.render_mode_defines.contains(RT_CHEAP_HIT_USED_DEFINE);
 		si.reads_ray_is_diffuse = slot.entry.render_mode_defines.contains(RT_DIFFUSE_HIT_USED_DEFINE);
 		si.is_procedural = slot.entry.is_procedural;
@@ -4329,13 +4342,22 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	bundle.pipeline = p_task->new_pipeline;
 	uint32_t cheap = 0;
 	uint32_t diffuse = 0;
+	uint32_t cutout = 0;
+	uint32_t cutout_albedo = 0;
+	uint32_t discard_solid = 0;
 	for (uint32_t i = 0; i < p_task->cheap_hg.size(); i++) {
 		cheap += p_task->cheap_hg[i] != UINT32_MAX;
 		diffuse += p_task->diffuse_hg[i] != p_task->bounce_hg[i];
+		cutout += p_task->slots[i].uses_alpha_clip;
+		cutout_albedo += p_task->slots[i].uses_alpha_clip && p_task->slots[i].albedo_opacity;
+		discard_solid += p_task->slots[i].discard_solid;
 	}
 	perf_feature_set(PERF_RT_MATERIALS, p_task->cheap_hg.size());
 	perf_feature_set(PERF_RT_MATERIALS_CHEAP, cheap);
 	perf_feature_set(PERF_RT_MATERIALS_DIFFUSE, diffuse);
+	perf_feature_set(PERF_RT_MATERIALS_CUTOUT, cutout);
+	perf_feature_set(PERF_RT_MATERIALS_CUTOUT_ALBEDO, cutout_albedo);
+	perf_feature_set(PERF_RT_MATERIALS_DISCARD_SOLID, discard_solid);
 	bundle.hit_sbt = new_sbt;
 	bundle.hit_sbt_range = sbt_range;
 	bundle.live_ready_mask = p_task->new_ready_mask;

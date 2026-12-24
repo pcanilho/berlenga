@@ -223,6 +223,20 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADING_BARRIERS_VERTEX, // Of those, the ones that hold back vertex work too: no overlap between those passes.
 	PERF_MOBILE_OCCLUSION, // The camera's plants were drawn in two phases (0: resting, or off).
 	PERF_MOBILE_OCCLUSION_HIDDEN_KTRIS, // Thousands of triangles the last count found hidden behind others, and left out.
+	PERF_STATE_JOBS, // MultiMeshes whose state_records were worked out.
+	PERF_STATE_JOBS_BATCHED, // Of those, in one dispatch with the others of their material.
+	PERF_RT_MATERIALS_CUTOUT, // Of rt_materials, those that run an any-hit to cut the surface out.
+	PERF_RT_MATERIALS_CUTOUT_ALBEDO, // Of those, by the albedo's alpha alone, not by the whole fragment().
+	PERF_RT_MATERIALS_DISCARD_SOLID, // Of rt_materials, those solid by ignore_raster_only_discards: only raster meets their discard.
+	PERF_RT_COPIES, // Copies of surfaces the path tracer traces, but procedural ones.
+	PERF_RT_COPIES_OPAQUE, // Of those, passed by shadow rays without an any-hit.
+	PERF_MOTION_COPIES, // Copies in the MultiMeshes of motion_in_prepass and motion_in_color that a vertex() moves.
+	PERF_MOTION_COPIES_ONE_CALL, // Of those, whose vertex() gives its own PREVIOUS_VERTEX: run once a vertex, not once a frame's pose.
+	PERF_CULL_RECORDS_RANGED, // Of cull_records, those cut or faded by their own distance, not by the whole MultiMesh's.
+	PERF_CULL_RECORDS_COARSER, // Of cull_records_drawn, those at a coarser level than their MultiMesh's nearest.
+	PERF_SHADOW_TURNS_TOTAL, // Of shadow_views_total, those of cascades drawn only every few frames.
+	PERF_SHADOW_TURNS_MASKED_TOTAL, // Of those, drawn without the casters nothing seen receives, until the next turn.
+	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
 	PERF_FEATURE_MAX,
 };
 
@@ -240,6 +254,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_PREPASS = 256,
 	PERF_READBACK_SCREEN_READERS = 512,
 	PERF_READBACK_RT_GI = 1024,
+	PERF_READBACK_MOTION = 2048, // As PLANTS: over every moving surface.
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -486,12 +501,26 @@ inline Dictionary perf_features_get() {
 		"shading_barriers_vertex",
 		"mobile_occlusion",
 		"mobile_occlusion_hidden_ktris",
+		"state_jobs",
+		"state_jobs_batched",
+		"rt_materials_cutout",
+		"rt_materials_cutout_albedo",
+		"rt_materials_discard_solid",
+		"rt_copies",
+		"rt_copies_opaque",
+		"motion_copies",
+		"motion_copies_one_call",
+		"cull_records_ranged",
+		"cull_records_coarser",
+		"shadow_turns_total",
+		"shadow_turns_masked_total",
+		"shadow_kept_movers_total",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION, std::memory_order_relaxed);
 	return counters;
 }

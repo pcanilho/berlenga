@@ -14402,6 +14402,9 @@ public:
 	void add_multimesh_surfaces();
 	// Adds this view's counters to its render info and flags surfaces still waiting to be traced.
 	void finish();
+	// For the PERF_FEATURES line: the traced copies whose surface shadow rays pass without an any-hit
+	// (_rt_geometry_opaque()). Walks every instance, so only when the counters are asked for.
+	void count_opaque_copies() const;
 
 	// BLASes this view queued for a build.
 	LocalVector<RID> dirty_blas_list;
@@ -18811,6 +18814,45 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	r_key.opaque = _rt_geometry_opaque(alpha_scissor, r_material_flags | p_mat_data->data.flags);
 }
 
+void RTTlasBuilder::count_opaque_copies() const {
+	int64_t copies = 0;
+	int64_t opaque = 0;
+	const PagedArray<RenderGeometryInstance *> &instances = *render_data->rt_instances;
+	for (uint32_t i = 0; i < uint32_t(instances.size()); i++) {
+		const Instance *inst = static_cast<const Instance *>(instances[i]);
+		const InstanceKind kind = _instance_kind(inst);
+		if (kind == INSTANCE_SKIPPED || kind == INSTANCE_PROCEDURAL || inst->rt_rest_variant_source) {
+			continue; // A rest variant's source is no copy of its own: its tiles are counted.
+		}
+		RTInstanceSource source;
+		const bool merged = inst->data->base_type != RSE::INSTANCE_MESH;
+		if (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+			continue;
+		}
+		const int64_t parts = MAX(inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK, 1u);
+		for (const SurfaceCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (!surf->rt_base_pass || !surf->shader) {
+				continue;
+			}
+			const RID material = rt._surface_material_rid(surf);
+			// Not lookup_material(): that wants the slot checked this frame, and a surface that kept its TLAS entries is not.
+			const RTMaterialCacheEntry *entry = material.is_valid() ? rt._find_material_cache_entry(RenderRaytracing::get_rid_index(material)) : nullptr;
+			const RTMaterialData *mat_data = material.is_valid() ? (entry ? entry->ptr : nullptr) : &_rt_default_material();
+			if (!mat_data) {
+				continue; // Never traced.
+			}
+			RTSurfaceGroupKey key;
+			uint32_t material_flags = 0;
+			_fill_surface_key(surf->shader, mat_data, _blend_class(surf->shader, _instance_alpha(*inst)), 0xff, key, material_flags);
+			const int64_t count = merged ? _rt_drawn_instances(source, surf->flags & SurfaceCache::FLAG_USES_PARTICLE_TRAILS).count * parts : 1;
+			copies += count;
+			opaque += key.opaque ? count : 0;
+		}
+	}
+	perf_feature_set(PERF_RT_COPIES, copies);
+	perf_feature_set(PERF_RT_COPIES_OPAQUE, SceneShaderRaytracing::opaque_shadow_traversal() ? opaque : 0);
+}
+
 // The first row of the persistent block for p_key (RTPersistentInstances::RowBlock), whose p_count rows p_push(first, end)
 // appends to this frame's when it is new.
 template <typename F>
@@ -19406,6 +19448,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		perf_feature_set(PERF_RT_ENTRIES_PER_FRAME, frame_instances);
 		if (perf_feature_take_readback(PERF_READBACK_RT_MOVING)) {
 			_count_moving_copies(state, p_render_data, r_captures);
+			builder.count_opaque_copies();
 		}
 	}
 	if (cpu_stats_interval > 0) {

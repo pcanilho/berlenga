@@ -44,6 +44,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `cull_empty` | over 0 with trees in view | 0: levels without a triangle that shows are drawn |
 | `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
 | `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
+| `state_jobs_batched` of `state_jobs` | all | 0: a dispatch for every MultiMesh |
 | `rt_captures_unposed` of `rt_captures` | 0 | above 0: captured plants work their wind out at every vertex. In a traced frame `state_records` is only what the captures read |
 | `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on. `cluster_jobs` grows with the picture: the valley has 12 at 320x180 and 294 to 713 at 1920x1080 | 0 |
@@ -53,14 +54,24 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `shadow_views` against `shadow_cascades` | below: the rest of the sun's cascades are kept from earlier frames | equal in every frame with a still camera |
 | `shadow_views_total` of `shadow_cascades_total` (over the timed frames) | half to three quarters: the far cascades take turns | equal: another view with a sun of its own draws into the shared shadow atlas every frame, and the kept cascades go (grass does while it bakes its far colour) |
 | `shadow_near_layers_kept_total` of `shadow_near_layers_total`, `shadow_far_layers_kept_total` of `shadow_far_layers_total`, `lamp_layers_kept_total` of `lamp_layers_total` (over the timed frames) | nearly all: only what moves is drawn | far below: the still casters are drawn again |
+| `shadow_turns_masked_total` of `shadow_turns_total` (over the timed frames) | all | 0: a cascade drawn for several frames draws all its casters |
+| `shadow_kept_movers_total` (over the timed frames) | the turns a kept cascade sits out while something walks or drives in it | 0 with such a thing in the sun's shadows: its shadow stands still between turns |
 | `shadow_shared_jobs` | above 0 with plants in several cascades | 0 |
 | `cutout_surfaces_skipped` of `cutout_surfaces` | equal, but for materials with soft cut-out edges (alpha antialiasing), which test again | 0: the colour pass tests every leaf's holes a second time |
 | `cull_records_drawn` against `cull_records_prepass` | below: the colour pass leaves out what the depth prepass hid | equal in a scene with plants behind plants, or `cull_records_prepass` 0: not culled again |
 | `cull_records_occluded`, `cull_records_unmarked` of `cull_records_prepass` | what the colour pass leaves out, by the depth over a plant's box and by the prepass's pixels (the visible-record filter). A run that skips drawing has no depth: 0, and marks that mean nothing | 0 |
+| `cull_records_drawn` against `cull_records_prepass` | below: the colour pass leaves out what the depth prepass hid | equal in a scene with plants behind plants, or `cull_records_prepass` 0: not culled again |
+| `cull_records_ranged` of `cull_records` | the plants whose nodes have a visibility range | 0: a whole MultiMesh comes and goes at once |
+| `cull_records_coarser` of `cull_records_drawn` | a fifth in a meadow | a few in a hundred: only a job shared by cascades still sorts its copies by level |
+| `cull_records_occluded`, `cull_records_unmarked` of `cull_records_prepass` | what the colour pass leaves out, by the depth over a plant's box and by the prepass's pixels (the visible-record filter). A run that skips drawing has no depth: 0, and marks that mean nothing | 0 |
+| `motion_copies_one_call` of `motion_copies` | the grass and the ground's plants, 9 in 10 copies of a meadow; not tree leaves, whose shader gives no `PREVIOUS_VERTEX` | 0: `vertex()` runs twice for every moving plant |
 | `gated_surfaces_off` of `gated_surfaces` | most, where wet, snowy or shored ground is in part of the view only | 0 |
 | `sky_frames_rested` of `sky_frames_total` (over the timed frames) | half | 0 |
 | `sky_frames_hidden_skipped` of `sky_frames_hidden_due` (over the timed frames) | all. Both can be 0 in a short run: 64 of every 320 frames draw the hidden sky too | 0 of some |
 | `rt_materials_cheap`, `rt_materials_diffuse` of `rt_materials` | above 0 with `TerrainMaterial3D` ground (only materials that read `RAY_CHEAP_HIT` or `RAY_IS_DIFFUSE` have them) | 0 there |
+| `rt_copies_opaque` of `rt_copies` | nearly all: shadow rays pass them without an any-hit | 0: every surface a shadow ray meets runs one |
+| `rt_materials_cutout_albedo` of `rt_materials_cutout` | the leaves' materials (`render_mode rt_opacity_albedo`) | 0: each cut-out runs its whole `fragment()` |
+| `rt_materials_discard_solid` of `rt_materials` | above 0 with `TerrainMaterial3D` ground: its `discard` only raster meets, so the path tracer takes it as solid | 0 there |
 | `rt_features_left_out` | above 0: the scene has no hair, water or glass, for instance | 0 |
 | `ground_pages_held_percent`, `ground_pages_coarser_percent` | together above 90 | low: the ground runs its full shader |
 | `rt_reordering` | 2 (NVIDIA's extension) or 1 | 0 on a card that has shader execution reordering |

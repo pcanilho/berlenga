@@ -7282,6 +7282,19 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (perf_render_counted()) {
 		perf_feature_set(PERF_MOTION_IN_PREPASS, scene_state.motion_surfaces[0]);
 		perf_feature_set(PERF_MOTION_IN_COLOR, scene_state.motion_surfaces[1]);
+		if (perf_feature_take_readback(PERF_READBACK_MOTION)) {
+			int64_t copies = 0;
+			int64_t one_call = 0;
+			for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_OPAQUE].elements) {
+				if (surf->shader && surf->shader->uses_vertex && (surf->color_motion || surf->prepass_motion) && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+					const int64_t count = RendererRD::MeshStorage::get_singleton()->multimesh_get_instances_to_draw(surf->owner->data->base);
+					copies += count;
+					one_call += _visibility_resolve_one_call(surf, surf->shader) ? count : 0;
+				}
+			}
+			perf_feature_set(PERF_MOTION_COPIES, copies);
+			perf_feature_set(PERF_MOTION_COPIES_ONE_CALL, one_call);
+		}
 	}
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();

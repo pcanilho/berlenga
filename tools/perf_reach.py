@@ -58,7 +58,7 @@ GROUPS = (
 # Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU). A ground tile
 # takes the pages' shader once its drawn pixels have reported (Landscape3D::_update_page_shader()).
 CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_tiny_culled", "ground_served_percent",
-             "ground_draws_page", "cull_records_occluded", "cull_records_unmarked"}
+             "ground_draws_page", "cull_records_occluded", "cull_records_unmarked", "compute_shadow_ktris", "compute_camera_ktris"}
 # 0 on a driver with one queue unless the run has RD_ASYNC_COMPUTE=force.
 ASYNC = {"async_groups", "sky_compute", "sky_specialized"}
 WORDS = ("none", "known", "as_played", "by_turns", "uncounted", "picture")
