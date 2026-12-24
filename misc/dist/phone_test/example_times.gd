@@ -60,6 +60,7 @@ var _tick_began := 0
 var _physics := 0.0
 var _began := Time.get_ticks_msec()
 var _scales := Scales.new()
+var _start := {}
 
 
 func _ready() -> void:
@@ -72,6 +73,20 @@ func _ready() -> void:
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	get_tree().physics_frame.connect(_on_tick)
 	get_tree().process_frame.connect(_on_frame)
+	await RenderingServer.frame_post_draw
+	_start.first_picture_ms = Time.get_ticks_msec()
+
+
+func _counters() -> Dictionary:
+	return RenderingServer.call("get_perf_feature_counters") if RenderingServer.has_method("get_perf_feature_counters") else {}
+
+
+func _pipelines() -> Dictionary:
+	return {
+		"canvas": Performance.get_monitor(Performance.PIPELINE_COMPILATIONS_CANVAS), "mesh": Performance.get_monitor(Performance.PIPELINE_COMPILATIONS_MESH),
+		"surface": Performance.get_monitor(Performance.PIPELINE_COMPILATIONS_SURFACE), "draw": Performance.get_monitor(Performance.PIPELINE_COMPILATIONS_DRAW),
+		"specialization": Performance.get_monitor(Performance.PIPELINE_COMPILATIONS_SPECIALIZATION),
+	}
 
 
 func _on_tick() -> void:
@@ -86,6 +101,11 @@ func _on_frame() -> void:
 	var ms := (now - _last) / 1000.0
 	var first := _last == 0
 	_last = now
+	if Engine.get_frames_drawn() == 60: # A start is over when frames follow each other.
+		_start.frame_60_ms = Time.get_ticks_msec()
+		_start.shaders_compiled = _counters().get("shader_variants_compiled", -1)
+		_start.pipelines = _pipelines()
+		print("PHONE_START ", JSON.stringify(_start))
 	if _lap >= _laps.size() or first:
 		return
 	if _ship == null:
@@ -187,6 +207,7 @@ func _finish() -> void:
 		"device": OS.get_model_name(), "gpu": RenderingServer.get_video_adapter_name(), "system": OS.get_version(),
 		"renderer": RenderingServer.get_current_rendering_method(), "width": size.x, "height": size.y,
 		"screen_hz": DisplayServer.screen_get_refresh_rate(), "resolution_held": _scales.held(), "stops": rows,
+		"start": _start, "pipelines": _pipelines(), "features": _counters(), # The counts of the last frame, or since the start.
 	}
 	for title: String in _stills:
 		if _stills[title]:
