@@ -50,8 +50,10 @@ GROUPS = (
     "rendering/textures/stochastic_filtering",
     "rendering/textures/streaming/",
 )
-# Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU).
-CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_tiny_culled", "ground_served_percent"}
+# Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU). A ground tile
+# takes the pages' shader once its drawn pixels have reported (Landscape3D::_update_page_shader()).
+CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_tiny_culled", "ground_served_percent",
+             "ground_draws_page"}
 WORDS = ("none", "known", "as_played", "uncounted", "picture")
 DEFINED = re.compile(r'GLOBAL_DEF\w*\(\s*(?:PropertyInfo\(\s*Variant::BOOL,\s*)?"(rendering/[^"]+)"[^;]*?,\s*(true|false)\s*\)\s*;')
 KEY_VALUE = re.compile(r"(\w+)=(-?\d+)")

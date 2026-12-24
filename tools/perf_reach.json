@@ -14,6 +14,9 @@
 		},
 		"valley_pt": {
 			"sky_frames_rested/sky_frames_total": 0.4
+		},
+		"valley_mobile": {
+			"sky_frames_rested/sky_frames_total": 0.4
 		}
 	},
 	"rendering/environment/sky/async_compute": {
@@ -114,6 +117,9 @@
 		"meadow_mobile": {
 			"state_records": 300000,
 			"state_records_whole": 250000
+		},
+		"valley_mobile": {
+			"state_records": 1
 		}
 	},
 	"rendering/gpu_driven/instance_state_batched": {
@@ -153,6 +159,10 @@
 			"cull_records": 500000,
 			"cull_records_drawn/cull_records": "<=0.7",
 			"mesh_parts_drawn/mesh_parts": "<=0.3"
+		},
+		"valley_mobile": {
+			"cull_records": 10000,
+			"cull_records_drawn/cull_records": "<=0.7"
 		}
 	},
 	"rendering/gpu_driven/multimesh_lod": {
@@ -258,6 +268,9 @@
 		},
 		"phone_test": {
 			"shadow_views_total/shadow_cascades_total": "<=0.8"
+		},
+		"valley_mobile": {
+			"shadow_views_total/shadow_cascades_total": "<=0.8"
 		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns": {
@@ -295,6 +308,9 @@
 		"phone_test": {
 			"shadow_layers_kept_total/shadow_layers_total": 0.9,
 			"lamp_layers_kept_total/lamp_layers_total": 0.8
+		},
+		"valley_mobile": {
+			"shadow_layers_kept_total/shadow_layers_total": 0.9
 		}
 	},
 	"rendering/lights_and_shadows/positional_shadow/atlas_16_bits": {
@@ -729,10 +745,10 @@
 	},
 	"rendering/terrain/virtual_texture/page_shader": {
 		"known": {
-			"valley_raster": "every ground draw is split (949 of 949): always_pages will draw them whole"
+			"valley_raster": "nearly every tile is split (2,833 of 2,845): always_pages will draw them whole"
 		},
 		"valley_raster": {
-			"ground_draws_page": 1
+			"ground_draws_page/ground_draws": 0.1
 		},
 		"none": {
 			"valley_pt": "path traced ground hits read the pages themselves"
