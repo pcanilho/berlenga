@@ -12005,7 +12005,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "asyn
 		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
 		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
-		"height_field_draws", "height_field_ktris", "shelter_idle",
+		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
 		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept",
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
 		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited"]

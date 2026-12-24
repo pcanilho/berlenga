@@ -1727,7 +1727,7 @@ protected:
 	} mm_cull;
 
 	static bool _mm_cull_stats_enabled();
-	void _mm_cull_begin(const RenderDataRD *p_render_data);
+	void _mm_cull_begin(const RenderDataRD *p_render_data, bool p_scene = true);
 	void _mm_cull_perf_features();
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_cluster_batch_read(const Vector<uint8_t> &p_data);
