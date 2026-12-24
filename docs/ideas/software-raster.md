@@ -280,7 +280,7 @@ Also looked at, and not built: testing the copies against the sun's depth (Nanit
 map's own final depth, the best case, 42% of the nearest cascade's triangles are hidden, but with the margin the wind's
 sway needs (20 to 50 texels) almost none are: foliage lets too much light through.
 
-## Moving plants in the camera's depth prepass (24 Dec 2026, on by default)
+## Moving plants in the camera's depth prepass (24 Dec 2026, off: a gain in the meadow, the valley untimed)
 
 The same rasterizer for the raster meadow's largest pass: 5.1 ms of 19.8 on the 4090 (main batch 4, 1440p from 0.75, the
 grass clock stopped), where the sun's shadow maps take 3.2 ms in compute and 1.6 in hardware (10.4 before, A34). Setting
@@ -340,8 +340,12 @@ means of the frame, of the depth pass with its compute part, and of the colour p
 | `visibility_resolve_multimesh` | 18.88 ms | 5.3 ms | 3.8 ms |
 | and `prepass_compute_raster` | 17.24 ms, 16.88 | 3.1 ms | 4.4 ms |
 
-The resolve gains nothing by itself; it pays because it lets the depth pass go to compute, 2.2 ms a frame in all. The stills
-differ from each other no more than two with the same settings do. The valley has not been timed with it.
+The resolve gains nothing by itself in the meadow; it pays because it lets the depth pass go to compute, 2.2 ms a frame in
+all. The stills differ from each other no more than two with the same settings do.
+
+On the valley's floor the resolve without the compute pass is a large loss: 90.7 and 89.7 ms a frame with it, 42.6 and 42.7
+without (same launch, on and off by turns). The depth pass goes from 4.8 to 52.6 ms, and the resolve's tiles take 24.3, what the
+colour pass took. So both stay off until the pair has been timed there, and the depth pass's 48 ms are explained.
 
 The meadow (`docs/bench/grass --bamboo-shot --raster`, 1280x720): 3,984 draws in 210 dispatches a phase; 43 levels whose
 triangles are too large and 54 whose meshlets were still being built stay with the hardware.

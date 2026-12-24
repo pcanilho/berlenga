@@ -156,6 +156,7 @@ private:
 	float rock_footprint_max = 32.0f;
 	VegetationRockCache rock_cache;
 	void _rebuild_obstacle_grid();
+	bool _rocks_ready(const Rect2 &p_rect); // Whether _rocks_for() answers without the frame waiting.
 	void _rocks_for(const Rect2 &p_rect); // Main thread: fetches the rock_field's stones that reach into p_rect.
 	Array paths; // Worn paths (VegetationPaths): the sward thins and shortens towards the trodden line.
 	VegetationPaths path_grid;

@@ -1886,6 +1886,7 @@ RID RenderForwardClusteredPT::_transparency_layer_fb(RenderSceneBuffersRD *p_ren
 
 bool RenderForwardClusteredPT::raytraced_gi_is_used(RID p_env, RID p_viewport) const {
 	return GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/enabled") && p_env.is_valid() && !pathtracing_is_used(p_env, p_viewport) &&
+			(p_viewport.is_null() || RSG::viewport->viewport_get_use_pathtracing(p_viewport)) && // Bakes and in-world screens trace nothing.
 			RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
 }
 
@@ -1906,7 +1907,8 @@ bool RenderForwardClusteredPT::raytraced_gi_fits(const Ref<RenderSceneBuffers> &
 }
 
 bool RenderForwardClusteredPT::_rt_gi_wanted(const RenderDataRD *p_render_data) {
-	return p_render_data->rt_instances != nullptr && p_render_data->reflection_probe.is_null() && raytraced_gi_is_used(p_render_data->environment, p_render_data->viewport);
+	// The culling leaves the rays' scene empty for a viewport that can't show the gather: ask what it asked.
+	return p_render_data->rt_instances != nullptr && p_render_data->reflection_probe.is_null() && raytraced_gi_is_used(p_render_data->environment, p_render_data->viewport) && raytraced_gi_fits(p_render_data->render_buffers);
 }
 
 // The gather's pipeline flags: the path tracer's, less what only a camera path uses (Ray Reconstruction guides,

@@ -38,6 +38,7 @@
 #include "drivers/vulkan/rendering_shader_container_vulkan.h"
 #include "servers/rendering/pipeline_cache_store.h"
 #include "servers/rendering/rendering_device_driver.h"
+#include "servers/rendering/spirv_constant_bits.h"
 
 #ifdef DEBUG_ENABLED
 #ifndef _MSC_VER
@@ -671,10 +672,15 @@ private:
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
 		uint64_t spirv_hash = 0; // Of all stages' SPIR-V: the shader's part of the pipeline cache.
+		// Ray tracing stages, in the order of vk_stages_create_info: the bits each reads of its specialization constants.
+		LocalVector<SPIRVConstantBits> stage_constant_bits;
+		uint64_t layout_hash = 0; // Of what vk_pipeline_layout holds: shaders with equal ones have identically defined layouts.
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
 	bool rt_library_log_enabled = false; // BERLENGA_RT_LIBRARY_LOG
+	// The constant's value with only the bits the shader's stage reads.
+	static PipelineSpecializationConstant _rt_read_constant(const PipelineShader &p_shader, const PipelineSpecializationConstant &p_constant);
 	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
 	static void _respv_parse_cache_release_idle();
 
@@ -1023,6 +1029,7 @@ private:
 		Sub closest_hit, any_hit, intersection;
 		Sub callable; // Set only in a callable shader's own library (no hit group then).
 		uint32_t max_trace_recursion_depth = 0;
+		uint64_t layout_hash = 0; // A library links only into pipelines whose layout is defined identically.
 
 		static uint32_t _hash_sub(const Sub &p_sub, uint32_t h) {
 			h = hash_murmur3_one_64(p_sub.shader_id, h);
@@ -1041,11 +1048,13 @@ private:
 			h = _hash_sub(intersection, h);
 			h = _hash_sub(callable, h);
 			h = hash_murmur3_one_32(max_trace_recursion_depth, h);
+			h = hash_murmur3_one_64(layout_hash, h);
 			return hash_fmix32(h);
 		}
 		bool operator==(const RTHitGroupLibraryKey &p_rhs) const {
 			return closest_hit == p_rhs.closest_hit && any_hit == p_rhs.any_hit && intersection == p_rhs.intersection &&
-					callable == p_rhs.callable && max_trace_recursion_depth == p_rhs.max_trace_recursion_depth;
+					callable == p_rhs.callable && max_trace_recursion_depth == p_rhs.max_trace_recursion_depth &&
+					layout_hash == p_rhs.layout_hash;
 		}
 	};
 	HashMap<RTHitGroupLibraryKey, RaytracingPipelineID> rt_hit_group_library_cache;

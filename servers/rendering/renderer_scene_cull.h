@@ -537,6 +537,14 @@ public:
 		// after, it counts among the shadow's moving casters.
 		uint64_t shadow_moved_frame = 0;
 		uint64_t shadow_started_frame = 0; // When it last started to, after SHADOW_MOVER_FRAMES at rest.
+		uint64_t shadow_rested_frame = 0; // The last change before that.
+		void shadow_changed(uint64_t p_frame) {
+			if (p_frame - shadow_moved_frame > SHADOW_MOVER_FRAMES) {
+				shadow_started_frame = p_frame;
+				shadow_rested_frame = shadow_moved_frame;
+			}
+			shadow_moved_frame = p_frame;
+		}
 		// Most metres a vertex moves from rest by its material alone (wind sway); below 0 unknown. A caster
 		// animated by its material alone counts as still in a cached cascade whose texel exceeds four times it.
 		float vertex_motion_bound = -1.0f;

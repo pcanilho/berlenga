@@ -1,6 +1,6 @@
 ### Added
 
-- `rendering/gpu_driven/prepass_compute_raster` (on by default): the camera's depth pre-pass draws swaying plants' small triangles in a compute pass as well, both phases of its occlusion culling, trees drawn by clusters included. Needs `rendering/forward_clustered/visibility_resolve_multimesh` (#932).
+- `rendering/gpu_driven/prepass_compute_raster` (off by default): the camera's depth pre-pass draws swaying plants' small triangles in a compute pass as well, both phases of its occlusion culling, trees drawn by clusters included. Needs `rendering/forward_clustered/visibility_resolve_multimesh` (#932).
 
 ### Changed
 

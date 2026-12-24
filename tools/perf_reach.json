@@ -76,11 +76,6 @@
 			"sky_specialized": 1
 		}
 	},
-	"rendering/forward_clustered/visibility_resolve_multimesh": {
-		"meadow_raster": {
-			"resolved_multimeshes/resolve_offered": 0.9
-		}
-	},
 	"rendering/gpu_driven/cluster_culling": {
 		"meadow_raster": {
 			"cluster_jobs": 10
@@ -211,11 +206,6 @@
 		},
 		"none": {
 			"valley_raster": "the valley launches draw no trees (--trees=none) and no plant of theirs holds instanced parts"
-		}
-	},
-	"rendering/gpu_driven/prepass_compute_raster": {
-		"meadow_raster": {
-			"compute_camera_ktris/compute_camera_all_ktris": 0.9
 		}
 	},
 	"rendering/gpu_driven/prepass_motion_vectors": {

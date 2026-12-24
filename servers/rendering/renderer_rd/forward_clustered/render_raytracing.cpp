@@ -6774,7 +6774,8 @@ static constexpr uint64_t RT_REST_FIRST_PATCH_TRIANGLES_PER_FRAME = 8u * 1024u *
 // maps change all the time refreshes at most every so many frames. Meanwhile the patch stays: a rested blade is under
 // a pixel wide, so either error stays a small part of a pixel (Schaufler 1996's bound for reusing an impostor; NVIDIA's
 // ray tracing guide on skipping BLAS updates by distance and size). docs/ideas/grass-patches.md, "While the view moves".
-static constexpr float RT_REST_VIEW_ERROR = 0.1f;
+// The grass's bands go with that camera too (GrassField3D, `band`, which allows a little more than this).
+static constexpr float RT_REST_VIEW_ERROR = 0.05f;
 static constexpr uint32_t RT_REST_REFRESH_FRAMES = 8;
 // Patches baked while the view moves are replaced soon, so they aren't compacted: every compaction moves a BLAS, and
 // every move writes the whole TLAS input again. Once the view stood within RT_REST_STILL_DISTANCE (m) for this many

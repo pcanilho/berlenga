@@ -1757,7 +1757,7 @@ void grass_blade_stand(vec3 base_w, mat3 to_local, float rnd, inout float h, ino
 // 2: the hay's gathering shift (x, z) and lift, the terracette step. wind_given: the wind (xyz) and the terracette step
 // (w) come from wind_lift (step 3d's state, when only those are kept per blade). The other outs are what the fragment needs
 // (vertex() passes them on as varyings; a pass that reads none of them leaves their work out).
-void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool wind_given, vec4 wind_lift, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 fairy, out vec3 melt, out vec2 wash, out vec2 snow_pk) {
+void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, vec4 band, float time, bool wind_given, vec4 wind_lift, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 fairy, out vec3 melt, out vec2 wash, out vec2 snow_pk) {
 	// The season's standing height (GrassField3D.season_height_for): short in winter, regrown by early summer.
 	float h = custom.x * season_height;
 	float w = custom.y;
@@ -1769,7 +1769,7 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 	grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
 	bool ring_blade = w < 0.0;
 	// x: the width's factor, y: the blade's scale in the bands (grass_band_scale(), shared with the rest records).
-	vec2 band_s = grass_band_scale(custom.y, custom.w, base_w.xz, fade_band, ring_band);
+	vec2 band_s = grass_band_scale(custom.y, custom.w, base_w.xz, band, ring_band);
 	w = abs(w) * band_s.x;
 
 	snow_pk = snow_pack_at(base_w);
@@ -2181,7 +2181,7 @@ void instance_state() {
 		float graze, crop, hay, fairy_dead;
 		vec3 cut, fairy, melt;
 		vec2 wash, snow_pk;
-		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), s0, s1, s2, graze, crop, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, fade_band, TIME, false, vec4(0.0), s0, s1, s2, graze, crop, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
 		float drift = 0.0, salt = 0.0, flush = 0.0, wet = 0.0, frost = 0.0;
 		vec3 ground_n = vec3(0.0, 1.0, 0.0);
 		vec4 s3;
@@ -2252,6 +2252,14 @@ void vertex() {
 		} else {
 			float drift;
 			bool ground = fade_band.w > 0.0; // The normal eased towards the ground's.
+			// The path tracer's rest records keep the camera they were made from until it moved by a share of its distance
+			// (RT_REST_VIEW_ERROR), and the bands go with it: following the field's centre at every step they gave every far
+			// ring blade a new width, and its whole tile a new BLAS. Not for a camera the field isn't centred on.
+			vec4 band = fade_band;
+			if (IN_RT_REST) {
+				vec3 band_cam = MAIN_CAM_INV_VIEW_MATRIX[3].xyz;
+				band.xy = distance(band_cam.xz, fade_band.xy) < 0.06 * distance(band_cam, base_w) ? band_cam.xz : fade_band.xy;
+			}
 #ifdef GRASS_BLADE_POSE
 			if (st) {
 				pose0 = INSTANCE_STATE_0;
@@ -2262,11 +2270,11 @@ void vertex() {
 				crop_f = pose1.x;
 			} else {
 				grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
-				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, band, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
 			}
 #else
 			grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
-			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, band, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
 #endif
 			tint = grass_drift_tint(drift, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
 			if (fade_band.w > 0.0) {
@@ -2328,10 +2336,10 @@ void vertex() {
 					q2 = INSTANCE_STATE_PREVIOUS_2;
 					grass_state_unpack_pose(q1, q2, q_hay);
 				} else {
-					grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, false, vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+					grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, fade_band, PREV_TIME, false, vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 				}
 #else
-				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, fade_band, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 #endif
 				vec3 q_tangent, q_across;
 				float q_half;
@@ -5005,6 +5013,7 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 	// The first fill all at once (a scene's first frame), then within a budget a frame.
 	const bool first = ring_tiles.is_empty();
 	const bool at_once = first || max_tiles_per_frame <= 0 || still_shot || Engine::get_singleton()->is_editor_hint();
+	uint32_t rocks_waiting = 0;
 	for (const Want &w : want) {
 		if (!first && (OS::get_singleton()->get_ticks_usec() - t0) > uint64_t(RING_BUDGET_MSEC * 1000.0f)) {
 			break;
@@ -5021,7 +5030,14 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 				continue;
 			}
 			const float ring_size = RING_TILE * float(1 << w.key.z);
-			_rocks_for(Rect2(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size));
+			const Rect2 tile_rect(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size);
+			if (!at_once && !_rocks_ready(tile_rect)) {
+				if (++rocks_waiting >= FILL_JOBS) {
+					break;
+				}
+				continue; // Its stones are being placed on workers: the tile waits, not the frame.
+			}
+			_rocks_for(tile_rect);
 			// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
 			const float near_d = MAX(w.d - 0.25f * ring_size, 0.0f);
 			job = _begin_ring(w.key, near_d, p_map);
@@ -7459,6 +7475,7 @@ void GrassField3D::_far_bake_start() {
 	vp->set_size(Size2i(FAR_BAKE_SIZE, FAR_BAKE_SIZE));
 	vp->set_use_own_world_3d(true);
 	vp->set_use_hdr_2d(true); // Linear and unclamped.
+	vp->set_use_pathtracing(false); // Nor ray-traced GI: no rays through every blade for a colour, each view too short for its history.
 	vp->set_update_mode(SubViewport::UPDATE_ALWAYS);
 	add_child(vp, false, INTERNAL_MODE_BACK);
 
@@ -8531,6 +8548,7 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	fill_clock++;
 	int built = 0;
 	uint64_t rocks_usec = 0;
+	uint32_t rocks_waiting = 0;
 	uint64_t build_usec = 0;
 	for (const Want &w : want) {
 		if (max_tiles_per_frame > 0 && built >= max_tiles_per_frame) {
@@ -8556,7 +8574,14 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 			continue;
 		}
 		const uint64_t tr0 = OS::get_singleton()->get_ticks_usec();
-		_rocks_for(Rect2(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size));
+		const Rect2 tile_rect(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size);
+		if (!at_once && !_rocks_ready(tile_rect)) {
+			if (++rocks_waiting >= FILL_JOBS) {
+				break;
+			}
+			continue; // As the far ring's.
+		}
+		_rocks_for(tile_rect);
 		rocks_usec += OS::get_singleton()->get_ticks_usec() - tr0;
 		const uint64_t tb0 = OS::get_singleton()->get_ticks_usec();
 		// Crops, and tiles a keep-out area thins, are built on the CPU.
@@ -10317,6 +10342,13 @@ void GrassField3D::set_rock_obstacle_min(float p_size) {
 
 void GrassField3D::set_rock_footprint_max(float p_radius) {
 	rock_footprint_max = MAX(p_radius, 0.0f);
+}
+
+bool GrassField3D::_rocks_ready(const Rect2 &p_rect) {
+	if (rock_field.is_empty() || !is_inside_tree()) {
+		return true;
+	}
+	return rock_cache.ready(get_node_or_null(rock_field), p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
 }
 
 void GrassField3D::_rocks_for(const Rect2 &p_rect) {
