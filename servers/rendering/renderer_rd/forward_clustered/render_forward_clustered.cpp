@@ -4682,8 +4682,9 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, b
 	}
 	const bool lists_grew = grow(c.list_needed, 1 << 18, c.list_capacity, sizeof(uint32_t), "record lists");
 	// The parts' lists sit after the records', so the vertex stage reads both from one binding. A range that does not fit
-	// draws all its parts, so most of a scene's plants being out of view needs no more than PART_GROUPS_MAX.
-	const uint32_t max_part_groups = MIN(max_bytes / (MultiMeshCull::PART_GROUP_UINTS * sizeof(uint32_t)), uint64_t(MultiMeshCull::PART_GROUPS_MAX));
+	// draws all its parts, so what a view keeps has to fit: a meadow's sun shadow maps
+	// keep 2.4 M parts a frame (PERF_PARTS_UNCUT counts those that found no room).
+	const uint32_t max_part_groups = MIN(max_bytes / (MultiMeshCull::PART_GROUP_UINTS * sizeof(uint32_t)), MIN(uint64_t(MultiMeshCull::PART_GROUPS_MAX), rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_X)));
 	const uint32_t part_groups = MIN(c.part_groups_needed, uint64_t(max_part_groups));
 	const bool parts_grew = part_groups > c.part_group_capacity;
 	if (parts_grew) {

@@ -81,7 +81,7 @@ to the back, and phase 2 of the prepass tests it again against this frame's with
 draw is one instance a listed part: the top bit of its first instance says so, and the vertex stage reads the part's own
 index from the list. A command that finds no room draws every part, as before.
 
-- Memory: 260 bytes a workgroup, at most 32,768 of them (2 M parts, 8.5 MB), plus 64 bytes a draw command.
+- Memory: 260 bytes a workgroup, at most 65,535 of them (4 M parts, 17 MB, what one dispatch may hold), plus 64 bytes a draw command.
 - Only parts that declare their motion: a tree's or shrub's shoots, whose leaves flutter by at most a third of a leaf.
   They then also lose the margin of a third of the plant's longest side that their records had.
 - Bamboo twigs bend with their culm, by the lean A works out once per plant. A culm is one organ on the plant's own foot,

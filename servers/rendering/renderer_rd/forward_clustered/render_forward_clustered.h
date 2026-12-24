@@ -1464,7 +1464,7 @@ protected:
 		static constexpr uint32_t PART_HEADER_UINTS = 12;
 		static constexpr uint32_t PART_RANGE_UINTS = 8;
 		static constexpr uint32_t PART_GROUP_UINTS = 65; // per workgroup of 64 parts: its range, then its slots
-		static constexpr uint32_t PART_GROUPS_MAX = 32768; // 2 M parts, 8.5 MB; at most what one dispatch may hold
+		static constexpr uint32_t PART_GROUPS_MAX = 65535; // 4 M parts, 17 MB; what one dispatch may hold on every device
 		RID pipeline_part_setup;
 		RID pipeline_part_args;
 		RID pipeline_part_cull; // invalid without buffer device addresses
