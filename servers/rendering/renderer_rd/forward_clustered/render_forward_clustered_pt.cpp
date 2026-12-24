@@ -1480,8 +1480,18 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
 	RTCaptureRecordState record_state;
+	// Each capture writes its own output, so any order will do: by shader, material and mesh, for the fewest changes of
+	// state between draws. A meadow captures over a thousand plant tiles a frame from a few dozen meshes.
+	rt_capture_order.resize(rt_capture_requests.size());
 	for (uint32_t i = 0; i < rt_capture_requests.size(); i++) {
-		rt_capture_requests[i].recorded = _record_rt_capture(draw_list, i, record_state);
+		const RTCaptureRequest &request = rt_capture_requests[i];
+		const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
+		const void *drawn = request.dice_surface ? request.dice_surface : (request.cage_corners ? request.cage_corners : surf->surface);
+		rt_capture_order[i] = { uint64_t(uintptr_t(surf->shader)), surf->material_uniform_set.get_id(), uint64_t(uintptr_t(drawn)), i };
+	}
+	rt_capture_order.sort();
+	for (const RTCaptureOrder &order : rt_capture_order) {
+		rt_capture_requests[order.request].recorded = _record_rt_capture(draw_list, order.request, record_state);
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();

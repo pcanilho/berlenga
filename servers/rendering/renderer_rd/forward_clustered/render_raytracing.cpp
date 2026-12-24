@@ -664,15 +664,13 @@ static void _rt_update_or_grow_storage(RID &r_buffer, uint32_t &r_capacity, cons
 		if (r_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(r_buffer);
 		}
-		r_capacity = p_size;
-		Vector<uint8_t> init;
-		init.resize(p_size);
-		memcpy(init.ptrw(), p_data, p_size);
-		r_buffer = RD::get_singleton()->storage_buffer_create(p_size, init);
+		// Half as much again: a size that creeps up a little each frame would make a new buffer, and every uniform set
+		// that holds it, each time.
+		r_capacity = MAX(p_size, uint32_t(MIN(uint64_t(r_capacity) * 3 / 2, uint64_t(1) << 31)) & ~15u);
+		r_buffer = RD::get_singleton()->storage_buffer_create(r_capacity);
 		RD::get_singleton()->set_resource_name(r_buffer, p_name);
-	} else {
-		RD::get_singleton()->buffer_update(r_buffer, 0, p_size, p_data);
 	}
+	RD::get_singleton()->buffer_update(r_buffer, 0, p_size, p_data);
 }
 
 // Whether _push_tlas_entry makes the entry a light for next event estimation (an opaque StandardMaterial3D that emits).
@@ -3893,7 +3891,9 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 	RD *rd = RD::get_singleton();
 	uint64_t measured = 0;
 	uint64_t estimated = 0;
-	for (const RID &rid : merged_mm_pool.get_owned_list()) {
+	measured_mm_entries.resize(merged_mm_pool.get_rid_count());
+	measured_mm_entries.resize(merged_mm_pool.fill_owned_buffer(measured_mm_entries.ptr(), measured_mm_entries.size()));
+	for (const RID &rid : measured_mm_entries) {
 		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
 		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
 			continue;
@@ -5689,29 +5689,8 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		rest_still_camera = main_camera;
 		rest_still_frame = frame;
 	}
-	struct Candidate {
-		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = nullptr;
-		RTVertexCapture::Layout layout;
-		RTVertexCapture::Stamps inputs;
-		Transform3D transform;
-		float distance_squared = 0.0f;
-		uint64_t set = 0;
-		uint32_t variant_count = 0;
-		bool refresh = false; // Has records already: after the tiles without, oldest first.
-		uint32_t recorded_frame = 0;
-		Vector3 camera;
-		RID mm_buffer;
-		uint32_t mm_first = 0;
-		uint32_t mm_stride = 0;
-		uint64_t mm_change = 0;
-		bool operator<(const Candidate &p_other) const {
-			if (refresh != p_other.refresh) {
-				return !refresh;
-			}
-			return refresh ? recorded_frame < p_other.recorded_frame : distance_squared < p_other.distance_squared;
-		}
-	};
-	LocalVector<Candidate> candidates;
+	LocalVector<RestRecordCandidate> &candidates = rest_record_candidates;
+	candidates.clear();
 	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
 		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
@@ -5782,7 +5761,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 	candidates.sort();
 	RD *rd = RD::get_singleton();
 	uint64_t points = 0;
-	for (const Candidate &c : candidates) {
+	for (const RestRecordCandidate &c : candidates) {
 		if (points > 0 && points + c.layout.instance_count > RT_REST_RECORD_COPIES_PER_FRAME) {
 			break;
 		}
@@ -5874,17 +5853,15 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 	rd->compute_list_bind_compute_pipeline(list, rest_compact_shader.pipeline);
 	for (uint32_t i = 0; i < count; i++) {
 		const RestTile &tile = rest_tiles[pending.tiles[i]];
-		Vector<RD::Uniform> uniforms;
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, tile.next_records));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, rest_live_count_buffer));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, compacted[i].mm_buffer));
-		RID uniform_set = rd->uniform_set_create(uniforms, rest_compact_shader.version_shader, 0, /*p_linear_pool=*/true);
-		ERR_CONTINUE(!uniform_set.is_valid());
+		// A tile's two record buffers take turns: both sets are made once.
+		const RID uniform_set = UniformSetCacheRD::get_singleton()->get_cache(rest_compact_shader.version_shader, 0,
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, tile.next_records),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, rest_live_count_buffer),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, compacted[i].mm_buffer));
 		const uint32_t push[8] = { tile.next_copies, tile.variant_count, i, compacted[i].mm_first, compacted[i].mm_stride, 0, 0, 0 };
 		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
 		rd->compute_list_dispatch(list, 1, 1, 1);
-		rd->free_rid(uniform_set);
 	}
 	rd->compute_list_end();
 	const uint64_t ticket = rest_live_next_ticket++;
