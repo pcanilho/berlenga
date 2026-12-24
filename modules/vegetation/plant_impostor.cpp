@@ -796,11 +796,23 @@ struct CrownLight {
 	float through_weight(int p_d, const Vector3 &p_n) const {
 		return wts[p_d] * (1.0f - MAX(dirs[p_d].dot(p_n), 0.0f));
 	}
-	// The directions' least-squares fit by 1, x, y - 0.5, z: r_fit[c][d] weighs direction d's value in coefficient c.
-	void sun_fit(float (&r_fit)[4][DIRS]) const {
+	// The sun's height as the fit counts it: a crown keeps its light until the sun stands high, then loses it fast.
+	static constexpr float SUN_HIGH = 0.4f; // the directions' mean of y^4
+	// How much of the sun leaves facing every way, seen from p_view, turn to it: the phase function of Lambert flakes
+	// (Heitz et al. 2015), 1 with the sun behind the camera. Never quite 0, so what is fitted over it stays bounded.
+	static float turned(float p_cos) {
+		const float c = CLAMP(p_cos, -1.0f, 1.0f);
+		const float angle = Math::acos(c);
+		return (Math::sin(angle) + (float(Math::PI) - angle) * c) / float(Math::PI) + 0.03f;
+	}
+	// The directions' least-squares fit by 1, x, y^4 - SUN_HIGH, z: r_fit[c][d] weighs direction d's value in coefficient
+	// c. With p_view, of the values over turned().
+	void sun_fit(float (&r_fit)[4][DIRS], const Vector3 *p_view = nullptr) const {
 		double m[4][4 + DIRS] = {};
 		for (int d = 0; d < DIRS; d++) {
-			const double b[4] = { 1.0, dirs[d].x, dirs[d].y - 0.5, dirs[d].z };
+			const double w = p_view ? turned(dirs[d].dot(*p_view)) : 1.0f;
+			const double y2 = dirs[d].y * dirs[d].y;
+			const double b[4] = { w, w * dirs[d].x, w * (y2 * y2 - SUN_HIGH), w * dirs[d].z };
 			for (int i = 0; i < 4; i++) {
 				for (int j = 0; j < 4; j++) {
 					m[i][j] += b[i] * b[j];
@@ -982,12 +994,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	// The needles of a shoot shade each other within a centimetre or two: 8 mm texels on a 30 m spruce.
 	constexpr int SUN_MAP_SIZE = 2048;
 	CrownLight crown;
-	float sun_fit[4][CrownLight::DIRS] = {};
+	float lit_fit[4][CrownLight::DIRS] = {};
 	// The leaves in the sun, and those weighed by their cosine to it (what a Lambert leaf reflects).
 	Vector<uint8_t> sun_data[2];
 	if (has_sun) {
 		crown.build(surfaces, centre, box.size * 0.5f, SNAME("Bake plant impostor sun"), SUN_MAP_SIZE);
-		crown.sun_fit(sun_fit);
+		crown.sun_fit(lit_fit);
 		for (Vector<uint8_t> &v : sun_data) {
 			v.resize(atlas * atlas * 4);
 			memset(v.ptrw(), 0, v.size());
@@ -1025,6 +1037,10 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		Vector3 right;
 		Vector3 up;
 		frame_basis(d, right, up);
+		float facing_fit[4][CrownLight::DIRS] = {};
+		if (has_sun) {
+			crown.sun_fit(facing_fit, &d);
+		}
 		for (BakeSample &b : samples) {
 			b = BakeSample();
 		}
@@ -1187,7 +1203,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				for (int c = 0; c < 8 && has_sun; c++) {
 					float v = 0.0f;
 					for (int k = 0; k < CrownLight::DIRS; k++) {
-						v += sun_fit[c & 3][k] * lit[c >> 2][k] / float(hits);
+						v += (c < 4 ? lit_fit : facing_fit)[c & 3][k] * lit[c >> 2][k] / float(hits);
 					}
 					su_ptr[c >> 2][o + (c & 3)] = uint8_t(Math::round(CLAMP((c & 3) == 0 ? v : v * 0.25f + 0.5f, 0.0f, 1.0f) * 255.0f));
 				}
@@ -1550,10 +1566,10 @@ uniform vec3 leaf_tint = vec3(1.0); // the leaves' colour over the one baked
 uniform float leaf_cover = 1.0; // from the wood alone (0) to the crown as baked (1)
 uniform bool instance_tint = false; // the instance colour tints the albedo, as it does the source's
 #ifdef FILTERED_LIGHT
-// The share of the texel's leaves in the sun (the rest are in the shade of other leaves), linear in the direction to it
-// in the plant's space: r + 4 (gba - 0.5) . (x, y - 0.5, z).
+// The share of the texel's leaves in the sun (the rest are in the shade of other leaves), by the direction to it in the
+// plant's space: r + 4 (gba - 0.5) . (x, y^4 - 0.4, z) (CrownLight::sun_fit()).
 uniform sampler2D impostor_sun : hint_default_white, filter_linear_mipmap, repeat_disable;
-// The same, each leaf weighed by its cosine to the sun: what the texel's leaves reflect of it.
+// The same, each leaf weighed by its cosine to the sun: what the texel's leaves reflect of it, over leaves_turned().
 uniform sampler2D impostor_sun_facing : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool has_sun = false;
 uniform vec3 half_size = vec3(1.0); // of the plant's box, about centre
@@ -1580,7 +1596,7 @@ varying flat vec4 v_nz;
 varying flat vec3 v_tint;
 #ifdef FILTERED_LIGHT
 varying float v_spread; // the length of the mean normal (fragment to light)
-varying vec4 v_sun; // the leaves in the sun: w + xyz . the direction to it, in view space (fragment to light)
+varying vec4 v_sun; // the leaves in the sun: w + xyz . the direction to it, y^4 for its height, in view space (fragment to light)
 varying vec4 v_facing; // the same, weighed by their cosine to it
 #endif
 
@@ -1810,9 +1826,9 @@ void fragment() {
 		vec4 c = frame_tex(impostor_sun_facing, v_f01.xy, v_quad_uv0.zw, dx, dy, edge) * wn.x + frame_tex(impostor_sun_facing, v_f01.zw, v_uv12.xy, dx, dy, edge) * wn.y + frame_tex(impostor_sun_facing, f2, v_uv12.zw, dx, dy, edge) * wn.z;
 		mat3 to_view = mat3(VIEW_MATRIX) * mat3(v_nx.xyz, v_ny.xyz, v_nz.xyz) / length(v_nx.xyz);
 		vec3 g = u.gba * 4.0 - 2.0;
-		v_sun = vec4(to_view * g, u.r - 0.5 * g.y);
+		v_sun = vec4(to_view * g, u.r - 0.4 * g.y);
 		g = c.gba * 4.0 - 2.0;
-		v_facing = vec4(to_view * g, c.r - 0.5 * g.y);
+		v_facing = vec4(to_view * g, c.r - 0.4 * g.y);
 	}
 #endif
 	// Back light over albedo, stored as r / (r + 1) so a leaf whose translucency is far brighter than its albedo (a
@@ -1902,6 +1918,12 @@ void fragment() {
 // Banerjee et al. 2005, which makes it 2 k^2 / (3 - k^2)). Only the filtering's change is added to the exact cosine,
 // so a texel of one facing (k = 1) shades exactly as the engine's Lambert. Back light as the engine's
 // ((1 / pi - diffuse) times BACKLIGHT); specular GGX with the roughness widened by the spread (Toksvig 2005).
+float leaves_turned(float c) { // CrownLight::turned()
+	c = clamp(c, -1.0, 1.0);
+	float angle = acos(c);
+	return (sin(angle) + (PI - angle) * c) / PI + 0.03;
+}
+
 void light() {
 	float k = v_spread;
 	float x = dot(NORMAL, LIGHT);
@@ -1912,8 +1934,11 @@ void light() {
 	vec3 lc = LIGHT_COLOR * ATTENUATION;
 	if (has_sun && LIGHT_IS_DIRECTIONAL) {
 		// The crown's leaves as baked: those in the sun, and what they reflect of it; the rest passes through them.
-		float lit = clamp(v_sun.w + dot(v_sun.xyz, LIGHT), 0.0, 1.0);
-		nl = clamp(v_facing.w + dot(v_facing.xyz, LIGHT), 0.0, lit);
+		vec3 up = normalize(VIEW_MATRIX[1].xyz); // plants stand upright
+		float ly = dot(LIGHT, up);
+		vec3 sun = LIGHT + up * (ly * ly * ly * ly - ly);
+		float lit = clamp(v_sun.w + dot(v_sun.xyz, sun), 0.0, 1.0);
+		nl = clamp((v_facing.w + dot(v_facing.xyz, sun)) * leaves_turned(dot(VIEW, LIGHT)), 0.0, lit);
 		DIFFUSE_LIGHT += lc * (nl / PI);
 		DIFFUSE_LIGHT += lc * ((lit - nl) / PI) * BACKLIGHT;
 		// The glint of leaves facing every way, on whichever side the sun strikes them: a single reflection off SGGX
@@ -1921,7 +1946,6 @@ void light() {
 		// matrix is the leaves' own facing, turned about the vertical, widened by their roughness.
 		float alpha2 = ROUGHNESS * ROUGHNESS * ROUGHNESS * ROUGHNESS;
 		vec2 s2 = mix(leaf_facing * leaf_facing, vec2(1.0), alpha2);
-		vec3 up = normalize(VIEW_MATRIX[1].xyz);
 		vec3 half_way = normalize(VIEW + LIGHT);
 		float hu = dot(half_way, up);
 		float vu = dot(VIEW, up);
