@@ -69,6 +69,19 @@ void RenderForwardMobile::_mm_cull_init() {
 	c.occlusion_buffer = rd->uniform_buffer_create(80, zero);
 
 	c.occlusion_test_buffer = rd->uniform_buffer_create(80, zero);
+	if (rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && c.first_instance) {
+		Vector<String> part_modes;
+		part_modes.push_back("\n#define MODE_PART_SETUP\n");
+		part_modes.push_back("\n#define MODE_PART_ARGS\n");
+		part_modes.push_back("\n#define MODE_PART_CULL\n");
+		part_modes.push_back("\n#define MODE_FILL\n");
+		c.parts_shader.initialize(part_modes, "\n#define MM_CULL_BASIC\n#define MM_CULL_MOBILE_PARTS\n");
+		c.parts_shader_version = c.parts_shader.version_create();
+		RID *pipelines[4] = { &c.pipeline_part_setup, &c.pipeline_part_args, &c.pipeline_part_cull, &c.pipeline_part_fill };
+		for (int i = 0; i < 4; i++) {
+			*pipelines[i] = rd->compute_pipeline_create(c.parts_shader.version_get_shader(c.parts_shader_version, i));
+		}
+	}
 	Vector<String> pyramid_modes;
 	pyramid_modes.push_back("\n#define MODE_FROM_DEPTH\n");
 	pyramid_modes.push_back("\n#define MODE_FROM_LEVEL\n");
@@ -81,7 +94,7 @@ void RenderForwardMobile::_mm_cull_init() {
 void RenderForwardMobile::_mm_cull_free() {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
-	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.receiver_buffer, c.occlusion_buffer, c.occlusion_test_buffer, c.no_list_buffer };
+	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.receiver_buffer, c.occlusion_buffer, c.occlusion_test_buffer, c.no_list_buffer, c.part_job_buffer, c.part_range_buffer };
 	for (const RID &r : owned) {
 		if (r.is_valid()) {
 			rd->free_rid(r);
@@ -89,6 +102,9 @@ void RenderForwardMobile::_mm_cull_free() {
 	}
 	if (c.shader_version.is_valid()) {
 		c.shader.version_free(c.shader_version); // Frees its pipelines and the sets made from it.
+	}
+	if (c.parts_shader_version.is_valid()) {
+		c.parts_shader.version_free(c.parts_shader_version);
 	}
 	if (c.pyramid_shader_version.is_valid()) {
 		c.pyramid_shader.version_free(c.pyramid_shader_version);
@@ -155,12 +171,34 @@ void RenderForwardMobile::_mm_cull_begin() {
 				taking_part += c.jobs[i].reject_offset != 0xFFFFFFFF;
 			}
 			uint64_t hidden_triangles = 0;
+			uint64_t hidden_part_triangles = 0;
 			uint64_t phase_two_triangles = 0;
 			for (uint32_t i = 0; i < c.two_phase_commands; i++) {
 				const uint32_t k = c.command_counters[i];
 				const uint64_t each = uint64_t(c.commands[i * 5] / 3) * c.command_parts[i];
 				hidden_triangles += each * counters[MM_CULL_HIDDEN_PART * part + k];
+				hidden_part_triangles += uint64_t(c.commands[i * 5] / 3) * counters[MM_CULL_HIDDEN_PARTS_PART * part + k];
 				phase_two_triangles += each * (counters[k] - counters[part + k]);
+			}
+			if (!c.part_jobs.is_empty()) {
+				// Tested, kept and past the lists' room, both phases, and what the camera's draws come to with them.
+				const Vector<uint8_t> range_bytes = RD::get_singleton()->buffer_get_data(c.part_range_buffer);
+				const uint32_t *header = reinterpret_cast<const uint32_t *>(range_bytes.ptr());
+				const uint32_t *ranges = header + MULTIMESH_CULL_PART_HEADER_UINTS;
+				uint64_t whole = 0;
+				uint64_t listed = 0;
+				for (uint32_t i = 0; i < c.two_phase_commands; i++) {
+					const uint32_t k = c.command_counters[i];
+					if ((c.jobs[k / MM_CULL_MAX_BANDS].assembly[3] >> 8) == 0) {
+						continue;
+					}
+					whole += uint64_t(c.commands[i * 5] / 3) * c.command_parts[i] * counters[k];
+					for (const uint32_t at : { i, c.command_capacity + i }) {
+						const uint32_t *r = ranges + at * MULTIMESH_CULL_PART_RANGE_UINTS;
+						listed += uint64_t(c.commands[i * 5] / 3) * (r[0] == 0xFFFFFFFF ? r[1] : r[4]);
+					}
+				}
+				print_line(vformat("OCCLUSION mobile parts jobs=%d tested=%d kept=%d uncut=%d groups=%d of %d triangles=%d of %d hidden_triangles=%d", c.part_jobs.size(), header[8], header[9], header[10], header[3], c.part_group_capacity, listed, whole, hidden_part_triangles));
 			}
 			print_line(vformat("OCCLUSION mobile tested=%d jobs=%d of %d phase_one=%d rejected=%d phase_two=%d hidden=%d phase_two_triangles=%d hidden_triangles=%d", int(c.two_phase_tested), taking_part, c.two_phase_jobs, records[1], records[3], records[0] - records[1], records[2], phase_two_triangles, hidden_triangles));
 		} else {
@@ -198,11 +236,17 @@ void RenderForwardMobile::_mm_cull_begin() {
 		rd->set_resource_name(c.counter_buffer, "MM cull counters");
 		remade = true;
 	}
-	if (_mm_grow(c.list_needed, 1 << 16, c.list_capacity)) {
+	// The parts' lists follow the records', so the vertex stage reads both from one binding.
+	const uint32_t part_groups = uint32_t(MIN(c.part_groups_needed, uint64_t(MULTIMESH_CULL_PART_GROUPS_MAX)));
+	const bool parts_grew = part_groups > c.part_group_capacity;
+	if (parts_grew) {
+		c.part_group_capacity = MIN(part_groups + part_groups / 4, MULTIMESH_CULL_PART_GROUPS_MAX);
+	}
+	if (_mm_grow(c.list_needed, 1 << 16, c.list_capacity) || parts_grew) {
 		if (c.list_buffer.is_valid()) {
 			rd->free_rid(c.list_buffer);
 		}
-		c.list_buffer = rd->storage_buffer_create(c.list_capacity * sizeof(uint32_t));
+		c.list_buffer = rd->storage_buffer_create((c.list_capacity + c.part_group_capacity * MULTIMESH_CULL_PART_GROUP_UINTS) * sizeof(uint32_t));
 		rd->set_resource_name(c.list_buffer, "MM cull record lists");
 		remade = true;
 	}
@@ -232,6 +276,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, c.receiver_buffer));
 		c.frame_set = rd->uniform_set_create(uniforms, c.shader.version_get_shader(c.shader_version, 0), 0);
 	}
+	_mm_parts_begin(remade);
 	c.job_needed = 0;
 	c.list_needed = 0;
 	c.command_needed = 0;
@@ -535,6 +580,9 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = bands > 1 ? band_skip : 0;
 		job.assembly[3] = parts ? shadow_only_levels : 0;
+		if (parts && rejects) {
+			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin, room) << 8;
+		}
 		c.list_used += uint32_t(entries);
 		job_index = c.jobs.size();
 		c.jobs.push_back(job);
@@ -553,6 +601,9 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		return 0;
 	}
 	const uint32_t part_count = inst->get_part_count();
+	if (job.assembly[3] >> 8) {
+		c.part_groups_needed += (uint64_t(job.count) * part_count + 63) / 64 + bands;
+	}
 	for (uint32_t b = 0; b < bands; b++) {
 		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(draw_surface, _mm_band_lod(p_lod_index, job.assembly[2], b)));
 		c.commands.push_back(0); // instance count, from the band's counter (MODE_FILL)
@@ -561,7 +612,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		c.commands.push_back(b * job.count * MAX(part_count, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
 		c.command_shadow.push_back(c.view_shadow ? c.stat_views.size() : 0);
-		c.command_parts.push_back(part_count ? RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3]) : 1);
+		c.command_parts.push_back(part_count ? RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3] & 0xFF) : 1);
 	}
 	r_list_offset = job.list_offset;
 	r_bands = bands;
@@ -592,6 +643,11 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 		for (uint32_t p = 1; p < MM_CULL_COUNTER_PARTS; p++) {
 			rd->buffer_clear(c.counter_buffer, p * counter_part * sizeof(uint32_t), job_count * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		}
+	}
+	if (two_phase && !c.part_jobs.is_empty()) {
+		const uint32_t header[MULTIMESH_CULL_PART_HEADER_UINTS] = { 0, 1, 1, 0, 0, c.part_group_capacity, c.list_capacity, c.list_capacity + c.part_group_capacity, 0, 0, 0, 0 };
+		rd->buffer_update(c.part_range_buffer, 0, sizeof(header), header);
+		rd->buffer_update(c.part_job_buffer, 0, c.part_jobs.size() * sizeof(MultiMeshCullPartJobRD), c.part_jobs.ptr());
 	}
 	const uint32_t run = two_phase ? 3 : 0; // RUN_PHASE_1 : RUN_FIRST (multimesh_cull.glsl)
 	if (command_count > c0) {
@@ -643,8 +699,12 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 		}
 	}
 	if (command_count > c0) {
-		rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
-		rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+		if (two_phase) {
+			_mm_parts_dispatch(list, run, c.occlusion_set);
+		}
+		const bool part_lists = two_phase && !c.part_jobs.is_empty();
+		rd->compute_list_bind_compute_pipeline(list, part_lists ? c.pipeline_part_fill : c.pipeline_fill);
+		rd->compute_list_bind_uniform_set(list, part_lists ? c.parts_set : c.frame_set, 0);
 		uint32_t push[8] = { c0, command_count, run, 0, 0, counter_part, 0, 0 };
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(list, command_count - c0, 1, 1);
