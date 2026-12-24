@@ -460,6 +460,33 @@ GPU day's split says which kind dominates (lesson 33).
   give copies other indices. With `shadow_transmittance_roulette` 0 on both sides: 0 px, and 0 mismatches in
   validation mode with it on. So on/off stills need the roulette off; `docs/bench/persistent_mm` sets that.
 
+### Captured in part (24 Dec)
+
+`vertex_capture_triangle_budget` captures only the nearest copies of a MultiMesh and leaves the others on their cages
+([capture-memory-budget.md](capture-memory-budget.md)). At first such a MultiMesh got no slot: the set follows the camera, so
+every frame entered its captured surfaces and walked its caged copies again. But a set stands for many frames, so it is
+one more thing a slot is checked for, as with Unreal's cached ray tracing instances, which stay until their state is marked
+dirty (`MarkGPUStateDirty`, above):
+
+- `MergedInfo::split_hash` is the set the capture held when the slot was written. `slot_captures_hold()` compares it with the
+  set the capture holds this frame (the one just recorded, or the one kept), and `caged` with whether the cage's corners are
+  captured, which the other copies follow. Either differs: the slot is written again, once.
+- A captured copy's hits read its instance data from a buffer packed anew each frame (`split_records`). A kept slot packs its
+  part too and patches its row where the address moved.
+- Easing between capture and cage changes the captured points alone, so no entry changes for it.
+
+| Grass bench, settled, lavapipe | Before | Slots kept |
+| --- | --- | --- |
+| Captured surfaces entered again a frame | 115, of 52 MultiMeshes | 0 |
+| Caged copies walked again a frame | 840 | 0 |
+| TLAS instances written a frame | 200 | 85 |
+| Rows written a frame | 584 | 469 |
+| MultiMeshes without a slot | 469 | 417 |
+
+The picture is the same to the bit. What is left are the grass tiles at rest and their variants. `docs/bench/persistent_mm
+--scene=near` walks along such a grove: slots on and off give the same stills, `BERLENGA_PERSISTENT_VALIDATE=1` finds no
+difference, and standing still 0 rows are written a frame (33 before). The precheck runs it, and fails if they are.
+
 ### Captured merges are copies (22 Dec)
 
 The `RT_TLAS_MERGE` line splits `_build_merged_mm_blas()`. On the grass bench (wind, settled, lavapipe), there are
