@@ -4046,39 +4046,92 @@ static float _shore_cg(float p_omega, float p_h) {
 	return 0.5f * (p_omega / k) * (1.0f + 2.0f * kh / Math::sinh(2.0f * kh));
 }
 
+// exp(x) for the small arguments of _shore_round_fronts(), within 2% over +-2.
+static _FORCE_INLINE_ float _shore_exp(float p_x) {
+	float x = CLAMP(p_x, -8.0f, 8.0f);
+	x = 1.0f + x * (0.125f + x * (1.0f / 128.0f));
+	x *= x;
+	x *= x;
+	return x * x;
+}
+
 // The eikonal equation keeps the front that arrives first and nothing of the others, so where two fronts meet (the lee of
 // a pier or an island) the direction of travel flips from one cell to the next: a hard line in the water. Real waves
-// diffract there. Coastal models that carry rays put it back by smoothing the wave field over a fraction of a wavelength
-// (Holthuijsen, Herman and Booij 2003, as in SWAN: about 1/5 to 2/5). Here the phase takes one implicit diffusion step,
-// row by row and then column by column (Peaceman and Rachford 1955). It rounds the turns; straight waves shortening up a
-// beach move by 1 to 4% of their length. Beside land it isn't taken, so walls don't bend the waves.
-static void _shore_diffract(Vector<float> &r_phase, const LocalVector<float> &p_k, int p_n, const Vector2 &p_cell) {
-	constexpr float WIDTH = 0.2f; // of the local wavelength (a standard deviation)
-	float *phase = r_phase.ptrw();
-	LocalVector<float> upper;
-	LocalVector<float> right;
-	upper.resize(p_n);
-	right.resize(p_n);
-	for (int axis = 0; axis < 2; axis++) {
-		const int step = axis == 0 ? 1 : p_n;
-		const float h = float(axis == 0 ? p_cell.x : p_cell.y);
-		for (int line = 0; line < p_n; line++) {
-			const int first = line * (axis == 0 ? p_n : 1);
-			for (int i = 0; i < p_n; i++) {
-				const int c = first + i * step;
-				float share = 0.0f; // of each neighbour
-				if (i > 0 && i < p_n - 1 && p_k[c] > 0.0f && p_k[c - step] > 0.0f && p_k[c + step] > 0.0f) {
-					const float width = WIDTH * float(Math::TAU) / (p_k[c] * h);
-					share = 0.5f * width * width;
-				}
-				// (1 + 2 share) x[i] - share (x[i - 1] + x[i + 1]) = phase[i], by elimination.
-				const float pivot = 1.0f + 2.0f * share - (i > 0 ? share * upper[i - 1] : 0.0f);
-				upper[i] = share / pivot;
-				right[i] = (phase[c] + (i > 0 ? share * right[i - 1] : 0.0f)) / pivot;
+// diffract there. With a little viscosity, |grad phase|^2 - VISCOSITY laplacian(phase) = k^2, the fronts round into each
+// other and a straight wave still climbs by k. The Hopf-Cole form phase = -VISCOSITY ln(psi) makes that linear,
+// VISCOSITY^2 laplacian(psi) = k^2 psi (Varadhan 1967; Gurumoorthy and Rangarajan 2009 for the eikonal equation), and
+// solving it for each cell relative to itself keeps psi from running out of range (a log domain Gauss-Seidel sweep,
+// ordered as the eikonal's own). Where a neighbour is land, or past the grid, the wave runs on as it goes there, so
+// neither a wall nor a beach bends it; nothing comes out of land. Two rounds round a meeting line over a few cells.
+static void _shore_round_fronts(float *r_phase, const float *p_k, int p_n, const Vector2 &p_cell) {
+	constexpr float VISCOSITY = 0.8f;
+	constexpr float INV = 1.0f / VISCOSITY;
+	const float cx = float(p_cell.x);
+	const float cz = float(p_cell.y);
+	const float wx = 1.0f / (cx * cx);
+	const float wz = 1.0f / (cz * cz);
+	struct Cell {
+		float to_left, to_right, to_near, to_far; // phase step where that neighbour is no water
+		float scale; // 0: not solved (land, not reached, or where the waves come in)
+	};
+	LocalVector<Cell> cells;
+	cells.resize(p_n * p_n);
+	auto wet = [&](int x, int z) {
+		return x >= 0 && z >= 0 && x < p_n && z < p_n && p_k[z * p_n + x] > 0.0f && Math::is_finite(r_phase[z * p_n + x]);
+	};
+	auto slope = [&](int c, bool p_before, bool p_after, int p_step, float p_h) {
+		const float before = p_before ? r_phase[c - p_step] : r_phase[c];
+		const float after = p_after ? r_phase[c + p_step] : r_phase[c];
+		return (after - before) / (p_h * MAX(int(p_before) + int(p_after), 1));
+	};
+	for (int z = 0; z < p_n; z++) {
+		for (int x = 0; x < p_n; x++) {
+			const int c = z * p_n + x;
+			Cell &o = cells[c];
+			o.scale = 0.0f;
+			if (!wet(x, z)) {
+				continue;
 			}
-			for (int i = p_n - 1; i >= 0; i--) {
-				const float x = right[i] + (i < p_n - 1 ? upper[i] * phase[first + (i + 1) * step] : 0.0f);
-				phase[first + i * step] = x;
+			float gx = slope(c, wet(x - 1, z), wet(x + 1, z), 1, cx);
+			float gz = slope(c, wet(x, z - 1), wet(x, z + 1), p_n, cz);
+			if ((x == 0 && gx > 0.0f) || (x == p_n - 1 && gx < 0.0f) || (z == 0 && gz > 0.0f) || (z == p_n - 1 && gz < 0.0f)) {
+				continue;
+			}
+			const float k = p_k[c];
+			const float len = Math::sqrt(gx * gx + gz * gz);
+			if (len > k) {
+				gx *= k / len;
+				gz *= k / len;
+			}
+			o.to_left = (x == 0 ? -gx : MAX(-gx, 0.0f)) * cx;
+			o.to_right = (x == p_n - 1 ? gx : MAX(gx, 0.0f)) * cx;
+			o.to_near = (z == 0 ? -gz : MAX(-gz, 0.0f)) * cz;
+			o.to_far = (z == p_n - 1 ? gz : MAX(gz, 0.0f)) * cz;
+			// The last term is the differences' own error on a plane wave.
+			const float qx = gx * gx * INV * INV;
+			const float qz = gz * gz * INV * INV;
+			o.scale = 1.0f / (2.0f * wx + 2.0f * wz + k * k * INV * INV + (qx * qx * cx * cx + qz * qz * cz * cz) / 12.0f);
+		}
+	}
+	for (int sweep = 0; sweep < 8; sweep++) {
+		const bool x_back = sweep & 1;
+		const bool z_back = sweep & 2;
+		for (int zi = 0; zi < p_n; zi++) {
+			const int z = z_back ? p_n - 1 - zi : zi;
+			for (int xi = 0; xi < p_n; xi++) {
+				const int x = x_back ? p_n - 1 - xi : xi;
+				const int c = z * p_n + x;
+				const Cell &o = cells[c];
+				if (o.scale <= 0.0f) {
+					continue;
+				}
+				const float here = r_phase[c];
+				const float left = wet(x - 1, z) ? r_phase[c - 1] - here : o.to_left;
+				const float right = wet(x + 1, z) ? r_phase[c + 1] - here : o.to_right;
+				const float near = wet(x, z - 1) ? r_phase[c - p_n] - here : o.to_near;
+				const float far = wet(x, z + 1) ? r_phase[c + p_n] - here : o.to_far;
+				const float psi = o.scale * (wx * (_shore_exp(-left * INV) + _shore_exp(-right * INV)) + wz * (_shore_exp(-near * INV) + _shore_exp(-far * INV)));
+				r_phase[c] = here - VISCOSITY * Math::log(psi);
 			}
 		}
 	}
@@ -4109,7 +4162,8 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 		return;
 	}
 	const Vector2 cell = active_domain_size / (real_t)n;
-	const float h_cell = 0.5f * (cell.x + cell.y);
+	const float cell_x = float(cell.x);
+	const float cell_z = float(cell.y);
 	// The surf comes in with the swell (open sea) or the wind (enclosed water's own wind sea).
 	const Vector2 sea_dir = surface_mesh.is_null() && swell_direction.length_squared() > 1e-8f ? swell_direction : wind_direction;
 	Vector2 dir0 = shore_wave_direction.length_squared() > 1e-8f ? shore_wave_direction.normalized() : sea_dir.normalized();
@@ -4120,7 +4174,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 	shore_baked_height = _shore_height();
 	shore_baked_period = _shore_period();
 	const bool open_from_all_sides = open_sea_beyond && shore_wave_direction.length_squared() < 1e-8f;
-	for (int t = 0; t < SHORE_TRAINS; t++) {
+	auto bake_train = [&](int t) {
 		// The second train: a little longer, lower and from a few degrees round,
 		// so the two beat into sets.
 		const float period = shore_baked_period * (t == 0 ? 1.0f : 1.13f);
@@ -4175,7 +4229,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 				for (int zi = 0, z = z0; zi < n; zi++, z += dz) {
 					for (int xi = 0, x = x0; xi < n; xi++, x += dx) {
 						const int i = z * n + x;
-						const float f = k_cell[i] * h_cell;
+						const float f = k_cell[i];
 						if (f <= 0.0f) {
 							continue;
 						}
@@ -4185,10 +4239,16 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 							continue;
 						}
 						float v;
-						if (!Math::is_finite(a) || !Math::is_finite(b) || Math::abs(a - b) >= f) {
-							v = MIN(a, b) + f;
-						} else {
-							v = 0.5f * (a + b + Math::sqrt(2.0f * f * f - (a - b) * (a - b)));
+						// (v - a)^2 / cx^2 + (v - b)^2 / cz^2 = k^2, or along one axis where that has no answer past both.
+						v = MIN(a + f * cell_x, b + f * cell_z);
+						if (Math::is_finite(a) && Math::is_finite(b)) {
+							const float across = f * f * (cell_x * cell_x + cell_z * cell_z) - (a - b) * (a - b);
+							if (across >= 0.0f) {
+								const float both = (a * cell_z * cell_z + b * cell_x * cell_x + cell_x * cell_z * Math::sqrt(across)) / (cell_x * cell_x + cell_z * cell_z);
+								if (both >= MAX(a, b)) {
+									v = both;
+								}
+							}
 						}
 						if (v < pw[i]) {
 							pw[i] = v;
@@ -4197,6 +4257,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 				}
 			}
 		}
+		_shore_round_fronts(pw, k_cell.ptr(), n, cell);
 		// Dry cells (and any the waves can't reach) take their wet neighbours'
 		// phase, so the texture blends smoothly up to the waterline.
 		for (int pass = 0; pass < 6; pass++) {
@@ -4230,7 +4291,6 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 				pw[i] = 0.0f;
 			}
 		}
-		_shore_diffract(phase, k_cell, n, cell);
 		// Short crests: a real swell spreads over a few degrees of direction, so its crests are never ruler-straight
 		// lines across a straight beach (they bend and break unevenly along their length). The phase wanders by up
 		// to about a fifth of a wave over a few wavelengths along the crest; the gradient below follows it. Without
@@ -4288,7 +4348,15 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 				st.write[i] = stage;
 			}
 		}
-	}
+	};
+	// Each train writes its own maps, so they are worked out side by side.
+	struct Trains {
+		static void bake(void *p_train, uint32_t p_index) {
+			(*static_cast<decltype(bake_train) *>(p_train))(int(p_index));
+		}
+	};
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	pool->wait_for_group_task_completion(pool->add_native_group_task(&Trains::bake, &bake_train, SHORE_TRAINS, -1, true, SNAME("ShoreWaves")));
 	// Surf similarity (Iribarren) number per cell, xi = tan(beta) / sqrt(H0 / L0),
 	// from the beach slope over the cell and its neighbours (Battjes 1974).
 	{
@@ -9287,7 +9355,7 @@ void PhysXWaterSurface3D::_update_cell_fade() {
 	for (int i = 0; i < cell_depth.size(); i++) {
 		fw[i] = WaterSolver::shallow_fade(cell_depth[i], shallow_fade_depth);
 	}
-	_bake_shore_waves();
+	_bake_shore_waves(); // their refraction and breaking read the same depths
 }
 
 void PhysXWaterSurface3D::_configure_solver() {
@@ -9520,7 +9588,6 @@ void PhysXWaterSurface3D::_apply_tide(float p_tide) {
 		if (solver.is_available()) {
 			solver.update_seabed(cell_depth);
 		}
-		_bake_shore_waves();
 	}
 	solver.set_water_level(_level());
 	if (water_material.is_valid()) {
@@ -9570,7 +9637,6 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 			_update_cell_fade();
 			solver.update_seabed(cell_depth);
 			_bake_flow();
-			_bake_shore_waves(); // (their refraction and breaking read the same depths)
 		}
 	}
 	_update_tide();
