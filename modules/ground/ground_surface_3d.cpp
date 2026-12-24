@@ -827,7 +827,13 @@ void GroundSurface3D::refresh_deposits() {
 }
 
 void GroundSurface3D::_update_cells() {
+	_update_cells_begin();
+	_update_cells_rows(ground_n);
+}
+
+void GroundSurface3D::_update_cells_begin() {
 	const int n = ground_n;
+	cells_row = -1;
 	if (!ground_valid || n <= 0) {
 		return;
 	}
@@ -849,8 +855,23 @@ void GroundSurface3D::_update_cells() {
 			cell_water[i * 2 + 1] = 0.0f;
 		}
 	}
-	gpu_cells_dirty = true;
-	near_cells_dirty = true;
+	cells_row = 0;
+}
+
+// The next rows of the sweep that _update_cells_begin() started. The GPU takes the cells once the last is done.
+void GroundSurface3D::_update_cells_rows(int p_rows) {
+	const int n = ground_n;
+	if (cells_row < 0 || !ground_valid || (int)cells.size() != n * n || (int)cell_inputs.size() != n * n) {
+		cells_row = -1;
+		return;
+	}
+	const int row_from = cells_row;
+	const int row_to = MIN(cells_row + p_rows, n);
+	cells_row = row_to < n ? row_to : -1;
+	if (row_to == n) {
+		gpu_cells_dirty = true;
+		near_cells_dirty = true;
+	}
 	const WorldWeather *wm = _weather();
 	const WorldFire *fire = WorldContracts::fire();
 	Node *hs = height_source.is_empty() || !is_inside_tree() ? nullptr : get_node_or_null(height_source);
@@ -865,7 +886,7 @@ void GroundSurface3D::_update_cells() {
 	}
 	const float base_sand = ground_type == GROUND_SAND ? 1.0f : 0.0f;
 	const bool map = type_map.is_valid() && !type_map->is_empty() && type_map_rect.size.x > 0.0f && type_map_rect.size.y > 0.0f;
-	for (int z = 0; z < n; z++) {
+	for (int z = row_from; z < row_to; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
 			const Vector3 p((ground_origin.x + x) * ground_spacing, ground[i], (ground_origin.y + z) * ground_spacing);
@@ -5292,36 +5313,52 @@ float GroundSurface3D::_far_pore_at(float p_x, float p_z) const {
 	return Math::lerp(Math::lerp(at(x0, z0), at(x0 + 1, z0), tx), Math::lerp(at(x0, z0 + 1), at(x0 + 1, z0 + 1), tx), tz);
 }
 
-void GroundSurface3D::_water_update(double p_delta) {
-	const int n = ground_n;
-	if (!water_coupling || !ground_valid || n < 2 || (int)pore.size() != n * n || (int)cell_inputs.size() != n * n) {
-		return;
-	}
-	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	const WorldWeather *wm = _weather();
-	LocalVector<Node *> sources;
+void GroundSurface3D::_water_source_nodes(LocalVector<Node *> &r_nodes) const {
 	if (is_inside_tree()) {
 		for (int k = 0; k < water_sources.size(); k++) {
 			Node *src = get_node_or_null(water_sources[k]);
 			if (src) {
-				sources.push_back(src);
+				r_nodes.push_back(src);
 			}
 		}
 	}
+}
+
+// The water over the ground on a lattice of about a metre, for the next _water_update(): a share of its rows a step, up to
+// p_share of them (0..1), as each point asks every water in the world. After a move the lattice starts again.
+void GroundSurface3D::_water_sample(float p_share) {
+	const int n = ground_n;
+	if (!water_coupling || !ground_valid || n < 2 || (int)pore.size() != n * n || (int)cell_inputs.size() != n * n) {
+		water_row = 0;
+		return;
+	}
+	const int step = MAX(1, (int)Math::round(1.0f / ground_spacing));
+	const int gn = (n - 1) / step + 2;
+	if ((int)water_g_depth.size() != gn * gn || water_g_origin != ground_origin) {
+		water_g_depth.resize(gn * gn);
+		water_g_speed.resize(gn * gn);
+		water_g_contact.resize(gn * gn);
+		water_g_origin = ground_origin;
+		water_silt_row = MAX(water_silt_row, water_row); // these have laid this half second's silt
+		water_row = 0;
+	}
+	const int rows = MIN((int)Math::ceil(p_share * gn), gn);
+	if (water_row >= rows) {
+		return;
+	}
+	const WorldWeather *wm = _weather();
+	LocalVector<Node *> sources;
+	_water_source_nodes(sources);
 	// Every other water producer through the water contract too (a river over its banks, live water, a fall's pool,
 	// a lake): floods soak the ground they cover and leave their load on it (docs/ideas/world-links.md).
 	const WorldWater *ww = WorldContracts::water();
 	const bool contract_water = ww && ww->has_provider();
 	if (sources.is_empty() && !wm && !contract_water) {
+		water_row = 0;
 		return;
 	}
-	const int step = MAX(1, (int)Math::round(1.0f / ground_spacing));
-	const int gn = (n - 1) / step + 2;
-	LocalVector<float> g_depth, g_speed, g_contact;
-	g_depth.resize(gn * gn);
-	g_speed.resize(gn * gn);
-	g_contact.resize(gn * gn);
-	for (int gz = 0; gz < gn; gz++) {
+	for (; water_row < rows; water_row++) {
+		const int gz = water_row;
 		for (int gx = 0; gx < gn; gx++) {
 			const int lx = MIN(gx * step, n - 1);
 			const int lz = MIN(gz * step, n - 1);
@@ -5342,8 +5379,8 @@ void GroundSurface3D::_water_update(double p_delta) {
 						speed = v;
 					}
 					// A river keeps its own record of what settles on its bed: the ground lays that (below) instead.
-					if (ww->sediment_deposit_at(p).length_squared() <= 0.0f) {
-						_flood_silt(p, d, v, sed, float(p_delta));
+					if (gz >= water_silt_row && ww->sediment_deposit_at(p).length_squared() <= 0.0f) {
+						_flood_silt(p, d, v, sed, 0.5f);
 					}
 				}
 				if (flood_silt) {
@@ -5359,11 +5396,31 @@ void GroundSurface3D::_water_update(double p_delta) {
 					}
 				}
 			}
-			g_depth[gz * gn + gx] = depth;
-			g_speed[gz * gn + gx] = speed;
-			g_contact[gz * gn + gx] = wm ? wm->contact_wetness_at(p) : 0.0f;
+			water_g_depth[gz * gn + gx] = depth;
+			water_g_speed[gz * gn + gx] = speed;
+			water_g_contact[gz * gn + gx] = wm ? wm->contact_wetness_at(p) : 0.0f;
 		}
 	}
+}
+
+void GroundSurface3D::_water_update(double p_delta) {
+	const int n = ground_n;
+	_water_sample(1.0f);
+	const int sampled = water_row;
+	water_row = 0;
+	water_silt_row = 0;
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const int step = MAX(1, (int)Math::round(1.0f / ground_spacing));
+	const int gn = (n - 1) / step + 2;
+	if (sampled < gn) {
+		return; // no water and no weather to ask
+	}
+	const WorldWeather *wm = _weather();
+	LocalVector<Node *> sources;
+	_water_source_nodes(sources);
+	const LocalVector<float> &g_depth = water_g_depth;
+	const LocalVector<float> &g_speed = water_g_speed;
+	const LocalVector<float> &g_contact = water_g_contact;
 	// The capillary fringe round water (water_fringe): the water's level carried 2 m out from the cells it covers,
 	// the nearest wet cell's (still water is level, so its shore's level is the pool's), for the dry ground there.
 	LocalVector<float> g_level;
@@ -5542,7 +5599,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 		// The cells take the new silt as fresh mud (a few seconds late: it builds slowly).
 		silt_dirty = false;
 		silt_timer = 0.0f;
-		_update_cells();
+		_update_cells_begin();
 	}
 	_far_update(p_delta, sources, wm);
 	water_usec = float(OS::get_singleton()->get_ticks_usec() - t0);
@@ -7884,9 +7941,13 @@ void GroundSurface3D::_notification(int p_what) {
 				_trail_pug_update(float(cells_accum));
 				_trail_wallow_update(float(cells_accum));
 				cells_accum = 0.0;
-				_update_cells();
+				_update_cells_begin();
+			}
+			if (cells_row >= 0) {
+				_update_cells_rows(Math::division_round_up(ground_n, REFRESH_STEPS));
 			}
 			water_accum += delta;
+			_water_sample(MIN(float(water_accum) / 0.5f, 1.0f));
 			if (water_accum >= 0.5) {
 				_water_update(water_accum);
 				_crack_update(water_accum);

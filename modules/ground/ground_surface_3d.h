@@ -835,6 +835,12 @@ private:
 	double puddle_accum = 0.0;
 	float water_usec = 0.0f;
 	void _water_update(double p_delta);
+	void _water_source_nodes(LocalVector<Node *> &r_nodes) const;
+	void _water_sample(float p_share);
+	LocalVector<float> water_g_depth, water_g_speed, water_g_contact; // the lattice _water_sample() fills
+	Vector2i water_g_origin;
+	int water_row = 0; // its next row
+	int water_silt_row = 0; // rows before it have laid this period's flood silt (a move started the lattice again)
 	// The far pore water (docs/ideas/mud.md, stage 0): the same balance on a lattice FAR_STEP times coarser with as
 	// many cells, centred on the patch, so wet ground carries on past it over the terrain with no edge. A
 	// FAR_PHASES-th of its rows is sampled each water step; inside the fine lattice it copies the fine one.
@@ -997,6 +1003,11 @@ private:
 	void _on_ground_edited(const Rect2 &p_area);
 	uint64_t ground_edit_points = 0;
 	void _update_cells();
+	// The refresh every two seconds goes over the rows in this many steps, so no step takes the whole patch.
+	static constexpr int REFRESH_STEPS = 30;
+	void _update_cells_begin();
+	void _update_cells_rows(int p_rows);
+	int cells_row = -1; // the sweep's next row; -1 with none running
 	void _age(double p_delta);
 	void _drift_prints(const Vector2 &p_wind, float p_drift, float p_dt);
 	float _ripple_calm_at(float p_x, float p_z) const;
