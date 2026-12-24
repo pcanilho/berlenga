@@ -1685,13 +1685,17 @@ void RenderingDevice::_acceleration_structure_batch_divide() {
 	if (total <= piece_size) {
 		return;
 	}
-	const uint64_t target = MAX(piece_size, Math::division_round_up(total, uint64_t(ACCELERATION_STRUCTURE_BATCH_PIECES_MAX)));
+	// Each piece aims at an even share of what is left, so that what doesn't fit in one doesn't pile up in the last.
+	uint64_t left = total;
+	uint64_t target = MAX(piece_size, Math::division_round_up(left, uint64_t(ACCELERATION_STRUCTURE_BATCH_PIECES_MAX)));
 	uint64_t piece = 0;
 	for (uint32_t i = 0; i < builds.size(); i++) {
 		const uint64_t work = work_of(builds[i]);
 		// A build larger than a piece gets one of its own.
 		if (piece > 0 && work > 0 && piece + work > target && piece_starts.size() + 1 < ACCELERATION_STRUCTURE_BATCH_PIECES_MAX) {
 			piece_starts.push_back(i);
+			left -= piece;
+			target = MAX(piece_size, Math::division_round_up(left, uint64_t(ACCELERATION_STRUCTURE_BATCH_PIECES_MAX - piece_starts.size())));
 			piece = 0;
 		}
 		piece += work;
