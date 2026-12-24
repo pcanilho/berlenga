@@ -224,7 +224,17 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// 25 s on the 4090), and a returning feature builds its variant then.
 			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
 			if (own_rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(own_rt_flags)) {
-				rt_shader->request_pipeline_bundle(rt_shader->find_standby_variant(full_rt_flags));
+				const uint32_t standby_rt_flags = rt_shader->find_standby_variant(full_rt_flags);
+				// With what runs beside it (below), one after the other: a lamp or water that comes back would else take the
+				// transparents' light grid away, or the reuse passes, until their variants are built.
+				if (rt_shader->request_pipeline_bundle(standby_rt_flags)) {
+					if (standby_rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) {
+						rt_shader->request_pipeline_bundle(SceneShaderRaytracing::ir_pass_flags(standby_rt_flags));
+					}
+					if (SceneShaderRaytracing::light_grid_wanted()) {
+						rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(standby_rt_flags));
+					}
+				}
 			}
 		}
 		// Indirect light reuse's passes run in a variant of their own (RT_FLAG_IR_PASSES), so the trace's raygen holds
