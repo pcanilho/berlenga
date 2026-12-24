@@ -542,6 +542,18 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	[ "$(grep -c 'pipelines compiled at draw time: 0$' "$OUT/smoke_mobile_mobile_lit.log")" = 2 ] || m_fail="$m_fail late_pipelines"
 	grep -q 'DYNRES forced scale' "$OUT/smoke_mobile_dynres_part.log" || m_fail="$m_fail dynres_never_scaled"
 	bench_restore docs/bench/mobile_smoke
+	# The editor itself on the Mobile renderer, twice (first import, then opened again): its first drawing is only the sky.
+	rm -rf "$OUT/mobile_editor"
+	mkdir -p "$OUT/mobile_editor"
+	printf 'config_version=5\n\n[rendering]\n\nrenderer/rendering_method="mobile"\n' > "$OUT/mobile_editor/project.godot"
+	for launch in "--import" "--editor --quit-after 60"; do
+		log=$OUT/smoke_mobile_editor_${launch:2:6}.log
+		launch_watched 600 300 "$log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path "$OUT/mobile_editor" $launch
+		rc=$?
+		if [ $rc -ne 0 ] || grep -E "$BAD_M" "$log"; then
+			m_fail="$m_fail editor:$launch(rc=$rc)"
+		fi
+	done
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi glow --min-psnr 26)
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
 	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,

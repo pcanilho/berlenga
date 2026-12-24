@@ -569,9 +569,22 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | RDD::BARRIER_ACCESS_SHADER_READ_BIT;
 	}
 
+	// Whole resources first, then slices: a command may use a texture and slices of it (a draw list that samples the sky's
+	// radiance and its first layer). The whole texture's barrier then covers the slices. The other way round the slice moves
+	// the texture's layout, and the texture finds its own command as the last one that wrote to it.
+	uint32_t slice_count = 0;
 	for (uint32_t i = 0; i < p_resource_count; i++) {
+		DEV_ASSERT(p_resource_trackers[i] != nullptr);
+		slice_count += p_resource_trackers[i]->parent != nullptr;
+	}
+	const bool mixed = slice_count > 0 && slice_count < p_resource_count;
+
+	for (uint32_t n = 0; n < (mixed ? p_resource_count * 2 : p_resource_count); n++) {
+		const uint32_t i = n % p_resource_count;
 		ResourceTracker *resource_tracker = p_resource_trackers[i];
-		DEV_ASSERT(resource_tracker != nullptr);
+		if (mixed && (resource_tracker->parent != nullptr) != (n >= p_resource_count)) {
+			continue;
+		}
 
 		resource_tracker->reset_if_outdated(tracking_frame);
 
