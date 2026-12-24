@@ -372,6 +372,7 @@ private:
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
 		bool used_sss = false; // an opaque surface with split lighting is in view
+		Rect2 sss_bounds; // where on the screen, 0 to 1, over all views
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -549,7 +550,7 @@ protected:
 		float depth_scale = 0.01;
 	} sss_settings;
 	void _ensure_ss_effects();
-	void _process_sss(RenderDataRD *p_render_data);
+	void _process_sss(RenderDataRD *p_render_data, const Rect2i &p_rect);
 
 	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
