@@ -297,6 +297,7 @@ private:
 	};
 	HashMap<uint32_t, VmaPool> memory_pools[MEMORY_POOL_MAX]; // By memory type.
 	VmaPool _find_or_create_memory_pool(MemoryPool p_pool, uint32_t p_mem_type_index);
+	bool memory_by_size = true; // rendering/rendering_device/vulkan/memory_by_size
 	bool _can_have_own_memory();
 	BufferID _buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool);
 

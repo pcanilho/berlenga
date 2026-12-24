@@ -2102,7 +2102,8 @@ Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 	allocator_info.physicalDevice = physical_device;
 	allocator_info.device = vk_device;
 	allocator_info.instance = context_driver->instance_get();
-	allocator_info.preferredLargeHeapBlockSize = DEFAULT_BLOCK_SIZE;
+	memory_by_size = GLOBAL_GET("rendering/rendering_device/vulkan/memory_by_size");
+	allocator_info.preferredLargeHeapBlockSize = memory_by_size ? DEFAULT_BLOCK_SIZE : 0;
 	const bool use_1_3_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_3;
 	if (use_1_3_features) {
 		allocator_info.flags |= VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
@@ -2505,7 +2506,7 @@ VmaPool RenderingDeviceDriverVulkan::_find_or_create_memory_pool(MemoryPool p_po
 
 	VmaPoolCreateInfo pci = {};
 	pci.memoryTypeIndex = p_mem_type_index;
-	pci.blockSize = p_pool == MEMORY_POOL_AS_BUILD ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small.
+	pci.blockSize = p_pool == MEMORY_POOL_AS_BUILD || !memory_by_size ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small.
 	pci.maxBlockCount = SIZE_MAX;
 	pci.priority = 0.5f;
 	VmaPool pool = VK_NULL_HANDLE;
@@ -2516,6 +2517,9 @@ VmaPool RenderingDeviceDriverVulkan::_find_or_create_memory_pool(MemoryPool p_po
 }
 
 bool RenderingDeviceDriverVulkan::_can_have_own_memory() {
+	if (!memory_by_size) {
+		return false;
+	}
 	// NVIDIA's drivers allow 4,096 memory objects. Half is for resources; blocks, imports and other libraries have the rest.
 	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
 	vmaGetMemoryProperties(allocator, &memory_properties);

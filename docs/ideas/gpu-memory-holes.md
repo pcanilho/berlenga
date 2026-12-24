@@ -32,6 +32,8 @@ so none empties. The next view's resources fit the holes only in part, and new b
 Few resources are over 2 MB, and they hold most of the memory: in the valley about 160 of 66,000 hold half of it.
 NVIDIA's drivers allow 4,096 memory objects, so past 2,048 large resources go into 32 MB blocks.
 
+`rendering/rendering_device/vulkan/memory_by_size` (on) turns it off: 256 MB blocks, no memory of their own.
+
 ## Measured
 
 The buffers of that launch, made again from its memory reports (counts and total size by name every 600 frames, sizes
