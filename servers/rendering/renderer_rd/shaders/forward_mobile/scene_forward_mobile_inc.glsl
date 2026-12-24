@@ -450,10 +450,9 @@ layout(set = 1, binding = 33) uniform texture2DArray ao_buffer;
 #else
 layout(set = 1, binding = 33) uniform texture2D ao_buffer;
 #endif
-#ifndef USE_MULTIVIEW
 // Screen-space sun shadows of the first directional light (ScreenSpaceShadows), read where sc_use_screen_space_shadows().
+// Two eyes have none, but declare it: their depth prepass is drawn with the set made for one view.
 layout(set = 1, binding = 37) uniform texture2D screen_space_shadow;
-#endif
 
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 
