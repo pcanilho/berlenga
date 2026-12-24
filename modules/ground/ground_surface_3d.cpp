@@ -4860,7 +4860,9 @@ void GroundSurface3D::_update_fine_tiles() {
 	want.resize(count);
 	LocalVector<uint8_t> cause; // the first FineCause that asks for each tile
 	cause.resize(count);
-	memset(cause.ptr(), FINE_PRINTS, count);
+	for (uint8_t &c : cause) {
+		c = FINE_PRINTS;
+	}
 	FineCause marking = FINE_PRINTS;
 	const bool all = !GLOBAL_GET_CACHED(bool, "ground/patch/fine_triangles_where_marked");
 	for (uint8_t &w : want) {
