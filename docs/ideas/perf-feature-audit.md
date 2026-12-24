@@ -34,6 +34,7 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
 | `ground_searches_worker`, `ground_searches_kept`, `ground_searches_update` (over the timed frames) | the first two add up to `frames` (kept when the camera stands still), the last 0 | `ground_searches_update` near `frames`: the search is back on the main thread |
 | `ground_tiles_updates`, `ground_tiles_hidden`, `ground_ledge_searches` (over the timed frames) | `updates` and `hidden` add up to `frames` (hidden far from the camera); standing: no search; walking: one a step of the patch (20 in 330 frames at 4 m/s) | `ground_ledge_searches` near `frames` |
+| `water_light_sent`, `water_light_kept` (over the timed frames) | `kept` near nine a water node and frame, `sent` a few when the sun or a lamp moves | `sent` near `kept` with the light standing still |
 | `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
