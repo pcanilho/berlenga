@@ -12495,6 +12495,7 @@ bool RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 	kit_stats[0].add(missing.size());
 	kit_stats[2].add(OS::get_singleton()->get_ticks_usec() - t0);
 	// Stored only when nothing the kit reads changed while it built (the base still the one keyed).
+	HashSet<Vector2i> unwritten;
 	if (!zones_built.is_empty() && kit_base_serial.get() == serial) {
 		HashMap<Vector2i, uint32_t> at;
 		for (uint32_t i = 0; i < missing.size(); i++) {
@@ -12512,7 +12513,9 @@ bool RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 					memcpy(data.ptr() + o + sizeof(n), list.ptr(), size_t(n) * sizeof(KitRecord));
 				}
 			}
-			WorldCache::store("rocks_kit", _kit_zone_name(base, z), data.ptr(), data.size());
+			if (!WorldCache::store("rocks_kit", _kit_zone_name(base, z), data.ptr(), data.size())) {
+				unwritten.insert(z); // (No room on the disk: the zone stays.)
+			}
 		}
 	}
 	RWLockWrite kl(kit_lock);
@@ -12523,7 +12526,7 @@ bool RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 	const uint32_t of = _kit_base_index(base);
 	const uint32_t built_of = kit_base_serial.get() == serial ? of : KIT_NO_BASE; // as they were stored above
 	for (uint32_t i = 0; i < missing.size(); i++) {
-		_kit_keep(missing[i], built[i], built_of);
+		_kit_keep(missing[i], built[i], unwritten.has(Vector2i(missing[i].x >> 2, missing[i].y >> 2)) ? KIT_NO_BASE : built_of);
 	}
 	for (const KeyValue<Vector2i, LocalVector<KitRecord>> &kv : loaded) {
 		_kit_keep(kv.key, kv.value, of);
