@@ -82,7 +82,7 @@ func _ready() -> void:
 		_cases()
 	elif _args.has("changes"):
 		# What TIME animates may wait for its cascade's turn: not what this looks at.
-		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from", 4)
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from", 3)
 		_changing()
 	elif _args.has("cutout"):
 		_cut_out()
