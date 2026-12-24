@@ -100,7 +100,12 @@ Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/un
 (5.9); Karis, [Nanite](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)
 (SIGGRAPH 2021); [Nanite deep dive](https://trickybitsblog.github.io/2024/04/20/nanite.html) (2024, the 4x4 footprint).
 
-## D for the camera: colour after a compute depth pass (design, not built)
+## D for the camera: colour after a compute depth pass
+
+**State (24 Dec).** The colour half is built, with today's hardware depth pass writing the IDs: PR 894, setting
+`rendering/forward_clustered/visibility_resolve_multimesh`, off until the 4090 has timed it, and PR 911 for the shared
+corners. The compute depth pass for the camera comes after as a second source of the same IDs. What changed from the parts
+below is said in each; the details are in [visibility-buffer.md](visibility-buffer.md), phase 3.
 
 The sun's shadow maps draw moving plants in compute ([software-raster.md](software-raster.md)). The camera's depth pass can
 take the same code, but its depth no longer matches the hardware's to the bit: about 1 pixel in 15,000 differs. The colour
@@ -121,7 +126,7 @@ From these, runs of `vertex()` for the plants' colour (an estimate: 1.74 vertice
 | --- | --- | --- |
 | Today: draw the visible records again | 7.7 M | 1.16 M |
 | Visibility resolve as built: each lane poses all three corners | 3.5 M | 1.16 M |
-| Resolve, corners shared in the quad: lanes 0 to 2 pose one each | 0.9 M | 1.16 M |
+| Resolve, corners shared in the quad: lanes 0 to 2 pose one each | 0.9 M (1.2 M as built: the fourth lane's run is idle) | 1.16 M |
 
 The most any of this can save is the opaque pass: 2.9 ms on the 4090 (A34, 1920x1080), plants and all else together. The
 depth pass is 15.3 ms there, so that comes first and the colour must only not get in its way.
@@ -142,13 +147,15 @@ corners. The count says that is still less than half of what the second draw run
 
 1. **ID.** 64-bit word: depth above, ID below. 25 bits visible cluster, 7 bits triangle, as Nanite. Each workgroup appends
    its copies to a list: draw, record, meshlet. 8 bytes an entry; the size is to be counted before it is built.
+   *Built without the list: the ID names the element, the record with its part or cluster, the LOD band and the triangle.*
 2. **Hardware triangles** (too large, or crossing the near plane) are drawn from the posed list, so they write the same ID.
 3. **Resolve.** The one that exists (`visibility_resolve_inc.glsl`) reads the ID's list entry in place of an element, sets the
    instance the hardware would have given and runs the unchanged vertex stage.
 4. **Shared corners.** All four lanes of a quad shade the same triangle at a time, so three of them pose a corner each and
    `subgroupQuadBroadcast()` hands the results round. Helper lanes must take part: `VK_KHR_shader_quad_control` (full quads)
    with `VK_KHR_shader_maximal_reconvergence` promises that. Without them, each lane poses all three, as now. Terrain, which
-   the resolve already draws, gains from this too and can prove it first.
+   the resolve already draws, gains from this too and can prove it first. *Built without the extension: quad subgroup
+   operations are enough, and each pixel finds its corner by its place in the block.*
 5. **Motion vectors** come from the resolve, both poses there and one pose in the depth pass, as the colour pass does now
    (step 3i in [gpu-driven-plants.md](gpu-driven-plants.md)).
 6. **Equal depth** goes away for these plants: the resolve tests the ID. The emitted depth serves everything after.
