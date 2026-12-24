@@ -1,2 +1,2 @@
 ### Changed
-- Plants: the bend and the sway's strength are worked out once per plant per frame, and leaf flutter under half a pixel is left out of shadows and motion vectors, so plants in wind cost less to draw.
+- Plants and trees: a plant's bend and the strength of its sway are worked out once per frame, and leaf flutter smaller than half a pixel (or half a shadow texel) is left out, so vegetation in wind costs less to draw.
