@@ -10396,6 +10396,7 @@ void VegetationField3D::_editor_ready() {
 		const Callable cb = callable_mp(this, &VegetationField3D::_on_map_baked);
 		if (!map->is_connected(SNAME("baked"), cb)) {
 			map->connect(SNAME("baked"), cb);
+			map->connect(SNAME("bake_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
 		}
 		if (map->is_baked() && populate_on_ready && !streaming) {
 			queue_populate();
@@ -10577,6 +10578,16 @@ void VegetationField3D::_update_impostors(bool p_traced) {
 		if (mm.is_valid()) {
 			mm->set_mesh(p_traced ? Ref<Mesh>(impostor_meshes[i]->get_meta(SNAME("impostor_of"))) : impostor_meshes[i]);
 		}
+	}
+}
+
+// The map's data is about to be replaced: nothing of ours may still be reading it. The streamed plants go now, in place
+// of a moment later in _on_map_baked().
+void VegetationField3D::_on_map_bake_applying() {
+	_canopy_wait();
+	_drop_far_shell_jobs();
+	if (streaming) {
+		_stream_clear();
 	}
 }
 
@@ -10819,6 +10830,7 @@ void VegetationField3D::_notification(int p_what) {
 			if (map) {
 				// Repopulate whenever the map is baked again (terrain edits).
 				map->connect(SNAME("baked"), callable_mp(this, &VegetationField3D::_on_map_baked));
+				map->connect(SNAME("bake_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
 				_follow_holes(map);
 				if (map->is_baked() && populate_on_ready && !streaming) {
 					queue_populate();

@@ -1146,6 +1146,7 @@ private:
 
 	const Pattern &_get_pattern(float p_spacing, int p_species);
 	void _clear_generated();
+	void _on_map_bake_applying();
 	void _on_map_baked();
 	void _queued_populate();
 
