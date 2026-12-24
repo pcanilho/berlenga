@@ -2207,11 +2207,12 @@ float TreeGenerator::_crown_reach(float p_depth, float p_height, int p_year) con
 	return widest * Math::pow(CLAMP(p_depth / (0.95f * p_height * (1.0f - _crown_base_share(p_height, p_year))), 0.0f, 1.0f), shape);
 }
 
-// Half the surface of the spines on one leafy shoot of gorse, m2: three-faced prisms (_add_spine()) on its brushes.
+// Half the surface of the spines on one leafy shoot of gorse, m2: three-faced prisms (_add_spine()) on its brushes, and the
+// one or two side spines on each third of them (0.375 of the length and 0.6 of the width on average).
 float TreeGenerator::_gorse_spine_area() const {
 	const float len = params[PARAM_LEAF_SIZE] * 1.25f;
 	const float side = Math::sqrt(3.0f) * 0.045f * len;
-	return MAX(12, int(params[PARAM_LEAVES_PER_INTERNODE] * (1.0f + 0.9f * krummholz))) * 0.5f * 3.0f * 0.5f * side * len;
+	return MAX(12, int(params[PARAM_LEAVES_PER_INTERNODE] * (1.0f + 0.9f * krummholz))) * (1.0f + 1.5f * 0.375f * 0.6f / 3.0f) * 0.5f * 3.0f * 0.5f * side * len;
 }
 
 void TreeGenerator::_grow_year(int p_year) {
@@ -2365,6 +2366,9 @@ void TreeGenerator::_grow_year(int p_year) {
 				const Vector3i c = _cell_of(p_p + way * (cell * float(k)));
 				if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= grid_size.x || c.y >= grid_size.y || c.z >= grid_size.z) {
 					break;
+				}
+				if (c == own) {
+					continue; // A slanted step can end in the bud's own cell, counted above.
 				}
 				sum += spine_area[_cell_index(c)];
 			}
@@ -11870,7 +11874,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 			// last year's switches. One internode stands for a few of the real nodes.
 			const int per_node = gorse ? 28 : (retama ? 8 : 5);
 			const int depth = gorse ? 2 : 3;
-			const float budget = (gorse ? 60000.0f : (retama ? 16000.0f : 8000.0f)) * fruit_cover;
+			// Gorse: fewer on a bush of many shoots, which hide each other's flowers. The curve keeps the flowers to a shoot, so the
+			// gold seen, that thickets and mature and old bushes had when they grew half as many shoots again (trees.md 5u).
+			const float budget = (gorse ? 60000.0f / (1.0f + tips.size() / 45000.0f) : (retama ? 16000.0f : 8000.0f)) * fruit_cover;
 			const float want = float(tips.size() * per_node * depth);
 			const float p_flower = want > 0.0f ? MIN(1.0f, budget / want) : 0.0f;
 			static const float valve_prof[5] = { 0.3f, 0.9f, 1.0f, 0.9f, 0.3f };

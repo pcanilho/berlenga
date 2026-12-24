@@ -1573,8 +1573,8 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
     Beer's law (k 0.5, half their surface per ground area, the clearest of three ways out, the bud's own cell counted by the
     share of it on the way). Yardstick: a dense gorse stand leaves less than 5% of the light (Valladares, Hernandez,
     Dobarro et al. 2003, Annals of Botany 91, after Ojea et al. 1988), an area index of 6. No measured leaf area index of
-    gorse was found. Spine area over the bush's ground area, before and after: the runaway cushion 23 and 7.6, its sisters
-    1.6, mature 4 to 5, thicket 8 to 9, old 7 to 10. Thickets and old bushes stay above the yardstick.
+    gorse was found. Spine area over the bush's ground area, before and after: the runaway cushion 23 and 7.0, its sisters
+    1.6, mature 4 to 5, thicket 7 to 10, old 7 to 9. Thickets and old bushes stay above the yardstick.
   - **Shared parts.** The spine brushes are instanced shoots (9j): prototypes by pitch, length and with or without their side
     twig. Flowers are six prototypes from dark to light, pods one. A record is 64
     bytes. Levels of detail keep half the records of the one before, the kept ones grown (Cook et al. 2007), at errors
@@ -1583,13 +1583,24 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
 
 | Form | Vertices before | Vertices after | Records (64 bytes) |
 |---|---|---|---|
-| Cushion | 1.5 to 2.3 M, one 31.1 M | 15 to 20 k, one 116 k | 13 to 20 k, one 48 k |
-| Mature | 5.5 to 6.8 M | 93 to 128 k | 42 to 52 k |
-| Thicket | 16.8 to 22.0 M | 279 to 324 k | 89 to 105 k |
-| Old | 21.4 to 24.7 M | 469 to 511 k | 102 to 131 k |
+| Cushion | 1.5 to 2.3 M, one 31.1 M | 15 to 20 k, one 108 k | 13 to 19 k, one 42 k |
+| Mature | 5.5 to 6.8 M | 94 to 121 k | 39 to 46 k |
+| Thicket | 16.8 to 22.0 M | 241 to 327 k | 72 to 99 k |
+| Old | 21.4 to 24.7 M | 456 to 501 k | 90 to 119 k |
 
-  - **Looks.** At 20 and 60 m the bushes keep their size and density. In flower they are yellower: a bush opens a fixed number of
-    flowers (60,000 at most over the year), and fewer spines now stand in front of them.
+  - **Flowers keep the look they had.** A bush opened a fixed 60,000 a year, so with fewer spines in front of them it turned
+    yellower (at 60 m, 56% of an old bush's pixels against 41%). A bush of many shoots now opens fewer, 60,000 / (1 + shoots / 45,000),
+    which keeps the old
+    flowers to a shoot. Yellow share of a mature, a thicket and an old bush's pixels, before and after: 0.63, 0.30, 0.24 and 0.62, 0.26,
+    0.27 at 20 m; 0.74, 0.45, 0.41 and 0.74, 0.39, 0.44 at 60 m. The bushes themselves grow differently. Path traced at 2.6
+    and 16 m the gold matches by eye.
+  - **What is counted on real gorse** does not settle how gold a bush should be. On the last 30 cm of a shoot, 2.31 pods a
+    centimetre (106 plants; Hornoy et al. 2011, PLOS ONE 6, e26275), and 1.08 open flowers at the April peak to a pod (24 plants, two
+    years; Atlan et al. 2015, PLOS ONE 10, e0137500, data S1): 2.5 flowers a centimetre, three times ours on a mature bush, which would
+    make 165,000 of them. But seeds caught round lone 1.3 m bushes, 677 a square metre a year out to 2.5 m (Dispersal of
+    seeds under isolated gorse plants, N.Z. Plant Protection Conference), come to 13,300 a bush: some 4,000 pods at 3.1 seeds each,
+    far fewer than ours. Our bushes probably have more, finer shoots than real ones. Under 65% shade a plant bears a
+    twentieth of the flowers in the second year, under 30% as many as in the open (Atlan et al.): ours do not know that yet.
 
 ### 5v. Gum rockrose, kermes oak and lentisk (17 Nov; Mediterranean scrub with vegetation)
 
