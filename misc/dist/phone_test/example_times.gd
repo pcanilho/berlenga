@@ -11,7 +11,8 @@ extends Node
 #   apart     the same without pass overlap, so between two "free" laps (counted as one) it shows what that saves
 #   flat1 ..  as "free" with every pixel shaded at the full rate, its analysis passes gone too
 #   rates1 .. as "free" with the shading rates of rendering/vrs/mode = Adaptive. Each number is a lap of its own, so
-#             --laps=first,flat1,rates1,flat2,rates2 tells heat from cost. Both take a still at every stop and count the rates.
+#             --laps=first,flat1,rates1,rates2,flat2 evens out a phone that warms up. All count the rates at
+#             every stop, and flat1 and rates1 take a still there.
 #
 # --laps=first,free plays only those. Saves user://<name>_report.json and user://<name>_<stop>.png, ends with
 # "PHONE_SCENE <name> PASS".
@@ -58,6 +59,7 @@ var _seen := {}
 var _rows := {} # "lap/stop": the sums below
 var _stills := {}
 var _rates := {} # "lap/stop": what was shaded at a lower rate.
+var _saving: Array[int] = []
 var _closest := INF
 var _skip := 0
 var _last := 0
@@ -165,7 +167,7 @@ func _add(p_ms: float) -> void:
 		return
 	var key: String = _laps[_lap] + "/" + _stop.title
 	if not _rows.has(key):
-		_rows[key] = {"lap": _laps[_lap], "stop": _stop.title, "frames": PackedFloat32Array(), "gpu": PackedFloat32Array(), "cpu": 0.0, "physics": 0.0, "draws": 0, "triangles": 0, "scale": 0.0, "late": 0}
+		_rows[key] = {"lap": _laps[_lap], "stop": _stop.title, "frames": PackedFloat32Array(), "gpu": PackedFloat32Array(), "cpu": 0.0, "physics": 0.0, "draws": 0, "triangles": 0, "scale": 0.0, "late": 0, "heat": 0, "headroom": -1.0}
 	var row: Dictionary = _rows[key]
 	var viewport := get_viewport().get_viewport_rid()
 	var rate := DisplayServer.screen_get_refresh_rate()
@@ -179,6 +181,8 @@ func _add(p_ms: float) -> void:
 	row.draws = maxi(row.draws, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME))
 	row.triangles = maxi(row.triangles, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME))
 	row.scale += _scales.scale() if not _is_free() else 1.0
+	row.heat = maxi(row.heat, OS.get_thermal_state()) # OS.ThermalState: 0 nominal to 3 critical, -1 unknown.
+	row.headroom = maxf(row.headroom, OS.get_thermal_headroom(0)) # 1.0: the system throttles hard. -1.0 unknown.
 	row.late += int(p_ms > 1500.0 / row.target)
 
 
@@ -205,18 +209,28 @@ func _move() -> void:
 		_skip = SKIPPED_AFTER_STILL
 		if _is_rated():
 			_count_rates(title)
+			if not _laps[_lap].ends_with("1"):
+				return
 		await RenderingServer.frame_post_draw
-		_stills[title] = get_viewport().get_texture().get_image()
+		var still := get_viewport().get_texture().get_image()
+		if title.begins_with("flat") or title.begins_with("rates"): # Two a stop are too many to hold in a phone's memory.
+			_saving.append(WorkerThreadPool.add_task(func() -> void: still.save_png(_still_path(title)))) # (A Callable of the image would not keep it.)
+		else:
+			_stills[title] = still
 
 
 func _still_name() -> String:
 	return _stop.title if _laps[_lap] == "pictures" else _laps[_lap] + " " + _stop.title
 
 
+func _still_path(p_title: String) -> String:
+	return "user://%s_%s.png" % [_name, p_title.to_snake_case().replace(" ", "_")]
+
+
 # The counters ask the next frames for their counts, which arrive some frames later: ask, wait, read.
 func _count_rates(p_title: String) -> void:
 	_counters()
-	for i in 6:
+	for i in 8:
 		await get_tree().process_frame
 	var counters := _counters()
 	_rates[p_title] = {"tiles": counters.get("rate_tiles", -1), "coarse": counters.get("rate_tiles_coarse", -1), "shaded_percent": counters.get("rate_shaded_percent", -1)}
@@ -258,7 +272,7 @@ func _finish() -> void:
 			"late": snappedf(float(row.late) / n, 0.001),
 			"gpu_ms": snappedf(row.gpu[n / 2], 0.01), "gpu_ms_p99": snappedf(row.gpu[int((n - 1) * 0.99)], 0.01),
 			"cpu_ms": snappedf(row.cpu / n, 0.01), "physics_ms": snappedf(row.physics / n, 0.01),
-			"scale": snappedf(row.scale / n, 0.01), "draws": row.draws, "triangles": row.triangles,
+			"scale": snappedf(row.scale / n, 0.01), "heat": row.heat, "headroom": snappedf(row.headroom, 0.01), "draws": row.draws, "triangles": row.triangles,
 		})
 	var size := get_window().size
 	var report := {
@@ -269,7 +283,9 @@ func _finish() -> void:
 	}
 	for title: String in _stills:
 		if _stills[title]:
-			_stills[title].save_png("user://%s_%s.png" % [_name, title.to_snake_case().replace(" ", "_")])
+			_stills[title].save_png(_still_path(title))
+	for task in _saving:
+		WorkerThreadPool.wait_for_task_completion(task)
 	var f := FileAccess.open("user://%s_report.json" % _name, FileAccess.WRITE)
 	f.store_string(JSON.stringify(report, "\t"))
 	f.close()
