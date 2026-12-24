@@ -2532,6 +2532,12 @@ into the whole block, so they became squares. While the weather runs the pair ha
 `WeatherSkyMaterial` now holds each cloud texture it was given until the next one comes, whatever its maker does with it: the cover map's
 two, the light grid's two, the skip grid, the shadow map and the wave and lake fields.
 
-Check: `docs/bench/weather/held_textures.gd` stops running weather four times and asks each frame that the textures given to the sky are
-alive (a minute on lavapipe, no sky drawn; in the Precheck's tests as `held_textures`). Without the change the two cover maps are freed in
-11 and 22 of about 250 frames, with it in none.
+The cells' table (`cloud_cell_table`) copies the sky's cloud uniforms, the cover map with them, and it was made before the push of the same
+physics step. So in a push frame it could still read the map the push took away. While the weather ran it was also baked for the evolve
+before the push, and the sky, which takes the table only at its own evolve, worked every cell out itself in those frames, up to four a
+second. The push now comes first.
+
+Check: `docs/bench/weather/held_textures.gd` stops running weather four times and asks each frame that the textures given to the sky and
+the table are alive and that the table has the sky's evolve (a minute on lavapipe, no sky drawn; in the Precheck's tests as
+`held_textures`). Without either change the sky's two maps are freed in 11 and 22 of 251 frames. With the first alone the table's are freed
+in 2 and 2 of 243 and it is late in 4 of 290. With both, none.
