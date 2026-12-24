@@ -55,6 +55,9 @@ jobs:
           # Metal on Intel too, for this check only: these machines are the ones to be had.
           sed -i '' 's/if env\["metal"\] and env\["arch"\] != "arm64"/if False/' platform/macos/detect.py
           grep -n 'if False' platform/macos/detect.py
+          # The display server turns "metal" into "vulkan" on Intel: runs 1 to 4 only ever started MoltenVK.
+          sed -i '' 's/^#if defined(__x86_64__)$/#if 0/' platform/macos/display_server_macos.mm
+          grep -n '^#if 0' platform/macos/display_server_macos.mm
           scons platform=macos arch=${{ matrix.arch }} disable_path_overrides=no target=template_debug optimize=none lto=none debug_symbols=no accesskit=no \
             cache_path="$SCONS_CACHE" cache_limit=7 -j"$(sysctl -n hw.logicalcpu)"
           ls -la bin/
@@ -71,7 +74,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/out"
-          export OUT="$RUNNER_TEMP/out" MTL_DEBUG_LAYER=1
+          export OUT="$RUNNER_TEMP/out" MTL_DEBUG_LAYER=1 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
           bin=$(ls bin/godot.macos.template_debug.${{ matrix.arch }} | head -n 1)
           for driver in metal vulkan; do
             for method in forward_plus mobile; do
