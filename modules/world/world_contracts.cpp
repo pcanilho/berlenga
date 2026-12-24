@@ -490,7 +490,9 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 	}
 	constexpr int CHUNK = 64;
 	const int chunks = (p_count + CHUNK - 1) / CHUNK;
+	const bool glance = WorldWaterGlance::is_active(); // the workers read for the caller
 	auto job = [&](uint32_t p_chunk) {
+		const WorldWaterGlance as_caller(glance);
 		const int first = int(p_chunk) * CHUNK;
 		const int last = MIN(first + CHUNK, p_count);
 		float h[CHUNK];

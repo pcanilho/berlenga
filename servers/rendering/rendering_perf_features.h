@@ -154,6 +154,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_OBSTACLE_CELLS_MAIN, // The same in get_obstacles(), the frame waiting for them.
 	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
 	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
+	PERF_WATER_STEPS, // Frames in which a sea or lake had a step due, summed over the bodies of water (PhysXWaterSurface3D),
+	PERF_WATER_STEPS_RESTED, // and those in which it rested, as no view saw it and nobody needed it.
 	PERF_CONTACT_MAPS, // Contact maps the waters built.
 	PERF_CONTACT_MAPS_WORKER, // Of those, on a worker.
 	PERF_CONTACT_MAPS_WAITED, // Of those, not ready when they were due: the frame waited.
@@ -449,6 +451,8 @@ inline Dictionary perf_features_get() {
 		"obstacle_cells_main",
 		"relief_moves",
 		"relief_moves_spread",
+		"water_steps",
+		"water_steps_rested",
 		"contact_maps",
 		"contact_maps_worker",
 		"contact_maps_waited",

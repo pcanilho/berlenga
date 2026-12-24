@@ -493,6 +493,26 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/lips.gd ]; then
+	echo "== smoke: a sea at rest while surf breaks far away (lavapipe)"
+	# 24 Dec: the distance to the breaking lips was taken to a box round the whole sea, so an unseen sea never rested.
+	p=docs/bench/water_visible
+	bench_snapshot "$p"
+	for m in "--at=25 --near" "--at=900" "--at=150 --glance" "--at=150 --read"; do
+		log="$OUT/smoke_lips_$(echo "$m" | tr -cd 'a-z0-9').log"
+		launch_watched 300 200 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 480x270x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+			--resolution 480x270 --fixed-fps 60 --script lips.gd -- $m --out="$OUT/smoke_lips.png"
+		rc=$?
+		if [ $rc -eq 0 ] && grep -q "LIPS_RESULT: PASS" "$log"; then
+			result PASS "smoke sea at rest, $m"
+		else
+			grep "\[lips\]\|ERROR" "$log" | head -5
+			result FAIL "smoke sea at rest, $m (rc=$rc; see $log)"
+		fi
+	done
+	bench_restore "$p"
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
 	echo "== smoke: GPU-culled MultiMesh with instance bones against skinned meshes (lavapipe)"
 	# 15 Dec: the cull tested each bone record of a rigged MultiMesh (TreeWind3D trees) as an instance and listed
