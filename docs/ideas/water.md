@@ -4689,6 +4689,10 @@ Inside a cell 16 bits are enough (`mediump`), which a phone does twice as many o
 One call: about 225 cycles before, 65 after. The worst water pixel in the demo: 580 to 256. Over one lattice the new
 noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 against 98.40 of 255.
 
+**Where it runs in the demo** (default settings, Mobile; share of the screen where the whole pattern is worked out,
+before and after): boat 13.1% and 10.7%, beach from above 20.6% and 14.2%, by the pier 45.8% and 26.0%. The water
+covers 41%, 59% and 54%.
+
 **Looked at and left.** The waves' shadows on the water (`wave_shadows`) march six steps a pixel over every wave
 layer: about 13 cycles in the demo, whose sea has one layer, but about 300 with all four. Not free on a phone with
 open sea; the next one to look at.
