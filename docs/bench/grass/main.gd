@@ -351,7 +351,7 @@ var t_frames := 0
 # --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
 # heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
 # where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "walk", "eye"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "no-sun-from", "no-sun-shadow", "parts-thin", "parts-off", "plant-shader", "hold", "walk", "eye"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
@@ -1176,6 +1176,7 @@ void fragment() {
 	gm.shader = gs
 	ground_mat = gm
 	var ground := MeshInstance3D.new()
+	ground.name = "Ground"
 	ground.mesh = _ground_mesh()
 	ground.material_override = gm
 	if terrain_mat:
@@ -4962,6 +4963,10 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		if String(sv[0]).ends_with("sky/specialized_compute"):
 			_sky_switched = true # it compiles on first use
 	_shot_hide(String(p_shot.get("hide", "")))
+	_shot_no_sun_from(String(p_shot.get("no-sun-from", "")))
+	if sun_node and p_shot.has("no-sun-shadow") != _no_sun_shadow:
+		_no_sun_shadow = not _no_sun_shadow
+		sun_node.shadow_enabled = not _no_sun_shadow
 	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	_shot_plant_shader(String(p_shot.get("plant-shader", "")))
 	if realtime > 0.0:
@@ -5158,6 +5163,55 @@ func _shot_hide(p_list: String) -> void:
 	for w in want:
 		parts.append("%s:%d" % [w, int(hit.get(w, 0))])
 	print("GRASS_HIDE ", " ".join(parts))
+
+
+# --no-sun-from=A,B,... on a shot line (not the first): the nodes named A, B, ... or of class A, B, ..., and everything
+# under them, stay in the picture but stop casting the sun's shadows, so the shadow rays' cost splits by caster. The
+# names are matched like --hide's, "all" is every node. "Cover>5" takes only Cover's meshes over 5 m tall (the bamboo),
+# "Cover<5" the rest. What is taken moves to a layer of its own that the sun's shadow_caster_mask leaves out: path
+# traced, the sun's rays then skip it, and camera and bounce rays still meet it. Prints GRASS_NO_SUN_FROM with the
+# number of nodes each name moved. LeafFall3D's leaves are no nodes: they always cast.
+const NO_SUN_LAYER := 1 << 18
+var _no_sun_shadow := false # --no-sun-shadow on a shot: the sun lights without asking whether anything hides it.
+var _no_sun_saved := {} # GeometryInstance3D -> its layers
+
+
+func _shot_no_sun_from(p_list: String) -> void:
+	for n in _no_sun_saved:
+		if is_instance_valid(n):
+			n.layers = _no_sun_saved[n]
+	_no_sun_saved.clear()
+	if sun_node == null:
+		return
+	sun_node.shadow_caster_mask |= NO_SUN_LAYER
+	if p_list.is_empty():
+		return
+	var parts: PackedStringArray = []
+	for want in p_list.split(",", false):
+		var over := want.get_slice(">", 1).to_float() if want.contains(">") else 0.0
+		var under_h := want.get_slice("<", 1).to_float() if want.contains("<") else INF
+		var key := want.get_slice(">", 0).get_slice("<", 0)
+		var hit := 0
+		var stack: Array = [[get_tree().root, false]] # Node, and whether it falls under the name.
+		while not stack.is_empty():
+			var at: Array = stack.pop_back()
+			var n: Node = at[0]
+			var taken: bool = at[1] or key == "all" or String(n.name) == key or n.get_class() == key
+			if taken and n is GeometryInstance3D and not _no_sun_saved.has(n):
+				var tall := 0.0
+				if n is MultiMeshInstance3D and n.multimesh and n.multimesh.mesh:
+					tall = n.multimesh.mesh.get_aabb().size.y
+				elif n is MeshInstance3D and n.mesh:
+					tall = n.mesh.get_aabb().size.y
+				if tall >= over and tall < under_h:
+					_no_sun_saved[n] = n.layers
+					n.layers = NO_SUN_LAYER
+					hit += 1
+			for c in n.get_children(true):
+				stack.push_back([c, taken])
+		parts.append("%s:%d" % [want, hit])
+	sun_node.shadow_caster_mask &= ~NO_SUN_LAYER
+	print("GRASS_NO_SUN_FROM ", " ".join(parts))
 
 
 # A sky-params name: a shader parameter, or a property of the material itself (cloud_merged_march, which picks another shader).
