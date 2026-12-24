@@ -60,11 +60,11 @@ The same view on lavapipe with 3D drawing off, terrain virtual texture off, sett
 What is left are the few water and particle materials whose time parameters do change each frame. The 4090's gain is
 not measured yet (its 14 ms came from a build whose terrain material did not compile).
 
-Walking through the large valley at 4 m/s, lavapipe with GPU work skipped, means over the walk's first 160 frames before
-and 1,640 after (24 Dec 2026). A slower frame also walks further, so it drops more tiles:
+Walking through the large valley at 4 m/s, lavapipe with GPU work skipped, medians of blocks of 20 frames, about 240
+frames before and 1,720 after (24 Dec 2026). A slower frame also walks further, so it drops more tiles:
 
 | ms a frame | before | after |
 |---|---|---|
-| scene updates | 94 | 27 |
-| drawing, processor side | 115 | 66 |
-| materials requeued a frame | 1,793 | 0 |
+| scene updates | 122 | 24 |
+| drawing, processor side | 136 | 66 |
+| materials requeued a frame while walking | about 1,800 | 0 |
