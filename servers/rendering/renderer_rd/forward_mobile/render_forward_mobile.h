@@ -937,6 +937,7 @@ public:
 		uint32_t commands_dispatched = 0;
 		bool perf_counted = false; // The jobs below are of the render the counters stand for (perf_render_counted()).
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job, or past the buffers' room.
+		uint32_t empty_draws = 0; // Draws left out: their level draws nothing.
 
 		// The view jobs are made for (_mm_cull_set_view()), invalid between views.
 		bool view_valid = false;

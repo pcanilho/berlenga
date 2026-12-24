@@ -22,6 +22,8 @@
 #include "core/templates/rid.h"
 #include "core/typedefs.h"
 
+inline constexpr uint32_t MULTIMESH_CULL_EMPTY_BAND_SHIFT = 8; // In MultiMeshCullJobRD::flags.
+
 // One MultiMesh's cull in one view, as multimesh_cull.glsl reads it (std430): shared by the Forward+ and Mobile
 // renderers, which run the same shader (docs/ideas/gpu-driven-plants.md, docs/ideas/mobile-multimesh-culling.md).
 struct MultiMeshCullJobRD {
@@ -40,7 +42,8 @@ struct MultiMeshCullJobRD {
 	uint32_t plane_count;
 	uint32_t list_offset;
 	uint32_t counter;
-	uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER)
+	uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER); bits 8-11: the first of the
+	// last bands whose levels draw nothing, 0 when there is none
 	uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
 	float state_time;
 	uint32_t lod_bands; // LOD levels the records are sorted into (step 3b), 1: all at the element's own
@@ -88,5 +91,15 @@ void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_
 
 // The last render's jobs for RenderingServer.get_perf_feature_counters(), if perf_render_counted() said so of it. How many records and
 // parts the GPU kept is copied back only for the frame after the counters were read, without a stall. p_counters: a
-// count a job and band. p_uncut_draws: MultiMesh draws without a job.
-void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws);
+// count a job and band. p_uncut_draws: MultiMesh draws without a job; p_empty_draws: draws left out, their level empty.
+void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws, uint32_t p_empty_draws);
+
+// The job's last bands whose levels draw nothing (MeshStorage::mesh_surface_lod_draws_nothing()): their records are dropped.
+// Returns how many. p_first_lod: band 0's level, never such a one (_fill_render_list() leaves the surface out then).
+uint32_t multimesh_cull_job_skip_empty_levels(MultiMeshCullJobRD &r_job, void *p_lod_surface, uint32_t p_first_lod, uint32_t p_band_skip);
+
+// The bands a job's surface draws.
+_FORCE_INLINE_ uint32_t multimesh_cull_job_drawn_bands(const MultiMeshCullJobRD &p_job) {
+	const uint32_t empty = (p_job.flags >> MULTIMESH_CULL_EMPTY_BAND_SHIFT) & 0xF;
+	return empty != 0 ? empty : p_job.lod_bands;
+}

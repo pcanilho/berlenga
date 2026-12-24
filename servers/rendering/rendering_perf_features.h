@@ -76,6 +76,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
 	PERF_CULL_JOBS,
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
+	PERF_CULL_EMPTY, // Draws left out because their level of detail has no triangle that shows (a tree's far twigs).
 	PERF_MESH_PARTS, // Instanced parts (a plant's leaves) of the MultiMesh records tested on the GPU, all views.
 	PERF_MESH_PARTS_DRAWN, // Of those, drawn: their record shows, and its distance keeps them. Read back as above.
 	PERF_STATE_RECORDS, // MultiMesh records (blades, plants) whose instance_state() ran, once for all their vertices.
@@ -308,6 +309,7 @@ inline Dictionary perf_features_get() {
 		"cull_records_drawn",
 		"cull_jobs",
 		"cull_uncut",
+		"cull_empty",
 		"mesh_parts",
 		"mesh_parts_drawn",
 		"state_records",

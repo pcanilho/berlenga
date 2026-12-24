@@ -245,6 +245,41 @@ camera's depth pass below relies on it.
 With `--patches=150` the same fields are strips, 300 draws in two dispatches: 43 pixels differ with four cascades, 116
 with one.
 
+### Levels that draw nothing
+
+Counted on one meadow frame that draws all four cascades (640x360, defaults, every workgroup's work read back): 38% of
+the 3.8 million meshlet copies posed for the shadow maps were a single triangle with three equal corners. A tree's twig
+surface ends its ladder in such a level where the twig is too thin to show (`tree_generator.cpp`), so that
+the surface keeps the same levels as its leaves. They were culled, listed, posed and thrown away one by one, in the
+camera's depth prepass too.
+
+- `MeshStorage` marks a level whose triangles all have two equal indices (`mesh_surface_lod_draws_nothing()`).
+- A surface whose nearest copy is at such a level is left out of the render list, on Forward+ and Mobile.
+- A MultiMesh whose far copies reach one keeps its cull job, but the job's last bands hold the number of the first empty
+  one (`Job::flags`, bits 8-11): the cull drops those copies, and no draw commands are made for the bands.
+
+The same frame of the meadow, before and after (`PERF_FEATURES`):
+
+| | before | after |
+|---|---|---|
+| culling jobs | 6,366 | 4,831 |
+| parts under the records of those jobs | 108.9 M | 79.0 M |
+| parts tested one by one | 976,127 | 579,338 |
+| parts drawn, all views | 3.38 M | 2.06 M |
+| thousands of triangles for the shadow maps | 33,470 | 32,034 |
+
+The empty levels also showed a fault: dots of sky in the crowns near the camera. A material without a `vertex()` of its
+own shares the shadow material, and the camera's depth prepass then drew the shadow mesh at the level picked on the
+surface. A twig's shadow mesh has two shadow-only levels in front, so level 1 was a thin tube there and nothing in the
+colour pass: depth without colour. The prepass now draws the shadow mesh only where its levels are the surface's own
+(`surface_depth`), else the surface. With that, leaving the empty levels out changes no pixel.
+
+`cull_empty` in `PERF_FEATURES` counts the draws left out. There is no setting: no pixel depends on these triangles.
+
+Also looked at, and not built: testing the copies against the sun's depth (Nanite's virtual shadow maps do). With the
+map's own final depth, the best case, 42% of the nearest cascade's triangles are hidden, but with the margin the wind's
+sway needs (20 to 50 texels) almost none are: foliage lets too much light through.
+
 ## Moving plants in the camera's depth prepass (24 Dec 2026, off until the 4090 has timed it)
 
 The same rasterizer for the raster meadow's largest pass: 5.1 ms of 19.8 on the 4090 (main batch 4, 1440p from 0.75, the

@@ -159,6 +159,7 @@ MeshStorage::SurfaceLevels *MeshStorage::_levels_start(const Mesh *p_mesh, RID p
 		lod.edge_length = p_data.lods[i].edge_length;
 		lod.index_count = cut.level_indices[i + 1];
 		lod.matches_base = p_data.lods[i].index_data == p_data.index_data;
+		lod.draws_nothing = p_data.primitive == RSE::PRIMITIVE_TRIANGLES && _lod_draws_nothing(p_data.lods[i].index_data, format == RD::INDEX_BUFFER_FORMAT_UINT16);
 		if (i + 1 >= cut.base) {
 			lod.index_buffer = rd->index_buffer_create(lod.index_count, format, cut.index_data[i + 1]);
 			lod.index_buffer_size = cut.index_data[i + 1].size();

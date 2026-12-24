@@ -632,7 +632,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if ((shadow_pass || (p_pass_mode == PASS_MODE_DEPTH && !(surf->shader->discard_only_camera_cutout && surf->owner->in_camera_cutout))) && !peel_front_pass) { //regular depth pass can use these too
 			material_uniform_set = surf->material_uniform_set_shadow;
 			shader = surf->shader_shadow;
-			mesh_surface = (shadow_pass && surf->surface_shadow_only) ? surf->surface_shadow_only : surf->surface_shadow;
+			mesh_surface = !shadow_pass ? surf->surface_depth : (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow);
 
 		} else {
 #ifdef DEBUG_ENABLED
@@ -2288,6 +2288,17 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 						p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += to_draw;
 					}
 				}
+			}
+
+			if (surf->sort.lod_index > 0 && !p_alpha_only && mesh_storage->mesh_surface_lod_draws_nothing(lod_surface, surf->sort.lod_index)) {
+				if (p_pass_mode == PASS_MODE_COLOR) {
+					surf->in_opaque_list = false;
+					surf->prepass_motion = false;
+					surf->color_motion = false;
+				}
+				mm_cull.empty_draws++;
+				surf = surf->next;
+				continue;
 			}
 
 			// ADD Element
@@ -4331,7 +4342,7 @@ bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_co
 // The last render's culling for RenderingServer.get_perf_feature_counters().
 void RenderForwardClustered::_mm_cull_perf_features() {
 	const MultiMeshCull &c = mm_cull;
-	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
+	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws, c.empty_draws);
 	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
 	perf_feature_set(PERF_CLUSTER_JOBS_TESTED, c.cluster_jobs_tested);
 	perf_feature_set(PERF_CLUSTER_JOBS_BATCHED, c.cluster_jobs_batched);
@@ -4616,6 +4627,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, b
 	c.stat_command_tris.clear();
 	c.stat_uncut.clear();
 	c.uncut_draws = 0;
+	c.empty_draws = 0;
 	c.stat_command_alpha.clear();
 	c.stat_views.clear();
 	c.stat_shadow_views = 0;
@@ -5247,6 +5259,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.list_used += uint32_t(entries - zeroed);
 		c.list_zeroed_used += uint32_t(zeroed);
 		job_index = c.jobs.size();
+		c.empty_draws += multimesh_cull_job_skip_empty_levels(job, lod_surface, p_lod_index, bands > 1 ? band_skip : 0);
 		c.jobs.push_back(job);
 		c.job_multimesh.push_back(inst->data->base);
 		c.job_of.insert(key, job_index);
@@ -5255,7 +5268,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	}
 
 	const MultiMeshCull::Job &job = c.jobs[job_index];
-	bands = job.lod_bands;
+	bands = multimesh_cull_job_drawn_bands(job);
 	c.element_multi_view = job.views != 0;
 	const uint32_t command = c.commands.size() / 5;
 	// A forced (multi-view) job's commands were held back when it was forced: its element is the only one that draws it.
@@ -5489,6 +5502,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 		job.shadow_thin[1] = layout.shadow_thin_keep_min;
 	}
 	c.list_used += uint32_t(entries);
+	c.empty_draws += multimesh_cull_job_skip_empty_levels(job, lod_surface, first_lod, 0);
 	const uint32_t job_index = c.jobs.size();
 	c.jobs.push_back(job);
 	c.job_multimesh.push_back(inst->data->base);
@@ -5543,7 +5557,7 @@ bool RenderForwardClustered::_mm_cluster_job(const GeometryInstanceSurfaceDataCa
 	// Shadow passes, and the camera's depth prepass where the material has no vertex() of its own, draw the mesh's
 	// shadow mesh (surface_shadow: a Godot import's merged, position-only copy) with its own vertex buffer. The clusters
 	// index the full mesh's vertices, so they only hold for those passes when both meshes share their vertices.
-	if ((c.view_shadow || c.view_recull) && p_surface->surface_shadow != p_surface->surface && (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SHARED_SHADOW_MATERIAL)) {
+	if ((c.view_shadow || c.view_recull) && (c.view_shadow ? p_surface->surface_shadow : p_surface->surface_depth) != p_surface->surface && (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SHARED_SHADOW_MATERIAL)) {
 		return false;
 	}
 	// Shadow-only levels (main's plants: leaves and stems merged to the shadow texel) have their own vertices too.
@@ -9181,7 +9195,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			// The job draws with one element for every cascade it covers (the others' are dropped below), so its draw
 			// commands must be there when that element is filled: held back now, or the cascades keep their own elements
 			// (an element whose commands ran out draws whole, in its own cascade only).
-			const uint32_t bands = mm_cull.jobs[job].lod_bands;
+			const uint32_t bands = multimesh_cull_job_drawn_bands(mm_cull.jobs[job]);
 			const uint64_t commands = uint64_t(mm_cull.commands.size() / 5) + mm_cull.forced_commands + bands;
 			mm_cull.command_needed = uint32_t(MIN(MAX(uint64_t(mm_cull.command_needed), commands + mm_cull.command_spill), uint64_t(UINT32_MAX)));
 			if (commands > mm_cull.command_capacity) {
@@ -11359,6 +11373,7 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	sdcache->material_uniform_set_shadow = material_shadow->uniform_set;
 
 	sdcache->surface_shadow = surface_shadow ? surface_shadow : sdcache->surface;
+	sdcache->surface_depth = mesh_storage->mesh_surface_same_levels(sdcache->surface, sdcache->surface_shadow) ? sdcache->surface_shadow : sdcache->surface;
 	sdcache->surface_shadow_only = surface_shadow_only;
 
 	sdcache->owner = ginstance;
@@ -12070,16 +12085,16 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	}
 
 	// The dedicated depth passes use a different version of the surface and the shader.
-	pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_shadow);
+	pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_depth);
 	pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
 	pipeline_key.framebuffer_format_id = _get_depth_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), false, false);
-	_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_shadow, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+	_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_depth, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 	if (p_surface.shader->discard_only_camera_cutout && p_surface.shader_shadow != p_surface.shader) {
 		// The camera's depth prepass draws a cut-out material with its own shader.
 		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface);
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
-		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_shadow);
 	}
+	pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_shadow);
 
 	if (p_global.use_shadow_dual_paraboloid) {
 		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_DP;
@@ -12110,7 +12125,8 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		// Depth pass for reflection probes. Normally this will be redundant as the format is the exact same as the shadow cubemap.
 		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
 		pipeline_key.framebuffer_format_id = _get_reflection_probe_depth_framebuffer_format_for_pipeline();
-		_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_shadow, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_depth);
+		_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_depth, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 	}
 }
 
@@ -12121,6 +12137,7 @@ RenderForwardClustered::SurfacePipelineData RenderForwardClustered::_surface_pip
 	SurfacePipelineData surface;
 	surface.mesh_surface = p_surface_cache->surface;
 	surface.mesh_surface_shadow = p_surface_cache->surface_shadow;
+	surface.mesh_surface_depth = p_surface_cache->surface_depth;
 	surface.shader = p_surface_cache->shader;
 	surface.shader_shadow = p_surface_cache->shader_shadow;
 	surface.instanced = p_surface_cache->owner->mesh_instance.is_valid();
@@ -12547,6 +12564,7 @@ void RenderForwardClustered::_mesh_generate_surface_pipelines(RID p_mesh, uint32
 	SurfacePipelineData surface;
 	surface.mesh_surface = mesh_surface;
 	surface.mesh_surface_shadow = mesh_surface_shadow;
+	surface.mesh_surface_depth = mesh_storage->mesh_surface_same_levels(mesh_surface, mesh_surface_shadow) ? mesh_surface_shadow : mesh_surface;
 	surface.shader = p_shader;
 	surface.shader_shadow = shader_shadow;
 	surface.instanced = mesh_storage->mesh_needs_instance(p_mesh, true);
