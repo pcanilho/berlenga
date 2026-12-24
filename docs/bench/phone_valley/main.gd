@@ -367,9 +367,25 @@ func _parts() -> void:
 		sky.sky_material = ProceduralSkyMaterial.new()
 		await _block("plain_sky", 0.0, seconds)
 		sky.sky_material = weather_sky
+	if not _quick:
+		await _restores()
 	get_viewport().scaling_3d_scale *= 0.5
 	await _block("quarter_pixels", 0.0, seconds)
 	get_viewport().scaling_3d_scale *= 2.0
+
+
+# The two ways to put a kept shadow map back under what moves, in the order that a warming phone favours neither.
+func _restores() -> void:
+	const SETTING := "rendering/lights_and_shadows/mobile/cached_shadow_restore"
+	var was: int = ProjectSettings.get_setting(SETTING, 0)
+	for lap: Array in [["restore_in_pass_1", 0], ["restore_copied_1", 1], ["restore_copied_2", 1], ["restore_in_pass_2", 0]]:
+		ProjectSettings.set_setting(SETTING, lap[1])
+		var before := RenderingServer.get_perf_feature_counters()
+		await _block(lap[0], 0.0, minf(_block_seconds, 10.0))
+		var after := RenderingServer.get_perf_feature_counters()
+		for way: String in ["shadow_restores_in_pass", "shadow_restores_copied"]:
+			number("%s_%s" % [lap[0], way.trim_prefix("shadow_restores_")], after.get(way, 0) - before.get(way, 0))
+	ProjectSettings.set_setting(SETTING, was)
 
 
 func _block(p_key: String, p_speed: float, p_seconds := _block_seconds) -> void:
