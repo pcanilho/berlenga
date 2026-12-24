@@ -20,6 +20,8 @@ extends Node3D
 #   --cut[=N]          a camera cut from the first --px to the last and back, N frames (default 8) after each, and
 #                      one that turns away: no frame may differ from the reference more than the settled ones do, and
 #                      the turn may not change a count. --out saves PREFIX_cut_<frame>.png
+#   --rules            checks what else sets the count, on the last --lod: a second viewport closer by, a stretched 2D
+#                      size, hair behind the camera, and simulating switched off. PASS or FAIL for each. With --pt too
 #   --heads=N          N heads in each picture (default 1), to see them change count one after the other
 #   --strands=N        strands of the grown groom (default 60000)
 # Prints HAIR_LOD px, variant, strands drawn, dB against the reference, and the mean colour of both.
@@ -188,7 +190,9 @@ func _run() -> void:
 			if i > 2 and RenderingServer.get_rendering_not_ready_reasons() & ~RenderingServer.RENDERING_NOT_READY_RT_STALE_GEOMETRY == 0:
 				break
 	await _frames(int(args.get("warm", "20")))
-	if args.has("sweep"):
+	if args.has("rules"):
+		await _rules()
+	elif args.has("sweep"):
 		var last := _shots()
 		var steps := maxi(int(args["sweep"]), 1) if args["sweep"] != "" else 60
 		var count := _counts()
@@ -262,3 +266,78 @@ func _run() -> void:
 			if args.has("out"):
 				sheet.save_png("%s_%d.png" % [args["out"], px])
 	get_tree().quit()
+
+
+func _check(ok: bool, what: String) -> void:
+	print("HAIR_RULES %s: %s" % ["PASS" if ok else "FAIL", what])
+
+
+# The strands drawn once a change of the view has reached them.
+func _count() -> int:
+	await _frames(3)
+	return hairs[-1].get_drawn_strand_count()
+
+
+func _rules() -> void:
+	var hair := hairs[-1]
+	var view := views[-1]
+	var cam := cams[-1]
+	_zoom(96)
+	var near: int = await _count()
+	var start := _shots()
+	var full := _db(start[0], start[-1]) # path traced both are full here: two such pictures differ by the noise
+	_zoom(24)
+	var far: int = await _count()
+	# The path tracer's few steps may have it full at 96 pixels already.
+	_check(far < near and (near < hair.groom.get_strand_count() or args.has("pt")), "%d strands at 24 pixels, %d at 96" % [far, near])
+
+	var second := SubViewport.new()
+	second.world_3d = view.find_world_3d()
+	second.size = view.size
+	second.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(second)
+	var close := Camera3D.new()
+	close.far = cam.far
+	close.fov = FOV
+	second.add_child(close)
+	close.global_transform = cam.global_transform
+	close.position = centre + cam.global_transform.basis.z * (0.5 * diag * view.size.y / 96.0 / tan(deg_to_rad(0.5 * FOV)))
+	var with_second: int = await _count()
+	_check(with_second == near, "%d with a second view of it at 96 pixels" % with_second)
+	second.queue_free()
+	var after: int = await _count()
+	_check(after == far, "%d with that view gone" % after)
+
+	_zoom(96)
+	view.size_2d_override = view.size / 2
+	view.size_2d_override_stretch = true
+	var stretched: int = await _count()
+	_check(stretched == near, "%d at 96 pixels with a 2D size of half the picture's" % stretched)
+	view.size_2d_override = Vector2i()
+	view.size_2d_override_stretch = false
+
+	cam.rotate_object_local(Vector3.UP, PI)
+	var behind: int = await _count()
+	_check(behind <= near * 1.01, "%d behind the camera" % behind) # the view's corner, a rounding away
+	cam.rotate_object_local(Vector3.UP, PI)
+
+	_zoom(24)
+	await _frames(3)
+	for h in hairs:
+		h.simulating = false
+	var held: int = await _count()
+	_check(held == hair.groom.get_strand_count(), "%d with simulating off" % held)
+	_zoom(96)
+	await _frames(2)
+	var im := _shots()
+	await _frames(5)
+	var later := _shots()
+	var noise := _db(im[0], later[0])
+	var still := _db(im[-1], later[-1])
+	_check(still >= noise - 0.5, "held hair stays still (%.1f dB between two frames, the reference %.1f)" % [still, noise])
+	var least := full - 1.0 if args.has("pt") and near == hair.groom.get_strand_count() else 40.0
+	_check(_db(im[0], im[-1]) > least, "%.1f dB from the hair that always had every strand, at least %.1f" % [_db(im[0], im[-1]), least])
+	for h in hairs:
+		h.simulating = true
+	var again: int = await _count()
+	_check(again == near, "%d simulating again" % again)

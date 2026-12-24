@@ -323,6 +323,34 @@ func _test() -> void:
 		await get_tree().physics_frame
 		solved += wind.get_solved_instances()
 	_check(solved > 0 and solved <= 64, "%d broken trees solved %d times in 64 frames from 700 m" % [3, solved])
+	# An avalanche reaches trees past the wind's range: what it breaks off or throws leaves their picture at once.
+	for c in get_children():
+		if c is MultiMeshInstance3D or c == wind:
+			c.free()
+	_setup({"speed": "0", "presets": "4,1,2"})
+	wind.wind_range = 0.0
+	wind.touch_enabled = false # A piece resting against its own tree would have it posed.
+	var snow: WorldSnow = load("res://avalanche_stub.gd").new()
+	Engine.get_singleton("WorldContracts").set_snow(snow)
+	for f in 5:
+		await get_tree().physics_frame
+	_check(_gone_bones() == 0, "past the wind's range, before the avalanche: whole trees")
+	snow.pressure = 4500.0
+	for f in 90:
+		await get_tree().physics_frame
+	var crowns := wind.get_avalanche_break_count()
+	gone = _gone_bones()
+	_check(crowns > 0 and gone > 0, "past the wind's range: %d crowns snapped, %d bones gone" % [crowns, gone])
+	snow.pressure = 100000.0
+	for f in 90:
+		await get_tree().physics_frame
+	var bones := 0
+	for c in get_children():
+		if c is MultiMeshInstance3D:
+			bones += RenderingServer.multimesh_get_buffer(c.multimesh.get_rid()).size() / 20
+	gone = _gone_bones()
+	_check(wind.get_avalanche_throw_count() == 3 and gone == bones, "past the wind's range: %d stems thrown, %d of %d bones gone" % [wind.get_avalanche_throw_count(), gone, bones])
+	_release_stubs()
 
 # The bones whose records are collapsed, over all trees.
 func _gone_bones() -> int:

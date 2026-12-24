@@ -7806,6 +7806,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		view.viewport_size = p_viewport_size;
 		view.main_cam_transform = p_main_cam_transform;
 		view.moving_casters = cached;
+		view.own_target = render_cubemap;
 		shadow_lamp_pending.push_back(view);
 	};
 	// Step 5f: this cascade's receiver mask, for the casters that may be culled to it (those that move when cached).
@@ -8483,7 +8484,9 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			key.key2 = surface->sort.sort_key2;
 			key.index = list_from + i - render_list_from;
 			const RenderElementInfo &info = rl.element_info[list_from + i];
-			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && surface->owner->instance_count <= 1;
+			// What _fill_instance_data() never repeats stays apart here too: a diced surface's draw arguments hold one
+			// instance, so sharing its draw left it out of every cascade but the first.
+			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && info.page_job == 0 && surface->owner->instance_count <= 1 && !surface->is_raster_diced() && !surface->has_raster_dice_copies();
 			key.mirror = surface->owner->mirror;
 			keys.push_back(key);
 		}
@@ -8543,7 +8546,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			rl.element_info[render_list_from + i] = infos[i];
 			gpu[render_list_from + i] = capture[keys[i].index];
 			scene_state.secondary_mirror[render_list_from + i] = capture[keys[i].index];
-			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && elements[i]->material == elements[i - 1]->material && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
+			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && elements[i]->material == elements[i - 1]->material && elements[i]->region_off == elements[i - 1]->region_off && elements[i]->color_region_off == elements[i - 1]->color_region_off && elements[i]->is_color_split() == elements[i - 1]->is_color_split() && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
 			if (!same) {
 				for (uint32_t j = run_from; j < i; j++) {
 					rl.element_info[render_list_from + j].repeat = i - j;
@@ -8595,12 +8598,13 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 	for (uint32_t v = 1; v < p_count; v++) {
 		region = region.merge(p_views[v].rect);
 	}
-	const Size2i screen_size = RD::get_singleton()->framebuffer_get_size(p_views[0].framebuffer);
+	const Size2i framebuffer_size = RD::get_singleton()->framebuffer_get_size(p_views[0].framebuffer);
 	const uint32_t scene_size = RenderSceneDataRD::get_scene_data_size_bytes();
 	thread_local LocalVector<uint8_t> data;
 	data.resize(SHADOW_VIEWS_HEADER + p_count * scene_size);
 	memset(data.ptr(), 0, SHADOW_VIEWS_HEADER);
 	float *rects = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_RECTS);
+	float *origins = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_ORIGINS);
 
 	constexpr uint64_t CLUSTERED = UINT64_MAX;
 	// A plain surface in one face. Equal keys draw alike (as _fill_instance_data() joins neighbours), whatever the face.
@@ -8654,6 +8658,13 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 	uint32_t uniform_buffer_index = 0;
 	for (uint32_t v = 0; v < p_count; v++) {
 		const ShadowViewPending &view = p_views[v];
+		// A material that cuts itself by SCREEN_UV or FRAGCOORD sees a cube's face as its own target, wherever it lies
+		// among the others, and a spot's square as its part of the atlas.
+		const Size2i screen_size = view.own_target ? view.rect.size : framebuffer_size;
+		if (view.own_target) {
+			origins[v * 4] = view.rect.position.x;
+			origins[v * 4 + 1] = view.rect.position.y;
+		}
 		const double sx = double(view.rect.size.x) / region.size.x;
 		const double sy = double(view.rect.size.y) / region.size.y;
 		const double cx = -1.0 + (2.0 * (view.rect.position.x - region.position.x) + view.rect.size.x) / region.size.x;

@@ -1422,9 +1422,15 @@ void TreeWind3D::update(double p_delta) {
 		}
 		for (uint32_t i = 0; i < t.placements.size(); i++) {
 			const Vector3 at = world.xform(t.placements[i].origin);
-			const bool touched = touch_enabled && _touch_instance(t, int(i), world * t.placements[i], p_delta);
+			bool touched = touch_enabled && _touch_instance(t, int(i), world * t.placements[i], p_delta);
 			const float dist = at.distance_to(eye);
-			const Touch *tc = t.touch.getptr(int(i));
+			Touch *tc = t.touch.getptr(int(i));
+			if (tc && tc->pose_stale) {
+				// Snapped off by touch: solved in full now, in any frame, as the piece is a body of its own already.
+				// (_storm_fail() writes its break's records itself, _collapse().)
+				tc->pose_stale = false;
+				touched = true;
+			}
 			if (tc && tc->uprooted) {
 				// A body now: its records are emptied once.
 				if (t.moving[i]) {
@@ -1946,6 +1952,7 @@ void TreeWind3D::_snap(Target &r_target, int p_instance, const Transform3D &p_tr
 			tc.broken[b] = 1;
 		}
 	}
+	tc.pose_stale = true;
 	if (!is_inside_tree()) {
 		return;
 	}

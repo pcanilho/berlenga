@@ -107,6 +107,43 @@ uvec2 rt_sh_pixel = uvec2(0u);
 #undef RT_INLINE_SHADOW_CALLABLES
 #endif
 
+#if defined(RT_REST_VARIANTS) && !defined(RT_STAGE_SHADE) && (defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT))
+// A material with rest variants (rt_vertex_rest_variants): the hit built-ins that raytracing_rest_patch_inc.glsl can turn
+// into a blade's are read into these first, by the hit's main().
+int rt_rh_custom_index;
+int rt_rh_geometry_index;
+int rt_rh_primitive;
+int rt_rh_instance;
+mat4x3 rt_rh_object_to_world;
+mat4x3 rt_rh_world_to_object;
+void rt_rest_load_hit() {
+	rt_rh_custom_index = gl_InstanceCustomIndexEXT;
+	rt_rh_geometry_index = gl_GeometryIndexEXT;
+	rt_rh_primitive = gl_PrimitiveID;
+	rt_rh_instance = gl_InstanceID;
+	rt_rh_object_to_world = gl_ObjectToWorldEXT;
+	rt_rh_world_to_object = gl_WorldToObjectEXT;
+}
+#define gl_InstanceCustomIndexEXT rt_rh_custom_index
+#define gl_GeometryIndexEXT rt_rh_geometry_index
+#define gl_PrimitiveID rt_rh_primitive
+#define gl_InstanceID rt_rh_instance
+#define gl_ObjectToWorldEXT rt_rh_object_to_world
+#define gl_WorldToObjectEXT rt_rh_world_to_object
+#endif
+
+#ifdef RT_REST_VARIANTS
+#ifdef RT_STAGE_CALLABLE
+#define RT_REST_HIT_PRIMITIVE rt_call_primitive
+#define RT_REST_PRIMITIVE_TYPE uint
+#define RT_REST_SET_ENTRY(m_entry) (rt_call_geometry_idx = (m_entry))
+#else
+#define RT_REST_HIT_PRIMITIVE gl_PrimitiveID
+#define RT_REST_PRIMITIVE_TYPE int
+#define RT_REST_SET_ENTRY(m_entry) (gl_InstanceCustomIndexEXT = int(m_entry) - gl_GeometryIndexEXT)
+#endif
+#endif
+
 #ifdef RT_STAGE_CALLABLE
 // The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
 // the hit's built-ins come from its callable data, copied into these by its main().
@@ -694,6 +731,10 @@ const uint FLAG_ASSEMBLY = 16384u;
 // A dice mesh (raytracing_dice.glsl): its triangles are pieces of base triangles, triangle i of the one at i in the
 // uints at prev_vertex_address. Base triangle t's corners are vertices 3t, 3t + 1 and 3t + 2.
 const uint FLAG_DICED = 65536u; // RT_GEOM_FLAG_DICED.
+// A rested grass tile's patch, every live blade in one BLAS (raytracing_rest_patch_inc.glsl): instance_data_layout is the
+// tile's slot, instance_data_primitive_divisor the triangles of a blade, rest_byte_offset how many entries before this
+// one the tile's first variant entry is. The other fields describe the patch's own triangles, for ray queries.
+const uint FLAG_REST_PATCH = 32768u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

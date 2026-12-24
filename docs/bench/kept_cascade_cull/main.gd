@@ -4,16 +4,20 @@ extends Node3D
 ## casters culled to what the camera saw when they were drawn, so a frame that uncovers more than the cull allowed for
 ## has light where a tree's shadow falls.
 ##
-##   godot --path docs/bench/kept_cascade_cull --fixed-fps 60 -- [--move=0.1] [--turn=0.5] [--frames=40]
+##   godot --path docs/bench/kept_cascade_cull --fixed-fps 60 -- [--move=0.1] [--turn=0.5] [--frames=40] [--kept]
 ##
 ## Draws every camera step twice, the kept cascades' cull on and off, and prints the pixels that differ and the shadow
 ## triangles sent a frame, before the GPU's culling: how many cascades were drawn.
 
+## --kept: the far cascades drawn every frame against every other frame, for casters missing in both of the above.
+
+const KEPT := "rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame"
 const SETTING := "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades"
 
 var move := 0.1 # metres a frame
 var turn := 0.0 # degrees a frame
 var frames := 40
+var setting := SETTING
 var out := ""
 var cam := Camera3D.new()
 var sent := {}
@@ -42,6 +46,8 @@ func _ready() -> void:
 			turn = float(a.substr(7))
 		elif a.begins_with("--frames="):
 			frames = int(a.substr(9))
+		elif a == "--kept":
+			setting = KEPT
 		elif a.begins_with("--out="):
 			out = a.substr(6)
 	var ground := MeshInstance3D.new()
@@ -84,7 +90,7 @@ func _pose(p_i: int) -> void:
 
 
 func _pass(p_on: bool) -> Array:
-	ProjectSettings.set_setting(SETTING, p_on)
+	ProjectSettings.set_setting(setting, p_on)
 	_pose(0)
 	for i in 8:
 		await RenderingServer.frame_post_draw

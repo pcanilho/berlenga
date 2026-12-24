@@ -3278,7 +3278,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		const InstanceLightData::KeptCascade &k = light->kept_cascades[i];
 		// Its casters were culled to what the camera saw then, grown by KEPT_CASCADE_MOVE and k.turn: a camera that moved,
 		// turned or zoomed out past them may see a point whose casters were left out.
-		const bool looks_past = kept_masked && (k.camera.distance_to(p_cam_transform.origin) > KEPT_CASCADE_MOVE || view_turn(k.camera_basis) > k.turn || k.camera_projection != p_cam_projection);
+		const bool looks_past = k.masked && (k.camera.distance_to(p_cam_transform.origin) > KEPT_CASCADE_MOVE || view_turn(k.camera_basis) > k.turn || k.camera_projection != p_cam_projection);
 		if (frame - k.frame == 1 && k.camera.distance_to(p_cam_transform.origin) <= 2.0 && k.direction.dot(direction) >= 0.99999985 && !looks_past) { // 0.03 degrees
 			cull.shadows[p_shadow_index].drawn_cascades &= ~(1u << i);
 		}
@@ -3325,6 +3325,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			k.camera_basis = p_cam_transform.basis;
 			k.camera_projection = p_cam_projection;
 			k.turn = kept_turn;
+			k.masked = cascade.gpu_masked;
 			k.direction = direction;
 		} else {
 			cascade.projection = k.projection;
@@ -5137,7 +5138,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 									const uint32_t record_eye = idata.visibility_index == -1 ? 0 : _shadow_record_signature(cull_data.scenario->instance_visibility[idata.visibility_index]);
 									const AABB bounds = _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]);
 									const uint32_t camera = _shadow_camera_signature(idata.instance, bounds);
-									const uint64_t signature = (uint64_t(id_hash) << 32) | hash_murmur3_one_64(idata.instance->version, id_hash ^ record_eye ^ camera);
+									const uint64_t signature = (uint64_t(id_hash) << 32) | hash_murmur3_one_64(idata.instance->version, id_hash ^ record_eye ^ camera ^ cull_data.cull->relief_signature);
 									cull_result.directional_shadows[j].cascade_still_casters[k].push_back({ idata.instance_geometry, bounds, signature });
 								}
 							} else if (cull_data.cull->shadows[j].cascades[k].masked) {
@@ -5435,6 +5436,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	// RT: build wider AABB cull volume for TLAS and light gathering.
 	cull.rt_enabled = p_reflection_probe.is_null() && scene_render->pathtracing_is_used(p_environment, p_viewport);
 	cull.raster_list_used = !cull.rt_enabled || scene_render->pathtracing_uses_raster_list();
+	cull.relief_signature = hash_murmur3_one_float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_start_pixels"), hash_murmur3_one_float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_end_pixels")));
 	cull.motion_bound_still = GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cached_motion_bound");
 	cull.rt_gather = cull.rt_enabled || (p_reflection_probe.is_null() && scene_render->raytraced_gi_is_used(p_environment, p_viewport));
 	if (cull.rt_gather) {

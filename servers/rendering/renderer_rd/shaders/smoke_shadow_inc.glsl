@@ -63,7 +63,8 @@ float directional_smoke_shadow(uint p_index, vec3 p_vertex) {
 	float absorbed;
 	if (directional_lights.data[p_index].smoke_shadow_params.x < 1.5) {
 		float mean = a.y / t;
-		float front = 1.0 - a.w;
+		// Beside an empty texel the filtered front moves toward 1: never past the mean.
+		float front = min(1.0 - a.w, mean);
 		absorbed = t * clamp((z - front) / max(2.0 * (mean - front), 1e-3), 0.0, 1.0);
 	} else if (z >= 1.0) {
 		absorbed = t; // past every caster

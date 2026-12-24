@@ -231,6 +231,8 @@ static HashMap<RTSharedIndicesKey, RTSharedReplicatedIndices *> rt_shared_indice
 // RTSharedIndicesKey::lod of an opacity micromap's per-triangle index replicated per copy (surface: the micromap's
 // serial, index_count: its triangles): a storage buffer, as micromap index buffers must be.
 static constexpr uint32_t RT_SHARED_INDICES_OMM = UINT32_MAX;
+// RTSharedIndicesKey::lod of the grass patches' indices of a blade mesh (RenderRaytracing::_rest_tile_patch()).
+static constexpr uint32_t RT_SHARED_INDICES_PATCH = UINT32_MAX - 1;
 
 static RTSharedReplicatedIndices *_rt_acquire_shared_indices(const RTSharedIndicesKey &p_key, uint32_t p_copies) {
 	RTSharedReplicatedIndices **found = rt_shared_indices.getptr(p_key);
@@ -888,6 +890,19 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		rest_compact_shader.pipeline = RD::get_singleton()->compute_pipeline_create(rest_compact_shader.version_shader);
 	}
 
+	// Grass patches: a rested tile's blades baked into one BLAS.
+	{
+		Vector<String> modes;
+		modes.push_back("\n#define MODE_VERTICES\n");
+		modes.push_back("\n#define MODE_INDICES\n");
+		rest_patch_shader.shader.initialize(modes);
+		rest_patch_shader.version = rest_patch_shader.shader.version_create();
+		for (int m = 0; m < RestPatchShader::MODE_MAX; m++) {
+			rest_patch_shader.version_shader[m] = rest_patch_shader.shader.version_get_shader(rest_patch_shader.version, m);
+			rest_patch_shader.pipeline[m] = RD::get_singleton()->compute_pipeline_create(rest_patch_shader.version_shader[m]);
+		}
+	}
+
 	// rendering/pathtracing/path_core 2's sort of a band's recorded hits.
 	{
 		Vector<String> modes;
@@ -955,6 +970,9 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	if (path_sort_shader.version.is_valid()) {
 		path_sort_shader.shader.version_free(path_sort_shader.version);
+	}
+	if (rest_patch_shader.version.is_valid()) {
+		rest_patch_shader.shader.version_free(rest_patch_shader.version);
 	}
 	if (rest_compact_shader.version.is_valid()) {
 		rest_compact_shader.shader.version_free(rest_compact_shader.version);
@@ -2248,15 +2266,23 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		uint64_t rest_copies = 0;
 		uint64_t rest_live = 0;
 		uint64_t rest_bytes = 0;
+		uint32_t patches = 0;
+		uint64_t patch_vertex_bytes = 0;
+		uint64_t patch_blas_bytes = 0;
 		for (const KeyValue<const void *, RestTile> &E : rest_tiles) {
 			rest_bytes += uint64_t(E.value.capacity + E.value.next_capacity) * 68u;
+			patch_vertex_bytes += uint64_t(E.value.patch_vertex_capacity) * 12u;
+			if (E.value.patch_blas.is_valid()) {
+				patches++;
+				patch_blas_bytes += rd->acceleration_structure_get_memory_size(E.value.patch_blas);
+			}
 			if (E.value.ready) {
 				rest_ready++;
 				rest_copies += E.value.copies;
 				rest_live += E.value.live;
 			}
 		}
-		print_line(vformat("RT_MEM_STATS frame=%d rest_tiles=%d rest_ready=%d rest_copies=%d rest_live=%d rest_records_mb=%.1f", p_frame, rest_tiles.size(), rest_ready, rest_copies, rest_live, rest_bytes * mb));
+		print_line(vformat("RT_MEM_STATS frame=%d rest_tiles=%d rest_ready=%d rest_copies=%d rest_live=%d rest_records_mb=%.1f grass_patches=%d patch_vertices_mb=%.1f patch_blas_mb=%.1f", p_frame, rest_tiles.size(), rest_ready, rest_copies, rest_live, rest_bytes * mb, patches, patch_vertex_bytes * mb, patch_blas_bytes * mb));
 	}
 	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f merged_mtris=%.2f used_mtris=%.2f captured_mtris=%.2f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_evicted=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near candidates %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
 			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, merged_blas_bytes * mb, tris * 1e-6, used_tris * 1e-6, captured_tris * 1e-6, singles, singles_used, singles_bytes * mb, singles_blas_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted, capture_budget.over ? "yes" : "no", capture_budget.budget * mb, capture_budget.estimate * mb, capture_budget.reserved * mb, capture_budget.reserved_near * mb, capture_budget.reserved_never * mb, capture_budget.ratio, capture_budget.measured * mb,
@@ -5448,6 +5474,31 @@ const RenderRaytracing::CageCapture *RenderRaytracing::get_cage_capture(const vo
 static constexpr uint64_t RT_REST_RECORD_COPIES_PER_FRAME = 2u * 1024u * 1024u;
 // Frames a tile's rest records outlive its last listing (out of range, freed, relinked): then their memory goes.
 static constexpr uint32_t RT_REST_TILE_KEEP_FRAMES = 120;
+// Grass patches: triangles baked and built a frame (one patch always is). A tile's first patch hardly waits: the whole
+// field's blades as instances, for the few frames a small budget takes at start, would size the TLAS and its record
+// buffers for good.
+static constexpr uint64_t RT_REST_PATCH_TRIANGLES_PER_FRAME = 512u * 1024u;
+static constexpr uint64_t RT_REST_FIRST_PATCH_TRIANGLES_PER_FRAME = 8u * 1024u * 1024u;
+// Rest records vertex() makes from the main camera (a grass blade widens towards it) keep the camera they were made with
+// until its direction from the tile's nearest point may have turned by this much (rad), and a tile whose materials or
+// maps change all the time refreshes at most every so many frames. Meanwhile the patch stays: a rested blade is under
+// a pixel wide, so either error stays a small part of a pixel (Schaufler 1996's bound for reusing an impostor; NVIDIA's
+// ray tracing guide on skipping BLAS updates by distance and size). docs/ideas/grass-patches.md, "While the view moves".
+static constexpr float RT_REST_VIEW_ERROR = 0.1f;
+static constexpr uint32_t RT_REST_REFRESH_FRAMES = 8;
+// Patches baked while the view moves are replaced soon, so they aren't compacted: every compaction moves a BLAS, and
+// every move writes the whole TLAS input again. Once the view stood within RT_REST_STILL_DISTANCE (m) for this many
+// frames they are baked once more, to be compacted.
+static constexpr uint32_t RT_REST_PATCH_STILL_FRAMES = 120;
+static constexpr float RT_REST_STILL_DISTANCE = 0.25f;
+// A camera that moves this far (m) in a frame was cut, not moved: for this many frames (a record pass, its count's way
+// back and the bakes) the tiles whose records are of the old camera are redone on the first patches' budget.
+static constexpr float RT_REST_CUT_DISTANCE = 5.0f;
+static constexpr uint32_t RT_REST_CUT_FRAMES = 16;
+// Another view takes over a tile's records only from this much nearer (squared), so two views don't trade it.
+static constexpr float RT_REST_VIEW_TAKEOVER = 0.7f;
+// Copies the shared index buffer of a blade mesh starts with: a tile's cap, so it never grows under its BLASes.
+static constexpr uint32_t RT_REST_PATCH_INDEX_COPIES = 65536;
 // Diced record sets of surfaces not planned for this long are dropped (well past their captures' own lifetime).
 static constexpr uint64_t RT_DICE_RECORDS_KEEP_FRAMES = 600;
 
@@ -5465,6 +5516,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		}
 		for (const void *key : stale) {
 			RestTile &tile = rest_tiles[key];
+			_free_rest_patch(tile);
 			_free_rid_if_valid(tile.records);
 			_free_rid_if_valid(tile.next_records);
 			rest_tiles.erase(key);
@@ -5484,6 +5536,36 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 	}
 	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
 	const Transform3D &camera = p_render_data->scene_data->cam_transform;
+	const Vector3 main_camera = p_render_data->scene_data->main_cam_transform.origin;
+	const void *view_key = p_render_data->render_buffers.ptr();
+	RestViewState *view = nullptr;
+	for (uint32_t i = 0; i < rest_views.size();) {
+		if (rest_views[i].key != view_key && frame - rest_views[i].frame > RT_REST_TILE_KEEP_FRAMES) {
+			rest_views.remove_at_unordered(i);
+			continue;
+		}
+		if (rest_views[i].key == view_key) {
+			view = &rest_views[i];
+		}
+		i++;
+	}
+	if (!view) {
+		rest_views.push_back({ view_key, frame, main_camera, main_camera });
+		rest_cut_frame = frame;
+	} else {
+		const bool jumped = main_camera.distance_squared_to(view->camera) > RT_REST_CUT_DISTANCE * RT_REST_CUT_DISTANCE;
+		if (jumped && !view->jumped) {
+			rest_cut_frame = frame;
+		}
+		view->jumped = jumped;
+		if (main_camera.distance_squared_to(view->still_camera) > RT_REST_STILL_DISTANCE * RT_REST_STILL_DISTANCE) {
+			view->still_camera = main_camera;
+			rest_moved_frame = frame;
+		}
+		view->camera = main_camera;
+		view->frame = frame;
+	}
+	const bool cut = frame - rest_cut_frame < RT_REST_CUT_FRAMES;
 	struct Candidate {
 		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = nullptr;
 		RTVertexCapture::Layout layout;
@@ -5494,6 +5576,11 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		uint32_t variant_count = 0;
 		bool refresh = false; // Has records already: after the tiles without, oldest first.
 		uint32_t recorded_frame = 0;
+		Vector3 camera;
+		RID mm_buffer;
+		uint32_t mm_first = 0;
+		uint32_t mm_stride = 0;
+		uint64_t mm_change = 0;
 		bool operator<(const Candidate &p_other) const {
 			if (refresh != p_other.refresh) {
 				return !refresh;
@@ -5512,6 +5599,9 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		if (!_rt_instance_source(inst->data->base_type, inst->data->base, source) || source.count == 0 || source.count > 65536 || source.world_space) {
 			continue; // The record table holds a copy in 16 bits.
 		}
+		if (!source.gpu_buffer.is_valid() || source.stride < 12) {
+			continue; // The live list's pass reads the copies' 3D transforms (_add_rest_variant_records() asks the same).
+		}
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
 			if (!surf->shader || !surf->shader->rt_capture.rest_variants || !_rests_far(surf) || !is_capture_surface(surf, p_ctx.capture_mode) ||
 					surf->shader->rt_capture.dependencies.mask == RTVertexCapture::DEP_UNKNOWN || !_rest_distance_test(surf, false)) {
@@ -5528,6 +5618,8 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 				tile.variant_count = variant_count;
 				tile.ready = false;
 				tile.counting = false;
+				tile.next_ready = false;
+				tile.patch_current = false;
 				tile.generation++; // A count on its way is for the old one.
 				tile.inputs = RTVertexCapture::Stamps();
 			}
@@ -5537,19 +5629,37 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			RTVertexCapture::Layout layout = _rt_capture_layout(surf->surface);
 			layout.instance_count = source.count;
 			// At rest nothing moves: the records follow the node, its records and what vertex() reads, not time or view.
-			const uint32_t dependencies = RTVertexCapture::surface_dependencies(surf->shader->rt_capture, false) & ~uint32_t(RTVertexCapture::DEP_TIME | RTVertexCapture::DEP_CAMERA);
+			const uint32_t all_dependencies = RTVertexCapture::surface_dependencies(surf->shader->rt_capture, false);
+			const uint32_t dependencies = all_dependencies & ~uint32_t(RTVertexCapture::DEP_TIME | RTVertexCapture::DEP_CAMERA);
 			const RTVertexCapture::Stamps inputs = _capture_inputs(plan_workspace.serial, surf, dependencies, p_ctx.view_stamps, tile.inputs, layout, source.last_change);
 			if (tile.ready && tile.copies != source.count) {
 				tile.ready = false; // Its records no longer match the copies.
-			}
-			// One record pass at a time: the next waits for this one's count. Its vertex() reads the world's maps through
-			// global uniforms, which can change every frame; the tile traces its current records meanwhile.
-			if (tile.counting || (tile.ready && RTVertexCapture::needs_recapture(true, tile.inputs, inputs, dependencies) == RTVertexCapture::RECAPTURE_NONE)) {
-				continue;
+				if (tile.next_ready) {
+					tile.next_ready = false; // Nor do the next ones.
+					tile.counting = false;
+				}
 			}
 			const AABB &aabb = inst->transformed_aabb;
 			const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
-			candidates.push_back({ surf, layout, inputs, inst->transform, float(nearest.distance_squared_to(rest_view.camera)), tile.set, variant_count, tile.ready, tile.recorded_frame });
+			const float distance_squared = nearest.distance_squared_to(rest_view.camera);
+			// The records follow one view: the nearest of those that list the tile.
+			if (tile.view == view_key || frame - tile.view_frame > 1 || distance_squared < tile.view_distance_squared * RT_REST_VIEW_TAKEOVER) {
+				tile.view = view_key;
+				tile.view_frame = frame;
+				tile.view_distance_squared = distance_squared;
+			}
+			// That view moved far enough to make the records anew from it; until then they keep the camera they have.
+			const bool view_moved = !tile.ready || (tile.view == view_key && (all_dependencies & RTVertexCapture::DEP_CAMERA) && tile.record_camera.distance_squared_to(main_camera) > RT_REST_VIEW_ERROR * RT_REST_VIEW_ERROR * distance_squared);
+			// One record pass at a time: the next waits for this one's count. Its vertex() reads the world's maps through
+			// global uniforms, which can change every frame; the tile traces its current records meanwhile.
+			if (tile.counting || (tile.ready && !view_moved && RTVertexCapture::needs_recapture(true, tile.inputs, inputs, dependencies) == RTVertexCapture::RECAPTURE_NONE)) {
+				continue;
+			}
+			if (tile.ready && tile.patch_current && tile.mm_change == source.last_change && !(cut && view_moved) && (rest_patches_waited > 0 || frame - tile.recorded_frame < RT_REST_REFRESH_FRAMES)) {
+				continue; // Its patch holds the same copies: its turn comes.
+			}
+			candidates.push_back({ surf, layout, inputs, inst->transform, distance_squared, tile.set, variant_count, tile.ready, tile.recorded_frame, view_moved ? main_camera : tile.record_camera,
+					source.gpu_buffer, uint32_t(source.current_offset * source.stride), uint32_t(source.stride), source.last_change });
 		}
 	}
 	candidates.sort();
@@ -5581,6 +5691,9 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		request.output = tile.next_records;
 		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(request.layout, 0, c.transform, camera, Vector3());
 		params.flags = RTVertexCapture::DRAW_FLAG_IN_REST | RTVertexCapture::DRAW_FLAG_RECORDS;
+		for (int i = 0; i < 3; i++) {
+			params.view_sides[i] = float(c.camera[i]); // MAIN_CAM_INV_VIEW_MATRIX's position in this pass.
+		}
 		RestRecordCopy copy;
 		copy.surf = c.surf;
 		copy.request = r_requests.size();
@@ -5588,6 +5701,11 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		copy.set = c.set;
 		copy.variant_count = c.variant_count;
 		copy.inputs = c.inputs;
+		copy.camera = c.camera;
+		copy.mm_buffer = c.mm_buffer;
+		copy.mm_first = c.mm_first;
+		copy.mm_stride = c.mm_stride;
+		copy.mm_change = c.mm_change;
 		rest_record_copies.push_back(copy);
 		r_requests.push_back(request);
 		capture_params.push_back(params);
@@ -5599,6 +5717,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests) {
 	RD *rd = RD::get_singleton();
 	RestLivePending pending;
+	LocalVector<RestRecordCopy> compacted;
 	for (const RestRecordCopy &copy : rest_record_copies) {
 		if (copy.request >= p_requests.size() || !p_requests[copy.request].recorded) {
 			continue;
@@ -5611,12 +5730,15 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 		tile->set = copy.set;
 		tile->variant_count = copy.variant_count;
 		tile->inputs = copy.inputs;
+		tile->record_camera = copy.camera;
+		tile->next_mm_change = copy.mm_change;
 		tile->recorded_frame = RSG::rasterizer->get_frame_number();
 		// They replace the current ones once their live count is back (_apply_rest_live_counts()).
 		tile->counting = true;
 		tile->generation++;
 		pending.tiles.push_back(copy.surf);
 		pending.generations.push_back(tile->generation);
+		compacted.push_back(copy);
 	}
 	rest_record_copies.clear();
 	if (pending.tiles.is_empty() || !rest_compact_shader.pipeline.is_valid()) {
@@ -5628,7 +5750,7 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 	if (count > rest_live_count_capacity || !rest_live_count_buffer.is_valid()) {
 		_free_rid_if_valid(rest_live_count_buffer);
 		rest_live_count_capacity = MAX(count, 64u);
-		rest_live_count_buffer = rd->storage_buffer_create(uint64_t(rest_live_count_capacity) * 4u);
+		rest_live_count_buffer = rd->storage_buffer_create(uint64_t(rest_live_count_capacity) * 16u);
 		rd->set_resource_name(rest_live_count_buffer, "RT grass rest live counts");
 	}
 	RD::ComputeListID list = rd->compute_list_begin();
@@ -5638,9 +5760,10 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 		Vector<RD::Uniform> uniforms;
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, tile.next_records));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, rest_live_count_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, compacted[i].mm_buffer));
 		RID uniform_set = rd->uniform_set_create(uniforms, rest_compact_shader.version_shader, 0, /*p_linear_pool=*/true);
 		ERR_CONTINUE(!uniform_set.is_valid());
-		const uint32_t push[4] = { tile.next_copies, tile.variant_count, i, 0 };
+		const uint32_t push[8] = { tile.next_copies, tile.variant_count, i, compacted[i].mm_first, compacted[i].mm_stride, 0, 0, 0 };
 		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
 		rd->compute_list_dispatch(list, 1, 1, 1);
@@ -5648,7 +5771,7 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 	}
 	rd->compute_list_end();
 	const uint64_t ticket = rest_live_next_ticket++;
-	if (rd->buffer_get_data_async(rest_live_count_buffer, callable_mp_static(&RenderRaytracing::_on_rest_live_counts_read).bind(ticket), 0, count * 4u) == OK) {
+	if (rd->buffer_get_data_async(rest_live_count_buffer, callable_mp_static(&RenderRaytracing::_on_rest_live_counts_read).bind(ticket), 0, count * 16u) == OK) {
 		_rt_rest_owner = this;
 		rest_live_pending.insert(ticket, pending);
 	} else {
@@ -5669,28 +5792,51 @@ void RenderRaytracing::_on_rest_live_counts_read(const PackedByteArray &p_data, 
 	_rt_rest_owner->rest_live_readbacks.push_back(readback);
 }
 
+// The new records become the traced ones; the old buffer takes the next record pass. Frames still tracing it are ordered
+// before that pass's copy by the frames' full barriers.
+void RenderRaytracing::_take_next_rest_records(RestTile &r_tile) {
+	SWAP(r_tile.records, r_tile.next_records);
+	SWAP(r_tile.capacity, r_tile.next_capacity);
+	r_tile.copies = r_tile.next_copies;
+	r_tile.address = RD::get_singleton()->buffer_get_device_address(r_tile.records);
+	r_tile.live = r_tile.next_live;
+	r_tile.hash = r_tile.next_hash;
+	r_tile.mm_change = r_tile.next_mm_change;
+	r_tile.changed_frame = RSG::rasterizer->get_frame_number();
+	r_tile.next_ready = false;
+	r_tile.counting = false;
+	r_tile.patch_current = false;
+	r_tile.ready = true;
+}
+
 // Tiles whose live count came back trace on their variants, unless a later record pass replaced their records.
 void RenderRaytracing::_apply_rest_live_counts() {
-	RD *rd = RD::get_singleton();
 	for (const RestLiveReadback &readback : rest_live_readbacks) {
 		const RestLivePending *pending = rest_live_pending.getptr(readback.ticket);
 		if (!pending) {
 			continue;
 		}
 		const uint32_t *counts = reinterpret_cast<const uint32_t *>(readback.data.ptr());
-		const uint32_t count = MIN(pending->tiles.size(), uint32_t(readback.data.size() / 4));
+		const uint32_t count = MIN(pending->tiles.size(), uint32_t(readback.data.size() / 16));
 		for (uint32_t i = 0; i < count; i++) {
 			RestTile *tile = rest_tiles.getptr(pending->tiles[i]);
 			if (tile && tile->generation == pending->generations[i]) {
-				// The new records become the traced ones; the old buffer takes the next record pass. Frames still tracing
-				// it are ordered before that pass's copy by the frames' full barriers.
-				SWAP(tile->records, tile->next_records);
-				SWAP(tile->capacity, tile->next_capacity);
-				tile->copies = tile->next_copies;
-				tile->address = rd->buffer_get_device_address(tile->records);
-				tile->counting = false;
-				tile->live = MIN(counts[i], tile->copies);
-				tile->ready = true;
+				const uint32_t *words = counts + size_t(i) * 4;
+				const uint64_t hash = uint64_t(words[2]) << 32 | words[1];
+				const uint32_t live = MIN(words[0], tile->next_copies);
+				if (tile->ready && tile->copies == tile->next_copies && tile->live == live && tile->hash == hash) {
+					// Nothing that places a live copy changed: the traced records stay, and the patch baked from them.
+					tile->mm_change = tile->next_mm_change;
+					tile->counting = false;
+					continue;
+				}
+				tile->next_live = live;
+				tile->next_hash = hash;
+				if (tile->patch_current && live > 0 && tile->ready && tile->copies == tile->next_copies && tile->mm_change == tile->next_mm_change) {
+					tile->next_ready = true; // The patch stays until these are baked.
+				} else {
+					_take_next_rest_records(*tile);
+				}
 			}
 		}
 		rest_live_pending.erase(readback.ticket);
@@ -5743,8 +5889,192 @@ void RenderRaytracing::_upload_rest_tables(RTViewportState *p_state) {
 	rest_tile_table.clear();
 }
 
+void RenderRaytracing::_free_rest_patch(RestTile &r_tile) {
+	// The BLAS first: freeing a build input frees the BLASes built from it.
+	_free_rid_if_valid(r_tile.patch_blas);
+	_free_rid_if_valid(r_tile.patch_vertices);
+	r_tile.patch_vertex_capacity = 0;
+	_rt_release_shared_indices(r_tile.patch_indices);
+	r_tile.patch_current = false;
+}
+
+// The whole metre nearest the middle of a tile's copies, in the node's space. A field's tiles share one node, so a tile can
+// lie kilometres from its origin, where a float rounds to a share of a blade's width: its patch's vertices are relative to
+// this point. Each component fits the 16 bits the rest tile table has for it.
+static Vector3i _rest_patch_origin(RID p_multimesh) {
+	const Vector3 center = RendererRD::MeshStorage::get_singleton()->multimesh_get_aabb(p_multimesh).get_center();
+	return Vector3i(center.round().clampf(-32767.0, 32767.0));
+}
+
+// Whether a rested tile is traced as its grass patch this frame: every live copy baked into one BLAS, so the tile is one
+// TLAS instance. A blade a TLAS instance is the case NVIDIA's guide warns of (instances whose bounds overlap: a ray
+// enters every one of them); its forest demo aggregates far instances the same way (docs/ideas/grass-patches.md).
+// Queues the bake when the patch is missing or out of date. New records of the same copies wait for their bake while the
+// old patch is traced; otherwise the tile traces its copies one by one until then.
+bool RenderRaytracing::_rest_tile_patch(RestTile &r_tile, const RTInstanceSource &p_source, const LocalVector<RenderGeometryInstance *> &p_variants, LocalVector<RID> &r_dirty_blas_list) {
+	RestPatchSet *set = rest_patch_sets.getptr(r_tile.set);
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/grass_patches") || !set || set->version == 0) {
+		if (r_tile.next_ready) {
+			_take_next_rest_records(r_tile);
+		}
+		if (r_tile.patch_blas.is_valid()) {
+			_free_rest_patch(r_tile);
+		}
+		return false;
+	}
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	const bool views_still = frame - rest_moved_frame >= RT_REST_PATCH_STILL_FRAMES;
+	const uint64_t replace_budget = frame - rest_cut_frame < RT_REST_CUT_FRAMES ? RT_REST_FIRST_PATCH_TRIANGLES_PER_FRAME : RT_REST_PATCH_TRIANGLES_PER_FRAME;
+	const bool patch_traceable = r_tile.patch_current && r_tile.mm_change == p_source.last_change && r_tile.patch_variants == set->version && RD::get_singleton()->acceleration_structure_is_valid(r_tile.patch_blas);
+	bool replaces = false; // A patch still traced until this one is baked.
+	if (patch_traceable) {
+		const bool still = views_still && frame - r_tile.changed_frame >= RT_REST_PATCH_STILL_FRAMES;
+		if (!r_tile.next_ready && !(r_tile.patch_transient && still)) {
+			return true;
+		}
+		const uint64_t next_triangles = uint64_t(r_tile.next_ready ? r_tile.next_live : r_tile.live) * set->primitive_count;
+		if (!set->settled || (rest_patch_triangles > 0 && rest_patch_triangles + next_triangles > replace_budget)) {
+			rest_patches_waiting++;
+			return true;
+		}
+		replaces = true;
+	}
+	// New tiles come into view as it moves, so their first patches count too.
+	const bool transient = !views_still || (replaces && r_tile.next_ready);
+	if (r_tile.next_ready) {
+		_take_next_rest_records(r_tile);
+	}
+	if (r_tile.mm_change != p_source.last_change) {
+		return false; // The records are of other copies than the MultiMesh now holds: until the next live count.
+	}
+	const uint64_t triangles = uint64_t(r_tile.live) * set->primitive_count;
+	if (!replaces && (!set->settled || (rest_patch_triangles > 0 && rest_patch_triangles + triangles > (r_tile.patch_blas.is_valid() ? replace_budget : RT_REST_FIRST_PATCH_TRIANGLES_PER_FRAME)))) {
+		return false;
+	}
+
+	RD *rd = RD::get_singleton();
+	_free_rid_if_valid(r_tile.patch_blas);
+	r_tile.patch_current = false;
+	const RT_GeometryData &source = set->first->geometry;
+	const uint32_t index_count = set->primitive_count * 3;
+	// A key of its own: no mesh LOD has this level.
+	const RTSharedIndicesKey key = { uint64_t(uintptr_t(set->first->mesh_surface)), set->first->surface_counter, RT_SHARED_INDICES_PATCH, set->vertex_count, index_count };
+	RTSharedReplicatedIndices *indices = _rt_acquire_shared_indices(key, MAX(r_tile.live, RT_REST_PATCH_INDEX_COPIES));
+	ERR_FAIL_NULL_V(indices, false);
+	_rt_release_shared_indices(r_tile.patch_indices);
+	r_tile.patch_indices = indices;
+	const uint32_t vertices = r_tile.live * set->vertex_count;
+	// Kept for the next bake unless it is far too big: a tile can lose its blades to snow or mowing.
+	if (vertices > r_tile.patch_vertex_capacity || vertices < r_tile.patch_vertex_capacity / 4) {
+		_free_rid_if_valid(r_tile.patch_vertices);
+		r_tile.patch_vertex_capacity = 0;
+		r_tile.patch_vertices = rd->vertex_buffer_create(vertices * 12, {}, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		ERR_FAIL_COND_V(!r_tile.patch_vertices.is_valid(), false);
+		rd->set_resource_name(r_tile.patch_vertices, "RT grass patch vertices");
+		r_tile.patch_vertex_capacity = vertices;
+	}
+
+	RD::AccelerationStructureGeometry geometry;
+	geometry.type = RD::AccelerationStructureGeometry::TYPE_TRIANGLES;
+	geometry.flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
+	geometry.geometry.triangles.vertex_buffer = r_tile.patch_vertices;
+	geometry.geometry.triangles.vertex_stride = 12;
+	geometry.geometry.triangles.vertex_count = vertices;
+	geometry.geometry.triangles.vertex_format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
+	geometry.geometry.triangles.index_buffer = indices->buffer;
+	geometry.geometry.triangles.index_count = r_tile.live * index_count;
+	r_tile.patch_transient = transient;
+	r_tile.patch_blas = rd->blas_create({ &geometry, 1 }, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT, /*p_compact=*/!transient);
+	ERR_FAIL_COND_V(!r_tile.patch_blas.is_valid(), false);
+	rd->set_resource_name(r_tile.patch_blas, "RT grass patch BLAS");
+	r_dirty_blas_list.push_back(r_tile.patch_blas);
+
+	if (!indices->filled) {
+		RestPatchBake fill;
+		fill.output = indices->buffer;
+		fill.push[0] = indices->copies;
+		fill.push[1] = set->vertex_count;
+		fill.push[2] = index_count;
+		fill.push[3] = source.index_format;
+		fill.push[4] = uint32_t(source.index_buffer_address);
+		fill.push[5] = uint32_t(source.index_buffer_address >> 32);
+		rest_patch_bakes.push_back(fill);
+		indices->filled = true;
+	}
+	if (set->variant_first == UINT32_MAX) {
+		set->variant_first = rest_patch_variants.size() / 2;
+		for (const RenderGeometryInstance *variant : p_variants) {
+			const uint64_t address = rest_variant_geometry[variant].geometry.vertex_buffer_address;
+			rest_patch_variants.push_back(uint32_t(address));
+			rest_patch_variants.push_back(uint32_t(address >> 32));
+		}
+	}
+	RestPatchBake bake;
+	bake.output = r_tile.patch_vertices;
+	bake.records = r_tile.records;
+	bake.mm_buffer = p_source.gpu_buffer;
+	bake.push[0] = r_tile.live;
+	bake.push[1] = set->vertex_count;
+	bake.push[6] = p_source.current_offset * p_source.stride;
+	bake.push[7] = p_source.stride;
+	bake.push[8] = r_tile.copies * 16; // The live list's first word.
+	bake.push[9] = set->variant_first;
+	r_tile.patch_origin = _rest_patch_origin(p_source.base);
+	for (int i = 0; i < 3; i++) {
+		const float origin = float(r_tile.patch_origin[i]);
+		memcpy(&bake.push[12 + i], &origin, sizeof(origin));
+	}
+	rest_patch_bakes.push_back(bake);
+	rest_patch_triangles += triangles;
+	rest_patch_stats[4]++;
+	rest_patch_stats[5] += triangles;
+	r_tile.patch_blades = r_tile.live;
+	r_tile.patch_variants = set->version;
+	r_tile.patch_frame = frame;
+	r_tile.patch_current = true;
+	return true;
+}
+
+// Bakes this frame's grass patches (_rest_tile_patch()), before the BLAS builds that read them.
+void RenderRaytracing::_bake_rest_patches() {
+	rest_patch_triangles = 0;
+	rest_patches_waited = rest_patches_waiting;
+	rest_patches_waiting = 0;
+	if (rest_patch_bakes.is_empty()) {
+		return;
+	}
+	RENDER_TIMESTAMP("RT Grass Patches");
+	RD *rd = RD::get_singleton();
+	_rt_update_or_grow_storage(rest_patch_variant_buffer, rest_patch_variant_capacity, rest_patch_variants.ptr(), rest_patch_variants.size() * 4, "RT grass patch variants");
+	const uint32_t max_x = MAX(uint32_t(rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_X)), 1u);
+	RD::ComputeListID list = rd->compute_list_begin();
+	for (const RestPatchBake &bake : rest_patch_bakes) {
+		const int mode = bake.records.is_valid() ? RestPatchShader::MODE_VERTICES : RestPatchShader::MODE_INDICES;
+		Vector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, bake.output));
+		if (mode == RestPatchShader::MODE_VERTICES) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, bake.mm_buffer));
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, bake.records));
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, rest_patch_variant_buffer));
+		}
+		const RID uniform_set = rd->uniform_set_create(uniforms, rest_patch_shader.version_shader[mode], 0, /*p_linear_pool=*/true);
+		ERR_CONTINUE(!uniform_set.is_valid());
+		const uint32_t groups = Math::division_round_up(bake.push[0] * bake.push[mode == RestPatchShader::MODE_VERTICES ? 1 : 2], 64u);
+		const uint32_t groups_x = MIN(groups, max_x);
+		rd->compute_list_bind_compute_pipeline(list, rest_patch_shader.pipeline[mode]);
+		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+		rd->compute_list_set_push_constant(list, bake.push, sizeof(bake.push));
+		rd->compute_list_dispatch(list, groups_x, Math::division_round_up(groups, groups_x), 1);
+		rd->free_rid(uniform_set);
+	}
+	rd->compute_list_end();
+	rest_patch_bakes.clear();
+	rest_patch_variants.clear();
+}
+
 void RenderRaytracing::_free_rest_tiles() {
 	for (KeyValue<const void *, RestTile> &E : rest_tiles) {
+		_free_rest_patch(E.value);
 		_free_rid_if_valid(E.value.records);
 		_free_rid_if_valid(E.value.next_records);
 	}
@@ -5758,6 +6088,12 @@ void RenderRaytracing::_free_rest_tiles() {
 	rest_variant_geometry.clear();
 	rest_variant_table.clear();
 	rest_tile_table.clear();
+	rest_patch_sets.clear();
+	rest_patch_bakes.clear();
+	rest_patch_variants.clear();
+	rest_variant_captures.clear();
+	_free_rid_if_valid(rest_patch_variant_buffer);
+	rest_patch_variant_capacity = 0;
 	_free_rid_if_valid(rest_variant_table_buffer);
 	_free_rid_if_valid(rest_tile_table_buffer);
 	rest_variant_table_capacity = 0;
@@ -6210,6 +6546,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		mm_record_jobs.clear();
 		mm_record_job_buffers.clear();
 		cage_record_count = 0;
+		_upload_rest_tables(p_state); // Grass patches read their tiles' slots without a record of their own.
 		return !lost;
 	}
 	RD *rd = RD::get_singleton();
@@ -13894,6 +14231,14 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		variant.geometry = merged_sd.geometry;
 		variant.sources = merged_sd.sources;
 		variant.blas = merged_sd.blas;
+		variant.mesh_surface = p_pending.mesh_surface;
+		variant.surface_counter = p_pending.surface_counter;
+		variant.omm = p_pending.bake.omm != nullptr;
+		RenderRaytracing::RestVariantCapture &capture = rt.rest_variant_captures[p_pending.mm_surf->owner];
+		if (capture.serial == 0 || !p_pending.bake.captured || p_pending.bake.capture_offset != RT_OFFSET_NONE) {
+			capture.serial = ++rt.rest_variant_serial;
+			capture.frame = RSG::rasterizer->get_frame_number();
+		}
 		return true;
 	}
 	RT_GeometryData geom;
@@ -14421,9 +14766,11 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 // tiles are captured instead) until the set is relinked.
 void RTTlasBuilder::_update_rest_sets_ready() {
 	rt.rest_sets_ready.clear();
+	rt.rest_patch_sets.clear();
 	if (!render_data->rt_rest_variant_sets) {
 		return;
 	}
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	for (const KeyValue<uint64_t, LocalVector<RenderGeometryInstance *>> &E : *render_data->rt_rest_variant_sets) {
 		bool ready = !E.value.is_empty();
 		for (const RenderGeometryInstance *variant : E.value) {
@@ -14434,6 +14781,40 @@ void RTTlasBuilder::_update_rest_sets_ready() {
 			}
 		}
 		rt.rest_sets_ready[E.key] = ready;
+		if (!ready) {
+			continue;
+		}
+		// Its tiles can be baked into patches when every variant is the same mesh, without a micromap.
+		RenderRaytracing::RestPatchSet set;
+		set.first = rt.rest_variant_geometry.getptr(E.value[0]);
+		set.vertex_count = set.first->geometry.vertex_count;
+		set.primitive_count = set.first->geometry.primitive_count;
+		set.settled = true;
+		bool same = set.primitive_count > 0 && set.first->geometry.position_stride == 12;
+		uint64_t version = 0xcbf29ce484222325ull;
+		for (const RenderGeometryInstance *variant : E.value) {
+			const RenderRaytracing::RestVariantGeometry &geometry = rt.rest_variant_geometry[variant];
+			same = same && !geometry.omm && geometry.mesh_surface == set.first->mesh_surface && geometry.surface_counter == set.first->surface_counter &&
+					geometry.geometry.vertex_count == set.vertex_count && geometry.geometry.primitive_count == set.primitive_count &&
+					geometry.geometry.index_format == set.first->geometry.index_format && geometry.geometry.position_stride == 12;
+			const RenderRaytracing::RestVariantCapture &capture = rt.rest_variant_captures[variant];
+			set.settled = set.settled && capture.frame != frame;
+			version = (version ^ capture.serial) * 0x100000001b3ull;
+		}
+		set.version = same ? MAX(version, uint64_t(1)) : 0;
+		rt.rest_patch_sets[E.key] = set;
+	}
+	// Variants no longer listed: another geometry instance could take their place in memory.
+	if (rt.rest_variant_captures.size() > rt.rest_variant_geometry.size()) {
+		LocalVector<const void *> gone;
+		for (const KeyValue<const void *, RenderRaytracing::RestVariantCapture> &E : rt.rest_variant_captures) {
+			if (!rt.rest_variant_geometry.has(E.key)) {
+				gone.push_back(E.key);
+			}
+		}
+		for (const void *variant : gone) {
+			rt.rest_variant_captures.erase(variant);
+		}
 	}
 }
 
@@ -14444,7 +14825,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	using MMRecordJob = RenderRaytracing::MMRecordJob;
 	const RTInstanceSource &source = p_pending.source;
 	const Instance *inst = p_pending.mm_surf->owner;
-	const RenderRaytracing::RestTile *tile = rt.rest_tiles.getptr(p_pending.mm_surf);
+	RenderRaytracing::RestTile *tile = rt.rest_tiles.getptr(p_pending.mm_surf);
 	const LocalVector<RenderGeometryInstance *> *variants = render_data->rt_rest_variant_sets ? render_data->rt_rest_variant_sets->getptr(inst->rt_rest_variant_set) : nullptr;
 	const bool *set_ready = rt.rest_sets_ready.getptr(inst->rt_rest_variant_set);
 	if (!rt.has_mm_gpu_records() || !tile || !tile->ready || tile->copies != source.count || !variants || tile->set != inst->rt_rest_variant_set || tile->variant_count != variants->size() ||
@@ -14472,7 +14853,6 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		}
 		job.node[row * 4 + 3] = float(node.origin[row]);
 	}
-	job.count = tile->live; // One record per live copy (rest_records_compact.glsl).
 	job.mm_first = source.current_offset * source.stride;
 	job.mm_stride = source.stride;
 	job.level_count = 0; // A rest variant job.
@@ -14519,6 +14899,48 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		}
 		first = &rest_variant_tables.insert(key, table_first)->value;
 	}
+	// The whole tile in one BLAS, once it is baked: one instance and one entry. A hit is resolved to its blade's variant
+	// entry (raytracing_rest_patch_inc.glsl), so the variants' entries above serve it too.
+	const bool addressed = p_instance_data.address != 0; // The hit reads the copies' transforms from the instance data.
+	if (addressed && rt._rest_tile_patch(*tile, source, *variants, dirty_blas_list)) {
+		RT_GeometryData geom = rt.rest_variant_geometry[(*variants)[0]].geometry;
+		RTGeometrySources sources = rt.rest_variant_geometry[(*variants)[0]].sources;
+		const uint32_t blade_vertices = geom.vertex_count;
+		const uint32_t blade_triangles = geom.primitive_count;
+		geom.vertex_buffer_address = _rt_buffer_address(tile->patch_vertices, sources.vertex);
+		geom.index_buffer_address = _rt_buffer_address(tile->patch_indices->buffer, sources.index);
+		geom.index_format = RT_INDEX_FORMAT_UINT32;
+		geom.vertex_count = tile->patch_blades * blade_vertices;
+		geom.primitive_count = tile->patch_blades * blade_triangles;
+		// No normals of its own: ray queries read the patch's positions and UVs, hits the variant's entry.
+		geom.normal_byte_offset = geom.tangent_byte_offset = RT_OFFSET_NONE;
+		geom.normal_stride = geom.tangent_stride = 0;
+		geom.prev_vertex_buffer_address_lo = geom.prev_vertex_buffer_address_hi = 0;
+		geom.flags = (geom.flags & ~uint32_t(RT_GEOM_FLAG_INSTANCE_XFORM | RT_GEOM_FLAG_CAGE_RECORD | RT_GEOM_FLAG_REST)) | RT_GEOM_FLAG_REST_VARIANT | RT_GEOM_FLAG_REST_PATCH;
+		geom.instance_data_address = 0;
+		geom.instance_data_layout = tile_slot;
+		geom.instance_data_primitive_divisor = blade_triangles;
+		const Vector3i origin = tile->patch_origin;
+		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform.translated_local(Vector3(origin)), tile->patch_blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		geom.rest_byte_offset = rt.geometry_data.size() - rt.rest_variant_table[*first];
+		RT_ROW_SITE(13);
+		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1, p_pending.material_slot);
+		const uint32_t slot[8] = { uint32_t(p_instance_data.address), uint32_t(p_instance_data.address >> 32), p_instance_data.layout, uint32_t(tile->address), uint32_t(tile->address >> 32),
+			(uint32_t(origin.x) & 0xFFFFu) | (uint32_t(origin.y) << 16), tile->copies * 16, uint32_t(origin.z) };
+		for (uint32_t w : slot) {
+			rt.rest_tile_table.push_back(w);
+		}
+		rt.rest_patch_stats[0]++;
+		rt.rest_patch_stats[1] += tile->live;
+		if (collect_render_info) {
+			const DirtyMark mark = _dirty_mark();
+			_record_stats(mark, 1, geom.primitive_count, 0);
+		}
+		return true;
+	}
+	rt.rest_patch_stats[2]++;
+	rt.rest_patch_stats[3] += tile->live;
+	job.count = tile->live; // One record per live copy (rest_records_compact.glsl).
 	job.entries[0] = *first;
 	job.entries[1] = variants->size();
 	job.entries[2] = tile_slot;
@@ -14538,7 +14960,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	expanded_on_gpu = true;
 	if (collect_render_info) {
 		const DirtyMark mark = _dirty_mark();
-		_record_stats(mark, source.count, 0, 0);
+		_record_stats(mark, tile->live, 0, 0);
 	}
 	return true;
 }
@@ -15143,6 +15565,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		_annotate_dynamic_geometry(builder.dirty_blas_list, builder.dirty_blas_update_list);
 	}
 
+	_bake_rest_patches();
 	cpu_t[4] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	const uint32_t frame_instances = tlas_instances.blass.size() + tlas_transparent_instances.blass.size();
 	// A TLAS that failed to build must not be traced: its instances would index this frame's geometry and material tables.
@@ -15150,6 +15573,12 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cpu_t[5] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	_record_memory_info(p_render_data);
 	if (build_err != OK) {
+		// The patches queued this frame were not built.
+		for (KeyValue<const void *, RestTile> &E : rest_tiles) {
+			if (E.value.patch_frame == RSG::rasterizer->get_frame_number()) {
+				E.value.patch_current = false;
+			}
+		}
 		return nullptr;
 	}
 #ifdef RT_VALIDATION_ENABLED
@@ -15212,6 +15641,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			for (uint32_t p = 0; p < RT_MM_PHASES; p++) {
 				rt_mm_calls[p] = 0;
 				rt_mm_copies[p] = 0;
+			}
+			print_line(vformat("RT_GRASS_PATCHES a frame: tiles %d with %d blades as one instance each, tiles %d with %d blades as an instance a blade; patches baked %d of %d triangles",
+					int64_t(rest_patch_stats[0] / frames), int64_t(rest_patch_stats[1] / frames), int64_t(rest_patch_stats[2] / frames), int64_t(rest_patch_stats[3] / frames), int64_t(rest_patch_stats[4]), int64_t(rest_patch_stats[5])));
+			for (uint64_t &v : rest_patch_stats) {
+				v = 0;
 			}
 			print_line(vformat("RT_TLAS_MERGE merged BLAS calls, rebakes, merge dispatches and capture copies a frame, ms recording them, ms in the calls: %d, %d, %d, %.3f, %.3f",
 					int64_t(rt_merge_stats[0] / frames), int64_t(rt_merge_stats[1] / frames), int64_t(rt_merge_stats[2] / frames), double(rt_merge_stats[3]) / 1000.0 / n, double(rt_merge_stats[4]) / 1000.0 / n));

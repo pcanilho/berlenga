@@ -43,16 +43,22 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 // from its tile's slot. vertex() then runs on that record at rest (IN_RT_REST), with MODEL_MATRIX = node x record as
 // raster has it: the traced instance is node x record x RT_REST_TRANSFORM.
 mat4 rt_rest_shape_inverse = mat4(1.0);
+#ifdef RT_REST_VARIANTS
 if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 	// The row's record names its tile's slot; its place among the tile's rows (from the slot's first record) indexes
-	// the tile's live list, which holds the copy.
-	uint rt_rest_row = uint(RT_INSTANCE_ID) - rt_cage_records.z;
-	Uint32Buffer rt_rest_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(rt_rest_row) * 4ul);
-	Uint32Buffer rt_rest_tile = Uint32Buffer((uint64_t(rt_rest_tiles.y) << 32ul | uint64_t(rt_rest_tiles.x)) + uint64_t(rt_rest_table.v[0]) * 32ul);
+	// the tile's live list, which holds the copy. A patch's hit has both already (rt_rest_patch_resolve()).
+	uint rt_rest_slot = rt_rest_patch_slot;
+	uint rt_rest_row = 0u;
+	if (!rt_rest_patch_hit) {
+		rt_rest_row = uint(RT_INSTANCE_ID) - rt_cage_records.z;
+		rt_rest_slot = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(rt_rest_row) * 4ul).v[0];
+	}
+	Uint32Buffer rt_rest_tile = Uint32Buffer((uint64_t(rt_rest_tiles.y) << 32ul | uint64_t(rt_rest_tiles.x)) + uint64_t(rt_rest_slot) * 32ul);
+	uint rt_rest_blade = rt_rest_patch_hit ? rt_rest_patch_blade : rt_rest_row - rt_rest_tile.v[5];
 	rt_geom.instance_data_address = uint64_t(rt_rest_tile.v[1]) << 32ul | uint64_t(rt_rest_tile.v[0]);
 	rt_geom.instance_data_layout = rt_rest_tile.v[2];
 	uint64_t rt_rest_records = uint64_t(rt_rest_tile.v[4]) << 32ul | uint64_t(rt_rest_tile.v[3]);
-	Uint32Buffer rt_rest_live = Uint32Buffer(rt_rest_records + (uint64_t(rt_rest_tile.v[6]) + uint64_t(rt_rest_row - rt_rest_tile.v[5])) * 4ul);
+	Uint32Buffer rt_rest_live = Uint32Buffer(rt_rest_records + (uint64_t(rt_rest_tile.v[6]) + uint64_t(rt_rest_blade)) * 4ul);
 	rt_instance_record = rt_rest_live.v[0];
 	Uint32Buffer rt_rest_shape = Uint32Buffer(rt_rest_records + uint64_t(rt_instance_record) * 64ul);
 	mat4 rt_shape = transpose(mat4(uintBitsToFloat(uvec4(rt_rest_shape.v[0], rt_rest_shape.v[1], rt_rest_shape.v[2], rt_rest_shape.v[3])),
@@ -62,6 +68,7 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 	rt_geom.flags &= ~FLAG_INSTANCE_XFORM;
 	rt_in_rest = true;
 }
+#endif
 // ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.
 // A part's colour and INSTANCE_CUSTOM are its part record's.
 GeometryData rt_geom_owner = rt_geom;

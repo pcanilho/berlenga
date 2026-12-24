@@ -891,6 +891,7 @@ public:
 			Basis camera_basis;
 			Projection camera_projection;
 			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
+			bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
 			Vector3 direction;
 		} kept_cascades[4];
 		// The camera of the last frame that set up the cascades, whichever it drew.
@@ -1536,6 +1537,7 @@ public:
 		// The raster draw reads the culled geometry list beyond screen overlays (pathtracing_uses_raster_list): when false,
 		// the per-instance pairing is left for later (its dirty flags stay set) and the occlusion buffer goes unused.
 		bool raster_list_used = true;
+		uint32_t relief_signature = 0; // the displacement fade's settings: what a kept cascade's displaced casters were drawn with
 		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance

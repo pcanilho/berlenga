@@ -50,6 +50,9 @@ void vertex_shader(vec3 vertex_input,
 		in vec3 model_precision,
 #endif
 		out vec4 screen_pos) {
+#ifdef MODE_RT_CAPTURE
+	scene_data.main_cam_inv_view_matrix[3].xyz = rt_capture_main_camera(scene_data.main_cam_inv_view_matrix[3].xyz);
+#endif
 	// Only where the GPU cull thins the records: a draw without a cull list (too light for a job, the cull off, its lists
 	// full) draws every one, and a material that widened them for the ones left out would cast several times the shadow.
 	global_shadow_texel = (sc_multimesh() && floatBitsToUint(instances.data[instance_index].compressed_aabb_position_pad.w) != 0u) ? scene_data.shadow_texel : 0.0;
