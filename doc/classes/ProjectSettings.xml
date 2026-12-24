@@ -4767,6 +4767,9 @@
 		<member name="rendering/terrain/virtual_texture/patch_pages" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the ground a [GroundSurface3D] draws round its target reads the pages wherever nothing has pressed, dug or wetted it and the page holds the same face; the rest is blended from the material's layers. If [code]false[/code], all of it is blended. Read when the ground's shader is built.
 		</member>
+		<member name="rendering/terrain/virtual_texture/steady_bake_budget" type="int" setter="" getter="" default="3">
+			How many pages of ground are baked a frame at most while most of the view reads its page or the one a level coarser, as on a walk. The pages that serve the most pixels for the longest are baked first, so ground that rushes past close to the camera is a level or two coarser until it slows down. After a cut or a fast turn, up to [code]rendering/terrain/virtual_texture/bake_budget[/code] pages are baked a frame for 30 frames, and so they are while edited ground in view waits for its bake. [code]0[/code]: always up to that many. Only with [member rendering/terrain/virtual_texture/always_pages], since a pixel without a page costs more than its bake otherwise. Read every frame.
+		</member>
 		<member name="rendering/textures/basis_universal/rdo_dict_size" type="int" setter="" getter="" default="1024">
 			The dictionary size for Rate-Distortion Optimization (RDO) when importing textures as Basis Universal and when RDO is enabled, ranging from [code]64[/code] to [code]65536[/code]. Higher values reduce the file sizes further, but make encoding times significantly longer.
 		</member>

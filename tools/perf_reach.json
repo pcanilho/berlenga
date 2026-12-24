@@ -750,6 +750,9 @@
 			"valley_pt": "raster only"
 		}
 	},
+	"rendering/terrain/virtual_texture/steady_bake_budget": {
+		"uncounted": "TERRAIN_VT_STATS=1 while walking: bakes a frame, or ground_pages_baked_total over the frames"
+	},
 	"rendering/terrain/virtual_texture/enabled": {
 		"valley_raster": {
 			"ground_served_percent": 70,
