@@ -2526,13 +2526,15 @@ private:
 		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer.
 		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
 		uint32_t partition = UINT32_MAX;
-		uint32_t pad[3] = {};
+		uint32_t tiny_mask_word = 0; // tiny_far_cull: the mask of a tiny copy, top 8 bits. 0: its copies keep theirs.
+		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(MMRecordJob) == 288, "Must match Job in multimesh_tlas_records.glsl.");
 	struct MMRecordView {
 		float planes[16] = {}; // Cull band side planes, trace space: normal, distance.
 		float cull_eye[4] = {}; // Cull band camera, trace space; w: RT_CULL_BAND_MOVE.
 		float lod_camera[4] = {}; // Trace space; w: 1 to pick levels by distance.
+		float tiny_eye[4] = {}; // tiny_far_cull's camera, trace space; w: radius over distance below which a copy is tiny.
 	};
 	LocalVector<MMRecordJob> mm_record_jobs;
 	LocalVector<RID> mm_record_job_buffers; // Per job, its MultiMesh's record buffer.

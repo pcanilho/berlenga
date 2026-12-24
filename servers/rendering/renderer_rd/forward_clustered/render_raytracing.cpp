@@ -15832,6 +15832,12 @@ void RTTlasBuilder::ensure_mm_record_view() {
 	view.lod_camera[1] = camera.y;
 	view.lod_camera[2] = camera.z;
 	view.lod_camera[3] = lod_orthogonal ? 0.0f : 1.0f;
+	if (state && state->tiny_cull_valid) {
+		view.tiny_eye[0] = state->tiny_cull_eye.x;
+		view.tiny_eye[1] = state->tiny_cull_eye.y;
+		view.tiny_eye[2] = state->tiny_cull_eye.z;
+		view.tiny_eye[3] = state->tiny_cull_tan / state->tiny_cull_stretch;
+	}
 }
 
 // Queues the GPU job of an expanded MultiMesh surface (multimesh_tlas_records.glsl): one entry per level and mirroring,
@@ -15875,6 +15881,10 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 		job.switches[l] = p_lod_switch[l];
 	}
 	job.cull_tan = p_cull_tan;
+	// tiny_far_cull measures each copy, of the entries _apply_tiny_far_cull() measures: opaque ones the camera sees.
+	if (state && (p_pending.key.tlas_mask & RT_VIS_BIT) != 0 && (p_pending.key.tlas_mask & RT_MASK_TRANSPARENT) == 0) {
+		job.tiny_mask_word = uint32_t(state->shadow_groups.tiny_bit) << 24;
+	}
 
 	// Copies that moved: the node's previous transform, then where last frame's records are.
 	int32_t motion_index = -1;
