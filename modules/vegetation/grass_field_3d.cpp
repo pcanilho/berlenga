@@ -4327,7 +4327,8 @@ void GrassField3D::_fill_run(void *p_job) {
 namespace {
 constexpr uint32_t FILL_JOBS = 32; // Tiles on their way at once, a field.
 constexpr uint64_t FILL_KEEP = 30; // Updates a tile nobody asked for is kept: a frame out of time leaves some unasked.
-constexpr uint64_t FILL_DUE = 4; // Updates from a tile's start to its place, always as many, so a run repeats.
+constexpr uint64_t FILL_DUE = 4; // Updates from a tile's start to its place, however fast the workers are, so a run repeats.
+constexpr uint64_t FILL_LATE = 60; // Updates more that a tile may take when the workers are behind, before the frame waits.
 } // namespace
 
 GrassField3D::TileFill *GrassField3D::_fill_find_near(const Vector2i &p_tile, int p_lod) {
@@ -4369,6 +4370,12 @@ bool GrassField3D::_fill_start(TileFill *p_job, bool p_at_once) {
 	p_job->task = WorkerThreadPool::get_singleton()->add_native_task(&GrassField3D::_fill_run, p_job, true, "GrassField3D tile");
 	fills.push_back(p_job);
 	return false;
+}
+
+// Whether a tile takes its place in this update. One the workers have not finished when it is due comes when it is ready,
+// the old tile drawn until then: a frame that waited here for busy workers gained nothing from them.
+bool GrassField3D::_fill_ready(const TileFill *p_job) const {
+	return p_job->due <= fill_clock && (p_job->due + FILL_LATE <= fill_clock || WorkerThreadPool::get_singleton()->is_task_completed(p_job->task));
 }
 
 // Joins a tile's task; the caller commits it and frees it.
@@ -4998,7 +5005,7 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		TileFill *job = _fill_find_ring(w.key);
 		if (job) {
 			job->wanted = fill_clock;
-			if (job->due > fill_clock) {
+			if (!_fill_ready(job)) {
 				continue;
 			}
 			_fill_end(job);
@@ -8514,7 +8521,7 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		TileFill *job = _fill_find_near(w.tile, lod);
 		if (job) {
 			job->wanted = fill_clock;
-			if (job->due > fill_clock) {
+			if (!_fill_ready(job)) {
 				continue;
 			}
 			const uint64_t tb0 = OS::get_singleton()->get_ticks_usec();

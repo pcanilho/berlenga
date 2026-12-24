@@ -746,6 +746,7 @@ private:
 	TileFill *_fill_find_near(const Vector2i &p_tile, int p_lod);
 	TileFill *_fill_find_ring(const Vector3i &p_key);
 	bool _fill_start(TileFill *p_job, bool p_at_once);
+	bool _fill_ready(const TileFill *p_job) const;
 	void _fill_end(TileFill *p_job);
 	void _fill_sweep();
 	void _fill_drop();

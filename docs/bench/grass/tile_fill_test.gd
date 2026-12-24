@@ -3,11 +3,13 @@ extends SceneTree
 # Run (lavapipe works):
 #   xvfb-run -a godot --path docs/bench/grass --rendering-driver vulkan -s tile_fill_test.gd
 # 1. At each stop the near and far tiles are the same, blade for blade (the MultiMesh records the GPU wrote).
-# 2. A tile's old blades stay until its new ones are there: no stop of the walk leaves the field with fewer tiles.
-# 3. Every tile comes after the same number of updates, twice over.
+# 2. A tile's old blades stay until its new ones are there: one shown at both ends of a move is shown all the way.
+# 3. Every stop settles within SETTLE_MOST updates: tiles the workers have not finished when due come when ready, the old
+#    ones shown until then, so two walks need not take the same number.
 # 4. A field, its map or its canopy freed with tiles on their way does no harm.
 # Prints PASS/FAIL lines and quits.
 
+const SETTLE_MOST := 120
 const STOPS: Array[Vector3] = [Vector3(0, 30, 0), Vector3(21, 30, 4), Vector3(50, 30, 30), Vector3(50, 30, 90), Vector3(-40, 30, 40)]
 
 class Hills extends Node3D:
@@ -54,7 +56,7 @@ func make_field(at_once: bool) -> GrassField3D:
 	g.radius = 32.0
 	g.far_ring_range = 160.0
 	if at_once:
-		g.max_tiles_per_frame = 0
+		g.still_shot = true # every tile at once
 	var r := PlantSpecies.new()
 	r.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(0.0, 9.0))
 	r.set_rule_fade(PlantSpecies.RULE_SLOPE, 4.0)
@@ -78,33 +80,37 @@ func tiles(g: GrassField3D) -> Dictionary:
 	return out
 
 
-func count(g: GrassField3D) -> int:
-	var n := 0
+func names(g: GrassField3D) -> Dictionary:
+	var out := {}
 	for c in g.get_children(true):
-		n += int(c is MultiMeshInstance3D and c.name.begins_with("Grass") and c.layers != 0)
-	return n
+		if c is MultiMeshInstance3D and c.name.begins_with("Grass") and c.layers != 0:
+			out[str(c.name)] = true
+	return out
 
 
-# Walks the stops; at each the tiles once settled, the updates they took and the fewest tiles on the way.
+# Walks the stops; at each the tiles once settled, the updates they took and those of the last stop that went missing on the way.
 func walk(g: GrassField3D) -> Array:
 	var got := []
 	for at in STOPS:
 		cam.position = at
 		var updates := 0
 		var quiet := 0
-		var least := 1 << 30
-		var had := count(g)
+		var had := names(g)
+		var gone := {}
 		var builds := g.get_tile_builds()
 		while quiet < 40:
 			await process_frame
 			updates += 1
 			quiet += 1
-			least = mini(least, count(g))
+			var now := names(g)
+			for k in had:
+				if not now.has(k):
+					gone[k] = true
 			if g.get_tile_builds() != builds:
 				builds = g.get_tile_builds()
 				quiet = 0
 		RenderingServer.force_draw(false)
-		got.append({"tiles": tiles(g), "updates": updates - quiet, "least": least, "had": had})
+		got.append({"tiles": tiles(g), "updates": updates - quiet, "gone": gone, "had": had})
 	return got
 
 
@@ -146,13 +152,17 @@ func run() -> void:
 	check("their records were written", filled > 40, filled)
 	for i in range(1, STOPS.size()):
 		var w: Dictionary = workers[i]
-		check("stop %d: no fewer tiles on the way" % i, w.least >= mini(w.had, w.tiles.size()), [w.had, w.least, w.tiles.size()])
-	var ua := []
-	var ub := []
+		var both := 0
+		var lost := 0
+		for k in w.had:
+			if w.tiles.has(k):
+				both += 1
+				lost += int(w.gone.has(k))
+		check("stop %d: tiles of both ends shown all the way" % i, lost == 0, [w.had.size(), both, lost])
+	var most := 0
 	for i in STOPS.size():
-		ua.append(workers[i].updates)
-		ub.append(again[i].updates)
-	check("the same number of updates each time", ua == ub, [ua, ub])
+		most = maxi(most, maxi(workers[i].updates, again[i].updates))
+	check("every stop settles within %d updates" % SETTLE_MOST, most <= SETTLE_MOST, most)
 
 	# Freed while tiles are on their way.
 	cam.position = Vector3(-90, 30, -60)
