@@ -36,6 +36,8 @@ processor there (docs/ideas/persistent-instances.md has the part before it).
 ## Measured (lavapipe on 4 cores, no GPU work; not timed on a 4090)
 
 - The valley's slope, 18 plant tiles, default settings: 2,139 draws in 337 calls on the last frame.
+- The path traced meadow (`meadow_pt`'s arguments): 2,249 draws in 128 calls. The usual valley view (`valley_pt`'s): 36 in
+  20. `tools/perf_reach.json` holds both to a limit.
 - Two launches of the slope, five blocks of 30 frames each: "RD graph compile and record" 4.7 to 3.4 ms, though every step
   this change doesn't touch was 10 to 30% slower in the second launch. "RT Vertex Capture" 5.3 to 5.4 ms in the same two,
   so about a sixth less.
