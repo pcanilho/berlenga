@@ -9,12 +9,21 @@ extends Node3D
 #                   takes its place in the plants: with --low --stand the still must be that of --lone
 #   --probe         in raster, no plants and no blades: the ground shows the prints that plants would read. Quick, and the test
 #                   of who publishes them; path traced plants past 1 m keep their rest pose here and show none
+#                   It also prints the frames in which a plant under the ball is told to redraw its kept shadow: with --off=N
+#                   --stand the hand-over (N to N + 2) must be one
 #   --unfelt        with --press, the ball presses nothing: with --probe the still must differ, or the others prove nothing
 #   --stand         the camera stands where the walk ends from the start (the reference still of a walk)
 #   --out=FILE      save the still after the walk
 #   --compare=FILE  print how many pixels differ from an earlier still
 # With BERLENGA_FRAME_CPU_STATS=1, FRAME_CPU_MATERIALS must not show grass_trample_map requeueing materials while it walks,
 # and with BERLENGA_TLAS_CPU_STATS=1 RT_TLAS_KEEP's "changed" must stay 0. The still must be that of --stand.
+
+class Listener extends MeshInstance3D:
+	var told := 0
+	@warning_ignore("native_method_override")
+	func bump_motion_version() -> void:
+		told += 1
+
 
 const PLANTS := 14 # Tiles a side.
 const WALK_FROM := 20
@@ -35,6 +44,7 @@ var out := ""
 var compare := ""
 var camera := Camera3D.new()
 var clear := 0
+var listener := Listener.new()
 var n := -1 # -1 until path tracing is ready.
 
 
@@ -118,6 +128,11 @@ func _ready() -> void:
 		ball.mesh = SphereMesh.new()
 		if probe:
 			ball.layers = 0 # Its print lies under it.
+			listener.mesh = BoxMesh.new()
+			listener.layers = 0
+			listener.position = Vector3(0.6, 0.5, 0)
+			listener.add_to_group("vegetation_pressable")
+			add_child(listener)
 		ball.position = Vector3(0.6, 0.45 if low else 0.7, 0)
 		if not unfelt:
 			ball.add_to_group("grass_trample")
@@ -159,6 +174,9 @@ func _process(_delta: float) -> void:
 		print("TRAMPLE_WALK step %d at %.3f %.3f" % [n - WALK_FROM + 1, camera.position.x, camera.position.z])
 	if off >= 0 and n == off:
 		fields[1 if swap else 0].process_mode = Node.PROCESS_MODE_DISABLED
+	if listener.told > 0:
+		print("TRAMPLE_WALK frame %d: shadow redrawn" % n)
+		listener.told = 0
 	if n == STILL:
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
