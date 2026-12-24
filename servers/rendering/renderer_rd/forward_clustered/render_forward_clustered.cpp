@@ -3103,7 +3103,8 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 
 /* Instance state (docs/ideas/gpu-driven-plants.md) */
 
-void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame) {
+// Adds the dispatch p_instance's MultiMesh would need. Run by several workers at once: it writes to r_dispatches only.
+void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_instance, LocalVector<InstanceStateDispatch> &r_dispatches) {
 	GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_instance);
 	if (ginstance->instance_state_material.is_null() || ginstance->data->base_type != RSE::INSTANCE_MULTIMESH) {
 		return;
@@ -3115,10 +3116,6 @@ void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_in
 	}
 	RendererRD::MeshStorage::MultiMeshStateLayout layout;
 	if (!mesh_storage->multimesh_get_instance_state_layout(ginstance->data->base, layout) || layout.count == 0 || layout.per < md->shader_data->instance_state.per) {
-		return;
-	}
-	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
-	if (!mesh_storage->multimesh_claim_instance_state(ginstance->data->base, p_frame)) {
 		return;
 	}
 
@@ -3142,8 +3139,7 @@ void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_in
 	d.records = layout.records;
 	d.states = layout.state;
 	d.count = layout.count;
-	d.order = instance_state_dispatches.size();
-	instance_state_dispatches.push_back(d);
+	r_dispatches.push_back(d);
 }
 
 void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data) {
@@ -3168,24 +3164,55 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		}
 	}
 	instance_state_dispatches.clear();
+	instance_state_candidates.clear();
 	if (p_render_data->instances) {
 		for (uint32_t i = 0; i < p_render_data->instances->size(); i++) {
-			_gather_instance_state((*p_render_data->instances)[i], frame);
+			instance_state_candidates.push_back((*p_render_data->instances)[i]);
 		}
 	}
 	for (int s = 0; s < p_render_data->render_shadow_count; s++) {
 		const RendererSceneRender::RenderShadowData &sd = p_render_data->render_shadows[s];
 		for (uint32_t i = 0; i < sd.instances.size(); i++) {
-			_gather_instance_state(sd.instances[i], frame);
+			instance_state_candidates.push_back(sd.instances[i]);
 		}
 		for (uint32_t i = 0; i < sd.dynamic_instances.size(); i++) {
-			_gather_instance_state(sd.dynamic_instances[i], frame);
+			instance_state_candidates.push_back(sd.dynamic_instances[i]);
 		}
 	}
 	if (p_render_data->rt_instances) {
 		// Traced but not drawn: the path tracer's capture runs vertex() on them too.
 		for (uint32_t i = 0; i < p_render_data->rt_instances->size(); i++) {
-			_gather_instance_state((*p_render_data->rt_instances)[i], frame);
+			instance_state_candidates.push_back((*p_render_data->rt_instances)[i]);
+		}
+	}
+	// Thousands of instances, each a few cache misses away: split over the workers.
+	constexpr uint32_t RUN = 512;
+	const uint32_t runs = (instance_state_candidates.size() + RUN - 1) / RUN;
+	if (instance_state_runs.size() < runs) {
+		instance_state_runs.resize(runs);
+	}
+	const auto gather_run = [](void *p_self, uint32_t p_run) {
+		RenderForwardClustered *self = static_cast<RenderForwardClustered *>(p_self);
+		LocalVector<InstanceStateDispatch> &found = self->instance_state_runs[p_run];
+		found.clear();
+		const uint32_t end = MIN((p_run + 1) * RUN, self->instance_state_candidates.size());
+		for (uint32_t i = p_run * RUN; i < end; i++) {
+			_gather_instance_state(self->instance_state_candidates[i], found);
+		}
+	};
+	if (runs > 1) {
+		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		pool->wait_for_group_task_completion(pool->add_native_group_task(gather_run, this, int(runs), -1, true));
+	} else if (runs == 1) {
+		gather_run(this, 0);
+	}
+	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
+	for (uint32_t run = 0; run < runs; run++) {
+		for (InstanceStateDispatch &d : instance_state_runs[run]) {
+			if (RendererRD::MeshStorage::get_singleton()->multimesh_claim_instance_state(d.multimesh, frame)) {
+				d.order = instance_state_dispatches.size();
+				instance_state_dispatches.push_back(d);
+			}
 		}
 	}
 	if (instance_state_dispatches.is_empty()) {

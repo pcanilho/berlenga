@@ -1342,6 +1342,10 @@ protected:
 		InstanceStateParams params;
 	};
 	LocalVector<InstanceStateDispatch> instance_state_dispatches;
+	static void _gather_instance_state(RenderGeometryInstance *p_instance, LocalVector<InstanceStateDispatch> &r_dispatches);
+	// The instances whose state may be needed, and the dispatches found in each run of them by a worker.
+	LocalVector<RenderGeometryInstance *> instance_state_candidates;
+	LocalVector<LocalVector<InstanceStateDispatch>> instance_state_runs;
 	LocalVector<uint8_t> instance_state_params;
 	RID instance_state_params_buffer;
 	uint32_t instance_state_params_capacity = 0;
@@ -1349,7 +1353,6 @@ protected:
 	SafeNumeric<uint32_t> motion_one_call_draws[2]; // The same: MultiMesh motion pass draws [one call for the whole draw].
 	RID instance_state_frame_buffer;
 	RID instance_state_frame_set;
-	void _gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame);
 	void _update_instance_states(RenderDataRD *p_render_data);
 
 	// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): while a camera or shadow pass's render list

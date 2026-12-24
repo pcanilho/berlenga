@@ -1409,6 +1409,10 @@ struct RTMergedMMEntry {
 	// The capture budget's estimate of this entry's per-copy geometry (_update_capture_budget's formula: LOD 0, 20 B a
 	// vertex, 64 B a triangle, per copy), against which the measured bytes calibrate the budget.
 	uint64_t estimate_bytes = 0;
+	// The memory of `blas`, for _measure_capture_memory(): of that structure, at that relocation serial.
+	RID measured_blas;
+	uint64_t measured_serial = UINT64_MAX;
+	uint64_t measured_bytes = 0;
 	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
 	// RTClusters and never freed as a plain BLAS.
 	RTClusterInstance *cluster_instance = nullptr;
@@ -2313,6 +2317,7 @@ private:
 		uint32_t surface_index = 0;
 	};
 	HashMap<uint32_t, RTCageSurface *> cage_surfaces; // By surface cache key.
+	uint64_t cage_bytes_key = 0; // The cages' structures and relocation serial capture_budget.cage_bytes was added up for.
 	LocalVector<CageRequest> cage_requests;
 	// A cage build's CPU half, run on a worker thread (_cage_build_task): every level's cage and its pieces encoded as a
 	// mesh surface. The render thread reads the mesh before and makes the meshes and BLASes after.

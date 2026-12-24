@@ -3897,17 +3897,24 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 		return;
 	}
 	RD *rd = RD::get_singleton();
+	// A structure's memory changes only when it moves (compacted, or back to its full size), so each is asked for once:
+	// thousands of them a frame in a meadow.
+	const uint64_t serial = rd->acceleration_structure_get_relocation_serial();
 	uint64_t measured = 0;
 	uint64_t estimated = 0;
 	measured_mm_entries.resize(merged_mm_pool.get_rid_count());
 	measured_mm_entries.resize(merged_mm_pool.fill_owned_buffer(measured_mm_entries.ptr(), measured_mm_entries.size()));
 	for (const RID &rid : measured_mm_entries) {
-		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
 		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
 			continue;
 		}
-		measured += uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes +
-				rd->acceleration_structure_get_memory_size(e->blas);
+		if (e->measured_blas != e->blas || e->measured_serial != serial || e->cluster_instance) {
+			e->measured_blas = e->blas;
+			e->measured_serial = serial;
+			e->measured_bytes = rd->acceleration_structure_get_memory_size(e->blas);
+		}
+		measured += uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes + e->measured_bytes;
 		estimated += e->estimate_bytes;
 	}
 	capture_budget.measured = measured;
@@ -3920,6 +3927,21 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 	}
 	// Tetrahedral cages of rested plants: one set of shared rest-pose BLASes per surface (not per copy), counted as a
 	// fixed cost the captures' room shrinks by.
+	uint64_t key = hash_murmur3_one_64(serial, hash_murmur3_one_64(cage_surfaces.size()));
+	const auto mix = [&key](RID p_blas) {
+		key = (key ^ p_blas.get_id()) * 0x9E3779B97F4A7C15ull;
+		key ^= key >> 32;
+	};
+	for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+		for (const RID &blas : kv.value->tet_blas) {
+			mix(blas);
+		}
+		mix(kv.value->rigid_blas);
+	}
+	if (key == cage_bytes_key) {
+		return;
+	}
+	cage_bytes_key = key;
 	uint64_t cage_bytes = 0;
 	for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		for (const RID &blas : kv.value->tet_blas) {
