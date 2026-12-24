@@ -635,6 +635,101 @@ struct RenderStateBase {
 	BitField<DirtyFlag> dirty = DIRTY_NONE;
 };
 
+#pragma mark - Timestamps
+
+class MDTimestampPool;
+
+/// The passes and timestamps one command buffer holds, in the order it encodes them. Parts of a frame are recorded on
+/// several threads at once, so nothing is known about the frame's order until the command buffers are committed.
+class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0), visionos(2.0)) MDTimestampLog {
+	friend class MDTimestampPool;
+
+	struct Query {
+		uint32_t index = 0;
+		uint32_t passes_before = 0;
+	};
+
+	MDTimestampPool *pool = nullptr;
+	bool sampling = false;
+	uint32_t pass_count = 0;
+	LocalVector<uint32_t> blocks; // Of samples in the pool, one per PASSES_PER_BLOCK passes.
+	MTL::CounterSampleBuffer *block_buffer = nullptr; // The last block's.
+	LocalVector<Query> queries;
+
+public:
+	/// Starts over; with a pool, the passes from here on are sampled.
+	void begin(MDTimestampPool *p_pool);
+	/// Counts a pass; returns the buffer it samples into, from sample `r_first`, or null when it samples none.
+	MTL::CounterSampleBuffer *add_pass(NS::UInteger &r_first);
+	void write(MDTimestampPool *p_pool, uint32_t p_index);
+	/// Before the command buffer is committed, in the order they are. `p_segment` tells frames apart.
+	void commit(MTL::CommandBuffer *p_command_buffer, uint32_t p_segment);
+};
+
+/// The timestamps of a frame. Metal has no timestamp command: Apple GPUs sample their clock only where the stages of a
+/// pass start and end (`MTLCounterSamplingPointAtStageBoundary`). Every pass of a frame that takes timestamps has these
+/// sampled, and a timestamp is the time by which all passes committed before it had ended. Passes overlap on these GPUs
+/// (one's vertices run beside the last one's fragments), so a pass counts for what it adds.
+///
+/// Where the GPU can't sample there, and in the first frame that takes timestamps, they take the start and end time of
+/// their command buffer: the time of the whole frame, and none per pass.
+class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0), visionos(2.0)) MDTimestampPool {
+	friend class MDTimestampLog;
+
+	/// Start and end of the vertex and fragment stages; compute and blit passes use the first and last.
+	static constexpr uint32_t SAMPLES_PER_PASS = 4;
+	/// A sample buffer holds 32 KiB at most.
+	static constexpr uint32_t PASSES_PER_BUFFER = 32768 / sizeof(MTL::CounterResultTimestamp) / SAMPLES_PER_PASS;
+	/// What a command buffer takes at a time.
+	static constexpr uint32_t PASSES_PER_BLOCK = 64;
+	static constexpr uint32_t BLOCKS_PER_BUFFER = PASSES_PER_BUFFER / PASSES_PER_BLOCK;
+	static constexpr uint32_t MAX_BUFFERS = 8;
+	static constexpr uint32_t NOT_SAMPLED = UINT32_MAX;
+
+	/// In the order committed.
+	struct Query {
+		uint32_t index = 0;
+		uint32_t passes_before = 0; // In the frame.
+		bool last = false; // No pass follows in its command buffer.
+		NS::SharedPtr<MTL::CommandBuffer> command_buffer;
+	};
+
+	MTL::Device *device = nullptr;
+	NS::SharedPtr<MTL::CounterSet> counter_set; // Null: command buffer times.
+	uint32_t segment = UINT32_MAX; // The frame the passes and queries are of.
+	bool frame_sampled = false;
+	bool results_read = false; // Since the last reset().
+
+	Mutex block_mutex; // Guards the members up to the next blank line: command buffers are recorded on several threads.
+	LocalVector<NS::SharedPtr<MTL::CounterSampleBuffer>> buffers;
+	uint32_t block_count = 0;
+	bool buffer_failed = false;
+
+	LocalVector<uint32_t> passes; // Each one's place in the sample buffers, or NOT_SAMPLED.
+	LocalVector<Query> queries;
+	uint64_t last_end = 0; // GPU ticks; samples up to here are left from an earlier frame.
+
+	// GPU ticks to nanoseconds.
+	MTL::Timestamp cpu_base = 0;
+	MTL::Timestamp gpu_base = 0;
+	double nanoseconds_per_tick = 1.0;
+	bool calibrated = false;
+
+	void _start(uint32_t p_segment, bool p_sampled);
+	MTL::CounterSampleBuffer *_take_block(uint32_t &r_block);
+	void _calibrate();
+	void _get_command_buffer_times(uint32_t p_count, uint64_t *r_nanoseconds) const;
+
+public:
+	/// For a new frame, once the GPU has finished the last one that used the pool. Returns whether to sample its passes:
+	/// only after a frame that took timestamps.
+	bool reset(uint32_t p_segment);
+	/// Once the GPU has finished the command buffers.
+	void get_results(uint32_t p_count, uint64_t *r_nanoseconds);
+
+	MDTimestampPool(MTL::Device *p_device);
+};
+
 /// Abstract base class for Metal command buffers, shared between MTL3 and MTL4 implementations.
 class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0), visionos(2.0)) MDCommandBufferBase {
 	LocalVector<CFTypeRef> _retained_resources;
@@ -681,6 +776,10 @@ public:
 	virtual void begin() = 0;
 	virtual void commit() = 0;
 	virtual void end() = 0;
+
+	/// Samples the passes from here on.
+	virtual void begin_timestamps(MDTimestampPool *p_pool) = 0;
+	virtual void write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) = 0;
 
 	virtual void bind_pipeline(RDD::PipelineID p_pipeline) = 0;
 	void encode_push_constant_data(RDD::ShaderID p_shader, VectorView<uint32_t> p_data);

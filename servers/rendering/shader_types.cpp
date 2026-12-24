@@ -110,6 +110,11 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_DEPTH_ONLY_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	// False when the camera cut-out cannot reach this draw (a constant for the pipeline: its discard compiles out).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["CAMERA_CUTOUT_REACH"] = constt(ShaderLanguage::TYPE_BOOL);
+	// REGION_REACH0..7: false when none of the regions of that gate (RenderingServer.shader_set_region_gate) reaches this
+	// draw, a constant for the pipeline: the effect's code compiles out. True where the renderer has no gates.
+	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+		shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins[StringName("REGION_REACH" + itos(i))] = constt(ShaderLanguage::TYPE_BOOL);
+	}
 	// True in the path tracer's any-hit pass, which reads only the coverage and the light let through.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_ANY_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
 	// Stochastic texture filtering (docs/ideas/stochastic-texture-filtering.md): true where a weighted sum of texture
@@ -153,6 +158,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	// The plant (assembly) a vertex belongs to: a mesh part's owner (RenderingServer.mesh_set_parts), else the instance.
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	// A mesh part's own transform in its owner's space: ASSEMBLY_MATRIX * ASSEMBLY_PART_MATRIX = MODEL_MATRIX. Else
+	// identity, but in the path tracer the record's transform on a merged MultiMesh, whose ASSEMBLY_MATRIX is the node's.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_PART_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["VERTEX_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ROUGHNESS"] = ShaderLanguage::TYPE_FLOAT;

@@ -44,6 +44,21 @@ void ScreenSpaceShadows::process(RID p_depth, RID p_output, const Size2i &p_size
 	// (D3D); Vulkan's framebuffer has y down, so y is negated.
 	const Vector4 clip = p_projection.xform(Vector4(p_to_light_view.x, p_to_light_view.y, p_to_light_view.z, 0.0));
 	float light_projection[4] = { float(clip.x), float(-clip.y), float(clip.z), float(clip.w) };
+	float orthogonal_depth_scale = 0.0f;
+	if (p_projection.columns[2][3] == 0.0) {
+		// An orthographic view: every direction has w = 0 and depth is linear, neither of which Bend's builder and shader
+		// take. The sun becomes a point far off along its direction (1e5 pixels: rays parallel to within a pixel over the
+		// view, and still room for the depth's slope in 32 bits), and the thickness is measured against the view's height
+		// instead of the distance: the height a 75 degree camera sees at distance d is 1.53 d.
+		const float pixels = 0.5f * MAX(Math::abs(light_projection[0]) * p_size.x, Math::abs(light_projection[1]) * p_size.y);
+		const float w = 1e-3f;
+		const float scale = MIN(1e5f * w / MAX(pixels, 1e-9f), 1e5f);
+		for (int i = 0; i < 3; i++) {
+			light_projection[i] *= scale;
+		}
+		light_projection[3] = w;
+		orthogonal_depth_scale = Math::abs(p_projection.columns[2][2]) * 2.0 / MAX(Math::abs(p_projection.columns[1][1]), CMP_EPSILON) / 1.53;
+	}
 	int viewport[2] = { p_size.x, p_size.y };
 	int min_bounds[2] = { 0, 0 };
 	int max_bounds[2] = { p_size.x, p_size.y };
@@ -60,6 +75,7 @@ void ScreenSpaceShadows::process(RID p_depth, RID p_output, const Size2i &p_size
 	push_constant.surface_thickness = p_surface_thickness;
 	push_constant.bilinear_threshold = 0.02;
 	push_constant.shadow_contrast = p_contrast;
+	push_constant.orthogonal_depth_scale = orthogonal_depth_scale;
 	// Bend's IgnoreEdgePixels, which its notes advise for scenes with many large flat surfaces: on flat ground far
 	// away at a grazing view, neighbouring depths differ by more than the 2% bilinear threshold, so the pixels there are
 	// taken for edges and shade the ground they belong to (thin dark lines along the depth bands; also dark dots on lit

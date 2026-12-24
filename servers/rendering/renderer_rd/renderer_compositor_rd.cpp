@@ -378,6 +378,9 @@ RendererCompositorRD::RendererCompositorRD() {
 			Error err = user_da->change_dir("shader_cache");
 			if (err != OK) {
 				err = user_da->make_dir("shader_cache");
+				if (err == ERR_ALREADY_EXISTS) {
+					err = OK; // Another instance starting at the same time made it first.
+				}
 			}
 
 			if (err != OK) {

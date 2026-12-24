@@ -1868,12 +1868,22 @@ void ParticlesStorage::particles_collision_initialize(RID p_rid) {
 	particles_collision_owner.initialize_rid(p_rid, ParticlesCollision());
 }
 
+// The framebuffers go with their textures.
+void ParticlesStorage::_particles_collision_free_heightfield(ParticlesCollision *p_particles_collision) {
+	if (p_particles_collision->heightfield_texture.is_valid()) {
+		RD::get_singleton()->free_rid(p_particles_collision->heightfield_texture);
+		p_particles_collision->heightfield_texture = RID();
+	}
+	if (p_particles_collision->heightfield_still_texture.is_valid()) {
+		RD::get_singleton()->free_rid(p_particles_collision->heightfield_still_texture);
+		p_particles_collision->heightfield_still_texture = RID();
+	}
+}
+
 void ParticlesStorage::particles_collision_free(RID p_rid) {
 	ParticlesCollision *particles_collision = particles_collision_owner.get_or_null(p_rid);
 
-	if (particles_collision->heightfield_texture.is_valid()) {
-		RD::get_singleton()->free_rid(particles_collision->heightfield_texture);
-	}
+	_particles_collision_free_heightfield(particles_collision);
 	particles_collision->dependency.deleted_notify(p_rid);
 	particles_collision_owner.free(p_rid);
 }
@@ -1900,7 +1910,7 @@ RID ParticlesStorage::particles_collision_get_heightfield_framebuffer(RID p_part
 		tf.width = size.x;
 		tf.height = size.y;
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
-		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 
 		particles_collision->heightfield_texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
 
@@ -1913,6 +1923,38 @@ RID ParticlesStorage::particles_collision_get_heightfield_framebuffer(RID p_part
 	return particles_collision->heightfield_fb;
 }
 
+RID ParticlesStorage::particles_collision_get_heightfield_still_framebuffer(RID p_particles_collision, bool &r_created) {
+	ParticlesCollision *particles_collision = particles_collision_owner.get_or_null(p_particles_collision);
+	ERR_FAIL_NULL_V(particles_collision, RID());
+	ERR_FAIL_COND_V(particles_collision->heightfield_texture.is_null(), RID());
+
+	r_created = false;
+	// 16 MB at 2048; the largest fields (64 MB and 256 MB) don't double.
+	if (MAX(particles_collision->heightfield_fb_size.x, particles_collision->heightfield_fb_size.y) > 2048) {
+		return RID();
+	}
+	if (particles_collision->heightfield_still_texture.is_null()) {
+		RD::TextureFormat tf;
+		tf.format = RD::DATA_FORMAT_D32_SFLOAT;
+		tf.width = particles_collision->heightfield_fb_size.x;
+		tf.height = particles_collision->heightfield_fb_size.y;
+		tf.texture_type = RD::TEXTURE_TYPE_2D;
+		tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		particles_collision->heightfield_still_texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(particles_collision->heightfield_still_texture, "Particle Collider Heightfield Still Layer");
+		particles_collision->heightfield_still_fb = RD::get_singleton()->framebuffer_create({ particles_collision->heightfield_still_texture });
+		r_created = true;
+	}
+	return particles_collision->heightfield_still_fb;
+}
+
+void ParticlesStorage::particles_collision_copy_heightfield_still(RID p_particles_collision) {
+	const ParticlesCollision *particles_collision = particles_collision_owner.get_or_null(p_particles_collision);
+	ERR_FAIL_NULL(particles_collision);
+	const Vector3 size(particles_collision->heightfield_fb_size.x, particles_collision->heightfield_fb_size.y, 1);
+	RD::get_singleton()->texture_copy(particles_collision->heightfield_still_texture, particles_collision->heightfield_texture, Vector3(), Vector3(), size, 0, 0, 0, 0);
+}
+
 void ParticlesStorage::particles_collision_set_collision_type(RID p_particles_collision, RSE::ParticlesCollisionType p_type) {
 	ParticlesCollision *particles_collision = particles_collision_owner.get_or_null(p_particles_collision);
 	ERR_FAIL_NULL(particles_collision);
@@ -1921,10 +1963,7 @@ void ParticlesStorage::particles_collision_set_collision_type(RID p_particles_co
 		return;
 	}
 
-	if (particles_collision->heightfield_texture.is_valid()) {
-		RD::get_singleton()->free_rid(particles_collision->heightfield_texture);
-		particles_collision->heightfield_texture = RID();
-	}
+	_particles_collision_free_heightfield(particles_collision);
 	particles_collision->type = p_type;
 	particles_collision->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 }
@@ -2015,10 +2054,7 @@ void ParticlesStorage::particles_collision_set_height_field_resolution(RID p_par
 
 	particles_collision->heightfield_resolution = p_resolution;
 
-	if (particles_collision->heightfield_texture.is_valid()) {
-		RD::get_singleton()->free_rid(particles_collision->heightfield_texture);
-		particles_collision->heightfield_texture = RID();
-	}
+	_particles_collision_free_heightfield(particles_collision);
 }
 
 AABB ParticlesStorage::particles_collision_get_aabb(RID p_particles_collision) const {

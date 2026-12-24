@@ -19,16 +19,18 @@
 #pragma once
 
 #include "hair_cards.h"
-#include "scene/resources/image_texture.h"
 #include "hair_strand_solver.h"
 
 #include "scene/3d/node_3d.h"
 #include "scene/resources/3d/hair_groom.h"
+#include "scene/resources/3d/skin.h"
+#include "scene/resources/image_texture.h"
 
 class Camera3D;
 class MeshInstance3D;
 class Shader;
 class ShaderMaterial;
+class Skeleton3D;
 class Texture2DRD;
 
 // Strand hair that moves: a HairGroom's strands simulated on the GPU (compute, any GPU) and drawn
@@ -55,9 +57,35 @@ class PhysXHair3D : public Node3D {
 	float lod_end_distance = 12.0f;
 	float lod_strand_ratio = 0.25f;
 	float lod_width_scale = 1.0f; // last set on the material
+	static constexpr int LOD_STRANDS_MIN = 1024; // the screen LOD's floor
+	float lod_strands_per_pixel = 16.0f;
+	float screen_width_scale = 1.0f; // last set on the material
+	int lod_strands_drawn = 0;
+	// The render mesh for all the slots, then for a quarter of them, a sixteenth, and so on: the strands
+	// drawn fill the first slots, so far hair runs no vertices, and rebuilds no ray tracing structure,
+	// for slots that draw nothing.
+	struct StrandMesh {
+		Ref<ArrayMesh> mesh;
+		int slots = 0;
+	};
+	LocalVector<StrandMesh> strand_meshes;
+	uint32_t strand_mesh_level = 0;
+	bool strand_mesh_picked = false;
+	bool strand_mesh_shrink_waits = false;
+	void _pick_strand_mesh(int p_slots, bool p_in_turn = false);
+	int deep_shadow_cells = HairStrandSolverGPU::DOM_CELLS; // the deep opacity maps' cells a side
+	int strand_total = 0; // the solver's strands
+	float strand_mean_length = 0.0f; // m
 	Ref<ShaderMaterial> render_material;
 
 	bool simulating = true;
+	// Switched off, the hair takes one more step, with every strand, and the frame after that it has stopped.
+	enum Hold {
+		HOLD_NONE,
+		HOLD_LAST_STEP,
+		HOLD_STOP,
+	};
+	Hold hold = HOLD_NONE;
 	int substeps = 4;
 	float damping = 0.08f;
 	float global_stiffness = 0.1f;
@@ -68,6 +96,7 @@ class PhysXHair3D : public Node3D {
 	float vsp_coeff = 0.8f;
 	float vsp_accel_threshold = 50.0f;
 	float max_speed = 12.0f;
+	float teleport_distance = 3.0f;
 	bool use_world_gravity = true;
 	Vector3 fixed_gravity = Vector3(0, -9.8f, 0);
 	Vector3 wind;
@@ -142,7 +171,10 @@ class PhysXHair3D : public Node3D {
 	// Thick strands for distant hair (docs/ideas/hair.md, stage 3): one strip a clump.
 	bool cards_enabled = true;
 	int card_count = 1024;
-	float _screen_size(const Camera3D *p_camera) const;
+	float _screen_size(const Camera3D *p_camera, bool p_by_distance = false) const;
+	static float _view_pixels(const Camera3D *p_camera);
+	template <typename F>
+	void _for_each_view(F p_each) const;
 	MeshInstance3D *card_instance = nullptr;
 	Ref<ShaderMaterial> card_material;
 	Ref<HairCardBake> card_bake;
@@ -164,6 +196,24 @@ class PhysXHair3D : public Node3D {
 		int per_vertex = 0;
 	} body_cache;
 	PackedVector3Array skinned;
+	// The bones of the collision body's and the binding mesh's skin as the skin is drawn. A skeleton's modifiers (look at,
+	// IK, spring bones) pose it only while it sends skeleton_updated: read at any other time, it shows its pose without them.
+	enum PosedSkin {
+		POSED_BODY,
+		POSED_BINDING,
+		POSED_MAX,
+	};
+	struct PoseCapture {
+		ObjectID mesh_instance;
+		ObjectID skeleton;
+		Ref<Skin> skin;
+		LocalVector<Transform3D> bones; // bone pose * bind pose, in the skeleton's space
+		bool live = false; // taken from skeleton_updated
+	} pose_captures[POSED_MAX];
+	void _watch_pose(int p_which, const NodePath &p_mesh);
+	void _unwatch_pose(int p_which);
+	void _capture_poses(ObjectID p_skeleton);
+	void _skin_transforms(int p_which, const Skeleton3D *p_skeleton, LocalVector<Transform3D> &r_bones) const;
 	struct ClothCache {
 		ObjectID cloth;
 		RID mesh;
@@ -199,6 +249,10 @@ class PhysXHair3D : public Node3D {
 	void _clear();
 	void _make_material();
 	void _step(double p_delta);
+	double pending_delta = 0.0;
+	bool step_pending = false;
+	bool first_step = false; // built, not placed yet
+	void _queue_step(bool p_last);
 	Vector3 _fibre_absorption() const;
 	Vector3 _fibre_absorption_pheo() const;
 	float _mass_exponent() const;
@@ -252,6 +306,9 @@ public:
 	float get_lod_end_distance() const;
 	void set_lod_strand_ratio(float p_ratio);
 	float get_lod_strand_ratio() const;
+	void set_lod_strands_per_pixel(float p_strands);
+	float get_lod_strands_per_pixel() const;
+	int get_drawn_strand_count() const;
 	void set_render_material(const Ref<ShaderMaterial> &p_material);
 	Ref<ShaderMaterial> get_render_material() const;
 
@@ -277,6 +334,8 @@ public:
 	float get_vsp_accel_threshold() const;
 	void set_max_speed(float p_value);
 	float get_max_speed() const;
+	void set_teleport_distance(float p_value);
+	float get_teleport_distance() const;
 	void set_use_world_gravity(bool p_use);
 	bool is_using_world_gravity() const;
 	void set_fixed_gravity(const Vector3 &p_gravity);
