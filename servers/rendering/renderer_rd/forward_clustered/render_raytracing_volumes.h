@@ -65,6 +65,7 @@ struct RTDenseBox {
 	float cell = 1.0; // meters per texel
 	Vector3i size; // texels
 	int atlas_z = 0; // first slab texel along the atlas's z
+	float max_density = 1.0; // the box's densest texel: rays step through it by this
 };
 
 struct RTDenseVolumes {
@@ -74,7 +75,7 @@ struct RTDenseVolumes {
 	float extinction = 0.5; // per meter at density 1
 	float albedo = 0.99;
 	float anisotropy = 0.8;
-	float max_density = 1.0; // the densest texel: the majorant's density
+	float max_density = 1.0; // the densest texel of all boxes: density is clamped to it
 	Color color = Color(1, 1, 1);
 };
 
