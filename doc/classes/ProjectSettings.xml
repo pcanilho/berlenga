@@ -4767,6 +4767,9 @@
 		<member name="rendering/terrain/virtual_texture/patch_pages" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the ground a [GroundSurface3D] draws round its target reads the pages wherever nothing has pressed, dug or wetted it and the page holds the same face; the rest is blended from the material's layers. If [code]false[/code], all of it is blended. Read when the ground's shader is built.
 		</member>
+		<member name="rendering/terrain/virtual_texture/short_hit_snow" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the path tracer's short terrain shader ([member rendering/pathtracing/cheap_camera_hits]) lays the snowpack and its sparkle on the page it reads. If [code]false[/code], every camera hit on snowy terrain is traced a second time with the longer shader, and the picture is the same. Read when a terrain shader is built.
+		</member>
 		<member name="rendering/textures/basis_universal/rdo_dict_size" type="int" setter="" getter="" default="1024">
 			The dictionary size for Rate-Distortion Optimization (RDO) when importing textures as Basis Universal and when RDO is enabled, ranging from [code]64[/code] to [code]65536[/code]. Higher values reduce the file sizes further, but make encoding times significantly longer.
 		</member>
