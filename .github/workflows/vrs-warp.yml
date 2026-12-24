@@ -82,9 +82,9 @@ jobs:
           done
           all=still,turn,msaa,glow,glass
           for method in mobile forward_plus; do
-            draw ${method}_on $method 0.04 $all --expect-coarse
+            draw ${method}_on $method 0.025 $all --expect-coarse
             draw ${method}_off $method 0 $all
-            BERLENGA_DYNRES_FORCE=0.75 draw ${method}_on $method 0.04 part --expect-coarse
+            BERLENGA_DYNRES_FORCE=0.75 draw ${method}_on $method 0.025 part --expect-coarse
             BERLENGA_DYNRES_FORCE=0.75 draw ${method}_off $method 0 part
             python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } part || status=1
           done
