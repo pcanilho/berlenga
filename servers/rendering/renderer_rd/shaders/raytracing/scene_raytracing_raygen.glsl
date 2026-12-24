@@ -5410,8 +5410,12 @@ void main() {
 		rt_sss_probe_hit(h);
 		return;
 	}
-	write_primary_hit_depth(h.hit_pos);
-	write_primary_hit_velocity(h.hit_pos);
+	write_primary_hit_depth(h.hit_pos); // the velocity follows in shade_and_bounce()
+#ifdef RT_DEBUG_ENABLED
+	if (int(get_rt_param(RT_PARAM_VIS_MODE)) != 0) {
+		rt_hit_motion(h.hit_pos); // most views end the hit before its lighting
+	}
+#endif
 	if (!RT_CHEAP_HIT_GROUP && RT_HIT_STEP == RT_HIT_STEP_WHOLE) {
 		rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID);
 	}

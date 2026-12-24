@@ -4412,6 +4412,8 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SUN_PROBES,
 	RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT,
 	RT_LEAF_COUNT_SUN_PHOTONS_WET,
+	RT_LEAF_COUNT_MOTION_HITS,
+	RT_LEAF_COUNT_MOTION_LOOKUPS,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4435,6 +4437,8 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 				photons, c[RT_LEAF_COUNT_SUN_PROBES], c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT],
 				100.0 * c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] / (double(photons) + double(c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT])), c[RT_LEAF_COUNT_SUN_PHOTONS_WET]));
 	}
+	print_line(vformat("RT_HIT_MOTION_COUNT hits that ask where their point was last frame %d, times it was worked out %d (%.2f a hit)",
+			c[RT_LEAF_COUNT_MOTION_HITS], c[RT_LEAF_COUNT_MOTION_LOOKUPS], c[RT_LEAF_COUNT_MOTION_LOOKUPS] / MAX(1.0, double(c[RT_LEAF_COUNT_MOTION_HITS]))));
 	if (SceneShaderRaytracing::rt_shared_hit_lighting()) {
 		const double lit = MAX(1.0, double(c[RT_LEAF_COUNT_SHARED_LIGHT]) + double(c[RT_LEAF_COUNT_WHOLE_LIGHT]));
 		print_line(vformat("RT_SHARED_LIGHT_COUNT hits lit by the one lighting shader %d (%.1f%% of the hits lit), by their material's own %d; material steps that asked for another shader %d",
