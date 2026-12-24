@@ -161,3 +161,7 @@ light over 4 pixels, not where each blade lies:
 | Low bias for everything | 24.1 dB | 32.4 dB | 38.3 | 4.5% | 34.4 dB | 42.9 |
 
 Twice the normal bias scores a little higher here but has no reason behind it, and darkens past the path traced mean.
+
+The crater scene of this table gave its grass no `data_map`, so the blades stood at height 0 (the same in every row). With one,
+a higher sun and more exposure (`view.gd -- --grass --both --only-after --exposure=3.4 --sun=-300:420:-120 --spp=16`) the means
+are 83.6 in raster and 88.8 path traced. Mobile at half size draws the same turf (87.0 against 85.5 in Forward+).

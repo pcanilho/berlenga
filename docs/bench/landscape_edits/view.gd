@@ -212,6 +212,15 @@ func _initialize() -> void:
 		glass.global_transform = cam.global_transform * Transform3D(Basis(Vector3.RIGHT, deg_to_rad(12.0)), Vector3(0, 0, -4))
 	# --grass: a short sward round the crater (it clears the ground the edit moves), a tall layer over a dense one.
 	if args.has("grass"):
+		# The ground's height under the blades: without it they all stand at one height, buried where the ground rises.
+		var ground := TerrainDataMap3D.new()
+		ground.size = 256.0
+		ground.resolution = 512
+		ground.bake_on_ready = false
+		world.add_child(ground)
+		ground.global_position = Vector3(at.x, 0, at.z)
+		ground.height_source = ground.get_path_to(land)
+		ground.bake()
 		for layer in [[Vector2(0.12, 0.3), 260.0, 40.0], [Vector2(0.05, 0.14), 900.0, 24.0]]:
 			var grass := GrassField3D.new()
 			grass.blade_height = layer[0]
@@ -219,6 +228,7 @@ func _initialize() -> void:
 			grass.radius = layer[2]
 			grass.still_shot = true
 			world.add_child(grass)
+			grass.data_map = grass.get_path_to(ground)
 			grasses.push_back(grass)
 			await process_frame
 	# --patch: the ground a character stands on (GroundSurface3D, 32 m round the camera), a dozen footprints ahead of it.
