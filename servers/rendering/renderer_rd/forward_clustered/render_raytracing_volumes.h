@@ -43,6 +43,7 @@ struct RTSparseVolume {
 	float albedo = 0.9; // single scattering albedo
 	float anisotropy = 0.3; // Henyey-Greenstein g
 	float density_majorant = 1.0; // smoke density the extinction is clamped at
+	uint64_t version = 0; // changes with the gas, unique among simulations: the same one again keeps the blocks' majorants (0: always new)
 	Color smoke_color = Color(1, 1, 1);
 	float emission_scale = 0.0; // the heat ramp's radiance scale (the gas emits it times its extinction); 0: not emissive
 	float temperature_range = 1.0;
