@@ -60,6 +60,10 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
+	PERF_COMPUTE_SHADOW_KTRIS, // Thousand triangles of the sun's cascades drawn in compute, of the records the GPU kept.
+	PERF_COMPUTE_SHADOW_ALL_KTRIS, // All of the cascades': --verbose tells why the others were not (COMPUTE_RASTER_REACH).
+	PERF_COMPUTE_CAMERA_KTRIS, // The same of the camera's depth prepass.
+	PERF_COMPUTE_CAMERA_ALL_KTRIS,
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
@@ -80,6 +84,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_CULL = 1,
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
+	PERF_READBACK_COMPUTE_RASTER = 8,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -127,6 +132,10 @@ inline Dictionary perf_features_get() {
 		"resolved_multimeshes",
 		"shadow_views",
 		"shadow_views_masked",
+		"compute_shadow_ktris",
+		"compute_shadow_all_ktris",
+		"compute_camera_ktris",
+		"compute_camera_all_ktris",
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",
@@ -143,6 +152,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_COMPUTE_RASTER, std::memory_order_relaxed);
 	return counters;
 }

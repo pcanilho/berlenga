@@ -26,6 +26,8 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `cull_uncut` | few | most MultiMesh draws |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
+| `compute_shadow_ktris` against `compute_shadow_all_ktris` | most of them in a scene of plants | far below: `--verbose` prints why (`COMPUTE_RASTER_REACH`) |
+| `compute_camera_ktris` against `compute_camera_all_ktris` | the same, with `prepass_compute_raster` on | 0 with it on |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
@@ -33,6 +35,12 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap (always so with `--gpu-profile`) |
 | `async_kept` | near 0 | a pass meant for an async queue waits for another one: `RD_GRAPH_STATS=2` names both |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
+
+The compute rasterizer's four count thousand triangles of the records the GPU's cull kept, in one frame after the counters
+were read. A tree drawn by clusters counts whole. `COMPUTE_RASTER_REACH` splits them: `compute`, and for the rest why the
+hardware drew them: `uncut` (no GPU cull), `pages` (streamed geometry), `forward` (not shaded by the visibility resolve),
+`material`, `mesh` (meshlets not built), `large` (triangles too large), `clusters`, `normals`, `waiting` (pipeline
+compiling), `limit` (memory), `few` (too few in the pass) and `off`.
 
 The radiance cache's two shares come from a sample of its table; they show that it is learning, not how many paths end in it.
 

@@ -1951,6 +1951,23 @@ protected:
 			uint32_t depth_offset = 0; // Its first word in depth_buffer.
 		};
 		// What one frame's shadow passes, or its camera's prepass, draw, and the buffers that takes.
+		enum Left : uint8_t {
+			LEFT_NOTHING, // Compute draws it.
+			LEFT_OTHER,
+			LEFT_UNCUT, // No GPU cull: a single mesh, or a MultiMesh too light for a job.
+			LEFT_PAGES, // Drawn from streamed pages.
+			LEFT_FORWARD, // The visibility resolve does not shade it.
+			LEFT_MATERIAL,
+			LEFT_MESH, // Its meshlets are being built, or have no room.
+			LEFT_LARGE, // Triangles too large for compute.
+			LEFT_CLUSTERS,
+			LEFT_NORMALS,
+			LEFT_WAITING, // Its pipeline is compiling.
+			LEFT_LIMIT, // No memory or names left.
+			LEFT_FEW, // Its pass had too few triangles for a dispatch.
+			LEFT_OFF, // The setting is off, or the device has no compute rasterizer.
+			LEFT_MAX,
+		};
 		struct Work {
 			LocalVector<Pass> passes;
 			LocalVector<Draw> draws;
@@ -1981,6 +1998,7 @@ protected:
 			uint32_t pass_capacity = 0;
 			uint32_t stat_waiting = 0; // Elements whose pipeline was still compiling.
 			uint32_t stat_refused[5] = {}; // Per reason: material, mesh, large triangles, clusters, normals.
+			LocalVector<uint8_t> left; // Per element, why the hardware draws it (Left).
 			uint32_t stat_over_limit = 0; // Left to the hardware for the memory or the names they would take.
 
 			void begin(uint32_t p_elements) {
@@ -1990,6 +2008,10 @@ protected:
 				drawn.resize(p_elements);
 				if (p_elements > 0) {
 					memset(drawn.ptr(), 0, p_elements);
+				}
+				left.resize(p_elements);
+				if (p_elements > 0) {
+					memset(left.ptr(), LEFT_OTHER, p_elements);
 				}
 				block_count = 0;
 				cluster_sums = 0;
@@ -2002,6 +2024,11 @@ protected:
 		};
 		Work shadows;
 		Work camera;
+		// For the perf counters, of the one render after they were read: how many triangles compute drew, and why the
+		// hardware drew the others: the shadows' and the camera's.
+		bool tally_wanted = false;
+		PackedInt32Array tally_rows[2]; // Per draw the GPU culls, its counter, its triangles a record and its Left.
+		PackedInt64Array tally_sums[2]; // The other draws' triangles, by Left.
 		bool camera_normals = false; // A pass reads the normals of what camera drew: the resolve writes them.
 		LocalVector<int> pass_of; // Per shadow pass, its entry in shadows.passes, -1: none.
 		SoftwareRasterShaderRD args_shader;
@@ -2018,6 +2045,10 @@ protected:
 	void _compute_raster_pass_batches(ComputeRaster::Work &r_work, uint32_t p_draw_from, ComputeRaster::Pass &r_pass);
 	void _compute_raster_shadows();
 	void _compute_raster_camera_begin(const RenderDataRD *p_render_data, bool p_wanted, const Size2i &p_size, RID p_rp_uniform_set, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, RID p_normal_roughness);
+	void _compute_raster_tally(const ComputeRaster::Work &p_work, RenderListType p_list, uint32_t p_from, uint32_t p_count, bool p_camera);
+	void _compute_raster_tally_shadows();
+	bool _compute_raster_tally_read_back(bool p_camera);
+	static void _compute_raster_tally_read(const Vector<uint8_t> &p_data, const PackedInt32Array &p_rows, const PackedInt64Array &p_sums, bool p_camera);
 	void _compute_raster_camera(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_phase);
 	void _compute_raster_print(const char *p_name, const ComputeRaster::Work &p_work);
 	void _compute_raster_upload(ComputeRaster::Work &r_work, uint32_t p_big_triangles);
