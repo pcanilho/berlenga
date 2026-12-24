@@ -4,7 +4,7 @@
 const mediump float ssao_falloff_frac = 0.25;
 // Perform the SSAO.
 float s4ao(vec2 UV) {
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 	mediump float depth = texture(depth_buffer_array, vec3(UV, view)).r;
 #else
 	mediump float depth = texture(depth_buffer, UV).r;
@@ -16,7 +16,7 @@ float s4ao(vec2 UV) {
 	// Grab the samples and determine the occlusion.
 	mediump float occlusion = 0.0f;
 	for (int s = 0; s < 2; ++s) {
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 		mediump float dz = texture(depth_buffer_array, vec3(UV + duv, view)).r - depth;
 #else
 		mediump float dz = texture(depth_buffer, UV + duv).r - depth;
