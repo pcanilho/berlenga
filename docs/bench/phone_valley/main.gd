@@ -5,7 +5,8 @@ extends "res://phone_scene.gd"
 # compare first starts only: report "world_cache" says which it was.
 #   --size=M     metres across (2048)
 #   --minutes=N  the camera stands this long before the first timed block, memory noted every ten seconds (3)
-#   --quick      for software drivers: a quarter of the resolution, short blocks
+#   --quick      for software drivers: a quarter of the resolution, short blocks and no clouds. (Such a driver compiles
+#                every shader into gigabytes of processor code: with clouds it needs more than 14 GB.)
 #
 # Memory is of three kinds, in MB:
 #   engine    what the engine counts itself (needs a debug build, 0 in a release one)
@@ -24,6 +25,7 @@ const LIMITS := [[4, 2.25], [6, 2.75], [8, 3.5], [12, 4.0], [16, 5.0]] # GB of t
 var _size := 2048.0
 var _minutes := 3.0
 var _block_seconds := BLOCK
+var _quick := false
 var _terrain: TerrainGenerator3D
 var _ground: Landscape3D
 var _data: TerrainDataMap3D
@@ -56,10 +58,15 @@ func _ready() -> void:
 	if "--quick" in OS.get_cmdline_user_args():
 		get_viewport().scaling_3d_scale *= 0.25
 		_block_seconds = 5.0
+		_quick = true
 	number("size_m", _size)
-	number("quality_level", ProjectSettings.get_setting("rendering/quality/level"))
+	number("quality_level", RenderingQuality.get_level())
 	number("phone_memory_mb", OS.get_memory_info().physical / 1048576)
 	_sampler.start(_sample)
+	# (--disable-render-loop: an export's list of shaders needs the scene built, not drawn.)
+	var recording := not RenderingServer.render_loop_enabled
+	if recording:
+		RenderingServer.viewport_set_active(get_viewport().get_viewport_rid(), false)
 
 	_enter("sky")
 	_sky()
@@ -72,14 +79,19 @@ func _ready() -> void:
 	_enter("plants")
 	_grow()
 	await _frames(2)
-	_enter("stones")
-	_stones()
-	await _frames(2)
 	_find_path()
 	check(_path.size() > 1, "there is a dry way along the river")
 	_place(0.0)
+	_enter("stones")
+	_stones()
+	await _frames(2)
+	if not recording:
+		_rocks.finish_streaming(300000.0) # As a loading screen does.
 	_enter("streaming")
 	await _streamed()
+	if recording:
+		get_tree().quit()
+		return
 	number("setup_seconds", snappedf((Time.get_ticks_msec() - _began) / 1000.0, 0.1))
 	check(_plants.get_plant_count() > 100, "plants stand by the river (%d)" % _plants.get_plant_count())
 	await shot("start")
@@ -139,7 +151,7 @@ func _sky() -> void:
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_SKY
 	environment.sky = Sky.new()
-	environment.sky.sky_material = WeatherSkyMaterial.new()
+	environment.sky.sky_material = ProceduralSkyMaterial.new() if _quick else WeatherSkyMaterial.new()
 	environment.sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY

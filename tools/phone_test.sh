@@ -140,10 +140,13 @@ do_project() {
 		godot=("$GODOT" --audio-driver Dummy --rendering-driver vulkan --rendering-method mobile)
 		[ -n "${DISPLAY:-}" ] || godot=(xvfb-run -a "${godot[@]}")
 		"${godot[@]}" --path "$work" --import > "$file.record.log" 2>&1 || true
-		local s
+		local s record
 		for s in "${scenes[@]}"; do
 			[ ${#scenes[@]} != 1 ] && [ "$s" != "$example" ] && s=res://$s/main.tscn || s=res://main.tscn
-			timeout 600 "${godot[@]}" --path "$work" --resolution 320x180 --record-shaders --quit-after "${RECORD_FRAMES:-12}" "$s" >> "$file.record.log" 2>&1 || true
+			record=(--quit-after "${RECORD_FRAMES:-12}")
+			# (Built over many frames, which it needn't draw for this. It ends by itself.)
+			[[ $s$scene != *phone_valley* ]] || record=(--disable-render-loop)
+			timeout 1500 "${godot[@]}" --path "$work" --resolution 320x180 --record-shaders "${record[@]}" "$s" >> "$file.record.log" 2>&1 || true
 		done
 		grep -E "^(Recorded|--record-shaders)" "$file.record.log" || echo "no shaders recorded: $file.record.log" >&2
 	fi

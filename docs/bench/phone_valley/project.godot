@@ -16,6 +16,9 @@ window/vsync/vsync_mode=0
 
 renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
+; Medium, a phone's row: the default is High.
+quality/level=1
+quality/remember_choice=false
 
 [physics]
 
