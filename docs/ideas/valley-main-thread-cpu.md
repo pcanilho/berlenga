@@ -498,3 +498,24 @@ curve or the sections turn, and keeps one box for each stretch and one for the w
 Checked beside the full search at 500,000 places round 24 rivers from nearly flat to steeper than 45 degrees: none refused
 that the search accepts. `docs/bench/river/reach_test.gd` repeats the check against its own search and fails when the
 height term is left out.
+
+## What the GPU sends back lands in memory used before (24 December 2026)
+
+A recording of the walk through the valley (cloud, main thread) put 7.6% in `RenderingDevice::_stall_for_frame()`, where
+asynchronous downloads are copied out of the staging memory into the array a callback gets. That copy is needed. Two
+things round it were not:
+
+- One array served all downloads. When a callback kept it, as the wave grids and the ground's print field do so as not to copy it, the
+  next `resize()` made a new one and first copied the old download into it, only for the new one to be written over that.
+- Every large array was taken from the allocator and given back. On Windows a block of about 1 MB and more comes straight from
+  the system, page by page and zeroed: about 175 us a MB on first touch (B. Dawson's figure, used in
+  A. Kapoulkine, [A queue of page faults](https://zeux.io/2014/12/21/page-fault-queue/), 2014).
+
+Readback rings are the usual cure ([GpuReadbackBelt](https://ref.rerun.io/docs/rust/head/re_renderer/allocator/gpu_readback_belt/struct.GpuReadbackBelt.html)
+keeps its chunks on a free list; the staging buffers here are a ring already). `RenderingDevice::DownloadArrays` does the same for the arrays: it
+keeps the last 32 of 16 KB and more, and a download takes one of its size that nobody else holds. The array's reference
+count says so, so a reader need not hand anything back: one that swaps its last download for the new one goes round two or
+three arrays. An array unused for 120 frames is let go.
+
+PERF_FEATURES counts `downloads_large` and `downloads_reused`. `docs/bench/large_downloads/reuse_test.gd` has readers that
+keep none, one and eight downloads, and compares all they keep with what went in, frames later.

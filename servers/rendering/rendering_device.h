@@ -262,6 +262,26 @@ private:
 	};
 	Vector<uint8_t> download_landed;
 
+	// The arrays large asynchronous downloads landed in, for the next ones of the same size. A callback may keep the array
+	// it was given; it is written again only once nobody else holds it, so a reader that swaps its last download for each new
+	// one goes round two arrays instead of taking and giving back megabytes at every download.
+	struct DownloadArrays {
+		static constexpr uint32_t SIZE_MIN = 16384; // Bytes; smaller ones cost the allocator nothing worth keeping.
+		static constexpr uint32_t COUNT_MAX = 32;
+		static constexpr uint64_t FRAMES_MAX = 120; // One no download has used for so long is let go.
+		struct Kept {
+			Vector<uint8_t> data;
+			uint64_t frame = 0;
+		};
+		LocalVector<Kept> kept;
+
+		// An array of p_size bytes with anything in it.
+		Vector<uint8_t> take(uint32_t p_size);
+		void give(const Vector<uint8_t> &p_data, uint64_t p_frame);
+		void trim(uint64_t p_frame);
+	};
+	DownloadArrays download_arrays;
+
 public:
 	struct BufferUpdateRange {
 		uint32_t offset = 0;
