@@ -230,7 +230,11 @@ if (rt_captured) {
 			tangent = normalize(rt_ixf_inv3 * tangent);
 			binormal = normalize(rt_ixf_inv3 * binormal);
 		}
+#if defined(RT_REST_VARIANTS) && !(defined(RT_HIT_WORK) && RT_HIT_WORK == 4)
+		// Compiled in only where it can be true: it hands vertex()'s normal on, which keeps the whole of a vertex() in
+		// every hit shader that has it (BERLENGA_PT_HIT_WORK 4 times a hit without the material).
 		rt_rest_frame = (rt_geom.flags & FLAG_REST_VARIANT) != 0u;
+#endif
 	}
 }
 #endif
