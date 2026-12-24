@@ -57,6 +57,22 @@ struct Climate {
 	float daily_temperature_spread = 3.0f; // K
 	float melt_factor = 1.8f; // mm/day/K
 	float soil_capacity = 150.0f; // mm
+
+	bool operator==(const Climate &p_o) const {
+		return latitude == p_o.latitude &&
+				reference_height == p_o.reference_height &&
+				temperature_january == p_o.temperature_january &&
+				temperature_july == p_o.temperature_july &&
+				lapse_rate_january == p_o.lapse_rate_january &&
+				lapse_rate_july == p_o.lapse_rate_july &&
+				precipitation == p_o.precipitation &&
+				precipitation_seasonality == p_o.precipitation_seasonality &&
+				precipitation_peak_month == p_o.precipitation_peak_month &&
+				rain_snow_threshold == p_o.rain_snow_threshold &&
+				daily_temperature_spread == p_o.daily_temperature_spread &&
+				melt_factor == p_o.melt_factor &&
+				soil_capacity == p_o.soil_capacity;
+	}
 };
 
 struct State {
