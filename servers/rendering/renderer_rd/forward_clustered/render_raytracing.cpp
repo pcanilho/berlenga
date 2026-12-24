@@ -7759,8 +7759,9 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 			}
 			if (is_rest_surface(surf, true) || (is_part && inst->rt_motion_rest_frame == capture_budget.frame && _rests_far(surf))) {
 				const CageCapture *cage = cage_captures.getptr(surf);
-				const bool follows = is_part ? p_state->plant_poses.by_assembly.has(inst->assembly_group) : cage && cage->pose != UINT32_MAX;
-				if (follows && traits.keeps_values) {
+				const RTPlantPoses &poses = p_state->plant_poses;
+				const RTPlantPoses::Range *follows = is_part ? poses.by_assembly.getptr(inst->assembly_group) : (cage && cage->pose != UINT32_MAX ? poses.ranges.getptr(surf) : nullptr);
+				if (follows && follows->keeps && traits.keeps_values) {
 					kept += copies;
 				} else {
 					(follows ? caged : (_rest_view_sees(inst->transformed_aabb) ? still : off_view)) += copies;
@@ -11919,6 +11920,7 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state, const LocalVe
 		group.count = capture.count;
 		group.has_history = known && range->frame == poses.frame - 1 && poses.written == poses.frame - 1;
 		range->frame = poses.frame;
+		range->keeps = capture.keep_word != UINT32_MAX;
 		poses.count += capture.count;
 		poses.groups.push_back(group);
 		cage_captures[capture.surf].pose = range->first;

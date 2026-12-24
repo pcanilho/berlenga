@@ -1722,6 +1722,7 @@ struct RTPlantPoses {
 		uint32_t first = 0;
 		uint32_t count = 0;
 		uint32_t frame = 0; // The last one with a pose.
+		bool keeps = false; // Its plants' RT_KEEP values lie beside their poses.
 	};
 	struct Group { // As Group in plant_poses.glsl.
 		float o[12] = {};
