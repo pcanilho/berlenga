@@ -5089,7 +5089,9 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		o[2] = s.radius;
 		o[3] = s.cloud_cover * env;
 		st.storm_id[st.storm_count - 1] = s.id;
-		st.storm_base[st.storm_count - 1] = s.cloud_base;
+		// Its base takes over from the map's in its first quarter: at once, every cloud within four radii jumped to it
+		// when it was born, and back when it was gone.
+		st.storm_base[st.storm_count - 1] = s.cloud_base > 0.0f ? Math::lerp(st.base_height, s.cloud_base, Math::smoothstep(0.0f, 0.25f, env)) : 0.0f;
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;
 		st.storm_deep[st.storm_count - 1] = s.deep;
