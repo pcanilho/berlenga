@@ -2100,6 +2100,32 @@ queries over 24 km differ by at most 0.003 /m (where the map's 60 m texels smoot
 Still open: the rest of the bakes' time (shape noise reads, cells, wave clouds) is next; a GPU bake of the sky's
 40 km shadow (no CPU reader needs it) and skipping bakes while clouds and sun stand still are the larger steps.
 
+### Each cloud drawn once a round (24 Dec 2026)
+
+The three bakes still kept about 1.5 cores of the cloud box busy without pause in the bamboo meadow (its clouds evolve and
+the bakes go by the clock: a ground shadow a second, the sky's every 2 s, the light grid every 4 s). A sampler put the time
+in the cumulus cells: `cells_at` drew the same few thousand clouds (their place, size, age, crown) again at every sample.
+
+- `WeatherClouds::CellTable`: a bake draws every cell under its box once, on its first row, and all its samples look them
+  up. Under a sun so low that the box holds more than 65,536 cells the samples draw them as before.
+- `extinction_at` tests what is cheap first: above the highest cloud the surroundings can hold it returns before the cover
+  is read, and between the clouds before the shape noise is.
+- The light grid's occupancy test shares a voxel's corners with its neighbour.
+
+Values are unchanged: ten weathers (fair, frozen, broken, mixed, stratocumulus, overcast, storms, an effector, a low sun,
+mixed sizes), 70 baked shadow maps and light grids, bit for bit equal with the cover map off (with it on, two runs of the
+same build differ too, since the map lands on another tick). Processor time in the meadow, per round: ground shadow 434 to
+270 ms, the sky's 844 to 560, light grid 2,560 to 1,150: 1.5 cores to about 0.85.
+
+Skipping rounds is not a saving: with evolving clouds a second changes 4.5% of the ground shadow's texels by over 2%.
+
+What is left belongs on the GPU, as in shipped engines. Unreal's volumetric cloud draws its Beer shadow maps there, and
+Nubis Cubed fills a 256 x 256 x 32 grid of summed density there over 8 frames for 0.1 to 0.2 ms. In order of ease: the
+sky's 40 km shadow (nothing on the processor reads it), the light grid (its post stage and skip grid would move with it),
+the ground shadow last (gameplay reads it on the processor, so it needs a read back a few frames late).
+
+`PERF_FEATURES` counts it: `cloud_bakes`, `cloud_bakes_drawn` (equal to it) and `cloud_bake_us`.
+
 ## Sky cost: split lighting lit side by side, and the relaxed short steps on by default (10 Dec 2026; issue 435)
 
 The 4090 run on d5117884 (meadow PT and raster at 0.75) put split lighting k2/k4 4 to 12% slower than k1 in the

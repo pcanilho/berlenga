@@ -40,6 +40,7 @@
 #include "scene/resources/environment.h"
 #include "scene/resources/sky.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/world/wide_float.h"
@@ -5129,12 +5130,58 @@ float WeatherMap3D::get_cloud_density_at(Vector3 p_position) const {
 	return WeatherClouds::extinction_at(_cloud_state(), p_position);
 }
 
+namespace {
+
+// PERF_FEATURES' cloud_bakes, cloud_bakes_drawn and cloud_bake_us: the rounds, those whose clouds were drawn once for all
+// samples, and the workers' time.
+void count_cloud_bake(const WeatherClouds::CellTable &p_table) {
+	perf_feature_add(PERF_CLOUD_BAKES, 1);
+	if (p_table.size.x > 0) {
+		perf_feature_add(PERF_CLOUD_BAKES_DRAWN, 1);
+	}
+}
+
+struct CloudBakeTime {
+	const uint64_t from = OS::get_singleton()->get_ticks_usec();
+	~CloudBakeTime() { perf_feature_add(PERF_CLOUD_BAKE_US, OS::get_singleton()->get_ticks_usec() - from); }
+};
+
+} // namespace
+
 // One row of the cloud shadow: for each texel, the line through it along the sun crosses the cloud
 // layer, and the optical depth along it gives the sun's transmittance (Frostbite's cloud shadow
 // texture), stored sRGB-encoded as projectors are sampled. Clouds hardly absorb: what they scatter
 // mostly goes on forward, so the light under a cloud is its diffuse transmission in the two-stream
 // approximation, 1 / (1 + 3/4 (1 - g) tau) with g = 0.85 (Bohren 1987), not exp(-tau).
+void WeatherMap3D::ShadowBake::draw_cells() {
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	MutexLock lock(cells.mutex);
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	// Where the lines along the sun through the map's corners meet the layer's bottom and top, and there as far as the
+	// shear moves the samples.
+	Vector2 points[16];
+	int count = 0;
+	const float size = texel * resolution;
+	const Vector2 so = WeatherClouds::shear_offset(state, state.top_max, state.base_min);
+	for (int k = 0; k < 8; k++) {
+		const Vector3 p0 = axis_u * (corner.x + ((k & 1) ? size : 0.0f)) + axis_v * (corner.y + ((k & 2) ? size : 0.0f));
+		const Vector3 p = p0 + to_sun * ((((k & 4) ? state.top_max : state.base_min) - p0.y) / to_sun.y);
+		points[count++] = Vector2(p.x, p.z);
+		points[count++] = Vector2(p.x - so.x, p.z - so.y);
+	}
+	cells.table.build(state, points, count);
+	state.cell_table = &cells.table;
+	count_cloud_bake(cells.table);
+	cells.drawn.set();
+}
+
 void WeatherMap3D::ShadowBake::row(uint32_t p_row, void *) {
+	const CloudBakeTime time;
+	draw_cells();
 	const int n = resolution;
 	const float b = corner.y + (int(p_row) + 0.5f) * texel;
 	for (int x = 0; x < n; x++) {
@@ -5212,6 +5259,7 @@ void WeatherMap3D::_start_shadow_bake() {
 	}
 	ShadowBake &sb = *shadow_bake;
 	sb.state = _cloud_state();
+	sb.cells.drawn.clear();
 	sb.axis_u = basis.get_column(0);
 	sb.axis_v = -basis.get_column(1);
 	sb.to_sun = to_sun;
@@ -5287,6 +5335,7 @@ void WeatherMap3D::_start_sky_shadow_bake() {
 	sb.sky = true;
 	sb.steps = 16;
 	sb.state = _cloud_state();
+	sb.cells.drawn.clear();
 	sb.axis_u = basis.get_column(0);
 	sb.axis_v = -basis.get_column(1);
 	sb.to_sun = to_sun;
@@ -5357,13 +5406,52 @@ float WeatherMap3D::LightGridBake::above(int p_level, float p_x, float p_z) cons
 // One row of the level being baked. Each voxel's optical depth toward the sun out of the layer: its path up to
 // the next level's height, marched, plus the next level's (already baked) value where the path meets it. Off
 // the box's side, or from the top level, the path is marched the rest of the way (to 24 km).
+void WeatherMap3D::LightGridBake::draw_cells() {
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	MutexLock lock(cells.mutex);
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	// The box, and as far toward the sun as its paths run inside it, up to a sixth of its width (past it a sample draws
+	// its own cells).
+	Vector2 points[16];
+	int count = 0;
+	const float size = texel * kLightGridResolution;
+	const Vector2 so = WeatherClouds::shear_offset(state, state.top_max, state.base_min);
+	const Vector2 along = (Vector2(to_sun.x, to_sun.z) * ((y1 - y0) / to_sun.y)).limit_length(size / 6.0f);
+	for (int k = 0; k < 8; k++) {
+		const Vector2 p = corner + Vector2((k & 1) ? size : 0.0f, (k & 2) ? size : 0.0f) + ((k & 4) ? along : Vector2());
+		points[count++] = p;
+		points[count++] = p - so;
+	}
+	cells.table.build(state, points, count);
+	state.cell_table = &cells.table;
+	if (evolving) {
+		cells_ahead.table.build(state_ahead, points, count);
+		state_ahead.cell_table = &cells_ahead.table;
+	}
+	count_cloud_bake(cells.table);
+	cells.drawn.set();
+}
+
+// Whether there is cloud at a point, now or at the grid's last read.
+bool WeatherMap3D::LightGridBake::occupied_at(const Vector3 &p_pos) const {
+	return WeatherClouds::extinction_at(state, p_pos) > 0.0f || (evolving && WeatherClouds::extinction_at(state_ahead, p_pos) > 0.0f);
+}
+
 void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
+	const CloudBakeTime time;
+	draw_cells();
 	const int n = kLightGridResolution;
 	const float dy = (y1 - y0) / kLightGridLevels;
 	const float y = y0 + (level + 0.5f) * dy;
 	const float reach = dy / to_sun.y; // along the path, to the next level
 	const int steps = CLAMP(int(Math::ceil(reach / 128.0f)), 1, 16);
 	const float step = reach / steps;
+	// Neighbouring voxels share two of their lower faces' corners: the last voxel's, 0 or 1, -1 where it didn't look.
+	int8_t shared[2] = { -1, -1 };
 	for (int xi = 0; xi < n; xi++) {
 		const Vector3 p(corner.x + (xi + 0.5f) * texel, y, corner.y + (p_row + 0.5f) * texel);
 		float t = 0.0f;
@@ -5396,11 +5484,16 @@ void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
 			// Occupancy: the centre and the lower face's corners (Unreal samples voxel corners for its empty-space
 			// grid), now and at the grid's last read; the dilation in LightGridBake::build_skip covers what falls between.
 			const float yb = y0 + level * dy;
-			const Vector3 q[5] = { p, Vector3(p.x - 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x - 0.5f * texel, yb, p.z + 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z + 0.5f * texel) };
-			bool occ = sigma > 0.0f;
-			for (int k = 0; k < 5 && !occ; k++) {
-				occ = (k > 0 && WeatherClouds::extinction_at(state, q[k]) > 0.0f) || (evolving && WeatherClouds::extinction_at(state_ahead, q[k]) > 0.0f);
+			int8_t corners[4] = { shared[0], -1, shared[1], -1 };
+			bool occ = sigma > 0.0f || (evolving && WeatherClouds::extinction_at(state_ahead, p) > 0.0f);
+			for (int k = 0; k < 4 && !occ; k++) {
+				if (corners[k] < 0) {
+					corners[k] = occupied_at(Vector3(p.x + ((k & 1) ? 0.5f : -0.5f) * texel, yb, p.z + ((k & 2) ? 0.5f : -0.5f) * texel)) ? 1 : 0;
+				}
+				occ = corners[k] > 0;
 			}
+			shared[0] = corners[1];
+			shared[1] = corners[3];
 			occupied_w[(level * n + int(p_row)) * n + xi] = occ ? 1 : 0;
 		}
 		lit_w[(level * n + int(p_row)) * n + xi] = (1.0f - Math::exp(-sigma * texel)) / (1.0f + 0.75f * (1.0f - 0.85f) * t);
@@ -5458,6 +5551,7 @@ void WeatherMap3D::_start_light_grid_bake() {
 	}
 	LightGridBake &lb = *light_grid_bake;
 	lb.state = _cloud_state();
+	lb.cells.drawn.clear();
 	lb.to_sun = to_sun;
 	lb.texel = kLightGridExtent / kLightGridResolution;
 	const Vector3 c = _follow_position();

@@ -11955,7 +11955,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "asyn
 		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
 		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
-		"height_field_draws", "height_field_ktris", "shelter_idle"]
+		"height_field_draws", "height_field_ktris", "shelter_idle", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
