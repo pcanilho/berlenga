@@ -711,6 +711,8 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 // never weighs more than the light itself.
 constexpr float RT_THIN_CASTER_MAX = 0.25f;
 
+constexpr uint32_t RT_THIN_LIGHT_VERTEX_COLOR = 1u << 30;
+
 // RT_MaterialData::thin_light.
 static uint32_t rt_thin_light_code(float p_r, float p_g, float p_b) {
 	const auto unorm10 = [](float p_value) { return uint32_t(Math::sqrt(CLAMP(p_value, 0.0f, 1.0f)) * 1023.0f + 0.5f); };
@@ -4290,6 +4292,7 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_OTHER_SHADERS,
 	RT_LEAF_COUNT_THIN_RAYS,
 	RT_LEAF_COUNT_CUT_SHADERS,
+	RT_LEAF_COUNT_RAYGEN_RAYS,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4302,9 +4305,9 @@ static uint64_t _rt_leaf_count() {
 void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 	ERR_FAIL_COND(p_data.size() < int64_t(RT_LEAF_COUNT_MAX * sizeof(uint32_t)));
 	const uint32_t *c = reinterpret_cast<const uint32_t *>(p_data.ptr());
-	const double rays = MAX(1.0, double(c[RT_LEAF_COUNT_RAYS]));
-	print_line(vformat("RT_LEAF_COUNT light rays %d; first ended at a thin caster %d (%.1f%%); leaves answered by the material %d; shaders run: thin casters %d (%.4f a ray), other surfaces that pass light %d (%.4f), cut-outs %d (%.4f)",
-			c[RT_LEAF_COUNT_RAYS], c[RT_LEAF_COUNT_THIN_RAYS], 100.0 * c[RT_LEAF_COUNT_THIN_RAYS] / rays, c[RT_LEAF_COUNT_BY_MATERIAL],
+	const double rays = MAX(1.0, double(c[RT_LEAF_COUNT_RAYS]) + double(c[RT_LEAF_COUNT_RAYGEN_RAYS]));
+	print_line(vformat("RT_LEAF_COUNT light rays %d from hits and %d from ray generation; first ended at a thin caster %d (%.1f%%); leaves answered by the material %d; shaders run: thin casters %d (%.4f a ray), other surfaces that pass light %d (%.4f), cut-outs %d (%.4f)",
+			c[RT_LEAF_COUNT_RAYS], c[RT_LEAF_COUNT_RAYGEN_RAYS], c[RT_LEAF_COUNT_THIN_RAYS], 100.0 * c[RT_LEAF_COUNT_THIN_RAYS] / MAX(1.0, double(c[RT_LEAF_COUNT_RAYS])), c[RT_LEAF_COUNT_BY_MATERIAL],
 			c[RT_LEAF_COUNT_THIN_SHADERS], c[RT_LEAF_COUNT_THIN_SHADERS] / rays, c[RT_LEAF_COUNT_OTHER_SHADERS], c[RT_LEAF_COUNT_OTHER_SHADERS] / rays,
 			c[RT_LEAF_COUNT_CUT_SHADERS], c[RT_LEAF_COUNT_CUT_SHADERS] / rays));
 }
@@ -4356,7 +4359,7 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 			const RID material = entry && entry->ptr ? RID::from_uint64((uint64_t(entry->cached_rid_version) << 32) | slot) : RID();
 			if (material_storage->owns_material(material)) {
 				const String path = material_storage->material_get_shader_path_hint(material);
-				names[entry->ptr->table_index] = path.is_empty() ? String(entry->ptr->is_custom_shader ? "custom shader without a path" : "BaseMaterial3D") : path;
+				names[entry->ptr->table_index] = vformat("hit group %d%s%s", entry->ptr->rt_sbt_offset, entry->ptr->is_custom_shader ? "" : ", BaseMaterial3D", path.is_empty() ? path : String(", ") + path);
 			}
 		}
 	}
@@ -10315,6 +10318,21 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		if (thin_light.get_type() == Variant::VECTOR3) {
 			const Vector3 l = thin_light;
 			mat.thin_light = rt_thin_light_code(l.x, l.y, l.z);
+		} else if (thin_light.get_type() == Variant::VECTOR4) {
+			const Vector4 l = thin_light;
+			mat.thin_light = rt_thin_light_code(l.x, l.y, l.z);
+			if (l.w > 0.5f) {
+				static const StringName worn_name = StringName("rt_thin_caster_light_worn", true);
+				static const StringName dead_name = StringName("rt_thin_caster_light_dead", true);
+				const Variant worn = material_storage->material_get_param(p_material_rid, worn_name);
+				const Variant dead = material_storage->material_get_param(p_material_rid, dead_name);
+				const Vector3 living(l.x, l.y, l.z);
+				const Vector3 w = worn.get_type() == Variant::VECTOR3 ? Vector3(worn) : living;
+				const Vector3 d = dead.get_type() == Variant::VECTOR3 ? Vector3(dead) : w;
+				mat.thin_light |= RT_THIN_LIGHT_VERTEX_COLOR;
+				mat.thin_light_worn = rt_thin_light_code(w.x, w.y, w.z);
+				mat.thin_light_dead = rt_thin_light_code(d.x, d.y, d.z);
+			}
 		}
 		{
 			// As the 8 Dec opaque-traversal branch had it (lavapipe parity at the noise floor): a cut-out surface is cut or

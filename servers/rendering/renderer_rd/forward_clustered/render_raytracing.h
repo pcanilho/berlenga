@@ -357,8 +357,11 @@ struct alignas(16) RT_MaterialData {
 	} shadow_opacity;
 	// A thin caster (RT_MAT_BLEND_CLASS_THIN): the light it lets through, unorm10 rgb (linear), and bit 31 when known: a
 	// BaseMaterial3D's from its colours, a custom shader's from its uniform rt_thin_caster_light (GLSL rt_entry_thin_light()).
+	// Bit 30: times the vertex colour, with thin_light_worn at vertex alpha 0.65 and thin_light_dead at 0 (the uniforms
+	// rt_thin_caster_light as a vec4 with w = 1, rt_thin_caster_light_worn and rt_thin_caster_light_dead).
 	uint32_t thin_light;
-	uint32_t reserved[2]; // std430 rounds the struct to its vec4 alignment.
+	uint32_t thin_light_worn;
+	uint32_t thin_light_dead;
 };
 static_assert(sizeof(RT_MaterialData) == 192, "RT_MaterialData must be 192 bytes for std430, with every bitfield struct in one uint");
 static_assert(BindlessBlock::MAX_BINDLESS_TEXTURES <= (1u << RT_MaterialData::TEXTURE_INDEX_BITS), "Bindless texture indices must fit RT_MaterialData textures");

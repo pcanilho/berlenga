@@ -778,6 +778,44 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 #define RT_THIN_WALK_REST 2u // Only what has a shader of its own to ask: glass, cut-outs, blended surfaces.
 #define RT_THIN_WALK_SHADERS 3u // Every caster's own shader.
 
+// The triangle a hit object holds, as RT_GL_PRIMITIVE_ID. Only NVIDIA's reordering extension tells a cluster structure's
+// cluster; without it the triangle stays unknown there and the caster's own shader answers.
+#define RT_TRIANGLE_UNKNOWN 0xFFFFFFFFu
+#ifndef RT_CLUSTERS
+#define RT_HIT_OBJECT_TRIANGLE(m_hit) uint(hitObjectGetPrimitiveIndexEXT(m_hit))
+#elif defined(RT_SER_NV)
+#define RT_HIT_OBJECT_TRIANGLE(m_hit) uint(hitObjectGetPrimitiveIndexEXT(m_hit) + max(hitObjectGetClusterIdNV(m_hit), 0))
+#else
+#define RT_HIT_OBJECT_TRIANGLE(m_hit) RT_TRIANGLE_UNKNOWN
+#endif
+
+// The light the thin caster p_entry lets through at triangle p_primitive. w: 1, or 0 when only its own shader knows.
+// One value a material, or (RT_THIN_LIGHT_VERTEX_COLOR) that times the triangle's mean vertex colour, where leaves, petals
+// and stalks share a surface: alpha 1 is living tissue, RT_THIN_LIGHT_WORN_ALPHA the material's worn value, 0 its dead one.
+vec4 rt_entry_thin_light(uint p_entry, uint p_primitive) {
+	const uint material_index = geometries[p_entry].material_index & RT_MATERIAL_INDEX_MASK;
+	const uint code = materials[material_index].thin_light;
+	vec3 light = rt_thin_light_decode(code);
+	if ((code & RT_THIN_LIGHT_VERTEX_COLOR) != 0u) {
+		if (p_primitive == RT_TRIANGLE_UNKNOWN) {
+			return vec4(0.0);
+		}
+		GeometryData geom = geometries[p_entry];
+		rt_resolve_streamed(geom, p_primitive);
+		uint i0, i1, i2;
+		get_triangle_indices_ex(geom, p_primitive, i0, i1, i2);
+		const vec4 color = fetch_color(geom, i0, i1, i2, vec3(1.0 / 3.0));
+		light *= color.rgb;
+		if (color.a < 0.998) {
+			const vec3 worn = rt_thin_light_decode(materials[material_index].thin_light_worn);
+			light = color.a >= RT_THIN_LIGHT_WORN_ALPHA
+					? mix(worn, light, (color.a - RT_THIN_LIGHT_WORN_ALPHA) / (1.0 - RT_THIN_LIGHT_WORN_ALPHA))
+					: mix(rt_thin_light_decode(materials[material_index].thin_light_dead), worn, color.a / RT_THIN_LIGHT_WORN_ALPHA);
+		}
+	}
+	return vec4(light, float(code >> 31u));
+}
+
 vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, uint p_shadow_mask, inout uint r_rng) {
 	rt_leaf_count(RT_LEAF_COUNT_RAYS);
 	const PathPayload saved_payload = payload;
@@ -816,6 +854,7 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 		path_pack(payload, shadow_ps);
 
 		uint entry = RT_SHADOW_HIT_NONE;
+		uint primitive = 0u;
 		float hit_t = 0.0;
 #ifdef USE_SER
 		hitObjectEXT hitObject;
@@ -825,16 +864,18 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 		const bool stopped = hitObjectIsHitEXT(hitObject);
 		if (stopped) {
 			entry = hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject);
+			primitive = RT_HIT_OBJECT_TRIANGLE(hitObject);
 			hit_t = hitObjectGetRayTMaxEXT(hitObject);
 		}
 		shadow_ps = path_unpack(payload);
 #else
-		// The closest hit reports the entry; the miss shader moves the light let through into the radiance.
+		// The closest hit reports the entry and its triangle; the miss shader moves the light let through into the radiance.
 		payload.oct_offset_nrm = RT_SHADOW_HIT_NONE;
 		traceRayEXT(tlas, ray_flags,
 				p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0,
 				p_origin, t_min, p_direction, p_max_dist - 0.001, 0);
 		entry = payload.oct_offset_nrm;
+		primitive = payload.oct_next_dir;
 		hit_t = payload.hit_t;
 		const bool stopped = entry != RT_SHADOW_HIT_NONE;
 		shadow_ps = path_unpack(payload);
@@ -856,7 +897,7 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 		if (mode >= RT_THIN_WALK_REST || rt_shadow_clear_only || !rt_is_thin_caster(rt_entry_material_flags(entry))) {
 			break;
 		}
-		const vec4 through = rt_entry_thin_light(entry);
+		const vec4 through = rt_entry_thin_light(entry, primitive);
 #ifdef RT_LEAF_COUNT
 		if (leg == 0u) {
 			rt_leaf_count(RT_LEAF_COUNT_THIN_RAYS);
@@ -915,9 +956,13 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 #ifdef USE_SER
 	const bool to_sky = (p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u;
 	const bool thin_filters = !to_sky && rt_thin_shadow_filters(origin, direction, rng_state);
-#if defined(RT_LEAF_COUNT) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+#ifdef RT_LEAF_COUNT
 	if (!to_sky) {
+#ifdef RT_LIGHTS_TRACE_SHADOWS_ONLY
+		rt_leaf_count(RT_LEAF_COUNT_RAYGEN_RAYS);
+#else
 		rt_leaf_count(RT_LEAF_COUNT_RAYS);
+#endif
 	}
 #endif
 	const uint opacity_flags = to_sky ? RT_SKY_VISIBILITY_RAY_FLAGS : (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
@@ -949,9 +994,13 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	// Save full payload, set up shadow ray, then restore after trace.
 	const bool to_sky = (p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u;
 	const bool thin_filters = !to_sky && rt_thin_shadow_filters(origin, direction, rng_state);
-#if defined(RT_LEAF_COUNT) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+#ifdef RT_LEAF_COUNT
 	if (!to_sky) {
+#ifdef RT_LIGHTS_TRACE_SHADOWS_ONLY
+		rt_leaf_count(RT_LEAF_COUNT_RAYGEN_RAYS);
+#else
 		rt_leaf_count(RT_LEAF_COUNT_RAYS);
+#endif
 	}
 #endif
 	const uint opacity_flags = to_sky ? RT_SKY_VISIBILITY_RAY_FLAGS : (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();

@@ -7097,6 +7097,34 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 	return t;
 }
 
+// The means of a baked leaf over the blade itself (p_inside, one byte a texel; empty: all of it), linear: its colour, and
+// the light it lets through as a share of that colour. The product's mean, as veins are both paler and darker behind.
+static void _mean_leaf_light(const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_backlight, const LocalVector<uint8_t> &p_inside, Color &r_albedo, Color &r_backlight) {
+	float linear[256];
+	for (int i = 0; i < 256; i++) {
+		linear[i] = Color(i / 255.0f, 0, 0).srgb_to_linear().r;
+	}
+	const int texels = p_albedo.size() / 3;
+	const uint8_t *a = p_albedo.ptr();
+	const uint8_t *b = p_backlight.ptr();
+	double albedo[3] = {}, light[3] = {};
+	int64_t inside = 0;
+	for (int i = 0; i < texels; i++) {
+		if (!p_inside.is_empty() && !p_inside[i]) {
+			continue;
+		}
+		inside++;
+		for (int k = 0; k < 3; k++) {
+			albedo[k] += linear[a[i * 3 + k]];
+			light[k] += linear[a[i * 3 + k]] * (b[i * 3 + k] / 255.0f);
+		}
+	}
+	for (int k = 0; k < 3; k++) {
+		r_albedo[k] = inside > 0 ? float(albedo[k] / inside) : 0.0f;
+		r_backlight[k] = albedo[k] > 0.0 ? float(light[k] / albedo[k]) : 0.0f;
+	}
+}
+
 PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture &p_spec, uint32_t p_seed) const {
 	const int res = texture_size;
 	RandomPCG r;
@@ -7344,6 +7372,8 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 	uint8_t *bw = bl.ptrw();
 	LocalVector<float> height;
 	height.resize(res * res);
+	LocalVector<uint8_t> inside;
+	inside.resize(res * res);
 	const uint32_t ns = p_seed * 31u + 5u;
 	for (int y = 0; y < res; y++) {
 		const float v = (y + 0.5f) / res;
@@ -7400,6 +7430,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 			bw[i * 3 + 1] = uint8_t(CLAMP(int(tb.g * 255.0f), 0, 255));
 			bw[i * 3 + 2] = uint8_t(CLAMP(int(tb.b * 255.0f), 0, 255));
 			height[i] = -0.9f * vn + 0.35f * (1.0f - MIN(bv * 3.0f, 1.0f)) + 0.15f * n2;
+			inside[i] = margin >= 0.0f;
 		}
 	}
 	// Normal map from the height (tangent space, Godot's +Y up convention).
@@ -7428,6 +7459,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
 	set.normal = ImageTexture::create_from_image(ni);
 	set.backlight = ImageTexture::create_from_image(bi);
+	_mean_leaf_light(alb, bl, inside, set.mean_albedo, set.mean_backlight);
 	return set;
 }
 
@@ -7534,6 +7566,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
 	set.normal = ImageTexture::create_from_image(ni);
 	set.backlight = ImageTexture::create_from_image(bi);
+	_mean_leaf_light(alb, bl, LocalVector<uint8_t>(), set.mean_albedo, set.mean_backlight);
 	return set;
 }
 
@@ -8766,11 +8799,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v62"; // v62: wind phases from an integer hash (v61 on its own branch); v61: impostors keep the plant, not a flat copy of it, and their atlases are block compressed; v60: a cage corner moves with the plant, not with one leaf; v59: a path traced hit does not pose the plant again; v58: needle trees' wood levels leave thin side shoots to their sprays (tree-shadow-levels.md); v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v63"; // v63: leaves tell shadow rays the light they let through (thin-shadow-casters.md); v62: wind phases from an integer hash (v61 on its own branch); v61: impostors keep the plant, not a flat copy of it, and their atlases are block compressed; v60: a cage corner moves with the plant, not with one leaf; v59: a path traced hit does not pose the plant again; v58: needle trees' wood levels leave thin side shoots to their sprays (tree-shadow-levels.md); v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v59"; // v59: as sets v62; v58: as sets v61; v57: as sets v60; v56: as sets v59; v55: as sets v58; v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v60"; // v60: as sets v63; v59: as sets v62; v58: as sets v61; v57: as sets v60; v56: as sets v59; v55: as sets v58; v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -9223,6 +9256,11 @@ uniform vec3 base_color : source_color = vec3(1.0);
 uniform vec3 backlight_color : source_color = vec3(0.0);
 uniform float roughness = 0.7;
 uniform vec3 dead_color : source_color = vec3(0.36, 0.24, 0.11);
+// For the path tracer's shadow rays, which take a leaf's light from its material (PlantGenerator::_set_thin_light()).
+// Declared, though the shader reads none of them: a copied or cached material keeps only its shader's uniforms.
+uniform vec4 rt_thin_caster_light;
+uniform vec3 rt_thin_caster_light_worn;
+uniform vec3 rt_thin_caster_light_dead;
 uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as much (trample and snow; not the wind).
 // The wind's bend (docs/ideas/plant-generator.md, "Wind from measured values"): the lean (rad, tip offset over height) as
 // wind_bend U^2 with U at the plant's top (drag quadratic in the wind), or wind_lin U for a crown that streamlines
@@ -10092,6 +10130,9 @@ Array PlantGenerator::make_climber_leaves(int p_climber, int p_variants) {
 	return out;
 }
 
+// Transmittance over reflectance of a fresh leaf (PROSPECT, see _bake_leaf_texture()), linear.
+static const Color LEAF_BACKLIGHT = Color(0.55f, 0.85f, 0.35f);
+
 Ref<ShaderMaterial> PlantGenerator::_textured_material(const TextureSet &p_set, float p_roughness) const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
@@ -10101,6 +10142,30 @@ Ref<ShaderMaterial> PlantGenerator::_textured_material(const TextureSet &p_set, 
 	m->set_shader_parameter("backlight_tex", p_set.backlight);
 	m->set_shader_parameter("roughness", p_roughness);
 	return m;
+}
+
+// The light a plant's surface lets through (linear): what the path tracer's shadow rays take for each leaf they meet
+// (rendering/pathtracing/thin_shadow_light_by_material), without running the shader. The fragment()'s ALBEDO times
+// BACKLIGHT for living tissue, for the yellowed (vertex alpha 0.65, where most passes) and for the dead (0); the ray mixes them by
+// the hit triangle's alpha and multiplies the living one by its colour, which tells leaf from petal from stalk where they
+// share a surface. The plant's own tone has mean 1.
+void PlantGenerator::_set_thin_light(const Ref<ShaderMaterial> &p_material, const Color &p_albedo, const Color &p_backlight) {
+	const Variant dead_param = p_material->get_shader_parameter("dead_color");
+	const Color dead_color = (dead_param.get_type() == Variant::COLOR ? Color(dead_param) : Color(0.36f, 0.24f, 0.11f)).srgb_to_linear();
+	const float luma = 0.2126f * p_albedo.r + 0.7152f * p_albedo.g + 0.0722f * p_albedo.b;
+	const Color yellow = Color(0.30f, 0.20f, 0.025f) * CLAMP(luma * 8.0f, 0.6f, 1.4f);
+	const Color brown = dead_color * CLAMP(luma * 6.0f, 0.55f, 1.5f);
+	constexpr float WORN = 0.35f; // 1 - RT_THIN_LIGHT_WORN_ALPHA (raytracing_entry_material_inc.glsl).
+	const Color yellowed = p_albedo.lerp(yellow.lerp(brown, Math::smoothstep(0.35f, 0.85f, WORN)), Math::smoothstep(0.0f, 0.5f, WORN));
+	Vector3 living, worn, dead;
+	for (int k = 0; k < 3; k++) {
+		living[k] = p_albedo[k] * p_backlight[k];
+		worn[k] = yellowed[k] * p_backlight[k] * (1.0f - 0.7f * WORN);
+		dead[k] = brown[k] * p_backlight[k] * 0.3f;
+	}
+	p_material->set_shader_parameter("rt_thin_caster_light", Vector4(living.x, living.y, living.z, 1.0f));
+	p_material->set_shader_parameter("rt_thin_caster_light_worn", worn);
+	p_material->set_shader_parameter("rt_thin_caster_light_dead", dead);
 }
 
 Ref<ShaderMaterial> PlantGenerator::_silk_material() const {
@@ -10136,7 +10201,7 @@ Ref<ShaderMaterial> PlantGenerator::_material(const Color &p_color, float p_roug
 	m->set_shader_parameter("roughness", p_roughness);
 	// Thin leaves and petals pass light through (the engine's back lighting, raster and traced).
 	// Transmittance over reflectance of a fresh leaf (PROSPECT, see _bake_leaf_texture()); the uniform is sRGB.
-	m->set_shader_parameter("backlight_color", p_backlight ? Color(0.55f, 0.85f, 0.35f).linear_to_srgb() : Color(0, 0, 0));
+	m->set_shader_parameter("backlight_color", p_backlight ? LEAF_BACKLIGHT.linear_to_srgb() : Color(0, 0, 0));
 	return m;
 }
 
@@ -11852,6 +11917,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 			}
 		}
 		Ref<ShaderMaterial> mat;
+		Color thin_albedo, thin_backlight = Color(0, 0, 0); // _set_thin_light(); mushrooms let none through.
 		if (textures && (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_SPHAGNUM || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_FIRE_MOSS || preset == PRESET_REINDEER_LICHEN) && s == SURFACE_CENTRE) {
 			const uint64_t key = (uint64_t(preset) << 40) ^ (uint64_t(s) << 36) ^ (uint64_t(uint32_t(seed % 3)) << 32) ^ uint64_t(Math::abs(int(leaf_color.to_rgba32()) % 1000003)) ^ (uint64_t(texture_size) << 44);
 			TextureSet *ts = texture_cache.getptr(key);
@@ -11860,6 +11926,8 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				ts = texture_cache.getptr(key);
 			}
 			mat = _textured_material(*ts, 0.9f);
+			thin_albedo = ts->mean_albedo;
+			thin_backlight = ts->mean_backlight;
 		} else if (is_silk(preset) && s == SURFACE_CENTRE) {
 			mat = _silk_material();
 		} else if (is_mushroom(preset)) {
@@ -11876,15 +11944,27 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				ts = texture_cache.getptr(key);
 			}
 			mat = _textured_material(*ts, roughness[s]);
+			thin_albedo = ts->mean_albedo;
+			thin_backlight = ts->mean_backlight;
 		} else {
 			mat = _material(colors[s], roughness[s], s != SURFACE_CENTRE);
+			thin_albedo = colors[s].srgb_to_linear();
+			thin_backlight = s != SURFACE_CENTRE ? LEAF_BACKLIGHT : Color(0, 0, 0);
 		}
 		if (tint_gain > 1.0f) {
 			// A copy: the textured materials are shared through the texture cache.
 			mat = mat->duplicate();
 			const Variant bc = mat->get_shader_parameter("base_color");
 			const Color base = bc.get_type() == Variant::COLOR ? Color(bc) : Color(1, 1, 1);
-			mat->set_shader_parameter("base_color", Color(base.r * tint_gain, base.g * tint_gain, base.b * tint_gain, base.a));
+			const Color tinted = Color(base.r * tint_gain, base.g * tint_gain, base.b * tint_gain, base.a);
+			mat->set_shader_parameter("base_color", tinted);
+			const Color before = base.srgb_to_linear(), after = tinted.srgb_to_linear();
+			for (int k = 0; k < 3; k++) {
+				thin_albedo[k] *= after[k] / MAX(before[k], 1e-6f);
+			}
+		}
+		if (!is_silk(preset) || s != SURFACE_CENTRE) {
+			_set_thin_light(mat, thin_albedo, thin_backlight);
 		}
 		mat->set_shader_parameter("height", MAX(plant_height * size, 0.05f));
 		// Sun and shade leaves: leaves and stems change colour with their light, petals and litter do not.

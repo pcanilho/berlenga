@@ -12,12 +12,15 @@ MaterialData rt_entry_material(uint p_geometry_idx) {
 
 // The light a thin caster lets through, by its material alone (C++ RT_MaterialData::thin_light): the square roots of
 // rgb, unorm10 each (a dark blade lets half a percent through: five steps of a plain unorm10).
-// w: 1, or 0 when only the surface's own shader knows.
-vec4 rt_entry_thin_light(uint p_geometry_idx) {
-	const uint code = materials[geometries[p_geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].thin_light;
-	const vec3 root = vec3(uvec3(code, code >> 10u, code >> 20u) & 0x3FFu) * (1.0 / 1023.0);
-	return vec4(root * root, float(code >> 31u));
+vec3 rt_thin_light_decode(uint p_code) {
+	const vec3 root = vec3(uvec3(p_code, p_code >> 10u, p_code >> 20u) & 0x3FFu) * (1.0 / 1023.0);
+	return root * root;
 }
+
+// Of a thin light code: times the hit triangle's vertex colour, see rt_entry_thin_light() (raytracing_lights_inc.glsl).
+#define RT_THIN_LIGHT_VERTEX_COLOR 0x40000000u
+// The vertex alpha of thin_light_worn: a yellowing leaf at its brightest, between living (1) and dead (0).
+#define RT_THIN_LIGHT_WORN_ALPHA 0.65
 
 // RT_MAT_FLAG_* of the TLAS geometry entry p_geometry_idx.
 uint rt_entry_material_flags(uint p_geometry_idx) {

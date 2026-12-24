@@ -40,6 +40,7 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #define hitObjectIsHitEXT hitObjectIsHitNV
 #define hitObjectGetInstanceCustomIndexEXT hitObjectGetInstanceCustomIndexNV
 #define hitObjectGetGeometryIndexEXT hitObjectGetGeometryIndexNV
+#define hitObjectGetPrimitiveIndexEXT hitObjectGetPrimitiveIndexNV
 #define hitObjectGetRayTMaxEXT hitObjectGetRayTMaxNV
 #define reorderThreadEXT reorderThreadNV
 #else
@@ -126,6 +127,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 #else
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
 #endif
+#include "raytracing_leaf_count_inc.glsl"
 #include "raytracing_lights_inc.glsl"
 #include "raytracing_emissive_pool_inc.glsl"
 #include "raytracing_radiance_octmap_inc.glsl"
@@ -3495,6 +3497,7 @@ void main() {
 #define hitObjectIsHitEXT hitObjectIsHitNV
 #define hitObjectGetInstanceCustomIndexEXT hitObjectGetInstanceCustomIndexNV
 #define hitObjectGetGeometryIndexEXT hitObjectGetGeometryIndexNV
+#define hitObjectGetPrimitiveIndexEXT hitObjectGetPrimitiveIndexNV
 #define hitObjectGetRayTMaxEXT hitObjectGetRayTMaxNV
 #define reorderThreadEXT reorderThreadNV
 #else
@@ -5145,9 +5148,10 @@ void main() {
 		return;
 	}
 #if !defined(USE_SER) && !defined(RT_STAGE_SHADE)
-	// A shadow ray that asks what stopped it (lights_trace_thin_walk()): the entry and the distance, nothing shaded.
+	// A shadow ray that asks what stopped it (lights_trace_thin_walk()): the entry, its triangle and the distance, nothing shaded.
 	if (is_shadow_ray(payload.packed_bounces_flags)) {
 		payload.oct_offset_nrm = RT_HIT_GEOMETRY_IDX;
+		payload.oct_next_dir = uint(RT_GL_PRIMITIVE_ID);
 		payload.hit_t = gl_HitTEXT;
 		return;
 	}

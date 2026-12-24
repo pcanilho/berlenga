@@ -757,6 +757,7 @@ void GrassField3D::_build_material() {
 	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster;\n\n";
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
+	code += "uniform vec3 rt_thin_caster_light; // _update_thin_light(); declared so that copied materials keep it.\n";
 	code += "uniform vec2 fallback_wind;\nuniform float wind_response;\nuniform float view_facing;\nuniform vec4 fade_band;\n";
 	// The sward's mean height (a crop's at heading): the size of its coherent gust structures (grass_wind_fronts()).
 	code += "uniform float canopy_height = 0.5;\n";
