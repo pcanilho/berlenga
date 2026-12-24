@@ -583,6 +583,36 @@ shader that writes and discards cannot have its depth test run first, so hidden 
 A view with a material that uses the stencil, or without the depth prepass, draws all of such a tile with the full shader.
 Setting: `rendering/terrain/virtual_texture/page_shader_split` (on).
 
+### What the split's last pixels cost (24 Dec)
+
+Ask: the valley's usual view spends 15.0 ms on the opaque pass, 5.5 with every pixel on the page shader (4090, 24 Dec, 1920 x
+1080 drawn). What do the other 9 ms buy?
+
+- About 1% of the pixels need the full shader, and in the still they do: small patches where a page holds another surface.
+- 2,837 of 2,845 ground draws are split, but the split itself is cheap: the pick shader is 1,017 instructions and 60
+  registers on RADV (navi31, `terrain_shader_smoke`'s material), the page shader 16,124 and 120, the full one 136,447
+  and 252 with 1,755 spills. The prepass, the same geometry once more, takes 0.33 ms.
+- A cache of 40 pages a side served 0.3% more of the pixels and saved 1.6 ms: about 0.5 ms for each 0.1% of the screen.
+
+So the lever is fewer such pixels. Most of them (0.6 to 0.7%) reported another face's depth. In the side debug view
+(`landscape_edits --uplift=4 --up=0.5 --back=8`) these were two things:
+
+- Faces behind a ledge or a ridge of the same slab, which a side's page can't hold. They now read the page from above
+  where its height says it holds them. Ground is a height over the plan, so only what lies under an overhang is hidden
+  from there. Choosing the view that sees a face by a depth test is projective texturing's (Debevec et al. 1998); no newer
+  terrain talk found on it.
+- Whole contour lines on slopes read from above. The height was stored wrapped, and where it jumps from 1 to 0 the filter
+  gives values between that match nothing. It is folded back and forth now.
+
+| The view above, 640 x 360, lavapipe | Pixels with another face's depth | Pixels off by more than 8 of 255 |
+| --- | --- | --- |
+| Before | 330 | |
+| Hidden faces read the page from above | 187 | 29 |
+| And the height folded | 16 | 160 |
+
+The largest of those changes are single black pixels of the blend that are gone. Not timed on a graphics card yet: by the
+figure above the valley's 0.6 to 0.7% would be worth about 3 ms, if they are of these two kinds there too.
+
 ### Do the pages look right in the valley? (23 Dec)
 
 With the cache covering the view the valley's far cliffs changed: dark ledge lines and thin green bands where the blend
@@ -840,6 +870,60 @@ twice. So one pixel of every 8 x 8 cell tries the cheap group each frame and lea
 
 `rendering/pathtracing/cheap_camera_hits` (on), switchable at run time. `view.gd --page-ab=N` draws on, off, on, off in
 one launch.
+
+## The ground round a character (24 Dec)
+
+GroundSurface3D draws the ground round a character itself (32 m across), so that it can be pressed, dug and wetted. That patch
+never read a page: its prints change all the time and a page does not hold them. A player standing in the valley sees mostly
+patch, and all of it took the blend per pixel.
+
+Others: Call of Duty's terrain always has a page to fall back on and never blends layers at the pixel (Etienne, SIGGRAPH
+Advances 2023); Assassin's Creed Shadows shades its rays' terrain hits from a world-space atlas (SIGGRAPH Advances 2025); RTX
+Remix bakes the layers into one material for its rays (docs, current). Unreal projects lay tracks over the runtime virtual
+texture's result or write them into its pages. No newer talk (GDC and SIGGRAPH 2026 searched) says how a path tracer shades
+ground that deforms.
+
+Most of the patch is untouched, and there it draws the very ground the pages were baked from. So the choice is per pixel:
+`tm_patch_touched()` reads the deform field at the point (pressed or raised by over 6 mm, water, a tint) and asks for cracks,
+laid mud and sand with real ripples. Anything found takes the blend and the mud, print and water code as before; the rest
+reads its page. The bed's own fixed roughness (up to 3 mm) is in that field everywhere, so it does not count as a mark: its
+slope goes on top of the page's normal.
+
+Allowed to read pages, the patch still found almost none that matched ("another face's depth", the side debug view). The bake
+drew the landscape with the vertex code that sinks it under the patch, so every page baked near a character held ground lower
+than it lies, and kept it after the character had walked on. The bake leaves that code out now.
+
+The patch is also finer than the landscape its pages were baked from (a vertex every few cm against one every metre or so),
+so it has hairline ledges and creases the page lacks. Where the cliff relief's own normal is over 37 degrees from
+the page's, the pixel takes the blend. In raster its ledge shadows are marched, not
+read from the page's horizon; the path tracer traces them as before.
+
+Hairline cracks of the rock detail look fainter from a page than from the blend in a small picture. The blend is what errs
+there: it samples a crack a third of a pixel wide at one point and draws it black and a whole pixel wide. The same view at 16
+times the pixels, averaged down, shows the faint line the page gives.
+
+The path tracer's cheap camera hit then works on the patch too. A touched hit writes `NEEDS_FULL_HIT`, and since an untouched
+one has none of them, the cheap build leaves the mud, prints and water out. `RAY_CHEAP_HIT` is readable in functions for that.
+
+Setting: `rendering/terrain/virtual_texture/patch_pages` (on, read when the ground shader is built).
+
+`TERRAIN_VT_STATS=1` now splits "not held by pages" by cause.
+
+How much of a view it is (the landscape bench's valley, no plants, rays traced against the generator's own heights in the
+cloud; every bounce already reads pages only):
+
+| view | the camera's ground hits on the patch | median distance of a ground hit |
+|---|---|---|
+| floor | 45% | 57 m |
+| slope | 57% | 13 m |
+| cliff (0.7 m from the wall) | 70% | 0.8 m |
+
+The 4090's own count without plants (A34, 24 Dec), camera ground hits not held by pages: floor 45.7%, slope 52.2%, cliff 10.0%.
+So the count above was right for the floor and the slope and wrong for the cliff, whose wall is mostly served already.
+
+On the 4090 (A33, floor view with plants, which hide much of the near ground) 17 to 23% of the camera's ground hits were not
+held by pages, 0.1% waited for a page and 0.3 to 1.8% found one that holds another face. No face is too steep: max_slope is
+90 degrees since the side pages.
 
 ## Mobile renderer (22 Dec)
 

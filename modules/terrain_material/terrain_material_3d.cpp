@@ -567,6 +567,28 @@ bool tm_snow_here(vec3 p) {
 	}
 	if (ground_deform_enabled) {
 		c += BaseMaterial3D::get_ground_deform_shader_code();
+		// Whether anything pressed, dug, laid, wetted or cracked the ground here, or its sand carries real ripples: what no
+		// page holds. The bed's own roughness (ground_deform.glsl runoff_rough(), up to 3 mm) is no mark: it changes no
+		// colour (ground_deform_mud_d() starts at 8 mm), and its slope goes on top of the page's normal.
+		c += R"(
+bool tm_patch_touched(vec2 p_xz) {
+	if (ground_deform_rect.z <= 0.0) {
+		return false;
+	}
+	vec4 d = ground_deform_sample(p_xz);
+	if (abs(d.r) > 0.006 || d.g > 1e-5 || abs(d.b - 1.0) > 0.01 || abs(d.a - 1.0) > 0.01) {
+		return true;
+	}
+	vec4 cs = ground_crack_state(p_xz);
+	return (cs.x > 0.0 && cs.y > 0.0) || ground_deposit_state(p_xz).x > 0.0 || ground_sand_share(p_xz) > 0.0;
+}
+// The field's slope alone (its depression's gradient, dx and dz), over one texel as the patch's own normal has it.
+vec2 tm_patch_slope(vec2 p_xz) {
+	float e = max(mix(ground_deform_rect.w, ground_deform_near_rect.w, ground_deform_near_weight(p_xz)), 1e-3);
+	return vec2(ground_deform_sample(p_xz + vec2(e, 0.0)).r - ground_deform_sample(p_xz - vec2(e, 0.0)).r,
+			ground_deform_sample(p_xz + vec2(0.0, e)).r - ground_deform_sample(p_xz - vec2(0.0, e)).r) / (2.0 * e);
+}
+)";
 	}
 	// What Landscape3D publishes (relief for the far relief filter and the terracettes, the stand map for trails and
 	// burns), read with or without far_blend.
@@ -2774,7 +2796,9 @@ bool tm_vt_find(int p_side, int p_level, vec3 p_wp, out vec2 r_uv, out float r_s
 				// The page's rows run toward -z: the bake camera looks down with its up along -z.
 				f = pg - pf;
 				f.y = 1.0 - f.y;
-				r_depth = fract(p_wp.y / (lv.z * (272.0 / 256.0)));
+				// Folded back and forth, not wrapped: a jump from 1 to 0 filters to values between that match no height,
+				// so every contour line at a wrap ran the blend per pixel.
+				r_depth = 1.0 - abs(2.0 * fract(p_wp.y / (2.0 * lv.z * (272.0 / 256.0))) - 1.0);
 			}
 		}
 	} else {
@@ -2848,7 +2872,9 @@ void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) 
 
 // The page shader's report on the ground under a pixel, in the same feedback (level field 15, no page's): its 16 m cell,
 // and p_need: 0 its page served it, 1 its page is missing for now, 2 it needs the blend for good (scree in parallax,
-// moraine stones, prints), 3 its page holds another face, 4 no ground baked there; + 8 from the path tracer.
+// moraine stones, prints), 3 its page holds another face, 4 no ground baked there; + 8 from the path tracer. With
+// TERRAIN_VT_STATS 2 is told apart: 2 scree, stones or the ledges of the patch round a character, 5 the patch round a character (patch_pages off), 6 pressed, dug or
+// wet ground on it, 7 too steep for a page from above.
 uvec2 tm_vt_report(int p_need, vec3 p_wp) {
 	ivec2 pg = ivec2(floor(p_wp.xz / 16.0));
 	uint x = uint(pg.x) & 0xFFFFFFFu;
@@ -2857,8 +2883,15 @@ uvec2 tm_vt_report(int p_need, vec3 p_wp) {
 }
 
 const int TM_VT_TAPS = 5;
+// Down to this upward part of the normal (72 degrees) a side's hidden face reads the page from above: a texel there
+// spans 1 / 0.31 of itself down the slope, inside the 4 texels its height is compared to.
+const float TM_VT_ABOVE_NY = 0.31;
 
 // p_side as tm_vt_find; p_dx and p_dy the footprint's world axes. r_key: the page wanted (tm_vt_key), resident or not.
+// p_above: where a side's page holds another face than the pixel's (a ledge or a ridge in front of it in the slab), the
+// page from above is read instead if it holds this one, at the same footprint: ground is a height over the plan, so
+// only what lies under an overhang is hidden from there. Choosing the view that sees a face by a depth test is
+// projective texturing's (Debevec et al. 1998). Not for faces too steep for the texels from above.
 // p_coarser (path-traced diffuse bounces only): a page not resident at the footprint's level gives way to the next
 // coarser one, a side page's to the pages from above, down to the coarsest level (always resident), instead of the
 // blend per pixel. A bounce's footprint is already a ray cone's (RAY_PATH_FOOTPRINT), far wider than a page texel
@@ -2869,7 +2902,7 @@ const int TM_VT_TAPS = 5;
 // down to the coarsest; a slightly wrong page beats the material's defaults.
 // p_retry (the raster's page shader): the reads of the full shader first, exactly; only where it would run the blend, a
 // second try as p_any does. r3.a is then why the first one failed (else 0).
-bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_retry, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key, out int r_side) {
+bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p_any, bool p_retry, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key, out int r_side) {
 	r_key = uvec2(0u);
 	r_side = p_side;
 	vec2 dx, dy;
@@ -2881,6 +2914,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_r
 	// the long axis, each within the borders (footprint assembly: Schilling et al. 1996, McCormack et al. 1999), so
 	// the level still follows the short axis. TM_VT_TAPS reads cover the footprint's own limit (20:1, tm_dpy).
 	float an = max(terrain_vt_params2.x, 1.0);
+	bool above = p_above && p_side >= 0 && !p_any && !p_coarser;
 	int taps = p_any || p_coarser ? 1 : int(clamp(ceil(max(la, lb) / max(an * min(la, lb), 1e-12)), 1.0, float(TM_VT_TAPS)));
 	float fp = max(min(la, lb), max(la, lb) / (an * float(taps)));
 	float lf = max(log2(max(fp, 1e-9) / terrain_vt_params.x), 0.0);
@@ -2913,8 +2947,30 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_r
 	int tap = 0;
 	// One loop and one copy of the page's lookup and reads (each copy is inlined): a step finds and reads one of the
 	// footprint's reads, or moves on to a coarser level or the pages from above.
-	[[dont_unroll]] for (int it = 0; it < 2 * 16 + 2 * TM_VT_TAPS; it++) {
+	[[dont_unroll]] for (int it = 0; it < 2 * 16 + 3 * TM_VT_TAPS + 1; it++) {
 		if (tap >= taps) {
+			if (above && why == 2.0 && held < 0.5 * float(taps)) {
+				// The first try again from the start, over the page from above.
+				above = false;
+				side = -1;
+				tm_vt_axes(side, p_dx, p_dy, dx, dy);
+				float ua = length(dx);
+				float ub = length(dy);
+				taps = int(clamp(ceil(max(ua, ub) / max(an * min(ua, ub), 1e-12)), 1.0, float(TM_VT_TAPS)));
+				lf = max(log2(max(max(min(ua, ub), max(ua, ub) / (an * float(taps))), 1e-9) / terrain_vt_params.x), 0.0);
+				lv0 = int(floor(lf));
+				lv = lv0;
+				r_key = tm_vt_key(side, lv, p_wp);
+				inv_taps = 1.0 / float(taps);
+				rx = ua > ub ? p_dx * inv_taps : p_dx;
+				ry = ua > ub ? p_dy : p_dy * inv_taps;
+				along = ua > ub ? p_dx : p_dy;
+				why = 3.0;
+				held = 0.0;
+				tap = 0;
+				r0 = r1 = r2 = r3 = vec4(0.0);
+				continue;
+			}
 			if (!p_retry || any || held >= 0.5 * float(taps)) {
 				break;
 			}
@@ -2971,14 +3027,14 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_r
 		}
 		tap++;
 		float hz = 0.0;
-		if (side >= 0 || p_depth) {
+		if (side >= 0 || p_depth || (p_side >= 0 && !any && !coarser)) {
 			// A side page holds the first face its camera met in the slab: another face of the slab (behind it, or a
 			// ridge in front) reads a depth that is not its own and keeps the blend per pixel. From above (the relief's
-			// ledges only) the height, wrapped over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
+			// ledges, a side's hidden face) the height, folded over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
 			// filter's footprint on a tilted face).
 			vec4 d0 = textureGrad(terrain_vt_atlas6, uv, gx, gy);
 			float off = abs(mix(d0.b, d0.r, bc) / cov - dep);
-			off = (side < 0 ? min(off, 1.0 - off) : off) * 272.0;
+			off *= 272.0;
 			if (off > 4.0 && !any) {
 				why = 2.0;
 				continue;
@@ -3007,6 +3063,15 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_r
 	r3 *= k; // b: the ledges' horizon toward the sun
 	r3.a = why0;
 	return true;
+}
+
+// The page's normal, from its two stored components, in world space.
+vec3 tm_vt_normal(vec2 p_stored, int p_side) {
+	vec2 vt_n = p_stored * 2.0 - 1.0;
+	// In the page's own axes: the component toward its camera is never negative there, so no sign is stored (one
+	// filtered over a ledge's lip came out wrong for the texel between, a black pixel under the sun).
+	float vt_nz = sqrt(max(1.0 - dot(vt_n, vt_n), 0.0));
+	return normalize(p_side < 0 ? vec3(vt_n.x, vt_nz, vt_n.y) : (p_side < 2 ? vec3(p_side == 0 ? vt_nz : -vt_nz, vt_n.y, vt_n.x) : vec3(vt_n.x, vt_n.y, p_side == 2 ? vt_nz : -vt_nz)));
 }
 
 // The layer blend's relief at p_wp in metres off the undisplaced ground (the bake's BAKE_OUTPUT4, atlas 7), filtered
@@ -3067,7 +3132,9 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 	if (ground_deform_enabled) {
 		// Prints in the ground (GroundSurface3D): the terrain sinks under the printed patch, and the patch, drawn
 		// with a copy of this material, takes the printed surface.
-		c += "\tground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL);\n";
+		// Not in the virtual texture's pages: they hold the ground where it lies, or every page baked near a character
+		// would hold ground sunk by the skirt, whose depth matches nothing there.
+		c += "\tif (!IN_BAKE_PASS) {\n\t\tground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL);\n\t}\n";
 		// Read, so the path tracer counts the parameter among what its capture depends on (GroundSurface3D bumps it
 		// when the field's texture is rewritten in place, which alone recaptures nothing).
 		c += "\tVERTEX.y += 0.0 * ground_deform_serial;\n";
@@ -3090,7 +3157,7 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		// And the landscape under the patch steps back into the face as well as down: its relief is linear between
 		// vertices a metre or so apart while the patch follows it closely, so it stood out of the patch on the ledges
 		// and shaded the patch from the sun (dark faces near the camera).
-		c += R"(	if (!ground_deform_patch && CUSTOM0.w + CUSTOM1.w > 0.0 && ground_deform_rect.z > 0.0) {
+		c += R"(	if (!IN_BAKE_PASS && !ground_deform_patch && CUSTOM0.w + CUSTOM1.w > 0.0 && ground_deform_rect.z > 0.0) {
 		float cl_lw = ground_deform_lowered((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz);
 		vec2 cl_mh = CUSTOM1.xz;
 		if (cl_lw > 0.0 && dot(cl_mh, cl_mh) > 1e-8) {
@@ -3259,7 +3326,7 @@ TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the b
 		vec4 vt0, vt1, vt2, vt3;
 		uvec2 vt_key;
 		int vt_read_side;
-		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, TM_VT_COARSER, (TM_VT_ANY && !TM_VT_PAGE), TM_VT_PAGE, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key, vt_read_side);
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, tm_pn.y > TM_VT_ABOVE_NY, TM_VT_COARSER, (TM_VT_ANY && !TM_VT_PAGE), TM_VT_PAGE, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key, vt_read_side);
 		// The page this pixel wanted, for the GPU page feedback (params2.w + 2: on).
 		if (terrain_vt_params2.w > 1.5) {
 			PAGE_FEEDBACK = vt_key;
@@ -3268,25 +3335,21 @@ TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the b
 		if (vt_ok) {
 			bool vt_whole = vt3.g < 0.004; // the page holds all there is to see here
 			TM_VT_SCREE_GATE
-			tm_vt_may = tm_vt_may && vt_whole;
+TM_PATCH_FACE			tm_vt_may = tm_vt_may && vt_whole;
 			tm_vt = vt_whole || TM_VT_ANY;
 			tm_cl_hz = vt3.b;
 			if (tm_vt) {
 				albedo = vt0.rgb * vt0.rgb;
 				rough = vt0.a;
-				vec2 vt_n = vt1.xy * 2.0 - 1.0;
-				// In the page's own axes: the component toward its camera is never negative there, so no sign is stored (one
-				// filtered over a ledge's lip came out wrong for the texel between, a black pixel under the sun).
-				float vt_nz = sqrt(max(1.0 - dot(vt_n, vt_n), 0.0));
-				sn = normalize(vt_read_side < 0 ? vec3(vt_n.x, vt_nz, vt_n.y) : (vt_read_side < 2 ? vec3(vt_read_side == 0 ? vt_nz : -vt_nz, vt_n.y, vt_n.x) : vec3(vt_n.x, vt_n.y, vt_read_side == 2 ? vt_nz : -vt_nz)));
+				sn = tm_vt_normal(vt1.xy, vt_read_side);
 				// A steep face that fell back to the pages from above (a bounce: side pages are baked only near the
 				// camera) reads what they hold, the ground seen from above round it: its colour, at the bounce's blur,
 				// but not that ground's normal (up, not the face's). The face's own, as the blend's fades to at a
 				// bounce's footprint.
-				if (tm_vt_side >= 0 && vt_read_side < 0) {
+				if (tm_vt_side >= 0 && vt_read_side < 0 && (vt3.a != 0.0 || TM_VT_COARSER || (TM_VT_ANY && !TM_VT_PAGE))) {
 					sn = tm_macro_n;
 				}
-				porosity = vt1.z;
+TM_PATCH_SLOPE				porosity = vt1.z;
 				tm_rock_b = vt2.r;
 				tm_stone_b = vt2.r + vt2.g;
 				tm_sand_b = vt2.b;
@@ -3304,7 +3367,7 @@ TM_SC_VT			}
 	// with that shader once all its pixels say so).
 	// The path tracer's camera hits say so too (+ 8), only for the statistics (params2.w + 4: TERRAIN_VT_STATS).
 	if (!IN_BAKE_PASS && RAY_IS_PRIMARY && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > (IN_RAY_TRACING ? 3.5 : 1.5) && (uint(FRAGCOORD.x) & 1u) == 1u) {
-		PAGE_FEEDBACK = tm_vt_report((!tm_vt_may ? 2 : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0))) + (IN_RAY_TRACING ? 8 : 0), wp);
+		PAGE_FEEDBACK = tm_vt_report((!tm_vt_may ? (terrain_vt_params2.w > 3.5 ? TM_VT_NEED : 2) : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0))) + (IN_RAY_TRACING ? 8 : 0), wp);
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
 	// it folds away at compile time, and with it its registers. The pages-only diagnostic
@@ -3892,7 +3955,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float cl_j = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
 			vec3 cl_b = normalize(tm_cl_n.xyz);
 			float cl_v;
-			if (TM_VT_ANY || (tm_vt && terrain_vt_sun.w > 0.5)) {
+			if (TM_VT_ANY || (tm_vt && terrain_vt_sun.w > 0.5 TM_PATCH_MARCH)) {
 				cl_v = tm_cl_horizon_lit(cl_b, cl_ll, tm_cl_hz);
 			} else {
 				cl_v = tm_cl_shadow(tm_cl_p.xyz, cl_b, cl_kk, cl_ll, cl_fp, IN_BAKE_PASS ? 0.5 : cl_j, IN_BAKE_PASS);
@@ -3916,7 +3979,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c += "\t\tBAKE_OUTPUT2 = vec4(tm_rock_b, max(tm_stone_b - tm_rock_b, 0.0), tm_sand_b, clamp(tm_bare_g, 0.0, 1.0));\n";
 		// 3.b: a side page's face: its depth from the bake camera over the slot's width; from above, the height over
 		// the slot's width, wrapped (the relief's ledges: which of two surfaces at one point the page holds).
-		c += "\t\tfloat bk_d = INV_VIEW_MATRIX[2].y > 0.5 ? fract(wp.y * PROJECTION_MATRIX[0][0] * 0.5) : clamp(dot(CAMERA_POSITION_WORLD - wp, INV_VIEW_MATRIX[2].xyz) * PROJECTION_MATRIX[0][0] * 0.5, 0.0, 1.0);\n";
+		c += "\t\tfloat bk_d = INV_VIEW_MATRIX[2].y > 0.5 ? 1.0 - abs(2.0 * fract(wp.y * PROJECTION_MATRIX[0][0] * 0.25) - 1.0) : clamp(dot(CAMERA_POSITION_WORLD - wp, INV_VIEW_MATRIX[2].xyz) * PROJECTION_MATRIX[0][0] * 0.5, 0.0, 1.0);\n";
 		// 3.a: the ledges' horizon toward the sun.
 		c += "\t\tBAKE_OUTPUT3 = vec4(clamp(tm_gully, 0.0, 1.0), clamp(" + till_k + ", 0.0, 1.0), bk_d, tm_cl_hz);\n";
 		// The blend's relief in metres (vertex()'s DISPLACEMENT reads it back from the pages, tm_vt_displacement).
@@ -4770,7 +4833,14 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		const bool bounce_only = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_pages_only", true));
 		const bool vt_on = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true));
 		const bool cheap_hits = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/cheap_camera_hits", true));
-		c = c.replace("TM_VT_CHEAP", vt_on && vt_driven && !ground_patch && cheap_hits && !pages_only && !p_page_shader ? "RAY_CHEAP_HIT" : "false");
+		const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
+		const bool cheap = vt_on && vt_driven && (!ground_patch || patch_pages) && cheap_hits && !pages_only && !p_page_shader;
+		c = c.replace("TM_VT_CHEAP", cheap ? "RAY_CHEAP_HIT" : "false");
+		if (cheap && ground_patch) {
+			// The patch's cheap build shades only what nothing has marked (tm_patch_touched() asks for the whole shader
+			// elsewhere), where these all return their "nothing here": the mud, print and water code leaves it.
+			c = c.replace("if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {", "if (RAY_CHEAP_HIT || !ground_deform_patch || ground_deform_rect.z <= 0.0) {");
+		}
 		// TM_FAR: past a diffuse scatter (bounce_lod) the overlays' noise, normals and glints are left out, their means
 		// kept: a sample there stands for far more ground than they span. Constant in the diffuse hit groups
 		// (rendering/pathtracing/diffuse_hit_groups), where their code goes too; mirrors keep everything.
@@ -4815,7 +4885,22 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c = c.replace(ask, "").replace(guard, "\tif (true) {\n");
 	}
 	_region_gate_code(c);
-	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
+	const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
+	c = c.replace("TM_VT_GATE", !ground_deform_enabled ? "" : (patch_pages ? "&& !(ground_deform_patch && tm_patch_touched(wp.xz))" : "&& !ground_deform_patch"));
+	// Why the pages do not hold it, for the statistics alone (tm_vt_report).
+	c = c.replace("TM_VT_NEED", ground_deform_enabled ? (patch_pages ? "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch && tm_patch_touched(wp.xz) ? 6 : 2))" : "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch ? (tm_patch_touched(wp.xz) ? 6 : 5) : 2))") : "(tm_pn.y <= terrain_vt_params2.y ? 7 : 2)");
+	// The patch follows cliff relief every few cm, the landscape its pages were baked from every metre or so: a ledge's
+	// lip or a joint that turns away from the page's camera is a line there or missing. Where the relief's own normal is
+	// not the page's (37 degrees apart; the layers' bumps bend it less) the blend draws the face.
+	c = c.replace("TM_PATCH_FACE", ground_deform_enabled && patch_pages ? R"(			if (ground_deform_patch && RAY_IS_PRIMARY && vt_whole && tm_vt_relief) {
+				vec3 pf_k = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj) * (1.0 - smoothstep(0.3, 0.6, tm_fp0)) * (1.0 - smoothstep(0.6, 1.2, tm_fp0));
+				vec3 pf_n = normalize(mat3(MODEL_MATRIX) * tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), pf_k, max(0.15, tm_fp0)));
+				vt_whole = dot(pf_n, tm_vt_normal(vt1.xy, vt_read_side)) > 0.8;
+			}
+)" : "");
+	// Its ledges' shadows are marched per pixel for the same reason.
+	c = c.replace("TM_PATCH_MARCH", ground_deform_enabled ? "&& !ground_deform_patch" : "");
+	c = c.replace("TM_PATCH_SLOPE", ground_deform_enabled && patch_pages ? "\t\t\t\tif (ground_deform_patch && RAY_IS_PRIMARY && ground_deform_rect.z > 0.0) {\n\t\t\t\t\tvec2 vt_ps = tm_patch_slope(wp.xz);\n\t\t\t\t\tsn = normalize(sn + max(sn.y, 0.0) * vec3(vt_ps.x, 0.0, vt_ps.y));\n\t\t\t\t}\n" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && (TM_VT_PAGE || !TM_VT_ANY)) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\tvt_whole = vt_whole && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
 	c = c.replace("TM_VT_PAGE", p_page_shader ? "!IN_RAY_TRACING" : "false");
