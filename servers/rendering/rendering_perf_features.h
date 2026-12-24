@@ -130,6 +130,8 @@ enum RenderingPerfFeature : uint32_t {
 	// Work kept off the frame as the camera moves, all over the run (docs/ideas/perf-feature-audit.md, "On foot").
 	PERF_GROUND_MOVES, // Times GroundSurface3D's patch stepped to its next place.
 	PERF_GROUND_MOVES_AHEAD, // Of those, with every new height sampled in the frames before.
+	PERF_GROUND_HEIGHTS_AHEAD, // Heights it read for the place a walk comes to next.
+	PERF_GROUND_HEIGHTS_ON_WORKERS, // Of those, on a worker.
 	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
 	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
 	PERF_CONTACT_MAPS, // Contact maps the waters built.
@@ -328,6 +330,8 @@ inline Dictionary perf_features_get() {
 		"textures_full_mb",
 		"ground_moves",
 		"ground_moves_ahead",
+		"ground_heights_ahead",
+		"ground_heights_on_workers",
 		"relief_moves",
 		"relief_moves_spread",
 		"contact_maps",
