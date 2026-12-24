@@ -71,14 +71,35 @@ static bool _cluster_order(unsigned int *r_destination, const unsigned int *p_in
 			return false;
 		}
 	}
-	const size_t bound = meshopt_buildMeshletsBound(p_index_count, ClusterOrder::MAX_VERTICES, ClusterOrder::MAX_TRIANGLES);
+	// Degenerate triangles draw nothing and belong to no cluster: they go last.
+	LocalVector<unsigned int> solid;
+	solid.reserve(p_index_count);
+	size_t last = p_index_count;
+	for (size_t i = p_index_count; i > 0; i -= 3) {
+		const unsigned int *triangle = p_indices + i - 3;
+		if (ClusterOrder::is_degenerate(triangle)) {
+			last -= 3;
+			memcpy(r_destination + last, triangle, sizeof(unsigned int) * 3);
+		}
+	}
+	for (size_t i = 0; i < p_index_count; i += 3) {
+		if (!ClusterOrder::is_degenerate(p_indices + i)) {
+			solid.push_back(p_indices[i]);
+			solid.push_back(p_indices[i + 1]);
+			solid.push_back(p_indices[i + 2]);
+		}
+	}
+	if (solid.is_empty()) {
+		return false;
+	}
+	const size_t bound = meshopt_buildMeshletsBound(solid.size(), ClusterOrder::MAX_VERTICES, ClusterOrder::MAX_TRIANGLES);
 	LocalVector<meshopt_Meshlet> meshlets;
 	meshlets.resize(bound);
 	LocalVector<unsigned int> vertices;
 	vertices.resize(bound * ClusterOrder::MAX_VERTICES);
 	LocalVector<unsigned char> triangles;
 	triangles.resize(bound * ClusterOrder::MAX_TRIANGLES * 3);
-	const size_t count = meshopt_buildMeshlets(meshlets.ptr(), vertices.ptr(), triangles.ptr(), p_indices, p_index_count, p_positions, p_vertex_count, p_stride, ClusterOrder::MAX_VERTICES, ClusterOrder::MAX_TRIANGLES, ClusterOrder::CONE_WEIGHT);
+	const size_t count = meshopt_buildMeshlets(meshlets.ptr(), vertices.ptr(), triangles.ptr(), solid.ptr(), solid.size(), p_positions, p_vertex_count, p_stride, ClusterOrder::MAX_VERTICES, ClusterOrder::MAX_TRIANGLES, ClusterOrder::CONE_WEIGHT);
 	size_t at = 0;
 	for (size_t m = 0; m < count; m++) {
 		const meshopt_Meshlet &meshlet = meshlets[m];
@@ -91,15 +112,7 @@ static bool _cluster_order(unsigned int *r_destination, const unsigned int *p_in
 			ClusterOrder::mark(r_destination + at, t == 0);
 		}
 	}
-	// The builder leaves degenerate triangles out: they go last.
-	for (size_t i = 0; i < p_index_count; i += 3) {
-		if (ClusterOrder::is_degenerate(p_indices + i)) {
-			ERR_FAIL_COND_V(at + 3 > p_index_count, false);
-			memcpy(r_destination + at, p_indices + i, sizeof(unsigned int) * 3);
-			at += 3;
-		}
-	}
-	return at == p_index_count;
+	return at == last;
 }
 
 void initialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
