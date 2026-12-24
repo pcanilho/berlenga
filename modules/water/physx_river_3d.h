@@ -343,6 +343,9 @@ private:
 		uint64_t generation = 0; // unique per snapshot (_locate()'s memo)
 		Reach reach; // the whole river
 		LocalVector<Reach> reaches; // REACH_SECTIONS sections each
+		Reach flood_reach; // the same for the floodplain (get_high_water_at())
+		LocalVector<Reach> flood_reaches;
+		float flood_width = 0.0f; // the floodplain's width over the river's
 		Vector3 ends[2]; // of the curve
 		LocalVector<float> flood_season;
 		LocalVector<float> flood_storm;
@@ -361,8 +364,9 @@ private:
 	std::shared_ptr<const ReadLive> read_live;
 	uint64_t read_serial = 0;
 	static constexpr int REACH_SECTIONS = 16;
-	static void _reach_of(ReadBuild &r_build);
-	static bool _may_hold(const ReadBuild &p_build, const Vector3 &p_local);
+	// Of a strip p_width times the river's own, plus its bank margin.
+	static void _reach_of(const ReadBuild &p_build, float p_width, Reach &r_whole, LocalVector<Reach> &r_reaches);
+	static bool _may_hold(const ReadBuild &p_build, const Reach &p_whole, const LocalVector<Reach> &p_reaches, const Vector3 &p_local);
 	void _publish_build();
 	void _publish_live();
 	std::shared_ptr<const ReadBuild> _read_build() const;
@@ -431,6 +435,9 @@ public:
 	void set_flood_peak_ratio(float p_ratio) {
 		flood_peak_ratio = MAX(p_ratio, 1.0f);
 		_flood_marks_update();
+		if (!build_pending) {
+			_publish_build(); // the marks and the floodplain's width that the reads see
+		}
 	}
 	float get_flood_peak_ratio() const { return flood_peak_ratio; }
 	void set_flood_peak_day(int p_day) { flood_peak_day = CLAMP(p_day, 0, 364); }
@@ -579,7 +586,7 @@ public:
 	// Water surface height at a world position, -INF off the river or where it's dry.
 	float sample_height(const Vector3 &p_world_pos) const;
 	// The place lookups of every river over the run: asked, refused by the river's outline, answered from memory, found in
-	// the river. For the benches: a river without an outline refuses nothing.
+	// the river; and the high water lookups asked and refused. For the benches: a river without an outline refuses nothing.
 	static Dictionary get_lookup_counts();
 	bool has_lookup_outline() const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
