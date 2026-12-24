@@ -3501,7 +3501,11 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 			void *lod_surface = shadow_lods ? surf->surface_shadow : surf->surface;
 			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_instance_scale(), MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, shadow_levels && shadow_lods, p_render_data->scene_data->cam_orthogonal ? 0.0f : _lod_drop_scale(inst) * inst->lod_record_scale, p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor);
+				float lod_threshold = p_render_data->scene_data->screen_mesh_lod_threshold;
+				if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && mesh_storage->mesh_surface_cluster_dag_streams(lod_surface) && _clusters_enabled()) {
+					lod_threshold *= float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/cluster_lod_threshold_scale")); // _clusters_set_view()'s.
+				}
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_instance_scale(), MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), lod_threshold, indices, shadow_levels && shadow_lods, p_render_data->scene_data->cam_orthogonal ? 0.0f : _lod_drop_scale(inst) * inst->lod_record_scale, p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor);
 				if (p_render_data->render_info) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -3591,7 +3595,6 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 	if (scene_state.uniform_buffers.get_size(0u) == 0u) {
 		scene_state.uniform_buffers.set_uniform_size(0u, p_render_data->scene_data->get_uniform_buffer_size_bytes());
 	}
-
 
 	// The froxel fog's lookup, as Forward+ fills its implementation data; zero when there is no volume.
 	RenderSceneDataRD *scene_data = p_render_data->scene_data;
@@ -4258,6 +4261,10 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 				surface_shadow = candidate;
 			}
 		}
+	}
+
+	if (p_material->shader_data->uses_vertex_id) {
+		mesh_storage->mesh_surface_keep_whole(p_mesh, p_surface); // Its vertices keep the numbers they were given.
 	}
 
 	GeometryInstanceSurfaceDataCache *sdcache = geometry_instance_surface_alloc.alloc();
@@ -5124,6 +5131,8 @@ RenderForwardMobile::RenderForwardMobile() {
 	global_pipeline_data_required.use_ldr_render_target = !root_hdr_render_target;
 
 	_mm_cull_init();
+	// Heavy meshes in a fixed budget (docs/ideas/mobile-mesh-streaming.md). The editor edits and bakes them whole.
+	RendererRD::MeshStorage::get_singleton()->set_mesh_levels_enabled(GLOBAL_GET("rendering/streaming/mesh_levels") && !Engine::get_singleton()->is_editor_hint());
 	// Clusters are built as a mesh is made, so for the whole launch or not at all.
 	if (GLOBAL_GET("rendering/gpu_driven/cluster_culling_mobile")) {
 		cluster_compact = memnew(ClusterCompactRD);

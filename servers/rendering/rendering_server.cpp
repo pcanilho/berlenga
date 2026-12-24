@@ -4267,6 +4267,12 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/streaming/level_blas_pool_mb", PROPERTY_HINT_RANGE, "0,4096,1"), 0);
 	// Streamed static surfaces drop their GPU mesh buffers while everything draws and traces them from pages (step 5c).
 	GLOBAL_DEF_RST("rendering/streaming/release_mesh_buffers", false);
+	// Mobile: heavy meshes' near detail levels wait in files (docs/ideas/mobile-mesh-streaming.md). Budget 0 = auto (a
+	// sixteenth of the device's memory, 128 MB to 1 GB).
+	GLOBAL_DEF_RST("rendering/streaming/mesh_levels", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/mesh_level_budget_mb", PROPERTY_HINT_RANGE, "0,4096,1,suffix:MB"), 0);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::STRING, "rendering/streaming/mesh_level_cache", PROPERTY_HINT_DIR), "user://mesh_levels");
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/streaming/mesh_level_cache_limit_mb", PROPERTY_HINT_RANGE, "64,16384,1,suffix:MB"), 2048);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);
