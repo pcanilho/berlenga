@@ -7,7 +7,7 @@ var flag: Node3D
 
 
 func _ready() -> void:
-	if not stage("phone_cloth"):
+	if not stage("cloth"):
 		return
 	cam.look_at_from_position(Vector3(0, 1.5, 4.6), Vector3(0, 1.1, 0))
 	cam.fov = 50

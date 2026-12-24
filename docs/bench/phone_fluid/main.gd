@@ -9,7 +9,7 @@ var pools: Array[Node3D] = []
 
 func _ready() -> void:
 	OS.set_environment("MPM_BENCH", "1") # time the solver
-	if not stage("phone_fluid"):
+	if not stage("fluid"):
 		return
 	cam.look_at_from_position(Vector3(0, 2.6, 3.3), Vector3(0, 0.15, 0))
 	cam.fov = 55

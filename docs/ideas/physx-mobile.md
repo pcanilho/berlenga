@@ -92,6 +92,9 @@ devices ([Android Vulkan Profiles](https://developer.android.com/ndk/guides/grap
 23 Dec a device with too few failed inside the driver with no word on which feature was off.
 `godot_physx_missing_for_compute()` now counts what the shader declares against the device's limits first.
 
+A script that reads a cloth or sets a property of it every tick from `_physics_process` waits for its solver there, so
+that cloth gains nothing from the worker thread.
+
 What others do for the two hard ones:
 
 - Hair: Unreal draws no strands on phones; grooms fall back to cards or meshes, authored per level of detail

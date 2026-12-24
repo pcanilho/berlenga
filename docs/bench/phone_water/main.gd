@@ -7,7 +7,7 @@ const STILL := 0.03 # metres the wood may stand off its waterline
 
 
 func _ready() -> void:
-	if not stage("phone_water"):
+	if not stage("water"):
 		return
 	cam.look_at_from_position(Vector3(0, 3.4, 4.6), Vector3(0, 0.3, 0))
 	cam.fov = 55

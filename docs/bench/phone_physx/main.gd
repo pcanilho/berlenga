@@ -4,8 +4,8 @@ extends Node3D
 #   godot --path docs/bench/phone_physx --rendering-method mobile -- [options]
 #   --bodies=N        boxes and balls (150)
 #   --warm=S --time=S seconds before each stage is timed (2) and seconds timed (4)
-#   --out=PATH        the still at the end (user://phone_physx_end.png)
-# Prints a line a stage, then "PHONE_SCENE phone_physx" with PASS, FAIL (what went wrong) or UNSUPPORTED (this build has no
+#   --out=PATH        the still at the end (user://physx_end.png)
+# Prints a line a stage, then "PHONE_SCENE physx" with PASS, FAIL (what went wrong) or UNSUPPORTED (this build has no
 # PhysX). Exit code 0, 1, 0.
 # Checks: PhysX is the physics server, no body fell through the ground or flew off, the bodies came to rest on it, and
 # the cloths hang below their pins, moving.
@@ -13,8 +13,8 @@ extends Node3D
 var count := 150
 var warm := 2.0
 var time := 4.0
-var out := "user://phone_physx_end.png"
-var report := {} # user://phone_physx_report.json
+var out := "user://physx_end.png"
+var report := {} # user://physx_report.json
 var bodies: Array[RigidBody3D] = []
 
 
@@ -64,10 +64,10 @@ func _ready() -> void:
 
 
 func _end(verdict: String, code: int) -> void:
-	print("PHONE_SCENE phone_physx ", verdict)
+	print("PHONE_SCENE physx ", verdict)
 	report["device"] = RenderingServer.get_video_adapter_name()
 	report["cpu"] = OS.get_processor_name()
-	FileAccess.open("user://phone_physx_report.json", FileAccess.WRITE).store_string(JSON.stringify(report, "\t"))
+	FileAccess.open("user://physx_report.json", FileAccess.WRITE).store_string(JSON.stringify(report, "\t"))
 	get_tree().quit(code)
 
 
