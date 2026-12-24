@@ -21,6 +21,7 @@
 #include "core/math/random_pcg.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/multimesh.h"
@@ -52,8 +53,14 @@ public:
 		float flutter = 1.0f; // 0: falls straight (needles), 1: a broad leaf's full lift and tumbling
 		int group_first = -1; // kinds made together (a species' variants): a crown picks among them
 		int group_count = 1;
-		Vector3 extents; // of the mesh, as drawn
-		LocalVector<float> shares; // of them drawn, by how small they look (LeafFall3D::_drawn_shares())
+		// Its small leaves (LeafFall3D::_small_mesh()), as the mesh made for them lies: its chord along x, its span along z.
+		Basis turn; // from there to the mesh
+		Vector3 extents;
+		LocalVector<Vector3> facing; // where its surface looks, at points spread evenly over it
+		LocalVector<Vector3> lit; // and the normals it is lit with there
+		LocalVector<float> bend; // and how fast those turn there, squared, in radians a metre
+		float curl = 1.0f; // the area it shows over that of its outline laid flat
+		LocalVector<float> shares; // of the small ones drawn, by how small they look (LeafFall3D::_drawn_shares())
 	};
 
 private:
@@ -71,6 +78,8 @@ private:
 		bool alive = false;
 		int place = -1; // its instance in its kind's MultiMesh, kept while it lives; -1 until it is first drawn
 		bool placed = false; // its place held it last upload
+		bool small = false; // drawn as one a few pixels small
+		int left_place = -1; // the one it is still drawn at, among the others, as that changes
 	};
 	enum {
 		SURFACE_GROUND,
@@ -149,6 +158,13 @@ private:
 	LocalVector<Vector3> kick_vel;
 	void _kick_step(float p_delta, const Vector3 &p_cam);
 	float step_ms = 0.0f;
+	uint64_t moves = 0; // over the run (get_step_counts())
+	uint64_t physics_steps = 0;
+	uint64_t step_usec = 0;
+	uint64_t aloft_moved = 0;
+	mutable SafeNumeric<uint64_t> flown_together;
+	mutable SafeNumeric<uint64_t> flown_groups;
+	mutable uint64_t flown_alone = 0;
 
 	Vector3 _camera_position() const;
 	float _ground_at(const Vector3 &p_p) const;
@@ -186,15 +202,20 @@ private:
 	LocalVector<LocalVector<int>> places;
 	float min_pixels = 1.0f; // a leaf is drawn at least this wide, and fewer of them for the same cover; 0: off
 	float _pixel_angle() const;
-	static void _drawn_shares(float p_aspect, LocalVector<float> &r_shares);
-	bool _drawn_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
+	static Ref<Mesh> _small_mesh(Kind &r_kind);
+	static void _drawn_shares(Kind &r_kind);
+	float _smoothed_bend() const;
+	uint32_t _draw_of(const Leaf &p_leaf, bool p_small) const { return p_leaf.kind + (p_small ? kinds.size() : 0); }
+	bool _small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, float p_smoothed, Basis &r_basis) const;
 	bool upload_pending = false;
 	float step_due = 0.0f; // s, the physics steps the leaves have not been moved over yet
 	void _rebuild_draws();
 	struct UploadPass {
-		const LocalVector<int> *at = nullptr; // the kind's places
+		const LocalVector<int> *at = nullptr; // the draw's places
+		uint32_t draw = 0; // the kind, or that and kinds.size() for its small ones
 		Transform3D camera;
 		float least = 0.0f;
+		float smoothed = 0.0f; // LeafFall3D::_smoothed_bend()
 		float *buffer = nullptr;
 	};
 	static constexpr uint32_t UPLOAD_CHUNK = 512;
@@ -270,6 +291,8 @@ public:
 	void set_min_pixels(float p_v) { min_pixels = MAX(p_v, 0.0f); }
 	float get_min_pixels() const { return min_pixels; }
 	float get_step_time() const { return step_ms; }
+	// Totals over the run, for the benches: what the leaves' steps really did.
+	Dictionary get_step_counts() const;
 	// Per leaf, for checks: position, velocity, normal; lying flag in w of the position.
 	PackedVector4Array get_leaf_states() const;
 	PackedVector3Array get_leaf_velocities() const;
