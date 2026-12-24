@@ -61,14 +61,12 @@ jobs:
             cache: precheck-linux-editor-v2|
             fallback: release-linux-x86_64-editor-single|
             options: platform=linuxbsd target=editor accesskit=no
-            out: |
-              bin/godot.linuxbsd.*
-              bin/*.so*
+            out: bin
           - name: android
             cache: phone-test-device|
             fallback: release-android-template_release-single|
             options: platform=android arch=arm64 target=template_release generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes
-            out: bin/android_release.apk
+            out: bin
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
@@ -106,13 +104,15 @@ jobs:
         with:
           platform: android
 
-      - name: Swappy (Android frame pacing)
+      - name: Swappy, where the release's templates have it
         if: matrix.name == 'android'
-        run: python3 misc/scripts/install_swappy_android.py
+        run: |
+          ! grep -q install_swappy .github/workflows/release.yml || python3 misc/scripts/install_swappy_android.py
 
       - name: Build
         run: scons ${{ matrix.options }} ${PHYSX_SCONS_ARGS:-} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
 
+      # (The engine calls the template's Java classes by name, so both come from one commit.)
       - name: Android template
         if: matrix.name == 'android'
         run: |
@@ -124,11 +124,15 @@ jobs:
             [ $wait != 0 ] || exit 1
             sleep $wait
           done
+          unzip -l ../../../bin/android_release.apk 'lib/*'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-${{ matrix.name }}
-          path: ${{ matrix.out }}
+          path: |
+            ${{ matrix.out }}/godot.linuxbsd.*
+            ${{ matrix.out }}/*.so*
+            ${{ matrix.out }}/android_release.apk
           if-no-files-found: error
           retention-days: 7
 
