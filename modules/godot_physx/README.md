@@ -233,8 +233,10 @@ export warns and says what the game loses:
 | `nvflow.dll`, `nvflowext.dll` (`libnvflow*.so`) | the Flow nodes stay inert |
 
 On Linux the binary looks for the `.so` files next to itself (`SCsub` sets an
-`$ORIGIN` rpath). Other platforms (Android, macOS, web) aren't supported by
-the module yet.
+`$ORIGIN` rpath). Android (arm64, x86_64), iOS (devices, simulators) and macOS
+link the libraries statically, without CUDA: see
+[physx-mobile.md](../../docs/ideas/physx-mobile.md). The web and 32-bit Android
+have no PhysX.
 
 ## Selecting the backend
 

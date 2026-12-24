@@ -123,7 +123,7 @@ void PhysXDustDevils3D::_build() {
 	// was cut in steps along the blocks at the default 0.02).
 	flow->set_allocation_smoke(0.01f / (0.8f * 16.0f * flow_cell_size));
 	flow->set_combustion(false);
-	flow->set_buoyancy(2.0f);
+	flow->set_buoyancy(SHIMMER_KELVIN / 300.0f); // the lift of air that much warmer (its density falls by dT / T)
 	flow->set_cooling_rate(0.3f);
 	flow->set_smoke_buoyancy(0.0f); // the fines ride the air
 	flow->set_smoke_fade(0.06f); // the fines hang for minutes: the column is as tall as the updraft carries them
@@ -135,7 +135,7 @@ void PhysXDustDevils3D::_build() {
 	flow->set_temperature_range(1.0f);
 	flow->set_fire_light(false);
 	flow->set_embers(false);
-	flow->set_heat_shimmer_kelvin(4.0f);
+	flow->set_heat_shimmer_kelvin(SHIMMER_KELVIN);
 	// The weather's wind layers pull the gas toward the level wind; a weak pull lets the column keep its own
 	// updraft and spin and still lean and drift with the wind (the devil itself moves with it, see _step).
 	flow->set_weather_wind_coupling(0.25f);

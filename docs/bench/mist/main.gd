@@ -363,6 +363,17 @@ func _checks() -> void:
 	await _frames(300)
 	var cleared: float = flow.sample_smoke(at_h)
 	_check("mist: clears when the level drops", cleared < sh * 0.5, [cleared, sh])
+	# Then nothing is left to simulate: the emitters go off, the blocks free and the grid idles; mist makes it again.
+	for i in 40:
+		await _frames(30)
+		if bool(flow.get_stats().get("idle", false)):
+			break
+	st = flow.get_stats()
+	_check("mist: the grid idles once the mist has cleared", bool(st.get("idle", false)) and int(st.get("active_blocks", -1)) == 0, [st.get("idle"), st.get("active_blocks")])
+	mist.mist_amount = 1.0
+	await _frames(300)
+	var again: float = flow.sample_smoke(at_h)
+	_check("mist: comes back as thick as before", absf(again - sh) < sh * 0.25, [again, sh])
 	mist.queue_free()
 	await _wait(0.5)
 

@@ -45,6 +45,15 @@ void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cloth/tearing"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/streaming/statics_per_step", PROPERTY_HINT_RANGE, U"0,65536,1,or_greater"), 1024);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/simulation/max_depenetration_velocity", PROPERTY_HINT_RANGE, "0,100,0.1,suffix:m/s"), 0.0);
+	// Limits on every PhysXFlow3D grid (0: none). Phones: sized by memory traffic (docs/ideas/physx-mobile.md, "Phone sizes").
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_blocks_limit", PROPERTY_HINT_RANGE, "0,16384,1,or_greater"), 0);
+	GLOBAL_DEF("physics/physx_3d/flow/max_blocks_limit.mobile", 64);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_steps_per_second", PROPERTY_HINT_RANGE, "0,120,1"), 0);
+	GLOBAL_DEF("physics/physx_3d/flow/max_steps_per_second.mobile", 30);
+	// What moves the smoke: Flow's grid, or puffs on the CPU (docs/ideas/flow-stand-in-smoke.md).
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/simulation", PROPERTY_HINT_ENUM, "Auto,Flow,Puffs"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_puffs", PROPERTY_HINT_RANGE, "16,2048,1,or_greater"), 256);
+	GLOBAL_DEF("physics/physx_3d/flow/max_puffs.mobile", 128);
 #ifdef GODOT_PHYSX_GPU
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/gpu_dynamics"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/soft_body/mode", PROPERTY_HINT_ENUM, "Auto,CPU,GPU"), 0);

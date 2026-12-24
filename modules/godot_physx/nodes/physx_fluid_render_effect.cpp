@@ -541,13 +541,13 @@ void vertex() {
 }
 
 void fragment() {
-	vec4 b = texture(surf_b, SCREEN_UV);
+	vec4 b = texelFetch(surf_b, ivec2(FRAGCOORD.xy), 0);
 	float cover = b.y;
 	float foam = b.z * foam_color.a;
 	if (cover <= 0.001 && foam <= 0.001) {
 		discard;
 	}
-	vec4 a = texture(surf_a, SCREEN_UV);
+	vec4 a = texelFetch(surf_a, ivec2(FRAGCOORD.xy), 0);
 	vec4 ray = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 0.5, 1.0);
 	vec3 dir = ray.xyz / ray.w;
 	vec3 P = dir * (b.x / -dir.z);
@@ -763,11 +763,17 @@ void PhysXFluidRenderEffect::free_shared() {
 	shared_effect.unref();
 }
 
+bool PhysXFluidRenderEffect::is_supported() {
+	RenderingDevice *rd = RenderingServer::get_singleton() ? RenderingServer::get_singleton()->get_rendering_device() : nullptr;
+	return rd == nullptr || rd->has_feature(RD::SUPPORTS_IMAGE_ATOMIC_32_BIT); // without a device the solver says so itself
+}
+
 PhysXFluidRenderEffect::PhysXFluidRenderEffect() {
 	// Before the transparent pass, so transparent geometry sorts against the
 	// liquid (see WRITE_SHADER).
 	set_effect_callback_type(EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
 	set_access_resolved_color(true);
+	set_supports_dynamic_resolution(true);
 	set_access_resolved_depth(true);
 	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, callable_mp(this, &PhysXFluidRenderEffect::_render));
 }
@@ -880,6 +886,7 @@ void PhysXFluidRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i
 	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	tf.format = RD::DATA_FORMAT_R32_UINT;
 	tf.usage_bits |= RD::TEXTURE_USAGE_STORAGE_ATOMIC_BIT;
+	tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 	depth_u = p_rd->texture_create(tf, RD::TextureView());
 	thick_u = p_rd->texture_create(tf, RD::TextureView());
 	foam_depth_u = p_rd->texture_create(tf, RD::TextureView());
@@ -967,7 +974,8 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	if (buffers == nullptr || scene == nullptr || rd == nullptr || !_ensure(rd)) {
 		return;
 	}
-	const Size2i frame = buffers->get_internal_size();
+	// The part of the buffers this frame is drawn in: smaller than them under dynamic resolution.
+	const Size2i frame = buffers->get_render_size();
 	const RID color = buffers->get_internal_texture();
 	const RID depth = buffers->get_depth_texture();
 	if (frame.x <= 0 || frame.y <= 0 || !color.is_valid() || !depth.is_valid()) {
@@ -989,7 +997,8 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 
 	const int div = look.resolution_divisor;
 	const Size2i low((frame.x + div - 1) / div, (frame.y + div - 1) / div);
-	_ensure_targets(rd, low, frame);
+	const Size2i whole = buffers->get_internal_size();
+	_ensure_targets(rd, Size2i((whole.x + div - 1) / div, (whole.y + div - 1) / div), whole);
 
 	const uint32_t count = points.size() / 4;
 	const uint32_t foam_count = foam.size() / 4;
@@ -1102,7 +1111,7 @@ void PhysXFluidRenderEffect::_write(RenderingDevice *p_rd, RenderSceneBuffersRD 
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ point_sampler, liquid_depth })));
 	const RID set = p_rd->uniform_set_create(uniforms, write_shader, 0);
 	ERR_FAIL_COND(!set.is_valid());
-	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), p_buffers->get_render_size()));
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
 	p_rd->draw_list_bind_uniform_set(list, set, 0);
 	p_rd->draw_list_draw(list, false, 1, 3);

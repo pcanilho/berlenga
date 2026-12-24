@@ -67,8 +67,9 @@ bool rt_inline_shadow_call_batch(uint p_count, inout vec3 p_transmittance) {
 
 // The colored light that reaches t_max along the ray (0 behind an opaque caster) in r_transmittance. False
 // when a candidate needs a pipeline shader: r_transmittance is then undefined and the caller traces the ray.
-bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_min, float p_t_max, uint p_mask, out vec3 r_transmittance) {
+bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_min, float p_t_max, uint p_mask, bool p_thin_filters, out vec3 r_transmittance) {
 	vec3 transmittance = vec3(1.0);
+	bool thin_passed = false; // A thin caster was filtered through (one that stops the ray ends it dark anyway).
 	bool needs_pipeline = false;
 	const bool shadow_transmission = RT_SHADOW_QUERY_TRANSMISSION;
 	const bool shadow_back_lighting = RT_SHADOW_QUERY_BACK_LIGHTING;
@@ -85,11 +86,12 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	// shadow traversal (RT_SHADOW_OPACITY_RAY_FLAGS); every other candidate comes back here. Without it all do, and
 	// an opaque one ends the query on its first return (TerminateOnFirstHit).
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_RAY_FLAGS, p_mask, p_origin, p_t_min, p_direction, p_t_max);
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | (p_thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags(), p_mask, p_origin, p_t_min, p_direction, p_t_max);
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
 	uint gathered = 0u; // Custom hit group candidates waiting in rt_shadow_call.candidates.
 	rt_shadow_call.ray_origin = p_origin;
 	rt_shadow_call.ray_direction = p_direction;
+	rt_shadow_call.ray_flags = rt_shadow_input_flags;
 #endif
 
 	while (rayQueryProceedEXT(rq)) {
@@ -108,6 +110,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			rayQueryConfirmIntersectionEXT(rq); // Ordinary opaque caster: the any-hit accepts it at once.
 			continue;
 		}
+		thin_passed = thin_passed || rt_is_thin_caster(entry_flags);
 		const uint sbt_record = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false);
 		// A custom shader whose cut-out is the albedo's (render_mode rt_opacity_albedo) and that nothing else lets
 		// light through: hit group 0's alpha test below, against its own threshold, instead of its callable.
@@ -224,6 +227,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 
 		hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold);
 		const uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
+		// No PREMUL_ALPHA_FACTOR to apply: a transparent custom shader, the only kind that writes one, never gets here.
 		if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
 			hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
 		}
@@ -273,6 +277,6 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 		return true;
 	}
 #endif
-	r_transmittance = transmittance;
+	r_transmittance = transmittance * rt_thin_shadow_weight(p_thin_filters, thin_passed);
 	return true;
 }

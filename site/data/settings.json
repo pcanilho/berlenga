@@ -55,6 +55,12 @@
    "about": "Maximum number of triangles in full BLAS builds of dynamic geometry (GPU particles, camera-facing MultiMeshes) per frame, shared by all viewports."
   },
   {
+   "name": "rendering/pathtracing/dynamic_blas_fast_trace",
+   "type": "bool",
+   "default": "false",
+   "about": "Swaying plants and other refitted geometry get acceleration structures built for tracing speed."
+  },
+  {
    "name": "rendering/pathtracing/dynamic_blas_max_operations",
    "type": "int",
    "default": "2000",
@@ -579,7 +585,7 @@
   {
    "name": "rendering/pathtracing/tiny_far_cull",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "If `true`, opaque instances that look smaller than `rendering/pathtracing/tiny_far_cull_pixels` from the camera leave the path tracer's shadow and bounce rays, as film renderers and Unreal's ray tracing culling angle do with sub-pixel detail."
   },
   {
@@ -7255,6 +7261,30 @@
    ],
    "note": "",
    "what": "slow frames take fewer, longer gas steps, and gas no view can see isn't drawn and steps less often.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
+   "name": "Smoke without Flow",
+   "settings": [
+    "physics/physx_3d/flow/simulation",
+    "max_puffs"
+   ],
+   "note": "",
+   "what": "where the GPU can't run Flow, the same emitters draw smoke, dust, steam and fire as lit puffs.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
+   "name": "Phone limits for gas",
+   "settings": [
+    "physics/physx_3d/flow/max_blocks_limit",
+    "max_steps_per_second"
+   ],
+   "note": "",
+   "what": "caps on every Flow grid, on by default on phones; cells grow until the gas fits.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""

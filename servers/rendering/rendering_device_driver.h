@@ -211,6 +211,8 @@ public:
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) = 0;
 	virtual void buffer_free(BufferID p_buffer) = 0;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) = 0;
+	// Which buffer holds p_address, or held it before it was freed, for error reports. Empty where not tracked.
+	virtual String buffer_describe_device_address(uint64_t p_address) const { return String(); }
 	virtual uint8_t *buffer_map(BufferID p_buffer) = 0;
 	virtual void buffer_unmap(BufferID p_buffer) = 0;
 	virtual uint8_t *buffer_persistent_map_advance(BufferID p_buffer, uint64_t p_frames_drawn) = 0;
@@ -621,10 +623,11 @@ public:
 
 	// ----- CACHE -----
 
-	virtual bool pipeline_cache_create(const Vector<uint8_t> &p_data) = 0;
+	// Kept in a directory, at most p_max_size bytes of it. False: this driver keeps none.
+	virtual bool pipeline_cache_create(const String &p_directory, uint64_t p_max_size) = 0;
+	// Writes what is new once it is p_min_growth bytes or more (p_closing: in any case). May wait for pipelines in the making.
+	virtual void pipeline_cache_save(uint64_t p_min_growth, bool p_closing) = 0;
 	virtual void pipeline_cache_free() = 0;
-	virtual size_t pipeline_cache_query_size() = 0;
-	virtual Vector<uint8_t> pipeline_cache_serialize() = 0;
 
 	/*******************/
 	/**** RENDERING ****/

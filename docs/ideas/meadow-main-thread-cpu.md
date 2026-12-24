@@ -52,3 +52,18 @@ about 320 times a frame, and asked the server for each.
   Linux, script lines everywhere). `tools/server_sync_check.py` fails when settled frames make any; the Precheck runs it
   on the meadow, headless.
 - A headless run covers the callers but not their cost: the dummy renderer answers at once.
+
+## Bend map sent every frame beside a river (23 Dec)
+
+`FRAME_CPU_NODES` (with `BERLENGA_FRAME_CPU_STATS=N`) names the 24 costliest nodes of the process and physics steps. In
+the settled valley (headless, main thread sampled for 8 s) the grass fields took about a third of the main thread, and
+56% of that was the trample step, with nothing moving through the grass. Two causes:
+
+- A river's current holds blades down (`WaterCurrentBend`), so the field stays active and its 128 x 128 map was encoded
+  and uploaded every frame, though a steady current gives the same map.
+- A blade springs back by a half-life, so it never quite reached upright. It kept the map "changed", which also redraws
+  the cached shadows over it. The current also left a blade up to 0.001 short of its bend before setting it again.
+
+Now a blade under a thousandth of its length stands, the current sets every blade it holds each step, and the map is
+encoded and sent only when it differs. The upload fell from 25% to 8% of the grass's time and the trample step from 56%
+to 36%. The wind reads for lodging (`_lodge_rows`) are now the larger part.
