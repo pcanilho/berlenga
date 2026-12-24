@@ -317,7 +317,7 @@ private:
 	void _water_step(float p_delta);
 	void _body_mud_step(float p_delta);
 	void _wade_step();
-	void _body_mud_meshes();
+	void _body_mud_meshes(bool p_mud);
 	void _mud_register(bool p_on);
 
 	real_t throttle = 0.0f;
