@@ -7244,7 +7244,49 @@ float VegetationField3D::_far_tree_start(const FarTreeKind &p_kind) const {
 // ranges on a tail, 93% of the range without one. The far tree stands at the same place and size from there on, so
 // the two overlap unseen while the near one goes.
 float VegetationField3D::_far_known_start(const FarTreeKind &p_kind) const {
-	return MIN(_far_tree_start(p_kind), (p_kind.reach <= p_kind.range ? 0.93f : 1.53f) * p_kind.range);
+	return MIN(_far_tree_start(p_kind), _far_known_end(p_kind));
+}
+
+float VegetationField3D::_far_known_end(const FarTreeKind &p_kind) {
+	return (p_kind.reach <= p_kind.range ? 0.93f : 1.53f) * p_kind.range;
+}
+
+// Whether a streamed tile in the scene draws the species' plants at p_xz. Tiles are whole and stay a tile and a half past
+// stream_radius (so none comes and goes at the edge), so past the radius some ground still has its streamed trees: a far
+// tree there would be the same tree a second time.
+bool VegetationField3D::_streamed_draws(const Vector2 &p_xz, int p_field_species) const {
+	if (!streaming || p_field_species < 0) {
+		return false;
+	}
+	const float ts = stream_setup.tile_size;
+	StreamTile *const *t = stream_tiles.getptr(Vector2i(int(Math::floor(p_xz.x / ts)), int(Math::floor(p_xz.y / ts))));
+	return t && p_field_species < int((*t)->committed.size()) && (*t)->committed[p_field_species];
+}
+
+// The streamed tiles over an area and which of the canopy's species each draws, as one number: a far tile built under
+// another is built again (0: none there).
+uint64_t VegetationField3D::_far_near_key(const Rect2 &p_area) const {
+	if (!streaming || stream_tiles.is_empty()) {
+		return 0;
+	}
+	const float ts = stream_setup.tile_size;
+	const Vector2i lo(int(Math::floor(p_area.position.x / ts)), int(Math::floor(p_area.position.y / ts)));
+	const Vector2i hi(int(Math::ceil(p_area.get_end().x / ts)), int(Math::ceil(p_area.get_end().y / ts)));
+	uint64_t h = 0;
+	for (int z = lo.y; z < hi.y; z++) {
+		for (int x = lo.x; x < hi.x; x++) {
+			StreamTile *const *t = stream_tiles.getptr(Vector2i(x, z));
+			if (!t) {
+				continue;
+			}
+			for (const FarTreeKind &kind : far_tree_kinds) {
+				if (kind.valid && kind.field_species >= 0 && kind.field_species < int((*t)->committed.size()) && (*t)->committed[kind.field_species]) {
+					h = hash64_murmur3_64((uint64_t(uint32_t(x)) << 32) ^ uint64_t(uint32_t(z)) ^ (uint64_t(kind.field_species + 1) << 48), h + 1);
+				}
+			}
+		}
+	}
+	return h;
 }
 
 // Where the far trees begin round the stream centre: the nearest species' start.
@@ -7476,6 +7518,7 @@ void VegetationField3D::_far_tree_kinds() {
 		for (const PlaceSpecies &q : stream_setup.species) {
 			if (q.sp == canopy_sp[s]) {
 				ps = &q;
+				kind.field_species = int(&q - stream_setup.species.ptr());
 				break;
 			}
 		}
@@ -7581,10 +7624,14 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 	struct Want {
 		Vector3i key;
 		float d;
-		bool operator<(const Want &o) const { return d < o.d; }
+		uint64_t near_key;
+		bool now; // The streamed trees over it came or went: built in this frame, so none is missing or there twice.
+		bool operator<(const Want &o) const { return now != o.now ? now : d < o.d; }
 	};
 	LocalVector<Want> want;
 	HashSet<Vector3i> wanted;
+	// The farthest a streamed tile's ground reaches (_update_streaming keeps it a tile and a half past the radius).
+	const float streamed_end = streaming ? stream_radius + stream_setup.tile_size * 3.0f : 0.0f;
 	// A quadtree of the far shell's tile sizes: a tile nearer than its level's split gives way to its 4 x 4 smaller
 	// ones, so each place is in one tile and no tree is drawn by two (as rings of tiles overlapping at the splits did).
 	constexpr int TOP = FAR_SHELL_LEVELS - 1;
@@ -7625,19 +7672,22 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 		// The skyline from another eye (up or down as well as across) is another: built again once the eye has moved
 		// a tenth of the way, as the streamed tiles' skyline trees (trees.md 9c).
 		const bool eye_moved = stream_eye_valid && (!have || !have->built_eye_valid || have->built_eye.distance_to(stream_eye) > 0.1f * MAX(d_near, 1.0f));
-		if (!have || (edge && have->built_at.distance_to(p_centre) > cell) || have->built_at.distance_to(p_centre) > 0.1f * MAX(d_near, 1.0f) || eye_moved) {
-			want.push_back({ k, d_near });
+		const uint64_t near_key = d_near < streamed_end ? _far_near_key(Rect2(p0, Vector2(size, size))) : 0;
+		const bool now = have && have->near_key != near_key;
+		if (!have || now || (edge && have->built_at.distance_to(p_centre) > cell) || have->built_at.distance_to(p_centre) > 0.1f * MAX(d_near, 1.0f) || eye_moved) {
+			want.push_back({ k, d_near, near_key, now });
 		}
 	}
 	want.sort();
 	bool busy = false;
 	const bool first = far_tree_tiles.is_empty();
 	for (const Want &w : want) {
-		if (!first && OS::get_singleton()->get_ticks_usec() - p_t0 > p_budget) {
+		if (!first && !w.now && OS::get_singleton()->get_ticks_usec() - p_t0 > p_budget) {
 			busy = true;
 			break;
 		}
 		FarTreeTile tile;
+		tile.near_key = w.near_key;
 		tile.built_at = p_centre;
 		tile.built_eye = stream_eye;
 		tile.built_eye_valid = stream_eye_valid;
@@ -7691,13 +7741,14 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 	const int z1 = MIN(canopy_h - 1, int(Math::ceil((tile.position.y + size - canopy_rect.position.y) / cs.y - 0.5f)));
 	const float area = cs.x * cs.y;
 	const float fade_from = 0.75f * far_trees_range;
-	const float tail_cut = streaming ? stream_radius : 1e30f;
-	LocalVector<float> kind_start, known_start;
+	LocalVector<float> kind_start, known_start, known_end;
 	kind_start.resize(S);
 	known_start.resize(S);
+	known_end.resize(S);
 	for (int s = 0; s < S; s++) {
 		kind_start[s] = _far_tree_start(far_tree_kinds[s]);
 		known_start[s] = _far_known_start(far_tree_kinds[s]);
+		known_end[s] = _far_known_end(far_tree_kinds[s]);
 	}
 	// Surveyed trees stay one by one while they can be seen: thinned only past where a crown is FAR_KNOWN_ANGLE wide,
 	// nearer when the survey holds more than FAR_KNOWN_BUDGET of them (that distance by the root of the share, as the
@@ -7791,7 +7842,7 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 					// The streamed tail's thinning at d, less what the tail still draws there (_far_keep: it fades over
 					// its reach's last quarter, and nothing past the streamed tiles).
 					const float tail = kind.d0 * kind.d0 / MAX(d * d, kind.d0 * kind.d0);
-					const float drawn = d < tail_cut ? _far_keep(kind.range, kind.reach, d) : 0.0f;
+					const float drawn = !streaming || _streamed_draws(q, kind.field_species) ? _far_keep(kind.range, kind.reach, d) : 0.0f;
 					const float fade = 1.0f - CLAMP((d - fade_from) / MAX(far_trees_range - fade_from, 1.0f), 0.0f, 1.0f);
 					const float keep = MAX(tail - drawn, 0.0f) * fade;
 					const float sc = Math::lerp(float(kind.scale.x), float(kind.scale.y), far_shell_unit(far_shell_hash(tx + i, tz - i, h1), 0));
@@ -7813,6 +7864,9 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 					const float d = kr.xz.distance_to(p_centre);
 					if (d < known_start[kr.species] || d > far_trees_range || stream_setup.removed_at(kr.xz, kr.field_species)) {
 						continue;
+					}
+					if (d < known_end[kr.species] && _streamed_draws(kr.xz, kr.field_species)) {
+						continue; // Its streamed form still stands here, at full size.
 					}
 					const float d1 = MAX(2.0f * kind.radius / FAR_KNOWN_ANGLE * known_share, kind.d0);
 					const float tail = d1 * d1 / MAX(d * d, d1 * d1);
