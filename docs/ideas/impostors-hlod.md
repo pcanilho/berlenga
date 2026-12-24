@@ -122,6 +122,8 @@ colours mean other things) stay merged, which keeps their look exactly.
    With the crown's shade baked, nothing else may draw it again: its shadow caster stands where the light leaves the
    crown's box (still casting on the ground and on what is behind), and render mode `screen_space_shadows_disabled`
    keeps the screen's sun shadow march off a surface that is a mean of leaves, not a relief (it drew blocks on it).
+   Forward+ and Mobile both keep to it. A lamp near a far crown takes no baked shade (it holds for a sun's parallel light
+   alone) and the crown casts none on itself, so its leaves do not shade each other there.
    **What the four numbers stand for** (24 Dec). Plain x, y and z drew a spruce 1.5 to 2.4 times too bright with a low sun at
    its side and a seventh as bright with the sun behind it. On the baked samples themselves (spruce, willow, birch; the
    13 directions, true against fitted):

@@ -2649,6 +2649,7 @@ void main() {
 				if (i == 0u) {
 					shadow *= half(sun_shadow); // SUN_SHADOW
 #ifndef USE_MULTIVIEW
+#ifndef SCREEN_SPACE_SHADOWS_DISABLED
 					if (sc_use_screen_space_shadows()) {
 						half contact_shadow = half(texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r);
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2659,6 +2660,7 @@ void main() {
 #endif
 						shadow *= contact_shadow;
 					}
+#endif
 #endif
 				}
 				shadows[i] = shadow;
