@@ -93,6 +93,7 @@ public:
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);
 	static Ref<PhysXFluidRenderEffect> get_shared();
+	static void prepare(); // starts compiling its passes, on worker threads
 	static void free_shared();
 
 	PhysXFluidRenderEffect();
