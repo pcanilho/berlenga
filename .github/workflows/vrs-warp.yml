@@ -80,7 +80,7 @@ jobs:
             printf '[rendering]\n\nvrs/adaptive_sensitivity=0.025\n' > $scene/override.cfg
             RD_PASS_OVERLAP=$overlap timeout 900 "$godot" --path $scene --gpu-validation --rendering-driver d3d12 --rendering-method mobile --audio-driver Dummy --resolution 480x270 --fixed-fps 60 \
               -- --shots=still,glow --no-depth-test --frames=20 --out="$(cygpath -m "$PWD")/out/diag_debug$overlap" > out/diag_debug$overlap.log 2>&1 || true
-            grep -A2 -nE "ERROR|D3D12|WARN" out/diag_debug$overlap.log | cut -c1-1200 | head -30
+            echo "== overlap $overlap"; grep -A2 -nE "^(ERROR|WARNING)" out/diag_debug$overlap.log | cut -c1-1500 > out/diag_first$overlap.txt || true; head -60 out/diag_first$overlap.txt
           done
           exit 0
           # Without a depth test: WARP stops in every draw that has one under a rate image (#822).
