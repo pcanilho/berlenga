@@ -60,6 +60,8 @@ public:
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
 	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
 	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
+	// Keeps the path tracer's own parts out of raster (RenderGeometryInstance::set_ray_only()).
+	virtual bool geometry_instance_supports_ray_only() const { return false; }
 
 	/* Lights matched up to Geometry Instances */
 	virtual uint32_t get_max_lights_total() = 0;

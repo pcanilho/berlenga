@@ -525,6 +525,8 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 		}
 	}
 	look_ready.x += ahead && asked == 0 && d != Vector2i();
+	perf_feature_add(PERF_GROUND_MOVES, d != Vector2i());
+	perf_feature_add(PERF_GROUND_MOVES_AHEAD, ahead && asked == 0 && d != Vector2i());
 	ahead_valid = ahead; // what it holds past a corner is for the next step
 	ground = next;
 	ground_relief = next_relief;
@@ -631,6 +633,16 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	}
 }
 
+// The box the patch is culled by. Its vertices are placed by the shader, so the mesh's own box is flat at height 0: this one
+// has to follow the heights, which also change under a patch that stands still (a height source set or ready later, an edit).
+void GroundSurface3D::_update_patch_bounds() {
+	if (!mesh_instance || !field.valid || ground_min > ground_max) {
+		return;
+	}
+	const Vector2 size = field.rect().size;
+	mesh_instance->set_custom_aabb(AABB(Vector3(-size.x * 0.5f, ground_min - skirt - 1.0f, -size.y * 0.5f), Vector3(size.x, ground_max - ground_min + skirt + 2.0f, size.y)));
+}
+
 void GroundSurface3D::_ground_changed() {
 	const int p_n = ground_n;
 	gpu_ground_dirty = true;
@@ -642,6 +654,7 @@ void GroundSurface3D::_ground_changed() {
 		ground_max = MAX(ground_max, h);
 	}
 	_find_ground_boxes();
+	_update_patch_bounds();
 	Vector<uint8_t> bytes;
 	bytes.resize(p_n * p_n * 4);
 	memcpy(bytes.ptrw(), ground.ptr(), p_n * p_n * 4);
@@ -5072,7 +5085,9 @@ void GroundSurface3D::_update_fine_tiles() {
 			}
 		}
 	}
-	if (m.written && memcmp(want.ptr(), m.fine.ptr(), count) == 0 && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
+	// Without fine tiles both lists are null, which memcmp() may not be given even for no bytes: the compiler then took
+	// want for allocated and freed it.
+	if (m.written && (count == 0 || memcmp(want.ptr(), m.fine.ptr(), count) == 0) && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
 		return;
 	}
 	m.written = true;
@@ -5416,7 +5431,7 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	if (patch_moved) {
 		if (mesh_instance) {
 			mesh_instance->set_global_transform(Transform3D(Basis(), Vector3(c.x, 0.0f, c.y)));
-			mesh_instance->set_custom_aabb(AABB(Vector3(-r.size.x * 0.5f, ground_min - skirt - 1.0f, -r.size.y * 0.5f), Vector3(r.size.x, ground_max - ground_min + skirt + 2.0f, r.size.y)));
+			_update_patch_bounds();
 		}
 		// Mesh UVs are metres from the patch centre: keep the material's world mapping.
 		if (BaseMaterial3D *bm = Object::cast_to<BaseMaterial3D>(patch_material.ptr())) {

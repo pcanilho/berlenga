@@ -319,10 +319,18 @@ private:
 		float y0 = INFINITY, y1 = -INFINITY;
 		float base = 0.0f;
 		float rise = 0.0f;
+		float along = INFINITY; // m from the section's line, at the river's height, past which a place is not in it (sharp turns)
 
+		// To the farther end of the stretch, up or down.
+		float off_level(float p_y) const { return MAX(MAX(y1 - p_y, p_y - y0), 0.0f); }
 		bool holds(float p_x, float p_y, float p_z) const {
-			const float g = base + rise * MAX(MAX(y1 - p_y, p_y - y0), 0.0f);
+			const float g = base + rise * off_level(p_y);
 			return !(p_x < x0 - g || p_x > x1 + g || p_z < z0 - g || p_z > z1 + g); // an endless g holds everything
+		}
+		// No point of the stretch's curve lies nearer than this (squared).
+		float distance_squared(float p_x, float p_y, float p_z) const {
+			const float dx = MAX(MAX(x0 - p_x, p_x - x1), 0.0f), dy = MAX(MAX(y0 - p_y, p_y - y1), 0.0f), dz = MAX(MAX(z0 - p_z, p_z - z1), 0.0f);
+			return dx * dx + dy * dy + dz * dz;
 		}
 	};
 	struct ReadBuild {
@@ -335,6 +343,7 @@ private:
 		uint64_t generation = 0; // unique per snapshot (_locate()'s memo)
 		Reach reach; // the whole river
 		LocalVector<Reach> reaches; // REACH_SECTIONS sections each
+		Vector3 ends[2]; // of the curve
 		LocalVector<float> flood_season;
 		LocalVector<float> flood_storm;
 		LocalVector<double> flood_storm_t;
@@ -368,6 +377,7 @@ private:
 	};
 	bool _locate_frame(LocateFrame &r_frame) const;
 	bool _locate_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
+	bool _locate_near(const ReadBuild &p_build, const Vector3 &p_world, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
 	float _sample_height_in(const LocateFrame &p_frame, const Vector3 &p_world_pos) const;
 	bool _locate_compute(const ReadBuild &p_build, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
 	bool _strip_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
@@ -568,6 +578,10 @@ public:
 	int64_t get_ground_edit_builds() const { return int64_t(ground_edit_builds); }
 	// Water surface height at a world position, -INF off the river or where it's dry.
 	float sample_height(const Vector3 &p_world_pos) const;
+	// The place lookups of every river over the run: asked, refused by the river's outline, answered from memory, found in
+	// the river. For the benches: a river without an outline refuses nothing.
+	static Dictionary get_lookup_counts();
+	bool has_lookup_outline() const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
 	// Height reads touch only the sections, the live grid (both changed on the main thread only), the transform and
