@@ -2230,10 +2230,10 @@ func _caves(cam: Camera3D) -> void:
 						var cp := cam.global_position
 						for ob in rocks.get_obstacles(Rect2(cp.x - 8.0, cp.z - 8.0, 16.0, 16.0), 0.1):
 							print("    field stone at (%.2f, %.2f, %.2f) r %.2f, camera y %.2f" % [ob.x, ob.y, ob.z, ob.w, cp.y])
-						for mmi in rocks.find_children("*", "MultiMeshInstance3D", true, false):
-							var ab: AABB = (mmi as MultiMeshInstance3D).global_transform * (mmi as MultiMeshInstance3D).get_aabb()
+						for g in rocks.get_drawn_groups():
+							var ab: AABB = (g["multimesh"] as MultiMesh).get_aabb()
 							if ab.grow(1.0).has_point(cp) or ab.intersects(AABB(cp - Vector3(6, 3, 6), Vector3(12, 6, 12))):
-								print("    field group %s aabb %s" % [mmi.name, ab])
+								print("    field group %s aabb %s" % [g["library"], ab])
 					_screen_reflections(net))
 			elif args.get("cave-view", "outside") == "top":
 				cam.position = pos + o * 10.0 + Vector3(0, float(args.get("dist", "70")), 0)
@@ -3416,13 +3416,13 @@ func _test() -> void:
 		if n is MultiMeshInstance3D and n.has_meta("rock_close_up"):
 			var cm: Mesh = (n as MultiMeshInstance3D).multimesh.mesh
 			close_meshes[cm.get_rid()] = cm
-		elif n is MultiMeshInstance3D:
-			var mm: MultiMesh = (n as MultiMeshInstance3D).multimesh
-			instances += mm.instance_count
-			meshes[mm.mesh.get_rid()] = mm.mesh
 		elif n is StaticBody3D:
 			bodies += 1
-			shapes += n.get_child_count()
+			shapes += (n as StaticBody3D).get_shape_owners().size()
+	for g in rocks.get_drawn_groups():
+		var mm: MultiMesh = g["multimesh"]
+		instances += mm.instance_count
+		meshes[mm.mesh.get_rid()] = mm.mesh
 	var mesh_bytes := _mesh_bytes(meshes)
 	var close_bytes := _mesh_bytes(close_meshes)
 	var inst_bytes := instances * (48 + 16)

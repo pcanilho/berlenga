@@ -40,6 +40,10 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/multimesh.h"
 #include "scene/resources/image_texture.h"
+#ifndef NAVIGATION_3D_DISABLED
+#include "scene/resources/3d/navigation_mesh_source_geometry_data_3d.h"
+#include "scene/resources/navigation_mesh.h"
+#endif
 
 #include <atomic>
 
@@ -79,6 +83,13 @@ public:
 		float lean = 0.0f; // the column's own tilt about out (radians)
 		int64_t column = 0, segment = 0;
 		uint32_t cid = 0;
+	};
+	// A box as it is kept: a world holds over a million. The rest of the box follows from these (_kit_box).
+	struct KitRecord {
+		Vector3 surface;
+		Vector2 slope; // the fitted plane's gradient: its up, strike and normal
+		float half_up = 0.0f, half_along = 0.0f, front = 0.0f, recess = 0.0f;
+		int32_t column = 0, segment = 0;
 	};
 	enum Layer {
 		LAYER_ROCKFALL,
@@ -144,6 +155,7 @@ private:
 		// Bedrock forms (coast, landforms) collide by their own triangles: one shape per variant, cooked once and shared
 		// by every instance (a fin is 30 to 150 thousand triangles).
 		LocalVector<Ref<Shape3D>> trimesh;
+		LocalVector<Ref<Shape3D>> convex; // the other stones': their hull, likewise one per variant, scaled by each stone
 		// Surface samples (one per 0.06 units of the mesh) with their normals, for stone caps.
 		LocalVector<LocalVector<Vector3>> cap_points, cap_normals;
 	};
@@ -173,7 +185,10 @@ private:
 		LocalVector<real_t> reach; // m: how far out the stone's surface reaches from its origin
 		LocalVector<bool> near; // drawn by the close-up instance instead
 		LocalVector<bool> broken; // replaced by a breakable copy (break_stone)
-		LocalVector<Node *> shapes; // its CollisionShape3D, or null
+		LocalVector<uint32_t> shapes; // its shape owner in body, or NO_SHAPE; empty when none of them has one
+		StaticBody3D *body = nullptr; // its cell's
+		static constexpr uint32_t NO_SHAPE = UINT32_MAX;
+		bool has_shape(uint32_t p_index) const { return p_index < shapes.size() && shapes[p_index] != NO_SHAPE; }
 		int keep_min = 0; // its first records are stones the far tier draws past the radius: thinning keeps them
 		// Far thinning's survivors widened so the field keeps its cover (far_widen): the scale its smaller stones (past
 		// keep_min) are drawn at, and the visible count it was worked out for.
@@ -189,8 +204,17 @@ private:
 		LocalVector<RID> instances; // one RenderingServer instance per shape of its tile
 		LocalVector<Vector2i> members; // (group, index) of its grains in the cell's tiled groups
 	};
+	// A drawn MultiMesh of stones: a RenderingServer instance, not a node (a valley has tens of thousands, and a node's
+	// own name, signals and children took as much memory again).
+	struct GroupInstance {
+		RID instance;
+		Ref<MultiMesh> multimesh;
+		Ref<Material> material;
+		uint32_t library = UINT32_MAX; // none: a pedestal's soil columns
+	};
 	struct Cell {
-		LocalVector<MultiMeshInstance3D *> instances;
+		LocalVector<GroupInstance> instances;
+		float vis_end = 30.0f, vis_margin = 1.0f; // m: how far its groups are drawn
 		LocalVector<Group> groups;
 		LocalVector<Ref<MultiMesh>> tile_meshes;
 		LocalVector<TilePlacement> tiles;
@@ -237,10 +261,10 @@ private:
 	// square, by the square of each pillar's root, built on first use from the unrecessed face and kept until a
 	// rebuild. The pillars laid and the recess the landscape reads come from the same boxes.
 	mutable RWLock kit_lock;
-	mutable HashMap<Vector2i, LocalVector<KitBox>> kit_cache;
+	mutable HashMap<Vector2i, LocalVector<KitRecord>> kit_cache;
 	uint32_t kit_epoch = 0; // counts resets: a square built across one is dropped
 	ObjectID kit_generator; // set on the main thread: the recess is read from mesh workers
-	void _kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p_square, LocalVector<KitBox> &r_boxes) const;
+	void _kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p_square, LocalVector<KitRecord> &r_records) const;
 	void _kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const;
 	void _kit_reset(bool p_notify);
 	// The kit's squares in the world cache (world_cache.h): zones of 4 x 4 squares (32 m) under a key of what the kit
@@ -608,7 +632,12 @@ private:
 	void _finish_libraries(LibraryBuild *p_build);
 	void _collect_libraries(bool p_wait);
 	Color _stone_custom(const TerrainGenerator3D *p_gen, const Stone &p_stone, const Vector3 &p_axes, RandomPCG &r_rng) const;
-	MultiMeshInstance3D *_add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail = false);
+	GroupInstance _add_instance(const Ref<MultiMesh> &p_multimesh, const Ref<Material> &p_material, real_t p_visibility, real_t p_margin) const;
+	GroupInstance _add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail = false);
+	static void _free_instances(LocalVector<GroupInstance> &r_instances);
+	template <typename F>
+	void _for_drawn(F p_function) const;
+	RID _scenario() const;
 	real_t min_size = 0.08; // m, b axis: smaller grains stay in the ground material
 	real_t river_min_area = 2.0e5;
 	int max_stones_per_cell = 20000;
@@ -880,7 +909,7 @@ private:
 	void _upload_widened(Group &r_group);
 	static const int FAR_BLOCK = 8;
 	struct FarBlock {
-		LocalVector<MultiMeshInstance3D *> instances;
+		LocalVector<GroupInstance> instances;
 		uint64_t sig = 0; // the cells it holds
 	};
 	struct FarJob {
@@ -1067,6 +1096,12 @@ public:
 	Dictionary get_rt_stats() const;
 	// The cliff kit's squares: built, loaded from the world cache, the build time, and those held with their boxes.
 	Dictionary get_kit_stats() const;
+	TypedArray<Dictionary> get_drawn_groups() const;
+	Array get_meshes() const;
+#ifndef NAVIGATION_3D_DISABLED
+	static void navmesh_parse_init();
+	static void navmesh_parse_source_geometry(const Ref<NavigationMesh> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData3D> p_source_geometry_data, Node *p_node);
+#endif
 	void set_far_widen(bool p_enabled) { far_widen = p_enabled; }
 	Ref<Texture2D> get_far_cover_texture() const { return far_cover_texture; }
 	bool is_far_widen() const { return far_widen; }

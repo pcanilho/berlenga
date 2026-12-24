@@ -1842,46 +1842,48 @@ func _ready() -> void:
 				stack.append(ch)
 			if n is VisualInstance3D and n.is_visible_in_tree():
 				var bb: AABB = n.global_transform * n.get_aabb()
-				var rock_mm: bool = n is MultiMeshInstance3D and n.has_meta("rock_library")
-				if bb.size.x < 3000.0 and not rock_mm and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
+				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
-				elif args.has("probe-ray") and (bb.size.x < 3000.0 or rock_mm) and bb.intersects_segment(o, hit + dv * 4.0):
+				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit + dv * 4.0):
 					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
 					var what := ""
 					if n is MeshInstance3D and n.mesh:
 						what = "mesh %s %s" % [n.mesh.resource_name, n.mesh.resource_path]
 					elif n is MultiMeshInstance3D and n.multimesh and n.multimesh.mesh:
-						var mm: MultiMesh = n.multimesh
-						var lb := mm.mesh.get_aabb()
-						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
-							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
-							if ib.intersects_segment(o, hit + dv * 4.0):
-								what += " [instance %d box %s%s]" % [k, ib, (" custom %s" % mm.get_instance_custom_data(k)) if mm.use_custom_data else ""]
+						what = _probe_multimesh(n.multimesh, n.global_transform, o, hit + dv * 4.0)
 						if what == "":
 							continue
-						what = "mesh %s %s%s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, (" rock " + str(n.get_meta("rock_library"))) if n.has_meta("rock_library") else "", what]
-						if rock_mm:
-							# The stone's material and mesh: what its shading reads (scans, lichen, age, varnish).
-							var rm: Material = n.material_override
-							if rm is ShaderMaterial:
-								var ps := ""
-								for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
-									ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
-								_log("    rock material%s" % ps)
-							var arr: Array = mm.mesh.surface_get_arrays(0)
-							var cols = arr[Mesh.ARRAY_COLOR]
-							var cs := "no colours"
-							if cols is PackedColorArray and cols.size() > 0:
-								var lo := Color(1, 1, 1, 1)
-								var hi := Color(0, 0, 0, 0)
-								var sum := Color(0, 0, 0, 0)
-								for c in cols:
-									lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
-									hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
-									sum += c
-								cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
-							_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
 					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
+		if args.has("probe-ray") and rocks != null:
+			# The rock field's groups are no nodes: also the stone's material and mesh, what its shading reads (scans,
+			# lichen, age, varnish).
+			for g in rocks.get_drawn_groups():
+				var mm: MultiMesh = g["multimesh"]
+				if not mm.get_aabb().intersects_segment(o, hit + dv * 4.0):
+					continue
+				var what := _probe_multimesh(mm, Transform3D(), o, hit + dv * 4.0)
+				if what == "":
+					continue
+				var rm: Material = g["material"]
+				if rm is ShaderMaterial:
+					var ps := ""
+					for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
+						ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
+					_log("    rock material%s" % ps)
+				var arr: Array = mm.mesh.surface_get_arrays(0)
+				var cols = arr[Mesh.ARRAY_COLOR]
+				var cs := "no colours"
+				if cols is PackedColorArray and cols.size() > 0:
+					var lo := Color(1, 1, 1, 1)
+					var hi := Color(0, 0, 0, 0)
+					var sum := Color(0, 0, 0, 0)
+					for c in cols:
+						lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
+						hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
+						sum += c
+					cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
+				_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
+				_log("  on the ray: rock %s box %s %s" % [g["library"], mm.get_aabb(), what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
 			var pc: Curve3D = r.curve
@@ -3575,7 +3577,8 @@ func _build_ground() -> void:
 	var t := Time.get_ticks_msec()
 	var use_landscape: bool = args.get("mesh", "landscape") == "landscape"
 	# The ground body: Landscape3D's own 1 m heightfield tiles with the landscape mesh (vertical lips stay vertical
-	# for the rivers' falls), the 4 m HeightMapShape3D with the grid mesh or --collision=heightmap.
+	# for the rivers' falls), the 4 m HeightMapShape3D with the grid mesh or --collision=heightmap. --collision=near: only
+	# round the camera, its heights streamed, as a game leaves it (the memory a game takes).
 	if not use_landscape or args.get("collision", "landscape") == "heightmap":
 		_build_heightmap_body()
 	var gh := Ground.new()
@@ -3651,7 +3654,8 @@ func _build_ground() -> void:
 		landscape.source = landscape.get_path_to(gen)
 		var own_body := ground_body == null
 		landscape.collision_enabled = own_body
-		if own_body:
+		var whole: bool = own_body and args.get("collision", "landscape") != "near"
+		if whole:
 			# Every chunk gets its body: the checks probe the whole world (peak, beach, banks), not only round the
 			# camera. 4096 tiles of 64 m at 1 m, about 0.2 s.
 			var centre := Node3D.new()
@@ -3662,7 +3666,7 @@ func _build_ground() -> void:
 			landscape.collision_target = landscape.get_path_to(centre)
 			landscape.collision_radius = wr.size.length() * 0.5 + 64.0
 		landscape.rebuild()
-		if own_body:
+		if whole:
 			landscape.load_all_heights()
 			landscape.update_collision()
 		var st: Dictionary = landscape.get_stats()
@@ -12064,3 +12068,14 @@ static func _dlss_presets(user_args: PackedStringArray) -> void:
 static func _bench_time(p_seconds: float) -> void:
 	if RenderingServer.has_method(&"set_shader_time"):
 		RenderingServer.call(&"set_shader_time", p_seconds)
+
+
+# The instances of a MultiMesh whose boxes a ray crosses, as text (--probe-ray); empty when it crosses none.
+func _probe_multimesh(p_mm: MultiMesh, p_xform: Transform3D, p_from: Vector3, p_to: Vector3) -> String:
+	var hits := ""
+	var lb := p_mm.mesh.get_aabb()
+	for k in p_mm.visible_instance_count if p_mm.visible_instance_count >= 0 else p_mm.instance_count:
+		var ib: AABB = p_xform * p_mm.get_instance_transform(k) * lb
+		if ib.intersects_segment(p_from, p_to):
+			hits += " [instance %d box %s%s]" % [k, ib, (" custom %s" % p_mm.get_instance_custom_data(k)) if p_mm.use_custom_data else ""]
+	return "" if hits == "" else "mesh %s %s%s" % [p_mm.mesh.resource_name, p_mm.mesh.resource_path, hits]
