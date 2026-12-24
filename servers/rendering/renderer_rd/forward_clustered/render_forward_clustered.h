@@ -1530,6 +1530,9 @@ protected:
 		LocalVector<uint32_t> command_counters;
 		// BERLENGA_MM_CULL_STATS=1 per view: each command's view (index into stat_views x 2, + 1 for the motion list),
 		// triangles per instance, and 1 when its material discards (alpha scissor or discard).
+		RID stat_prepass_counters; // the counts of the prepass's draws, copied before the colour pass's re-cull
+		uint32_t stat_prepass_bytes = 0;
+		uint32_t stat_prepass_jobs = 0;
 		LocalVector<uint32_t> stat_command_view;
 		LocalVector<uint32_t> stat_command_tris;
 		HashMap<uint32_t, Pair<uint64_t, uint64_t>> stat_uncut; // per view: draws and triangles of the MultiMeshes without a job
