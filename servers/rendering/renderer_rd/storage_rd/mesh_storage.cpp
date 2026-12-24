@@ -645,41 +645,49 @@ static void _mesh_cluster_coverage_error(LocalVector<clodBounds> &r_groups, cons
 	}
 }
 
-// The area in square pixels a group of leaves may lose where the cut draws it at a 1 px error
-// (rendering/gpu_driven/cluster_foliage_coverage_error). The resident hierarchy is cut at a quarter of the mesh LOD
-// threshold (rendering/gpu_driven/cluster_lod_threshold_scale), so 16 times the setting's area at 1 px is the setting's
-// own at the default threshold of 1 px. Measured on a tree of 159,000 leaves 36 m away: at thresholds of 2 and 4 px it
-// draws about as many triangles as the discrete levels or fewer, closer to the full tree
-// (docs/ideas/mobile-cluster-culling.md).
-static float _mesh_cluster_coverage_bound(bool p_foliage) {
-	static const float setting = GLOBAL_GET("rendering/gpu_driven/cluster_foliage_coverage_error");
-	return p_foliage ? setting : setting * 16.0f;
-}
-
-// Whether a mesh is thin, open pieces (leaves, cards, needles, blades): a quarter or more of its edges belong to one
-// triangle alone (a leaf of 8 triangles has 6 of 15; a sheet of a thousand triangles has a few in a hundred). Vertices are
-// taken by position, so neither UV seams nor hard edges count as open.
+// Whether a mesh is thin, open pieces (leaves, cards, needles, blades): an eighth or more of its edges belong to one
+// triangle alone (a leaf of 8 triangles has 6 of 15, a long blade five vertices wide 2 of 13; a sheet of a thousand
+// triangles has a few in a hundred). Vertices are taken by position, so neither UV seams nor hard edges count as open, and
+// two faces on the same points (a card built with a back) count as one.
 static bool _mesh_is_thin_pieces(const LocalVector<uint32_t> &p_indices, const LocalVector<float> &p_positions) {
 	const uint32_t vertex_count = p_positions.size() / 3;
 	LocalVector<unsigned int> same;
 	same.resize(vertex_count);
-	const size_t distinct = meshopt_generateVertexRemap(same.ptr(), p_indices.ptr(), p_indices.size(), p_positions.ptr(), vertex_count, sizeof(float) * 3);
-	const uint32_t triangles = p_indices.size() / 3;
-	// By Euler's formula vertices = triangles / 2 + open edges / 2 + pieces, which with a quarter of the edges open is over
-	// 0.71 a triangle: a mesh with fewer needs no count.
-	if (distinct * 10 < uint64_t(triangles) * 7) {
-		return false;
-	}
-	LocalVector<uint64_t> edges;
-	edges.reserve(p_indices.size());
-	for (uint32_t t = 0; t + 2 < p_indices.size(); t += 3) {
-		for (uint32_t k = 0; k < 3; k++) {
-			const uint32_t a = same[p_indices[t + k]];
-			const uint32_t b = same[p_indices[t + (k + 1) % 3]];
-			if (a != b) {
-				edges.push_back((uint64_t(MIN(a, b)) << 32) | MAX(a, b));
-			}
+	meshopt_generateVertexRemap(same.ptr(), p_indices.ptr(), p_indices.size(), p_positions.ptr(), vertex_count, sizeof(float) * 3);
+	struct Face {
+		uint32_t v[3];
+		bool operator<(const Face &p_other) const {
+			return v[0] != p_other.v[0] ? v[0] < p_other.v[0] : (v[1] != p_other.v[1] ? v[1] < p_other.v[1] : v[2] < p_other.v[2]);
 		}
+	};
+	LocalVector<Face> faces;
+	faces.reserve(p_indices.size() / 3);
+	for (uint32_t t = 0; t + 2 < p_indices.size(); t += 3) {
+		Face face = { { same[p_indices[t]], same[p_indices[t + 1]], same[p_indices[t + 2]] } };
+		if (face.v[0] > face.v[1]) {
+			SWAP(face.v[0], face.v[1]);
+		}
+		if (face.v[1] > face.v[2]) {
+			SWAP(face.v[1], face.v[2]);
+		}
+		if (face.v[0] > face.v[1]) {
+			SWAP(face.v[0], face.v[1]);
+		}
+		if (face.v[0] != face.v[1] && face.v[1] != face.v[2]) {
+			faces.push_back(face);
+		}
+	}
+	faces.sort();
+	LocalVector<uint64_t> edges;
+	edges.reserve(faces.size() * 3);
+	for (uint32_t i = 0; i < faces.size(); i++) {
+		const Face &face = faces[i];
+		if (i > 0 && !(faces[i - 1] < face)) {
+			continue;
+		}
+		edges.push_back((uint64_t(face.v[0]) << 32) | face.v[1]);
+		edges.push_back((uint64_t(face.v[1]) << 32) | face.v[2]);
+		edges.push_back((uint64_t(face.v[0]) << 32) | face.v[2]);
 	}
 	edges.sort();
 	uint32_t kinds = 0;
@@ -693,12 +701,12 @@ static bool _mesh_is_thin_pieces(const LocalVector<uint32_t> &p_indices, const L
 		open += end - i == 1 ? 1 : 0;
 		i = end;
 	}
-	return uint64_t(open) * 4 >= kinds;
+	return kinds > 0 && uint64_t(open) * 8 >= kinds;
 }
 
 // p_foliage: dilate open cluster borders as the levels simplify (positions kept per cluster in r_pages), for the pages
-// only. p_foliage_coverage_error: with p_foliage, or for a mesh of thin open pieces, the area in square pixels a
-// group may lose at the 1 px cut (0: no bound; _mesh_cluster_coverage_bound()). p_vertex_bytes: what a page stores per cluster vertex,
+// only. p_foliage_coverage_error: with p_foliage, the area in square pixels a group may lose at the 1 px cut (0: no
+// bound; rendering/gpu_driven/cluster_foliage_coverage_error). p_vertex_bytes: what a page stores per cluster vertex,
 // to size groups to pages.
 static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, bool p_foliage, float p_foliage_coverage_error, const MeshStorage::ClusterCards &p_cards, uint32_t p_vertex_bytes, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, MeshStorage::ClusterPages &r_pages) {
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
@@ -718,9 +726,12 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			return false;
 		}
 	}
-	// Leaves drawn by the resident hierarchy lose their area as the pages' do: a tree's crown went bare at a 2 px mesh LOD
-	// threshold (docs/ideas/mobile-cluster-culling.md).
-	const bool bound_area = p_foliage_coverage_error > 0.0f && (p_foliage || _mesh_is_thin_pieces(indices, p_positions));
+	// Collapsing edges takes leaves, cards and blades away, and with them a plant's covered area, long before the error (a
+	// distance) says so: a tree went bare at a 2 px mesh LOD threshold. Such a mesh keeps its own levels of detail, cut into
+	// clusters each (docs/ideas/mobile-cluster-culling.md).
+	if (!p_foliage && _mesh_is_thin_pieces(indices, p_positions)) {
+		return false;
+	}
 	// Normals steer the simplifier (attribute-aware), as the clusterlod demo weighs them.
 	LocalVector<float> normals;
 	float normal_weights[3] = { 0.5f, 0.5f, 0.5f };
@@ -889,7 +900,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			out.cluster_refined.push_back(cl.refined);
 			out.cluster_first.push_back(out.indices.size());
 			out.cluster_count.push_back(cl.index_count);
-			if (bound_area) {
+			if (p_foliage && p_foliage_coverage_error > 0.0f) {
 				out.cluster_area.push_back(_mesh_cluster_area(cl.indices, cl.index_count, positions));
 			}
 			for (size_t k = 0; k < cl.index_count; k++) {
@@ -1042,7 +1053,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 	if (count == 0 || p_cancelled.is_set()) {
 		return false;
 	}
-	if (bound_area) {
+	if (p_foliage && p_foliage_coverage_error > 0.0f) {
 		_mesh_cluster_coverage_error(out.groups, out.cluster_group, out.cluster_refined, out.cluster_area, p_foliage_coverage_error);
 		for (uint32_t r = 0; r < out.runs.size(); r++) {
 			out.runs[r].error = out.groups[out.run_group[r]].error;
@@ -1248,8 +1259,8 @@ static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_su
 			ctx.update(reinterpret_cast<const uint8_t *>(p_data), p_size);
 		}
 	};
-	// The coverage bound changes the errors of a hierarchy of leaves, so it is part of the name.
-	const float coverage = MAX(p_foliage_coverage_error, 0.0f);
+	// The foliage coverage bound changes the hierarchy's errors, so it is part of the name.
+	const float coverage = p_foliage ? MAX(p_foliage_coverage_error, 0.0f) : 0.0f;
 	uint32_t coverage_bits;
 	memcpy(&coverage_bits, &coverage, sizeof(coverage_bits));
 	const uint32_t versions[9] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, MeshStorage::CLUSTER_DAG_VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32), p_foliage ? 1u : 0u, coverage_bits, _geometry_pages_quantized() ? 1u : 0u };
@@ -1746,6 +1757,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 	static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+	static const float foliage_coverage_error = GLOBAL_GET("rendering/gpu_driven/cluster_foliage_coverage_error");
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, paths);
 	if (!geometry_streaming_on || p_dir.is_empty()) {
@@ -1763,7 +1775,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 			}
 			const bool foliage = k == 1;
 			const ClusterCards cards = foliage ? mesh->cluster_cards : ClusterCards();
-			String path = _mesh_page_file_name(data, foliage, _mesh_cluster_coverage_bound(foliage), cards, p_dir);
+			String path = _mesh_page_file_name(data, foliage, foliage_coverage_error, cards, p_dir);
 			if (!_mesh_page_file_readable(path, nullptr)) {
 				LocalVector<float> positions;
 				ClusterPages pages;
@@ -1773,7 +1785,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 				const SafeFlag not_cancelled; // An export bake runs to the end.
 				const bool index_16 = data.vertex_count <= 65536 && data.vertex_count > 0;
 				const uint32_t vertex_bytes = _mesh_page_vertex_bytes(data.format);
-				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, _mesh_cluster_coverage_bound(foliage), cards, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
+				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, foliage_coverage_error, cards, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
 					continue;
 				}
 				GeometryPageBuilder::Output *output = _mesh_build_geometry_pages(data, positions, pages);
@@ -1796,6 +1808,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	}
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
+	static const float foliage_coverage_error = GLOBAL_GET("rendering/gpu_driven/cluster_foliage_coverage_error");
 	Mesh::Surface *s = p_surface_data;
 	ClusterBuild *build = memnew(ClusterBuild);
 	build->mesh = p_mesh_rid;
@@ -1805,7 +1818,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	build->index_16 = p_data.vertex_count <= 65536 && p_data.vertex_count > 0;
 	build->min_triangles = uint32_t(MAX(cluster_min, 1));
 	build->pages_only = p_pages_only;
-	build->foliage_coverage_error = _mesh_cluster_coverage_bound(p_pages_only);
+	build->foliage_coverage_error = foliage_coverage_error;
 	build->cards = p_pages_only ? p_mesh->cluster_cards : ClusterCards();
 	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	build->stream = geometry_streaming_on && !cluster_builds_draw_only;

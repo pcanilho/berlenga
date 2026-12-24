@@ -36,54 +36,63 @@ rasterizer stay with Forward+.
 
 ## Leaves
 
-The hierarchy measures its error as a distance, and a leaf is mostly edge: at the Medium and Low mesh LOD thresholds (2
-and 4 px) a tree's crown went thin and then bare, on Forward+ too. The bound foliage pages already had
-(`rendering/gpu_driven/cluster_foliage_coverage_error`, the area a group may lose) now holds for any mesh of thin open
-pieces, found by its open edges: a quarter or more of them.
+The hierarchy measures its error as a distance and thins a mesh by collapsing edges. A leaf is mostly edge, so a tree went
+thin at the Medium and Low mesh LOD thresholds (2 and 4 px) and then bare, on Forward+ too. A mesh of thin open pieces
+(an eighth or more of its edges open, counted by position, a card's two faces as one) therefore gets no hierarchy: its own
+detail levels are cut into clusters each. Generated trees enlarge the leaves each level keeps.
 
-One tree of 159,000 leaves, 36 m away, against its original triangles:
+Leaf cover kept, the pixels a birch covers against its full mesh (Mobile, thresholds of 1, 2 and 4 px):
 
-| Setting | Triangles, camera | Shadows | Likeness (PSNR) |
-|---|---|---|---|
-| Low, detail levels | 195,890 | 295,058 | 31.0 dB |
-| Low, clusters without the bound | 46,496 | 30,495 | 28.9 dB, bare |
-| Low, clusters | 132,694 | 135,646 | 31.6 dB |
-| Medium, detail levels | 367,499 | 563,389 | 31.6 dB |
-| Medium, clusters | 382,613 | 473,340 | 35.4 dB |
-| High, detail levels | 672,429 | 1,039,928 | 32.5 dB |
-| High, clusters | 737,213 | 473,340 | 36.9 dB |
+| Distance | Hierarchy, its lost area bounded in square pixels | Own levels by clusters |
+|---|---|---|
+| 15 m | 99, 95, 85% | 100, 100, 97% |
+| 36 m | 96, 87, 55% | 96, 97, 98% |
+| 90 m | 85, 45, 25% | 95, 95, 95% |
 
-The leaves stay on Forward+ too: 35.1 dB at Medium, where they were thin before.
+Bounding the loss as a share of the group's own area as well (a tenth) kept the cover too, but the groups then stay fine:
+1.9 million camera triangles for a tree 36 m away at Low, where its own level has 196,000.
 
-Far away the levels already fit; near, where a tree fills the view and reaches past it, the gain is larger.
-`docs/bench/mobile_parity --subject=plants`, a tree 20 m off with its crown above the frame: 3,349,214 to 348,673
-triangles for the camera, 5,303,725 to 1,999,311 for the shadows in the frames that draw most.
+The picture is the one without clusters (67 dB or better), so what clusters save on a leafy mesh is what lies outside the
+view. `docs/bench/mobile_parity --subject=plants`, a tree 20 m off with its crown above the frame, in the frames that
+draw most: 3,349,214 to 718,462 triangles for the camera, 5,303,725 to 4,649,294 for the shadows.
+
+Solid meshes (rocks, scans) take the hierarchy. A rock of 1.05 million triangles against its full mesh, with its own detail
+levels and with clusters:
+
+| Distance, threshold | Triangles, camera | Likeness (PSNR) |
+|---|---|---|
+| 7 m, 0 px | 1,050,624 to 720,573 | the same |
+| 7 m, 1 px | 525,312 to 294,774 | 47.2 to 52.7 dB |
+| 7 m, 4 px | 131,326 to 128,582 | 38.2 to 41.4 dB |
+| 25 m, 1 px | 65,662 to 141,031 | 48.2 to 49.7 dB |
+| 25 m, 4 px | 16,414 to 48,507 | 40.2 to 45.0 dB |
 
 ## Memory
 
 Forward+ keeps the hierarchy as a table of 112 bytes a cluster and a second index buffer. On the Mobile renderer it is one
 packed buffer (`ClusterPack`, `cluster_pack.h`), and nothing else of it stays in graphics memory:
 
-- A bit per corner says whether it names a vertex for the first time; any other corner is a short count back (Kuth et al.).
+- A bit per corner says whether it names a vertex for the first time; any other corner is a short count back (Kuth et
+  al.).
 - The vertices are differences from the lowest of their run. A cluster of leaves takes them from all over the mesh, but a
   leaf's own follow one another, so runs of a few near vertices take a few bits each.
 - Each cluster picks its own widths. The sphere and error that a group of clusters shares are stored once, the cone in 32
   bits without its apex.
 
-Buffers of the whole scene with the tree above (3.05 million triangles), without clusters 177 MB:
+Buffers of a whole scene with one tree of 159,000 leaves, without clusters 177 MB. The hierarchy's columns were measured
+on the tree's 3.05 million triangles before leafy meshes left it (6.6 million over all its levels):
 
-| Setting | Table and index buffer | Packed | Clusters add |
+| Setting | Hierarchy, table and index buffer | Hierarchy, packed | Own levels, packed (now) |
 |---|---|---|---|
-| Low | 268 MB | 202 MB | 25 MB, was 91 |
-| Medium | 277 MB | 211 MB | 34 MB, was 100 |
-| High | 282 MB | 216 MB | 39 MB, was 105 |
+| Low | 268 MB | 202 MB | 201 MB |
+| Medium | 277 MB | 211 MB | 207 MB |
+| High | 282 MB | 216 MB | 218 MB |
 
-What is left is the packed hierarchy (6.6 million triangles over all levels) and the frame's index buffer, which follows
-what is drawn. The pictures are the same to the pixel. The mesh's own index buffers stay: the whole-mesh path draws from
-them.
+What is left is the packed clusters and the frame's index buffer, which grows to what is drawn and shrinks again after 600
+frames that needed half of it or less. Packed or not, the pictures are the same to the pixel. The mesh's own index buffers
+stay: the whole-mesh path draws from them.
 
 ## Cost
 
-- Memory: see below.
 - The hierarchy is built on a worker thread when the mesh is loaded; until then the mesh is drawn whole.
 - Times need a phone: docs/ideas/mobile-phone-checks.md.
