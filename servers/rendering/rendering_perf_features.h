@@ -50,8 +50,13 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CULL_JOBS,
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
 	PERF_CLUSTER_JOBS,
+	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
+	PERF_PARTS_DRAWN, // Of those, drawn.
+	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
 	PERF_PREPASS_TWO_PHASE,
 	PERF_VISIBLE_RECORD_FILTER,
+	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
+	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
@@ -72,6 +77,7 @@ inline std::atomic<int64_t> rendering_perf_features[PERF_FEATURE_MAX];
 enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_CULL = 1,
 	PERF_READBACK_RADIANCE = 2,
+	PERF_READBACK_PARTS = 4,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -109,8 +115,13 @@ inline Dictionary perf_features_get() {
 		"cull_jobs",
 		"cull_uncut",
 		"cluster_jobs",
+		"parts_tested",
+		"parts_drawn",
+		"parts_uncut",
 		"prepass_two_phase",
 		"visible_record_filter",
+		"motion_in_prepass",
+		"motion_in_color",
 		"shadow_views",
 		"shadow_views_masked",
 		"sky_compute",
@@ -128,6 +139,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS, std::memory_order_relaxed);
 	return counters;
 }

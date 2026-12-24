@@ -1604,6 +1604,7 @@ MaterialStorage::MaterialStorage() {
 	global_shader_uniforms.buffer_dirty_regions = memnew_arr(bool, 1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE));
 	memset(global_shader_uniforms.buffer_dirty_regions, 0, sizeof(bool) * (1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE)));
 	global_shader_uniforms.buffer = RD::get_singleton()->storage_buffer_create(sizeof(GlobalShaderUniforms::Value) * global_shader_uniforms.buffer_size);
+	RD::get_singleton()->set_resource_name(global_shader_uniforms.buffer, "Global shader uniforms");
 }
 
 MaterialStorage::~MaterialStorage() {
@@ -2392,7 +2393,7 @@ void MaterialStorage::shader_free(RID p_rid) {
 
 void MaterialStorage::Shader::update_rt_hashes() {
 	const String &source = code_rt.is_empty() ? code : code_rt;
-	rt_named_features = (source.contains("TRANSMISSION") && source.contains("IOR") ? RT_NAMED_MEDIUM : 0u) | (source.contains("SSS_STRENGTH") ? RT_NAMED_SUBSURFACE : 0u);
+	rt_named_features = (source.contains("TRANSMISSION") && source.contains("IOR") ? RT_NAMED_MEDIUM : 0u) | (source.contains("SSS_STRENGTH") ? RT_NAMED_SUBSURFACE : 0u) | (source.contains("rt_thin_caster") ? RT_NAMED_THIN_CASTER : 0u);
 	if (source.is_empty()) {
 		code_rt_hash = 0;
 		code_rt_hash_b = 0;
@@ -2437,6 +2438,8 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 	MutexLock lock(*shader->mutex);
 
 	shader->code = p_code;
+	const int cutout = p_code.find("camera_cutout_discard(");
+	shader->calls_camera_cutout = cutout >= 0 && p_code.find("camera_cutout_discard(", cutout + 1) >= 0;
 	shader->update_rt_hashes();
 	_shader_update_rt_named(shader);
 	String mode_string = ShaderLanguage::get_shader_type(p_code);

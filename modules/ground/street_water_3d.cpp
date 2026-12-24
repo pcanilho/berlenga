@@ -645,6 +645,7 @@ void StreetWater3D::_release() {
 	}
 	placed = false;
 	MutexLock lock(readback_mutex);
+	rb_layout++; // One still being read back is not of the water the node comes back with.
 	rb_n = 0;
 	rb_data.clear();
 }

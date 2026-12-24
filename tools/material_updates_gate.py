@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Checks that steady frames rebuild no material (docs/bench/material_updates, BERLENGA_FRAME_CPU_STATS=20).
 
-Every frame of the bench's last part sets one global texture three times, ending on the one it had, and sets every
-material's parameters to the values they have. A renderer that requeues materials on each set rebuilds their uniform
+Every frame of the bench's last part sets one global texture three times, ending on the one it had, frees an instance
+after each, and sets every material's parameters to the values they have. A renderer that requeues materials on each
+set, or applies what is set so far when an instance is freed, rebuilds their uniform
 sets and re-caches every instance drawn with them, each frame: 14 ms of CPU in a scene with 1,000 plant materials.
 
     tools/material_updates_gate.py LOG

@@ -242,6 +242,7 @@ public:
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) = 0;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) = 0;
 	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) = 0;
+	virtual void mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card_length) = 0;
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) = 0;
 	// Editor export: the mesh's geometry page files, written into p_dir where missing (docs/ideas/geometry-streaming-pool.md).
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) = 0;
@@ -491,6 +492,7 @@ public:
 	virtual bool particles_get_emitting(RID p_particles) = 0;
 	virtual void particles_set_amount(RID p_particles, int p_amount) = 0;
 	virtual void particles_set_amount_ratio(RID p_particles, float p_amount_ratio) = 0;
+	virtual void particles_set_active_amount(RID p_particles, int p_amount) = 0;
 	virtual void particles_set_lifetime(RID p_particles, double p_lifetime) = 0;
 	virtual void particles_set_one_shot(RID p_particles, bool p_one_shot) = 0;
 	virtual void particles_set_pre_process_time(RID p_particles, double p_time) = 0;

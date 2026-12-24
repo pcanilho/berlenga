@@ -19,7 +19,7 @@ Windows x64, Linux x86_64, Android (arm64, x86_64) and iOS (devices, simulators)
   *Smoke shadows: the plume throws a soft dark shadow across the floor toward the camera.*
 
 - **Smoke on the ground** (PhysXFlow3D `terrain_floor`, `smoke_buoyancy`): Flow gas rests on the terrain and slides downhill, and heavier-than-air smoke pools as dust or fog. In raster, smoke, dust and snow clouds shade themselves as under path tracing, darker in the body under bright tops.
-- **Gas steps by need** (`PhysXFlow3D.max_step`, `unseen_interval`): slow frames take fewer, longer gas steps, and gas no view can see isn't drawn and steps less often.
+- **Gas steps by need** (`PhysXFlow3D.max_step`, `unseen_interval`, `slow_interval`): slow frames take fewer, longer gas steps, gas no view can see isn't drawn and steps less often, and gas that hardly moves, such as ground mist, steps as its air crosses its cells.
 - **Smoke without Flow** (`physics/physx_3d/flow/simulation`, `max_puffs`): where the GPU can't run Flow, the same emitters draw smoke, dust, steam and fire as lit puffs.
 - **Phone limits for gas** (`physics/physx_3d/flow/max_blocks_limit`, `max_steps_per_second`): caps on every Flow grid, on by default on phones; cells grow until the gas fits.
 - **Gas pushes bodies** (`PhysXFlow3D.push_bodies`; `PhysXCloth3D.flow`): Flow smoke, blasts and fire updrafts blow debris, Blast pieces, flags and tarps, and the cloth stirs the gas back.
