@@ -450,7 +450,8 @@ public:
 	// RenderingServer.scenario_bake_material_is_ready(): true when drawing these into the prepared framebuffer waits for
 	// no pipeline compilation (one still compiling is queued at high priority).
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) { return true; }
-	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
+	// False when something in it had no buffers to be drawn from yet: the field has a hole there and is to be drawn again.
+	virtual bool render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
 	// The same height field in two parts: p_still drawn into a layer of its own when p_draw_still, then p_moving over a
 	// copy of that layer. Without p_moving and p_had_moving (what the last update drew over it) the field is that copy
 	// already. False when the renderer keeps no such layer; nothing is drawn then.

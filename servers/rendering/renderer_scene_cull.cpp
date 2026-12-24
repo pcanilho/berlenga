@@ -6688,7 +6688,10 @@ void RendererSceneCull::render_particle_colliders() {
 				for (uint64_t i = 0; i < heightfield_moving_instances.size(); i++) {
 					scene_cull_result.geometry_instances.push_back(heightfield_moving_instances[i]);
 				}
-				scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances);
+				if (!scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances)) {
+					// A mesh in it was still loading. A collider that updates only when it moves would keep the hole.
+					waiting.push_back(hfpc);
+				}
 			}
 		}
 		heightfield_particle_colliders_update_list.remove(heightfield_particle_colliders_update_list.begin());

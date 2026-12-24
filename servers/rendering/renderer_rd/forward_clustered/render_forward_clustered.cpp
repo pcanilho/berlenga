@@ -4840,8 +4840,6 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 
 	const MultiMeshCull::Job &job = c.jobs[job_index];
 	bands = job.lod_bands;
-	// A multi-view job's band b holds count x views entries (its views' records together).
-	const uint32_t job_views = job.views == 0 ? 1 : ((job.views >> 24) & 0xF);
 	c.element_multi_view = job.views != 0;
 	const uint32_t command = c.commands.size() / 5;
 	// A forced (multi-view) job's commands were held back when it was forced: its element is the only one that draws it.

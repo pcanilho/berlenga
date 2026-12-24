@@ -501,8 +501,10 @@ void StreetWater3D::_frame(double p_delta) {
 	}
 	rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_frame).bind(n, records, items, loads, readback ? 1 : 0, origin + shifted_cells, cell, rb_layout));
 
-	if (map->get_texture_rd_rid() != tex_map && tex_map.is_valid()) {
-		map->set_texture_rd_rid(tex_map);
+	const RID newest = tex_map;
+	if (map->get_texture_rd_rid() != newest && newest.is_valid()) {
+		map->set_texture_rd_rid(newest);
+		rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_free_old_maps).bind(newest));
 	}
 	const Vector4 window = get_water_window();
 	const Transform3D node_inv = _frame_node_xform().affine_inverse();
@@ -544,11 +546,14 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	}
 	bool remake = false;
 	if (p_n != rt_n) {
-		for (RID *r : { &buf_state, &buf_flux, &tex_map }) {
+		for (RID *r : { &buf_state, &buf_flux }) {
 			if (r->is_valid()) {
 				rd->free_rid(*r);
 				*r = RID();
 			}
+		}
+		if (tex_map.is_valid()) {
+			old_maps.push_back(tex_map); // map still shows it: _rt_free_old_maps().
 		}
 		buf_state = rd->storage_buffer_create(p_n * p_n * 16);
 		buf_flux = rd->storage_buffer_create(p_n * p_n * 16);
@@ -613,11 +618,25 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	RENDER_TIMESTAMP("< Street water");
 }
 
+// The maps of resolutions before, once map shows p_shown: freed earlier, they would take its texture with them.
+void StreetWater3D::_rt_free_old_maps(RID p_shown) {
+	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
+	for (uint32_t i = 0; rd && i < old_maps.size();) {
+		if (old_maps[i] == p_shown) {
+			i++; // The resolution changed again meanwhile.
+			continue;
+		}
+		rd->free_rid(old_maps[i]);
+		old_maps.remove_at_unordered(i);
+	}
+}
+
 void StreetWater3D::_rt_free() {
 	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
 	if (!rd) {
 		return;
 	}
+	_rt_free_old_maps(RID());
 	for (RID *r : { &buf_state, &buf_flux, &tex_map, &buf_items, &buf_load }) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);

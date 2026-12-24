@@ -20,6 +20,7 @@
 
 #include "terrain_page_blocks.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/image.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -294,6 +295,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		HashMap<uint64_t, int> hits;
 		int cells = 0;
 		int cells_held = 0;
+		int cells_next = 0;
 		for (uint64_t v : raw) {
 			const int l1 = int(v >> 60);
 			if (l1 == 15) {
@@ -322,7 +324,14 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			cells++;
 			hits[k]++;
 			const int *slot = resident.getptr(k);
-			cells_held += slot && slots[*slot].baked ? 1 : 0;
+			if (slot && slots[*slot].baked) {
+				cells_held++;
+			} else if (next_coarser()) {
+				// The coarsest level holds the whole world from above.
+				const uint64_t coarser = _next_coarser_key(k, p_base);
+				const int *next = resident.getptr(coarser);
+				cells_next += coarser == UINT64_MAX ? side < 0 : next && slots[*next].baked;
+			}
 		}
 		// A frame of ground reports alone (every other one) asked for no page: it neither fades the counts nor empties
 		// the share.
@@ -343,9 +352,14 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		if (cells > 0) {
 			// What the pages not held cost since the readback before this one.
 			const uint64_t frames = CLAMP(frame - feedback_data_frame, turns, 4 * turns);
+			const bool next = next_coarser();
 			for (const KeyValue<uint64_t, int> &kv : hits) {
 				const uint64_t pixels = uint64_t(kv.value) * cell_pixels * frames;
 				_missed_add(kv.key, pixels, frames);
+				const uint64_t parent = next ? _next_coarser_key(kv.key, p_base) : UINT64_MAX;
+				if (parent != UINT64_MAX && !resident.has(kv.key)) {
+					_missed_add(parent, pixels * BLEND_PIXEL_TEXELS, frames);
+				}
 				if (relief && _key_side(kv.key) < 0) {
 					Vector2i p = _key_page(kv.key);
 					for (int l = _key_level(kv.key) + 1; l < MIN(_key_level(kv.key) + 1 + RELIEF_PARENTS, p_base); l++) {
@@ -358,6 +372,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		if (cells > 0) {
 			feedback_cells = cells;
 			feedback_cells_held = cells_held;
+			feedback_cells_next = cells_next;
 			feedback_data_frame = frame;
 		}
 	}
@@ -381,6 +396,26 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 	}
 	// No terrain requests lately (the path tracer draws no colour pass, or no ground in view): the distance rule.
 	feedback_active = feedback_data_frame > 0 && frame - feedback_data_frame <= FEEDBACK_KEEP && !feedback_keys.is_empty();
+}
+
+// The page one level coarser that holds a page's ground, UINT64_MAX where that is the coarsest level (always resident;
+// it has no side pages).
+uint64_t TerrainVirtualTexture::_next_coarser_key(uint64_t p_key, int p_base) {
+	const int l = _key_level(p_key) + 1;
+	if (l >= p_base) {
+		return UINT64_MAX;
+	}
+	const int side = _key_side(p_key);
+	if (side < 0) {
+		const Vector2i p = _key_page(p_key);
+		return _key(l, Vector2i(p.x >> 1, p.y >> 1));
+	}
+	const Vector3i p = _key_side_page(p_key);
+	return _side_key(l, side, p.x >> 1, p.y >> 1, p.z >> 1);
+}
+
+bool TerrainVirtualTexture::next_coarser() {
+	return GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/next_coarser");
 }
 
 void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames) {
@@ -504,8 +539,22 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	}
 	const float in_view_base = feedback_active ? 1000.0f : 0.0f;
 	if (feedback_active) {
+		// A page not held adds its asks to the next coarser one's: that serves its pixels meanwhile, and those of up to
+		// three neighbours (Call of Duty's terrain adds a page's requests to its parents', Advances 2023). Once the page
+		// is in, the coarser one's place is the first to go.
+		HashMap<uint64_t, float> next_asks;
+		if (next_coarser()) {
+			for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+				const int *slot = resident.getptr(kv.key);
+				const uint64_t parent = slot && slots[*slot].baked ? UINT64_MAX : _next_coarser_key(kv.key, base);
+				if (parent != UINT64_MAX) {
+					next_asks[parent] += kv.value.hits;
+				}
+			}
+		}
 		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-			want(kv.key, 1.0f / (1.0f + kv.value.hits));
+			const float *more = next_asks.getptr(kv.key);
+			want(kv.key, 1.0f / (1.0f + kv.value.hits + (more ? *more : 0.0f)));
 		}
 		// The relief is read at the dice spacing (displacement_dice_rate pixels, coarser when the triangles run out), one
 		// or more levels above the page the pixel reads: the coarser pages over those from above come with them, their
@@ -525,6 +574,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			for (const KeyValue<uint64_t, float> &kv : parents) {
 				want(kv.key, 1.0f / (1.0f + kv.value));
 			}
+		}
+		for (const KeyValue<uint64_t, float> &kv : next_asks) {
+			want(kv.key, 1.0f / (1.0f + kv.value));
 		}
 	}
 
@@ -599,8 +651,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 				// In view first, then by the pixels a page serves: within its band a page holds (256 t / (d pix))^2
 				// pixels at most whatever its level, so the nearer within its band (d pix / t smaller) the more.
-				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): the shader never reads a
-				// coarser page (the blend per pixel instead), so a full atlas keeps the pages worth the most pixels.
+				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): this order is for views
+				// without page feedback, and a full atlas keeps the pages worth the most pixels. With feedback the
+				// coarser page of one that is missing is asked for by itself (next_asks, above).
 				want(_key(l, Vector2i(x, z)), float((in_view ? in_view_base : 5e5) + dn * pix / t));
 				// Off view the relief is diced up to 5 times wider (dice_off_view), about 1.3 octaves over these pages'
 				// density: the two pages over each come with it, a quarter and a sixteenth as many.
@@ -741,7 +794,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 					pages[at++] = int(i) + 1;
 				}
 			}
-			print_line(vformat("VT feedback: %d%% of %d asking cells read a held page; pages for 50/75/90/95/99%% of them: %d/%d/%d/%d/%d of %d asked, %d slots", int(100.0 * feedback_cells_held / MAX(feedback_cells, 1)), feedback_cells, pages[0], pages[1], pages[2], pages[3], pages[4], worth.size(), slots.size()));
+			print_line(vformat("VT feedback: %d%% of %d asking cells read a held page, %.1f%% the next coarser one; pages for 50/75/90/95/99%% of them: %d/%d/%d/%d/%d of %d asked, %d slots", int(100.0 * feedback_cells_held / MAX(feedback_cells, 1)), feedback_cells, 100.0 * feedback_cells_next / MAX(feedback_cells, 1), pages[0], pages[1], pages[2], pages[3], pages[4], worth.size(), slots.size()));
 		}
 		stats_baked_mark = baked_total;
 		stats_stale_mark = stale_total;
@@ -997,7 +1050,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	// z: the footprint's scale (TerrainVirtualTextureGPU::frame divides it into level 0's texel; the global's z says compressed).
 	// w: 1 side pages, + 2 the shader writes page feedback, + 4 the path tracer's hits report too (statistics only).
 	static const bool stats = OS::get_singleton()->has_environment("TERRAIN_VT_STATS");
-	const Vector4 params2(anisotropy, max_slope_cos, footprint_scale, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? (stats ? 6.0 : 2.0) : 0.0));
+	// z's sign: negative, pixels whose page is missing read the next coarser one.
+	const Vector4 params2(anisotropy, max_slope_cos, next_coarser() ? -footprint_scale : footprint_scale, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? (stats ? 6.0 : 2.0) : 0.0));
 	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !side_hash.is_empty() || !gpu->is_created() || params2 != published_params2 || ready != published_ready) {
 		published_params2 = params2;
 		published_ready = ready;
@@ -1226,7 +1280,7 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 	if (!p_side_hash.is_empty()) {
 		rd->texture_update(rd_side_hash, 0, p_side_hash.to_byte_array());
 	}
-	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL) / MAX(float(p_params2.z), 0.01f), float(levels), float(atlas_px), p_ready ? 1.0f : 0.0f));
+	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL) / MAX(Math::abs(float(p_params2.z)), 0.01f), float(levels), float(atlas_px), !p_ready ? 0.0f : (p_params2.z < 0.0 ? 2.0f : 1.0f)));
 	rs->global_shader_parameter_set("terrain_vt_params2", Vector4(p_params2.x, p_params2.y, rd_compressed ? 1.0f : 0.0f, p_params2.w));
 }
 

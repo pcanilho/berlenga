@@ -3518,6 +3518,17 @@ void Landscape3D::_touch(int p_chunk) {
 	}
 }
 
+// lod_error at the quality level's geometry scale, the one every mesh's LOD threshold takes
+// (rendering/mesh_lod/lod_change/quality_scale: RenderingQuality's geometry level). Only upwards: Ultra's 0 means
+// "every mesh whole", which for ground to the horizon would be the full grid; lod_error is its finest. True when it
+// changed.
+bool Landscape3D::_read_lod_quality() {
+	const real_t e = lod_error * MAX(real_t(GLOBAL_GET_CACHED(double, "rendering/mesh_lod/lod_change/quality_scale")), real_t(1.0));
+	const bool changed = e != lod_error_now;
+	lod_error_now = e;
+	return changed;
+}
+
 // Picks a level and edge mask per drawn chunk (target_lod, target_mask), the quadtree tiles drawn (target_tiles),
 // and marks in need which unread chunks the view needs read in full. Returns true when every target mesh is built.
 //
@@ -3565,7 +3576,8 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		pick_slack = 0.0; // the sources move on their own
 	}
 	pick_eye = eye;
-	const real_t inv_err = lod_error > 0.0 ? real_t(1.0) / lod_error : real_t(0.0);
+	_read_lod_quality();
+	const real_t inv_err = lod_error_now > 0.0 ? real_t(1.0) / lod_error_now : real_t(0.0);
 	const real_t size = chunk_quads * spacing;
 	const int n = int(chunks.size());
 	const int coarsest = levels - 1;
@@ -3637,7 +3649,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			if (!ortho && !hole) {
 				_slack(dist, t.cmax * k * inv_err / 0.7);
 			}
-			if (!hole && t.cmax * scale <= lod_error * 0.7) {
+			if (!hole && t.cmax * scale <= lod_error_now * 0.7) {
 				continue; // every chunk at its coarsest: the defaults
 			}
 			if (d == 1) {
@@ -3692,10 +3704,10 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 		for (int l = 1; l < levels; l++) {
 			const real_t px = c.error[l] * scale;
-			if (px <= lod_error) {
+			if (px <= lod_error_now) {
 				loose = l;
 			}
-			if (px <= lod_error * 0.7) {
+			if (px <= lod_error_now * 0.7) {
 				strict = l;
 			}
 		}
@@ -3736,7 +3748,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	// level 0 (which could not sit next to it otherwise); 3 where the 4 m grid would be off by FIRST_VIEW_SLACK
 	// times lod_error. The estimates are upper bounds, so reading never asks for more.
 	for (int i : active) {
-		need[i] = chunks[i].fine ? 0 : (raw_l[i] < COARSE ? (chunks[i].error[COARSE] * last_scale[i] > lod_error * FIRST_VIEW_SLACK ? 3 : 2) : 1);
+		need[i] = chunks[i].fine ? 0 : (raw_l[i] < COARSE ? (chunks[i].error[COARSE] * last_scale[i] > lod_error_now * FIRST_VIEW_SLACK ? 3 : 2) : 1);
 		if (!chunks[i].fine && chunk_holes.has(i)) {
 			need[i] = 3;
 		}
@@ -3801,7 +3813,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		// pick, 3 Dec), and the displaced lips left in the mesh still drew a fine horizontal hatch through its shadows
 		// and occlusion. Sides next to a chunk without it keep their edges (bits 5 to 8), like sides next to a
 		// coarser one.
-		auto rel = [&](int p_i) { return !(breakline_levels > 0 && chunk_bl.has(p_i)) && MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error * 0.5 && last_scale[p_i] * RELIEF_FADE_M >= 1.0; };
+		auto rel = [&](int p_i) { return !(breakline_levels > 0 && chunk_bl.has(p_i)) && MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error_now * 0.5 && last_scale[p_i] * RELIEF_FADE_M >= 1.0; };
 		if (l < breakline_levels && chunk_bl.has(i)) {
 			// Breaklines at the near levels (no cliff relief on these chunks: the lines are the hard edges). A side
 			// whose neighbour is drawn without lines closes the walls on it.
@@ -4058,7 +4070,7 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
 			const real_t dist = (p_eye.clamp(lo, hi) - p_eye).length();
 			const real_t scale = p_ortho ? p_k : p_k / MAX(dist, real_t(0.001));
-			const real_t thr = shown_tiles.has(id) ? lod_error : lod_error * 0.7;
+			const real_t thr = shown_tiles.has(id) ? lod_error_now : lod_error_now * 0.7;
 			if (!p_ortho && thr > 0.0) {
 				_slack(dist, (t.geo + t.cerr) * p_k / thr);
 			}
@@ -5349,7 +5361,7 @@ void Landscape3D::_drop_pages() {
 			continue;
 		}
 		// Not where its 4 m estimate would have the view read it straight back.
-		if (i < last_scale.size() && c.coarse_error[COARSE] * last_scale[i] > lod_error * 0.7) {
+		if (i < last_scale.size() && c.coarse_error[COARSE] * last_scale[i] > lod_error_now * 0.7) {
 			continue;
 		}
 		list.push_back({ c.page_used, int(i) });
@@ -6579,6 +6591,46 @@ AABB Landscape3D::get_aabb() const {
 	return AABB(Vector3(origin.x, lo, origin.y), Vector3((gw - 1) * spacing, hi - lo, (gh - 1) * spacing));
 }
 
+// The triangles of the chunks and tiles whose boxes the camera's frustum meets: what its colour pass is sent.
+int Landscape3D::_triangles_in_view() const {
+	const Camera3D *cam = is_inside_tree() ? _camera() : nullptr;
+	if (!cam && !have_camera) {
+		return 0;
+	}
+	const Transform3D inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+	const Transform3D eye = inv * (cam ? cam->get_global_transform() : last_camera);
+	const Vector<Plane> planes = (cam ? cam->get_camera_projection() : last_projection).get_projection_planes(eye);
+	const real_t size = chunk_quads * spacing;
+	auto seen = [&](int p_x, int p_z, real_t p_size, float p_min, float p_max) {
+		const Vector3 lo(origin.x + p_x * p_size, p_min, origin.y + p_z * p_size);
+		const Vector3 hi(lo.x + p_size, p_max, lo.z + p_size);
+		for (const Plane &pl : planes) {
+			// The box's corner furthest inside the plane.
+			const Vector3 corner(pl.normal.x > 0.0 ? lo.x : hi.x, pl.normal.y > 0.0 ? lo.y : hi.y, pl.normal.z > 0.0 ? lo.z : hi.z);
+			if (pl.is_point_over(corner)) {
+				return false;
+			}
+		}
+		return true;
+	};
+	int n = 0;
+	for (uint32_t i = 0; i < chunks.size(); i++) {
+		const Chunk &c = chunks[i];
+		if (c.mesh_key != UINT64_MAX && seen(i % cw, i / cw, size, c.min_h, c.max_h)) {
+			n += meshes[c.mesh_key].triangles;
+		}
+	}
+	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		const int depth = int((kv.key >> 24) & 15), ti = int(kv.key & 0xFFFFFF);
+		const Tile &t = tiles[depth][ti];
+		const MeshEntry *e = meshes.getptr(kv.value.mesh_key);
+		if (e && seen(ti % tile_w[depth], ti / tile_w[depth], size * real_t(1 << depth), t.min_h, t.max_h)) {
+			n += e->triangles;
+		}
+	}
+	return n;
+}
+
 Dictionary Landscape3D::get_stats() const {
 	Dictionary d;
 	d["refresh_msec"] = last_refresh_msec;
@@ -6634,6 +6686,8 @@ Dictionary Landscape3D::get_stats() const {
 	d["instances"] = chunk_instances + int(tile_draws.size());
 	d["chunks"] = int(chunks.size());
 	d["triangles"] = tris;
+	d["triangles_in_view"] = _triangles_in_view();
+	d["lod_error_now"] = lod_error_now;
 	d["chunks_per_level"] = per_level;
 	d["meshes"] = int(meshes.size());
 	d["mesh_builds"] = int64_t(mesh_builds);
@@ -7455,6 +7509,9 @@ void Landscape3D::_notification(int p_what) {
 				const Transform3D xf = cam->get_global_transform();
 				const Projection pr = cam->get_camera_projection();
 				const real_t vp_h = cam->get_viewport()->get_visible_rect().size.y;
+				if (_read_lod_quality()) {
+					lods_dirty = true;
+				}
 				bool moved = xf != last_camera;
 				if (moved && !lods_dirty && have_camera && pr == last_projection && vp_h == last_viewport_height) {
 					// No decision can have changed until the eye has moved pick_slack (rotation never changes one).

@@ -54,6 +54,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/plant_poses.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_path_sort.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_volume_majorants.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_rr_guide_flatten.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_patch_bake.glsl.gen.h"
@@ -1910,7 +1911,9 @@ struct RTViewportState {
 	// The frame's bins of emissive triangles (0: none) and whether points are drawn on them (_update_emissive_pool()).
 	uint32_t emissive_bins = 0;
 	bool emissive_pool_wanted = false;
-	RID volume_params_buffer; // RTVolumeParams (raytracing_volume_inc.glsl), binding 49.
+	RID volume_params_buffer; // RTVolumeParams and the blocks' densest texels (raytracing_volume_inc.glsl), binding 49.
+	uint32_t volume_params_blocks = 0; // blocks it has room for
+	uint64_t volume_majorants_version = 0; // the gas its maxima are of (RTSparseVolume::version), 0: none
 	RID params_buffer;
 	RID scene_uniform_set;
 
@@ -2622,6 +2625,13 @@ private:
 		RID version_shader;
 		RID pipeline;
 	} guide_flatten_shader;
+	// The densest texel of each block of simulated gas (raytracing_volume_majorants.glsl).
+	struct VolumeMajorantsShader {
+		RaytracingVolumeMajorantsShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} volume_majorants_shader;
 	// Instanced MultiMesh copies whose TLAS records the GPU writes from their record buffer
 	// (rendering/pathtracing/gpu_tlas_records, multimesh_tlas_records.glsl; docs/ideas/gpu-tlas-records.md). Their
 	// records sit in the cage block (record_first counts on from cage_record_count) and share one entry per level and

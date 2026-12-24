@@ -248,6 +248,7 @@ private:
 	int chunk_quads = 64;
 	int lod_levels = 5;
 	real_t lod_error = 1.0;
+	real_t lod_error_now = 1.0; // lod_error at the quality level's scale (_read_lod_quality())
 	real_t cliff_relief = 0.6; // m, rock ledges built into faces steeper than about 50 degrees at the finest level (0 = off)
 	real_t terracette_relief = 1.0; // share of the grazing terracettes' steps drawn (WorldContracts::terracette_at; 0 = off)
 	real_t bank_relief = 0.8; // m, slump scarps and lobes on banks of about 40 to 55 degrees at the finest level (0 = off)
@@ -747,6 +748,8 @@ private:
 	void _apply_material();
 	void _evict(bool p_all);
 	Camera3D *_camera() const;
+	bool _read_lod_quality();
+	int _triangles_in_view() const;
 	bool _pick_lods(const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height);
 	void _set_chunk_mesh(int p_chunk, int p_level, int p_mask);
 	void _measure_task(uint32_t p_index, void *p_userdata);
