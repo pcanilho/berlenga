@@ -51,3 +51,20 @@ Research note, 8 Nov 2026, written before the code. `PhysXCloth3D` could already
 - The GPU deformable surface cannot change topology; tearing cloth stays on the CPU.
 - No fraying or thread pull-out at the torn edge (Metaaphanon 2009 adds that with yarn geometry).
 - Wind is still one vector per node, which is fine for flags, tape spans and banners up to a few metres.
+
+## Many cuts in one tick (24 Dec)
+
+A sheet that shreds is a script calling `tear()` for every rip on every physics step. Each call worked out all the folds
+(Bergou's isometric bending) from scratch and drew the whole mesh again, so seven rips cost seven of each: the largest
+part of the physics step in a harbour with three such sheets.
+
+- A cut marks the folds stale; the next step works them out once, on the solver's worker. A cut that meets no cloth
+  leaves them alone. Splits under strain and burning use the same mark.
+- The folds find an edge's first triangle through a short list per vertex, not a hash map. Same order, same numbers.
+- The cuts of a tick are drawn once, when the tick's queue is flushed (`_draw_cuts()`), or with the frame if more
+  physics steps follow.
+
+Measured on a cloud core, 45 x 33 points, seven rips running up the sheet, 44 steps: the calls take 1.1 ms a step
+(median) where they took 12.3, and the motion is the same bit for bit, also at a strain limit where the sheet tears by
+itself. In the harbour, 724 cuts were drawn 124 times, and the worst step of a sheet fell from 21.4 to 7.9 ms. What is
+left in a call is the wait for the step the solver has just begun.

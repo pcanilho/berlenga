@@ -175,6 +175,8 @@ public:
 	// Substeps a frame of p_dt takes: settings.substeps, or more (up to MAX_SUBSTEPS) where the isometric bending
 	// is too stiff for its mesh to be resolved at that many.
 	int substeps_for(float p_dt) const;
+	// How often the folds were worked out: at the start, and once for a step that follows cuts.
+	int get_bend_builds() const { return bend_builds; }
 	static constexpr int MAX_SUBSTEPS = 64;
 	// Total rest surface area, for turning a target total mass into an areal density.
 	float rest_surface_area() const;
@@ -227,6 +229,8 @@ private:
 	LocalVector<int> lra_pin; // per vertex: nearest pin (-1: none), when long_range_attachments
 	LocalVector<float> lra_dist; // rest path length to it
 	bool lra_dirty = true;
+	bool bends_dirty = false; // triangles were cut since bends was built
+	int bend_builds = 0;
 	float bend_min_ratio = 1.0e30f;
 	LocalVector<int> indices;
 	LocalVector<Vector2> uvs;
