@@ -32,8 +32,11 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 	Uint32Buffer rt_cage_table = Uint32Buffer(rt_cage_base + uint64_t(rt_cage_row) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
 	// Tet entries shared across MultiMeshes hold no record address: the copy's MultiMesh comes from its source slot,
-	// whose address follows the per-record sources.
-	if (rt_geom.instance_data_address == 0ul && rt_cage_records.w != 0u) {
+	// whose address follows the per-record sources. Only the cage pass writes those slots, and every such entry's layout
+	// names a colour or INSTANCE_CUSTOM. An entry of the MultiMesh record pass has no address when its MultiMesh has
+	// neither: its slot was never written, and the address read through it lay up to 32 GB past the table.
+	bool rt_cage_fields = (rt_geom.instance_data_layout & 0xFFFF00u) != 0xFFFF00u;
+	if (rt_geom.instance_data_address == 0ul && rt_cage_fields && rt_cage_records.w != 0u) {
 		uint rt_cage_source = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) + uint64_t(rt_cage_row)) * 4ul).v[0];
 		Uint32Buffer rt_cage_address = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) * 2ul + uint64_t(rt_cage_source) * 2ul) * 4ul);
 		rt_geom.instance_data_address = uint64_t(rt_cage_address.v[1]) << 32ul | uint64_t(rt_cage_address.v[0]);
