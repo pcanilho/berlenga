@@ -6904,7 +6904,7 @@ bool rt_shadow_call_candidate(uint p_index) {
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = rt_shadow_call.throughput;
-	ps.packed_bounces_flags = set_shadow_ray(0u);
+	ps.packed_bounces_flags = set_shadow_ray(rt_shadow_call.ray_flags);
 	ps.rng_state = 0u;
 	ps.hit_t = 0.0;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);

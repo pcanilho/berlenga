@@ -91,6 +91,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	uint gathered = 0u; // Custom hit group candidates waiting in rt_shadow_call.candidates.
 	rt_shadow_call.ray_origin = p_origin;
 	rt_shadow_call.ray_direction = p_direction;
+	rt_shadow_call.ray_flags = rt_shadow_input_flags;
 #endif
 
 	while (rayQueryProceedEXT(rq)) {

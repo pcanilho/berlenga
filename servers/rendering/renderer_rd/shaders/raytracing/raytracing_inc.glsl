@@ -47,7 +47,7 @@ struct RTShadowCallData {
 	vec3 ray_origin;
 	uint mask; // In: the candidates this call decides (bits), all of this callable's hit group.
 	vec3 ray_direction;
-	uint pad;
+	uint ray_flags; // In: the shadow ray's input flags (rt_shadow_input_flags).
 	vec3 throughput; // In: the light let through so far. Out: after these candidates.
 	uint flags; // Out: RT_SHADOW_CALL_ACCEPT when one of them blocks the ray.
 	RTShadowCallCandidate candidates[RT_SHADOW_CALL_BATCH_MAX];
