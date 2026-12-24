@@ -509,13 +509,14 @@ Schedulers in use let background work have the idle threads. Unreal's task graph
 the others take both kinds, background workers at a lower thread priority. Godot's editor runs with a ratio of 0.75.
 A task that has begun is not taken off its thread, so some threads have to stay free.
 
-So a low priority task past the 30% may borrow a thread, up to 75% of them
+So a low priority task past the 30% may borrow a thread, up to half of them
 (threading/worker_pool/low_priority_idle_thread_ratio):
 
 - Only an idle thread decides it, after it found no other task. When every thread is busy the order is as before.
 - A share of a low priority group on a borrowed thread looks every 0.5 ms whether a frame task waits, and goes back to
   the queue if one does. The next share carries on with the items left.
-- A task that is not split runs to its end. That is why a quarter of the threads is never lent. A thread that waits for a
+- A task that is not split runs to its end. That is why half of the threads is never lent: a path traced frame spreads
+  its capture plan and object list over them, and would find 8 of 32 free at 75%. A thread that waits for a
   task takes it over if it has not begun, so the main thread waits for no queue.
 
 More tiles at once means they arrive in another order. A picture taken after everything has arrived can differ by a few

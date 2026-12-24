@@ -332,7 +332,7 @@ public:
 	static void thread_exit_unlock_allowance_zone(uint32_t p_zone_id) {}
 #endif
 
-	void init(int p_thread_count = -1, float p_low_priority_task_ratio = 0.3, float p_low_priority_idle_ratio = 0.75);
+	void init(int p_thread_count = -1, float p_low_priority_task_ratio = 0.3, float p_low_priority_idle_ratio = 0.5);
 	void exit_languages_threads();
 	void finish();
 	WorkerThreadPool(bool p_singleton = true);

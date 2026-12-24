@@ -4937,7 +4937,7 @@
 		<member name="shader_globals/weather_state_map" type="Dictionary" setter="" getter="" default="{ &quot;type&quot;: &quot;sampler2D&quot;, &quot;value&quot;: &quot;&quot; }">
 			Global shader parameter: the [code]WeatherMap3D[/code] state map (red: rain rate, green: wetness, blue: puddle depth, alpha: water film). Declared by the engine so materials that read the weather compile without one; a [code]WeatherMap3D[/code] fills it. A project's own declaration replaces it.
 		</member>
-		<member name="threading/worker_pool/low_priority_idle_thread_ratio" type="float" setter="" getter="" default="0.75">
+		<member name="threading/worker_pool/low_priority_idle_thread_ratio" type="float" setter="" getter="" default="0.5">
 			The ratio of [WorkerThreadPool]'s threads that low-priority tasks may use while no other task is waiting for a thread. Past [member threading/worker_pool/low_priority_thread_ratio] a group task running on a borrowed thread hands it back when a high-priority task waits for one. A value at or below [member threading/worker_pool/low_priority_thread_ratio] turns this off.
 		</member>
 		<member name="threading/worker_pool/low_priority_thread_ratio" type="float" setter="" getter="" default="0.3">

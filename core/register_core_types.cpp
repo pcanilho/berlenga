@@ -373,7 +373,7 @@ void register_core_settings() {
 
 	GLOBAL_DEF("threading/worker_pool/max_threads", -1);
 	GLOBAL_DEF("threading/worker_pool/low_priority_thread_ratio", 0.3);
-	GLOBAL_DEF("threading/worker_pool/low_priority_idle_thread_ratio", 0.75);
+	GLOBAL_DEF("threading/worker_pool/low_priority_idle_thread_ratio", 0.5);
 
 	// Haptics (core/input/haptics.h). Defaults keep vibrate_handheld() as before.
 	GLOBAL_DEF_BASIC("input_devices/haptics/enabled", true);

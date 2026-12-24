@@ -4,7 +4,7 @@
 extends SceneTree
 
 const SHARE := 0.3
-const IDLE := 0.75
+const IDLE := 0.5
 
 var fails := 0
 var lock := Mutex.new()
