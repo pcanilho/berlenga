@@ -88,6 +88,7 @@ class WaterCurrentBend {
 			l.any = false;
 			return;
 		}
+		const WorldWaterGlance glance; // A slow map: it keeps no unseen water awake.
 		todo.clear();
 		const Vector2i move = p_origin - l.origin;
 		l.origin = p_origin;

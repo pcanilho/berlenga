@@ -3957,6 +3957,7 @@ void WeatherMap3D::_update_lake_effect(float p_dt) {
 		le.begin_water(center);
 	}
 	if (le.is_sampling()) {
+		const WorldWaterGlance glance;
 		const WorldWater *water = WorldContracts::water();
 		const int n = le.resolution;
 		const int rows = MAX(1, 2048 / n);

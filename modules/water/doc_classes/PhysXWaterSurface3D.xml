@@ -56,7 +56,7 @@
 		<method name="get_breaker_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				The plunging lips of the last tick: [code]crest_points[/code], [code]vertices[/code], [code]triangles[/code], [code]spray_rate[/code] (droplets per second) and [code]cpu_ms[/code] (time to build them).
+				The plunging lips of the last tick: [code]crest_points[/code], [code]nearest[/code] (metres from the camera to the nearest one, infinite with none), [code]vertices[/code], [code]triangles[/code], [code]spray_rate[/code] (droplets per second) and [code]cpu_ms[/code] (time to build them).
 			</description>
 		</method>
 		<method name="get_caustics_half_extent" qualifiers="const">
