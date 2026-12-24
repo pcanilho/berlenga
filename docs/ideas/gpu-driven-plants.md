@@ -989,6 +989,10 @@ The driver's own time per call is not in these figures: the cloud run leaves the
 **Pictures**: `tools/raster_switches.py --only joined_draws` (Forward+) differs from the plain run no more than a second plain
 run does; the same scene on Mobile is equal to the pixel. The validation layers report nothing.
 
+Picture test: `tools/raster_switches.py --only joined_draws --min 45 -- --levels`. Its copies stand from 3 to 113 m away, so many
+levels are drawn at once, and with every first index forced to 0 it falls to 15 dB. The default scene draws little but the
+finest level and passes that broken build.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom

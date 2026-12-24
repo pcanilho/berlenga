@@ -3482,11 +3482,12 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 			uint32_t list_offset = 0;
 			uint32_t bands = 0;
 			uint32_t band_levels = 0;
-			const uint32_t command = _mm_cull_element(surface, element_info.lod_index, list_offset, bands, band_levels);
+			bool joined_levels = false;
+			const uint32_t command = _mm_cull_element(surface, element_info.lod_index, list_offset, bands, band_levels, joined_levels);
 			if (command != 0) {
 				element_info.cull_command = command;
 				element_info.cull_bands = bands;
-				element_info.joined_levels = _mm_cull_joins_levels(surface);
+				element_info.joined_levels = joined_levels;
 				list_word = list_offset + 1;
 			}
 		}

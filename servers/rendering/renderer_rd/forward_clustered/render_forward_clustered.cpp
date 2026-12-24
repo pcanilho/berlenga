@@ -1939,6 +1939,8 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		uint32_t cull_job = 0xFFFFFFFF;
 		mm_cull.element_multi_view = false;
 		uint32_t cull_band_levels = 0;
+		// As its commands were written: mesh_surface_use_buffers() below can give the surface its joined index array since.
+		bool joined_levels = false;
 		// Step 4 of geometry streaming: a streamed surface draws from its pages (its own cluster LOD); a MultiMesh's copies
 		// walk the records its cull job keeps.
 		// Mesh parts under MultiMesh records (PR 537) stay on the vertex path: the page traversal does not decode records x
@@ -1946,7 +1948,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		// Dice meshes and the ranges of copies round them are drawn whole, by record: no cull list, pages or clusters.
 		const bool diced = raster_diced || surface->has_raster_dice_copies();
 		const bool paged = !diced && !inst->is_mesh_part() && _pages_wanted(surface);
-		uint32_t cull_command = diced ? 0 : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_levels, paged);
+		uint32_t cull_command = diced ? 0 : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_levels, joined_levels, paged);
 		bool multi_view = cull_command && mm_cull.element_multi_view;
 		mm_cull.element_multi_view = false;
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
@@ -1959,7 +1961,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 			cull_bands = 1;
 			cull_band_levels = 0;
 			cull_job = 0xFFFFFFFF;
-			cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_levels, false);
+			cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_levels, joined_levels, false);
 			multi_view = cull_command && mm_cull.element_multi_view;
 			mm_cull.element_multi_view = false;
 		}
@@ -2016,7 +2018,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		element_info.cull_band_levels = cull_command ? cull_band_levels : 0;
 		element_info.resolve_bits = 0;
 		element_info.resolve_request = 0;
-		element_info.joined_levels = cull_command && _mm_cull_joins_levels(surface);
+		element_info.joined_levels = cull_command && joined_levels;
 		if (visibility_resolve.list_records && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
 			const uint64_t fill_from = _visibility_stats_enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 			element_info.resolve_bits = _visibility_resolve_records(surface, element_info, i + p_offset);
@@ -5190,7 +5192,7 @@ bool RenderForwardClustered::_mm_cull_joins_levels(const GeometryInstanceSurface
 	return mesh_storage->mesh_surface_has_joined_levels(_mm_cull_drawn_surface(p_surface)) && (mm_cull.view_shadow || mesh_storage->mesh_surface_has_joined_levels(p_surface->surface_depth)) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_joined_draws");
 }
 
-uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_levels, bool p_paged) {
+uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_levels, bool &r_joined_levels, bool p_paged) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
 		return 0;
@@ -5449,12 +5451,12 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	if (job.assembly[3] >> 8) {
 		c.part_groups_needed += (uint64_t(job.count) * (job.assembly[0] & ASSEMBLY_PART_COUNT_MASK) + 63) / 64 + bands;
 	}
-	const bool joined_levels = _mm_cull_joins_levels(p_surface);
+	r_joined_levels = _mm_cull_joins_levels(p_surface);
 	for (uint32_t b = 0; b < bands; b++) {
 		const uint32_t level = _mm_band_lod(p_lod_index, job.assembly[2], b);
 		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, level));
 		c.commands.push_back(0); // instance count, from the band's counter
-		c.commands.push_back(joined_levels ? mesh_storage->mesh_surface_get_joined_first_index(lod_surface, level) : 0);
+		c.commands.push_back(r_joined_levels ? mesh_storage->mesh_surface_get_joined_first_index(lod_surface, level) : 0);
 		c.commands.push_back(0);
 		c.commands.push_back(_mm_job_band_start(job, b) * MAX(job.assembly[0] & ASSEMBLY_PART_COUNT_MASK, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
