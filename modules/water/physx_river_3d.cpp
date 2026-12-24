@@ -616,9 +616,12 @@ void fragment() {
 		float amount = foam * foam;
 		const vec2 sd = vec2(1.0, 0.0);
 		const float stretch = 0.0;
-		float f_a = wf_structure(v_world.xz - o_a, amount, foam_fp, sd, stretch, foam_detail_scale, foam_crisp);
-		float f_b = wf_structure(v_world.xz - o_b + vec2(5.3, 2.1), amount, foam_fp, sd, stretch, foam_detail_scale, foam_crisp);
-		float crisp = f_a * w + f_b * (1.0 - w);
+		// Both phases through one call: compilers inline each, and the structure is a large part of this shader's code.
+		float crisp = 0.0;
+		for (int k = 0; k < 2; k++) {
+			vec2 q_k = k == 0 ? v_world.xz - o_a : v_world.xz - o_b + vec2(5.3, 2.1);
+			crisp += wf_structure(q_k, amount, foam_fp, sd, stretch, foam_detail_scale, foam_crisp) * (k == 0 ? w : 1.0 - w);
+		}
 		float foam_soft = crisp;
 #if !defined(RT)
 		// Crisp at every distance: the edge stepped once more at the pixel's own scale (about three pixels wide),

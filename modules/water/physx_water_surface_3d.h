@@ -1069,6 +1069,7 @@ private:
 		SHADER_FEATURE_CONTACT_FOAM = 4,
 		SHADER_FEATURE_FLOW = 8,
 		SHADER_FEATURE_SHORE_GROUND = 16,
+		SHADER_FEATURE_VERTEX_NORMALS = 32, // the normal and foam per vertex
 	};
 	// Kept beside them in the world cache: the camera went under this water, so the next run compiles for it at load.
 	static constexpr uint32_t SEEN_UNDERWATER = 1 << 16;
