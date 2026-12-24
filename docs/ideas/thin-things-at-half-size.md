@@ -28,6 +28,25 @@ small blown leaves stay, against 2 in 3. What in the upscaler's inputs is to bla
   step softer than NVIDIA asks and inside the range it allows. It does not decide whether a leaf is hit. A 4090 A/B decides.
 
 ## Comparing on the same leaves
-`docs/bench/grass --shots` has two keys for this: `--go` lets the clock run again after a still, so that one launch takes several
-moments in motion, and `--leaf-pixels=N` sets `min_pixels` for a shot, held ones too. `--set` of the texture mipmap bias now works
-per shot.
+`docs/bench/grass --shots` has two keys for this: `--go` lets the clock run, after a still and through `--realtime`'s timed frames, so
+that one launch takes several moments in motion, and `--leaf-pixels=N` sets `min_pixels` for a shot, held ones too. `--set` of the
+texture mipmap bias now works per shot. Without `--go` the timed frames show a scene that stands still, as they always have: wind,
+clouds and leaves stop with the clock. The log's GRASS_CLOCK line says which it was.
+
+## The other thin things (24 Dec 2026)
+Raster on lavapipe at 960x540. Light: the picture's sum at scale 0.5 against full size. Stay: how many of a frame's lit pixels still
+have one beside them when the picture shifts by parts of a pixel, as an upscaler's jitter does.
+
+| | Light | Stay at full size | Stay at 0.5 | Now |
+|---|---|---|---|---|
+| Dandelion, thistle, willowherb seeds, 3 to 20 m | 0.98 to 1.02 | 22 to 25% | 6 to 10% | 91 to 95%, light 1.01 +- 0.07 (9 draws) |
+| Wires of 24 mm, 10 to 109 m, still | 1.00 | 44% | 25% | left |
+| Grass, eye in the blades, still | 0.98 | | | left |
+
+- Seeds: drawn as LeafFall3D's small leaves are (`SeedDown3D.min_pixels`).
+- Rain, snow and blowing sand were already drawn at least 1.5 pixels wide, but of the window: 0.75 of a rendered one at scale 0.5. They
+  now go by the render (`drawn_pixel_angle()`). Their light at 0.5 is 1.05 (rain) and 0.97 (snow) of full size: snow loses the flakes
+  whose alpha falls under what is drawn at all.
+- Wires stand still on the screen or run along themselves, and some part of each is hit in every frame, so an upscaler can fill them
+  in. To widen them (Persson, "Phone-wire AA", 2012) if the 4090's pictures show gaps.
+- Grass loses no light, but its thinnest blades break into dots in one frame. Not measured in the wind.

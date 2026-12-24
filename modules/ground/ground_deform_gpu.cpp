@@ -911,6 +911,26 @@ bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, f
 				continue;
 			}
 			any = true;
+			if (fresh) {
+				// Untouched ground is all zeros, and most tiles are: cleared without reading out ten thousand half floats.
+				static const uint8_t zeros[T * 8] = {};
+				bool blank = true;
+				for (int z = tz * T; z < (tz + 1) * T && blank; z++) {
+					const int i = z * fn + tx * T;
+					blank = memcmp(now + i * 8, zeros, T * 8) == 0 && memcmp(now + fn * fn * 8 + i * 4, zeros, T * 4) == 0 && memcmp(now + fn * fn * 12 + i * 4, zeros, T * 4) == 0;
+				}
+				if (blank) {
+					for (LocalVector<float> *block : { &r_field.dent, &r_field.rim, &r_field.fresh, &r_field.water, &r_field.water_cut, &r_field.water_mud, &r_field.regrown }) {
+						for (int z = tz * T; z < (tz + 1) * T; z++) {
+							memset(&(*block)[z * fn + tx * T], 0, T * sizeof(float));
+						}
+					}
+					tile_live[tile] = 0;
+					tile_owed[tile] = 0.0f;
+					tile_deepest[tile] = 0.0f;
+					continue;
+				}
+			}
 			bool live = false;
 			float owed = 0.0f;
 			float deepest = 0.0f;

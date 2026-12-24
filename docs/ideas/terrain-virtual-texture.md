@@ -719,6 +719,58 @@ turning rates above. The slope beside it baked 8 to 11 a frame.
 
 So 900 places hold what 99.8% of the pixels read and the pool need not grow; the rest take the blend.
 
+#### A page that goes unseen for a moment (24 Dec)
+
+At walking height with a still camera the store still baked: 0.8 to 1.2 pages a frame, 1.1 of the floor view's 48 ms (4090,
+raster; 809 pages asked for, 422 of them serving 99% of 21,250 asking cells). The rule above asked a price only when every place
+held a page asked for in the last 90 frames. Such a tail page is seen by a cell once in several dozen readbacks, so it is
+forgotten, then ranks behind every asked-for page (the distance rule alone wants it), gives its place up and is asked for
+again a moment later.
+
+Built: a page asked for in the last 600 frames and still in view gives its place up only to one that pays for its bake. A page
+out of view, or not asked for in that time, goes first and at once. A current engine's pool keeps pages the same way, by the
+frame of their last request (its 5.9 manual, "Virtual Texture Memory Pools"), without the price. Simulated with that
+log's spread and 800 places (a cell's counts Poisson, a share of the asked pages leaving the view at every readback):
+
+| Pages that leave a readback | Bakes a frame before | Kept 300 frames | Kept 600 frames |
+| --- | --- | --- | --- |
+| None, still | 0.70 | 0.02 | 0.01 |
+| 0.2% | 1.4 | 0.85 | 0.81 |
+| 1% | 4.2 | 4.1 | 4.0 |
+| 3% | 11.1 | 11.3 | 11.3 |
+
+Pixels held: 99.99% or more in every row. Had pages out of view kept their places too, 3 to 5% of the pixels of a turning
+view would have waited for a page.
+
+#### What a trade takes away (24 Dec)
+
+The usual high view asks for more pages than the cache holds, and baked there too (0.1 to 1 page a frame, still camera). The
+price above counted only what the new page would save. What the page that makes room had saved until then was left out, so with
+two pages worth the same the one outside always paid in the end, went in, and the other started to pay: a trade for ever, a
+bake each time, and no pixel better off.
+
+Built: at every readback each waiting page's account loses what the page that would go next served in the meantime, and stops
+at zero. Two pages of a kind then never trade; one clearly worth more still comes in, after about as many frames as its gain
+needs to pay for the bake. This is the one-sided cumulative sum test (E. S. Page, Continuous Inspection Schemes, Biometrika
+1954), which finds a lasting change in a noisy count without a fixed window. A missing page's pixels read by the next coarser
+page count fifteenfold on both sides, as they did in the price: that is what they cost once the coarser page goes too.
+Between pages last asked for in the same frame the one that serves the least goes first.
+
+A page whose pixels come fast enough may still come in before it has paid, but that rate is taken over 20 frames at least, the
+ten readbacks the counts average over: an account just emptied took one lucky pixel for a rate.
+
+Simulated with the high view's spread of asks and 819 places. The simulator trades more than the engine did before, so read
+the columns against each other:
+
+| Pages that leave a readback | Bakes a frame, price alone | Bakes a frame, price less what goes |
+| --- | --- | --- |
+| None, still | 13.6 | 0.23 |
+| 0.2% | 14.2 | 1.5 |
+| 1% | 14.9 | 6.4 |
+
+Pixels that run the whole blend fall from 0.21 to 0.11% (still); pixels that read the next coarser page rise from 0.33 to
+1.3%. Those are the pages of a few pixels that no longer take turns.
+
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
 Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the
@@ -978,7 +1030,9 @@ draw. Marked ground, ledges the page lacks and missing pages keep the full shade
 and water code, which returns nothing on unmarked ground. The patch follows its Landscape3D (`TerrainMaterial3D.get_page_draw()`),
 so the split's switches and the pages-only and flat diagnostics reach it too.
 
-Setting: `rendering/terrain/virtual_texture/patch_page_shader` (on, read every frame). Test:
+Setting: `rendering/terrain/virtual_texture/patch_page_shader` (read every frame; off since 24 Dec 2026). On an RTX 4090 the split costs
+more than it saves: opaque pass with it and without it, 1920 x 1080, one launch, 31.1 and 24.7 ms on the valley's floor, 14.3 and 12.1 ms on
+its slope. Test:
 `view.gd --patch=coarse --ab=terrain/virtual_texture/patch_page_shader`; `--split-view` paints the pixels the page shader draws grey.
 
 ## Mobile renderer (22 Dec)
@@ -1045,3 +1099,24 @@ warm shot; settled `--gpu-profile` blocks only):
 Stills on vs off match at 53.6 dB, the same as on vs on (52.2 dB): no blurred ground. Video memory is the same (the
 three 1 MB feedback buffers exist either way). The run printed no page counts; the cloud count (80% of ground pixels
 read pages with it on, 61% without) stands. Feedback is on by default; the distance rule stays as prefetch.
+
+## The page search on a worker (24 Dec)
+
+Standing still in the valley, `Landscape3D`'s step took 6 ms of the main thread on the 4090's machine (raster, 1920x1080
+drawn for 2560x1440). The bakes were the small part (0.36 ms each on the cloud): the walk over every level's pages for
+those within the view's bands kept 6,900 of them, sorted 6,000 missing ones against 900 slots, and the readback's 32,400
+requests went through a hash table one by one.
+
+Unreal's virtual textures analyse their feedback and gather the requests on tasks (`FVirtualTextureSystem`, the feedback
+analysis and gather tasks), and id's software virtual textures did so on a job thread (van Waveren 2012). Here:
+
+- `_walk_run()` counts the requests and walks the pages between two updates, on a worker. `update()` takes both a frame
+  later: the asked-for pages come first anyway, the walk's only fill the slots left. After a cut or before the first
+  pages it walks itself.
+- A view that did not change keeps its walk.
+- The slots look up their priority instead of every wanted page looking for its slot, and the walk's pages are only read
+  as long as a slot may be left for one.
+
+Cloud, 2560x1440, the pages and requests of the 4090's log made up: the step goes from 4.7 to 1.5 ms. Crater stills in
+raster match to 2 pixels of 1 in 255; with a pool of 121 pages for 107 asked and the coarsest 81, a moving camera differs
+by up to 5 in 255 on the way and not at its end.

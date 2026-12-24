@@ -5,9 +5,9 @@
 # carry the camera cut-out's discard as the ground does: coarse where the cut can't reach, 1x1 on the quad it can.
 #
 # Each shot runs the camera (still, turning, or moving) for some frames and saves the frame drawn with adaptive rates.
-# Then one more frame has every material write the size of its fragments, from the derivatives of FRAGCOORD, in place of
-# its colour: the rates of that frame come from the picture before it, so it shows the rates the picture gives. A device
-# without shading rates writes 1x1 everywhere.
+# Some frames later (reading a picture back makes the next frame shade at full rate) one frame has every material write
+# the size of its fragments, from the derivatives of FRAGCOORD, in place of its colour: the rates of that frame come from
+# the picture before it, so it shows the rates the picture gives. A device without shading rates writes 1x1 everywhere.
 #
 # Prints per shot: MOBILE_VRS <shot> <share of pixels at each size> shaded=<fragments shaded per pixel>, then
 # "PHONE_SCENE mobile_vrs PASS", FAIL (a full-rate surface shaded coarsely, or none coarse where --expect-coarse) or
@@ -16,6 +16,9 @@
 #   --shots=a,b,...    still,turn,move,msaa,ssao,glow,glass,part,part_smaa,part_dof (default all; part* want BERLENGA_DYNRES_FORCE=S)
 #   --frames=N         frames per shot before its still (default 12)
 #   --expect-coarse    fail when nothing was shaded coarsely, or no cut-out surface the cut can't reach
+#   --no-depth-test    draws back to front without a depth test or a sky: WARP, Microsoft's software Direct3D 12 device, stops in
+#                      every draw that tests depth under a rate image (#822). Nothing writes depth then, so
+#                      `move` and `ssao` say nothing.
 #   --out=PREFIX       PREFIX_<shot>.png and PREFIX_<shot>_rates.png (default user://mobile_vrs)
 # The full-rate picture to compare with: the same launch with rendering/vrs/adaptive_sensitivity = 0 (override.cfg).
 extends Node3D
@@ -30,6 +33,7 @@ const CUT := """
 		discard;
 	}
 """
+const SETTLE := 20 # Frames from the picture to the one that shows the rates.
 const RATE := "\nglobal uniform bool vrs_probe;\nvec3 rate(vec2 fc) { return vec3(abs(dFdx(fc.x)), abs(dFdy(fc.y)), 0.0) * 0.2; }\n"
 
 var _args := {}
@@ -44,12 +48,15 @@ var _probing := false
 var _failed: PackedStringArray
 var _coarse := false
 var _cut_coarse := false
+var _added := 0
 
 func _arg(p_name: String, p_fallback: String) -> String:
 	return _args.get(p_name, p_fallback)
 
 # A lit surface; p_body sets ALBEDO, p_keep marks (blue) a surface that has to stay at 1x1, p_cut (half blue) one with the cut-out.
 func _material(p_body: String, p_keep := false, p_modes := "", p_uniforms := "", p_cut := false) -> ShaderMaterial:
+	if _args.has("no-depth-test"):
+		p_modes += (", " if p_modes else "") + "depth_test_disabled, depth_draw_never"
 	var shader := Shader.new()
 	shader.code = "shader_type spatial;\n" + ("render_mode %s;\n" % p_modes if p_modes else "") + RATE + p_uniforms + (CUT_UNIFORMS if p_cut else "") + """
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -78,6 +85,9 @@ func _add(p_mesh: Mesh, p_at: Vector3, p_material: Material) -> MeshInstance3D:
 	node.mesh = p_mesh
 	node.position = p_at
 	node.material_override = p_material
+	if _args.has("no-depth-test"):
+		p_material.render_priority = _added # Added back to front.
+		_added += 1
 	add_child(node)
 	return node
 
@@ -92,7 +102,7 @@ func _ready() -> void:
 	_cam.fov = 65.0
 	add_child(_cam)
 	_env = Environment.new()
-	_env.background_mode = Environment.BG_SKY
+	_env.background_mode = Environment.BG_COLOR if _args.has("no-depth-test") else Environment.BG_SKY
 	var sky := Sky.new()
 	var sky_shader := Shader.new()
 	sky_shader.code = "shader_type sky;\n" + RATE + "void sky() {\n\tCOLOR = mix(vec3(0.5, 0.65, 0.8), vec3(0.12, 0.25, 0.55), clamp(EYEDIR.y, 0.0, 1.0));\n\tif (vrs_probe && !AT_CUBEMAP_PASS) {\n\t\tCOLOR = rate(FRAGCOORD.xy);\n\t}\n}\n"
@@ -175,7 +185,8 @@ func _place_camera(p_shot: String, p_frame: int) -> void:
 	var at := Vector3(0.4, 1.5, 3.2)
 	var yaw := 0.0
 	if p_shot == "turn":
-		yaw = 1.5 * p_frame # Degrees a frame: 90 a second at 60 Hz.
+		# Degrees a frame: 90 a second at 60 Hz. Counted back from the rates' frame, so the surfaces are in view in both pictures.
+		yaw = 1.5 * (p_frame - int(_arg("frames", "12")) - SETTLE + 11)
 	elif p_shot == "move":
 		at += Vector3(0.08, 0.0, -0.05) * p_frame # 5.7 m/s at 60 Hz.
 	_cam.position = at
@@ -192,12 +203,22 @@ func _process(_delta: float) -> void:
 		await RenderingServer.frame_post_draw
 		var picture := get_viewport().get_texture().get_image()
 		picture.save_png("%s_%s.png" % [_arg("out", "user://mobile_vrs"), shot])
+	elif _frame == frames + SETTLE:
+		await RenderingServer.frame_post_draw
 		RenderingServer.global_shader_parameter_set("vrs_probe", true)
-	elif _frame == frames + 1:
+	elif _frame == frames + SETTLE + 1:
 		await RenderingServer.frame_post_draw
 		RenderingServer.global_shader_parameter_set("vrs_probe", false)
 		_judge(shot, get_viewport().get_texture().get_image())
 		_next_shot()
+
+# Kept surface two pixels up, down, left and right as well: an upscaler blends a surface's rim with what is beside it.
+func _inside(p_data: PackedByteArray, p_at: int, p_row: int) -> bool:
+	for step: int in [-2 * p_row, -6, 6, 2 * p_row]:
+		var i := p_at + step + 2
+		if i < 0 or i >= p_data.size() or p_data[i] < 204: # sRGB of 0.6.
+			return false
+	return true
 
 func _judge(p_shot: String, p_rates: Image) -> void:
 	p_rates.convert(Image.FORMAT_RGB8)
@@ -220,7 +241,7 @@ func _judge(p_shot: String, p_rates: Image) -> void:
 		count[key] = count.get(key, 0) + 1
 		if c.b > 0.3 and c.b < 0.5 and w * h > 1:
 			_cut_coarse = true
-		if c.b > 0.6:
+		if c.b > 0.6 and _inside(data, i, p_rates.get_width() * 3):
 			kept += 1
 			kept_coarse += 1 if w * h > 1 else 0
 	var line := "MOBILE_VRS %s" % p_shot

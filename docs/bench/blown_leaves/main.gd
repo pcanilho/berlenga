@@ -5,6 +5,8 @@ extends Node3D
 # godot --path docs/bench/blown_leaves --fixed-fps 60 -- [options]
 #   --scale=S       3D render scale of the shots (default 0.5)
 #   --pt            path traced shots
+#   --tree=N        the leaves of a TreeGenerator preset (0 oak, 3 Scots pine, 24 white pine), not bamboo's
+#   --leaves=N      how many (default 1000; pines need 10000, of which few are drawn)
 #   --sweep         more widths of min_pixels
 #   --out=dir       save them
 # Shots, all of the same leaves: with min_pixels 0 and 1, and the reference, the mean of REFERENCE renders at full size, each
@@ -18,6 +20,8 @@ const MAX_STEP := 1.5 # m a leaf flies in a frame at the most.
 var scale3d := 0.5
 var pt := false
 var sweep := false
+var leaves := 1000
+var trees := false # Few of a pine's needles are drawn.
 var out := ""
 var fall := LeafFall3D.new()
 var cam := Camera3D.new()
@@ -30,6 +34,8 @@ func _ready() -> void:
 		if a.begins_with("--scale="): scale3d = float(a.substr(8))
 		elif a == "--pt": pt = true
 		elif a == "--sweep": sweep = true
+		elif a.begins_with("--tree="): trees = true
+		elif a.begins_with("--leaves="): leaves = int(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 	seed(1)
 	for i in 256:
@@ -48,10 +54,10 @@ func _ready() -> void:
 	cam.fov = 60.0
 	add_child(cam)
 	fall.auto_crowns = false
-	fall.max_leaves = 1200
+	fall.max_leaves = leaves + 200
 	add_child(fall)
-	fall.add_plant_kinds(PlantGenerator.PRESET_BAMBOO, {}, 6)
-	for i in 1000:
+	_add_kinds()
+	for i in leaves:
 		_drop()
 	# Leaves come and go: every record that holds a leaf in two frames must hold the same one.
 	# One in the air must not blink either: hidden between two frames only as it gets farther away.
@@ -79,7 +85,7 @@ func _ready() -> void:
 	print("LEAVES records: %d compared over 60 frames, %d jumped to another leaf" % [compared, jumps])
 	var blinks := 60.0 * hidden / maxi(flown, 1)
 	print("LEAVES blinks: %d of %d times a leaf in the air was gone in the next frame, %.2f a second for each leaf" % [hidden, flown, blinks])
-	ok = compared > 4000 and jumps == 0 and blinks < 0.1
+	ok = compared > (500 if trees else 4000) and jumps == 0 and blinks < 0.1
 	Engine.time_scale = 1e-6 # The leaves stop.
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	var reference := PackedFloat32Array()
@@ -115,6 +121,14 @@ func _ready() -> void:
 			ok = ok and cover > 0.8 and cover < 1.25 and stays > 0.7
 	print("LEAVES ", "PASS" if ok else "FAIL")
 	get_tree().quit(0 if ok else 1)
+
+
+func _add_kinds() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--tree="):
+			fall.add_tree_kinds(int(a.substr(7)), {}, 6)
+			return
+	fall.add_plant_kinds(PlantGenerator.PRESET_BAMBOO, {}, 6)
 
 
 func _drop() -> void:

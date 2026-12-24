@@ -473,10 +473,17 @@ vec3 rt_shadow_payload_round(vec3 p_transmittance) {
 // hardware). The draw hashes the ray and the candidate (instance, geometry, primitive), never a running state, so the
 // any-hit, its shadow callable and the inline query decide each candidate alike in any traversal order, and a frame
 // repeats exactly. Off: filtered down to 1e-3, as before.
-bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive) {
-	const float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
+// p_thin_share: above 0 once the ray has passed a thin caster, the share of the rays that filter through those. Its light
+// will be divided by that share (rt_thin_shadow_weight()), so the share is the threshold too: light T under it then
+// arrives as share / share = 1 with chance share * T / share = T, whatever the share, and fewer rays can filter without
+// more noise (docs/ideas/thin-shadow-casters.md, "One roulette, not two").
+bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive, float p_thin_share) {
+	float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
 	if (!(threshold > 0.0)) {
 		return max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b)) > 1e-3;
+	}
+	if (p_thin_share > 0.0) {
+		threshold = min(threshold, p_thin_share);
 	}
 	r_transmittance = rt_shadow_payload_round(r_transmittance);
 	const float light = max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b));
@@ -522,6 +529,21 @@ uint rt_thin_shadow_choice = 0u;
 // The share that draw was made with. Read only where the choice is 1 or 2.
 float rt_thin_shadow_choice_share = 1.0;
 
+// The share the ray at hand is drawn with.
+float rt_thin_shadow_share() {
+	return rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+}
+
+// The share a ray carries to its any-hits and shadow callables, for rt_shadow_transmittance_goes_on(): 0 for a ray that
+// does not filter. In 16 bits, which is what a callable has room for, so that a traced ray and its inline query compare
+// against one value.
+uint rt_thin_shadow_share_code(bool p_filters) {
+	return p_filters ? clamp(uint(rt_thin_shadow_share() * 65535.0 + 0.5), 1u, 65535u) : 0u;
+}
+float rt_thin_shadow_share_decode(uint p_code) {
+	return float(p_code) * (1.0 / 65535.0);
+}
+
 bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
 	if (rt_shadow_clear_only || !(share > 0.0)) {
@@ -539,7 +561,7 @@ bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 
 // The weight of the light a ray that rt_thin_shadow_filters() chose found, p_passed: past at least one thin caster.
 float rt_thin_shadow_weight(bool p_filters, bool p_passed) {
-	return p_filters && p_passed ? 1.0 / (rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE)) : 1.0;
+	return p_filters && p_passed ? 1.0 / rt_thin_shadow_share() : 1.0;
 }
 
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.

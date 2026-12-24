@@ -248,6 +248,17 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_
 	return ImageTexture::create_from_image(c);
 }
 
+Image::Format scan_texture_get_format() {
+	switch (_scan_codec(false)) {
+		case SCAN_CODEC_BC7:
+			return Image::_image_compress_bptc_func ? Image::FORMAT_BPTC_RGBA : Image::FORMAT_MAX;
+		case SCAN_CODEC_ASTC:
+			return Image::_image_compress_astc_func ? Image::FORMAT_ASTC_4x4 : Image::FORMAT_MAX;
+		default:
+			return Image::FORMAT_MAX;
+	}
+}
+
 Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
 	return _scan_texture_create(p_image, false);
 }

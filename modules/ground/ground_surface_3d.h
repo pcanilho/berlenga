@@ -366,6 +366,9 @@ private:
 	bool mud_sliding = false; // round 10: some cell's mud layer is on ground steeper than it holds
 	bool water_seep = false; // some lattice cell's water table lies within a print's reach: seepage can fill one
 	float water_seen = 0.0f; // the deepest standing water at the last read back, m
+	float water_seen_main = 0.0f; // of the wide field and the near one
+	float water_seen_near = 0.0f;
+	int gpu_water_steps = 0; // steps that ran the standing water on the GPU, of either field
 	float _evaporation() const;
 	int _water_passes(const GroundDeformField &p_field, double p_delta) const;
 	int _morph_passes() const;
@@ -375,6 +378,9 @@ private:
 	static constexpr int CRACK_FLOATS = 3;
 	bool desiccation_cracks = true;
 	LocalVector<float> crack_state;
+	// The lattice's points whose cracks the wet map shows open, and that lattice's origin; empty with none.
+	LocalVector<uint8_t> crack_shown;
+	Vector2i crack_shown_origin;
 	void _crack_update(double p_delta);
 	float _crack_layer(int p_i) const; // the drying layer's thickness, m
 	Vector4 _crack_at_cell(int p_i, float *r_damp = nullptr) const; // opening 0..1, plate size m, regularity 0..1, crust 0..1
@@ -584,6 +590,9 @@ private:
 	bool ripple_heights_dirty = false; // only its heights changed
 	bool ripple_published = false;
 	double ripple_mask_accum = 1e9;
+	static constexpr int RIPPLE_BLOCK = 16; // cells
+	int ripple_blocks_n = 0;
+	LocalVector<uint8_t> ripple_blocks; // per block of the window: ripples show there
 	LocalVector<float> ripple_show; // sand share the ripples show on (the texture's second channel)
 	// Far ripples: past the window the grown field (periodic) shades the rest of the patch as a normal. The
 	// ripple map carries, under the window's rows, the sand share over the patch and a row of numbers, so the
@@ -627,10 +636,14 @@ private:
 	Vector2 look_velocity; // m/s, smoothed
 	bool look_valid = false;
 	Vector2i look_tile; // the tile it comes onto next, less the one it is on (0 when it stands)
+	bool look_corner = false; // the edge after it comes at almost the same time
 	bool ahead_valid = false;
-	Vector2i ahead_origin; // the ground lattice's place there
+	Vector2i ahead_origin; // a square of the ground lattice that holds the patch now and there
+	int ahead_n = 0; // its points across
+	Vector2i ahead_way; // the tiles it is for, less the one it is on (both edges near a corner)
+	Vector2i ahead_from; // the lattice's place as it was laid out
 	int ahead_next = 0; // the next lattice point to look at
-	int ahead_taken = 0; // points taken so far
+	int ahead_left = 0; // points still to take
 	LocalVector<float> ahead_ground;
 	LocalVector<float> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
@@ -638,6 +651,8 @@ private:
 	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint32_t ripple_tmpl_gen = 0;
 	uint32_t ripple_ahead_gen = 0;
+	int ripple_ahead_n = 0; // cells across of what ripple_ahead.h holds (more than a window near a corner)
+	bool _ripples_foretold(const Vector2i &p_origin) const;
 	Vector2i look_ready; // tiles walked onto with the ground heights (x) and the ripples (y) ready, for tests
 	void _look_ahead(const Vector3 &p_at, float p_delta);
 	void _ripples_ahead();
@@ -715,6 +730,7 @@ private:
 	void _gpu_submit(double p_delta, double p_age, bool p_readback, bool p_sync);
 	int _mud_wave_passes(const GroundDeformField &p_field, double p_delta) const;
 	void _gpu_submit_field(GroundDeformGPUHost &r_host, const GroundDeformField &p_field, bool &r_ground_dirty, bool &r_cells_dirty, double &r_slow_accum, int p_passes, float p_edge_margin, double p_delta, double p_age, bool p_readback, bool p_sync);
+	bool _seep_reaches(GroundDeformGPUHost &r_host, const GroundDeformField &p_field) const;
 	void _gpu_take();
 	void _gpu_release();
 	PackedByteArray _gpu_params(const GroundDeformField &p_field, float p_edge_margin, double p_delta, double p_age, double p_slow) const;
@@ -1014,6 +1030,39 @@ private:
 	RID patch_page; // what the colour pass draws the patch with besides patch_material (_update_patch_page_shader)
 	RID patch_pick;
 	void _update_patch_page_shader();
+	// The patch's triangles by what the ground carries: the fine ones in its middle a tile at a time where something needs
+	// them, and two to a block of the grid's quads where the ground lies even.
+	struct FineMesh {
+		static constexpr float TILE_SIZE = 1.0f; // m, as the near field's own tiles
+		static constexpr int BLOCK_QUADS = 4; // the grid's quads a side of a block: the height lattice's spacing
+		int n = 0; // the grid's vertices a side; 0: every triangle is drawn
+		int lo = 0; // the grid's lines round the fine part
+		int hi = 0;
+		int k = 0; // fine quads to a grid quad
+		int m = 0; // the fine part's vertices a side
+		int base = 0; // its first vertex
+		int tile_quads = 0; // the grid's quads to a tile
+		int tiles = 0; // tiles a side
+		int blocks = 0; // blocks a side
+		bool index_16 = false;
+		bool written = false; // the index buffer holds this struct's order
+		bool even_dirty = true;
+		int count = 0; // indices drawn
+		int capacity = 0; // in the buffer: every tile fine and no block merged
+		Vector2 center;
+		LocalVector<float> coords;
+		LocalVector<uint8_t> fine; // per tile
+		LocalVector<double> until; // per tile: fine until then (s)
+		LocalVector<uint8_t> merged; // per block: two triangles
+		LocalVector<uint8_t> even; // per block: even ground (_find_even_blocks())
+		Vector4 cliff; // the landscape's relief it was found for
+		Vector4 bank;
+	};
+	FineMesh fine_mesh;
+	int patch_triangles = 0;
+	int _patch_mesh_triangles(int *r_indices) const; // the indices written
+	void _find_even_blocks();
+	void _update_fine_tiles();
 	double cells_accum = 0.0;
 	double age_accum = 0.0;
 	double step_msec = 0.0;
@@ -1277,6 +1326,8 @@ public:
 	}
 	bool is_lee_calm_ripples() const { return lee_calm_ripples; }
 	float get_ripple_show_at(const Vector3 &p_position) const;
+	int get_fine_tile_count() const;
+	int get_patch_triangle_count() const;
 	// A dust devil's foot sweeps the ripples off a disc (Reiss et al. 2011): p_amount of the ripples gone at its middle,
 	// fading over its outer 30%. Saltation rebuilds them over some ten minutes of a 10 m/s wind.
 	void add_scour(const Vector3 &p_position, float p_radius, float p_amount);
@@ -1514,6 +1565,7 @@ public:
 	float get_ripple_at(const Vector3 &p_position) const { return ripples.sample(p_position.x, p_position.z); }
 	bool is_ripples_ready() const { return wind_ripples && ripples.tmpl_ready; }
 	int get_ripple_steps() const { return ripple_steps; }
+	int get_gpu_water_steps() const { return gpu_water_steps; }
 	PackedFloat32Array get_ripple_heights() const;
 	Vector2 get_ripple_origin() const { return Vector2(ripples.origin) * ripples.cell; }
 	float get_ripple_cell() const { return ripples.cell; }

@@ -42,6 +42,7 @@
 #include "core/os/os.h"
 #include "core/templates/radix_sort.h"
 #include "core/templates/sort_array.h"
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
@@ -2295,6 +2296,13 @@ static void _rt_prune_handle_map(HashMap<RTMMSurfaceKey, RID> &r_map, RTHandleMa
 	}
 }
 
+// A rested tile's buffer: 64 bytes a copy, then the live list (rest_records_compact.glsl), 4 bytes a copy, then what the
+// copies keep for their hits (RT_KEEP_0 to 2), whose first word is this many times the copies.
+static constexpr uint32_t REST_KEPT_FIRST_WORD = 17;
+static constexpr uint32_t _rest_record_bytes(bool p_keeps) {
+	return (REST_KEPT_FIRST_WORD + (p_keeps ? RTVertexCapture::KEPT_WORDS : 0u)) * 4u;
+}
+
 // ---------------------------------------------------------------------------
 // Per-frame preparation
 // ---------------------------------------------------------------------------
@@ -2378,7 +2386,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		uint64_t patch_vertex_bytes = 0;
 		uint64_t patch_blas_bytes = 0;
 		for (const KeyValue<const void *, RestTile> &E : rest_tiles) {
-			rest_bytes += uint64_t(E.value.capacity + E.value.next_capacity) * 68u;
+			rest_bytes += uint64_t(E.value.capacity + E.value.next_capacity) * _rest_record_bytes(E.value.keeps);
 			patch_vertex_bytes += uint64_t(E.value.patch_vertex_capacity) * 12u;
 			if (E.value.patch_blas.is_valid()) {
 				patches++;
@@ -3421,10 +3429,10 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	uint32_t position_stride = is_2d ? (uint32_t)sizeof(float) * 2u : (uint32_t)sizeof(float) * 3u;
 	uint32_t tbn_section_per_vertex = has_n ? (has_t ? 8u : 4u) : 0u;
 	uint32_t per_vertex_bytes = position_stride + tbn_section_per_vertex;
-	// A capture with vertex() inputs carries a second block of the same layout (RTVertexCapture::Layout::has_rest).
-	const bool has_rest = p_source.captured && p_source.has_rest && !is_2d;
+	// A capture may carry a second block (RTVertexCapture::RestBlock).
+	const RTVertexCapture::RestBlock rest_block = p_source.captured && !is_2d ? p_source.rest_block : RTVertexCapture::REST_NONE;
 	uint32_t block_size = per_vertex_bytes * vertex_count;
-	uint32_t full_size = block_size * (has_rest ? 2u : 1u);
+	uint32_t full_size = block_size + uint32_t(RTVertexCapture::rest_block_bytes(rest_block, block_size, 1));
 	// A dice mesh's points have no previous positions: the buffer for them holds its triangles' base triangles.
 	const RID triangle_bases = p_source.dice_surface && dicer ? dicer->get_triangle_bases(p_mesh_surface) : RID();
 	const uint32_t pos_size = triangle_bases.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface) / 3u * 4u : position_stride * vertex_count;
@@ -3669,8 +3677,8 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	if (entry.ptr && entry.ptr->blas.is_valid()) {
 		const uint32_t kept_flags = entry.ptr->geometry.flags & ~uint32_t(RT_GEOM_FLAG_CAPTURED | RT_GEOM_FLAG_REST | RT_GEOM_FLAG_DICED);
 		entry.ptr->geometry.flags = kept_flags | RT_GEOM_FLAG_DEFORMED | (p_source.captured ? uint32_t(RT_GEOM_FLAG_CAPTURED) : 0u) |
-				(has_rest ? uint32_t(RT_GEOM_FLAG_REST) : 0u) | (entry.diced ? uint32_t(RT_GEOM_FLAG_DICED) : 0u);
-		entry.ptr->geometry.rest_byte_offset = has_rest ? block_size : RT_OFFSET_NONE;
+				(rest_block != RTVertexCapture::REST_NONE ? uint32_t(RT_GEOM_FLAG_REST) : 0u) | (entry.diced ? uint32_t(RT_GEOM_FLAG_DICED) : 0u);
+		entry.ptr->geometry.rest_byte_offset = rest_block != RTVertexCapture::REST_NONE ? block_size : RT_OFFSET_NONE;
 		const uint64_t prev_addr = _rt_buffer_address(entry.prev_pos_vb, entry.prev_pos_vb_address, entry.ptr->sources.prev_vertex);
 		entry.ptr->geometry.prev_vertex_buffer_address_lo = static_cast<uint32_t>(prev_addr & 0xFFFFFFFFULL);
 		entry.ptr->geometry.prev_vertex_buffer_address_hi = static_cast<uint32_t>(prev_addr >> 32);
@@ -4928,10 +4936,48 @@ bool RenderRaytracing::slot_parts_hold(const void *p_inst) const {
 	return true;
 }
 
+bool RenderRaytracing::mesh_captures_rest(const void *p_inst, uint64_t &r_stamps, bool p_keep) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	const RTVertexCapture::Mode mode = read_capture_mode();
+	r_stamps = 0;
+	for (uint32_t pass = 0; pass < (p_keep ? 2u : 1u); pass++) {
+		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			const CaptureBinding *binding = _capture_binding(surf);
+			if (!binding) {
+				if (is_capture_surface(surf, mode)) {
+					return false; // Its bare mesh stands in until its first capture.
+				}
+				continue;
+			}
+			if (binding->merged || binding->request != UINT32_MAX || binding->dice_surface || has_dice_records(surf)) {
+				return false;
+			}
+			RTDeformedCacheEntry *entry = deformed_pool.get_or_null(binding->entry);
+			// Its last positions caught up with the capture (process_deformed_surface()), so there is nothing left to copy. A
+			// cluster BLAS is built again every frame.
+			if (!entry || !entry->ptr || !entry->ptr->blas.is_valid() || entry->capture.stamp == 0 || entry->cached_change_stamp != entry->capture.stamp ||
+					!entry->prev_pos_seeded || !entry->prev_pos_current || entry->cluster_instance || entry->dice_cluster) {
+				return false;
+			}
+			if (pass == 0) {
+				r_stamps += entry->capture.stamp; // Stamps only rise: the sum is the same for the same captures alone.
+			} else {
+				entry->last_used_frame = RSG::rasterizer->get_frame_number();
+			}
+		}
+	}
+	return true;
+}
+
 bool RenderRaytracing::slot_captures_hold(const RTPersistentInstances &p_persistent, const void *p_inst, const LocalVector<RTCaptureRequest> &p_captures) {
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
 	const RTPersistentInstances::Slot &slot = p_persistent.slots[inst->rt_index];
+	if (inst->data->base_type == RSE::INSTANCE_MESH) {
+		uint64_t stamps = 0;
+		return mesh_captures_rest(inst, stamps, true) && stamps == slot.capture_stamps;
+	}
 	uint32_t captured = 0;
 	for (uint32_t i = slot.merged.begin; i < slot.merged.begin + slot.merged.count; i++) {
 		const RTPersistentInstances::MergedInfo &info = p_persistent.merged[i];
@@ -6062,6 +6108,14 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			}
 			RestTile &tile = rest_tiles[surf];
 			tile.frame = frame;
+			const bool keeps = surf->shader->rt_capture.keeps_values;
+			if (tile.keeps != keeps) {
+				// Another shader: its record buffers have no room for the values, or hold them for nothing.
+				tile.keeps = keeps;
+				tile.capacity = 0;
+				tile.next_capacity = 0;
+				tile.set = 0; // Starts over below.
+			}
 			const LocalVector<RenderGeometryInstance *> *variants = p_render_data->rt_rest_variant_sets->getptr(inst->rt_rest_variant_set);
 			const uint32_t variant_count = variants ? variants->size() : 0;
 			if (tile.multimesh != inst->data->base.get_id() || tile.set != inst->rt_rest_variant_set || tile.variant_count != variant_count) {
@@ -6129,8 +6183,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		if (c.layout.instance_count > tile.next_capacity || !tile.next_records.is_valid()) {
 			_free_rid_if_valid(tile.next_records);
 			tile.next_capacity = c.layout.instance_count;
-			// 64 bytes a copy, then the live list (rest_records_compact.glsl), 4 bytes a copy.
-			tile.next_records = rd->storage_buffer_create(uint64_t(tile.next_capacity) * 68u, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			tile.next_records = rd->storage_buffer_create(uint64_t(tile.next_capacity) * _rest_record_bytes(tile.keeps), {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 			rd->set_resource_name(tile.next_records, "RT grass rest records");
 		}
 		RTCaptureRequest request;
@@ -6138,12 +6191,16 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		request.layout = c.layout;
 		request.layout.has_normal = false;
 		request.layout.has_tangent = false;
-		request.layout.has_rest = false;
+		request.layout.rest_block = RTVertexCapture::REST_NONE;
 		request.arena_offset = 0;
 		request.rest_records = true;
 		request.output = tile.next_records;
 		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(request.layout, 0, c.transform, camera, Vector3());
 		params.flags = RTVertexCapture::DRAW_FLAG_IN_REST | RTVertexCapture::DRAW_FLAG_RECORDS;
+		if (tile.keeps) {
+			params.flags |= RTVertexCapture::DRAW_FLAG_KEEP;
+			params.rest_position_offset = c.layout.instance_count * REST_KEPT_FIRST_WORD;
+		}
 		for (int i = 0; i < 3; i++) {
 			params.view_sides[i] = float(c.camera[i]); // MAIN_CAM_INV_VIEW_MATRIX's position in this pass.
 		}
@@ -6277,6 +6334,18 @@ void RenderRaytracing::_apply_rest_live_counts() {
 				const uint32_t live = MIN(words[0], tile->next_copies);
 				if (tile->ready && tile->copies == tile->next_copies && tile->live == live && tile->hash == hash) {
 					// Nothing that places a live copy changed: the traced records stay, and the patch baked from them.
+					if (tile->keeps) {
+						// What the copies keep for their hits may have: the new records, the same but for that, take over under
+						// the patch.
+						const bool patch_current = tile->patch_current;
+						const uint32_t changed_frame = tile->changed_frame;
+						tile->next_live = live;
+						tile->next_hash = hash;
+						_take_next_rest_records(*tile);
+						tile->patch_current = patch_current;
+						tile->changed_frame = changed_frame;
+						continue;
+					}
 					tile->mm_change = tile->next_mm_change;
 					tile->counting = false;
 					continue;
@@ -6748,6 +6817,7 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 			plant_pose_captures.push_back(pose);
 			r_requests.push_back(request);
 			capture_params.push_back(RTVertexCapture::make_draw_params(layout, request.arena_offset, capture_to_world, camera, Vector3()));
+			capture_params[capture_params.size() - 1].flags |= RTVertexCapture::DRAW_FLAG_IN_CAGE;
 			r_arena_size += layout.total_bytes();
 		}
 	}
@@ -7618,6 +7688,9 @@ static bool rt_persistent_validate() {
 // RTTlasBuilder::MMRefusal. Kinds still on the per-frame path are named, so the gate's mm_not_kept can be read.
 static constexpr uint32_t RT_MM_REFUSALS = 17;
 static uint64_t rt_mm_refusals[RT_MM_REFUSALS] = {};
+// The same for the mesh instances written this frame (RT_TLAS_MESH_REFUSE line), by RTTlasBuilder::MeshRefusal.
+static constexpr uint32_t RT_MESH_REFUSALS = 9;
+static uint64_t rt_mesh_refusals[RT_MESH_REFUSALS] = {};
 // Persistent slots: why each listed instance kept its slot or not (keep_refusal(); 6 null, 7 no rt_index, 8 a rested stand-in woke, 9 a capture was
 // lost), and of
 // those, how many are MultiMeshes (RT_TLAS_KEEP line).
@@ -7900,7 +7973,7 @@ static bool _rt_plan_element_equal(const RTPlanSurface &p_a, const RTPlanSurface
 static bool _rt_plan_element_equal(const RTPlanCapture &p_a, const RTPlanCapture &p_b) {
 	return p_a.surf == p_b.surf && p_a.layout.vertex_count == p_b.layout.vertex_count && p_a.layout.instance_count == p_b.layout.instance_count && p_a.layout.assembly_parts == p_b.layout.assembly_parts &&
 			p_a.layout.records_hash == p_b.layout.records_hash &&
-			p_a.layout.has_normal == p_b.layout.has_normal && p_a.layout.has_tangent == p_b.layout.has_tangent && p_a.layout.has_rest == p_b.layout.has_rest &&
+			p_a.layout.has_normal == p_b.layout.has_normal && p_a.layout.has_tangent == p_b.layout.has_tangent && p_a.layout.rest_block == p_b.layout.rest_block &&
 			p_a.dependencies == p_b.dependencies &&
 			p_a.triangle_count == p_b.triangle_count && p_a.surface_key == p_b.surface_key &&
 			(p_a.flags & RT_PLAN_CAPTURE_IDENTITY_FLAGS) == (p_b.flags & RT_PLAN_CAPTURE_IDENTITY_FLAGS);
@@ -8128,7 +8201,7 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 			continue;
 		}
 		RTVertexCapture::Layout layout = _rt_capture_layout(surf->surface);
-		layout.has_rest = RTVertexCapture::needs_rest(surf->shader->rt_capture);
+		layout.rest_block = RTVertexCapture::needed_rest_block(surf->shader->rt_capture);
 		if (merged) {
 			layout.assembly_parts = assembly_parts(inst, surf, p_ctx.lod);
 			layout.instance_count = _rt_drawn_instances(source, surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS).count * MAX(layout.assembly_parts, 1u);
@@ -8208,9 +8281,9 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		void *dice_surface = merged || !dicer ? nullptr : dicer->_dice_prepare(capture.surf, capture_transform);
 		binding.dice_surface = dice_surface;
 		if (dice_surface) {
-			const bool has_rest = capture.layout.has_rest;
+			const RTVertexCapture::RestBlock rest_block = capture.layout.rest_block;
 			capture.layout = _rt_capture_layout(dice_surface);
-			capture.layout.has_rest = has_rest;
+			capture.layout.rest_block = rest_block;
 			capture.triangle_count = uint32_t(MIN(uint64_t(p_ctx.mesh_storage->mesh_surface_get_index_count(dice_surface) / 3), uint64_t(UINT32_MAX)));
 		}
 		RTVertexCapture::Recapture recapture;
@@ -8327,9 +8400,9 @@ bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewpor
 		binding.dice_record = record;
 		binding.rebuild = true; // New topology every frame: rebuilt in place, never refitted.
 		binding.rebuilds_only = true;
-		const bool has_rest = capture.layout.has_rest;
+		const RTVertexCapture::RestBlock rest_block = capture.layout.rest_block;
 		capture.layout = _rt_capture_layout(dice_surface);
-		capture.layout.has_rest = has_rest;
+		capture.layout.rest_block = rest_block;
 		capture.triangle_count = uint32_t(MIN(uint64_t(p_ctx.mesh_storage->mesh_surface_get_index_count(dice_surface) / 3), uint64_t(UINT32_MAX)));
 		const RTCaptureState &kept = *_capture_state(binding);
 		binding.inputs = _capture_inputs(plan_workspace.serial, capture.surf, capture.dependencies, p_ctx.view_stamps, kept.inputs, capture.layout, p_source.last_change);
@@ -8796,7 +8869,7 @@ void RenderRaytracing::_fill_captured_source(const void *p_surf, CaptureBinding 
 	}
 	r_source.captured = true;
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	r_source.has_rest = RTVertexCapture::needs_rest(surf->shader->rt_capture);
+	r_source.rest_block = RTVertexCapture::needed_rest_block(surf->shader->rt_capture);
 	r_source.force_rebuild = p_recorded && p_binding.rebuild;
 	r_source.rebuild_only = surf->owner && rt_resolve_blas_update(surf->owner->rt_blas_update, surf->shader->rt_blas_update) == RSE::RT_BLAS_UPDATE_REBUILD;
 	r_source.rebuilds_only = p_binding.rebuilds_only;
@@ -8853,7 +8926,7 @@ bool RenderRaytracing::_resolve_captured_mm(const void *p_surf, LocalVector<RTCa
 	r_bake.captured = true;
 	r_bake.rebuilds_only = binding->rebuilds_only;
 	r_bake.capture_offset = recorded ? recorded->arena_offset : RT_OFFSET_NONE;
-	r_bake.has_rest = RTVertexCapture::needs_rest(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
+	r_bake.rest_block = RTVertexCapture::needed_rest_block(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
 	return true;
 }
 
@@ -12084,7 +12157,7 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 
 void RTMaterialTable::merge_ranges(LocalVector<uint32_t> &r_dirty, uint32_t p_max_gap, LocalVector<Range> &r_ranges) {
 	r_ranges.clear();
-	r_dirty.sort();
+	sort_unique_indices(r_dirty);
 	for (uint32_t index : r_dirty) {
 		if (!r_ranges.is_empty() && index <= r_ranges[r_ranges.size() - 1].end + p_max_gap) {
 			Range &last = r_ranges[r_ranges.size() - 1];
@@ -12209,7 +12282,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			? new_capture
 			: entry.cached_mm_last_change != mm_last_change || (billboarded && entry.baked_billboard != p_state->merge_billboards[p_inputs.billboard_index]);
 
-	const bool has_rest = p_inputs.captured && p_inputs.has_rest;
+	const RTVertexCapture::RestBlock rest_block = p_inputs.captured ? p_inputs.rest_block : RTVertexCapture::REST_NONE;
 	// The source's opacity micromap (RTMergeBakeInputs::omm), where it indexes this level's triangles.
 	RTOmmEntry *omm = p_inputs.omm;
 	if (omm && (!indexed || omm->primitive_count != prim_count || !omm->micromap.is_valid() || !mesh_storage->mesh_surface_lod_matches_base(p_mesh_surface, lod))) {
@@ -12226,7 +12299,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	}
 	const uint64_t omm_serial = (p_action == RT_SCHEDULER_HOLD && entry.blas_built_once) ? entry.omm_serial : (omm ? omm->serial : 0);
 	bool structure_changed = (entry.last_mm_count != instance_count ||
-			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod || entry.omm_serial != omm_serial);
+			entry.last_surface_counter != p_surface_counter || entry.last_rest_block != rest_block || entry.last_lod != lod || entry.omm_serial != omm_serial);
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
@@ -12261,7 +12334,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		release_blas();
 		entry.last_mm_count = instance_count;
 		entry.last_surface_counter = p_surface_counter;
-		entry.last_has_rest = has_rest;
+		entry.last_rest_block = rest_block;
 		entry.last_lod = lod;
 		entry.surface_valid = false;
 		// After the BLAS: freeing a build input frees the BLASes built from it.
@@ -12285,9 +12358,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	uint32_t src_tbn_byte_offset = vertex_count * 12; // after all float3 positions
 
 	// Merged vertex buffer: [float3 pos × N*V] + [packed TBN × N*V] (if TBN present).
-	// A capture with vertex() inputs adds a second block of the same layout (RTVertexCapture::Layout::has_rest).
+	// A capture may add a second block (RTVertexCapture::RestBlock).
 	const uint32_t merged_block_bytes = instance_count * vertex_count * 12 + (has_tbn ? instance_count * vertex_count * tbn_stride : 0);
-	uint32_t merged_vtx_bytes = merged_block_bytes * (has_rest ? 2u : 1u);
+	uint32_t merged_vtx_bytes = merged_block_bytes + uint32_t(RTVertexCapture::rest_block_bytes(rest_block, merged_block_bytes, instance_count));
 
 	// Every merged buffer size below derives from the structure, so a valid surface never sees a resize.
 	if (!entry.surface_valid) {
@@ -12422,7 +12495,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		pc.mm_stride = p_source.stride;
 		pc.mm_offset = p_mm_offset;
 		pc.bake_flags = (p_full && has_tbn ? uint32_t(MergeShader::BAKE_TBN) : 0u) | (p_inputs.captured ? uint32_t(MergeShader::BAKE_CAPTURED) : 0u) |
-				(p_full && has_rest ? uint32_t(MergeShader::BAKE_REST) : 0u);
+				(p_full && rest_block == RTVertexCapture::REST_INPUTS ? uint32_t(MergeShader::BAKE_REST) : 0u);
 		if (p_indices_only) {
 			pc.bake_flags = MergeShader::BAKE_INDICES_ONLY;
 		}
@@ -12580,8 +12653,8 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		geom.vertex_count = instance_count * vertex_count;
 		geom.position_stride = 12; // float3, uncompressed
 		geom.flags &= ~RT_GEOM_FLAG_COMPRESSED;
-		geom.flags |= RT_GEOM_FLAG_DEFORMED | (p_inputs.captured ? uint32_t(RT_GEOM_FLAG_CAPTURED) : 0u) | (has_rest ? uint32_t(RT_GEOM_FLAG_REST) : 0u);
-		geom.rest_byte_offset = has_rest ? merged_block_bytes : RT_OFFSET_NONE;
+		geom.flags |= RT_GEOM_FLAG_DEFORMED | (p_inputs.captured ? uint32_t(RT_GEOM_FLAG_CAPTURED) : 0u) | (rest_block != RTVertexCapture::REST_NONE ? uint32_t(RT_GEOM_FLAG_REST) : 0u);
+		geom.rest_byte_offset = rest_block != RTVertexCapture::REST_NONE ? merged_block_bytes : RT_OFFSET_NONE;
 
 		// TBN section starts after all positions in the merged vertex buffer.
 		if (has_tbn) {
@@ -13041,6 +13114,14 @@ private:
 		uint32_t layout = 0;
 	};
 
+	// Part of the moved copies, placed by one worker (_persistent_move_copies()).
+	struct MovedRun {
+		uint32_t begin = 0; // In moved_copies.
+		uint32_t end = 0;
+		LocalVector<int32_t> motion; // By entry: its place in previous, or -1.
+		LocalVector<RT_InstanceMotionData> previous;
+	};
+
 	// Surfaces the merge bake can't handle; expanded into one TLAS entry per instance.
 	struct MMFallback {
 		uint32_t pending_index = 0;
@@ -13275,6 +13356,7 @@ private:
 	void _push_deferred_merged(const DeferredMerged &p_deferred, const RTPersistentInstances::Mark &p_mark);
 	void _refresh_kept_merged(LocalVector<uint32_t> &r_infos);
 	void _bake_kept_merged(const LocalVector<uint32_t> &p_infos, uint32_t p_first_pending, const LocalVector<MergedJob> &p_jobs, RD::ComputeListID p_compute_list);
+	LocalVector<const Instance *> moved_copies; // MultiMeshes that only moved: _persistent_move_copies() places them.
 	LocalVector<const Instance *> kept_merged; // Kept instances whose slots hold merged surfaces.
 	LocalVector<RTPersistentInstances::MergedInfo> merged_infos; // Of the MultiMesh being written.
 	// False when the surface has no records or BLAS yet, so nothing was added.
@@ -13308,14 +13390,30 @@ private:
 	// Persistent instance slots: the instance's entries move from the per-frame arrays into its slot.
 	RTPersistentInstances *persistent = nullptr;
 	RTPersistentInstances::Mark _persistent_mark() const;
-	bool _persistable(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const;
+	enum MeshRefusal {
+		MESH_STORED,
+		MESH_NO_SLOT,
+		MESH_SKINNED,
+		MESH_HIT_GROUP_PENDING,
+		MESH_CAPTURED,
+		MESH_BILLBOARD,
+		MESH_DEFORMED,
+		MESH_CAGE_ANIMATED,
+		MESH_LEVEL_LOADING,
+	};
+	// Planned with capture surfaces; a skinned instance, dynamic too, is refused before.
+	static bool _mesh_captured(const RTPlanInstance &p_record) { return (p_record.flags & RT_PLAN_INSTANCE_DYNAMIC) || p_record.capture_count > 0; }
+	MeshRefusal _mesh_refusal(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const;
 	void _persistent_commit(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record, const RTPersistentInstances::Mark &p_mark);
 	bool _persistent_listed_twice(const Instance &p_inst) const;
 	void _persistent_store(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask = 0, uint32_t p_cage_mask = 0, uint16_t p_slot_flags = 0);
 	void _persistent_validate(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask, uint32_t p_cage_mask) const;
-	void _persistent_move_copies(const Instance &p_inst, const RenderRaytracing::RTInstanceBounds &p_bounds);
+	void _persistent_move_node(const Instance &p_inst, const RenderRaytracing::RTInstanceBounds &p_bounds) const;
+	void _persistent_move_copies();
+	void _persistent_place_copies(const Instance &p_inst, MovedRun &r_run) const;
 	uint16_t _copies_flags(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask) const;
 	LocalVector<RTPersistentInstances::CopyPlace> copy_places; // Of the MultiMesh being written, one per entry.
+	RT_InstanceMotionData _motion_data(const Transform3D &p_prev_transform) const;
 	int32_t _push_motion_transform(const Transform3D &p_prev_transform);
 
 	DirtyMark _dirty_mark() const { return { dirty_blas_list.size(), dirty_blas_update_list.size() }; }
@@ -13338,6 +13436,7 @@ struct RendererSceneRenderImplementation::RTTlasScratch {
 	LocalVector<RTTlasBuilder::MMInstanceSurfaces> mm_instances;
 	LocalVector<RTTlasBuilder::MergedJob> merged_jobs;
 	LocalVector<RTTlasBuilder::MMFallback> fallbacks;
+	LocalVector<RTTlasBuilder::MovedRun> moved_runs;
 	uint32_t peak_surfaces = 0;
 	uint32_t builds = 0;
 };
@@ -13508,7 +13607,11 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 		if (persistent && persistent->clean[i]) {
 			instance_kinds[i] = INSTANCE_PERSISTENT;
 			if (persistent->clean[i] == RTPersistentInstances::CLEAN_MOVED) {
-				_persistent_move(*inst);
+				if (persistent->flags[inst->rt_index] & RTPersistentInstances::SLOT_COPIES) {
+					moved_copies.push_back(inst);
+				} else {
+					_persistent_move(*inst);
+				}
 				if (persistent->flags[inst->rt_index] & RTPersistentInstances::SLOT_MERGED) {
 					kept_merged.push_back(inst);
 				}
@@ -13540,6 +13643,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 		key.mask_shadow = masks.shadow;
 		key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
 	}
+	_persistent_move_copies();
 	gather_phase(0);
 
 	_rt_plan_instances(ctx, count, rt.plan_workspace, [&](const RTPlanContext &p_ctx, RTPlanScratch &r_scratch, uint32_t p_index) {
@@ -13673,32 +13777,42 @@ RTPersistentInstances::Mark RTTlasBuilder::_persistent_mark() const {
 	return mark;
 }
 
-// Whether the instance's entries follow from its own state alone, so they stay valid while its rt_generation does.
-bool RTTlasBuilder::_persistable(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const {
-	if (p_inst.rt_index == UINT32_MAX || p_inst.mesh_instance.is_valid()) {
-		return false;
+// Whether the instance's entries follow from its own state alone, so they stay valid while its rt_generation does:
+// MESH_STORED, or why not.
+RTTlasBuilder::MeshRefusal RTTlasBuilder::_mesh_refusal(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const {
+	if (p_inst.rt_index == UINT32_MAX) {
+		return MESH_NO_SLOT;
+	}
+	if (p_inst.mesh_instance.is_valid()) {
+		return MESH_SKINNED;
 	}
 	const uint8_t needed = RT_PLAN_INSTANCE_VALID | RT_PLAN_INSTANCE_HIT_GROUPS_READY;
-	if ((p_record.flags & needed) != needed || (p_record.flags & RT_PLAN_INSTANCE_DYNAMIC) || p_record.pending_surfaces > 0 || p_record.capture_count > 0) {
-		return false;
+	if ((p_record.flags & needed) != needed || p_record.pending_surfaces > 0) {
+		return MESH_HIT_GROUP_PENDING;
+	}
+	// Captured, its entries stay valid while every surface keeps its capture (slot_captures_hold()).
+	uint64_t capture_stamps = 0;
+	if (_mesh_captured(p_record) && !rt.mesh_captures_rest(&p_inst, capture_stamps, false)) {
+		return MESH_CAPTURED;
 	}
 	for (uint32_t g = 0; g < p_record.group_count; g++) {
 		if (p_arena.groups[p_record.range_begin + g].key.billboard.is_camera_dependent()) {
-			return false;
+			return MESH_BILLBOARD;
 		}
 	}
 	for (uint32_t s = 0; s < p_record.surface_count; s++) {
 		const RTPlanSurface &surface = p_arena.surfaces[p_record.range_begin + s];
-		if (surface.deformed_kind != RT_PLAN_DEFORMED_NONE) {
-			return false;
+		if (surface.deformed_kind == RT_PLAN_DEFORMED_MESH_INSTANCE) {
+			return MESH_DEFORMED;
 		}
 		const SurfaceCache *surf = static_cast<const SurfaceCache *>(surface.surf);
 		// An animated cage moves every frame.
 		if (surf && rt.is_cage_animated_surface(surf, ctx.capture_mode)) {
-			return false;
+			return MESH_CAGE_ANIMATED;
 		}
 	}
-	return true;
+	// A cached cluster LOD level still loading: full detail or a coarser level stands in this frame only.
+	return rt.dag_level_pending ? MESH_LEVEL_LOADING : MESH_STORED;
 }
 
 // Moves what _apply_mesh_instance just appended past p_mark into the instance's slot, or frees the slot when the
@@ -13707,8 +13821,11 @@ void RTTlasBuilder::_persistent_commit(const Instance &p_inst, const RTPlanArena
 	if (_persistent_listed_twice(p_inst)) {
 		return; // The first copy holds the slot, this one stays per frame.
 	}
-	// A cached cluster LOD level still loading: full detail or a coarser level stands in this frame only.
-	if (rt.dag_level_pending || !_persistable(p_inst, p_arena, p_record)) {
+	const MeshRefusal refusal = _mesh_refusal(p_inst, p_arena, p_record);
+	if (rt_row_stats()) {
+		rt_mesh_refusals[refusal]++;
+	}
+	if (refusal != MESH_STORED) {
 		persistent->free_slot(p_inst.rt_index);
 		return;
 	}
@@ -13716,7 +13833,24 @@ void RTTlasBuilder::_persistent_commit(const Instance &p_inst, const RTPlanArena
 	for (uint32_t i = p_mark.tlas; plain && i < rt.tlas_instances.transforms.size(); i++) {
 		plain = rt.tlas_instances.transforms[i] == p_inst.transform;
 	}
+	if (_mesh_captured(p_record)) {
+		// Not moved in place: a capture can follow the instance's place.
+		_persistent_store(p_inst, p_mark, 0, 0, RTPersistentInstances::SLOT_CAPTURED);
+		rt.mesh_captures_rest(&p_inst, persistent->slots[p_inst.rt_index].capture_stamps, false);
+		return;
+	}
 	_persistent_store(p_inst, p_mark, 0, 0, !plain ? 0 : RTPersistentInstances::SLOT_PLAIN | (p_inst.mirror ? RTPersistentInstances::SLOT_MIRROR : 0));
+}
+
+// What moves of a slot whatever it holds.
+void RTTlasBuilder::_persistent_move_node(const Instance &p_inst, const RenderRaytracing::RTInstanceBounds &p_bounds) const {
+	RTPersistentInstances::Slot &slot = persistent->slots[p_inst.rt_index];
+	Vector4 &lod = persistent->lod_keep[p_inst.rt_index];
+	if (lod.w != real_t(Math::INF) && slot.tlas.count > 0) {
+		lod.w -= slot.center.distance_to(p_bounds.center);
+	}
+	slot.node = p_inst.transform;
+	slot.center = p_bounds.center;
 }
 
 // The instance only moved since its slot was written (RTPersistentInstances::can_move()): what _apply_mesh_instance()
@@ -13728,16 +13862,7 @@ void RTTlasBuilder::_persistent_move(const Instance &p_inst) {
 	Transform3D transform = p_inst.transform;
 	transform.origin -= rt.trace_origin;
 	const RenderRaytracing::RTInstanceBounds bounds(p_inst.transformed_aabb);
-	Vector4 &lod = p.lod_keep[index];
-	if (lod.w != real_t(Math::INF) && slot.tlas.count > 0) {
-		lod.w -= slot.center.distance_to(bounds.center);
-	}
-	slot.node = p_inst.transform;
-	slot.center = bounds.center;
-	if (p.flags[index] & RTPersistentInstances::SLOT_COPIES) {
-		_persistent_move_copies(p_inst, bounds);
-		return;
-	}
+	_persistent_move_node(p_inst, bounds);
 	for (uint32_t i = slot.tlas.begin; i < slot.tlas.begin + slot.tlas.count; i++) {
 		p.tlas[i].transform = transform;
 		p.tlas_bounds[i] = bounds;
@@ -13766,10 +13891,75 @@ void RTTlasBuilder::_persistent_move(const Instance &p_inst) {
 	p.moved++;
 }
 
-// _persistent_move() of a MultiMesh: each entry at its own place under the node, with its own motion.
-void RTTlasBuilder::_persistent_move_copies(const Instance &p_inst, const RenderRaytracing::RTInstanceBounds &p_bounds) {
+// _persistent_move() of every MultiMesh in moved_copies: each entry at its own place under the node, with its own motion.
+// A train or a street that slides past moves thousands a frame, so the entries are placed on the worker pool; only what
+// goes into shared lists is left for this thread, in the instances' order.
+void RTTlasBuilder::_persistent_move_copies() {
+	if (moved_copies.is_empty()) {
+		return;
+	}
+	static constexpr uint32_t RUN_ENTRIES = 512;
+	RTPersistentInstances &p = *persistent;
+	LocalVector<MovedRun> &runs = rt.tlas_scratch->moved_runs;
+	uint32_t run_count = 0;
+	uint32_t entries = RUN_ENTRIES;
+	for (uint32_t i = 0; i < moved_copies.size(); i++) {
+		if (entries >= RUN_ENTRIES) {
+			if (run_count == runs.size()) {
+				runs.push_back(MovedRun());
+			}
+			runs[run_count].begin = i;
+			run_count++;
+			entries = 0;
+		}
+		runs[run_count - 1].end = i + 1;
+		entries += p.slots[moved_copies[i]->rt_index].tlas.count;
+	}
+	const auto place_run = [&](uint32_t p_run) {
+		MovedRun &run = runs[p_run];
+		run.motion.clear();
+		run.previous.clear();
+		for (uint32_t i = run.begin; i < run.end; i++) {
+			_persistent_place_copies(*moved_copies[i], run);
+		}
+	};
+	if (_rt_plan_parallel(run_count * RUN_ENTRIES)) {
+		_rt_for_chunks(run_count, place_run);
+	} else {
+		for (uint32_t r = 0; r < run_count; r++) {
+			place_run(r);
+		}
+	}
+	for (uint32_t r = 0; r < run_count; r++) {
+		const MovedRun &run = runs[r];
+		const int32_t first_motion = int32_t(rt.motion_transforms.size());
+		for (const RT_InstanceMotionData &previous : run.previous) {
+			rt.motion_transforms.push_back(previous);
+		}
+		uint32_t e = 0;
+		for (uint32_t i = run.begin; i < run.end; i++) {
+			const RTPersistentInstances::Slot &slot = p.slots[moved_copies[i]->rt_index];
+			for (uint32_t c = 0; c < slot.tlas.count; c++, e++) {
+				p.changed_tlas.push_back(slot.tlas.begin + c);
+				const int32_t motion_index = run.motion[e] < 0 ? -1 : first_motion + run.motion[e];
+				const uint32_t row = slot.rows.begin + c;
+				if (p.motion[row] != motion_index) {
+					p.motion[row] = motion_index;
+					p.dirty_motion.push_back(row);
+				}
+			}
+		}
+	}
+	p.moved += moved_copies.size();
+	moved_copies.clear();
+}
+
+// Run by several workers at once: writes to the instance's own slot and to r_run only.
+void RTTlasBuilder::_persistent_place_copies(const Instance &p_inst, MovedRun &r_run) const {
 	RTPersistentInstances &p = *persistent;
 	const uint32_t index = p_inst.rt_index;
+	const RenderRaytracing::RTInstanceBounds bounds(p_inst.transformed_aabb);
+	_persistent_move_node(p_inst, bounds);
 	const RTPersistentInstances::Slot &slot = p.slots[index];
 	const RTPersistentInstances::CopyPlace *places = p.copy_places.ptr() + slot.places.begin;
 	const bool node_moved = _moved(p_inst);
@@ -13778,22 +13968,20 @@ void RTTlasBuilder::_persistent_move_copies(const Instance &p_inst, const Render
 	for (uint32_t i = 0; i < slot.tlas.count; i++) {
 		const RTPersistentInstances::CopyPlace &place = places[i];
 		const uint32_t entry = slot.tlas.begin + i;
-		const uint32_t row = slot.rows.begin + i;
 		const Transform3D world = place.on_node ? p_inst.transform : p_inst.transform * place.record;
 		p.tlas[entry].transform = world;
 		p.tlas[entry].transform.origin -= rt.trace_origin;
-		p.tlas_bounds[entry] = place.on_node ? p_bounds : RenderRaytracing::RTInstanceBounds(world, place.box);
-		p.changed_tlas.push_back(entry);
+		p.tlas_bounds[entry] = place.on_node ? bounds : RenderRaytracing::RTInstanceBounds(world, place.box);
 		int32_t motion_index = -1;
 		if (node_moved) {
 			const Transform3D prev_world = place.on_node ? prev_node : prev_node * place.record;
-			motion_index = place.on_node || prev_world != world ? _push_motion_transform(prev_world) : -1;
+			if (place.on_node || prev_world != world) {
+				motion_index = int32_t(r_run.previous.size());
+				r_run.previous.push_back(_motion_data(prev_world));
+			}
 		}
 		any_motion = any_motion || motion_index >= 0;
-		if (p.motion[row] != motion_index) {
-			p.motion[row] = motion_index;
-			p.dirty_motion.push_back(row);
-		}
+		r_run.motion.push_back(motion_index);
 	}
 	if (slot.emissive) {
 		for (RenderRaytracing::RTEmissiveCandidate &e : p.emissive[index]) {
@@ -13805,7 +13993,6 @@ void RTTlasBuilder::_persistent_move_copies(const Instance &p_inst, const Render
 	}
 	p.flags[index] = (p.flags[index] & ~uint16_t(RTPersistentInstances::SLOT_MOVED)) | (any_motion ? RTPersistentInstances::SLOT_MOVED : 0);
 	p.generations[index] = p_inst.rt_generation;
-	p.moved++;
 }
 
 // The slot flags of a MultiMesh just entered past p_mark: with SLOT_COPIES, it can be moved in place while its records
@@ -13981,7 +14168,13 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 			}
 		}
 		if (p.generations[index] != p_inst.rt_generation || (p.flags[index] & RTPersistentInstances::SLOT_MOVED)) {
-			_persistent_move(p_inst); // Would have been moved in place.
+			// Would have been moved in place.
+			if (p.flags[index] & RTPersistentInstances::SLOT_COPIES) {
+				moved_copies.push_back(&p_inst);
+				_persistent_move_copies();
+			} else {
+				_persistent_move(p_inst);
+			}
 		}
 		_persistent_validate(p_inst, p_mark, p_rest_mask, p_cage_mask);
 	}
@@ -17374,12 +17567,16 @@ void RTTlasBuilder::_push_tlas_entry(const RT_GeometryData &p_geometry, const RT
 	}
 }
 
-int32_t RTTlasBuilder::_push_motion_transform(const Transform3D &p_prev_transform) {
+RT_InstanceMotionData RTTlasBuilder::_motion_data(const Transform3D &p_prev_transform) const {
 	RT_InstanceMotionData motion = {};
 	Transform3D prev = p_prev_transform;
 	prev.origin -= rt.trace_origin; // Relative to this frame's anchor, as the current transform.
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(prev, motion.prev_object_to_world);
-	rt.motion_transforms.push_back(motion);
+	return motion;
+}
+
+int32_t RTTlasBuilder::_push_motion_transform(const Transform3D &p_prev_transform) {
+	rt.motion_transforms.push_back(_motion_data(p_prev_transform));
 	return int32_t(rt.motion_transforms.size() - 1);
 }
 
@@ -17553,7 +17750,14 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 	const Vector3 eye = p_state->tiny_cull_eye + trace_origin;
 	const float tan_cull = p_state->tiny_cull_tan;
 	const float stretch = p_state->tiny_cull_stretch;
-	for (uint32_t i = 0; i < count; i++) {
+	// One entry's answer changes nothing of another's, so tens of thousands go to the worker pool.
+	lane.reserve(count);
+	static constexpr uint32_t RUN = 2048;
+	struct Run {
+		LocalVector<uint32_t> changed;
+		uint32_t culled = 0;
+	};
+	const auto test = [&](uint32_t i, Run &r_run) {
 		RD::AccelerationStructureInstance &e = entries[i];
 		bool want = false;
 		// Opaque camera-visible entries only: shadow-only casters and blended surfaces keep their masks.
@@ -17566,9 +17770,30 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 			}
 		}
 		if (lane.move(i, e.mask, want, tiny) && i < persistent_end) {
+			r_run.changed.push_back(i);
+		}
+		r_run.culled += want ? 1 : 0;
+	};
+	const uint32_t run_count = (count + RUN - 1) / RUN;
+	LocalVector<Run> runs;
+	runs.resize(run_count);
+	const auto test_run = [&](uint32_t r) {
+		for (uint32_t i = r * RUN; i < MIN((r + 1) * RUN, count); i++) {
+			test(i, runs[r]);
+		}
+	};
+	if (run_count > 1 && _rt_plan_parallel(count)) {
+		_rt_for_chunks(run_count, test_run);
+	} else {
+		for (uint32_t r = 0; r < run_count; r++) {
+			test_run(r);
+		}
+	}
+	for (const Run &run : runs) {
+		for (uint32_t i : run.changed) {
 			p_persistent->changed_tlas.push_back(i);
 		}
-		p_state->tiny_culled += want ? 1 : 0;
+		p_state->tiny_culled += run.culled;
 	}
 	perf_feature_set(PERF_RT_TINY_TESTED, count);
 	perf_feature_set(PERF_RT_TINY_CULLED, p_state->tiny_culled);
@@ -17808,6 +18033,12 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				refusals += vformat("%s%d", r ? "," : "", int64_t(rt_mm_refusals[r] / frames));
 				rt_mm_refusals[r] = 0;
 			}
+			String mesh_refusals;
+			for (uint32_t r = 0; r < RT_MESH_REFUSALS; r++) {
+				mesh_refusals += vformat("%s%d", r ? "," : "", int64_t(rt_mesh_refusals[r] / frames));
+				rt_mesh_refusals[r] = 0;
+			}
+			print_line("RT_TLAS_MESH_REFUSE mesh instances written a frame by why their slot wasn't stored (stored, no slot, skinned, hit group pending, captured, billboard, deformed, animated cage, level loading): " + mesh_refusals);
 			print_line("RT_TLAS_MM_REFUSE MultiMeshes a frame by why their slot wasn't stored (stored, particles, hit group pending, captured, trails, waits capture, billboard, no instance data, merged, no slot, GPU job provisional, cage jobs, expansion incomplete, source, rest variants, cage pending, records moved): " + refusals);
 			print_line("RT_TLAS_KEEP instances a frame by slot outcome (kept, no slot, not live or motion, changed, LOD switch, material, null, no rt_index, rest woke, capture lost): " + keep);
 			// What the geometry rows hold this frame (docs/ideas/pt-light-ray-cost.md, "The megakernel's pt_state"): rows
@@ -18822,6 +19053,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DLSS_RR_CURVED_MIRRORS] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/curved_mirror_motion") ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SHADOW_ROULETTE] = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/shadow_transmittance_roulette"), 0.0f, 1.0f);
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BOUNCE_RATE] = CLAMP(Math::round(GLOBAL_GET_CACHED(float, "rendering/pathtracing/bounce_ray_rate") * 64.0f), 8.0f, 64.0f) / 64.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_OMM_SHADOW_FOOTPRINT] = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/opacity_micromap_2state_shadow_footprint"), 0.0f);
 		// Thin casters flagged opaque at start-up stay so: a share of 0 would then black out the light through them.
 		// BERLENGA_PT_THIN_SHARE_MIN (environment, read at startup), a measuring aid: the least share, below the usual 0.05.

@@ -120,9 +120,13 @@ MeshStorage::MeshStorage() {
 	{
 		// The compute rasterizer reads them too; on a CPU device only when asked, as it draws nothing faster there.
 		const String env = OS::get_singleton()->get_environment("BERLENGA_COMPUTE_RASTER");
-		const bool wanted = env.is_empty() ? (bool(GLOBAL_GET("rendering/gpu_driven/shadow_compute_raster")) && !cpu_device) : env.to_int() != 0;
+		// BERLENGA_COMPUTE_RASTER: 0 off, 1 the shadow maps, 2 also what the camera's prepass needs, so that its setting
+		// can be turned on and off in one launch.
+		const bool camera = env.is_empty() ? bool(GLOBAL_GET("rendering/gpu_driven/prepass_compute_raster")) : env.to_int() == 2;
+		const bool wanted = env.is_empty() ? ((camera || bool(GLOBAL_GET("rendering/gpu_driven/shadow_compute_raster"))) && !cpu_device) : env.to_int() != 0;
 		const RD *rd = RD::get_singleton();
 		compute_raster_enabled = wanted && OS::get_singleton()->get_current_rendering_method() == "forward_plus" && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && rd->has_feature(RD::SUPPORTS_BUFFER_INT64_ATOMICS) && rd->has_feature(RD::SUPPORTS_RASTER_SETS_IN_COMPUTE);
+		compute_raster_camera = compute_raster_enabled && camera;
 	}
 	release_mesh_buffers = bool(GLOBAL_GET("rendering/streaming/geometry_streaming")) && bool(GLOBAL_GET("rendering/streaming/release_mesh_buffers"));
 
@@ -1714,7 +1718,11 @@ void MeshStorage::process_cluster_builds() {
 					// Named for the memory report (RD_MEMORY_REPORT groups buffers by name), as the rest below.
 					RD::get_singleton()->set_resource_name(cl.index_buffer, "Mesh cluster index");
 				}
-				cl.table = RD::get_singleton()->storage_buffer_create(level.pack.size(), level.pack);
+				BitField<RD::BufferCreationBits> table_bits = 0;
+				if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+					table_bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The visibility resolve reads each cluster's first triangle.
+				}
+				cl.table = RD::get_singleton()->storage_buffer_create(level.pack.size(), level.pack, 0, table_bits);
 				if (!level.local.is_empty() && cluster_index_flags.has_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
 					cl.local_buffer = RD::get_singleton()->storage_buffer_create(level.local.size(), level.local, 0, cluster_index_flags);
 					cl.local_triangles = index_count / 3;
@@ -1776,6 +1784,7 @@ void MeshStorage::_cluster_builds_submit() {
 }
 
 void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages) {
+	_cluster_meshlets_drop(&r_surface);
 	for (uint32_t j = 0; j < r_surface.cluster_level_count; j++) {
 		if (r_surface.cluster_levels[j].pack.is_valid()) {
 			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].pack);
@@ -1788,6 +1797,9 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_f
 			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].index_buffer); // Its index array goes with it.
 		}
 		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].table);
+		if (r_surface.cluster_levels[j].meshlets.is_valid()) {
+			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].meshlets);
+		}
 		if (r_surface.cluster_levels[j].local_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].local_buffer);
 		}
@@ -2442,6 +2454,27 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 
 	// Invalidate RT cache for this surface.
 	_surface_rt_invalidate(mesh->surfaces[p_surface]);
+}
+
+void MeshStorage::mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	_buffers_use(s);
+	_buffers_free_host(s); // The host copy's index array is made for the whole buffer, so it keeps its buffers.
+	ERR_FAIL_COND_MSG(s->index_buffer.is_null() || s->lod_count > 0, "Only a surface with indices and without levels of detail can draw a part of them.");
+	const bool index_16 = s->vertex_count <= 65536 && s->vertex_count > 0;
+	ERR_FAIL_COND_MSG(p_count < 1 || uint32_t(p_count) > s->index_buffer_size / (index_16 ? 2 : 4), "The index count is outside the surface's index buffer.");
+	if (uint32_t(p_count) == s->index_count) {
+		return;
+	}
+	RD::get_singleton()->free_rid(s->index_array);
+	s->index_count = p_count;
+	s->index_array = RD::get_singleton()->index_array_create(s->index_buffer, 0, s->index_count);
+	_meshlets_drop(s); // Both were made from all the indices, as in mesh_surface_update_index_region().
+	_surface_free_clusters(*s);
+	_surface_rt_invalidate(s);
 }
 
 RID MeshStorage::mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface) const {
@@ -6307,11 +6340,22 @@ void MeshStorage::_buffers_restore(Mesh::Surface *p_surface) {
 		p_surface->lods[i].index_array = rd->index_array_create(p_surface->lods[i].index_buffer, 0, p_surface->lods[i].index_count);
 	}
 	// The meshlets' header holds the buffers' addresses (mesh_storage_meshlets.cpp).
-	if (p_surface->meshlet_buffer.is_valid() && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+	LocalVector<RID> meshlet_buffers;
+	if (p_surface->meshlet_buffer.is_valid()) {
+		meshlet_buffers.push_back(p_surface->meshlet_buffer);
+	}
+	for (uint32_t i = 0; i < p_surface->cluster_level_count; i++) {
+		if (p_surface->cluster_levels[i].meshlets.is_valid()) {
+			meshlet_buffers.push_back(p_surface->cluster_levels[i].meshlets);
+		}
+	}
+	if (!meshlet_buffers.is_empty() && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 		const uint64_t vertex_address = rd->buffer_get_device_address(p_surface->vertex_buffer);
 		const uint64_t attribute_address = p_surface->attribute_buffer.is_valid() ? rd->buffer_get_device_address(p_surface->attribute_buffer) : 0;
 		const uint32_t words[4] = { uint32_t(vertex_address), uint32_t(vertex_address >> 32), uint32_t(attribute_address), uint32_t(attribute_address >> 32) };
-		rd->buffer_update(p_surface->meshlet_buffer, 0, sizeof(words), words);
+		for (const RID &buffer : meshlet_buffers) {
+			rd->buffer_update(buffer, 0, sizeof(words), words);
+		}
 	}
 	p_surface->buffers_released = false;
 	_buffers_map_rids(p_surface, true);

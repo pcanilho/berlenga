@@ -997,6 +997,7 @@ private:
 	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
 	bool engine_order = true; // Order each level's commands for the fewest engine class changes (set_engine_order).
 	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
+	bool async_builds_beside_draws = false; // Structure builds with no draw beside them stay on the main queue (set_async_builds_beside_draws).
 	bool async_quiet = false; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
 	// Frame overlap (async-frame-overlap.md): async groups with no main queue producer start at the previous frame's
 	// tail (mark_frame_tail: before the upscale and Ray Reconstruction), beside that tail, when they touch nothing it
@@ -1095,6 +1096,7 @@ private:
 	uint64_t stats_async_scope_missed = 0; // Frames with an async scope whose group stayed on the main queue.
 	uint64_t stats_async_scope_levels = 0; // Main queue levels between the scope group's fork and join, summed.
 	uint64_t stats_levels = 0; // Main queue levels of the frames with the scope group, summed.
+	uint64_t stats_builds_kept = 0; // Frames whose structure builds stayed on the main queue (async_builds_beside_draws).
 	uint64_t stats_quiet_levels = 0; // Main queue levels a fork was moved past (async_quiet), summed.
 	uint64_t stats_fill_moved = 0; // Main queue commands moved beside an async group (async_fill), summed.
 	uint64_t stats_lighting_frames = 0; // Frames whose fog or screen-space group ran on the async queue.
@@ -1211,6 +1213,8 @@ public:
 	// dispatch work as few times as it can (each change is a wait for idle on NVIDIA before Blackwell).
 	void set_engine_order(bool p_enabled) { engine_order = p_enabled; }
 	void set_async_quiet(bool p_enabled) { async_quiet = p_enabled; }
+	// Structure builds go to the async queue only in a frame whose main queue has draws to run beside them (frame-graph.md).
+	void set_async_builds_beside_draws(bool p_enabled) { async_builds_beside_draws = p_enabled; }
 	void set_frame_overlap(bool p_enabled) { frame_overlap = p_enabled; }
 	bool is_frame_overlap_enabled() const { return frame_overlap; }
 	// Where the frame's tail begins (the first call of a frame counts).

@@ -89,6 +89,13 @@ public:
 	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) = 0;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) = 0;
 	// Renderers without an asynchronous readback bake at once and hand the Image over on the main thread.
+	// RenderingServer.shader_prepare_replacement() and shader_prepare_for_mesh(). A renderer that compiles nothing ahead answers at once.
+	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) {
+		MessageQueue::get_main_singleton()->push_callable(p_callback);
+	}
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) {
+		shader_prepare_replacement(p_shader, RID(), p_callback);
+	}
 	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) {
 		MessageQueue::get_main_singleton()->push_callable(p_callback, sky_bake_panorama(p_sky, p_energy, p_bake_irradiance, p_size));
 	}

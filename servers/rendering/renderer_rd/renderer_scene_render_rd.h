@@ -227,6 +227,8 @@ public:
 	virtual void sky_set_material(RID p_sky, RID p_material) override;
 	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) override;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) override;
+	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) override;
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) override;
 	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) override;
 
 	/* ENVIRONMENT API */
@@ -383,6 +385,8 @@ public:
 		return volumetric_fog_noise_texture;
 	}
 	int get_roughness_layers() const;
+	static String get_setting_defines(); // Those of the scene shaders that follow project settings.
+	static String get_radiance_array_define();
 	bool is_using_radiance_octmap_array() const;
 
 	virtual TypedArray<Image> bake_render_uv2(RID p_base, const TypedArray<RID> &p_material_overrides, const Size2i &p_image_size) override;
@@ -390,6 +394,24 @@ public:
 
 	virtual bool free(RID p_rid) override;
 
+private:
+	struct PendingReplacement {
+		RID shader;
+		RID replaced_shader;
+		RID mesh; // instead of replaced_shader: what p_shader is to draw, nothing of it drawn yet
+		bool traced = false; // whether a path traced view traces it, or only draws it over
+		Callable callback;
+	};
+	LocalVector<PendingReplacement> shader_replacements;
+	void _update_shader_replacements();
+
+protected:
+	// Whether what p_replaced_shader draws could be drawn with p_shader from the next frame on without
+	// waiting for a compilation. Starts the ones it finds missing, and never waits itself.
+	virtual bool _shader_replacement_ready(RID p_shader, RID p_replaced_shader) { return true; }
+	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) { return true; } // the same for a mesh not drawn yet
+
+public:
 	virtual void update() override;
 
 	virtual void set_debug_draw_mode(RSE::ViewportDebugDraw p_debug_draw) override;

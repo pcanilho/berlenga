@@ -12,6 +12,10 @@ extends Node3D
 #   --mm=N        MultiMesh columns behind the camera (default 300)
 #   --loose=N     MeshInstance3D columns behind the camera (default 60)
 #   --spp=N       path tracing samples (default 1)
+#   --plant=P     the grove is made of a PlantGenerator preset (its number, e.g. 7) in a 7 m/s wind instead of columns
+#   --wind=W      that wind, m/s (default 7)
+#   --near=M --far=M  the grove's depth from the camera's column row (default 8 and 20)
+#   --fov=DEG     the camera's field of view (default 75)
 #   --out=FILE    save the last frame
 #   --async-builds  cages built on worker threads, landing over a few frames (rendering/pathtracing/tet_cage_async_build,
 #                 the engine default); without it each cage lands in the frame that starts it, so launches repeat
@@ -29,6 +33,11 @@ var out := ""
 var async_builds := false
 var budget_mb := 0
 var face_grove := false
+var plant := -1
+var wind := 7.0
+var near := 8.0
+var far := 20.0
+var fov := 75.0
 
 
 func _init() -> void:
@@ -42,6 +51,11 @@ func _init() -> void:
 		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 		elif a.begins_with("--budget="): budget_mb = int(a.substr(9))
 		elif a == "--face-grove": face_grove = true
+		elif a.begins_with("--plant="): plant = int(a.substr(8))
+		elif a.begins_with("--wind="): wind = float(a.substr(7))
+		elif a.begins_with("--near="): near = float(a.substr(7))
+		elif a.begins_with("--far="): far = float(a.substr(6))
+		elif a.begins_with("--fov="): fov = float(a.substr(6))
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_mode", 0)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", mode == "cage")
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", async_builds)
@@ -69,7 +83,16 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
 	cyl.rings = 64
 	cyl.radial_segments = 32
 	cyl.material = mat
-	for i in 3:
+	var grove: Mesh = cyl
+	var stand := 1.0 # A column's origin is its middle, a plant's its foot.
+	if plant >= 0:
+		var gen := PlantGenerator.new()
+		gen.preset = plant
+		gen.apply_preset_colors()
+		grove = gen.generate_variants(1)[0]
+		stand = 0.0
+		RenderingServer.global_shader_parameter_set("grass_wind", Vector4(wind, 0, 0, 0))
+	for i in 3 if plant < 0 else 0:
 		var mi := MeshInstance3D.new()
 		mi.mesh = cyl
 		mi.position = Vector3(-0.6 + 0.6 * i, 1.0, 0)
@@ -78,17 +101,17 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
 	rng.seed = 7
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = cyl
+	mm.mesh = grove
 	mm.instance_count = n_mm
 	for i in n_mm:
-		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-8, 8), 1.0, rng.randf_range(8, 20))))
+		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-8, 8), stand, rng.randf_range(near, far))))
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	add_child(mmi)
 	for i in n_loose:
 		var mi := MeshInstance3D.new()
-		mi.mesh = cyl
-		mi.position = Vector3(rng.randf_range(-8, 8), 1.0, rng.randf_range(8, 20))
+		mi.mesh = grove
+		mi.position = Vector3(rng.randf_range(-8, 8), stand, rng.randf_range(near, far))
 		add_child(mi)
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
@@ -100,6 +123,7 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
 	sun.shadow_enabled = true
 	add_child(sun)
 	var cam := Camera3D.new()
+	cam.fov = fov
 	cam.look_at_from_position(Vector3(0, 1.2, 4.0), Vector3(0, 1.0, 14.0) if face_grove else Vector3(0, 1.0, 0))
 	add_child(cam)
 	cam.current = true

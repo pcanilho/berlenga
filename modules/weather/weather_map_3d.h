@@ -357,6 +357,14 @@ private:
 	CellPass cell_pass;
 
 	Gust gusts[GUST_COUNT];
+	struct GustLanes { // the same waves, an array of each number, for _gust_at()
+		float along[GUST_COUNT];
+		float across[GUST_COUNT];
+		float amplitude[GUST_COUNT];
+		float phase[GUST_COUNT];
+	};
+	GustLanes gust_lanes = {};
+	void _fill_gust_lanes();
 	float gust_sigma_scale = 1.0f; // turbulence intensity of the base wind, for shaders
 	double weather_time = 0.0;
 	double update_accum = 0.0; // weather seconds since the last cell update
@@ -732,6 +740,7 @@ private:
 	} fog_base;
 	Ref<Environment> fog_environment;
 	float applied_haze = -1.0f;
+	float haze_due = 0.0f; // s, the physics steps the haze layers have not drifted over yet
 	// The layers' exponential height fog past the froxels (density at the base, base, falloff, start).
 	Vector4 applied_height_fog = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
 	void _apply_haze();
@@ -788,7 +797,7 @@ private:
 	int sky_vis_ready = -1;
 	uint64_t sky_vis_frame = 0;
 	double sky_vis_timer = 0.0;
-	void _update_cloud_sky_vis(double p_dt);
+	void _update_cloud_sky_vis();
 	void _free_cloud_sky_vis();
 	float _haze_weight(const HazeSource &p_source, const Vector3 &p_position) const;
 	float _haze_base(const HazeSource &p_source) const;

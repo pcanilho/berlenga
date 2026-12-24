@@ -225,7 +225,7 @@ void Fog::fog_instance_free(RID p_rid) {
 ////////////////////////////////////////////////////////////////////////////////
 // Volumetric Fog Shader
 
-void Fog::init_fog_shader(uint32_t p_max_directional_lights, int p_roughness_layers, bool p_is_using_radiance_octmap_array) {
+void Fog::init_fog_shader(uint32_t p_max_directional_lights) {
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 
 	{
@@ -320,10 +320,10 @@ ALBEDO = vec3(1.0);
 
 	{
 		String defines = "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(p_max_directional_lights) + "\n";
-		defines += "\n#define MAX_SKY_LOD " + itos(p_roughness_layers - 1) + ".0\n";
-		if (p_is_using_radiance_octmap_array) {
-			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
-		}
+		defines += ShaderRD::setting_define("rendering/reflections/sky_reflections/roughness_layers", [](const Variant &p_value) {
+			return "#define MAX_SKY_LOD " + itos(int(p_value) - 1) + ".0";
+		});
+		defines += RendererSceneRenderRD::get_radiance_array_define();
 		volumetric_fog.process_shader_defines = defines;
 
 		Vector<ShaderRD::VariantDefine> volumetric_fog_modes;

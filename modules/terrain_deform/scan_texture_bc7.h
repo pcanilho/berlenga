@@ -47,6 +47,10 @@ Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image);
 // no betsy (GPU) encoder for BC5 or no etcpak encoder for EAC.
 Ref<ImageTexture> scan_texture_create_normal(const Ref<Image> &p_image);
 
+// The format scan_texture_create() gives colour here (Image::Format), FORMAT_MAX where it leaves images as they are: for
+// the key of a cached piece that holds such textures.
+Image::Format scan_texture_get_format();
+
 // Counters for the log: scans compressed now, scans read from the cache, scans left uncompressed, seconds compressing.
 struct ScanTextureStats {
 	uint32_t compressed = 0;

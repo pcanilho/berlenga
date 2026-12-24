@@ -57,6 +57,10 @@ extends Node3D
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
 #   --walk=M  with --realtime: the camera goes M m a frame straight ahead over the ground through the timed frames
 #             (0.1: 4 m/s at 40 fps), so tiles stream in and are dropped; the picture is taken back at the start
+#   --go      with --realtime: the weather runs through the timed frames, as in play (clouds drift, wetness and wind maps
+#             change). Without it they are timed with the weather held for the still; wind, water and physics run in both
+#   --seeds-aloft=N  with --realtime: the timed frames start with N drifting seeds round the camera, always the same ones,
+#             and no plant looses more (a view gathers seeds the longer it stands, up to 1,500, and they cost physics)
 #   --stand  the camera is a walking player's view: stop with an error when nobody could stand there
 #   --pt-debug=N  one of the path tracer's debug views (Environment.PathtracingDebugMode)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
@@ -1344,6 +1348,7 @@ func _ready() -> void:
 		# A still picture: the weather (cloud drift) holds while the frames settle. Here a frame takes
 		# seconds, so the clouds would move a long way between a pixel's samples (each pixel of the sky's
 		# 4x4 blocks is drawn every 16th frame) and the resolve would average them into a blur.
+		_weather_scale = weather.time_scale
 		weather.time_scale = 0.0
 	if args.has("global-param"):
 		# --global-param=name:value[;...]: global shader uniforms set just before the capture frames (diagnostics).
@@ -11402,13 +11407,14 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "time-walk"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
-# --time-walk=S walks that shot's timed frames at S m/s.
+# --time-walk=S walks that shot's timed frames at S m/s; --go lets the weather run through them.
 # DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
 var _shot_now := {}
+var _weather_scale := 1.0 # the weather's own time_scale, while a still holds it
 var _realtime_scale0 := 0.5
 var _shot_presets_touched := false
 # --set=<setting>:<value> (repeatable) on a shot line: a project setting the renderer reads every frame, set for that
@@ -11764,20 +11770,36 @@ func _time_realtime() -> void:
 				if pick and ch is Node3D:
 					ab_nodes.append(ch)
 		_log("FALLS_AB kind=%s nodes=%d block=%d" % [ab_kind, ab_nodes.size(), ab_block])
-	# --walk=M: M metres a frame, so two builds walk the same ground whatever their speed. --time-walk=S: S metres a
-	# second, as a player would.
+	# One walk, two ways to step. --walk=M: by the frame, so two builds walk the same ground whatever their speed.
+	# --time-walk=S: by the clock, so streaming has the time it has at that speed.
 	var walk_step := float(args.get("walk", "0"))
-	var walk := float(args.get("time-walk", "0"))
-	var walk_cam := get_viewport().get_camera_3d()
-	var walk_from := walk_cam.global_position
-	var walk_eye := walk_from
-	var walk_dir := (-walk_cam.global_basis.z * Vector3(1, 0, 1)).normalized()
-	var walk_up: float = walk_eye.y - landscape.get_height(walk_eye) if walk > 0.0 or walk_step > 0.0 else 0.0
+	var walk_speed := float(args.get("time-walk", "0"))
+	var walk := walk_step > 0.0 or walk_speed > 0.0
+	var walk_home := cam.position
+	var walk_dir := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
+	var walk_metres := 0.0
+	var weather_held := weather.time_scale if weather != null else 0.0
+	if args.has("go") and weather != null:
+		weather.time_scale = _weather_scale
+		for i in 30: # what the weather refreshes now and then comes into its rhythm
+			await get_tree().process_frame
+	var seed_down := get_node_or_null("SeedDown") if args.has("seeds-aloft") else null
+	var seed_rate := 0.0
+	if seed_down != null:
+		seed_rate = seed_down.release_rate
+		seed_down.release_rate = 0.0
+		seed_down.clear_seeds()
+		var srng := RandomNumberGenerator.new()
+		srng.seed = 1
+		for i in mini(int(args["seeds-aloft"]), seed_down.max_seeds):
+			seed_down.release_at(cam.global_position + Vector3(srng.randf_range(-20, 20), srng.randf_range(0, 8), srng.randf_range(-20, 20)), i % 3, 1)
+		_log("SEEDS_ALOFT start aloft=%d" % seed_down.get_aloft_count())
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
-		if (walk > 0.0 or walk_step > 0.0) and i > 0:
-			walk_eye += walk_dir * (walk_step if walk_step > 0.0 else walk * get_process_delta_time())
-			walk_cam.global_position = Vector3(walk_eye.x, landscape.get_height(walk_eye) + walk_up, walk_eye.z)
+		if walk and i > 0:
+			walk_metres += walk_step if walk_step > 0.0 else walk_speed * get_process_delta_time()
+			var wp := walk_home + walk_dir * walk_metres
+			cam.position = Vector3(wp.x, walk_home.y + height_at(wp.x, wp.z) - height_at(walk_home.x, walk_home.z), wp.z)
 		var ab_on := true
 		if not ab_nodes.is_empty():
 			ab_on = (i / ab_block) % 2 == 0
@@ -11799,6 +11821,14 @@ func _time_realtime() -> void:
 		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
 			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
 			break
+	if seed_down != null:
+		_log("SEEDS_ALOFT end aloft=%d lying=%d" % [seed_down.get_aloft_count(), seed_down.get_lying_count()])
+		seed_down.release_rate = seed_rate
+	if walk:
+		cam.position = walk_home
+	if args.has("go") and weather != null:
+		weather.time_scale = weather_held
+	_log("REALTIME_CLOCK weather %s" % ("running" if args.has("go") else ("held" if weather_held == 0.0 else "running")))
 	var parts := PackedStringArray()
 	for k in split:
 		var v: PackedFloat64Array = split[k].duplicate()
@@ -11826,14 +11856,13 @@ func _time_realtime() -> void:
 	_log_page_cache()
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
-	if walk > 0.0 or walk_step > 0.0:
+	if walk:
 		var slow := 0
 		for v in ms:
 			slow += 1 if v > 2.0 * sorted[sorted.size() / 2] else 0
-		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk, Vector2(walk_eye.x - walk_from.x, walk_eye.z - walk_from.z).length(), sorted[-1], slow, ms.size()])
 		if walk_step > 0.0:
-			_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk_step, walk_step * (ms.size() - 1), ms.size()])
-		walk_cam.global_position = walk_from
+			_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk_step, walk_metres, ms.size()])
+		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size()])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
 	_water_rest_report()

@@ -1853,6 +1853,9 @@ kind, so the path tracer sees them. still_shot holds them for stills.
   11:e81962 (the pappus closes when damp, 60-90 degrees, and then falls two to three times faster; at 9.8 m/s 24% of
   dry and 50% of wet seeds stayed on the head, so release favours dry wind). Thistle and willowherb falling speeds
   (0.3 and 0.25 m/s) and the release rate are estimates: no measured values found.
+- Small in the picture (`min_pixels`): the hairs are 0.3 mm wide, under a pixel from half a metre on. A seed under two
+  pixels across is a square of about one and a half, and as many fewer are drawn, as LeafFall3D's small leaves
+  ([thin-things-at-half-size.md](thin-things-at-half-size.md)).
 - Not yet: the drift correction for turbulence changing with height (Thomson 1987); seeds held up by updrafts over
   sun-warmed ground (the shared wind has no thermals); scenes add the node (it is not made by the fields).
 - Bench: vegetation --test checks the fall speed, the damp fall, drift and loft in wind, and release only in wind;

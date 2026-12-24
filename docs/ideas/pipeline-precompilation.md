@@ -418,6 +418,65 @@ material code's head and length for generated shaders (the path is empty for tho
 `SLOW PIPELINE` lines (compile time per pipeline and material) to tell a miss from a pipeline that is simply too slow
 to build.
 
+## Shaders that change during play (24 Dec)
+
+A walk through the valley froze once for 1.5 to 3 s (cloud, GPU work skipped), about 340 frames in. The sea leaves
+features out of its shader until they are used; when shore foam first came near, `PhysXWaterSurface3D` wrote the wider
+variant, and the main thread preprocessed and translated it (330-550 ms), then the next pass that updated materials
+waited for its compile (550-1,570 ms). On a real GPU the driver's pipelines come on top: two water pipelines took about
+20 s each on the 4090 (15 Dec, above). The world cache keeps the set of features for the next launch, so a player meets
+it once per place and driver, but at the worst moment.
+
+Precompilation never covered this: it starts when a mesh loads or an instance enters the tree, and here the material
+of something already on screen changes. What others do:
+- **Unreal** (PSO precaching, 5.9 documentation, read 22 Dec 2026): `r.PSOPrecache.ProxyCreationWhenPSOReady` holds a
+  new primitive back, or draws it with the default material, until its pipelines are compiled. For a material that
+  changes on a visible mesh, Epic's 2025 article names the plan we follow here: keep the previous material drawn while
+  the new one compiles.
+- **Godot 4.4+**: ubershaders cover settings that change; a new shader still stalls.
+
+Built: `ShaderReplacement` (scene/resources), used by `ShaderMaterial.set_shader_when_ready()`,
+`Shader.set_code_when_ready()` and the sea.
+1. The new shader is preprocessed, translated and sent to compile on a worker. A shader's path traced code goes along
+   (`shader_create_from_code()`): sent apart, it was translated on the render thread even for a threaded load.
+2. `RenderingServer.shader_prepare_replacement()`: each frame, without waiting, the renderer looks whether the
+   shader's variants are compiled, then starts every pipeline the old shader was drawn with (the same keys, specialised
+   ones too, so no slower ubershader frames follow) and those its surfaces are precompiled with. In a path traced view
+   it also translates the hit group on a worker and waits until the traced pipeline holds it: before, the surface left
+   the picture until the rebuild landed.
+3. When all of them are there, the owner is called on the main thread and switches. `set_code_when_ready()` hands the
+   compiled data over (`shader_take_code()`), so every material of that shader changes in the same frame.
+Until then the old shader draws, and `get_rendering_not_ready_reasons()` says so, so stills and loading screens wait.
+Movie writing switches at once: each of its frames has to show what was asked for in it.
+
+Nothing stands in for the new shader's materials while it compiles: a hidden material on it was tried first, and the
+pass that updates materials waited for the compile, the very freeze this is for (5.1 of 5.8 s in the test).
+
+Translating holds a lock of its own now (`compiler_mutex`): it shared the one every pipeline lookup takes.
+
+Nodes that change a drawn shader during play, from a search of every `set_shader()` and `set_code()` in modules/:
+
+| Node | When | Now |
+|---|---|---|
+| `PhysXWaterSurface3D` | shore waves, detail, contact foam, flow or shore ground first used | prepared |
+| `TreeGenerator` (all shared leaf shaders) | a fire first publishes its maps | prepared |
+| `TerrainMaterial3D`, `WeatherSkyMaterial` | only when a setting or a layer changes | at once, as before |
+
+Others make a shader the first time something appears. Nothing older is on screen there to keep, so they take the other
+half of Unreal's rule: the new thing is held back until it is ready. `ShaderReplacement::add_for_mesh()` and
+`RenderingServer.shader_prepare_for_mesh()` compile a shader for a mesh that is not drawn yet; the owner shows it when
+told. Holding back is the last resort, so what can be foreseen is asked for earlier:
+
+| First use | Asked for | Shown |
+|---|---|---|
+| Water's two underwater passes | at load when an earlier run went under this water (kept beside the shader features in the world cache), else once the camera is within 15 m of the water | when ready; a dive before that has clear water |
+| Breakers' lips | when the first lips are built (on the GPU path: as soon as the node looks for them) | when ready |
+
+A walk past a lake in the valley froze for 1.9 s (cloud, GPU work skipped) as the camera first came within 2 m of its
+surface: 280 ms to read and translate the two shaders, 780 ms waiting for their compile.
+
+Test: docs/bench/shader_replacement (raster, and `--pt`).
+
 ## Bounce hit groups shared across variants (22 Dec, 4090 runs: 18 rebuilds in one launch)
 
 A path core switch (rendering/pathtracing/path_core) rebuilt every hit group's library: the camera's records were

@@ -40,7 +40,9 @@
 #include "scene/3d/sprite_3d.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_shader_container.h"
+#include "servers/rendering/shader_project_list.h"
 
 // Ensure that AlphaCut is the same between the two classes so we can share the code to detect transparency.
 static_assert(ENUM_MEMBERS_EQUAL(SpriteBase3D::ALPHA_CUT_DISABLED, Label3D::ALPHA_CUT_DISABLED));
@@ -118,6 +120,18 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	to_hash.append(GODOT_VERSION_HASH);
 	to_hash.append("[Renderer]");
 	to_hash.append(shader_cache_renderer_name);
+
+	// The editor's shaders follow the settings of the PC it runs on; the exported ones the target's. A phone has its own
+	// value for the layers of the sky's reflections alone, which every scene shader is compiled for.
+	HashMap<String, Variant> target_settings;
+	for (const String &setting : ShaderRD::get_define_settings()) {
+		const Variant value = get_export_preset()->get_project_setting(setting);
+		target_settings.insert(setting, value);
+		to_hash.append("[" + setting + "]");
+		to_hash.append(value.stringify());
+	}
+	ShaderRD::set_export_settings(target_settings);
+
 	customization_configuration_hash = to_hash.as_string().hash64();
 
 	BitField<RenderingShaderLibrary::FeatureBits> renderer_features = {};
@@ -139,6 +153,24 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	renderer_features.set_flag(RenderingShaderLibrary::FEATURE_FP32_BIT);
 
 	RendererSceneRenderRD::get_singleton()->enable_features(renderer_features);
+
+	// Shaders code writes at run time, from the project's list (--record-shaders). Made before the loops below, so what
+	// a material's shader compiles besides its own (an instance_state() pass, a sky's compute pass) is baked with it.
+	LocalVector<RID> listed_shaders;
+	for (const String &code : ShaderProjectList::load()) {
+		listed_shaders.push_back(RS::get_singleton()->shader_create_from_code(code));
+	}
+	RS::get_singleton()->sync();
+	for (RID rid : listed_shaders) {
+		const RendererRD::MaterialStorage::ShaderData *shader_data = RendererRD::MaterialStorage::get_singleton()->shader_get_data(rid);
+		if (shader_data != nullptr) {
+			Pair<ShaderRD *, RID> shader_version_pair = shader_data->get_native_shader_and_version();
+			// A shader that no longer compiles is left out.
+			if (shader_version_pair.first != nullptr && shader_version_pair.second.is_valid()) {
+				_customize_shader_version(shader_version_pair.first, shader_version_pair.second);
+			}
+		}
+	}
 
 	// Included all shaders created by renderers and effects.
 	ShaderRD::shaders_embedded_set_lock();
@@ -164,6 +196,10 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	}
 
 	material_storage->shader_embedded_set_unlock();
+
+	for (RID rid : listed_shaders) {
+		RS::get_singleton()->free_rid(rid); // The baking tasks hold copies of the source.
+	}
 
 	return true;
 }
@@ -241,13 +277,14 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 	if (!tasks_cancelled) {
 		String file_cache_path = shader_cache_export_path.path_join("file_cache");
 		Ref<FileAccess> cache_list_access = FileAccess::open(file_cache_path, FileAccess::READ_WRITE);
+		const bool has_list = cache_list_access.is_valid(); // A new list is opened for writing only, and can't be read.
 		if (cache_list_access.is_null()) {
 			cache_list_access = FileAccess::open(file_cache_path, FileAccess::WRITE);
 		}
 
 		if (cache_list_access.is_valid()) {
 			String cache_list_line;
-			while (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty()) {
+			while (has_list && (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty())) {
 				// Only add if it wasn't already added.
 				if (!shader_paths_processed.has(cache_list_line)) {
 					PackedByteArray cache_file_bytes = FileAccess::get_file_as_bytes(shader_cache_export_path.path_join(cache_list_line));
@@ -382,7 +419,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 			continue;
 		}
 
-		String cache_path = p_shader->version_get_cache_file_relative_path(p_version, i, shader_container_driver);
+		String cache_path = p_shader->version_get_cache_file_relative_path(p_version, i, shader_container_driver, true);
 		if (shader_paths_processed.has(cache_path)) {
 			continue;
 		}
@@ -408,7 +445,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 		WorkItem work_item;
 		work_item.cache_path = group_items[group].cache_path;
 		work_item.shader_name = p_shader->get_name();
-		work_item.stage_sources = p_shader->version_build_variant_stage_sources(p_version, i);
+		work_item.stage_sources = p_shader->version_build_variant_stage_sources(p_version, i, true);
 		work_item.dynamic_buffers = p_shader->get_dynamic_buffers();
 		work_item.raster_set_layouts = p_shader->has_raster_set_layouts();
 		work_item.variant = i;

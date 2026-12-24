@@ -52,8 +52,14 @@ public:
 		float flutter = 1.0f; // 0: falls straight (needles), 1: a broad leaf's full lift and tumbling
 		int group_first = -1; // kinds made together (a species' variants): a crown picks among them
 		int group_count = 1;
-		Vector3 extents; // of the mesh, as drawn
-		LocalVector<float> shares; // of them drawn, by how small they look (LeafFall3D::_drawn_shares())
+		// Its small leaves (LeafFall3D::_small_mesh()), as the mesh made for them lies: its chord along x, its span along z.
+		Basis turn; // from there to the mesh
+		Vector3 extents;
+		LocalVector<Vector3> facing; // where its surface looks, at points spread evenly over it
+		LocalVector<Vector3> lit; // and the normals it is lit with there
+		LocalVector<float> bend; // and how fast those turn there, squared, in radians a metre
+		float curl = 1.0f; // the area it shows over that of its outline laid flat
+		LocalVector<float> shares; // of the small ones drawn, by how small they look (LeafFall3D::_drawn_shares())
 	};
 
 private:
@@ -71,6 +77,8 @@ private:
 		bool alive = false;
 		int place = -1; // its instance in its kind's MultiMesh, kept while it lives; -1 until it is first drawn
 		bool placed = false; // its place held it last upload
+		bool small = false; // drawn as one a few pixels small
+		int left_place = -1; // the one it is still drawn at, among the others, as that changes
 	};
 	enum {
 		SURFACE_GROUND,
@@ -157,6 +165,10 @@ private:
 	// A leaf's step worked out ahead on the worker threads (_step_ahead).
 	struct StepAhead {
 		Vector3 at; // where air was sampled
+		Vector3 over; // where ground was read
+		float ground = 0.0f; // _surface_at() there, once surface is set
+		uint8_t on = 0;
+		bool surface = false;
 		Vector3 air;
 		Vector3 p, v;
 		Basis b;
@@ -171,6 +183,9 @@ private:
 	static constexpr uint32_t STEP_AHEAD_CHUNK = 128;
 	LocalVector<StepAhead> step_ahead;
 	void _step_ahead(uint32_t p_chunk, StepAheadPass *p_pass);
+	LocalVector<Vector3> water_at; // _surfaces_ahead(): where the water is asked for, and its answers
+	LocalVector<float> water_height;
+	void _surfaces_ahead();
 	void _fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const;
 	void _step_leaf(Leaf &p_leaf, float p_delta, const class WorldWeather *p_weather, const StepAhead *p_ahead);
 	LocalVector<Vector<float>> upload_buffers; // per kind
@@ -179,10 +194,24 @@ private:
 	LocalVector<LocalVector<int>> places;
 	float min_pixels = 1.0f; // a leaf is drawn at least this wide, and fewer of them for the same cover; 0: off
 	float _pixel_angle() const;
-	static void _drawn_shares(float p_aspect, LocalVector<float> &r_shares);
-	bool _drawn_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
+	static Ref<Mesh> _small_mesh(Kind &r_kind);
+	static void _drawn_shares(Kind &r_kind);
+	float _smoothed_bend() const;
+	uint32_t _draw_of(const Leaf &p_leaf, bool p_small) const { return p_leaf.kind + (p_small ? kinds.size() : 0); }
+	bool _small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, float p_smoothed, Basis &r_basis) const;
 	bool upload_pending = false;
+	float step_due = 0.0f; // s, the physics steps the leaves have not been moved over yet
 	void _rebuild_draws();
+	struct UploadPass {
+		const LocalVector<int> *at = nullptr; // the draw's places
+		uint32_t draw = 0; // the kind, or that and kinds.size() for its small ones
+		Transform3D camera;
+		float least = 0.0f;
+		float smoothed = 0.0f; // LeafFall3D::_smoothed_bend()
+		float *buffer = nullptr;
+	};
+	static constexpr uint32_t UPLOAD_CHUNK = 512;
+	void _upload_places(uint32_t p_chunk, UploadPass *p_pass);
 	void _upload();
 	void _refresh_auto_crowns(const class WorldWeather *p_weather, const Vector3 &p_camera);
 

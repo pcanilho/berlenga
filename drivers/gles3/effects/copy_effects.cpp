@@ -192,6 +192,17 @@ void CopyEffects::copy_screen(float p_multiply) {
 	draw_screen_triangle();
 }
 
+void CopyEffects::copy_depth_layer(float p_layer) {
+	bool success = copy.shader.version_bind_shader(copy.shader_version, CopyShaderGLES3::MODE_COPY_DEPTH_2D_ARRAY);
+	if (!success) {
+		return;
+	}
+
+	copy.shader.version_set_uniform(CopyShaderGLES3::LAYER, p_layer, copy.shader_version, CopyShaderGLES3::MODE_COPY_DEPTH_2D_ARRAY);
+
+	draw_screen_triangle();
+}
+
 void CopyEffects::copy_with_exposure(float p_exposure, float p_multiply) {
 	bool success = copy.shader.version_bind_shader(copy.shader_version, CopyShaderGLES3::MODE_APPLY_LINEAR_EXPOSURE_TO_SRGB);
 	if (!success) {

@@ -29,7 +29,13 @@ extends Node3D
 #                   (merged ones and expanded ones) do the same, and one has a record edited on the way
 #                   lods: mesh instances with levels of detail, near to far. The camera walks past their switches in small steps and
 #                   jumps back, one instance walks away by itself, some change their lod_bias: seven stills side by side.
+#                   shaped: mesh instances whose vertex() makes their shape, as terrain pieces' does: captured once and kept, while
+#                   some sway and are captured every frame. The shape changes, one moves, one hides and shows, the camera walks:
+#                   seven stills side by side.
 #   --patches=on|off  rest, walk, cut, views: rendering/pathtracing/grass_patches
+#   --keep=on|off   rest, walk, cut, views: the blades' colour, which a stain map rewritten in place changes on the way
+#                   without moving a blade, is kept with their captures and records (RT_KEEP_0), or worked out at each hit:
+#                   the stills must agree
 #   --plants=on|off|switch  parts: rendering/pathtracing/merge_plant_parts; switch: off and on again every 3 frames
 #   --dolly         parts: the camera walks from far to near and back, a step a frame, instead of jumping
 #   --movers=N      moving: instances (default 60); thousands, with BERLENGA_TLAS_CPU_STATS=30, to time them
@@ -63,6 +69,7 @@ const CAGES_STILL := 220
 const REST_SHOTS := [20, 48, 72, 84, 104]
 const LODS_SHOTS := [15, 25, 35, 44, 49, 54, 64]
 const REST_BLADES := 1200
+const STAINS := [34, 58, 130] # Frames the map the blades take their colour from is rewritten in place at (--keep).
 const WALK_SHOTS := [20, 150]
 const WALK_FROM := 21
 const WALK_TO := 100
@@ -78,6 +85,8 @@ const REST_NEAR := Vector3(0.4, 0.9, 1.0)
 const VelocityDump := preload("velocity_dump.gd")
 
 var scene := "mixed"
+var keep := "" # --keep: "on", "off", or none (no stains).
+var stain: ImageTexture
 var out := ""
 var compare := ""
 var mats: Array[Material] = []
@@ -117,6 +126,7 @@ func _init() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--scene="): scene = a.substr(8)
 		elif a.begins_with("--slots="): ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", a.substr(8) != "off")
+		elif a.begins_with("--keep="): keep = a.substr(7)
 		elif a.begins_with("--patches="): ProjectSettings.set_setting("rendering/pathtracing/grass_patches", a.substr(10) != "off")
 		elif a.begins_with("--plants="):
 			ProjectSettings.set_setting("rendering/pathtracing/merge_plant_parts", a.substr(9) != "off")
@@ -224,6 +234,12 @@ func _ready() -> void:
 			eye.fov = camera.fov
 			second.add_child(eye)
 			eye.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
+		return
+	if scene == "shaped":
+		sun.rotation_degrees = Vector3(-30, 40, 0)
+		camera.fov = 50.0
+		camera.look_at_from_position(Vector3(0, 3.5, 5.0), Vector3(0, 0, -1.8))
+		_add_shaped()
 		return
 	if scene == "lods":
 		sun.rotation_degrees = Vector3(-40, 30, 0)
@@ -367,6 +383,53 @@ func _add_lods() -> void:
 		movers.push_back(mi)
 
 
+# Pieces shaped by their shader: every fifth one sways with TIME.
+func _add_shaped() -> void:
+	var plane := PlaneMesh.new()
+	plane.size = Vector2.ONE * 1.1
+	plane.subdivide_width = 14
+	plane.subdivide_depth = 14
+	for sways in 2:
+		var shader := Shader.new()
+		shader.code = """shader_type spatial;
+uniform vec3 col : source_color = vec3(0.7, 0.5, 0.3);
+uniform float height = 0.3;
+void vertex() {
+	vec2 p = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+	VERTEX.y += height * sin(p.x * 3.0%s) * cos(p.y * 2.0);
+	NORMAL = normalize(vec3(-height * 3.0 * cos(p.x * 3.0%s) * cos(p.y * 2.0), 1.0, height * 2.0 * sin(p.x * 3.0%s) * sin(p.y * 2.0)));
+}
+void fragment() {
+	ALBEDO = col;
+}
+""".replace("%s", " + TIME * 4.0" if sways else "")
+		var m := ShaderMaterial.new()
+		m.shader = shader
+		mats.push_back(m)
+	mats[1].set_shader_parameter("col", Color(0.3, 0.6, 0.3))
+	for i in 40:
+		var mi := MeshInstance3D.new()
+		mi.mesh = plane
+		mi.material_override = mats[1 if i % 5 == 4 else 0]
+		mi.position = Vector3((i % 8 - 3.5) * 1.1, 0, -1.1 * (i / 8))
+		add_child(mi)
+		movers.push_back(mi)
+
+
+func _shaped_step() -> void:
+	if n >= 5 and n < 60:
+		camera.position.x += 0.01
+	if n == 25:
+		mats[0].set_shader_parameter("height", 0.5)
+	elif n >= 32 and n < 36:
+		movers[10].position.y += 0.1
+	elif n == 40:
+		movers[3].visible = false
+	elif n == 46:
+		movers[3].visible = true
+		mats[0].set_shader_parameter("col", EDITED)
+
+
 func _lods_step() -> void:
 	if n >= 5 and n < 45:
 		camera.position.z -= 0.2 # Small steps: most copies keep their level, a few switch.
@@ -469,6 +532,8 @@ func _add_rest_tiles() -> void:
 	var sh := Shader.new()
 	sh.code = """shader_type spatial;
 render_mode cull_disabled, rt_vertex_rest_variants;
+%s
+uniform sampler2D stain : filter_nearest;
 uniform vec3 col : source_color = vec3(0.2, 0.6, 0.25);
 uniform float facing = 0.0;
 uniform vec4 band; // The eye's xz, the distance the blades are gone at and the run they shrink over (0: none).
@@ -476,8 +541,13 @@ varying vec3 tint;
 vec3 blade(vec2 p, float lean) { return vec3(p.x * (1.0 - 0.8 * p.y), p.y * cos(lean * p.y), p.y * sin(lean * p.y)); }
 void vertex() {
 	vec2 p = vec2(VERTEX.x, VERTEX.y + 0.5);
+#ifdef KEEP
+	if (IN_RAY_TRACING) {
+		p = vec2(UV.x - 0.5, 1.0 - UV.y); // VERTEX is the hit: the captures hold no strip.
+	}
+#endif
 	tint = vec3(UV, 0.0);
-	if (IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
+	if (!IN_RAY_TRACING && IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
 		float lean = INSTANCE_CUSTOM.y * 0.45;
 		VERTEX = blade(p, lean);
 		NORMAL = vec3(0.0, -sin(lean * p.y), cos(lean * p.y));
@@ -502,12 +572,26 @@ void vertex() {
 		} else {
 			VERTEX.x += 0.1 * p.y * sin(TIME * 2.0 + NODE_POSITION_WORLD.x);
 		}
-		tint = vec3(UV.y, INSTANCE_CUSTOM.w, 0.3);
+		vec2 kept;
+#ifdef KEEP
+		if (IN_RAY_TRACING) {
+			kept = uintBitsToFloat(RT_KEEP_0.xy);
+		} else
+#endif
+		{
+			kept = vec2(INSTANCE_CUSTOM.w, 0.3 + textureLod(stain, fract(base.xz * 0.37), 0.0).r);
+#ifdef KEEP
+			RT_KEEP_0 = uvec4(floatBitsToUint(kept), 0u, 0u);
+#endif
+		}
+		tint = vec3(UV.y, kept);
 	}
 }
-void fragment() { ALBEDO = col * (0.4 + tint); }"""
+void fragment() { ALBEDO = col * (0.4 + tint); }""" % ("#define KEEP" if keep == "on" else "")
+	stain = ImageTexture.create_from_image(_stain(1))
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
+	mat.set_shader_parameter("stain", stain)
 	mats.push_back(mat)
 	var offset := Vector3()
 	if _follows_camera():
@@ -551,6 +635,17 @@ void fragment() { ALBEDO = col * (0.4 + tint); }"""
 		add_child(mi)
 		RenderingServer.instance_set_rt_rest_variants(mi.get_instance(), variants)
 		rest_tiles.push_back(mi)
+
+
+# A map of stains the blades take their colour from (--keep).
+func _stain(p_seed: int) -> Image:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = p_seed
+	var image := Image.create_empty(16, 16, false, Image.FORMAT_R8)
+	if not keep.is_empty():
+		for i in 256:
+			image.set_pixel(i % 16, i / 16, Color(rng.randf(), 0, 0))
+	return image
 
 
 # What happens to the resting tiles between the stills.
@@ -769,12 +864,17 @@ func _process(_delta: float) -> void:
 			add_child(late)
 		elif n == 50:
 			_edit_mesh()
-	if scene == "lods":
+	if scene in ["lods", "shaped"]:
 		if n in LODS_SHOTS:
 			await RenderingServer.frame_post_draw
 			shots.push_back(get_viewport().get_texture().get_image())
 			shots[-1].convert(Image.FORMAT_RGB8)
-		_lods_step()
+		if scene == "lods":
+			_lods_step()
+		else:
+			_shaped_step()
+	if not keep.is_empty() and stain and n in STAINS:
+		stain.update(_stain(n))
 	if scene == "rest":
 		if n in REST_SHOTS:
 			await RenderingServer.frame_post_draw

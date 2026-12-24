@@ -89,6 +89,7 @@ private:
 	uint64_t _process_frames = 0;
 	bool _fixed_frame_rate = false;
 	bool _in_physics = false;
+	bool last_physics_step = true;
 
 	List<Singleton> singletons;
 	HashMap<StringName, Object *> singleton_ptrs;
@@ -149,6 +150,9 @@ public:
 	// background is waited for, so that each launch draws the same frames.
 	bool is_frame_rate_fixed() const { return _fixed_frame_rate; }
 	bool is_in_physics_frame() const { return _in_physics; }
+	// Whether no other physics step follows before the next drawn frame. A frame longer than a physics tick runs several
+	// steps: what a step writes for the picture alone, the next one overwrites, so nodes write it in the last.
+	bool is_last_physics_step() const { return last_physics_step; }
 	uint64_t get_frame_ticks() const { return _frame_ticks; }
 	double get_process_step() const { return _process_step; }
 	double get_physics_interpolation_fraction() const { return _physics_interpolation_fraction; }

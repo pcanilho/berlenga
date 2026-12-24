@@ -96,11 +96,44 @@ On Direct3D 12 the rate is command list state, not the pipeline's: the driver se
 when a full-rate pipeline is bound (Vulkan has it in the pipeline). The full-rate rule holds in the Texture and XR modes
 as well, unlike upstream: a coarse discard makes holes there just the same.
 
-Open: the analysed image was itself shaded at last frame's rates. A coarse tile's inner differences are zero and its
-mips one level blurrier, so fine detail that comes into view in a coarse tile may be measured as flat and stay coarse.
-Intel's VALAR, the Gears articles and NVIDIA's patent do not discuss it. The PC job compares the rates and the
-picture after a run at coarse rates with those after 1x1 frames at the same moment; if they differ, tiles need a regular
-full-rate frame to be measured on.
+**Coarse tiles that stayed coarse** (24 Dec). The analysed image was itself shaded at last frame's rates. A coarse tile's
+inner differences are zero and its mips a level or two blurrier, so detail that needs full rate reads as smooth and the tile
+stays coarse for good. Drawn on WARP, sand whose error is 1.28 times the threshold read 0.11 times it. NVIDIA's paper
+(section on stability) and Stappen's thesis (TU Wien, 2019, 4.1) know the loop from the other side, tiles that flip between
+two rates, and steady it with two thresholds or by keeping the finer of the last two rates. Neither brings lost detail back,
+and Intel's VALAR and the Gears articles don't discuss it. So:
+
+- The rate pass writes down the error each tile was judged by, carried along with the camera like the rates. While a tile is
+  coarse its own picture can only raise that error, never lower it. What the picture shows counts 1/sqrt(w) in a fragment
+  w pixels wide, since an even ramp shows that much too steep there: without it a ramp just under the threshold would flip.
+- One coarse tile in 16, each of a 4x4 block in its turn, shades at full rate for a frame and is measured afresh. Where the
+  analysed picture is accumulated (TAA, DLSS, FSR 2) a turn lasts 8 frames and the measurement is its last frame's. New
+  detail in a coarse tile is seen after 16 frames at most (128 accumulated), and it costs 1/16 of what coarse rates save.
+- Under a moving camera a tile is judged by the worst of its samples, as before, but carries on the error at one point only.
+  Carrying the worst made errors spread a tile a frame: in a model of the tiles, quarter-rate tiles fell from 53% to none.
+  Always the centre is no answer either: below half a tile a frame it never leaves its tile, and the errors stand still
+  while the picture moves. So the point is another one every frame, the same in all tiles (stochastic filtering, Pharr et
+  al. 2024; R2 sequence, Roberts 2018). The model, noise moving at 0.3 / 1.3 tiles a frame:
+
+  | carried | quarter rate | coarser than its true error asks |
+  | --- | --- | --- |
+  | measured (ideal) | 53 / 54% | 0 / 0% |
+  | the worst | 0 / 0% | 0 / 0% |
+  | the centre | 44 / 37% | 3.2 / 2.9% |
+  | the moving point | 51 / 51% | 1.8 / 1.9% |
+
+  The passes themselves over 56 frames of a scrolling picture, coarse pixels averaged (lavapipe, 1280x720, 16 px tiles;
+  measured alone each frame would have 66% quarter tiles):
+
+  | pixels a frame | Forward+, worst / moving point | Mobile, worst / moving point |
+  | --- | --- | --- |
+  | 0 | 53 / 53% | 53 / 53% |
+  | 1 | 53 / 53% | 0 / 41% |
+  | 5 | 6 / 55% | 0 / 49% |
+  | 21 | 14 / 55% | 1 / 47% |
+
+  Tiles coarser than their own full-rate picture asks: 1.8% at most, and 3.7% at 1 pixel a frame on Forward+ (3.6% before).
+
 Counting only the pairs that straddle two coarse pixels was looked at (24 Dec review) and left out. Inside a 2x2 block
 half the pairs are zero, so the error reads 1/sqrt(2) of the difference two pixels apart. In an image with the 1/f
 spectrum that the quarter rate's factor is fitted to, that is the difference one pixel apart: no bias. White noise reads
@@ -252,6 +285,20 @@ always 1x1 (above) is not taken off, so a scene with much of it saves less.
 docs/bench/mobile_vrs shows what each pixel was really shaded at (the derivative of FRAGCOORD in a coarse fragment is its
 size) and fails if a surface of the 1x1 list was coarse. .github/workflows/vrs-warp.yml runs it on WARP, Microsoft's
 software Direct3D 12 device, the only one without a GPU that shades coarsely, and compares its stills with full rate ones.
+It draws without a depth test (`--no-depth-test`): WARP stops in every draw that has one under a rate image (#822). First right
+run, 24 Dec, 960x540 at the default sensitivity, on against off:
+
+| | pixels shaded | 128 pixel block, worst | worst allowed by the content |
+|---|---|---|---|
+| Mobile, still / turning | 47 / 46% | 39.6 / 40.5 dB | 37.8 / 39.4 dB |
+| Forward+, still / turning | 41 / 42% | 39.4 / 40.6 dB | 38.1 / 39.7 dB |
+
+No tile of the still pictures was coarser than its own full-rate picture asks, and no 1x1 surface was coarse. "Allowed" is the
+full-rate picture averaged over the fragments its own detail asks for: what the sensitivity costs when every rate is right.
+tools/vrs_compare.py fails 2 dB under it, which the build where coarse tiles stayed coarse did (down to 29.7 dB). It is under the
+45 dB of a change that must not show: the sand is softer in a 400% crop. By the same average 0.01 would hold 45 dB on this scene
+and shade 59%. The graphics card's stills decide the sensitivity.
+
 Whether a phone gets faster is for a phone to say.
 
 ## Other passes: path traced frame, motion, shadows, fog (8 Dec)
