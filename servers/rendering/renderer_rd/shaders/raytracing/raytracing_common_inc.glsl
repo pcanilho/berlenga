@@ -298,7 +298,7 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // the light grid no emissive section (RenderRaytracing::update_scene_ubo()), so choosing among them folds away.
 #define RT_FLAG_SCENE_NO_LOCAL_LIGHTS (1u << 12)
 #define RT_FLAG_SCENE_NO_GROUND (1u << 13)
-#define RT_FLAG_SCENE_NO_MUD (1u << 14)
+#define RT_FLAG_SCENE_NO_BLENDED_LAYERS (1u << 14) // No blended surface in the paths' reach: no layers to walk through.
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
 #define RT_FLAG_SCENE_NO_HAIR (1u << 17) // Neither Hair nor subsurface scattering: rt_sss_walk() folds away as well.

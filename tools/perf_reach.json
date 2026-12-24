@@ -458,6 +458,9 @@
 	"rendering/pathtracing/back_lighting": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/blended_layer_elision": {
+		"uncounted": "on while rt_blended_instances is 0; the variant's flags (PT_DISPATCH, bit 14) say what was traced"
+	},
 	"rendering/pathtracing/bone_part_merge": {
 		"uncounted": "BERLENGA_BONE_PARTS_STATS"
 	},
@@ -527,6 +530,9 @@
 	},
 	"rendering/pathtracing/haze_ray_by_share": {
 		"uncounted": "BERLENGA_PT_LEAF_COUNT prints the haze's light rays left out"
+	},
+	"rendering/pathtracing/hit_motion_once": {
+		"uncounted": "compiled into every hit shader: BERLENGA_PT_LEAF_COUNT prints RT_HIT_MOTION_COUNT"
 	},
 	"rendering/pathtracing/ignore_raster_only_discards": {
 		"valley_pt": {

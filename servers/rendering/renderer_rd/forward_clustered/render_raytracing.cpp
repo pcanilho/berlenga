@@ -4412,7 +4412,9 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SUN_PROBES,
 	RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT,
 	RT_LEAF_COUNT_SUN_PHOTONS_WET,
-	RT_LEAF_COUNT_HAZE_LEFT_OUT = 26, // 14 to 25: other pull requests' counts.
+	RT_LEAF_COUNT_MOTION_HITS,
+	RT_LEAF_COUNT_MOTION_LOOKUPS,
+	RT_LEAF_COUNT_HAZE_LEFT_OUT = 26, // 16 to 25: other pull requests' counts.
 	RT_LEAF_COUNT_HAZE_RAYS,
 	RT_LEAF_COUNT_MAX,
 };
@@ -4442,6 +4444,8 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 				photons, c[RT_LEAF_COUNT_SUN_PROBES], c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT],
 				100.0 * c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] / (double(photons) + double(c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT])), c[RT_LEAF_COUNT_SUN_PHOTONS_WET]));
 	}
+	print_line(vformat("RT_HIT_MOTION_COUNT hits that ask where their point was last frame %d, times it was worked out %d (%.2f a hit)",
+			c[RT_LEAF_COUNT_MOTION_HITS], c[RT_LEAF_COUNT_MOTION_LOOKUPS], c[RT_LEAF_COUNT_MOTION_LOOKUPS] / MAX(1.0, double(c[RT_LEAF_COUNT_MOTION_HITS]))));
 	if (SceneShaderRaytracing::rt_shared_hit_lighting()) {
 		const double lit = MAX(1.0, double(c[RT_LEAF_COUNT_SHARED_LIGHT]) + double(c[RT_LEAF_COUNT_WHOLE_LIGHT]));
 		print_line(vformat("RT_SHARED_LIGHT_COUNT hits lit by the one lighting shader %d (%.1f%% of the hits lit), by their material's own %d; material steps that asked for another shader %d",
@@ -11228,6 +11232,12 @@ uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data
 	}
 	if (local_lights_seen_usec == 0 || now - MIN(local_lights_seen_usec, now) > RTVolumes::ELISION_WINDOW_USEC) {
 		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS;
+	}
+	// Blended surfaces, as the last frames' acceleration structures held them: the first one to come is traced from its
+	// second frame, as a fire is.
+	const bool layers_lately = blended_layers_seen_usec != 0 && now - MIN(blended_layers_seen_usec, now) <= RTVolumes::ELISION_WINDOW_USEC;
+	if (!layers_lately && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/blended_layer_elision")) {
+		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS;
 	}
 	// Skin comes with hair, so the two share a bit.
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") && _materials_scatter_below_surface()) {
@@ -19883,6 +19893,10 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
 
 	state->transparent_instance_count = tlas_transparent_instances.blass.size() + (state->persistent && state->persistent->active ? state->persistent->active_transparent : 0);
+	if (state->transparent_instance_count > 0) {
+		blended_layers_seen_usec = MAX(OS::get_singleton()->get_ticks_usec(), uint64_t(1));
+	}
+	perf_feature_set(PERF_RT_BLENDED_INSTANCES, state->transparent_instance_count);
 
 	if (p_render_data->environment.is_valid() &&
 			RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_debug_mode(p_render_data->environment) == SceneShaderRaytracing::RT_DEBUG_DYNAMIC_GEOMETRY) {
