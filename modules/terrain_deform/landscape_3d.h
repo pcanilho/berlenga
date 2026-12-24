@@ -674,6 +674,7 @@ private:
 	Vector3 _tile_corner(int p_depth, int p_index) const;
 
 	uint64_t mesh_builds = 0;
+	uint64_t mesh_builds_late = 0; // of those, on the main thread as the level was shown, for want of the mesh
 	uint64_t picks = 0;
 	uint64_t occluder_builds = 0;
 	static constexpr int PICK_PARTS = 13;

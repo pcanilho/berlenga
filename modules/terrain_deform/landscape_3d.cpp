@@ -938,6 +938,7 @@ void Landscape3D::_apply_target() {
 				memcpy(job.masks.ptr(), target_batch_masks.ptr() + target_tile_masks[k], job.masks.size());
 			}
 			_build_tile_surface(job);
+			mesh_builds_late++;
 			MeshEntry entry;
 			entry.mesh = RS::get_singleton()->mesh_create();
 			RS::get_singleton()->mesh_set_cluster_lod(entry.mesh, true); // As _add_mesh_entry().
@@ -2602,6 +2603,7 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 		job.level = p_level;
 		job.mask = p_mask;
 		_build_surface(job);
+		mesh_builds_late++;
 		MeshEntry entry;
 		_add_mesh_entry(entry, job);
 		meshes.insert(key, entry);
@@ -4281,6 +4283,16 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 // Builds the meshes the target lacks on worker threads; with p_wait, waits and shows the target.
 void Landscape3D::_launch_meshes(bool p_wait) {
 	HashSet<uint64_t> queued;
+	// A mesh kept from an earlier visit is wanted from here on: _evict() may come round before the jobs are done and the
+	// whole target shows, and _apply_target() then built it again on the main thread (1.2 s in one frame on the way back
+	// to a place left half a minute before).
+	const auto kept = [&](uint64_t p_key) {
+		MeshEntry *e = meshes.getptr(p_key);
+		if (e) {
+			e->last_used = frame;
+		}
+		return e != nullptr;
+	};
 	mesh_jobs.clear();
 	// For the jobs' recess reads (_recessed); the jobs before these are done (mesh_jobs is clear).
 	recess_on = WorldContracts::ground()->has_recess();
@@ -4289,7 +4301,7 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 		const uint32_t id = target_tiles[t];
 		const int bk = int(id >> 28), d = int((id >> 24) & 15), ti = int(id & 0xFFFFFF);
 		const uint64_t key = _draw_key(id, target_tile_masks[t]);
-		if (meshes.has(key) || queued.has(key)) {
+		if (kept(key) || queued.has(key)) {
 			continue;
 		}
 		queued.insert(key);
@@ -4310,7 +4322,7 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 			continue;
 		}
 		const uint64_t key = _mesh_key(i, target_lod[i], target_mask[i]);
-		if (meshes.has(key) || queued.has(key)) {
+		if (kept(key) || queued.has(key)) {
 			continue;
 		}
 		queued.insert(key);
@@ -6715,6 +6727,7 @@ Dictionary Landscape3D::get_stats() const {
 	d["chunks_per_level"] = per_level;
 	d["meshes"] = int(meshes.size());
 	d["mesh_builds"] = int64_t(mesh_builds);
+	d["mesh_builds_late"] = int64_t(mesh_builds_late);
 	d["lod_switches"] = int64_t(lod_switches);
 	d["build_msec"] = last_build_msec;
 	d["source_msec"] = last_source_msec;
