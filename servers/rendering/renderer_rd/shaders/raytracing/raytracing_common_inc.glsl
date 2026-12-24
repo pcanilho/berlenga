@@ -294,7 +294,9 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // Scene-feature elision (SceneShaderRaytracing::compute_scene_elision_flags()): set while no material holds the
 // BaseMaterial3D feature, so its accessor in raytracing_data_inc.glsl folds to off and its code leaves the hit shaders.
 #define RT_FLAG_SCENE_NO_SNOW (1u << 11)
-#define RT_FLAG_SCENE_NO_GLAZE (1u << 12)
+// No omni, spot or area light and no emissive surface sampled as one: the light buffer holds directional lights only and
+// the light grid no emissive section (RenderRaytracing::update_scene_ubo()), so choosing among them folds away.
+#define RT_FLAG_SCENE_NO_LOCAL_LIGHTS (1u << 12)
 #define RT_FLAG_SCENE_NO_GROUND (1u << 13)
 #define RT_FLAG_SCENE_NO_MUD (1u << 14)
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)

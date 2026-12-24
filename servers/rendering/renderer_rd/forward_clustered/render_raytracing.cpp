@@ -9309,7 +9309,33 @@ RTMaterialData *RenderRaytracing::touch_material(uint32_t p_slot) {
 	return entry->ptr;
 }
 
-uint32_t RenderRaytracing::scene_elision_flags() {
+// Whether anything but directional lights and the sky is sampled as a light in this view: the omni, spot and area lights
+// gather_lights() would take, and the emissive surfaces of the last built frame. A material that turns Emission on
+// counts at once, so a lamp loaded into the scene is sampled from its first frame. One that was loaded long before it is
+// first drawn is found by bounce rays alone in that one frame, which has the same mean.
+bool RenderRaytracing::_has_local_lights(const RenderDataRD *p_render_data) {
+	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
+	const bool emission_arrived = used.emission && !emission_in_use;
+	emission_in_use = used.emission;
+	if ((emission_arrived || !emissive_candidates.is_empty()) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/emissive_lights")) {
+		return true;
+	}
+	if (!p_render_data || !p_render_data->lights || !p_render_data->rt_lights) {
+		return false;
+	}
+	RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+	const Vector3 camera = p_render_data->scene_data->cam_transform.origin;
+	const PagedArray<RID> &lights = *p_render_data->rt_lights;
+	for (uint32_t i = 0; i < (uint32_t)lights.size(); i++) {
+		const float distance = ls->light_instance_get_base_transform(lights[i]).origin.distance_to(camera);
+		if (ls->light_get_distance_fade(ls->light_instance_get_base_light(lights[i]), distance) > 0.0f) {
+			return true;
+		}
+	}
+	return false;
+}
+
+uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data) {
 	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags();
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return flags;
@@ -9329,6 +9355,13 @@ uint32_t RenderRaytracing::scene_elision_flags() {
 	const bool media_lately = media_seen_usec != 0 && now - MIN(media_seen_usec, now) <= RTVolumes::ELISION_WINDOW_USEC;
 	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && (bounds_media || media_lately))) {
 		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA;
+	}
+	// Lamps, fires and glowing surfaces: kept for a while once seen, as water is.
+	if (_has_local_lights(p_render_data)) {
+		local_lights_seen_usec = MAX(now, uint64_t(1));
+	}
+	if (local_lights_seen_usec == 0 || now - MIN(local_lights_seen_usec, now) > RTVolumes::ELISION_WINDOW_USEC) {
+		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS;
 	}
 	// Skin comes with hair, so the two share a bit.
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") && _materials_scatter_below_surface()) {
@@ -17446,15 +17479,16 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 //   [12] geometry index, [13] facing (RTEmissiveCandidate::facing), [14] its first bin, [15] its radiance (float),
 //   then G uints: per geometry index, its entry + 1 (0: not sampled as a light),
 //   then, on the GPU, three levels of sums in groups of RT_EMISSIVE_GROUP: the bins, their groups, the groups of those.
-void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, LocalVector<uint32_t> &r_grid) const {
+void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, bool p_sampled, LocalVector<uint32_t> &r_grid) const {
 	if (r_grid.size() < RT_LIGHT_GRID_HEADER) {
 		return;
 	}
 	r_grid[9] = 0;
 	r_grid[10] = 0;
 	r_grid[11] = 0;
-	// Off: no emissive section, so the shaders take the old path (emission found by bounce rays only).
-	if (emissive_candidates.is_empty() || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/emissive_lights")) {
+	// Off, or not compiled into the traced variant: no emissive section, so the shaders take the old path (emission found by
+	// bounce rays only).
+	if (!p_sampled || emissive_candidates.is_empty() || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/emissive_lights")) {
 		return;
 	}
 	const bool pool = SceneShaderRaytracing::emissive_pool_enabled();
@@ -17562,7 +17596,7 @@ void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vec
 	}
 }
 
-uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances) {
+uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances, bool p_local_lights) {
 	uint32_t rt_light_count = 0;
 	if (r_instances) {
 		r_instances->clear();
@@ -17706,7 +17740,7 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 	}
 
 	// Positional lights from the AABB-culled RT list (superset of frustum).
-	if (p_render_data->rt_lights) {
+	if (p_local_lights && p_render_data->rt_lights) {
 		const PagedArray<RID> &rt_lights = *p_render_data->rt_lights;
 		for (uint32_t li = 0; li < (uint32_t)rt_lights.size(); li++) {
 			score_positional_light(rt_lights[li]);
@@ -18022,10 +18056,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		RT_LightData *rt_light_data = rt_light_scratch.ptr();
 		const bool light_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse");
 		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
-		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, (light_reuse || indirect_reuse) ? &rt_light_instances_scratch : nullptr);
+		// A variant without local lights reads the directional ones as the whole buffer (lights_directional_count()).
+		const bool local_lights = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS) == 0;
+		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, (light_reuse || indirect_reuse) ? &rt_light_instances_scratch : nullptr, local_lights);
 		// Light positions are relative to the anchor (gather_lights), so is the grid.
 		build_light_grid(rt_light_data, rt_light_count, p_render_data->scene_data->cam_transform.origin - p_state->rt_origin, rt_light_grid_scratch);
-		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, rt_light_grid_scratch);
+		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, local_lights, rt_light_grid_scratch);
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
 		// Low byte: the SELF_SHADOWING group bit; next byte: the tiny far lane's bit (rendering/pathtracing/tiny_far_cull),

@@ -1373,7 +1373,7 @@ static const struct {
 	{ "hybrid_gi", SceneShaderRaytracing::RT_FLAG_HYBRID_GI },
 	{ "path_core", SceneShaderRaytracing::RT_FLAG_PATH_CORE },
 	{ "no_snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
-	{ "no_glaze", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GLAZE },
+	{ "no_local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "no_ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
 	{ "no_mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
 	{ "no_canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
@@ -2005,7 +2005,7 @@ static const struct {
 	uint32_t flag;
 } RT_SCENE_FEATURE_NAMES[] = {
 	{ "snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
-	{ "glaze", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GLAZE },
+	{ "local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
 	{ "mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
@@ -2213,11 +2213,8 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	}
 	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
 	uint32_t flags = 0;
-	if (!used.snow) {
+	if (!used.snow && !used.glaze) { // Both are winter's: they share a bit.
 		flags |= RT_FLAG_SCENE_NO_SNOW;
-	}
-	if (!used.glaze) {
-		flags |= RT_FLAG_SCENE_NO_GLAZE;
 	}
 	if (!used.ground_deform_patch && !used.ground_deform_terrain) {
 		flags |= RT_FLAG_SCENE_NO_GROUND;

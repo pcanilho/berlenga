@@ -109,6 +109,37 @@ not hold what it wrote (HLSL proposal 0027).
 
 Images: the same nine materials scenes, byte-identical. The closest hit (214-223) is the largest program now.
 
+## Lamps and glowing surfaces, out of the hit shader
+
+With the raygen at 193 the closest hit is the largest program (207 on the meadow's flags). One block cut at a time:
+
+| cut | instr | preVGPR | spilled VGPRs | scratch B |
+|---|---|---|---|---|
+| nothing | 27.8k | 207 | 1.5k | 19968 |
+| positional lights | 21.9k | 197 | 1.0k | 17408 |
+| sampling emissive surfaces | - | 206 | 1.4k | - |
+| the sky's sample | 23.7k | 196 | 1.1k | 17152 |
+| all direct lights | - | 178 | 0.6k | 12288 |
+| positional + emissive | 20.5k | 181 | 0.8k | 13312 |
+
+RT_FLAG_SCENE_NO_LOCAL_LIGHTS (bit 12) folds the last row away: choosing among omni, spot and area lights through the
+light grid, their visibility memory and reuse, and the sample of the emissive surfaces' pool. As built it is 17.9k
+instructions, 181 preVGPR, 0.4k spilled, 13312 B of scratch and 576 B of stack (672 before). With water and terrain
+compiled in (the valley's flags) the closest hit goes from 207 to 181 and from 33.3k to 21.8k instructions; there the
+raygen stays the larger one (265).
+
+Set while, for five minutes, no omni, spot or area light has reached the view (as gather_lights() takes them: within
+range of the view and not faded out), no emissive surface was in the last built frame, and no material has turned
+Emission on (RenderRaytracing::_has_local_lights()). A light is known before the frame picks its variant, so the first
+frame it lights is already traced with it. update_scene_ubo() leaves positional lights and the emissive section out of the buffers
+while the traced variant has no code for them, so the weights always match the code. Ray-traced GI keeps the code in, as
+for gas and water. On CPU devices, which hold no second variant ready, a light that arrives builds one.
+
+One case differs: a glowing material loaded more than five minutes before anything wears it. In the one frame it is
+first drawn its light is found by bounce rays alone, as with emissive_lights off (0.6% darker in the test's one frame).
+
+The bit was glaze's. Glaze now shares snow's bit (11): both are winter's, and no other bit of the variant key is free.
+
 ## Check
 
 - Offline RADV: the numbers above, from the engine source with the new gates (bits clear = identical).
@@ -116,4 +147,8 @@ Images: the same nine materials scenes, byte-identical. The closest hit (214-223
   mist bench keeps the volume variant. 24 Dec, materials bench clearcoat, transmission,
   water, caustics, subsurface, hair, mirrors, backlight and textures (custom shaders): byte-identical to the build
   without it, water with an empty shader cache too.
+- Local lights (materials bench, 160x90, brightness of each of 81 frames against the build without the bit): an omni
+  light and a glowing sphere that arrive, leave and return with the elided variant traced in between, by day and at
+  night (no directional light): equal in every frame, and eight saved frames of each run byte-identical. Mirrors and clear
+  coat stills byte-identical, with bounces and without.
 - 4090: the trace pass time on the meadow and forest shots, elision on vs off, in one launch.
