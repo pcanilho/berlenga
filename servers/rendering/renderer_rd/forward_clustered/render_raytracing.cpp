@@ -4214,16 +4214,25 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		// The plants on their way to their cages come on top of the budget, until they pass half of it (one plant always may):
 		// the others change at once.
 		int64_t leaving = MAX(int64_t(capture_budget.copies_triangles / 2), int64_t(1));
+		uint32_t groups_caged = 0;
+		uint32_t plants_captured = 0;
 		for (KeyValue<uint64_t, CopySplit> &kv : copy_splits) {
 			CopySplit &copies = kv.value;
 			if (copies.state == CopySplit::SPLIT) {
 				_choose_copies(kv.key, copies, cutoff, step, leaving);
 			}
 			capture_budget.over = capture_budget.over || copies.state == CopySplit::RESTS || copies.state == CopySplit::SPLIT;
+			if (copies.state == CopySplit::RESTS || copies.state == CopySplit::SPLIT) {
+				groups_caged++;
+				plants_captured += copies.records.captured.size();
+			}
 			CopyHold &hold = copy_holds[kv.key];
 			hold.frame = frame;
 			hold.kind = copies.state == CopySplit::SPLIT ? CopyHold::SPLIT : (copies.state == CopySplit::RESTS ? CopyHold::RESTED : CopyHold::WHOLE);
 		}
+		perf_feature_set(PERF_RT_PLANT_GROUPS, copy_splits.size());
+		perf_feature_set(PERF_RT_PLANT_GROUPS_CAGED, groups_caged);
+		perf_feature_set(PERF_RT_PLANTS_CAPTURED, plants_captured);
 		copy_holds_gone.clear();
 		for (const KeyValue<uint64_t, CopyHold> &kv : copy_holds) {
 			if (kv.value.frame != frame) {

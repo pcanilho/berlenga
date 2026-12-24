@@ -46,6 +46,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_grass_patches` against `rt_grass_tiles` | most | few with a still camera: blades traced one by one |
 | `rt_plant_parts_merged` against `rt_plant_parts` | most | 0 with plants whose leaves are instanced |
 | `rt_parts_swayed` | above 0 with such plants in wind | 0 |
+| `rt_plant_groups_caged` of `rt_plant_groups` | above 0.7 once the cages are built; the rest wait for theirs and are captured whole when near | cloud, bamboo meadow: 759 of 956 |
 | `shadow_thinned_records` | above 0 with grass in the shadows | 0 |
 | `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all | both 0: the full ground shader draws everything |
 | `ground_served_percent` | above 90 | low: ground pixels find no baked page |
