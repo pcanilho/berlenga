@@ -47,6 +47,8 @@ kept loops (docs/ideas/terrain-virtual-texture.md, "The ground shader's size") w
    made 5.6 position, 8.7 frame and 3.9 index reads (counted on lavapipe) where 3, 3 and 1 do. `compute_hit_data()`
    now keeps the corners, and `rt_triangle_shape()` takes the lift and the curvature before the material runs.
 5. CUSTOM0-3 of four floats are read as vectors; the other formats share one decoder in a kept loop.
+6. The water's foam pattern (water_foam_shared.h) keeps its loops in hit shaders: the noise's octaves and the nine cells
+   around a point. Every place that reads the pattern paid for 81 copies of the noise. Raster shaders are as before.
 
 `rendering/terrain/material/compact_shader_loops` off drops the marks from the ground's code, for an A/B in one build.
 
@@ -61,6 +63,10 @@ RADV, offline, the frame's own variant (`tools/rt_shader_stats`):
 | after reading the triangle once | 191,100 | 16,900 |
 | StandardMaterial3D, before | 54,600 | 4,050 |
 | after reading the triangle once | 48,400 | 3,230 |
+
+The foam's kept loops take the sea's hit shader from 190,872 to 158,334 instructions, 17% (SPIR-V, all calls inlined,
+the frame's flags folded in; its any-hit has no foam and stays at 40,316). A path traced storm sea on lavapipe: 146 of
+57,600 pixels differ, equal means.
 
 The vector reads of CUSTOM0-3 take about 4,600 more from the terrain's, measured apart. Path traced stills against the
 build before, same frame: 82.5 dB with the kept loops, 70.1 dB with the triangle read once too, equal means.
