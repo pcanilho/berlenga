@@ -334,7 +334,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		// or by what the instance declares its material moves a vertex when larger (its vertex_motion_bound, or the room
 		// its node leaves past the MultiMesh's box).
 		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		const AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
+		AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
 		float reach = 0.0f;
 		for (const GeometryInstanceSurfaceDataCache *s = inst->surface_caches; s; s = s->next) {
 			if (s->shader && (s->shader->uses_vertex || s->shader->writes_modelview_or_projection)) {
@@ -344,6 +344,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), MAX(inst->motion_bound, reach));
 		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
+		lod_box.grow_by(layout.motion_margin); // Where the pose is, not a worst case.
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
 		job.aabb_position[2] = aabb.position.z;
