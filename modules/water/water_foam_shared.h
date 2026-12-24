@@ -108,13 +108,27 @@ float wf_structure(vec2 p, float amount, float footprint, vec2 p_streak, float p
 	vec2 q0 = p * p_detail_scale;
 	// Drawn out along the drift by 1 + p_stretch.
 	vec2 q = vec2(dot(q0, sd) / (1.0 + p_stretch), dot(q0, vec2(-sd.y, sd.x)));
-	vec2 warp = vec2(wf_noise(q * 0.9 + 3.7), wf_noise(q * 0.9 - 8.1)) - 0.5;
 	float a = clamp(amount, 0.0, 1.0);
-	// The work below is skipped only where its result is multiplied by zero, so no pixel changes. No foam yet: the
-	// density is zero, and so is its crisp step while the step is narrower than its lowest threshold (0.07).
-	if (a <= 0.02 && (p_crisp <= 0.0 || footprint * p_detail_scale < 0.02)) {
+	// Thin foam is translucent, thick foam opaque.
+	float density = smoothstep(0.02, 0.35, a);
+	if (p_crisp > 0.0) {
+		// Crisp: a patch's edge is a narrow step of its density against a ragged threshold (fine noise), not
+		// the soft blob of the amount texture; the thin haze an old patch leaves stays, translucent, so no foam
+		// is lost.
+		float rough = 0.6 * wf_fbm(q * 3.1 + 5.3) + 0.4 * wf_fbm(q * 11.0 - 2.1);
+		float t_edge = 0.32 + 0.5 * (rough - 0.5);
+		float w_edge = clamp(0.02 + footprint * p_detail_scale * 2.0, 0.02, 0.3);
+		// A thin patch's step rises only part way: a small, thin whitecap stays translucent with a soft rim, not a
+		// paper-white chip (only a thick sheet reads as opaque).
+		float outline = max(smoothstep(t_edge - w_edge, t_edge + w_edge, density) * mix(0.55, 1.0, smoothstep(0.35, 0.7, a)), 0.8 * density);
+		density = mix(density, outline, p_crisp);
+	}
+	// Water nearly without foam ends here (most of a calm sea's: old whitecaps fade for a long time). Below too, work is
+	// skipped only where its result is multiplied by zero, so no pixel changes.
+	if (density <= 0.0) {
 		return 0.0;
 	}
+	vec2 warp = vec2(wf_noise(q * 0.9 + 3.7), wf_noise(q * 0.9 - 8.1)) - 0.5;
 	float open = 1.0 - pow(a, 0.6); // how far the foam has drained
 	// Older foam has been sheared and drawn out longer by the surface currents: a stronger warp.
 	float age_warp = 1.0 + 1.2 * open;
@@ -194,21 +208,7 @@ float wf_structure(vec2 p, float amount, float footprint, vec2 p_streak, float p
 		thick = mix(0.93, 0.78 + 0.3 * wf_fbm(pw * 1.1 - 7.7), cluster);
 	}
 	bubbles *= mottle * thick;
-	// Thin foam is translucent, thick foam opaque.
-	float density = smoothstep(0.02, 0.35, a);
-	if (p_crisp > 0.0) {
-		// Crisp: a patch's edge is a narrow step of its density against a ragged threshold (fine noise), not
-		// the soft blob of the amount texture; the thin haze an old patch leaves stays, translucent, so no foam
-		// is lost.
-		float rough = 0.6 * wf_fbm(q * 3.1 + 5.3) + 0.4 * wf_fbm(q * 11.0 - 2.1);
-		float t_edge = 0.32 + 0.5 * (rough - 0.5);
-		float w_edge = clamp(0.02 + footprint * p_detail_scale * 2.0, 0.02, 0.3);
-		// A thin patch's step rises only part way: a small, thin whitecap stays translucent with a soft rim, not a
-		// paper-white chip (only a thick sheet reads as opaque).
-		float outline = max(smoothstep(t_edge - w_edge, t_edge + w_edge, density) * mix(0.55, 1.0, smoothstep(0.35, 0.7, a)), 0.8 * density);
-		density = mix(density, outline, p_crisp);
-		bubbles = mix(1.0, bubbles, 1.0 - 0.55 * p_crisp);
-	}
+	bubbles = mix(1.0, bubbles, 1.0 - 0.55 * max(p_crisp, 0.0));
 	return clamp(cover * density * bubbles, 0.0, 1.0);
 }
 
