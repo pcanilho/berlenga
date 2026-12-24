@@ -2316,6 +2316,25 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		// floor), so pages drawn frames apart match.
 		RID directional_texture = light_storage->directional_shadow_get_texture();
 		light_storage->light_instance_ensure_cascade_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format());
+		const Vector3 atlas_position(atlas_rect.position.x, atlas_rect.position.y, 0);
+		const Vector3 atlas_size_3d(atlas_rect.size.x, atlas_rect.size.y, 1);
+		const bool movers_restore = p_shadow_data->mover_restore && !p_shadow_data->mover_save;
+		if (p_shadow_data->mover_save) {
+			// Kept for some frames: a copy of the cascade without what goes places, taken once it is drawn.
+			_render_shadow_add_copy(directional_texture, 0, atlas_position, light_storage->light_instance_get_cascade_cache_movers(p_light, p_pass), 0, Vector3(), atlas_size_3d);
+			scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].movers = true;
+		}
+		if (movers_restore || p_shadow_data->mover_instances.size() > 0) {
+			// What goes places, over that copy put back (or over the cascade as just drawn).
+			_render_shadow_append(render_fb, p_shadow_data->mover_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, false, p_render_info, p_main_cam_transform, p_viewport_size);
+			if (movers_restore) {
+				_render_shadow_set_copy(light_storage->light_instance_get_cascade_cache_movers(p_light, p_pass), directional_texture, atlas_position, atlas_size_3d, 0, 0);
+			}
+			scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].movers = true;
+		}
+		if (p_shadow_data->movers_only) {
+			return; // Kept: the atlas holds the rest.
+		}
 		const int which = p_shadow_data->cache_layer;
 		const bool made = light_storage->light_instance_take_cascade_cache_fresh(p_light, which);
 		// The clip space of a projection over the layer scaled and moved so `p_rect` (texels) fills it, depth untouched.
@@ -2365,7 +2384,7 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		mm_cull.view_receiver_mask = _mm_receiver_mask_of(p_shadow_data);
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_main_cam_transform, p_viewport_size);
 		mm_cull.view_receiver_mask = 0xFFFFFFFF;
-		_render_shadow_set_copy(light_storage->light_instance_get_cascade_cache(p_light, which), directional_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0, 0);
+		_render_shadow_set_copy(light_storage->light_instance_get_cascade_cache(p_light, which), directional_texture, atlas_position, atlas_size_3d, 0, 0);
 	} else if (render_cubemap && cached) {
 		// The still casters into the light's own cube when they changed (or it was just made), then that face copied into
 		// the shared cube and what moves drawn over it (a copy: the cube is redrawn into the atlas after).
@@ -2603,10 +2622,15 @@ void RenderForwardMobile::_render_shadow_end() {
 	// The passes that put a cache back come last: by then every kept layer is drawn, and squares that lie side by side
 	// (a sun's cascades) share one render pass, a viewport each, so the GPU neither ends a pass nor waits between them.
 	LocalVector<const SceneState::ShadowPass *> &order = scene_state.shadow_pass_order;
+	// After those, what goes places over the cascades kept for some frames: the copies to keep first, since they read what
+	// those passes drew.
 	order.clear();
-	for (int restore = 0; restore < 2; restore++) {
+	const auto stage_of = [](const SceneState::ShadowPass &p_pass) {
+		return p_pass.movers ? (p_pass.copy_only ? 2 : (p_pass.restore_in_pass ? 4 : 3)) : (p_pass.restore_in_pass ? 1 : 0);
+	};
+	for (int stage = 0; stage < 5; stage++) {
 		for (const SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
-			if (shadow_pass.restore_in_pass == bool(restore)) {
+			if (stage_of(shadow_pass) == stage) {
 				order.push_back(&shadow_pass);
 			}
 		}
@@ -2629,12 +2653,12 @@ void RenderForwardMobile::_render_shadow_end() {
 		constexpr uint32_t MAX_JOINED = 8;
 		uint32_t count = 1;
 		Rect2i region = first.rect;
-		if (first.rect.has_area() && (first.restore_in_pass || (first.clear_depth && first.copy_from.is_null()))) {
+		if (first.rect.has_area() && (first.restore_in_pass || ((first.clear_depth || first.movers) && first.copy_from.is_null()))) {
 			Rect2i whole = first.rect;
 			int64_t area = int64_t(first.rect.size.x) * first.rect.size.y;
 			for (uint32_t n = i + 1; n < MIN(order.size(), i + MAX_JOINED); n++) {
 				const SceneState::ShadowPass &next = *order[n];
-				bool apart = next.framebuffer == first.framebuffer && next.restore_in_pass == first.restore_in_pass && next.clear_depth == first.clear_depth && !next.copy_only && next.copy_from.is_valid() == first.copy_from.is_valid() && next.rect.has_area();
+				bool apart = next.framebuffer == first.framebuffer && next.restore_in_pass == first.restore_in_pass && next.clear_depth == first.clear_depth && next.movers == first.movers && !next.copy_only && next.copy_from.is_valid() == first.copy_from.is_valid() && next.rect.has_area();
 				for (uint32_t k = i; apart && k < n; k++) {
 					apart = !order[k]->rect.intersects(next.rect);
 				}

@@ -96,3 +96,30 @@ Images:
   as Forward+'s own cache against its uncached draw on the same bench (692 px, 62 dB at frame 39 against 726 px,
   61 dB on Mobile): cascade texel LOD and depth-range slack, not lost casters.
 - Clang -fsyntax-only float and double: clean.
+
+## Kept cascades (24 Dec 2026)
+
+Forward+ draws the second cascade on every second frame and the last two on every fourth, and what goes places (people, cars)
+into them on every frame (docs/ideas/shadow-caching.md, "Swaying casters kept"). Mobile drew the first two on every frame and
+the last two on every second, so people would not step. It now does as Forward+ does:
+
+- After a cascade is drawn, a copy of it is taken without what goes places, if something does in it.
+- On each frame that copy is put back and what goes places is drawn over it. With Draw In Pass the copy is a quad in the
+  same render pass, so a tile-based GPU loads nothing, and squares side by side share one pass.
+- A cascade in which nothing goes places costs nothing on the frames it is kept.
+
+The copy is a texture of the cascade's size (2 MB at 1024 and 16 bits), made when something first moves in it.
+
+`docs/bench/shadow_cache`, 60 sliding boxes, everything else still, `--fixed-fps 60`: the shots are the same to the pixel as with
+every cascade drawn on every frame. Before, up to 3 pixels differed, since the boxes in the far cascades were a frame late.
+
+The bamboo meadow (`docs/bench/grass`, `--bamboo-shot --raster`, wind 7 m/s, Medium, 60 fps, lavapipe at 160x90; at a phone's size
+the plants are drawn finer and all counts are higher), million shadow triangles once the scene has settled:
+
+| | 31 m | 60 m | 151 m | 301 m | a frame, mean | worst |
+|---|---|---|---|---|---|---|
+| before | each frame, 2.75 | each frame, 3.57 | every 2nd, 3.61 | every 2nd, 1.03 | 8.6 | 9.9 |
+| after | each frame, 2.75 | every 2nd, 3.90 | every 4th, 4.60 | every 4th, 1.18 | 6.3 | 7.5 |
+
+A kept cascade draws a little more on its turn, since it allows for where the camera may go until the next. Below 57 fps the last
+two are drawn on every second frame, as four are then too long. Not timed on a phone.

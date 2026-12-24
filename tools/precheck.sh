@@ -450,6 +450,23 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 				result PASS "smoke shadow views $method, two suns, $beside"
 			fi
 		done
+		# What goes places is drawn into the kept cascades on every frame: the same picture as with every cascade drawn on each.
+		# (Without Forward+'s merged pass, whose rounding of a cascade's texels depends on which cascades share it.)
+		for kept in true false; do
+			name=smoke_shadow_kept_${method}_$kept
+			rm -f "$OUT/${name}_123.png"
+			launch_watched 600 300 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path docs/bench/shadow_cache --rendering-driver vulkan \
+				--rendering-method $method --fixed-fps 60 -- --res=320x180 --size=1024 --frames=124 --shots=123 --out="$OUT/$name" --casters=1000 --plants=0 --movers=60 \
+				--speed=0 --turn=0 --sun-turn=0 --set=single_pass_cascades:false,far_cascades_every_other_frame:$kept
+			rc=$?
+			if [ $rc -ne 0 ] || [ ! -f "$OUT/${name}_123.png" ]; then
+				grep -E "$BAD" "$OUT/$name.log" | head -8; result FAIL "smoke moving casters in kept shadows $method $kept (rc=$rc; see $OUT/$name.log)"
+			elif ! cmp -s "$OUT/smoke_shadow_kept_${method}_true_123.png" "$OUT/${name}_123.png"; then
+				result FAIL "smoke moving casters in kept shadows $method: not as with every cascade drawn (see $OUT/${name}_123.png)"
+			else
+				result PASS "smoke moving casters in kept shadows $method $kept"
+			fi
+		done
 	done
 	bench_restore docs/bench/shadow_cache
 fi
