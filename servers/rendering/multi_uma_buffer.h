@@ -38,6 +38,10 @@ protected:
 	uint32_t curr_idx = UINT32_MAX;
 	uint64_t last_frame_mapped = UINT64_MAX;
 	const uint32_t max_extra_buffers;
+	// The most sets of buffers a frame used, over the last frames: what is over it goes back (trim_unused()).
+	uint32_t peak_used = 0;
+	uint32_t peak_frames = 0;
+	static constexpr uint32_t PEAK_FRAMES = 240;
 #ifdef DEBUG_ENABLED
 	const char *debug_name;
 #endif
@@ -108,6 +112,29 @@ public:
 			}
 			buffers.remove_at(elem_count);
 		}
+	}
+
+	// Call as a new frame starts, before curr_idx goes back to 0. One busy frame (a world that loads, a camera that
+	// jumps) may take many sets of buffers that no frame needs again: whatever PEAK_FRAMES frames did not use is freed.
+	void trim_unused(uint32_t p_num_buffers) {
+		if (curr_idx != UINT32_MAX) {
+			peak_used = MAX(peak_used, curr_idx + 1u);
+		}
+		if (++peak_frames < PEAK_FRAMES) {
+			return;
+		}
+		RenderingDevice *rd = RD::RenderingDevice::get_singleton();
+		const uint32_t keep = MAX(peak_used, 1u) * p_num_buffers;
+		for (uint32_t i = keep; i < buffers.size(); i++) {
+			if (buffers[i].is_valid()) {
+				rd->free_rid(buffers[i]);
+			}
+		}
+		if (buffers.size() > keep) {
+			buffers.resize(keep);
+		}
+		peak_used = 0;
+		peak_frames = 0;
 	}
 };
 
@@ -366,6 +393,7 @@ public:
 			}
 		} else {
 			p_append = false;
+			trim_unused(NUM_BUFFERS);
 			curr_idx = 0u;
 			if (max_extra_buffers != UINT32_MAX) {
 				shrink_to_max_extra_buffers();
