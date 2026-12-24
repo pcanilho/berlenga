@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# This file is part of Berlenga. SPDX-License-Identifier: MPL-2.0
 """Runs a list of GPU launches one after another, and checks the list beforehand without a GPU.
 
     python tools/run_slot.py slot.json --check --exe main=PATH --repo main=PATH
@@ -13,6 +14,7 @@ slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "rows":
   "args": "$V --raster",            split at spaces; $NAME is a var, {out} the row's folder, {here} slot.json's folder
   "shots": "valley.txt",            beside slot.json; {out} in it is filled in and the copy is what runs
   "env": {"NAME": "1"},
+  "settings": {"rendering/x/y": false},  project settings from the start: an override.cfg in dir while the row runs
   "minutes": 8,                     what it took last time, or a guess; the limit is 1.3 times it plus 3
   "limit": 20,                      instead of that limit
   "quiet": 240,                     seconds without a new log byte before it is stopped (300)
@@ -21,6 +23,9 @@ slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "rows":
   "if": {"LC3": "lived"},           only if those rows ended so (lived, lost, void, failed, stopped)
   "stop_on_fail": true              the list ends here if the row does not live
 }]}
+
+A program that is not there yet holds up only its own rows: they run as soon as its file appears (with --wait the script
+stays for them). Unpack it under another name and rename the folder when it is whole.
 
 Only programs this script started are ever stopped. If another godot is running, it does not start."""
 import argparse
@@ -107,8 +112,6 @@ def check(slot, here, repos, exes):
         if exe not in repos:
             say("no --repo for %s" % exe)
             continue
-        if exe in exes and not os.path.isfile(exes[exe]):
-            say("no such program: %s" % exes[exe])
         code, settings = sources[exe]
         folder = os.path.join(repos[exe], row.get("dir", ""))
         script = os.path.join(folder, "main.gd")
@@ -132,11 +135,19 @@ def check(slot, here, repos, exes):
         for name in list(slot.get("env", {})) + list(row.get("env", {})):
             if name not in code and name not in bench:
                 say("nothing in the build reads the variable %s" % name)
+        for name in row.get("settings", {}):
+            if name not in settings:
+                say("the build has no setting %s" % name)
         for pattern in row.get("needs", []):
             try:
                 re.compile(pattern)
             except re.error as e:
                 say("needs: %s: %s" % (pattern, e))
+                continue
+            # Its longest plain words must stand in the bench or the engine: a line nothing prints voids every run.
+            for word in re.findall(r"[A-Za-z][A-Za-z_' ]{3,}[A-Za-z]", re.sub(r"\\[a-zA-Z]|\[[^]]*\]", " ", pattern)):
+                if not any(part in code or part in bench for part in (word, word.split(" ")[0])) or not all(w in code or w in bench for w in word.split(" ")):
+                    say("needs: nothing in the bench or the engine prints '%s'" % word)
         if row.get("shots"):
             path = os.path.join(here, row["shots"])
             if not os.path.isfile(path):
@@ -176,7 +187,37 @@ def stop(process):
     process.wait()
 
 
+OVERRIDE_MARK = "; written by run_slot.py for one row, and removed after it\n"
+
+
+def write_override(path, settings):
+    """Project settings that are read at the start. Never over a file somebody else put there."""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            if f.readline() != OVERRIDE_MARK:
+                raise FileExistsError("%s is there already and not this script's" % path)
+        os.remove(path)
+    if settings:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(OVERRIDE_MARK)
+            for name, value in settings.items():
+                section, key = name.split("/", 1)
+                f.write("[%s]\n%s=%s\n" % (section, key, json.dumps(value)))
+
+
 def run(row, slot, here, out, repos, exes, deadline):
+    override = os.path.join(repos[row["exe"]], row["dir"], "override.cfg")
+    try:
+        write_override(override, row.get("settings", {}))
+    except FileExistsError as e:
+        return {"result": "failed", "lost": False, "why": str(e), "minutes": 0}
+    try:
+        return launch(row, slot, here, out, repos, exes, deadline)
+    finally:
+        write_override(override, {})
+
+
+def launch(row, slot, here, out, repos, exes, deadline):
     folder = os.path.join(out, row["id"])
     os.makedirs(folder, exist_ok=True)
     outside = slashed(folder)
@@ -257,6 +298,7 @@ def main():
     parser.add_argument("--repo", action="append", default=[], metavar="NAME=PATH")
     parser.add_argument("--out", default="slot_out")
     parser.add_argument("--until", default="", metavar="HH:MMZ", help="no launch runs past this time (UTC)")
+    parser.add_argument("--wait", action="store_true", help="stay while rows wait for a program that is not there yet")
     parser.add_argument("--only", default="", help="row ids, with commas")
     options = parser.parse_args()
     here = os.path.dirname(os.path.abspath(options.slot))
@@ -266,6 +308,9 @@ def main():
     for line in bad:
         print("BAD " + line)
     print("SLOT_CHECK %s: %d rows, about %.0f minutes, %d things to put right" % ("FAIL" if bad else "PASS", len(slot["rows"]), sum(float(r.get("minutes", 0)) for r in slot["rows"]), len(bad)))
+    for name in sorted({r["exe"] for r in slot["rows"] if "exe" in r}):
+        if options.exe and not os.path.isfile(exes.get(name, "")):
+            print("SLOT_CHECK program %s is not there yet: %s" % (name, exes.get(name, "no --exe for it")))
     if options.check or bad:
         return 1 if bad else 0
     deadline = 0.0
@@ -290,6 +335,7 @@ def main():
         except ValueError as e:
             print("SLOT the list does not read (%s): going on with the last one" % e, flush=True)
         row = None
+        waiting = False
         for r in slot["rows"]:
             if r["id"] in status or (options.only and r["id"] not in options.only.split(",")):
                 continue
@@ -300,8 +346,15 @@ def main():
             if deadline and time.time() + float(r["minutes"]) * 60 > deadline:
                 skip(r, "its %s minutes would end after %s" % (r["minutes"], options.until))
                 continue
+            if not os.path.isfile(exes.get(r["exe"], "")):
+                skip(r, "its program is not there yet")
+                waiting = True
+                continue
             row = r
             break
+        if row is None and waiting and options.wait:
+            time.sleep(5)
+            continue
         if row is None:
             break
         others = godot_running()

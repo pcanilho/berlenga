@@ -686,6 +686,16 @@ lamps), batch 4 against this change:
   (`snow_glint_apply_specular()`): 127,852 -> 122,769 instructions and 280 -> 270 registers once that function no longer
   reads `snow_exact_glints` (PR 935), the same size as before until then.
 
+How far it reaches: the short way holds for every traced hit on a terrain material, by the shader's code; how much a hit
+saves depends on where it lies. `TERRAIN_VT_STATS=1` prints it for the camera's hits every 60 frames, sampled as the
+page reports are:
+
+`GROUND_HITS sampled=N patch=N landscape=N patch_whole=N landscape_whole=N`
+
+`patch` lies round a character, where vertex() works out the place alone (the largest cut); `landscape` leaves out the
+relief's fade only. `whole`: the hits of each that no page served, which run the whole material after the small one.
+Bounces always read pages and are not counted. A report is marked by the same condition vertex() branches on.
+
 ## Compatibility (22 Dec, the material failed to link on GL)
 
 The material linked about sixty samplers on OpenGL ("Too many fragment shader texture samplers" on llvmpipe, 32 units).
