@@ -73,6 +73,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_blend_alpha = false;
 	uses_depth_prepass_alpha = false;
 	uses_discard = false;
+	uses_page_feedback = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -146,6 +147,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;
 
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
+	actions.write_flag_pointers["PAGE_FEEDBACK"] = &uses_page_feedback;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
@@ -200,6 +202,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 		ERR_FAIL_MSG("Shader compilation failed.");
 	}
 
+	has_camera_cutout = code.contains("bool camera_cutout_discard(");
 	discard_only_camera_cutout = uses_discard && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code);
 
 	if (version.is_null()) {
@@ -752,10 +755,10 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
-		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
-		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
+		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
-			actions.renames["REGION_REACH" + itos(i)] = "true";
+			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
@@ -913,6 +916,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";
+		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n";
 		actions.usage_defines["DEPTH"] = "#define DEPTH_USED\n";
 
 		actions.render_mode_defines["skip_vertex_transform"] = "#define SKIP_TRANSFORM_USED\n";

@@ -573,7 +573,40 @@ void MDCommandBuffer::copy_texture(RDD::TextureID p_src_texture, RDD::TextureID 
 	// If source and destination have different formats and at least one is compressed, a temporary buffer is required.
 	bool need_tmp_buffer = (src_fmt != dst_fmt) && (src_is_compressed || dst_is_compressed);
 	if (need_tmp_buffer) {
-		ERR_FAIL_MSG("not implemented: copy with intermediate buffer");
+		// A block of one is a texel or a block of the other, with the same bytes: compressed blocks a compute shader wrote to
+		// an integer texture, for one (as Vulkan's vkCmdCopyImage). The extent is in the source's texels.
+		const Extent2D src_block = pf.getBlockTexelSize(src_fmt);
+		const Extent2D dst_block = pf.getBlockTexelSize(dst_fmt);
+		const NS::UInteger block_bytes = pf.getBytesPerBlock(src_fmt);
+		for (uint32_t i = 0; i < p_regions.size(); i++) {
+			const RDD::TextureCopyRegion &region = p_regions[i];
+			const uint32_t src_level = region.src_subresources.mipmap;
+			const uint32_t dst_level = region.dst_subresources.mipmap;
+			const MTL::Origin src_origin = MTLOriginFromVector3i(region.src_offset);
+			const MTL::Origin dst_origin = MTLOriginFromVector3i(region.dst_offset);
+			const MTL::Size src_size = clampMTLSize(MTLSizeFromVector3i(region.size), src_origin, mipmapLevelSizeFromTexture(src, src_level));
+			const NS::UInteger blocks_x = Math::division_round_up(uint32_t(src_size.width), src_block.width);
+			const NS::UInteger blocks_y = Math::division_round_up(uint32_t(src_size.height), src_block.height);
+			// The last blocks may reach past the level's edge.
+			const MTL::Size dst_size = clampMTLSize(MTL::Size(blocks_x * dst_block.width, blocks_y * dst_block.height, src_size.depth), dst_origin, mipmapLevelSizeFromTexture(dst, dst_level));
+			if (blocks_x == 0 || blocks_y == 0 || src_size.depth == 0) {
+				continue;
+			}
+			const NS::UInteger row = blocks_x * block_bytes;
+			const NS::UInteger image = row * blocks_y;
+			const NS::UInteger layer_bytes = image * src_size.depth;
+			const uint32_t layers = region.src_subresources.layer_count;
+			// The command buffer keeps it until the GPU is done.
+			NS::SharedPtr<MTL::Buffer> tmp = NS::TransferPtr(device_driver->get_device()->newBuffer(layer_bytes * layers, MTL::ResourceStorageModePrivate));
+			ERR_FAIL_COND_MSG(!tmp, "Out of memory for a texture copy's intermediate buffer.");
+			for (uint32_t layer = 0; layer < layers; layer++) {
+				enc->copyFromTexture(src, region.src_subresources.base_layer + layer, src_level, src_origin, src_size,
+						tmp.get(), layer_bytes * layer, row, image);
+				enc->copyFromBuffer(tmp.get(), layer_bytes * layer, row, image, dst_size,
+						dst, region.dst_subresources.base_layer + layer, dst_level, dst_origin);
+			}
+		}
+		return;
 	}
 
 	if (src_fmt != dst_fmt) {

@@ -2930,6 +2930,9 @@
 		<constant name="SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT" value="22" enum="Features">
 			Support for reading and writing storage images in shaders that declare no image format. On Vulkan, requires the [code]shaderStorageImageReadWithoutFormat[/code] and [code]shaderStorageImageWriteWithoutFormat[/code] features. On Metal, requires read-write texture tier 2 (A13 and later).
 		</constant>
+		<constant name="SUPPORTS_FRAGMENT_PIPELINE_STORES" value="23" enum="Features">
+			Support for storage buffer and image writes from fragment shaders. On Vulkan, requires the [code]fragmentStoresAndAtomics[/code] feature.
+		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.
 		</constant>
