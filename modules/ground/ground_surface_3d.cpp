@@ -5014,6 +5014,8 @@ void GroundSurface3D::_update_fine_tiles() {
 					}
 				}
 			}
+			mark_fine = want.ptr();
+			mark_merged = merged.ptr();
 		}
 		for (int i = 0; i < count; i++) {
 			if (m.ledges[i] && !want[i]) {
