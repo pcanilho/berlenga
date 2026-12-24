@@ -445,12 +445,18 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	const Rect2 old_plan(world.position.x, world.position.z, world.size.x, world.size.z);
 	if (!plan.is_equal_approx(old_plan)) {
 		// A new world: its coarsest level is the smallest whose pages cover it 8 x 8 or fewer. No old page is read.
+		// Those pages are always held and nothing is read before they all are, so in a small cache they are fewer: a fifth
+		// of it at most, with the row and column more that a world off the page grid takes. From 22 pages a side, 8 x 8.
+		int cover = 8;
+		while (cover > 1 && 5 * (cover + 1) * (cover + 1) > atlas_pages * atlas_pages) {
+			cover--;
+		}
 		invalidate(Rect2(-1e9, -1e9, 2e9, 2e9));
 		world = p_world;
 		const double extent = MAX(world.size.x, world.size.z);
 		levels = MAX_LEVELS;
 		for (int l = 0; l < MAX_LEVELS; l++) {
-			if (Math::ceil(extent / _page_size(l)) <= 8.0) {
+			if (Math::ceil(extent / _page_size(l)) <= double(cover)) {
 				levels = l + 1;
 				break;
 			}

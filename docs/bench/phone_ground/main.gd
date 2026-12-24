@@ -8,7 +8,7 @@
 #   --walk=M         metres walked for the last still (default 12)
 #   --min-psnr=DB    pages against the blend (default 30)
 #   --cache=N        N x N pages held instead of the quality level's. SwiftShader (Android emulator) unpacks a whole atlas in
-#                    software after each page copied into it: --cache=6 there. Its times and memory then say nothing.
+#                    software after each page copied into it: --cache=8 there. Its times and memory then say nothing.
 # The log ends with "PHONE_SCENE ground PASS", FAIL or UNSUPPORTED and why.
 extends Node3D
 
@@ -170,7 +170,7 @@ func _run() -> void:
 	print("PHONE_GROUND settled after %d frames" % took)
 	var vt := _land.get_virtual_texture()
 	if vt == null or not vt.is_ready():
-		_finish("FAIL: the ground has no pages after %d frames" % took)
+		_finish("FAIL: the ground reads no pages after %d frames (%d of %d slots hold one)" % [took, vt.get_resident_count() if vt else 0, vt.get_capacity() if vt else 0])
 		return
 	if vt.get_feedback_held_share() < 0.0:
 		# No buffer writes in fragment shaders, or too few storage buffers: pages by distance, never the page shader.

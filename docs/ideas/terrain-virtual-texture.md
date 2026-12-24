@@ -865,6 +865,9 @@ tile ever drew with the page-only shader (0 of 64 in the landscape edit bench, a
 - The page-only shader for whole tiles, compiled in the background as on Forward+. There is no per-pixel split and no
   pick pass: both need the depth prepass Mobile does not have.
 - The cache is 12, 14, 16 and 20 pages a side by quality level (67, 90, 118 and 185 MB), and 4 pages bake a frame.
+- The coarsest level is always held, and no page is read before all of it is. At up to 8 x 8 pages over the world, and a
+  row and a column more off the page grid, that was up to 81 of the Low level's 144 pages, and a cache of 8 pages a side
+  could never start. It takes a fifth of the cache at most now; from 22 pages a side nothing changes.
 
 `docs/bench/phone_ground` checks all of it and runs on a phone through tools/phone_test.sh.
 
