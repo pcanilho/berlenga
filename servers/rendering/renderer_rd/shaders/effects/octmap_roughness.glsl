@@ -15,6 +15,9 @@ layout(set = 0, binding = 0) uniform sampler2D source_oct;
 layout(OCTMAP_FORMAT, set = 1, binding = 0) uniform restrict writeonly image2D dest_octmap;
 
 #include "../oct_inc.glsl"
+#ifdef ROUND_R11G11B10
+#include "../float_color_dither_inc.glsl"
+#endif
 #include "octmap_roughness_inc.glsl"
 
 void main() {
@@ -81,7 +84,11 @@ void main() {
 				}
 			}
 
-			imageStore(dest_octmap, ivec2(id), vec4(sum.rgb / sum.a, 1.0));
+			vec4 color = vec4(sum.rgb / sum.a, 1.0);
+#ifdef ROUND_R11G11B10
+			color.rgb = float_color_dither(color.rgb, vec3(0.5)); // To the nearest: a GPU may round down, and the levels are made from each other.
+#endif
+			imageStore(dest_octmap, ivec2(id), color);
 		}
 	}
 }

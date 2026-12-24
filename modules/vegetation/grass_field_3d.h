@@ -358,8 +358,10 @@ private:
 		MultiMeshInstance3D *mmi = nullptr;
 		uint32_t generation = 0;
 		float built_near = 0.0f; // Holds every blade kept at this distance or farther.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
 	};
 	HashMap<Vector3i, RingTile> ring_tiles;
+	uint64_t tile_stamp = 0; // Counts ring and shell updates.
 	bool blade_shadows_on = true; // rendering/vegetation/grass_cast_shadows as last applied
 	int _blade_shadows(int p_level) const; // A GeometryInstance3D::ShadowCastingSetting
 	void _follow_blade_shadows();
@@ -442,7 +444,9 @@ private:
 	// the shader reads it as lodge_map (r, g: direction * 0.5 + 0.5, b: amount).
 	static constexpr int LODGE_N = 96;
 	static constexpr float LODGE_CELL = 4.0f;
-	static constexpr int LODGE_ROWS_PER_FRAME = 8;
+	static constexpr int LODGE_ROWS_PER_FRAME = 8; // at most (weather run fast)
+	// Weather seconds a sweep of the grid takes: a stand goes down over 90 s, so a step moves it a fiftieth of its way.
+	static constexpr double LODGE_SWEEP_S = 2.0;
 	bool lodging = true;
 	bool fairy_rings = true; // Meadow fairy rings (fairy_rings.h) in the blades; crops never.
 	bool deer_beds = true; // Deer beds (deer_beds.h) in the blades; crops never.
@@ -479,6 +483,7 @@ private:
 	LocalVector<float> lodge_amt;
 	LocalVector<Vector2> lodge_dir;
 	LocalVector<double> lodge_row_time; // lodge_clock the row was last stepped at.
+	double lodge_rows_due = 0.0;
 	double lodge_clock = 0.0; // Weather seconds since the grid was placed.
 	int lodge_row = 0;
 	int lodge_any = 0; // Cells lodged at the last sweep.
@@ -543,6 +548,7 @@ private:
 		MeshInstance3D *mi = nullptr;
 		uint32_t generation = 0;
 		int cells = 0; // Columns a side.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
 		int columns = 0; // Columns with sward.
 	};
 	HashMap<Vector2i, ShellTile> shell_tiles;

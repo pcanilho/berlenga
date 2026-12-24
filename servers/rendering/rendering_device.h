@@ -296,12 +296,14 @@ public:
 	Error buffer_update_ranges(RID p_buffer, VectorView<BufferUpdateRange> p_ranges);
 	Error buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_size);
 	Vector<uint8_t> buffer_get_data(RID p_buffer, uint32_t p_offset = 0, uint32_t p_size = 0); // This causes stall, only use to retrieve large buffers for saving.
+	void buffers_get_data(const LocalVector<RID> &p_buffers, LocalVector<Vector<uint8_t>> &r_data); // Several whole buffers for one stall. One that can't be read comes back empty.
 	Error buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset = 0, uint32_t p_size = 0);
 	uint64_t buffer_get_device_address(RID p_buffer);
+	String buffer_describe_device_address(uint64_t p_address) const; // For error reports; empty where not tracked.
 	uint8_t *buffer_persistent_map_advance(RID p_buffer);
 	void buffer_flush(RID p_buffer);
 
-#ifdef DEV_ENABLED
+#ifdef DEBUG_ENABLED
 	struct BufferAddressRange {
 		RID buffer;
 		uint64_t address = 0;
@@ -1292,10 +1294,6 @@ private:
 	RID_Owner<RenderPipeline, true> render_pipeline_owner;
 
 	bool pipeline_cache_enabled = false;
-	size_t pipeline_cache_size = 0;
-	size_t pipeline_cache_max_size = 0; // Bytes; from rendering/rendering_device/pipeline_cache/max_size_mb.
-	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
-	String pipeline_cache_file_path;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint64_t pipeline_cache_check_usec = 0;
 	// Guards the fields above, never held across a driver call. The driver's cache reads wait while another thread
@@ -1303,9 +1301,7 @@ private:
 	// and under no lock the render thread takes.
 	Mutex pipeline_cache_mutex;
 
-	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
-	void _update_pipeline_cache_now(bool p_closing);
 
 	struct ComputePipeline {
 		RID shader;
@@ -2477,7 +2473,7 @@ protected:
 public:
 	void _free_internal(RID p_id);
 	void _begin_frame(bool p_presented = false);
-	void _end_frame();
+	void _end_frame(bool p_frame_goes_on = false);
 	void _execute_frame(bool p_present);
 	void _stall_for_frame(uint32_t p_frame);
 	void _stall_for_previous_frames();

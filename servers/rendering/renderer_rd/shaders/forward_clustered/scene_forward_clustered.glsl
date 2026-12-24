@@ -1012,6 +1012,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output3 = vec4(0.0);
 	float bake_output4 = 0.0; // to the fifth attachment (R32F), where depth goes outside the bake pass
 	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
+	bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only.
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -1584,11 +1585,32 @@ void fragment_shader(in SceneData scene_data) {
 	vec3 pt_ambient = vec3(0.0);
 	vec3 pt_light_color = vec3(0.0);
 	vec3 pt_light_dir = vec3(0.0, 1.0, 0.0);
+	float pt_light_spread = 0.0;
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(MODE_RENDER_SDF)
 	pt_lit = implementation_data.pt_light_cache_enabled;
 	if (pt_lit) {
-		float pt_s = log(max(-vertex.z, implementation_data.pt_light_cache_near) / implementation_data.pt_light_cache_near) * implementation_data.pt_light_cache_inv_log;
-		vec3 pt_uvw = vec3(screen_uv, clamp(pt_s, 0.0, 1.0));
+		vec3 pt_at = vertex;
+		vec2 pt_uv = screen_uv;
+		if (!bool(instances.data[instance_index].flags & INSTANCE_FLAGS_PARTICLES)) {
+			// A surface divides the light on its two sides, but a cell it cuts through holds a mix of both, another in each
+			// cell: a window of a lit room showed the grid. So the light is read off the surface, on the viewer's side, as
+			// probe volumes bias their lookup (Majercik et al., "Dynamic Diffuse Global Illumination with Ray-Traced
+			// Irradiance Fields", 2019): as far as the cells the filter reads reach along the normal.
+			mat4 pt_projection = projection_matrix;
+			vec3 pt_cells = vec3(textureSize(sampler3D(pt_light_cache_irradiance, SAMPLER_LINEAR_CLAMP), 0));
+			bool pt_ortho = pt_projection[2][3] == 0.0;
+			vec3 pt_cell = vec3((pt_ortho ? 1.0 : -vertex.z) * 2.0 / (abs(vec2(pt_projection[0][0], pt_projection[1][1])) * pt_cells.xy),
+					-vertex.z * (exp(1.0 / (implementation_data.pt_light_cache_inv_log * pt_cells.z)) - 1.0));
+			vec3 pt_normal = dot(geo_normal, view) < 0.0 ? -geo_normal : geo_normal;
+			pt_at += pt_normal * (1.5 * dot(abs(pt_normal), pt_cell));
+			vec4 pt_clip = pt_projection * vec4(pt_at, 1.0);
+			vec4 pt_clip_from = pt_projection * vec4(vertex, 1.0);
+			if (pt_clip.w > 0.0) {
+				pt_uv += (pt_clip.xy / pt_clip.w - pt_clip_from.xy / pt_clip_from.w) * 0.5;
+			}
+		}
+		float pt_s = log(max(-pt_at.z, implementation_data.pt_light_cache_near) / implementation_data.pt_light_cache_near) * implementation_data.pt_light_cache_inv_log;
+		vec3 pt_uvw = vec3(pt_uv, clamp(pt_s, 0.0, 1.0));
 		vec3 pt_e = textureLod(sampler3D(pt_light_cache_irradiance, SAMPLER_LINEAR_CLAMP), pt_uvw, 0.0).rgb;
 		vec3 pt_d = textureLod(sampler3D(pt_light_cache_direction, SAMPLER_LINEAR_CLAMP), pt_uvw, 0.0).xyz;
 		float pt_lum = max(dot(pt_e, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
@@ -1597,6 +1619,12 @@ void fragment_shader(in SceneData scene_data) {
 		mat3 pt_view = transpose(mat3(scene_data.view_matrix[0].xyz, scene_data.view_matrix[1].xyz, scene_data.view_matrix[2].xyz));
 		pt_light_dir = pt_len > 1e-6 ? normalize(pt_view * (pt_d / pt_len)) : vec3(0.0, 1.0, 0.0);
 		pt_light_color = pt_e * pt_k;
+		// The cell's light is a mean over directions, not one lamp: a von Mises-Fisher lobe with that mean's length
+		// (Banerjee et al. 2005), which a smooth surface mirrors as a glow as wide as the lobe. As a point light, its
+		// highlight would be a spark in one cell and not in the next. In the half vector's domain, the GGX lobe's
+		// squared width grows by 1 / (2 kappa) (Wang et al., "All-Frequency Rendering of Dynamic, Spatially-Varying
+		// Reflectance", 2009); Frostbite widens its lightmaps' highlight by the same length (O'Donnell, GDC 2018).
+		pt_light_spread = 0.5 * (1.0 - pt_k * pt_k) / max(pt_k * (3.0 - pt_k * pt_k), 1e-4);
 		pt_ambient = pt_e * (1.0 - pt_k) * (1.0 / (4.0 * M_PI));
 	}
 #endif
@@ -2702,8 +2730,10 @@ void fragment_shader(in SceneData scene_data) {
 		float hg = (1.0 - g * g) / (4.0 * M_PI * pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5));
 		diffuse_light += pt_light_color * (0.7 * hg + 0.3 / (4.0 * M_PI));
 	} else if (pt_lit && dot(pt_light_color, vec3(1.0)) > 0.0) {
+		float pt_alpha = roughness * roughness;
+		float pt_roughness = sqrt(sqrt(min(pt_alpha * pt_alpha + pt_light_spread, 1.0)));
 		light_compute(normal, pt_light_dir, normalize(view), 0.0, pt_light_color,
-				true, 1.0, f0, roughness, metallic, 1.0, albedo, alpha, screen_uv, energy_compensation,
+				true, 1.0, f0, pt_roughness, metallic, 1.0, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
@@ -3238,6 +3268,12 @@ void main() {
 #ifndef SCREEN_TEXTURE_USED
 		discard;
 #else
+#ifdef MODE_RENDER_DEPTH
+		// These passes' depth buffers start empty: what the opaque scene hides goes before the material runs.
+		if (FS_FRAG_COORD.z <= scene_depth_fetch()) {
+			discard;
+		}
+#endif
 		if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_BEHIND)) {
 			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
 			if (FS_FRAG_COORD.z >= front * (1.0 - 1.0e-3)) {

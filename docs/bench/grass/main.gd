@@ -213,10 +213,13 @@ var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the fram
 # --pt-scale=S: path traced stills (not --realtime) through DLSS from S of the output instead of DLAA (1.0), so a
 # reuse A/B sees the input Ray Reconstruction gets at a realtime scale. A shot key too. With --fixed-fps every launch
 # reaches its first shot's still at the same moment (the clock stops there, see _process), so a launch per setting and
-# a 64 spp still after it (frozen, --pt-scale=1) give same-moment stills against a reference.
+# a reference after it (--hold, --pt-scale=1, several frames of HOLD_SPP_MAX samples) give same-moment stills.
 var pt_scale := 1.0
 var time_frames := 240
 var walk := 0.0 # --walk=M (GRASS_SHOT_KEYS).
+var eye := "" # --eye=H:PITCH:AHEAD (GRASS_SHOT_KEYS).
+var eye_home := Transform3D() # The camera's own place while a shot moves it by --eye.
+var eye_moved := false
 var walk_home := Vector3.INF # Where the walk started; the next shot starts there again.
 var time_ci := 0.0 # --time-ci=TOL: see _timing_settled()
 var _time_frames_set := false # --time-frames given (command line or shot): a fixed window
@@ -345,7 +348,13 @@ var t_frames := 0
 # frames, the same way in every shot: standing still leaves out all that a moving view makes new.
 # --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
 # many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "walk"]
+# Its samples a frame stop at HOLD_SPP_MAX and the rest become more frames, which Ray Reconstruction gathers: a held
+# frame of 32 samples at 2560x1440 is seconds of GPU work, and Windows resets a GPU that does not answer for 2 s.
+const HOLD_SPP_MAX := 8
+# --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
+# heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
+# where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "walk", "eye"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
@@ -552,6 +561,8 @@ func _ready() -> void:
 		if a.begins_with("--set="): # --set=<setting path>:<value>, e.g. --set=rendering/pathtracing/radiance_cache:0
 			var kv := a.substr(6).split(":")
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
+			if kv[0] == "rendering/textures/default_filters/texture_mipmap_bias":
+				get_viewport().texture_mipmap_bias = float(kv[1]) # The window read the setting before this script ran.
 	_follow_vrs_mode()
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
@@ -737,6 +748,7 @@ func _ready() -> void:
 			time_frames = int(a.substr(14))
 			_time_frames_set = true
 		elif a.begins_with("--walk="): walk = float(a.substr(7))
+		elif a.begins_with("--eye="): eye = a.substr(6)
 		elif a.begins_with("--time-ci="): time_ci = float(a.substr(10))
 		elif a == "--raster-time": raster_time = 8
 		elif a.begins_with("--raster-time="): raster_time = int(a.substr(14))
@@ -3630,6 +3642,7 @@ func _pollen_cloud_view() -> void:
 	WorldContracts.set_weather(w)
 	var pc := PollenCloud3D.new()
 	pc.name = "PollenCloud"
+	pc.min_optical_depth = 0.0 # the sward alone is too thin to see: run its grid all the same
 	add_child(pc)
 	pc.update_sources()
 	print("GRASS_POLLEN release %.2f grass sources %d conifer %d flow %s" % [pc.get_release(), pc.get_grass_sources(), pc.get_conifer_sources(), str(pc.has_flow())])
@@ -4877,7 +4890,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale, "time-frames-set": _time_frames_set, "walk": walk}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale, "time-frames-set": _time_frames_set, "walk": walk, "eye": eye}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4954,7 +4967,12 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
 	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
-	frames = p_from + int(p_shot.get("frames", _shot_cmd["frames"]))
+	var shot_frames := int(p_shot.get("frames", _shot_cmd["frames"]))
+	if p_shot.has("hold") and not raster and realtime <= 0.0 and spp > HOLD_SPP_MAX:
+		shot_frames *= ceili(float(spp) / HOLD_SPP_MAX)
+		print("GRASS_HOLD_SPLIT %d samples a frame as %d frames of %d" % [spp, shot_frames, HOLD_SPP_MAX])
+		spp = HOLD_SPP_MAX
+	frames = p_from + shot_frames
 	out = String(p_shot.get("out", _shot_cmd["out"]))
 	# This shot's settings over the launch's: the previous shot's put back first.
 	for k in _shot_set_saved:
@@ -4991,6 +5009,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	if walk_home.is_finite():
 		get_viewport().get_camera_3d().position = walk_home
 		walk_home = Vector3.INF
+	_set_eye(str(p_shot.get("eye", _shot_cmd["eye"])))
 	pt_scale = float(p_shot.get("pt-scale", _shot_cmd["pt-scale"]))
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
@@ -5003,6 +5022,26 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 # their parent). Prints GRASS_HIDE with what it hid, so a name that matched nothing shows.
 # --plant-shader=MODES on a later shot (see the header): the plants' own shaders edited for that shot, put back after it.
 var _plant_shader_saved := {} # Shader -> its code
+
+
+# --eye: the camera over the ground at a height and pitch, back where it was without one.
+func _set_eye(p_eye: String) -> void:
+	var cam := get_viewport().get_camera_3d()
+	if eye_moved:
+		cam.global_transform = eye_home
+		eye_moved = false
+	if p_eye.is_empty():
+		return
+	var at := p_eye.split_floats(":")
+	eye_home = cam.global_transform
+	eye_moved = true
+	var ahead := -eye_home.basis.z
+	ahead = Vector3(ahead.x, 0.0, ahead.z).normalized()
+	var p := eye_home.origin + ahead * (at[2] if at.size() > 2 else 0.0)
+	p.y = height(p.x, p.z) + at[0]
+	var pitch := deg_to_rad(at[1] if at.size() > 1 else 0.0)
+	cam.look_at_from_position(p, p + ahead * cos(pitch) + Vector3.DOWN * sin(pitch))
+	print("GRASS_EYE at %s, %.2f m over the ground, %.1f degrees down" % [str(p), p.y - height(p.x, p.z), rad_to_deg(pitch)])
 
 
 func _shot_plant_shader(p_modes: String) -> void:

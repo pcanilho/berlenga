@@ -131,7 +131,7 @@ share: "tall-meadow.jpg"
 - **Plants on deadwood** (`PlantSpecies.deadwood_rule`): ground plants keep off fallen logs, and moss, wood sorrel, seedlings and ferns grow on and along them.
 - **Woodland mushrooms** (`PlantGenerator`, `PlantSpecies.patch_ring`, `PlantSpecies.deadwood_from_wood`): fly agaric, cep, chanterelle, brittlegill, clouded agaric and honey fungus, with stalks, caps, gills or tubes, rings and warts, come up under their host trees from late summer to the first frost; honey fungus grows in clumps out of the side of deadwood, clouded agaric in fairy-ring arcs.
 - **Leaf drift** (`PlantSpecies.litter_range`, `VegetationField3D.litter_wind`; `RULE_LITTER_DRIFT`, `PRESET_LEAF_BANK`): fallen leaves drift past the crowns into edges and clearings, farther downwind, pile into hollows and against trunks, logs and stones, and leave ridges swept bare.
-- **Pollen clouds** (`PollenCloud3D`; needs PhysX Flow): conifers and flowering grass shed a yellow haze in dry wind.
+- **Pollen clouds** (`PollenCloud3D`; needs PhysX Flow): flowering conifers shed a yellow haze in dry wind.
 - **Seed down** (`SeedDown3D`): dry wind looses dandelion, thistle and willowherb seeds that drift on the air and catch in the grass.
 - **Falling leaves** (`LeafFall3D`, `creep_speed`, `field_litter`): leaves fall from the crowns through the wind as autumn sheds them, slide and flip along the ground in a breeze to settle in the leaf drifts, and gusts and passing bodies lift them off the ground; on ponds and rivers they float and drift, and on snow they lie until it melts and brings them back out.
 - **Wetland plants** (`PlantSpecies.floating`, `water_depth_range`): reed, bulrush, rush and water lilies zoned by water depth, lilies floating on the surface.
@@ -169,7 +169,7 @@ share: "tall-meadow.jpg"
 - **Per-stem sway** (always on): each frond, cane and stem rocks about its own base at a frequency set by its height and stiffness.
 - **Near and far meshes** (`PlantSpecies.near_meshes`, `near_range`): heavier meshes near the camera, crossfaded with dithering a few plants at a time.
 - **Far thinning** (`PlantSpecies.far_color`; VegetationField3D `far_reach`, `far_shell`): plants thin out one by one in blue-noise order with distance, out to three times their range, and leave their colour on the ground beyond, with no tile pops; taller cover drapes on to the horizon as a shell.
-- **Far plants as volume** (`VegetationField3D.far_volume`): past their range, plants keep a porous voxel shell of their leaf cover out to 150 m.
+- **Far plants as volume** (`VegetationField3D.far_volume`): past their range, plants keep their leaf cover as fewer, larger leaves out to 150 m.
 - **Plant impostors** (`PlantGenerator.make_impostor()`, `add_impostors()`, `impostor_range`): large plants turn into octahedral impostors past a range in raster (brambles and bracken past 15 m), while path tracing keeps the meshes; an oak wood view drops from 3.91M to 2.98M triangles.
 - **Plant surveys** (`VegetationField3D.plant_survey`; `PlantSurvey`: `records`, `min_height`, `complete`): surveyed trees and shrubs stand at their measured position and height, as the closest variant by crown form; a complete survey replaces the generated plants in its area.
 

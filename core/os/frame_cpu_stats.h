@@ -59,6 +59,7 @@ public:
 		SETUP_INDEXERS, // BVH incremental optimisation
 		SETUP_SCENE_RENDER, // dirty skies, fog settings
 		SETUP_DIRTY_INSTANCES, // _update_dirty_instance for every queued instance
+		SETUP_PAIRING, // then pairing them with the lights, probes and decals they meet
 		SETUP_RES_GLOBALS, // global shader uniforms
 		SETUP_RES_MATERIALS, // queued material updates
 		SETUP_RES_MULTIMESHES, // dirty MultiMesh uploads and AABB rebuilds
@@ -78,6 +79,7 @@ public:
 
 	enum Count {
 		DIRTY_INSTANCES, // instances processed by update_dirty_instances
+		DIRTY_PAIR_CHANGES, // pairs won and lost
 		DIRTY_AABB, // of which with an AABB update
 		DIRTY_DEPENDENCIES, // of which with a dependency (materials, mesh) update
 		DIRTY_SET_TRANSFORM, // instance_set_transform calls that changed the transform
@@ -115,6 +117,8 @@ public:
 	static void count(Count p_count, uint64_t p_n = 1);
 	// One processed dirty instance: its base type, CPU time and owner (the node that made it, 0 if none).
 	static void dirty_instance(int p_base_type, uint64_t p_usec, ObjectID p_owner);
+	// One node's step in the frame (its internal and own notification): the FRAME_CPU_NODES line names the costliest.
+	static void node_step(ObjectID p_node, bool p_physics, uint64_t p_usec);
 	// One material update: its shader (path, or the head of its code) and CPU time.
 	static void material_update(const String &p_shader, uint64_t p_usec);
 	// One material_set_param call that queued an update: the parameter, and whether its value is the one it had.

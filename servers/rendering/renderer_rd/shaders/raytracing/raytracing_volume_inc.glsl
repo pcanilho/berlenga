@@ -49,6 +49,9 @@ layout(set = 0, binding = 49, std430) restrict readonly buffer RTVolumeParamsBuf
 #define RTV_NO_BLOCK 0xFFFFFFFFu
 
 bool rt_volume_enabled() {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_VOLUME)) {
+		return false;
+	}
 	return rt_volume.world_max.w > 0.5;
 }
 
