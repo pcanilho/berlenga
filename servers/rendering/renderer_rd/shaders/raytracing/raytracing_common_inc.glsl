@@ -549,20 +549,6 @@ bool rt_material_feature(uint p_feature) {
 	return (uint(get_rt_param(RT_PARAM_MATERIAL_FEATURES)) & p_feature) != 0u;
 }
 
-// The share of a path vertex's shadow rays that filter (rendering/pathtracing/thin_shadow_share_by_throughput). Light met
-// after a bounce reaches the pixel through what the path still carries, p_throughput, so its rays are chosen in that
-// proportion: the least noise for a given number of filtering rays (Rath et al., "EARS: Efficiency-Aware Russian Roulette
-// and Splitting", SIGGRAPH 2022: survival follows the root of second moment over cost). One chosen ray never brings the
-// pixel more than a camera hit's could, until the floor, which bounds the light a cache record takes undimmed.
-#define RT_THIN_SHADOW_SHARE_FLOOR 0.2
-float rt_thin_shadow_vertex_share(vec3 p_throughput) {
-	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
-	if (share >= 1.0 || !rt_material_feature(RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT)) {
-		return share;
-	}
-	return share * clamp(max(p_throughput.r, max(p_throughput.g, p_throughput.b)), RT_THIN_SHADOW_SHARE_FLOOR, 1.0);
-}
-
 // Project a world-space point to UV through an unjittered VP.
 vec2 project_uv(vec3 world_pos, mat4 vp) {
 	vec4 clip = vp * vec4(world_pos, 1.0);
