@@ -2872,7 +2872,8 @@ Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_cal
 			return err;
 		}
 
-		const bool flush_frames = (get_data_request.frame_local_count > 0) && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+		const bool flush_all = required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+		const bool flush_frames = get_data_request.frame_local_count > 0 && flush_all;
 		if (flush_frames) {
 			if (_buffer_make_mutable(buffer, p_buffer)) {
 				// The buffer must be mutable to be used as a copy source.
@@ -2883,13 +2884,23 @@ Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_cal
 				uint32_t local_index = get_data_request.frame_local_index + i;
 				draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, frames[frame].download_buffer_staging_buffers[local_index], frames[frame].download_buffer_copy_regions[local_index]);
 			}
+
+			// The staging memory is about to be used again: the wait below reads out what it holds of this buffer.
+			BufferGetDataRequest part = get_data_request;
+			part.callback = Callable();
+			frames[frame].download_buffer_get_data_requests.push_back(part);
 		}
 
 		_staging_buffer_execute_required_action(download_staging_buffers, required_action);
 
 		if (flush_frames) {
+			get_data_request.landed = download_landed;
+			get_data_request.landed_size = submit_from;
+			download_landed = Vector<uint8_t>();
 			get_data_request.frame_local_count = 0;
-			get_data_request.frame_local_index = frames[frame].download_buffer_copy_regions.size();
+		}
+		if (flush_all) {
+			get_data_request.frame_local_index = frames[frame].download_buffer_copy_regions.size(); // The wait emptied them.
 		}
 
 		RDD::BufferCopyRegion region;
@@ -4400,19 +4411,29 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 					Error err = _staging_buffer_allocate(download_staging_buffers, to_allocate, required_align, block_write_offset, block_write_amount, required_action, false);
 					ERR_FAIL_COND_V(err, ERR_CANT_CREATE);
 
-					const bool flush_frames = (get_data_request.frame_local_count > 0) && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+					const bool flush_all = required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+					const bool flush_frames = get_data_request.frame_local_count > 0 && flush_all;
 					if (flush_frames) {
 						for (uint32_t j = 0; j < get_data_request.frame_local_count; j++) {
 							uint32_t local_index = get_data_request.frame_local_index + j;
 							draw_graph.add_texture_get_data(tex->driver_id, tex->draw_tracker, frames[frame].download_texture_staging_buffers[local_index], frames[frame].download_buffer_texture_copy_regions[local_index]);
 						}
+
+						// As in buffer_get_data_async(): the wait below reads out what the staging memory holds of this texture.
+						TextureGetDataRequest part = get_data_request;
+						part.callback = Callable();
+						frames[frame].download_texture_get_data_requests.push_back(part);
 					}
 
 					_staging_buffer_execute_required_action(download_staging_buffers, required_action);
 
 					if (flush_frames) {
+						get_data_request.landed = download_landed;
+						download_landed = Vector<uint8_t>();
 						get_data_request.frame_local_count = 0;
-						get_data_request.frame_local_index = frames[frame].download_buffer_texture_copy_regions.size();
+					}
+					if (flush_all) {
+						get_data_request.frame_local_index = frames[frame].download_buffer_texture_copy_regions.size(); // The wait emptied them.
 					}
 
 					RDD::BufferTextureCopyRegion copy_region;
@@ -10845,9 +10866,12 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 			GodotProfileZoneGrouped(_profile_zone, "flush asynchronous buffer downloads");
 			for (uint32_t i = 0; i < frames[p_frame].download_buffer_get_data_requests.size(); i++) {
 				const BufferGetDataRequest &request = frames[p_frame].download_buffer_get_data_requests[i];
+				if (request.landed_size > 0) {
+					packed_byte_array = request.landed;
+				}
 				packed_byte_array.resize(request.size);
 
-				uint32_t array_offset = 0;
+				uint32_t array_offset = request.landed_size;
 				for (uint32_t j = 0; j < request.frame_local_count; j++) {
 					uint32_t local_index = request.frame_local_index + j;
 					const RDD::BufferCopyRegion &region = frames[p_frame].download_buffer_copy_regions[local_index];
@@ -10857,7 +10881,11 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 					array_offset += region.size;
 				}
 
-				request.callback.call(packed_byte_array);
+				if (request.callback.is_null()) {
+					download_landed = packed_byte_array; // A part: its request goes on with it.
+				} else {
+					request.callback.call(packed_byte_array);
+				}
 			}
 
 			frames[p_frame].download_buffer_staging_buffers.clear();
@@ -10871,6 +10899,9 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 			for (uint32_t i = 0; i < frames[p_frame].download_texture_get_data_requests.size(); i++) {
 				const TextureGetDataRequest &request = frames[p_frame].download_texture_get_data_requests[i];
 				uint32_t texture_size = get_image_format_required_size(request.format, request.width, request.height, request.depth, request.mipmaps);
+				if (!request.landed.is_empty()) {
+					packed_byte_array = request.landed;
+				}
 				packed_byte_array.resize(texture_size);
 
 				// Find the block size of the texture's format.
@@ -10908,7 +10939,11 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 					driver->buffer_unmap(frames[p_frame].download_texture_staging_buffers[local_index]);
 				}
 
-				request.callback.call(packed_byte_array);
+				if (request.callback.is_null()) {
+					download_landed = packed_byte_array; // A part: its request goes on with it.
+				} else {
+					request.callback.call(packed_byte_array);
+				}
 			}
 
 			GodotProfileZoneGrouped(_profile_zone, "clear buffers");
