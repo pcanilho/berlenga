@@ -2518,3 +2518,20 @@ Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column 
 |---|---|---|
 | before, frame 200 | 6.9 | 0.3 |
 | after, frame 200 | 0.9 | 0.8 |
+
+## The sky holds the textures it reads (24 Dec 2026)
+
+The valley's test pictures of an RTX 4090 had clouds in squares where the settled sky has none, with a resting camera, only in the shots
+taken after the weather had run. The bench stops the weather and draws one more frame for the picture.
+
+Stopped weather needs one cover map, not a pair, so `_step_cover_map()` lets both bakes go at once. It kept the older one until the sky had
+its successor and dropped the newer one. The sky hears of either at the next push, up to a quarter of a second later (`update_rate`), and a
+sampler whose texture is freed reads its white default: full cover everywhere. The reprojection takes the few pixels it draws in such a frame
+into the whole block, so they became squares. While the weather runs the pair hands over in turn and nothing is freed early.
+
+`WeatherSkyMaterial` now holds each cloud texture it was given until the next one comes, whatever its maker does with it: the cover map's
+two, the light grid's two, the skip grid, the shadow map and the wave and lake fields.
+
+Check: `docs/bench/weather/held_textures.gd` stops running weather four times and asks each frame that the textures given to the sky are
+alive (a minute on lavapipe, no sky drawn; in the Precheck's tests as `held_textures`). Without the change the two cover maps are freed in
+11 and 22 of about 250 frames, with it in none.

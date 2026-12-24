@@ -68,6 +68,7 @@
 #                       docs/bench/landscape_edits/quality_test.gd headless (the ground's triangles per quality level, 3 s),
 #                       docs/bench/ground/walk_cells_test.gd headless (the ground patch under a walking player),
 #                       docs/bench/snow/recess_test.gd headless (snow keeps up with the cliff kit),
+#                       docs/bench/weather/held_textures.gd (the sky's cloud textures live as long as it reads them, 1 min),
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       docs/bench/cloth_touch/touch_test.gd headless (cloth stops on what a few of its points reach),
 #                       docs/bench/cloth_touch/stop_test.gd headless (cloth stopped between two steps is drawn there),
@@ -1396,6 +1397,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	# Snow keeps the cliff kit's recess and hears of its changes: one it misses stays wrong for good.
 	run_suite snow_recess SNOW_RECESS docs/bench/snow 0 recess_test.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
+	# The sky reads its cloud textures until the next ones come: one freed before that is white, clouds all over (24 Dec).
+	run_suite held_textures HELD_TEXTURES docs/bench/weather 1 held_textures.gd
 	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
 	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
 	# Only a frame's last step writes the drawn cloth: one that stops before it must not keep an older picture.
