@@ -148,6 +148,7 @@ public:
 
 	uint32_t create_shape_owner(Object *p_owner);
 	void remove_shape_owner(uint32_t owner);
+	bool has_shape_owner(uint32_t p_owner) const { return shapes.has(p_owner); }
 	void get_shape_owners(List<uint32_t> *r_owners);
 	PackedInt32Array _get_shape_owners();
 

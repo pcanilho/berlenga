@@ -66,7 +66,10 @@ class PXTGI3D : public Node3D {
 	// The collision shapes found in the scene (rescanned now and then), each with its body's albedo and emission;
 	// and emissive meshes outside any body, which stand in as their bounding box (mesh_proxy).
 	struct ShapeEntry {
-		ObjectID shape_node;
+		static constexpr uint32_t HAS_NODE = UINT32_MAX;
+		ObjectID shape_node; // the CollisionShape3D or the mesh; for a shape its body holds itself, the body
+		uint32_t owner = HAS_NODE; // then its shape owner there, and which of the owner's shapes
+		int part = 0;
 		Color albedo;
 		Color emission;
 		bool mesh_proxy = false;
@@ -98,6 +101,7 @@ class PXTGI3D : public Node3D {
 	uint32_t geometry_signature = 0;
 
 	const GeometryBlock *_geometry_for(const Ref<Shape3D> &p_shape);
+	void _set_entry_shape(ShapeEntry &r_entry, const Ref<Shape3D> &p_shape);
 	LocalVector<ShapeEntry> shapes;
 	LocalVector<ObjectID> suns; // every DirectionalLight3D: the brightest one drawn on surfaces is the sun, chosen each frame
 	Ref<Environment> environment; // the one whose SDFGI is the switch, given its own settings back on leaving
@@ -111,7 +115,7 @@ class PXTGI3D : public Node3D {
 	LocalVector<ObjectID> probes; // ReflectionProbes: where they override the GI, it isn't traced
 	uint32_t shape_signature = 0; // the shapes found by the last rescan: a change means rebuilding the tree
 
-	// The nodes the GI keeps track of (lights, reflection probes, the collision shapes of bodies, meshes outside any
+	// The nodes the GI keeps track of (lights, reflection probes, the collision shapes of bodies, the bodies, meshes outside any
 	// body): found by one walk of the scene when PXTGI starts, then kept up to date from the scene tree's node_added and
 	// node_removed, so finding the shapes again never walks the whole scene.
 	HashSet<ObjectID> tracked;
@@ -124,6 +128,9 @@ class PXTGI3D : public Node3D {
 	LocalVector<ObjectID> look_order;
 	uint32_t look_cursor = 0;
 	HashMap<ObjectID, int> entry_of; // a shape node's index in shapes
+	// The bodies that hold shapes with no CollisionShape3D, with their own_shapes_signature: no signal tells when one
+	// comes or goes, so the slice that reads the looks again compares it.
+	HashMap<ObjectID, uint32_t> own_shapes;
 	uint32_t verify_cursor = 0;
 
 	void _track_all(Node *p_root);
@@ -166,7 +173,7 @@ class PXTGI3D : public Node3D {
 	LocalVector<int> entry_slot; // shape -> leaf slot (-1: not in the tree)
 	Vector<float> published_primitives;
 	Vector<float> published_nodes;
-	int published_count = 0;
+	int published_count = 0; // the shapes in the tree: what the light is traced against
 	uint64_t primitives_version = 0;
 	int moves_since_build = 0;
 
@@ -220,4 +227,5 @@ public:
 	float get_reflection_roughness_cutoff() const { return reflection_cutoff; }
 	void set_debug(int p_value) { debug = p_value; }
 	int get_debug() const { return debug; }
+	int get_traced_shape_count() const { return published_count; }
 };

@@ -1763,7 +1763,7 @@ The scene's low valley shot showed two smooth 20 m "loaves" on a sandy plain: li
 spot (bare rock or thin soil, no sand cover, the same rock), and fins and hoodoos are not sited on sand. Fins form only
 in sandstone, as in the field (jointed Entrada and Navajo sandstone, Arches and Canyonlands; Doelling 1985); limestone
 weathers by solution to pavement, karren and pinnacles instead (the 0.1 limestone fin rate had no source). Rock
-MultiMeshes carry a rock_library meta (family/type/bin) so the landscape bench's --probe-ray names them;
+groups are listed by `get_drawn_groups()` with their library (family/type/bin), so the landscape bench's --probe-ray names them;
 --probe-ground=x,z prints the sand, soil and rock exposure the rocks read there.
 
 ## Granite fragments to measured proportions (1 Dec)
