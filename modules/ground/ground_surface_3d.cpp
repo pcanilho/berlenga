@@ -6273,6 +6273,7 @@ void GroundSurface3D::_water_sample(float p_share) {
 	if (water_row >= rows) {
 		return;
 	}
+	const WorldWaterGlance glance; // a map drawn over half a second
 	const WorldWeather *wm = _weather();
 	LocalVector<Node *> sources;
 	_water_source_nodes(sources);

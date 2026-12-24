@@ -2666,10 +2666,13 @@ waves, foam and wet sand of a sea and lakes that its view hardly shows. What new
 Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame stepping):
 - A surface rests once no view has seen it for 30 frames, nobody outside has read it steadily for 60 (`sample_height()`
   and its kind, the water contracts: a floating body keeps its water awake; a question about a dry place, or one look
-  now and then, does not), and what stirred it has faded: three time constants
+  now and then, does not, and a slow map drawn from the water, such as wet ground or bent grass, says that it only
+  glances: `WorldWaterGlance`), and what stirred it has faded: three time constants
   of the ripples' damping after the last body or splash, one second after a new level, bed, grid or spectrum. Breaking
   lips, crest sheets and impact spray are placed from the heights read back, so near the camera they keep it awake too
-  (lips as near as makes the lag more than a pixel).
+  (lips as near as makes the lag more than a pixel). The distance is measured to the lips' own crests, on the thread
+  that builds them. Until 24 Dec it was measured to their box, the whole simulated square, 4 km wide in the valley, so
+  the sea never rested there: its surf breaks 3 km from the walk.
 - At rest it takes one full step in eight, without the ripples, which stand still. Foam, wet sand and the
   readbacks then cover the eight frames' time. In the other seven only the clock moves.
 - The waves are a function of the clock alone. `VisibleDraws` takes them as indirect dispatches: if a pixel of the
@@ -2680,11 +2683,18 @@ Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame ste
 - A box that was seen is reported back some frames later, only to wake the water. Probes and stereo views count
   all water in view as seen. A traced view (path tracing, or a raster view with ray-traced effects) counts all of the
   world's water as seen, since its rays leave the view, and gets the waves before its acceleration structure is built.
-- `is_resting()` and `get_awake_reason()` say what a surface does.
+- `is_resting()` and `get_awake_reason()` say what a surface does. The performance counters `water_steps` and
+  `water_steps_rested` sum it over all bodies of water: in the valley's walk (24 Dec, cloud) the sea rests in every frame
+  (2 to 20 of 60 before) and the nearest lake in about half (none before; there spray breaks on rocks near the camera).
+  A resting sea saves the graphics card's work. The processor's part, 5% of the main thread there, is mostly the rest:
+  spray on rocks, the contact map's rays, the lips.
 - Checked on lavapipe (`docs/bench/water_visible -- --hidden=130`, against `--awake`): with foam off the first frame past
   the wall is the same bit for bit, plain, in a storm with three cascades, under water, with 4x MSAA and when path
   tracing starts in that frame; with foam 1.2% of the pixels differ. A floating box behind the wall moves the same.
-  The swash of a beach at rest (`swash.gd`, 10 s) keeps its film within 1%, its reach within 1% and its wetness within 4%.
+  The swash of a beach at rest (`swash.gd`, 10 s) keeps its film within 2%, its reach within 2% and its wetness within 6%.
+  Surf (`lips.gd`): lips within reach and a steady reader keep the sea awake, far lips and a glance do not. In the
+  first picture after turning to surf 119 m away the lips match a sea that never rested, and 0.1% of the pixels differ, in
+  the foam and in the film the waves leave on the sand.
   From 25 m down in 40 m of water (`--deep --shown=5`), looking at the floor, the water steps and the picture is the same
   bit for bit.
   In the landscape valley's usual view the sea and its three lakes all rest. 4090 times pending.

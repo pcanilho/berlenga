@@ -16,7 +16,10 @@ layout(set = 1, binding = 48, std430) restrict readonly buffer ShadowRecordList 
 }
 shadow_record_list;
 
-#ifdef POINT_SIZE_USED
+#ifdef MODE_RT_CAPTURE
+int rt_capture_copy; // Of its capture (rt_capture_load_call()).
+#define RAW_INSTANCE_INDEX rt_capture_copy
+#elif defined(POINT_SIZE_USED)
 #define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (VS_VERTEX_INDEX / 6) : VS_INSTANCE_INDEX)
 #else
 #define RAW_INSTANCE_INDEX VS_INSTANCE_INDEX

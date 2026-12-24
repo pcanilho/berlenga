@@ -122,6 +122,7 @@ void WeatherMap3D::_spray_read_cells(const LocalVector<int> &p_cells, bool p_rer
 		return;
 	}
 	const int n = spray.n;
+	const WorldWaterGlance glance; // cells read in turn: they keep no unseen water awake
 	const WorldWater *ww = WorldContracts::water();
 	const WorldGround *wg = WorldContracts::ground();
 	const bool ground_known = wg->has_provider() || wg->get_script_instance();

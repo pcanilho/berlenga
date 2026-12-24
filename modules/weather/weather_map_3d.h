@@ -33,6 +33,7 @@
 #include "core/os/spin_lock.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/pair.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
@@ -546,6 +547,8 @@ private:
 		Vector<uint8_t> bytes; // the same, for the texture
 		float *data_w = nullptr;
 		uint8_t *bytes_w = nullptr;
+		SafeNumeric<uint32_t> rows_left;
+		Ref<ImageTexture> texture; // made by the worker of the last row
 		void row(uint32_t p_row, void *);
 	};
 	struct CoverMap {
@@ -567,10 +570,6 @@ private:
 	CoverMap cover_map_baking; // the bake running
 	CoverMap cover_map_pending; // a finished bake ahead of the sky's evolve
 	CoverMap cover_maps[2]; // the older bake, then the newer
-	// A texture the pair has let go of, kept until the sky has been given the new pair (_push_sky), so the material
-	// never holds a freed one. Then one is kept for the next bake to be written into.
-	Ref<ImageTexture> cover_map_retired[2];
-	Ref<ImageTexture> cover_map_spare;
 	void _step_cover_map();
 	void _start_cover_map_bake(float p_evolve, bool p_ahead);
 	void _finish_cover_map_bake(bool p_discard);

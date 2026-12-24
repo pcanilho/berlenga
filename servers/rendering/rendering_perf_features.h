@@ -93,6 +93,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
 	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_GUESSED, // Of those, with a margin of a third of their mesh: vertex() moves it and no one declared how far (mesh_set_motion_bounds()).
 	PERF_CLUSTER_JOBS_TESTED, // Cluster jobs over all the frame's runs, so one tested before and after the prepass counts twice.
 	PERF_CLUSTER_JOBS_BATCHED, // Of those, in a run's one dispatch (cluster_culling_batched); the others take one each.
 	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
@@ -154,6 +155,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_OBSTACLE_CELLS_MAIN, // The same in get_obstacles(), the frame waiting for them.
 	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
 	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
+	PERF_WATER_STEPS, // Frames in which a sea or lake had a step due, summed over the bodies of water (PhysXWaterSurface3D),
+	PERF_WATER_STEPS_RESTED, // and those in which it rested, as no view saw it and nobody needed it.
 	PERF_CONTACT_MAPS, // Contact maps the waters built.
 	PERF_CONTACT_MAPS_WORKER, // Of those, on a worker.
 	PERF_CONTACT_MAPS_WAITED, // Of those, not ready when they were due: the frame waited.
@@ -220,6 +223,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
 	PERF_GROUND_PAGES_BAKED, // Ground pages baked, over the run,
 	PERF_GROUND_PAGE_BURSTS, // and the frames that could bake bake_budget of them and not steady_bake_budget.
+	PERF_BUFFER_READS, // Buffers (meshes, most of them) read back from the card in the middle of a frame, over the run.
+	PERF_BUFFER_READS_ASIDE, // Of those, copied on the transfer queue: the others waited for every frame in flight.
 	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
 	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
 	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest have nothing to capture, or rest anyway.
@@ -253,6 +258,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
 	PERF_EFFECT_MAPS, // Weather, snow and mud maps published to the materials,
 	PERF_EFFECT_MAPS_EMPTY, // and those with nothing on them, which the materials skip.
+	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
+	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
 	PERF_FEATURE_MAX,
 };
 
@@ -390,6 +397,7 @@ inline Dictionary perf_features_get() {
 		"state_records_whole",
 		"state_records_left",
 		"cluster_jobs",
+		"cluster_jobs_guessed",
 		"cluster_jobs_tested",
 		"cluster_jobs_batched",
 		"cluster_pairs",
@@ -449,6 +457,8 @@ inline Dictionary perf_features_get() {
 		"obstacle_cells_main",
 		"relief_moves",
 		"relief_moves_spread",
+		"water_steps",
+		"water_steps_rested",
 		"contact_maps",
 		"contact_maps_worker",
 		"contact_maps_waited",
@@ -514,6 +524,8 @@ inline Dictionary perf_features_get() {
 		"ground_pages_coarser_percent",
 		"ground_pages_baked_total",
 		"ground_page_bursts_total",
+		"buffer_reads",
+		"buffer_reads_aside",
 		"shader_variants_compiled",
 		"rt_budget_instances",
 		"rt_budget_weighed",
@@ -547,6 +559,8 @@ inline Dictionary perf_features_get() {
 		"rt_sky_after_trace",
 		"effect_maps",
 		"effect_maps_empty",
+		"rt_capture_draws",
+		"rt_capture_calls",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

@@ -52,6 +52,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `rt_captures_unposed` of `rt_captures` | 0 | above 0: captured plants work their wind out at every vertex. In a traced frame `state_records` is only what the captures read |
 | `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on. `cluster_jobs` grows with the picture: the valley has 12 at 320x180 and 294 to 713 at 1920x1080 | 0 |
+| `cluster_jobs_guessed` of `cluster_jobs` | near 0 | high: clusters off screen are drawn, because a material moves its vertices and nobody declared how far (`RenderingServer.mesh_set_motion_bounds()`) |
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `compute_shadow_ktris` against `compute_shadow_all_ktris` | most of them in a scene of plants | far below: `--verbose` prints why (`COMPUTE_RASTER_REACH`) |
 | `compute_camera_ktris` against `compute_camera_all_ktris` | the same, with `prepass_compute_raster` on | 0 with it on |
@@ -115,6 +116,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `ground_heights_ahead`, `ground_heights_on_workers` (over the run) | both above 0 when walking; on workers most of them when the ground's heights come from a `TerrainDataMap3D` or a built-in generator that no `TerrainDeformer3D` edits | ahead is 0 when walking: each step of the patch reads its new strip at once. On workers is 0: the height source is a script or can be edited in play, or the workers are too busy to begin before the step ends |
 | `ground_tiles_updates`, `ground_tiles_hidden`, `ground_ledge_searches` (over the timed frames) | `updates` and `hidden` add up to `frames` (hidden far from the camera); standing: no search; walking: one a step of the patch (20 in 330 frames at 4 m/s) | `ground_ledge_searches` near `frames` |
 | `water_light_sent`, `water_light_kept` (over the timed frames) | `kept` near nine a water node and frame, `sent` a few when the sun or a lamp moves | `sent` near `kept` with the light standing still |
+| `buffer_reads`, `buffer_reads_aside` (over the timed frames) | equal, or both 0 | `buffer_reads` above `buffer_reads_aside`: each read more is a wait for every frame in flight. `BERLENGA_GPU_WAIT_MS=2` names it |
 | `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap (always so with `--gpu-profile`) |
 | `async_kept` | near 0 | a pass meant for an async queue waits for another one: `RD_GRAPH_STATS=2` names both |
