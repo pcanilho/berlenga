@@ -57,6 +57,8 @@ extends Node3D
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
 #   --walk=M  with --realtime: the camera goes M m a frame straight ahead over the ground through the timed frames
 #             (0.1: 4 m/s at 40 fps), so tiles stream in and are dropped; the picture is taken back at the start
+#   --go      with --realtime: the weather runs through the timed frames, as in play (clouds drift, wetness and wind maps
+#             change). Without it they are timed with the weather held for the still; wind, water and physics run in both
 #   --stand  the camera is a walking player's view: stop with an error when nobody could stand there
 #   --pt-debug=N  one of the path tracer's debug views (Environment.PathtracingDebugMode)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
@@ -1343,6 +1345,7 @@ func _ready() -> void:
 		# A still picture: the weather (cloud drift) holds while the frames settle. Here a frame takes
 		# seconds, so the clouds would move a long way between a pixel's samples (each pixel of the sky's
 		# 4x4 blocks is drawn every 16th frame) and the resolve would average them into a blur.
+		_weather_scale = weather.time_scale
 		weather.time_scale = 0.0
 	if args.has("global-param"):
 		# --global-param=name:value[;...]: global shader uniforms set just before the capture frames (diagnostics).
@@ -11374,13 +11377,14 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
-# --time-walk=S walks that shot's timed frames at S m/s.
+# --time-walk=S walks that shot's timed frames at S m/s; --go lets the weather run through them.
 # DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
 var _shot_now := {}
+var _weather_scale := 1.0 # the weather's own time_scale, while a still holds it
 var _realtime_scale0 := 0.5
 var _shot_presets_touched := false
 # --set=<setting>:<value> (repeatable) on a shot line: a project setting the renderer reads every frame, set for that
@@ -11744,6 +11748,11 @@ func _time_realtime() -> void:
 	var walk_home := cam.position
 	var walk_dir := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
 	var walk_metres := 0.0
+	var weather_held := weather.time_scale if weather != null else 0.0
+	if args.has("go") and weather != null:
+		weather.time_scale = _weather_scale
+		for i in 30: # what the weather refreshes now and then comes into its rhythm
+			await get_tree().process_frame
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		if walk and i > 0:
@@ -11773,6 +11782,9 @@ func _time_realtime() -> void:
 			break
 	if walk:
 		cam.position = walk_home
+	if args.has("go") and weather != null:
+		weather.time_scale = weather_held
+	_log("REALTIME_CLOCK weather %s" % ("running" if args.has("go") else ("held" if weather_held == 0.0 else "running")))
 	var parts := PackedStringArray()
 	for k in split:
 		var v: PackedFloat64Array = split[k].duplicate()
