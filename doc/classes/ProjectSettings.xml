@@ -750,7 +750,7 @@
 			Print frames per second to standard output every second.
 		</member>
 		<member name="debug/settings/stdout/print_gpu_profile" type="bool" setter="" getter="" default="false">
-			Print GPU profile information to standard output every second. This includes how long each frame takes the GPU to render on average, broken down into different steps of the render pipeline, such as CanvasItems, shadows, glow, etc.
+			Print GPU profile information to standard output every second. This includes how long each frame takes the GPU to render on average, broken down into different steps of the render pipeline, such as CanvasItems, shadows, glow, etc. A line after it gives the mean of the even and of the odd frames, and the longest frame with the steps that took longer in it than on average.
 		</member>
 		<member name="debug/settings/stdout/verbose_stdout" type="bool" setter="" getter="" default="false">
 			Print more information to standard output when running. It displays information such as memory leaks, which scenes and resources are being loaded, etc. This can also be enabled using the [code]--verbose[/code] or [code]-v[/code] [url=$DOCS_URL/tutorials/editor/command_line_tutorial.html]command line argument[/url], even on an exported project. See also [method OS.is_stdout_verbose] and [method @GlobalScope.print_verbose].
@@ -1269,6 +1269,12 @@
 		</member>
 		<member name="filesystem/import/fbx2gltf/enabled.web" type="bool" setter="" getter="" default="false">
 			Override for [member filesystem/import/fbx2gltf/enabled] on the Web where FBX2glTF can't easily be accessed from Godot.
+		</member>
+		<member name="ground/patch/fine_triangles_where_marked" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [GroundSurface3D] draws the fine triangles in the middle of its patch only on the square metres that need them: those with prints, ruts or water, with wind ripples or open drying cracks, or steep enough for rock ledges. The rest is drawn with the patch's coarser grid, which shows the same surface with a sixteenth of the triangles. If [code]false[/code], the whole middle is drawn fine. Read every frame. A patch over an opening in the ground is always drawn fine.
+		</member>
+		<member name="ground/patch/large_triangles_where_even" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [GroundSurface3D] draws its patch with two triangles for each block of 4 x 4 quads (25 to 50 cm) where the ground is even and bare: no print, water, wind ripples, open drying cracks, ledges or terracettes, and a slope that changes by less than 0.8% over the block. If [code]false[/code], every quad is drawn. Read every frame. A patch over an opening in the ground is always drawn whole.
 		</member>
 		<member name="gui/common/default_scroll_deadzone" type="int" setter="" getter="" default="0">
 			Default value for [member ScrollContainer.scroll_deadzone], which will be used for all [ScrollContainer]s unless overridden.
@@ -3342,6 +3348,9 @@
 		<member name="rendering/gpu_driven/multimesh_culling_mobile" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Mobile renderer culls each [MultiMesh] of 64 or more instances per instance in compute, for the camera and each shadow view, picks each instance's level of detail by its own distance ([member rendering/gpu_driven/multimesh_lod]) and applies visibility ranges per instance with a dithered crossfade ([member rendering/gpu_driven/multimesh_visibility_range]), as Forward+ does with [member rendering/gpu_driven/multimesh_culling]. Levels of detail per instance need indirect draws that start past the first instance, which Adreno 5xx GPUs lack: there every instance takes its [MultiMesh]'s level. Reflection probes and multiview draw every instance. Read every frame; the visibility ranges follow it from the next frame.
 		</member>
+		<member name="rendering/gpu_driven/prepass_compute_raster" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/forward_clustered/visibility_resolve_multimesh] on), the [MultiMesh]es that setting covers are drawn into the camera's depth pre-pass by a compute pass too, as [member rendering/gpu_driven/shadow_compute_raster] does in the shadow maps: their depth and the name of the triangle go into a buffer of 8 bytes per pixel, from which the depth and the triangle IDs are written. Normals and roughness, where an effect reads them, come from the visibility resolve. The picture and the motion vectors are the same but for single pixels whose centre lies on a triangle's edge. Meshes drawn by clusters keep a second list of those clusters' vertices and triangles for it. Forward+ and Vulkan only; read at startup, after which it can be turned off and on again. The [code]BERLENGA_COMPUTE_RASTER[/code] environment variable set to [code]2[/code] prepares it although the setting starts off.
+		</member>
 		<member name="rendering/gpu_driven/prepass_motion_vectors" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], when motion vectors are drawn (upscaling or TAA) the depth prepass writes the motion vectors of moving surfaces in a second phase after the still ones, and those surfaces shade in the opaque colour pass instead of a separate motion pass (Forward+ only; one view, no MSAA, not with VoxelGI or MetalFX). Read every frame.
 		</member>
@@ -3367,7 +3376,7 @@
 			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] and [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters] on), the GPU-culled [MultiMesh] instances and mesh clusters drawn into a directional shadow cascade are also culled to that cascade's receivers: the camera's depth pre-pass and the transparent surfaces' bounds, projected into a grid seen from the light. An instance whose shadow can only fall where the camera sees nothing is not drawn. In a cascade kept from earlier frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_cached]), only what moves is culled this way. The shadows the camera sees are the same as when everything is drawn. With volumetric fog, its froxels the screen reads are receivers too ([member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog]). Not used with MSAA, in reflection probes or with several views. Read every frame.
 		</member>
 		<member name="rendering/gpu_driven/shadow_compute_raster" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], the GPU-culled [MultiMesh]es (see [member rendering/gpu_driven/multimesh_culling]) that cast into a [DirectionalLight3D]'s shadow maps are drawn there by a compute pass that runs their material's own [code]vertex()[/code] and rasterizes their triangles, as Nanite does, rather than by the hardware. A shadow map holds many moving plants whose triangles are smaller than a few texels, which the hardware's vertex stage and triangle setup take one at a time. Triangles over 126 texels go back to the hardware, as do materials that discard, use alpha or write depth. The shadows are the same. Each mesh keeps a list of its vertices and triangles in groups of up to 64 vertices for it, and the shadow maps drawn this way a buffer of 4 bytes per texel. Needs 64-bit buffer atomics and buffer device addresses. Forward+ and Vulkan only; not on a CPU device unless the [code]BERLENGA_COMPUTE_RASTER[/code] environment variable is [code]1[/code] ([code]0[/code] turns it off anywhere).
+			If [code]true[/code], the GPU-culled [MultiMesh]es (see [member rendering/gpu_driven/multimesh_culling]) that cast into a [DirectionalLight3D]'s shadow maps are drawn there by a compute pass that runs their material's own [code]vertex()[/code] and rasterizes their triangles, as Nanite does, rather than by the hardware. A shadow map holds many moving plants whose triangles are smaller than a few texels, which the hardware's vertex stage and triangle setup take one at a time. Triangles over 126 texels go back to the hardware, as do materials that discard, use alpha or write depth. The shadows are the same. Each mesh keeps a list of its vertices and triangles in groups of up to 64 vertices for it, and the shadow maps drawn this way a buffer of 4 bytes per texel. Needs 64-bit buffer atomics and buffer device addresses. Forward+ and Vulkan only; not on a CPU device unless the [code]BERLENGA_COMPUTE_RASTER[/code] environment variable is [code]1[/code] or [code]2[/code] ([code]0[/code] turns it off anywhere).
 		</member>
 		<member name="rendering/gpu_driven/shadow_thinning" type="bool" setter="" getter="" default="true">
 			Coverage-preserving thinning of blade MultiMeshes in directional shadow maps (see [method RenderingServer.multimesh_set_shadow_thinning]). Read every frame.
@@ -4588,6 +4597,9 @@
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/enabled" type="bool" setter="" getter="" default="true">
 			Enable the shader cache, which stores compiled shaders to disk to prevent stuttering from shader compilation the next time the shader is needed.
+		</member>
+		<member name="rendering/shader_compiler/shader_cache/project_list" type="String" setter="" getter="" default="&quot;res://shaders.bin&quot;">
+			The project's list of shaders for the export's shader baker (the [code]shader_baker/enabled[/code] option of an export preset). The baker finds the materials saved in the project, but not shaders written at run time, by nodes such as [TerrainMaterial3D] and [GrassField3D] or by a script, which a player's first launch would compile on the device. The file is made by playing through the project with the [code]--record-shaders[/code] command line option; each such launch adds to it, and deleting it starts over. The option also records path tracing pipelines. It holds shader code, so it serves every platform and stays valid across engine versions. It isn't exported itself. A missing or unreadable file changes nothing.
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/strip_debug" type="bool" setter="" getter="" default="false">
 		</member>

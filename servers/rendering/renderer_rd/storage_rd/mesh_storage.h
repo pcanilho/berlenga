@@ -51,6 +51,7 @@
 namespace RendererRD {
 
 struct MeshletJob;
+struct ClusterMeshletJob;
 
 class GeometryPageRaster;
 
@@ -282,6 +283,8 @@ private:
 				// only built while software rasterization is on (none: it transforms each triangle's corners).
 				RID local_buffer;
 				uint32_t local_triangles = 0;
+				RID meshlets; // cluster_meshlets(), for the compute rasterizer.
+				uint32_t meshlets_table = 0; // Its word where the clusters' table starts.
 				uint32_t count = 0;
 				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
 				Vector<uint8_t> table_host;
@@ -293,6 +296,8 @@ private:
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
+			struct ClusterMeshletJob *cluster_meshlet_job = nullptr;
+			bool cluster_meshlets_off = false; // These clusters can have none.
 			bool cluster_lod_asked = false; // Mesh::cluster_lod_asked.
 			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
 			bool cluster_index_16 = false; // the cluster index buffers' format
@@ -553,6 +558,7 @@ private:
 
 	bool meshlets_enabled = false; // The mesh shading path draws them.
 	bool compute_raster_enabled = false; // The compute rasterizer does (render_compute_raster.cpp).
+	bool compute_raster_camera = false; // In the camera's depth prepass too, not in shadow maps alone.
 	// A surface's build starts after it has lived this many frames (surfaces replaced sooner never build).
 	static constexpr uint32_t MESHLET_SETTLE_FRAMES = 8;
 	LocalVector<Mesh::Surface *> meshlet_queue; // Not started, oldest first.
@@ -566,6 +572,13 @@ private:
 	static void _meshlets_build_job(void *p_job);
 	bool _meshlets_read(Mesh::Surface *p_surface);
 	static void _on_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
+	LocalVector<ClusterMeshletJob *> cluster_meshlet_jobs; // Oldest first; those whose surface dropped them too, until done.
+	uint64_t cluster_meshlet_id = 0;
+	void _cluster_meshlets_process();
+	void _cluster_meshlets_drop(Mesh::Surface *p_surface);
+	bool _cluster_meshlets_read(ClusterMeshletJob *p_job);
+	static void _cluster_meshlets_build_job(void *p_job);
+	static void _on_cluster_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id, int p_level, bool p_rows);
 
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(rt_invalidation_version.increment()); }
 	void _surface_rt_invalidate(Mesh::Surface *p_surface, bool p_moved_only = false) {
@@ -875,6 +888,7 @@ public:
 	virtual void mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) override;
 	virtual void mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) override;
 	virtual void mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) override;
+	virtual void mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) override;
 
 	virtual void mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) override;
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const override;
@@ -1707,7 +1721,10 @@ public:
 	// The compute rasterizer draws this surface: its meshlets are built, if it can have any. Without the mesh shading path
 	// no other surface gets them, so they take memory only where they are used.
 	void mesh_surface_want_meshlets(void *p_surface);
+	void mesh_surface_want_cluster_meshlets(void *p_surface); // Of its cluster levels.
 	bool compute_raster_is_enabled() const { return compute_raster_enabled; }
+	bool compute_raster_draws_camera() const { return compute_raster_camera; }
+	static uint32_t cluster_meshlets(uint64_t p_format, uint32_t p_vertex_count, const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_rows, uint32_t p_count, LocalVector<uint32_t> &r_words);
 	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
 	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
@@ -1728,7 +1745,21 @@ public:
 		uint32_t vertices = 0; // Of its first meshlet.
 		uint32_t triangles = 0;
 		float edge = 0.0f; // Mean longest edge of its triangles, in mesh units.
+		uint32_t clusters_at = 0; // A cluster level's: the word its table of clusters starts at.
 	};
+	// The meshlets of mesh_surface_get_clusters()'s level.
+	_FORCE_INLINE_ bool mesh_surface_get_cluster_meshlets(void *p_surface, uint32_t p_lod, MeshletLevel &r_level) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		const uint32_t level = s->cluster_dag ? 0 : p_lod;
+		if (level >= s->cluster_level_count || !s->cluster_levels[level].meshlets.is_valid()) {
+			return false;
+		}
+		const_cast<MeshStorage *>(this)->_buffers_use(s); // Their header holds the buffers' addresses.
+		r_level.buffer = s->cluster_levels[level].meshlets;
+		r_level.address = RD::get_singleton()->buffer_get_device_address(r_level.buffer);
+		r_level.clusters_at = s->cluster_levels[level].meshlets_table;
+		return true;
+	}
 	_FORCE_INLINE_ bool mesh_surface_get_meshlet_level(void *p_surface, uint32_t p_lod, MeshletLevel &r_level) const {
 		if (!mesh_surface_get_meshlets(p_surface, p_lod, r_level.address, r_level.first, r_level.count)) {
 			return false;

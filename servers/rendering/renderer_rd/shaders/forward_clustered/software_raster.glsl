@@ -16,15 +16,20 @@
 // facing from the sign of the area in framebuffer space (front: clockwise, as Forward+'s pipelines), depth z / w
 // interpolated linearly in screen space and clipped to [0, 1].
 
-#if defined(MODE_COMPUTE_RASTER_COUNT) || defined(MODE_COMPUTE_RASTER_ARGS)
+#if defined(MODE_COMPUTE_RASTER_COUNT) || defined(MODE_COMPUTE_RASTER_ARGS) || defined(MODE_COMPUTE_RASTER_BASES)
 
 // The dispatches of scene_compute_raster.glsl from the GPU-culled draws they stand for. A batch is the draws of one pass
 // and material, in blocks of 64 (its last block's rest is empty). MODE_COMPUTE_RASTER_COUNT, a workgroup per block:
-// each draw's workgroups, summed over the draws before it in the block. MODE_COMPUTE_RASTER_ARGS, a thread per batch:
-// the same over its blocks, and the batch's dispatch, in rows of at most ROW_GROUPS (every device takes 65535 a
-// dimension).
+// each draw's workgroups, summed over the draws before it in the block, and for a draw by clusters over the commands
+// before each of its own. MODE_COMPUTE_RASTER_ARGS, a thread per batch: the same over its blocks, and the batch's
+// dispatch, in rows of at most ROW_GROUPS (every device takes 65535 a dimension). MODE_COMPUTE_RASTER_BASES, one thread:
+// the workgroups of the batches before each, so that a number names a workgroup of the whole pass.
 
+#ifdef MODE_COMPUTE_RASTER_BASES
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+#else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 #define ROW_GROUPS 65535u
 
@@ -36,19 +41,40 @@ struct DrawCount {
 
 layout(push_constant, std430) uniform Params {
 	uint count; // Blocks, batches.
-	uint pad0;
+	uint command_offset; // MODE_COMPUTE_RASTER_COUNT: added to the whole draws' commands (the prepass's second phase).
 	uint pad1;
 	uint pad2;
 }
 params;
 
+struct Batch {
+	uint first_block;
+	uint draws;
+	uint groups;
+	uint groups_before; // MODE_COMPUTE_RASTER_BASES
+};
+
 #ifdef MODE_COMPUTE_RASTER_COUNT
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words {
+	uint v[];
+};
 
 struct Draw {
 	uint command; // 1 + the draw's culled command (index count, instances, first index, vertex offset, first instance), 0: none.
 	uint meshlets;
 	uint pack; // Copies per workgroup, over 1 only with one meshlet.
-	uint pad;
+	uint clusters; // Over 0: its command is the first of a cluster job's, at most this many.
+	uint count_slot; // How many commands the job has.
+	uint sums; // The first of its commands' sums.
+	uint list_base; // The first instance of its first cluster's list.
+	uint records; // Entries per list.
+	uvec2 clusters_address; // Per cluster: meshlets | first meshlet << 8.
+	uint pad0;
+	uint pad1;
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Commands {
@@ -71,6 +97,21 @@ layout(set = 0, binding = 3, std430) restrict writeonly buffer Blocks {
 }
 blocks;
 
+layout(set = 0, binding = 4, std430) restrict readonly buffer ClusterCommands {
+	uint data[];
+}
+cluster_commands;
+
+layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterCounts {
+	uint data[];
+}
+cluster_counts;
+
+layout(set = 0, binding = 6, std430) restrict writeonly buffer ClusterSums {
+	uint data[];
+}
+cluster_sums;
+
 shared uint s_groups[64];
 
 void main() {
@@ -79,12 +120,21 @@ void main() {
 	const Draw d = draws.data[i];
 	uint instances = 0u;
 	uint first = 0u;
-	if (d.command != 0u) {
-		const uint at = (d.command - 1u) * 5u;
+	uint cluster_groups = 0u;
+	if (d.clusters != 0u) {
+		instances = min(cluster_counts.data[d.count_slot], d.clusters);
+		for (uint c = 0u; c < instances; c++) {
+			const uint at = (d.command - 1u + c) * 5u;
+			const uint cluster = (cluster_commands.data[at + 4u] - d.list_base) / d.records;
+			cluster_sums.data[d.sums + c] = cluster_groups;
+			cluster_groups += cluster_commands.data[at + 1u] * (Words(d.clusters_address).v[cluster] & 0xFFu);
+		}
+	} else if (d.command != 0u) {
+		const uint at = (d.command - 1u + params.command_offset) * 5u;
 		instances = commands.data[at + 1u];
 		first = commands.data[at + 4u];
 	}
-	const uint groups = d.pack > 1u ? (instances + d.pack - 1u) / d.pack : instances * d.meshlets;
+	const uint groups = d.clusters != 0u ? cluster_groups : (d.pack > 1u ? (instances + d.pack - 1u) / d.pack : instances * d.meshlets);
 	s_groups[lane] = groups;
 	barrier();
 	uint before = 0u;
@@ -97,10 +147,25 @@ void main() {
 	}
 }
 
+#elif defined(MODE_COMPUTE_RASTER_BASES)
+
+layout(set = 0, binding = 0, std430) restrict buffer Batches {
+	Batch data[];
+}
+batches;
+
+void main() {
+	uint before = 0u;
+	for (uint i = 0u; i < params.count; i++) {
+		batches.data[i].groups_before = before;
+		before += batches.data[i].groups;
+	}
+}
+
 #else
 
-layout(set = 0, binding = 0, std430) restrict readonly buffer Batches {
-	uvec2 data[]; // First block, blocks.
+layout(set = 0, binding = 0, std430) restrict buffer Batches {
+	Batch data[];
 }
 batches;
 
@@ -119,13 +184,14 @@ void main() {
 	if (i >= params.count) {
 		return;
 	}
-	const uvec2 batch = batches.data[i];
+	const Batch batch = batches.data[i];
 	uint groups = 0u;
-	for (uint b = batch.x; b < batch.x + batch.y; b++) {
+	for (uint b = batch.first_block; b < batch.first_block + (batch.draws + 63u) / 64u; b++) {
 		const uint of_block = blocks.data[b];
 		blocks.data[b] = groups;
 		groups += of_block;
 	}
+	batches.data[i].groups = groups;
 	const uint rows = (groups + ROW_GROUPS - 1u) / ROW_GROUPS;
 	dispatch_args.data[i * 3u + 0u] = rows > 0u ? (groups + rows - 1u) / rows : 0u;
 	dispatch_args.data[i * 3u + 1u] = rows;
@@ -412,4 +478,4 @@ void main() {
 
 #endif // MODE_RASTER
 
-#endif // !MODE_COMPUTE_RASTER_COUNT && !MODE_COMPUTE_RASTER_ARGS
+#endif // !MODE_COMPUTE_RASTER_COUNT && !MODE_COMPUTE_RASTER_ARGS && !MODE_COMPUTE_RASTER_BASES

@@ -43,3 +43,50 @@ left to move is small.
   (run under qemu).
 
 Eight lanes (AVX2) would give Catto's further 14%, for a second code path chosen at start: not worth it here.
+
+## Once a frame, not once a physics step (24 Dec 2026)
+
+First times on an RTX 4090 PC (raster and path traced alike, before the lanes above): the leaves took 2.5 of the meadow's
+3.1 ms of physics a frame, because a frame there holds two physics steps. Do they, and the drifting seeds, need those steps?
+
+What engines do in 2024 to 2026:
+
+- **Unreal's Niagara** ticks a system once a frame, over the frame's time. A fixed step is the option, not the rule, and
+  it keeps the system on the game thread ([Epic, forum](https://forums.unrealengine.com/t/2690785)). Its lightweight
+  emitters (5.4 on) drop even that, at the price of wind and collision modules
+  ([docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/niagara-lightweight-emitters-overview)).
+- **On the graphics card**: Ghost of Yotei's particles (above). Niagara's own advice is the card for many particles that
+  the game does not ask about.
+
+What a leaf takes from physics is nothing but the time: it collides with the ground and water by asking for their
+height, and its flight takes its own steps of at most 1/240 s whatever time it covers. So:
+
+- **Leaves** are stepped after a frame's last physics step, over all of them: wind, ground and water are read once. A
+  leaf low enough to land reads the ground again where its flight ends, or a fast one would come to rest at the height of
+  where it was.
+- **Seeds** move in steps as long as before (their drift and sinking are plain sums a step), one after another, in one
+  reading of the world.
+- **Kicks** by feet and wheels stay in every physics step: a fast body must not skip leaves.
+
+The haze of the picture moved with them: `WeatherMap3D` now sets the fog once a frame, as it already did its cloud
+textures.
+
+| cloud, 4 cores, a frame | every step | once a frame |
+| --- | --- | --- |
+| 12,000 leaves in a gale, 30 frames a second | 6.4 ms | 3.8 ms |
+| the same at 20 frames a second | 9.3 ms | 4.4 ms |
+| 2,500 leaves in a light wind, 20 frames a second | 2.1 ms | 1.0 ms |
+| the leaves in the moving meadow, 30 frames a second | 9.1 to 9.6 ms | 6.0 ms |
+
+At 60 frames a second a frame holds one step, and nothing changes. The flight is the same within 1%: mean height and speed
+of the leaves aloft after 5, 10 and 15 s, in a gale and in light wind; the seeds aloft, at rest and afloat agree within
+2% of those released. `docs/bench/leaf_steps` runs three steps a frame and checks that leaves come to rest on the ground: 3% are more
+than a centimetre off it, as before this change, and 75% are without the second reading of the ground.
+
+### Why not the graphics card
+
+- The leaves settle in the litter, float on lakes, are buried by snow and melt out, creep, are kicked by bodies and are
+  read by scripts. All of that reads and writes state other systems hold on the processor.
+- What is left is small: at two steps a frame, 917's lanes and this take the 2.5 ms measured on the PC to about 0.8 by the
+  cloud's ratios (not yet measured there). The frame on that PC waits for the graphics card, not for the processor.
+- It would pay for ten times the leaves, or for leaves far away that nothing touches.

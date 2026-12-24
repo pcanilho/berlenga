@@ -4,7 +4,8 @@ extends SceneTree
 # godot --headless --fixed-fps 60 --path docs/bench/leaf_steps --script res://step_test.gd -- [--steps=600] [--leaves=12000]
 # Prints LEAVES_RESULT PASS or FAIL, and LEAF_STEPS with the time a step takes and a checksum of every leaf (place, speed,
 # way up) and of the buffers drawn: compare it between two builds. Fails when no leaf floats or none flies, since then half the step went
-# untested, and when single leaves no longer fall as the plate model did (_plates_fall).
+# untested, when single leaves no longer fall as the plate model did (_plates_fall), and when leaves stepped once over
+# several physics steps land beside the ground (_lands).
 
 class Lake extends Node3D:
 	func get_water_level() -> float:
@@ -95,7 +96,8 @@ func _run() -> void:
 	if floating == 0 or flying == 0:
 		printerr("LEAF_STEPS: no leaf %s" % ("floats" if floating == 0 else "flies"))
 	var fell := _plates_fall()
-	var good := floating > 0 and flying > 0 and fell
+	var landed: bool = await _lands(fall, weather)
+	var good := floating > 0 and flying > 0 and fell and landed
 	print("LEAVES_RESULT %s" % ("PASS" if good else "FAIL"))
 	quit(0 if good else 1)
 
@@ -120,3 +122,26 @@ func _plates_fall() -> bool:
 			lean += at.w / way.size() / 60.0
 	print("LEAF_PLATES fall=%.4f lean=%.3f glide=%.3f" % [fall, lean, glide])
 	return absf(fall - FALL) < 0.01 * FALL and absf(lean - LEAN) < 0.02 * LEAN and absf(glide - GLIDE) < 0.01 * GLIDE
+
+
+# The leaves are stepped once a frame over all its physics steps. With three of them (20 frames a second) a leaf in this
+# wind goes a third of a metre in a frame: it must come to rest on the ground there, not at the height where it was.
+func _lands(fall: LeafFall3D, weather: WeatherMap3D) -> bool:
+	Engine.max_fps = 20
+	var frames := Engine.get_process_frames()
+	var steps := Engine.get_physics_frames()
+	var lying := 0
+	var astray := 0
+	var worst := 0.0
+	for i in 80:
+		await process_frame
+		for l in fall.get_leaf_states():
+			if l.w > 0.5 and l.y > 0.05: # at rest, and not on the lake
+				var off := absf(l.y - 0.005 - weather.get_terrain_ground_at(Vector3(l.x, l.y, l.z)))
+				lying += 1
+				astray += 1 if off > 0.01 else 0
+				worst = maxf(worst, off)
+	Engine.max_fps = 0
+	var a_frame := float(Engine.get_physics_frames() - steps) / (Engine.get_process_frames() - frames)
+	print("LEAF_LANDS steps_a_frame=%.1f lying=%d astray=%d worst=%.3f m" % [a_frame, lying, astray, worst])
+	return a_frame > 2.0 and lying > 100 and astray < lying / 10
