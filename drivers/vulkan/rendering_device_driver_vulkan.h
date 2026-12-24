@@ -31,9 +31,9 @@
 #pragma once
 
 #include "core/templates/hash_map.h"
-#include "core/templates/safe_refcount.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
+#include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
 #include "drivers/vulkan/rendering_shader_container_vulkan.h"
 #include "servers/rendering/pipeline_cache_store.h"
@@ -291,20 +291,24 @@ private:
 	/****************/
 
 	VmaAllocator allocator = nullptr;
-	HashMap<uint32_t, VmaPool> small_allocs_pools;
-
-	VmaPool _find_or_create_small_allocs_pool(uint32_t p_mem_type_index);
-	// Acceleration structures built to be compacted keep their full-size storage only until the compacted copy lands
-	// (NVIDIA RTXMU: build and compacted results apart). In blocks of their own, the holes they leave never split the
-	// blocks long-lived buffers and compacted structures live in.
-	HashMap<uint32_t, VmaPool> as_build_pools;
-	VmaPool _find_or_create_as_build_pool(uint32_t p_mem_type_index);
-	// When video memory runs short, the system moves the blocks of the lowest priority out first. Acceleration
-	// structures and their scratch memory (BUFFER_USAGE_KEEP_RESIDENT_BIT) go last: builds read and write them so often
-	// that one frame's builds in system memory took over 2 s, which Windows ends as a hang. A priority belongs to a
-	// whole block, so they get blocks of their own. Only with memory_priority_support.
-	HashMap<uint32_t, VmaPool> high_priority_pools;
-	VmaPool _find_or_create_high_priority_pool(uint32_t p_mem_type_index);
+	enum MemoryPool {
+		MEMORY_POOL_SMALL,
+		MEMORY_POOL_MEDIUM,
+		// Acceleration structures built to be compacted keep their full-size storage only until the compacted copy lands
+		// (NVIDIA RTXMU: build and compacted results apart). In blocks of their own, the holes they leave never split the
+		// blocks long-lived buffers and compacted structures live in.
+		MEMORY_POOL_AS_BUILD,
+		// When video memory runs short, the system moves the memory of the lowest priority out first. Acceleration
+		// structures and their scratch memory (BUFFER_USAGE_KEEP_RESIDENT_BIT) go last: builds read and write them so often
+		// that one frame's builds in system memory took over 2 s, which Windows ends as a hang. A priority belongs to a
+		// whole block, so they get blocks of their own. Only with memory_priority_support.
+		MEMORY_POOL_KEEP_RESIDENT,
+		MEMORY_POOL_MAX,
+	};
+	HashMap<uint32_t, VmaPool> memory_pools[MEMORY_POOL_MAX]; // By memory type.
+	VmaPool _find_or_create_memory_pool(MemoryPool p_pool, uint32_t p_mem_type_index);
+	bool memory_by_size = true; // rendering/rendering_device/vulkan/memory_by_size
+	bool _can_have_own_memory();
 	BufferID _buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool);
 
 private:
