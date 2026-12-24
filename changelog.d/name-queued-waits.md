@@ -6,3 +6,4 @@
 ### Fixed
 
 - `BERLENGA_GPU_WAIT_MS` set without `BERLENGA_SLOW_TICK_MS` was ignored in silence.
+- `GPU WAIT` lines are limited per second instead of per run: loading a large scene used them all up.

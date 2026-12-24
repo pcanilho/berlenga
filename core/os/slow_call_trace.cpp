@@ -18,6 +18,7 @@
 
 #include "slow_call_trace.h"
 
+#include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
 #include "core/string/print_string.h"
@@ -30,8 +31,33 @@ thread_local uint64_t SlowCallTrace::server_usec = 0;
 thread_local uint64_t SlowCallTrace::gpu_wait_usec = 0;
 
 static SlowCallTrace::Call slow_call_top[SlowCallTrace::TOP];
-static uint32_t slow_gpu_wait_reports = 0;
-static uint32_t slow_queued_call_reports = 0;
+
+// A second's worth of lines of one kind. A limit for the whole run was used up while the scene loaded (2,000 reads of
+// meshes and textures), so the frames to look at printed nothing.
+struct SlowCallLines {
+	static constexpr uint32_t PER_SECOND = 40;
+	const char *kind;
+	Mutex mutex;
+	uint64_t second = 0;
+	uint32_t count = 0;
+
+	bool take() {
+		MutexLock lock(mutex);
+		const uint64_t now = OS::get_singleton()->get_ticks_usec() / 1000000;
+		if (now != second) {
+			if (count > PER_SECOND) {
+				print_line(vformat("%s: %d more in second %d", kind, count - PER_SECOND, second));
+			}
+			second = now;
+			count = 0;
+		}
+		return ++count <= PER_SECOND;
+	}
+};
+
+static SlowCallLines slow_gpu_wait_lines{ "GPU WAIT" };
+static SlowCallLines slow_queued_call_lines{ "QUEUED CALL" };
+static SlowCallLines slow_upload_lines{ "UPLOADS" };
 
 void SlowCallTrace::enable_from_environment() {
 	OS *os = OS::get_singleton();
@@ -79,13 +105,15 @@ void SlowCallTrace::note_call(const char *p_name, uint64_t p_usec) {
 }
 
 void SlowCallTrace::note_queued_call(const char *p_name, const char *p_payer, uint64_t p_usec) {
-	if (p_usec < gpu_wait_print_usec || slow_queued_call_reports >= 2000) {
+	if (p_usec < gpu_wait_print_usec) {
 		return;
 	}
 	if (p_name == nullptr && !Thread::is_main_thread()) {
 		return; // A render thread of its own gets the whole frame as such a command.
 	}
-	slow_queued_call_reports++;
+	if (!slow_queued_call_lines.take()) {
+		return;
+	}
 	print_line(vformat("QUEUED CALL %.1f ms: %s, run by %s, %s thread", p_usec / 1000.0, p_name ? p_name : "no server call",
 			p_payer ? p_payer : "the queue's own flush", Thread::is_main_thread() ? "main" : "other"));
 }
@@ -93,7 +121,6 @@ void SlowCallTrace::note_queued_call(const char *p_name, const char *p_payer, ui
 // The render thread's alone.
 static HashMap<String, uint64_t> frame_uploads;
 static uint64_t frame_uploads_total = 0;
-static uint32_t frame_uploads_reports = 0;
 
 void SlowCallTrace::note_upload(uint64_t p_bytes) {
 	String who = current != nullptr ? String(current) : String("no server call");
@@ -106,8 +133,7 @@ void SlowCallTrace::note_upload(uint64_t p_bytes) {
 
 void SlowCallTrace::frame_uploads_done() {
 	constexpr uint64_t LARGE = 8 * 1024 * 1024;
-	if (frame_uploads_total >= LARGE && frame_uploads_reports < 2000) {
-		frame_uploads_reports++;
+	if (frame_uploads_total >= LARGE && slow_upload_lines.take()) {
 		String line = vformat("UPLOADS %.1f MB in a frame:", frame_uploads_total / (1024.0 * 1024.0));
 		for (const KeyValue<String, uint64_t> &E : frame_uploads) {
 			if (E.value * 20 >= frame_uploads_total) {
@@ -159,10 +185,9 @@ void SlowGpuWait::_begin(const char *p_reason, uint64_t p_bytes) {
 void SlowGpuWait::_end() {
 	const uint64_t usec = OS::get_singleton()->get_ticks_usec() - begin;
 	SlowCallTrace::gpu_wait_usec += usec;
-	if (usec < SlowCallTrace::gpu_wait_print_usec || slow_gpu_wait_reports >= 2000) {
+	if (usec < SlowCallTrace::gpu_wait_print_usec || !slow_gpu_wait_lines.take()) {
 		return;
 	}
-	slow_gpu_wait_reports++;
 	const char *call = SlowCallTrace::current != nullptr ? SlowCallTrace::current : "no server call";
 	const bool main = Thread::is_main_thread();
 	String line = vformat("GPU WAIT %.1f ms: %s, in %s, %s thread", usec / 1000.0, reason, call, main ? "main" : "other");
