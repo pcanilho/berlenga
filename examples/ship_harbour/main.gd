@@ -13,6 +13,7 @@ var _fired := 0
 
 func _ready() -> void:
 	StoneTower.pieces()
+	Giant.prepare()
 
 
 func _physics_process(_delta: float) -> void:

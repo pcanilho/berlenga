@@ -1,34 +1,28 @@
+class_name Giant
 extends Node3D
-## The sea giant: strand hair of weed (PhysXHair3D) and a cloak (PhysXSkinnedCloth3D) on a carved head. It turns to watch
-## the ship go by, so both have something to swing from.
+## The sea giant: white hair and a beard (PhysXHair3D) and a cloak (PhysXSkinnedCloth3D) on a carved head. It turns to
+## watch the ship go by, so all three have something to swing from.
 
 @export var turn_speed := 0.5
 
-static var _weed: HairGroom
+static var _hair: HairGroom
+static var _cloak: ArrayMesh
 
 @onready var _head: Node3D = $Head
 
 
-func _ready() -> void:
-	if _weed == null:
-		_weed = _grow_weed()
-	($Head/Hair as PhysXHair3D).groom = _weed
+## The hair and the cloth read what they are given as they become ready, which is before this node does.
+func _enter_tree() -> void:
+	prepare()
+	($Head/Hair as PhysXHair3D).groom = _hair
+	($Shoulders/Cloak as MeshInstance3D).mesh = _cloak
 
 
-## Strands rooted on a sphere the size of the skull, on the crown and the back.
-func _grow_weed() -> HairGroom:
-	var scalp := SphereMesh.new()
-	scalp.radius = 2.02
-	scalp.height = 4.04
-	scalp.radial_segments = 32
-	scalp.rings = 16
-	# White grows hair. The middle column of the picture is the back of the head, its edges the face.
-	var where := Image.create(64, 32, false, Image.FORMAT_L8)
-	where.fill_rect(Rect2i(0, 0, 64, 7), Color.WHITE)
-	where.fill_rect(Rect2i(11, 0, 43, 17), Color.WHITE)
-	var groom := HairGroom.new()
-	groom.grow_on_mesh(scalp, 0, 2600, 5.2, 14, where, Vector3.UP, 0.6, 0.6, 0.05, 0.4, 0.15, 7)
-	return groom
+## Makes the groom and the cloak once; every giant shares them. Call it while loading, so the first visit has no hitch.
+static func prepare() -> void:
+	if _hair == null:
+		_hair = GiantHair.grow()
+		_cloak = _cut_cloak()
 
 
 func _process(delta: float) -> void:
@@ -38,3 +32,41 @@ func _process(delta: float) -> void:
 	var to_ship := global_transform.affine_inverse() * ship.global_position - _head.position
 	var yaw := clampf(atan2(to_ship.x, to_ship.z), -0.9, 0.9)
 	_head.rotation.y = move_toward(_head.rotation.y, yaw, turn_speed * delta)
+
+
+## Half a cone round the back of the shoulders, open at the front, skinned to the one bone.
+static func _cut_cloak() -> ArrayMesh:
+	const COLUMNS := 30
+	const ROWS := 18
+	var points := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var bones := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	var indices := PackedInt32Array()
+	for r in ROWS:
+		var v := float(r) / (ROWS - 1)
+		var radius := lerpf(1.6, 3.6, sqrt(v))
+		for c in COLUMNS:
+			var u := float(c) / (COLUMNS - 1)
+			var angle := deg_to_rad(lerpf(60.0, 300.0, u))
+			points.append(Vector3(sin(angle) * radius * 1.25, -v * 4.0, cos(angle) * radius * 0.9))
+			normals.append(Vector3(sin(angle), 0.3, cos(angle)).normalized())
+			uvs.append(Vector2(u, v))
+			bones.append_array([0, 0, 0, 0])
+			weights.append_array([1.0, 0.0, 0.0, 0.0])
+	for r in ROWS - 1:
+		for c in COLUMNS - 1:
+			var i := r * COLUMNS + c
+			indices.append_array([i, i + COLUMNS, i + 1, i + 1, i + COLUMNS, i + COLUMNS + 1])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_BONES] = bones
+	arrays[Mesh.ARRAY_WEIGHTS] = weights
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh

@@ -3,7 +3,10 @@
 A ship sails one lap of a rectangular harbour. Every stop on the way is one or two PhysX features doing something you
 can bump into, break or set swinging. It is made for phones: the Mobile renderer, held sideways.
 
+    berlenga --path examples/ship_harbour --import
     berlenga --path examples/ship_harbour
+
+The first line is needed once, or open the project in the editor: it makes the class names known.
 
 The autopilot sails the lap. Drag sideways to steer, tap anything to fire the cannon at it, and let go to hand the helm
 back.
@@ -29,12 +32,14 @@ An app signed with a free account runs for 7 days. `frame_times.csv` is in the F
 | Harbour | `stops/quay.tscn` | `PhysXCloth3D` flags, a crane's load on a chain of `PinJoint3D` |
 | Drifting cargo | `stops/cargo.tscn` | `PhysXBuoyancy3D` on crates and barrels, a boom of buoys that parts |
 | Rubber fenders | `stops/fenders.tscn` | `SoftBody3D`, inflated and glued to posts |
+| Smoke floats | `stops/smoke.tscn` | `PhysXFlow3D` smoke from five drifting drums: the hull parts it and drags it along |
 | Winched gate | `stops/gate.tscn` | `PhysXVehicle3D` pulls a `HingeJoint3D` gate open with `PhysXWinch3D`; `PhysXTank3D`, `PhysXMotorcycle3D` |
 | Old tower | `stops/tower.tscn` | `PhysXDestructible3D`: Blast breaks it where the cannonball lands |
 | Aqueduct and sand hopper | `stops/aqueduct.tscn` | `PhysXParticleFluid3D`, `PhysXGranular3D` |
-| Drying cloths | `stops/cloths.tscn` | `PhysXCloth3D` with `tear_factor`: the mast rips them |
-| Sea giant | `stops/giant.tscn` | `PhysXHair3D` strands, a `PhysXSkinnedCloth3D` cloak |
+| Drying sheets | `stops/cloths.tscn` | `PhysXCloth3D` with `tear_factor` and `tear()`: the mast and yards rip them to ribbons |
+| Sea giant | `stops/giant.tscn` | `PhysXHair3D` hair and beard, a `PhysXSkinnedCloth3D` cloak |
 | Fire beacon | `stops/beacon.tscn` | `PhysXFlow3D` fire and smoke |
+| West beach | `harbour/harbour.tscn` | `PhysXWaterSurface3D` swell that curls over and breaks (`shore_waves`, `shore_wave_curl`) |
 
 ## How the scene is composed
 
@@ -44,8 +49,8 @@ An app signed with a free account runs for 7 days. `frame_times.csv` is in the F
 - **Ship** (`ship/ship.tscn`): a `RigidBody3D`. `PhysXBuoyancy3D` holds it up, `PhysXBoat3D` drives it,
   `PhysXWaterWake3D` and `PhysXWaterSpray3D` draw the wake, and the sail is `PhysXCloth3D`. Hull and sail are
   `PrimitiveMesh` scripts, so their numbers are in the inspector.
-- **Stops** (`stops/stop.gd`): each one makes its scene when the ship comes near and frees it afterwards. Only a stop or
-  two run at a time, and every lap finds the tower whole and the cloths untorn.
+- **Stops** (`stops/stop.gd`): each one makes its scene when the ship is 24 m of route away and frees it once passed.
+  Two or three run at a time, and every lap finds the tower whole and the sheets untorn.
 
 To add a stop: save a scene in `stops/`, add a `Node3D` with `stop.gd` under `Main/Stops`, and give it the scene, a title
 and a camera lean.
@@ -53,8 +58,8 @@ and a camera lean.
 ## Kept small for a phone
 
 - Liquid and sand use the compute solver (`solver = 2`) with a few thousand particles each.
-- The fire keeps to 64 blocks of 20 cm cells.
-- The hair simulates about 1 strand in 12; the others follow.
+- The fire and the smoke keep to 64 blocks of 20 cm cells each, and never run together.
+- The hair simulates 1 strand in 20; the others follow.
 - One shadow map, no MSAA, no reflection probes.
 - `ui/frame_pace.gd` runs at the screen's own rate, 120 where the phone has it, while dynamic resolution
   (`rendering/scaling_3d/dynamic_resolution`) holds that rate. If the phone still falls behind, it goes to an even 60.
@@ -73,6 +78,8 @@ Where the GPU can't run Flow, its stand-in puffs of smoke are drawn instead.
 
 - Steering: pure pursuit, R. Craig Coulter, *Implementation of the Pure Pursuit Path Tracking Algorithm*, CMU-RI-TR-92-01,
   1992.
+- Breaking waves: Thuerey et al., *Real-time Breaking Waves for Shallow Water Simulations*, Pacific Graphics 2007.
+- Wake: eWave, Jerry Tessendorf, 2014.
 - Boat forces (damping, drag, slamming): Jacques Kerner,
   [Water interaction model for boats in video games, part 2](https://www.gamedeveloper.com/programming/water-interaction-model-for-boats-in-video-games-part-2),
   2016.

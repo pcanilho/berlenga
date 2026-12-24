@@ -12,10 +12,15 @@ extends Node
 @export var full_rudder_curvature := 0.08
 ## Seconds without a touch before it takes the helm back.
 @export var patience := 4.0
+## Aground or wedged: with less than 2 m made good in this many seconds, it goes straight astern for as long.
+@export var stuck_after := 5.0
 
 var _player_until := 0.0
 var _clock := 0.0
 var _player_steering := 0.0
+var _mark := Vector3.INF
+var _mark_age := 0.0
+var _astern_left := 0.0
 
 
 ## The player's helm, -1 to 1, positive to starboard.
@@ -40,3 +45,19 @@ func _physics_process(delta: float) -> void:
 	var to_aim := ship.global_basis.inverse() * (aim - ship.global_position)
 	var curvature := 2.0 * to_aim.x / maxf(to_aim.length_squared(), 1.0)
 	ship.steering = clampf(curvature / full_rudder_curvature, -1.0, 1.0)
+	_back_off(delta)
+
+
+func _back_off(delta: float) -> void:
+	if _astern_left > 0.0:
+		_astern_left -= delta
+		ship.throttle = -1.0
+		ship.steering = 0.0
+		return
+	_mark_age += delta
+	if ship.global_position.distance_to(_mark) > 2.0:
+		_mark = ship.global_position
+		_mark_age = 0.0
+	elif _mark_age > stuck_after:
+		_mark = Vector3.INF
+		_astern_left = stuck_after

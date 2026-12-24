@@ -1,5 +1,10 @@
-[gd_resource type="StandardMaterial3D" format=3]
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://materials/sand.gdshader" id="1_fiptr"]
 
 [resource]
-albedo_color = Color(0.86, 0.66, 0.36, 1)
-roughness = 0.95
+render_priority = 0
+shader = ExtResource("1_fiptr")
+shader_parameter/dry = null
+shader_parameter/wet = null
+shader_parameter/wet_height = null

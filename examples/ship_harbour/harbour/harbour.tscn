@@ -28,27 +28,48 @@ size = Vector3(16, 5, 44)
 size = Vector3(16, 5, 44)
 
 [sub_resource type="BoxMesh" id="BoxMesh_i4vc7"]
-material = ExtResource("1_7hsxm")
-size = Vector3(16, 5, 44)
+material = ExtResource("2_yyp3f")
+size = Vector3(4.522136, 1, 44)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_l6jjy"]
-size = Vector3(16, 5, 44)
+size = Vector3(4.522136, 1, 44)
 
 [sub_resource type="BoxMesh" id="BoxMesh_k0nme"]
 material = ExtResource("2_yyp3f")
-size = Vector3(100, 0.5, 44)
+size = Vector3(13.622399, 1, 44)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_xm7sp"]
-size = Vector3(100, 0.5, 44)
+size = Vector3(13.622399, 1, 44)
 
 [sub_resource type="BoxMesh" id="BoxMesh_pnkpt"]
-material = ExtResource("1_7hsxm")
-size = Vector3(60, 5, 7)
+material = ExtResource("2_yyp3f")
+size = Vector3(8.118612, 1, 44)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_wr74o"]
+size = Vector3(8.118612, 1, 44)
+
+[sub_resource type="BoxMesh" id="BoxMesh_g57w3"]
+material = ExtResource("2_yyp3f")
+size = Vector3(32.050625, 1, 44)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_koyei"]
+size = Vector3(32.050625, 1, 44)
+
+[sub_resource type="BoxMesh" id="BoxMesh_m0xj8"]
+material = ExtResource("2_yyp3f")
+size = Vector3(100, 0.5, 44)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_d51jo"]
+size = Vector3(100, 0.5, 44)
+
+[sub_resource type="BoxMesh" id="BoxMesh_5ukkv"]
+material = ExtResource("1_7hsxm")
 size = Vector3(60, 5, 7)
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_g57w3"]
+[sub_resource type="BoxShape3D" id="BoxShape3D_d3vp7"]
+size = Vector3(60, 5, 7)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_nrep5"]
 material = ExtResource("1_7hsxm")
 top_radius = 3.5
 bottom_radius = 3.5
@@ -56,11 +77,11 @@ height = 5.0
 radial_segments = 32
 rings = 1
 
-[sub_resource type="CylinderShape3D" id="CylinderShape3D_koyei"]
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_aex63"]
 height = 5.0
 radius = 3.5
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_m0xj8"]
+[sub_resource type="CylinderMesh" id="CylinderMesh_ujiux"]
 material = ExtResource("1_7hsxm")
 top_radius = 3.5
 bottom_radius = 3.5
@@ -68,14 +89,11 @@ height = 5.0
 radial_segments = 32
 rings = 1
 
-[sub_resource type="CylinderShape3D" id="CylinderShape3D_d51jo"]
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_n7yo0"]
 height = 5.0
 radius = 3.5
 
-[sub_resource type="PlaneMesh" id="PlaneMesh_5ukkv"]
-size = Vector2(100, 44)
-
-[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_d3vp7"]
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_fpmam"]
 sky_top_color = Color(0.12, 0.36, 0.66, 1)
 sky_horizon_color = Color(0.94, 0.86, 0.74, 1)
 sky_curve = 0.06
@@ -84,13 +102,13 @@ ground_horizon_color = Color(0.94, 0.86, 0.74, 1)
 ground_curve = 0.25
 sun_angle_max = 8.0
 
-[sub_resource type="Sky" id="Sky_nrep5"]
-sky_material = SubResource("ProceduralSkyMaterial_d3vp7")
+[sub_resource type="Sky" id="Sky_w8etg"]
+sky_material = SubResource("ProceduralSkyMaterial_fpmam")
 radiance_size = 2
 
-[sub_resource type="Environment" id="Environment_aex63"]
+[sub_resource type="Environment" id="Environment_rtftt"]
 background_mode = 2
-sky = SubResource("Sky_nrep5")
+sky = SubResource("Sky_w8etg")
 ambient_light_source = 3
 ambient_light_energy = 0.9
 tonemap_mode = 3
@@ -101,14 +119,14 @@ fog_sky_affect = 0.0
 adjustment_enabled = true
 adjustment_saturation = 1.12
 
-[sub_resource type="Curve3D" id="Curve3D_ujiux"]
+[sub_resource type="Curve3D" id="Curve3D_tvto5"]
 _data = {
 "points": PackedVector3Array(-7.1799, 0, 0, 10, 0, 0, -30, 0, 13, -10, 0, 0, 7.1799, 0, 0, 30, 0, 13, 0, 0, 7.1799, 0, 0, -7.1799, 43, 0, 0, 7.1799, 0, 0, -10, 0, 0, 30, 0, -13, 10, 0, 0, -7.1799, 0, 0, -30, 0, -13, 0, 0, -7.1799, 0, 0, 7.1799, -43, 0, 0, -7.1799, 0, 0, 10, 0, 0, -30, 0, 13),
 "tilts": PackedFloat32Array(0, 0, 0, 0, 0, 0, 0)
 }
 point_count = 7
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_n7yo0"]
+[sub_resource type="CylinderMesh" id="CylinderMesh_c22lg"]
 material = ExtResource("5_865fn")
 top_radius = 0.26
 bottom_radius = 0.2
@@ -116,101 +134,132 @@ height = 0.6
 radial_segments = 12
 rings = 1
 
-[sub_resource type="MultiMesh" id="MultiMesh_fpmam"]
+[sub_resource type="MultiMesh" id="MultiMesh_m2hpa"]
 transform_format = 1
 instance_count = 32
-mesh = SubResource("CylinderMesh_n7yo0")
+mesh = SubResource("CylinderMesh_c22lg")
 buffer = PackedFloat32Array(1, 0, 0, -45, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -45, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -35, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -35, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 35, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 35, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 45, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 45, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, -2.9)
 
-[node name="Harbour" type="Node3D" unique_id=460163670]
+[node name="Harbour" type="Node3D" unique_id=282126811]
 
-[node name="Walls" type="Node3D" parent="." unique_id=214463699]
+[node name="Walls" type="Node3D" parent="." unique_id=955582620]
 
-[node name="SouthQuay" type="StaticBody3D" parent="Walls" unique_id=803870101]
+[node name="SouthQuay" type="StaticBody3D" parent="Walls" unique_id=1979201230]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.4, 29)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/SouthQuay" unique_id=46869566]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/SouthQuay" unique_id=147018640]
 mesh = SubResource("BoxMesh_3vqah")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/SouthQuay" unique_id=1370321235]
+[node name="Shape" type="CollisionShape3D" parent="Walls/SouthQuay" unique_id=1060474985]
 shape = SubResource("BoxShape3D_iqi4m")
 
-[node name="NorthQuay" type="StaticBody3D" parent="Walls" unique_id=1217064239]
+[node name="NorthQuay" type="StaticBody3D" parent="Walls" unique_id=92599881]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.4, -29)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/NorthQuay" unique_id=285084430]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/NorthQuay" unique_id=1779449446]
 mesh = SubResource("BoxMesh_olpuc")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/NorthQuay" unique_id=1696815062]
+[node name="Shape" type="CollisionShape3D" parent="Walls/NorthQuay" unique_id=327278733]
 shape = SubResource("BoxShape3D_vfvj6")
 
-[node name="EastQuay" type="StaticBody3D" parent="Walls" unique_id=560732627]
+[node name="EastQuay" type="StaticBody3D" parent="Walls" unique_id=470944719]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 58, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/EastQuay" unique_id=1891485527]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/EastQuay" unique_id=401565981]
 mesh = SubResource("BoxMesh_7kggy")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/EastQuay" unique_id=2055502009]
+[node name="Shape" type="CollisionShape3D" parent="Walls/EastQuay" unique_id=225059901]
 shape = SubResource("BoxShape3D_t0sry")
 
-[node name="WestQuay" type="StaticBody3D" parent="Walls" unique_id=142963042]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -58, -1.4, 0)
+[node name="BeachFace" type="StaticBody3D" parent="Walls" unique_id=1162520703]
+transform = Transform3D(0.8944272, 0.44721356, 0, -0.44721356, 0.8944272, 0, 0, 0, 1, -44.723606, -2.7972136, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/WestQuay" unique_id=1202372304]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/BeachFace" unique_id=1976206113]
 mesh = SubResource("BoxMesh_i4vc7")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/WestQuay" unique_id=1714094520]
+[node name="Shape" type="CollisionShape3D" parent="Walls/BeachFace" unique_id=1189306742]
 shape = SubResource("BoxShape3D_l6jjy")
 
-[node name="Bed" type="StaticBody3D" parent="Walls" unique_id=1344763392]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -3.6, 0)
+[node name="BeachTerrace" type="StaticBody3D" parent="Walls" unique_id=672713473]
+transform = Transform3D(0.99466574, 0.103150524, 0, -0.103150524, 0.99466574, 0, 0, 0, 1, -53.301575, -1.1473329, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/Bed" unique_id=2113430192]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/BeachTerrace" unique_id=1671721546]
 mesh = SubResource("BoxMesh_k0nme")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/Bed" unique_id=550547165]
+[node name="Shape" type="CollisionShape3D" parent="Walls/BeachTerrace" unique_id=1821561763]
 shape = SubResource("BoxShape3D_xm7sp")
 
-[node name="Pier" type="StaticBody3D" parent="Walls" unique_id=575976239]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.4, 0)
+[node name="BeachBerm" type="StaticBody3D" parent="Walls" unique_id=74659]
+transform = Transform3D(0.99149644, 0.13013391, 0, -0.13013391, 0.99149644, 0, 0, 0, 1, -64.06506, 0.079251766, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/Pier" unique_id=1919462603]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/BeachBerm" unique_id=731791772]
 mesh = SubResource("BoxMesh_pnkpt")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/Pier" unique_id=698495315]
+[node name="Shape" type="CollisionShape3D" parent="Walls/BeachBerm" unique_id=1573812243]
 shape = SubResource("BoxShape3D_wr74o")
 
-[node name="PierEndWest" type="StaticBody3D" parent="Walls" unique_id=2101684225]
+[node name="BeachTop" type="StaticBody3D" parent="Walls" unique_id=1857308131]
+transform = Transform3D(0.99998045, 0.0062498758, 0, -0.0062498758, 0.99998045, 0, 0, 0, 1, -84.00313, 0.7000098, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="Walls/BeachTop" unique_id=548477829]
+mesh = SubResource("BoxMesh_g57w3")
+
+[node name="Shape" type="CollisionShape3D" parent="Walls/BeachTop" unique_id=1485853363]
+shape = SubResource("BoxShape3D_koyei")
+
+[node name="Bed" type="StaticBody3D" parent="Walls" unique_id=578552714]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -3.6, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="Walls/Bed" unique_id=232837489]
+mesh = SubResource("BoxMesh_m0xj8")
+
+[node name="Shape" type="CollisionShape3D" parent="Walls/Bed" unique_id=64941111]
+shape = SubResource("BoxShape3D_d51jo")
+
+[node name="Pier" type="StaticBody3D" parent="Walls" unique_id=526622620]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.4, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="Walls/Pier" unique_id=1893401275]
+mesh = SubResource("BoxMesh_5ukkv")
+
+[node name="Shape" type="CollisionShape3D" parent="Walls/Pier" unique_id=160351826]
+shape = SubResource("BoxShape3D_d3vp7")
+
+[node name="PierEndWest" type="StaticBody3D" parent="Walls" unique_id=849590008]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -30, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndWest" unique_id=1577911380]
-mesh = SubResource("CylinderMesh_g57w3")
+[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndWest" unique_id=1924774784]
+mesh = SubResource("CylinderMesh_nrep5")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndWest" unique_id=1555163791]
-shape = SubResource("CylinderShape3D_koyei")
+[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndWest" unique_id=1390398611]
+shape = SubResource("CylinderShape3D_aex63")
 
-[node name="PierEndEast" type="StaticBody3D" parent="Walls" unique_id=1793548934]
+[node name="PierEndEast" type="StaticBody3D" parent="Walls" unique_id=789921150]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 30, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndEast" unique_id=201877021]
-mesh = SubResource("CylinderMesh_m0xj8")
+[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndEast" unique_id=283784707]
+mesh = SubResource("CylinderMesh_ujiux")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndEast" unique_id=753310159]
-shape = SubResource("CylinderShape3D_d51jo")
+[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndEast" unique_id=1496436737]
+shape = SubResource("CylinderShape3D_n7yo0")
 
-[node name="Water" type="PhysXWaterSurface3D" parent="." unique_id=999484457 groups=["water"]]
-surface_mesh = SubResource("PlaneMesh_5ukkv")
-domain_size = Vector2(100, 44)
+[node name="Water" type="PhysXWaterSurface3D" parent="." unique_id=181645211 groups=["water"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10, 0, 0)
+domain_size = Vector2(120, 44)
 grid_resolution = 160
 depth = 3.2
-shore_waves = false
-shore_spray = false
+shore_wave_groups = 0.3
+shore_wave_direction = Vector2(-1, 0)
+seabed_from_floor = true
+seabed_probe_height = 6.0
 ocean_grid_resolution = 128
-ocean_domain_size = Vector2(100, 100)
+ocean_domain_size = Vector2(120, 44)
 wind_speed = 3.5
 follow_weather = false
 fetch = 600.0
-swell_height = 0.0
+swell_height = 1.5
+swell_period = 7.5
+wave_shelter = false
 impact_spray = false
 crest_spray = false
 crest_sheets = false
@@ -220,13 +269,13 @@ live_flow = false
 underwater_enabled = false
 caustics_enabled = false
 
-[node name="Splashes" type="Node3D" parent="." unique_id=1466250315 instance=ExtResource("3_rm183")]
+[node name="Splashes" type="Node3D" parent="." unique_id=524528978 instance=ExtResource("3_rm183")]
 script = ExtResource("4_ir4xp")
 
-[node name="World" type="WorldEnvironment" parent="." unique_id=1212117804]
-environment = SubResource("Environment_aex63")
+[node name="World" type="WorldEnvironment" parent="." unique_id=769546031]
+environment = SubResource("Environment_rtftt")
 
-[node name="Sun" type="DirectionalLight3D" parent="." unique_id=1961495417]
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=1420647733]
 transform = Transform3D(0.81915206, 0.38379756, -0.42625037, 0, 0.7431448, 0.6691306, 0.57357645, -0.5481197, 0.6087486, 0, 0, 0)
 light_color = Color(1, 0.9, 0.74, 1)
 light_energy = 2.0
@@ -234,8 +283,8 @@ shadow_enabled = true
 directional_shadow_mode = 1
 directional_shadow_max_distance = 55.0
 
-[node name="Route" type="Path3D" parent="." unique_id=1380303179]
-curve = SubResource("Curve3D_ujiux")
+[node name="Route" type="Path3D" parent="." unique_id=1235830544 groups=["route"]]
+curve = SubResource("Curve3D_tvto5")
 
-[node name="Bollards" type="MultiMeshInstance3D" parent="." unique_id=1883949966]
-multimesh = SubResource("MultiMesh_fpmam")
+[node name="Bollards" type="MultiMeshInstance3D" parent="." unique_id=231147680]
+multimesh = SubResource("MultiMesh_m2hpa")

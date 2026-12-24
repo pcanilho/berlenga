@@ -89,18 +89,18 @@ height = 1.9
 radial_segments = 18
 rings = 9
 
-[node name="Fenders" type="Node3D" unique_id=1521989863]
+[node name="Fenders" type="Node3D" unique_id=1930745909]
 
-[node name="PostNorth1" type="StaticBody3D" parent="." unique_id=1420573775]
+[node name="PostNorth1" type="StaticBody3D" parent="." unique_id=1449593376]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.6, -0.4, -3.05)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostNorth1" unique_id=736831102]
+[node name="Mesh" type="MeshInstance3D" parent="PostNorth1" unique_id=1239596992]
 mesh = SubResource("BoxMesh_cvx3v")
 
-[node name="Shape" type="CollisionShape3D" parent="PostNorth1" unique_id=865254006]
+[node name="Shape" type="CollisionShape3D" parent="PostNorth1" unique_id=1522830695]
 shape = SubResource("BoxShape3D_ofw0y")
 
-[node name="FenderNorth1" type="SoftBody3D" parent="." unique_id=771745493]
+[node name="FenderNorth1" type="SoftBody3D" parent="." unique_id=222210782]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.6, 0.75, -1.85)
 mesh = SubResource("SphereMesh_0ncm3")
 total_mass = 8.0
@@ -108,16 +108,16 @@ linear_stiffness = 0.6
 pressure_coefficient = 60.0
 script = ExtResource("3_k5bia")
 
-[node name="PostSouth1" type="StaticBody3D" parent="." unique_id=1068716630]
+[node name="PostSouth1" type="StaticBody3D" parent="." unique_id=257127406]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.6, -0.4, 3.05)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostSouth1" unique_id=349074417]
+[node name="Mesh" type="MeshInstance3D" parent="PostSouth1" unique_id=45828845]
 mesh = SubResource("BoxMesh_wuvoh")
 
-[node name="Shape" type="CollisionShape3D" parent="PostSouth1" unique_id=816955157]
+[node name="Shape" type="CollisionShape3D" parent="PostSouth1" unique_id=1883116076]
 shape = SubResource("BoxShape3D_yweeg")
 
-[node name="FenderSouth1" type="SoftBody3D" parent="." unique_id=64909800]
+[node name="FenderSouth1" type="SoftBody3D" parent="." unique_id=1792066115]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -2.6, 0.75, 1.85)
 mesh = SubResource("SphereMesh_xj542")
 total_mass = 8.0
@@ -125,16 +125,16 @@ linear_stiffness = 0.6
 pressure_coefficient = 60.0
 script = ExtResource("3_k5bia")
 
-[node name="PostNorth2" type="StaticBody3D" parent="." unique_id=27891553]
+[node name="PostNorth2" type="StaticBody3D" parent="." unique_id=1850141433]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.4, -3.05)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostNorth2" unique_id=223700086]
+[node name="Mesh" type="MeshInstance3D" parent="PostNorth2" unique_id=1019751268]
 mesh = SubResource("BoxMesh_b2icy")
 
-[node name="Shape" type="CollisionShape3D" parent="PostNorth2" unique_id=1781250139]
+[node name="Shape" type="CollisionShape3D" parent="PostNorth2" unique_id=1807103474]
 shape = SubResource("BoxShape3D_toct2")
 
-[node name="FenderNorth2" type="SoftBody3D" parent="." unique_id=2049138622]
+[node name="FenderNorth2" type="SoftBody3D" parent="." unique_id=1710673861]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.75, -1.85)
 mesh = SubResource("SphereMesh_tvmc5")
 total_mass = 8.0
@@ -142,16 +142,16 @@ linear_stiffness = 0.6
 pressure_coefficient = 60.0
 script = ExtResource("3_k5bia")
 
-[node name="PostSouth2" type="StaticBody3D" parent="." unique_id=323738716]
+[node name="PostSouth2" type="StaticBody3D" parent="." unique_id=1649855557]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.4, 3.05)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostSouth2" unique_id=1882259113]
+[node name="Mesh" type="MeshInstance3D" parent="PostSouth2" unique_id=271791524]
 mesh = SubResource("BoxMesh_pqgya")
 
-[node name="Shape" type="CollisionShape3D" parent="PostSouth2" unique_id=7722796]
+[node name="Shape" type="CollisionShape3D" parent="PostSouth2" unique_id=1320047785]
 shape = SubResource("BoxShape3D_uaw77")
 
-[node name="FenderSouth2" type="SoftBody3D" parent="." unique_id=1392313039]
+[node name="FenderSouth2" type="SoftBody3D" parent="." unique_id=867077945]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0.75, 1.85)
 mesh = SubResource("SphereMesh_swg1f")
 total_mass = 8.0
@@ -159,16 +159,16 @@ linear_stiffness = 0.6
 pressure_coefficient = 60.0
 script = ExtResource("3_k5bia")
 
-[node name="PostNorth3" type="StaticBody3D" parent="." unique_id=1607136386]
+[node name="PostNorth3" type="StaticBody3D" parent="." unique_id=599457487]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, -0.4, -3.05)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostNorth3" unique_id=715054636]
+[node name="Mesh" type="MeshInstance3D" parent="PostNorth3" unique_id=1494647117]
 mesh = SubResource("BoxMesh_unyw7")
 
-[node name="Shape" type="CollisionShape3D" parent="PostNorth3" unique_id=350411511]
+[node name="Shape" type="CollisionShape3D" parent="PostNorth3" unique_id=807233922]
 shape = SubResource("BoxShape3D_u2x8u")
 
-[node name="FenderNorth3" type="SoftBody3D" parent="." unique_id=340128807]
+[node name="FenderNorth3" type="SoftBody3D" parent="." unique_id=390335733]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, 0.75, -1.85)
 mesh = SubResource("SphereMesh_w3m1i")
 total_mass = 8.0
@@ -176,16 +176,16 @@ linear_stiffness = 0.6
 pressure_coefficient = 60.0
 script = ExtResource("3_k5bia")
 
-[node name="PostSouth3" type="StaticBody3D" parent="." unique_id=486617022]
+[node name="PostSouth3" type="StaticBody3D" parent="." unique_id=593644174]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, -0.4, 3.05)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostSouth3" unique_id=566986159]
+[node name="Mesh" type="MeshInstance3D" parent="PostSouth3" unique_id=467583537]
 mesh = SubResource("BoxMesh_1too3")
 
-[node name="Shape" type="CollisionShape3D" parent="PostSouth3" unique_id=1749370994]
+[node name="Shape" type="CollisionShape3D" parent="PostSouth3" unique_id=1872608129]
 shape = SubResource("BoxShape3D_oy3e4")
 
-[node name="FenderSouth3" type="SoftBody3D" parent="." unique_id=1852201306]
+[node name="FenderSouth3" type="SoftBody3D" parent="." unique_id=2021593080]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 2.6, 0.75, 1.85)
 mesh = SubResource("SphereMesh_pbf84")
 total_mass = 8.0

@@ -1,0 +1,54 @@
+[gd_scene format=3]
+
+[ext_resource type="Material" path="res://materials/iron.tres" id="1_o1roh"]
+[ext_resource type="Script" path="res://props/floats.gd" id="2_lvxlr"]
+[ext_resource type="Material" path="res://materials/red_cloth.tres" id="3_vst88"]
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_c008h"]
+height = 1.0
+radius = 0.38
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_4xlx0"]
+material = ExtResource("1_o1roh")
+top_radius = 0.38
+bottom_radius = 0.38
+height = 1.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_bbqjy"]
+material = ExtResource("3_vst88")
+top_radius = 0.395
+bottom_radius = 0.395
+height = 0.25
+radial_segments = 20
+rings = 1
+
+[node name="SmokeFloat" type="RigidBody3D" unique_id=1653021876 groups=["splashes"]]
+
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=283866776]
+shape = SubResource("CylinderShape3D_c008h")
+metadata/buoyancy_density = 200.0
+
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=319040672]
+mesh = SubResource("CylinderMesh_4xlx0")
+
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=854605282]
+volume_mode = 1
+max_cells = 8
+mass_from_densities = true
+wave_damping = 0.3
+script = ExtResource("2_lvxlr")
+
+[node name="Band" type="MeshInstance3D" parent="." unique_id=591534745]
+mesh = SubResource("CylinderMesh_bbqjy")
+
+[node name="Smoke" type="PhysXFlowEmitter3D" parent="." unique_id=1526172063]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+flow = NodePath("../../Flow")
+regional_smoke = false
+radius = 0.75
+velocity = Vector3(0, 4.5, 0)
+temperature = 0.0
+smoke = 2.5
+couple_rate = 14.0

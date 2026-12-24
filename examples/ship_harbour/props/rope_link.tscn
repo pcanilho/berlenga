@@ -14,15 +14,15 @@ height = 0.66
 radial_segments = 8
 rings = 1
 
-[node name="RopeLink" type="RigidBody3D" unique_id=1100966666]
+[node name="RopeLink" type="RigidBody3D" unique_id=1880137509]
 collision_layer = 2
 mass = 20.0
 inertia = Vector3(1.5, 1.5, 1.5)
 linear_damp = 0.2
 angular_damp = 1.0
 
-[node name="Shape" type="CollisionShape3D" parent="." unique_id=1488404714]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=1697580950]
 shape = SubResource("CylinderShape3D_o63mu")
 
-[node name="Mesh" type="MeshInstance3D" parent="." unique_id=761028426]
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=1362389466]
 mesh = SubResource("CylinderMesh_sv5mh")

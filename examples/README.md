@@ -2,11 +2,14 @@
 
 Small projects that each show how a scene is put together in Berlenga. Open one in the editor, or run it:
 
+    berlenga --path examples/ship_harbour --import
     berlenga --path examples/ship_harbour
+
+(The first line is needed once, before the first run.)
 
 | Example | What it shows |
 |---|---|
-| [ship_harbour](ship_harbour) | PhysX, Blast and Flow on a phone: a ship sails one lap of a harbour, past nine stops |
+| [ship_harbour](ship_harbour) | PhysX, Blast and Flow on a phone: a ship sails one lap of a harbour, past ten stops |
 
 ## How an example is laid out
 
