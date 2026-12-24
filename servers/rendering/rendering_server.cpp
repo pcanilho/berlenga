@@ -4058,6 +4058,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling_mobile", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_motion_vectors", true);
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/occlusion_footprint_texels", PROPERTY_HINT_RANGE, "2,16,1"), 8);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
 	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
