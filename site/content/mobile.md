@@ -22,7 +22,7 @@ Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. 
 
 ## Physics
 
-- **PhysX on phones**: rigid bodies, joints, vehicles, Blast destruction, cloth and soft bodies run on the CPU; garments, strand hair, liquids and sand run in compute shaders, and warn when the GPU can't bind them. More on [Physics](../features/physics/).
+- **PhysX on phones**: rigid bodies, joints, vehicles, Blast destruction, cloth and soft bodies run on the CPU; garments, strand hair, liquids and sand run in compute shaders. Hair, liquids and sand warn when the GPU can't bind their buffers; garments run on every Vulkan phone. More on [Physics](../features/physics/).
 
   ![A ship sails round a small harbour, through a boom of buoys, between rubber fenders and past a gate, and brings down a stone tower](media/ship-harbour.mp4)
 

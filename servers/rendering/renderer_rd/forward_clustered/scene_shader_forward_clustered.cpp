@@ -54,6 +54,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 
 	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below.
 	pipeline_hash_map.clear_pipelines();
+	_free_compute_raster(); // Its workers read the code; compiled again on the next draw that asks.
 
 	code = p_code;
 	ubo_size = 0;
@@ -182,6 +183,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_values["rt_vertex_frozen"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_FROZEN);
 	actions.render_mode_flags["rt_vertex_far_rest"] = &rt_capture.far_rest;
 	actions.render_mode_flags["rt_vertex_far_rigid"] = &rt_capture.far_rigid;
+	actions.render_mode_flags["rt_vertex_hit_no_inputs"] = &rt_capture.hit_no_inputs;
+	actions.usage_flag_pointers["RT_KEEP_0"] = &rt_capture.keeps_values;
 	actions.render_mode_flags["rt_vertex_rest_variants"] = &rt_capture.rest_variants;
 	actions.render_mode_flags["rt_opacity_albedo"] = &rt_opacity_albedo;
 	actions.render_mode_flags["rt_thin_caster"] = &rt_thin_caster;
@@ -261,7 +264,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 
 	Error err = OK;
 	{
-		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
 		err = SceneShaderForwardClustered::singleton->compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen_code);
 	}
 
@@ -303,7 +306,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
-	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
+	rt_capture.keeps_vertex_outputs = (gen_code.uses_vertex_varyings || writes_vertex_attributes) && !rt_capture.hit_no_inputs;
 	rt_capture.far_rest = rt_capture.far_rest || rt_capture.far_rigid; // Rigid is a far rest without the cage.
 	if (depth_test_disabledi) {
 		depth_test = DEPTH_TEST_DISABLED;
@@ -372,94 +375,10 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 
 	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
 
-	_compile_instance_state();
+	Vector<String> state_defines;
+	_add_displacement_defines(state_defines);
+	SceneShaderForwardClustered::singleton->instance_state_pass.compile(instance_state, code, path, ubo_size, texture_uniforms.size(), state_defines);
 	_free_visibility_resolve(); // recompiled on the next resolve draw
-}
-
-void SceneShaderForwardClustered::ShaderData::_free_instance_state() {
-	if (instance_state.pipeline.is_valid()) {
-		RD::get_singleton()->free_rid(instance_state.pipeline);
-	}
-	if (instance_state.pipeline_batched.is_valid()) {
-		RD::get_singleton()->free_rid(instance_state.pipeline_batched);
-	}
-	if (instance_state.version.is_valid() && SceneShaderForwardClustered::singleton) {
-		SceneShaderForwardClustered::singleton->instance_state_shader.version_free(instance_state.version);
-	}
-	instance_state = InstanceState();
-}
-
-// instance_state() (docs/ideas/gpu-driven-plants.md): the same code compiled a second time with only that function as an
-// entry point, into the compute template instance_state.glsl. Uniforms keep the order and offsets of the raster
-// compile, so the material's uniform buffer and textures are shared (MaterialData::get_instance_state_uniform_set()).
-void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
-	_free_instance_state();
-	if (code.is_empty() || !code.contains("instance_state")) {
-		return;
-	}
-	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
-	ERR_FAIL_NULL(ss);
-
-	ShaderCompiler::GeneratedCode gen;
-	ShaderCompiler::IdentifierActions actions;
-	actions.entry_point_stages["instance_state"] = ShaderCompiler::STAGE_COMPUTE;
-	bool writes[4] = {};
-	for (int i = 0; i < 4; i++) {
-		actions.usage_flag_pointers["STATE_" + itos(i)] = &writes[i];
-	}
-	bool writes_cull = false;
-	actions.usage_flag_pointers["CULL"] = &writes_cull;
-	HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> state_uniforms;
-	actions.uniforms = &state_uniforms;
-
-	Error err;
-	{
-		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
-		err = ss->instance_state_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
-	}
-	if (err != OK || !gen.code.has("instance_state")) {
-		return; // No instance_state() (the word appears elsewhere), or it failed: vertex() works the values out itself.
-	}
-	uint32_t per = 0;
-	for (int i = 0; i < 4; i++) {
-		if (writes[i]) {
-			per = i + 1;
-		}
-	}
-	if (per == 0 && !writes_cull) {
-		return;
-	}
-	if (gen.uniform_total_size != ubo_size || gen.texture_uniforms.size() != texture_uniforms.size()) {
-		ERR_PRINT("instance_state(): the compute compile's uniform layout differs from the raster one; not used.");
-		return;
-	}
-
-	HashMap<String, String> code_map;
-	code_map["INSTANCE_STATE"] = gen.code["instance_state"];
-	instance_state.version = ss->instance_state_shader.version_create();
-	_add_displacement_defines(gen.defines);
-	ss->instance_state_shader.version_set_compute_code(instance_state.version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_COMPUTE], gen.defines);
-	if (!ss->instance_state_shader.version_is_valid(instance_state.version)) {
-		_free_instance_state();
-		return;
-	}
-	RID shader_rd = ss->instance_state_shader.version_get_shader(instance_state.version, 0);
-	if (shader_rd.is_null()) {
-		_free_instance_state();
-		return;
-	}
-	instance_state.pipeline = RD::get_singleton()->compute_pipeline_create(shader_rd);
-	if (ss->instance_state_shader.is_variant_enabled(1)) {
-		RID batched_rd = ss->instance_state_shader.version_get_shader(instance_state.version, 1);
-		if (batched_rd.is_valid()) {
-			instance_state.pipeline_batched = RD::get_singleton()->compute_pipeline_create(batched_rd);
-		}
-	}
-	instance_state.per = per;
-	instance_state.cull = writes_cull;
-	instance_state.ubo_size = gen.uniform_total_size;
-	instance_state.texture_uniforms = gen.texture_uniforms;
-	instance_state.valid = instance_state.pipeline.is_valid();
 }
 
 void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_rt) {
@@ -540,7 +459,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 	ShaderCompiler::GeneratedCode rt_gen_code;
 	Error err = OK;
 	{
-		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
 		err = SceneShaderForwardClustered::singleton->compiler.compile(RSE::SHADER_SPATIAL, p_code_rt, &actions, path, rt_gen_code);
 	}
 
@@ -1153,6 +1072,7 @@ SceneShaderForwardClustered::ShaderData::ShaderData() :
 		shader_list_element(this) {
 	pipeline_hash_map.set_creation_object_and_function(this, &ShaderData::_create_pipeline);
 	pipeline_hash_map.set_compilations(SceneShaderForwardClustered::singleton->pipeline_compilations, &SceneShaderForwardClustered::singleton_mutex);
+	compute_raster_pipelines.set_creation_object_and_function(this, &ShaderData::_create_compute_raster_pipeline);
 }
 
 SceneShaderForwardClustered::ShaderData::~ShaderData() {
@@ -1162,8 +1082,9 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
 		shader_list_element.remove_from_list();
 	}
-	_free_instance_state();
+	SceneShaderForwardClustered::singleton->instance_state_pass.free_program(instance_state);
 	_free_visibility_resolve();
+	_free_compute_raster();
 
 	if (version.is_valid()) {
 		ERR_FAIL_NULL(SceneShaderForwardClustered::singleton);
@@ -1176,7 +1097,111 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 	}
 }
 
+void SceneShaderForwardClustered::ShaderData::_free_compute_raster() {
+	compute_raster_pipelines.clear_pipelines();
+	if (compute_raster.version.is_valid() && SceneShaderForwardClustered::singleton) {
+		SceneShaderForwardClustered::singleton->compute_raster_shader.version_free(compute_raster.version);
+	}
+	compute_raster.version = RID();
+	compute_raster.tried = false;
+}
+
+// On a worker. The uniforms keep the order and offsets of the raster compile, so the material's own set is bound.
+RID SceneShaderForwardClustered::ShaderData::_compute_raster_compile(bool p_visibility) {
+	MutexLock compile_lock(compute_raster.mutex);
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	ERR_FAIL_NULL_V(ss, RID());
+	if (!compute_raster.tried) {
+		compute_raster.tried = true;
+		ShaderCompiler::GeneratedCode gen;
+		ShaderCompiler::IdentifierActions actions;
+		actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
+		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> raster_uniforms;
+		actions.uniforms = &raster_uniforms;
+		Error err;
+		{
+			MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
+			err = ss->compute_raster_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
+		}
+		if (err != OK) {
+			return RID();
+		}
+		if (gen.uniform_total_size != ubo_size || gen.texture_uniforms.size() != texture_uniforms.size()) {
+			ERR_PRINT("Compute raster: the compute compile's uniform layout differs from the raster one; drawn in hardware.");
+			return RID();
+		}
+		if (gen.uses_screen_texture) {
+			gen.defines.push_back("#define SCREEN_TEXTURE_USED\n");
+		}
+		_add_displacement_defines(gen.defines);
+		HashMap<String, String> code_map;
+		code_map["VERTEX"] = gen.code["vertex"];
+		// The compiler puts a vertex function without varying outputs in the fragment stage's globals.
+		const RID raster_version = ss->compute_raster_shader.version_create(false);
+		ss->compute_raster_shader.version_set_compute_code(raster_version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
+		if (!ss->compute_raster_shader.version_is_valid(raster_version)) {
+			ss->compute_raster_shader.version_free(raster_version);
+			return RID();
+		}
+		compute_raster.version = raster_version;
+	}
+	return compute_raster.version.is_valid() ? ss->compute_raster_shader.version_get_shader(compute_raster.version, p_visibility ? 1 : 0) : RID();
+}
+
+void SceneShaderForwardClustered::ShaderData::_create_compute_raster_pipeline(ComputeRasterKey p_key) {
+	RID pipeline;
+	const RID shader_rid = _compute_raster_compile(p_key.visibility);
+	if (shader_rid.is_valid()) {
+		Vector<RD::PipelineSpecializationConstant> specialization_constants;
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = 0;
+		sc.int_value = p_key.specialization.packed_0;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+		specialization_constants.push_back(sc);
+		sc.constant_id = 1;
+		sc.int_value = p_key.specialization.packed_1;
+		specialization_constants.push_back(sc);
+		sc = {};
+		sc.constant_id = 2;
+		sc.bool_value = false;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		specialization_constants.push_back(sc);
+		pipeline = RD::get_singleton()->compute_pipeline_create(shader_rid, specialization_constants);
+	}
+	compute_raster_pipelines.add_compiled_pipeline(p_key.hash(), pipeline); // Null when it failed: not asked for again.
+}
+
+bool SceneShaderForwardClustered::compute_raster_initialize() {
+	if (compute_raster_initialized) {
+		return compute_raster_supported;
+	}
+	compute_raster_initialized = true;
+	RD *rd = RD::get_singleton();
+	// 64-bit integers (SUPPORTS_BUFFER_INT64_ATOMICS holds them) for the triangles past 32-bit edge functions.
+	if (!rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) || !rd->has_feature(RD::SUPPORTS_BUFFER_INT64_ATOMICS) || !rd->has_feature(RD::SUPPORTS_RASTER_SETS_IN_COMPUTE)) {
+		return false;
+	}
+	Vector<String> versions;
+	versions.push_back("\n#define MODE_RENDER_DEPTH\n");
+	if (RendererRD::MeshStorage::get_singleton()->compute_raster_draws_camera()) {
+		versions.push_back("\n#define MODE_RENDER_DEPTH\n#define MODE_RASTER_VISIBILITY\n");
+	}
+	Vector<uint64_t> dynamic_buffers;
+	dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
+	compute_raster_shader.set_raster_set_layouts(true);
+	compute_raster_shader.initialize(versions, visibility_resolve_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
+	compute_raster_supported = true;
+	return true;
+}
+
 void SceneShaderForwardClustered::ShaderData::_free_visibility_resolve() {
+	for (const KeyValue<uint64_t, VisibilityResolve::Request *> &E : visibility_resolve.requests) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(E.value->task);
+		if (E.value->pipeline.is_valid()) {
+			RD::get_singleton()->free_rid(E.value->pipeline);
+		}
+		memdelete(E.value);
+	}
 	for (const KeyValue<uint64_t, RID> &E : visibility_resolve.pipelines) {
 		if (E.value.is_valid()) {
 			RD::get_singleton()->free_rid(E.value);
@@ -1192,9 +1217,9 @@ void SceneShaderForwardClustered::ShaderData::_free_visibility_resolve() {
 // visibility_resolve_inc.glsl, the varyings as globals the resolve interpolates (suppress_varying_io, as the path
 // tracer's hit shaders compile vertex()). Uniforms keep the raster compile's order and offsets, so the material's
 // uniform set is shared.
-bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
+bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile(bool p_wait) {
 	if (visibility_resolve.tried) {
-		return visibility_resolve.version.is_valid();
+		return visibility_resolve.version.is_valid() && (p_wait || SceneShaderForwardClustered::singleton->visibility_resolve_shader.version_is_group_compiled(visibility_resolve.version, VISIBILITY_RESOLVE_VARIANT_COLOR));
 	}
 	visibility_resolve.tried = true;
 	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
@@ -1213,7 +1238,7 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 
 	Error err;
 	{
-		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
 		err = ss->visibility_resolve_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
 	}
 	if (err != OK) {
@@ -1234,6 +1259,9 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 	visibility_resolve.version = ss->visibility_resolve_shader.version_create(false);
 	_add_displacement_defines(gen.defines);
 	ss->visibility_resolve_shader.version_set_code(visibility_resolve.version, gen.code, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_VERTEX], gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
+	if (!p_wait) {
+		return ss->visibility_resolve_shader.version_is_group_compiled(visibility_resolve.version, VISIBILITY_RESOLVE_VARIANT_COLOR); // Starts it.
+	}
 	if (!ss->visibility_resolve_shader.version_is_valid(visibility_resolve.version)) {
 		ss->visibility_resolve_shader.version_free(visibility_resolve.version);
 		visibility_resolve.version = RID();
@@ -1242,23 +1270,10 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 	return true;
 }
 
-// One full-screen triangle, no vertex input, no depth test (the resolve reads the prepass's IDs), blending off.
-RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
-	if (!visibility_resolve_compile()) {
-		return RID();
-	}
-	const uint64_t key = (uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33) ^ (p_separate_specular ? 1u : 0u) ^ (p_motion_vectors ? 0x8000000000000000ull : 0u);
-	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
-		return *pipeline;
-	}
-	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
-	const int variant = (p_separate_specular ? VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR : VISIBILITY_RESOLVE_VARIANT_COLOR) + (p_motion_vectors ? VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS : 0);
-	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
-		ss->visibility_resolve_shader.enable_group(variant); // group = variant
-	}
-	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, variant);
+// A square point per screen tile, no vertex input, no depth test (the resolve reads the prepass's IDs), blending off.
+RID SceneShaderForwardClustered::ShaderData::_visibility_resolve_pipeline_create(RD::FramebufferFormatID p_framebuffer_format, int p_variant, const ShaderSpecialization &p_specialization) const {
+	RID shader_rid = SceneShaderForwardClustered::singleton->visibility_resolve_shader.version_get_shader(visibility_resolve.version, p_variant);
 	if (shader_rid.is_null()) {
-		visibility_resolve.pipelines[key] = RID();
 		return RID();
 	}
 	Vector<RD::PipelineSpecializationConstant> specialization_constants;
@@ -1280,18 +1295,101 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD:
 	raster_state.full_rate_shading = true; // Berlenga: adaptive VRS. The resolve picks each pixel's own triangle and builds 2x2 quads per pixel.
 	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
 	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
-	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(3); // as the opaque colour pipelines (_create_pipeline)
-	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(p_variant == VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS ? 1 : 3); // as the opaque colour pipelines (_create_pipeline)
+	return RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_POINTS, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+}
+
+static uint64_t _visibility_resolve_pipeline_key(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const SceneShaderForwardClustered::ShaderSpecialization &p_specialization) {
+	return (uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33) ^ (p_separate_specular ? 1u : 0u) ^ (p_motion_vectors ? 0x8000000000000000ull : 0u);
+}
+
+static int _visibility_resolve_variant(bool p_separate_specular, bool p_motion_vectors) {
+	return (p_separate_specular ? SceneShaderForwardClustered::VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR : SceneShaderForwardClustered::VISIBILITY_RESOLVE_VARIANT_COLOR) + (p_motion_vectors ? SceneShaderForwardClustered::VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS : 0);
+}
+
+RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
+	if (!visibility_resolve_compile()) {
+		return RID();
+	}
+	const uint64_t key = _visibility_resolve_pipeline_key(p_framebuffer_format, p_separate_specular, p_motion_vectors, p_specialization);
+	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
+		return *pipeline;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	const int variant = _visibility_resolve_variant(p_separate_specular, p_motion_vectors);
+	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
+		ss->visibility_resolve_shader.enable_group(variant); // group = variant
+	}
+	const RID pipeline = _visibility_resolve_pipeline_create(p_framebuffer_format, variant, p_specialization);
 	visibility_resolve.pipelines[key] = pipeline;
 	return pipeline;
+}
+
+void SceneShaderForwardClustered::ShaderData::_visibility_resolve_request_task(void *p_request) {
+	VisibilityResolve::Request *request = static_cast<VisibilityResolve::Request *>(p_request);
+	request->pipeline = request->shader->_visibility_resolve_pipeline_create(request->framebuffer_format, request->variant, request->specialization);
+	pipeline_hash_map_rd_compilations_in_flight.decrement();
+}
+
+bool SceneShaderForwardClustered::ShaderData::_visibility_resolve_pipeline_request(uint64_t p_key, RD::FramebufferFormatID p_framebuffer_format, int p_variant, const ShaderSpecialization &p_specialization, RID &r_pipeline) {
+	if (const RID *pipeline = visibility_resolve.pipelines.getptr(p_key)) {
+		r_pipeline = *pipeline;
+		return true;
+	}
+	if (VisibilityResolve::Request **found = visibility_resolve.requests.getptr(p_key)) {
+		VisibilityResolve::Request *request = *found;
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(request->task)) {
+			return false;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(request->task);
+		r_pipeline = request->pipeline;
+		visibility_resolve.pipelines[p_key] = request->pipeline;
+		visibility_resolve.requests.erase(p_key);
+		memdelete(request);
+		return true;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	if (!ss->visibility_resolve_shader.is_group_enabled(p_variant)) {
+		ss->visibility_resolve_shader.enable_group(p_variant);
+	}
+	VisibilityResolve::Request *request = memnew(VisibilityResolve::Request);
+	request->shader = this;
+	request->framebuffer_format = p_framebuffer_format;
+	request->variant = p_variant;
+	request->specialization = p_specialization;
+	pipeline_hash_map_rd_compilations_in_flight.increment();
+	request->task = WorkerThreadPool::get_singleton()->add_native_task(&ShaderData::_visibility_resolve_request_task, request, false, SNAME("VisibilityResolvePipeline"));
+	visibility_resolve.requests.insert(p_key, request);
+	return false;
+}
+
+void SceneShaderForwardClustered::ShaderData::visibility_resolve_request(uint64_t p_ready_key, RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
+	static Mutex request_mutex; // Draw lists are recorded on several threads.
+	MutexLock lock(request_mutex);
+	if (visibility_resolve.ready.has(p_ready_key)) {
+		return;
+	}
+	RID pipeline;
+	if (_visibility_resolve_pipeline_request(_visibility_resolve_pipeline_key(p_framebuffer_format, p_separate_specular, p_motion_vectors, p_specialization), p_framebuffer_format, _visibility_resolve_variant(p_separate_specular, p_motion_vectors), p_specialization, pipeline) && pipeline.is_valid()) {
+		visibility_resolve.ready.insert(p_ready_key);
+	}
+}
+
+// Apart from the colour keys: bit 62 (the colour key's motion bit is 63, separate specular bit 0).
+static uint64_t _visibility_resolve_normal_roughness_key(RD::FramebufferFormatID p_framebuffer_format, const SceneShaderForwardClustered::ShaderSpecialization &p_specialization) {
+	return _visibility_resolve_pipeline_key(p_framebuffer_format, false, false, p_specialization) | 0x4000000000000000ull;
+}
+
+bool SceneShaderForwardClustered::ShaderData::visibility_resolve_normal_roughness_request(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization) {
+	RID pipeline;
+	return visibility_resolve_compile(false) && _visibility_resolve_pipeline_request(_visibility_resolve_normal_roughness_key(p_framebuffer_format, p_specialization), p_framebuffer_format, VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, p_specialization, pipeline) && pipeline.is_valid();
 }
 
 RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization) {
 	if (!visibility_resolve_compile()) {
 		return RID();
 	}
-	// Apart from the colour keys: bit 62 (the colour key's motion bit is 63, separate specular bit 0).
-	const uint64_t key = ((uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33)) | 0x4000000000000000ull;
+	const uint64_t key = _visibility_resolve_normal_roughness_key(p_framebuffer_format, p_specialization);
 	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
 		return *pipeline;
 	}
@@ -1300,32 +1398,7 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_normal_rough
 	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
 		ss->visibility_resolve_shader.enable_group(variant);
 	}
-	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, variant);
-	if (shader_rid.is_null()) {
-		visibility_resolve.pipelines[key] = RID();
-		return RID();
-	}
-	Vector<RD::PipelineSpecializationConstant> specialization_constants;
-	RD::PipelineSpecializationConstant sc;
-	sc.constant_id = 0;
-	sc.int_value = p_specialization.packed_0;
-	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
-	specialization_constants.push_back(sc);
-	sc.constant_id = 1;
-	sc.int_value = p_specialization.packed_1;
-	specialization_constants.push_back(sc);
-	sc = {};
-	sc.constant_id = 2;
-	sc.bool_value = false;
-	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
-	specialization_constants.push_back(sc);
-
-	RD::PipelineRasterizationState raster_state;
-	raster_state.full_rate_shading = true; // Berlenga: adaptive VRS. The resolve picks each pixel's own triangle and builds 2x2 quads per pixel.
-	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
-	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
-	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(1);
-	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	const RID pipeline = _visibility_resolve_pipeline_create(p_framebuffer_format, variant, p_specialization);
 	visibility_resolve.pipelines[key] = pipeline;
 	return pipeline;
 }
@@ -1394,12 +1467,8 @@ bool SceneShaderForwardClustered::MaterialData::update_parameters(const HashMap<
 		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
 		const RID old_set = uniform_set;
 		const bool changed = update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, shader_rid, RenderForwardClustered::MATERIAL_UNIFORM_SET, true, true);
-		if ((changed || uniform_set != old_set) && instance_state_uniform_set.is_valid()) {
-			// Made again from the new textures on next use.
-			if (RD::get_singleton()->uniform_set_is_valid(instance_state_uniform_set)) {
-				RD::get_singleton()->free_rid(instance_state_uniform_set);
-			}
-			instance_state_uniform_set = RID();
+		if (changed || uniform_set != old_set) {
+			RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set); // Made again from the new textures on next use.
 		}
 		if ((changed || uniform_set != old_set) && visibility_resolve_uniform_set.is_valid()) {
 			if (RD::get_singleton()->uniform_set_is_valid(visibility_resolve_uniform_set)) {
@@ -1411,18 +1480,6 @@ bool SceneShaderForwardClustered::MaterialData::update_parameters(const HashMap<
 	} else {
 		return false;
 	}
-}
-
-RID SceneShaderForwardClustered::MaterialData::get_instance_state_uniform_set() {
-	if (!shader_data || !shader_data->instance_state.valid) {
-		return RID();
-	}
-	if (instance_state_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(instance_state_uniform_set)) {
-		return instance_state_uniform_set;
-	}
-	RID shader_rd = SceneShaderForwardClustered::singleton->instance_state_shader.version_get_shader(shader_data->instance_state.version, 0);
-	instance_state_uniform_set = create_sibling_uniform_set(shader_data->instance_state.texture_uniforms, shader_data->instance_state.ubo_size, shader_rd, INSTANCE_STATE_SET_MATERIAL, true);
-	return instance_state_uniform_set;
 }
 
 RID SceneShaderForwardClustered::MaterialData::get_visibility_resolve_uniform_set() {
@@ -1437,27 +1494,20 @@ RID SceneShaderForwardClustered::MaterialData::get_visibility_resolve_uniform_se
 	return visibility_resolve_uniform_set;
 }
 
-RID SceneShaderForwardClustered::get_instance_state_base_uniform_set() {
-	if (instance_state_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(instance_state_base_uniform_set)) {
-		return instance_state_base_uniform_set;
+RendererRD::InstanceStateRD::Material SceneShaderForwardClustered::_instance_state_material(RID p_material) {
+	RendererRD::InstanceStateRD::Material r;
+	MaterialData *md = static_cast<MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(p_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (md && md->shader_data && md->shader_data->instance_state.valid) {
+		r.data = md;
+		r.program = &md->shader_data->instance_state;
+		r.uniform_set = &md->instance_state_uniform_set;
 	}
-	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-	Vector<RD::Uniform> uniforms;
-	RD::Uniform u;
-	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-	u.binding = 2;
-	u.append_id(material_storage->global_shader_uniforms_get_storage_buffer());
-	uniforms.push_back(u);
-	material_storage->samplers_rd_get_default().append_uniforms(uniforms, INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX);
-	instance_state_base_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, instance_state_default_shader_rd, INSTANCE_STATE_SET_BASE);
-	return instance_state_base_uniform_set;
+	return r;
 }
 
 SceneShaderForwardClustered::MaterialData::~MaterialData() {
 	free_parameters_uniform_set(uniform_set);
-	if (instance_state_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(instance_state_uniform_set)) {
-		RD::get_singleton()->free_rid(instance_state_uniform_set);
-	}
+	RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set);
 	if (visibility_resolve_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(visibility_resolve_uniform_set)) {
 		RD::get_singleton()->free_rid(visibility_resolve_uniform_set);
 	}
@@ -1472,6 +1522,7 @@ RendererRD::MaterialStorage::MaterialData *SceneShaderForwardClustered::_create_
 
 SceneShaderForwardClustered *SceneShaderForwardClustered::singleton = nullptr;
 Mutex SceneShaderForwardClustered::singleton_mutex;
+Mutex SceneShaderForwardClustered::compiler_mutex;
 
 uint32_t SceneShaderForwardClustered::material_debug_mode_from_environment(int p_pathtracing_debug_mode) {
 	// Must match material_debug_is_material_mode() in material_inputs_inc.glsl.
@@ -1494,9 +1545,7 @@ SceneShaderForwardClustered::~SceneShaderForwardClustered() {
 
 	RD::get_singleton()->free_rid(default_vec4_xform_buffer);
 	RD::get_singleton()->free_rid(shadow_sampler);
-	if (instance_state_default_version.is_valid()) {
-		instance_state_shader.version_free(instance_state_default_version);
-	}
+	instance_state_pass.free();
 	RD::get_singleton()->free_rid(default_material_feedback_buffer);
 	RD::get_singleton()->free_rid(depth_prepass_material_feedback_buffer);
 
@@ -1681,6 +1730,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1733,8 +1785,10 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_SHAPED_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
 		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
+		actions.renames["IN_RT_CAGE"] = "SHADER_IN_RT_CAGE"; // True only in the path tracer's cage corner captures (rt_capture_inc.glsl).
 		actions.renames["IN_RT_REST"] = "SHADER_IN_RT_REST"; // True only in the path tracer's rest captures (rt_capture_inc.glsl).
 		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
@@ -1860,6 +1914,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["PREVIOUS_VERTEX"] = "#define PREVIOUS_VERTEX_USED\n";
 		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
 		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -1911,11 +1968,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.render_mode_defines["billboard_keep_scale"] = "#define BILLBOARD_KEEP_SCALE\n";
 		actions.render_mode_defines["fixed_size"] = "#define FIXED_SIZE_USED\n";
 
-		bool force_lambert = GLOBAL_GET("rendering/shading/overrides/force_lambert_over_burley");
-
-		if (!force_lambert) {
-			actions.render_mode_defines["diffuse_burley"] = "#define DIFFUSE_BURLEY\n";
-		}
+		actions.render_mode_defines["diffuse_burley"] = ShaderRD::setting_define("rendering/shading/overrides/force_lambert_over_burley", [](const Variant &p_value) {
+			return bool(p_value) ? String() : String("#define DIFFUSE_BURLEY");
+		});
 
 		actions.render_mode_defines["diffuse_lambert_wrap"] = "#define DIFFUSE_LAMBERT_WRAP\n";
 		actions.render_mode_defines["diffuse_toon"] = "#define DIFFUSE_TOON\n";
@@ -1931,11 +1986,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.render_mode_defines["shadow_to_opacity"] = "#define USE_SHADOW_TO_OPACITY\n";
 		actions.render_mode_defines["unshaded"] = "#define MODE_UNSHADED\n";
 
-		bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
-		if (!force_vertex_shading) {
-			// If forcing vertex shading, this will be defined already.
-			actions.render_mode_defines["vertex_lighting"] = "#define USE_VERTEX_LIGHTING\n";
-		}
+		// Forcing vertex shading defines it for every shader; the same define again is fine.
+		actions.render_mode_defines["vertex_lighting"] = "#define USE_VERTEX_LIGHTING\n";
 
 		actions.render_mode_defines["debug_shadow_splits"] = "#define DEBUG_DRAW_PSSM_SPLITS\n";
 		actions.render_mode_defines["fog_disabled"] = "#define FOG_DISABLED\n";
@@ -1965,69 +2017,14 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		resolve_actions.renames["FRAGCOORD"] = "vs_frag_coord";
 		resolve_actions.renames["FRONT_FACING"] = "vs_front_facing";
 		visibility_resolve_compiler.initialize(resolve_actions);
+
+		// The compute rasterizer's: vertex() alone, its outputs plain globals.
+		ShaderCompiler::DefaultIdentifierActions raster_actions = actions;
+		raster_actions.suppress_varying_io = true;
+		compute_raster_compiler.initialize(raster_actions);
 	}
 
-	{
-		// Instance state pass (docs/ideas/gpu-driven-plants.md, instance_state.glsl).
-		Vector<String> modes;
-		modes.push_back("");
-		modes.push_back("\n#define INSTANCE_STATE_BATCHED\n"); // One dispatch per material, MultiMeshes by device address.
-		instance_state_shader.initialize(modes, "#define SAMPLERS_BINDING_FIRST_INDEX " + itos(INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX) + "\n");
-		if (!RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
-			instance_state_shader.set_variant_enabled(1, false);
-		}
-
-		ShaderCompiler::DefaultIdentifierActions actions;
-		actions.renames["INDEX"] = "state_index";
-		actions.renames["MODEL_MATRIX"] = "state_model";
-		actions.renames["INSTANCE_CUSTOM"] = "state_custom";
-		actions.renames["INSTANCE_COLOR"] = "state_color";
-		actions.renames["MAIN_CAM_INV_VIEW_MATRIX"] = "state_main_cam";
-		for (int i = 0; i < 4; i++) {
-			actions.renames["STATE_" + itos(i)] = "state_out[" + itos(i) + "]";
-		}
-		actions.renames["TIME"] = "state_time";
-		actions.renames["PREV_TIME"] = "frame.prev_time";
-		actions.renames["CULL"] = "state_cull";
-		actions.renames["PREVIOUS_FRAME"] = "state_previous";
-		actions.renames["EXPOSURE"] = "1.0";
-		actions.renames["IN_SHADOW_PASS"] = "false";
-		actions.renames["SHADOW_TEXEL"] = "0.0";
-		actions.renames["IN_PATH_TRACER"] = "false";
-		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
-		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
-			actions.renames["REGION_REACH" + itos(i)] = "true";
-		}
-		actions.renames["IN_ANY_HIT"] = "false";
-		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
-		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve averages this pass.
-		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
-		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Instance state runs per record, never per page cluster.
-		actions.renames["PI"] = String::num(Math::PI);
-		actions.renames["TAU"] = String::num(Math::TAU);
-		actions.renames["E"] = String::num(Math::E);
-		actions.renames["OUTPUT_IS_SRGB"] = "false";
-		actions.renames["CLIP_SPACE_FAR"] = "0.0";
-		actions.renames["IS_MULTIVIEW"] = "false";
-
-		// The raster compile's layout (above), so the material's uniform buffer and textures are shared.
-		actions.base_texture_binding_index = 1;
-		actions.texture_layout_set = INSTANCE_STATE_SET_MATERIAL;
-		actions.base_uniform_string = "material.";
-		actions.base_varying_index = 15;
-		actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
-		actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;
-		actions.global_buffer_array_variable = "global_shader_uniforms.data";
-		actions.instance_uniform_index_variable = "0u";
-		instance_state_compiler.initialize(actions);
-
-		// For the layouts of the sets shared by every instance_state() version.
-		instance_state_default_version = instance_state_shader.version_create();
-		HashMap<String, String> code_map;
-		code_map["INSTANCE_STATE"] = "state_out[0] = vec4(0.0);\n";
-		instance_state_shader.version_set_compute_code(instance_state_default_version, code_map, String(), String(), Vector<String>());
-		instance_state_default_shader_rd = instance_state_shader.version_get_shader(instance_state_default_version, 0);
-	}
+	instance_state_pass.initialize(_instance_state_material);
 
 	{
 		//default material and shader

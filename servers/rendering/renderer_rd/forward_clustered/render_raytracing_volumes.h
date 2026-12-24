@@ -43,6 +43,7 @@ struct RTSparseVolume {
 	float albedo = 0.9; // single scattering albedo
 	float anisotropy = 0.3; // Henyey-Greenstein g
 	float density_majorant = 1.0; // smoke density the extinction is clamped at
+	uint64_t version = 0; // changes with the gas, unique among simulations: the same one again keeps the blocks' majorants (0: always new)
 	Color smoke_color = Color(1, 1, 1);
 	float emission_scale = 0.0; // the heat ramp's radiance scale (the gas emits it times its extinction); 0: not emissive
 	float temperature_range = 1.0;
@@ -65,6 +66,7 @@ struct RTDenseBox {
 	float cell = 1.0; // meters per texel
 	Vector3i size; // texels
 	int atlas_z = 0; // first slab texel along the atlas's z
+	float max_density = 1.0; // the box's densest texel: rays step through it by this
 };
 
 struct RTDenseVolumes {
@@ -74,7 +76,7 @@ struct RTDenseVolumes {
 	float extinction = 0.5; // per meter at density 1
 	float albedo = 0.99;
 	float anisotropy = 0.8;
-	float max_density = 1.0; // the densest texel: the majorant's density
+	float max_density = 1.0; // the densest texel of all boxes: density is clamped to it
 	Color color = Color(1, 1, 1);
 };
 

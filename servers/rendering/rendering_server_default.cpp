@@ -194,7 +194,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 			String name = RSG::utilities->get_captured_timestamp_name(i);
 
-			if (name.begins_with("vp_")) {
+			if (name.begins_with("vp_") || name.begins_with(">vp_") || name.begins_with("<vp_")) {
 				RSG::viewport->handle_timestamp(name, time_cpu, time_gpu);
 			}
 
@@ -232,6 +232,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 				lane_next[lane] = i;
 			}
 		}
+		HashMap<String, float> frame_task_time;
 		for (int i = 0; i < frame_profile.size() - 1; i++) {
 			String name = frame_profile[i].name;
 			const int close = name.begins_with("[") ? name.find("] ") : -1;
@@ -245,7 +246,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 				if (close > 0) {
 					continue;
 				}
-				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", pass.substr(1).strip_edges());
+				// The shadow turns' marker ends in a slot number, a new one each frame: one line for all of them.
+				const String group = pass.begins_with("<vp_turns_end ") ? String("vp_turns_end") : pass.substr(1).strip_edges();
+				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", group);
 			}
 
 			double time = frame_profile[next_in_lane[i]].gpu_msec - frame_profile[i].gpu_msec;
@@ -255,10 +258,23 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 			} else {
 				print_gpu_profile_task_time[name] = time;
 			}
+			HashMap<String, float>::Iterator it = frame_task_time.find(name);
+			if (it) {
+				it->value += time;
+			} else {
+				frame_task_time.insert(name, time);
+			}
 		}
 
 		if (frame_profile.size()) {
 			total_time = frame_profile[frame_profile.size() - 1].gpu_msec;
+			const int parity = frame_profile_frame & 1;
+			print_gpu_profile_parity_time[parity] += total_time;
+			print_gpu_profile_parity_count[parity]++;
+			if (total_time > print_gpu_profile_longest) {
+				print_gpu_profile_longest = total_time;
+				print_gpu_profile_longest_task_time = frame_task_time;
+			}
 		}
 
 		uint64_t ticks_elapsed = OS::get_singleton()->get_ticks_usec() - print_frame_profile_ticks_from;
@@ -274,8 +290,27 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 					table += "\n\t-" + E.key + ": " + rtos(time) + "ms";
 				}
 			}
+			const uint32_t *counts = print_gpu_profile_parity_count;
+			if (counts[0] > 0 && counts[1] > 0) {
+				// Work that takes turns (sky, far shadow cascades) makes every other frame longer.
+				table += vformat("\nGPU PROFILE FRAMES mean %.2fms, even %.2fms, odd %.2fms, longest %.2fms. What the longest had over the mean:",
+						(print_gpu_profile_parity_time[0] + print_gpu_profile_parity_time[1]) / (counts[0] + counts[1]),
+						print_gpu_profile_parity_time[0] / counts[0], print_gpu_profile_parity_time[1] / counts[1], print_gpu_profile_longest);
+				for (const KeyValue<String, float> &E : print_gpu_profile_longest_task_time) {
+					const double over = E.value - print_gpu_profile_task_time[E.key] / double(print_frame_profile_frame_count);
+					if (over > 0.1) {
+						table += vformat(" [%s +%.2f]", E.key, over);
+					}
+				}
+			}
 			print_line(table);
 			print_gpu_profile_task_time.clear();
+			print_gpu_profile_longest_task_time.clear();
+			print_gpu_profile_longest = 0.0;
+			for (int i = 0; i < 2; i++) {
+				print_gpu_profile_parity_time[i] = 0.0;
+				print_gpu_profile_parity_count[i] = 0;
+			}
 			print_frame_profile_ticks_from = OS::get_singleton()->get_ticks_usec();
 			print_frame_profile_frame_count = 0;
 		}

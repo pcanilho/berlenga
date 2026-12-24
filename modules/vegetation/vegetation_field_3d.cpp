@@ -777,9 +777,12 @@ Array VegetationField3D::get_instances_near(int p_species, const Vector3 &p_posi
 		LocalVector<Transform3D> block_xforms;
 		LocalVector<Color> block_customs;
 		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
-		const int n = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() >= 0 ? mm->get_visible_instance_count() : mm->get_instance_count());
+		LocalVector<Transform3D> swaying;
+		const LocalVector<Transform3D> &records = block ? block_xforms : _cell_transforms(mm, swaying);
+		const int visible = block ? -1 : mm->get_visible_instance_count();
+		const int n = visible >= 0 ? MIN(visible, int(records.size())) : int(records.size());
 		for (int k = 0; k < n; k++) {
-			const Transform3D t = xf * (block ? block_xforms[k] : mm->get_instance_transform(k));
+			const Transform3D t = xf * records[k];
 			if (Vector2(t.origin.x, t.origin.z).distance_squared_to(c) > r2) {
 				continue;
 			}
@@ -4208,7 +4211,66 @@ static AABB _records_aabb(const Ref<Mesh> &p_mesh, const LocalVector<Transform3D
 	return box;
 }
 
+VegetationField3D::CellRecords &VegetationField3D::_keep_cell_records(const Ref<MultiMesh> &p_mm) const {
+	if (cell_records.size() >= cell_records_sweep) {
+		LocalVector<ObjectID> gone;
+		for (const KeyValue<ObjectID, CellRecords> &kv : cell_records) {
+			if (!ObjectDB::get_instance(kv.key)) {
+				gone.push_back(kv.key);
+			}
+		}
+		for (const ObjectID &id : gone) {
+			cell_records.erase(id);
+		}
+		cell_records_sweep = MAX(256u, cell_records.size() * 2);
+	}
+	CellRecords &records = cell_records[p_mm->get_instance_id()];
+	records.version = p_mm->get_records_version();
+	return records;
+}
+
+// A cell's plants, one a plant (a tree with bones draws one record a bone).
+const VegetationField3D::CellRecords &VegetationField3D::_cell_records(const Ref<MultiMesh> &p_mm) const {
+	const int bones = MAX(p_mm->get_bones_per_instance(), 1);
+	const uint32_t count = p_mm->get_instance_count() / bones;
+	const CellRecords *known = cell_records.getptr(p_mm->get_instance_id());
+	if (!known || known->version != p_mm->get_records_version() || known->xforms.size() != count) {
+		// Filled before its mesh was asked for the first time, or changed since: read back once.
+		asked_meshes.insert(p_mm->get_mesh()->get_instance_id());
+		CellRecords &records = _keep_cell_records(p_mm);
+		records.xforms.resize(count);
+		records.customs.resize(p_mm->is_using_custom_data() ? count : 0);
+		for (uint32_t i = 0; i < count; i++) {
+			records.xforms[i] = p_mm->get_instance_transform(i * bones);
+			if (!records.customs.is_empty()) {
+				records.customs[i] = p_mm->get_instance_custom_data(i * bones);
+			}
+		}
+		known = &records;
+	}
+	return *known;
+}
+
+// Where a cell draws its plants: trees that TreeWind3D moves stand where it last put them (felled ones collapsed).
+const LocalVector<Transform3D> &VegetationField3D::_cell_transforms(const Ref<MultiMesh> &p_mm, LocalVector<Transform3D> &r_swaying) const {
+#ifdef VEGETATION_HAS_TREE_WIND
+	if (p_mm->get_bones_per_instance() > 1 && TreeWind3D::get_drawn_trees(p_mm, r_swaying)) {
+		return r_swaying;
+	}
+#endif
+	return _cell_records(p_mm).xforms;
+}
+
 void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
+	_write_cell(p_mm, p_mesh, p_xforms, p_customs);
+	if (asked_meshes.has(p_mesh->get_instance_id())) {
+		CellRecords &records = _keep_cell_records(p_mm);
+		records.xforms = p_xforms;
+		records.customs = p_customs;
+	}
+}
+
+void VegetationField3D::_write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
 #ifdef VEGETATION_HAS_TREE_WIND
 	if (TreeWind3D::get_mesh_bone_count(p_mesh) > 0) {
 		TreeWind3D::fill_rest(p_mm, p_mesh, p_xforms, p_customs);
@@ -9533,9 +9595,12 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 		LocalVector<Transform3D> block_xforms;
 		LocalVector<Color> block_customs;
 		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
-		const int count = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() < 0 ? mm->get_instance_count() : mm->get_visible_instance_count());
+		LocalVector<Transform3D> swaying;
+		const LocalVector<Transform3D> &records = block ? block_xforms : _cell_transforms(mm, swaying);
+		const int visible = block ? -1 : mm->get_visible_instance_count();
+		const int count = visible >= 0 ? MIN(visible, int(records.size())) : int(records.size());
 		for (int i = 0; i < count; i++) {
-			const Transform3D t = gx * (block ? block_xforms[i] : mm->get_instance_transform(i));
+			const Transform3D t = gx * records[i];
 			if (t.origin.distance_squared_to(p_center) > r2) {
 				continue;
 			}
@@ -9583,7 +9648,7 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 			d["species"] = sv ? sv->x : -1;
 			d["variant"] = sv ? sv->y : -1;
 			d["basis"] = t.basis;
-			d["custom"] = custom ? (block ? block_customs[i] : mm->get_instance_custom_data(i)) : Color();
+			d["custom"] = custom ? (block ? block_customs[i] : _cell_records(mm).customs[i]) : Color();
 			// A seed from where it stands: the same tree gives the same number whichever cell draws it.
 			d["seed"] = int(hash_murmur3_one_32(uint32_t(key.x), hash_murmur3_one_32(uint32_t(key.z))) & 0x7fffffff);
 			res.push_back(d);
@@ -9616,7 +9681,7 @@ void VegetationField3D::_stream_job(void *p_job) {
 	}
 	if (!job->cancel.is_set()) {
 		const uint64_t deadline = OS::get_singleton()->get_ticks_usec() + STREAM_SLICE_USEC;
-		if (!job->field->_place_run(job->field->stream_setup, Rect2i(job->tile, Vector2i(1, 1)), true, job->out, job->own_rocks ? &job->rocks : nullptr, job->run, deadline)) {
+		if (!job->field->_place_run(job->field->stream_setup, job->tiles, true, job->out, job->own_rocks ? &job->rocks : nullptr, job->run, deadline)) {
 			MutexLock lock(job->mutex);
 			job->prev_task = job->task;
 			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
@@ -9810,51 +9875,54 @@ void VegetationField3D::_stream_update(double p_delta) {
 			continue;
 		}
 		_stream_job_finish(job, false);
-		StreamTile **existing = stream_tiles.getptr(job->tile);
-		StreamTile *old_tile = (existing && (*existing)->stale) ? *existing : nullptr;
-		if (stream_views.margin_xz(tile_rect(job->tile)) <= ts * 1.5f && (!existing || old_tile)) {
-			StreamTile *t = memnew(StreamTile);
-			t->out = job->out[0];
-			t->nodes.resize(species_count);
-			t->blocks.resize(species_count);
-			t->committed.resize(species_count);
-			t->committed_keep.resize(species_count);
-			t->committed_eye.resize(species_count);
-			t->committed_cell.resize(species_count);
-			for (int s = 0; s < species_count; s++) {
-				t->committed[s] = false;
-				t->committed_keep[s] = 1.0f;
-				t->committed_eye[s] = _stream_nearest_eye(tile_rect(job->tile));
-				t->committed_cell[s] = 0.0f;
-			}
-			if (old_tile) {
-				// A replacement (holes or burn ages changed): what the old tile shows is committed at once and
-				// the old instances go in the same frame, so no plant pops out and back in.
+		for (const TileOut &out : job->out) {
+			const Vector2i tile = out.tile;
+			StreamTile **existing = stream_tiles.getptr(tile);
+			StreamTile *old_tile = (existing && (*existing)->stale) ? *existing : nullptr;
+			if (stream_views.margin_xz(tile_rect(tile)) <= ts * 1.5f && (!existing || old_tile)) {
+				StreamTile *t = memnew(StreamTile);
+				t->out = out;
+				t->nodes.resize(species_count);
+				t->blocks.resize(species_count);
+				t->committed.resize(species_count);
+				t->committed_keep.resize(species_count);
+				t->committed_eye.resize(species_count);
+				t->committed_cell.resize(species_count);
 				for (int s = 0; s < species_count; s++) {
-					if (old_tile->committed[s]) {
-						_commit_species(stream_setup, t->out, s, t->nodes[s], old_tile->committed_keep[s], &t->blocks[s]);
-						t->committed[s] = true;
-						t->committed_keep[s] = old_tile->committed_keep[s];
-						// In draw blocks the GPU picks each record's LOD: no cells to recut.
-						t->committed_cell[s] = t->nodes[s].is_empty() && !t->blocks[s].is_empty() ? 0.0f : _heavy_cell(stream_setup.species[s], job->tile, ts);
+					t->committed[s] = false;
+					t->committed_keep[s] = 1.0f;
+					t->committed_eye[s] = _stream_nearest_eye(tile_rect(tile));
+					t->committed_cell[s] = 0.0f;
+				}
+				if (old_tile) {
+					// A replacement (holes or burn ages changed): what the old tile shows is committed at once and
+					// the old instances go in the same frame, so no plant pops out and back in.
+					for (int s = 0; s < species_count; s++) {
+						if (old_tile->committed[s]) {
+							_commit_species(stream_setup, t->out, s, t->nodes[s], old_tile->committed_keep[s], &t->blocks[s]);
+							t->committed[s] = true;
+							t->committed_keep[s] = old_tile->committed_keep[s];
+							// In draw blocks the GPU picks each record's LOD: no cells to recut.
+							t->committed_cell[s] = t->nodes[s].is_empty() && !t->blocks[s].is_empty() ? 0.0f : _heavy_cell(stream_setup.species[s], tile, ts);
+						}
+						_stream_free_species(old_tile, s);
 					}
-					_stream_free_species(old_tile, s);
-				}
-				plant_count -= old_tile->out.count;
-				if (stream_maps_job) {
-					stream_graveyard.push_back(old_tile);
+					plant_count -= old_tile->out.count;
+					if (stream_maps_job) {
+						stream_graveyard.push_back(old_tile);
+					} else {
+						memdelete(old_tile);
+					}
+					*existing = t;
 				} else {
-					memdelete(old_tile);
+					stream_tiles.insert(tile, t);
 				}
-				*existing = t;
-			} else {
-				stream_tiles.insert(job->tile, t);
+				t->flood_key = flood_follow ? _flood_key(tile, ts) : 0;
+				t->preview = job->density < 1.0f;
+				plant_count += t->out.count;
+				stream_maps_dirty = true;
+				shelter_dirty = true;
 			}
-			t->flood_key = flood_follow ? _flood_key(job->tile, ts) : 0;
-			t->preview = job->density < 1.0f;
-			plant_count += t->out.count;
-			stream_maps_dirty = true;
-			shelter_dirty = true;
 		}
 		memdelete(job);
 		stream_jobs.remove_at_unordered(i);
@@ -10137,7 +10205,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 					}
 					bool queued = false;
 					for (const StreamJob *job : stream_jobs) {
-						queued = queued || job->tile == tile;
+						queued = queued || job->tiles.has_point(tile);
 					}
 					if (!queued) {
 						missing.push_back({ float(stream_views.distance_xz(tr)), tile, _stream_order(tr) });
@@ -10148,13 +10216,51 @@ void VegetationField3D::_stream_update(double p_delta) {
 		missing.sort();
 		busy = busy || !missing.is_empty();
 		why |= missing.is_empty() ? 0 : 2;
+		// Each job places its tiles over their halo, where the neighbours' plants are worked out again. With more tiles
+		// missing than workers (a camera that jumped), a job takes a block of them, up to 4 x 4: the halo is shared, and
+		// every tile comes out the same. The nearest first, and no block wider than it is far away: what the camera stands on
+		// comes a tile at a time, as a block shows nothing until its last tile is done.
+		int widest = 1;
+		while (widest < STREAM_BLOCK_MAX && int(missing.size()) > max_jobs * widest * widest) {
+			widest *= 2;
+		}
+		HashSet<Vector2i> open;
+		if (widest > 1) {
+			for (const Pending &p : missing) {
+				open.insert(p.tile);
+			}
+		}
 		for (uint32_t i = 0; i < missing.size() && int(stream_jobs.size()) < max_jobs; i++) {
+			Rect2i tiles(missing[i].tile, Vector2i(1, 1));
+			if (widest > 1) {
+				if (!open.has(missing[i].tile)) {
+					continue; // In a block queued just now.
+				}
+				int block = widest;
+				while (block > 1 && missing[i].d < block * ts) {
+					block /= 2;
+				}
+				const Vector2i corner(int(Math::floor(double(tiles.position.x) / block)) * block, int(Math::floor(double(tiles.position.y) / block)) * block);
+				for (int pass = 0; pass < 2; pass++) { // The missing tiles' bounds in the block, then all of them taken.
+					for (int k = 0; k < block * block; k++) {
+						const Vector2i tile = corner + Vector2i(k % block, k / block);
+						if (!open.has(tile)) {
+							continue;
+						}
+						if (pass == 0) {
+							tiles = tiles.merge(Rect2i(tile, Vector2i(1, 1)));
+						} else {
+							open.erase(tile);
+						}
+					}
+				}
+			}
 			StreamJob *job = memnew(StreamJob);
 			job->field = this;
-			job->tile = missing[i].tile;
+			job->tiles = tiles;
 			job->density = stream_setup.preview_density;
-			// A rock_field's stones round the tile, fetched here on the main thread (RockField3D places its cells here).
-			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(job->tile) * ts, Vector2(ts, ts)), job->rocks);
+			// A rock_field's stones round the tiles, fetched here on the main thread (RockField3D places its cells here).
+			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(tiles.position) * ts, Vector2(tiles.size) * ts), job->rocks);
 			{
 				MutexLock lock(job->mutex); // Its first slice reads job->task once this is stored.
 				job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");

@@ -83,3 +83,46 @@ Beech stand (`STAND_BEECH`), 1280x720 raster. The ground truth is a 16384 px 32-
 - Prototype twigs tried and dropped: a shadow-only two-ring level on the shoot prototypes' twig surface gave
   62.73 M -> 60.83 M (-3.0%) but 24.883 dB, and the camera's visible triangles moved too (36.76 M -> 36.48 M), so a
   negative key on a MultiMesh part's mesh changes more than its shadow. Not shipped; reported to the parts owner.
+
+## Needle trees: side shoots left to their sprays (24 Dec)
+
+- **Problem.** The camera's wood levels for near trees (5.4, 12 and 25 mm, far-plant-shadow-levels.md) hardly shrank a
+  needle tree's wood: 91, 85 and 80% of a spruce's triangles stayed, 18 MB of indices a level. A lake shore with its open
+  and stand-grown spruces, firs and pines held 180 MB more in level indices than without them.
+- **Why.** A spruce has 200 thousand side shoots, tubes of six triangles 3 to 6 mm across: two thirds of its wood. A tube of
+  six triangles cannot be simplified. Each sits on the axis of its own two crossed needle sprays, whose image already has
+  the twig up its middle.
+- **Sources.** Cook, Halstead, Planck and Ryu, "Stochastic Simplification of Aggregate Detail" (SIGGRAPH 2007), on
+  leaving out pieces no larger than a pixel. Unreal 5.7's Nanite Foliage (2025) also stops drawing twigs and needles as separate
+  triangles at a pixel, and draws a voxel of the whole there. Here the spray is that whole.
+- **Design.** Such a shoot has a role of its own (`ROLE_SPRAYED`), given only where its sprays are really placed (not shed,
+  not browsed). A level leaves it out where it is under half the level's error across: half a pixel, as the shrubs' twigs.
+  A camera wood level is kept only if it leaves out a quarter or more of what is drawn without it. The path tracer draws the
+  full wood, as before.
+
+| Level data of one near tree, MB | Before | After | Wood kept, before (5.4, 12, 25 mm) | After |
+|---|---|---|---|---|
+| Norway spruce | 64.2 | 18.2 | 91, 85, 80% | none, 17, 12% |
+| Silver fir | 54.2 | 12.9 | 83, 79, 77% | none, 11%, none |
+| Scots pine | 22.0 | 7.2 | 85, 78, 73% | none, 20, 15% |
+
+Beech, birch and sycamore maple are the same as before.
+
+One tree against the same tree at full detail (lavapipe, 1280x720, 40 degree field, 8x MSAA, sun shadows):
+
+| Distance | Spruce triangles, before and after (M) | Before, after (dB) | Fir triangles (M) | Before, after (dB) |
+|---|---|---|---|---|
+| 9 m | 2.77, 2.94 | 40.8, 41.0 | 2.22, 2.48 | 37.0, 39.1 |
+| 14 m | 2.77, 2.94 | 39.7, 39.7 | 2.16, 1.09 | 34.8, 33.7 |
+| 20 m | 2.66, 1.46 | 37.3, 35.5 | 2.16, 1.09 | 35.8, 34.8 |
+| 30 m | 2.57, 1.37 | 35.1, 34.3 | 2.12, 1.09 | 34.5, 35.0 |
+| 45 m | 2.57, 1.37 | 34.8, 34.3 | 2.12, 1.09 | 34.8, 35.0 |
+
+Yew and larch, in the same scene: closer to full detail than before up to 9 m (yew 44.3 dB against 42.3, larch 40.7 against
+38.1) and within 1.8 dB beyond, at 20 m with 1.69 M triangles instead of 3.11 M (yew) and 1.13 M instead of 2.02 M (larch).
+
+The lake shore scene at the same frame, with the changes batched beside this one: 3.0 GB of video memory instead of 4.0.
+A tree's detail levels are also held once in main memory until its clusters are built, so they shrink there as well.
+
+Frame means move by at most 0.4 of 255. The first cut left the shoots out below a whole pixel: at 9 m dark twigs were
+missed between the needles (35.5 dB against 40.8), so half a pixel stands.

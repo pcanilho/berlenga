@@ -102,8 +102,10 @@ void PostEffects::post_copy(
 
 	PostShaderGLES3::ShaderVariant mode = PostShaderGLES3::MODE_DEFAULT;
 	uint64_t flags = p_spec_constants;
+	// The source holds both views, each drawn to a framebuffer of its own: not the shaders' USE_MULTIVIEW, whose
+	// programs draw to a framebuffer with two views only (OVR_multiview).
 	if (p_use_multiview) {
-		flags |= PostShaderGLES3::USE_MULTIVIEW;
+		flags |= PostShaderGLES3::USE_SOURCE_ARRAY;
 	}
 	if (p_glow_buffers != nullptr) {
 		flags |= PostShaderGLES3::USE_GLOW;
