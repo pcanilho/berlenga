@@ -788,7 +788,7 @@ private:
 	int sky_vis_ready = -1;
 	uint64_t sky_vis_frame = 0;
 	double sky_vis_timer = 0.0;
-	void _update_cloud_sky_vis(double p_dt);
+	void _update_cloud_sky_vis();
 	void _free_cloud_sky_vis();
 	float _haze_weight(const HazeSource &p_source, const Vector3 &p_position) const;
 	float _haze_base(const HazeSource &p_source) const;

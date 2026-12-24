@@ -2076,6 +2076,8 @@ void WeatherMap3D::_notification(int p_what) {
 					WEATHER_TIMED("bake_shelter", _bake_shelter());
 				}
 			}
+			// What only the picture reads, written in the last physics step before a drawn frame.
+			const bool drawn_next = Engine::get_singleton()->is_last_physics_step();
 			WEATHER_TIMED("update_terrain_wind", _update_terrain_wind());
 			WEATHER_TIMED("update_mountain_waves", _update_mountain_waves(float(dt)));
 			WEATHER_TIMED("update_lake_effect", _update_lake_effect(float(dt)));
@@ -2086,14 +2088,18 @@ void WeatherMap3D::_notification(int p_what) {
 			} else if (shadow_task == WorkerThreadPool::INVALID_TASK_ID && shadow_timer >= cloud_shadow_interval) {
 				WEATHER_TIMED("start_shadow_bake", _start_shadow_bake());
 			}
-			WEATHER_TIMED("apply_shadow", _apply_shadow());
+			if (drawn_next) {
+				WEATHER_TIMED("apply_shadow", _apply_shadow());
+			}
 			sky_shadow_timer += dt;
 			if (sky_shadow_task != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()->is_group_task_completed(sky_shadow_task)) {
 				WEATHER_TIMED("finish_sky_shadow_bake", _finish_sky_shadow_bake(false));
 			} else if (sky_shadow_task == WorkerThreadPool::INVALID_TASK_ID && sky_shadow_timer >= 2.0 * cloud_shadow_interval) {
 				WEATHER_TIMED("start_sky_shadow_bake", _start_sky_shadow_bake());
 			}
-			WEATHER_TIMED("apply_sky_shadow", _apply_sky_shadow());
+			if (drawn_next) {
+				WEATHER_TIMED("apply_sky_shadow", _apply_sky_shadow());
+			}
 			light_grid_timer += dt;
 			light_grid_fade = MAX(light_grid_fade - float(dt) / kLightGridFade, 0.0f);
 			if (light_grid_task != WorkerThreadPool::INVALID_TASK_ID) {
@@ -2101,15 +2107,21 @@ void WeatherMap3D::_notification(int p_what) {
 			} else if (light_grid_timer >= 4.0 * cloud_shadow_interval) {
 				WEATHER_TIMED("start_light_grid_bake", _start_light_grid_bake());
 			}
-			WEATHER_TIMED("apply_light_grid", _apply_light_grid());
+			if (drawn_next) {
+				WEATHER_TIMED("apply_light_grid", _apply_light_grid());
+			}
 			WEATHER_TIMED("step_cover_map", _step_cover_map());
 			WEATHER_TIMED("apply_near_ground", _apply_near_ground(float(dt)));
 			WEATHER_TIMED("apply_haze", _apply_haze());
-			WEATHER_TIMED("update_shafts", _update_shafts());
-			WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
-			WEATHER_TIMED("update_sky_reprojection_layer", _update_sky_reprojection_layer());
-			WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
-			WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis(dt));
+			sky_vis_timer += dt;
+			if (drawn_next) {
+				// First: it moves the sky's clouds to this step, and the others copy them from the sky.
+				WEATHER_TIMED("update_sky_reprojection_layer", _update_sky_reprojection_layer());
+				WEATHER_TIMED("update_shafts", _update_shafts());
+				WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
+				WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
+				WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis());
+			}
 			WEATHER_TIMED("update_contact", _update_contact(wdt));
 			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
 			if (update_clock >= period) {
@@ -2118,7 +2130,7 @@ void WeatherMap3D::_notification(int p_what) {
 				update_clock = 0.0;
 				WEATHER_TIMED("upload", _upload());
 				WEATHER_TIMED("push_sky", _push_sky());
-			} else if (gust_texture.is_valid()) {
+			} else if (gust_texture.is_valid() && drawn_next) {
 				// The gust phases move every tick; the cells only at update_rate.
 				WEATHER_TIMED("fill_gust_image", _fill_gust_image());
 				gust_texture->update(gust_image);
