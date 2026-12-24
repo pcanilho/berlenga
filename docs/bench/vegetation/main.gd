@@ -557,6 +557,7 @@ func _physics_process(_d: float) -> void:
 		_terracette_check()
 		await _lazy_near_checks()
 		await _tree_block_draws_check()
+		await _leaf_facing_check()
 		_deadwood_checks()
 		await _place_form_checks()
 		await _species_mix_check()
@@ -1900,6 +1901,16 @@ func _pollen_cloud_check() -> void:
 		pc.update_sources()
 		res.append([case, pc.get_conifer_sources(), snappedf(pc.get_release(), 0.01)])
 	var srcs: Array = pc.get_sources()
+	# A release too thin to see runs no Flow grid.
+	w.day = 150
+	var pc2 := PollenCloud3D.new()
+	pc2.max_grass_sources = 0
+	pc2.min_optical_depth = 100.0
+	add_child(pc2)
+	pc2.update_sources()
+	var thin: bool = pc2.get_conifer_sources() > 0 and not pc2.has_flow()
+	pc2.free()
+	w.day = 20
 	pc.update_sources()
 	var near_first := true
 	var eye := get_viewport().get_camera_3d().global_position if get_viewport().get_camera_3d() else Vector3.ZERO
@@ -1910,8 +1921,8 @@ func _pollen_cloud_check() -> void:
 		last = dd
 	_check("pollen clouds: dry windy air in flower sheds from the nearest conifer crowns; damp, calm or out of season none",
 			rf[0] > 0.99 and rf[1] == 0.0 and rf[2] == 0.0 and rf[3] < 0.05 and rf[4] == 0.0 and rf[5] > 0.99 and rf[6] == 0.0
-			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty(),
-			[rf, res, near_first])
+			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty() and thin,
+			[rf, res, near_first, thin])
 	pc.free()
 	f.free()
 	WorldContracts.clear_overrides()
@@ -2213,14 +2224,16 @@ func _grazing_check() -> void:
 		var pre: int = sp.get_meta("plant_preset", -1)
 		var top: float = (sp.meshes[0] as Mesh).get_aabb().end.y
 		if pre == PlantGenerator.PRESET_COW_PAT:
-			# The pat's own surface: the rim's grass stands up through it, above it.
+			# The pat's own surface: the rim's grass stands up through it, above it. Only the vertices drawn up close: the
+			# distance levels add their own.
 			var m: Mesh = sp.meshes[0]
 			var low := INF
 			for si in m.get_surface_count():
-				var vs: PackedVector3Array = m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+				var arrays := m.surface_get_arrays(si)
+				var vs: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 				var hi := -INF
-				for v in vs:
-					hi = maxf(hi, v.y)
+				for i: int in arrays[Mesh.ARRAY_INDEX]:
+					hi = maxf(hi, vs[i].y)
 				low = minf(low, hi)
 			pat_h[float(sp.get_meta("dung_age"))] = low
 		elif pre == PlantGenerator.PRESET_DUNG_ROUGH:
@@ -2782,6 +2795,50 @@ func _rock_field_check() -> void:
 	rocks.free()
 	_check("rock_field: rocks fetched round each tile place exactly as the world-wide obstacles array (populated, streamed, litter drift, sward near and far rings)", ok, res)
 
+# A leaf's place in its kind's MultiMesh is its own while it lives: one that shifted would be drawn with a neighbour's
+# transform of the frame before, and its motion vector would point there.
+func _leaf_places(quad: Mesh) -> Array:
+	var lf: Node3D = ClassDB.instantiate("LeafFall3D")
+	lf.auto_crowns = false
+	lf.field_litter = 0.0
+	lf.lie_time = 1000.0
+	add_child(lf)
+	lf.add_kind(quad, 0.08, 0.003, 0.00025, 1.0)
+	await get_tree().physics_frame
+	lf.drop_leaf(Vector3(0, -1000.0, 0), 0) # under the ground: set on it at once
+	for i in 90:
+		await get_tree().physics_frame
+	for i in 10:
+		lf.drop_leaf(Vector3(1.0 + 0.2 * i, -1000.0, 1.0), 0)
+	for i in 10:
+		await get_tree().physics_frame
+	await get_tree().process_frame
+	var mm: MultiMesh = null
+	for c in lf.get_children(true):
+		if c is MultiMeshInstance3D:
+			mm = c.multimesh
+	var place := func(i: int) -> Vector3: return mm.get_instance_transform(i).origin
+	var before: Array = range(11).map(place)
+	lf.lie_time = 1.0 # past it: the first leaf only
+	for i in 4:
+		await get_tree().physics_frame
+	lf.lie_time = 1000.0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var after: Array = range(11).map(place)
+	var moved := 0
+	for i in range(1, 11):
+		moved += 0 if before[i].is_equal_approx(after[i]) else 1
+	var gone: bool = mm.get_instance_transform(0).basis.x.length() < 0.001
+	lf.drop_leaf(Vector3(5.0, -1000.0, 5.0), 0)
+	for i in 4:
+		await get_tree().physics_frame
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var filled: bool = absf(place.call(0).x - 5.0) < 0.01 and mm.visible_instance_count == 11
+	lf.queue_free()
+	return [moved == 0 and gone and filled, moved, gone, filled, mm.visible_instance_count]
+
 func _blowing_checks() -> void:
 	if not ClassDB.class_exists("LeafFall3D"):
 		return
@@ -2839,6 +2896,12 @@ func _blowing_checks() -> void:
 	_check("blowing leaves: still in light air, sliding downwind past the creep speed, few lifted under the lift speed",
 			calm_slide == 0 and most > 30 and moved > 0.25 and lifted < 10, [calm_slide, most, moved, lifted, lf.get_crept_count()])
 	lf.queue_free()
+	m.wind_speed = 0.0
+	m.snap_to_settings()
+	var kept: Array = await _leaf_places(quad)
+	_check("falling leaves: when one dies the others keep their places in the MultiMesh, and a new leaf takes the gap", kept[0], kept)
+	m.wind_speed = 12.0 # The wind back, for the litter's leaves.
+	m.snap_to_settings()
 	# The field's own litter: under and round its crowns the wind sets leaves sliding off it.
 	var wood := VegetationField3D.new()
 	wood.populate_on_ready = false
@@ -4868,6 +4931,55 @@ func _lazy_near_checks() -> void:
 	field.populate()
 	target.queue_free()
 
+# Leaves are lit from both sides, so one wound the wrong way still draws: its normal turns away from the sun it lies in,
+# and it shows only the light through it. One kind of each leaf form: every blade's front face is its normal's side.
+func _leaf_facing_check() -> void:
+	var worst := 1.0
+	var at := ""
+	var seen := 0
+	for preset in [TreeGenerator.PRESET_HAZEL, TreeGenerator.PRESET_HAWTHORN, TreeGenerator.PRESET_FIELD_MAPLE, TreeGenerator.PRESET_ROWAN, TreeGenerator.PRESET_BROOM, TreeGenerator.PRESET_CAMELLIA]:
+		var tg := TreeGenerator.new()
+		tg.preset = preset
+		tg.near_leaf_range = 30.0
+		var sp: PlantSpecies = tg.make_species(false, 1)
+		var meshes: Array = [TreeGenerator.get_living_meshes(sp)[0]]
+		if sp.near_mesh_source != null:
+			var near: Mesh = null
+			for i in 1200:
+				near = sp.near_mesh_source.request_near_mesh(sp.near_mesh_key, 0)
+				if near != null:
+					break
+				await get_tree().process_frame
+			meshes.push_back(near)
+		for m in meshes:
+			if m == null:
+				continue
+			for part in [m] + (Array(m.parts) if m is ArrayMesh else []):
+				var me: Mesh = part.mesh if part is MultiMesh else part
+				for s in me.get_surface_count():
+					if me.surface_get_name(s) != "leaves":
+						continue
+					var arr := me.surface_get_arrays(s)
+					var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+					var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+					var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+					var right := 0
+					var count := 0
+					for t in range(0, idx.size() - 2, 3 * maxi(1, idx.size() / 6000)):
+						# Front faces wind clockwise: the cross product points away from the viewer.
+						var c := (v[idx[t + 1]] - v[idx[t]]).cross(v[idx[t + 2]] - v[idx[t]])
+						if c.length_squared() < 1e-16:
+							continue
+						count += 1
+						right += 1 if c.dot(n[idx[t]] + n[idx[t + 1]] + n[idx[t + 2]]) < 0.0 else 0
+					if count == 0:
+						continue
+					seen += 1
+					if float(right) / count < worst:
+						worst = float(right) / count
+						at = "preset %d%s" % [preset, " near" if m != meshes[0] else ""]
+	_check("a leaf's front face is the side of its normal", seen >= 12 and worst > 0.97, "%d leaf surfaces, worst %.2f %s" % [seen, worst, at])
+
 # Trees in draw blocks (VegetationField3D.draw_block_size, docs/ideas/tree-draw-blocks.md): the draw-count gate. Four
 # species with near meshes, tile by tile (the reference) and in blocks: the same plants in a quarter of the draws or
 # fewer. Path traced, the blocks come apart into cells (one acceleration structure a cell) and go back after.
@@ -5717,7 +5829,7 @@ func _far_volume_stats() -> void:
 	for ch in field.get_children(true):
 		if ch is MultiMeshInstance3D and String(ch.name).begins_with("FarVolume"):
 			cells += 1
-			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3 * ch.multimesh.instance_count
 	print("VEG_FAR_VOLUME cells=%d triangles=%d" % [cells, tris])
 
 func _render_later() -> void:

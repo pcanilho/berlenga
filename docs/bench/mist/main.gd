@@ -4,7 +4,8 @@ extends Node3D
 # crest (north). Needs an engine built with flow_sdk= and the Flow libraries beside it.
 #
 # godot --path docs/bench/mist -- [options]
-#   --test           run the checks, print PASS/FAIL, quit (MIST_RESULT)
+#   --test           run the checks, print PASS/FAIL, quit (MIST_RESULT); with --headless only the mist's level and
+#                    the species' data, no fluid (the Precheck's part)
 #   --mist[=off]     dawn view across the hollow, a walker crossing the mist
 #   --pollen         close view of a walker brushing flowering cocksfoot and timothy
 #   --out=path.png   save the view after --frames drawn frames (default 480; Flow steps once a frame)
@@ -275,7 +276,8 @@ func _checks() -> void:
 	cam.look_at(Vector3(0, 0, 0))
 	mist = _mist_node(1.0)
 	var flow_ok := mist.is_flow_available()
-	_check("Flow is in this build", flow_ok, flow_ok)
+	if DisplayServer.get_name() != "headless": # Headless, only what needs no fluid runs.
+		_check("Flow is in this build", flow_ok, flow_ok)
 	var ph := mist.get_propensity_at(Vector3(HOLLOW.x, 0, HOLLOW.y))
 	var pc := mist.get_propensity_at(Vector3(CREST.x, 0, CREST.y))
 	_check("mist: the hollow gathers more than the crest", ph > 1.2 and pc < 0.8, [ph, pc])
@@ -288,12 +290,14 @@ func _checks() -> void:
 	wm.wind_speed = 0.5
 	wm.cloud_cover = 0.05
 	wm.temperature = 8.0
+	wm.sun_light = NodePath("../Sun")
 	add_child(wm)
-	wm.snap_to_settings()
 	mist.weather_map = NodePath("../Weather")
 	_sun_at(3.0, 200.0)
+	wm.snap_to_settings()
 	var dawn := mist.weather_mist_level()
 	_sun_at(30.0, 200.0)
+	wm.snap_to_settings()
 	var day := mist.weather_mist_level()
 	_sun_at(3.0, 200.0)
 	wm.wind_speed = 6.0
@@ -304,11 +308,41 @@ func _checks() -> void:
 	wm.snap_to_settings()
 	var dry := mist.weather_mist_level()
 	_check("mist: forms at dawn in humid calm air, gone with the sun up, wind or dry air", dawn > 0.6 and day < 0.05 and windy < 0.05 and dry < 0.05, [dawn, day, windy, dry])
+	# The weather's own ground mist off: the level comes from the same air through the weather contract.
+	wm.ground_mist = false
+	wm.humidity = 0.98
+	wm.snap_to_settings()
+	var own_dawn := mist.weather_mist_level()
+	_sun_at(30.0, 200.0)
+	var own_day := mist.weather_mist_level()
+	_sun_at(3.0, 200.0)
+	_check("mist: the same dawn with the weather's ground mist off", absf(own_dawn - dawn) < 0.1 and own_day < 0.05, [own_dawn, own_day])
+	# The sun posed after the weather jumped, as by a clock or a script later in the tree: no mist left at noon.
+	wm.ground_mist = true
+	wm.snap_to_settings()
+	var early := mist.weather_mist_level()
+	_sun_at(60.0, 200.0)
+	await _wait(1.0)
+	var noon := mist.weather_mist_level()
+	_check("mist: gone when the sun is posed after the weather", early > 0.6 and noon < 0.05, [early, noon])
+	# Switched on after a jump, it grows: it does not appear at once.
+	_sun_at(3.0, 200.0)
+	wm.ground_mist = false
+	wm.snap_to_settings()
+	await _wait(1.0)
+	wm.ground_mist = true
+	await _wait(1.0)
+	var grown := wm.get_ground_mist_amount()
+	_check("mist: switched on later, it grows from none", grown < 0.05, grown)
 	mist.weather_map = NodePath("")
 	wm.queue_free()
 
 	if not flow_ok:
 		_check("without Flow the nodes stay inert", mist.get_flow() == null, mist.get_flow())
+		_finish()
+		return
+	if DisplayServer.get_name() == "headless":
+		print("the fluid's checks need a renderer: not run headless")
 		_finish()
 		return
 	var flow: Node = mist.get_flow()
@@ -329,6 +363,17 @@ func _checks() -> void:
 	await _frames(300)
 	var cleared: float = flow.sample_smoke(at_h)
 	_check("mist: clears when the level drops", cleared < sh * 0.5, [cleared, sh])
+	# Then nothing is left to simulate: the emitters go off, the blocks free and the grid idles; mist makes it again.
+	for i in 40:
+		await _frames(30)
+		if bool(flow.get_stats().get("idle", false)):
+			break
+	st = flow.get_stats()
+	_check("mist: the grid idles once the mist has cleared", bool(st.get("idle", false)) and int(st.get("active_blocks", -1)) == 0, [st.get("idle"), st.get("active_blocks")])
+	mist.mist_amount = 1.0
+	await _frames(300)
+	var again: float = flow.sample_smoke(at_h)
+	_check("mist: comes back as thick as before", absf(again - sh) < sh * 0.25, [again, sh])
 	mist.queue_free()
 	await _wait(0.5)
 

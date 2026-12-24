@@ -72,7 +72,7 @@ RID RenderSceneDataRD::create_uniform_buffer() {
 	return RD::get_singleton()->uniform_buffer_create(sizeof(UBODATA));
 }
 
-void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw p_debug_mode, RID p_env, RID p_reflection_probe_instance, RID p_camera_attributes, bool p_pancake_shadows, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, float p_luminance_multiplier, bool p_opaque_render_buffers, bool p_apply_alpha_multiplier, const Vector3 &p_origin) {
+void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw p_debug_mode, RID p_env, RID p_reflection_probe_instance, RID p_camera_attributes, bool p_pancake_shadows, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers, bool p_apply_alpha_multiplier, const Vector3 &p_origin) {
 	RendererSceneRenderRD *render_scene_render = RendererSceneRenderRD::get_singleton();
 
 	// The cameras relative to p_origin (the path tracer's camera-relative world); zero elsewhere.
@@ -269,6 +269,16 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		ubo.fog_sky_affect = render_scene_render->environment_get_fog_sky_affect(p_env);
 		ubo.fog_height_falloff = render_scene_render->environment_get_fog_height_falloff(p_env);
 		ubo.fog_height_start = render_scene_render->environment_get_fog_height_start(p_env);
+
+		if (!(ubo.flags & SCENE_DATA_FLAGS_USE_FOG)) {
+			// No fog at all for a shader that has fog compiled in: a path tracer variant built with fog stands in
+			// for the one without it until that is built (render_forward_clustered_pt.cpp).
+			ubo.fog_density = 0.0f;
+			ubo.fog_height_density = 0.0f;
+			ubo.fog_aerial_perspective = 0.0f;
+			ubo.fog_sun_scatter = 0.0f;
+			ubo.fog_sky_affect = 0.0f;
+		}
 	} else {
 		if (!(p_reflection_probe_instance.is_valid() && RendererRD::LightStorage::get_singleton()->reflection_probe_is_interior(p_reflection_probe_instance))) {
 			ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;
@@ -287,7 +297,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		if (p_env.is_valid()) {
 			RID sky_rid = render_scene_render->environment_get_sky(p_env);
 			if (sky_rid.is_valid()) {
-				float current_exposure = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_camera_attributes) * render_scene_render->environment_get_bg_intensity(p_env) / p_luminance_multiplier;
+				// The scale of the radiance map, not of the color buffer: on Mobile the two have formats of their own.
+				float current_exposure = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_camera_attributes) * render_scene_render->environment_get_bg_intensity(p_env) / render_scene_render->get_sky()->sky_get_radiance_scale(sky_rid);
 				ubo.IBL_exposure_normalization = current_exposure / MAX(0.001, render_scene_render->get_sky()->sky_get_baked_exposure(sky_rid));
 			}
 		}
@@ -340,7 +351,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	}
 
 	uniform_buffer = p_uniform_buffer;
-	RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	if (uniform_buffer.is_valid()) { // Not for a shadow view that only wants scene_data_out.
+		RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	}
 	if (scene_data_out) {
 		memcpy(scene_data_out, &ubo, sizeof(UBO));
 	}

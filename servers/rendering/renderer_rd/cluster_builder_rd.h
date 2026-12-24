@@ -196,6 +196,7 @@ private:
 
 	Size2i screen_size;
 	Size2i cluster_screen_size;
+	Vector2 framebuffer_part = Vector2(1, 1); // The share of the framebuffer, in whole blocks of pixels, that the screen covers.
 
 	RID framebuffer;
 	RID cluster_render_buffer; // Used for creating.

@@ -3,6 +3,10 @@
 
 #include "raytracing_data_inc.glsl"
 
+#ifndef SHADER_LOOP_DONT_UNROLL
+#define SHADER_LOOP_DONT_UNROLL // [[dont_unroll]] where the stage turns on GL_EXT_control_flow_attributes.
+#endif
+
 // The hit instance's record: by its primitive in a merged MultiMesh, else the first (an entry of its own). A cage tet
 // entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) passes the record it read from the cage record table.
 uint instance_record(GeometryData geom, uint primitive_id) {
@@ -99,20 +103,6 @@ mat4 assembly_owner_transform(GeometryData geom, GeometryData owner, uint owner_
 // ============================================================================
 // VERTEX ATTRIBUTES
 // ============================================================================
-struct VertexAttributes {
-	vec2 uv;
-	vec2 uv2;
-	vec3 normal;
-	vec3 tangent;
-	float bitangent_sign;
-	vec4 color;
-	bool has_uv;
-	bool has_uv2;
-	bool has_normal;
-	bool has_tangent;
-	bool has_color;
-};
-
 struct TBNResult {
 	vec3 normal;
 	vec3 tangent;
@@ -404,6 +394,10 @@ vec4 fetch_custom_vertex(in GeometryData geom, uint word_offset, uint fmt, uint 
 	}
 }
 
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer AttributeVec4 {
+	vec4 v;
+};
+
 // CUSTOM<p_index> at the hit, interpolated as raster's varyings are; zero when the mesh has none.
 vec4 fetch_custom_attrib(in GeometryData geom, uint p_index, uint i0, uint i1, uint i2, vec3 bary) {
 	uint layout_bits = geom.custom_layout;
@@ -419,8 +413,19 @@ vec4 fetch_custom_attrib(in GeometryData geom, uint p_index, uint i0, uint i1, u
 	}
 	uint fmt = (layout_bits >> (8u + 4u * p_index)) & 7u;
 	uint word_offset = offset >> 2u;
-	return bary.x * fetch_custom_vertex(geom, word_offset, fmt, i0) + bary.y * fetch_custom_vertex(geom, word_offset, fmt, i1) +
-			bary.z * fetch_custom_vertex(geom, word_offset, fmt, i2);
+	if (fmt == 7u) { // Four floats, as the terrain and the plants store them.
+		uint64_t base = geom.attribute_address + uint64_t(word_offset) * 4ul;
+		uint stride = geom.attribute_stride & ~3u;
+		return bary.x * AttributeVec4(base + uint64_t(rt_attribute_vertex(geom, i0) * stride)).v +
+				bary.y * AttributeVec4(base + uint64_t(rt_attribute_vertex(geom, i1) * stride)).v +
+				bary.z * AttributeVec4(base + uint64_t(rt_attribute_vertex(geom, i2) * stride)).v;
+	}
+	// The others in a kept loop: one copy of the decoder, not twelve a hit (docs/ideas/pt-code-size.md).
+	vec4 value = vec4(0.0);
+	SHADER_LOOP_DONT_UNROLL for (uint k = 0u; k < 3u; k++) {
+		value += bary[k] * fetch_custom_vertex(geom, word_offset, fmt, k == 0u ? i0 : (k == 1u ? i1 : i2));
+	}
+	return value;
 }
 
 // ============================================================================
@@ -509,21 +514,18 @@ TBNResult fetch_tbn_uncompressed_vertex(in GeometryData geom, uint idx) {
 	return result;
 }
 
-TBNResult fetch_tbn(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) {
-	TBNResult result;
-	result.normal = vec3(0.0, 1.0, 0.0);
-	result.tangent = vec3(1.0, 0.0, 0.0);
-	result.binormal = vec3(0.0, 0.0, 1.0);
-	result.bitangent_sign = 1.0;
-
+// The three vertices' frames, false without normals (interpolate_tbn() then gives the default frame).
+bool fetch_tbn_vertices(in GeometryData geom, uint i0, uint i1, uint i2, out TBNResult t0, out TBNResult t1, out TBNResult t2) {
+	t0.normal = vec3(0.0, 1.0, 0.0);
+	t0.tangent = vec3(1.0, 0.0, 0.0);
+	t0.binormal = vec3(0.0, 0.0, 1.0);
+	t0.bitangent_sign = 1.0;
+	t1 = t0;
+	t2 = t0;
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul) {
-		return result;
+		return false;
 	}
-
-	bool compressed = (geom.flags & FLAG_COMPRESSED) != 0u;
-
-	TBNResult t0, t1, t2;
-	if (compressed) {
+	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
 		t0 = fetch_tbn_compressed_vertex(geom, i0);
 		t1 = fetch_tbn_compressed_vertex(geom, i1);
 		t2 = fetch_tbn_compressed_vertex(geom, i2);
@@ -532,71 +534,28 @@ TBNResult fetch_tbn(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) 
 		t1 = fetch_tbn_uncompressed_vertex(geom, i1);
 		t2 = fetch_tbn_uncompressed_vertex(geom, i2);
 	}
+	return true;
+}
 
+TBNResult interpolate_tbn(in TBNResult t0, in TBNResult t1, in TBNResult t2, vec3 bary) {
+	TBNResult result;
 	result.normal = normalize(bary.x * t0.normal + bary.y * t1.normal + bary.z * t2.normal);
 	result.tangent = normalize(bary.x * t0.tangent + bary.y * t1.tangent + bary.z * t2.tangent);
 	result.binormal = normalize(bary.x * t0.binormal + bary.y * t1.binormal + bary.z * t2.binormal);
 	result.bitangent_sign = sign(bary.x * t0.bitangent_sign + bary.y * t1.bitangent_sign + bary.z * t2.bitangent_sign);
-
 	return result;
+}
+
+TBNResult fetch_tbn(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) {
+	TBNResult t0, t1, t2;
+	fetch_tbn_vertices(geom, i0, i1, i2, t0, t1, t2);
+	return interpolate_tbn(t0, t1, t2, bary);
 }
 
 // ============================================================================
 // VERTEX ATTRIBUTE FETCHING (requires hitAttributeEXT vec2 attribs to be declared)
 // ============================================================================
-#define FETCH_UV (1u << 0)
-#define FETCH_TBN (1u << 1)
-#define FETCH_COLOR (1u << 2)
-#define FETCH_UV2 (1u << 3)
-#define FETCH_ALL (FETCH_UV | FETCH_UV2 | FETCH_TBN | FETCH_COLOR)
-
 #ifdef RT_HIT_ATTRIBS_DECLARED
-VertexAttributes fetch_vertex_attributes(in GeometryData geom, vec2 hit_attribs, uint fetch_flags) {
-	VertexAttributes attrs;
-	attrs.uv = vec2(0.0);
-	attrs.uv2 = vec2(0.0);
-	attrs.normal = vec3(0.0, 1.0, 0.0);
-	attrs.tangent = vec3(1.0, 0.0, 0.0);
-	attrs.bitangent_sign = 1.0;
-	attrs.color = vec4(1.0);
-	attrs.has_uv = false;
-	attrs.has_uv2 = false;
-	attrs.has_normal = false;
-	attrs.has_tangent = false;
-	attrs.has_color = false;
-
-	uint i0, i1, i2;
-	get_triangle_indices(geom, i0, i1, i2);
-
-	vec3 bary = vec3(1.0 - hit_attribs.x - hit_attribs.y, hit_attribs.x, hit_attribs.y);
-
-	if ((fetch_flags & FETCH_UV) != 0u && geom.uv_byte_offset != OFFSET_NONE) {
-		attrs.uv = fetch_uv(geom, i0, i1, i2, bary);
-		attrs.has_uv = true;
-	}
-
-	if ((fetch_flags & FETCH_UV2) != 0u && geom.uv2_byte_offset != OFFSET_NONE) {
-		attrs.uv2 = fetch_uv2(geom, i0, i1, i2, bary);
-		attrs.has_uv2 = true;
-	}
-
-	if ((fetch_flags & FETCH_COLOR) != 0u && geom.color_byte_offset != OFFSET_NONE) {
-		attrs.color = fetch_color(geom, i0, i1, i2, bary);
-		attrs.has_color = true;
-	}
-
-	if ((fetch_flags & FETCH_TBN) != 0u && geom.normal_byte_offset != OFFSET_NONE) {
-		TBNResult tbn = fetch_tbn(geom, i0, i1, i2, bary);
-		attrs.normal = tbn.normal;
-		attrs.tangent = tbn.tangent;
-		attrs.bitangent_sign = tbn.bitangent_sign;
-		attrs.has_normal = true;
-		attrs.has_tangent = true;
-	}
-
-	return attrs;
-}
-
 // The rest pose of a captured triangle at the hit: vertex()'s inputs (VERTEX, NORMAL, TANGENT, BINORMAL), stored by the
 // capture in BLAS space and interpolated with the hit's barycentrics. False when the capture didn't keep them.
 // Raster runs vertex() on these, so re-running it on them gives the hit the varyings raster interpolates.

@@ -31,6 +31,8 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
@@ -41,6 +43,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
@@ -75,6 +78,15 @@ static uint64_t mesh_stat_take(SafeNumeric<uint64_t> &r_counter) {
 // LOD levels one culled draw sorts its records into (step 3b); records past the last band draw at its LOD.
 static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
 static constexpr uint64_t MM_CULL_MAX_BUFFER_BYTES = uint64_t(1) << 30; // Per MultiMesh cull buffer (_mm_cull_begin()).
+
+static bool _shader_may_discard(const RendererSceneRenderImplementation::SceneShaderForwardClustered::ShaderData *p_shader) {
+	return p_shader->uses_alpha_clip || p_shader->uses_alpha || p_shader->uses_alpha_antialiasing || p_shader->uses_discard;
+}
+
+// Whether a reflection probe's faces are small enough to draw without a depth prepass.
+static bool _reflection_probe_draws_own_depth(int p_face_size) {
+	return p_face_size <= GLOBAL_GET_CACHED(int, "rendering/reflections/reflection_probes/no_depth_prepass_max_size");
+}
 
 static bool _ubershaders_skipped() {
 	static const bool skip = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !OS::get_singleton()->has_environment("PIPELINE_CPU_UBERSHADERS");
@@ -520,6 +532,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		push_constant.uv_offset = 0;
 	}
 
+	const uint64_t frame_number = RSG::rasterizer->get_frame_number();
+	const bool state_specialization = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state_specialization");
+	const bool state_stats = _mm_cull_stats_enabled();
+	const bool motion_one_call = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_previous_vertex") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_specialization");
+
 	bool should_request_redraw = false;
 
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
@@ -535,6 +552,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (p_params->screen_readers_only && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
 			continue;
 		}
+		if (p_params->depth_first_only && !surf->depth_first) {
+			continue;
+		}
 		if (p_params->prepass_motion_filter >= 0 && surf->prepass_motion != bool(p_params->prepass_motion_filter)) {
 			continue;
 		}
@@ -548,6 +568,26 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (surf->owner->instance_count == 0) {
 			continue;
 		}
+
+		// The colour pass draws the surface with its colour material, or with the one that picks its pixels, or its own.
+		bool color_own = false;
+		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+			if (surf->is_color_split() && surf->is_raster_diced()) {
+				// Three draws of its millions of small triangles would cost more than the full shader saves on their pixels.
+				if (p_params->color_split != SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
+					continue;
+				}
+				color_own = true;
+			} else if (surf->is_color_split()) {
+				if (p_params->split_colors && p_params->color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
+					continue; // in the rounds after this one
+				}
+				color_own = !p_params->split_colors || p_params->color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST;
+			} else if (p_params->color_split != SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
+				continue;
+			}
+		}
+		const bool color_pick = p_pass_mode == PASS_MODE_COLOR && p_params->color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK;
 
 		if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
 			// Phase 2 of the camera's two-phase prepass (step 5e) draws only what phase 1 left to it: the opaque list's
@@ -603,9 +643,16 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				shader = scene_shader.debug_shadow_splits_material_shader_ptr;
 			} else {
 #endif
-				material_uniform_set = surf->material_uniform_set;
-				shader = surf->shader;
-				surf->material->set_as_used();
+				if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+					SceneShaderForwardClustered::MaterialData *color_material = color_own ? surf->material : (color_pick ? surf->pick_material : surf->get_color_material());
+					material_uniform_set = color_own ? surf->material_uniform_set : (color_pick ? surf->pick_material->uniform_set : surf->get_color_uniform_set());
+					shader = color_own ? surf->shader : (color_pick ? surf->pick_material->shader_data : surf->get_color_shader());
+					color_material->set_as_used();
+				} else {
+					material_uniform_set = surf->material_uniform_set;
+					shader = surf->shader;
+					surf->material->set_as_used();
+				}
 #ifdef DEBUG_ENABLED
 			}
 #endif
@@ -655,7 +702,19 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_specialization.multimesh_format_2d = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
 		pipeline_specialization.multimesh_has_color = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
 		pipeline_specialization.multimesh_has_custom_data = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
-		pipeline_specialization.material_feedback = p_params->use_material_feedback && surf->material->material_feedback_rid.is_valid();
+		if constexpr (p_pass_mode != PASS_MODE_SDF && p_pass_mode != PASS_MODE_DEPTH_MATERIAL) {
+			// _update_instance_states() wrote every record's state, for this frame and the last, or none of them (a job it
+			// gathered can still be skipped: only a recorded dispatch counts as written). Known per draw here, so the vertex
+			// shader need not carry the code that works the same values out per vertex.
+			if (pipeline_specialization.multimesh && shader->instance_state.valid && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				const bool written = mesh_storage->multimesh_has_instance_state(surf->owner->data->base, frame_number);
+				pipeline_specialization.instance_state_valid = written && state_specialization;
+				if (unlikely(state_stats)) {
+					instance_state_draws[shadow_pass][written].increment();
+				}
+			}
+		}
+		pipeline_specialization.material_feedback = p_params->use_material_feedback && (p_pass_mode == PASS_MODE_COLOR && !color_own ? surf->get_color_material() : surf->material)->material_feedback_rid.is_valid();
 		// Out of the camera cut-out's reach (_fill_render_list): its discard compiles out, early depth tests stay. Shadow
 		// passes never cut (every camera_cutout_discard() call is guarded by !IN_SHADOW_PASS), so they always take the
 		// cut-free variant: one shadow pipeline per material instead of two (in_camera_cutout is only refreshed for the
@@ -665,6 +724,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			pipeline_specialization.camera_cutout_off = shader->has_camera_cutout;
 		} else {
 			pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && !surf->owner->in_camera_cutout;
+		}
+		// Effects none of whose regions reaches the draw compile out (shader_set_region_gate()).
+		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+			// The pixels left over from a split are few, and their shader the longest to compile: one pipeline for them all.
+			const bool gated = !color_pick && p_params->color_split != SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST;
+			pipeline_specialization.region_off = gated ? (color_own ? surf->region_off : surf->color_region_off) : 0;
+		} else if constexpr (p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+			pipeline_specialization.region_off = surf->region_off;
 		}
 		// Shadows of a fading draw stay whole (its stand-in or original casts the same shape).
 		if constexpr (p_pass_mode != PASS_MODE_SHADOW && p_pass_mode != PASS_MODE_SHADOW_DP && p_pass_mode != PASS_MODE_SDF && p_pass_mode != PASS_MODE_DEPTH_MATERIAL) {
@@ -677,7 +744,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			}
 		}
 
-		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+		if (p_pass_mode == PASS_MODE_COLOR && !color_pick) {
 			pipeline_specialization.use_light_soft_shadows = element_info.uses_softshadow;
 			pipeline_specialization.use_light_projector = element_info.uses_projector;
 			pipeline_specialization.use_directional_soft_shadows = p_params->use_directional_soft_shadow;
@@ -722,10 +789,15 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 				if constexpr ((p_color_pass_flags & (COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_OIT)) == 0) {
 					// Every opaque surface is in the depth prepass (FLAG_PASS_DEPTH) with the same cut-outs.
-					pipeline_specialization.color_after_prepass = scene_state.color_after_prepass;
+					pipeline_specialization.color_after_prepass = scene_state.color_after_prepass && !(p_params->own_depth && !surf->depth_first);
 				}
 
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
+				if (color_pick) {
+					pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+					pipeline_key.color_pass_flags = 0;
+				}
+				pipeline_key.color_split = p_params->color_split;
 			} break;
 			case PASS_MODE_SHADOW:
 			case PASS_MODE_DEPTH: {
@@ -775,6 +847,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_key.framebuffer_format_id = framebuffer_format;
 		pipeline_key.wireframe = p_params->force_wireframe;
 		pipeline_key.ubershader = 0;
+		pipeline_key.own_depth = p_params->own_depth && !surf->depth_first;
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
 
@@ -818,7 +891,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				i += element_info.repeat - 1;
 				continue;
 			}
-			if (page_draw || (_mesh_shadows_supported() && mesh_pass_on && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1]))) {
+			if (page_draw || (_mesh_shadows_supported() && mesh_pass_on && !pipeline_specialization.shadow_views && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1]))) {
 				const SceneShaderForwardClustered::ShaderGroup mesh_group = page_draw ? (p_params->view_count > 1 ? SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES_MULTIVIEW : SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES) : SceneShaderForwardClustered::SHADER_GROUP_MESH;
 				if (!scene_shader.shader.is_group_enabled(mesh_group)) {
 					scene_shader.shader.enable_group(mesh_group);
@@ -870,6 +943,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						if (page_draw && !shader->mesh_cull_safe && shader->mesh_bound_cull_safe) {
 							const RID base = surf->owner->data->base;
 							cull_margin = _mesh_declared_reach((surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? mesh_storage->multimesh_get_mesh(base) : base);
+							// The node declares more room than its mesh does: how much of it is a copy's own is not known here.
+							if (mesh_storage->instance_get_declared_reach(base, surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH, surf->owner->data->aabb, surf->owner->transform) > 0.0f) {
+								cull_margin = -1.0f;
+							}
 						}
 						if (!page_draw || cull_margin >= 0.0f) {
 							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
@@ -940,6 +1017,22 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		RID vertex_array_rd;
 		RID index_array_rd;
+		if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
+			// The motion pass of a MultiMesh that did not change since last frame (no skinning or blend shape, the same
+			// instance transform, one set of records for both frames): the shader's own per-vertex test always passes, so
+			// neither it nor the second vertex() call behind it is compiled in.
+			const GeometryInstanceForwardClustered *inst = surf->owner;
+			if (motion_one_call && (pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) && shader->uses_previous_vertex && pipeline_specialization.multimesh && !(inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) && inst->data->base_type == RSE::INSTANCE_MULTIMESH && inst->mesh_instance.is_null()) {
+				uint32_t current_offset = 0;
+				uint32_t previous_offset = 0;
+				mesh_storage->_multimesh_get_motion_vectors_offsets(inst->data->base, current_offset, previous_offset);
+				pipeline_specialization.motion_one_call = current_offset == previous_offset && (!inst->store_transform_cache || inst->transform == inst->prev_transform);
+				if (unlikely(state_stats)) {
+					motion_one_call_draws[pipeline_specialization.motion_one_call].increment();
+				}
+			}
+		}
+
 		RID pipeline_rd;
 		const uint32_t ubershader_iterations = _ubershaders_skipped() ? 1 : 2; // no ubershader variants on a CPU device
 		bool pipeline_valid = false;
@@ -958,7 +1051,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 			if (pipeline_key.ubershader) {
 				pipeline_key.shader_specialization = {};
-				pipeline_key.cull_mode = RD::POLYGON_CULL_DISABLED;
+				// The ubershader culls by discard, too late for a pass that writes its own depth with early tests.
+				pipeline_key.cull_mode = pipeline_key.own_depth ? cull_mode : RD::POLYGON_CULL_DISABLED;
 			} else {
 				pipeline_key.shader_specialization = pipeline_specialization;
 				pipeline_key.cull_mode = cull_mode;
@@ -1128,7 +1222,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						index_array_rd = mm_cull.cluster_job_index_array[k];
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
-						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count, 5 * sizeof(uint32_t), mm_cull.cluster_count_buffer);
+						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count * mm_cull.cluster_job_group[k], 5 * sizeof(uint32_t), mm_cull.cluster_count_buffer);
 						continue;
 					}
 					if (b > 0 || element_info.cluster_bands > 0) {
@@ -1226,6 +1320,15 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_framebuffer, p_draw_flags, p_clear_color_values, p_clear_depth_value, p_clear_stencil_value, p_region);
 	_render_list(draw_list, fb_format, p_params, 0, p_params->element_count);
+	if (p_params->split_colors) {
+		// Each round one material's draws: the pick first, so the pixels each of the others gets are known to the early
+		// stencil test (pixels put into bins by material before any is shaded, as Nanite's shading bins, GDC 2024).
+		for (const SceneShaderForwardClustered::ShaderData::ColorSplit split : { SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK, SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICKED, SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST }) {
+			p_params->color_split = split;
+			_render_list(draw_list, fb_format, p_params, 0, p_params->element_count);
+		}
+		p_params->color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE;
+	}
 	if (p_params->visibility_resolve_keys) {
 		_visibility_resolve_draw(draw_list, fb_format, p_params);
 	}
@@ -1236,9 +1339,9 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // liquids, Imai et al., "Real-Time Screen-Space Liquid Rendering with Complex Refractions", CAVW 27, 2016). The
 // transparent pass refracts one screen copy holding opaque geometry only, so a stream of water in front of a pool
 // showed what lies under the pool, and a glass behind another vanished. Before it:
-// 1. the screen-reading transparent surfaces (Transmission, refraction) draw depth-only: their front depth. Both
-//    depth-only passes start from the opaque depth, so water behind the terrain fails the depth test before its shader
-//    runs; a texel holds a surface only where it is nearer than the opaque depth (peel_visible(), same shader);
+// 1. the screen-reading transparent surfaces (Transmission, refraction) draw depth-only: their front depth. Water behind
+//    the terrain is discarded before its material runs, by the opaque depth's copy; a texel holds a surface only where it
+//    is nearer than the opaque depth (peel_visible(), same shader);
 // 2. they draw again in colour into the scene, first the front layer (fragments at that depth), then the second
 //    layer over it (fragments behind it), refracting the opaque copy as usual;
 // 2b. they draw depth-only again with the same test, keeping the second layer's depth;
@@ -1251,14 +1354,19 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // 32 bit float, as the opaque depth it starts from: both are compared exactly.
 static constexpr RD::DataFormat PEEL_DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
 
+// The depth pre-pass's own alpha threshold, given to the transparent colour passes (0 in the opaque one): their surfaces
+// read what belongs to the pre-pass's surface (the screen-space sun shadows) only where the pre-pass drew them.
+static constexpr float TRANSPARENT_PREPASS_THRESHOLD = 0.99f;
+
 void RenderForwardClustered::_render_peel_depth(RenderListParameters *p_params, RID p_framebuffer, RID p_opaque_depth, const Size2i &p_size, const Rect2i &p_region) {
-	// BERLENGA_PEEL_HIDDEN=1 also draws what the opaque scene hides, to time the difference in one build.
-	static const bool draw_hidden = OS::get_singleton()->get_environment("BERLENGA_PEEL_HIDDEN").to_int() != 0;
+	// BERLENGA_PEEL_COPY=1 starts from the opaque depth, copied by a full screen draw, to time the difference in one
+	// build: that copy took most of a pass that draws a few hundred pixels of water.
+	static const bool copy_opaque = OS::get_singleton()->get_environment("BERLENGA_PEEL_COPY").to_int() != 0;
 	RD *rd = RD::get_singleton();
 	const RD::FramebufferFormatID fb_format = rd->framebuffer_get_format(p_framebuffer);
 	p_params->framebuffer_format = fb_format;
 	RD::DrawListID draw_list = rd->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, Vector<Color>(), 0.0f, 0u, p_region);
-	if (!draw_hidden) {
+	if (copy_opaque) {
 		// The copy maps the whole texture onto the viewport: the whole target, scissored to the rendered part.
 		if (p_region != Rect2i()) {
 			rd->draw_list_set_viewport(draw_list, Rect2(Point2(), p_size));
@@ -1321,7 +1429,9 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	for (uint32_t layer : layer_flags) {
 		RENDER_TIMESTAMP(layer == RenderSceneDataRD::PEEL_BEHIND ? "Render Refraction Second Layer" : "Refraction Front Layer");
 		p_render_data->scene_data->peel_flags = layer;
+		p_render_data->scene_data->opaque_prepass_threshold = TRANSPARENT_PREPASS_THRESHOLD;
 		ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false, false, false, p_frag_coord_scale);
+		p_render_data->scene_data->opaque_prepass_threshold = 0.0f;
 		peel_depth_bound = peel;
 		pass_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, p_radiance_texture, p_samplers, ubo_index, true);
 		peel_depth_bound = RID();
@@ -1338,6 +1448,13 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 		p_rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name, PEEL_DEPTH_FORMAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, size);
 	}
 	const RID peel_second = p_rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name);
+	// Its own buffer: a depth pass discards below the threshold the colour passes carry (TRANSPARENT_PREPASS_THRESHOLD).
+	p_render_data->scene_data->peel_flags = RenderSceneDataRD::PEEL_BEHIND;
+	ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false, false, false, p_frag_coord_scale);
+	peel_depth_bound = peel;
+	pass_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, p_radiance_texture, p_samplers, ubo_index, true);
+	peel_depth_bound = RID();
+	p_render_data->scene_data->peel_flags = 0;
 	peel_front_pass = true;
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
@@ -1419,9 +1536,7 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		}
 	}
 
-	float luminance_multiplier = rd.is_valid() ? rd->get_luminance_multiplier() : 1.0;
-
-	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers[uniform_buffer_index], get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, p_apply_alpha_multiplier);
+	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers[uniform_buffer_index], get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, p_opaque_render_buffers, p_apply_alpha_multiplier);
 
 	// now do implementation UBO
 
@@ -1523,31 +1638,100 @@ void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_r
 	}
 }
 
+// Room for p_count more records from p_offset on, mapped. False: a new buffer was mapped and the records before p_offset
+// are not in it.
+bool RenderForwardClustered::_map_instance_data(RenderListType p_render_list, uint32_t p_offset, uint32_t p_count) {
+	// If p_offset == 0, grow_instance_buffer resets and increment the buffer.
+	// If this behavior ever changes, _render_shadow_begin may need to change.
+	scene_state.grow_instance_buffer(p_render_list, p_offset + p_count, p_offset != 0u);
+	const bool mirrored = p_render_list == RENDER_LIST_SECONDARY;
+	if (mirrored) {
+		scene_state.secondary_mirror.resize(p_offset + p_count);
+	}
+	if (!scene_state.curr_gpu_ptr[p_render_list] && p_count > 0u) {
+		// A new buffer was mapped (a larger one, or the next in the ring): the elements before this fill come back from
+		// the mirror as they were filled, for the view they were filled for.
+		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
+		if (p_offset > 0u) {
+			if (!mirrored) {
+				return false;
+			}
+			memcpy(scene_state.curr_gpu_ptr[p_render_list], scene_state.secondary_mirror.ptr(), p_offset * sizeof(SceneState::InstanceData));
+		}
+	}
+	return true;
+}
+
+// A surface's record in the instance buffer, as every view draws it (what a view adds, its cull lists, is
+// _fill_instance_data()'s).
+void RenderForwardClustered::_make_instance_data(const GeometryInstanceSurfaceDataCache *p_surface, SceneState::InstanceData &r_data) const {
+	const GeometryInstanceForwardClustered *inst = p_surface->owner;
+	if (likely(inst->store_transform_cache)) {
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, r_data.transform);
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, r_data.prev_transform);
+
+#ifdef REAL_T_IS_DOUBLE
+		// Split the origin into two components, the float approximation and the missing precision.
+		// In the shader we will combine these back together to restore the lost precision.
+		RendererRD::MaterialStorage::split_double(inst->transform.origin.x, &r_data.transform[3], &r_data.model_precision[0]);
+		RendererRD::MaterialStorage::split_double(inst->transform.origin.y, &r_data.transform[7], &r_data.model_precision[1]);
+		RendererRD::MaterialStorage::split_double(inst->transform.origin.z, &r_data.transform[11], &r_data.model_precision[2]);
+		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.x, &r_data.prev_transform[3], &r_data.prev_model_precision[0]);
+		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.y, &r_data.prev_transform[7], &r_data.prev_model_precision[1]);
+		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.z, &r_data.prev_transform[11], &r_data.prev_model_precision[2]);
+#endif
+	} else {
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), r_data.transform);
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), r_data.prev_transform);
+#ifdef REAL_T_IS_DOUBLE
+		memset(r_data.model_precision, 0, sizeof(r_data.model_precision));
+		memset(r_data.prev_model_precision, 0, sizeof(r_data.prev_model_precision));
+#endif
+	}
+
+	r_data.flags = inst->flags_cache | fill_instance_flags_or;
+	r_data.gi_offset = inst->gi_offset_cache;
+	r_data.layer_mask = inst->layer_mask;
+	r_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
+	r_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
+
+	AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
+	const bool raster_diced = p_surface->is_raster_diced();
+	uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(p_surface->surface);
+	Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
+
+	// A dice mesh is uncompressed whatever its source.
+	if ((format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && !raster_diced) {
+		surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(p_surface->surface);
+		uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(p_surface->surface);
+	}
+
+	uint32_t material_feedback_index = UINT32_MAX;
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	if (p_surface->material->material_feedback_rid.is_valid() && TextureStreaming::get_singleton()) {
+		material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(p_surface->material->material_feedback_rid);
+	}
+#endif
+
+	r_data.set_compressed_aabb(surface_aabb);
+	r_data.material_feedback_index = material_feedback_index;
+	if (raster_diced) {
+		r_data.flags |= INSTANCE_DATA_FLAG_DICED;
+	}
+	r_data.set_uv_scale(uv_scale);
+}
+
 void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer) {
 	RenderList *rl = &render_list[p_render_list];
 	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
 
 	rl->element_info.resize(p_offset + element_total);
 
-	// If p_offset == 0, grow_instance_buffer resets and increment the buffer.
-	// If this behavior ever changes, _render_shadow_begin may need to change.
-	scene_state.grow_instance_buffer(p_render_list, p_offset + element_total, p_offset != 0u);
-	SceneState::InstanceData *mirror = nullptr;
-	if (p_render_list == RENDER_LIST_SECONDARY) {
-		scene_state.secondary_mirror.resize(p_offset + element_total);
-		mirror = scene_state.secondary_mirror.ptr();
+	if (!_map_instance_data(p_render_list, p_offset, element_total)) {
+		element_total += p_offset; // No mirror (a list only filled whole): fill it from the start again.
+		p_offset = 0u;
 	}
-	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
-		// A new buffer was mapped (a larger one, or the next in the ring): the elements before this fill come back from
-		// the mirror as they were filled, for the view they were filled for.
-		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
-		if (p_offset > 0u && mirror) {
-			memcpy(scene_state.curr_gpu_ptr[p_render_list], mirror, p_offset * sizeof(SceneState::InstanceData));
-		} else {
-			element_total += p_offset; // No mirror (a list only filled whole): fill it from the start again.
-			p_offset = 0u;
-		}
-	}
+	SceneState::InstanceData *mirror = p_render_list == RENDER_LIST_SECONDARY ? scene_state.secondary_mirror.ptr() : nullptr;
 
 	if (p_render_info) {
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
@@ -1561,60 +1745,8 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		GeometryInstanceForwardClustered *inst = surface->owner;
 
 		SceneState::InstanceData instance_data;
-
-		if (likely(inst->store_transform_cache)) {
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, instance_data.transform);
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, instance_data.prev_transform);
-
-#ifdef REAL_T_IS_DOUBLE
-			// Split the origin into two components, the float approximation and the missing precision.
-			// In the shader we will combine these back together to restore the lost precision.
-			RendererRD::MaterialStorage::split_double(inst->transform.origin.x, &instance_data.transform[3], &instance_data.model_precision[0]);
-			RendererRD::MaterialStorage::split_double(inst->transform.origin.y, &instance_data.transform[7], &instance_data.model_precision[1]);
-			RendererRD::MaterialStorage::split_double(inst->transform.origin.z, &instance_data.transform[11], &instance_data.model_precision[2]);
-			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.x, &instance_data.prev_transform[3], &instance_data.prev_model_precision[0]);
-			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.y, &instance_data.prev_transform[7], &instance_data.prev_model_precision[1]);
-			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.z, &instance_data.prev_transform[11], &instance_data.prev_model_precision[2]);
-#endif
-		} else {
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.transform);
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.prev_transform);
-#ifdef REAL_T_IS_DOUBLE
-			memset(instance_data.model_precision, 0, sizeof(instance_data.model_precision));
-			memset(instance_data.prev_model_precision, 0, sizeof(instance_data.prev_model_precision));
-#endif
-		}
-
-		instance_data.flags = inst->flags_cache | fill_instance_flags_or;
-		instance_data.gi_offset = inst->gi_offset_cache;
-		instance_data.layer_mask = inst->layer_mask;
-		instance_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
-		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
-
-		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
+		_make_instance_data(surface, instance_data);
 		const bool raster_diced = surface->is_raster_diced();
-		uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(surface->surface);
-		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
-
-		// A dice mesh is uncompressed whatever its source.
-		if ((format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && !raster_diced) {
-			surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(surface->surface);
-			uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(surface->surface);
-		}
-
-		uint32_t material_feedback_index = UINT32_MAX;
-#ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		if (surface->material->material_feedback_rid.is_valid() && TextureStreaming::get_singleton()) {
-			material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(surface->material->material_feedback_rid);
-		}
-#endif
-
-		instance_data.set_compressed_aabb(surface_aabb);
-		instance_data.material_feedback_index = material_feedback_index;
-		if (raster_diced) {
-			instance_data.flags |= INSTANCE_DATA_FLAG_DICED;
-		}
-		instance_data.set_uv_scale(uv_scale);
 
 		// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): the pad holds 1 + the job's index list offset, which
 		// the vertex stage reads its record through; 0 draws every record.
@@ -1674,7 +1806,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || cluster_job != 0 || page_job != 0 || raster_diced;
 
-		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
+		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && prev_surface->material == surface->material && prev_surface->region_off == surface->region_off && prev_surface->color_region_off == surface->color_region_off && prev_surface->is_color_split() == surface->is_color_split() && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
 			repeats++;
 		} else {
@@ -1741,6 +1873,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_depth_texture = false;
 		scene_state.used_lightmap = false;
 		scene_state.used_opaque_stencil = false;
+		scene_state.used_depth_first = false;
+		scene_state.used_stencil = false;
+		scene_state.color_splits = 0;
 	}
 	uint32_t lightmap_captures_used = 0;
 
@@ -1799,6 +1934,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	const bool cutout_fill = p_render_list == RENDER_LIST_OPAQUE && !p_append;
 	const bool cutout_test = cutout_fill && p_render_data->scene_data->view_count == 1;
 	uint32_t cutout_out_of_reach = 0;
+	const bool region_gates = GLOBAL_GET_CACHED(bool, "rendering/shading/region_gates");
 	const bool dithered_fade = GLOBAL_GET_CACHED(bool, "rendering/visibility_range/dithered_fade");
 
 	//fill list
@@ -2012,6 +2148,21 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		// which covers both raster-only and RT-only instances before this loop runs.
 
 		while (surf) {
+			if (surf->color_material && !surf->color_ready && p_render_list == RENDER_LIST_OPAQUE) {
+				// What its draws can't do without: the ubershaders, and of the surface's own shader those of the pixels left over
+				// from a split. Any other pipeline still compiling (a specialised one, another pass's) must not hold it up: a large
+				// ground shader's kept the split off for the first minutes of a launch.
+				using PipelineKey = SceneShaderForwardClustered::ShaderData::PipelineKey;
+				const auto general = [](const PipelineKey &p_key) { return p_key.ubershader != 0; };
+				const auto rest = [](const PipelineKey &p_key) { return p_key.ubershader != 0 && p_key.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST; };
+				SceneShaderForwardClustered::ShaderData *color_shader = surf->color_material->shader_data;
+				surf->color_ready = !color_shader->pipeline_hash_map.has_compilations_pending(general) && (!surf->pick_material || (!surf->pick_material->shader_data->pipeline_hash_map.has_compilations_pending(general) && !surf->shader->pipeline_hash_map.has_compilations_pending(rest)));
+				color_shader->log_color_ready(surf->color_ready, surf->pick_material != nullptr);
+			}
+			if (p_render_list == RENDER_LIST_OPAQUE) {
+				surf->region_off = region_gates && surf->shader ? surf->shader->region_off(inst->transformed_aabb) : 0;
+				surf->color_region_off = surf->get_color_shader() == surf->shader ? surf->region_off : (region_gates ? surf->get_color_shader()->region_off(inst->transformed_aabb) : 0);
+			}
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 
@@ -2025,7 +2176,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			void *lod_surface = shadow_lods ? (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow) : surf->surface;
 			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_instance_scale(), MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, shadow_levels && shadow_lods, p_render_data->scene_data->cam_orthogonal ? 0.0f : _lod_drop_scale(inst) * inst->lod_record_scale, p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor);
+				const RenderSceneDataRD *lod_scene = p_render_data->scene_data;
+				float lod_floor = lod_scene->shadow_lod_floor;
+				if (lod_scene->shadow_lod_multiplier > 0.0f) {
+					// A lamp's shadow: or by the lamp's own texel, at the box's nearest point to it.
+					const Vector3 gap = (inst->transformed_aabb.position - lod_scene->shadow_lod_eye).max(lod_scene->shadow_lod_eye - inst->transformed_aabb.get_end()).maxf(0.0);
+					lod_floor = MAX(lod_floor, float(gap.length()) * lod_scene->shadow_lod_multiplier);
+				}
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_instance_scale(), MAX(lod_distance * lod_scene->lod_distance_multiplier, lod_floor), lod_scene->screen_mesh_lod_threshold, indices, shadow_levels && shadow_lods, lod_scene->cam_orthogonal ? 0.0f : _lod_drop_scale(inst) * inst->lod_record_scale, lod_scene->lod_distance_multiplier, lod_floor);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -2074,6 +2232,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				surf->in_opaque_list = !p_alpha_only && !force_alpha && (pass_flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE));
 				if (surf->in_opaque_list) {
 					rl->add_element(surf);
+					surf->depth_first = (pass_flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) || inst->dither_fade || (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || _shader_may_discard(surf->shader);
+					scene_state.used_depth_first = scene_state.used_depth_first || surf->depth_first;
 				}
 
 				if (!p_alpha_only) {
@@ -2121,6 +2281,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE) {
 					scene_state.used_depth_texture = true;
 				}
+				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) {
+					scene_state.used_stencil = true;
+				}
+				scene_state.color_splits += surf->is_color_split() && !surf->is_raster_diced() ? 1 : 0;
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
 				}
@@ -2138,7 +2302,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 			}
 
-			surf->sort.depth_layer = depth_layer;
+			// A shadow keeps the nearest depth in any order, and the layer would only keep one mesh's copies from joining.
+			// Its place holds what must keep them apart: a surface whose shadow is double-sided draws without culling.
+			const bool shadow_pass = p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP;
+			surf->sort.depth_layer = shadow_pass ? uint32_t(bool(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) : depth_layer;
 
 			surf = surf->next;
 		}
@@ -2317,6 +2484,8 @@ void RenderForwardClustered::_update_volumetric_fog(Ref<RenderSceneBuffersRD> p_
 		RendererRD::Fog::VolumetricFogSettings settings;
 		settings.rb_size = size;
 		settings.render_size = p_render_buffers->get_render_size();
+		// Where the per-pixel pass runs, in _render_scene() and under path tracing.
+		settings.pixel_volumes = p_render_buffers->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_render_buffers->get_view_count() == 1 && p_render_buffers->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 		settings.time = time;
 		settings.is_using_radiance_octmap_array = is_using_radiance_octmap_array();
 		settings.max_cluster_elements = RendererRD::LightStorage::get_singleton()->get_max_cluster_elements();
@@ -2554,6 +2723,10 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 		if (p_render_data->cube_shadows.size()) {
 			RENDER_TIMESTAMP("Render OmniLight Shadows");
+		}
+		if (p_render_data->cube_shadows.size() && _shadow_single_pass_lamps()) {
+			_render_cube_shadows_merged(p_render_data, lod_distance_multiplier, viewport_size);
+		} else if (p_render_data->cube_shadows.size()) {
 			// Cube shadows are rendered in their own way.
 			for (const int &index : p_render_data->cube_shadows) {
 				_render_shadow_pass(p_render_data->render_shadows[index].light, p_render_data->shadow_atlas, p_render_data->render_shadows[index].pass, p_render_data->render_shadows[index].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, true, true, true, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform, &p_render_data->render_shadows[index]);
@@ -2988,6 +3161,18 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		return;
 	}
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (unlikely(_mm_cull_stats_enabled()) && frame % 10 == 0) {
+		// Draws of shaders with an instance_state(), by whether their MultiMesh had one written. Without, every vertex works
+		// the values out itself, at several times the cost.
+		print_line(vformat("MOTION_ONE_CALL_DRAWS since the last line: one_call=%d tested_per_vertex=%d", motion_one_call_draws[1].get(), motion_one_call_draws[0].get()));
+		motion_one_call_draws[0].set(0);
+		motion_one_call_draws[1].set(0);
+		print_line(vformat("INSTANCE_STATE_DRAWS since the last line: camera written=%d not=%d, shadows written=%d not=%d", instance_state_draws[0][1].get(), instance_state_draws[0][0].get(), instance_state_draws[1][1].get(), instance_state_draws[1][0].get()));
+		for (int i = 0; i < 2; i++) {
+			instance_state_draws[i][0].set(0);
+			instance_state_draws[i][1].set(0);
+		}
+	}
 	instance_state_dispatches.clear();
 	if (p_render_data->instances) {
 		for (uint32_t i = 0; i < p_render_data->instances->size(); i++) {
@@ -3001,6 +3186,9 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		}
 		for (uint32_t i = 0; i < sd.dynamic_instances.size(); i++) {
 			_gather_instance_state(sd.dynamic_instances[i], frame);
+		}
+		for (uint32_t i = 0; i < sd.mover_instances.size(); i++) {
+			_gather_instance_state(sd.mover_instances[i], frame);
 		}
 	}
 	if (p_render_data->rt_instances) {
@@ -3126,6 +3314,8 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		}
 	};
 	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_STATS") == "1";
+	// For tests: every job is skipped as if its material's uniforms were not uploaded yet. The pictures must not change.
+	static const bool skip_all = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_SKIP") == "1";
 	uint32_t stat_dispatches = 0;
 	uint32_t stat_batched = 0;
 	uint32_t i = 0;
@@ -3144,7 +3334,7 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		}
 		const bool has_material_set = md->shader_data->instance_state.ubo_size > 0 || !md->shader_data->instance_state.texture_uniforms.is_empty();
 		RID material_set = has_material_set ? md->get_instance_state_uniform_set() : RID();
-		if (has_material_set && material_set.is_null()) {
+		if (skip_all || (has_material_set && material_set.is_null())) {
 			i = end; // Its uniforms are not uploaded yet: vertex() works the values out this frame.
 			continue;
 		}
@@ -3169,6 +3359,9 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 				rd->compute_list_dispatch(compute_list, MIN(MAX_GROUPS, groups - base), 1, 1);
 				stat_dispatches++;
 			}
+			for (uint32_t k = i; k < end; k++) {
+				mesh_storage->multimesh_set_instance_state_written(instance_state_dispatches[k].multimesh, frame);
+			}
 			stat_batched += end - i;
 			i = end;
 			continue;
@@ -3187,6 +3380,7 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		uint32_t push[4] = { i, 0, 0, 0 };
 		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
+		mesh_storage->multimesh_set_instance_state_written(d.multimesh, frame);
 		stat_dispatches++;
 		i = end;
 	}
@@ -3259,8 +3453,8 @@ static uint32_t _visibility_resolve_format(RD::DataFormat p_format) {
 // mesh's whose draws carry their first triangle (cluster job flag 8).
 bool RenderForwardClustered::_visibility_resolve_element_ok(const GeometryInstanceSurfaceDataCache *p_surface, bool p_uses_lightmap) {
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
-	SceneShaderForwardClustered::ShaderData *shader = p_surface->shader;
-	if (!shader || !p_surface->surface || !(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH)) {
+	SceneShaderForwardClustered::ShaderData *shader = p_surface->get_color_shader();
+	if (!shader || !p_surface->surface || !(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH) || p_surface->is_color_split()) {
 		return false;
 	}
 	if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || inst->mesh_instance.is_valid() || inst->mirror || inst->dither_fade) {
@@ -3279,8 +3473,8 @@ bool RenderForwardClustered::_visibility_resolve_element_ok(const GeometryInstan
 		return false;
 	}
 	// The material's set made against the resolve version: its stage visibility differs from the forward version's.
-	const RID material_set = p_surface->material ? p_surface->material->get_visibility_resolve_uniform_set() : RID();
-	if (material_set.is_null() && p_surface->material_uniform_set.is_valid()) {
+	const RID material_set = p_surface->get_color_material() ? p_surface->get_color_material()->get_visibility_resolve_uniform_set() : RID();
+	if (material_set.is_null() && p_surface->get_color_uniform_set().is_valid()) {
 		return false;
 	}
 	return true;
@@ -3352,7 +3546,7 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		const GeometryInstanceSurfaceDataCache *surf = opaque.elements[i];
 		const RenderElementInfo &info = opaque.element_info[i];
 		const GeometryInstanceForwardClustered *inst = surf->owner;
-		SceneShaderForwardClustered::ShaderData *shader = surf->shader;
+		SceneShaderForwardClustered::ShaderData *shader = surf->get_color_shader();
 		// GPU-culled draws are drawn forward; cluster draws too, unless a lone mesh's carry their first triangle
 		// (cluster job flag 8, _software_raster_element()).
 		const bool cluster_ids = info.cluster_job != 0 && info.cluster_bands == 1 && (mm_cull.cluster_jobs[info.cluster_job - 1].flags & 8);
@@ -3366,11 +3560,11 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		if (!_visibility_resolve_element_fill(surf, info.lod_index, cluster_ids, e)) {
 			continue;
 		}
-		const RID material_set = surf->material ? surf->material->get_visibility_resolve_uniform_set() : RID();
+		const RID material_set = surf->get_color_material() ? surf->get_color_material()->get_visibility_resolve_uniform_set() : RID();
 
 		const bool camera_cutout_off = shader->has_camera_cutout && !inst->in_camera_cutout;
-		const uint64_t bits = uint64_t(info.uses_softshadow) | (uint64_t(info.uses_projector) << 1) | (uint64_t(info.uses_forward_gi) << 2) | (uint64_t(camera_cutout_off) << 3);
-		const uint64_t key = hash_murmur3_one_64(surf->material_uniform_set.get_id(), hash_murmur3_one_64(uint64_t(uintptr_t(shader)), bits));
+		const uint64_t bits = uint64_t(info.uses_softshadow) | (uint64_t(info.uses_projector) << 1) | (uint64_t(info.uses_forward_gi) << 2) | (uint64_t(camera_cutout_off) << 3) | (uint64_t(surf->color_region_off) << 4);
+		const uint64_t key = hash_murmur3_one_64(surf->get_color_uniform_set().get_id(), hash_murmur3_one_64(uint64_t(uintptr_t(shader)), bits));
 		uint32_t batch;
 		if (const uint32_t *b = batch_of.getptr(key)) {
 			batch = *b;
@@ -3435,6 +3629,12 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 			}
 			if (p_render_data->render_region != Rect2i() && !region_is_view) {
 				batch.full = true; // the draw list's viewport is the region: keep it simple
+				continue;
+			}
+			if (!batch.shader->mesh_cull_safe) {
+				// Its vertex() can carry the surface out of its bounds. The prepass has drawn all of it and the colour pass
+				// leaves all of it to the resolve, so a pixel outside the scissor would stay unshaded.
+				batch.full = true;
 				continue;
 			}
 			const AABB &aabb = opaque.elements[i]->owner->transformed_aabb;
@@ -3977,6 +4177,38 @@ bool RenderForwardClustered::_mm_cull_stats_enabled() {
 	return stats;
 }
 
+bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_count) const {
+	return p_view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling");
+}
+
+// The last render's culling for RenderingServer.get_perf_feature_counters(). How many records the GPU kept is copied back
+// only for the frame after the counters were read, without a stall.
+void RenderForwardClustered::_mm_cull_perf_features() {
+	const MultiMeshCull &c = mm_cull;
+	int64_t records = 0;
+	for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
+		records += c.jobs[i].count;
+	}
+	perf_feature_set(PERF_CULL_RECORDS, records);
+	perf_feature_set(PERF_CULL_JOBS, c.jobs_dispatched);
+	perf_feature_set(PERF_CULL_UNCUT, c.uncut_draws);
+	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
+	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
+	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
+	if (c.jobs_dispatched > 0 && perf_feature_take_readback(PERF_READBACK_CULL)) {
+		RD::get_singleton()->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_counts_read), 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+	}
+}
+
+void RenderForwardClustered::_mm_cull_counts_read(const Vector<uint8_t> &p_data) {
+	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	int64_t drawn = 0;
+	for (int64_t i = 0; i < p_data.size() / int64_t(sizeof(uint32_t)); i++) {
+		drawn += counts[i];
+	}
+	perf_feature_set(PERF_CULL_RECORDS_DRAWN, drawn);
+}
+
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	page_raster = _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
 	if (page_raster) {
@@ -3987,8 +4219,9 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	MultiMeshCull &c = mm_cull;
 	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
 	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.
-	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_render_data->reflection_probe.is_null() && p_render_data->scene_data->view_count == 1 && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
+	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && p_render_data->reflection_probe.is_null() && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
 	c.view_valid = false;
+	_mm_cull_perf_features();
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
@@ -4035,6 +4268,34 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 			acc.tris += tris;
 			acc.alpha_tris += c.stat_command_alpha[i] ? tris : 0;
 		}
+		// The camera's opaque jobs count twice: the prepass's draws, then the colour pass's after its re-cull, which
+		// leaves out what no prepass pixel kept. The counters above hold the second; this is the first.
+		if (c.stat_prepass_jobs > 0) {
+			const Vector<uint8_t> prepass_counts = RD::get_singleton()->buffer_get_data(c.stat_prepass_counters, 0, c.stat_prepass_jobs * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+			const uint32_t *drew = reinterpret_cast<const uint32_t *>(prepass_counts.ptr());
+			uint64_t instances = 0, tris = 0, shown = 0;
+			LocalVector<Pair<uint64_t, uint32_t>> most;
+			for (uint32_t i = 0; i < stat_n; i++) {
+				const uint32_t counter = c.command_counters[i];
+				if (counter / MM_CULL_MAX_BANDS >= c.stat_prepass_jobs || !(c.jobs[counter / MM_CULL_MAX_BANDS].flags & 8) || c.stat_clustered_jobs.has(counter / MM_CULL_MAX_BANDS)) {
+					continue;
+				}
+				const uint64_t t = uint64_t(drew[counter]) * c.stat_command_tris[i];
+				instances += drew[counter];
+				tris += t;
+				shown += uint64_t(kept[counter]) * c.stat_command_tris[i];
+				most.push_back(Pair<uint64_t, uint32_t>(t, i));
+			}
+			print_line(vformat("MM_CULL_PREPASS camera instances=%d ktris=%d colour_ktris=%d", instances, tris / 1000, shown / 1000));
+			most.sort_custom<PairSort<uint64_t, uint32_t>>();
+			for (uint32_t h = 0; h < MIN(most.size(), 12u); h++) {
+				const uint32_t i = most[most.size() - 1 - h].second;
+				const uint32_t counter = c.command_counters[i];
+				const MultiMeshCull::Job &job = c.jobs[counter / MM_CULL_MAX_BANDS];
+				print_line(vformat("MM_CULL_PREPASS_HEAVY ktris=%d tris_per=%d drawn=%d colour=%d of %d band=%d lod_first=%d margin=%.2f", most[most.size() - 1 - h].first / 1000, c.stat_command_tris[i], drew[counter], kept[counter], job.count, counter % MM_CULL_MAX_BANDS, job.lod_first, job.aabb_position[3]));
+			}
+		}
+		c.stat_prepass_jobs = 0;
 		// The heaviest draws: triangles per instance, kept instances, band, the job's first LOD and instance count.
 		LocalVector<Pair<uint64_t, uint32_t>> heavy;
 		for (uint32_t i = 0; i < stat_n; i++) {
@@ -4073,7 +4334,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		for (uint32_t i = 0; i < c.cluster_jobs_dispatched; i++) {
 			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
 			possible += uint64_t(cj.record_count) * cj.cluster_count;
-			draws += u[cj.count_slot];
+			draws += c.cluster_job_group[i] != 0 ? u[cj.count_slot] : 0;
 			for (uint32_t k = 0; k < cj.cluster_count; k++) {
 				kept += u[cj.counters + k];
 			}
@@ -4085,7 +4346,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		for (uint32_t i = 0; i < c.cluster_jobs_dispatched && i < c.stat_cluster_view.size(); i++) {
 			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
 			uint64_t tris = 0;
-			for (uint32_t d = 0; d < u[cj.count_slot] && d < cj.cluster_count; d++) {
+			for (uint32_t d = 0; d < u[cj.count_slot] && d < cj.cluster_count * c.cluster_job_group[i]; d++) { // A joined draw's at its first job's view.
 				const uint32_t at = cj.command_offset + d * 5;
 				tris += uint64_t(cmd[at] / 3) * cmd[at + 1];
 			}
@@ -4121,6 +4382,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.cluster_job_multimesh.clear();
 	c.cluster_job_table.clear();
 	c.cluster_job_index_array.clear();
+	c.cluster_job_group.clear();
 	c.cluster_commands_used = 0;
 	c.cluster_counts_used = 0;
 	c.cluster_jobs_dispatched = 0;
@@ -4131,6 +4393,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.stat_command_view.clear();
 	c.stat_command_tris.clear();
 	c.stat_uncut.clear();
+	c.uncut_draws = 0;
 	c.stat_command_alpha.clear();
 	c.stat_views.clear();
 	c.stat_shadow_views = 0;
@@ -4319,11 +4582,26 @@ float RenderForwardClustered::_mesh_declared_reach(RID p_mesh) {
 	if (p_mesh.is_null() || mesh_storage->mesh_get_custom_aabb(p_mesh) == AABB()) {
 		return -1.0f;
 	}
+	if (const RendererRD::MeshStorage::MotionBounds *declared = mesh_storage->mesh_get_motion_bounds(p_mesh)) {
+		return declared->displacement; // Its box holds the poses, not the way a vertex goes: a stem laid down stays near its foot.
+	}
 	const AABB rest = mesh_storage->mesh_get_rest_aabb(p_mesh);
 	const AABB bound = mesh_storage->mesh_get_custom_aabb(p_mesh);
 	const Vector3 below = rest.position - bound.position;
 	const Vector3 above = bound.get_end() - rest.get_end();
 	return MAX(0.0f, float(MAX(MAX(MAX(below.x, below.y), below.z), MAX(MAX(above.x, above.y), above.z))));
+}
+
+// How far (metres) the instance declares that its materials move vertices: its vertex_motion_bound, or the room its node
+// leaves past its base's box where a material moves any. The GPU culls grow their boxes and clusters by it.
+float RenderForwardClustered::_instance_motion_margin(const GeometryInstanceForwardClustered *p_instance) {
+	float margin = MAX(0.0f, p_instance->motion_bound);
+	for (const GeometryInstanceSurfaceDataCache *s = p_instance->surface_caches; s; s = s->next) {
+		if (s->shader && !s->shader->mesh_cull_safe) {
+			return MAX(margin, RendererRD::MeshStorage::get_singleton()->instance_get_declared_reach(p_instance->data->base, p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH, p_instance->data->aabb, p_instance->transform));
+		}
+	}
+	return margin;
 }
 
 uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_cull_bands) {
@@ -4396,19 +4674,22 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	// threshold on every crop measured (docs/ideas/gpu-driven-plants.md, step 5c) for a fraction of their triangles.
 	c.view_dag_threshold = dag_lod ? p_scene_data->screen_mesh_lod_threshold * float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/cluster_lod_threshold_scale")) : 0.0f;
 	c.view_dag_multiplier = dag_lod ? p_scene_data->lod_distance_multiplier : 1.0f;
-	c.view_dag_floor = dag_lod ? p_scene_data->shadow_lod_floor : 0.0f;
+	c.view_dag_floor = dag_lod ? p_scene_data->shadow_lod_floor * p_scene_data->shadow_cluster_lod_scale : 0.0f;
+	c.view_lod_light = p_scene_data ? p_scene_data->shadow_lod_eye : Vector3();
+	c.view_lod_light_multiplier = p_scene_data ? p_scene_data->shadow_lod_multiplier : 0.0f;
+	c.view_dag_light_multiplier = p_scene_data ? p_scene_data->shadow_lod_multiplier * p_scene_data->shadow_cluster_lod_scale : 0.0f;
 	c.view_shadow = p_shadow;
 	// Shadow thinning (Job.shadow_thin.z): the cascade's texel, as SHADOW_TEXEL gives the blade material.
 	c.view_shadow_texel = (p_shadow && p_scene_data) ? p_scene_data->shadow_texel : 0.0f;
 	// A cached shadow layer (multiplier 0): the LOD bands and the cluster LOD above already fall to the cascade's
 	// texel floor alone (distance x 0), as the CPU's shadow_texel_lod. The visibility ranges, which have no such
 	// floor, go by a held eye the casters' page signatures count (RendererSceneCull::_shadow_record_signature()), so
-	// of a plant's near, far and hull forms the layer draws the one in range. A lamp's kept layer outlives the camera
-	// it was drawn for: every record there.
-	c.view_camera_free = p_shadow && p_scene_data && p_scene_data->lod_distance_multiplier == 0.0f;
-	c.view_ranges = !c.view_camera_free || p_projection.is_orthogonal();
-	if (c.view_camera_free && c.view_ranges) {
-		c.view_eye = c.shadow_record_eye; // The LODs go by the floor alone, wherever it is.
+	// of a plant's near, far and hull forms the layer draws the one in range. A lamp's kept layer does the same
+	// (_lamp_record_signature()); its moving casters, drawn again each frame, go by the camera.
+	const bool orthogonal = p_projection.is_orthogonal();
+	c.view_camera_free = p_shadow && p_scene_data && (orthogonal ? p_scene_data->shadow_layer_kept : !c.lamp_moving_casters);
+	if (c.view_camera_free) {
+		c.view_eye = c.shadow_record_eye; // A cascade's LODs go by the floor alone, wherever it is.
 	}
 	c.view_origin = p_transform.origin;
 	c.view_id++;
@@ -4455,7 +4736,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0;
 	}
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
-	const bool ranges = _mm_cull_record_ranges(inst) && c.view_ranges;
+	const bool ranges = _mm_cull_record_ranges(inst);
 	// A paged MultiMesh needs a job whatever its size: the page traversal walks the job's list.
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid()) {
 		return 0;
@@ -4478,6 +4759,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0; // Not indexed.
 	}
 	if (!p_paged && !forced && !_mm_cull_worth_job(inst, index_count)) {
+		c.uncut_draws++;
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			const uint32_t part_records = (inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? assembly_thin_parts(inst->assembly, p_lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface)) : 1;
 			Pair<uint64_t, uint64_t> &uncut = c.stat_uncut[c.stat_views.size() - 1];
@@ -4492,6 +4774,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	uint32_t bands = 1;
 	uint32_t band_skip = 0;
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
+	float light_multiplier = 0.0f; // Job.lod_light.w
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
 	const bool dag = c.cluster_supported && _mm_clusters_allowed(p_surface) && !inst->is_mesh_part() && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
 	if (!forced && !p_paged && c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
@@ -4503,11 +4786,30 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			far_point[a] = Math::abs(c.view_eye[a] - lo) > Math::abs(c.view_eye[a] - hi) ? lo : hi;
 		}
 		const float scale = inst->lod_model_scale * inst->lod_bias;
-		const float drop_scale = _lod_drop_scale(inst);
+		float drop_scale = _lod_drop_scale(inst);
+		if (c.view_lod_light_multiplier > 0.0f) {
+			// A lamp's shadow: the bands also go by the lamp's texel. A level's drop distance is one from the camera, which
+			// a distance from the lamp must not reach: such a mesh keeps the camera's bands, or its errors alone when the
+			// camera picks no LOD.
+			if (drop_scale <= 0.0f || !mesh_storage->mesh_surface_has_lod_drops(lod_surface)) {
+				light_multiplier = c.view_lod_light_multiplier;
+			} else if (c.view_lod_multiplier <= 0.0f) {
+				light_multiplier = c.view_lod_light_multiplier;
+				drop_scale = 0.0f;
+			}
+		}
 		// mesh_surface_get_lod()'s pick at the farthest point. A level with a negative edge length is shadow-only
 		// (rendering/mesh_lod/lod_change/shadow_only_meshes: finer than every camera level, so first in the list):
 		// shadow views take it at its absolute error, camera views skip it, as _fill_render_list() does.
-		const float far_distance = MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor);
+		float far_distance = MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor);
+		if (light_multiplier > 0.0f) {
+			for (int a = 0; a < 3; a++) {
+				const real_t lo = box.position[a];
+				const real_t hi = box.position[a] + box.size[a];
+				far_point[a] = Math::abs(c.view_lod_light[a] - lo) > Math::abs(c.view_lod_light[a] - hi) ? lo : hi;
+			}
+			far_distance = MAX(far_distance, float(c.view_lod_light.distance_to(far_point)) * light_multiplier);
+		}
 		const uint32_t lod_count = mesh_storage->mesh_surface_get_lod_count(lod_surface);
 		uint32_t far_lod = 0;
 		for (uint32_t l = 1; l <= lod_count; l++) {
@@ -4582,22 +4884,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 		MultiMeshCull::Job job = {};
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
-		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
-		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
+		// A mesh part's box: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
-		AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		// A declared vertex_motion_bound is the most the material moves a vertex (as UE's
-		// MaxWorldPositionOffsetDisplacement grows the bounds its shadow and instance culling test): never less than it.
-		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
-		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
-		job.aabb_position[0] = aabb.position.x;
-		job.aabb_position[1] = aabb.position.y;
-		job.aabb_position[2] = aabb.position.z;
-		job.aabb_position[3] = margin;
-		job.aabb_size[0] = aabb.size.x;
-		job.aabb_size[1] = aabb.size.y;
-		job.aabb_size[2] = aabb.size.z;
+		const AABB parts_box = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : AABB();
+		const float room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
+		multimesh_cull_job_boxes(job, layout.mesh, parts ? &parts_box : nullptr, _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;
@@ -4625,6 +4916,10 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.lod_eye[1] = c.view_eye.y;
 		job.lod_eye[2] = c.view_eye.z;
 		job.lod_eye[3] = c.view_lod_multiplier;
+		job.lod_light[0] = c.view_lod_light.x;
+		job.lod_light[1] = c.view_lod_light.y;
+		job.lod_light[2] = c.view_lod_light.z;
+		job.lod_light[3] = light_multiplier;
 		for (uint32_t b = 0; b < MM_CULL_MAX_BANDS - 1; b++) {
 			job.lod_edge[b] = band_edge[b];
 		}
@@ -4708,7 +5003,6 @@ void RenderForwardClustered::_mm_cull_view_snapshot(MultiMeshViewCull &r_view) c
 	r_view.lod_threshold = c.view_lod ? c.view_lod_threshold : 0.0f;
 	r_view.lod_floor = c.view_lod ? c.view_lod_floor : 0.0f;
 	r_view.camera_free = c.view_camera_free;
-	r_view.ranges = c.view_ranges;
 	r_view.receiver_mask = c.view_receiver_mask;
 	r_view.shadow_texel = c.view_shadow_texel;
 }
@@ -4748,7 +5042,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 			continue;
 		}
 		// What the job holds once for every view: the camera-free choice and the LOD distance multiplier.
-		if (p_views[v].camera_free != v0.camera_free || p_views[v].ranges != v0.ranges || p_views[v].lod != v0.lod || p_views[v].lod_multiplier != v0.lod_multiplier || p_views[v].eye != v0.eye) {
+		if (p_views[v].camera_free != v0.camera_free || p_views[v].lod != v0.lod || p_views[v].lod_multiplier != v0.lod_multiplier || p_views[v].eye != v0.eye) {
 			return none;
 		}
 	}
@@ -4759,7 +5053,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	if (dag) {
 		return none; // Its cluster job picks the detail, per view.
 	}
-	const bool ranges = _mm_cull_record_ranges(inst) && v0.ranges;
+	const bool ranges = _mm_cull_record_ranges(inst);
 	const float scale = inst->lod_model_scale * inst->lod_bias;
 	const bool has_lod = v0.lod && mesh_storage->mesh_surface_has_lod(lod_surface);
 
@@ -4852,16 +5146,8 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 
 	MultiMeshCull::Job job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-	AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-	const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound); // as _mm_cull_element()
-	aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
-	job.aabb_position[0] = aabb.position.x;
-	job.aabb_position[1] = aabb.position.y;
-	job.aabb_position[2] = aabb.position.z;
-	job.aabb_position[3] = margin;
-	job.aabb_size[0] = aabb.size.x;
-	job.aabb_size[1] = aabb.size.y;
-	job.aabb_size[2] = aabb.size.z;
+	const float room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
+	multimesh_cull_job_boxes(job, layout.mesh, nullptr, _instance_motion_margin(inst), room, layout.motion_margin, v0.camera_free);
 	job.plane_count = 0; // the views' own
 	job.count = count;
 	job.stride = layout.stride;
@@ -4915,56 +5201,52 @@ bool RenderForwardClustered::_mm_clusters_allowed(const GeometryInstanceSurfaceD
 	return nearest_only && (!mm_cull.list_blended || p_surface->in_opaque_list);
 }
 
-// Step 5 (docs/ideas/gpu-driven-plants.md): a mesh with clusters (MeshStorage::_mesh_build_clusters()) drawn at full
-// detail is drawn by the clusters that survive the view (frustum, backface cone, depth pyramid), each record x cluster
-// tested in compute and drawn by an indexed indirect draw whose count the GPU writes (Haar and Aaltonen 2015, the
-// cluster pass; Wihlidal 2016). A MultiMesh's records come from its instance job's band 0 list.
-uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands) {
-	MultiMeshCull &c = mm_cull;
-	r_cluster_bands = 0;
+// What every cluster job of a surface in the view set holds: the node, the view, the margin and the flags. False: it
+// draws whole. Its place in the buffers is still to be given (_mm_cluster_element(), _mm_cluster_join()).
+bool RenderForwardClustered::_mm_cluster_job(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_instance_job, MultiMeshCull::ClusterJob &r_job) const {
+	const MultiMeshCull &c = mm_cull;
 	if (!c.view_valid || !c.cluster_supported || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling")) {
-		return 0;
+		return false;
 	}
 	if (!_mm_clusters_allowed(p_surface)) {
-		return 0;
+		return false;
 	}
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
 	if (inst->mesh_instance.is_valid() || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || (p_surface->shader && p_surface->shader->uses_point_size)) {
-		return 0;
+		return false;
 	}
 	const bool multimesh = inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
 	if (multimesh && p_instance_job == 0xFFFFFFFF) {
-		return 0;
+		return false;
 	}
 	if (inst->is_mesh_part()) {
-		return 0; // A mesh's part draws by its discrete levels (_mm_cull_element()).
+		return false; // A mesh's part draws by its discrete levels (_mm_cull_element()).
 	}
 	if ((p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && inst->trail_steps > 1) {
-		return 0; // Instance bones skin the vertices past their clusters' rest bounds and cones: the records draw whole.
+		return false; // Instance bones skin the vertices past their clusters' rest bounds and cones: the records draw whole.
 	}
 	if (multimesh && c.jobs[p_instance_job].views != 0) {
-		return 0; // A multi-view job's lists interleave its views: its records draw whole (single-pass cascades).
+		return false; // A multi-view job's lists interleave its views: its records draw whole (single-pass cascades).
 	}
 	// Shadow passes, and the camera's depth prepass where the material has no vertex() of its own, draw the mesh's
 	// shadow mesh (surface_shadow: a Godot import's merged, position-only copy) with its own vertex buffer. The clusters
 	// index the full mesh's vertices, so they only hold for those passes when both meshes share their vertices.
 	if ((c.view_shadow || c.view_recull) && p_surface->surface_shadow != p_surface->surface && (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SHARED_SHADOW_MATERIAL)) {
-		return 0;
+		return false;
 	}
 	// Shadow-only levels (main's plants: leaves and stems merged to the shadow texel) have their own vertices too.
 	if (c.view_shadow && p_surface->surface_shadow_only && p_surface->surface_shadow_only != p_surface->surface) {
-		return 0;
+		return false;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const bool dag = mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface);
 	if (dag && !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod")) {
-		return 0; // Drawn by its discrete LODs, whole.
+		return false; // Drawn by its discrete LODs, whole.
 	}
-	const uint32_t record_count = multimesh ? c.jobs[p_instance_job].count : 1;
-	const uint32_t bands = dag ? 1 : (multimesh ? p_bands : 1); // The hierarchy covers every LOD in one job.
 
 	// What every band's job shares: the node, the view, the margin and the flags.
-	MultiMeshCull::ClusterJob job = {};
+	MultiMeshCull::ClusterJob &job = r_job;
+	job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 	for (uint32_t i = 0; i < c.view_plane_count; i++) {
 		job.planes[i][0] = c.view_planes[i].normal.x;
@@ -4986,6 +5268,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	}
 	if (moves) {
 		job.eye[3] = moved_mesh.is_valid() ? 0.33f * float(mesh_storage->mesh_get_aabb(moved_mesh, RID()).get_longest_axis_size()) : 0.0f;
+		job.eye[3] = MAX(job.eye[3], _instance_motion_margin(inst));
 	}
 	// A custom AABB is the box its owner declares for every pose the shader gives the mesh (plants:
 	// PlantGenerator::get_displacement_bound()): no vertex moves farther than it reaches past the rest box, so each
@@ -4994,7 +5277,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// while they still showed.
 	job.displacement = MAX(0.0f, _mesh_declared_reach(moved_mesh));
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
-	job.record_count = record_count;
+	job.record_count = multimesh ? c.jobs[p_instance_job].count : 1;
 	// A bias over 1 asks for finer detail; 0 draws the original triangles, where the shader makes the shape.
 	job.lod_threshold = !moves || mesh_storage->mesh_surface_cluster_lod_holds(p_surface->surface) ? c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f) : 0.0f;
 	job.lod_floor = c.view_dag_floor;
@@ -5002,10 +5285,33 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	job.lod_eye[1] = c.view_eye.y;
 	job.lod_eye[2] = c.view_eye.z;
 	job.lod_eye[3] = c.view_dag_multiplier;
+	job.lod_light[0] = c.view_lod_light.x;
+	job.lod_light[1] = c.view_lod_light.y;
+	job.lod_light[2] = c.view_lod_light.z;
+	job.lod_light[3] = c.view_dag_light_multiplier;
 	// Backface cones only for the camera (a shadow's caster faces the light, not the camera) and back-face culled
 	// materials; the job then also checks each record's transform (unmirrored, near uniform scale).
 	const bool back = p_surface->shader && p_surface->shader->cull_mode == RSE::CULL_MODE_BACK;
 	job.flags = (!moves && back && !c.view_shadow && !inst->mirror ? 1 : 0) | (c.view_occlusion ? 2 : 0) | (c.view_recull && !c.view_occlusion ? 4 : 0);
+	return true;
+}
+
+// Step 5 (docs/ideas/gpu-driven-plants.md): a mesh with clusters (MeshStorage::_mesh_build_clusters()) drawn at full
+// detail is drawn by the clusters that survive the view (frustum, backface cone, depth pyramid), each record x cluster
+// tested in compute and drawn by an indexed indirect draw whose count the GPU writes (Haar and Aaltonen 2015, the
+// cluster pass; Wihlidal 2016). A MultiMesh's records come from its instance job's band 0 list.
+uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands) {
+	MultiMeshCull &c = mm_cull;
+	r_cluster_bands = 0;
+	MultiMeshCull::ClusterJob job;
+	if (!_mm_cluster_job(p_surface, p_instance_job, job)) {
+		return 0;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	GeometryInstanceForwardClustered *inst = p_surface->owner;
+	const bool multimesh = job.instance_job != 0xFFFFFFFF;
+	const uint32_t record_count = job.record_count;
+	const uint32_t bands = multimesh && !mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) ? p_bands : 1; // The hierarchy covers every LOD in one job.
 
 	// One job per band from the first, while the band's LOD has clusters (coarser LODs fall under the size first).
 	const uint32_t first_job = c.cluster_jobs.size();
@@ -5062,12 +5368,60 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		c.cluster_job_multimesh.push_back(multimesh ? inst->data->base : RID());
 		c.cluster_job_table.push_back(table);
 		c.cluster_job_index_array.push_back(index_array);
+		c.cluster_job_group.push_back(1);
 		r_cluster_bands++;
 	}
 	if (r_cluster_bands == 0) {
 		return 0;
 	}
 	c.occlusion_pending = c.occlusion_pending || c.view_occlusion;
+	return first_job + 1;
+}
+
+// Single-pass lamps (docs/ideas/shadow-caching.md): p_count copies of one mesh, each in its own view, culled by one
+// dispatch over copies x clusters into one indirect draw, as Nanite culls an instance for all its shadow views at once
+// (Karis 2021). Copy i's draws carry i as their first instance, by which the vertex stage finds its record. Returns 1 +
+// the first job, 0 when the buffers have no room this frame (drawn whole).
+uint32_t RenderForwardClustered::_mm_cluster_join(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, const MultiMeshCull::ClusterJob *const *p_jobs, uint32_t p_count, uint32_t p_stat_view) {
+	MultiMeshCull &c = mm_cull;
+	RID index_array;
+	RID table;
+	const uint32_t cluster_count = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_clusters(p_surface->surface, p_lod_index, index_array, table);
+	if (cluster_count == 0) {
+		return 0;
+	}
+	const uint32_t first_job = c.cluster_jobs.size();
+	const uint64_t counts = uint64_t(cluster_count) * p_count;
+	const uint64_t command_uints = counts * 5;
+	c.cluster_job_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_job_needed), uint64_t(first_job) + c.cluster_job_spill + p_count), uint64_t(UINT32_MAX)));
+	c.cluster_command_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_command_needed), c.cluster_commands_used + c.cluster_command_spill + command_uints), uint64_t(UINT32_MAX)));
+	c.cluster_count_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_count_needed), c.cluster_counts_used + c.cluster_count_spill + counts), uint64_t(UINT32_MAX)));
+	if (first_job + p_count > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.cluster_counts_used + counts > c.cluster_count_capacity) {
+		c.cluster_count_spill += counts;
+		c.cluster_job_spill += p_count;
+		c.cluster_command_spill += command_uints;
+		return 0; // Grown for the next frame.
+	}
+	for (uint32_t i = 0; i < p_count; i++) {
+		MultiMeshCull::ClusterJob job = *p_jobs[i];
+		job.flags |= 64;
+		job.cluster_count = cluster_count;
+		job.count_slot = first_job;
+		job.command_offset = c.cluster_commands_used;
+		job.counters = c.cluster_job_capacity + c.cluster_counts_used + i * cluster_count;
+		job.cluster_list = i;
+		job.drawn_bits = 0xFFFFFFFF;
+		c.cluster_jobs.push_back(job);
+		c.cluster_job_multimesh.push_back(RID());
+		c.cluster_job_table.push_back(table);
+		c.cluster_job_index_array.push_back(index_array);
+		c.cluster_job_group.push_back(i == 0 ? p_count : 0);
+		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
+			c.stat_cluster_view.push_back(p_stat_view * 2);
+		}
+	}
+	c.cluster_commands_used += uint32_t(command_uints);
+	c.cluster_counts_used += uint32_t(counts);
 	return first_job + 1;
 }
 
@@ -5329,7 +5683,8 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 	bool bound = false;
 	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
 		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
-		if (!wanted(cj.flags)) {
+		const uint32_t group = c.cluster_job_group[i];
+		if (group == 0 || !wanted(cj.flags)) { // 0: in the dispatch of its group's first.
 			continue;
 		}
 		RID set1 = c.dummy_set;
@@ -5348,9 +5703,9 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
 		rd->compute_list_bind_uniform_set(p_list, set1, 1);
 		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 3, u), 3);
-		uint32_t push[8] = { i, 0, p_run, 0, 0, 0, 0, 0 };
+		uint32_t push[8] = { i, group, p_run, 0, 0, 0, group > 1 ? cj.cluster_count : 0, 0 };
 		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
-		rd->compute_list_dispatch_threads(p_list, cj.record_count * cj.cluster_count, 1, 1);
+		rd->compute_list_dispatch_threads(p_list, group * cj.record_count * cj.cluster_count, 1, 1);
 	}
 	if (!bound) {
 		return;
@@ -5361,15 +5716,21 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 	rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
 	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
 		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
-		if (!wanted(cj.flags)) {
+		const uint32_t group = c.cluster_job_group[i];
+		if (group == 0 || !wanted(cj.flags)) { // 0: in the dispatch of its group's first.
 			continue;
 		}
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
 		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(fill_shader, 3, u), 3);
-		uint32_t push[8] = { i, 0, 0, 0, 0, 0, 0, 0 };
+		uint32_t push[8] = { i, group, 0, 0, 0, 0, group > 1 ? cj.cluster_count : 0, 0 };
 		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
-		rd->compute_list_dispatch_threads(p_list, cj.cluster_count, 1, 1);
+		rd->compute_list_dispatch_threads(p_list, group * cj.cluster_count, 1, 1);
 	}
+}
+
+// How many of the depth pyramid's texels a box may cover on the level its occlusion test reads (multimesh_cull.glsl).
+static float _mm_cull_footprint_texels() {
+	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/gpu_driven/occlusion_footprint_texels"), 2, 16);
 }
 
 RID RenderForwardClustered::_mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer) {
@@ -5417,7 +5778,7 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 		occlusion_data[16] = built->screen_texels.x;
 		occlusion_data[17] = built->screen_texels.y;
 		occlusion_data[18] = built->levels;
-		occlusion_data[19] = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") ? 1.0 : 0.0;
+		occlusion_data[19] = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") ? _mm_cull_footprint_texels() : 0.0;
 		rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
 		return built->texture;
 	}
@@ -5493,7 +5854,7 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 		occlusion_data[16] = depth_size.x * 0.5;
 		occlusion_data[17] = depth_size.y * 0.5;
 		occlusion_data[18] = levels;
-		occlusion_data[19] = mm_occlusion ? 1.0 : 0.0;
+		occlusion_data[19] = mm_occlusion ? _mm_cull_footprint_texels() : 0.0;
 	}
 	rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
 	if (pyramid.is_valid()) {
@@ -5544,6 +5905,20 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	const bool recull = recull_jobs && pyramid.is_valid() && (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") || c.two_phase_ran);
 	ERR_FAIL_COND_MSG(c.two_phase_ran && recull_jobs && !recull, "Two-phase prepass without the colour pass's re-cull.");
 	if (recull) {
+		if (_mm_cull_stats_enabled() && c.jobs_dispatched > 0) {
+			// BERLENGA_MM_CULL_STATS=1: what the prepass drew (both phases), before the counts start over.
+			const uint32_t bytes = c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t);
+			if (c.stat_prepass_counters.is_valid() && c.stat_prepass_bytes < bytes) {
+				rd->free_rid(c.stat_prepass_counters);
+				c.stat_prepass_counters = RID();
+			}
+			if (c.stat_prepass_counters.is_null()) {
+				c.stat_prepass_bytes = c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t);
+				c.stat_prepass_counters = rd->storage_buffer_create(c.stat_prepass_bytes);
+			}
+			rd->buffer_copy(c.counter_buffer, c.stat_prepass_counters, 0, 0, bytes);
+			c.stat_prepass_jobs = c.jobs_dispatched;
+		}
 		if (c.recull_job_end > c.recull_job_begin) {
 			rd->buffer_clear(c.counter_buffer, c.recull_job_begin * MM_CULL_MAX_BANDS * sizeof(uint32_t), (c.recull_job_end - c.recull_job_begin) * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		}
@@ -5630,12 +6005,17 @@ void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_r
 	rd->draw_command_end_label();
 }
 
+bool RenderForwardClustered::shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const {
+	const Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	return rb.is_valid() && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_receiver_mask");
+}
+
 void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_render_data) {
 	MultiMeshCull &c = mm_cull;
 	c.receiver_mask_owner.clear();
 	c.view_receiver_mask = 0xFFFFFFFF;
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
-	if (rb.is_null() || p_render_data->reflection_probe.is_valid() || p_render_data->scene_data->view_count != 1 || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_receiver_mask")) {
+	if (!shadow_receiver_masks_used(rb) || p_render_data->reflection_probe.is_valid() || p_render_data->scene_data->view_count != 1) {
 		return;
 	}
 	// The prepass's depth must be whole and this frame's: as for the pyramid (built from it this frame).
@@ -5692,11 +6072,12 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 		// either way (the filter, the normal offset and the caster's rounding to texels).
 		m[12] = half_x;
 		m[13] = half_y;
-		m[14] = rsd.soft_expand + half_x * 2.0 / 64.0;
-		m[15] = rsd.soft_expand + half_y * 2.0 / 64.0;
+		m[14] = rsd.soft_expand + rsd.receiver_grow + half_x * 2.0 / 64.0;
+		m[15] = rsd.soft_expand + rsd.receiver_grow + half_y * 2.0 / 64.0;
 		m[16] = rsd.receiver_near;
 		m[17] = rsd.receiver_far;
 		m[18] = transmittance_reach;
+		m[19] = rsd.receiver_move;
 		c.receiver_mask_owner.push_back(&rsd);
 	}
 	if (c.receiver_mask_owner.is_empty()) {
@@ -5904,10 +6285,8 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 		// (BokehBuffers::depth_uv_scale); without one it would blur the internal colour's stale outside.
 		reason = "depth of field without an upscaler";
 	}
-	for (int t = 0; !reason && t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
-		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
-			reason = "a compositor effect";
-		}
+	if (!reason && _compositor_effects_hold_render_size(p_render_data)) {
+		reason = "a compositor effect without supports_dynamic_resolution";
 	}
 	if (!reason) {
 		reason = p_reason;
@@ -5921,6 +6300,15 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 	}
 	last_reason = reason;
 	p_render_buffers->set_dynamic_render_size_blocked(reason != nullptr);
+}
+
+// Textures the transparent surfaces read, drawn when this view sees them: called before the transparent pass, raster or
+// after the trace. Several views, a probe or no depth to test: what is in the view counts as seen.
+void RenderForwardClustered::_process_visible_draws(const RenderDataRD *p_render_data, bool p_test_depth, const Rect2i &p_region) {
+	const Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	const RID depth = p_test_depth && rb->get_view_count() == 1 ? rb->get_depth_texture() : RID();
+	visible_draws->process(render_scenario, sd->cam_transform, sd->cam_projection, sd->get_cam_projection(), depth, p_region != Rect2i() ? p_region : Rect2i(Point2i(), rb->get_internal_size()));
 }
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
@@ -6016,6 +6404,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	p_render_data->cluster_max_elements = current_cluster_builder->get_max_cluster_elements();
 
 	_update_vrs(rb);
+	const Size2i vrs_render_size = rb.is_valid() ? rb->get_render_size() : Size2i();
 
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
@@ -6045,6 +6434,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Stochastic texture filtering needs something to average its choices over frames: TAA or a temporal upscaler
 	// (FSR2, MetalFX temporal, DLSS, DLAA). Never in reflection probes, which keep one frame.
 	p_render_data->scene_data->stochastic_filtering = !is_reflection_probe && GLOBAL_GET_CACHED(bool, "rendering/textures/stochastic_filtering") && (rb->get_use_taa() || RSE::scaling_3d_mode_type(rb->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL);
+	if (!is_reflection_probe) {
+		perf_feature_set(PERF_STOCHASTIC_FILTERING, p_render_data->scene_data->stochastic_filtering);
+	}
 	p_render_data->scene_data->directional_light_count = 0;
 	p_render_data->scene_data->opaque_prepass_threshold = 0.99f;
 
@@ -6203,7 +6595,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				data[16] = prev.screen_texels.x;
 				data[17] = prev.screen_texels.y;
 				data[18] = prev.levels;
-				data[19] = 1.0;
+				data[19] = _mm_cull_footprint_texels();
 				RD::get_singleton()->buffer_update(c.prev_occlusion_buffer, 0, sizeof(data), data);
 				c.prev_pyramid = prev.texture;
 				c.two_phase = true;
@@ -6450,7 +6842,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
 	bool force_depth_pre_pass = scene_state.used_opaque_stencil;
-	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
+	// A small reflection probe face draws each object once: there a pixel hidden later costs less than recording every
+	// object twice. What may discard or lays down depth for its transparent colour still goes first (depth_first).
+	const bool probe_own_depth = is_reflection_probe && _reflection_probe_draws_own_depth(screen_size.x);
+	bool depth_pre_pass = (force_depth_pre_pass || (scene_shader.depth_prepass_enabled && (!probe_own_depth || scene_state.used_depth_first))) && depth_framebuffer.is_valid();
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
@@ -6478,6 +6873,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		// The raster passes read the screen, depth and normal-roughness textures at the rendered part's UVs
 		// (multiview_uv(), scene_forward_clustered.glsl; _render_buffers_copy_screen_texture()).
 		_dynamic_render_size_hold(rb, p_render_data, raster_reason, true);
+		if (rb->get_render_size() != vrs_render_size) {
+			_update_vrs(rb); // Held at the internal size after the shading rates were laid out for the smaller part.
+		}
 		const Size2i render_size = rb->get_render_size();
 		const Size2i prev_render_size = rb->get_prev_render_size();
 		const Vector2 prev_scale = (prev_render_size.x > 0 && prev_render_size.y > 0 && prev_render_size != screen_size) ? Vector2(prev_render_size) / Vector2(screen_size) : Vector2(1, 1);
@@ -6548,6 +6946,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		SceneShaderForwardClustered::ShaderSpecialization prepass_specialization = base_specialization;
 		prepass_specialization.visibility_ids = visibility_ids;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
+		render_list_params.depth_first_only = probe_own_depth && !force_depth_pre_pass;
 		// Software rasterizer: its pixels' normal-roughness resolve compiles as this pass did each element.
 		const bool software_raster_run = software_raster.active && software_raster.jobs > 0 && visibility_resolve.active && depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
 		if (software_raster_run) {
@@ -6730,6 +7129,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			render_list_params.own_depth = probe_own_depth;
 			// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): a colour pass without motion vectors or views.
 			if (visibility_resolve.active && depth_pre_pass && (opaque_color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS)) == 0 && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 				if (!visibility_resolve.prepared) {
@@ -6743,6 +7143,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					render_list_params.visibility_resolve_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true, true);
 				}
 			}
+			// Pixels shared between two materials need the depth they are picked at, and the stencil's highest bit to
+			// themselves; else each surface's own material draws all of it.
+			render_list_params.split_colors = scene_state.color_splits > 0 && depth_pre_pass && scene_shader.depth_prepass_enabled && !scene_state.used_stencil && !render_list_params.force_wireframe && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED;
 			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
 		}
 
@@ -6860,6 +7263,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
+	if (draw_sky && !is_reflection_probe && rb.is_valid() && (!use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth)) {
+		// Where no sky shows, for the next frame's sky passes (with MSAA, when the depth was resolved above).
+		sky.update_hidden_mask(rb, rb->get_depth_texture());
+	}
+
 	{
 		RENDER_TIMESTAMP("Process Post Sky Compositor Effects");
 		// Don't need to check for depth or color resolve here, we've already triggered it.
@@ -6928,6 +7336,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
+	if (visible_draws->has_requests(render_scenario)) {
+		// A multisampled depth that nothing resolved can't be tested.
+		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
+		_process_visible_draws(p_render_data, depth_resolved && !is_reflection_probe && rb_data.is_valid(), p_render_data->render_region);
+	}
+
 	{
 		if (using_separate_specular) {
 			// Our specular will be combined back in (and effects, subsurface scattering and/or ssr applied),
@@ -6959,9 +7373,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
 
+	p_render_data->scene_data->opaque_prepass_threshold = TRANSPARENT_PREPASS_THRESHOLD;
 	p_render_data->scene_data->peel_flags = peel_screen_bound.is_valid() ? RenderSceneDataRD::PEEL_ACTIVE : 0;
 	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false, false, false, frag_coord_scale);
 	p_render_data->scene_data->peel_flags = 0;
+	p_render_data->scene_data->opaque_prepass_threshold = 0.0f;
 
 	rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
 	peel_depth_bound = RID();
@@ -7139,6 +7555,122 @@ void RenderForwardClustered::_render_shadow_add_copy(RID p_from, uint32_t p_from
 	scene_state.shadow_passes.push_back(pass);
 }
 
+// A pass that only clears a rectangle, before what is copied and drawn into it.
+void RenderForwardClustered::_render_shadow_add_clear(RID p_framebuffer, const Rect2i &p_rect) {
+	SceneState::ShadowPass pass;
+	pass.element_from = 0;
+	pass.element_count = 0;
+	pass.pass_mode = PASS_MODE_SHADOW;
+	pass.lod_distance_multiplier = 0.0;
+	pass.screen_mesh_lod_threshold = 0.0;
+	pass.framebuffer = p_framebuffer;
+	pass.rect = p_rect;
+	pass.clear_depth = true;
+	pass.flip_cull = false;
+	pass.uniform_buffer_index = 0;
+	scene_state.shadow_passes.push_back(pass);
+}
+
+bool RenderForwardClustered::_shadow_single_pass_lamps() {
+	// (the merged pass is drawn after the copies of every face's kept layer, which only the grouped order gives)
+	return GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/positional_shadow/single_pass_lamps") && shadow_copies_grouped();
+}
+
+// Single-pass lamps, the omni lights' cubes: their faces side by side in one texture, drawn in one pass, then copied into
+// each light's cube and from there into the atlas as when a cube is drawn face by face.
+void RenderForwardClustered::_render_cube_shadows_merged(RenderDataRD *p_render_data, float p_lod_distance_multiplier, const Size2i &p_viewport_size) {
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	struct Lamp {
+		uint32_t from;
+		int side;
+		bool operator<(const Lamp &p_other) const { return side != p_other.side ? side > p_other.side : from < p_other.from; }
+	};
+	const auto draw_faces = [&](uint32_t p_from) {
+		for (uint32_t i = p_from; i < p_from + 6; i++) {
+			const RenderShadowData &shadow = p_render_data->render_shadows[p_render_data->cube_shadows[i]];
+			_render_shadow_pass(shadow.light, p_render_data->shadow_atlas, shadow.pass, shadow.instances, p_lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, true, true, true, p_render_data->render_info, p_viewport_size, p_render_data->scene_data->cam_transform, &shadow);
+		}
+	};
+	LocalVector<Lamp> lamps;
+	for (uint32_t i = 0; i + 6 <= p_render_data->cube_shadows.size(); i += 6) {
+		const int side = light_storage->shadow_atlas_get_light_instance_size(p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->cube_shadows[i]].light) / 2;
+		if (side <= 0 || side * 3 > SHADOW_LAMP_FACES_SIZE) {
+			draw_faces(i); // Six of its faces don't fit the texture.
+		} else {
+			lamps.push_back({ i, side });
+		}
+	}
+	lamps.sort();
+	uint32_t at = 0;
+	while (at < lamps.size()) {
+		// Rows of faces, the largest first; what doesn't fit goes into another round.
+		shadow_lamp_faces.rects.clear();
+		shadow_lamp_faces.lamps.clear();
+		shadow_lamp_faces.next = 0;
+		Point2i cursor;
+		int row = 0;
+		Size2i used;
+		uint32_t to = at;
+		for (; to < lamps.size() && shadow_lamp_faces.rects.size() + 6 <= SHADOW_VIEWS_MAX; to++) {
+			const uint32_t rects_before = shadow_lamp_faces.rects.size();
+			const int side = lamps[to].side;
+			for (int face = 0; face < 6; face++) {
+				if (cursor.x + side > SHADOW_LAMP_FACES_SIZE) {
+					cursor = Point2i(0, cursor.y + row);
+					row = 0;
+				}
+				if (cursor.y + side > SHADOW_LAMP_FACES_SIZE) {
+					break;
+				}
+				shadow_lamp_faces.rects.push_back(Rect2i(cursor, Size2i(side, side)));
+				cursor.x += side;
+				row = MAX(row, side);
+			}
+			if (shadow_lamp_faces.rects.size() < rects_before + 6) {
+				shadow_lamp_faces.rects.resize(rects_before);
+				break;
+			}
+		}
+		for (const Rect2i &rect : shadow_lamp_faces.rects) {
+			used = used.max(rect.get_end());
+		}
+		light_storage->get_lamp_faces(used, shadow_lamp_faces.texture, shadow_lamp_faces.framebuffer);
+
+		shadow_lamp_faces.active = true;
+		_render_shadow_begin();
+		for (uint32_t i = at; i < to; i++) {
+			draw_faces(lamps[i].from);
+		}
+		shadow_lamp_faces.active = false;
+		_render_shadow_process();
+		_render_shadow_end();
+
+		for (uint32_t i = 0; i < shadow_lamp_faces.lamps.size(); i++) {
+			const ShadowLampFaces::Lamp &lamp = shadow_lamp_faces.lamps[i];
+			for (int face = 0; face < 6; face++) {
+				const Rect2i &rect = shadow_lamp_faces.rects[i * 6 + face];
+				RD::get_singleton()->texture_copy(shadow_lamp_faces.texture, lamp.cube, Vector3(rect.position.x, rect.position.y, 0), Vector3(), Vector3(rect.size.x, rect.size.y, 1), 0, 0, 0, face);
+			}
+			_render_shadow_cube_to_atlas(lamp.light, lamp.cube, lamp.atlas_fb, lamp.atlas_rect, lamp.second_half, lamp.atlas_size, lamp.z_near, lamp.z_far);
+		}
+		at = to;
+	}
+}
+
+void RenderForwardClustered::_render_shadow_cube_to_atlas(RID p_light, RID p_cube, RID p_atlas_fb, const Rect2i &p_atlas_rect, const Vector2i &p_second_half, uint32_t p_atlas_size, float p_z_near, float p_z_far) {
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	//reblit
+	Rect2 atlas_rect_norm = p_atlas_rect;
+	atlas_rect_norm.position /= float(p_atlas_size);
+	atlas_rect_norm.size /= float(p_atlas_size);
+	copy_effects->copy_cubemap_to_dp(p_cube, p_atlas_fb, atlas_rect_norm, p_atlas_rect.size, p_z_near, p_z_far, false);
+	atlas_rect_norm.position += Vector2(p_second_half) * atlas_rect_norm.size;
+	copy_effects->copy_cubemap_to_dp(p_cube, p_atlas_fb, atlas_rect_norm, p_atlas_rect.size, p_z_near, p_z_far, true);
+
+	//restore transform so it can be properly used
+	light_storage->light_instance_set_shadow_transform(p_light, Projection(), light_storage->light_instance_get_base_transform(p_light), p_z_far, 0, 0, 0);
+}
+
 void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier, float p_screen_mesh_lod_threshold, bool p_open_pass, bool p_close_pass, bool p_clear_region, RenderingServerTypes::RenderInfo *p_render_info, const Size2i &p_viewport_size, const Transform3D &p_main_cam_transform, const RendererSceneRender::RenderShadowData *p_shadow_data) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -7261,7 +7793,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 
 				atlas_size = shadow_atlas_size;
 
-				if (p_pass == 0) {
+				if (p_pass == 0 && !shadow_lamp_faces.active) {
 					_render_shadow_begin();
 				}
 
@@ -7308,6 +7840,34 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 
 	const bool cached = p_shadow_data && p_shadow_data->cached;
 	const bool directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
+	// Single-pass lamps: a face of the merged pass over p_framebuffer's faces, its still casters' layer copied in first.
+	const auto add_lamp_view = [&](RID p_framebuffer, const Rect2i &p_rect, RID p_layer, int p_layer_face, RID p_texture) {
+		if (cached) {
+			_render_shadow_add_copy(p_layer, p_layer_face, Vector3(), p_texture, 0, Vector3(p_rect.position.x, p_rect.position.y, 0), Vector3(p_rect.size.x, p_rect.size.y, 1));
+			scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].copy_to_atlas = true;
+		} else {
+			_render_shadow_add_clear(p_framebuffer, p_rect);
+		}
+		ShadowViewPending view;
+		view.light = p_light;
+		view.framebuffer = p_framebuffer;
+		view.rect = p_rect;
+		view.instances = cached ? &p_shadow_data->dynamic_instances : &p_instances;
+		view.projection = light_projection;
+		view.transform = light_transform;
+		view.zfar = zfar;
+		view.reverse_cull_face = reverse_cull_face;
+		view.use_pancake = use_pancake;
+		view.flip_y = flip_y;
+		view.lod_distance_multiplier = p_lod_distance_multiplier;
+		view.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
+		view.render_info = p_render_info;
+		view.viewport_size = p_viewport_size;
+		view.main_cam_transform = p_main_cam_transform;
+		view.moving_casters = cached;
+		view.own_target = render_cubemap;
+		shadow_lamp_pending.push_back(view);
+	};
 	// Step 5f: this cascade's receiver mask, for the casters that may be culled to it (those that move when cached).
 	uint32_t receiver_mask = 0xFFFFFFFF;
 	for (uint32_t i = 0; directional && p_shadow_data && i < mm_cull.receiver_mask_owner.size(); i++) {
@@ -7323,6 +7883,33 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		// out, lod multiplier 0), so pages drawn frames apart match.
 		RID directional_texture = light_storage->directional_shadow_get_texture();
 		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true);
+		ShadowViewPending view;
+		view.light = p_light;
+		view.framebuffer = render_fb;
+		view.rect = atlas_rect;
+		view.projection = light_projection;
+		view.transform = light_transform;
+		view.zfar = zfar;
+		view.reverse_cull_face = reverse_cull_face;
+		view.use_pancake = use_pancake;
+		view.flip_y = flip_y;
+		view.lod_distance_multiplier = p_lod_distance_multiplier;
+		view.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
+		view.render_info = p_render_info;
+		view.viewport_size = p_viewport_size;
+		view.main_cam_transform = p_main_cam_transform;
+		if (p_shadow_data->mover_save || p_shadow_data->mover_restore || p_shadow_data->mover_instances.size() > 0) {
+			ShadowMoversPending movers;
+			movers.view = view;
+			movers.view.instances = &p_shadow_data->mover_instances;
+			movers.cascade = p_pass;
+			movers.save = p_shadow_data->mover_save;
+			movers.restore = p_shadow_data->mover_restore;
+			shadow_movers_pending.push_back(movers);
+		}
+		if (p_shadow_data->movers_only) {
+			return; // Kept: the atlas holds the rest.
+		}
 		const int which = p_shadow_data->cache_layer;
 		const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, which);
 		// The clip space of a projection over the layer scaled and moved so `p_rect` (texels) fills it, depth
@@ -7376,23 +7963,8 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			// pass when the shadows are processed (_render_shadow_flush_views()).
 			_render_shadow_add_copy(light_storage->light_instance_get_shadow_cache_pair(p_light, which), 0, Vector3(), directional_texture, 0, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1));
 			scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].copy_to_atlas = true;
-			ShadowViewPending view;
-			view.light = p_light;
-			view.framebuffer = render_fb;
-			view.rect = atlas_rect;
 			view.instances = &p_shadow_data->dynamic_instances;
-			view.projection = light_projection;
-			view.transform = light_transform;
-			view.zfar = zfar;
-			view.reverse_cull_face = reverse_cull_face;
-			view.use_pancake = use_pancake;
-			view.flip_y = flip_y;
-			view.lod_distance_multiplier = p_lod_distance_multiplier;
-			view.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
 			view.receiver_mask = receiver_mask;
-			view.render_info = p_render_info;
-			view.viewport_size = p_viewport_size;
-			view.main_cam_transform = p_main_cam_transform;
 			shadow_view_pending.push_back(view);
 		} else {
 			mm_cull.view_receiver_mask = receiver_mask;
@@ -7400,6 +7972,26 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			mm_cull.view_receiver_mask = 0xFFFFFFFF;
 			_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache_pair(p_light, which), directional_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0, 0);
 		}
+	} else if (render_cubemap && shadow_lamp_faces.active) {
+		// Single-pass lamps: this face's square of the shared texture gets the still casters' layer (or is cleared), and
+		// what moves waits for the pass over every lamp's faces. The caller copies the squares back into the cube.
+		const Rect2i rect = shadow_lamp_faces.rects[shadow_lamp_faces.next++];
+		const int side = rect.size.x;
+		if (cached) {
+			// (a cube is made once for its six faces: each is fresh until drawn)
+			light_storage->light_instance_ensure_shadow_cache(p_light, Size2i(side, side), light_storage->get_cubemap_depth_format(), true);
+			const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, p_pass);
+			if (made || p_shadow_data->static_redraw) {
+				shadow_lamp_layer = true;
+				_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, true, true, true, p_render_info, p_viewport_size, p_main_cam_transform);
+				shadow_lamp_layer = false;
+			}
+		}
+		add_lamp_view(shadow_lamp_faces.framebuffer, rect, light_storage->light_instance_get_shadow_cache(p_light), p_pass, shadow_lamp_faces.texture);
+		if (finalize_cubemap) {
+			shadow_lamp_faces.lamps.push_back({ p_light, render_texture, atlas_fb, atlas_rect, dual_paraboloid_offset, atlas_size, float(light_projection.get_z_near()), zfar });
+		}
+		return;
 	} else if (render_cubemap && cached) {
 		// The still casters into the light's own cube when they changed (or it was just made),
 		// then that face copied into the shared cube and what moves drawn over it.
@@ -7409,9 +8001,13 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		light_storage->light_instance_ensure_shadow_cache(p_light, Size2i(side, side), light_storage->get_cubemap_depth_format(), true);
 		const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, p_pass);
 		if (made || p_shadow_data->static_redraw) {
+			shadow_lamp_layer = true;
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, true, true, true, p_render_info, p_viewport_size, p_main_cam_transform);
+			shadow_lamp_layer = false;
 		}
+		mm_cull.lamp_moving_casters = true;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, false, false, true, p_render_info, p_viewport_size, p_main_cam_transform);
+		mm_cull.lamp_moving_casters = false;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), render_texture, Vector3(), Vector3(side, side, 1), p_pass);
 	} else if (render_cubemap) {
 		//rendering to cubemap
@@ -7421,16 +8017,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		if (finalize_cubemap) {
 			_render_shadow_process();
 			_render_shadow_end();
-			//reblit
-			Rect2 atlas_rect_norm = atlas_rect;
-			atlas_rect_norm.position /= float(atlas_size);
-			atlas_rect_norm.size /= float(atlas_size);
-			copy_effects->copy_cubemap_to_dp(render_texture, atlas_fb, atlas_rect_norm, atlas_rect.size, light_projection.get_z_near(), zfar, false);
-			atlas_rect_norm.position += Vector2(dual_paraboloid_offset) * atlas_rect_norm.size;
-			copy_effects->copy_cubemap_to_dp(render_texture, atlas_fb, atlas_rect_norm, atlas_rect.size, light_projection.get_z_near(), zfar, true);
-
-			//restore transform so it can be properly used
-			light_storage->light_instance_set_shadow_transform(p_light, Projection(), light_storage->light_instance_get_base_transform(p_light), zfar, 0, 0, 0);
+			_render_shadow_cube_to_atlas(p_light, render_texture, atlas_fb, atlas_rect, dual_paraboloid_offset, atlas_size, light_projection.get_z_near(), zfar);
 		}
 
 	} else if (directional && cached) {
@@ -7441,10 +8028,20 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		RID atlas_texture = light_storage->shadow_atlas_get_texture(p_shadow_atlas);
 		const bool made = light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, RD::get_singleton()->texture_get_format(atlas_texture).format, false);
 		if (made || p_shadow_data->static_redraw) {
+			shadow_lamp_layer = true;
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, 0), p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2i(Point2i(), atlas_rect.size), flip_y, true, p_open_pass, false, p_render_info, p_viewport_size, p_main_cam_transform);
+			shadow_lamp_layer = false;
 		}
+		if (_shadow_single_pass_lamps()) {
+			add_lamp_view(render_fb, atlas_rect, light_storage->light_instance_get_shadow_cache(p_light), 0, atlas_texture);
+			return;
+		}
+		mm_cull.lamp_moving_casters = true;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_viewport_size, p_main_cam_transform);
+		mm_cull.lamp_moving_casters = false;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), atlas_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0);
+	} else if (!render_cubemap && !directional && !using_dual_paraboloid && _shadow_single_pass_lamps()) {
+		add_lamp_view(render_fb, atlas_rect, RID(), 0, RID());
 	} else if (!render_cubemap) {
 		//render shadow
 		// A directional cascade drawn for this frame alone: all its casters may be culled to its receivers.
@@ -7458,12 +8055,60 @@ void RenderForwardClustered::_render_shadow_begin() {
 	scene_state.shadow_passes.clear();
 	scene_state.shadow_views_used = 0;
 	shadow_view_pending.clear();
+	shadow_lamp_pending.clear();
+	shadow_movers_pending.clear();
 	RD::get_singleton()->draw_command_begin_label("Shadow Setup");
 	_update_render_base_uniform_set();
 
 	render_list[RENDER_LIST_SECONDARY].clear();
 	// No need to reset scene_state.curr_gpu_ptr or scene_state.instance_buffer[RENDER_LIST_SECONDARY]
 	// because _fill_instance_data will do that if it detects p_offset == 0u.
+}
+
+// The LOD a shadow view's casters take (_fill_render_list(), _mm_cull_set_view()): the coarser of the camera's and the
+// one whose error fits the shadow map's own texel, since detail finer than a texel cannot show in the shadow. The camera's
+// LOD test compares an error over (distance x multiplier) with the threshold over the view's width in pixels, so the
+// distance that lets an error of the threshold in texels pass is, for
+// - a directional cascade (orthographic, one texel size everywhere): its width x view width / cascade texels, a floor;
+// - a lamp (perspective, texels growing with the distance from it): that distance x its own LOD multiplier x view width /
+//   texels, as Unreal picks a local light's shadow detail (docs/ideas/lamp-shadow-lod.md).
+void RenderForwardClustered::_shadow_texel_lod(RenderSceneDataRD &r_scene_data, const Projection &p_projection, const Transform3D &p_transform, bool p_dual_paraboloid, int p_texels, int p_view_width, float p_screen_mesh_lod_threshold) {
+	r_scene_data.screen_mesh_lod_threshold = 0.0f;
+	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) {
+		return;
+	}
+	r_scene_data.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
+	const bool shadow_texel_lod = GLOBAL_GET_CACHED(bool, "rendering/mesh_lod/lod_change/shadow_texel_lod");
+	if (!shadow_texel_lod || p_texels <= 0 || p_view_width <= 0) {
+		return;
+	}
+	if (p_screen_mesh_lod_threshold <= 0.0f) {
+		// The camera draws full meshes (Viewport.mesh_lod_threshold 0, or the quality ladder's top): it asks for no detail a
+		// texel hides either, so the shadow's own test still holds, without the camera's distance.
+		r_scene_data.screen_mesh_lod_threshold = 1.0f / float(p_view_width);
+		r_scene_data.lod_distance_multiplier = 0.0f;
+	}
+	// A whole mesh changes at a discrete level, so its shadow's outline moves by up to the error everywhere: half a texel,
+	// which the shadow filter blurs over. A cascade under the camera's own LOD keeps the full threshold it had.
+	const bool half_texel = p_screen_mesh_lod_threshold <= 0.0f || p_dual_paraboloid || !p_projection.is_orthogonal();
+	const float levels = half_texel ? 0.5f : 1.0f;
+	r_scene_data.shadow_cluster_lod_scale = 1.0f / levels;
+	if (shadow_lamp_layer) {
+		// Kept while the camera moves: its detail must not be the distance the camera had when it was drawn.
+		r_scene_data.lod_distance_multiplier = 0.0f;
+	}
+	const float to_texels = float(p_view_width) / float(p_texels);
+	if (p_dual_paraboloid) {
+		// (x, y) = v.xy / (1 + |v.z|) over the hemisphere: finest at the rim, where a radian covers half the map's width, as
+		// a 90 degree perspective gives it straight ahead (LOD multiplier 2).
+		r_scene_data.shadow_lod_eye = p_transform.origin;
+		r_scene_data.shadow_lod_multiplier = 2.0f * to_texels * levels;
+	} else if (p_projection.is_orthogonal()) {
+		r_scene_data.shadow_lod_floor = p_projection.get_lod_multiplier() * to_texels * levels;
+	} else {
+		r_scene_data.shadow_lod_eye = p_transform.origin;
+		r_scene_data.shadow_lod_multiplier = p_projection.get_lod_multiplier() * to_texels * levels;
+	}
 }
 
 void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier, float p_screen_mesh_lod_threshold, const Rect2i &p_rect, bool p_flip_y, bool p_clear_region, bool p_begin, bool p_end, RenderingServerTypes::RenderInfo *p_render_info, const Size2i &p_viewport_size, const Transform3D &p_main_cam_transform) {
@@ -7477,6 +8122,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	scene_data.z_far = p_zfar;
 	scene_data.z_near = 0.0;
 	scene_data.lod_distance_multiplier = p_lod_distance_multiplier;
+	scene_data.shadow_layer_kept = p_lod_distance_multiplier == 0.0f;
 	scene_data.dual_paraboloid_side = p_use_dp_flip ? -1 : 1;
 	scene_data.opaque_prepass_threshold = 0.1f;
 	scene_data.time = time;
@@ -7501,29 +8147,37 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 		viewport_size = screen_size;
 	}
 	// SHADOW_TEXEL: a page or band draw's projection is the cascade's rescaled into its rectangle, so this is the
-	// cascade's own texel in every draw.
-	scene_data.shadow_texel = (p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
+	// cascade's own texel in every draw. 0 with the thinning off, so the blades are not widened for it.
+	const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning");
+	scene_data.shadow_texel = (shadow_thinning && p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
 	uint32_t uniform_buffer_index = _setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, false, p_use_pancake);
 
-	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) {
-		scene_data.screen_mesh_lod_threshold = 0.0;
-	} else {
-		scene_data.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
-	}
-	// A directional cascade is orthographic: its width over its texels is the world size of one texel. The camera's LOD
-	// test compares an error over (distance x multiplier) with the threshold over the view's width in pixels, so the
-	// floor that lets an error of the threshold in texels pass is the cascade's width x view width / cascade texels.
-	static const bool shadow_texel_lod = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_texel_lod");
-	if (shadow_texel_lod && p_projection.is_orthogonal() && viewport_size.x > 0 && p_viewport_size.x > 0) {
-		scene_data.shadow_lod_floor = p_projection.get_lod_multiplier() * float(p_viewport_size.x) / float(viewport_size.x);
-	}
+	_shadow_texel_lod(scene_data, p_projection, p_transform, p_use_dp, viewport_size.x, p_viewport_size.x, p_screen_mesh_lod_threshold);
 
 	PassMode pass_mode = p_use_dp ? PASS_MODE_SHADOW_DP : PASS_MODE_SHADOW;
 
 	uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
-	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
+	{
+		FRAME_CPU_SCOPE(SHADOW_LIST);
+		_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
+	}
+	if (shadow_append_pages_only) {
+		// What a merged lamp pass left to this one.
+		_pages_set_view(p_projection, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f), scene_data.main_cam_transform.origin);
+		LocalVector<GeometryInstanceSurfaceDataCache *> &elements = render_list[RENDER_LIST_SECONDARY].elements;
+		uint32_t kept = render_list_from;
+		for (uint32_t i = render_list_from; i < elements.size(); i++) {
+			if (_pages_wanted(elements[i])) {
+				elements[kept++] = elements[i];
+			}
+		}
+		elements.resize(kept);
+	}
 	uint32_t render_list_size = render_list[RENDER_LIST_SECONDARY].elements.size() - render_list_from;
-	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
+	{
+		FRAME_CPU_SCOPE(SHADOW_SORT);
+		render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
+	}
 	if (!p_use_dp) {
 		_mm_cull_set_view(p_projection, p_transform, true, &scene_data);
 		if (page_raster) {
@@ -7539,7 +8193,10 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 		rim.set_perspective(90.0, 1.0, MAX(p_projection.get_z_near(), 0.001f), MAX(p_projection.get_z_far(), 0.01f));
 		_pages_set_view(rim, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f), scene_data.main_cam_transform.origin);
 	}
-	_fill_instance_data(RENDER_LIST_SECONDARY, p_render_info ? p_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, render_list_from, render_list_size, false);
+	{
+		FRAME_CPU_SCOPE(SHADOW_INSTANCES);
+		_fill_instance_data(RENDER_LIST_SECONDARY, p_render_info ? p_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, render_list_from, render_list_size, false);
+	}
 	_mm_cull_clear_view();
 	if (page_raster) {
 		page_raster->clear_view();
@@ -7578,6 +8235,8 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 void RenderForwardClustered::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	_render_shadow_flush_views(); // Single-pass cascades: their passes, before the cull jobs and instances are sent.
+	_render_shadow_flush_movers();
+	FRAME_CPU_SCOPE(SHADOW_SETS);
 	_mm_cull_dispatch(true); // Every shadow view's MultiMesh jobs, before any shadow draws.
 	_pages_dispatch(); // And their page jobs.
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
@@ -7593,8 +8252,10 @@ void RenderForwardClustered::_render_shadow_process() {
 			continue;
 		}
 		shadow_views_bind = shadow_pass.shadow_views >= 0 ? scene_state.shadow_views_buffers[shadow_pass.shadow_views] : RID();
+		shadow_records_bind = shadow_pass.shadow_records ? scene_state.shadow_records_buffers[shadow_pass.shadow_views].buffer : RID();
 		shadow_pass.rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), shadow_pass.uniform_buffer_index, false);
 		shadow_views_bind = RID();
+		shadow_records_bind = RID();
 	}
 
 	RD::get_singleton()->draw_command_end_label();
@@ -7606,13 +8267,30 @@ bool RenderForwardClustered::shadow_copies_grouped() {
 
 // Single-pass cascades (docs/ideas/shadow-caching.md): ShadowViews buffers, one per merged pass this frame.
 RID RenderForwardClustered::_shadow_views_buffer(uint32_t p_index) {
-	const uint32_t size = 4 * 16 + RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES * RenderSceneDataRD::get_scene_data_size_bytes();
+	const uint32_t size = SHADOW_VIEWS_HEADER + SHADOW_VIEWS_MAX * RenderSceneDataRD::get_scene_data_size_bytes();
 	while (scene_state.shadow_views_buffers.size() <= p_index) {
 		RID buffer = RD::get_singleton()->storage_buffer_create(size);
 		RD::get_singleton()->set_resource_name(buffer, "Shadow Views");
 		scene_state.shadow_views_buffers.push_back(buffer);
 	}
 	return scene_state.shadow_views_buffers[p_index];
+}
+
+// Per ShadowViews buffer of a lamps' pass, its elements' records.
+RID RenderForwardClustered::_shadow_records_buffer(uint32_t p_index, uint32_t p_records) {
+	while (scene_state.shadow_records_buffers.size() <= p_index) {
+		scene_state.shadow_records_buffers.push_back({});
+	}
+	SceneState::ShadowRecords &records = scene_state.shadow_records_buffers[p_index];
+	if (records.capacity < p_records) {
+		if (records.buffer.is_valid()) {
+			RD::get_singleton()->free_rid(records.buffer);
+		}
+		records.capacity = Math::next_power_of_2(MAX(p_records, 1024u));
+		records.buffer = RD::get_singleton()->storage_buffer_create(records.capacity * sizeof(uint32_t));
+		RD::get_singleton()->set_resource_name(records.buffer, "Shadow Records");
+	}
+	return records.buffer;
 }
 
 void RenderForwardClustered::_render_shadow_flush_views() {
@@ -7627,6 +8305,95 @@ void RenderForwardClustered::_render_shadow_flush_views() {
 		from = to;
 	}
 	shadow_view_pending.clear();
+
+	// And one per framebuffer over the lamp faces it holds, those that cull the same way.
+	from = 0;
+	while (from < shadow_lamp_pending.size()) {
+		uint32_t to = from + 1;
+		const bool flip = shadow_lamp_pending[from].reverse_cull_face != shadow_lamp_pending[from].flip_y;
+		for (uint32_t i = to; i < shadow_lamp_pending.size() && to - from < SHADOW_VIEWS_MAX; i++) {
+			if (shadow_lamp_pending[i].framebuffer == shadow_lamp_pending[from].framebuffer && (shadow_lamp_pending[i].reverse_cull_face != shadow_lamp_pending[i].flip_y) == flip) {
+				SWAP(shadow_lamp_pending[i], shadow_lamp_pending[to]);
+				to++;
+			}
+		}
+		_render_shadow_append_lamps(shadow_lamp_pending.ptr() + from, to - from);
+		from = to;
+	}
+	shadow_lamp_pending.clear();
+}
+
+// The cascades kept for some frames (docs/ideas/shadow-caching.md, "Swaying casters kept"): a copy of each without what goes
+// places, made once after it is drawn and put back before the next frame's, then what goes places over it, one pass for all.
+void RenderForwardClustered::_render_shadow_flush_movers() {
+	if (shadow_movers_pending.is_empty()) {
+		return;
+	}
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	const uint32_t from = scene_state.shadow_passes.size();
+	const RID atlas = light_storage->directional_shadow_get_texture();
+	for (const ShadowMoversPending &m : shadow_movers_pending) {
+		const Vector3 position(m.view.rect.position.x, m.view.rect.position.y, 0);
+		const Vector3 size(m.view.rect.size.x, m.view.rect.size.y, 1);
+		const RID kept = light_storage->light_instance_get_shadow_cache_movers(m.view.light, m.cascade);
+		if (m.save) {
+			_render_shadow_add_copy(atlas, 0, position, kept, 0, Vector3(), size);
+		} else if (m.restore) {
+			_render_shadow_add_copy(kept, 0, Vector3(), atlas, 0, position, size);
+		}
+		if (m.view.instances->size() > 0) {
+			shadow_view_pending.push_back(m.view);
+		}
+	}
+	shadow_movers_pending.clear();
+	_render_shadow_flush_views();
+	for (uint32_t i = from; i < scene_state.shadow_passes.size(); i++) {
+		scene_state.shadow_passes[i].movers = true;
+	}
+}
+
+// What _render_shadow_append() sets of a shadow view's scene data, for a view of a merged pass.
+void RenderForwardClustered::_shadow_view_scene_data(const ShadowViewPending &p_view, const Projection &p_projection, RenderSceneDataRD &r_data) const {
+	r_data.flip_y = !p_view.flip_y;
+	r_data.cam_projection = p_projection;
+	r_data.cam_transform = p_view.transform;
+	r_data.view_projection[0] = p_projection;
+	r_data.z_far = p_view.zfar;
+	r_data.z_near = 0.0;
+	r_data.lod_distance_multiplier = p_view.lod_distance_multiplier;
+	r_data.shadow_layer_kept = p_view.lod_distance_multiplier == 0.0f;
+	r_data.dual_paraboloid_side = 1;
+	r_data.opaque_prepass_threshold = 0.1f;
+	r_data.time = time;
+	r_data.time_step = time_step;
+	r_data.main_cam_transform = p_view.main_cam_transform;
+	r_data.shadow_pass = true;
+	r_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
+	r_data.dice_spacing = raster_dice_spacing;
+	memcpy(r_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
+	memcpy(r_data.dice_off_view, raster_dice_off_view, sizeof(raster_dice_off_view));
+}
+
+// A view's clip space scaled and moved into its rectangle of a merged pass's region, depth untouched.
+Projection RenderForwardClustered::_shadow_view_to_rect(double p_sx, double p_sy, double p_cx, double p_cy) {
+	Projection to_rect;
+	to_rect.columns[0][0] = p_sx;
+	to_rect.columns[1][1] = p_sy;
+	to_rect.columns[3][0] = p_cx;
+	to_rect.columns[3][1] = p_cy;
+	return to_rect;
+}
+
+// That rectangle in the drawn clip space (after the depth correction's flip), as x min, x max, y min, y max.
+void RenderForwardClustered::_shadow_view_clip_rect(double p_sx, double p_sy, double p_cx, double p_cy, bool p_flip_y, float *r_rect) {
+	Projection correction;
+	correction.set_depth_correction(p_flip_y);
+	const Vector4 a = correction.xform(Vector4(p_cx - p_sx, p_cy - p_sy, 0.0, 1.0));
+	const Vector4 b = correction.xform(Vector4(p_cx + p_sx, p_cy + p_sy, 0.0, 1.0));
+	r_rect[0] = MIN(a.x, b.x);
+	r_rect[1] = MAX(a.x, b.x);
+	r_rect[2] = MIN(a.y, b.y);
+	r_rect[3] = MAX(a.y, b.y);
 }
 
 void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending *p_views, uint32_t p_count) {
@@ -7638,8 +8405,9 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	}
 	const uint32_t scene_size = RenderSceneDataRD::get_scene_data_size_bytes();
 	thread_local LocalVector<uint8_t> data;
-	data.resize(4 * 16 + p_count * scene_size);
-	float *rects = reinterpret_cast<float *>(data.ptr());
+	data.resize(SHADOW_VIEWS_HEADER + p_count * scene_size);
+	memset(data.ptr(), 0, SHADOW_VIEWS_HEADER);
+	float *rects = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_RECTS);
 
 	const PassMode pass_mode = PASS_MODE_SHADOW;
 	const uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
@@ -7669,37 +8437,15 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		const double sy = double(view.rect.size.y) / region.size.y;
 		const double cx = -1.0 + (2.0 * (view.rect.position.x - region.position.x) + view.rect.size.x) / region.size.x;
 		const double cy = -1.0 + (2.0 * (view.rect.position.y - region.position.y) + view.rect.size.y) / region.size.y;
-		Projection to_rect;
-		to_rect.columns[0][0] = sx;
-		to_rect.columns[1][1] = sy;
-		to_rect.columns[3][0] = cx;
-		to_rect.columns[3][1] = cy;
+		const Projection to_rect = _shadow_view_to_rect(sx, sy, cx, cy);
 
 		// The cascade's own scene data (as _render_shadow_append()) for the list and its LODs and culling; the
 		// drawn one has the projection into its rectangle.
-		const auto fill_scene_data = [&](RenderSceneDataRD &r_data, const Projection &p_projection) {
-			r_data.flip_y = !view.flip_y;
-			r_data.cam_projection = p_projection;
-			r_data.cam_transform = view.transform;
-			r_data.view_projection[0] = p_projection;
-			r_data.z_far = view.zfar;
-			r_data.z_near = 0.0;
-			r_data.lod_distance_multiplier = view.lod_distance_multiplier;
-			r_data.dual_paraboloid_side = 1;
-			r_data.opaque_prepass_threshold = 0.1f;
-			r_data.time = time;
-			r_data.time_step = time_step;
-			r_data.main_cam_transform = view.main_cam_transform;
-			r_data.shadow_pass = true;
-			r_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
-			r_data.dice_spacing = raster_dice_spacing;
-			memcpy(r_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
-			memcpy(r_data.dice_off_view, raster_dice_off_view, sizeof(raster_dice_off_view));
-		};
 		RenderSceneDataRD &scene_data = scene_datas[v];
-		fill_scene_data(scene_data, view.projection);
+		_shadow_view_scene_data(view, view.projection, scene_data);
 		// SHADOW_TEXEL, as _render_shadow_append(): the cascade's texel from its projection into its own rectangle.
-		scene_data.shadow_texel = (view.projection.is_orthogonal() && view.rect.size.x > 0 && view.projection.columns[0][0] != 0.0f) ? float(2.0 / (double(view.projection.columns[0][0]) * view.rect.size.x)) : 0.0f;
+		const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning"); // as there
+		scene_data.shadow_texel = (shadow_thinning && view.projection.is_orthogonal() && view.rect.size.x > 0 && view.projection.columns[0][0] != 0.0f) ? float(2.0 / (double(view.projection.columns[0][0]) * view.rect.size.x)) : 0.0f;
 		RenderDataRD render_data;
 		render_data.scene_data = &scene_data;
 		render_data.cluster_size = 1;
@@ -7708,9 +8454,9 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		render_data.render_info = view.render_info;
 
 		RenderSceneDataRD drawn_data;
-		fill_scene_data(drawn_data, to_rect * view.projection);
+		_shadow_view_scene_data(view, to_rect * view.projection, drawn_data);
 		drawn_data.shadow_texel = scene_data.shadow_texel; // Not from the merged projection: its scale is the region's.
-		drawn_data.scene_data_out = data.ptr() + 4 * 16 + v * scene_size;
+		drawn_data.scene_data_out = data.ptr() + SHADOW_VIEWS_HEADER + v * scene_size;
 		RenderDataRD drawn_render_data;
 		drawn_render_data.scene_data = &drawn_data;
 		drawn_render_data.cluster_size = 1;
@@ -7724,30 +8470,20 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			uniform_buffer_index = index;
 		}
 
-		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) {
-			scene_data.screen_mesh_lod_threshold = 0.0;
-		} else {
-			scene_data.screen_mesh_lod_threshold = view.screen_mesh_lod_threshold;
-		}
-		static const bool shadow_texel_lod = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_texel_lod");
-		if (shadow_texel_lod && view.projection.is_orthogonal() && view.rect.size.x > 0 && view.viewport_size.x > 0) {
-			scene_data.shadow_lod_floor = view.projection.get_lod_multiplier() * float(view.viewport_size.x) / float(view.rect.size.x);
-		}
+		_shadow_texel_lod(scene_data, view.projection, view.transform, false, view.rect.size.x, view.viewport_size.x, view.screen_mesh_lod_threshold);
 
-		// The rectangle in the drawn clip space (after the depth correction's flip), as x min, x max, y min, y max.
-		Projection correction;
-		correction.set_depth_correction(scene_data.flip_y);
-		const Vector4 a = correction.xform(Vector4(cx - sx, cy - sy, 0.0, 1.0));
-		const Vector4 b = correction.xform(Vector4(cx + sx, cy + sy, 0.0, 1.0));
-		rects[v * 4 + 0] = MIN(a.x, b.x);
-		rects[v * 4 + 1] = MAX(a.x, b.x);
-		rects[v * 4 + 2] = MIN(a.y, b.y);
-		rects[v * 4 + 3] = MAX(a.y, b.y);
+		_shadow_view_clip_rect(sx, sy, cx, cy, scene_data.flip_y, rects + v * 4);
 
 		const uint32_t list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
-		_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
+		{
+			FRAME_CPU_SCOPE(SHADOW_LIST);
+			_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
+		}
 		const uint32_t list_size = render_list[RENDER_LIST_SECONDARY].elements.size() - list_from;
-		render_list[RENDER_LIST_SECONDARY].sort_by_key_range(list_from, list_size);
+		{
+			FRAME_CPU_SCOPE(SHADOW_SORT);
+			render_list[RENDER_LIST_SECONDARY].sort_by_key_range(list_from, list_size);
+		}
 		view_from[v] = list_from;
 		view_size[v] = list_size;
 		// The keys as this cascade's list set them (a surface in several cascades holds the last one's).
@@ -7850,7 +8586,9 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			key.key2 = surface->sort.sort_key2;
 			key.index = list_from + i - render_list_from;
 			const RenderElementInfo &info = rl.element_info[list_from + i];
-			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && surface->owner->instance_count <= 1;
+			// What _fill_instance_data() never repeats stays apart here too: a diced surface's draw arguments hold one
+			// instance, so sharing its draw left it out of every cascade but the first.
+			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && info.page_job == 0 && surface->owner->instance_count <= 1 && !surface->is_raster_diced() && !surface->has_raster_dice_copies();
 			key.mirror = surface->owner->mirror;
 			keys.push_back(key);
 		}
@@ -7910,7 +8648,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			rl.element_info[render_list_from + i] = infos[i];
 			gpu[render_list_from + i] = capture[keys[i].index];
 			scene_state.secondary_mirror[render_list_from + i] = capture[keys[i].index];
-			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
+			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && elements[i]->material == elements[i - 1]->material && elements[i]->region_off == elements[i - 1]->region_off && elements[i]->color_region_off == elements[i - 1]->color_region_off && elements[i]->is_color_split() == elements[i - 1]->is_color_split() && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
 			if (!same) {
 				for (uint32_t j = run_from; j < i; j++) {
 					rl.element_info[render_list_from + j].repeat = i - j;
@@ -7932,12 +8670,6 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			scene_state.secondary_mirror[render_list_from + i] = capture[i];
 		}
 	}
-	for (uint32_t v = p_count; v < 4; v++) {
-		rects[v * 4 + 0] = 1.0;
-		rects[v * 4 + 1] = -1.0;
-		rects[v * 4 + 2] = 1.0;
-		rects[v * 4 + 3] = -1.0;
-	}
 	const uint32_t buffer_index = scene_state.shadow_views_used++;
 	RD::get_singleton()->buffer_update(_shadow_views_buffer(buffer_index), 0, data.size(), data.ptr());
 
@@ -7958,6 +8690,299 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	scene_state.shadow_passes.push_back(shadow_pass);
 }
 
+// Single-pass lamps (docs/ideas/shadow-caching.md): what moves in every lamp face of one framebuffer, drawn in one pass.
+// A mesh several faces see is one instanced draw, each instance a face: its record says which object's data and which
+// face it takes, so an object's data is written once however many faces it is in.
+void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending *p_views, uint32_t p_count) {
+	RenderList &rl = render_list[RENDER_LIST_SECONDARY];
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	Rect2i region = p_views[0].rect;
+	for (uint32_t v = 1; v < p_count; v++) {
+		region = region.merge(p_views[v].rect);
+	}
+	const Size2i framebuffer_size = RD::get_singleton()->framebuffer_get_size(p_views[0].framebuffer);
+	const uint32_t scene_size = RenderSceneDataRD::get_scene_data_size_bytes();
+	thread_local LocalVector<uint8_t> data;
+	data.resize(SHADOW_VIEWS_HEADER + p_count * scene_size);
+	memset(data.ptr(), 0, SHADOW_VIEWS_HEADER);
+	float *rects = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_RECTS);
+	float *origins = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_ORIGINS);
+
+	constexpr uint64_t CLUSTERED = UINT64_MAX;
+	// A plain surface in one face. Equal keys draw alike (as _fill_instance_data() joins neighbours), whatever the face.
+	struct LampElement {
+		uint64_t key2;
+		uint64_t key1;
+		uint64_t skin; // A mesh of its own (skinned, blended): only its own copies join. CLUSTERED: drawn by its clusters.
+		uint64_t material; // The key may hold another material's id (a colour material's).
+		GeometryInstanceSurfaceDataCache *surface;
+		uint32_t record;
+		uint32_t cluster_job; // Of cluster_templates, for a clustered one.
+		bool mirror;
+		uint8_t lod_index; // Of its face, which a cluster hierarchy's key leaves out.
+		_FORCE_INLINE_ bool operator<(const LampElement &p_other) const {
+			if (key2 != p_other.key2) {
+				return key2 < p_other.key2;
+			}
+			if (key1 != p_other.key1) {
+				return key1 < p_other.key1;
+			}
+			if (skin != p_other.skin) {
+				return skin < p_other.skin;
+			}
+			if (material != p_other.material) {
+				return material < p_other.material;
+			}
+			if (mirror != p_other.mirror) {
+				return p_other.mirror;
+			}
+			return record < p_other.record;
+		}
+		_FORCE_INLINE_ bool draws_as(const LampElement &p_other) const { return key2 == p_other.key2 && key1 == p_other.key1 && skin == p_other.skin && material == p_other.material && mirror == p_other.mirror; }
+	};
+	thread_local LocalVector<LampElement> plain;
+	thread_local LocalVector<GeometryInstanceSurfaceDataCache *> objects; // Whose data the pass writes, in order.
+	thread_local LocalVector<uint32_t> object_flags; // Theirs, in the face they were first listed for.
+	thread_local LocalVector<uint32_t> records; // Per element: its object's data, and its face in the top 8 bits.
+	thread_local LocalVector<MultiMeshCull::ClusterJob> cluster_templates; // Of the elements drawn by their clusters, without a place yet.
+	thread_local LocalVector<const MultiMeshCull::ClusterJob *> cluster_group;
+	thread_local LocalVector<uint32_t> own_pages; // Faces with surfaces drawn from streamed pages, in passes of their own.
+	plain.clear();
+	objects.clear();
+	object_flags.clear();
+	records.clear();
+	cluster_templates.clear();
+	own_pages.clear();
+	const uint64_t stamp = ++shadow_object_stamp;
+
+	int *const info = p_views[0].render_info ? p_views[0].render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr;
+	const uint32_t list_from = rl.elements.size();
+	uint32_t uniform_buffer_index = 0;
+	for (uint32_t v = 0; v < p_count; v++) {
+		const ShadowViewPending &view = p_views[v];
+		// A material that cuts itself by SCREEN_UV or FRAGCOORD sees a cube's face as its own target, wherever it lies
+		// among the others, and a spot's square as its part of the atlas.
+		const Size2i screen_size = view.own_target ? view.rect.size : framebuffer_size;
+		if (view.own_target) {
+			origins[v * 4] = view.rect.position.x;
+			origins[v * 4 + 1] = view.rect.position.y;
+		}
+		const double sx = double(view.rect.size.x) / region.size.x;
+		const double sy = double(view.rect.size.y) / region.size.y;
+		const double cx = -1.0 + (2.0 * (view.rect.position.x - region.position.x) + view.rect.size.x) / region.size.x;
+		// From the region's top; a view that isn't flipped for its target (a cube's face) has y the other way up here.
+		const double from_top = -1.0 + (2.0 * (view.rect.position.y - region.position.y) + view.rect.size.y) / region.size.y;
+		const double cy = view.flip_y ? from_top : -from_top;
+		RenderSceneDataRD drawn_data;
+		_shadow_view_scene_data(view, _shadow_view_to_rect(sx, sy, cx, cy) * view.projection, drawn_data);
+		drawn_data.scene_data_out = data.ptr() + SHADOW_VIEWS_HEADER + v * scene_size;
+		if (v == 0) {
+			RenderDataRD drawn_render_data;
+			drawn_render_data.scene_data = &drawn_data;
+			drawn_render_data.cluster_size = 1;
+			drawn_render_data.cluster_max_elements = 32;
+			drawn_render_data.instances = view.instances;
+			drawn_render_data.render_info = view.render_info;
+			uniform_buffer_index = _setup_environment(&drawn_render_data, true, screen_size, view.rect.size, Color(), false, false, view.use_pancake);
+		} else {
+			// Only its ShadowViews entry: the pass has one uniform buffer, the first face's.
+			drawn_data.update_ubo(RID(), get_debug_draw_mode(), RID(), RID(), RID(), view.use_pancake, screen_size, view.rect.size, Color(), false, false);
+		}
+		_shadow_view_clip_rect(sx, sy, cx, cy, drawn_data.flip_y, rects + v * 4);
+
+		RenderSceneDataRD scene_data;
+		_shadow_view_scene_data(view, view.projection, scene_data);
+		_shadow_texel_lod(scene_data, view.projection, view.transform, false, view.rect.size.x, view.viewport_size.x, view.screen_mesh_lod_threshold);
+		RenderDataRD render_data;
+		render_data.scene_data = &scene_data;
+		render_data.cluster_size = 1;
+		render_data.cluster_max_elements = 32;
+		render_data.instances = view.instances;
+		render_data.render_info = view.render_info;
+
+		const uint32_t view_from = rl.elements.size();
+		{
+			FRAME_CPU_SCOPE(SHADOW_LIST);
+			_fill_render_list(RENDER_LIST_SECONDARY, &render_data, PASS_MODE_SHADOW, false, false, false, true);
+		}
+		FRAME_CPU_SCOPE(SHADOW_INSTANCES);
+		mm_cull.lamp_moving_casters = view.moving_casters;
+		_mm_cull_set_view(view.projection, view.transform, true, &scene_data);
+		if (page_raster) {
+			_pages_set_view(view.projection, view.transform, float(view.rect.size.y), MAX(view.projection.get_z_near(), 0.001f), scene_data.main_cam_transform.origin);
+		}
+		// The plain ones join the merged list. The others (MultiMeshes and their cull jobs, assembly parts, diced surfaces)
+		// hold data of this face alone, and stay in the render list.
+		uint32_t view_to = view_from;
+		bool has_pages = false;
+		for (uint32_t i = view_from; i < rl.elements.size(); i++) {
+			GeometryInstanceSurfaceDataCache *surface = rl.elements[i];
+			const GeometryInstanceForwardClustered *inst = surface->owner;
+			if (_pages_wanted(surface)) {
+				has_pages = true;
+				continue;
+			}
+			if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || inst->instance_count != 1 || surface->is_raster_diced() || surface->has_raster_dice_copies()) {
+				rl.elements[view_to++] = surface;
+				continue;
+			}
+			if (surface->shadow_object_stamp != stamp || object_flags[surface->shadow_object] != inst->flags_cache) {
+				surface->shadow_object_stamp = stamp;
+				surface->shadow_object = objects.size();
+				objects.push_back(surface);
+				object_flags.push_back(inst->flags_cache);
+				mesh_storage->mesh_surface_use_buffers(surface->surface);
+			}
+			// A mesh with clusters is culled by them in each face; its copies in other faces still share its draw.
+			uint64_t skin = inst->mesh_instance.get_id();
+			uint64_t key1 = surface->sort.sort_key1;
+			const uint32_t cluster_job = cluster_templates.size();
+			RID index_array;
+			RID table;
+			if (inst->mesh_instance.is_null() && mesh_storage->mesh_surface_get_clusters(surface->surface, surface->sort.lod_index, index_array, table) > 0) {
+				cluster_templates.resize(cluster_job + 1);
+				if (_mm_cluster_job(surface, 0xFFFFFFFF, cluster_templates[cluster_job])) {
+					skin = CLUSTERED;
+					if (mesh_storage->mesh_surface_has_cluster_dag(surface->surface)) {
+						key1 &= ~uint64_t(0xFF); // sort.lod_index: the hierarchy picks its detail per view and cluster.
+					}
+				} else {
+					cluster_templates.resize(cluster_job);
+				}
+			}
+			plain.push_back({ surface->sort.sort_key2, key1, skin, uint64_t(uintptr_t(surface->material)), surface, (v << 24) | surface->shadow_object, cluster_job, inst->mirror, uint8_t(surface->sort.lod_index) });
+		}
+		rl.elements.resize(view_to);
+		if (page_raster) {
+			page_raster->clear_view();
+		}
+		if (has_pages) {
+			own_pages.push_back(v);
+		}
+		if (view_to > view_from) {
+			rl.sort_by_key_range(view_from, view_to - view_from);
+			_fill_instance_data(RENDER_LIST_SECONDARY, info, view_from, view_to - view_from, false);
+			for (uint32_t i = view_from; i < view_to; i++) {
+				records.push_back((v << 24) | i);
+			}
+		}
+		_mm_cull_clear_view();
+		mm_cull.lamp_moving_casters = false;
+	}
+
+	{
+		FRAME_CPU_SCOPE(SHADOW_SORT);
+		SortArray<LampElement> sorter;
+		sorter.sort(plain.ptr(), plain.size());
+	}
+	const uint32_t plain_from = rl.elements.size();
+	uint32_t draws = 0;
+	if (plain.size() > 0) {
+		FRAME_CPU_SCOPE(SHADOW_INSTANCES);
+		rl.elements.resize(plain_from + plain.size());
+		rl.element_info.resize(plain_from + plain.size());
+		_map_instance_data(RENDER_LIST_SECONDARY, plain_from, plain.size());
+		// Never more objects than elements, so their data fits in the elements' own slots.
+		for (uint32_t i = 0; i < objects.size(); i++) {
+			SceneState::InstanceData &instance_data = scene_state.secondary_mirror[plain_from + i];
+			_make_instance_data(objects[i], instance_data);
+			instance_data.flags = (instance_data.flags & ~INSTANCE_DATA_FLAGS_FADE_MASK) | (object_flags[i] & INSTANCE_DATA_FLAGS_FADE_MASK);
+			instance_data.compressed_aabb_position[3] = 0.0f; // No cull list.
+		}
+		memcpy(scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY] + plain_from, scene_state.secondary_mirror.ptr() + plain_from, objects.size() * sizeof(SceneState::InstanceData));
+		const uint32_t records_from = records.size();
+		records.resize(records_from + plain.size());
+		uint32_t run_to = plain.size();
+		for (uint32_t i = plain.size(); i-- > 0;) {
+			const LampElement &element = plain[i];
+			if (i + 1 < plain.size() && (!element.draws_as(plain[i + 1]) || run_to - i > RenderElementInfo::MAX_REPEATS)) {
+				run_to = i + 1;
+				draws++;
+			}
+			rl.elements[plain_from + i] = element.surface;
+			RenderElementInfo &element_info = rl.element_info[plain_from + i];
+			element_info = {};
+			element_info.value = uint32_t(element.key1 & 0xFFF);
+			element_info.cull_bands = 1;
+			element_info.repeat = run_to - i;
+			records[records_from + i] = element.record + plain_from;
+		}
+		draws++;
+		// Joined copies drawn by their clusters: one cull and one indirect draw for all of them, as many as a dispatch holds.
+		for (uint32_t i = 0; i < plain.size() && !cluster_templates.is_empty();) {
+			const uint32_t joined = rl.element_info[plain_from + i].repeat;
+			if (plain[i].skin != CLUSTERED) {
+				i += joined;
+				continue;
+			}
+			GeometryInstanceSurfaceDataCache *surface = plain[i].surface;
+			const uint32_t lod_index = rl.element_info[plain_from + i].lod_index;
+			RID index_array;
+			RID table;
+			const uint32_t clusters = MAX(1u, mesh_storage->mesh_surface_get_clusters(surface->surface, lod_index, index_array, table));
+			const uint32_t count = MIN(joined, MAX(1u, 65535u * 64u / clusters)); // The workgroups every Vulkan device takes, 64 wide.
+			cluster_group.clear();
+			uint32_t whole_lod = 0xFF; // Drawn whole when the buffers have no room: the finest any face asks for.
+			for (uint32_t j = i; j < i + count; j++) {
+				whole_lod = MIN(whole_lod, uint32_t(plain[j].lod_index));
+				cluster_group.push_back(&cluster_templates[plain[j].cluster_job]);
+			}
+			const uint32_t cluster_job = _mm_cluster_join(surface, lod_index, cluster_group.ptr(), count, mm_cull.stat_views.is_empty() ? 0 : mm_cull.stat_views.size() - p_count + (plain[i].record >> 24));
+			for (uint32_t j = i; j < i + count; j++) {
+				RenderElementInfo &element_info = rl.element_info[plain_from + j];
+				element_info.repeat = i + count - j;
+				element_info.cluster_job = cluster_job;
+				element_info.cluster_bands = cluster_job != 0 ? 1 : 0;
+				element_info.lod_index = cluster_job != 0 ? lod_index : whole_lod;
+			}
+			draws += count < joined ? 1 : 0;
+			i += count;
+		}
+	}
+	if (info) {
+		info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += plain.size();
+		info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += draws;
+	}
+
+	const uint32_t element_count = rl.elements.size() - list_from;
+	if (element_count > 0) {
+		uint32_t *const header = reinterpret_cast<uint32_t *>(data.ptr());
+		header[0] = 1; // Its instances take their data and their view from the records,
+		header[1] = list_from; // the first of which is this element's.
+		const uint32_t buffer_index = scene_state.shadow_views_used++;
+		RD::get_singleton()->buffer_update(_shadow_views_buffer(buffer_index), 0, data.size(), data.ptr());
+		RD::get_singleton()->buffer_update(_shadow_records_buffer(buffer_index, records.size()), 0, records.size() * sizeof(uint32_t), records.ptr());
+
+		SceneState::ShadowPass shadow_pass;
+		shadow_pass.element_from = list_from;
+		shadow_pass.element_count = element_count;
+		shadow_pass.flip_cull = p_views[0].reverse_cull_face != p_views[0].flip_y;
+		shadow_pass.pass_mode = PASS_MODE_SHADOW;
+		shadow_pass.rp_uniform_set = RID();
+		shadow_pass.screen_mesh_lod_threshold = p_views[0].screen_mesh_lod_threshold;
+		shadow_pass.lod_distance_multiplier = p_views[0].lod_distance_multiplier;
+		shadow_pass.framebuffer = p_views[0].framebuffer;
+		shadow_pass.clear_depth = false;
+		shadow_pass.rect = region;
+		shadow_pass.uniform_buffer_index = uniform_buffer_index;
+		shadow_pass.shadow_views = int(buffer_index);
+		shadow_pass.shadow_records = true;
+		shadow_pass.after_copies = true; // Over the faces' kept layers copied in.
+		scene_state.shadow_passes.push_back(shadow_pass);
+	}
+
+	// The page draws have no version that takes its view per instance: a pass a face, as before.
+	for (uint32_t v : own_pages) {
+		const ShadowViewPending &view = p_views[v];
+		mm_cull.lamp_moving_casters = view.moving_casters;
+		shadow_append_pages_only = true;
+		_render_shadow_append(view.framebuffer, *view.instances, view.projection, view.transform, view.zfar, 0, 0, view.reverse_cull_face, false, false, view.use_pancake, view.lod_distance_multiplier, view.screen_mesh_lod_threshold, view.rect, view.flip_y, false, false, false, view.render_info, view.viewport_size, view.main_cam_transform);
+		shadow_append_pages_only = false;
+		mm_cull.lamp_moving_casters = false;
+		scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].after_copies = true;
+	}
+}
+
 void RenderForwardClustered::_render_shadow_end() {
 	// Its own --gpu-profile timestamp: the shadow draws, until the next one.
 	RENDER_TIMESTAMP("Render Shadows");
@@ -7969,7 +8994,16 @@ void RenderForwardClustered::_render_shadow_end() {
 	// first group writes. Interleaved, the atlas turned from depth attachment to copy destination and back once per
 	// cascade, a wait for idle each time (4090 meadow capture: 76-94% of each copy's time); grouped, twice a frame.
 	const bool group_copies = shadow_copies_grouped();
+	FRAME_CPU_SCOPE(SHADOW_RECORD);
 	const auto draw_pass = [&](SceneState::ShadowPass &shadow_pass) {
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::count(FrameCpuStats::SHADOW_PASSES);
+			FrameCpuStats::count(FrameCpuStats::SHADOW_ELEMENTS, shadow_pass.element_count);
+			const RenderElementInfo *info = render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from;
+			for (uint32_t i = 0; i < shadow_pass.element_count; i += info[i].repeat) {
+				FrameCpuStats::count(FrameCpuStats::SHADOW_DRAWS);
+			}
+		}
 		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, 0, true, false, shadow_pass.rp_uniform_set, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
 		render_list_parameters.base_specialization.shadow_views = shadow_pass.shadow_views >= 0;
 		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, shadow_pass.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect);
@@ -7977,30 +9011,38 @@ void RenderForwardClustered::_render_shadow_end() {
 	const auto copy_pass = [&](SceneState::ShadowPass &shadow_pass) {
 		RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, shadow_pass.copy_from_pos, shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
 	};
+	uint32_t movers_from = scene_state.shadow_passes.size();
+	while (movers_from > 0 && scene_state.shadow_passes[movers_from - 1].movers) {
+		movers_from--;
+	}
 	if (group_copies) {
 		// A copy on its own (copy_only: a cached cascade's layer scrolled through the scratch texture) stays in the first
 		// group, in order, since the page redraws after it draw over what it copied.
 		// Single-pass cascades: their layers' copies into the atlas (copy_to_atlas) go with the other atlas copies,
 		// and their merged pass (after_copies) with the passes drawn over them.
-		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+		for (uint32_t i = 0; i < movers_from; i++) {
+			SceneState::ShadowPass &shadow_pass = scene_state.shadow_passes[i];
 			if (shadow_pass.copy_only && !shadow_pass.copy_to_atlas) {
 				copy_pass(shadow_pass);
 			} else if (!shadow_pass.copy_from.is_valid() && !shadow_pass.after_copies) {
 				draw_pass(shadow_pass);
 			}
 		}
-		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+		for (uint32_t i = 0; i < movers_from; i++) {
+			SceneState::ShadowPass &shadow_pass = scene_state.shadow_passes[i];
 			if (shadow_pass.copy_from.is_valid() && (!shadow_pass.copy_only || shadow_pass.copy_to_atlas)) {
 				copy_pass(shadow_pass);
 			}
 		}
-		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+		for (uint32_t i = 0; i < movers_from; i++) {
+			SceneState::ShadowPass &shadow_pass = scene_state.shadow_passes[i];
 			if ((shadow_pass.copy_from.is_valid() && !shadow_pass.copy_only && shadow_pass.element_count > 0) || shadow_pass.after_copies) {
 				draw_pass(shadow_pass);
 			}
 		}
 	} else {
-		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+		for (uint32_t i = 0; i < movers_from; i++) {
+			SceneState::ShadowPass &shadow_pass = scene_state.shadow_passes[i];
 			if (shadow_pass.copy_from.is_valid()) {
 				copy_pass(shadow_pass);
 				if (shadow_pass.copy_only || shadow_pass.element_count == 0) {
@@ -8011,10 +9053,19 @@ void RenderForwardClustered::_render_shadow_end() {
 		}
 	}
 
+	for (uint32_t i = movers_from; i < scene_state.shadow_passes.size(); i++) {
+		SceneState::ShadowPass &shadow_pass = scene_state.shadow_passes[i];
+		if (shadow_pass.copy_only) {
+			copy_pass(shadow_pass);
+		} else {
+			draw_pass(shadow_pass);
+		}
+	}
+
 	RD::get_singleton()->draw_command_end_label();
 }
 
-void RenderForwardClustered::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) {
+bool RenderForwardClustered::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) {
 	RENDER_TIMESTAMP("Setup GPUParticlesCollisionHeightField3D");
 
 	RD::get_singleton()->draw_command_begin_label("Render Collider Heightfield");
@@ -8054,12 +9105,14 @@ void RenderForwardClustered::_render_particle_collider_heightfield(RID p_fb, con
 
 	RENDER_TIMESTAMP("Render Collider Heightfield");
 
+	const uint64_t skipped = mesh_stat_released_skips.get();
 	{
 		//regular forward for now
 		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), false, pass_mode, 0, true, false, rp_uniform_set);
-		_render_list_with_draw_list(&render_list_params, p_fb, RD::DRAW_CLEAR_ALL);
+		_render_list_with_draw_list(&render_list_params, p_fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL);
 	}
 	RD::get_singleton()->draw_command_end_label();
+	return mesh_stat_released_skips.get() == skipped;
 }
 
 // The bake pass (scenario_bake_material) draws with its own framebuffer format, which no other pass uses, so its
@@ -8120,7 +9173,11 @@ bool RenderForwardClustered::material_bake_is_ready(const PagedArray<RenderGeome
 }
 
 void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {
-	RENDER_TIMESTAMP("Setup Rendering 3D Material");
+	// A ground page's bake is timed by whoever bakes the pages, all of them together ("Terrain VT Bake"): a first frame
+	// bakes over a thousand.
+	if (!material_bake_pass) {
+		RENDER_TIMESTAMP_SHARED("Render 3D Material");
+	}
 
 	RD::get_singleton()->draw_command_begin_label("Render 3D Material");
 
@@ -8160,8 +9217,6 @@ void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform
 	_fill_instance_data(RENDER_LIST_SECONDARY);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), uniform_buffer_index);
-
-	RENDER_TIMESTAMP("Render 3D Material");
 
 	{
 		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, 0, true, false, rp_uniform_set);
@@ -9101,7 +10156,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RD::Uniform u;
 		u.binding = 48;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.append_id(_mm_cull_list_view_buffer());
+		u.append_id(shadow_records_bind.is_valid() ? shadow_records_bind : _mm_cull_list_view_buffer());
 		uniforms.push_back(u);
 		RD::Uniform v;
 		v.binding = 49;
@@ -9336,7 +10391,7 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		RD::Uniform u;
 		u.binding = 48;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.append_id(_mm_cull_list_view_buffer());
+		u.append_id(shadow_records_bind.is_valid() ? shadow_records_bind : _mm_cull_list_view_buffer());
 		uniforms.push_back(u);
 		RD::Uniform v;
 		v.binding = 49;
@@ -9696,6 +10751,36 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material_chain(
 	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(material->shader_data && material->shader_data->is_screen_overlay());
 	ginstance->surface_caches->rt_material = p_mat_src;
 
+	// The colour pass's own material: an opaque one in place of an opaque one.
+	if (p_rt_base_pass && ginstance->data->color_material.is_valid()) {
+		const RID color_src = ginstance->data->color_material;
+		GeometryInstanceSurfaceDataCache *sdcache = ginstance->surface_caches;
+		SceneShaderForwardClustered::MaterialData *color = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(color_src, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (ginstance->data->dirty_dependencies) {
+			material_storage->material_update_dependency(color_src, &ginstance->data->dependency_tracker);
+		}
+		if (color && color->shader_data->is_valid() && !(sdcache->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) && !color->shader_data->uses_alpha_pass()) {
+			sdcache->color_material = color;
+			if (ginstance->data->pick_material.is_valid()) {
+				const RID pick_src = ginstance->data->pick_material;
+				SceneShaderForwardClustered::MaterialData *pick = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(pick_src, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+				if (ginstance->data->dirty_dependencies) {
+					material_storage->material_update_dependency(pick_src, &ginstance->data->dependency_tracker);
+				}
+				if (pick && pick->shader_data->is_valid()) {
+					sdcache->pick_material = pick;
+				} else {
+					sdcache->color_material = nullptr; // not known which pixels it may draw
+				}
+			}
+			// Sorted and grouped (instanced repeats) by what it draws with.
+			const uint32_t color_id = color_src.get_local_index();
+			sdcache->sort.material_id_hi = (color_id & 0xFF000000) >> 24;
+			sdcache->sort.material_id_lo = (color_id & 0x00FFFFFF);
+			sdcache->sort.shader_id = material_storage->material_get_shader_id(color_src);
+		}
+	}
+
 	while (material->next_pass.is_valid()) {
 		RID next_pass = material->next_pass;
 		material = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(next_pass, RendererRD::MaterialStorage::SHADER_TYPE_3D));
@@ -9827,6 +10912,34 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 							state_per = MAX(state_per, md->shader_data->instance_state.per);
 							state_cull = state_cull || md->shader_data->instance_state.cull;
 						}
+					}
+				}
+				// The mesh's parts read their owner record's state. Where none of the mesh's own materials has one (a tree's
+				// wood under instanced shoots), the parts' material runs it for the record, if they all share one shader: a
+				// state means what its own shader wrote. Its CULL flags are about the part, not the record, and stay unused.
+				if (ginstance->instance_state_material.is_null()) {
+					RID part_state_material;
+					const SceneShaderForwardClustered::ShaderData *part_state_shader = nullptr;
+					bool one_shader = true;
+					for (const RID &part_multimesh : mesh_storage->mesh_get_parts(mesh)) {
+						const RID part_mesh = mesh_storage->multimesh_get_mesh(part_multimesh);
+						uint32_t part_surfaces = 0;
+						const RID *part_materials = part_mesh.is_valid() ? mesh_storage->mesh_get_surface_count_and_materials(part_mesh, part_surfaces) : nullptr;
+						for (uint32_t j = 0; part_materials && j < part_surfaces; j++) {
+							SceneShaderForwardClustered::MaterialData *md = part_materials[j].is_valid() ? static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(part_materials[j], RendererRD::MaterialStorage::SHADER_TYPE_3D)) : nullptr;
+							if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+								continue;
+							}
+							if (part_state_shader == nullptr) {
+								part_state_shader = md->shader_data;
+								part_state_material = part_materials[j];
+							}
+							one_shader = one_shader && md->shader_data == part_state_shader;
+						}
+					}
+					if (part_state_shader && one_shader) {
+						ginstance->instance_state_material = part_state_material;
+						state_per = part_state_shader->instance_state.per;
 					}
 				}
 				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per, state_cull);
@@ -10135,6 +11248,9 @@ static RD::FramebufferFormatID _get_reflection_probe_depth_framebuffer_format_fo
 
 void RenderForwardClustered::_mesh_compile_pipeline_for_surface(SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, bool p_ubershader, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (r_pipeline_key.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK) {
+		r_pipeline_key.color_pass_flags = 0; // a depth-only version, whatever the pass's outputs
+	}
 	uint64_t input_mask = p_shader->get_vertex_input_mask(r_pipeline_key.version, r_pipeline_key.color_pass_flags, p_ubershader);
 	bool pipeline_motion_vectors = r_pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
 	bool emulate_point_size = p_shader->uses_point_size && scene_shader.emulate_point_size;
@@ -10165,6 +11281,7 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	pipeline_key.cull_mode = RD::POLYGON_CULL_DISABLED;
 	pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface);
 	pipeline_key.wireframe = false;
+	pipeline_key.color_split = p_surface.color_split;
 
 	// Grab the shader and surface used for most passes.
 	const uint32_t multiview_iterations = multiview_enabled ? 2 : 1;
@@ -10185,12 +11302,25 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
 				}
 
+				if (p_surface.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK) {
+					pipeline_key.version = multiview ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+				}
+
 				if (multiview) {
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
-				} else if (p_global.use_reflection_probes) {
+				} else if (p_global.use_reflection_probes && p_surface.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
 					// Reflection probe can't be rendered in multiview.
 					pipeline_key.framebuffer_format_id = _get_reflection_probe_color_framebuffer_format_for_pipeline(octmap_use_storage);
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+					if (!alpha && !p_surface.instanced && !_shader_may_discard(p_surface.shader) && _reflection_probe_draws_own_depth(GLOBAL_GET_CACHED(int, "rendering/reflections/reflection_atlas/reflection_size"))) {
+						// What a small face draws without a prepass, culled as an unmirrored instance (the faces are drawn with
+						// the cull reversed). The one above is for its frames of fading.
+						SceneShaderForwardClustered::ShaderData::PipelineKey own_depth_key = pipeline_key;
+						own_depth_key.own_depth = 1;
+						own_depth_key.front_face = preserve_front_facing_when_mirrored ? RD::POLYGON_FRONT_FACE_COUNTER_CLOCKWISE : RD::POLYGON_FRONT_FACE_CLOCKWISE;
+						own_depth_key.cull_mode = p_surface.shader->get_cull_mode_from_cull_variant(preserve_front_facing_when_mirrored ? SceneShaderForwardClustered::ShaderData::CULL_VARIANT_NORMAL : SceneShaderForwardClustered::ShaderData::CULL_VARIANT_REVERSED);
+						_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, own_depth_key, r_pipeline_pairs);
+					}
 				}
 
 				// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
@@ -10265,7 +11395,7 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		}
 	}
 
-	if (p_global.use_material_bake && p_surface.shader->uses_bake_output && material_bake_framebuffer_format != RD::INVALID_ID && !multiview_enabled) {
+	if (p_global.use_material_bake && !p_surface.color_only && p_surface.shader->uses_bake_output && material_bake_framebuffer_format != RD::INVALID_ID && !multiview_enabled) {
 		// scenario_bake_material's bake pass (material_bake_prepare()): drawn with the surface's own shader and mesh.
 		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_MATERIAL;
 		pipeline_key.color_pass_flags = 0;
@@ -10368,6 +11498,24 @@ void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(Geom
 	surface.uses_screen_texture = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) != 0;
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 	_mesh_generate_extra_pipelines_for_surface_cache(p_surface_cache);
+	if (p_surface_cache->color_material) {
+		surface.shader = p_surface_cache->color_material->shader_data;
+		surface.color_only = true;
+		surface.uses_depth = false;
+		surface.uses_oit = false;
+		surface.uses_screen_texture = false;
+		_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+		if (p_surface_cache->pick_material) {
+			surface.color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICKED;
+			_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+			surface.shader = p_surface_cache->pick_material->shader_data;
+			surface.color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK;
+			_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+			surface.shader = p_surface_cache->shader;
+			surface.color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST;
+			_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+		}
+	}
 }
 
 void RenderForwardClustered::_update_dirty_geometry_instances() {
@@ -11068,6 +12216,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	dlss_effect = memnew(RendererRD::DLSSEffect);
 	ss_effects = memnew(RendererRD::SSEffects);
+	visible_draws = memnew(RendererRD::VisibleDraws);
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
@@ -11077,6 +12226,11 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	for (const SceneState::ShadowRecords &records : scene_state.shadow_records_buffers) {
+		if (records.buffer.is_valid()) {
+			RD::get_singleton()->free_rid(records.buffer);
+		}
+	}
 	for (const RID &b : scene_state.shadow_views_buffers) {
 		RD::get_singleton()->free_rid(b);
 	}
@@ -11122,6 +12276,9 @@ RenderForwardClustered::~RenderForwardClustered() {
 		RD::get_singleton()->free_rid(mm_cull.receiver_camera_buffer);
 		RD::get_singleton()->free_rid(mm_cull.receiver_box_buffer);
 		RD::get_singleton()->free_rid(mm_cull.receiver_column_buffer);
+		if (mm_cull.stat_prepass_counters.is_valid()) {
+			RD::get_singleton()->free_rid(mm_cull.stat_prepass_counters);
+		}
 		if (mm_cull.counter_snapshot_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(mm_cull.counter_snapshot_buffer);
 		}
@@ -11135,6 +12292,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (cloud_sky_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(cloud_sky_buffer);
 		cloud_sky_buffer = RID();
+	}
+
+	if (visible_draws != nullptr) {
+		memdelete(visible_draws);
+		visible_draws = nullptr;
 	}
 
 	if (ss_effects != nullptr) {

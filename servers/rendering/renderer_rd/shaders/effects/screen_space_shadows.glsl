@@ -24,7 +24,8 @@
 //
 // Changes from the original: GLSL, depth read with texelFetch and an explicit far-depth border (the original's
 // clamp-to-border sampler), no wave-intrinsic early out (pixels at the far plane, the sky, are skipped after the
-// shared-memory fill instead), the result written only inside the image, the debug outputs dropped.
+// shared-memory fill instead), the result written only inside the image, the debug outputs dropped, orthographic views
+// (a thickness scale of their own).
 
 #define WAVE_SIZE 64
 #define SAMPLE_COUNT 60
@@ -47,8 +48,8 @@ layout(push_constant, std430) uniform Params {
 	float bilinear_threshold;
 	float shadow_contrast;
 	uint ignore_edge_pixels;
-	uint pad0;
-	uint pad1;
+	float orthogonal_depth_scale; // over 0: an orthographic view, what the thickness and edge threshold scale by
+	uint pad;
 }
 params;
 
@@ -124,7 +125,8 @@ void main() {
 		depths.x = read_depth(read_xy);
 		depths.y = read_depth(read_xy + offset_xy);
 
-		depth_thickness_scale[i] = abs(params.far_depth - depths.x);
+		// In perspective, depth's distance to the far plane goes as 1 / distance: the thickness is a share of the distance.
+		depth_thickness_scale[i] = params.orthogonal_depth_scale > 0.0 ? params.orthogonal_depth_scale : abs(params.far_depth - depths.x);
 
 		bool use_point_filter = abs(depths.x - depths.y) > depth_thickness_scale[i] * params.bilinear_threshold;
 
@@ -140,7 +142,8 @@ void main() {
 	}
 
 	// The sky (far plane) takes no shadow; it still fills its part of the shared depths.
-	bool skip_pixel = sampling_depth[0] == params.far_depth || any(lessThan(write_xy, vec2(0.0))) || any(greaterThanEqual(write_xy, vec2(params.depth_size)));
+	bool sky = sampling_depth[0] == params.far_depth;
+	bool skip_pixel = any(lessThan(write_xy, vec2(0.0))) || any(greaterThanEqual(write_xy, vec2(params.depth_size)));
 
 	for (int i = 0; i < READ_COUNT; i++) {
 		float stored_depth = (shadowing_depth[i] - params.light_coordinate.z) / sample_distance[i];
@@ -154,6 +157,10 @@ void main() {
 	barrier();
 
 	if (skip_pixel) {
+		return;
+	}
+	if (sky) {
+		imageStore(output_image, ivec2(write_xy), vec4(1.0)); // not left as an earlier frame wrote it
 		return;
 	}
 

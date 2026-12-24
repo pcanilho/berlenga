@@ -1262,6 +1262,12 @@ Vector<String> EditorExportPlatform::get_forced_export_files(const Ref<EditorExp
 		files.push_back(extension_list_config_file);
 	}
 
+	// Berlenga: what a first launch builds at start-up (--record-pathtracing-pipelines).
+	const String pipeline_list = ResourceUID::ensure_path(get_project_setting(p_preset, "rendering/pathtracing/precompile/project_list"));
+	if (!pipeline_list.is_empty() && FileAccess::exists(pipeline_list)) {
+		files.push_back(pipeline_list);
+	}
+
 	return files;
 }
 

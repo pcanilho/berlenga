@@ -29,6 +29,9 @@ extends Node3D
 #                    tools/split_shot_log.py LOG cuts the launch's log into one log per shot for tools/perf_gate.py
 #                    --parts-thin=K on a later shot sets every vegetation mesh's parts thinning (keep K of its part
 #                    records per level of detail) for that shot: the parts' share of a pass (GRASS_PARTS_THIN).
+#                    --plant-shader=rest|lean|rest,lean on a later shot redraws the same plants with cheaper shaders, to
+#                    tell what a pass waits for (GRASS_PLANT_SHADER): rest = no wind, bend or card reduction (short vertex
+#                    work, same outputs), lean = a flat fragment (same vertex work, few outputs left to write).
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
@@ -210,9 +213,14 @@ var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the fram
 # --pt-scale=S: path traced stills (not --realtime) through DLSS from S of the output instead of DLAA (1.0), so a
 # reuse A/B sees the input Ray Reconstruction gets at a realtime scale. A shot key too. With --fixed-fps every launch
 # reaches its first shot's still at the same moment (the clock stops there, see _process), so a launch per setting and
-# a 64 spp still after it (frozen, --pt-scale=1) give same-moment stills against a reference.
+# a reference after it (--hold, --pt-scale=1, several frames of HOLD_SPP_MAX samples) give same-moment stills.
 var pt_scale := 1.0
 var time_frames := 240
+var walk := 0.0 # --walk=M (GRASS_SHOT_KEYS).
+var eye := "" # --eye=H:PITCH:AHEAD (GRASS_SHOT_KEYS).
+var eye_home := Transform3D() # The camera's own place while a shot moves it by --eye.
+var eye_moved := false
+var walk_home := Vector3.INF # Where the walk started; the next shot starts there again.
 var time_ci := 0.0 # --time-ci=TOL: see _timing_settled()
 var _time_frames_set := false # --time-frames given (command line or shot): a fixed window
 var frame_gen := false
@@ -336,9 +344,17 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
+# --walk=M: with --realtime, the camera goes M m a frame (0.05: a walk at 30 fps) 3 m ahead and back through the timed
+# frames, the same way in every shot: standing still leaves out all that a moving view makes new.
 # --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
 # many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "hold"]
+# Its samples a frame stop at HOLD_SPP_MAX and the rest become more frames, which Ray Reconstruction gathers: a held
+# frame of 32 samples at 2560x1440 is seconds of GPU work, and Windows resets a GPU that does not answer for 2 s.
+const HOLD_SPP_MAX := 8
+# --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
+# heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
+# where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "walk", "eye"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
@@ -545,6 +561,8 @@ func _ready() -> void:
 		if a.begins_with("--set="): # --set=<setting path>:<value>, e.g. --set=rendering/pathtracing/radiance_cache:0
 			var kv := a.substr(6).split(":")
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
+			if kv[0] == "rendering/textures/default_filters/texture_mipmap_bias":
+				get_viewport().texture_mipmap_bias = float(kv[1]) # The window read the setting before this script ran.
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
@@ -728,6 +746,8 @@ func _ready() -> void:
 		elif a.begins_with("--time-frames="):
 			time_frames = int(a.substr(14))
 			_time_frames_set = true
+		elif a.begins_with("--walk="): walk = float(a.substr(7))
+		elif a.begins_with("--eye="): eye = a.substr(6)
 		elif a.begins_with("--time-ci="): time_ci = float(a.substr(10))
 		elif a == "--raster-time": raster_time = 8
 		elif a.begins_with("--raster-time="): raster_time = int(a.substr(14))
@@ -3621,6 +3641,7 @@ func _pollen_cloud_view() -> void:
 	WorldContracts.set_weather(w)
 	var pc := PollenCloud3D.new()
 	pc.name = "PollenCloud"
+	pc.min_optical_depth = 0.0 # the sward alone is too thin to see: run its grid all the same
 	add_child(pc)
 	pc.update_sources()
 	print("GRASS_POLLEN release %.2f grass sources %d conifer %d flow %s" % [pc.get_release(), pc.get_grass_sources(), pc.get_conifer_sources(), str(pc.has_flow())])
@@ -3859,7 +3880,18 @@ func _region_mean() -> Color:
 	print("GRASS_FAR_ROWS ", rows)
 	return sum / maxf(cnt, 1)
 
+var _prims_last: Array[Vector3i] = [] # The last four frames' shadow primitives, shadow draws and camera primitives.
+
+
+func _count_prims() -> void:
+	var svp := get_viewport()
+	_prims_last.append(Vector3i(svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)))
+	if _prims_last.size() > 4:
+		_prims_last.pop_front()
+
+
 func _process(dt: float) -> void:
+	_count_prims()
 	n += 1
 	if _t_phase == 0 and (n <= 3 or n % 10 == 0):
 		_t("frame")
@@ -4624,9 +4656,14 @@ func _process(dt: float) -> void:
 		for kv in [["tlas_instances", Viewport.RENDER_INFO_RT_TLAS_INSTANCES], ["blas_builds", Viewport.RENDER_INFO_RT_BLAS_BUILDS], ["blas_refits", Viewport.RENDER_INFO_RT_BLAS_REFITS], ["tris_built", Viewport.RENDER_INFO_RT_TRIANGLES_BUILT], ["tris_refit", Viewport.RENDER_INFO_RT_TRIANGLES_REFIT], ["captured_meshes", Viewport.RENDER_INFO_RT_CAPTURED_MESHES], ["captured_vertices", Viewport.RENDER_INFO_RT_CAPTURED_VERTICES], ["dynamic_updated", Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED], ["dynamic_held", Viewport.RENDER_INFO_RT_DYNAMIC_HELD], ["budget_limited", Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED]]:
 			rti.append("%s=%d" % [kv[0], vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, kv[1])])
 		print("GRASS_RT ", " ".join(rti))
-	# Shadow pass primitives and draws of the last frame (all cascades), beside the camera's.
-	var svp := get_viewport()
-	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)])
+		if t_frames == 0: # The timed frames print their own.
+			print(_perf_features_report(RenderingServer.get_perf_feature_counters(), 1))
+	# Shadow pass primitives and draws (all cascades), beside the camera's: the fullest of the last four frames, since the
+	# far cascades are drawn every other frame and one frame alone reads high or low by chance.
+	var shadow_prims := Vector3i()
+	for counted in _prims_last:
+		shadow_prims = shadow_prims.max(counted)
+	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [shadow_prims.x, shadow_prims.y, shadow_prims.z])
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
@@ -4754,9 +4791,38 @@ func _far_ring_checks() -> void:
 	# many blades in each.
 	var ratio := float(far) / maxf(near, 1)
 	_check("far rings: blades past the near tiles, thinning with the square of the distance", grass.get_ring_blade_count() > 1000 and bad == 0 and ratio > 0.7 and ratio < 1.4, [grass.get_ring_blade_count(), near, far, ratio, bad])
+	# Sealed ground (WorldGround.plant_share_at: a survey's roads and roofs) is bare in the rings as in the near tiles.
+	var sealed := GDScript.new()
+	sealed.source_code = "extends WorldGround\nvar x := 0.0\nfunc _plant_share_at(p: Vector3) -> float:\n\treturn 0.0 if p.x < x else 1.0\n"
+	sealed.reload()
+	var town: WorldGround = sealed.new()
+	town.x = c.x
+	WorldContracts.set_ground(town)
+	_fresh_rings()
+	var on_road := 0
+	var on_grass := 0
+	for ch in grass.get_children(true):
+		if ch is MultiMeshInstance3D and str(ch.name).begins_with("GrassRing"):
+			var mm: MultiMesh = ch.multimesh
+			for i in mm.instance_count:
+				if mm.get_instance_custom_data(i).r > 0.0:
+					var x: float = (ch.global_transform * mm.get_instance_transform(i).origin).x
+					on_road += 1 if x < c.x - 0.6 else 0
+					on_grass += 1 if x > c.x else 0
+	WorldContracts.set_ground(null)
+	_fresh_rings()
+	_check("far rings: none on sealed ground", on_road == 0 and on_grass > 500, [on_road, on_grass])
 	grass.far_rings = false
 	grass.update_at(cam.global_position)
 	_check("far rings off: none", grass.get_ring_blade_count() == 0 and grass.get_ring_tile_count() == 0, grass.get_ring_blade_count())
+	grass.far_rings = true
+	grass.update_at(cam.global_position)
+
+
+# Every ring tile built anew at once (a rebuild replaces them within a budget a frame).
+func _fresh_rings() -> void:
+	grass.far_rings = false
+	grass.update_at(cam.global_position)
 	grass.far_rings = true
 	grass.update_at(cam.global_position)
 
@@ -4823,7 +4889,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale, "time-frames-set": _time_frames_set}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale, "time-frames-set": _time_frames_set, "walk": walk, "eye": eye}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4890,7 +4956,12 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
 	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
-	frames = p_from + int(p_shot.get("frames", _shot_cmd["frames"]))
+	var shot_frames := int(p_shot.get("frames", _shot_cmd["frames"]))
+	if p_shot.has("hold") and not raster and realtime <= 0.0 and spp > HOLD_SPP_MAX:
+		shot_frames *= ceili(float(spp) / HOLD_SPP_MAX)
+		print("GRASS_HOLD_SPLIT %d samples a frame as %d frames of %d" % [spp, shot_frames, HOLD_SPP_MAX])
+		spp = HOLD_SPP_MAX
+	frames = p_from + shot_frames
 	out = String(p_shot.get("out", _shot_cmd["out"]))
 	# This shot's settings over the launch's: the previous shot's put back first.
 	for k in _shot_set_saved:
@@ -4903,6 +4974,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 			_sky_switched = true # it compiles on first use
 	_shot_hide(String(p_shot.get("hide", "")))
 	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
+	_shot_plant_shader(String(p_shot.get("plant-shader", "")))
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
@@ -4921,6 +4993,11 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		get_viewport().frame_generation = frame_gen
 	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
 	_time_frames_set = p_shot.has("time-frames") or bool(_shot_cmd["time-frames-set"])
+	walk = float(p_shot.get("walk", _shot_cmd["walk"]))
+	if walk_home.is_finite():
+		get_viewport().get_camera_3d().position = walk_home
+		walk_home = Vector3.INF
+	_set_eye(str(p_shot.get("eye", _shot_cmd["eye"])))
 	pt_scale = float(p_shot.get("pt-scale", _shot_cmd["pt-scale"]))
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
@@ -4931,6 +5008,88 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 # ... are hidden for that shot, so a pass's cost splits by what it draws (each shot against a shot hiding nothing).
 # Names and classes are matched over the whole scene, internal children included (fields' own MultiMeshes follow
 # their parent). Prints GRASS_HIDE with what it hid, so a name that matched nothing shows.
+# --plant-shader=MODES on a later shot (see the header): the plants' own shaders edited for that shot, put back after it.
+var _plant_shader_saved := {} # Shader -> its code
+
+
+# --eye: the camera over the ground at a height and pitch, back where it was without one.
+func _set_eye(p_eye: String) -> void:
+	var cam := get_viewport().get_camera_3d()
+	if eye_moved:
+		cam.global_transform = eye_home
+		eye_moved = false
+	if p_eye.is_empty():
+		return
+	var at := p_eye.split_floats(":")
+	eye_home = cam.global_transform
+	eye_moved = true
+	var ahead := -eye_home.basis.z
+	ahead = Vector3(ahead.x, 0.0, ahead.z).normalized()
+	var p := eye_home.origin + ahead * (at[2] if at.size() > 2 else 0.0)
+	p.y = height(p.x, p.z) + at[0]
+	var pitch := deg_to_rad(at[1] if at.size() > 1 else 0.0)
+	cam.look_at_from_position(p, p + ahead * cos(pitch) + Vector3.DOWN * sin(pitch))
+	print("GRASS_EYE at %s, %.2f m over the ground, %.1f degrees down" % [str(p), p.y - height(p.x, p.z), rad_to_deg(pitch)])
+
+
+func _shot_plant_shader(p_modes: String) -> void:
+	for sh: Shader in _plant_shader_saved:
+		sh.code = _plant_shader_saved[sh]
+	_plant_shader_saved.clear()
+	if p_modes.is_empty():
+		return
+	var modes := p_modes.split(",", false)
+	var shaders := {}
+	for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+		var b: Biome = f.get("biome")
+		if b == null:
+			continue
+		for sp: PlantSpecies in b.species:
+			if sp != null:
+				for m in sp.get_meshes() + sp.get_near_meshes():
+					_plant_shaders_of(m as ArrayMesh, shaders)
+	var edited := {"rest": 0, "lean": 0}
+	for sh: Shader in shaders:
+		var code := sh.code
+		if modes.has("rest"):
+			# plant_pose() for this frame and the last, and the tree leaves' flutter (tree_generator.cpp).
+			var c := code.replace("vec3 pose = plant_pose(", "vec3 pose = rest_v; if (false) plant_pose(").replace("vec3 prev = plant_pose(", "vec3 prev = rest_v; if (false) plant_pose(")
+			c = c.replace("float fs = INSTANCE_STATE_VALID ?", "float fs = true ? 0.0 : INSTANCE_STATE_VALID ?")
+			edited["rest"] += int(c != code)
+			code = c
+		if modes.has("lean"):
+			var from := code.find("void fragment()")
+			var open := code.find("{", from)
+			if from >= 0 and open >= 0:
+				var depth := 0
+				var end := open
+				while end < code.length():
+					if code[end] == "{":
+						depth += 1
+					elif code[end] == "}":
+						depth -= 1
+						if depth == 0:
+							break
+					end += 1
+				code = code.substr(0, open) + "{\n\tALBEDO = vec3(0.05, 0.12, 0.03);\n}" + code.substr(end + 1)
+				edited["lean"] += 1
+		if code != sh.code:
+			_plant_shader_saved[sh] = sh.code
+			sh.code = code
+	print("GRASS_PLANT_SHADER %s: %d plant shaders, rest edits %d, lean edits %d" % [p_modes, shaders.size(), edited["rest"], edited["lean"]])
+
+
+func _plant_shaders_of(p_mesh: ArrayMesh, r_shaders: Dictionary) -> void:
+	if p_mesh == null:
+		return
+	for i in p_mesh.get_surface_count():
+		var mat := p_mesh.surface_get_material(i) as ShaderMaterial
+		if mat != null and mat.shader != null and mat.shader.code.contains("void instance_state()"):
+			r_shaders[mat.shader] = true
+	for mm: MultiMesh in p_mesh.get_parts():
+		_plant_shaders_of(mm.mesh as ArrayMesh, r_shaders)
+
+
 # --parts-thin=K on a later shot: every vegetation mesh with instanced parts (bamboo twigs, tree shoots) keeps K of its
 # part records per level of detail for that shot (RenderingServer.mesh_set_parts_thinning; the mesh's own value is put
 # back after). For the parts' share of a pass's cost on the GPU, which the visible-primitive count does not show.
@@ -5140,10 +5299,19 @@ func _time_realtime() -> void:
 		_t("sky_ready")
 		_sky_settled = true
 	var fg_start := _frame_gen_totals()
+	var features_start := RenderingServer.get_perf_feature_counters()
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
 	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
+	var cam := get_viewport().get_camera_3d()
+	var ahead := -cam.global_transform.basis.z
+	ahead = Vector3(ahead.x, 0.0, ahead.z).normalized()
+	if walk > 0.0:
+		walk_home = cam.position
 	for i in time_frames:
+		if walk > 0.0:
+			var p := walk_home + ahead * pingpong(walk * i, 3.0)
+			cam.position = Vector3(p.x, walk_home.y + height(p.x, p.z) - height(walk_home.x, walk_home.z), p.z)
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
@@ -5170,6 +5338,7 @@ func _time_realtime() -> void:
 	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d worst=%.2f" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED), sorted[sorted.size() - 1] if sorted.size() > 0 else 0.0])
 	print(_frame_gen_report(frame_gen, mean, fg_start))
+	print(_perf_features_report(features_start, ms.size()))
 
 # --fg[=N]: DLSS frame generation at N x (2, 3 or 4 frames shown per rendered frame; 0 = the most the GPU allows; plain
 # --fg is 2x). --reflex=M sets Reflex (0 off, 1 low latency, 2 low latency + boost) so a frame generation off run has
@@ -5193,6 +5362,16 @@ static func _frame_gen_totals() -> Vector2i:
 	var st: Dictionary = Engine.get_singleton("Streamline").get_frame_generation_state()
 	return Vector2i(int(st.get("presented_total", 0)), int(st.get("rendered_total", 0)))
 
+# PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
+# PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
+const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early"]
+static func _perf_features_report(start: Dictionary, frames: int) -> String:
+	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
+	var now := RenderingServer.get_perf_feature_counters()
+	for k in now:
+		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
+	return " ".join(parts)
+
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
 	var multiplier := 1
@@ -5205,8 +5384,8 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
-		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s" % [
-				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?")]
+		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s in_front=%s" % [
+				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?"), st.get("window_in_front", "?")]
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
 			status = int(st.get("status", -1))

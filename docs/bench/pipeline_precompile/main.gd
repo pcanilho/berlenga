@@ -20,6 +20,25 @@
 #   --max-frames=N    give up waiting after this many frames (default 3000)
 #   --load-frames=N   draw N frames raster first, as a loading screen would, then turn path tracing on (default 0):
 #                     recorded variants precompile during them
+#   --fog-off=N       distance fog and volumetric fog on until everything is traced, then off; after N more frames
+#                     saves <out>_after.png and prints PRECOMPILE_FOG_OFF with the frames not ready since the switch. The
+#                     picture has to be path traced (the variant without fog may still be building, the one with fog
+#                     stands in) and match a run with --no-fog but for the noise
+#   --fog-off-snow    with --fog-off: a snowy box comes in with the switch, a feature the traced pipeline leaves out. Only
+#                     the standby pipeline that leaves nothing out holds it, and that one was built with fog. The bench
+#                     waits for the standby first (none is built on a CPU device)
+#   --no-fog          with --fog-off: no fog from the start, the reference for its picture
+#   --list-check      a first launch with the project's pipeline list: no shader material is in the scene until the start-up
+#                     builds are done, then all come at once. With a list recorded before (--record-pathtracing-pipelines),
+#                     every one must be traced with its own hit group from then on. Prints PRECOMPILE_LIST with PASS or
+#                     FAIL. --wipe first: what the last launch recorded would hide the list
+#   --list=path       rendering/pathtracing/precompile/project_list
+#   --list-age        rewrite that list as one from another PC and engine, and quit: ray reordering and light reuse on in its
+#                     variants, a variant with a feature this engine doesn't know, a shader that no longer compiles.
+#                     --list-check must still pass with it, with "1 no longer compile"
+#   --reuse           rendering/pathtracing/indirect_reuse: its passes are a pipeline variant beside the trace's. Record with
+#                     --spp=4, and --list-age --reuse adds the same at 1 sample per pixel with one feature more compiled in,
+#                     whose passes could stand in for the 4 sample ones: --list-check --reuse --spp=4 must still find both
 #   --out=path.png    save the last frame
 #   --raster          raster only, with the passes the fork adds over Godot's: blended OIT surfaces, two refracting
 #                     (screen-reading) surfaces for the refraction second layer, plain alpha. Run on lavapipe with
@@ -38,9 +57,14 @@ var max_frames := 3000
 var material_count := 12
 var load_frames := 0
 var stagger := 0
+var fog_off := 0
+var no_fog := false
+var fog_off_snow := false
 var snow := false
+var reuse := false
 var pending_nodes: Array = [] # Nodes, or "snow": its material is made on arrival (a material counts once it exists).
 var raster := false
+var list_check := false
 var env: Environment
 
 
@@ -74,8 +98,27 @@ func _ready() -> void:
 			frames = int(a.substr(9))
 		elif a.begins_with("--max-frames="):
 			max_frames = int(a.substr(13))
+		elif a.begins_with("--fog-off="):
+			fog_off = int(a.substr(10))
+		elif a == "--fog-off-snow":
+			fog_off_snow = true
+		elif a == "--no-fog":
+			no_fog = true
 		elif a.begins_with("--load-frames="):
 			load_frames = int(a.substr(14))
+		elif a == "--list-check":
+			list_check = true
+			# Off, or some 20 frames after the materials came in the shadow rays go inline and the exact variant builds behind
+			# the one that draws the same: not ready by its reasons, which are all this check has to go by.
+			ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
+		elif a == "--list-age":
+			_age_list.call_deferred()
+			return
+		elif a.begins_with("--list="):
+			ProjectSettings.set_setting("rendering/pathtracing/precompile/project_list", a.substr(7))
+		elif a == "--reuse":
+			reuse = true
+			ProjectSettings.set_setting("rendering/pathtracing/indirect_reuse", true)
 		elif a == "--raster":
 			raster = true
 		elif a.begins_with("--out="):
@@ -132,7 +175,7 @@ func _build() -> void:
 		mi.mesh = sphere
 		mi.material_override = _shader_material(i)
 		mi.position = Vector3((i % cols - (cols - 1) * 0.5) * 1.2, 0.5, -int(i / cols) * 1.3)
-		if stagger > 0:
+		if stagger > 0 or list_check:
 			pending_nodes.append(mi)
 		else:
 			add_child(mi)
@@ -171,12 +214,29 @@ func _build() -> void:
 	env.pathtracing_enabled = load_frames == 0 and not raster
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = 2
+	if fog_off > 0:
+		# Strong enough that a frame still fogged shows at a glance.
+		env.fog_light_color = Color(0.9, 0.5, 0.2)
+		env.fog_density = 0.08
+		env.fog_height_density = 0.3
+		env.fog_height = 1.0
+		env.fog_sun_scatter = 0.5
+		env.fog_aerial_perspective = 0.3
+		env.fog_sky_affect = 1.0
+		env.volumetric_fog_density = 0.08
+		env.volumetric_fog_sky_affect = 1.0
+		_set_fog(not no_fog)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 3.0, 5.0), Vector3(0, 0.3, -1.5))
+
+
+func _set_fog(on: bool) -> void:
+	env.fog_enabled = on
+	env.volumetric_fog_enabled = on
 
 
 func _raster_shader(code: String) -> ShaderMaterial:
@@ -294,7 +354,58 @@ func _reasons() -> int:
 	return RenderingServer.get_rendering_not_ready_reasons()
 
 
+func _age_list() -> void:
+	var path: String = ProjectSettings.get_setting("rendering/pathtracing/precompile/project_list")
+	var f := FileAccess.open_compressed(path, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
+	var list: Dictionary = f.get_var()
+	f = null
+	if reuse:
+		for v in list.variants.duplicate(true):
+			var with_mud := PackedStringArray(v.features)
+			assert(with_mud.has("no_mud"))
+			with_mud.remove_at(with_mud.find("no_mud"))
+			list.variants.append({"features": with_mud, "samples": 1, "bounces": v.bounces, "frames": 1000})
+	for v in list.variants:
+		var features := PackedStringArray(v.features)
+		features.append_array(["reordering", "light_reuse", "no_feature_left_out_since"])
+		v.features = features
+	list.variants.append({"features": PackedStringArray(["not_known_here"]), "samples": 1, "bounces": 2, "frames": 1000000})
+	list.materials.append({"code": "shader_type spatial;\nvoid fragment() { ALBEDO = gone_since(); }\n", "procedural": false})
+	f = FileAccess.open_compressed(path, FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
+	f.store_var(list)
+	f = null
+	print("PRECOMPILE_LIST aged variants=%d materials=%d" % [list.variants.size(), list.materials.size()])
+	get_tree().quit()
+
+
+func _run_list_check() -> void:
+	var pending := RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+	var t0 := Time.get_ticks_usec()
+	var built := false
+	var quiet := 0
+	while quiet < 5 and Time.get_ticks_usec() - t0 < 600000000:
+		await RenderingServer.frame_post_draw
+		var r := _reasons()
+		built = built or (r & RenderingServer.RENDERING_NOT_READY_PIPELINE_PRECOMPILE) != 0
+		quiet = quiet + 1 if (r & (pending | RenderingServer.RENDERING_NOT_READY_PIPELINE_PRECOMPILE)) == 0 else 0
+	var loaded_ms := (Time.get_ticks_usec() - t0) / 1000.0
+	for n in pending_nodes:
+		add_child(n)
+	var not_ready := 0
+	for i in frames:
+		await RenderingServer.frame_post_draw
+		# (The first frame after they come in may still report what it gathered before them.)
+		not_ready += 1 if i > 0 and (_reasons() & pending) != 0 else 0
+	print("PRECOMPILE_LIST built_at_start=%d loading_ms=%.1f frames=%d not_ready=%d %s" % [int(built), loaded_ms, frames, not_ready, "PASS" if built and not_ready == 0 else "FAIL"])
+	if out != "":
+		get_viewport().get_texture().get_image().save_png(out)
+	get_tree().quit()
+
+
 func _run() -> void:
+	if list_check:
+		await _run_list_check()
+		return
 	# The loading screen: raster frames while the recorded variants precompile; the clock starts when tracing does.
 	if load_frames > 0:
 		for i in load_frames:
@@ -345,4 +456,19 @@ func _run() -> void:
 	if out != "":
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
+	if fog_off > 0:
+		if fog_off_snow:
+			for i in max_frames:
+				await RenderingServer.frame_post_draw
+				if i >= 2 and (_reasons() & waiting) == 0:
+					break
+			add_child(_snow_box())
+		_set_fog(false)
+		var unready := 0
+		for i in fog_off:
+			await RenderingServer.frame_post_draw
+			unready += 1 if (_reasons() & waiting) != 0 else 0
+		print("PRECOMPILE_FOG_OFF frames=%d not_ready=%d" % [fog_off, unready])
+		if out != "":
+			get_viewport().get_texture().get_image().save_png(out.get_basename() + "_after.png")
 	get_tree().quit()

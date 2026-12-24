@@ -2670,7 +2670,12 @@ void OpenXRAPI::end_frame() {
 		}
 	}
 
-	Rect2i new_render_region = (render_state.render_region != Rect2i()) ? render_state.render_region : Rect2i(Point2i(0, 0), render_state.main_swapchain_size);
+	Rect2i new_render_region = Rect2i(Point2i(0, 0), render_state.main_swapchain_size);
+	if (render_state.render_region != Rect2i()) {
+		new_render_region = render_state.render_region;
+	} else if (render_state.drawn_region != Rect2i()) {
+		new_render_region = render_state.drawn_region;
+	}
 
 	for (XrCompositionLayerProjectionView &projection_view : render_state.projection_views) {
 		projection_view.subImage.imageRect.offset.x = new_render_region.position.x;
@@ -2850,6 +2855,18 @@ double OpenXRAPI::get_render_target_size_multiplier() const {
 void OpenXRAPI::set_render_target_size_multiplier(double multiplier) {
 	render_target_size_multiplier = multiplier;
 	set_render_state_multiplier(multiplier);
+}
+
+Rect2i OpenXRAPI::get_drawn_region() const {
+	ERR_NOT_ON_RENDER_THREAD_V(Rect2i());
+
+	return render_state.drawn_region;
+}
+
+void OpenXRAPI::set_drawn_region(const Rect2i &p_drawn_region) {
+	ERR_NOT_ON_RENDER_THREAD;
+
+	render_state.drawn_region = p_drawn_region;
 }
 
 Rect2i OpenXRAPI::get_render_region() const {

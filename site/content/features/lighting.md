@@ -7,23 +7,31 @@ share: "home-lights.jpg"
 ---
 
 - **4096 lights** (upstream 64): camera-following light grid with resampled importance sampling.
-- **Emissive surfaces as lights** (`rendering/pathtracing/emissive_lights`).
+- **Emissive surfaces as lights** (`rendering/pathtracing/emissive_lights`, `emissive_light_pool`): glowing meshes light the scene, their triangles picked by the light they send; the points light rays go to are drawn once a frame, before the trace.
 - **Light visibility memory** (`rendering/pathtracing/light_visibility_memory`): hidden lights stop taking samples.
-- **Radiance cache** (`rendering/pathtracing/radiance_cache`): bounces end on cached light.
+- **Radiance cache** (`rendering/pathtracing/radiance_cache`): bounces end on cached light, which fades soon after a lamp goes off or a door shuts.
 - **Transmission bounces** (`rendering/pathtracing/transmission_bounces`): glass, ice and water get their own bounce budget; matches 6 bounces in about 70% of the time, so icicles under an eave no longer go dark at the default 3.
 - **Light reuse** (`rendering/pathtracing/light_reuse`, off by default): ReSTIR DI reuses light samples across pixels and frames.
 - **Indirect light reuse** (`rendering/pathtracing/indirect_reuse`, off by default): ReSTIR GI; rooms and shade lit by bounced light are far less noisy at the same samples.
-- **Inline shadow rays** (`rendering/pathtracing/inline_shadow_rays_auto`; `inline_shadow_call_batch`, `inline_shadow_rays_auto_batched`): shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.
-- **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
 
   ![A window-lit room at 4 samples per pixel, indirect light reuse off and on](media/indirect-reuse.jpg)
 
   *Indirect light reuse: the same 4 samples per pixel, off then on; both brightened 3x to show the noise.*
 
+- **Inline shadow rays** (`rendering/pathtracing/inline_shadow_rays_auto`; `inline_shadow_call_batch`, `inline_shadow_rays_auto_batched`): shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.
+- **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
+- **Thin casters** (`rendering/pathtracing/thin_shadow_ray_share`; `render_mode rt_thin_caster` in shaders): grass blades and herb leaves are opaque to the ray tracing hardware, and a share of the shadow rays still measures the light they let through.
+- **Sky rays by need** (`rendering/pathtracing/sky_ray_by_share`, `sky_light_sampling_by_need`): rays that check for open sky go mostly to the shade, where the sky's light counts, and are left out under an even sky, which the bounce ray finds by itself.
+- **Light on transparents** (`rendering/pathtracing/transparent_lighting/enabled`, `bounce`, `bounce_block`): transparents drawn over a path traced frame, such as rain, smoke and glass, take direct, sky and bounced light from a light grid, refreshed only where they are seen.
+
 - **Flickering lights** (`Light3D.flicker_mode`): a light-style pattern or a failing lamp with seeded faults, with its emissive material following.
 - Shadow-only casters bounce light.
-- **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, Forward+, and Mobile with `rendering/lights_and_shadows/mobile/cached_shadows`; `far_cascades_every_other_frame`): the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.
+- **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, Forward+, and Mobile with `rendering/lights_and_shadows/mobile/cached_shadows`; `far_cascades_every_other_frame`, `swaying_casters_kept_from`, `far_cascades_kept_frames`, `kept_cascades_draw_movers`): the sun's far shadows redraw still casters only when they change, and moving ones each frame; while the sun and camera hold nearly still, the far cascades take turns, each redrawn every other frame, so no frame draws them all. On Forward+, swaying plants redraw every other frame or less often past the first cascade, and people, cars and particles every frame.
 - **Cached shadows on Mobile** (`rendering/lights_and_shadows/mobile/cached_shadows`; `mobile/cached_shadow_restore`): the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.
+- **Contact shadows on Mobile** (`rendering/lights_and_shadows/mobile/screen_space_shadows`): the Mobile renderer draws Forward+'s screen-space sun shadows where it draws a depth prepass, as with ambient occlusion on.
+- **Single-pass lamp shadows** (`rendering/lights_and_shadows/positional_shadow/single_pass_lamps`): on Forward+, what moves in the shadows of all spot and omni lights is drawn in one pass, and a mesh several lights see is one instanced draw.
+- **Soft sun shadows** (`DirectionalLight3D.light_angular_distance`): on Forward+, shadows blur as wide as a sun of that size makes them, matching path tracing.
+- **Shadow detail by texel** (`rendering/mesh_lod/lod_change/shadow_texel_lod`): lamps and suns draw each caster no finer than their shadow map can show. Generated trees and shrubs carry simpler shadow-only levels for it, with every leaf keeping its place and area.
 - **Smoke shadows** (`rendering/lights_and_shadows/smoke_shadows/mode`, off by default; `size`, `max_distance`; `GeometryInstance3D.transmittance_shadow_density`): particle and billboard smoke casts soft sun shadows on the ground, walls and smoke behind it; Fourier keeps shading through a plume's depth.
 - **Bounced light on Mobile** (`rendering/global_illumination/sdfgi/mobile/enabled`, off by default): the Mobile renderer lights every surface from SDFGI's probe grid, the way Forward+ lights moving objects, with a smaller cascade (`mobile/cascade_size` 64) sized for phones.
 - **Thin-geometry ambient occlusion** (`rendering/environment/ssao/visibility_bitmask`, `visibility_bitmask_thickness`): screen-space ambient occlusion treats each depth sample as a thin slab, so grass and leaves darken only what lies just behind them.

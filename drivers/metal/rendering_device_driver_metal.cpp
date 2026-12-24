@@ -1560,7 +1560,7 @@ String RenderingDeviceDriverMetal::_pipeline_get_cache_path() const {
 	return path;
 }
 
-bool RenderingDeviceDriverMetal::pipeline_cache_create(const Vector<uint8_t> &p_data) {
+bool RenderingDeviceDriverMetal::pipeline_cache_create(const String &p_directory, uint64_t p_max_size) {
 	return false;
 	// TODO: Convert to metal-cpp when pipeline caching is re-enabled
 	// CharString path = _pipeline_get_cache_path().utf8();
@@ -1574,13 +1574,9 @@ void RenderingDeviceDriverMetal::pipeline_cache_free() {
 	archive = nullptr;
 }
 
-size_t RenderingDeviceDriverMetal::pipeline_cache_query_size() {
-	return archive_count * 1024;
-}
-
-Vector<uint8_t> RenderingDeviceDriverMetal::pipeline_cache_serialize() {
+void RenderingDeviceDriverMetal::pipeline_cache_save(uint64_t p_min_growth, bool p_closing) {
 	if (!archive) {
-		return Vector<uint8_t>();
+		return;
 	}
 
 	// TODO: Convert to metal-cpp when pipeline caching is re-enabled
@@ -1588,12 +1584,11 @@ Vector<uint8_t> RenderingDeviceDriverMetal::pipeline_cache_serialize() {
 	// NS::URL *target = NS::URL::fileURLWithPath(NS::String::string(path.get_data(), NS::UTF8StringEncoding));
 	// NS::Error *error = nullptr;
 	// if (archive->serializeToURL(target, &error)) {
-	//     return Vector<uint8_t>();
+	//     return;
 	// } else {
 	//     print_line(error->localizedDescription()->utf8String());
-	//     return Vector<uint8_t>();
+	//     return;
 	// }
-	return Vector<uint8_t>();
 }
 
 #pragma mark - Rendering
@@ -2342,25 +2337,37 @@ void RenderingDeviceDriverMetal::command_trace_rays(CommandBufferID p_cmd_buffer
 // ----- TIMESTAMP -----
 
 RDD::QueryPoolID RenderingDeviceDriverMetal::timestamp_query_pool_create(uint32_t p_query_count) {
-	return QueryPoolID(1);
+	return QueryPoolID(memnew(MDTimestampPool(device)));
 }
 
 void RenderingDeviceDriverMetal::timestamp_query_pool_free(QueryPoolID p_pool_id) {
+	MDTimestampPool *pool = (MDTimestampPool *)(p_pool_id.id);
+	if (active_timestamp_pool == pool) {
+		active_timestamp_pool = nullptr;
+	}
+	memdelete(pool);
 }
 
 void RenderingDeviceDriverMetal::timestamp_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) {
-	// Metal doesn't support timestamp queries, so we just clear the buffer.
-	bzero(r_results, p_query_count * sizeof(uint64_t));
+	((MDTimestampPool *)(p_pool_id.id))->get_results(p_query_count, r_results);
 }
 
 uint64_t RenderingDeviceDriverMetal::timestamp_query_result_to_time(uint64_t p_result) {
-	return p_result;
+	return p_result; // Nanoseconds already.
 }
 
 void RenderingDeviceDriverMetal::command_timestamp_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) {
+	MDTimestampPool *pool = (MDTimestampPool *)(p_pool_id.id);
+	if (pool->reset(_frames_drawn)) {
+		// For this command buffer, and for the frame's others as they begin.
+		active_timestamp_pool = pool;
+		((MDCommandBufferBase *)(p_cmd_buffer.id))->begin_timestamps(pool);
+	}
 }
 
 void RenderingDeviceDriverMetal::command_timestamp_write(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {
+	MDCommandBufferBase *cb = (MDCommandBufferBase *)(p_cmd_buffer.id);
+	cb->write_timestamp((MDTimestampPool *)(p_pool_id.id), p_index);
 }
 
 #pragma mark - Labels
@@ -2386,6 +2393,7 @@ void RenderingDeviceDriverMetal::command_insert_breadcrumb(CommandBufferID p_cmd
 void RenderingDeviceDriverMetal::begin_segment(uint32_t p_frame_index, uint32_t p_frames_drawn) {
 	_frame_index = p_frame_index;
 	_frames_drawn = p_frames_drawn;
+	active_timestamp_pool = nullptr;
 }
 
 void RenderingDeviceDriverMetal::end_segment() {
@@ -2685,6 +2693,7 @@ uint64_t RenderingDeviceDriverMetal::api_trait_get(ApiTrait p_trait) {
 bool RenderingDeviceDriverMetal::has_feature(Features p_feature) {
 	switch (p_feature) {
 		case SUPPORTS_HALF_FLOAT:
+		case SUPPORTS_SHADER_16_BIT_TYPES:
 			return true;
 		case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:
 			return true;

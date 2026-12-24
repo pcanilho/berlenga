@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.sha }}
 
-      - name: Build the PhysX SDKs (Android arm64, CPU only)
+      - name: Build the PhysX SDKs (Android arm64 + x86_64, CPU only)
         uses: ./.github/actions/physx-sdk
         with:
           platform: android
@@ -89,7 +89,7 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           sudo apt-get update -q && sudo apt-get install -y -q qemu-user-static > /dev/null
 
-      - name: PhysX SDKs (Android arm64, from the phone-sdk job's cache)
+      - name: PhysX SDKs (Android arm64 + x86_64, from the phone-sdk job's cache)
         uses: ./.github/actions/physx-sdk
         with:
           platform: android
@@ -97,7 +97,7 @@ jobs:
       - name: SDK paths
         run: |
           root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/physx-sdk"
-          echo "PHYSX_SDK=$root/physx/install/android-arm64-godot/PhysX" >> "$GITHUB_ENV"
+          echo "PHYSX_SDK=$root/physx/install/android-godot/PhysX" >> "$GITHUB_ENV"
 
       - name: PhysX smoke test (Android binary under qemu)
         run: |
@@ -185,7 +185,7 @@ jobs:
       - name: SDK paths
         run: |
           root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/physx-sdk"
-          echo "PHYSX_SDK=$root/physx/install/ios-arm64-godot/PhysX" >> "$GITHUB_ENV"
+          echo "PHYSX_SDK=$root/physx/install/ios-godot/PhysX" >> "$GITHUB_ENV"
 
       - name: PhysX smoke test (link check for an iOS device)
         run: |

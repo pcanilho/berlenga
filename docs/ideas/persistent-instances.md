@@ -522,6 +522,16 @@ difference is printed as an `RT_PERSISTENT_MISMATCH` line. It catches dependenci
 contents. Side effects that a kept slot skips, such as cache use marks, need the pixel A/B against
 `persistent_instances` off, run past the caches' 120-frame lifetimes.
 
+### Words nobody wrote: `BERLENGA_RT_FILL_RECORD_TABLE=1`
+
+The record table holds a MultiMesh record for every TLAS record, then the source slot of each shared cage copy, then the
+sources' addresses. The MultiMesh record pass writes the first part only. The hit shader took "no address of its own" to
+mean "a shared cage copy", but a MultiMesh without colours and custom data has none either: its hits read a source slot
+nobody had written, and with it an address up to 32 GB past the table. The row's layout tells the two apart.
+
+A new buffer often reads as zeros, which hides such a fault. This switch fills the table with 0x7E when it is made, so
+that the read faults on every device. The Precheck runs `docs/bench/persistent_mm` with it (`--scene=bare`).
+
 ## Sources (stage C)
 
 - Unity, Batched Compute Skinning (Skinned Mesh Renderer mode, released):

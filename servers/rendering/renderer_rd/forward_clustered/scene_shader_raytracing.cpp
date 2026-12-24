@@ -30,6 +30,8 @@
 
 #include "scene_shader_raytracing.h"
 
+#include "render_raytracing_volumes.h"
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
@@ -52,6 +54,11 @@
 #include "servers/rendering/storage/environment_storage.h"
 
 #include <cstring>
+
+// Set for a material that reads RAY_CHEAP_HIT (usage define, kept in its render_mode_defines).
+#define RT_CHEAP_HIT_USED_DEFINE "#define RAY_CHEAP_HIT_USED"
+// The same for RAY_IS_DIFFUSE.
+#define RT_DIFFUSE_HIT_USED_DEFINE "#define RAY_IS_DIFFUSE_USED"
 
 using namespace RendererSceneRenderImplementation;
 
@@ -292,6 +299,11 @@ bool SceneShaderRaytracing::opaque_shadow_traversal() {
 	return enabled;
 }
 
+bool SceneShaderRaytracing::thin_casters_opaque() {
+	static const bool enabled = opaque_shadow_traversal() && float(GLOBAL_GET("rendering/pathtracing/thin_shadow_ray_share")) > 0.0f;
+	return enabled;
+}
+
 void SceneShaderRaytracing::ShaderData::set_code(const String &p_code) {
 	code = p_code;
 
@@ -492,6 +504,11 @@ SceneShaderRaytracing::ShaderData::ShaderData() :
 
 SceneShaderRaytracing::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderRaytracing::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 
 	// Tear down raygen only (no raster shader RID).
 	if (raygen_version.is_valid()) {
@@ -553,6 +570,8 @@ SceneShaderRaytracing::~SceneShaderRaytracing() {
 	}
 	if (recorded_variants_dirty) {
 		_save_recorded_variants();
+	} else if (recording_list) {
+		_save_pipeline_list(); // With the last frames counted.
 	}
 	// Variant builds in flight compiled against the state being dropped.
 	_poll_variant_tasks(true);
@@ -600,6 +619,10 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	RD::ShaderStageSPIRVData base_any_hit_stage;
 	bool base_any_hit_valid = false;
 	bool bounce_hit_groups = false; // rendering/pathtracing/bounce_hit_groups when the build started.
+	bool cheap_camera_hits = false; // rendering/pathtracing/cheap_camera_hits when the build started.
+	bool diffuse_hit_groups = false; // rendering/pathtracing/diffuse_hit_groups when the build started.
+	LocalVector<uint32_t> diffuse_hg; // As bounce_hg: its diffuse hit group (materials that read RAY_IS_DIFFUSE).
+	LocalVector<uint32_t> cheap_hg; // As bounce_hg: its cheap hit group (materials that read RAY_CHEAP_HIT).
 	LocalVector<uint32_t> bounce_hg; // Slot -> its bounce hit group in the pipeline, UINT32_MAX: none.
 	bool has_callables = false; // Every hit group gets a shadow callable (VariantCompileContext::call_template).
 
@@ -608,6 +631,8 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 		bool needs_compile = false;
 		bool uses_alpha_clip = false;
 		bool has_custom_any_hit = false; // Module carries its own AH stage.
+		bool reads_cheap_hit = false; // Reads RAY_CHEAP_HIT: gets a cheap hit group too.
+		bool reads_ray_is_diffuse = false; // Reads RAY_IS_DIFFUSE: gets a diffuse hit group too.
 		bool is_procedural = false;
 		String ch_src;
 		String ah_src;
@@ -744,7 +769,13 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	// New slot: preprocess here; heavy compile is on worker.
 	CustomShaderEntry entry;
 	entry.is_procedural = p_is_procedural;
-	const bool preprocessed = _preprocess_shader(p_material, p_is_procedural, entry);
+	const String code = material_storage->material_get_shader_code_rt(p_material);
+	const bool preprocessed = _preprocess_shader(code, p_is_procedural, entry);
+	if (recording_list && preprocessed && !(p_is_procedural ? entry.intersection_code.is_empty() : (entry.fragment_code.is_empty() && entry.vertex_code.is_empty()))) {
+		ListedMaterial &listed = listed_materials[hash];
+		listed.code = code;
+		listed.procedural = p_is_procedural;
+	}
 	if (preprocessed && reserved_index != UINT32_MAX && hit_group_slots[reserved_index].preloaded) {
 		HitGroupSlot &held = hit_group_slots[reserved_index];
 		if (held.state == HGState::Ready && _entry_to_dict(held.entry) == _entry_to_dict(entry)) {
@@ -753,6 +784,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 			held.entry = entry;
 			held.reserved = false;
 			held.preloaded = false;
+			held.listed = false;
 			slot_order_dirty = true;
 			ready_version++;
 			last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
@@ -922,7 +954,7 @@ Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entr
 	}
 	d["texture_uniforms"] = textures;
 	uint32_t bits = 0;
-	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural };
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants, p_entry.albedo_opacity };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		bits |= flags[i] ? (1u << i) : 0u;
 	}
@@ -967,10 +999,11 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 		r_entry.texture_uniforms.push_back(t);
 	}
 	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
-	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural };
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants, &r_entry.albedo_opacity };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
+	r_entry.uses_subsurface = r_entry.fragment_code.contains("sss_strength");
 	r_entry.render_mode_defines = p_dict["render_mode_defines"];
 	r_entry.alpha_texture_buffer_offset = (uint32_t)(int64_t)p_dict["alpha_texture_buffer_offset"];
 	return true;
@@ -1106,6 +1139,9 @@ void SceneShaderRaytracing::_load_recorded_variants() {
 
 void SceneShaderRaytracing::_save_recorded_variants() {
 	recorded_variants_dirty = false;
+	if (recording_list) {
+		_save_pipeline_list();
+	}
 	const String path = _recorded_variants_path();
 	if (path.is_empty()) {
 		return;
@@ -1184,14 +1220,119 @@ bool SceneShaderRaytracing::wants_startup_precompile() {
 	return f.is_valid() && f->get_line().begins_with("berlenga-rt-variants ") && !f->eof_reached() && f->get_line().strip_edges().length() == 8;
 }
 
+uint32_t SceneShaderRaytracing::_fit_recorded_variant(uint32_t p_rt_flags) const {
+	if (p_rt_flags & (RT_FLAG_DEBUG_VIS_ENABLED | RT_FLAG_TIMING_ENABLED)) {
+		return UINT32_MAX; // Tools, not play.
+	}
+	// What the settings and the device decide, as compute_rt_flags() reads them now: a list recorded with ray reordering
+	// is for a device without it too, and a setting changed since the last launch no longer builds what nobody asks for.
+	const uint32_t setup_mask = RT_FLAG_SER_ENABLED | RT_FLAG_DECALS_ENABLED | RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_ENHANCED | RT_FLAG_LIGHT_REUSE_ENABLED | RT_FLAG_SKY_NEE_ENABLED;
+	uint32_t setup = compute_rt_flags(RID(), false, false) & setup_mask;
+	if (p_rt_flags & RT_FLAG_HYBRID_GI) {
+		if (!GLOBAL_GET("rendering/raytraced_gi/enabled")) {
+			return UINT32_MAX;
+		}
+		setup &= ~uint32_t(RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_LIGHT_REUSE_ENABLED); // (RenderForwardClusteredPT::_rt_gi_flags())
+	}
+	if ((p_rt_flags & RT_FLAG_IR_PASSES) && !(setup & RT_FLAG_INDIRECT_REUSE_ENABLED)) {
+		return UINT32_MAX;
+	}
+	const uint32_t counts_kind = (p_rt_flags >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK;
+	if ((p_rt_flags & RT_FLAG_PATH_CORE) && (counts_kind == 3 ? !light_grid_wanted() : (int)GLOBAL_GET("rendering/pathtracing/path_core") == 0)) {
+		return UINT32_MAX; // (light_grid_flags(), path_camera_flags().)
+	}
+	uint32_t flags = (p_rt_flags & ~setup_mask) | setup;
+
+	if (GLOBAL_GET("rendering/pathtracing/inline_shadow_rays") || GLOBAL_GET("rendering/pathtracing/use_simple_shadows")) {
+		flags |= RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
+	} else if (!GLOBAL_GET("rendering/pathtracing/inline_shadow_rays_auto") || GLOBAL_GET("rendering/pathtracing/linear_swept_spheres")) {
+		flags &= ~uint32_t(RT_FLAG_RAY_QUERY_SHADOWS_ENABLED); // (Auto follows the scene's materials: as recorded.)
+	}
+	if (!GLOBAL_GET("rendering/pathtracing/scene_feature_elision")) {
+		flags &= ~uint32_t(RT_FLAG_SCENE_ELISION_MASK);
+	} else if (!(flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) || !_shadow_fallback_unused()) {
+		flags &= ~uint32_t(RT_FLAG_SCENE_NO_SHADOW_FALLBACK);
+	}
+	return flags;
+}
+
 void SceneShaderRaytracing::_precompile_recorded_variants() {
 	if (!GLOBAL_GET("rendering/pathtracing/precompile/recorded_variants") || !_precompile_allowed_on_device()) {
 		return;
 	}
 	const uint32_t max_variants = (uint32_t)MAX(0, (int)GLOBAL_GET("rendering/pathtracing/precompile/max_variants"));
+	LocalVector<uint32_t> chosen;
+	// A trace with indirect light reuse draws nothing without its passes' variant, so they are chosen together or not at
+	// all, and a passes' variant is never chosen by itself.
+	const auto choose = [&](uint32_t p_flags) {
+		const uint32_t passes = _needs_passes(p_flags) ? ir_pass_flags(p_flags) : p_flags;
+		const uint32_t added = (chosen.has(p_flags) ? 0 : 1) + (passes != p_flags && !chosen.has(passes) ? 1 : 0);
+		if (chosen.size() + added > max_variants) {
+			return false;
+		}
+		if (!chosen.has(p_flags)) {
+			chosen.push_back(p_flags);
+		}
+		if (!chosen.has(passes)) {
+			chosen.push_back(passes);
+		}
+		return true;
+	};
+	for (const RecordedVariant &rv : recorded_variants) {
+		const uint32_t flags = _fit_recorded_variant(rv.rt_flags);
+		if (flags != UINT32_MAX && !(flags & RT_FLAG_IR_PASSES)) {
+			choose(flags);
+		}
+	}
+	// Then from the project's list, the fewest that draw everything it traced: each time the one that stands in for the
+	// most left, itself included. A first launch waits for those; the exact ones are built when frames ask for them,
+	// and recorded for the next launch.
+	LocalVector<uint32_t> left;
+	for (const RecordedVariant &rv : listed_variants) {
+		const uint32_t flags = _fit_recorded_variant(rv.rt_flags);
+		if (flags != UINT32_MAX && !(flags & RT_FLAG_IR_PASSES) && !left.has(flags)) {
+			left.push_back(flags);
+		}
+	}
+	const auto covers = [](uint32_t p_flags, uint32_t p_wanted) {
+		return p_flags == p_wanted || _stand_in_cost(p_flags, p_wanted, false, false) != UINT32_MAX;
+	};
+	const auto drop_covered = [&](uint32_t p_flags) {
+		for (uint32_t i = 0; i < left.size();) {
+			if (covers(p_flags, left[i])) {
+				left.remove_at(i);
+			} else {
+				i++;
+			}
+		}
+	};
+	for (uint32_t flags : chosen) {
+		drop_covered(flags);
+	}
+	while (!left.is_empty() && chosen.size() < max_variants) {
+		uint32_t best = 0;
+		uint32_t best_count = 0;
+		for (uint32_t i = 0; i < left.size(); i++) {
+			uint32_t count = 0;
+			for (uint32_t wanted : left) {
+				count += covers(left[i], wanted) ? 1 : 0;
+			}
+			if (count > best_count) {
+				best = i;
+				best_count = count;
+			}
+		}
+		const uint32_t flags = left[best];
+		if (choose(flags)) {
+			drop_covered(flags);
+		} else {
+			left.remove_at(best); // One without passes may still fit.
+		}
+	}
+
 	HashSet<uint32_t> context_keys;
-	for (uint32_t i = 0; i < recorded_variants.size() && i < max_variants; i++) {
-		const uint32_t flags = recorded_variants[i].rt_flags;
+	for (uint32_t i = 0; i < chosen.size(); i++) {
+		const uint32_t flags = chosen[i];
 		if (pipeline_bundles.has(flags)) {
 			continue;
 		}
@@ -1199,23 +1340,247 @@ void SceneShaderRaytracing::_precompile_recorded_variants() {
 		// context, the others start from it once it is there (poll_precompiles()).
 		const uint32_t key = _compile_context_key(flags);
 		if (context_keys.has(key) && !variant_compile_contexts.has(key)) {
-			pending_precompiles.push_back(flags);
+			pending_precompiles.push_back(Pair<uint32_t, uint32_t>(flags, i + 1));
 			rendering_rt_compiles_in_flight.increment(); // Waiting for its context; counts as queued.
 			continue;
 		}
 		context_keys.insert(key);
-		_start_variant_task(flags, false, true);
+		_start_variant_task(flags, false, i + 1);
 		print_verbose(vformat("Path tracing: precompiling recorded pipeline variant 0x%x.", flags));
 	}
 }
 
+// The project's pipeline list (docs/ideas/pipeline-precompilation.md, "A list shipped with the project").
+
+static const char *PIPELINE_LIST_FORMAT = "berlenga-pathtracing-pipelines 1";
+
+static const struct {
+	const char *name;
+	uint32_t flag;
+} RT_VARIANT_FEATURE_NAMES[] = {
+	{ "ray_reconstruction", SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED },
+	{ "fog", SceneShaderRaytracing::RT_FLAG_FOG_ENABLED },
+	{ "reordering", SceneShaderRaytracing::RT_FLAG_SER_ENABLED },
+	{ "inline_shadows", SceneShaderRaytracing::RT_FLAG_RAY_QUERY_SHADOWS_ENABLED },
+	{ "depth_composite", SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED },
+	{ "volumetric_fog", SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED },
+	{ "decals", SceneShaderRaytracing::RT_FLAG_DECALS_ENABLED },
+	{ "indirect_reuse", SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED },
+	{ "indirect_reuse_enhanced", SceneShaderRaytracing::RT_FLAG_IR_ENHANCED },
+	{ "indirect_reuse_passes", SceneShaderRaytracing::RT_FLAG_IR_PASSES },
+	{ "light_reuse", SceneShaderRaytracing::RT_FLAG_LIGHT_REUSE_ENABLED },
+	{ "sky_light_sampling", SceneShaderRaytracing::RT_FLAG_SKY_NEE_ENABLED },
+	{ "hybrid_gi", SceneShaderRaytracing::RT_FLAG_HYBRID_GI },
+	{ "path_core", SceneShaderRaytracing::RT_FLAG_PATH_CORE },
+	{ "no_snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
+	{ "no_glaze", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GLAZE },
+	{ "no_ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
+	{ "no_mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "no_canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
+	{ "no_moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
+	{ "no_hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
+	{ "no_shadow_fallback", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SHADOW_FALLBACK },
+};
+
+String SceneShaderRaytracing::_pipeline_list_path() {
+	return GLOBAL_GET("rendering/pathtracing/precompile/project_list");
+}
+
+void SceneShaderRaytracing::_load_pipeline_list() {
+	listed_variants.clear();
+	listed_materials.clear();
+	const String path = _pipeline_list_path();
+	recording_list = Engine::get_singleton()->is_recording_pathtracing_pipelines();
+	if (recording_list && path.is_empty()) {
+		WARN_PRINT("--record-pathtracing-pipelines: rendering/pathtracing/precompile/project_list names no file, nothing is recorded.");
+		recording_list = false;
+	}
+	if (path.is_empty() || !FileAccess::exists(path)) {
+		return;
+	}
+	Ref<FileAccess> f = FileAccess::open_compressed(path, FileAccess::READ, FileAccess::COMPRESSION_ZSTD);
+	const Variant v = f.is_valid() ? f->get_var() : Variant();
+	const Dictionary list = v.get_type() == Variant::DICTIONARY ? Dictionary(v) : Dictionary();
+	if (list.get("format", String()) != Variant(PIPELINE_LIST_FORMAT)) {
+		WARN_PRINT(vformat("Path tracing: '%s' is not a pipeline list this engine reads; nothing is built from it.", path));
+		return;
+	}
+	const Array variants = list.get("variants", Array());
+	for (const Variant &vv : variants) {
+		const Dictionary d = vv.get_type() == Variant::DICTIONARY ? Dictionary(vv) : Dictionary();
+		uint32_t flags = 0;
+		bool known = d.has("features");
+		const PackedStringArray features = d.get("features", PackedStringArray());
+		for (const String &name : features) {
+			bool found = false;
+			for (const auto &feature : RT_VARIANT_FEATURE_NAMES) {
+				if (name == feature.name) {
+					flags |= feature.flag;
+					found = true;
+				}
+			}
+			// One this engine no longer leaves out is compiled in: still the same picture.
+			known = known && (found || name.begins_with("no_"));
+		}
+		if (!known) {
+			continue;
+		}
+		RecordedVariant rv;
+		rv.rt_flags = rt_flags_pack(flags, (uint32_t)MAX(1, int(d.get("samples", 1))), (uint32_t)MAX(0, int(d.get("bounces", 0))));
+		rv.traced_frames = (uint64_t)(int64_t)d.get("frames", 0);
+		listed_variants.push_back(rv);
+	}
+	const Array materials = list.get("materials", Array());
+	for (const Variant &mv : materials) {
+		const Dictionary d = mv;
+		ListedMaterial material;
+		material.code = d.get("code", String());
+		material.procedural = d.get("procedural", false);
+		if (material.code.is_empty()) {
+			continue;
+		}
+		SourceHash128 hash;
+		RendererRD::MaterialStorage::shader_code_rt_hash(material.code, hash.a, hash.b);
+		listed_materials[hash] = material;
+	}
+	print_line(vformat("PT_PIPELINE project list: %d variants, %d materials (recorded with %s)", listed_variants.size(), listed_materials.size(), String(list.get("engine", "another engine"))));
+}
+
+void SceneShaderRaytracing::_save_pipeline_list() {
+	// What the list held at start-up plus this launch: each launch with the option adds what it traced.
+	LocalVector<RecordedVariant> all(listed_variants);
+	for (const RecordedVariant &rv : recorded_variants) {
+		if (rv.traced_frames < RECORD_AFTER_TRACED_FRAMES || (rv.rt_flags & (RT_FLAG_DEBUG_VIS_ENABLED | RT_FLAG_TIMING_ENABLED))) {
+			continue;
+		}
+		bool found = false;
+		for (RecordedVariant &other : all) {
+			if (other.rt_flags == rv.rt_flags) {
+				other.traced_frames += rv.traced_frames;
+				found = true;
+			}
+		}
+		if (!found) {
+			all.push_back(rv);
+		}
+	}
+	struct MostTracedFirst {
+		bool operator()(const RecordedVariant &p_a, const RecordedVariant &p_b) const {
+			return p_a.traced_frames != p_b.traced_frames ? p_a.traced_frames > p_b.traced_frames : p_a.rt_flags < p_b.rt_flags;
+		}
+	};
+	all.sort_custom<MostTracedFirst>();
+
+	Array variants;
+	for (const RecordedVariant &rv : all) {
+		PackedStringArray features;
+		for (const auto &feature : RT_VARIANT_FEATURE_NAMES) {
+			if (rv.rt_flags & feature.flag) {
+				features.push_back(feature.name);
+			}
+		}
+		// The count rt_flags_pack() makes this mode from (dynamic: any count without a mode of its own).
+		static const int mode_samples[] = { 1, 2, 4, 3 };
+		Dictionary d;
+		d["features"] = features;
+		d["samples"] = mode_samples[(rv.rt_flags >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK];
+		d["bounces"] = (rv.rt_flags >> RT_MAX_BOUNCES_SHIFT) & RT_MAX_BOUNCES_MASK;
+		d["frames"] = rv.traced_frames;
+		variants.push_back(d);
+	}
+	Array materials;
+	for (const KeyValue<SourceHash128, ListedMaterial> &kv : listed_materials) {
+		Dictionary d;
+		d["code"] = kv.value.code;
+		d["procedural"] = kv.value.procedural;
+		materials.push_back(d);
+	}
+	Dictionary list;
+	list["format"] = PIPELINE_LIST_FORMAT;
+	list["engine"] = String(GODOT_VERSION_FULL_BUILD) + " " + String(GODOT_VERSION_HASH).substr(0, 10);
+	list["variants"] = variants;
+	list["materials"] = materials;
+
+	const String path = _pipeline_list_path();
+	const String tmp_path = path + ".tmp";
+	{
+		Ref<FileAccess> f = FileAccess::open_compressed(tmp_path, FileAccess::WRITE, FileAccess::COMPRESSION_ZSTD);
+		ERR_FAIL_COND_MSG(f.is_null(), vformat("--record-pathtracing-pipelines: can't write '%s'.", path));
+		f->store_var(list);
+	}
+	{
+		// Read back first: a full disk cuts the file without an error, and the list it replaces is still good.
+		Ref<FileAccess> f = FileAccess::open_compressed(tmp_path, FileAccess::READ, FileAccess::COMPRESSION_ZSTD);
+		if (f.is_null() || f->get_var() != Variant(list)) {
+			f.unref();
+			DirAccess::remove_absolute(tmp_path);
+			ERR_FAIL_MSG(vformat("--record-pathtracing-pipelines: '%s' could not be written in full; the list there is kept.", path));
+		}
+	}
+	Ref<DirAccess> da = DirAccess::create_for_path(path);
+	if (da.is_null() || da->rename(tmp_path, path) != OK) {
+		DirAccess::remove_absolute(tmp_path);
+		ERR_FAIL_MSG(vformat("--record-pathtracing-pipelines: can't write '%s'.", path));
+	}
+	print_line(vformat("PT_PIPELINE recorded to '%s': %d variants, %d materials", path, variants.size(), materials.size()));
+}
+
+// The list's materials take slots before any of them loads, Ready like the last launch's (_load_hit_group_entries), so
+// the first link of each variant holds them. Their hit groups are made from the source by this engine build.
+void SceneShaderRaytracing::_add_listed_materials() {
+	if (!GLOBAL_GET("rendering/pathtracing/precompile/recorded_hit_groups") || !async_compilation_enabled || !_precompile_allowed_on_device()) {
+		return;
+	}
+	uint32_t added = 0;
+	uint32_t stale = 0;
+	for (const KeyValue<SourceHash128, ListedMaterial> &kv : listed_materials) {
+		HashMap<SourceHash128, uint32_t, SourceHash128Hasher>::Iterator it = source_hash_to_slot.find(kv.key);
+		if (it != source_hash_to_slot.end() && (!hit_group_slots[it->value].reserved || hit_group_slots[it->value].preloaded)) {
+			continue; // The last launch's own record of it.
+		}
+		// Asked first, without a word: a shader edited since may use what this engine no longer has.
+		CustomShaderEntry entry;
+		if (!ShaderCompiler::is_code_valid(RSE::SHADER_SPATIAL, kv.value.code) || !_preprocess_shader(kv.value.code, kv.value.procedural, entry)) {
+			stale++;
+			continue;
+		}
+		HitGroupSlot slot;
+		slot.source_hash = kv.key;
+		slot.state = HGState::Ready;
+		slot.entry = entry;
+		slot.reserved = true;
+		slot.preloaded = true;
+		slot.listed = true;
+		if (it != source_hash_to_slot.end()) {
+			hit_group_slots[it->value] = slot;
+		} else {
+			source_hash_to_slot.insert(kv.key, hit_group_slots.size());
+			hit_group_slots.push_back(slot);
+		}
+		added++;
+	}
+	if (added > 0 || stale > 0) {
+		print_line(vformat("PT_PIPELINE project list: %d materials built at start-up, %d no longer compile", added, stale));
+	}
+}
+
 void SceneShaderRaytracing::poll_precompiles() {
+	bool startup_left = false;
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		startup_left = startup_left || kv.value.startup != 0;
+	}
+	if (startup_left) {
+		// Nothing may be traced yet (a loading screen): the start-up variants are linked with their materials here.
+		_drain_finished_builds();
+		_start_next_build_if_idle();
+	}
 	if (variant_tasks.is_empty() && pending_precompiles.is_empty()) {
 		return;
 	}
 	_poll_variant_tasks(false);
 	for (uint32_t i = 0; i < pending_precompiles.size();) {
-		const uint32_t flags = pending_precompiles[i];
+		const uint32_t flags = pending_precompiles[i].first;
+		const uint32_t startup = pending_precompiles[i].second;
 		const uint32_t key = _compile_context_key(flags);
 		bool context_building = false;
 		for (const VariantBuildTask *task : variant_tasks) {
@@ -1234,15 +1599,14 @@ void SceneShaderRaytracing::poll_precompiles() {
 			asked = asked || (task->rt_flags == flags && !task->ctx_only);
 		}
 		if (!asked && !failed_async_variants.has(flags)) {
-			_start_variant_task(flags, false, true);
+			_start_variant_task(flags, false, startup);
 			print_verbose(vformat("Path tracing: precompiling recorded pipeline variant 0x%x.", flags));
 		}
 	}
 }
 
-bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry) {
-	String code = RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material);
-	if (code.is_empty()) {
+bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_procedural, CustomShaderEntry &r_entry) {
+	if (p_code.is_empty()) {
 		return false;
 	}
 
@@ -1259,7 +1623,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.usage_flag_pointers["ALPHA_HASH_SCALE"] = &detected_alpha_clip;
 	bool detected_discard = false;
 	actions.usage_flag_pointers["DISCARD"] = &detected_discard;
-	actions.discard_replacement = "{ alpha = 0.0; return; }";
+	// The factor too: a premultiplied layer adds its light whatever its alpha.
+	actions.discard_replacement = "{ alpha = 0.0; premul_alpha = 0.0; return; }";
 
 	// Blend transparents need the per-HG any-hit for exact peel/accumulation.
 	bool detected_alpha = false;
@@ -1270,6 +1635,12 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
 	actions.usage_flag_pointers["ASSEMBLY_CUSTOM"] = &uses_instance_custom; // The owner record's, read the same way.
+	bool rest_variants = false;
+	actions.render_mode_flags["rt_vertex_rest_variants"] = &rest_variants;
+	bool opacity_albedo = false;
+	actions.render_mode_flags["rt_opacity_albedo"] = &opacity_albedo;
+	bool hair_strands = false;
+	actions.render_mode_flags["hair_strands"] = &hair_strands;
 	bool uses_custom_attribs = false;
 	actions.usage_flag_pointers["CUSTOM0"] = &uses_custom_attribs;
 	actions.usage_flag_pointers["CUSTOM1"] = &uses_custom_attribs;
@@ -1309,7 +1680,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.uniforms = &uniform_sink;
 
 	ShaderCompiler::GeneratedCode gen_code;
-	Error err = compiler.compile(RSE::SHADER_SPATIAL, code, &actions, String(), gen_code);
+	Error err = compiler.compile(RSE::SHADER_SPATIAL, p_code, &actions, String(), gen_code);
 	if (err != OK) {
 		WARN_PRINT(vformat("RT: Failed to preprocess %s shader; falling back to default material.",
 				p_is_procedural ? String("procedural") : String("custom")));
@@ -1319,24 +1690,28 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.is_procedural = p_is_procedural;
 	// The camera cut-out's discard is raygen's to do (camera rays start past the cut, rt_cutout_tmin()): a shader whose
 	// only discards are that cut-out stays opaque, with no any-hit, as its shadow maps keep the shared material.
-	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code) && !(raster_only_discards_ignored() && _discards_only_raster_passes(code)));
+	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code) && !(raster_only_discards_ignored() && _discards_only_raster_passes(p_code)));
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
+	r_entry.albedo_opacity = opacity_albedo && detected_alpha_clip && !r_entry.bounds_medium && !p_is_procedural && !hair_strands &&
+			(!detected_discard || RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code));
 	r_entry.may_refract = uses_transmission && uses_ior;
 	r_entry.displaces = !p_is_procedural && uses_displacement;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX || r_entry.casts_transmitted_shadow;
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
 	r_entry.uses_custom_attribs = uses_custom_attribs;
+	r_entry.rest_variants = rest_variants;
 	r_entry.vertex_code = gen_code.code.has("vertex") ? gen_code.code["vertex"] : String();
 	r_entry.fragment_code = gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
+	r_entry.uses_subsurface = r_entry.fragment_code.contains("sss_strength");
 	r_entry.fragment_globals = gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
 	if (p_is_procedural) {
 		r_entry.intersection_code = gen_code.code.has("intersection") ? gen_code.code["intersection"] : String();
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED" };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	for (const String &define : gen_code.defines) {
 		for (const char *rt_define : rt_render_mode_defines) {
 			if (define.strip_edges() == rt_define) {
@@ -1436,20 +1811,158 @@ bool SceneShaderRaytracing::is_precompiling() const {
 		return true;
 	}
 	for (const VariantBuildTask *task : variant_tasks) {
-		if (task->speculative) {
+		if (task->speculative && !_is_covered(task->rt_flags)) {
+			return true;
+		}
+	}
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		if (kv.value.startup != 0 && !_is_covered(kv.key)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
+bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) const {
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
-	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty) {
+	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty || it->value.link_failed) {
 		return false;
 	}
 	MutexLock lock(compile_lane.mutex);
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
+static uint32_t _bit_count(uint32_t p_bits) {
+	uint32_t count = 0;
+	for (; p_bits != 0; p_bits &= p_bits - 1) {
+		count++;
+	}
+	return count;
+}
+
+uint32_t SceneShaderRaytracing::_stand_in_cost(uint32_t p_flags, uint32_t p_rt_flags, bool p_last, bool p_this_frame) {
+	const uint32_t elision_mask = RT_FLAG_SCENE_ELISION_MASK;
+	const uint32_t feature_mask = ((1u << RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
+	const uint32_t fog_mask = RT_FLAG_FOG_ENABLED | RT_FLAG_VOLUMETRIC_FOG_ENABLED;
+	// Compiled in or not, these leave the picture and need nothing of their own, so a variant that has one more than this
+	// frame stands in for it. Fog switched off reads as none: the scene data then holds a fog of zero density and a froxel
+	// length of 0, so a cut from a foggy street to a room keeps tracing. Shadow rays find the same casters inline and
+	// traced.
+	const uint32_t harmless = fog_mask | RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
+	// Set = left out. A variant may leave out what this scene lacks. The traced shadow ray behind the inline ones is only
+	// counted as left out while shadows go inline, but what makes it needless holds either way.
+	const uint32_t left_out = (p_rt_flags & elision_mask) | (p_this_frame && _shadow_fallback_unused() ? uint32_t(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) : 0u);
+	// Any other feature switched off since has had its resources released this frame (light reuse's reservoirs, the
+	// timing image, ...; render_raytracing.cpp frees them as the setting turns off), and tracing a variant that still
+	// reads them crashed the device.
+	if ((p_flags & feature_mask & ~(p_rt_flags | harmless)) != 0 || (p_flags & elision_mask & ~left_out) != 0) {
+		return UINT32_MAX;
+	}
+	// The variant traced last may go on without a feature just switched on (its resources are made and simply not
+	// read), and with its own sample and bounce counts. Another must draw what this frame asks for, but for its fog,
+	// which may come a little later: a cut that changes the fog and brings in a feature the last variant left out.
+	const uint32_t missing = p_rt_flags & feature_mask & ~p_flags & ~uint32_t(RT_FLAG_RAY_QUERY_SHADOWS_ENABLED);
+	const uint32_t counts = ~((1u << RT_SAMPLE_MODE_SHIFT) - 1u);
+	const bool other_counts = ((p_flags ^ p_rt_flags) & counts) != 0;
+	if (!p_last && ((missing & ~(p_this_frame ? fog_mask : 0u)) != 0 || other_counts)) {
+		return UINT32_MAX;
+	}
+	// The fewest features missing, then the least compiled in for nothing.
+	return 64 * (_bit_count(missing) + (other_counts ? 1 : 0)) + _bit_count((p_flags ^ p_rt_flags) & (feature_mask | elision_mask));
+}
+
+bool SceneShaderRaytracing::_needs_passes(uint32_t p_rt_flags) {
+	return (p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) && !(p_rt_flags & (RT_FLAG_IR_PASSES | RT_FLAG_PATH_CORE));
+}
+
+uint32_t SceneShaderRaytracing::_ready_materials(uint32_t p_rt_flags) const {
+	uint32_t count = UINT32_MAX;
+	if (!is_pipeline_bundle_complete(p_rt_flags)) {
+		count = 0;
+		HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+		if (it != pipeline_bundles.end()) {
+			for (bool ready : it->value.live_ready_mask) {
+				count += ready ? 1 : 0;
+			}
+		}
+	}
+	// Reused light is shaded by the passes: a material they lack is missing as much as one the trace lacks.
+	return _needs_passes(p_rt_flags) ? MIN(count, _ready_materials(ir_pass_flags(p_rt_flags))) : count;
+}
+
+uint32_t SceneShaderRaytracing::find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready) const {
+	if (p_own_ready && _ready_materials(p_rt_flags) == UINT32_MAX) {
+		return p_rt_flags;
+	}
+	// Those that hold every material first, the best stand-in among them. While none does (a material has just arrived, or
+	// the scene is loading), the one that holds the most, this frame's own among them: a variant just built holds none.
+	uint32_t best = UINT32_MAX;
+	uint32_t best_cost = UINT32_MAX;
+	uint32_t best_materials = 0;
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		const uint32_t flags = kv.key;
+		uint32_t cost = 0;
+		if (flags == p_rt_flags) {
+			if (!p_own_ready) {
+				continue;
+			}
+		} else {
+			cost = kv.value.initial_pipeline_built ? _stand_in_cost(flags, p_rt_flags, flags == p_last_flags, true) : UINT32_MAX;
+			// Traced with reuse, it needs the passes' variant beside it.
+			if (cost == UINT32_MAX || (_needs_passes(flags) && !is_pipeline_bundle_ready(ir_pass_flags(flags)))) {
+				continue;
+			}
+		}
+		const uint32_t materials = _ready_materials(flags);
+		if (best == UINT32_MAX || materials > best_materials || (materials == best_materials && (cost < best_cost || (cost == best_cost && flags < best)))) {
+			best = flags;
+			best_cost = cost;
+			best_materials = materials;
+		}
+	}
+	return best;
+}
+
+uint32_t SceneShaderRaytracing::find_standby_variant(uint32_t p_full_flags) const {
+	if (is_pipeline_bundle_ready(p_full_flags)) {
+		return p_full_flags;
+	}
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		if (kv.value.initial_pipeline_built && _stand_in_cost(kv.key, p_full_flags, false, false) != UINT32_MAX) {
+			return kv.key;
+		}
+	}
+	return p_full_flags;
+}
+
+bool SceneShaderRaytracing::_is_covered(uint32_t p_rt_flags) const {
+	if (p_rt_flags & RT_FLAG_IR_PASSES) {
+		// Wanted for as long as a trace that runs with them is, also one still on its way.
+		const auto runs_with = [&](uint32_t p_trace) {
+			return _needs_passes(p_trace) && ir_pass_flags(p_trace) == p_rt_flags;
+		};
+		for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+			if (runs_with(kv.key) && !_is_covered(kv.key)) {
+				return false;
+			}
+		}
+		for (const VariantBuildTask *task : variant_tasks) {
+			if (!task->ctx_only && runs_with(task->rt_flags)) {
+				return false;
+			}
+		}
+		for (const Pair<uint32_t, uint32_t> &pending : pending_precompiles) {
+			if (runs_with(pending.first)) {
+				return false;
+			}
+		}
+	}
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		if (kv.key != p_rt_flags && _stand_in_cost(kv.key, p_rt_flags, false, false) != UINT32_MAX && _ready_materials(kv.key) == UINT32_MAX) {
+			return true;
+		}
+	}
+	return false;
 }
 
 uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
@@ -1469,6 +1982,20 @@ uint32_t SceneShaderRaytracing::path_wavefront_flags(uint32_t p_rt_flags) {
 	return path_camera_flags(p_rt_flags) | (2u << RT_SAMPLE_MODE_SHIFT);
 }
 
+bool SceneShaderRaytracing::emissive_pool_enabled() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/emissive_light_pool")); // Read once.
+	return enabled;
+}
+
+uint32_t SceneShaderRaytracing::light_grid_flags(uint32_t p_rt_flags) {
+	return path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT);
+}
+
+bool SceneShaderRaytracing::light_grid_wanted() {
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/enabled") &&
+			GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") == 0;
+}
+
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
 
 static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest);
@@ -1484,6 +2011,8 @@ static const struct {
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
+	{ "volume", SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME },
+	{ "media", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA },
 };
 
 String SceneShaderRaytracing::_scene_features_path() const {
@@ -1563,7 +2092,7 @@ uint32_t SceneShaderRaytracing::predict_loading_variant(uint32_t p_rt_flags) {
 		// (no slot held for one is left), none came for a few seconds and the predicted variant holds them all.
 		bool held_slot_left = false;
 		for (uint32_t i = 1; i < hit_group_slots.size() && !held_slot_left; i++) {
-			held_slot_left = hit_group_slots[i].reserved;
+			held_slot_left = hit_group_slots[i].reserved && !hit_group_slots[i].listed;
 		}
 		const bool quiet = !held_slot_left && now - MAX(last_slot_fill_usec, prediction_start_usec) >= SCENE_FEATURES_SETTLE_USEC && frames_since_slot_fill >= SCENE_FEATURES_SETTLE_FRAMES && is_pipeline_bundle_complete(predicted);
 		if (quiet || now - prediction_start_usec >= SCENE_FEATURES_GIVE_UP_USEC) {
@@ -1588,6 +2117,9 @@ void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	if (p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) {
 		// The reuse passes' own variant runs with it every frame (render_forward_clustered_pt.cpp): precompiled with it.
 		_count_traced_variant(ir_pass_flags(p_rt_flags));
+	}
+	if (light_grid_wanted()) {
+		_count_traced_variant(light_grid_flags(p_rt_flags)); // so does the transparents' light grid's
 	}
 }
 
@@ -1670,6 +2202,11 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 // the RT_FLAGS specialization constant. The material storage counts its materials' feature bits, so a material
 // loaded this frame is counted before the frame picks its variant; the variant switch keeps the image (see
 // render_forward_clustered_pt.cpp).
+bool SceneShaderRaytracing::_shadow_fallback_unused() {
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
+			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0;
+}
+
 uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return 0;
@@ -1701,10 +2238,14 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
 	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
 	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
-	const bool inline_shadows = use_inline_shadow_rays();
-	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
-			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
+	if (use_inline_shadow_rays() && _shadow_fallback_unused()) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
+	}
+	// No gas volume lately: the raygen leaves out delta tracking, the volume's lights and shimmer (60% of its
+	// instructions with caustics). The variant that leaves nothing out stands by, so a fire that starts traces with it
+	// from its second frame.
+	if (!RTVolumes::seen_recently()) {
+		flags |= RT_FLAG_SCENE_NO_VOLUME;
 	}
 	return flags;
 }
@@ -2212,6 +2753,14 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
 	}
+	if (emissive_pool_enabled()) {
+		inject_define(sources, "#define RT_EMISSIVE_POOL\n");
+	}
+	// Env BERLENGA_RT_COHERENT_TABLES=1: the tables hits read are coherent again (raytracing_inc.glsl), for A/B launches.
+	static const bool coherent_tables = OS::get_singleton()->get_environment("BERLENGA_RT_COHERENT_TABLES") == "1";
+	if (coherent_tables) {
+		inject_define(sources, "#define RT_COHERENT_TABLES\n");
+	}
 	// rendering/pathtracing/shading_normal_adaptation: Iray's shading normal adaption in place of the grazing-angle lerp
 	// (brdf_inc.glsl clampShadingNormal()). Env BERLENGA_PT_SHADING_NORMAL_ADAPT=0/1 overrides it for A/B launches.
 	static const bool shading_normal_adapt = []() {
@@ -2367,7 +2916,7 @@ void SceneShaderRaytracing::_variant_build_worker(VariantBuildTask *p_task) {
 	p_task->ok = p_task->pipeline.is_valid();
 }
 
-void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, bool p_speculative) {
+void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, uint32_t p_startup) {
 	const uint32_t key = _compile_context_key(p_rt_flags);
 	HashMap<uint32_t, VariantCompileContext>::ConstIterator cit = variant_compile_contexts.find(key);
 	if (p_ctx_only && cit != variant_compile_contexts.end()) {
@@ -2376,7 +2925,8 @@ void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_
 	VariantBuildTask *task = memnew(VariantBuildTask);
 	task->rt_flags = p_rt_flags;
 	task->ctx_only = p_ctx_only;
-	task->speculative = p_speculative;
+	task->speculative = p_startup != 0;
+	task->startup = p_startup;
 	task->start_usec = OS::get_singleton()->get_ticks_usec();
 
 	if (cit != variant_compile_contexts.end()) {
@@ -2391,10 +2941,10 @@ void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_
 	}
 
 	variant_tasks.push_back(task);
-	_pt_pipeline_log("compiling", p_rt_flags, p_ctx_only ? "worker shaders" : (p_speculative ? "worker precompile" : "worker"));
+	_pt_pipeline_log("compiling", p_rt_flags, p_ctx_only ? "worker shaders" : (task->speculative ? "worker precompile" : "worker"));
 	task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
-			&SceneShaderRaytracing::_variant_build_worker_static, task, /*high_priority=*/!p_speculative,
-			p_speculative ? "RT Variant Precompile" : "RT Variant Build");
+			&SceneShaderRaytracing::_variant_build_worker_static, task, /*high_priority=*/!task->speculative,
+			task->speculative ? "RT Variant Precompile" : "RT Variant Build");
 }
 
 void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
@@ -2430,6 +2980,7 @@ void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
 				if (_finish_initial_bundle(task->rt_flags, bundle, task->pipeline)) {
 					if (_has_filled_slots()) {
 						bundle.dirty = true;
+						bundle.startup = task->startup;
 					}
 					bundle.initial_pipeline_built = true;
 					_mark_bundle_used(bundle);
@@ -2556,7 +3107,7 @@ void SceneShaderRaytracing::_evict_unused_bundles() {
 	LocalVector<uint32_t> evict;
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 		const PipelineBundle &b = kv.value;
-		if (kv.key != building && b.last_used_tick + EVICT_AFTER_TICKS < bundle_tick && now - b.last_used_usec > EVICT_AFTER_USEC) {
+		if (kv.key != building && b.startup == 0 && b.last_used_tick + EVICT_AFTER_TICKS < bundle_tick && now - b.last_used_usec > EVICT_AFTER_USEC) {
 			evict.push_back(kv.key);
 		}
 	}
@@ -2686,6 +3237,8 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->base_any_hit_stage = ctx.base_any_hit_stage;
 	task->base_any_hit_valid = ctx.base_any_hit_valid;
 	task->bounce_hit_groups = GLOBAL_GET("rendering/pathtracing/bounce_hit_groups");
+	task->cheap_camera_hits = GLOBAL_GET("rendering/pathtracing/cheap_camera_hits");
+	task->diffuse_hit_groups = GLOBAL_GET("rendering/pathtracing/diffuse_hit_groups");
 	task->has_callables = ctx.has_callables;
 	{
 		RD::PipelineSpecializationConstant sc;
@@ -2706,6 +3259,8 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		PipelineBuildTask::SlotInput &si = task->slots[i];
 
 		si.uses_alpha_clip = slot.entry.uses_alpha_clip;
+		si.reads_cheap_hit = slot.entry.render_mode_defines.contains(RT_CHEAP_HIT_USED_DEFINE);
+		si.reads_ray_is_diffuse = slot.entry.render_mode_defines.contains(RT_DIFFUSE_HIT_USED_DEFINE);
 		si.is_procedural = slot.entry.is_procedural;
 		si.has_custom_any_hit = slot.entry.uses_alpha_clip ||
 				(slot.entry.needs_full_any_hit && !slot.entry.is_procedural && !slot.entry.fragment_code.is_empty());
@@ -2746,6 +3301,15 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			tex_defines += "#define RT_USES_CUSTOM_ATTRIBS\n";
 		}
 		tex_defines += entry.render_mode_defines;
+		if (entry.albedo_opacity && GLOBAL_GET("rendering/pathtracing/albedo_opacity_any_hit")) {
+			tex_defines += "#define RT_ALBEDO_OPACITY\n";
+		}
+		// Read by the includes, so they go right after the stage's #version. A material with rest variants (render_mode
+		// rt_vertex_rest_variants) reads a rested copy's hit; every other hit group leaves that code out.
+		const String stage_defines = entry.rest_variants ? String("#define RT_REST_VARIANTS\n") : String();
+		const auto insert_defines = [](const String &p_source, const String &p_defines) {
+			return p_defines.is_empty() ? p_source : p_source.insert(p_source.find("\n", p_source.find("#version")) + 1, p_defines);
+		};
 
 		String vertex_function;
 		String vertex_call;
@@ -2793,8 +3357,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
 			// The hit group's slot, which its hits record for their shade kernel (rendering/pathtracing/path_core 2).
-			const int ver = s.find("#version");
-			s = s.insert(s.find("\n", ver) + 1, vformat("#define RT_WF_SLOT %du\n", i));
+			s = insert_defines(s, vformat("#define RT_WF_SLOT %du\n", i) + stage_defines);
 			si.ch_src = s;
 		}
 		// Per-HG any-hit: alpha-clip materials need it for scissor, blend
@@ -2807,7 +3370,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-			si.ah_src = s;
+			si.ah_src = insert_defines(s, stage_defines);
 			if (ctx.has_callables && !entry.is_procedural) {
 				// Its any-hit's code again, for inline shadow rays (scene_raytracing_raygen.glsl #[callable]).
 				String c = ctx.call_template;
@@ -2817,7 +3380,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 				c = c.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 				c = c.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 				c = c.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-				si.call_src = c;
+				si.call_src = insert_defines(c, stage_defines);
 			}
 		}
 		if (entry.is_procedural && !ctx.is_template.is_empty()) {
@@ -3303,6 +3866,46 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		}
 	}
 
+	// Diffuse hit groups (rendering/pathtracing/diffuse_hit_groups): the bounce group of a material that reads
+	// RAY_IS_DIFFUSE again, its closest hit built with RT_DIFFUSE_HIT_GROUP true, so the detail the material leaves out
+	// after a diffuse scatter leaves its code and registers too. Mirror and glossy rays keep the bounce group.
+	LocalVector<uint32_t> &diffuse_hg = p_task->diffuse_hg;
+	diffuse_hg.resize(n);
+	for (uint32_t i = 0; i < n; i++) {
+		diffuse_hg[i] = bounce_hg[i];
+		if (!p_task->diffuse_hit_groups || !p_task->slots[i].reads_ray_is_diffuse || bounce_hg[i] == UINT32_MAX) {
+			continue;
+		}
+		RD::HitGroup hg = hit_groups[bounce_hg[i]];
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = RT_DIFFUSE_HIT_GROUP_CONSTANT_ID;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		sc.bool_value = true;
+		hg.closest_hit_shader.specialization_constants.push_back(sc);
+		diffuse_hg[i] = hit_groups.size();
+		hit_groups.push_back(hg);
+	}
+
+	// Cheap hit groups (rendering/pathtracing/cheap_camera_hits): a material that reads RAY_CHEAP_HIT again, its closest
+	// hit built with RT_CHEAP_HIT_GROUP true. The camera segment tries these first, record RT_SBT_RAY_TYPES * i + RT_SBT_RAY_TYPE_CHEAP.
+	LocalVector<uint32_t> &cheap_hg = p_task->cheap_hg;
+	cheap_hg.resize(n);
+	for (uint32_t i = 0; i < n; i++) {
+		cheap_hg[i] = UINT32_MAX;
+		if (!p_task->cheap_camera_hits || !p_task->slots[i].reads_cheap_hit || !hit_groups[i].closest_hit_shader.is_valid()) {
+			continue;
+		}
+		RD::HitGroup hg = hit_groups[i];
+		hg.callable_shader = RD::PipelineShader(); // shadow callables are looked up by slot, in the camera's records
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = RT_CHEAP_HIT_GROUP_CONSTANT_ID;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		sc.bool_value = true;
+		hg.closest_hit_shader.specialization_constants.push_back(sc);
+		cheap_hg[i] = hit_groups.size();
+		hit_groups.push_back(hg);
+	}
+
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
@@ -3319,16 +3922,20 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	finish();
 }
 
+void SceneShaderRaytracing::_release_build_shaders(PipelineBuildTask *p_task) {
+	for (uint32_t i = 0; i < p_task->slots.size(); i++) {
+		if (p_task->slots[i].existing_per_hg_shader.is_null() &&
+				i < p_task->new_per_hg_shaders.size() &&
+				p_task->new_per_hg_shaders[i].is_valid()) {
+			_shader_release(p_task->new_per_hg_shaders[i]);
+		}
+	}
+}
+
 void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) {
 	HashMap<uint32_t, PipelineBundle>::Iterator bit = pipeline_bundles.find(p_task->rt_flags);
 	if (bit == pipeline_bundles.end()) {
-		for (uint32_t i = 0; i < p_task->slots.size(); i++) {
-			if (p_task->slots[i].existing_per_hg_shader.is_null() &&
-					i < p_task->new_per_hg_shaders.size() &&
-					p_task->new_per_hg_shaders[i].is_valid()) {
-				_shader_release(p_task->new_per_hg_shaders[i]);
-			}
-		}
+		_release_build_shaders(p_task);
 		if (p_task->new_pipeline.is_valid()) {
 			RD::get_singleton()->free_rid(p_task->new_pipeline);
 		}
@@ -3341,6 +3948,8 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		_pt_pipeline_log("failed", p_task->rt_flags, vformat("%.1f ms", (OS::get_singleton()->get_ticks_usec() - p_task->start_usec) / 1000.0));
 		WARN_PRINT(vformat("RT: pipeline rebuild failed for variant 0x%x: %s",
 				p_task->rt_flags, p_task->error));
+		_release_build_shaders(p_task);
+		bundle.link_failed = true;
 		return;
 	}
 
@@ -3369,6 +3978,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	if (new_sbt.is_null()) {
 		WARN_PRINT(vformat("RT: hit_sbt_create failed for variant 0x%x.", p_task->rt_flags));
 		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		bundle.link_failed = true;
 		return;
 	}
 	RD::get_singleton()->set_resource_name(new_sbt, String("RT Hit SBT [flags=") + itos(p_task->rt_flags) + "]");
@@ -3378,17 +3988,34 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		WARN_PRINT(vformat("RT: hit_sbt_range_alloc failed for variant 0x%x.", p_task->rt_flags));
 		RD::get_singleton()->free_rid(new_sbt);
 		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		bundle.link_failed = true;
 		return;
 	}
 
 	// Record RT_SBT_RAY_TYPES * slot + ray type; slots >= n map to sentinel HG n. A slot without a bounce hit group
-	// (the setting off, or not built) answers bounces with its camera one, which is still exact.
+	// (the setting off, or not built) answers bounces with its camera one, which is still exact; the same without a cheap one.
 	LocalVector<uint32_t> indices;
 	indices.resize(sbt_size);
 	for (uint32_t i = 0; i < sbt_size; i++) {
 		const uint32_t slot = i / RT_SBT_RAY_TYPES;
-		const bool bounce = (i % RT_SBT_RAY_TYPES) == RT_SBT_RAY_TYPE_BOUNCE;
-		indices[i] = slot >= n ? n : (bounce && slot < p_task->bounce_hg.size() && p_task->bounce_hg[slot] != UINT32_MAX ? p_task->bounce_hg[slot] : slot);
+		if (slot >= n) {
+			indices[i] = n;
+			continue;
+		}
+		const uint32_t ray_type = i % RT_SBT_RAY_TYPES;
+		const LocalVector<uint32_t> *own = nullptr;
+		switch (ray_type) {
+			case RT_SBT_RAY_TYPE_BOUNCE: {
+				own = &p_task->bounce_hg;
+			} break;
+			case RT_SBT_RAY_TYPE_CHEAP: {
+				own = &p_task->cheap_hg;
+			} break;
+			case RT_SBT_RAY_TYPE_DIFFUSE: {
+				own = &p_task->diffuse_hg; // the bounce group where the material has none of its own
+			} break;
+		}
+		indices[i] = own && slot < own->size() && (*own)[slot] != UINT32_MAX ? (*own)[slot] : slot;
 	}
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
@@ -3462,6 +4089,20 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 			break;
 		}
 	}
+	if (target == pipeline_bundles.end()) {
+		// Then the start-up variants, in their order, while no built one already draws what they would.
+		for (HashMap<uint32_t, PipelineBundle>::Iterator it = pipeline_bundles.begin(); it != pipeline_bundles.end(); ++it) {
+			if (it->value.startup == 0 || !it->value.initial_pipeline_built) {
+				continue;
+			}
+			if (!it->value.dirty || _is_covered(it->key)) {
+				it->value.startup = 0; // Linked, or left until a frame asks for it.
+				_mark_bundle_used(it->value);
+			} else if (target == pipeline_bundles.end() || it->value.startup < target->value.startup) {
+				target = it;
+			}
+		}
+	}
 	if (target != pipeline_bundles.end()) {
 		KeyValue<uint32_t, PipelineBundle> &kv = *target;
 		PipelineBuildTask *task = _make_pipeline_build_task(kv.key, kv.value);
@@ -3469,6 +4110,7 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 			task->start_usec = OS::get_singleton()->get_ticks_usec();
 			_pt_pipeline_log("rebuilding", kv.key, vformat("slots %d", (int)task->slots.size()));
 			kv.value.dirty = false;
+			kv.value.link_failed = false;
 			compile_lane.to_be_built = task;
 			if (async_compilation_enabled) {
 				task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
@@ -3483,6 +4125,27 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 void SceneShaderRaytracing::drain_completed_compiles() {
 	bundle_tick++;
 	_evict_unused_bundles();
+	_drain_finished_builds();
+	// The slot order goes to disk once the materials have settled (nothing building), not on every arrival.
+	if (slot_order_dirty) {
+		bool idle;
+		{
+			MutexLock lock(compile_lane.mutex);
+			idle = compile_lane.to_be_built == nullptr;
+		}
+		if (idle) {
+			_save_slot_order();
+			if (recording_list) {
+				_save_pipeline_list();
+			}
+		}
+	}
+	if (recorded_variants_dirty) {
+		_save_recorded_variants();
+	}
+}
+
+void SceneShaderRaytracing::_drain_finished_builds() {
 	while (true) {
 		PipelineBuildTask *finished = nullptr;
 		{
@@ -3503,20 +4166,6 @@ void SceneShaderRaytracing::drain_completed_compiles() {
 
 		// Immediately pick up whatever's dirty now, rather than waiting for next frame's poll.
 		_start_next_build_if_idle();
-	}
-	// The slot order goes to disk once the materials have settled (nothing building), not on every arrival.
-	if (slot_order_dirty) {
-		bool idle;
-		{
-			MutexLock lock(compile_lane.mutex);
-			idle = compile_lane.to_be_built == nullptr;
-		}
-		if (idle) {
-			_save_slot_order();
-		}
-	}
-	if (recorded_variants_dirty) {
-		_save_recorded_variants();
 	}
 }
 
@@ -3559,6 +4208,7 @@ void SceneShaderRaytracing::_join_lane_for_shutdown() {
 		if (to_be_built->new_pipeline.is_valid()) {
 			RD::get_singleton()->free_rid(to_be_built->new_pipeline);
 		}
+		_release_build_shaders(to_be_built);
 		memdelete(to_be_built);
 	}
 }
@@ -3591,6 +4241,21 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_RADIANCE_OPAQUE\n";
 		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
 	}
+	// BERLENGA_PT_HIT_WORK=1 to 4 (environment, read at startup), timing only: how much of a surface's work the closest
+	// hit does, to split its cost (docs/ideas/pt-ray-cost.md, raytracing_closest_hit_common_inc.glsl).
+	if (const int64_t hit_work = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges().to_int(); hit_work >= 1 && hit_work <= 4) {
+		defines += vformat("\n#define RT_HIT_WORK %d\n", hit_work);
+		WARN_PRINT(vformat("BERLENGA_PT_HIT_WORK=%d: surfaces are shaded in part only (timing only).", hit_work));
+	}
+	// Shader execution reordering through NVIDIA's extension where the device has it (the SER variants only read it).
+	// The 4090 (driver 621.47) lost the device on the EXT path with rays hitting dense strand hair; NV is the path
+	// NVIDIA's titles ship on. BERLENGA_PT_SER_EXTENSION=ext keeps the EXT one for an A/B.
+	// The offline shader check (BERLENGA_SHADER_CHECK) compiles the NV spelling on any device with BERLENGA_PT_SER_EXTENSION=nv.
+	const bool ser_nv_check = !OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").is_empty() && OS::get_singleton()->get_environment("BERLENGA_PT_SER_EXTENSION").strip_edges().to_lower() == "nv";
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV) || ser_nv_check) {
+		defines += "\n#define RT_SER_NV\n";
+		print_line("Path tracing: shader execution reordering through VK_NV_ray_tracing_invocation_reorder where the device has SER.");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
@@ -3619,6 +4284,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && GLOBAL_GET("rendering/pathtracing/opacity_micromap_2state_indirect") &&
 			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
 		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
+	} else if (OS::get_singleton()->has_environment("BERLENGA_RT_OMM_2STATE_EMULATE")) {
+		// Debug: a device without micromaps draws what the two-state form would (raytracing_any_hit_body_inc.glsl), at the
+		// micro-triangle size the bake would take. Pictures only; it costs time rather than saving it.
+		defines += vformat("\n#define RT_OMM_2STATE_EMULATE %f\n", CLAMP(float(GLOBAL_GET("rendering/pathtracing/opacity_micromap_scale")), 0.25f, 64.0f));
 	}
 	// Cluster BLASes (render_raytracing_clusters.cpp): hits add the cluster's first triangle.
 	defines += RTClusters::shader_defines();
@@ -3638,6 +4307,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	_load_hit_group_entries();
 	_load_recorded_variants();
 	_load_scene_features();
+	_load_pipeline_list();
 
 	// Now create a version to access the embedded raytracing shader
 	raygen_shader_version = raygen_shader.version_create();
@@ -3680,6 +4350,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 				_start_variant_task(ir_pass_flags(predicted), true);
 				_start_variant_task(ir_pass_flags(predicted | RT_FLAG_DLSS_RR_ENABLED), true);
 			}
+			if (light_grid_wanted()) {
+				_start_variant_task(light_grid_flags(predicted), true);
+				_start_variant_task(light_grid_flags(predicted | RT_FLAG_DLSS_RR_ENABLED), true);
+			}
 		} else if (!async_compilation_enabled) {
 			// Built here, on the render thread, before the first frame. The variant the last launch traced most when
 			// there is one (it is the one the frames will ask for, on the 4090 an 18 s build each way); else a guess.
@@ -3714,6 +4388,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// A part's TLAS entry is its owner (or the owner's record) over the part's merged records
 		// (RenderingServer.mesh_set_parts): its object-to-world, before a merged record's own transform is folded in.
 		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "assembly_part_matrix";
 		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["VIEW_MATRIX"] = "read_view_matrix";
 		actions.renames["INV_VIEW_MATRIX"] = "inv_view_matrix";
@@ -3748,6 +4423,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		// Builtins.
 
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_raytracing_raygen.glsl
 		actions.renames["TIME"] = "global_time";
 		actions.renames["PREV_TIME"] = "global_prev_time";
 		actions.renames["EXPOSURE"] = "(1.0 / scene_data_block.data.emissive_exposure_normalization)";
@@ -3788,7 +4464,11 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output_unused.x";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
+		actions.renames["NEEDS_FULL_HIT"] = "needs_full_hit";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
+		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+			actions.renames["REGION_REACH" + itos(i)] = "true";
+		}
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
 		// Every path tracer sample is already a random estimate averaged by the sample count and the denoiser, so a
 		// texture choice is one more dimension of it. Read once, when the shaders are built.
@@ -3799,13 +4479,14 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";
-		actions.renames["RAY_IS_DIFFUSE"] = "rt_ray_is_diffuse(payload.packed_bounces_flags)";
+		actions.renames["RAY_IS_DIFFUSE"] = "rt_hit_ray_is_diffuse(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SPECULAR"] = "rt_ray_is_specular(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SINGULAR"] = "rt_ray_is_singular(payload.packed_bounces_flags)";
 		actions.renames["RAY_BOUNCES"] = "int(get_total_bounces(payload.packed_bounces_flags))";
 		actions.renames["RAY_DIFFUSE_BOUNCES"] = "int(get_diffuse_bounces(payload.packed_bounces_flags))";
 		actions.renames["RAY_FOOTPRINT"] = "(rt_cone_footprint_log2 > -1e29 ? exp2(rt_cone_footprint_log2) : 0.0)";
 		actions.renames["RAY_PATH_FOOTPRINT"] = "rt_path_footprint()"; // raytracing_material_eval_inc.glsl
+		actions.renames["RAY_CHEAP_HIT"] = "RT_CHEAP_HIT_GROUP"; // raytracing_inc.glsl
 		actions.renames["NORMAL_MAP"] = "normal_map";
 		actions.renames["BENT_NORMAL_MAP"] = "bent_normal_map"; // raster ambient only; the path tracer traces the real light
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth";
@@ -3925,6 +4606,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.usage_defines["IRRADIANCE"] = "#define CUSTOM_IRRADIANCE_USED\n";
 
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
+		actions.usage_defines["RAY_IS_DIFFUSE"] = String(RT_DIFFUSE_HIT_USED_DEFINE) + "\n"; // Gets a diffuse hit group.
+		actions.usage_defines["RAY_CHEAP_HIT"] = String(RT_CHEAP_HIT_USED_DEFINE) + "\n"; // Gets a cheap hit group.
 		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n"; // Virtual textures: the camera's hits ask for pages.
 
 		actions.render_mode_defines["skip_vertex_transform"] = "#define SKIP_TRANSFORM_USED\n";
@@ -3999,6 +4682,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		compiler.initialize(actions);
 	}
+	// (No variant is linked yet: the start-up builds hand over in poll_precompiles().)
+	_add_listed_materials();
 
 	// Raster shader/material/sampler defaults unused on RT path.
 	default_shader = RID();
@@ -4026,8 +4711,17 @@ void SceneShaderRaytracing::init(const String p_defines) {
 void SceneShaderRaytracing::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
 
-	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
+	// it; shaders are freed on this thread, but for one whose code changes its type.
+	LocalVector<ShaderData *> shaders;
+	{
+		MutexLock lock(singleton_mutex);
+		for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
+			shaders.push_back(E->self());
+		}
+	}
+	for (ShaderData *shader_data : shaders) {
+		shader_data->pipeline_hash_map.clear_pipelines();
 	}
 }
 

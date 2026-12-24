@@ -78,7 +78,7 @@ void PlantGenerator::_add_disc_leaf(const Transform3D &p_at, float p_radius, flo
 			// Inside the round leaf texture's outline (a disc of radius 0.5 about its middle), the
 			// sinus towards its base, where the main veins start.
 			b.uvs.push_back(Vector2(0.5f + 0.46f * lx / p_radius, 0.5f + 0.46f * lz / p_radius));
-			b.uv2s.push_back(Vector2(MIN(1.0f, p_wind_base + (1.0f - p_wind_base) * u), 0.0f));
+			b.uv2s.push_back(Vector2(_wind_weight(p_wind_base, u), 0.0f));
 			const float ao = 0.8f + 0.2f * u;
 			b.colors.push_back(Color(ao, ao, ao));
 		}

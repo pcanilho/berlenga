@@ -9,9 +9,16 @@
 "lighting#indirect-light-reuse": "YNNN",
 "lighting#inline-shadow-rays": "YNNN",
 "lighting#shadow-roulette": "YNNN",
+"lighting#thin-casters": "YNNN",
+"lighting#sky-rays-by-need": "YNNN",
+"lighting#light-on-transparents": "YNNN",
 "lighting#flickering-lights": "YYYY",
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
+"lighting#contact-shadows-on-mobile": "NNYN",
+"lighting#single-pass-lamp-shadows": "NYNN",
+"lighting#soft-sun-shadows": "YYNN",
+"lighting#shadow-detail-by-texel": "NYYN",
 "lighting#smoke-shadows": "NYYN",
 "lighting#bounced-light-on-mobile": "NYYN",
 "lighting#thin-geometry-ambient-occlusion": "NYYN",
@@ -22,6 +29,7 @@
 "materials#clearcoat": "YYYY",
 "materials#normal-maps-at-grazing-views": "YNNN",
 "materials#tessellated-displacement": "YYNN",
+"materials#cheaper-shaders-per-ray": "YNNN",
 "materials#glints-on-tiny-curved-surfaces": "YNNN",
 "materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
@@ -33,6 +41,7 @@
 "exposure#local-exposure": "YYYN",
 "exposure#natural-vignetting": "YYYN",
 "exposure#hdr-output": "YYYN",
+"exposure#bright-colours-on-mobile": "NNYN",
 "dlss-ray-reconstruction#pixel-antialiasing": "YNNN",
 "dlss-ray-reconstruction#curved-mirror-motion": "YNNN",
 "dlss-ray-reconstruction#steadier-far-canopy": "YNNN",
@@ -127,6 +136,8 @@
 "ground#swash-marks": "YYYY",
 "ground#runoff-channels": "YYYY",
 "ground#street-decals": "YYYN",
+"ground#worn-roads": "YYYY",
+"ground#street-water": "YYYN",
 "rocks#rock-generator": "YYYY",
 "rocks#tafoni": "YYYY",
 "rocks#close-up-detail": "YYYY",
@@ -225,7 +236,7 @@
 "vegetation#gpu-placed-instances": "YYYN",
 "vegetation#instance-bones": "YYYN",
 "trees#tree-generator": "YYYY",
-"trees#measured-crowns": "????",
+"trees#measured-crowns": "YYYY",
 "trees#stand-and-open-forms": "YYYY",
 "trees#conifer-crowns": "YYYY",
 "trees#scanned-bark": "YYYY",
@@ -319,6 +330,8 @@
 "sky-and-clouds#clouds-that-never-repeat": "YYYY",
 "sky-and-clouds#evolving-clouds": "YYYY",
 "sky-and-clouds#cloud-reprojection": "YYYN",
+"sky-and-clouds#clouds-behind-the-ground": "YYNN",
+"sky-and-clouds#cloud-rays-by-turns": "YYYN",
 "sky-and-clouds#merged-cloud-march": "YYY?",
 "sky-and-clouds#specialized-sky-shaders": "YYYN",
 "sky-and-clouds#cloud-shadows": "YYYN",
@@ -334,6 +347,7 @@
 "water#river-colour": "YYYN",
 "water#caustics": "YYYN",
 "water#caustic-cascades": "YNNN",
+"water#water-rests-unseen": "YYNN",
 "water#clear-water": "YYYN",
 "water#path-traced-ocean": "YNNN",
 "water#ocean-swell": "YYYN",
@@ -428,8 +442,12 @@
 "open-worlds#cached-far-sun-shadows": "NYYN",
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#plant-culling-on-mobile": "NYYN",
+"open-worlds#mesh-clusters-on-mobile": "NNYN",
 "open-worlds#heavy-groups-culled-per-instance": "NYNN",
+"open-worlds#finer-occlusion-tests": "NYNN",
+"open-worlds#plants-culled-by-their-poses": "NYYN",
 "open-worlds#leaves-dropped-with-distance": "NYNN",
+"open-worlds#effects-only-where-they-reach": "NYNN",
 "open-worlds#texture-streaming": "YYYN",
 "open-worlds#physics-streaming": "YYYY",
 "open-worlds#geometry-streaming": "YYNN",
@@ -438,13 +456,16 @@
 "open-worlds#camera-relative-tracing": "YNNN",
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#off-screen-culling": "YNNN",
+"open-worlds#tiny-far-objects": "YNNN",
 "open-worlds#opacity-micromaps": "YNNN",
 "open-worlds#two-state-micromaps-for-sky-rays": "YNNN",
 "open-worlds#mesh-lod-in-the-path-tracer": "YNNN",
 "open-worlds#far-planes-for-placed-trees": "YNNN",
 "open-worlds#plant-ray-cards": "YNNN",
 "open-worlds#far-tree-groups": "YNNN",
+"open-worlds#grass-tiles-as-one": "YNNN",
 "open-worlds#rigged-plants-in-parts": "YNNN",
+"open-worlds#plants-as-one-structure": "YNNN",
 "open-worlds#hidden-plants-rest": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
@@ -494,10 +515,19 @@
 "quality-and-performance#gsr-1-upscaling": "NYYN",
 "quality-and-performance#fsr-1-on-mobile": "NYYN",
 "quality-and-performance#phone-quality-rows": "NNYN",
+"quality-and-performance#shared-2d-shapes": "YYYN",
+"quality-and-performance#pipeline-list": "YNNN",
+"quality-and-performance#pipeline-cache-by-shader": "YYYN",
+"quality-and-performance#motion-of-rewritten-meshes": "YYNN",
+"quality-and-performance#reflection-probes-by-face": "NYNN",
+"quality-and-performance#cached-particle-height-fields": "YYYN",
+"quality-and-performance#leaner-plant-draws": "NYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
 "physics#gas-steps-by-need": "YYYN",
+"physics#smoke-without-flow": "NYYY",
+"physics#phone-limits-for-gas": "YYYN",
 "physics#gas-pushes-bodies": "YYYN",
 "physics#spreading-fire": "YYYN",
 "physics#fuel-moisture-from-the-weather": "YYYY",
@@ -527,7 +557,7 @@
 "hair#moving-strand-hair": "YYYN",
 "hair#swept-sphere-strands": "YNNN",
 "hair#raster-strands": "NYYN",
-"hair#distance-lod": "NYYN",
+"hair#level-of-detail": "NYYN",
 "hair#far-hair-for-crowds": "YYYN",
 "hair#motion-vectors-for-strands": "YYNN",
 "hair#wet-hair": "YYYN",
@@ -610,6 +640,27 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Thin casters",
+"id": "thin-casters",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Sky rays by need",
+"id": "sky-rays-by-need",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Light on transparents",
+"id": "light-on-transparents",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Flickering lights",
 "id": "flickering-lights",
 "r": "YYYY"
@@ -627,6 +678,34 @@
 "name": "Cached shadows on Mobile",
 "id": "cached-shadows-on-mobile",
 "r": "NNYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Contact shadows on Mobile",
+"id": "contact-shadows-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Single-pass lamp shadows",
+"id": "single-pass-lamp-shadows",
+"r": "NYNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Soft sun shadows",
+"id": "soft-sun-shadows",
+"r": "YYNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Shadow detail by texel",
+"id": "shadow-detail-by-texel",
+"r": "NYYN"
 },
 {
 "page": "lighting",
@@ -697,6 +776,13 @@
 "name": "Tessellated displacement",
 "id": "tessellated-displacement",
 "r": "YYNN"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Cheaper shaders per ray",
+"id": "cheaper-shaders-per-ray",
+"r": "YNNN"
 },
 {
 "page": "materials",
@@ -774,6 +860,13 @@
 "name": "HDR output",
 "id": "hdr-output",
 "r": "YYYN"
+},
+{
+"page": "exposure",
+"title": "Exposure",
+"name": "Bright colours on Mobile",
+"id": "bright-colours-on-mobile",
+"r": "NNYN"
 },
 {
 "page": "dlss-ray-reconstruction",
@@ -1431,6 +1524,20 @@
 "title": "Prints, mud and sand",
 "name": "Street decals",
 "id": "street-decals",
+"r": "YYYN"
+},
+{
+"page": "ground",
+"title": "Prints, mud and sand",
+"name": "Worn roads",
+"id": "worn-roads",
+"r": "YYYY"
+},
+{
+"page": "ground",
+"title": "Prints, mud and sand",
+"name": "Street water",
+"id": "street-water",
 "r": "YYYN"
 },
 {
@@ -2122,6 +2229,13 @@
 {
 "page": "trees",
 "title": "Trees",
+"name": "Measured crowns",
+"id": "measured-crowns",
+"r": "YYYY"
+},
+{
+"page": "trees",
+"title": "Trees",
 "name": "Stand and open forms",
 "id": "stand-and-open-forms",
 "r": "YYYY"
@@ -2773,6 +2887,20 @@
 {
 "page": "sky-and-clouds",
 "title": "Sky and clouds",
+"name": "Clouds behind the ground",
+"id": "clouds-behind-the-ground",
+"r": "YYNN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Cloud rays by turns",
+"id": "cloud-rays-by-turns",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
 "name": "Merged cloud march",
 "id": "merged-cloud-march",
 "r": "YYY?"
@@ -2874,6 +3002,13 @@
 "name": "Caustic cascades",
 "id": "caustic-cascades",
 "r": "YNNN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "Water rests unseen",
+"id": "water-rests-unseen",
+"r": "YYNN"
 },
 {
 "page": "water",
@@ -3536,6 +3671,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Mesh clusters on Mobile",
+"id": "mesh-clusters-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Heavy groups culled per instance",
 "id": "heavy-groups-culled-per-instance",
 "r": "NYNN"
@@ -3543,8 +3685,29 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Finer occlusion tests",
+"id": "finer-occlusion-tests",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Plants culled by their poses",
+"id": "plants-culled-by-their-poses",
+"r": "NYYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Leaves dropped with distance",
 "id": "leaves-dropped-with-distance",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Effects only where they reach",
+"id": "effects-only-where-they-reach",
 "r": "NYNN"
 },
 {
@@ -3606,6 +3769,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Tiny far objects",
+"id": "tiny-far-objects",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Opacity micromaps",
 "id": "opacity-micromaps",
 "r": "YNNN"
@@ -3648,8 +3818,22 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Grass tiles as one",
+"id": "grass-tiles-as-one",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Rigged plants in parts",
 "id": "rigged-plants-in-parts",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Plants as one structure",
+"id": "plants-as-one-structure",
 "r": "YNNN"
 },
 {
@@ -3996,6 +4180,55 @@
 "r": "NNYN"
 },
 {
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Shared 2D shapes",
+"id": "shared-2d-shapes",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Pipeline list",
+"id": "pipeline-list",
+"r": "YNNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Pipeline cache by shader",
+"id": "pipeline-cache-by-shader",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Motion of rewritten meshes",
+"id": "motion-of-rewritten-meshes",
+"r": "YYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Reflection probes by face",
+"id": "reflection-probes-by-face",
+"r": "NYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Cached particle height fields",
+"id": "cached-particle-height-fields",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Leaner plant draws",
+"id": "leaner-plant-draws",
+"r": "NYNN"
+},
+{
 "page": "physics",
 "title": "Physics (PhysX 5)",
 "name": "Path-traced smoke and fire",
@@ -4021,6 +4254,20 @@
 "title": "Physics (PhysX 5)",
 "name": "Gas steps by need",
 "id": "gas-steps-by-need",
+"r": "YYYN"
+},
+{
+"page": "physics",
+"title": "Physics (PhysX 5)",
+"name": "Smoke without Flow",
+"id": "smoke-without-flow",
+"r": "NYYY"
+},
+{
+"page": "physics",
+"title": "Physics (PhysX 5)",
+"name": "Phone limits for gas",
+"id": "phone-limits-for-gas",
 "r": "YYYN"
 },
 {
@@ -4229,8 +4476,8 @@
 {
 "page": "hair",
 "title": "Hair",
-"name": "Distance LOD",
-"id": "distance-lod",
+"name": "Level of detail",
+"id": "level-of-detail",
 "r": "NYYN"
 },
 {

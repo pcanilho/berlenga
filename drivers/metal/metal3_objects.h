@@ -298,6 +298,7 @@ private:
 	void reset();
 
 	MTL::CommandQueue *queue = nullptr;
+	bool transfer = false; // Recorded beside the frame, whose timestamps leave its passes out.
 	NS::SharedPtr<MTL::CommandBuffer> commandBuffer;
 	bool state_begin = false;
 
@@ -506,6 +507,9 @@ public:
 	void commit() override;
 	void end() override;
 
+	void begin_timestamps(MDTimestampPool *p_pool) override;
+	void write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) override;
+
 	void bind_pipeline(RDD::PipelineID p_pipeline) override;
 
 #pragma mark - Render Commands
@@ -547,6 +551,11 @@ public:
 #pragma mark - Transfer
 
 private:
+	// Every encoder is made here, and has its times sampled while timestamps are taken.
+	MDTimestampLog timestamps;
+	MTL::RenderCommandEncoder *_make_render_encoder(MTL::RenderPassDescriptor *p_desc);
+	MTL::ComputeCommandEncoder *_make_compute_encoder();
+	MTL::BlitCommandEncoder *_make_blit_encoder();
 	MTL::RenderCommandEncoder *get_new_render_encoder_with_descriptor(MTL::RenderPassDescriptor *p_desc);
 
 public:
@@ -573,7 +582,7 @@ public:
 	void begin_label(const char *p_label_name, const Color &p_color) override;
 	void end_label() override;
 
-	MDCommandBuffer(MTL::CommandQueue *p_queue, ::RenderingDeviceDriverMetal *p_device_driver);
+	MDCommandBuffer(MTL::CommandQueue *p_queue, bool p_transfer, ::RenderingDeviceDriverMetal *p_device_driver);
 	MDCommandBuffer() = default;
 };
 

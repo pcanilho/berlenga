@@ -71,6 +71,8 @@ void main() {
 #define FLAG_ALPHA_TO_ONE (1 << 5)
 #define FLAG_LINEAR (1 << 6)
 #define FLAG_NORMAL (1 << 7)
+#define FLAG_USE_SRC_SECTION (1 << 8)
+#define FLAG_DEPTH_PLANES (1 << 9)
 #define FLAG_MODE_SHIFT 28
 #define FLAG_MODE_MASK 0xF
 #define FLAG_MODE_LOG_LUMINANCE 1
@@ -123,9 +125,47 @@ vec3 srgb_to_linear(vec3 color) {
 	return mix(pow((color.rgb + vec3(0.055)) * (1.0 / (1.0 + 0.055)), vec3(2.4)), color.rgb * (1.0 / 12.92), lessThan(color.rgb, vec3(0.04045)));
 }
 
+#ifdef MODE_COPY_DEPTH
+// How much the depth changes over a texel along p_step, where the texel lies on a surface that goes on to one of its
+// sides: device depth is linear across a plane, so the two texels on that side foretell this one (Y. Wu, "Accurate normal
+// reconstruction from depth buffer", 2021). 0 where neither side does: the edge of something, or a thing a texel thin.
+float depth_slope(ivec2 p_pos, ivec2 p_step, float p_depth, ivec2 p_min, ivec2 p_max) {
+	float l1 = texelFetch(source_depth, clamp(p_pos - p_step, p_min, p_max), 0).r;
+	float l2 = texelFetch(source_depth, clamp(p_pos - p_step * 2, p_min, p_max), 0).r;
+	float r1 = texelFetch(source_depth, clamp(p_pos + p_step, p_min, p_max), 0).r;
+	float r2 = texelFetch(source_depth, clamp(p_pos + p_step * 2, p_min, p_max), 0).r;
+	vec2 off = abs(vec2(2.0 * l1 - l2, 2.0 * r1 - r2) - p_depth);
+	// A side past the picture's edge foretells nothing: its texels are the edge's own again.
+	off.x = any(lessThan(p_pos - p_step * 2, p_min)) ? 1e10 : off.x;
+	off.y = any(greaterThan(p_pos + p_step * 2, p_max)) ? 1e10 : off.y;
+	float slope = off.x < off.y ? p_depth - l1 : r1 - p_depth;
+	return min(off.x, off.y) <= 0.25 * abs(slope) ? slope : 0.0;
+}
+
+// The depth between the texel centres, on the surface the nearest texel shows: nearest alone makes steps a texel wide of
+// a sloping one, and what lies on it is cut into stripes. params.color.xy: the source's jitter, in UV.
+float depth_on_surface(vec2 p_uv) {
+	vec2 size = vec2(textureSize(source_depth, 0));
+	// Only the part rendered this frame: past it lies an older frame's depth.
+	vec4 section = bool(params.flags & FLAG_USE_SRC_SECTION) ? params.section : vec4(0.0, 0.0, 1.0, 1.0);
+	ivec2 first = ivec2(round(section.xy * size));
+	ivec2 last = ivec2(round((section.xy + section.zw) * size)) - 1;
+	vec2 at = (p_uv + params.color.xy) * size - 0.5;
+	ivec2 pos = clamp(ivec2(round(at)), first, last);
+	float depth = texelFetch(source_depth, pos, 0).r;
+	if (depth <= 0.0) {
+		return depth; // the sky
+	}
+	vec2 between = clamp(at - vec2(pos), vec2(-0.5), vec2(0.5));
+	depth += depth_slope(pos, ivec2(1, 0), depth, first, last) * between.x;
+	depth += depth_slope(pos, ivec2(0, 1), depth, first, last) * between.y;
+	return clamp(depth, 0.0, 1.0);
+}
+#endif // MODE_COPY_DEPTH
+
 void main() {
 #if defined(MODE_COPY_DEPTH)
-	gl_FragDepth = textureLod(source_depth, uv_interp, 0.0).r;
+	gl_FragDepth = bool(params.flags & FLAG_DEPTH_PLANES) ? depth_on_surface(uv_interp) : textureLod(source_depth, uv_interp, 0.0).r;
 	return;
 #elif defined(MODE_SET_COLOR)
 	frag_color = params.color;

@@ -104,6 +104,8 @@ void main() {
 
 /* Include half precision types. */
 #include "../half_inc.glsl"
+
+#define REGION_GATES // Not in the vertex stage: it must place vertices as every other pass does, whatever the gates.
 #include "scene_forward_clustered_inc.glsl"
 #include "../six_way_inc.glsl"
 
@@ -137,7 +139,13 @@ bool vs_front_facing;
 #else
 #define FS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
 #define FS_IN_FLAT(m_location, m_type, m_name) layout(location = m_location) in flat m_type m_name;
+#ifdef SHADOW_VIEWS_USED
+// Where the fragment is in its own view's target: a face drawn beside others counts from its own corner (main()).
+vec4 fs_frag_coord;
+#define FS_FRAG_COORD fs_frag_coord
+#else
 #define FS_FRAG_COORD gl_FragCoord
+#endif
 #define FS_FRONT_FACING gl_FrontFacing
 #endif
 
@@ -202,7 +210,7 @@ FS_IN(9, float, dp_clip)
 #endif
 
 FS_IN_FLAT(10, uint, instance_index_interp)
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+#ifdef SHADOW_VIEWS_USED
 FS_IN_FLAT(13, uint, shadow_view_interp)
 #endif
 
@@ -306,6 +314,37 @@ FS_IN(14, vec2, point_coord_interp)
 #endif
 
 //defines to keep compatibility with vertex
+
+#ifdef MOTION_VECTORS
+// The motion vector of a point that stands still in the world, from its view UV and device depth. Written out rather than
+// left at the clear's (-1, -1): only the upscalers read the camera's motion into that, TAA and MetalFX don't.
+vec2 camera_motion(in SceneData p_scene_data, vec2 p_view_uv, float p_depth) {
+#ifdef USE_MULTIVIEW
+	mat4 inv_projection = p_scene_data.inv_projection_matrix_view[ViewIndex];
+	mat4 prev_projection = scene_data_block.prev_data.projection_matrix_view[ViewIndex];
+#else
+	mat4 inv_projection = p_scene_data.inv_projection_matrix;
+	mat4 prev_projection = scene_data_block.prev_data.projection_matrix;
+#endif
+	vec2 position_clip = p_view_uv * 2.0 - 1.0;
+	vec4 view = inv_projection * vec4(position_clip, p_depth, 1.0);
+	mat3x4 xform = p_scene_data.inv_view_matrix;
+	mat3x4 prev_xform = scene_data_block.prev_data.inv_view_matrix;
+	// The cameras' distance first: far from the origin the world position itself has too few digits.
+	vec3 travel = vec3(xform[0].w - prev_xform[0].w, xform[1].w - prev_xform[1].w, xform[2].w - prev_xform[2].w);
+#ifdef USE_DOUBLE_PRECISION
+	// The origins are stored negated, in two parts.
+	travel = -travel - (p_scene_data.inv_view_precision.xyz - scene_data_block.prev_data.inv_view_precision.xyz);
+#endif
+	vec3 from_prev = vec4(view.xyz / view.w, 0.0) * xform + travel;
+	vec3 prev_view = mat3(prev_xform[0].xyz, prev_xform[1].xyz, prev_xform[2].xyz) * from_prev;
+	vec4 prev_position = prev_projection * vec4(prev_view, 1.0);
+	if (prev_position.w <= 0.0) {
+		return vec2(0.0); // Behind the last frame's camera.
+	}
+	return ((prev_position.xy / prev_position.w - scene_data_block.prev_data.taa_jitter) - (position_clip - p_scene_data.taa_jitter)) * 0.5;
+}
+#endif // MOTION_VECTORS
 
 #ifdef USE_MULTIVIEW
 #define projection_matrix scene_data.projection_matrix_view[ViewIndex]
@@ -971,6 +1010,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output3 = vec4(0.0);
 	float bake_output4 = 0.0; // to the fifth attachment (R32F), where depth goes outside the bake pass
 	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
+	bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only.
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -1540,11 +1580,32 @@ void fragment_shader(in SceneData scene_data) {
 	vec3 pt_ambient = vec3(0.0);
 	vec3 pt_light_color = vec3(0.0);
 	vec3 pt_light_dir = vec3(0.0, 1.0, 0.0);
+	float pt_light_spread = 0.0;
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(MODE_RENDER_SDF)
 	pt_lit = implementation_data.pt_light_cache_enabled;
 	if (pt_lit) {
-		float pt_s = log(max(-vertex.z, implementation_data.pt_light_cache_near) / implementation_data.pt_light_cache_near) * implementation_data.pt_light_cache_inv_log;
-		vec3 pt_uvw = vec3(screen_uv, clamp(pt_s, 0.0, 1.0));
+		vec3 pt_at = vertex;
+		vec2 pt_uv = screen_uv;
+		if (!bool(instances.data[instance_index].flags & INSTANCE_FLAGS_PARTICLES)) {
+			// A surface divides the light on its two sides, but a cell it cuts through holds a mix of both, another in each
+			// cell: a window of a lit room showed the grid. So the light is read off the surface, on the viewer's side, as
+			// probe volumes bias their lookup (Majercik et al., "Dynamic Diffuse Global Illumination with Ray-Traced
+			// Irradiance Fields", 2019): as far as the cells the filter reads reach along the normal.
+			mat4 pt_projection = projection_matrix;
+			vec3 pt_cells = vec3(textureSize(sampler3D(pt_light_cache_irradiance, SAMPLER_LINEAR_CLAMP), 0));
+			bool pt_ortho = pt_projection[2][3] == 0.0;
+			vec3 pt_cell = vec3((pt_ortho ? 1.0 : -vertex.z) * 2.0 / (abs(vec2(pt_projection[0][0], pt_projection[1][1])) * pt_cells.xy),
+					-vertex.z * (exp(1.0 / (implementation_data.pt_light_cache_inv_log * pt_cells.z)) - 1.0));
+			vec3 pt_normal = dot(geo_normal, view) < 0.0 ? -geo_normal : geo_normal;
+			pt_at += pt_normal * (1.5 * dot(abs(pt_normal), pt_cell));
+			vec4 pt_clip = pt_projection * vec4(pt_at, 1.0);
+			vec4 pt_clip_from = pt_projection * vec4(vertex, 1.0);
+			if (pt_clip.w > 0.0) {
+				pt_uv += (pt_clip.xy / pt_clip.w - pt_clip_from.xy / pt_clip_from.w) * 0.5;
+			}
+		}
+		float pt_s = log(max(-pt_at.z, implementation_data.pt_light_cache_near) / implementation_data.pt_light_cache_near) * implementation_data.pt_light_cache_inv_log;
+		vec3 pt_uvw = vec3(pt_uv, clamp(pt_s, 0.0, 1.0));
 		vec3 pt_e = textureLod(sampler3D(pt_light_cache_irradiance, SAMPLER_LINEAR_CLAMP), pt_uvw, 0.0).rgb;
 		vec3 pt_d = textureLod(sampler3D(pt_light_cache_direction, SAMPLER_LINEAR_CLAMP), pt_uvw, 0.0).xyz;
 		float pt_lum = max(dot(pt_e, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
@@ -1553,6 +1614,12 @@ void fragment_shader(in SceneData scene_data) {
 		mat3 pt_view = transpose(mat3(scene_data.view_matrix[0].xyz, scene_data.view_matrix[1].xyz, scene_data.view_matrix[2].xyz));
 		pt_light_dir = pt_len > 1e-6 ? normalize(pt_view * (pt_d / pt_len)) : vec3(0.0, 1.0, 0.0);
 		pt_light_color = pt_e * pt_k;
+		// The cell's light is a mean over directions, not one lamp: a von Mises-Fisher lobe with that mean's length
+		// (Banerjee et al. 2005), which a smooth surface mirrors as a glow as wide as the lobe. As a point light, its
+		// highlight would be a spark in one cell and not in the next. In the half vector's domain, the GGX lobe's
+		// squared width grows by 1 / (2 kappa) (Wang et al., "All-Frequency Rendering of Dynamic, Spatially-Varying
+		// Reflectance", 2009); Frostbite widens its lightmaps' highlight by the same length (O'Donnell, GDC 2018).
+		pt_light_spread = 0.5 * (1.0 - pt_k * pt_k) / max(pt_k * (3.0 - pt_k * pt_k), 1e-4);
 		pt_ambient = pt_e * (1.0 - pt_k) * (1.0 / (4.0 * M_PI));
 	}
 #endif
@@ -2279,6 +2346,7 @@ void fragment_shader(in SceneData scene_data) {
 					if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) {
 						uint blend_count = 0;
 						const uint blend_max = directional_lights.data[i].blend_splits ? 2 : 1;
+						const float tex_tan = directional_lights.data[i].softshadow_angle * directional_lights.data[i].soft_shadow_scale;
 
 						if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
 							vec4 v = vec4(vertex, 1.0);
@@ -2288,11 +2356,9 @@ void fragment_shader(in SceneData scene_data) {
 							vec4 pssm_coord = (directional_lights.data[i].shadow_matrix1 * v);
 							pssm_coord /= pssm_coord.w;
 
-							float range_pos = dot(directional_lights.data[i].direction, v.xyz);
-							float range_begin = directional_lights.data[i].shadow_range_begin.x;
-							float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
-							vec2 tex_scale = directional_lights.data[i].uv_scale1 * test_radius;
-							shadow = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, scene_data.taa_frame_count);
+							// How far the edge of the sun's disc moves across the map over its whole depth.
+							vec2 tex_scale = directional_lights.data[i].uv_scale1 * (directional_lights.data[i].shadow_z_range.x * directional_lights.data[i].softshadow_angle);
+							shadow = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.x / directional_lights.data[i].shadow_z_range.x, tex_tan, scene_data.taa_frame_count);
 							blend_count++;
 						}
 
@@ -2304,11 +2370,9 @@ void fragment_shader(in SceneData scene_data) {
 							vec4 pssm_coord = (directional_lights.data[i].shadow_matrix2 * v);
 							pssm_coord /= pssm_coord.w;
 
-							float range_pos = dot(directional_lights.data[i].direction, v.xyz);
-							float range_begin = directional_lights.data[i].shadow_range_begin.y;
-							float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
-							vec2 tex_scale = directional_lights.data[i].uv_scale2 * test_radius;
-							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, scene_data.taa_frame_count);
+							// How far the edge of the sun's disc moves across the map over its whole depth.
+							vec2 tex_scale = directional_lights.data[i].uv_scale2 * (directional_lights.data[i].shadow_z_range.y * directional_lights.data[i].softshadow_angle);
+							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.y / directional_lights.data[i].shadow_z_range.y, tex_tan, scene_data.taa_frame_count);
 
 							if (blend_count == 0) {
 								shadow = s;
@@ -2329,11 +2393,9 @@ void fragment_shader(in SceneData scene_data) {
 							vec4 pssm_coord = (directional_lights.data[i].shadow_matrix3 * v);
 							pssm_coord /= pssm_coord.w;
 
-							float range_pos = dot(directional_lights.data[i].direction, v.xyz);
-							float range_begin = directional_lights.data[i].shadow_range_begin.z;
-							float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
-							vec2 tex_scale = directional_lights.data[i].uv_scale3 * test_radius;
-							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, scene_data.taa_frame_count);
+							// How far the edge of the sun's disc moves across the map over its whole depth.
+							vec2 tex_scale = directional_lights.data[i].uv_scale3 * (directional_lights.data[i].shadow_z_range.z * directional_lights.data[i].softshadow_angle);
+							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.z / directional_lights.data[i].shadow_z_range.z, tex_tan, scene_data.taa_frame_count);
 
 							if (blend_count == 0) {
 								shadow = s;
@@ -2354,11 +2416,9 @@ void fragment_shader(in SceneData scene_data) {
 							vec4 pssm_coord = (directional_lights.data[i].shadow_matrix4 * v);
 							pssm_coord /= pssm_coord.w;
 
-							float range_pos = dot(directional_lights.data[i].direction, v.xyz);
-							float range_begin = directional_lights.data[i].shadow_range_begin.w;
-							float test_radius = (range_pos - range_begin) * directional_lights.data[i].softshadow_angle;
-							vec2 tex_scale = directional_lights.data[i].uv_scale4 * test_radius;
-							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, scene_data.taa_frame_count);
+							// How far the edge of the sun's disc moves across the map over its whole depth.
+							vec2 tex_scale = directional_lights.data[i].uv_scale4 * (directional_lights.data[i].shadow_z_range.w * directional_lights.data[i].softshadow_angle);
+							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.w / directional_lights.data[i].shadow_z_range.w, tex_tan, scene_data.taa_frame_count);
 
 							if (blend_count == 0) {
 								shadow = s;
@@ -2480,7 +2540,29 @@ void fragment_shader(in SceneData scene_data) {
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
 #ifndef USE_MULTIVIEW
-					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
+					// Screen-space sun shadows (the 1x1 white stand-in when off). They are the depth pre-pass's surface's: in the
+					// transparent pass (opaque_prepass_threshold above 0) only what the pre-pass drew takes them, or a
+					// snowflake or a pane would stand in the shadow of whatever is behind it.
+#if defined(DEPTH_DRAW_NEVER_USED) || defined(DEPTH_TEST_DISABLED_USED)
+					bool in_prepass = scene_data.opaque_prepass_threshold <= 0.0;
+#elif (defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)) && defined(OPAQUE_PREPASS_THRESHOLD_USED)
+					bool in_prepass = scene_data.opaque_prepass_threshold <= 0.0 || alpha >= opaque_prepass_threshold_out;
+#elif defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)
+					bool in_prepass = alpha >= scene_data.opaque_prepass_threshold;
+#else
+					bool in_prepass = scene_data.opaque_prepass_threshold <= 0.0;
+#endif
+					if (in_prepass) {
+						float contact_shadow = texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r;
+#ifdef LIGHT_BACKLIGHT_USED
+						// Light through a leaf leaves for the sun from its far side, and the march starts on the near one: its
+						// first hit is the leaf itself (docs/ideas/grass-shadow-lod.md). By the triangle's own plane, as plants bend their normals.
+						vec3 contact_plane = cross(vertex_ddx, vertex_ddy);
+						contact_plane *= sign(dot(contact_plane, view)) / max(length(contact_plane), 1e-20);
+						contact_shadow = mix(1.0, contact_shadow, smoothstep(0.0, 0.25, dot(contact_plane, directional_lights.data[i].direction)));
+#endif
+						shadow *= contact_shadow;
+					}
 #endif
 				}
 				if (i < 4) {
@@ -2643,8 +2725,10 @@ void fragment_shader(in SceneData scene_data) {
 		float hg = (1.0 - g * g) / (4.0 * M_PI * pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5));
 		diffuse_light += pt_light_color * (0.7 * hg + 0.3 / (4.0 * M_PI));
 	} else if (pt_lit && dot(pt_light_color, vec3(1.0)) > 0.0) {
+		float pt_alpha = roughness * roughness;
+		float pt_roughness = sqrt(sqrt(min(pt_alpha * pt_alpha + pt_light_spread, 1.0)));
 		light_compute(normal, pt_light_dir, normalize(view), 0.0, pt_light_color,
-				true, 1.0, f0, roughness, metallic, 1.0, albedo, alpha, screen_uv, energy_compensation,
+				true, 1.0, f0, pt_roughness, metallic, 1.0, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
@@ -3131,6 +3215,18 @@ void fragment_shader(in SceneData scene_data) {
 	vec2 prev_position_uv = prev_position_clip * vec2(0.5, 0.5);
 
 	motion_vector = vec4(prev_position_uv - position_uv, 0.0, clamp(alpha, 0.0, 1.0));
+
+#ifndef POINT_SIZE_USED // A point's varyings are its centre's, all over it.
+	// On a sliver (a strand seen almost end on) the varyings can be extrapolated far outside the triangle: its area is
+	// near zero, and they are divided by it. Where this pixel's own position comes back off the pixel, the previous one is
+	// no better, and a vector of screens or infinities would stand for the 3x3 pixels the temporal resolves search.
+	// Such a fragment moves with the camera alone; blended, it keeps what is under it.
+	vec2 view_uv = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
+	vec2 off_pixel = abs(screen_position.xy / screen_position.w * 0.5 + 0.5 - view_uv);
+	if (!all(lessThan(off_pixel, 2.0 * implementation_data.frag_coord_scale * scene_data.screen_pixel_size))) { // NaN too
+		motion_vector = vec4(camera_motion(scene_data, view_uv, FS_FRAG_COORD.z), 0.0, 0.0);
+	}
+#endif // !POINT_SIZE_USED
 #endif
 }
 
@@ -3138,6 +3234,12 @@ void fragment_shader(in SceneData scene_data) {
 #include "visibility_resolve_inc.glsl"
 #else
 void main() {
+#ifdef SHADOW_VIEWS_USED
+	fs_frag_coord = gl_FragCoord;
+	if (sc_shadow_views()) {
+		fs_frag_coord.xy -= shadow_views.origin[shadow_view_interp].xy;
+	}
+#endif
 #ifdef UBERSHADER
 	bool front_facing = FS_FRONT_FACING;
 	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
@@ -3161,6 +3263,12 @@ void main() {
 #ifndef SCREEN_TEXTURE_USED
 		discard;
 #else
+#ifdef MODE_RENDER_DEPTH
+		// These passes' depth buffers start empty: what the opaque scene hides goes before the material runs.
+		if (FS_FRAG_COORD.z <= scene_depth_fetch()) {
+			discard;
+		}
+#endif
 		if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_BEHIND)) {
 			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
 			if (FS_FRAG_COORD.z >= front * (1.0 - 1.0e-3)) {
@@ -3175,7 +3283,7 @@ void main() {
 #endif
 	}
 #endif
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+#ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
 		fragment_shader(shadow_views.data[shadow_view_interp]);
 	} else

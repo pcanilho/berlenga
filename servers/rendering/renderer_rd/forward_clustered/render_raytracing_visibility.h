@@ -39,6 +39,10 @@ struct RTSchedulerFrameContext {
 	uint32_t viewport_id = 0;
 	Transform3D camera;
 	Transform3D prev_camera;
+	// Pixels a metre covers one metre from the camera (at any distance when orthogonal); 0: unknown.
+	float pixels_per_metre = 0.0f;
+	bool orthogonal = false;
+	float delta = 1.0f / 60.0f; // Seconds.
 };
 
 struct RTSchedulerItem {
@@ -60,6 +64,10 @@ struct RTSchedulerItem {
 	// refit tree, which keeps the topology and dead slots of its last build, traces them badly or not at all (NVIDIA's
 	// RTX best practices: rebuild particle BLASes rather than refit, with dead particles left out; issue #642).
 	bool particles = false;
+	// How far its points have moved in all, in metres (RenderingServer::instance_geometry_set_rt_travel()); negative:
+	// unknown. Set by geometry a simulation places, whose mesh without a capture is no stand-in: what it needs built is
+	// built whatever the budgets hold.
+	double travel = -1.0;
 };
 
 // Whether a particle item is rebuilt every frame: then its dead particles can be inactive primitives (NaN), which a
