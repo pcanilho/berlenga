@@ -269,6 +269,7 @@ private:
 		float fall_water = 0.0f; // Meta "fall_to_water": that share turned +X toward the water (beaver-felled stems, trees.md 5au).
 		float far_hull_range = 0.0f; // Meta "far_hull_range" (trees, trees.md 9b): past it each variant's mesh meta tree_far_hull is drawn instead.
 		float far_top = 0.0f; // Trees (far_widen): the first mesh's top, for the skyline test (trees.md 9c).
+		bool density_scaled = false; // Thinned by the quality levels (PlantSpecies.density_scaling).
 		bool far_widen = false; // Meta "far_widen" (trees, trees.md 9a): the far tail's survivors widened in their transforms per tile.
 		float clone_scale = 0.0f; // Meta "clone_scale" (m; aspen, trees.md 5bf): one variant per clone, clones as jittered cells this wide.
 		bool bare_cover = false; // A plant of the cover (herb, grass, shrub; not a tree, not a bare-ground species): none on the climate's bare soil.
@@ -612,6 +613,8 @@ private:
 	void _draw_blocks_recommit(); // Path tracing switched: every streamed tile's records back to cells, or into blocks.
 	Vector3 stream_eye; // The stream centre when tiles were last committed (skyline trees, trees.md 9c).
 	bool stream_eye_valid = false;
+	float quality_density = 1.0f; // rendering/vegetation/undergrowth_density as last applied
+	void _follow_quality_density();
 	// p_edge_hides: past the map's edge nothing is known, so a line that leaves the map before the ground rises over it
 	// counts as hidden (the far band, whose trees reach the map's edge).
 	static bool _on_skyline(const TerrainDataMap3D *p_map, const Vector3 &p_eye, const Vector3 &p_top, bool p_edge_hides = false);
@@ -944,6 +947,7 @@ private:
 		int species = 0;
 		bool committed = false;
 		float keep = 1.0f; // The share of its plants (by rank) the tile's cells hold.
+		float density = 1.0f; // The undergrowth share (quality_density) its cells were built at.
 		float cell = 0.0f; // The heavy-mesh cell size its cells were cut at (0: not heavy).
 		Vector3 eye; // The stream centre its skyline trees were judged from (trees.md 9c).
 		LocalVector<MultiMeshInstance3D *> nodes;

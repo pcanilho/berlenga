@@ -365,6 +365,8 @@ private:
 	HashMap<Vector3i, RingTile> ring_tiles;
 	uint64_t tile_stamp = 0; // Counts ring and shell updates.
 	bool blade_shadows_on = true; // rendering/vegetation/grass_cast_shadows as last applied
+	float quality_density = 1.0f; // rendering/vegetation/grass_density as last applied
+	void _follow_quality_density();
 	int _blade_shadows(int p_level) const; // A GeometryInstance3D::ShadowCastingSetting
 	void _follow_blade_shadows();
 	Ref<ArrayMesh> ring_mesh_near; // Two segments.
@@ -712,6 +714,7 @@ private:
 		float ring_start = 0.0f;
 		bool inside = false; // Over the data map.
 		uint32_t generation = 0;
+		float share = 1.0f; // quality_density when it began
 		TerrainDataMap3D *map = nullptr;
 		Ref<PlantSpecies> rules;
 		const class VegetationField3D *canopy = nullptr;
