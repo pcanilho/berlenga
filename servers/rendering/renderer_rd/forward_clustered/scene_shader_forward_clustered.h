@@ -466,8 +466,7 @@ public:
 			struct Request { // A pipeline a worker thread makes.
 				ShaderData *shader = nullptr;
 				RD::FramebufferFormatID framebuffer_format = 0;
-				bool separate_specular = false;
-				bool motion_vectors = false;
+				int variant = 0; // VISIBILITY_RESOLVE_VARIANT_*
 				ShaderSpecialization specialization = {};
 				WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 				RID pipeline;
@@ -483,6 +482,10 @@ public:
 		void visibility_resolve_request(uint64_t p_ready_key, RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
 		void _free_visibility_resolve();
 		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
+		// Has a worker make a pipeline; true once it has one, which may be null when it failed.
+		bool _visibility_resolve_pipeline_request(uint64_t p_key, RD::FramebufferFormatID p_framebuffer_format, int p_variant, const ShaderSpecialization &p_specialization, RID &r_pipeline);
+		// The same for get_visibility_resolve_normal_roughness_pipeline(): true when it is there to draw with.
+		bool visibility_resolve_normal_roughness_request(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.
 		RID get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 
@@ -491,8 +494,9 @@ public:
 		// draw that asks; the hardware draws the material until they are done, or for good when they fail.
 		struct ComputeRasterKey {
 			ShaderSpecialization specialization = {};
+			bool visibility = false; // The camera's prepass: depth and name in 64 bits a pixel.
 			uint32_t hash() const {
-				return hash_fmix32(hash_murmur3_one_32(specialization.packed_1, hash_murmur3_one_32(specialization.packed_0)));
+				return hash_fmix32(hash_murmur3_one_32(visibility, hash_murmur3_one_32(specialization.packed_1, hash_murmur3_one_32(specialization.packed_0))));
 			}
 		};
 		struct ComputeRaster {
@@ -501,7 +505,7 @@ public:
 			RID version;
 		} compute_raster;
 		PipelineHashMapRD<ComputeRasterKey, ShaderData, void (ShaderData::*)(ComputeRasterKey)> compute_raster_pipelines;
-		RID _compute_raster_compile();
+		RID _compute_raster_compile(bool p_visibility);
 		void _create_compute_raster_pipeline(ComputeRasterKey p_key);
 		void _free_compute_raster();
 		// Depth-only draws whose every covered pixel is written at the vertices' own depth.

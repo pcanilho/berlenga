@@ -23,6 +23,11 @@
 // turns their indirect draws into dispatches (software_raster.glsl, MODE_COMPUTE_RASTER_ARGS) and rasterizes them into a
 // depth buffer per pass (scene_compute_raster.glsl). Each pass then draws its other elements as ever and lays that depth
 // and the triangles too large for compute over them (_compute_raster_emit()).
+//
+// The camera's depth prepass can go the same way (rendering/gpu_driven/prepass_compute_raster): the MultiMeshes the
+// visibility resolve shades, each phase of the prepass into 64 bits a pixel, depth above the triangle's name, whose emit
+// writes the visibility IDs the hardware would have (compute_raster_visibility_inc.glsl). Their normals and roughness,
+// where a pass reads them, come from the resolve (_visibility_resolve_normal_roughness()).
 
 #include "render_forward_clustered.h"
 
@@ -42,10 +47,16 @@ static constexpr uint64_t COMPUTE_RASTER_MAX_DEPTH_BYTES = 128ull * 1024 * 1024;
 static constexpr uint64_t COMPUTE_RASTER_MIN_TRIANGLES = 65536;
 // Past this mean edge, in texels, a level's triangles are the hardware's (RASTER_SMALL_SPAN sends the single ones).
 static constexpr float COMPUTE_RASTER_MAX_EDGE = 64.0f;
+// The camera's nearest triangles are the large ones, but its elements reach away from it: their edges count from here.
+static constexpr float COMPUTE_RASTER_NEAR_DISTANCE = 4.0f;
 static constexpr uint32_t COMPUTE_RASTER_BIG_TRIANGLES = 32768;
+static constexpr uint32_t COMPUTE_RASTER_CAMERA_BIG_TRIANGLES = 131072;
+// Workgroups a visibility pixel can name (25 bits, 0 is none).
+static constexpr uint64_t COMPUTE_RASTER_MAX_GROUPS = (1ull << 25) - 2;
 static constexpr uint32_t COMPUTE_RASTER_BIG_HEADER = 32; // RasterBigList's fields before its triangles.
 static constexpr uint32_t COMPUTE_RASTER_BIG_TRIANGLE = 64; // RasterBig
-static constexpr uint32_t COMPUTE_RASTER_PASS_BYTES = 32; // RasterPass
+static constexpr uint32_t COMPUTE_RASTER_PASS_BYTES = 64; // RasterPass
+static constexpr uint32_t COMPUTE_RASTER_DRAW_WORDS = 12; // software_raster.glsl, Draw
 static constexpr uint32_t COMPUTE_RASTER_BLOCK_DRAWS = 64; // As software_raster.glsl's MODE_COMPUTE_RASTER_COUNT.
 
 enum {
@@ -67,46 +78,55 @@ bool RenderForwardClustered::_compute_raster_initialize() {
 	Vector<String> modes;
 	modes.push_back("\n#define MODE_COMPUTE_RASTER_COUNT\n");
 	modes.push_back("\n#define MODE_COMPUTE_RASTER_ARGS\n");
+	modes.push_back("\n#define MODE_COMPUTE_RASTER_BASES\n");
 	cr.args_shader.initialize(modes);
 	cr.args_version = cr.args_shader.version_create();
-	const RID args[2] = { cr.args_shader.version_get_shader(cr.args_version, 0), cr.args_shader.version_get_shader(cr.args_version, 1) };
 	Vector<String> emit_modes;
 	emit_modes.push_back("");
 	emit_modes.push_back("\n#define MODE_BIG\n");
+	if (RendererRD::MeshStorage::get_singleton()->compute_raster_draws_camera()) {
+		emit_modes.push_back("\n#define MODE_VISIBILITY\n");
+		emit_modes.push_back("\n#define MODE_BIG\n#define MODE_VISIBILITY\n");
+	}
 	cr.emit_shader.initialize(emit_modes);
 	cr.emit_version = cr.emit_shader.version_create();
-	cr.supported = args[0].is_valid() && args[1].is_valid() && cr.emit_shader.version_get_shader(cr.emit_version, 0).is_valid() && cr.emit_shader.version_get_shader(cr.emit_version, 1).is_valid();
+	cr.supported = true;
+	for (int i = 0; i < 3; i++) {
+		cr.supported = cr.supported && cr.args_shader.version_get_shader(cr.args_version, i).is_valid();
+	}
+	for (int i = 0; i < emit_modes.size(); i++) {
+		cr.supported = cr.supported && cr.emit_shader.version_get_shader(cr.emit_version, i).is_valid();
+	}
 	if (!cr.supported) {
 		ERR_PRINT("Compute raster: its shaders failed; shadows are drawn in hardware.");
 		return false;
 	}
-	for (int i = 0; i < 2; i++) {
-		cr.args_pipelines[i] = rd->compute_pipeline_create(args[i]);
+	for (int i = 0; i < 3; i++) {
+		cr.args_pipelines[i] = rd->compute_pipeline_create(cr.args_shader.version_get_shader(cr.args_version, i));
 	}
 	return true;
 }
 
-// One element of a shadow pass, drawn as _render_list_template<PASS_MODE_SHADOW> draws it: appends a draw per LOD band
-// and returns true, or leaves it to the hardware.
-bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPass &p_pass, uint32_t p_element) {
-	ComputeRaster &cr = compute_raster;
+// One element of a shadow pass or of the camera's prepass, drawn as _render_list_template() draws it there: appends a draw
+// per LOD band and returns true, or leaves it to the hardware.
+bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work, const ComputeRaster::View &p_view, uint32_t p_element) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const GeometryInstanceSurfaceDataCache *surf = render_list[RENDER_LIST_SECONDARY].elements[p_element];
-	const RenderElementInfo &info = render_list[RENDER_LIST_SECONDARY].element_info[p_element];
+	const RenderListType list = p_view.visibility ? RENDER_LIST_OPAQUE : RENDER_LIST_SECONDARY;
+	const GeometryInstanceSurfaceDataCache *surf = render_list[list].elements[p_element];
+	const RenderElementInfo &info = render_list[list].element_info[p_element];
 	const GeometryInstanceForwardClustered *inst = surf->owner;
 	if (info.cull_command == 0 || info.page_job != 0 || inst->instance_count == 0) {
 		return false;
 	}
-	if (info.cluster_bands != 0) {
-		cr.stat_refused[3]++;
-		return false;
+	SceneShaderForwardClustered::ShaderData *shader = p_view.visibility ? surf->shader : surf->shader_shadow;
+	if (p_view.visibility && (info.resolve_bits == 0 || surf->prepass_motion || (shader && shader->has_camera_cutout && inst->in_camera_cutout))) {
+		return false; // Drawn forward, with its motion vectors, or cut per pixel.
 	}
-	SceneShaderForwardClustered::ShaderData *shader = surf->shader_shadow;
 	if (!shader || !shader->compute_raster_ok() || surf->is_raster_diced() || surf->has_raster_dice_copies() || surf->primitive != RSE::PRIMITIVE_TRIANGLES || inst->mesh_instance.is_valid() || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
-		cr.stat_refused[0]++;
+		r_work.stat_refused[0]++;
 		return false;
 	}
-	void *mesh_surface = surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow;
+	void *mesh_surface = p_view.visibility ? surf->surface : (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow);
 	if (!mesh_surface) {
 		return false;
 	}
@@ -120,20 +140,28 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 	}
 	const uint32_t bands = info.cull_bands;
 	RendererRD::MeshStorage::MeshletLevel levels[MM_CULL_MAX_BANDS];
-	for (uint32_t b = 0; b < bands; b++) {
-		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
-			mesh_storage->mesh_surface_want_meshlets(mesh_surface);
-			cr.stat_refused[1]++;
+	for (uint32_t b = 0; b < MIN(bands, uint32_t(info.cluster_bands)); b++) {
+		if (mm_cull.cluster_job_group[info.cluster_job - 1 + b] != 1 || !mesh_storage->mesh_surface_get_cluster_meshlets(surf->surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b])) {
+			r_work.stat_refused[3]++;
 			return false;
 		}
-		if (levels[b].edge > COMPUTE_RASTER_MAX_EDGE * p_pass.texel) {
-			cr.stat_refused[2]++;
+	}
+	for (uint32_t b = info.cluster_bands; b < bands; b++) {
+		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
+			mesh_storage->mesh_surface_want_meshlets(mesh_surface);
+			r_work.stat_refused[1]++;
+			return false;
+		}
+		if (levels[b].edge > COMPUTE_RASTER_MAX_EDGE * p_view.texel) {
+			r_work.stat_refused[2]++;
 			return false;
 		}
 	}
 
 	SceneShaderForwardClustered::ShaderData::ComputeRasterKey key;
-	key.specialization.shadow_views = p_pass.shadow_views >= 0;
+	key.visibility = p_view.visibility;
+	key.specialization.shadow_views = p_view.shadow_views;
+	key.specialization.region_off = p_view.visibility ? surf->region_off : 0;
 	key.specialization.multimesh = true;
 	key.specialization.multimesh_format_2d = bool(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
 	key.specialization.multimesh_has_color = bool(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
@@ -147,14 +175,14 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 	const bool wait = rd->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 	const RID pipeline = shader->compute_raster_pipelines.get_pipeline(key, key.hash(), wait, RSE::PIPELINE_SOURCE_SPECIALIZATION);
 	if (pipeline.is_null()) {
-		cr.stat_waiting++;
+		r_work.stat_waiting++;
 		return false;
 	}
 
-	const bool mirror = inst->mirror != p_pass.flip_cull;
+	const bool mirror = inst->mirror != p_view.flip_cull;
 	const bool flip_front_face = mirror && preserve_front_facing_when_mirrored;
 	SceneShaderForwardClustered::ShaderData::CullVariant cull_variant = (mirror && !flip_front_face) ? SceneShaderForwardClustered::ShaderData::CULL_VARIANT_REVERSED : SceneShaderForwardClustered::ShaderData::CULL_VARIANT_NORMAL;
-	if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) {
+	if (!p_view.visibility && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) {
 		cull_variant = SceneShaderForwardClustered::ShaderData::CULL_VARIANT_DOUBLE_SIDED;
 	}
 	const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
@@ -171,19 +199,53 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 	if (records_address == 0 || states_address == 0 || parts_address == 0) {
 		return false;
 	}
+	uint32_t packs[MM_CULL_MAX_BANDS]; // Copies of a level of one meshlet that share a workgroup.
+	uint64_t most_groups = 0; // Each record is in one band.
 	for (uint32_t b = 0; b < bands; b++) {
-		if (inst->assembly & ASSEMBLY_PART_COUNT_MASK) {
+		const bool clusters = b < info.cluster_bands;
+		packs[b] = !clusters && levels[b].count == 1 ? MAX(1u, MIN(COMPUTE_RASTER_PACK_MAX, MIN(64u / levels[b].vertices, 124u / levels[b].triangles))) : 1u;
+		const uint64_t copies = uint64_t(inst->instance_count) * MAX(inst->assembly & ASSEMBLY_PART_COUNT_MASK, 1u);
+		// A cluster of 128 vertices splits in a few meshlets of 64.
+		most_groups = MAX(most_groups, copies * (clusters ? uint64_t(mm_cull.cluster_jobs[info.cluster_job - 1 + b].cluster_count) * 4 : levels[b].count) / packs[b]);
+	}
+	most_groups += bands; // Each band's last pack may be part full.
+	if (p_view.visibility && r_work.groups + most_groups > COMPUTE_RASTER_MAX_GROUPS) {
+		r_work.stat_over_limit++;
+		return false;
+	}
+	r_work.groups += most_groups;
+	for (uint32_t b = 0; b < bands; b++) {
+		const bool clusters = b < info.cluster_bands;
+		if (p_view.visibility) {
+			push.uv_offset = _visibility_resolve_push(info.resolve_bits, b);
+			push.assembly_band_base = _mm_job_band_start(job, b);
+			push.assembly_band_parts = inst->instance_count;
+		}
+		if (clusters) {
+			const MultiMeshCull::ClusterJob &cj = mm_cull.cluster_jobs[info.cluster_job - 1 + b];
+			push.assembly_band_base = cj.cluster_list - job.list_offset;
+			push.assembly_band_parts = cj.record_count;
+		} else if (inst->assembly & ASSEMBLY_PART_COUNT_MASK) {
 			push.assembly_band_base = _mm_job_band_start(job, b);
 			push.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3] & 0xFF);
 		}
 		ComputeRaster::Draw draw = {};
 		draw.pipeline = pipeline;
-		draw.material_uniform_set = surf->material_uniform_set_shadow;
+		draw.material_uniform_set = p_view.visibility ? surf->material_uniform_set : surf->material_uniform_set_shadow;
 		draw.meshlet_buffer = levels[b].buffer;
 		draw.records_buffer = records_buffer;
 		draw.states_buffer = states_buffer;
 		draw.parts_buffer = parts_buffer;
-		draw.command = info.cull_command - 1 + b;
+		if (clusters) {
+			const MultiMeshCull::ClusterJob &cj = mm_cull.cluster_jobs[info.cluster_job - 1 + b];
+			draw.command = cj.command_offset / 5;
+			draw.clusters = cj.cluster_count;
+			draw.count_slot = cj.count_slot;
+			draw.triangles = uint64_t(inst->instance_count) * mesh_storage->mesh_surface_get_index_count(surf->surface, info.lod_index) / 3;
+		} else {
+			draw.command = info.cull_command - 1 + b;
+			draw.triangles = uint64_t(inst->instance_count) * ((inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? MAX(push.assembly_band_parts, 1u) : 1u) * mm_cull.commands[draw.command * 5] / 3;
+		}
 		static_assert(sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader) == 7 * sizeof(uint32_t));
 		memcpy(draw.call, &push, 7 * sizeof(uint32_t));
 		draw.call[7] = (cull_mode == RD::POLYGON_CULL_BACK ? RASTER_FLAG_CULL_BACK : 0) | (cull_mode == RD::POLYGON_CULL_FRONT ? RASTER_FLAG_CULL_FRONT : 0) | (flip_front_face ? RASTER_FLAG_FRONT_COUNTER_CLOCKWISE : 0);
@@ -195,241 +257,398 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 			draw.call[at] = uint32_t(addresses[a]);
 			draw.call[at + 1] = uint32_t(addresses[a] >> 32);
 		}
-		draw.call[18] = levels[b].count == 1 ? MAX(1u, MIN(COMPUTE_RASTER_PACK_MAX, MIN(64u / levels[b].vertices, 124u / levels[b].triangles))) : 1u;
-		cr.draws.push_back(draw);
+		draw.call[18] = packs[b];
+		draw.call[19] = job.list_offset + 1;
+		if (clusters) {
+			draw.call[20] = draw.command + 1;
+			draw.call[21] = r_work.cluster_sums;
+			draw.call[22] = levels[b].clusters_at;
+			r_work.cluster_sums += draw.clusters;
+		}
+		r_work.draws.push_back(draw);
 	}
 	return true;
 }
 
+// The draws from p_draw_from on into batches, a dispatch each: one pass's.
+void RenderForwardClustered::_compute_raster_pass_batches(ComputeRaster::Work &r_work, uint32_t p_draw_from, ComputeRaster::Pass &r_pass) {
+	struct ByMaterial {
+		_FORCE_INLINE_ bool operator()(const ComputeRaster::Draw &a, const ComputeRaster::Draw &b) const {
+			return a.pipeline != b.pipeline ? a.pipeline.get_id() < b.pipeline.get_id() : a.material_uniform_set.get_id() < b.material_uniform_set.get_id();
+		}
+	};
+	SortArray<ComputeRaster::Draw, ByMaterial> sorter;
+	sorter.sort(r_work.draws.ptr() + p_draw_from, r_work.draws.size() - p_draw_from);
+	r_pass.batch_from = r_work.batches.size();
+	for (uint32_t d = p_draw_from; d < r_work.draws.size(); d++) {
+		const ComputeRaster::Draw &draw = r_work.draws[d];
+		if (d == p_draw_from || draw.pipeline != r_work.batches[r_work.batches.size() - 1].pipeline || draw.material_uniform_set != r_work.batches[r_work.batches.size() - 1].material_uniform_set) {
+			ComputeRaster::Batch batch;
+			batch.pipeline = draw.pipeline;
+			batch.material_uniform_set = draw.material_uniform_set;
+			batch.draw_from = d;
+			batch.first_block = r_work.block_count;
+			r_work.batches.push_back(batch);
+		}
+		ComputeRaster::Batch &batch = r_work.batches[r_work.batches.size() - 1];
+		if (batch.draw_count++ % COMPUTE_RASTER_BLOCK_DRAWS == 0) {
+			batch.block_count++;
+			r_work.block_count++;
+		}
+	}
+	r_pass.batch_count = r_work.batches.size() - r_pass.batch_from;
+}
+
 void RenderForwardClustered::_compute_raster_shadows() {
-	ComputeRaster &cr = compute_raster;
-	cr.pass_of.clear();
+	ComputeRaster::Work &work = compute_raster.shadows;
+	compute_raster.pass_of.clear();
 	// Off at run time: the hardware again, for comparisons in one launch (turning it on needs the meshlets built at load).
 	if (!RendererRD::MeshStorage::get_singleton()->compute_raster_is_enabled() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_compute_raster") || !_compute_raster_initialize()) {
 		return;
 	}
-	RD *rd = RD::get_singleton();
-	cr.passes.clear();
-	cr.draws.clear();
-	cr.batches.clear();
-	cr.stat_waiting = 0;
-	memset(cr.stat_refused, 0, sizeof(cr.stat_refused));
-	cr.stat_over_limit = 0;
+	work.begin(render_list[RENDER_LIST_SECONDARY].elements.size());
 	const RenderList &list_elements = render_list[RENDER_LIST_SECONDARY];
-	cr.drawn.resize(list_elements.elements.size());
-	memset(cr.drawn.ptr(), 0, cr.drawn.size());
-	cr.pass_of.resize(scene_state.shadow_passes.size());
-	uint64_t depth_bytes = 0;
-	uint32_t block_count = 0;
+	compute_raster.pass_of.resize(scene_state.shadow_passes.size());
 	for (uint32_t i = 0; i < scene_state.shadow_passes.size(); i++) {
 		const SceneState::ShadowPass &pass = scene_state.shadow_passes[i];
-		cr.pass_of[i] = -1;
+		compute_raster.pass_of[i] = -1;
 		if (pass.copy_only || pass.element_count == 0 || pass.pass_mode != PASS_MODE_SHADOW || pass.texel <= 0.0f || pass.shadow_records || pass.rect.size.x <= 0 || pass.rect.size.y <= 0) {
 			continue;
 		}
 		const uint64_t bytes = uint64_t(pass.rect.size.x) * pass.rect.size.y * sizeof(uint32_t);
-		if (depth_bytes + bytes > COMPUTE_RASTER_MAX_DEPTH_BYTES) {
-			cr.stat_over_limit++;
+		if (work.depth_bytes + bytes > COMPUTE_RASTER_MAX_DEPTH_BYTES) {
+			work.stat_over_limit++;
 			continue;
 		}
-		const uint32_t draw_from = cr.draws.size();
+		ComputeRaster::View view;
+		view.flip_cull = pass.flip_cull;
+		view.shadow_views = pass.shadow_views >= 0;
+		view.texel = pass.texel;
+		const uint32_t draw_from = work.draws.size();
 		uint64_t triangles = 0;
 		for (uint32_t e = pass.element_from; e < pass.element_from + pass.element_count; e += list_elements.element_info[e].repeat) {
-			const uint32_t before = cr.draws.size();
-			if (!_compute_raster_element(pass, e)) {
-				continue;
+			const uint32_t before = work.draws.size();
+			if (_compute_raster_element(work, view, e)) {
+				work.drawn[e] = 1;
+				triangles += work.draws[before].triangles; // The first band's copies, as if every record were in it.
 			}
-			cr.drawn[e] = 1;
-			const GeometryInstanceForwardClustered *inst = list_elements.elements[e]->owner;
-			// The first band's copies, as if every record were in it.
-			triangles += uint64_t(inst->instance_count) * MAX(cr.draws[before].call[6], 1u) * mm_cull.commands[cr.draws[before].command * 5] / 3;
 		}
 		if (triangles < COMPUTE_RASTER_MIN_TRIANGLES) {
-			memset(cr.drawn.ptr() + pass.element_from, 0, pass.element_count);
-			cr.draws.resize(draw_from);
+			memset(work.drawn.ptr() + pass.element_from, 0, pass.element_count);
+			work.draws.resize(draw_from);
 			continue;
 		}
-		struct ByMaterial {
-			_FORCE_INLINE_ bool operator()(const ComputeRaster::Draw &a, const ComputeRaster::Draw &b) const {
-				return a.pipeline != b.pipeline ? a.pipeline.get_id() < b.pipeline.get_id() : a.material_uniform_set.get_id() < b.material_uniform_set.get_id();
-			}
-		};
-		SortArray<ComputeRaster::Draw, ByMaterial> sorter;
-		sorter.sort(cr.draws.ptr() + draw_from, cr.draws.size() - draw_from);
 		ComputeRaster::Pass p;
-		p.batch_from = cr.batches.size();
-		for (uint32_t d = draw_from; d < cr.draws.size(); d++) {
-			const ComputeRaster::Draw &draw = cr.draws[d];
-			if (d == draw_from || draw.pipeline != cr.batches[cr.batches.size() - 1].pipeline || draw.material_uniform_set != cr.batches[cr.batches.size() - 1].material_uniform_set) {
-				ComputeRaster::Batch batch;
-				batch.pipeline = draw.pipeline;
-				batch.material_uniform_set = draw.material_uniform_set;
-				batch.draw_from = d;
-				batch.first_block = block_count;
-				cr.batches.push_back(batch);
-			}
-			ComputeRaster::Batch &batch = cr.batches[cr.batches.size() - 1];
-			if (batch.draw_count++ % COMPUTE_RASTER_BLOCK_DRAWS == 0) {
-				batch.block_count++;
-				block_count++;
-			}
-		}
-		p.batch_count = cr.batches.size() - p.batch_from;
-		p.draw_from = draw_from;
-		p.draw_count = cr.draws.size() - draw_from;
+		_compute_raster_pass_batches(work, draw_from, p);
 		p.rect = pass.rect;
 		p.rp_uniform_set = pass.rp_uniform_set;
 		p.views_buffer = pass.shadow_views >= 0 ? scene_state.shadow_views_buffers[pass.shadow_views] : RID();
-		p.depth_offset = uint32_t(depth_bytes / sizeof(uint32_t));
-		cr.pass_of[i] = cr.passes.size();
-		cr.passes.push_back(p);
-		depth_bytes += bytes;
+		p.depth_offset = uint32_t(work.depth_bytes / sizeof(uint32_t));
+		compute_raster.pass_of[i] = work.passes.size();
+		work.passes.push_back(p);
+		work.depth_bytes += bytes;
 	}
-	if (unlikely(_mm_cull_stats_enabled())) {
-		print_line(vformat("COMPUTE_RASTER passes=%d batches=%d draws=%d depth_mb=%.1f waiting=%d refused material=%d mesh=%d large=%d clusters=%d over_limit=%d", cr.passes.size(), cr.batches.size(), cr.draws.size(), double(depth_bytes) / 1048576.0, cr.stat_waiting, cr.stat_refused[0], cr.stat_refused[1], cr.stat_refused[2], cr.stat_refused[3], cr.stat_over_limit));
-	}
-	if (cr.passes.is_empty()) {
+	_compute_raster_print("COMPUTE_RASTER", work);
+	if (work.passes.is_empty()) {
 		return;
 	}
-
 	RENDER_TIMESTAMP("Compute Raster Shadows");
-	rd->draw_command_begin_label("Compute Raster Shadows");
+	RD::get_singleton()->draw_command_begin_label("Compute Raster Shadows");
+	_compute_raster_upload(work, COMPUTE_RASTER_BIG_TRIANGLES);
+	_compute_raster_dispatch(work, 0);
+	RD::get_singleton()->draw_command_end_label();
+}
 
+// Before the camera's prepass: which elements of the opaque list go to compute in both its phases (compute_raster.camera's
+// drawn). p_wanted: the colour pass resolves with last frame's pipelines. p_normal_roughness: a later pass reads the
+// normals, so the resolve must have a pipeline for them.
+void RenderForwardClustered::_compute_raster_camera_begin(const RenderDataRD *p_render_data, bool p_wanted, const Size2i &p_size, RID p_rp_uniform_set, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, RID p_normal_roughness) {
+	ComputeRaster::Work &work = compute_raster.camera;
+	const RenderList &opaque = render_list[RENDER_LIST_OPAQUE];
+	work.begin(opaque.elements.size());
+	compute_raster.camera_normals = p_normal_roughness.is_valid();
+	if (!p_wanted || !RendererRD::MeshStorage::get_singleton()->compute_raster_draws_camera() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_compute_raster") || !visibility_resolve.multimeshes || !_compute_raster_initialize()) {
+		return;
+	}
+	const RD::FramebufferFormatID normals_format = p_normal_roughness.is_valid() ? RD::get_singleton()->framebuffer_get_format(FramebufferCacheRD::get_singleton()->get_cache(p_normal_roughness)) : RD::INVALID_ID;
+	visibility_resolve.prepass_specialization.resize(opaque.elements.size());
+	const Projection &projection = p_render_data->scene_data->cam_projection;
+	// World units a pixel covers at a distance of 1, or anywhere in an orthographic view.
+	const float pixel = 2.0f / (Math::abs(float(projection.columns[1][1])) * float(p_size.y));
+	const Vector3 eye = p_render_data->scene_data->cam_transform.origin;
+	ComputeRaster::View view;
+	view.visibility = true;
+	uint64_t triangles = 0;
+	for (uint32_t e = 0; e < opaque.elements.size(); e += MAX(opaque.element_info[e].repeat, 1u)) {
+		if (opaque.element_info[e].resolve_bits == 0) {
+			continue;
+		}
+		const GeometryInstanceSurfaceDataCache *surf = opaque.elements[e];
+		if (p_normal_roughness.is_valid()) {
+			// Both resolves shade by the colour pass's material, its batches by what that compiles out.
+			if (surf->get_color_shader() != surf->shader || surf->get_color_uniform_set() != surf->material_uniform_set || surf->color_region_off != surf->region_off) {
+				work.stat_refused[4]++;
+				continue;
+			}
+			const uint32_t flags = surf->owner->base_flags;
+			SceneShaderForwardClustered::ShaderSpecialization specialization = p_base_specialization;
+			specialization.multimesh = true;
+			specialization.multimesh_format_2d = bool(flags & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
+			specialization.multimesh_has_color = bool(flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
+			specialization.multimesh_has_custom_data = bool(flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+			if (surf->shader->instance_state.valid && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				specialization.instance_state_valid = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state_specialization") && RendererRD::MeshStorage::get_singleton()->multimesh_has_instance_state(surf->owner->data->base, RSG::rasterizer->get_frame_number());
+			}
+			specialization.camera_cutout_off = surf->shader->has_camera_cutout && !surf->owner->in_camera_cutout;
+			specialization.region_off = surf->region_off;
+			if (!surf->shader->visibility_resolve_normal_roughness_request(normals_format, specialization)) {
+				work.stat_waiting++;
+				continue;
+			}
+			visibility_resolve.prepass_specialization[e] = specialization;
+		}
+		view.texel = pixel;
+		if (!projection.is_orthogonal()) {
+			const AABB &aabb = surf->owner->transformed_aabb;
+			view.texel *= MAX(float(eye.distance_to(eye.clamp(aabb.position, aabb.get_end()))), COMPUTE_RASTER_NEAR_DISTANCE);
+		}
+		const uint32_t before = work.draws.size();
+		if (_compute_raster_element(work, view, e)) {
+			work.drawn[e] = 1;
+			triangles += work.draws[before].triangles;
+		}
+	}
+	if (triangles < COMPUTE_RASTER_MIN_TRIANGLES) {
+		memset(work.drawn.ptr(), 0, work.drawn.size());
+		work.draws.clear();
+	} else {
+		ComputeRaster::Pass pass;
+		_compute_raster_pass_batches(work, 0, pass);
+		pass.rect = Rect2i(Point2i(), p_size);
+		pass.rp_uniform_set = p_rp_uniform_set;
+		work.passes.push_back(pass);
+		work.depth_bytes = uint64_t(p_size.x) * p_size.y * sizeof(uint64_t);
+	}
+	_compute_raster_print("COMPUTE_RASTER_CAMERA", work);
+	if (!work.passes.is_empty()) {
+		_compute_raster_upload(work, COMPUTE_RASTER_CAMERA_BIG_TRIANGLES);
+	}
+}
+
+// After the hardware draws of the prepass's phase (0: its only or first, 1: its second) and before the cull that follows,
+// which writes the lists again: the elements _compute_raster_camera_begin() took, into the depth and the visibility IDs.
+void RenderForwardClustered::_compute_raster_camera(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_phase) {
+	ComputeRaster::Work &work = compute_raster.camera;
+	if (work.passes.is_empty()) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	RENDER_TIMESTAMP("Compute Raster Prepass");
+	rd->draw_command_begin_label("Compute Raster Prepass");
+	_compute_raster_dispatch(work, p_phase == 0 ? 0 : mm_cull.command_capacity);
+	const RID ids = p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("visibility_ids"));
+	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(ids, p_render_buffers->get_depth_texture());
+	RD::DrawListID draw_list = rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
+	_compute_raster_emit(draw_list, rd->framebuffer_get_format(framebuffer), work, 0, true);
+	rd->draw_list_end();
+	rd->draw_command_end_label();
+}
+
+void RenderForwardClustered::_compute_raster_print(const char *p_name, const ComputeRaster::Work &p_work) {
+	if (unlikely(_mm_cull_stats_enabled())) {
+		uint32_t clusters = 0;
+		for (const ComputeRaster::Draw &draw : p_work.draws) {
+			clusters += draw.clusters > 0;
+		}
+		print_line(vformat("%s passes=%d batches=%d draws=%d by_clusters=%d depth_mb=%.1f waiting=%d refused material=%d mesh=%d large=%d clusters=%d over_limit=%d normals=%d", p_name, p_work.passes.size(), p_work.batches.size(), p_work.draws.size(), clusters, double(p_work.depth_bytes) / 1048576.0, p_work.stat_waiting, p_work.stat_refused[0], p_work.stat_refused[1], p_work.stat_refused[2], p_work.stat_refused[3], p_work.stat_over_limit, p_work.stat_refused[4]));
+	}
+}
+
+// The passes' buffers, grown to them, and what the processor writes there.
+void RenderForwardClustered::_compute_raster_upload(ComputeRaster::Work &r_work, uint32_t p_big_triangles) {
+	RD *rd = RD::get_singleton();
 	BitField<RD::BufferCreationBits> addressed = 0;
 	addressed.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-	const uint32_t slots = block_count * COMPUTE_RASTER_BLOCK_DRAWS;
-	if (cr.block_capacity < block_count) {
-		for (RID *buffer : { &cr.draw_buffer, &cr.call_buffer, &cr.count_buffer, &cr.block_buffer }) {
+	const uint32_t slots = r_work.block_count * COMPUTE_RASTER_BLOCK_DRAWS;
+	if (r_work.block_capacity < r_work.block_count) {
+		for (RID *buffer : { &r_work.draw_buffer, &r_work.call_buffer, &r_work.count_buffer, &r_work.block_buffer }) {
 			if (buffer->is_valid()) {
 				rd->free_rid(*buffer);
 			}
 		}
-		cr.block_capacity = Math::next_power_of_2(MAX(block_count, 16u));
-		const uint32_t capacity = cr.block_capacity * COMPUTE_RASTER_BLOCK_DRAWS;
-		cr.draw_buffer = rd->storage_buffer_create(capacity * 4 * sizeof(uint32_t));
-		cr.call_buffer = rd->storage_buffer_create(capacity * sizeof(ComputeRaster::Draw::call), {}, 0, addressed);
-		cr.count_buffer = rd->storage_buffer_create(capacity * 3 * sizeof(uint32_t), {}, 0, addressed);
-		cr.block_buffer = rd->storage_buffer_create(cr.block_capacity * sizeof(uint32_t), {}, 0, addressed);
+		r_work.block_capacity = Math::next_power_of_2(MAX(r_work.block_count, 16u));
+		const uint32_t capacity = r_work.block_capacity * COMPUTE_RASTER_BLOCK_DRAWS;
+		r_work.draw_buffer = rd->storage_buffer_create(capacity * COMPUTE_RASTER_DRAW_WORDS * sizeof(uint32_t));
+		r_work.call_buffer = rd->storage_buffer_create(capacity * sizeof(ComputeRaster::Draw::call), {}, 0, addressed);
+		r_work.count_buffer = rd->storage_buffer_create(capacity * 3 * sizeof(uint32_t), {}, 0, addressed);
+		r_work.block_buffer = rd->storage_buffer_create(r_work.block_capacity * sizeof(uint32_t), {}, 0, addressed);
 	}
-	if (cr.batch_capacity < cr.batches.size()) {
-		for (RID *buffer : { &cr.batch_buffer, &cr.args_buffer }) {
+	if (r_work.batch_capacity < r_work.batches.size()) {
+		for (RID *buffer : { &r_work.batch_buffer, &r_work.args_buffer }) {
 			if (buffer->is_valid()) {
 				rd->free_rid(*buffer);
 			}
 		}
-		cr.batch_capacity = Math::next_power_of_2(MAX(uint32_t(cr.batches.size()), 64u));
-		cr.batch_buffer = rd->storage_buffer_create(cr.batch_capacity * 2 * sizeof(uint32_t));
-		cr.args_buffer = rd->storage_buffer_create(cr.batch_capacity * 3 * sizeof(uint32_t), {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		r_work.batch_capacity = Math::next_power_of_2(MAX(uint32_t(r_work.batches.size()), 64u));
+		r_work.batch_buffer = rd->storage_buffer_create(r_work.batch_capacity * 4 * sizeof(uint32_t), {}, 0, addressed);
+		r_work.args_buffer = rd->storage_buffer_create(r_work.batch_capacity * 3 * sizeof(uint32_t), {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 	}
-	if (cr.pass_capacity < cr.passes.size()) {
-		if (cr.pass_buffer.is_valid()) {
-			rd->free_rid(cr.pass_buffer);
+	if (r_work.cluster_sum_capacity < MAX(r_work.cluster_sums, 1u)) {
+		if (r_work.cluster_sum_buffer.is_valid()) {
+			rd->free_rid(r_work.cluster_sum_buffer);
 		}
-		cr.pass_capacity = Math::next_power_of_2(MAX(uint32_t(cr.passes.size()), 8u));
-		cr.pass_buffer = rd->storage_buffer_create(cr.pass_capacity * COMPUTE_RASTER_PASS_BYTES, {}, 0, addressed);
+		r_work.cluster_sum_capacity = Math::next_power_of_2(MAX(r_work.cluster_sums, 1024u));
+		r_work.cluster_sum_buffer = rd->storage_buffer_create(r_work.cluster_sum_capacity * sizeof(uint32_t), {}, 0, addressed);
 	}
-	while (cr.targets.size() < cr.passes.size()) {
-		ComputeRaster::Target target;
-		target.big_buffer = rd->storage_buffer_create(COMPUTE_RASTER_BIG_HEADER + COMPUTE_RASTER_BIG_TRIANGLES * COMPUTE_RASTER_BIG_TRIANGLE, {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT, addressed);
-		rd->set_resource_name(target.big_buffer, "Compute Raster Triangles");
-		cr.targets.push_back(target);
-	}
-	if (cr.depth_capacity < depth_bytes) {
-		if (cr.depth_buffer.is_valid()) {
-			rd->free_rid(cr.depth_buffer);
+	if (r_work.pass_capacity < r_work.passes.size()) {
+		if (r_work.pass_buffer.is_valid()) {
+			rd->free_rid(r_work.pass_buffer);
 		}
-		cr.depth_buffer = rd->storage_buffer_create(uint32_t(depth_bytes), {}, 0, addressed);
-		rd->set_resource_name(cr.depth_buffer, "Compute Raster Depth");
-		cr.depth_capacity = uint32_t(depth_bytes);
+		r_work.pass_capacity = Math::next_power_of_2(MAX(uint32_t(r_work.passes.size()), 8u));
+		r_work.pass_buffer = rd->storage_buffer_create(r_work.pass_capacity * COMPUTE_RASTER_PASS_BYTES, {}, 0, addressed);
 	}
-	rd->buffer_clear(cr.depth_buffer, 0, uint32_t(depth_bytes));
+	while (r_work.big_buffers.size() < r_work.passes.size()) {
+		const RID buffer = rd->storage_buffer_create(COMPUTE_RASTER_BIG_HEADER + p_big_triangles * COMPUTE_RASTER_BIG_TRIANGLE, {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT, addressed);
+		rd->set_resource_name(buffer, "Compute Raster Triangles");
+		r_work.big_buffers.push_back(buffer);
+	}
+	r_work.big_triangles = p_big_triangles;
+	if (r_work.depth_capacity < r_work.depth_bytes) {
+		if (r_work.depth_buffer.is_valid()) {
+			rd->free_rid(r_work.depth_buffer);
+		}
+		r_work.depth_buffer = rd->storage_buffer_create(uint32_t(r_work.depth_bytes), {}, 0, addressed);
+		rd->set_resource_name(r_work.depth_buffer, "Compute Raster Depth");
+		r_work.depth_capacity = uint32_t(r_work.depth_bytes);
+	}
 	constexpr uint32_t CALL_WORDS = sizeof(ComputeRaster::Draw::call) / sizeof(uint32_t);
-	cr.draw_data.resize(slots * 4);
-	memset(cr.draw_data.ptr(), 0, cr.draw_data.size() * sizeof(uint32_t)); // No command where a block has no draw.
-	cr.call_data.resize(slots * CALL_WORDS);
-	cr.batch_data.resize(cr.batches.size() * 2);
-	for (uint32_t b = 0; b < cr.batches.size(); b++) {
-		const ComputeRaster::Batch &batch = cr.batches[b];
+	r_work.draw_data.resize(slots * COMPUTE_RASTER_DRAW_WORDS);
+	memset(r_work.draw_data.ptr(), 0, r_work.draw_data.size() * sizeof(uint32_t)); // No command where a block has no draw.
+	r_work.call_data.resize(slots * CALL_WORDS);
+	r_work.batch_data.resize(r_work.batches.size() * 4);
+	for (uint32_t b = 0; b < r_work.batches.size(); b++) {
+		const ComputeRaster::Batch &batch = r_work.batches[b];
 		for (uint32_t d = 0; d < batch.draw_count; d++) {
-			const ComputeRaster::Draw &draw = cr.draws[batch.draw_from + d];
+			const ComputeRaster::Draw &draw = r_work.draws[batch.draw_from + d];
 			const uint32_t slot = batch.first_block * COMPUTE_RASTER_BLOCK_DRAWS + d;
-			cr.draw_data[slot * 4 + 0] = draw.command + 1;
-			cr.draw_data[slot * 4 + 1] = draw.call[11];
-			cr.draw_data[slot * 4 + 2] = draw.call[18];
-			memcpy(&cr.call_data[slot * CALL_WORDS], draw.call, sizeof(draw.call));
+			uint32_t *w = r_work.draw_data.ptr() + slot * COMPUTE_RASTER_DRAW_WORDS;
+			w[0] = draw.command + 1;
+			w[1] = draw.call[11];
+			w[2] = draw.call[18];
+			if (draw.clusters > 0) {
+				w[3] = draw.clusters;
+				w[4] = draw.count_slot;
+				w[5] = draw.call[21];
+				w[6] = draw.call[5];
+				w[7] = draw.call[6];
+				const uint64_t table = (uint64_t(draw.call[9]) << 32 | draw.call[8]) + draw.call[22] * sizeof(uint32_t);
+				w[8] = uint32_t(table);
+				w[9] = uint32_t(table >> 32);
+			}
+			memcpy(&r_work.call_data[slot * CALL_WORDS], draw.call, sizeof(draw.call));
 		}
-		cr.batch_data[b * 2 + 0] = batch.first_block;
-		cr.batch_data[b * 2 + 1] = batch.block_count;
+		const uint32_t data[4] = { batch.first_block, batch.draw_count, 0, 0 };
+		memcpy(&r_work.batch_data[b * 4], data, sizeof(data));
 	}
-	rd->buffer_update(cr.draw_buffer, 0, cr.draw_data.size() * sizeof(uint32_t), cr.draw_data.ptr());
-	rd->buffer_update(cr.call_buffer, 0, cr.call_data.size() * sizeof(uint32_t), cr.call_data.ptr());
-	rd->buffer_update(cr.batch_buffer, 0, cr.batch_data.size() * sizeof(uint32_t), cr.batch_data.ptr());
+	rd->buffer_update(r_work.draw_buffer, 0, r_work.draw_data.size() * sizeof(uint32_t), r_work.draw_data.ptr());
+	rd->buffer_update(r_work.call_buffer, 0, r_work.call_data.size() * sizeof(uint32_t), r_work.call_data.ptr());
+	rd->buffer_update(r_work.batch_buffer, 0, r_work.batch_data.size() * sizeof(uint32_t), r_work.batch_data.ptr());
 
-	const uint64_t pass_address = rd->buffer_get_device_address(cr.pass_buffer);
-	const uint64_t depth_base = rd->buffer_get_device_address(cr.depth_buffer);
+	const uint64_t depth_base = rd->buffer_get_device_address(r_work.depth_buffer);
+	const uint64_t commands_address = mm_cull.cluster_command_buffer.is_valid() ? rd->buffer_get_device_address(mm_cull.cluster_command_buffer) : 0;
 	LocalVector<uint32_t> pass_data;
-	for (uint32_t p = 0; p < cr.passes.size(); p++) {
-		const ComputeRaster::Pass &pass = cr.passes[p];
-		ComputeRaster::Target &target = cr.targets[p];
-		const uint32_t big_header[8] = { 0, 1, 0, 0, COMPUTE_RASTER_BIG_TRIANGLES, 0, 0, 0 };
-		rd->buffer_update(target.big_buffer, 0, sizeof(big_header), big_header);
-		const uint64_t depth_address = depth_base + uint64_t(pass.depth_offset) * sizeof(uint32_t);
-		const uint64_t big_address = rd->buffer_get_device_address(target.big_buffer);
-		for (uint64_t address : { depth_address, big_address }) {
-			pass_data.push_back(uint32_t(address));
-			pass_data.push_back(uint32_t(address >> 32));
-		}
+	for (uint32_t p = 0; p < r_work.passes.size(); p++) {
+		const ComputeRaster::Pass &pass = r_work.passes[p];
+		const auto push_address = [&](uint64_t p_address) {
+			pass_data.push_back(uint32_t(p_address));
+			pass_data.push_back(uint32_t(p_address >> 32));
+		};
+		push_address(depth_base + uint64_t(pass.depth_offset) * sizeof(uint32_t));
+		push_address(rd->buffer_get_device_address(r_work.big_buffers[p]));
 		for (int32_t v : { pass.rect.size.x, pass.rect.size.y, pass.rect.position.x, pass.rect.position.y }) {
 			pass_data.push_back(uint32_t(v));
 		}
+		const uint64_t sums_address = rd->buffer_get_device_address(r_work.cluster_sum_buffer);
+		push_address(commands_address != 0 ? commands_address : sums_address); // Always one that can be read: addresses have no bounds.
+		push_address(sums_address);
+		push_address(rd->buffer_get_device_address(r_work.batch_buffer));
+		push_address(0);
 	}
-	DEV_ASSERT(pass_data.size() * sizeof(uint32_t) == cr.passes.size() * COMPUTE_RASTER_PASS_BYTES);
-	rd->buffer_update(cr.pass_buffer, 0, pass_data.size() * sizeof(uint32_t), pass_data.ptr());
+	DEV_ASSERT(pass_data.size() * sizeof(uint32_t) == r_work.passes.size() * COMPUTE_RASTER_PASS_BYTES);
+	rd->buffer_update(r_work.pass_buffer, 0, pass_data.size() * sizeof(uint32_t), pass_data.ptr());
+}
 
+// p_command_offset: added to the commands of what is not drawn by clusters (the prepass's second phase has its own).
+void RenderForwardClustered::_compute_raster_dispatch(ComputeRaster::Work &r_work, uint32_t p_command_offset) {
+	ComputeRaster &cr = compute_raster;
+	RD *rd = RD::get_singleton();
+	UniformSetCacheRD *cache = UniformSetCacheRD::get_singleton();
+	rd->buffer_clear(r_work.depth_buffer, 0, uint32_t(r_work.depth_bytes));
+	for (uint32_t p = 0; p < r_work.passes.size(); p++) {
+		const uint32_t big_header[8] = { 0, 1, 0, 0, r_work.big_triangles, 0, 0, 0 };
+		rd->buffer_update(r_work.big_buffers[p], 0, sizeof(big_header), big_header);
+	}
+	const RID cluster_commands = mm_cull.cluster_command_buffer.is_valid() ? mm_cull.cluster_command_buffer : r_work.draw_buffer;
+	const RID cluster_counts = mm_cull.cluster_count_buffer.is_valid() ? mm_cull.cluster_count_buffer : r_work.draw_buffer;
 	RD::ComputeListID list = rd->compute_list_begin();
 	{
 		RD::Uniform u_commands(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, mm_cull.command_buffer);
-		RD::Uniform u_draws(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, cr.draw_buffer);
-		RD::Uniform u_counts(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, cr.count_buffer);
-		RD::Uniform u_blocks(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, cr.block_buffer);
-		const uint32_t push[4] = { block_count, 0, 0, 0 };
+		RD::Uniform u_draws(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, r_work.draw_buffer);
+		RD::Uniform u_counts(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_work.count_buffer);
+		RD::Uniform u_blocks(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, r_work.block_buffer);
+		RD::Uniform u_cluster_commands(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, cluster_commands);
+		RD::Uniform u_cluster_counts(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, cluster_counts);
+		RD::Uniform u_cluster_sums(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, r_work.cluster_sum_buffer);
+		const uint32_t push[4] = { r_work.block_count, p_command_offset, 0, 0 };
 		rd->compute_list_bind_compute_pipeline(list, cr.args_pipelines[0]);
-		rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache(cr.args_shader.version_get_shader(cr.args_version, 0), 0, u_commands, u_draws, u_counts, u_blocks), 0);
+		rd->compute_list_bind_uniform_set(list, cache->get_cache(cr.args_shader.version_get_shader(cr.args_version, 0), 0, u_commands, u_draws, u_counts, u_blocks, u_cluster_commands, u_cluster_counts, u_cluster_sums), 0);
+		for (const ComputeRaster::Draw &draw : r_work.draws) {
+			if (draw.clusters > 0) {
+				rd->compute_list_add_buffer_usage(list, draw.meshlet_buffer, false); // Its table of clusters.
+			}
+		}
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
-		rd->compute_list_dispatch(list, block_count, 1, 1);
+		rd->compute_list_dispatch(list, r_work.block_count, 1, 1);
 	}
 	rd->compute_list_add_barrier(list);
+	RD::Uniform u_batches(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, r_work.batch_buffer);
+	const uint32_t batches_push[4] = { uint32_t(r_work.batches.size()), 0, 0, 0 };
 	{
-		RD::Uniform u_batches(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, cr.batch_buffer);
-		RD::Uniform u_blocks(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, cr.block_buffer);
-		RD::Uniform u_args(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, cr.args_buffer);
-		const uint32_t push[4] = { cr.batches.size(), 0, 0, 0 };
+		RD::Uniform u_blocks(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, r_work.block_buffer);
+		RD::Uniform u_args(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, r_work.args_buffer);
 		rd->compute_list_bind_compute_pipeline(list, cr.args_pipelines[1]);
-		rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache(cr.args_shader.version_get_shader(cr.args_version, 1), 0, u_batches, u_blocks, u_args), 0);
-		rd->compute_list_set_push_constant(list, push, sizeof(push));
-		rd->compute_list_dispatch_threads(list, cr.batches.size(), 1, 1);
+		rd->compute_list_bind_uniform_set(list, cache->get_cache(cr.args_shader.version_get_shader(cr.args_version, 1), 0, u_batches, u_blocks, u_args), 0);
+		rd->compute_list_set_push_constant(list, batches_push, sizeof(batches_push));
+		rd->compute_list_dispatch_threads(list, r_work.batches.size(), 1, 1);
+	}
+	if (&r_work == &cr.camera) {
+		rd->compute_list_add_barrier(list);
+		rd->compute_list_bind_compute_pipeline(list, cr.args_pipelines[2]);
+		rd->compute_list_bind_uniform_set(list, cache->get_cache(cr.args_shader.version_get_shader(cr.args_version, 2), 0, u_batches), 0);
+		rd->compute_list_set_push_constant(list, batches_push, sizeof(batches_push));
+		rd->compute_list_dispatch(list, 1, 1, 1);
 	}
 	rd->compute_list_end();
 
 	// Every pass in one list, without barriers between them: each has its own part of the depth buffer, and atomics order
 	// the draws.
 	list = rd->compute_list_begin();
-	rd->compute_list_add_buffer_usage(list, cr.pass_buffer, false);
-	for (RID buffer : { cr.call_buffer, cr.count_buffer, cr.block_buffer }) {
+	for (RID buffer : { r_work.pass_buffer, r_work.call_buffer, r_work.count_buffer, r_work.block_buffer, r_work.batch_buffer, r_work.cluster_sum_buffer, cluster_commands }) {
 		rd->compute_list_add_buffer_usage(list, buffer, false);
 	}
-	const uint64_t call_address = rd->buffer_get_device_address(cr.call_buffer);
-	const uint64_t count_address = rd->buffer_get_device_address(cr.count_buffer);
-	const uint64_t block_address = rd->buffer_get_device_address(cr.block_buffer);
-	rd->compute_list_add_buffer_usage(list, cr.depth_buffer, true);
+	const uint64_t pass_address = rd->buffer_get_device_address(r_work.pass_buffer);
+	const uint64_t call_address = rd->buffer_get_device_address(r_work.call_buffer);
+	const uint64_t count_address = rd->buffer_get_device_address(r_work.count_buffer);
+	const uint64_t block_address = rd->buffer_get_device_address(r_work.block_buffer);
+	rd->compute_list_add_buffer_usage(list, r_work.depth_buffer, true);
 	const RID base_set = render_base_uniform_set_depth.is_valid() ? render_base_uniform_set_depth : render_base_uniform_set;
-	for (uint32_t p = 0; p < cr.passes.size(); p++) {
-		const ComputeRaster::Pass &pass = cr.passes[p];
-		rd->compute_list_add_buffer_usage(list, cr.targets[p].big_buffer, true);
+	for (uint32_t p = 0; p < r_work.passes.size(); p++) {
+		const ComputeRaster::Pass &pass = r_work.passes[p];
+		rd->compute_list_add_buffer_usage(list, r_work.big_buffers[p], true);
 		const uint64_t address = pass_address + p * COMPUTE_RASTER_PASS_BYTES;
 		for (uint32_t b = pass.batch_from; b < pass.batch_from + pass.batch_count; b++) {
-			const ComputeRaster::Batch &batch = cr.batches[b];
-			if (b == pass.batch_from || batch.pipeline != cr.batches[b - 1].pipeline) {
+			const ComputeRaster::Batch &batch = r_work.batches[b];
+			if (b == pass.batch_from || batch.pipeline != r_work.batches[b - 1].pipeline) {
 				rd->compute_list_bind_compute_pipeline(list, batch.pipeline);
 			}
 			if (b == pass.batch_from) {
@@ -441,7 +660,7 @@ void RenderForwardClustered::_compute_raster_shadows() {
 			}
 			const ComputeRaster::Draw *last = nullptr;
 			for (uint32_t d = batch.draw_from; d < batch.draw_from + batch.draw_count; d++) {
-				const ComputeRaster::Draw &draw = cr.draws[d];
+				const ComputeRaster::Draw &draw = r_work.draws[d];
 				if (!last || draw.meshlet_buffer != last->meshlet_buffer) {
 					rd->compute_list_add_buffer_usage(list, draw.meshlet_buffer, false);
 				}
@@ -463,55 +682,65 @@ void RenderForwardClustered::_compute_raster_shadows() {
 			push[8] = batch.first_block;
 			push[9] = batch.block_count;
 			push[10] = batch.draw_count;
+			push[11] = b;
 			rd->compute_list_set_push_constant(list, push, sizeof(push));
-			rd->compute_list_dispatch_indirect(list, cr.args_buffer, b * 3 * sizeof(uint32_t));
+			rd->compute_list_dispatch_indirect(list, r_work.args_buffer, b * 3 * sizeof(uint32_t));
 		}
 	}
 	rd->compute_list_end();
-	rd->draw_command_end_label();
 }
 
-// In the pass's draw list, after its hardware draws.
-void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, int p_pass) {
+// In the pass's draw list, after its hardware draws. p_visibility: with the IDs.
+void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const ComputeRaster::Work &p_work, uint32_t p_pass, bool p_visibility) {
 	ComputeRaster &cr = compute_raster;
 	RD *rd = RD::get_singleton();
-	const ComputeRaster::Pass &pass = cr.passes[p_pass];
-	const ComputeRaster::Target &target = cr.targets[p_pass];
+	const ComputeRaster::Pass &pass = p_work.passes[p_pass];
+	const RID big_buffer = p_work.big_buffers[p_pass];
 	struct {
 		int32_t origin[2];
 		int32_t size[2];
 		uint32_t view_records;
 		uint32_t depth_offset;
-		uint32_t pad[2];
-	} push = { { pass.rect.position.x, pass.rect.position.y }, { pass.rect.size.x, pass.rect.size.y }, pass.views_buffer.is_valid() ? 1u : 0u, pass.depth_offset, {} };
-	for (int mode = 0; mode < 2; mode++) {
+		uint32_t batches;
+		uint32_t pad;
+	} push = { { pass.rect.position.x, pass.rect.position.y }, { pass.rect.size.x, pass.rect.size.y }, pass.views_buffer.is_valid() ? 1u : 0u, pass.depth_offset, uint32_t(p_work.batches.size()), 0 };
+	for (int big = 0; big < 2; big++) {
+		const int mode = big + (p_visibility ? 2 : 0);
 		const RID shader = cr.emit_shader.version_get_shader(cr.emit_version, mode);
 		RID *pipeline = cr.emit_pipelines[mode].getptr(p_framebuffer_format);
 		if (!pipeline) {
 			RD::PipelineRasterizationState raster_state;
+			raster_state.full_rate_shading = p_visibility; // Berlenga: adaptive VRS. One visibility ID per pixel.
 			raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
 			RD::PipelineDepthStencilState depth_state;
 			depth_state.enable_depth_test = true;
 			depth_state.enable_depth_write = true;
 			depth_state.depth_compare_operator = RD::COMPARE_OP_GREATER_OR_EQUAL;
-			cr.emit_pipelines[mode][p_framebuffer_format] = rd->render_pipeline_create(shader, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_state, RD::PipelineColorBlendState());
+			cr.emit_pipelines[mode][p_framebuffer_format] = rd->render_pipeline_create(shader, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_state, p_visibility ? RD::PipelineColorBlendState::create_disabled(1) : RD::PipelineColorBlendState());
 			pipeline = cr.emit_pipelines[mode].getptr(p_framebuffer_format);
 		}
 		rd->draw_list_bind_render_pipeline(p_draw_list, *pipeline);
-		if (mode == 0) {
-			RD::Uniform u_depth(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, cr.depth_buffer);
-			rd->draw_list_bind_uniform_set(p_draw_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_depth), 0);
-		} else {
-			RD::Uniform u_big(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, target.big_buffer);
+		thread_local LocalVector<RD::Uniform> uniforms;
+		uniforms.clear();
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, big ? big_buffer : p_work.depth_buffer));
+		if (big) {
 			// Any buffer as large as its header where the pass has no views: view_records says not to read it.
-			RD::Uniform u_views(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, pass.views_buffer.is_valid() ? pass.views_buffer : target.big_buffer);
-			rd->draw_list_bind_uniform_set(p_draw_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_big, u_views), 0);
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, pass.views_buffer.is_valid() ? pass.views_buffer : big_buffer));
 		}
+		if (p_visibility) {
+			// compute_raster_visibility_inc.glsl
+			const RID cluster_commands = mm_cull.cluster_command_buffer.is_valid() ? mm_cull.cluster_command_buffer : p_work.draw_buffer;
+			uint32_t binding = 2;
+			for (const RID &buffer : { p_work.batch_buffer, p_work.block_buffer, p_work.count_buffer, p_work.call_buffer, p_work.cluster_sum_buffer, cluster_commands, _mm_cull_list_buffer() }) {
+				uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, binding++, buffer));
+			}
+		}
+		rd->draw_list_bind_uniform_set(p_draw_list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
 		rd->draw_list_set_push_constant(p_draw_list, &push, sizeof(push));
-		if (mode == 0) {
-			rd->draw_list_draw(p_draw_list, false, 1, 3);
+		if (big) {
+			rd->draw_list_draw_indirect(p_draw_list, false, big_buffer, 0, 1, 0);
 		} else {
-			rd->draw_list_draw_indirect(p_draw_list, false, target.big_buffer, 0, 1, 0);
+			rd->draw_list_draw(p_draw_list, false, 1, 3);
 		}
 	}
 }
@@ -519,15 +748,17 @@ void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD
 void RenderForwardClustered::_compute_raster_free() {
 	ComputeRaster &cr = compute_raster;
 	RD *rd = RD::get_singleton();
-	for (const RID &buffer : { cr.draw_buffer, cr.call_buffer, cr.count_buffer, cr.block_buffer, cr.batch_buffer, cr.args_buffer, cr.pass_buffer, cr.depth_buffer }) {
-		if (buffer.is_valid()) {
+	for (ComputeRaster::Work *work : { &cr.shadows, &cr.camera }) {
+		for (const RID &buffer : { work->draw_buffer, work->call_buffer, work->count_buffer, work->block_buffer, work->batch_buffer, work->args_buffer, work->cluster_sum_buffer, work->pass_buffer, work->depth_buffer }) {
+			if (buffer.is_valid()) {
+				rd->free_rid(buffer);
+			}
+		}
+		for (const RID &buffer : work->big_buffers) {
 			rd->free_rid(buffer);
 		}
+		work->big_buffers.clear();
 	}
-	for (const ComputeRaster::Target &target : cr.targets) {
-		rd->free_rid(target.big_buffer);
-	}
-	cr.targets.clear();
 	if (cr.args_version.is_valid()) {
 		cr.args_shader.version_free(cr.args_version); // Frees its pipelines.
 	}

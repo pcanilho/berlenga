@@ -223,9 +223,10 @@ level, in texels of its map):
 - Meshlets are built at a surface's first use by the pass (`mesh_surface_want_meshlets()`), from its geometry read back
   over a few frames, so only plants that are drawn this way take the memory. Until then the hardware draws.
 - A material's compute version compiles on a worker at its first draw; until then, or if it fails, the hardware draws.
-- Left to the hardware: materials that discard, use alpha or write depth; clusters and streamed pages; levels whose
+- Left to the hardware: materials that discard, use alpha or write depth; streamed pages; levels whose
   triangles are over 64 texels on average; passes of few triangles; lamps' maps; and passes past 128 MB of depth words in
   all (`over_limit` in the stats: an 8192 atlas drawn in one pass is past it).
+- MultiMeshes drawn by clusters: see the next section, whose cluster meshlets the shadow maps take too.
 
 Setting `rendering/gpu_driven/shadow_compute_raster`, environment `BERLENGA_COMPUTE_RASTER=0/1` (CPU devices need the 1).
 Turning the setting off at run time gives the hardware's draws back, so one launch can compare the two.
@@ -238,11 +239,60 @@ and why.
 triangle limit, a mirrored node, boards, a cut-out material and clustered spheres. 35 of 518,400 pixels differ with four
 cascades and 122 with one, scattered single pixels in both directions: texels whose centre lies on an edge, or depths one
 rounding step apart. With the limit on lamps' maps lifted, a spot light standing among the plants differs in 26: the
-perspective divide holds, and triangles that cross the near plane go to the hardware's list, which clips them. That is
-what the camera's depth pass needs next.
+perspective divide holds, and triangles that cross the near plane go to the hardware's list, which clips them. The
+camera's depth pass below relies on it.
 
 With `--patches=150` the same fields are strips, 300 draws in two dispatches: 43 pixels differ with four cascades, 116
 with one.
+
+## Moving plants in the camera's depth prepass (24 Dec 2026, off until the 4090 has timed it)
+
+The same rasterizer for the raster meadow's largest pass (25 ms on the 4090 against 11 for the shadow maps, A33). Setting
+`rendering/gpu_driven/prepass_compute_raster`; it takes the MultiMeshes the visibility resolve shades
+(`rendering/forward_clustered/visibility_resolve_multimesh`, visibility-buffer.md), since those need nothing from the
+prepass but depth and an ID.
+
+- 64 bits a pixel, `atomicMax` (Karis, "Nanite", SIGGRAPH 2021): the depth above; below it the workgroup's number in the
+  pass + 1 (25 bits) and the triangle in the workgroup (7 bits). Nanite's low word names a visible cluster in a list.
+  Here no list is written: the dispatches were made from running sums (batch, block of 64 draws, draw, cluster command),
+  and those sums, searched the other way, say which draw, copy and meshlet a number was.
+- The emit pass does that search once per pixel (`compute_raster_visibility_inc.glsl`) and writes depth and the visibility
+  ID the hardware would have written for the same triangle, so the resolve, its tiles, the visible-record filter and
+  the statistics do not know which of the two drew it. A meshlet's triangles are not in the index buffer's order: the
+  meshlet buffer keeps each one's place there.
+- Both phases of the two-phase occlusion cull: hardware draws, compute, emit; then the second phase's cull against a
+  pyramid that holds both; then the same again with the second phase's commands.
+- MultiMeshes drawn by clusters: their commands are one per cluster that shows, and a cluster of up to 128 triangles is
+  too large for a workgroup. Each cluster is split into meshlets of 64 vertices when it is built
+  (`MeshStorage::cluster_meshlets()`), and the counting pass sums over the commands.
+- Normals and roughness: the hardware writes them with the depth. Where an effect reads them (SSAO, SSR, SSIL, GI, the
+  screen's normal texture) the resolve's normal-roughness variant writes them for the pixels compute drew, now over the
+  materials' tiles; where nothing reads them, that is skipped.
+- Left to the hardware, besides what the shadow maps leave: what the resolve does not take, draws that write their
+  motion vectors in the prepass, objects in the camera cut-out's reach, and what waits for a pipeline.
+
+### Checked
+
+`docs/bench/compute_raster --resolve`, lavapipe, 960x540, `BERLENGA_COMPUTE_RASTER=2` against `1`, so that only the
+prepass's rasterizer differs. Pixels of 518,400:
+
+| | differ by more than 8 of 255 | between two runs with `1` |
+|---|---|---|
+| picture | 27 | 9 |
+| picture, 323 draws (`--patches=150`), camera moving | 43 | |
+| picture, SSAO and TAA, camera moving | 30 | |
+| normals (`--view=normals`) | 18 | 0 |
+
+Motion vectors, every pixel (`--motion`, camera moving): 13 differ, 10 by more than a hundredth of a pixel, none by a
+whole pixel; 0 between two runs with `1`.
+
+A frame whose colour pass is another than the last's (fog switched on, a first area light) draws its MultiMeshes forward
+at the prepass's exact depth, which compute's depth does not meet to the last bit, so in that frame the hardware draws
+them all. `--change=fog` takes the picture in that frame: 8 pixels differ; `--change=area`: 10.
+
+MEADOW_RESULT
+
+No GPU time is known yet.
 
 ### Sources
 
