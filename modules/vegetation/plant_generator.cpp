@@ -11080,7 +11080,10 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 			}
 			if (cs) {
 				const uint64_t flags = uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
-				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, cs->arrays, TypedArray<Array>(), cs->lods, im->get_surface_material(i), im->get_surface_name(i), flags);
+				Array arr = cs->arrays.duplicate();
+				Dictionary lod_map = cs->lods.duplicate();
+				SurfaceTool::order_arrays_for_clusters(arr, lod_map);
+				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
 			} else {
 				Array arr = im->get_surface_arrays(i);
 				Dictionary lod_map;
@@ -11097,6 +11100,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 					arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
 					flags = 0;
 				}
+				SurfaceTool::order_arrays_for_clusters(arr, lod_map);
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
 			}
 		}

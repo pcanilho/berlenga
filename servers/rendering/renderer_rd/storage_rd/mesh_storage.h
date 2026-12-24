@@ -242,6 +242,9 @@ private:
 				Vector<uint8_t> table_host;
 				uint32_t index_count = 0;
 				bool index_16 = false;
+				// The level's own indices are in cluster order (ClusterOrder): the clusters draw from them, and
+				// index_buffer and index_array stay empty.
+				bool own_indices = false;
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
@@ -858,7 +861,7 @@ public:
 		if (p_lod >= s->cluster_level_count) {
 			return 0;
 		}
-		r_index_array = s->cluster_levels[p_lod].index_array;
+		r_index_array = s->cluster_levels[p_lod].own_indices ? mesh_surface_get_index_array(p_surface, p_lod) : s->cluster_levels[p_lod].index_array;
 		r_table = s->cluster_levels[p_lod].table;
 		return s->cluster_levels[p_lod].count;
 	}
@@ -886,6 +889,10 @@ public:
 			return RID();
 		}
 		r_index_16 = s->cluster_index_16;
+		if (s->cluster_levels[p_lod].own_indices) {
+			const_cast<MeshStorage *>(this)->_buffers_use(s);
+			return p_lod == 0 ? s->index_buffer : s->lods[p_lod - 1].index_buffer;
+		}
 		return s->cluster_levels[p_lod].index_buffer;
 	}
 
@@ -1327,6 +1334,7 @@ public:
 		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
 		Vector<uint8_t> pack; // ClusterPack in place of the indices and the table, when ClusterBuild::pack
 		uint32_t count = 0;
+		bool own_indices = false; // `indices` is the level's own index data, already in cluster order
 	};
 	struct ClusterBuild {
 		RID mesh;

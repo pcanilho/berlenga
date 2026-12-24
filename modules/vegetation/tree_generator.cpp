@@ -23414,6 +23414,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 			p.mesh.instantiate();
 			// Not compressed: the path tracer bakes a variant's shoots into one structure (below), from float positions.
+			SurfaceTool::order_arrays_for_clusters(arrays, kept);
 			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, 0);
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
@@ -23474,6 +23475,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						}
 					}
 				}
+				SurfaceTool::order_arrays_for_clusters(ta, tlods);
 				p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, ta, TypedArray<Array>(), tlods, 0);
 				p.mesh->surface_set_name(1, "bark");
 				p.mesh->surface_set_material(1, twig_material);
@@ -24407,6 +24409,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
 				add_bone_reach(b);
 			}
+			SurfaceTool::order_arrays_for_clusters(arrays, lods);
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
 			if (s == 0 && glaze_mm > 0.0f) {
 				_glaze_build(b, glaze_ice);
@@ -28037,6 +28040,7 @@ void TreeGenerator::_glaze_surface(const Ref<ArrayMesh> &p_mesh, const Builder &
 			}
 		}
 	}
+	SurfaceTool::order_arrays_for_clusters(arrays, lods);
 	p_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, compress_vertices ? Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES : 0);
 	const int at = p_mesh->get_surface_count() - 1;
 	p_mesh->surface_set_name(at, "ice");
