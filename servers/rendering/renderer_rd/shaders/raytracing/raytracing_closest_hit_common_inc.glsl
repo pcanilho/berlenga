@@ -1399,7 +1399,11 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	if (all(lessThanEqual(visibility, vec3(0.0)))) {
 		return vec3(0.0);
 	}
+#if RT_SKY_RAY_FORM == 6
+	return visibility;
+#else
 	return visibility * rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state);
+#endif
 #endif
 }
 

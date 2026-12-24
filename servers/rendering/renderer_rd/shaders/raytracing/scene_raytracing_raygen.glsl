@@ -3264,7 +3264,7 @@ void main() {
 	const bool path_segment = (payload.packed_bounces_flags & CONE_WIDTH_FLAG) != 0u;
 	PathState ps = path_unpack(payload);
 
-#if !defined(USE_SER)
+#if !defined(USE_SER) || RT_SKY_RAY_FORM == 2
 	// A shadow-ray miss returns its accumulated colored transmittance.
 	if (is_shadow_ray(ps.packed_bounces_flags)) {
 		ps.radiance = ps.throughput;

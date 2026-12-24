@@ -392,7 +392,8 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // How that ray is traced with shader execution reordering (env BERLENGA_PT_SKY_RAY_FORM), to find a lost device's cause:
 // 0 a hit object, the light read back from the payload; 1 a hit object, hit or miss alone (blended surfaces filter
 // nothing); 2 an ordinary trace, whose miss shader answers; 3 the lights' shadow ray function;
-// 4 as 0, with a payload of its own beside the hit's incoming one; 5 as 0, with no sky light in water (rt_water_sky_direct()).
+// 4 as 0, with a payload of its own beside the hit's incoming one; 5 as 0, with no sky light in water (rt_water_sky_direct());
+// 6 as 0, without the simulated gas's transmittance.
 #ifndef RT_SKY_RAY_FORM
 #define RT_SKY_RAY_FORM 0
 #endif

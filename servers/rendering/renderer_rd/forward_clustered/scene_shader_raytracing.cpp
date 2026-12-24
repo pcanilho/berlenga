@@ -4309,9 +4309,9 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
-	// BERLENGA_PT_SKY_RAY_FORM=0..5 (environment, read at startup), a debug aid: how the sky's visibility ray is traced
+	// BERLENGA_PT_SKY_RAY_FORM=0..6 (environment, read at startup), a debug aid: how the sky's visibility ray is traced
 	// with shader execution reordering (raytracing_common_inc.glsl).
-	if (const int64_t form = OS::get_singleton()->get_environment("BERLENGA_PT_SKY_RAY_FORM").strip_edges().to_int(); form >= 1 && form <= 5) {
+	if (const int64_t form = OS::get_singleton()->get_environment("BERLENGA_PT_SKY_RAY_FORM").strip_edges().to_int(); form >= 1 && form <= 6) {
 		defines += vformat("\n#define RT_SKY_RAY_FORM %d\n", form);
 		print_line(vformat("Path tracing: the sky's visibility ray in form %d (BERLENGA_PT_SKY_RAY_FORM).", form));
 	}
