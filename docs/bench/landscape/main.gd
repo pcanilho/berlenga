@@ -11620,7 +11620,8 @@ func _hide_vegetation(p_hide: bool) -> void:
 	_veg_hidden = p_hide
 	for f in [cover, veg] + sward:
 		if f != null and not (args.has("keep-turf") and f.name == "Turf"): # --keep-turf: the short turf layer stays (a cropped floor)
-			f.visible = not p_hide and not (f == cover and args.has("hide-cover"))
+			# --trees=none: the stand-in forest stays out when the rest comes back.
+			f.visible = not p_hide and not (f == cover and args.has("hide-cover")) and not (f == veg and args.get("trees", "cones") == "none")
 	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
 
 
