@@ -40,6 +40,7 @@
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 #define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
@@ -86,6 +87,7 @@ private:
 
 	SceneShaderForwardMobile scene_shader;
 	bool disable_ubershaders = false;
+	bool assembly_parts = false; // Mesh parts under MultiMesh records (set 2 binding 2); not on GPUs with few storage buffers.
 	PageFeedbackRD *page_feedback = nullptr; // PAGE_FEEDBACK requests (virtual textures), set 1 binding 37
 
 	/* Render Buffer */
@@ -281,6 +283,9 @@ private:
 			uint32_t base_index;
 			uint32_t multimesh_motion_vectors_current_offset;
 			uint32_t multimesh_motion_vectors_previous_offset;
+			uint32_t assembly; // A mesh part: MeshStorage::multimesh_get_assembly_word().
+			uint32_t assembly_band_base; // The list slot its level of detail's records start at, and the part records they draw.
+			uint32_t assembly_band_parts;
 			PushConstantUbershader ubershader;
 		};
 
@@ -688,6 +693,13 @@ protected:
 		Transform3D prev_transform;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/mobile-instance-state.md); null: none.
 		RID instance_state_material;
+		bool instance_state_refused = false; // Its parts have states of two shaders: none runs.
+		// Mesh parts (docs/ideas/plant-assemblies.md): the part MultiMesh drawn under each record of the base, or a part of a
+		// single instance's mesh; and the word the scene shader reads (0: neither).
+		RID assembly_part;
+		bool assembly_single_owner = false;
+		uint32_t assembly = 0;
+		_FORCE_INLINE_ uint32_t get_part_count() const { return assembly & RendererRD::MeshStorage::ASSEMBLY_PART_COUNT_MASK; }
 
 		// lightmap
 		uint32_t gi_offset_cache = 0; // !BAS! Should rename this to lightmap_offset_cache, in forward clustered this was shared between gi and lightmap
@@ -729,6 +741,8 @@ protected:
 		virtual void pair_voxel_gi_instances(const RID *p_voxel_gi_instances, uint32_t p_voxel_gi_instance_count) override {}
 
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
+		virtual void set_assembly_part(RID p_part_multimesh) override;
+		virtual void set_assembly_single_owner(bool p_enable) override;
 	};
 
 	virtual uint32_t get_max_lights_total() override;
@@ -881,16 +895,23 @@ public:
 		uint32_t job_needed = 0;
 		uint32_t list_needed = 0;
 		uint32_t command_needed = 0;
+		// What did not fit this render, counted into the needs above.
+		uint64_t job_spill = 0;
+		uint64_t list_spill = 0;
+		uint64_t command_spill = 0;
 
 		LocalVector<MultiMeshCullJobRD> jobs;
 		LocalVector<RID> job_multimesh;
 		LocalVector<uint32_t> commands;
 		LocalVector<uint32_t> command_counters;
 		LocalVector<uint8_t> command_shadow; // 1: a shadow view's (BERLENGA_MM_CULL_STATS)
+		LocalVector<uint32_t> command_parts; // The part records each kept record draws, 1 for a MultiMesh's own mesh (stats)
 		HashMap<uint64_t, uint32_t> job_of;
 		uint32_t list_used = 0;
 		uint32_t jobs_dispatched = 0;
 		uint32_t commands_dispatched = 0;
+		bool perf_counted = false; // The jobs below are of the render the counters stand for (perf_render_counted()).
+		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job, or past the buffers' room.
 
 		// The view jobs are made for (_mm_cull_set_view()), invalid between views.
 		bool view_valid = false;
@@ -919,6 +940,7 @@ public:
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
+	bool _mm_cull_worth_job(const GeometryInstanceForwardMobile *p_instance, uint32_t p_index_count) const;
 	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels);
 	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
@@ -967,6 +989,7 @@ public:
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
+	virtual bool geometry_instance_supports_assembly_parts() const override { return assembly_parts; }
 
 	/* PIPELINES */
 

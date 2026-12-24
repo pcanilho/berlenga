@@ -2066,6 +2066,16 @@ public:
 	// How a part MultiMesh's records read under another's (the scene shaders' draw_call.assembly word): its records,
 	// vec4s per record, colour and custom data bits. 0 when it can't be drawn as parts (not 3D, no records, too many).
 	uint32_t multimesh_get_assembly_word(RID p_part) const;
+	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29; // a part of a single instance's mesh
+	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
+	// The part records kept at level of detail p_lod (parts_thinned(), from the word's part count and thinning step;
+	// multimesh_cull.glsl copies it bit for bit). p_lod is a level of the part mesh surface whose first
+	// p_shadow_only_levels levels are shadow-only (mesh_surface_get_shadow_only_lod_count()): they don't thin, as camera
+	// views skip them.
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, parts_thin_level(p_lod, p_shadow_only_levels));
+	}
 
 	_FORCE_INLINE_ RID multimesh_get_2d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
