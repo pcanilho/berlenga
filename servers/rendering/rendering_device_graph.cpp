@@ -443,8 +443,14 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 	// Assign the next stages derived from the stages the command requires first.
 	r_command->next_stages = split ? late_stages : r_command->self_stages;
 	if (split) {
-		// A buffer the list reads in a second way: whether its vertex work does isn't known.
+		// A buffer the list reads in a second way: whether its vertex work does isn't known, so both barriers name it, the late
+		// one without the accesses that only vertex work has (its stages have none of them).
+		constexpr int64_t PRE_RASTER_ACCESS = RDD::BARRIER_ACCESS_INDIRECT_COMMAND_READ_BIT | RDD::BARRIER_ACCESS_INDEX_READ_BIT | RDD::BARRIER_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
 		r_command->pre_raster_memory_barrier = r_command->memory_barrier;
+		r_command->memory_barrier.dst_access = BitField<RDD::BarrierAccessBits>(int64_t(r_command->memory_barrier.dst_access) & ~PRE_RASTER_ACCESS);
+		if (r_command->memory_barrier.dst_access.is_empty()) {
+			r_command->memory_barrier = RDD::MemoryAccessBarrier();
+		}
 	}
 
 	if (async_scope >= 0) {
@@ -984,6 +990,11 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			search_tracker->read_full_command_list_index = _add_to_command_list(p_command_index, search_tracker->read_full_command_list_index);
 		}
 
+		if (pre_raster && !has_barrier && _is_write_usage(new_resource_usage) && !resource_previous_stages.is_empty()) {
+			// Written as in the last frame, so without a transition: the wait for that frame needs a barrier to stand in.
+			memory_barrier.src_access = memory_barrier.src_access | new_usage_access;
+			memory_barrier.dst_access = memory_barrier.dst_access | new_usage_access;
+		}
 		previous_stages = previous_stages | resource_previous_stages;
 		if (driver_honors_barriers) {
 			_track_barrier_visibility(root_tracker, is_resource_a_slice, has_barrier, waiting_stages, resource_previous_stages, new_resource_usage, p_command_index, r_command, previous_stages, memory_barrier);
@@ -1003,6 +1014,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tracker, bool p_slice, bool p_has_barrier, BitField<RDD::PipelineStageBits> p_stages, BitField<RDD::PipelineStageBits> p_previous_stages, ResourceUsage p_usage, int32_t p_command_index, RecordedCommand *r_command, BitField<RDD::PipelineStageBits> &r_previous_stages, RDD::MemoryAccessBarrier &r_memory_barrier) {
 	if (p_has_barrier) {
 		// A slice's barrier leaves the rest of its texture as it was: only what both reached counts for the whole.
+		p_root_tracker->barrier_in_many_commands = p_slice && p_root_tracker->barrier_known && (p_root_tracker->barrier_in_many_commands || p_root_tracker->barrier_command_index != p_command_index);
 		if (!p_slice || !p_root_tracker->barrier_known) {
 			p_root_tracker->barrier_visible_stages = p_stages;
 			p_root_tracker->barrier_previous_stages.clear();
@@ -1017,12 +1029,16 @@ void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tra
 		p_root_tracker->barrier_command_index = p_command_index;
 		return;
 	}
-	if (!r_command->split_barriers || !p_root_tracker->barrier_known) {
+	if (!p_root_tracker->barrier_known) {
 		return;
+	}
+	if (!r_command->split_barriers && p_root_tracker->buffer_driver_id.id == 0) {
+		return; // (A buffer: a compute list may read it as an earlier draw list did, whose barrier didn't reach compute work.)
 	}
 
 	constexpr int64_t SHADER_STAGES = RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT | RDD::PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | RDD::PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT |
-			RDD::PIPELINE_STAGE_GEOMETRY_SHADER_BIT | RDD::PIPELINE_STAGE_TASK_SHADER_BIT | RDD::PIPELINE_STAGE_MESH_SHADER_BIT | RDD::PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+			RDD::PIPELINE_STAGE_GEOMETRY_SHADER_BIT | RDD::PIPELINE_STAGE_TASK_SHADER_BIT | RDD::PIPELINE_STAGE_MESH_SHADER_BIT | RDD::PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+			RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT | RDD::PIPELINE_STAGE_RAY_TRACING_SHADER_BIT;
 	int64_t usage_stages = 0;
 	switch (p_usage) {
 		case RESOURCE_USAGE_VERTEX_BUFFER_READ:
@@ -1047,11 +1063,14 @@ void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tra
 		return;
 	}
 
-	if (p_root_tracker->texture_driver_id.id != 0 && p_root_tracker->barrier_command_index >= 0) {
+	const bool in_this_frame = p_root_tracker->texture_driver_id.id != 0 && p_root_tracker->barrier_command_index >= 0;
+	if (in_this_frame) {
 		// This frame's transition, which counts as a write: this command comes after it, so its barrier can cover both.
 		RecordedCommand *barrier_command = reinterpret_cast<RecordedCommand *>(&command_data[command_data_offsets[p_root_tracker->barrier_command_index]]);
 		barrier_command->next_stages = barrier_command->next_stages | BitField<RDD::PipelineStageBits>(missing_stages);
-	} else {
+	}
+	if (!in_this_frame || p_slice || p_root_tracker->barrier_in_many_commands) {
+		// The barrier was in an earlier frame, or that of the part read here may have been: slices each have their own.
 		r_previous_stages = r_previous_stages | (p_root_tracker->barrier_previous_stages.is_empty() ? BitField<RDD::PipelineStageBits>(RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT) : p_root_tracker->barrier_previous_stages);
 		r_memory_barrier.src_access = r_memory_barrier.src_access | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
 		r_memory_barrier.dst_access = r_memory_barrier.dst_access | _usage_to_access_bits(p_usage);

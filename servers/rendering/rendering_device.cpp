@@ -8084,7 +8084,6 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 	}
 }
 
-// The shared part of the mesh task draws: validation and the uniform sets the pipeline expects. False on an error.
 // Tells the draw graph of a bound set's resources, and which of them the vertex work reads: those alone are waited for before it.
 void RenderingDevice::_draw_list_track_uniform_set(uint32_t p_index, const UniformSet *p_uniform_set) {
 	DrawList::SetState &set = draw_list.state.sets[p_index];
@@ -8092,6 +8091,7 @@ void RenderingDevice::_draw_list_track_uniform_set(uint32_t p_index, const Unifo
 	draw_graph.add_draw_list_usages(p_uniform_set->draw_trackers, p_uniform_set->draw_trackers_usage, p_uniform_set->draw_trackers_binding, set.pre_raster_bindings);
 }
 
+// The shared part of the mesh task draws: validation and the uniform sets the pipeline expects. False on an error.
 bool RenderingDevice::_draw_list_prepare_mesh_tasks() {
 	ERR_FAIL_COND_V(!draw_list.active, false);
 #ifdef DEBUG_ENABLED

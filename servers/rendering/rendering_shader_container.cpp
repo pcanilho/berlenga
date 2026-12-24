@@ -142,14 +142,14 @@ void RenderingShaderContainer::_set_from_shader_reflection_post(const ReflectSha
 
 // Which ids the functions of a SPIR-V module name. A shader's includes declare far more bindings than its stage uses, and the
 // module lists them all. Every word after an opcode counts, literals too, so an id may be found that isn't there but never
-// the other way round.
-static void _spirv_ids_named_in_functions(const Vector<uint8_t> &p_spirv, LocalVector<bool> &r_named) {
+// the other way round. False when that isn't known: all may be used.
+static bool _spirv_ids_named_in_functions(const Vector<uint8_t> &p_spirv, LocalVector<bool> &r_named) {
 	constexpr uint32_t HEADER_WORDS = 5;
 	constexpr uint32_t OP_FUNCTION = 54;
 	const uint32_t *words = reinterpret_cast<const uint32_t *>(p_spirv.ptr());
 	const uint32_t word_count = p_spirv.size() / sizeof(uint32_t);
 	if (word_count <= HEADER_WORDS) {
-		return;
+		return false;
 	}
 	r_named.resize_initialized(words[3]); // The bound: every id is below it.
 	constexpr uint32_t OP_CAPABILITY = 17;
@@ -157,13 +157,10 @@ static void _spirv_ids_named_in_functions(const Vector<uint8_t> &p_spirv, LocalV
 	bool in_functions = false;
 	for (uint32_t at = HEADER_WORDS; at < word_count;) {
 		const uint32_t length = words[at] >> 16;
-		ERR_FAIL_COND_MSG(length == 0 || at + length > word_count, "A SPIR-V instruction ends past its module.");
+		ERR_FAIL_COND_V_MSG(length == 0 || at + length > word_count, false, "A SPIR-V instruction ends past its module.");
 		if ((words[at] & 0xFFFF) == OP_CAPABILITY && length > 1 && words[at + 1] == CAPABILITY_BUFFER_ADDRESSES) {
 			// It reads memory by address, which no binding shows: it waits for all that is bound, as the best there is.
-			for (bool &named : r_named) {
-				named = true;
-			}
-			return;
+			return false;
 		}
 		in_functions = in_functions || (words[at] & 0xFFFF) == OP_FUNCTION;
 		for (uint32_t i = at + 1; in_functions && i < at + length; i++) {
@@ -173,6 +170,7 @@ static void _spirv_ids_named_in_functions(const Vector<uint8_t> &p_spirv, LocalV
 		}
 		at += length;
 	}
+	return true;
 }
 
 static RenderingDeviceCommons::TextureType _spv_image_dim_to_texture_type(SpvDim p_dim, bool p_arrayed) {
@@ -401,9 +399,10 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 				// Parse bindings.
 
 				LocalVector<bool> named_ids;
+				bool ids_known = false;
 				const bool pre_raster_stage = stage != RDC::SHADER_STAGE_FRAGMENT;
 				if (pre_raster_stage && pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION) {
-					_spirv_ids_named_in_functions(p_spirv[i].spirv, named_ids);
+					ids_known = _spirv_ids_named_in_functions(p_spirv[i].spirv, named_ids);
 				}
 
 				Vector<SpvReflectDescriptorBinding *> bindings;
@@ -418,7 +417,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 
 					ReflectUniform uniform;
 					uniform.set_spv_reflect(stage, &binding);
-					uniform.pre_raster = pre_raster_stage && (pipeline_type != RDC::PIPELINE_TYPE_RASTERIZATION || (binding.spirv_id < named_ids.size() && named_ids[binding.spirv_id]));
+					uniform.pre_raster = pre_raster_stage && (!ids_known || (binding.spirv_id < named_ids.size() && named_ids[binding.spirv_id]));
 
 					bool need_array_dimensions = false;
 					bool need_block_size = false;

@@ -247,6 +247,7 @@ public:
 		// The last barrier, if there was one: what it waited for, the stages it made the resource visible to and its command
 		// (-1: of an earlier frame).
 		bool barrier_known = false;
+		bool barrier_in_many_commands = false; // Slices had theirs in other commands than barrier_command_index, or frames.
 		BitField<RDD::PipelineStageBits> barrier_previous_stages = {};
 		BitField<RDD::PipelineStageBits> barrier_visible_stages = {};
 		int32_t barrier_command_index = -1;
