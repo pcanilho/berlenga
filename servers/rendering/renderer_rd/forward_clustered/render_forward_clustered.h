@@ -1353,7 +1353,7 @@ protected:
 		RID pyramid_shader_version;
 		RID pipeline_pyramid_from_depth;
 		RID pipeline_pyramid_from_level;
-		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, enabled
+		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, footprint texels (0: no test)
 		HashMap<ObjectID, DepthPyramid> depth_pyramids; // per render buffers, the last one built (kept across frames)
 		uint64_t depth_pyramid_requested = 0; // frame a caller asked for one even without occlusion jobs
 		bool view_occlusion = false; // the list being filled is drawn after the prepass (the motion list)

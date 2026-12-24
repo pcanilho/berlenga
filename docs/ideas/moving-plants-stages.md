@@ -11,7 +11,7 @@ coarsely. Unreal 5.9's plants (skinned Nanite clusters, assemblies, wind per bon
 | --- | --- | --- |
 | Wind | per bone in compute, shared by plants under the same wind; an own simulation only for up to 256 pushed plants a mesh | per vertex, shared terms per plant |
 | Bounds | from the bones | tight box per pose, whole plant (`mesh_set_motion_bounds()`); a cluster adds a third of its longest side |
-| Hidden plants | copy, part, then cluster, each against last frame's depth and again against this frame's; the footprint is read at under 4x4 texels | copy and part record, twice in the same way, but the footprint is read at 2 to 3 texels |
+| Hidden plants | copy, part, then cluster, each against last frame's depth and again against this frame's; the footprint is read at under 4x4 texels | copy and part record, twice in the same way, but the footprint is read at 2 texels |
 | Small triangles | software rasterizer into a visibility buffer | software rasterizer refuses MultiMeshes, parts and motion; visibility buffer refuses them too |
 | Shading | once a pixel from the visibility buffer | depth prepass, then colour at equal depth |
 | Far | voxel bricks where their error is lower | card levels, tree impostors |
@@ -64,7 +64,8 @@ footprint at most two texels across, so with the texels it only touches the area
 footprint and more for a tall plant's, and one gap in it shows the plant. Reading a finer level (at most eight texels
 across) covers little more than the footprint itself. The test stays exact in the safe direction, so the picture cannot
 change. Checked with wind and a moving camera: eight frames of 6,000 plants are the same to the bit with 2, with 8 and
-with the prepass test off. The price is up to 81 reads instead of 9 for a hidden box, while a visible one stops at its first gap.
+with the prepass test off. The price is up to 64 reads instead of 4 for a hidden
+box, while a visible one stops at its first gap.
 
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and
 [Dynamic Wind for Nanite Foliage](https://dev.epicgames.com/documentation/unreal-engine/dynamic-wind-for-nanite-foliage-in-unreal-engine)
