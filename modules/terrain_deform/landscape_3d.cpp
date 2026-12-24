@@ -36,6 +36,7 @@
 #include "scene/scene_string_names.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/world/streaming_source_3d.h"
@@ -7291,7 +7292,10 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 		if (!_relief_step(org, move, key, Vector2(p_camera.x, p_camera.z))) {
 			return;
 		}
+		perf_feature_add(PERF_RELIEF_MOVES, 1);
+		perf_feature_add(PERF_RELIEF_MOVES_SPREAD, 1);
 	} else {
+		perf_feature_add(PERF_RELIEF_MOVES, 1);
 		relief_dirty = Rect2();
 		relief_origin = org;
 		relief_key = key;

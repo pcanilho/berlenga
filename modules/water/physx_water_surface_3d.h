@@ -978,6 +978,7 @@ private:
 	Ref<ImageTexture> contact_texture;
 	bool contact_shown = false;
 	bool contact_away = false; // the surface lies outside the map's square: nothing measured
+	Vector2 contact_away_at = Vector2(1e30f, 1e30f); // where the square lay then
 	bool contact_spread = false; // was away once: the first map comes over a few ticks
 	bool _drawn_within(const Vector2 &p_center, float p_half) const;
 	bool contact_dirty = true; // measure again at the next tick

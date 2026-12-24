@@ -20,6 +20,7 @@
 
 #include "core/math/math_funcs.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 void WaterContactMap::begin(const Vector2 &p_center, float p_extent, int p_resolution, float p_level, float p_depth, uint32_t p_mask) {
 	_join(); // (reads the heights)
@@ -68,6 +69,9 @@ bool WaterContactMap::step(PhysicsDirectSpaceState3D *p_space, int p_budget, con
 		if (--build_steps > 0 && !p_now) {
 			return false;
 		}
+		perf_feature_add(PERF_CONTACT_MAPS, 1);
+		perf_feature_add(PERF_CONTACT_MAPS_WORKER, !p_now);
+		perf_feature_add(PERF_CONTACT_MAPS_WAITED, !p_now && !WorkerThreadPool::get_singleton()->is_task_completed(task));
 		_join();
 		phase = PHASE_IDLE;
 		if (dropped) {

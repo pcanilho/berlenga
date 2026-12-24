@@ -80,6 +80,7 @@
 #include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture_rd.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 namespace {
@@ -7975,6 +7976,8 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 		// Water that lies nowhere in the square (a lake in the next valley) has nothing to draw from it.
 		contact_away = !_drawn_within(c, contact_foam_extent * 0.5f + snap);
 		if (contact_away) {
+			perf_feature_add(PERF_CONTACT_MAPS_FAR, c != contact_away_at);
+			contact_away_at = c;
 			contact_spread = true;
 			return;
 		}
