@@ -127,7 +127,7 @@ nothing is. The mirror replacement walk moved there too.
 
 | RADV, base material, Ray Reconstruction on | Instructions | VGPRs | Scratch (bytes) | Memory reads |
 |---|---|---|---|---|
-| Closest hit, before / after | 37947 / 33491 (-12%) | 216 / 204 | 22016 / 18944 | 4356 / 3281 (-25%) |
+| Closest hit, before / after | 37947 / 33626 (-11%) | 216 / 204 | 22016 / 18944 | 4356 / 3283 (-25%) |
 | Raygen, before | 28709 | 192 | 17408 | 1696 |
 | Raygen, lookup right after the trace | 33655 | 253 | 37632 | |
 | Raygen, lookup after the samples | 34090 | 201 | 19712 | 2022 |
@@ -137,3 +137,7 @@ nothing is. The mirror replacement walk moved there too.
 Guides compared on lavapipe with flat, curved and moving mirrors, a wet floor, glass and a moving camera, for each
 `path_core`: albedos, normals and roughness bit-identical, motion within 0.002 pixels (it is rebuilt from the camera
 ray), final picture bit-identical. Not timed on hardware yet.
+
+The parked values steer the result, so the guide images and the velocity are `coherent` and the hit ends its writes with
+a barrier: a reorder may continue the path on another shader core. A faint premultiplied layer that takes the motion
+over from a metal behind it writes its own velocity; left out, the marker (4096) reached the denoiser.
