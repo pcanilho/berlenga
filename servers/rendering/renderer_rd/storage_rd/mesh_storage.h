@@ -383,6 +383,7 @@ private:
 
 		AABB aabb;
 		AABB custom_aabb;
+		AABB lod_aabb; // mesh_set_lod_aabb(); no size: not set.
 		LocalVector<RID> parts; // mesh_set_parts_bounds(): the part MultiMeshes, whose box mesh_get_aabb() adds
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
 		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
@@ -936,6 +937,7 @@ public:
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
 	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) override;
 	virtual void mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card_length) override;
+	virtual void mesh_set_lod_aabb(RID p_mesh, const AABB &p_aabb) override;
 	// Null: the mesh declares none, and its custom AABB may leave some of its shader's motion out.
 	const MotionBounds *mesh_get_motion_bounds(RID p_mesh) const;
 	// The same of a part's mesh (mesh_set_parts()), which needs no custom AABB: its rest box grown by the displacement

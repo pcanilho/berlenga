@@ -920,9 +920,9 @@ public:
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
 	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip);
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels);
 	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
-	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_levels, uint32_t p_band);
 	void _mm_cull_dispatch(bool p_shadows);
 	RID _mm_cull_list_buffer() const;
 

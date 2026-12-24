@@ -182,7 +182,7 @@ bit-identical.
 
 **Built, 3b (6 Dec): each MultiMesh instance takes its own LOD.** Before, a MultiMesh drew every instance at the LOD of
 the point of its bounds nearest the camera, so a stand or rock field reaching the camera drew all its far instances at
-full detail. Now the cull job sorts survivors into up to 8 LOD bands by the same test a lone mesh instance gets
+full detail. Now the cull job sorts survivors into up to 8 LOD bands (of longer chains the 8 that save the most: vegetation-lod-streaming.md, section 11) by the same test a lone mesh instance gets
 (`_fill_render_list()`: distance to the box times the LOD multiplier, at least the shadow floor, against each level's
 error times the scale, here with the record's own scale too), and the element draws one indirect draw per band with
 that LOD's indices; band b's list follows band b-1's and is reached through the command's first instance. This is the
