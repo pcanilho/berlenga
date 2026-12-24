@@ -14,6 +14,7 @@ extends Node3D
 #   --shots=FILE      several shots of one built world in one launch: each line of FILE holds one shot's --cam, --look,
 #                     --time, --raster, --frames, --out, --set=<setting>:<value>... (SHOT_KEYS, see _load_shots); the
 #                     world args stay on the command line
+#   --hide-water      on a shot's line: the sea, lakes and rivers not drawn
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
@@ -11407,7 +11408,7 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft",
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "settle-max", "walk", "go", "seeds-aloft",
 		"still-shot"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
@@ -11542,8 +11543,21 @@ func _hide_vegetation(p_hide: bool) -> void:
 	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
 
 
+var _water_hidden := false
+# --hide-water, of one shot: the sea, lakes and rivers not drawn, for what a frame's water costs in all.
+func _hide_water(p_hide: bool) -> void:
+	if p_hide == _water_hidden:
+		return
+	_water_hidden = p_hide
+	for w: Variant in [ocean] + lakes + rivers:
+		if is_instance_valid(w):
+			w.visible = not p_hide
+	_log("sea, lakes and rivers %s" % ("hidden" if p_hide else "shown"))
+
+
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
+	_hide_water(args.has("hide-water"))
 	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
