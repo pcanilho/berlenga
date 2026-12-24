@@ -5056,6 +5056,7 @@ void rt_lss_resolve() {
 }
 #endif
 
+#ifdef RT_WF_HITS // the wavefront's variant only (SceneShaderRaytracing::_records_hits())
 #ifndef RT_WF_SLOT
 #define RT_WF_SLOT 0u // the base hit group (HG0); a material's own hit group is told its slot (SceneShaderRaytracing)
 #endif
@@ -5110,6 +5111,7 @@ void rt_wf_record() {
 	rt_wf_store(RT_WF_PAYLOAD + 8u, l, floatBitsToUint(payload.bsdf_pdf));
 }
 #endif
+#endif // RT_WF_HITS
 
 #ifdef RT_STAGE_SHADE
 void rt_closest_hit_main() {
@@ -5123,8 +5125,10 @@ void main() {
 #ifdef RT_REST_VARIANTS
 #ifndef RT_STAGE_SHADE
 	rt_rest_load_hit();
+#ifdef RT_WF_HITS
 	// The extend pass records the hit as it is (below); its shade kernel resolves it then.
 	if (payload.hit_t != RT_WF_RECORD_T)
+#endif
 #endif
 	{
 		rt_rest_patch_resolve();
@@ -5143,7 +5147,7 @@ void main() {
 		payload.hit_t = -CUTOUT_REPORT_SCALE * gl_HitTEXT;
 		return;
 	}
-#ifndef RT_STAGE_SHADE
+#if defined(RT_WF_HITS) && !defined(RT_STAGE_SHADE)
 	// rendering/pathtracing/path_core 2's extend pass: record the hit for its shade kernel, shade nothing here.
 	if (payload.hit_t == RT_WF_RECORD_T) {
 		rt_wf_record();

@@ -527,6 +527,30 @@ What the full cache cost on that PC (RTX 4090, path traced valley, 23 Dec): 54 h
 start of every launch and one more, for a material that first showed late, 4.6 s in a timed frame (the bench builds on the
 render thread, async_shader_compilation=false). A scene whose cache still fitted built 33 libraries in 18 ms.
 
+## Hit shaders kept across launches and scene features (24 Dec)
+
+On the 4090, one build, one scene, two launches: the second compiled the camera variant's hit groups again (39 of 41
+libraries, 121 s), although the first had saved them and the base shaders did come from the cache. Later in the same
+launch a leaf with canopy wetness came close: 24 hit groups again, 151 s. The bench compiles on the render thread
+(async_shader_compilation=false), so both were stops; with the default a material stays out of the trace that long.
+
+Two causes, both in what the code is keyed on:
+- **The slot in the source.** The wavefront (path_core 2, off) sorts hits by hit group, so every material's closest hit
+  was compiled with `#define RT_WF_SLOT n`. Slots are handed out in the order materials are met, which follows loading
+  threads. Another order is other SPIR-V for the same material, and the pipeline cache is keyed on SPIR-V. The recording
+  code and the slot are now compiled only for the wavefront's variant (`RT_WF_HITS`), which also takes them out of every
+  other hit shader. This answers what "Bounce hit groups shared across variants" left open.
+- **Bits nobody reads.** rt_flags is one specialization constant, and a hit group's library is cached by its value. Of
+  the scene elision bits, a material's own closest hit reads a few; snow, ground, mud and canopy wetness are read by the
+  base hit shader only. The driver now parses each ray tracing stage's SPIR-V when the shader is made
+  (servers/rendering/spirv_constant_bits.h): which bits of each specialization constant it can depend on (an AND or a
+  shift with a constant; any other use counts as all). The other bits are cleared before the libraries are keyed and
+  compiled. The code can't differ: no instruction sees them. A hand-kept mask per stage (RT_HIT_STAGE_FLAGS_MASK) stays
+  for what C++ shares, but no longer has to be right for speed.
+
+A library is linked only into pipelines whose layout is defined identically (VUID-VkRayTracingPipelineCreateInfoKHR),
+so the library's key now holds a hash of the layout: until now the differing flags kept variants apart by accident.
+
 ## What a CPU device compiles, and builds nobody uses (24 Dec)
 
 A path traced landscape did not finish on a 16 GB machine without a GPU: the kernel ended it at 13.2 GB, while the driver

@@ -1094,6 +1094,7 @@ private:
 	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, uint32_t p_startup = 0);
 	void _poll_variant_tasks(bool p_wait);
 	static uint32_t _compile_context_key(uint32_t p_rt_flags);
+	static bool _records_hits(uint32_t p_rt_flags);
 	// GLSL to SPIR-V through a disk cache in the shader cache's user dir. Locks spirv_compile_mutex on a miss.
 	Vector<uint8_t> _compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error, bool p_serialize = true);
 	Vector<RD::ShaderStageSPIRVData> _compile_stages_cached(const Vector<String> &p_stage_sources);
