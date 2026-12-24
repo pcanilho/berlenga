@@ -171,9 +171,11 @@ public:
 			DEPTH_FB_ROUGHNESS_VOXELGI,
 			DEPTH_FB_ROUGHNESS_VISIBILITY, // + triangle IDs (docs/ideas/visibility-buffer.md)
 			// The same with the velocity buffer last (step 3h: moving surfaces' prepass draws write motion vectors).
+			DEPTH_FB_VISIBILITY, // triangle IDs and no normals
 			DEPTH_FB_MOTION,
 			DEPTH_FB_ROUGHNESS_MOTION,
 			DEPTH_FB_ROUGHNESS_VISIBILITY_MOTION,
+			DEPTH_FB_VISIBILITY_MOTION,
 		};
 
 		RID render_sdfgi_uniform_set;

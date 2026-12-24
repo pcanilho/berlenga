@@ -400,23 +400,32 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(Depth
 
 			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, voxelgi_buffer);
 		} break;
+		case DEPTH_FB_VISIBILITY:
 		case DEPTH_FB_ROUGHNESS_VISIBILITY: {
-			ensure_normal_roughness_texture();
 			static const StringName name = SNAME("visibility_ids");
 			if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name)) {
 				render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, name, RD::DATA_FORMAT_R32G32_UINT, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
 			}
+			if (p_type == DEPTH_FB_VISIBILITY) {
+				return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, name));
+			}
+			ensure_normal_roughness_texture();
 			RID normal_roughness_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS);
 			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, name));
 		} break;
 		case DEPTH_FB_MOTION:
 		case DEPTH_FB_ROUGHNESS_MOTION:
+		case DEPTH_FB_VISIBILITY_MOTION:
 		case DEPTH_FB_ROUGHNESS_VISIBILITY_MOTION: {
 			// Step 3h, no MSAA: the plain prepass framebuffer's attachments, then the velocity buffer.
 			ERR_FAIL_COND_V(use_msaa, RID());
 			RID velocity = render_buffers->get_texture(RB_SCOPE_BUFFERS, RB_TEX_VELOCITY);
 			if (p_type == DEPTH_FB_MOTION) {
 				return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, velocity);
+			}
+			if (p_type == DEPTH_FB_VISIBILITY_MOTION) {
+				get_depth_fb(DEPTH_FB_VISIBILITY); // creates the IDs' texture
+				return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("visibility_ids")), velocity);
 			}
 			ensure_normal_roughness_texture();
 			RID normal_roughness_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS);
@@ -633,6 +642,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			material_uniform_set = surf->material_uniform_set_shadow;
 			shader = surf->shader_shadow;
 			mesh_surface = !shadow_pass ? surf->surface_depth : (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow);
+			if constexpr (p_pass_mode == PASS_MODE_DEPTH) {
+				if (p_params->base_specialization.visibility_ids && (element_info.resolve_bits || visibility_resolve.meshes)) {
+					mesh_surface = surf->surface; // The resolve reads the IDs' triangles from the surface's own indices.
+				}
+			}
 
 		} else {
 #ifdef DEBUG_ENABLED
@@ -755,7 +769,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		// The visibility resolve shades it: its draws say what its IDs must name (scene_forward_clustered_vertex_inc.glsl).
 		uint32_t resolve_bits = 0;
-		if constexpr (p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
+		if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
 			resolve_bits = p_params->base_specialization.visibility_ids ? element_info.resolve_bits : 0;
 			push_constant.uv_offset = resolve_bits ? _visibility_resolve_push(resolve_bits, 0) : 0;
 			if (resolve_bits && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK)) {
@@ -821,6 +835,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			case PASS_MODE_SHADOW:
 			case PASS_MODE_DEPTH: {
 				pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+				if (p_pass_mode == PASS_MODE_DEPTH && p_params->base_specialization.visibility_ids && p_params->view_count == 1) {
+					pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS;
+				}
 				if (p_pass_mode == PASS_MODE_DEPTH && p_params->prepass_motion_filter == 1) {
 					// Step 3h: the moving surfaces' prepass draw writes their motion vectors (single view only).
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
@@ -7382,7 +7399,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const bool visible_filter = mm_cull.visible_filter_jobs;
 	// Phase 2: the visibility resolve reads them in the colour pass (rendering/forward_clustered/visibility_resolve).
 	visibility_resolve.active = false;
-	bool prepass_normals_read = false; // Else the prepass writes normals only because it writes triangle IDs.
+	bool prepass_normals_read = false;
 	bool visibility_ids = !is_reflection_probe && rb_data.is_valid() && (_visibility_stats_enabled() || visible_filter || resolve_wanted) && p_render_data->scene_data->view_count == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && !using_voxelgi;
 	if (!is_reflection_probe) {
 		if (using_voxelgi) {
@@ -7403,18 +7420,28 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		prepass_normals_read = depth_pass_mode != PASS_MODE_DEPTH;
-		if (visibility_ids && (_visibility_stats_enabled() || resolve_wanted) && depth_pass_mode == PASS_MODE_DEPTH) {
-			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
-		}
-		visibility_ids = visibility_ids && depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
+		// A view that reads no normals keeps its depth-only prepass, with the IDs beside the depth: writing normals would
+		// run each surface's whole material for every pixel it draws, hidden ones too. The visible-record filter alone
+		// does not ask for the IDs there.
+		visibility_ids = visibility_ids && (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || (depth_pass_mode == PASS_MODE_DEPTH && (_visibility_stats_enabled() || resolve_wanted)));
 		visibility_resolve.active = resolve_wanted && visibility_ids;
 		if (visibility_ids) {
-			scene_shader.enable_visibility_ids_shader_group();
+			if (prepass_normals_read) {
+				scene_shader.enable_visibility_ids_shader_group();
+			} else {
+				scene_shader.enable_depth_visibility_ids_shader_group(scene_state.prepass_motion);
+			}
+		}
+		if (perf_render_counted()) {
+			perf_feature_set(PERF_PREPASS_WRITES, (visibility_ids ? 1 : 0) + (prepass_normals_read ? 2 : 0));
 		}
 
 		switch (depth_pass_mode) {
 			case PASS_MODE_DEPTH: {
-				depth_framebuffer = rb_data->get_depth_fb();
+				depth_framebuffer = rb_data->get_depth_fb(visibility_ids ? RenderBufferDataForwardClustered::DEPTH_FB_VISIBILITY : RenderBufferDataForwardClustered::DEPTH_FB);
+				if (visibility_ids) {
+					depth_pass_clear.push_back(Color(0, 0, 0, 0)); // ID 0: no geometry
+				}
 			} break;
 			case PASS_MODE_DEPTH_NORMAL_ROUGHNESS: {
 				depth_framebuffer = rb_data->get_depth_fb(visibility_ids ? RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_VISIBILITY : RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS);
@@ -7711,7 +7738,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
 		render_list_params.depth_first_only = probe_own_depth && !force_depth_pre_pass;
 		// Software rasterizer: its pixels' normal-roughness resolve compiles as this pass did each element.
-		const bool software_raster_run = software_raster.active && software_raster.jobs > 0 && visibility_resolve.active && depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
+		const bool software_raster_run = software_raster.active && software_raster.jobs > 0 && visibility_resolve.active;
 		// What the compute rasterizer draws of the MultiMeshes leaves the list in both its phases.
 		// A colour pass other than the last frame's draws the MultiMeshes forward, at the hardware's own depth: then the
 		// hardware draws them here (_visibility_resolve_records_forward()). Whether an area light is in view is known only
@@ -7727,7 +7754,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (compute_raster_run) {
 			render_list_params.compute_raster_drawn = compute_raster.camera.drawn.ptr();
 		}
-		if (software_raster_run) {
+		if (software_raster_run && prepass_normals_read) {
 			visibility_resolve.prepass_specialization.resize(render_list[RENDER_LIST_OPAQUE].elements.size());
 			render_list_params.prepass_specialization_out = visibility_resolve.prepass_specialization.ptr();
 		}
@@ -7747,7 +7774,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			render_list_params.prepass_motion_filter = 0;
 			motion_params.prepass_motion_filter = 1;
 			RenderBufferDataForwardClustered::DepthFrameBufferType motion_type = RenderBufferDataForwardClustered::DEPTH_FB_MOTION;
-			if (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
+			if (visibility_ids && depth_pass_mode == PASS_MODE_DEPTH) {
+				motion_type = RenderBufferDataForwardClustered::DEPTH_FB_VISIBILITY_MOTION;
+			} else if (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
 				motion_type = visibility_ids ? RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_VISIBILITY_MOTION : RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_MOTION;
 			}
 			motion_framebuffer = rb_data->get_depth_fb(motion_type);
@@ -7795,7 +7824,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		} else {
 			run_software_raster();
 		}
-		if (software_raster_run || (compute_raster_run && prepass_normals_read)) {
+		if (prepass_normals_read && (software_raster_run || compute_raster_run)) {
 			_visibility_resolve_normal_roughness(p_render_data, rb, rb_data->get_normal_roughness(0), samplers, depth_prepass_uniform_buffer_index);
 		}
 
