@@ -858,19 +858,37 @@ vec3 water_clear_through(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec3 v
 // path tracer's hit groups), so a scene of small pools or many rivers paid for the whole water shader once per node,
 // about half a gigabyte each on a CPU driver. The materials (each node's uniforms) stay per node. Held by the
 // materials only: the cache keeps ids, so a shader is freed with the last node using it.
-inline Ref<Shader> water_shared_shader(const String &p_code) {
+inline HashMap<String, ObjectID> &_water_shared_shaders() {
 	static HashMap<String, ObjectID> cache;
-	const ObjectID *id = cache.getptr(p_code);
-	if (id != nullptr) {
-		Shader *existing = ObjectDB::get_instance<Shader>(*id);
-		if (existing != nullptr) {
-			return Ref<Shader>(existing);
-		}
+	return cache;
+}
+
+// The shared shader of this code if one is alive.
+inline Ref<Shader> water_shared_shader_find(const String &p_code) {
+	const ObjectID *id = _water_shared_shaders().getptr(p_code);
+	return id != nullptr ? Ref<Shader>(ObjectDB::get_instance<Shader>(*id)) : Ref<Shader>();
+}
+
+// Shares a shader compiled elsewhere (ShaderReplacement); returns the one shared already if there is one.
+inline Ref<Shader> water_shared_shader_add(const Ref<Shader> &p_shader) {
+	const String code = p_shader->get_code();
+	const Ref<Shader> existing = water_shared_shader_find(code);
+	if (existing.is_valid()) {
+		return existing;
+	}
+	_water_shared_shaders()[code] = p_shader->get_instance_id();
+	return p_shader;
+}
+
+inline Ref<Shader> water_shared_shader(const String &p_code) {
+	const Ref<Shader> existing = water_shared_shader_find(p_code);
+	if (existing.is_valid()) {
+		return existing;
 	}
 	Ref<Shader> shader;
 	shader.instantiate();
 	shader->set_code(p_code);
-	cache[p_code] = shader->get_instance_id();
+	_water_shared_shaders()[p_code] = shader->get_instance_id();
 	return shader;
 }
 

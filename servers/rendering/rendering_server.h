@@ -163,10 +163,12 @@ public:
 	/* SHADER API */
 
 	virtual RID shader_create() = 0;
-	virtual RID shader_create_from_code(const String &p_code, const String &p_path_hint = String()) = 0;
+	virtual RID shader_create_from_code(const String &p_code, const String &p_path_hint = String(), const String &p_code_rt = String()) = 0;
 
 	virtual void shader_set_code(RID p_shader, const String &p_code) = 0;
 	virtual void shader_set_code_rt(RID p_shader, const String &p_code_rt) = 0;
+	// p_shader takes the code of p_from with all that is compiled for it, and p_from is left to be freed.
+	virtual void shader_take_code(RID p_shader, RID p_from) = 0;
 	virtual void shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) = 0;
 	virtual void shader_set_path_hint(RID p_shader, const String &p_path) = 0;
 	virtual void shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) = 0;
@@ -185,6 +187,8 @@ public:
 	virtual RID material_create_from_shader(RID p_next_pass, int p_render_priority, RID p_shader) = 0;
 
 	virtual void material_set_shader(RID p_shader_material, RID p_shader) = 0;
+	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) = 0;
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) = 0;
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) = 0;
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const = 0;
@@ -229,6 +233,7 @@ public:
 	virtual void mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
 	virtual void mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
 	virtual void mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
+	virtual void mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) = 0;
 
 	virtual void mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) = 0;
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const = 0;

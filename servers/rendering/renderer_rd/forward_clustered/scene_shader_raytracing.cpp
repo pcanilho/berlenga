@@ -48,6 +48,7 @@
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_compile_counters.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/shader_types.h"
@@ -565,6 +566,11 @@ SceneShaderRaytracing::SceneShaderRaytracing() {
 }
 
 SceneShaderRaytracing::~SceneShaderRaytracing() {
+	for (KeyValue<SourceHash128, PreparedEntry *> &E : prepared_entries) {
+		_wait_for_prepared_entry(E.value);
+		memdelete(E.value);
+	}
+	prepared_entries.clear();
 	if (slot_order_dirty) {
 		_save_slot_order();
 	}
@@ -739,19 +745,24 @@ void SceneShaderRaytracing::_finalize_uniforms_with_textures(
 
 // Slot table: append-only by 128-bit source hash (stable across reloads).
 
+static SceneShaderRaytracing::SourceHash128 _material_source_hash(RID p_material) {
+	const RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	SceneShaderRaytracing::SourceHash128 hash;
+	hash.a = material_storage->material_get_shader_code_rt_hash(p_material);
+	hash.b = material_storage->material_get_shader_code_rt_hash_b(p_material);
+	return hash;
+}
+
 uint32_t SceneShaderRaytracing::register_custom_shader(uint32_t /*p_shader_id*/, RID p_material) {
-	return _register_slot(/*p_shader_id*/ 0, p_material, /*p_is_procedural=*/false);
+	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/false);
 }
 
 uint32_t SceneShaderRaytracing::register_procedural_shader(uint32_t /*p_shader_id*/, RID p_material) {
-	return _register_slot(/*p_shader_id*/ 0, p_material, /*p_is_procedural=*/true);
+	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/true);
 }
 
-uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_material, bool p_is_procedural) {
-	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-	SourceHash128 hash;
-	hash.a = material_storage->material_get_shader_code_rt_hash(p_material);
-	hash.b = material_storage->material_get_shader_code_rt_hash_b(p_material);
+uint32_t SceneShaderRaytracing::_register_slot(const SourceHash128 &p_hash, const String &p_code, bool p_is_procedural) {
+	const SourceHash128 &hash = p_hash;
 	if (hash.is_zero()) {
 		return 0;
 	}
@@ -769,11 +780,20 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	// New slot: preprocess here; heavy compile is on worker.
 	CustomShaderEntry entry;
 	entry.is_procedural = p_is_procedural;
-	const String code = material_storage->material_get_shader_code_rt(p_material);
-	const bool preprocessed = _preprocess_shader(code, p_is_procedural, entry);
+	bool preprocessed = false;
+	HashMap<SourceHash128, PreparedEntry *, SourceHash128Hasher>::Iterator prepared = p_is_procedural ? prepared_entries.end() : prepared_entries.find(hash);
+	if (prepared != prepared_entries.end()) {
+		_wait_for_prepared_entry(prepared->value);
+		preprocessed = prepared->value->valid;
+		entry = prepared->value->entry;
+		memdelete(prepared->value);
+		prepared_entries.remove(prepared);
+	} else {
+		preprocessed = _preprocess_shader(p_code, p_is_procedural, entry);
+	}
 	if (recording_list && preprocessed && !(p_is_procedural ? entry.intersection_code.is_empty() : (entry.fragment_code.is_empty() && entry.vertex_code.is_empty()))) {
 		ListedMaterial &listed = listed_materials[hash];
-		listed.code = code;
+		listed.code = p_code;
 		listed.procedural = p_is_procedural;
 	}
 	if (preprocessed && reserved_index != UINT32_MAX && hit_group_slots[reserved_index].preloaded) {
@@ -788,6 +808,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 			slot_order_dirty = true;
 			ready_version++;
 			last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+			last_slot_fill_tick = bundle_tick;
 			return reserved_index;
 		}
 		// The code differs (another engine build generates it differently): the material takes a new slot and the
@@ -811,6 +832,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 		slot_order_dirty = true;
 		ready_version++;
 		last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+		last_slot_fill_tick = bundle_tick;
 		for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 			_bundle_resize_for_slots(kv.value);
 			kv.value.per_hg_states[failed_index] = HGState::Failed;
@@ -840,6 +862,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	slot_order_dirty = true;
 	ready_version++;
 	last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+	last_slot_fill_tick = bundle_tick;
 
 	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 		PipelineBundle &bundle = kv.value;
@@ -1605,6 +1628,51 @@ void SceneShaderRaytracing::poll_precompiles() {
 	}
 }
 
+void SceneShaderRaytracing::_prepare_entry(PreparedEntry *p_prepared) {
+	p_prepared->valid = _preprocess_shader(p_prepared->code, /*p_is_procedural=*/false, p_prepared->entry);
+	p_prepared->done.set();
+}
+
+void SceneShaderRaytracing::_wait_for_prepared_entry(PreparedEntry *p_prepared) {
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(p_prepared->task);
+}
+
+bool SceneShaderRaytracing::prepare_hit_group(RID p_shader) {
+	HashMap<uint32_t, PipelineBundle>::ConstIterator bundle = pipeline_bundles.find(traced_rt_flags);
+	if (bundle == pipeline_bundles.end() || bundle->value.last_used_frame + 2 < RSG::rasterizer->get_frame_number()) {
+		return true;
+	}
+	SourceHash128 hash;
+	const String code = RendererRD::MaterialStorage::get_singleton()->shader_get_code_rt(p_shader, hash.a, hash.b);
+	if (hash.is_zero()) {
+		return true;
+	}
+	HashMap<SourceHash128, uint32_t, SourceHash128Hasher>::ConstIterator it = source_hash_to_slot.find(hash);
+	if (it == source_hash_to_slot.end() || hit_group_slots[it->value].reserved) {
+		PreparedEntry **prepared = prepared_entries.getptr(hash);
+		if (!prepared) {
+			PreparedEntry *p = memnew(PreparedEntry);
+			p->code = code;
+			prepared_entries.insert(hash, p);
+			p->task = WorkerThreadPool::get_singleton()->add_template_task(this, &SceneShaderRaytracing::_prepare_entry, p, false, "RTHitGroupPrepare");
+			return false;
+		}
+		if (!(*prepared)->done.is_set()) {
+			return false;
+		}
+		if (_register_slot(hash, code, /*p_is_procedural=*/false) == 0) {
+			return true; // It draws with the standard hit group.
+		}
+		it = source_hash_to_slot.find(hash);
+		ERR_FAIL_COND_V(it == source_hash_to_slot.end(), true);
+	}
+	const uint32_t slot = it->value;
+	if (hit_group_slots[slot].state == HGState::Failed || (slot < bundle->value.per_hg_states.size() && bundle->value.per_hg_states[slot] == HGState::Failed)) {
+		return true;
+	}
+	return is_hg_ready_in_bundle(slot, traced_rt_flags);
+}
+
 bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_procedural, CustomShaderEntry &r_entry) {
 	if (p_code.is_empty()) {
 		return false;
@@ -1680,7 +1748,11 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	actions.uniforms = &uniform_sink;
 
 	ShaderCompiler::GeneratedCode gen_code;
-	Error err = compiler.compile(RSE::SHADER_SPATIAL, p_code, &actions, String(), gen_code);
+	Error err;
+	{
+		MutexLock lock(compiler_mutex);
+		err = compiler.compile(RSE::SHADER_SPATIAL, p_code, &actions, String(), gen_code);
+	}
 	if (err != OK) {
 		WARN_PRINT(vformat("RT: Failed to preprocess %s shader; falling back to default material.",
 				p_is_procedural ? String("procedural") : String("custom")));
@@ -1711,7 +1783,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	for (const String &define : gen_code.defines) {
 		for (const char *rt_define : rt_render_mode_defines) {
 			if (define.strip_edges() == rt_define) {
@@ -1799,7 +1871,7 @@ bool SceneShaderRaytracing::is_compiling() {
 	// still, and a start-up variant left dirty by later materials would otherwise hold the view not ready for good.
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick && kv.value.last_used_frame + 2 >= frame) {
+		if (kv.value.initial_pipeline_built && (kv.value.dirty || holds_first_trace(kv.key)) && kv.value.last_used_tick + 1 >= bundle_tick && kv.value.last_used_frame + 2 >= frame) {
 			return true;
 		}
 	}
@@ -1830,6 +1902,27 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) con
 	}
 	MutexLock lock(compile_lane.mutex);
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
+bool SceneShaderRaytracing::holds_first_trace(uint32_t p_rt_flags) const {
+	if (!_before_first_cpu_trace()) {
+		return false;
+	}
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end()) {
+		return false;
+	}
+	// Nor before the materials have settled: the scene's surfaces reach the first pipeline a few frames after it is built.
+	if (it->value.dirty || bundle_tick < MAX(last_slot_fill_tick, it->value.built_tick) + CPU_SETTLE_TICKS) {
+		return true;
+	}
+	MutexLock lock(compile_lane.mutex);
+	return compile_lane.to_be_built != nullptr && compile_lane.to_be_built->rt_flags == p_rt_flags;
+}
+
+bool SceneShaderRaytracing::_before_first_cpu_trace() const {
+	static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	return cpu_device && async_compilation_enabled && !traced_once;
 }
 
 static uint32_t _bit_count(uint32_t p_bits) {
@@ -2193,6 +2286,7 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 	if (GLOBAL_GET("rendering/pathtracing/use_shader_execution_reordering") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER)) {
 		flags |= RT_FLAG_SER_ENABLED;
 	}
+	perf_feature_set(PERF_RT_REORDERING, !(flags & RT_FLAG_SER_ENABLED) ? 0 : (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV) ? 2 : 1));
 
 	return rt_flags_pack(flags, sample_count, max_bounces);
 }
@@ -3016,8 +3110,9 @@ bool SceneShaderRaytracing::request_pipeline_bundle(uint32_t p_rt_flags) {
 		_mark_bundle_used(pipeline_bundles[p_rt_flags]);
 		return true;
 	}
-	if (!async_compilation_enabled || failed_async_variants.has(p_rt_flags)) {
-		// Synchronous path, which also reports the errors.
+	if (!async_compilation_enabled || failed_async_variants.has(p_rt_flags) || _before_first_cpu_trace()) {
+		// Synchronous path, which also reports the errors. Also for the first frames on a CPU device: drawn raster
+		// meanwhile, they would compile every material's raster pipelines too, for minutes and never to be seen again.
 		return ensure_pipeline_bundle(p_rt_flags).initial_pipeline_built;
 	}
 	for (VariantBuildTask *task : variant_tasks) {
@@ -3291,6 +3386,7 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	r_bundle.pipeline = new_pipeline;
+	r_bundle.built_tick = bundle_tick;
 	r_bundle.hit_sbt = new_sbt;
 	r_bundle.hit_sbt_range = sbt_range;
 	r_bundle.live_ready_mask.clear();
@@ -4142,14 +4238,25 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 // pre-built task waiting in line behind others.
 
 void SceneShaderRaytracing::_start_next_build_if_idle() {
+	// A CPU device's driver links every hit group into one program (minutes and gigabytes for a landscape), and frames
+	// are held until it is linked (holds_first_trace()): it waits until no material has arrived for a few traced frames.
+	if (_before_first_cpu_trace() && bundle_tick < last_slot_fill_tick + CPU_SETTLE_TICKS) {
+		return;
+	}
 	MutexLock lock(compile_lane.mutex);
 	if (compile_lane.to_be_built != nullptr) {
 		return;
 	}
 	// The variant the frames are traced with goes first: until its build lands, its materials' surfaces stay out of the
 	// scene. A variant that only stands by (the one that leaves no feature out) waits for it, as does the start-up guess.
+	// Without async compilation every build holds the frame (minutes for a landscape), so only what this frame uses is
+	// built: a variant the last frame used and this one replaced would be rebuilt for nothing.
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const auto in_use = [&](const PipelineBundle &p_bundle) {
+		return p_bundle.last_used_tick + 1 >= bundle_tick && (async_compilation_enabled || p_bundle.last_used_frame == frame);
+	};
 	HashMap<uint32_t, PipelineBundle>::Iterator target = pipeline_bundles.find(traced_rt_flags);
-	if (target != pipeline_bundles.end() && !(target->value.dirty && target->value.initial_pipeline_built && target->value.last_used_tick + 1 >= bundle_tick)) {
+	if (target != pipeline_bundles.end() && !(target->value.dirty && target->value.initial_pipeline_built && in_use(target->value))) {
 		target = pipeline_bundles.end();
 	}
 	if (target == pipeline_bundles.end()) {
@@ -4157,7 +4264,7 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 			if (!it->value.dirty || !it->value.initial_pipeline_built) {
 				continue;
 			}
-			if (it->value.last_used_tick + 1 < bundle_tick) {
+			if (!in_use(it->value)) {
 				continue; // Not traced lately: stays dirty, rebuilt if it is asked for again.
 			}
 			target = it;
@@ -4309,6 +4416,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
+	// BERLENGA_PT_GAS_WALK=1..4 (environment, read at startup), a debug aid: how shadow and sky rays walk through simulated
+	// gas (rt_volume_transmittance(), raytracing_volume_inc.glsl).
+	const int64_t gas_walk = OS::get_singleton()->get_environment("BERLENGA_PT_GAS_WALK").strip_edges().to_int();
+	if (gas_walk >= 1 && gas_walk <= 4) {
+		defines += vformat("\n#define RT_GAS_WALK %d\n", gas_walk);
+	}
+	print_line(vformat("Path tracing: shadow rays walk through gas in form %d (BERLENGA_PT_GAS_WALK).", gas_walk >= 1 && gas_walk <= 4 ? gas_walk : 0));
 	// BERLENGA_RT_RADIANCE_OPAQUE=1 (environment, read at startup), timing only: camera and bounce rays take every
 	// candidate as opaque (no any-hit for them; cut-outs drawn solid), shadow rays unchanged. Measures what an opaque
 	// open sea for those rays could save (docs/ideas/water.md, "An opaque open sea per ray type").
@@ -4484,6 +4598,12 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["POINT_SIZE"] = "rt_point_size";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant"; // raytracing_custom_globals_inc.glsl
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.renames["DISPLACEMENT"] = "rt_displacement";
 		actions.renames["DISPLACEMENT_SPACING"] = "0.0"; // Hits re-run vertex() for varyings only; the capture displaced the point.
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";
@@ -4549,6 +4669,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// texture choice is one more dimension of it. Read once, when the shaders are built.
 		actions.renames["STOCHASTIC_FILTERING"] = bool(GLOBAL_GET("rendering/textures/stochastic_filtering")) ? "true" : "false";
 		actions.renames["STOCHASTIC_RANDOM"] = "rt_stochastic_random"; // raytracing_custom_globals_inc.glsl
+		actions.renames["IN_SHAPED_HIT"] = "rt_shaped_hit"; // A captured surface's hit: vertex() only fills the varyings.
+		actions.renames["IN_RT_CAGE"] = "false"; // A hit is on the mesh, never on a cage corner.
 		actions.renames["IN_RT_REST"] = "rt_in_rest"; // A rested copy's hit runs vertex() on its own record at rest.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
@@ -4736,7 +4858,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// No raster instance SSBO in RT stages; the offset rides GeometryData.
 		actions.instance_uniform_index_variable = "geometries[RT_HIT_GEOMETRY_IDX].instance_uniforms_ofs";
 
-		actions.check_multiview_samplers = RendererCompositorRD::get_singleton()->is_xr_enabled(); // Make sure we check sampling multiview textures.
+		// Screen and depth textures are plain stand-ins in ray tracing stages (raytracing_custom_globals_inc.glsl), with XR too.
+		actions.check_multiview_samplers = false;
 
 		// Intersection stage built-in renames (must match locals in the GLSL template).
 		actions.renames["ORIGIN"] = "m_ORIGIN";

@@ -303,7 +303,8 @@ stones (Washburn 1956; Walker et al. 2004, frost-boil ecosystems; Kessler and We
 Built: Landscape3D.bank_relief (0.8 m; 0.4 read too faint at 25 m) with _bank_offset and _relief_weights (C++) and
 tm_bk_offset / tm_cl_disp in the material (pixel normal, ground patch, ledge shadow march; CUSTOM1.w carries the bank
 scale). Landscape3D now answers WorldGround.relief_at (WorldReliefProvider, d tan(slope) at a fixed xz, full field)
-and publishes terrain_relief_map (RG16F, 128 m at 0.5 m round the camera, rebuilt per 16 m step or height change).
+and publishes terrain_relief_map (RG16F, 128 m at 0.5 m round the camera, moved per 16 m
+step: only the rows and columns it comes onto are worked out, the whole map after a change of height or relief).
 Rocks bench: --bank-relief=x, --bank-spot (a 42-52 degree soil bank, raking view along it). Images in
 /mnt/project-files/fork/terrain/banks/ (raster and PT pairs agree). Plan as researched:
 
@@ -658,6 +659,42 @@ The landscape's own meshes carry their scales in CUSTOM0 and paid only the last;
   `vertex_capture_mode` disabled it is traced undisplaced, and the hit's normal is now that mesh's too.
 - A near cliff under GroundSurface3D's patch, 480 x 270, one sample, llvmpipe: the trace 3.5 -> 3.1 s a frame, the
   picture the same but for noise (over 13 x 13 pixel means at most a few of 255). Not measured on a GPU yet.
+
+Second round (24 Dec 2026), after the hits that read pages got shaders of their own (PRs 850, 868): what such a hit
+still did and does not need. Counted offline with RADV's compiler (instructions of the whole hit shader, one sun, no
+lamps), batch 4 against this change:
+
+| hit | ground round the player | the rest of the ground |
+|---|---|---|
+| past a diffuse bounce | 82,307 -> 55,577 | 55,934 -> 48,649 |
+| camera, pages | 111,285 -> 91,302 | 73,456 -> 70,774 |
+| camera, full material | 168,617 -> 145,970 | 126,435 -> 127,852 |
+
+- `ground_deform_vertex()` ran whole for the patch: its normal and tangents (central differences over the field, the
+  cracks and the ripples: four more heights each) and the inverse of the model matrix. The varyings need its place alone.
+- The patch has no CUSTOM data, and four attribute fetches read that. It now takes the zeros without them.
+- The relief's fade with distance only moves the vertex.
+- The snow read `MODEL_MATRIX` late in the fragment, which held nine registers through the whole shader; a hit now
+  keeps the normal made from it at the top. Registers before scheduling: 224 -> 209 (patch, camera), 181 -> 168 (patch,
+  bounce), 177 -> 166 (bounce), 291 -> 280 (full).
+- Not in it: lights. The ground considers the sun alone there and casts at most two shadow rays (sun, sky), as the
+  meadow does.
+- What is left has no single large part: plant cover 4,800 instructions, sand glitter 2,900, wetness 2,900, damp sand
+  2,500, salt crust 1,900 and so on. Not measured on a GPU yet.
+- Snow's sparkle was the raster grid at a hit too, on the coat lobe, which the full material's shader then carried in
+  summer as well (the small ones compile it out). It is the path tracer's own now, each grain a facet
+  (`snow_glint_apply_specular()`): 127,852 -> 122,769 instructions and 280 -> 270 registers once that function no longer
+  reads `snow_exact_glints` (PR 935), the same size as before until then.
+
+How far it reaches: the short way holds for every traced hit on a terrain material, by the shader's code; how much a hit
+saves depends on where it lies. `TERRAIN_VT_STATS=1` prints it for the camera's hits every 60 frames, sampled as the
+page reports are:
+
+`GROUND_HITS sampled=N patch=N landscape=N patch_whole=N landscape_whole=N`
+
+`patch` lies round a character, where vertex() works out the place alone (the largest cut); `landscape` leaves out the
+relief's fade only. `whole`: the hits of each that no page served, which run the whole material after the small one.
+Bounces always read pages and are not counted. A report is marked by the same condition vertex() branches on.
 
 ## Compatibility (22 Dec, the material failed to link on GL)
 

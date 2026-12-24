@@ -91,6 +91,7 @@
 #include "servers/rendering/rendering_quality.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/shader_project_list.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -655,6 +656,7 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("", "--quit-after can be used to specify the number of frames to write.\n");
 
 	print_help_option("--record-pathtracing-pipelines", "Add the path tracing pipelines and materials this launch traces to the project's list (rendering/pathtracing/precompile/project_list), which exports ship so that a first launch builds them at start-up.\n");
+	print_help_option("--record-shaders", "Add the shaders this launch uses, those written by code included, to the project's list (rendering/shader_compiler/shader_cache/project_list), which exports with the shader baker on compile. Includes --record-pathtracing-pipelines.\n");
 
 	print_help_title("Display options");
 	print_help_option("-f, --fullscreen", "Request fullscreen mode.\n");
@@ -2005,6 +2007,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				goto error;
 			}
 		} else if (arg == "--record-pathtracing-pipelines") {
+			Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
+		} else if (arg == "--record-shaders") {
+			ShaderProjectList::set_recording(true);
 			Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
 		} else if (arg == "--write-movie") {
 			if (N) {
@@ -4872,6 +4877,7 @@ int Main::start() {
 					minimum_time_msec = 0; // The splash holds itself for the minimum time.
 					sml->get_root()->add_child(splash, false, Node::INTERNAL_MODE_BACK);
 					sml->set_boot_splash(splash);
+					splash->set_fixed_rate(fixed_fps != -1);
 					Error err = splash->start_scene_load(local_game_path);
 					ERR_FAIL_COND_V_MSG(err != OK, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
 				} else {
@@ -5067,6 +5073,7 @@ bool Main::iteration() {
 	Engine::get_singleton()->_frame_ticks = ticks;
 	main_timer_sync.set_cpu_ticks_usec(ticks);
 	main_timer_sync.set_fixed_fps(fixed_fps);
+	Engine::get_singleton()->_fixed_frame_rate = fixed_fps != -1;
 
 	const uint64_t ticks_elapsed = ticks - last_ticks;
 
@@ -5110,6 +5117,7 @@ bool Main::iteration() {
 	GodotProfileZoneGrouped(_profile_zone, "physics");
 	for (int iters = 0; iters < advance.physics_steps; ++iters) {
 		GodotProfileZone("Physics Step");
+		Engine::get_singleton()->last_physics_step = iters + 1 >= advance.physics_steps;
 		GodotProfileZoneGroupedFirst(_physics_zone, "setup");
 		if (Input::get_singleton()->is_agile_input_event_flushing()) {
 			Input::get_singleton()->flush_buffered_events();
@@ -5210,6 +5218,7 @@ bool Main::iteration() {
 
 		Engine::get_singleton()->_in_physics = false;
 	}
+	Engine::get_singleton()->last_physics_step = true;
 
 	if (Input::get_singleton()->is_agile_input_event_flushing()) {
 		Input::get_singleton()->flush_buffered_events();

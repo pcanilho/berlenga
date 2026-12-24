@@ -9,7 +9,7 @@ mode_upsample = #define MODE_UPSAMPLE
 
 #[specializations]
 
-USE_MULTIVIEW = false
+USE_SOURCE_ARRAY = false
 
 #[vertex]
 layout(location = 0) in vec2 vertex_attrib;
@@ -28,11 +28,11 @@ void main() {
 /* clang-format on */
 
 #ifdef MODE_FILTER
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 uniform sampler2DArray source_color; // texunit:0
 #else
 uniform sampler2D source_color; // texunit:0
-#endif // USE_MULTIVIEW
+#endif // USE_SOURCE_ARRAY
 uniform float view;
 uniform vec2 pixel_size;
 uniform float luminance_multiplier;
@@ -59,7 +59,7 @@ layout(location = 0) out vec4 frag_color;
 void main() {
 #ifdef MODE_FILTER
 	// Note, we read from an image with double resolution, so we average those out
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 	vec2 half_pixel = pixel_size * 0.5;
 	vec3 uv = vec3(uv_interp, view);
 	vec3 color = textureLod(source_color, uv, 0.0).rgb * 4.0;
@@ -75,7 +75,7 @@ void main() {
 	color += textureLod(source_color, uv + half_pixel, 0.0).rgb;
 	color += textureLod(source_color, uv - vec2(half_pixel.x, -half_pixel.y), 0.0).rgb;
 	color += textureLod(source_color, uv + vec2(half_pixel.x, -half_pixel.y), 0.0).rgb;
-#endif // USE_MULTIVIEW
+#endif // USE_SOURCE_ARRAY
 	color /= luminance_multiplier * 8.0;
 
 	float feedback_factor = max(color.r, max(color.g, color.b));

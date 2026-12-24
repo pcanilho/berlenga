@@ -63,6 +63,7 @@ berlenga_header = """\
 """
 berlenga_marker = "Paulo Canilho and Berlenga contributors"
 berlenga_dirs = (
+    "modules/bc7f/",
     "modules/color_grade/",
     "modules/ground/",
     "modules/hlod/",

@@ -400,6 +400,10 @@ bool PhysXFlow3D::prepare_traced() {
 	}
 	v.albedo = scattering_albedo;
 	v.density_majorant = 2.0f;
+	{
+		MutexLock lock(step_mutex);
+		v.version = hash_murmur3_one_64(stat_steps, uint32_t(uint64_t(get_instance_id()))) | (stat_steps << 32); // a step changes the gas, nothing else does
+	}
 	RTVolumes::set_volume(v);
 	return true;
 }
@@ -1856,9 +1860,11 @@ void PhysXFlow3D::set_max_blocks(int p_v) {
 	if (p_v == max_blocks) {
 		return;
 	}
+	const int budget = _get_block_budget();
 	max_blocks = p_v;
-	// The budget is fixed when the grid is made: start over with the new one.
-	if (grid != nullptr) {
+	// The budget is fixed when the grid is made: start over with the new one, where max_blocks_limit (phones) does
+	// not leave it as it was.
+	if (grid != nullptr && _get_block_budget() != budget) {
 		_stop();
 		_start();
 	}

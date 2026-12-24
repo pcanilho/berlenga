@@ -170,7 +170,8 @@ public:
 	RSE::SubSurfaceScatteringQuality sss_get_quality() const;
 	void sss_set_scale(float p_scale, float p_depth_scale);
 
-	void sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size, const Size2i &p_render_size = Size2i());
+	// p_region: the part of the rendered pixels to filter (empty: all). Nothing outside it is read.
+	void sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size, const Size2i &p_render_size = Size2i(), const Rect2i &p_region = Rect2i());
 
 private:
 	/* Settings */
@@ -567,6 +568,7 @@ private:
 		float depth_scale;
 		float uv_scale[2]; // Dynamic resolution: the rendered part's share of the buffers (1, 1 without it).
 		uint32_t pad;
+		int32_t region[4]; // From x, y to x, y.
 	};
 
 	struct SubSurfaceScattering {

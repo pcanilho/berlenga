@@ -42,7 +42,8 @@ S needs no shader. T is small, and only T needs one.
 - A light's shadow ray draws once. With probability `1 - share` it traces as usual and stops at the first blade: it
   returns S. With probability `share` it traces with `NoOpaque`, filters through blades as before, and divides what
   it finds past at least one of them by the share: it returns S + T / share. The mean is S + T. No extra ray.
-- **Which surfaces.** Custom shaders say so (`rt_thin_caster`: the meadow's and crops' blades, PlantGenerator's herbs).
+- **Which surfaces.** Custom shaders say so (`rt_thin_caster`: the meadow's and crops' blades, PlantGenerator's herbs,
+  TreeGenerator's leaves while they pass at most 0.25 of the light; see "Tree leaves").
   A BaseMaterial3D is one when its back light times its albedo colour is at most 0.25 and it has no backlight texture.
   Never one with alpha scissor, blending, fade, transmission or a medium: glass, curtains and lamp shades filter every
   ray as before.
@@ -169,3 +170,107 @@ Checked on lavapipe, the forest bench with 3 bounces, 64 samples, against 256 wi
 | 0.05 everywhere | +0.85 % | 6.80 | 1.44 |
 
 Open: the 4090's time with the setting on and off, 1.8 ms at most.
+
+## One roulette, not two (24 Dec 2026)
+
+Counted in the valley (slope view, 15,325 herbs and 531,285 blades within 250 m, three points a path, one sun and one sky
+ray at each): 28 % of the light rays from camera hits meet a leaf or a blade, 47 % after one bounce, 60 % after two. A
+filtering ray runs 0.3 to 0.7 any-hits. At a share of 0.25 that is 0.27 any-hits a pixel, too few to cost much by
+themselves. But 7 to 15 % of the light rays run one, so a group of 32 rarely goes without. What there is to gain is fewer
+filtering rays. Trees were not in the count: their calls come on top.
+
+A ray that filters has played roulette once, at the share s, and its light is divided by s. Behind the first leaf, which
+lets T of the light through, it plays again at `shadow_transmittance_roulette` (r = 0.25): it goes on with chance T / r
+and carries r. So light through one leaf arrives as r / s with chance s T / r. At s = r = 0.25 that is **1 with chance T**.
+
+**Technique: one threshold for both.** Behind a thin caster the threshold is the share itself. Then the light arrives as
+s / s = 1 with chance s T / s = T, whatever s is, as long as T is at most s. Further leaves multiply the same way. The
+light found has the same mean and the same spread at 0.1 as at 0.25, from 2.5 times fewer filtering rays. Fewer rays with
+the old threshold paid for it in noise (0.05 everywhere, above): the second roulette left each ray that got through worth
+r / s = 5.
+
+- **Vorba and Křivánek, "Adjoint-Driven Russian Roulette and Splitting"** (SIGGRAPH 2016) and **Rath et al., "EARS"**
+  (SIGGRAPH 2022): roulette should bring every path that survives to the same contribution to the pixel, its weight
+  window. Two roulettes in a row with different targets undo each other. Here the target is the light an open path brings.
+
+Design:
+
+- The shadow ray carries its share in the payload's `hit_t`, which a shadow ray did not use, to its any-hits. The inline
+  query has it at hand, and hands it to the shadow callables in 16 spare bits of their flags. Both compare against the
+  same 16 bit value.
+- Only a ray that has passed a thin caster uses it (`SHADOW_THIN_PASSED_FLAG`, set before the leaf's own test). Glass and
+  blended casters alone keep 0.25, and a roulette of 0 stays off.
+- `thin_shadow_ray_share` is 0.1 by default, was 0.25. Grass lets 0.02 to 0.07 through (its albedo squared times 0.7),
+  PlantGenerator's leaves 0.04 to 0.15. A BaseMaterial3D can be a thin caster up to 0.25: its light gets noisier.
+- After a bounce the share falls with what the path carries, to a fifth, but not below 0.05: under T a ray that gets
+  through is worth more than 1 again.
+
+A filtering ray goes on past its first leaf more often than before (T / 0.1 against T / 0.25), so the any-hits after the
+first stay as many. The first ones, and the rays that filter, fall to 40 %.
+
+Checked on a processor with the crossings of the valley slope's real light rays (46,000 pixels' paths, three points each;
+only rays that meet a leaf and nothing solid). RMS noise of one ray's light, by what a leaf lets through:
+
+| share, threshold | T 0.04 | T 0.08 | T 0.15 | any-hits a ray (T 0.08) |
+|---|---|---|---|---|
+| 1, 0.25 | 0.065 | 0.084 | 0.094 | 1.17 |
+| 0.25, 0.25 (before) | 0.141 | 0.195 | 0.264 | 0.29 |
+| 0.1, 0.25 | 0.223 | 0.317 | 0.437 | 0.12 |
+| **0.1, 0.1** | **0.139** | **0.195** | **0.326** | **0.14** |
+| 0.05, 0.05 | 0.140 | 0.248 | 0.469 | 0.08 |
+
+The mean is within 0.3 % of the exact light in the new row.
+
+In the engine (lavapipe, the forest bench above, 240x136, 3 bounces, 64 samples, against 512 with every ray filtering).
+Its cards let up to 0.17 through, more than grass:
+
+| | mean | RMS error, of 255 | 8x8 pixel blocks |
+|---|---|---|---|
+| 0.25 before | 114.312 | 7.17 | 3.50 |
+| 0.25 now | 114.307 | 7.16 | 3.49 |
+| 0.1 before | 114.305 | 7.59 | 3.51 |
+| **0.1 now** | **114.316** | **7.24** | **3.50** |
+| no radiance cache, every ray filters | 114.850 | 7.37 | 3.30 |
+| no radiance cache, 0.25 before | 114.829 | 7.57 | 3.28 |
+| no radiance cache, **0.1 now** | 114.839 | 7.65 | 3.30 |
+| and 8 more lamps, 0.25 before | 115.098 | 7.60 | 3.32 |
+| and 8 more lamps, **0.1 now** | 115.102 | 7.67 | 3.33 |
+
+- Every row's mean is 2.6 to 2.8 % over the 512 sample picture's, with every ray filtering or not: the number of samples
+  does that, not the share.
+- Traced and inline shadow rays give the same picture to the bit.
+- Against 64 samples with every ray filtering (same random numbers): ORCA's cache a frame, mean -0.01 % before and now, RMS
+  1.90 before, 2.24 now. ReSTIR PT, mean 0.00 % before and now, RMS 2.00 before, 2.39 now.
+
+Open: the 4090's time and the picture after Ray Reconstruction (pc-jobs/next-batch-thin-share.md).
+
+## Tree leaves (24 Dec)
+
+TreeGenerator's leaves were left out by mistake. Their material starts as a BaseMaterial3D and becomes a custom shader
+(`_flutter_material()`), which does not carry the BaseMaterial3D rule over, so every sun ray that met a leaf ran its
+fragment(). Counted in the bamboo meadow by following each path through the frame's own structure
+(BERLENGA_PT_RAY_COST's rays, with the real material classes and surface sides): 0.19 leaf shaders a sun ray from the
+camera's hit and 0.29 to 0.33 after a bounce, about half of them in tree leaves, although grass covers most of the view.
+
+- `_leaves_are_thin_casters()` applies the same bound, 0.25: the leaf colour, or the season's turned colour with the light
+  a dead leaf passes, times the material's tint and backlight. Dark green leaves pass 0.05 to 0.2. Pale broad leaves (beech 0.30)
+  and bright autumn crowns (aspen, wild cherry) pass more and filter every ray as before, as do cut-out leaf cards and leaves
+  with a backlight texture.
+- Pictures, a back-lit crown filling the frame (docs/bench/trees, sun at 30 degrees behind it, 192x108 on lavapipe, share
+  0.25; error of a 4 sample picture against 96 samples a pixel over five frames, of 255). The mean holds and the raw
+  noise rises by 8 %, inside the bound as past it, so what Ray Reconstruction makes of such a crown is still to be judged:
+
+  | leaf | light through | mean before / after | error before / after |
+  |---|---|---|---|
+  | oak, the palest found inside the bound | 0.249 | 0.1594 / 0.1593 | 19.7 / 21.2 |
+  | beech, forced past it | 0.298 | 0.1808 / 0.1807 | 20.3 / 22.0 (23.1 at a share of 0.1) |
+
+  A chance to filter that follows each material's own light would add less; it needs the ray to know the leaf first.
+- Leaves that burn discard, so the engine takes them as cut out and not as thin while the fire's code is in the shader.
+- Counted again with the change, structure built at 1920x1080: the shadow rays that do not filter run 0.000 leaf shaders
+  from the camera's hit instead of 0.118. After a bounce, at a share of 0.1, 59 % of 8x4 pixel groups hold a ray that runs
+  one; with the trees left as they were it is 76 to 81 %.
+- The meadow's three 4090 times at shares of 0.05, 0.25 and 1 (19.69, 22.5, 25.92 ms) lie on a line over the counted share
+  of 4x2 pixel groups in which a sun ray runs a leaf shader, within 0.03 ms: 14.0 ms + 7.1 ms a unit. That is three points
+  and the best of four measures tried, so it is a prediction to test: 22.5 ms becomes 20.9 with this change, and 17.5 with
+  a share of 0.1 as well.

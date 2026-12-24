@@ -1,0 +1,353 @@
+# Berlenga: a bench scene on real phones, in Firebase Test Lab's free plan (docs/ideas/mobile-phone-checks.md). By hand only.
+#
+#   build    the engine and the two apps of the chosen branch, without any sign-in
+#   phones   starts them on the phones. The only job that signs in, and it runs nothing from the branch: the sign-in
+#            (Workload Identity Federation, no stored key) takes this file on main and no other
+#   report   the pictures against this machine's, times and heat, in the run's summary
+#
+# Free by construction: the project has no billing account, and the job stops if it finds one. The plan allows 5 tests on
+# real phones a day; one phone is one test, and what this workflow started in the last 24 hours counts.
+# Repository secrets: PHONE_TEST_PROVIDER, PHONE_TEST_ACCOUNT, PHONE_TEST_PROJECT. Names, not keys: secrets only so that the
+# public log masks them.
+name: Phone test (real phones)
+run-name: "Phone test (real phones): ${{ inputs.scene }} from ${{ inputs.ref }}"
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to test (it has tools/phone_test.sh)
+        default: main
+      scene:
+        description: Scene of docs/bench. Several in one test, one after the other - phone_physx+phone_cloth
+        default: mobile_smoke
+      arguments:
+        description: Its arguments. Empty for mobile_smoke - its stills, every feature timed, ten minutes of heat
+        default: ""
+      phones:
+        description: A space between phones, a comma between substitutes; one test each. "none" builds nothing and only lists what there is
+        default: a35x,a54x,a16x pa1q,pa3q,e1q
+      minutes:
+        description: Longest time on a phone (45 at most)
+        default: "25"
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # With pipefail.
+
+concurrency:
+  group: phone-test-device
+  cancel-in-progress: false
+
+env:
+  SCENE: ${{ inputs.scene }}
+  ARGUMENTS: ${{ inputs.arguments || inputs.scene == 'mobile_smoke' && '--shots=lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges --measure --times=240 --heat=600' || '' }}
+  PHONES: ${{ inputs.phones }}
+  MINUTES: ${{ inputs.minutes }}
+
+jobs:
+  engine:
+    name: engine (${{ matrix.name }})
+    if: github.ref == 'refs/heads/main' && inputs.phones != 'none'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      matrix:
+        include:
+          - name: linux
+            cache: precheck-linux-editor-v2|
+            fallback: release-linux-x86_64-editor-single|
+            options: platform=linuxbsd target=editor accesskit=no
+            out: bin
+          - name: android
+            cache: phone-test-device|
+            fallback: release-android-template_release-single|
+            options: platform=android arch=arm64 target=template_release generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes
+            out: bin
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: ${{ matrix.cache }}${{ github.run_id }}
+          restore-keys: |
+            ${{ matrix.cache }}
+            ${{ matrix.fallback }}
+
+      - uses: ./.github/actions/apt-update
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Libraries
+        if: matrix.name == 'linux'
+        run: sudo apt-get install -yq build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin > /dev/null
+
+      - name: Android NDK
+        if: matrix.name == 'android'
+        run: |
+          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+
+      - name: PhysX SDKs (Android arm64 + x86_64)
+        if: matrix.name == 'android'
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
+
+      - name: Swappy, where the release's templates have it
+        if: matrix.name == 'android'
+        run: |
+          ! grep -q install_swappy .github/workflows/release.yml || python3 misc/scripts/install_swappy_android.py
+
+      - name: Build
+        run: scons ${{ matrix.options }} ${PHYSX_SCONS_ARGS:-} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
+
+      # (The engine calls the template's Java classes by name, so both come from one commit.)
+      - name: Android template
+        if: matrix.name == 'android'
+        run: |
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          cd platform/android/java
+          # (Maven Central turns hosted runners away now and then.)
+          for wait in 60 120 180 0; do
+            ./gradlew generateGodotTemplates --no-daemon && break
+            [ $wait != 0 ] || exit 1
+            sleep $wait
+          done
+          unzip -l ../../../bin/android_release.apk 'lib/*'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-${{ matrix.name }}
+          path: |
+            ${{ matrix.out }}/godot.linuxbsd.*
+            ${{ matrix.out }}/*.so*
+            ${{ matrix.out }}/android_release.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  apps:
+    name: the two apps
+    needs: engine
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-*
+          path: engine
+
+      - name: Android SDK
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;36.1.0" "platforms;android-36" > /dev/null
+
+      - name: Export
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64 ANDROID_TEMPLATE=$PWD/engine/engine-android/android_release.apk
+          GODOT=$(find "$PWD/engine/engine-linux" -name 'godot.linuxbsd.editor.*' | head -1)
+          chmod +x "$GODOT"
+          export GODOT
+          # (One word an argument: phone_test.sh joins them again.)
+          read -ra arguments <<< "$ARGUMENTS"
+          tools/phone_test.sh export-device apps "${arguments[@]}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apps
+          path: apps/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  phones:
+    # (The name is read below: how many tests an earlier run started.)
+    name: "phones: ${{ inputs.phones }}"
+    needs: apps
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.apps.result == 'success' || inputs.phones == 'none') }}
+    permissions:
+      actions: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.phones != 'none'
+        with:
+          name: apps
+          path: apps
+
+      - name: Tests left today
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case $MINUTES in '' | *[!0-9]*) echo "minutes: a number"; exit 1 ;; esac
+          [ "$MINUTES" -ge 3 ] && [ "$MINUTES" -le 45 ] || { echo "minutes: 3 to 45"; exit 1; }
+          case $SCENE in *[!a-z0-9_+]*) echo "scene: a folder's name, or several with + between"; exit 1 ;; esac
+          [ "$PHONES" != none ] || exit 0
+          asked=$(wc -w <<< "$PHONES")
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          used=0
+          # A run from before may have been started again since, so look two days further back.
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/phone-test-device.yml/runs?per_page=100&created=%3E%3D$(date -u -d '3 days ago' +%F)" -q '.workflow_runs[].id'); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" -q ".jobs[] | select(.name | startswith(\"phones: \")) | select(any(.steps[]?; .name == \"Run\" and .started_at != null and .started_at >= \"$since\" and .conclusion != \"skipped\")) | .name" | sed 's/^phones: //' | wc -w)
+            used=$((used + n))
+          done
+          echo "started in the last 24 hours: $used, asked for now: $asked, the free plan's limit: 5"
+          [ $((used + asked)) -le 5 ] || { echo "::error::The free plan has $((5 - used)) of 5 tests left; this run needs $asked."; exit 1; }
+
+      - name: The account's names are set
+        env:
+          SET: ${{ secrets.PHONE_TEST_ACCOUNT != '' && secrets.PHONE_TEST_PROJECT != '' && secrets.PHONE_TEST_PROVIDER != '' }}
+        run: |
+          [ "$SET" = true ] || { echo "::error::The repository secrets PHONE_TEST_ACCOUNT, _PROJECT and _PROVIDER are not all set."; exit 1; }
+
+      - name: Sign in, without a key
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ secrets.PHONE_TEST_PROVIDER }}
+          service_account: ${{ secrets.PHONE_TEST_ACCOUNT }}
+          project_id: ${{ secrets.PHONE_TEST_PROJECT }}
+
+      - name: The project must have no billing
+        env:
+          PROJECT: ${{ secrets.PHONE_TEST_PROJECT }}
+        run: |
+          gcloud config set project "$PROJECT" 2> /dev/null
+          billing=$(gcloud billing projects describe "$PROJECT" --format='value(billingEnabled)') || { echo "::error::Can't read whether the project has billing; nothing was started."; exit 1; }
+          case $billing in
+            False | "") echo "no billing" ;;
+            *) echo "::error::The project has billing, so a test could cost money; nothing was started."; exit 1 ;;
+          esac
+
+      - name: Choose the phones
+        id: choose
+        run: |
+          gcloud firebase test android models list --format=json > models.json
+          python3 -I - models.json "$PHONES" <<'EOF'
+          import json, os, sys
+          models = {m["id"]: m for m in json.load(open(sys.argv[1])) if m.get("form") == "PHYSICAL"}
+          for m in sorted(models.values(), key=lambda m: m["id"]):
+              print(m["id"], "|", m.get("brand", ""), m.get("name", ""), "| Android", ",".join(m.get("supportedVersionIds", [])), "|", ",".join(m.get("tags", [])))
+          chosen = []
+          for wish in [] if sys.argv[2] == "none" else sys.argv[2].split():
+              for name in wish.split(","):
+                  bad = {t.split("=")[1] for t in models.get(name, {}).get("tags", []) if t.startswith(("deprecated=", "reduced_stability="))}
+                  versions = [v for v in models.get(name, {}).get("supportedVersionIds", []) if v not in bad and int(v) >= 30]
+                  if versions:
+                      chosen.append("--device=model=%s,version=%s,locale=en,orientation=portrait" % (name, max(versions, key=int)))
+                      break
+              else:
+                  sys.exit("none of these phones is there: " + wish)
+          print("chosen:", *chosen, sep="\n")
+          open(os.environ["GITHUB_OUTPUT"], "a").write("devices=%s\n" % " ".join(chosen))
+          EOF
+
+      - name: Run
+        if: inputs.phones != 'none'
+        env:
+          DEVICES: ${{ steps.choose.outputs.devices }}
+          DIR: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          read -ra devices <<< "$DEVICES"
+          # (No video, metrics or account: they take time and heat of their own. No second attempt: it is a test too.)
+          gcloud firebase test android run --type=instrumentation --app=apps/app.apk --test=apps/test.apk "${devices[@]}" \
+            --timeout="${MINUTES}m" --environment-variables="name=${SCENE//phone_/},seconds=$((MINUTES * 60 - 60))" \
+            --directories-to-pull=/sdcard/Android/media/dev.berlenga.phonetest/phone_test --results-dir="$DIR" \
+            --no-record-video --no-performance-metrics --no-auto-google-login --no-use-orchestrator --num-flaky-test-attempts=0 \
+            2>&1 | tee run.log || echo "failed=1" >> "$GITHUB_ENV"
+
+      - name: Bring the results back
+        if: ${{ !cancelled() && inputs.phones != 'none' }}
+        env:
+          DIR: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          bucket=$(grep -oE 'test-lab-[a-z0-9-]+' run.log | head -1 || true)
+          [ -n "$bucket" ] || { echo "::error::No results: the tests did not start."; exit 1; }
+          mkdir results
+          gcloud storage cp -r "gs://$bucket/$DIR/*" results/
+          rm -f results/*.apk
+          find results -type f | head -100
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && inputs.phones != 'none' }}
+        with:
+          name: phones-raw
+          path: results
+          retention-days: 30
+
+      - name: Did every phone pass
+        if: ${{ !cancelled() }}
+        run: '[ -z "${failed:-}" ]'
+
+  report:
+    name: report
+    needs: phones
+    if: ${{ !cancelled() && needs.phones.result != 'skipped' && inputs.phones != 'none' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-linux
+          path: engine
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: phones-raw
+          path: results
+
+      - name: Pictures, times and heat
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: |
+          sudo apt-get update -q > /dev/null && sudo apt-get install -yq mesa-vulkan-drivers xvfb > /dev/null
+          GODOT=$(find "$PWD/engine" -name 'godot.linuxbsd.editor.*' | head -1)
+          chmod +x "$GODOT"
+          export GODOT
+          shots=$(sed -nE 's/(^|.* )--shots=([a-z,]+).*/\2/p' <<< "$ARGUMENTS")
+          failed=
+          for phone in results/*/; do
+            phone=$(basename "$phone")
+            out=out/$phone
+            mkdir -p "$out"
+            find "results/$phone" -path '*phone_test/*' -type f -exec cp {} "$out/" \;
+            echo "== $phone"
+            [ -f "$out/log.txt" ] || { echo "$phone: no results" | tee -a "$GITHUB_STEP_SUMMARY"; failed=1; continue; }
+            tools/phone_test.sh check "$out" || failed=1
+            tools/phone_test_report.py "$out" | tee -a "$GITHUB_STEP_SUMMARY" || failed=1
+            [ "$SCENE" = mobile_smoke ] || continue
+            xvfb-run -a tools/phone_test.sh compare "$out" ${shots//,/ } > "$out/compare.txt" 2>&1 || failed=1
+            cat "$out/compare.txt"
+            { echo '```'; grep COMPARE "$out/compare.txt" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          [ -z "$failed" ]
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: phones
+          path: out
+          retention-days: 30

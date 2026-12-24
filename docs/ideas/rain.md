@@ -114,6 +114,19 @@ their drip rate and from eaves it finds by casting down a grid round the camera 
 above and drop below), the eaves draining a roof store over `roof_drain_time`. The drips keep falling
 after the rain stops, as under real trees.
 
+## The shelter while nothing falls (24 Dec)
+
+The shelter height field is the scene under it drawn from above. While its camera stands still the renderer keeps what
+does not move; a camera that walks sees another field every frame, so every plant under the 32 m of the rain's and the
+16 m of the snow's was drawn whole again, twice a frame, in dry weather too. OpenMW's precipitation occlusion map is drawn
+only while a weather particle system is active (its merge request 1328), and so is this one now: with nothing in the air
+the field stays where it was, hidden from other particles, and moves to the camera and is drawn before the particles of the
+first frame that has any. `docs/bench/rain/shelter_test.gd` starts rain and snow after a dry walk to a roof the field never
+saw. PERF_FEATURES counts `height_field_draws`, `height_field_ktris` and `shelter_idle`.
+
+Next, for a walk in rain: scroll the field and draw only the strip that comes in, as Unreal's virtual shadow map clipmaps
+render only the pages the camera's move reveals, with the plants' lighter levels.
+
 ## Step 4b: rain and drips on moving bodies (built 23 Nov; Paulo: PhysX for rain)
 
 Gap: drops land on the shelter heightfield (the topmost surface, rendered once round the camera) and a height map

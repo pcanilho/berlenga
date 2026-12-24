@@ -57,6 +57,7 @@ protected:
 		String shader_name;
 		Vector<String> stage_sources;
 		Vector<uint64_t> dynamic_buffers;
+		bool raster_set_layouts = false;
 		int64_t variant = 0;
 	};
 

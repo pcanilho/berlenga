@@ -40,6 +40,7 @@
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/vulkan_hooks.h"
+#include "servers/rendering/rendering_server_enums.h"
 
 #include <thirdparty/misc/smolv.h>
 
@@ -1723,7 +1724,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 }
 
 void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
-	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM;
+	// Adaptive rates (Viewport.VRS_ADAPTIVE) go by tile, as the shading rate attachment does; the density map is read
+	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
+	// SceneTree defines the setting, off by default, after the device exists: until then only a project that sets it has it.
+	const bool adaptive = VulkanHooks::get_singleton() == nullptr && ProjectSettings::get_singleton()->has_setting("rendering/vrs/mode") && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
+	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using
 		// this technique. Performance as a result is higher than when using fragment shading rate.
@@ -5483,7 +5488,8 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	shader_info.name = p_shader_container->shader_name.get_data();
 
 	// Raster visibility is reflected as vertex + fragment for every raster stage (rendering_shader_container.cpp), so
-	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh.
+	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh, and in
+	// uniform sets compute too (SUPPORTS_RASTER_SETS_IN_COMPUTE).
 	VkShaderStageFlags vertex_visibility = VK_SHADER_STAGE_VERTEX_BIT;
 	if (mesh_shader_capabilities.supported) {
 		vertex_visibility |= VK_SHADER_STAGE_MESH_BIT_EXT;
@@ -5510,7 +5516,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			layout_binding.descriptorCount = 1;
 			for (uint32_t k = 0; k < SHADER_STAGE_MAX; k++) {
 				if ((uniform.stages.has_flag(ShaderStage(1U << k)))) {
-					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
+					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? (vertex_visibility | VK_SHADER_STAGE_COMPUTE_BIT) : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
 				}
 			}
 
@@ -7169,10 +7175,63 @@ void RenderingDeviceDriverVulkan::command_bind_render_uniform_sets(CommandBuffer
 // BERLENGA_SKIP_GPU=1: raster draws are left out; 2: compute dispatches, traces and acceleration structure
 // builds too (records and vertices that a dispatch would write hold nothing valid). The scene's processor work stays (its
 // culling, lists and recording), but for these calls, for profiling where a software Vulkan driver would draw a frame
-// a minute. Pictures are empty, and with 2 so is all that is read back.
+// a minute. Pictures are empty, and with 2 so is all that is read back. The pipelines left unused are made of empty shaders.
 static bool _skip_gpu(int p_level) {
 	static const int level = OS::get_singleton()->get_environment("BERLENGA_SKIP_GPU").to_int();
 	return level >= p_level;
+}
+
+// The shader of a pipeline that BERLENGA_SKIP_GPU leaves unused: void main() {}. The big ones take a software driver
+// minutes each to compile, and what waits for a pipeline (ground captures, a mesh's first draw) then never comes.
+// Null for the stages whose shaders stay (mesh, tessellation).
+static VkShaderModule _empty_shader_module(VkDevice p_device, VkShaderStageFlagBits p_stage) {
+	uint32_t model = 0;
+	uint32_t mode[6] = {};
+	uint32_t mode_words = 0;
+	if (p_stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+		model = 4;
+		const uint32_t origin[3] = { (3 << 16) | 16, 1, 7 }; // OpExecutionMode %1 OriginUpperLeft
+		memcpy(mode, origin, sizeof(origin));
+		mode_words = 3;
+	} else if (p_stage == VK_SHADER_STAGE_COMPUTE_BIT) {
+		model = 5;
+		const uint32_t size[6] = { (6 << 16) | 16, 1, 17, 1, 1, 1 }; // OpExecutionMode %1 LocalSize 1 1 1
+		memcpy(mode, size, sizeof(size));
+		mode_words = 6;
+	} else if (p_stage != VK_SHADER_STAGE_VERTEX_BIT) {
+		return VK_NULL_HANDLE;
+	}
+	LocalVector<uint32_t> code;
+	const uint32_t head[] = {
+		0x07230203, 0x00010000, 0, 5, 0,
+		(2 << 16) | 17, 1, // OpCapability Shader
+		(3 << 16) | 14, 0, 1, // OpMemoryModel Logical GLSL450
+		(5 << 16) | 15, model, 1, 0x6e69616d, 0, // OpEntryPoint %1 "main"
+	};
+	const uint32_t body[] = {
+		(2 << 16) | 19, 2, // %2 = OpTypeVoid
+		(3 << 16) | 33, 3, 2, // %3 = OpTypeFunction %2
+		(5 << 16) | 54, 2, 1, 0, 3, // %1 = OpFunction %2 None %3
+		(2 << 16) | 248, 4, // %4 = OpLabel
+		(1 << 16) | 253, // OpReturn
+		(1 << 16) | 56, // OpFunctionEnd
+	};
+	for (uint32_t word : head) {
+		code.push_back(word);
+	}
+	for (uint32_t i = 0; i < mode_words; i++) {
+		code.push_back(mode[i]);
+	}
+	for (uint32_t word : body) {
+		code.push_back(word);
+	}
+	VkShaderModuleCreateInfo info = {};
+	info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+	info.codeSize = code.size() * sizeof(uint32_t);
+	info.pCode = code.ptr();
+	VkShaderModule module = VK_NULL_HANDLE;
+	vkCreateShaderModule(p_device, &info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &module);
+	return module;
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw(CommandBufferID p_cmd_buffer, uint32_t p_vertex_count, uint32_t p_instance_count, uint32_t p_base_vertex, uint32_t p_first_instance) {
@@ -7800,6 +7859,25 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 			}
 			vk_pipeline_stages[i].module = shader_module;
 			respv_shader_modules.push_back(shader_module);
+		}
+	}
+
+	if (p_rasterization_state.discard_primitives) {
+		// Nothing is rasterized: a pipeline without fragment state may not have a fragment stage (VUID 06894).
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < pipeline_create_info.stageCount; i++) {
+			if (vk_pipeline_stages[i].stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+				vk_pipeline_stages[kept++] = vk_pipeline_stages[i];
+			}
+		}
+		pipeline_create_info.stageCount = kept;
+	}
+	if (_skip_gpu(1)) {
+		for (uint32_t i = 0; i < pipeline_create_info.stageCount; i++) {
+			if (const VkShaderModule empty_module = _empty_shader_module(vk_device, vk_pipeline_stages[i].stage)) {
+				vk_pipeline_stages[i].module = empty_module;
+				respv_shader_modules.push_back(empty_module);
+			}
 		}
 	}
 
@@ -10091,7 +10169,14 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	const PipelineCachePart cache_part(pipeline_cache_store, shader_info->spirv_hash);
+	VkShaderModule empty_module = VK_NULL_HANDLE;
+	if (_skip_gpu(2)) {
+		empty_module = _empty_shader_module(vk_device, VK_SHADER_STAGE_COMPUTE_BIT);
+		pipeline_create_info.stage.module = empty_module;
+		pipeline_create_info.stage.pNext = nullptr;
+	}
 	VkResult err = vkCreateComputePipelines(vk_device, cache_part, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
+	vkDestroyShaderModule(vk_device, empty_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
 	ERR_FAIL_COND_V_MSG(err, PipelineID(), vformat("Couldn't create Vulkan compute pipelines (VkResult error %d).", err));
 	if (pipeline_stats_enabled) {
 		_pipeline_stats_dump(vk_pipeline, "compute " + shader_info->name, nullptr, 0);
@@ -11016,6 +11101,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return draw_indirect_count_support;
 		case SUPPORTS_BUFFER_INT64_ATOMICS:
 			return buffer_int64_atomics_support;
+		case SUPPORTS_RASTER_SETS_IN_COMPUTE:
+			return true;
 		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
 			return physical_device_features.drawIndirectFirstInstance;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
@@ -11053,6 +11140,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return physical_device_features.fragmentStoresAndAtomics;
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
 			return raytracing_capabilities.raytracing_pipeline_support && (raytracing_capabilities.invocation_reorder_support || raytracing_capabilities.invocation_reorder_nv_support);
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV:

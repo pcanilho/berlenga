@@ -171,6 +171,7 @@ private:
 	mutable WeatherSeason::Climate season_heights_climate;
 	mutable float season_heights_anomaly = 0.0f;
 	WeatherSeason::State _season_state_at(float p_height, int p_day) const;
+	const WeatherSeason::State &_season_now(); // today's at ground_height, worked out once a day
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
@@ -356,6 +357,14 @@ private:
 	CellPass cell_pass;
 
 	Gust gusts[GUST_COUNT];
+	struct GustLanes { // the same waves, an array of each number, for _gust_at()
+		float along[GUST_COUNT];
+		float across[GUST_COUNT];
+		float amplitude[GUST_COUNT];
+		float phase[GUST_COUNT];
+	};
+	GustLanes gust_lanes = {};
+	void _fill_gust_lanes();
 	float gust_sigma_scale = 1.0f; // turbulence intensity of the base wind, for shaders
 	double weather_time = 0.0;
 	double update_accum = 0.0; // weather seconds since the last cell update
@@ -731,6 +740,7 @@ private:
 	} fog_base;
 	Ref<Environment> fog_environment;
 	float applied_haze = -1.0f;
+	float haze_due = 0.0f; // s, the physics steps the haze layers have not drifted over yet
 	// The layers' exponential height fog past the froxels (density at the base, base, falloff, start).
 	Vector4 applied_height_fog = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
 	void _apply_haze();
@@ -787,7 +797,7 @@ private:
 	int sky_vis_ready = -1;
 	uint64_t sky_vis_frame = 0;
 	double sky_vis_timer = 0.0;
-	void _update_cloud_sky_vis(double p_dt);
+	void _update_cloud_sky_vis();
 	void _free_cloud_sky_vis();
 	float _haze_weight(const HazeSource &p_source, const Vector3 &p_position) const;
 	float _haze_base(const HazeSource &p_source) const;

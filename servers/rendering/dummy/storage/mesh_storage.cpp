@@ -91,6 +91,16 @@ void MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, in
 	_surface_update_region(p_mesh, p_surface, &RenderingServerTypes::SurfaceData::index_data, p_offset, p_data);
 }
 
+void MeshStorage::mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) {
+	DummyMesh *m = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(m);
+	ERR_FAIL_INDEX(p_surface, m->surfaces.size());
+	const RenderingServerTypes::SurfaceData &s = m->surfaces[p_surface];
+	const bool index_16 = s.vertex_count <= 65536 && s.vertex_count > 0;
+	ERR_FAIL_COND_MSG(p_count < 1 || p_count > s.index_data.size() / (index_16 ? 2 : 4), "The index count is outside the surface's index buffer.");
+	m->surfaces.write[p_surface].index_count = p_count;
+}
+
 void MeshStorage::mesh_clear(RID p_mesh) {
 	DummyMesh *m = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(m);

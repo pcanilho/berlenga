@@ -147,6 +147,12 @@
 				Lying leaves sliding along the ground now.
 			</description>
 		</method>
+		<method name="get_step_counts" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Totals since the start, for benches: [code]moves[/code], the [code]physics_steps[/code] they covered, their time in [code]usec[/code] and the leaves they moved in the air ([code]aloft_moved[/code]), with how many are [code]aloft[/code] and [code]lying[/code] now. [code]flown_together[/code] leaves flew in [code]flown_groups[/code] groups of up to four, [code]flown_alone[/code] one by one (while something burns). [code]lanes[/code] names the processor instructions that do it.
+			</description>
+		</method>
 		<method name="get_step_time" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -205,6 +211,9 @@
 		</member>
 		<member name="max_leaves" type="int" setter="set_max_leaves" getter="get_max_leaves" default="3000">
 			The most leaves alive at once.
+		</member>
+		<member name="min_pixels" type="float" setter="set_min_pixels" getter="get_min_pixels" default="1.0">
+			A leaf is drawn at least this many pixels of the 3D render wide and long, and as many fewer of them, so that together they cover as much of the picture. Which ones depends on their size and distance only, so none blinks as it tumbles. Leaves lying on the ground keep their size. Narrower leaves would fall between the pixels' centres and come and go. [code]0[/code] draws every leaf at its size.
 		</member>
 		<member name="range" type="float" setter="set_range" getter="get_range" default="60.0">
 			Distance (m) from the camera within which crowns shed and leaves are kept.

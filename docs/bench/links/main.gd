@@ -605,6 +605,22 @@ func _contact_tests() -> void:
 	var wet: Vector2 = g.get_trample_at(Vector3(-4, 0, 3))
 	var dry: Vector2 = g.get_trample_at(Vector3(4, 0, 3))
 	_check("current: a stream lays grass downstream, not on the bank", wet.y > 0.5 and absf(wet.x) < 0.05 and dry.length() < 0.01, "bend (%.2f, %.2f) in the stream, %.2f on the bank" % [wet.x, wet.y, dry.length()])
+	# The field walks 12 m along the stream: the ground it comes onto is bent at once, and at the right place.
+	var walker := Camera3D.new()
+	add_child(walker)
+	walker.make_current()
+	for i in 48:
+		walker.position = Vector3(0.1 * (i % 3), 2.0, 0.25 * (i + 1))
+		await get_tree().process_frame
+	await get_tree().process_frame
+	wet = g.get_trample_at(Vector3(-4, 0, 24))
+	dry = g.get_trample_at(Vector3(4, 0, 24))
+	var edge := 0.0
+	for i in 24:
+		var x := -11.0 + i
+		edge = maxf(edge, absf(g.get_trample_at(Vector3(x, 0, 24)).y - g.get_trample_at(Vector3(x, 0, 3)).y))
+	_check("current: a walking field bends the ground it comes onto", wet.y > 0.5 and absf(wet.x) < 0.05 and dry.length() < 0.01 and edge < 0.15, "bend (%.2f, %.2f) in the stream, %.2f on the bank, at most %.2f from the ground it held" % [wet.x, wet.y, dry.length(), edge])
+	walker.queue_free()
 	WorldContracts.clear_overrides()
 	g.queue_free()
 	await get_tree().process_frame
