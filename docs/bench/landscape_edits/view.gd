@@ -300,18 +300,26 @@ func _initialize() -> void:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
 			ProjectSettings.set_setting(setting, true)
 	# --vt-truth: what the pages do to the picture. The view with the pages read (vt_pages.png), with the blend per pixel
-	# (vt_blend.png), both through TAA, and the blend at 4 x 4 the pixels (vt_truth.png, to be averaged down).
+	# (vt_blend.png), both through TAA, and the blend at 4 x 4 the pixels (vt_truth.png, to be averaged down). vt_missing.png:
+	# the pages read, with the blend where one is missing instead of the next coarser page (virtual_texture/next_coarser off).
 	if args.has("vt-truth"):
 		var reads := "rendering/terrain/virtual_texture/reads"
 		var base := get_root().size
-		for shot in [["vt_pages", true, 1], ["vt_blend", false, 1], ["vt_truth", false, 4]]:
+		var next := "rendering/terrain/virtual_texture/next_coarser"
+		var short := {} # the share of the pixels missing a page, per shot
+		for shot in [["vt_pages", true, 1], ["vt_missing", true, 1], ["vt_blend", false, 1], ["vt_truth", false, 4]]:
 			ProjectSettings.set_setting(reads, shot[1])
+			ProjectSettings.set_setting(next, shot[0] != "vt_missing")
 			get_root().size = base * int(shot[2])
 			get_root().use_taa = int(shot[2]) == 1
 			for i in 40 if int(shot[2]) == 1 else 12:
 				await RenderingServer.frame_post_draw
 			get_root().get_texture().get_image().save_png("%s/%s.png" % [out, shot[0]])
-			print("VT_TRUTH %s %s" % [shot[0], get_root().get_texture().get_size()])
+			var needs: Vector3i = land.get_stats().get("page_reports", Vector3i())
+			short[shot[0]] = float(needs.y) / maxi(needs.x + needs.y + needs.z, 1)
+			print("VT_TRUTH %s %s pixels served, missing a page, on the blend: %s" % [shot[0], get_root().get_texture().get_size(), needs])
+		if short["vt_missing"] > 0.01: # a cache too small for the view (cache_pages in override.cfg)
+			print("VT_NEXT %s: %.1f%% of the pixels miss a page with the next coarser one read, %.1f%% without" % ["PASS" if short["vt_pages"] < short["vt_missing"] else "FAIL", short["vt_pages"] * 100.0, short["vt_missing"] * 100.0])
 		ProjectSettings.set_setting(reads, true)
 	# --time=N: the still view's GPU time over N frames, for A/Bs of the ground's shader (--mset).
 	if args.has("time"):
@@ -328,16 +336,20 @@ func _initialize() -> void:
 	# shader), with the draws on the page shader at each.
 	if args.has("move"):
 		var draws := PackedInt32Array()
+		var missing := 0.0 # the share of the pixels left to the full shader for a page not held
 		var shadow_tris := 0 # drawn into the sun's cached shadows on the way: a tile changing shader must add none
 		for i in 40:
 			cam.global_position -= cam.global_basis.z * float(args["move"]) / 40.0
 			land.update_lods_from_camera()
 			await RenderingServer.frame_post_draw
 			draws.append(land.get_stats()["page_shader_draws"])
+			var reports: Vector3i = land.get_stats().get("page_reports", Vector3i())
+			missing += float(reports.y) / maxi(reports.x + reports.y + reports.z, 1) / 40.0
 			shadow_tris += RenderingServer.viewport_get_render_info(get_root().get_viewport_rid(), RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
 			if i % 4 == 3:
 				get_root().get_texture().get_image().save_png("%s/move_%02d_%s.png" % [out, i, tag])
 		print("MOVE page shader draws per frame: ", draws)
+		print("MOVE pixels missing a page: %.2f%%" % (missing * 100.0))
 		print("MOVE shadow triangles drawn: ", shadow_tris)
 	if args.has("both"):
 		raster = false

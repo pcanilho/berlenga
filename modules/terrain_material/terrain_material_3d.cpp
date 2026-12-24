@@ -2833,7 +2833,7 @@ global uniform sampler2D terrain_vt_atlas7 : filter_linear_mipmap, repeat_disabl
 global uniform sampler2D terrain_vt_side_hash : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_indirection : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
-global uniform vec4 terrain_vt_params; // x level 0's texel (m) over the 3D resolution scale, y levels, z the atlas's size (texels), w 1 when ready
+global uniform vec4 terrain_vt_params; // x level 0's texel (m) over the 3D resolution scale, y levels, z the atlas's size (texels), w 1 when ready, 2 with the next coarser page read where one is missing
 global uniform vec4 terrain_vt_sun; // xyz toward the sun the pages' ledge horizons are baked for, w 1 once every page holds one
 global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are block compressed, w 1 with side pages + 2 with page feedback
 
@@ -3004,8 +3004,10 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p
 	float fp = max(min(la, lb), max(la, lb) / (an * float(taps)));
 	float lf = max(log2(max(fp, 1e-9) / terrain_vt_params.x), 0.0);
 	r_key = tm_vt_key(p_side, int(floor(lf)), p_wp);
-	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
-	// per pixel, never a coarser page's blur (bounces: the coarser pages, above).
+	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the next coarser
+	// page (rendering/terrain/virtual_texture/next_coarser, terrain_vt_params.w 2), whose texels are the second mip the
+	// filter already mixes in; else the blend per pixel, never a blurrier page (bounces: any coarser page, above).
+	bool next = terrain_vt_params.w > 1.5;
 	// p_any: a side page whose texels here hold no face that picks its side (the side bake discards the others and
 	// leaves them cleared to zero) gives way to the pages from above, which hold every point of the ground. Taking
 	// those empty texels made pages-only bounces read black ground (PC, 9 Dec: shaded ground 17% darker than with the
@@ -3032,7 +3034,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p
 	int tap = 0;
 	// One loop and one copy of the page's lookup and reads (each copy is inlined): a step finds and reads one of the
 	// footprint's reads, or moves on to a coarser level or the pages from above.
-	[[dont_unroll]] for (int it = 0; it < 2 * 16 + 3 * TM_VT_TAPS + 1; it++) {
+	[[dont_unroll]] for (int it = 0; it < 2 * 16 + 5 * TM_VT_TAPS + 1; it++) {
 		if (tap >= taps) {
 			if (above && why == 2.0 && held < 0.5 * float(taps)) {
 				// The first try again from the start, over the page from above.
@@ -3080,6 +3082,11 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p
 		if (!tm_vt_find(side, lv, p_wp + along * ((float(tap) + 0.5) * inv_taps - 0.5), uv, sc, dep)) {
 			why = 1.0;
 			if (!coarser) {
+				if (next && lv == lv0 && lv0 + 1 < levels) {
+					lv++; // its page is not resident: the next coarser one, if that is
+					continue;
+				}
+				lv = lv0;
 				tap++; // over a page not resident: this read is left out
 			} else if (lv + 1 < levels) {
 				lv++;
@@ -3112,10 +3119,12 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p
 				lv = lv0;
 			} else {
 				tap++;
+				lv = coarser ? lv : lv0;
 			}
 			continue;
 		}
 		tap++;
+		lv = coarser ? lv : lv0; // the next read starts at its own level again
 		float hz = 0.0;
 #if CURRENT_RENDERER == RENDERER_MOBILE
 		vec4 d0 = textureGrad(terrain_vt_atlas4, uv, gx, gy);
