@@ -76,6 +76,12 @@
 				The far cover map the terrain reads as [code]rock_far_cover_map[/code]: 256 x 256 texels of 32 m centred on the target, rgb the stones' weathered colour, alpha their plan cover (rockfall blocks, glacial boulders on till and coarse river beds). Null while [member far_radius] is 0.
 			</description>
 		</method>
+		<method name="get_drawn_groups" qualifiers="const">
+			<return type="Dictionary[]" />
+			<description>
+				Every group of stones drawn now, one [Dictionary] each: [code]library[/code] (a [String], the stones' family, rock type and size class, or [code]"pedestal"[/code] for the soil columns under them), [code]multimesh[/code] (the [MultiMesh], its stones in global space), [code]material[/code], and [code]lod_record_scale[/code], [code]visibility_range_end[/code] and [code]visibility_range_end_margin[/code] as on a [MultiMeshInstance3D]. For probes and reports: the groups are drawn straight by the [RenderingServer] and are not nodes.
+			</description>
+		</method>
 		<method name="get_frost_factors" qualifiers="const">
 			<return type="Dictionary" />
 			<param index="0" name="position" type="Vector3" />
@@ -207,6 +213,12 @@
 			<return type="int" />
 			<description>
 				Microseconds the last contact map took to draw on its worker thread.
+			</description>
+		</method>
+		<method name="get_meshes" qualifiers="const">
+			<return type="Array" />
+			<description>
+				The drawn stones as an [Array] of alternating [Transform3D]s (in the field's own space) and [Mesh]es. [VoxelGI] bakes the stones from it. The list is long over a wide field.
 			</description>
 		</method>
 		<method name="get_moss_pending" qualifiers="const">
@@ -350,6 +362,13 @@
 			<return type="void" />
 			<description>
 				Removes every stone and builds again round the follow target.
+			</description>
+		</method>
+		<method name="request_obstacles">
+			<return type="bool" />
+			<param index="0" name="rect" type="Rect2" />
+			<description>
+				Returns [code]true[/code] when [method get_obstacles] over [param rect] answers from the stones already placed. Otherwise starts placing the missing ones on worker threads (a few requests at a time) and returns [code]false[/code]: ask again in a later frame. The stones are the same either way. Without a generator, or with [member cave_mouths] and the landform layer on, it returns [code]true[/code] and [method get_obstacles] places them itself.
 			</description>
 		</method>
 		<method name="restore_broken">

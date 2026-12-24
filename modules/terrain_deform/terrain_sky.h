@@ -315,6 +315,17 @@ inline void gather_sky(const float *p_rgb, int p_w, int p_h, SkyBins &r_bins) {
 	}
 }
 
+// The mean luminance of the sky's lower half, which raster ambient light holds and no ground sees.
+inline float mean_below(const SkyBins &p_bins) {
+	float sum = 0.0f;
+	for (int j = 0; j < DIRECTIONS; j++) {
+		for (int e = 0; e < ELEVATION_BINS / 2; e++) {
+			sum += p_bins.light[j * ELEVATION_BINS + e];
+		}
+	}
+	return sum / float(Math::TAU); // over the lower hemisphere's solid angle
+}
+
 // The harmonics of the sky light a node sees past its horizons; nothing below level ground is sky.
 inline void seen_sky(const SkyBins &p_bins, const uint8_t *p_horizon, float *r_sh) {
 	const float to_rad = (float(Math::PI) * 0.5f) / 255.0f;

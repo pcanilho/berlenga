@@ -71,3 +71,7 @@ is not a limit and this line of work stops.
 
 A loop only helps where its body is worth more than its overhead and does not wait on memory in turn. A vectorised
 noise (four hashes at a time, no loop) was tried and dropped: smaller SPIR-V, but 257,500 RADV instructions.
+
+Since then the stall has a name (Nsight, meadow, 24 Dec): "no instruction" is 22.9 % of the threads' waiting, twelve times the
+next. The lighting that every material's hit shader repeats can now be one shader:
+[pt-shared-hit-lighting.md](pt-shared-hit-lighting.md).

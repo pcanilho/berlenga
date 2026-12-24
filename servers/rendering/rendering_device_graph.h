@@ -247,6 +247,7 @@ public:
 		// The last barrier, if there was one: what it waited for, the stages it made the resource visible to and its command
 		// (-1: of an earlier frame).
 		bool barrier_known = false;
+		bool barrier_in_many_commands = false; // Slices had theirs in other commands than barrier_command_index, or frames.
 		BitField<RDD::PipelineStageBits> barrier_previous_stages = {};
 		BitField<RDD::PipelineStageBits> barrier_visible_stages = {};
 		int32_t barrier_command_index = -1;
@@ -1119,6 +1120,7 @@ private:
 	void _census_add_attachments();
 	void _census_print();
 	uint64_t stats_frames = 0;
+	uint32_t stats_interval = 120; // Frames between two reports (RD_GRAPH_STATS_EVERY).
 	uint64_t stats_planned_frames = 0;
 	uint64_t stats_segments = 0;
 	uint64_t stats_async_frames = 0;
@@ -1273,8 +1275,9 @@ public:
 	// of commands each waits for last (at each step the predecessor on the highest level), to find false waits.
 	void set_pass_census(uint32_t p_period) { census_period = p_period; }
 	void census_add_threads(uint64_t p_threads) { census_list.threads += p_threads; }
-	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false) {
+	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false, uint32_t p_interval = 120) {
 		stats_logging = p_enabled;
+		stats_interval = MAX(p_interval, 1u);
 		stats_overlap_details = p_enabled && p_overlap_details;
 		stats_critical_chains = stats_overlap_details && p_critical_chains;
 	}

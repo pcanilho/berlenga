@@ -52,7 +52,7 @@ private:
 
 	struct VRSPushConstant {
 		float max_texel_factor; // 4x8, 8x4 and 8x8 are only available on some GPUs.
-		float res1;
+		float texel_factor_scale; // Berlenga: steps of rate between 0.0 and 1.0 in the source.
 		float res2;
 		float res3;
 	};
@@ -120,7 +120,9 @@ private:
 	} adaptive_shader;
 
 	bool adaptive_available = false;
-	RID adaptive_stats_buffer; // BERLENGA_VRS_STATS: tiles per rate texel value
+	static constexpr uint32_t RATE_VALUES = 16; // Of a tile in the rate image.
+	static void _rates_counted(const PackedByteArray &p_counts);
+	RID adaptive_stats_buffer; // Tiles per rate texel value, for BERLENGA_VRS_STATS and the performance counters.
 	bool adaptive_stats = false;
 	RID adaptive_moved_buffer; // ADAPTIVE_MOVE's result, read by the ADAPTIVE_RATE after it
 	uint32_t adaptive_moved_tiles = 0;
@@ -130,7 +132,7 @@ public:
 	VRS();
 	~VRS();
 
-	void copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview = false, const Rect2i &p_region = Rect2i());
+	void copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview = false, const Rect2i &p_region = Rect2i(), float p_texel_factor_scale = 2.0);
 
 	Size2i get_vrs_texture_size(const Size2i p_base_size) const;
 	// p_region is the part of the rate image to lay the source over (empty: all of it), p_relayout repeats a copy that the

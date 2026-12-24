@@ -2472,3 +2472,49 @@ drift in fractions of a pixel a frame it showed as a darker patch behind the clo
 
 Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
 average. It did not cure the patch, and left the cloud's trailing edge ragged.
+
+## The resolve without its copies (24 Dec 2026)
+
+Around the clouds' reprojection stood three copies of the whole screen and, under an upscaler, one more pass over all of it: the new
+resolve copied to be next frame's history, its distances likewise, and the result copied or resampled for the sky draw to read.
+
+- Two resolves take turns, as Unreal's volumetric render target does: this frame's is written from last frame's, and nothing is copied.
+- Under a temporal upscaler the resolve is read at the frame's jitter (Catmull-Rom, held to the range of its four neighbours). The sky draw
+  does that itself now, so only where the sky shows; in a meadow most of the screen is ground. A resolve kept at half the screen's
+  resolution (`rendering/environment/sky/reprojection_resolution`) still has a pass of its own.
+- The search for a gap in the history stops at the first one it finds.
+
+One 16 MB texture less at 1920x1080. On an RTX 4090 the resolve and what follows it took 0.58 ms in the meadow (raster, 1920x1080
+drawn); what of it is left has not been timed there.
+
+The picture: without an upscaler no byte differs from before (weather bench, broken clouds with shafts, 90 frames, 640x360). With FSR2 at
+0.75, 23 pixels of 230,400 differ by more than 8 of 255 (at most 14). That is rounding FSR2 makes larger: a 0.05% change in brightness gives
+22 pixels (at most 15).
+
+## The cover map ahead of time on one worker (24 Dec 2026)
+
+The cover map is baked for three seconds ahead while the sky blends the two it has, so nothing waits for it. Yet it was a high priority task
+for every worker at once, and the frame's own tasks queued behind it: on an RTX 4090 at 30 steps a second the meadow had a frame about 8 ms
+longer every 90 frames (five shots, 13 of 13 such frames; none with the clock stopped).
+
+- A bake ahead of the sky takes one worker (0.2 to 0.3 s of one core here). Where that is more than half the lead, the next one takes twice as
+  many. The first bake and those after a jump of the camera's or the clock's still take all of them: the sky has no map until then.
+- High priority stays. As a low priority task it waited for minutes behind the long jobs.
+- The bake writes the texture's bytes on the worker and hands them over; the main thread copied 8 MB twice.
+- The texture a pair lets go of takes the next map, where each bake made a new one.
+
+The values are the same. `--verbose` prints each bake's time, its workers and whether the texture was kept.
+
+## The air in blocks under the reprojection (24 Dec 2026)
+
+Reprojected, the half resolution pass draws one screen pixel of each 8x8 block. The projection turned its ray to that pixel, but
+the uv stayed at the block's center, and the clear sky behind the clouds (`QUARTER_RES_COLOR`) is read by uv. So all 64 pixels of a
+block got the same air: flat blocks that no number of frames settled, seen where the air changes fast, round the sun. `SCREEN_UV` and
+volumetric fog in that pass had the same fault. The uv now goes to the drawn pixel (`reproject_uv`, sky.glsl).
+
+Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column to the next, of 255:
+
+| | at a block's edge | elsewhere |
+|---|---|---|
+| before, frame 200 | 6.9 | 0.3 |
+| after, frame 200 | 0.9 | 0.8 |

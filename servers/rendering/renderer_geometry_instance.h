@@ -57,6 +57,8 @@ public:
 	virtual void set_lod_record_scale(float p_scale) = 0;
 	// The most the material moves a vertex from rest, metres (vertex_motion_bound; negative: not declared).
 	virtual void set_motion_bound(float p_metres) {}
+	// Drawn wherever its bounds are (instance_set_ignore_culling()).
+	virtual void set_ignore_culling(bool p_ignore) {}
 	virtual void set_layer_mask(uint32_t p_layer_mask) = 0;
 	virtual void set_fade_range(bool p_enable_near, float p_near_begin, float p_near_end, bool p_enable_far, float p_far_begin, float p_far_end) = 0;
 	virtual void set_parent_fade_alpha(float p_alpha) = 0;
@@ -129,7 +131,12 @@ public:
 	// picked per record counts the record's own instead.
 	float lod_record_scale = 1.0;
 	_FORCE_INLINE_ float lod_instance_scale() const { return lod_model_scale * lod_bias * lod_record_scale; }
+	// Where levels are picked per record: how many levels the records span is judged at the far end of the box for one
+	// this much smaller than the mesh. Judged for the mesh at its built size, stones a fifth of it would all stay at the
+	// nearest one's level.
+	_FORCE_INLINE_ float lod_far_record_scale() const { return MIN(lod_record_scale, 1.0f); }
 	float motion_bound = -1.0f;
+	bool ignore_culling = false;
 	float sorting_offset = 0.0;
 	bool use_aabb_center = true;
 
@@ -202,6 +209,7 @@ public:
 	virtual void set_lod_bias(float p_lod_bias) override;
 	virtual void set_lod_record_scale(float p_scale) override;
 	virtual void set_motion_bound(float p_metres) override { motion_bound = p_metres; }
+	virtual void set_ignore_culling(bool p_ignore) override { ignore_culling = p_ignore; }
 	virtual void set_layer_mask(uint32_t p_layer_mask) override;
 	virtual void set_fade_range(bool p_enable_near, float p_near_begin, float p_near_end, bool p_enable_far, float p_far_begin, float p_far_end) override;
 	virtual void set_parent_fade_alpha(float p_alpha) override;

@@ -38,8 +38,7 @@ rocks, cliffs, cluster LOD) are the small-triangle case. The first phase measure
 
 ### Phase 1: the visibility target and the measurement (built)
 
-- With `BERLENGA_VIS_STATS=1` the camera's prepass runs with normal-roughness (forced if nothing else needs it) and a
-  second attachment, `visibility_ids` (R32G32_UINT): x = 1 + instance data index with the MultiMesh record's low
+- With `BERLENGA_VIS_STATS=1` the camera's prepass writes one more attachment (see "What the prepass costs"), `visibility_ids` (R32G32_UINT): x = 1 + instance data index with the MultiMesh record's low
   byte on top, y = gl_PrimitiveID; 0 is background. Specialization bit `visibility_ids` (packed_1 bit 15) writes it;
   the record rides a flat varying at location 12 (vertex lighting's, never used in depth passes). The pipeline's
   blend state follows the framebuffer's colour attachment count (the ubershader key has no specialization; new RD
@@ -214,7 +213,7 @@ CPU cull does (`MeshStorage::instance_get_declared_reach()`). Test: `tools/raste
 
 ## Phase 3: MultiMeshes and moving plants (24 Dec 2026)
 
-`rendering/forward_clustered/visibility_resolve_multimesh`, off until the 4090 has timed it. It turns the "worst case" of the
+`rendering/forward_clustered/visibility_resolve_multimesh`, off: on the 4090 it gains nothing in the meadow by itself and costs 48 ms on the valley's floor, all of it in the depth pass (software-raster.md). It turns the "worst case" of the
 decision above round. A plant's wind already runs for every vertex of every triangle the colour pass draws, and most of its
 triangles show less than a pixel. In the meadow (1280x720) the colour pass draws 4.4 million triangles, about 7.7 million
 `vertex()` runs, for 603,000 covered pixels, 90% of them moving plants. Three corners for each triangle a pixel block
@@ -247,4 +246,28 @@ Counted in the cloud, no GPU time yet. Meadow: 1,849 of 2,000 opaque elements re
 1280x720 against the setting off: 21, 191 and 277 pixels of 921,600 differ by more than 4 levels of 255. Filling the table takes
 about 2 ms of processor time a frame on the cloud machine, whose cores all draw meanwhile; some 1,800 draws are no longer
 recorded for it. Looking each mesh up once a frame instead of once per MultiMesh changed nothing. `BERLENGA_VIS_STATS=1` prints a
-`VIS_RESOLVE` line; the performance counter is `resolved_multimeshes`. The ceiling is the opaque pass, 2.9 ms on the 4090 (1920x1080).
+`VIS_RESOLVE` line; the performance counters are `resolved_multimeshes` of `resolve_offered`, and `resolve_left_*` by reason. The ceiling is the opaque pass, 2.9 ms on the 4090 (1920x1080).
+Counted again on batch 6 with those counters (640x360): 1,947 of 1,956 MultiMesh surfaces. While the meadow still fills in,
+138 more were left out because they fade in (`dither_fade`).
+
+### What the prepass costs (24 Dec 2026)
+
+First 4090 times (batch 6, 1920x1080): with `prepass_compute_raster` the meadow gains 2.2 ms. The valley floor lost 48 ms a
+frame, all of it in the depth prepass: 52.6 ms against 4.8. The resolve pass itself, 24.3 ms, cost what the opaque pass did.
+
+- **Cause.** The valley ran without ambient occlusion, reflections or GI, so nothing read normals and its prepass wrote depth
+  alone. The IDs had only one form of the prepass, the one that writes normals. Turning the resolve on made every surface run its
+  own whole `fragment()`, for every pixel it draws, those another surface then hides included. The meadow draws with ambient
+  occlusion: its prepass wrote normals either way, so its times never showed this.
+- **What others write there.** Depth and a name for the triangle, no material output: Nanite (depth, cluster and triangle in 64
+  bits; of a material it runs what moves the vertex or cuts the pixel), Capcom's RE Engine (32 bits of depth, 25 of cluster, 7 of
+  triangle: REAC 2025), Guerrilla's foliage in Horizon Forbidden West (GDC 2022).
+- **Cure.** A form of the prepass with depth and IDs alone, taken by a view whose normals nothing reads. A material runs its
+  discard and no more (`IN_DEPTH_ONLY_PASS` is true there), and one without a discard or a `vertex()` of its own is drawn with the
+  shared shadow material. Surfaces the resolve shades keep their own index buffer, not the shadow mesh's, as the IDs name its
+  triangles. The prepass that also writes motion vectors has the same form.
+- **Counted** (lavapipe, `docs/bench/raster_switches --no-ao`, 640x360): the prepass draws as many triangles, vertices and pixels
+  with the resolve on as off (409,463, 892,207 and 362,272), so it is what runs per pixel that differed, not what is drawn.
+- **To tell which form ran:** the performance report's `prepass_writes`. 0: depth; 1: depth and IDs; 2: normals; 3: normals and
+  IDs. Only 2 and 3 run whole materials.
+- **Test:** `tools/raster_switches.py --only visibility_resolve_multimesh -- --no-ao`. The pictures match with it on and off.

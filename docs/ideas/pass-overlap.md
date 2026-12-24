@@ -46,8 +46,8 @@ that hold back vertex work (`shading_barriers_vertex`), since the start. `docs/b
 
 | | Wait for fragments | Hold back vertex work, off | on |
 | --- | --- | --- | --- |
-| Mobile, 290 frames | 7,444 | 7,133 | 26 |
-| Forward+, 98 frames | 2,464 | 2,084 | 3 |
+| Mobile, 290 frames | 7,268 | 6,970 | 25 |
+| Forward+, 98 frames | 2,468 | 2,082 | 2 |
 
 All 13 Mobile and 5 Forward+ stills are the same to the bit, on and off. What it saves on a phone is not measured yet.
 
@@ -63,3 +63,12 @@ all fixed with this change:
   now name it (26 reports with 4x MSAA).
 - Two found by reading: a buffer read in one way and then in another waited for the first read, not for the write; and a slice handed
   back to its texture's layout was visible only to the command that handed it back.
+
+`docs/bench/pass_overlap` makes the passes whose waits are easy to get wrong by hand: vertex work that writes a buffer in every
+frame, a buffer read as vertices or draw counts and by the fragments of the same list, a texture drawn layer by layer, and
+compute work after the fragments that read the same buffer. No reports, on or off. Against the code as it was before its review:
+
+- *Draw counts*: 24 reports (`VUID-vkCmdPipelineBarrier-dstAccessMask-02816`), the second barrier named reads its stages don't have.
+- *Vertex writes*: the layer says nothing, for it doesn't see this one across frames. The count does: 1 barrier held vertex work
+  in 12 frames, where 12 do now.
+- The other three have no report on either code, so they show that the passes are right, not that the bench would catch a fault.

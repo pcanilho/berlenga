@@ -64,12 +64,17 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 
 	RID rt_capture_framebuffer;
 	LocalVector<RTCaptureRequest> rt_capture_requests;
+	LocalVector<const RenderGeometryInstance *> posed_instances;
 	uint32_t rt_capture_preload_version = 0;
 	// Pipeline flags of the last path-traced frame; traced with while a new variant builds on a worker.
 	uint32_t last_traced_rt_flags = UINT32_MAX;
+	uint32_t last_rt_gi_flags = UINT32_MAX; // the ray traced GI tier's
+	uint32_t rt_gi_warm_up_frames = 0; // frames gathered and not shown; UINT32_MAX: shown since
+	uint64_t rt_gi_warm_up_start = 0;
 
 	bool _setup_rt();
-	void _record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
+	void _record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_traced_view);
+	void _update_captured_instance_states(const RenderDataRD *p_render_data, bool p_traced_view);
 	// What the capture draws of one draw list share: a meadow's thousands of patches come from a few plant shaders, and
 	// asking for each one's variant, pipeline and capture set again (locks, hashes) was most of the recording.
 	struct RTCaptureRecordState {
@@ -152,8 +157,10 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	HashMap<RID, RTGIHistory> rt_gi_history;
 
 	uint32_t _rt_gi_flags(RID p_environment) const;
+	void _rt_gi_forget(RID p_render_target);
 	void _rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient);
-	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size);
+	static void _rt_gi_history_read(const PackedByteArray &p_data, int64_t p_stride, const Size2i &p_blocks, int32_t p_spec_rows, int32_t p_max_frames);
+	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size, int32_t p_diffuse_rows);
 	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_buffers, const Size2i &p_full, int32_t p_spec_rows, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
 
 	RID _transparency_layer_fb(RenderSceneBuffersRD *p_render_buffers, bool p_output_size = false, bool p_depth_only = false);
@@ -174,6 +181,7 @@ public:
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_uses_raster_list() const override;
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const override;
+	virtual bool raytraced_gi_fits(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;
 
 	RenderForwardClusteredPT();

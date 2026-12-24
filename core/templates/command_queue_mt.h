@@ -35,6 +35,7 @@
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/mutex.h"
 #include "core/os/os.h"
+#include "core/os/slow_call_trace.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/simple_type.h"
 #include "core/templates/tuple.h"
@@ -45,6 +46,7 @@ class CommandQueueMT {
 
 	struct CommandBase {
 		bool sync = false;
+		const char *name = nullptr; // The server call that queued it, while SlowCallTrace is on.
 		virtual void call() = 0;
 		virtual ~CommandBase() = default;
 
@@ -142,7 +144,8 @@ class CommandQueueMT {
 		command_mem.resize(size + alloc_size + sizeof(uint64_t));
 		*(uint64_t *)&command_mem[size] = alloc_size;
 		void *cmd = &command_mem[size + sizeof(uint64_t)];
-		memnew_placement(cmd, T(std::forward<Args>(p_args)...));
+		T *command = memnew_placement(cmd, T(std::forward<Args>(p_args)...));
+		command->name = SlowCallTrace::current;
 		pending.store(true);
 	}
 
@@ -183,6 +186,16 @@ class CommandQueueMT {
 		}
 	}
 
+	// While it runs, the waits in it count as its own, not as those of the call that happened to flush the queue.
+	static void _call_traced(CommandBase *p_command) {
+		const char *payer = SlowCallTrace::current;
+		SlowCallTrace::current = p_command->name;
+		const uint64_t begin = OS::get_singleton()->get_ticks_usec();
+		p_command->call();
+		SlowCallTrace::note_queued_call(p_command->name, payer, OS::get_singleton()->get_ticks_usec() - begin);
+		SlowCallTrace::current = payer;
+	}
+
 	void _flush() {
 		// Safeguard against trying to re-lock the binary mutex.
 		if (flushing) {
@@ -212,7 +225,11 @@ class CommandQueueMT {
 				const uint64_t size = *(uint64_t *)&running_mem[read_ptr];
 				read_ptr += sizeof(uint64_t);
 				CommandBase *cmd = reinterpret_cast<CommandBase *>(&running_mem[read_ptr]);
-				cmd->call();
+				if (unlikely(SlowCallTrace::enabled)) {
+					_call_traced(cmd);
+				} else {
+					cmd->call();
+				}
 				if (unlikely(cmd->sync)) {
 					lock.temp_relock();
 					sync_head++;

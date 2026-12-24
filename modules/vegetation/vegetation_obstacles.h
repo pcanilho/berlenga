@@ -189,7 +189,7 @@ struct VegetationObstacles {
 // The obstacles over one rect, indexed on a dense grid of small cells, for many point tests in it (a grass tile's
 // candidate blades): no hashing per point, and each cell lists only the discs that can reach into it. blocks()
 // answers exactly as VegetationObstacles::blocks() with the same margin (the same distance, in the same float steps),
-// and asks the whole grid for a point outside the rect.
+// and asks the whole grid for a point outside the rect (never on a worker).
 struct VegetationObstaclePatch {
 	const VegetationObstacles *source = nullptr;
 	Vector2 origin;
@@ -198,7 +198,7 @@ struct VegetationObstaclePatch {
 	int nx = 0;
 	int nz = 0;
 	LocalVector<uint32_t> start; // nx * nz + 1 offsets into refs
-	LocalVector<uint32_t> refs; // indices into source->items
+	LocalVector<Vector4> discs; // the source's, a copy for each cell: a worker reads them while the source grows
 
 	void build(const VegetationObstacles &p_source, const Rect2 &p_rect, float p_margin, float p_cell = 1.0f) {
 		source = &p_source;
@@ -212,7 +212,7 @@ struct VegetationObstaclePatch {
 		for (uint32_t &v : start) {
 			v = 0;
 		}
-		refs.clear();
+		discs.clear();
 		const float reach = p_source.max_radius + p_margin;
 		const Vector2i b0(int(Math::floor((p_rect.position.x - reach) / VegetationObstacles::CELL)), int(Math::floor((p_rect.position.y - reach) / VegetationObstacles::CELL)));
 		const Vector2i b1(int(Math::floor((p_rect.position.x + p_rect.size.x + reach) / VegetationObstacles::CELL)), int(Math::floor((p_rect.position.y + p_rect.size.y + reach) / VegetationObstacles::CELL)));
@@ -237,7 +237,7 @@ struct VegetationObstaclePatch {
 								if (pass == 0) {
 									start[cz * nx + cx + 1]++; // counts, shifted by one for the prefix sum
 								} else {
-									refs[start[cz * nx + cx]++] = i; // start[] runs as each cell's write cursor
+									discs[start[cz * nx + cx]++] = o; // start[] runs as each cell's write cursor
 								}
 							}
 						}
@@ -248,7 +248,7 @@ struct VegetationObstaclePatch {
 				for (int c = 0; c < nx * nz; c++) {
 					start[c + 1] += start[c];
 				}
-				refs.resize(start[nx * nz]);
+				discs.resize(start[nx * nz]);
 			} else {
 				// The cursors ended at each cell's end, the next cell's start: shift back by one.
 				for (int c = nx * nz; c > 0; c--) {
@@ -267,7 +267,7 @@ struct VegetationObstaclePatch {
 		}
 		const int c = cz * nx + cx;
 		for (uint32_t k = start[c]; k < start[c + 1]; k++) {
-			const Vector4 &o = source->items[refs[k]];
+			const Vector4 &o = discs[k];
 			const Vector2 to(p_xz.x - float(o.x), p_xz.y - float(o.z));
 			const float d = to.length() - float(o.w); // as clearance(): a float, then compared
 			if (d < margin) {
@@ -279,8 +279,8 @@ struct VegetationObstaclePatch {
 };
 
 // The rocks of a RockField3D (its get_obstacles()) fetched as the plant fields need them, in square chunks, instead
-// of one world-wide array: a field asks for the rocks round the tiles it is about to place, on the main thread
-// (RockField3D places its stone cells there), and the chunks are kept. A stone belongs to the chunk its centre is in
+// of one world-wide array: a field asks for the rocks round the tiles it is about to place, once they are ready(),
+// on the main thread, and the chunks are kept. A stone belongs to the chunk its centre is in
 // (get_obstacles() keeps the stones whose centre is in its rect), so the chunks hold exactly the stones of a
 // world-wide query, each once.
 struct VegetationRockCache {
@@ -292,6 +292,34 @@ struct VegetationRockCache {
 		chunks.clear();
 		max_radius = 0.0f;
 	}
+	// The chunks over p_rect not fetched yet, and the rect they span.
+	Rect2 missing_in(const Rect2 &p_rect, LocalVector<Vector2i> &r_missing) const {
+		const Vector2i c0 = chunk_of(p_rect.position.x, p_rect.position.y);
+		const Vector2i c1 = chunk_of(p_rect.get_end().x, p_rect.get_end().y);
+		Vector2i lo(INT32_MAX, INT32_MAX), hi(INT32_MIN, INT32_MIN);
+		for (int z = c0.y; z <= c1.y; z++) {
+			for (int x = c0.x; x <= c1.x; x++) {
+				const Vector2i k(x, z);
+				if (!chunks.has(k)) {
+					r_missing.push_back(k);
+					lo = Vector2i(MIN(lo.x, x), MIN(lo.y, z));
+					hi = Vector2i(MAX(hi.x, x), MAX(hi.y, z));
+				}
+			}
+		}
+		return r_missing.is_empty() ? Rect2() : Rect2(Vector2(lo) * CHUNK, Vector2(hi - lo + Vector2i(1, 1)) * CHUNK);
+	}
+	// Whether fetch() over p_rect answers without placing stones; if not, the rock field places them on its workers
+	// (RockField3D.request_obstacles()) and a later frame asks again.
+	bool ready(Object *p_rocks, const Rect2 &p_rect) const {
+		if (!p_rocks || !p_rect.has_area()) {
+			return true;
+		}
+		LocalVector<Vector2i> missing;
+		const Rect2 span = missing_in(p_rect, missing);
+		const StringName request = SNAME("request_obstacles");
+		return missing.is_empty() || !p_rocks->has_method(request) || bool(p_rocks->call(request, span));
+	}
 	// Fetches the chunks over p_rect not fetched yet, with one get_obstacles() call over the rect they span (the
 	// rock field places their cells on its workers together). The new stones are appended to r_new when given.
 	// True when any chunk was fetched.
@@ -299,27 +327,14 @@ struct VegetationRockCache {
 		if (!p_rocks || !p_rect.has_area()) {
 			return false;
 		}
-		const Vector2i c0 = chunk_of(p_rect.position.x, p_rect.position.y);
-		const Vector2i c1 = chunk_of(p_rect.get_end().x, p_rect.get_end().y);
-		Vector2i lo(INT32_MAX, INT32_MAX), hi(INT32_MIN, INT32_MIN);
 		LocalVector<Vector2i> missing;
-		for (int z = c0.y; z <= c1.y; z++) {
-			for (int x = c0.x; x <= c1.x; x++) {
-				const Vector2i k(x, z);
-				if (!chunks.has(k)) {
-					missing.push_back(k);
-					lo = Vector2i(MIN(lo.x, x), MIN(lo.y, z));
-					hi = Vector2i(MAX(hi.x, x), MAX(hi.y, z));
-				}
-			}
-		}
+		const Rect2 span = missing_in(p_rect, missing);
 		if (missing.is_empty()) {
 			return false;
 		}
 		for (const Vector2i &k : missing) {
 			chunks.insert(k, PackedVector4Array());
 		}
-		const Rect2 span(Vector2(lo) * CHUNK, Vector2(hi - lo + Vector2i(1, 1)) * CHUNK);
 		const PackedVector4Array got = p_rocks->call(SNAME("get_obstacles"), span, p_min_size);
 		HashSet<Vector2i> wanted;
 		for (const Vector2i &k : missing) {

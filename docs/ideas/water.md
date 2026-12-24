@@ -1136,13 +1136,33 @@ with the reflections cut along it.
 Real waves diffract there. Coastal models that carry rays rather than waves put that back by smoothing the wave field
 over a fraction of a wavelength: Holthuijsen, Herman and Booij, [Phase-decoupled refraction-diffraction for spectral wave
 models](https://repository.tudelft.nl/record/uuid:20b470ad-388c-47fa-9d5f-fcfe34b47369) (2003), used by
-[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html), about 1/5 to 2/5 of a wavelength wide. No newer
-method for a baked field was found; newer work in graphics carries the waves themselves, which costs a grid of
-amplitudes a frame.
+[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html).
 
-`_shore_diffract()` gives the phase one implicit diffusion step along each axis (a fifth of the local wavelength) before
-its gradient is taken. The phase's second difference is zero where the wave runs straight, so an open beach is unchanged
-and only turns are rounded. Beside land the step isn't taken. It is part of the bake: nothing more is done a frame.
+The first try did that to the phase, one implicit diffusion step along each axis, skipped beside land. It made a new fault:
+the grid column touching the pier's end stayed as it was and the next one was smoothed in full, which left a crease beside
+the pier. The surface folded there and drew a white thread that stood still in deep water. Per layout, neighbouring cells
+whose direction of travel differs by more than half of k (sheet 160 x 160 over 120 x 44 m, 7.5 s waves):
+
+| Layout | Ray theory alone | Diffusion step | Rounded fronts |
+|---|---|---|---|
+| Pier along the waves | 17 | 86 | 0 |
+| Breakwater across them | 1 | 81 | 0 |
+| Open beach | 0 | 0 | 0 |
+
+`_shore_round_fronts()` instead gives the eikonal equation a little viscosity, |grad phase|^2 - v laplacian(phase) = k^2,
+which rounds fronts into each other and leaves a straight wave climbing by k. With phase = -v ln(psi) (Hopf and Cole) it
+is the linear screened Poisson equation v^2 laplacian(psi) = k^2 psi: Gurumoorthy, Peter, Guan and Rangarajan, [A fast
+eikonal equation solver using the Schrodinger wave equation](https://arxiv.org/abs/1403.1937) (2014), and for distances
+Belyaev and Fayolle, [Accuracy improvements for convolutional and differential distance function
+approximations](https://arxiv.org/abs/2412.09200) (2024). psi runs out of a float's range a few wavelengths in, so each
+cell is solved relative to its own phase, in the eikonal's own sweep order. Where a neighbour is land the wave runs on as
+it goes there. Two rounds from ray theory's answer move the phase by up to 0.07 radians (1% of a wave).
+
+The sweeps before it took the mean of a cell's two sides for both. On a grid of 0.75 x 0.28 m cells that made waves along
+x 47% too long, and as much too fast. They now take each side as it is.
+
+The bake takes 14 ms before and 18 ms after on a busy cloud core (160 x 160 cells), with its two wave trains on two
+threads. A tide or a new seabed baked it twice over; it does so once now, so those got cheaper.
 
 Not modelled: the lower waves right in the lee of a wide obstacle, and the crossing pattern where two fronts of equal
 height pass through each other.
@@ -2668,6 +2688,32 @@ Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame ste
   In the landscape valley's usual view the sea and its three lakes all rest. 4090 times pending.
 - Known limits: in the first frame back foam and wet sand can be seven frames old, and so can the water's own
   shadow map, which is drawn before the test.
+
+**Water no pixel sees is not drawn (24 Dec 2026).** The refraction's two layers and the transparent pass draw every
+surface that reads the screen up to five times a view. In depth the water's pixel shader is short (251 instructions on
+RADV) and its `vertex()` long: 25,000 instructions, 66,000 in colour. So a sea or a lake behind a hill, every pixel of it
+hidden, still paid for all its vertices five times: on a 4090 the valley's slope, where the view shows no water, spent
+about 1 ms in those passes. What others do:
+- Unreal's water mesh is a quadtree of tiles, tested one by one with occlusion queries (`r.Water.WaterMesh.OcclusionCulling`).
+  Epic's own warning is that the answers come late, so tiles can pop in when the camera turns.
+- A published 4070 measurement of a displaced ocean mesh (rtryan98.github.io, "Ocean rendering, part 2", March 2026): most of the
+  time is vertices. Levels of detail took the depth pass from 1.47 to 0.16 ms. No occlusion test there.
+
+Here (`rendering/transparency/cull_hidden_refraction`, on, Forward+): `VisibleDraws`, which already tests the water's
+textures against the frame's own depth, also takes the view's screen-reading surfaces, with their bounds, and writes the
+arguments of their indirect draws. Bounds that no pixel's segment from the near plane to the opaque depth meets get an
+empty draw in all five passes of that frame. Nothing is late, and the picture cannot change: every pixel of such a
+surface fails the depth test. The test first leaves out, for each group of 8 x 8 pixels, the boxes its frustum
+cannot meet, so more boxes cost little.
+- Always drawn: MultiMeshes, particles, materials without a depth test, that write their own depth or the stencil, or that
+  place themselves on the screen (`POSITION`, a camera-facing billboard, a matrix of their own), instances that ignore
+  culling, stereo views, probes and a multisampled depth that nothing resolved.
+- So a surface's bounds must hold what its `vertex()` draws; before, bounds too small only showed at the edge of the view.
+  The river's box now holds its standing waves and its live water (twice the highest the last readback holds, at least
+  1 m). The sea's box stood at the node, not at the water: it now follows `water_level` and the tide, and has room for the
+  wind sea's and the swell's crests (1.25 significant heights: one crest in 270,000 is higher, Longuet-Higgins 1952) and for the surf's highest wave.
+- `BERLENGA_HIDDEN_DRAWS_STATS=N` logs every N frames how many draws and triangles were left out.
+- Checks: `docs/bench/water_visible`, with the setting on against off, and its `placed.gd` for the bounds.
 
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 
@@ -4528,6 +4574,15 @@ specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_H
 - The surface is held back (undrawn) until its first step has settled its features, at most four frames, so the
   first variant compiled is the one kept.
 - Off switch: physics/physx_3d/water/shader_feature_variants (on). Off compiles every feature, as before.
+- 24 Dec: the normal and foam per vertex (NORMAL_MODE_PER_VERTEX, and the editor's still sheet) are a feature too. The
+  path tracer runs vertex() in its hit shaders, so the any-hit held the whole foam for a branch the default never
+  takes. The rock and body foam is read once instead of twice, and both phases of the current go through one call of
+  the foam's pattern, which compilers inline at every call. Measured on a small sea, SPIR-V instructions after
+  spirv-opt with the variant's flags folded: the vertex part alone takes the any-hit from 86,190 to 39,464 and the
+  closest hit from 311,037 to 248,318, and that pipeline's build on lavapipe from 119 s to 88 s.
+- 24 Dec: Forward+ compiles the shore ground into every water. A sea over generated ground had it and a lake beside it
+  did not, so one scene built the largest hit shader twice for four texel fetches. It adds 1.1% to the lake's closest
+  hit (344,884 to 348,620 instructions, measured as above) and nothing runs while its uniform is off.
 - Measured (lavapipe, Mesa shader cache off, 320x180): a default sea's two pipelines 89 s and 92 s with every feature,
   29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
   waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
@@ -4613,6 +4668,9 @@ mixed straight to white, its normal had no detail, and it stopped dead on the li
 - Drawn out along the throw, with bubble relief and ridges across the crest, as a jet runs out in streaks.
 - The edge ends in tongues a few decimetres wide, of torn foam only (raster: the sheet's alpha; the path tracer, whose
   lip writes no alpha, keeps the even edge apart from the mesh's own tongues before it lands).
+- The foam trailing behind the bore is counted back from the crest. It was counted from the phase's zero, but a steep
+  front puts the crest up to 0.4 of a wave ahead of that: clear water behind the bore, then foam from a hard line. Its
+  fall-off is gentler behind steep fronts (3 a wave, not 5), so it reaches as far as it did.
 - The end tapers where fronts meet. Along one front |grad phase| = k(h) (the eikonal equation); where two meet it is
   less, so the throw scales by smoothstep(0.6, 0.9, |grad phase| / k), k from Eckart's explicit dispersion relation.
 

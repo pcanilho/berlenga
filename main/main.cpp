@@ -2197,7 +2197,8 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else {
 			int worker_threads = GLOBAL_GET("threading/worker_pool/max_threads");
 			float low_priority_ratio = GLOBAL_GET("threading/worker_pool/low_priority_thread_ratio");
-			WorkerThreadPool::get_singleton()->init(worker_threads, low_priority_ratio);
+			float low_priority_idle_ratio = GLOBAL_GET("threading/worker_pool/low_priority_idle_thread_ratio");
+			WorkerThreadPool::get_singleton()->init(worker_threads, low_priority_ratio, low_priority_idle_ratio);
 		}
 #else
 		WorkerThreadPool::get_singleton()->init(0, 0);
@@ -2834,6 +2835,15 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 #endif
 	if (load_shell_env) {
 		OS::get_singleton()->load_shell_environment();
+	}
+
+	// Berlenga: defined before the graphics device is created, which picks between shading rates and a density map by it.
+	// Phones shade by content where they can (docs/ideas/adaptive-vrs.md), unless the project chose a mode of its own.
+	{
+		const PropertyInfo vrs_mode(Variant::INT, "rendering/vrs/mode", PROPERTY_HINT_ENUM, "Disabled,Texture,XR,Adaptive");
+		const bool chosen = ProjectSettings::get_singleton()->has_setting(vrs_mode.name);
+		GLOBAL_DEF(vrs_mode, 0);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/vrs/mode.mobile", vrs_mode.hint, vrs_mode.hint_string), chosen ? int(ProjectSettings::get_singleton()->get_setting(vrs_mode.name)) : int(RSE::VIEWPORT_VRS_ADAPTIVE));
 	}
 
 	if (separate_thread_render == -1) {

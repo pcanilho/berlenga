@@ -19,6 +19,7 @@
 #include "rain_fall_3d.h"
 
 #include "particle_share.h"
+#include "shelter_place.h"
 #include "weather_map_3d.h"
 
 #include "modules/world/drawn_pixel.h"
@@ -612,11 +613,12 @@ void RainFall3D::_scan_scene() {
 	if (!is_inside_tree()) {
 		return;
 	}
-	Node *root = get_tree()->get_root();
+	const Vector<Node *> water = get_tree()->get_nodes_in_group(SNAME("_water_bodies"));
 	for (const char *type : { "PhysXWaterSurface3D", "PhysXRiver3D", "PhysXLiveWater3D" }) {
-		TypedArray<Node> water = root->find_children("*", type, true, false);
-		for (int i = 0; i < water.size(); i++) {
-			found_water.push_back(Object::cast_to<Node>(water[i])->get_instance_id());
+		for (const Node *n : water) {
+			if (n->is_class(type)) {
+				found_water.push_back(n->get_instance_id());
+			}
 		}
 	}
 }
@@ -681,7 +683,7 @@ void RainFall3D::_ensure_children() {
 	if (shelter) {
 		// Only on a change: setting the size redraws the heightfield (the frame's whole scene from above).
 		const float s = MAX(MAX(fall_extent.x, fall_extent.z), drip_extent);
-		const Vector3 size(s, MAX(fall_extent.y * 2.0f, 40.0f), s);
+		const Vector3 size = ShelterPlace::size_for(Vector3(s, MAX(fall_extent.y * 2.0f, 40.0f), s));
 		if (shelter->get_size() != size) {
 			shelter->set_size(size);
 		}
@@ -981,8 +983,8 @@ void RainFall3D::_update(double p_delta) {
 	drip_process->set_shader_parameter("drip_d", drip_size);
 	drip_process->set_shader_parameter("drip_idle", drip_rate > 1e-4f ? MAX(float(max_drips) / drip_rate - fall_time, 0.05f) : 1e6f);
 	_push_haze();
-	// While drops fall (and a few seconds after, for the last ones down) the shelter is drawn again every frame, so
-	// they stop on whatever stands under them now. With nothing falling nothing reads it.
+	// While drops fall (and a few seconds after, for the last ones down) the shelter is brought up to date every frame,
+	// so they stop on whatever stands under them now. With nothing falling nothing reads it.
 	if (cur_ratio > 0.0f || (drips_enabled && drip_rate > 1e-4f)) {
 		shelter_live = 10.0;
 	} else {
@@ -1005,8 +1007,9 @@ void RainFall3D::_update(double p_delta) {
 			shelter->set_visible(used);
 		}
 		if (used) {
-			if (shelter->get_global_position() != center) {
-				shelter->set_global_position(center);
+			const Vector3 place = ShelterPlace::snapped(center);
+			if (shelter->get_global_position() != place) {
+				shelter->set_global_position(place);
 			}
 			if (shelter_live > 0.0) {
 				RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());

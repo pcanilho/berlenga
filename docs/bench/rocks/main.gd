@@ -2230,10 +2230,10 @@ func _caves(cam: Camera3D) -> void:
 						var cp := cam.global_position
 						for ob in rocks.get_obstacles(Rect2(cp.x - 8.0, cp.z - 8.0, 16.0, 16.0), 0.1):
 							print("    field stone at (%.2f, %.2f, %.2f) r %.2f, camera y %.2f" % [ob.x, ob.y, ob.z, ob.w, cp.y])
-						for mmi in rocks.find_children("*", "MultiMeshInstance3D", true, false):
-							var ab: AABB = (mmi as MultiMeshInstance3D).global_transform * (mmi as MultiMeshInstance3D).get_aabb()
+						for g in rocks.get_drawn_groups():
+							var ab: AABB = (g["multimesh"] as MultiMesh).get_aabb()
 							if ab.grow(1.0).has_point(cp) or ab.intersects(AABB(cp - Vector3(6, 3, 6), Vector3(12, 6, 12))):
-								print("    field group %s aabb %s" % [mmi.name, ab])
+								print("    field group %s aabb %s" % [g["library"], ab])
 					_screen_reflections(net))
 			elif args.get("cave-view", "outside") == "top":
 				cam.position = pos + o * 10.0 + Vector3(0, float(args.get("dist", "70")), 0)
@@ -3416,13 +3416,13 @@ func _test() -> void:
 		if n is MultiMeshInstance3D and n.has_meta("rock_close_up"):
 			var cm: Mesh = (n as MultiMeshInstance3D).multimesh.mesh
 			close_meshes[cm.get_rid()] = cm
-		elif n is MultiMeshInstance3D:
-			var mm: MultiMesh = (n as MultiMeshInstance3D).multimesh
-			instances += mm.instance_count
-			meshes[mm.mesh.get_rid()] = mm.mesh
 		elif n is StaticBody3D:
 			bodies += 1
-			shapes += n.get_child_count()
+			shapes += (n as StaticBody3D).get_shape_owners().size()
+	for g in rocks.get_drawn_groups():
+		var mm: MultiMesh = g["multimesh"]
+		instances += mm.instance_count
+		meshes[mm.mesh.get_rid()] = mm.mesh
 	var mesh_bytes := _mesh_bytes(meshes)
 	var close_bytes := _mesh_bytes(close_meshes)
 	var inst_bytes := instances * (48 + 16)
@@ -4182,7 +4182,7 @@ func _repetition_audit(p_rect: Rect2) -> void:
 		print("repetition: layer %d, %d stones, %d with a neighbour; same shape %.1f %%, twins %.1f %%" % [lay, sts.size(), with_nb, 100.0 * same / maxf(with_nb, 1), 100.0 * twins / maxf(with_nb, 1)])
 
 
-# --prim-report: the rock MultiMeshInstance3D nodes ranked by the triangles they draw, with the LOD each one gets by
+# --prim-report: the rock groups ranked by the triangles they draw, with the LOD each one gets by
 # the renderer's rule (nearest point of the instance's AABB to the camera, model scale * lod_bias, 1 px threshold).
 func _prim_report(rocks: Node) -> void:
 	var cam := get_viewport().get_camera_3d()
@@ -4193,23 +4193,28 @@ func _prim_report(rocks: Node) -> void:
 	var lodmul: float = 2.0 / cam.get_camera_projection().x.x
 	var rows := []
 	var lod_cache := {}
+	# [MultiMesh, its transform, LOD scale, name]: the stones' groups, then what is drawn by nodes.
+	var drawn := []
+	if rocks.is_visible_in_tree():
+		for g: Dictionary in rocks.get_drawn_groups():
+			drawn.append([g["multimesh"], Transform3D(), g["lod_record_scale"], g["library"]])
 	var stack: Array = [rocks]
 	while stack.size() > 0:
 		var n: Node = stack.pop_back()
 		stack.append_array(n.get_children(true))
-		if not (n is MultiMeshInstance3D) or not (n as MultiMeshInstance3D).is_visible_in_tree():
-			continue
 		var mi := n as MultiMeshInstance3D
-		var mm := mi.multimesh
+		if mi and mi.is_visible_in_tree():
+			drawn.append([mi.multimesh, mi.global_transform, mi.global_transform.basis.get_scale().abs().x * mi.lod_bias * mi.lod_record_scale, mi.name])
+	for item: Array in drawn:
+		var mm: MultiMesh = item[0]
 		if mm == null or mm.mesh == null:
 			continue
 		var cnt := mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count
-		var ab := mi.get_aabb()
-		ab = mi.global_transform * ab
+		var ab: AABB = item[1] * mm.get_aabb()
 		var d := Vector3.ZERO.max(ab.position - cp).max(cp - ab.end).length()
 		var tris := 0
 		var lods := ""
-		var scale: float = mi.global_transform.basis.get_scale().abs().x * mi.lod_bias * mi.lod_record_scale
+		var scale: float = item[2]
 		for si in mm.mesh.get_surface_count():
 			var key := str(mm.mesh.get_rid()) + ":" + str(si)
 			if not lod_cache.has(key):
@@ -4229,13 +4234,13 @@ func _prim_report(rocks: Node) -> void:
 				li = k + 1
 			tris += t
 			lods += "%d/%d " % [li, (c[1] as Array).size()]
-		rows.append([tris * cnt, cnt, tris, d, lods, str(mi.name), ab.size])
+		rows.append([tris * cnt, cnt, tris, d, lods, str(item[3]), ab.size])
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	var tot := 0
 	for r in rows:
 		tot += r[0]
-	print("prim report: %d rock instances nodes, %d triangles at their LODs (all, not culled)" % [rows.size(), tot])
-	# By the node's footprint (the cell layers: 2, 4 and 8 m ground detail, 32 m scree, 128 m coarse).
+	print("prim report: %d rock groups, %d triangles at their LODs (all, not culled)" % [rows.size(), tot])
+	# By the group's footprint (the cell layers: 2, 4 and 8 m ground detail, 32 m scree, 128 m coarse).
 	var by := {}
 	for r in rows:
 		var w: float = max(r[6].x, r[6].z)
@@ -4246,7 +4251,7 @@ func _prim_report(rocks: Node) -> void:
 		by[c][1] += 1
 		by[c][2] += r[1]
 	for c in by:
-		print("  footprint %s: %d triangles, %d nodes, %d stones" % [c, by[c][0], by[c][1], by[c][2]])
+		print("  footprint %s: %d triangles, %d groups, %d stones" % [c, by[c][0], by[c][1], by[c][2]])
 	for i in min(20, rows.size()):
 		var r: Array = rows[i]
 		print("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s, aabb %s" % r)

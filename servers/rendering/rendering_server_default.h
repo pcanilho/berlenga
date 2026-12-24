@@ -515,6 +515,7 @@ public:
 	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
 	FUNC5(mesh_set_motion_bounds, RID, const AABB &, float, float, const Vector2 &)
 	FUNC3(mesh_set_part_lean, RID, float, float)
+	FUNC2(mesh_set_lod_aabb, RID, const AABB &)
 	FUNC3(mesh_surface_set_lod_drop_distances, RID, int, const Vector<Vector3> &)
 	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
@@ -1137,6 +1138,7 @@ public:
 	FUNC2(mesh_set_parts, RID, const TypedArray<RID> &)
 	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
 	FUNC2(mesh_set_parts_thinning, RID, float)
+	FUNC2(mesh_set_part_thinning_error, RID, float)
 	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
 	FUNC3(mesh_set_parts_ray_cards, RID, RID, float)
 

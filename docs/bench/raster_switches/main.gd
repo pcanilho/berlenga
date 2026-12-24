@@ -10,6 +10,7 @@
 #   --sun            the sun turns
 #   --taa, --fsr2    with temporal antialiasing, or FSR 2 at 0.67
 #   --night          lamps only
+#   --no-ao          no ambient occlusion: nothing reads the depth prepass's normals, so it does not write them
 #   --changes        still boxes whose shadow changes through their material, mesh or a global parameter, one every 8
 #                    frames from frame 110 on (kept shadow layers hold them by then), beside some TIME animates
 #                    (two shrink as the camera nears, and the camera steps forward last)
@@ -51,7 +52,7 @@ func _ready() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.4
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.ssao_enabled = true
+	env.ssao_enabled = not _args.has("no-ao")
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
@@ -686,12 +687,14 @@ func _process(_delta: float) -> void:
 		return
 	_frame += 1
 	_place()
+	RenderingServer.get_perf_feature_counters() # asks for the counts the GPU keeps, printed at the end
 	if _frame in _shots:
 		var f := _frame
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.save_png("%s_%d.png" % [_args.get("out", "user://switch"), f])
 		if f == _shots[-1]:
+			print("FEATURES ", RenderingServer.get_perf_feature_counters())
 			if _args.has("edges"):
 				print("RASTER_SWITCHES edge step ", _edge_step(image), " at ", image.get_size())
 				if _edge_step(image) > 0.05:

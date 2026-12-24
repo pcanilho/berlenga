@@ -443,8 +443,14 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 	// Assign the next stages derived from the stages the command requires first.
 	r_command->next_stages = split ? late_stages : r_command->self_stages;
 	if (split) {
-		// A buffer the list reads in a second way: whether its vertex work does isn't known.
+		// A buffer the list reads in a second way: whether its vertex work does isn't known, so both barriers name it, the late
+		// one without the accesses that only vertex work has (its stages have none of them).
+		constexpr int64_t PRE_RASTER_ACCESS = RDD::BARRIER_ACCESS_INDIRECT_COMMAND_READ_BIT | RDD::BARRIER_ACCESS_INDEX_READ_BIT | RDD::BARRIER_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
 		r_command->pre_raster_memory_barrier = r_command->memory_barrier;
+		r_command->memory_barrier.dst_access = BitField<RDD::BarrierAccessBits>(int64_t(r_command->memory_barrier.dst_access) & ~PRE_RASTER_ACCESS);
+		if (r_command->memory_barrier.dst_access.is_empty()) {
+			r_command->memory_barrier = RDD::MemoryAccessBarrier();
+		}
 	}
 
 	if (async_scope >= 0) {
@@ -984,6 +990,11 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			search_tracker->read_full_command_list_index = _add_to_command_list(p_command_index, search_tracker->read_full_command_list_index);
 		}
 
+		if (pre_raster && !has_barrier && _is_write_usage(new_resource_usage) && !resource_previous_stages.is_empty()) {
+			// Written as in the last frame, so without a transition: the wait for that frame needs a barrier to stand in.
+			memory_barrier.src_access = memory_barrier.src_access | new_usage_access;
+			memory_barrier.dst_access = memory_barrier.dst_access | new_usage_access;
+		}
 		previous_stages = previous_stages | resource_previous_stages;
 		if (driver_honors_barriers) {
 			_track_barrier_visibility(root_tracker, is_resource_a_slice, has_barrier, waiting_stages, resource_previous_stages, new_resource_usage, p_command_index, r_command, previous_stages, memory_barrier);
@@ -1003,6 +1014,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tracker, bool p_slice, bool p_has_barrier, BitField<RDD::PipelineStageBits> p_stages, BitField<RDD::PipelineStageBits> p_previous_stages, ResourceUsage p_usage, int32_t p_command_index, RecordedCommand *r_command, BitField<RDD::PipelineStageBits> &r_previous_stages, RDD::MemoryAccessBarrier &r_memory_barrier) {
 	if (p_has_barrier) {
 		// A slice's barrier leaves the rest of its texture as it was: only what both reached counts for the whole.
+		p_root_tracker->barrier_in_many_commands = p_slice && p_root_tracker->barrier_known && (p_root_tracker->barrier_in_many_commands || p_root_tracker->barrier_command_index != p_command_index);
 		if (!p_slice || !p_root_tracker->barrier_known) {
 			p_root_tracker->barrier_visible_stages = p_stages;
 			p_root_tracker->barrier_previous_stages.clear();
@@ -1017,12 +1029,16 @@ void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tra
 		p_root_tracker->barrier_command_index = p_command_index;
 		return;
 	}
-	if (!r_command->split_barriers || !p_root_tracker->barrier_known) {
+	if (!p_root_tracker->barrier_known) {
 		return;
+	}
+	if (!r_command->split_barriers && p_root_tracker->buffer_driver_id.id == 0) {
+		return; // (A buffer: a compute list may read it as an earlier draw list did, whose barrier didn't reach compute work.)
 	}
 
 	constexpr int64_t SHADER_STAGES = RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT | RDD::PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | RDD::PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT |
-			RDD::PIPELINE_STAGE_GEOMETRY_SHADER_BIT | RDD::PIPELINE_STAGE_TASK_SHADER_BIT | RDD::PIPELINE_STAGE_MESH_SHADER_BIT | RDD::PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+			RDD::PIPELINE_STAGE_GEOMETRY_SHADER_BIT | RDD::PIPELINE_STAGE_TASK_SHADER_BIT | RDD::PIPELINE_STAGE_MESH_SHADER_BIT | RDD::PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+			RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT | RDD::PIPELINE_STAGE_RAY_TRACING_SHADER_BIT;
 	int64_t usage_stages = 0;
 	switch (p_usage) {
 		case RESOURCE_USAGE_VERTEX_BUFFER_READ:
@@ -1047,11 +1063,14 @@ void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tra
 		return;
 	}
 
-	if (p_root_tracker->texture_driver_id.id != 0 && p_root_tracker->barrier_command_index >= 0) {
+	const bool in_this_frame = p_root_tracker->texture_driver_id.id != 0 && p_root_tracker->barrier_command_index >= 0;
+	if (in_this_frame) {
 		// This frame's transition, which counts as a write: this command comes after it, so its barrier can cover both.
 		RecordedCommand *barrier_command = reinterpret_cast<RecordedCommand *>(&command_data[command_data_offsets[p_root_tracker->barrier_command_index]]);
 		barrier_command->next_stages = barrier_command->next_stages | BitField<RDD::PipelineStageBits>(missing_stages);
-	} else {
+	}
+	if (!in_this_frame || p_slice || p_root_tracker->barrier_in_many_commands) {
+		// The barrier was in an earlier frame, or that of the part read here may have been: slices each have their own.
 		r_previous_stages = r_previous_stages | (p_root_tracker->barrier_previous_stages.is_empty() ? BitField<RDD::PipelineStageBits>(RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT) : p_root_tracker->barrier_previous_stages);
 		r_memory_barrier.src_access = r_memory_barrier.src_access | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
 		r_memory_barrier.dst_access = r_memory_barrier.dst_access | _usage_to_access_bits(p_usage);
@@ -2213,6 +2232,11 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	}
 	// Each group's fork (the level after its last main queue producer) and join (the level of its first main queue
 	// reader), and whether it depends on another group.
+	int32_t producer_by_group[ASYNC_GROUP_MAX][2] = {}; // The last edge into it from another group, for the stats.
+	int32_t fork_by[ASYNC_GROUP_MAX] = {};
+	int32_t join_by[ASYNC_GROUP_MAX] = {};
+	// The stats' details, for two frames in a row: some passes take turns by even and odd frames.
+	const bool stats_details_frame = stats_overlap_details && (stats_frames + 1) % stats_interval <= 1;
 	const auto find_forks_and_joins = [&](bool *r_group_valid) {
 		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
 			group_fork[g] = 0;
@@ -2229,10 +2253,18 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				if (from_group != to_group) {
 					if (from_group >= 0 && to_group >= 0) {
 						r_group_valid[to_group] = false;
+						producer_by_group[to_group][0] = i;
+						producer_by_group[to_group][1] = node.command_index;
 					} else if (to_group >= 0) {
-						group_fork[to_group] = MAX(group_fork[to_group], command_levels[i] + 1);
+						if (command_levels[i] + 1 > group_fork[to_group]) {
+							group_fork[to_group] = command_levels[i] + 1;
+							fork_by[to_group] = i;
+						}
 					} else {
-						group_join[from_group] = MIN(group_join[from_group], command_levels[node.command_index]);
+						if (command_levels[node.command_index] < group_join[from_group]) {
+							group_join[from_group] = command_levels[node.command_index];
+							join_by[from_group] = node.command_index;
+						}
 					}
 				}
 				adjacency_list_index = node.next_list_index;
@@ -2252,6 +2284,18 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				if (group_used[g] && (!group_valid[g] || group_fork[g] > group_join[g])) {
 					group_used[g] = false;
 					changed = true;
+					perf_feature_add(PERF_ASYNC_KEPT, 1);
+					if (stats_details_frame) {
+						const auto label_of = [&](int32_t p_index) -> String {
+							const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_index]]);
+							return vformat("%s (command %d, type %d, level %d, group %d)", command->label_index >= 0 ? String::utf8(&command_label_chars[command_label_offsets[command->label_index]]) : String("?"), p_index, command->type, command_levels[p_index], command_groups[p_index]);
+						};
+						if (!group_valid[g]) {
+							print_line(vformat("Render graph async group %d kept on the main queue: %s waits for %s, on another async queue.", g, label_of(producer_by_group[g][1]), label_of(producer_by_group[g][0])));
+						} else {
+							print_line(vformat("Render graph async group %d kept on the main queue: it waits for %s, after %s waits for it.", g, label_of(fork_by[g]), label_of(join_by[g])));
+						}
+					}
 					for (uint32_t i = 0; i < command_count; i++) {
 						if (command_groups[i] == int8_t(g)) {
 							command_groups[i] = -1;
@@ -2922,14 +2966,14 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		stats_async_frames += any_group ? 1 : 0;
 		stats_async_scope_frames += group_used[ASYNC_GROUP_SCOPE] ? 1 : 0;
 		stats_lighting_frames += group_used[ASYNC_GROUP_SCOPE_FOG] || group_used[ASYNC_GROUP_SCOPE_SCREEN] ? 1 : 0;
-		if (stats_overlap_details && (stats_frames + 1) % 120 == 0 && frame_overlap) {
+		if (stats_details_frame && frame_overlap) {
 			String forks;
 			for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
 				forks += group_used[g] ? vformat(" %d:%d%s", g, group_fork[g], (early_mask & (1u << g)) ? String("e") : (early_reason[g] ? String::chr(early_reason[g]) : String())) : String();
 			}
 			print_line(vformat("Render graph frame overlap: tail mark %d, tail cut %d of %d levels, previous tail %s, late groups %x, group forks (e = early, else why not: p/l producer not a leading copy, c producer or t group touches the previous tail, digit: that previous late group)%s", frame_tail_command_index, tail_cut == UINT32_MAX ? -1 : int64_t(tail_cut), level_count, previous_tail_valid ? "valid" : "none", late_groups, forks));
 		}
-		if (stats_overlap_details && (stats_frames + 1) % 120 == 0) {
+		if (stats_details_frame) {
 			// The labels of the async scope's commands, and of the main queue commands its fork and join enclose.
 			const auto label_of = [&](uint32_t p_command_index) -> String {
 				const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_command_index]]);
@@ -4880,7 +4924,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 					_census_print();
 				}
 			}
-			if (stats_logging && ++stats_frames % 120 == 0) {
+			if (stats_logging && ++stats_frames % stats_interval == 0) {
 				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels, %d frames with the structure builds kept on the main queue, %d groups started beside the previous frame's tail, %d leading copies moved before them), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
 						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames, stats_async_scope_frames,
 						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels, stats_builds_kept, stats_early_groups, stats_hoisted_commands,

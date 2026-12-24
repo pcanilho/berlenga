@@ -16,7 +16,7 @@ layout(push_constant, std430) uniform Params {
 	float brightness_multiplier;
 	float res_luminance_multiplier;
 	bool float_color_dither;
-	vec2 pad2;
+	vec2 half_res_jitter;
 }
 params;
 
@@ -57,7 +57,7 @@ layout(push_constant, std430) uniform Params {
 	float brightness_multiplier;
 	float res_luminance_multiplier;
 	bool float_color_dither;
-	vec2 pad2;
+	vec2 half_res_jitter; // uv; not 0: the reprojected half resolution pass is kept unjittered, and read at the TAA jitter here
 }
 params;
 
@@ -108,6 +108,7 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 	vec2 hidden_mask_scale; // the screen's size over the hidden mask's block
 	uint reprojection_block_height;
 	float pad_hidden_mask;
+	vec4 reproject_uv; // the half resolution pass's uv to the screen's: scale, offset
 }
 sky_scene_data;
 
@@ -140,6 +141,12 @@ layout(set = 2, binding = 2) uniform texture2DArray quarter_res;
 #else
 layout(set = 2, binding = 1) uniform texture2D half_res;
 layout(set = 2, binding = 2) uniform texture2D quarter_res;
+#endif
+
+#if defined(USES_HALF_RES_COLOR) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW) && !defined(USE_HALF_RES_PASS) && !defined(USE_QUARTER_RES_PASS)
+#define READS_SKY_RESOLVE
+#define SKY_RESOLVE_SAMPLER sampler2D(half_res, SAMPLER_LINEAR_CLAMP)
+#include "sky_resolve_inc.glsl"
 #endif
 
 // The far panorama (sky.cpp, rendering/environment/sky/far_panorama): what a sky's half resolution pass drew with
@@ -362,6 +369,12 @@ void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_nor
 
 void main() {
 	vec2 uv = uv_interp * 0.5 + 0.5;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+	// Reprojected, the pass draws one screen pixel of each block. The projection turns the ray to it, so what is read at
+	// the screen's uv (the quarter resolution pass, fog, SCREEN_UV) is read there too, not at the block's center: that
+	// gave a whole block one color.
+	uv = uv * sky_scene_data.reproject_uv.xy + sky_scene_data.reproject_uv.zw;
+#endif
 	vec3 cube_normal;
 #if defined(USE_PANORAMA_PASS)
 	{
@@ -470,7 +483,14 @@ void main() {
 #ifdef USE_MULTIVIEW
 	half_res_color = textureLod(sampler2DArray(half_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0);
 #else
-	half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0);
+#ifdef READS_SKY_RESOLVE
+	if (params.half_res_jitter != vec2(0.0)) {
+		half_res_color = sky_resolve_sample(uv + params.half_res_jitter, textureSize(SKY_RESOLVE_SAMPLER, 0));
+	} else
+#endif
+	{
+		half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0);
+	}
 #endif // USE_MULTIVIEW
 #endif // USES_HALF_RES_COLOR
 
