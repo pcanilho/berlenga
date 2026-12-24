@@ -49,6 +49,7 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
 
@@ -2248,6 +2249,7 @@ Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data
 	uint32_t transfer_worker_offset;
 	TransferWorker *transfer_worker = _acquire_transfer_worker(p_data.size(), p_required_align, transfer_worker_offset);
 	p_buffer->transfer_worker_index = transfer_worker->index;
+	p_buffer->contents_worker_index = transfer_worker->index;
 
 	{
 		MutexLock lock(transfer_worker->operations_mutex);
@@ -2752,8 +2754,6 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 				"Size is larger than the buffer.");
 	}
 
-	_check_transfer_worker_buffer(buffer);
-
 	RDD::BufferID tmp_buffer = driver->buffer_create(buffer->size, RDD::BUFFER_USAGE_TRANSFER_TO_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
 	ERR_FAIL_COND_V(!tmp_buffer, Vector<uint8_t>());
 
@@ -2761,10 +2761,13 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	region.src_offset = p_offset;
 	region.size = p_size;
 
-	draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
+	LocalVector<BufferRead> reads;
+	reads.push_back({ buffer, region });
+	if (!_read_buffers_aside(reads, tmp_buffer)) {
+		_check_transfer_worker_buffer(buffer);
+		draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
 
-	// Flush everything so memory can be safely mapped.
-	{
+		// Flush everything so memory can be safely mapped.
 		SlowGpuWait gpu_wait("buffer_get_data (synchronous readback)", p_size);
 		_flush_and_stall_for_all_frames();
 	}
@@ -2805,20 +2808,24 @@ void RenderingDevice::buffers_get_data(const LocalVector<RID> &p_buffers, LocalV
 	ERR_FAIL_COND(!tmp_buffer);
 
 	uint64_t offset = 0;
+	LocalVector<BufferRead> reads;
 	for (const RID &rid : p_buffers) {
 		Buffer *buffer = _get_buffer_from_owner(rid);
 		if (!buffer) {
 			continue;
 		}
-		_check_transfer_worker_buffer(buffer);
 		RDD::BufferCopyRegion region;
 		region.dst_offset = offset;
 		region.size = buffer->size;
-		draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
+		reads.push_back({ buffer, region });
 		offset += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
 	}
 
-	{
+	if (!_read_buffers_aside(reads, tmp_buffer)) {
+		for (const BufferRead &read : reads) {
+			_check_transfer_worker_buffer(read.buffer);
+			draw_graph.add_buffer_get_data(read.buffer->driver_id, read.buffer->draw_tracker, tmp_buffer, read.region);
+		}
 		SlowGpuWait gpu_wait("buffers_get_data (synchronous readback)", total);
 		_flush_and_stall_for_all_frames();
 	}
@@ -9243,12 +9250,12 @@ void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker,
 	}
 }
 
-void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker) {
+void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker, const char *p_reason) {
 	const bool on_render_thread = Thread::get_caller_id() == render_thread_id;
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
 	}
-	SlowGpuWait gpu_wait("transfer worker fence (resource upload)", p_transfer_worker->staging_buffer_size_in_use);
+	SlowGpuWait gpu_wait(p_reason, p_transfer_worker->staging_buffer_size_in_use);
 	driver->fence_wait(p_transfer_worker->command_fence);
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(0);
@@ -9360,6 +9367,59 @@ void RenderingDevice::_wait_for_transfer_workers() {
 			_wait_for_transfer_worker(worker);
 		}
 	}
+}
+
+// Copies buffers into p_dst (memory the processor reads) on the transfer queue and waits for that copy alone. Reading
+// them with the frame's commands would end the frame early and wait for every frame in flight, 40 to 90 ms with a slow
+// card, and whichever node makes the next server call pays for a read a worker thread asked for. Only for buffers that
+// still hold what they were made with, whatever the card is still drawing. Else false, with nothing done.
+// docs/ideas/buffer-reads-aside.md.
+bool RenderingDevice::_read_buffers_aside(const LocalVector<BufferRead> &p_reads, RDD::BufferID p_dst) {
+	perf_feature_add(PERF_BUFFER_READS, 1);
+	// Direct3D 12 without enhanced barriers moves a buffer between states to copy it, which a copy queue can't do.
+	bool aside = is_main_instance && driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS);
+	for (const BufferRead &read : p_reads) {
+		const Buffer *buffer = read.buffer;
+		// Made with contents (the graph can't see what is written through a device address: buffers made empty are for that),
+		// and neither the processor nor a command wrote it since.
+		aside = aside && buffer->contents_worker_index >= 0 && !buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT) && (buffer->draw_tracker == nullptr || !buffer->draw_tracker->written);
+	}
+	if (!aside) {
+		return false;
+	}
+
+	// Their first contents may still be on the way.
+	for (const BufferRead &read : p_reads) {
+		TransferWorker *worker = transfer_worker_pool[read.buffer->contents_worker_index];
+		MutexLock worker_lock(worker->thread_mutex);
+		{
+			MutexLock lock(worker->operations_mutex);
+			if (worker->operations_processed >= read.buffer->transfer_worker_operation) {
+				continue;
+			}
+		}
+		if (worker->recording) {
+			_end_transfer_worker(worker);
+			_submit_transfer_worker(worker);
+		}
+		if (worker->submitted) {
+			_wait_for_transfer_worker(worker);
+		}
+	}
+
+	uint32_t staging_offset = 0;
+	TransferWorker *worker = _acquire_transfer_worker(16, 16, staging_offset); // For its command buffer: p_dst takes the data.
+	const RDD::MemoryAccessBarrier uploads = { RDD::BARRIER_ACCESS_COPY_WRITE_BIT, RDD::BARRIER_ACCESS_COPY_READ_BIT };
+	driver->command_pipeline_barrier(worker->command_buffer, RDD::PIPELINE_STAGE_COPY_BIT, RDD::PIPELINE_STAGE_COPY_BIT, uploads, {}, {}, {});
+	for (const BufferRead &read : p_reads) {
+		driver->command_copy_buffer(worker->command_buffer, read.buffer->driver_id, p_dst, read.region);
+	}
+	_end_transfer_worker(worker);
+	_submit_transfer_worker(worker);
+	_wait_for_transfer_worker(worker, "transfer worker fence (buffers read aside)");
+	_release_transfer_worker(worker);
+	perf_feature_add(PERF_BUFFER_READS_ASIDE, 1);
+	return true;
 }
 
 void RenderingDevice::_free_transfer_workers() {
