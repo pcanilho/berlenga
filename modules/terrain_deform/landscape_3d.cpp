@@ -5277,6 +5277,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 			// How far the heights moved (the interpolated coarse points to the read ones, or a touch-up): pages
 			// coarser than that see no change and are not baked again (_set_chunk_mesh).
 			float moved = 0.0f;
+			RWLockWrite hl(heights_lock); // the ground pages' walk may be reading (_vt_fine_range)
 			for (int j = 0; j < row; j++) {
 				float *dst = heights.ptr() + size_t(cz * chunk_quads + j) * gw + cx * chunk_quads;
 				const float *src = job.h.ptr() + j * row;
