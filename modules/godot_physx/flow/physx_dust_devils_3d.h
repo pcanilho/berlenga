@@ -37,6 +37,7 @@ class PhysXDustDevils3D : public Node3D {
 public:
 	static constexpr int RING = 8;
 	static constexpr int LEVELS = 5; // spinning rings up the column over the foot ring
+	static constexpr float SHIMMER_KELVIN = 4.0f; // how much warmer the core is than the air (Sinclair 1973: a few kelvin)
 
 private:
 	bool enabled = true;
