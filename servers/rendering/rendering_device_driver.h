@@ -188,6 +188,8 @@ public:
 		BUFFER_USAGE_MICROMAP_STORAGE_BIT = (1 << 24),
 		// There are no Vulkan-equivalent. Try to use unused/unclaimed bits.
 		BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT = (1 << 31),
+		// Moved out of video memory last when it runs short. A hint: only Vulkan reads it.
+		BUFFER_USAGE_KEEP_RESIDENT_BIT = (1 << 30),
 	};
 
 	enum {
@@ -1196,6 +1198,14 @@ public:
 	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
 		r_range_count = 0;
 		r_largest_range = 0;
+	}
+	// Small buffers kept as ranges of larger shared ones: how many share how many, the bytes they use and the bytes the
+	// shared ones hold. 0 when the driver doesn't share.
+	virtual void get_shared_buffer_info(uint64_t &r_used_bytes, uint32_t &r_range_count, uint64_t &r_shared_bytes, uint32_t &r_shared_count) {
+		r_used_bytes = 0;
+		r_range_count = 0;
+		r_shared_bytes = 0;
+		r_shared_count = 0;
 	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);
