@@ -1549,7 +1549,19 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
   far colour gold by bloom. Bench: `-- --shrubs [--test]`.
 - **Cost (cloud, lavapipe build):** gorse is heavy because every spine is geometry: young 96k
   triangles, mature ~2.0M, cushion 1.7M, thicket 2.5M, old 3.6M; broom mature 108k, old 500k.
-  Generation 0.5-6 s per plant. On the PC queue: GPU cost and a spine LOD (cards past ~15 m).
+  Generation 0.5-6 s per plant. On the PC queue: GPU cost.
+- **Small solids in fewer faces (24 Dec).** On the valley floor one gorse bush held 2.0 of the raster view's 6.2 million plant
+  triangles (counted with whole records, no cluster culling): its levels only left parts out, so a pod 16 mm long kept its 60
+  triangles and a spine its three faces to the horizon. Newest work first: Nanite Foliage (Unreal 5.7, 2025) turns such clusters into
+  voxels where that errs less than triangles, and keeps a simplified leaf's area; both hold a simplification to a pixel.
+  Here each part keeps its place and gets the fewest faces that cover the same: by Cauchy's formula a convex
+  body shows on average a quarter of its surface and a flat face half its own, and two sides of a triangular tube hide the
+  third from everywhere. A spine is one triangle, a pod two sides of a tube (4 triangles), a petal a diamond of its area
+  (2, not 8). `_reduce_solids()` builds them and `_blade_distance()` measures how far the outline moved (90th percentile of a sample), which is
+  the level's error: 2 mm for spines and pods (from about 3 m at 1080p), 6 mm for flowers. The thinned levels draw the same shapes.
+  Full-grown bush in July: 3.75 million triangles close up as before, 2.37 to 0.55 at 7.5 m, the far mesh 1.71 to 0.41;
+  vertices 14.4 to 10.4 million near, 6.0 to 1.9 far. Level 0 is unchanged, which the path tracer
+  draws within the near range (60 m).
 - Raster vs path-traced 100% crop (gorse in flower, April): spines and flowers both present;
   PT is darker inside the bush from occlusion, no detail lost.
 
