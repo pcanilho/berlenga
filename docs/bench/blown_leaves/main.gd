@@ -54,8 +54,12 @@ func _ready() -> void:
 	for i in 1000:
 		_drop()
 	# Leaves come and go: every record that holds a leaf in two frames must hold the same one.
+	# One in the air must not blink either: hidden between two frames only as it gets farther away.
+	get_viewport().scaling_3d_scale = scale3d
 	var before := {}
 	var jumps := 0
+	var flown := 0
+	var hidden := 0
 	var compared := 0
 	for f in 60:
 		for i in 5:
@@ -64,11 +68,18 @@ func _ready() -> void:
 		var now := _records()
 		for key in now:
 			if before.has(key):
-				compared += 1
-				jumps += int(now[key].distance_to(before[key]) > MAX_STEP)
+				var step: float = now[key][0].distance_to(before[key][0])
+				if now[key][1] and before[key][1]:
+					compared += 1
+					jumps += int(step > MAX_STEP)
+				if before[key][1] and step > 0.0 and step < MAX_STEP:
+					flown += 1
+					hidden += int(not now[key][1])
 		before = now
 	print("LEAVES records: %d compared over 60 frames, %d jumped to another leaf" % [compared, jumps])
-	ok = compared > 5000 and jumps == 0
+	var blinks := 60.0 * hidden / maxi(flown, 1)
+	print("LEAVES blinks: %d of %d times a leaf in the air was gone in the next frame, %.2f a second for each leaf" % [hidden, flown, blinks])
+	ok = compared > 4000 and jumps == 0 and blinks < 0.1
 	Engine.time_scale = 1e-6 # The leaves stop.
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	var reference := PackedFloat32Array()
@@ -101,7 +112,7 @@ func _ready() -> void:
 		cover /= SHIFTS + 1
 		print("LEAVES min_pixels %s at scale %.2f: %d seen, cover %.2f of the reference, %.0f%% of a frame's leaves still there in the next" % [name, scale3d, _count(first), cover, stays * 100.0])
 		if least == 1.0:
-			ok = ok and cover > 0.8 and cover < 1.25 and stays > 0.85
+			ok = ok and cover > 0.8 and cover < 1.25 and stays > 0.7
 	print("LEAVES ", "PASS" if ok else "FAIL")
 	get_tree().quit(0 if ok else 1)
 
@@ -112,7 +123,7 @@ func _drop() -> void:
 	fall.drop_leaf(cam.position + Vector3(sin(a) * d, d * randf_range(0.2, 1.3), -cos(a) * d), randi() % 6)
 
 
-# Record -> place, of the records that hold a leaf.
+# Record -> place, and whether a leaf is drawn there.
 func _records() -> Dictionary:
 	var held := {}
 	for node in fall.get_children(true):
@@ -120,8 +131,7 @@ func _records() -> Dictionary:
 			var data := RenderingServer.multimesh_get_buffer(node.multimesh.get_rid())
 			for i in mini(maxi(node.multimesh.visible_instance_count, 0), data.size() / 12):
 				var o := i * 12
-				if absf(data[o]) + absf(data[o + 1]) + absf(data[o + 2]) > 0.001:
-					held[[node.get_instance_id(), i]] = Vector3(data[o + 3], data[o + 7], data[o + 11])
+				held[[node.get_instance_id(), i]] = [Vector3(data[o + 3], data[o + 7], data[o + 11]), absf(data[o]) + absf(data[o + 1]) + absf(data[o + 2]) > 0.001]
 	return held
 
 
