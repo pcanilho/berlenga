@@ -185,6 +185,7 @@ bool PhysXCloth3D::_try_build_gpu() {
 void PhysXCloth3D::_destroy() {
 	_await_solver(); // its last step is dropped
 	built = false;
+	draw_due = false;
 	if (gpu_cloth.is_valid()) {
 		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
 		if (server) {
