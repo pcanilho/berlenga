@@ -63,10 +63,6 @@ draw the same triangles as before at the subjects' distances.
 
 Times need a phone: docs/ideas/mobile-phone-checks.md.
 
-## Next: heavy meshes by clusters
+## Heavy meshes
 
-Counted in mobile_parity's plants subject: one TreeGenerator tree 20 m off, its crown above the frame, is 3.35 of the 3.5
-million triangles the camera draws and 5.3 of the shadows' 5.5 million. Forward+ culls it by clusters to 0.35 million for
-the camera. The other subjects counted
-(grass, river, falls, field, impostor, terrain) draw at most 141,000 triangles a frame from meshes of 4,096 or more, most
-of them ground.
+What is left of the shadows' triangles is heavy lone meshes, a tree above all: docs/ideas/mobile-cluster-culling.md.
