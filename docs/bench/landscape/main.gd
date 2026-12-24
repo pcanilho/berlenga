@@ -11985,6 +11985,10 @@ func _time_realtime() -> void:
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
 	_log(_ground_pixels_report(pixels_start))
+	if landscape != null:
+		# Since the start: the late ones are built on the way back to an earlier shot's place, before its timed frames.
+		var land: Dictionary = landscape.get_stats()
+		_log("GROUND_MESHES built=%d late=%d (none may be late)" % [land.get("mesh_builds", 0), land.get("mesh_builds_late", 0)])
 	for line in _ground_report(water_start):
 		_log(line)
 	for line in _world_step_report(self, world_start, ms.size()):
@@ -12055,7 +12059,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans
 		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "obstacle_cells_worker", "obstacle_cells_main", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
 		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
-		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept",
+		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "ground_pages_baked_total", "ground_page_bursts_total", "water_light_sent", "water_light_kept",
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
 		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
 		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped"]

@@ -38,8 +38,8 @@ It holds two batches no graphics card has run, so the path traced scenes come fi
 | Valley and meadow path traced, at default settings | Does the build live, and how far is it from 60 frames a second? | 16 |
 | Path traced slope, one lighting shader for all materials | Plants cost 33 ms of tracing there. Does this take 5 or more off? | 9 (guess) |
 | Meadow and valley, raster, as played | The same | 9 |
-| Valley floor on foot, dry; again with the profiler, ground from pages on and off by turns; in rain | What do the page change and the shelter change save? | 26 |
-| Valley floor standing, water no pixel sees left out, on and off; plants' depth in compute with their colour from it, on and off | What does each save here? | 9 (guess) |
+| Valley floor on foot, dry; again with the profiler, ground from pages on and off and 3 or 16 page bakes a frame by turns; in rain | What do the page changes and the shelter change save? | 29 |
+| Valley floor standing, water no pixel sees left out, on and off | What does it save here? | 6 (guess) |
 | Path traced slope and usual view: gas and water code left out; the sun's rays that look for water off; the light cache read before the hit | What does each take off the 53 ms of tracing? | 11 (guess) |
 | Meadow path traced, light cache read before the hit | Do 3 to 5 ms go? | 12 (guess) |
 | Meadow path traced, its tracing split by leaving out bounces, sun and sky; then one lighting shader for all materials, twice | Where do 13.5 ms go, and does the shared shader win 3 or more? | 11 (guess) |
@@ -54,6 +54,7 @@ About 2 hours. If time is left: the path traced slope without the plants' materi
 | Change | Switch |
 | --- | --- |
 | Ground from pages alone | `rendering/terrain/virtual_texture/always_pages` |
+| At most 3 page bakes a frame on a walk | `rendering/terrain/virtual_texture/steady_bake_budget` (0 is off) |
 | Water no pixel sees | `rendering/transparency/cull_hidden_refraction` |
 | Cluster tests by batch | `rendering/gpu_driven/cluster_culling_batched` |
 | Shadows of hidden plant parts | `rendering/gpu_driven/part_culling_shadows` |
