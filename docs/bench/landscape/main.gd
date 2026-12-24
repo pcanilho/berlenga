@@ -11627,10 +11627,13 @@ func _hide_vegetation(p_hide: bool) -> void:
 
 
 # --split-plant-shader on a later shot (not the first, which the launch draws): the plants' surfaces without textures (stems, petals, fruit) take a
-# copy of the plant shader that differs in a comment, so a path tracer sorts and shades their hits apart from the leaves',
+# copy of the plant shader with one constant more, so a path tracer sorts and shades their hits apart from the leaves',
 # with the same work a hit: what one shared shader saves, two shots in one launch. The next shot without it puts the
-# shader back. Proof: PLANT_SHADER_SPLIT counts the materials, and rt_moving_shaders is one higher in such a shot.
+# shader back. The compiled code must differ (a comment is not enough): equal code shares one hit shader. Proof: with
+# BERLENGA_RT_LIBRARY_LOG=1, new RT_LIBRARY lines with new spirv values after PLANT_SHADER_SPLIT on. rt_moving_shaders is
+# no proof: it counts shader objects, also those that share a hit shader.
 var _split_plant_materials := {} # ShaderMaterial -> its own shader
+const SPLIT_PLANT_LINE := "vec3 albedo = base_color * COLOR.rgb;"
 
 
 func _split_plant_shader(p_split: bool) -> void:
@@ -11669,13 +11672,17 @@ func _split_plant_shader(p_split: bool) -> void:
 						continue
 					if not copies.has(mat.shader):
 						var c: Shader = mat.shader.duplicate()
-						c.code = mat.shader.code + "\n// --split-plant-shader\n"
+						c.code = mat.shader.code.replace(SPLIT_PLANT_LINE, SPLIT_PLANT_LINE.replace(";", " * 0.99999;"))
+						if c.code == mat.shader.code:
+							push_error("--split-plant-shader: the plants' shader no longer has the line it changes")
 						copies[mat.shader] = c
 					_split_plant_materials[mat] = mat.shader
 					mat.shader = copies[mat.shader]
 	print("PLANT_SHADER_SPLIT on materials=%d shaders=%d plant_surfaces=%d first_surfaces_left=%d" % [_split_plant_materials.size(), copies.size(), plants, kept_first])
 	if _split_plant_materials.is_empty():
 		push_error("--split-plant-shader changed nothing")
+
+
 var _water_hidden := false
 # --hide-water, of one shot: the sea, lakes and rivers not drawn, for what a frame's water costs in all.
 func _hide_water(p_hide: bool) -> void:
