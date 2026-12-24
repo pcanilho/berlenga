@@ -1581,8 +1581,15 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 #ifdef RT_SHADOW_DEFER_NEE
 			// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights' and the
 			// sky's samples together (rt_shadow_select_sky()). The camera's hit and points seen in mirrors keep both.
-			if (p_is_indirect && light_req == 0u && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
-				sky_light *= rt_shadow_select_sky(sky_light, rng_state);
+			if (p_is_indirect && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
+				if (light_req == 0u) {
+					sky_light *= rt_shadow_select_sky(sky_light, sky_origin, sky_dir, rng_state);
+#ifndef RT_STAGE_SHADE
+				} else if (rt_shadow_req_count == 0u) {
+					rt_shadow_queue_sky(sky_light, sky_origin, sky_dir); // no light to choose from: the same place still
+					sky_light = vec3(0.0);
+#endif
+				}
 			}
 #endif
 			if (any(greaterThan(sky_light, vec3(0.0)))) {
