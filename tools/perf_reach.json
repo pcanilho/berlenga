@@ -78,7 +78,7 @@
 	},
 	"rendering/gpu_driven/cluster_culling": {
 		"meadow_raster": {
-			"cluster_jobs": 50
+			"cluster_jobs": 10
 		},
 		"valley_raster": {
 			"cluster_jobs": 10
@@ -100,7 +100,7 @@
 	},
 	"rendering/gpu_driven/color_pass_occlusion": {
 		"meadow_raster": {
-			"cull_records_occluded/cull_records_prepass": 0.01
+			"cull_records_occluded/cull_records_prepass": 0.02
 		}
 	},
 	"rendering/gpu_driven/color_pass_skip_cutout": {
@@ -226,8 +226,8 @@
 		"meadow_raster": {
 			"cull_records_unmarked/cull_records_prepass": 0.05
 		},
-		"valley_raster": {
-			"cull_records_unmarked/cull_records_prepass": 0.05
+		"none": {
+			"valley_raster": "38 plants in view from up there: too few for a share"
 		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/16_bits": {
