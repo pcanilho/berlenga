@@ -755,7 +755,7 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // rt_sky_visibility() traces it (a bounce ray's flags; everything stops it), from the same place as the lights' rays.
 #define RT_SHADOW_REQ_SKY 0x100u
 
-#if !defined(RT_STAGE_SHADE) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+#ifndef RT_STAGE_SHADE
 #define RT_THIN_WALK
 // rendering/pathtracing/thin_shadow_light_by_material: a light's shadow ray that runs no shader at a leaf or a blade.
 //
@@ -817,7 +817,11 @@ vec4 rt_entry_thin_light(uint p_entry, uint p_primitive) {
 }
 
 vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, uint p_shadow_mask, inout uint r_rng) {
+#ifdef RT_LIGHTS_TRACE_SHADOWS_ONLY
+	rt_leaf_count(RT_LEAF_COUNT_RAYGEN_RAYS);
+#else
 	rt_leaf_count(RT_LEAF_COUNT_RAYS);
+#endif
 	const PathPayload saved_payload = payload;
 	const uvec3 o = floatBitsToUint(p_origin);
 	const uvec3 d = floatBitsToUint(p_direction);

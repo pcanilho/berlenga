@@ -311,8 +311,13 @@ Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace aga
   half a percent), so no blend class is needed for brighter leaves; class 7, the last one, stays free.
 - A BaseMaterial3D without an albedo texture tells T by its colours. A shader does by the material parameter
   `rt_thin_caster_light`: GrassField3D averages the squared colour over a blade and over its fresh, dry and dead
-  blades, TreeGenerator the leaf's colour with the season's share turned, times the back light. PlantGenerator's herbs and
-  crops do not: petals, stems and leaves share one material.
+  blades, TreeGenerator the leaf's colour with the season's share turned, times the back light. The shader must declare
+  the uniform: a material that is copied, cached or saved keeps only declared ones, and the meadow's trees lost theirs so.
+- Where stem, leaf and petal share a surface (PlantGenerator), one value a material is wrong for all of them. The colour in
+  the mesh tells them apart: a vec4 with w = 1 is multiplied by the hit triangle's mean vertex colour, read from the
+  triangle the shadow ray stopped at. Vertex alpha is the plants' browning, and a yellowing leaf passes up to four times
+  the red of a green one, so two more values (`..._worn`, at alpha 0.65, and `..._dead`, at 0) are mixed in by it.
+  On cluster structures the triangle is known only with NVIDIA's reordering extension; elsewhere the shader answers.
 - The rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing then.
 - What is lost: differences inside a material, in the passed light only. The leaf's own look is untouched.
 
@@ -329,4 +334,8 @@ Checked on lavapipe (no 4090 times yet):
   through blades is 0.1 to 0.2% of that picture. Two states in one launch draw different random numbers and read up to
   4.5% apart on the same scene: compare launch against launch.
 - A mixed forest with grass, 8 frames of 8 samples, launch against launch: 0.9996, 0.9994 and 1.0001 (+-0.0003).
+- 48 plants (24 kinds of PlantGenerator, fresh and with `leaf_wear` 1), the light in the middle of their shadows against
+  the shaders' own: red, green and blue 0.98, 0.99 and 0.96 fresh, 0.86, 0.99 and 0.94 worn, once the test plants' own tone
+  (mean 1 over a field, which one value leaves out) is divided out. Single kinds range from 0.65 to 1.2, and two with
+  under 20 pixels of full shadow (cocksfoot, cattail) read up to 1.9 times, at 1 to 2% of the sunlight: not explained yet.
 - Every shader stage compiles, the ones with thread reordering included.

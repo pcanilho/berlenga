@@ -4307,7 +4307,7 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 	const uint32_t *c = reinterpret_cast<const uint32_t *>(p_data.ptr());
 	const double rays = MAX(1.0, double(c[RT_LEAF_COUNT_RAYS]) + double(c[RT_LEAF_COUNT_RAYGEN_RAYS]));
 	print_line(vformat("RT_LEAF_COUNT light rays %d from hits and %d from ray generation; first ended at a thin caster %d (%.1f%%); leaves answered by the material %d; shaders run: thin casters %d (%.4f a ray), other surfaces that pass light %d (%.4f), cut-outs %d (%.4f)",
-			c[RT_LEAF_COUNT_RAYS], c[RT_LEAF_COUNT_RAYGEN_RAYS], c[RT_LEAF_COUNT_THIN_RAYS], 100.0 * c[RT_LEAF_COUNT_THIN_RAYS] / MAX(1.0, double(c[RT_LEAF_COUNT_RAYS])), c[RT_LEAF_COUNT_BY_MATERIAL],
+			c[RT_LEAF_COUNT_RAYS], c[RT_LEAF_COUNT_RAYGEN_RAYS], c[RT_LEAF_COUNT_THIN_RAYS], 100.0 * c[RT_LEAF_COUNT_THIN_RAYS] / rays, c[RT_LEAF_COUNT_BY_MATERIAL],
 			c[RT_LEAF_COUNT_THIN_SHADERS], c[RT_LEAF_COUNT_THIN_SHADERS] / rays, c[RT_LEAF_COUNT_OTHER_SHADERS], c[RT_LEAF_COUNT_OTHER_SHADERS] / rays,
 			c[RT_LEAF_COUNT_CUT_SHADERS], c[RT_LEAF_COUNT_CUT_SHADERS] / rays));
 }
