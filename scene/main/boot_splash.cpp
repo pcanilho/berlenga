@@ -139,6 +139,7 @@ void BootSplash::_intro_build() {
 	intro_viewport->set_use_own_world_3d(true);
 	intro_viewport->set_transparent_background(true);
 	intro_viewport->set_msaa_3d(Viewport::MSAA_4X);
+	intro_viewport->set_use_pathtracing(false);
 	intro_viewport->set_update_mode(SubViewport::UPDATE_ALWAYS);
 	add_child(intro_viewport, false, INTERNAL_MODE_FRONT);
 

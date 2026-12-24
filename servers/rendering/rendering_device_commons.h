@@ -1285,6 +1285,8 @@ public:
 		SUPPORTS_SHADER_16_BIT_TYPES,
 		// Storage buffers and images written by fragment shaders (Vulkan fragmentStoresAndAtomics).
 		SUPPORTS_FRAGMENT_PIPELINE_STORES,
+		// Copies of a part of a depth texture. Direct3D 12 has them only with programmable sample positions.
+		SUPPORTS_PARTIAL_DEPTH_COPIES,
 	};
 
 	enum SubgroupOperations {
@@ -1370,6 +1372,9 @@ public:
 		uint32_t length = 0; // Size of arrays (in total elements), or ubos (in bytes * total elements). 0 if unbounded.
 		TextureType texture_type = TEXTURE_TYPE_MAX;
 		DataFormat texture_format = DATA_FORMAT_MAX;
+		// Whether the vertex work names it (vertex, tessellation, task or mesh stage). Not a part of the format: "stages" is what
+		// the layout shows it to, which is every raster stage.
+		bool pre_raster = true;
 
 		bool operator!=(const ShaderUniform &p_other) const {
 			return binding != p_other.binding || type != p_other.type || writable != p_other.writable || unbounded != p_other.unbounded || stages != p_other.stages || length != p_other.length;

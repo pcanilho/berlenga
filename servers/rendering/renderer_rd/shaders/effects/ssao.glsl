@@ -297,10 +297,27 @@ void SSAOTap(const int p_quality_level, inout float r_obscurance_sum, inout floa
 const int vb_slices[4] = { 1, 2, 2, 3 };
 const int vb_steps[4] = { 4, 6, 8, 10 };
 
-// The slice's cumulative visibility integral from 0 to theta, signed (monotonic in theta over the hemisphere).
-float vb_arc(float p_theta, float p_n) {
-	float g = 0.25 * (-cos(2.0 * p_theta - p_n) + cos(p_n) + 2.0 * p_theta * sin(p_n));
-	return p_theta < 0.0 ? -g : g;
+//
+// With G(t) = 0.25 * (-cos(2t - n) + cos(n) + 2t * sin(n)), the integral from 0 to an angle t is G(t), negated below 0. An
+// angle here is a unit direction (sine s, cosine c) in the slice, and t is s * Q(c), so
+//   G = 0.5 * s * (s * cos(n) + sin(n) * (Q(c) - c)),
+// without a sine, cosine or arc tangent a sample: those were most of the pass on a phone (docs/ideas/mobile-ssao-water.md).
+
+// arccos(c) / sqrt(1 - c * c) for c from 0 to 1 (least squares; the angle is right to 1e-4 radians, a sector is 0.1).
+mediump vec2 vb_angle_over_sine(mediump vec2 p_cosine) {
+	return 1.57070402 + p_cosine * (-0.99407400 + p_cosine * (0.72344246 + p_cosine * (-0.42451380 + p_cosine * 0.12514064)));
+}
+
+// The sectors (0 to VB_SECTORS, not rounded) of two unit directions given by sine and cosine. p_n: the normal's sine and
+// cosine. p_scale: the sector at angle 0, and sectors per unit of 2 * G.
+mediump vec2 vb_sectors(mediump vec2 p_sine, mediump vec2 p_cosine, mediump vec2 p_n, mediump vec2 p_scale) {
+	const mediump vec2 bracket = p_sine * p_n.y + p_n.x * (vb_angle_over_sine(p_cosine) - p_cosine);
+	const mediump vec2 inside = clamp(p_scale.x + p_scale.y * abs(p_sine) * bracket, 0.0, float(VB_SECTORS));
+	// Past the hemisphere's ends: the slice's own (behind the pixel, on the direction's side), else the normal's, which is on
+	// the side the normal leans away from.
+	const mediump vec2 end_side = mix(vec2(-p_n.x), p_sine, lessThanEqual(p_cosine, vec2(0.0)));
+	const mediump vec2 outside = mix(vec2(0.0), vec2(float(VB_SECTORS)), greaterThan(end_side, vec2(0.0)));
+	return mix(outside, inside, greaterThan(min(p_cosine, p_sine * p_n.x + p_cosine * p_n.y), vec2(0.0)));
 }
 
 float vb_visibility(int p_quality_level, const vec2 p_screen_pos, const vec3 p_pos, const vec3 p_normal, const float p_lookup_radius, const float p_mip_offset, const uvec2 p_pixel) {
@@ -314,6 +331,8 @@ float vb_visibility(int p_quality_level, const vec2 p_screen_pos, const vec3 p_p
 	const float noise_b = fract(noise_a * 1.61803398 + 0.5);
 	const float step_px = max(p_lookup_radius, 1.0) / float(steps + 1);
 	const float thickness = max(params.vb_thickness, 1e-4);
+	const bool part_only = rendered_part_only();
+	const vec2 ray_xy = params.NDC_to_view_mul * p_screen_pos + params.NDC_to_view_add;
 
 	float vis_sum = 0.0;
 	float weight_sum = 0.0;
@@ -334,37 +353,47 @@ float vb_visibility(int p_quality_level, const vec2 p_screen_pos, const vec3 p_p
 		if (proj_n_len < 1e-4) {
 			continue;
 		}
-		float n = atan(dot(proj_n, tangent), dot(proj_n, view));
-		float lo = max(n - 0.5 * M_PI, -0.5 * M_PI);
-		float hi = min(n + 0.5 * M_PI, 0.5 * M_PI);
-		float arc_lo = vb_arc(lo, n);
-		float arc_total = vb_arc(hi, n) - arc_lo;
-		if (arc_total <= 1e-6) {
+		const vec2 n = vec2(dot(proj_n, tangent), dot(proj_n, view)) / proj_n_len;
+		// The integral's ends: at both, cos(2t - n) is -cos(n). It takes the sign of its angle, which is an end's usual one
+		// unless the normal faces away from the view (a normal map at a grazing angle).
+		const float n_angle = atan(n.x, n.y);
+		const float lo = max(n_angle - 0.5 * M_PI, -0.5 * M_PI);
+		const float hi = min(n_angle + 0.5 * M_PI, 0.5 * M_PI);
+		const float arc_lo = (lo > 0.0 ? 0.5 : -0.5) * (n.y + lo * n.x);
+		const float arc_total = (hi < 0.0 ? -0.5 : 0.5) * (n.y + hi * n.x) - arc_lo;
+		if (arc_total <= 1e-3) { // Next to nothing to see, and the sectors' scale would outgrow 16 bits.
 			continue;
 		}
+		const vec2 sector_scale = vec2(-arc_lo, 0.5) * (float(VB_SECTORS) / arc_total);
+		// A pixel's ray in the slice's plane (along the tangent, along the view): this pixel's, and what a step of one texel
+		// right and down adds. The samples lie in the plane but for their offset's rounding, so two coordinates do.
+		const vec2 ray_right = params.NDC_to_view_mul.x * params.half_screen_pixel_size.x * vec2(tangent.x, view.x);
+		const vec2 ray_down = params.NDC_to_view_mul.y * params.half_screen_pixel_size.y * vec2(tangent.y, view.y);
+		const vec2 ray_depth = vec2(tangent.z, view.z);
+		const vec2 origin = vec2(dot(p_pos, tangent), dot(p_pos, view));
+		const vec2 ray = ray_xy.x * vec2(tangent.x, view.x) + ray_xy.y * vec2(tangent.y, view.y);
 		uint occluded = 0u;
 		for (int side = 0; side < 2; side++) {
 			vec2 side_dir = side == 0 ? dir : -dir;
+			vec2 last_offset = vec2(0.0);
 			for (int j = 0; j < steps; j++) {
 				float dist_px = (float(j) + 0.5 + noise_b) * step_px;
 				vec2 offset = round(side_dir * dist_px);
-				if (dot(offset, offset) < 0.25) {
+				if (offset == last_offset) { // The pixel itself, or a texel already taken (a far pixel's steps are short).
 					continue;
 				}
+				last_offset = offset;
 				vec2 sample_uv = p_screen_pos + offset * params.half_screen_pixel_size;
 				float mip = (p_quality_level < SSAO_DEPTH_MIPS_ENABLE_AT_QUALITY_PRESET) ? 0.0 : max(0.0, log2(length(offset)) + p_mip_offset);
-				float sample_z = textureLod(source_depth_mipmaps, vec3(rendered_sample_uv(sample_uv), params.pass), mip).x;
-				vec3 front = NDC_to_view_space(sample_uv, sample_z) - p_pos;
-				// The slab's back: the same sample pushed away from the camera by the thickness.
-				vec3 back = front + normalize(front + p_pos) * thickness;
-				float t_front = atan(dot(front, tangent), dot(front, view));
-				float t_back = atan(dot(back, tangent), dot(back, view));
-				float t_min = clamp(min(t_front, t_back), lo, hi);
-				float t_max = clamp(max(t_front, t_back), lo, hi);
-				float s_min = (vb_arc(t_min, n) - arc_lo) / arc_total;
-				float s_max = (vb_arc(t_max, n) - arc_lo) / arc_total;
-				uint a = uint(clamp(round(s_min * float(VB_SECTORS)), 0.0, float(VB_SECTORS)));
-				uint b = uint(clamp(round(s_max * float(VB_SECTORS)), 0.0, float(VB_SECTORS)));
+				float sample_z = textureLod(source_depth_mipmaps, vec3(part_only ? rendered_sample_uv(sample_uv) : sample_uv, params.pass), mip).x;
+				// The slab's front and back: the sample, and the same pushed away from the camera by the thickness.
+				const vec2 from_eye = (params.is_orthogonal ? 1.0 : sample_z) * (ray + offset.x * ray_right + offset.y * ray_down) + sample_z * ray_depth;
+				const vec2 front = from_eye - origin;
+				const vec2 back = front + from_eye * (thickness * inversesqrt(dot(from_eye, from_eye)));
+				const vec2 inv_length = inversesqrt(max(vec2(dot(front, front), dot(back, back)), 1e-12));
+				const mediump vec2 sectors = round(vb_sectors(vec2(front.x, back.x) * inv_length, vec2(front.y, back.y) * inv_length, n, sector_scale));
+				const uint a = uint(min(sectors.x, sectors.y));
+				const uint b = uint(max(sectors.x, sectors.y));
 				if (b > a) {
 					uint count = b - a;
 					occluded |= (count >= 32u ? 0xFFFFFFFFu : ((1u << count) - 1u)) << a;
@@ -502,7 +531,10 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 	norm_xy_length *= SSAO_TILT_SAMPLES_AMOUNT;
 
 #ifdef VISIBILITY_BITMASK
-	obscurance_sum = 1.0 - vb_visibility(p_quality_level, normalized_screen_pos, pix_center_pos, pixel_normal, pixel_lookup_radius, mip_offset, upos);
+	// (The sky, and what is past the fade-out: open, whatever the scan would find.)
+	if (pix_center_pos.z * params.fade_out_mul + params.fade_out_add > 0.0) {
+		obscurance_sum = 1.0 - vb_visibility(p_quality_level, normalized_screen_pos, pix_center_pos, pixel_normal, pixel_lookup_radius, mip_offset, upos);
+	}
 	weight_sum = 1.0;
 #else
 	// standard, non-adaptive approach

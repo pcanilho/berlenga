@@ -510,6 +510,7 @@ private:
 	bool _place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const;
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
+	bool _rocks_ready(const PlaceSetup &p_setup, const Rect2 &p_core); // Whether _rocks_for() answers without the frame waiting.
 	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
 	// Draw blocks (raster): a streamed tile's records join one MultiMesh per species, variant and form for a block of
 	// draw_block_size metres, which the GPU culls, LODs and fades per record (docs/ideas/gpu-driven-plants.md,
@@ -695,12 +696,46 @@ private:
 	HashMap<Vector3i, FarShellTile> far_shell_tiles;
 	int far_shell_columns = 0;
 	bool _update_far_shell(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
-	MeshInstance3D *_build_far_shell_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_columns);
+	struct FarShellKind {
+		Ref<PlantSpecies> sp;
+		float height;
+		Color color;
+		float cover; // At most.
+		float reach; // m: where its own plants end (its range, else the field's stream radius).
+	};
+	struct FarShellJob {
+		Vector3i key;
+		Vector2 centre;
+		float start = 0.0f;
+		float range = 0.0f;
+		bool clumps = true;
+		LocalVector<FarShellKind> kinds;
+		const TerrainDataMap3D *map = nullptr;
+		Rect2 rect;
+		float ground_y = 0.0f;
+		Transform3D to_local;
+		PackedVector3Array verts;
+		PackedVector3Array normals;
+		PackedColorArray colors;
+		PackedInt32Array indices;
+		int columns = 0;
+		uint64_t due = 0; // The update (far_shell_clock) that takes it.
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	static constexpr uint32_t FAR_SHELL_JOBS = 4;
+	static constexpr uint64_t FAR_SHELL_DUE = 12; // Updates from a tile's start to its place, however fast the workers are.
+	static constexpr uint64_t FAR_SHELL_LATE = 60; // Updates more when the workers are behind, before the frame waits.
+	uint64_t far_shell_clock = 0;
+	LocalVector<FarShellJob *> far_shell_jobs;
+	void _far_shell_kinds(LocalVector<FarShellKind> &r_kinds) const;
+	static void _far_shell_build(void *p_job);
+	void _far_shell_commit(const FarShellJob &p_job);
 	float _far_shell_start() const;
 	static Color _mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
 	static Color _mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays);
 	static Color _image_opaque_mean(const Ref<Image> &p_image);
 	static uint32_t _texture_look(const Ref<Texture2D> &p_texture);
+	void _drop_far_shell_jobs();
 	void _free_far_shell();
 	Ref<StandardMaterial3D> _far_volume_mat() const;
 	Ref<StandardMaterial3D> _far_leaf_mat() const; // Of _far_leaf_mesh().
@@ -1131,6 +1166,7 @@ private:
 
 	const Pattern &_get_pattern(float p_spacing, int p_species);
 	void _clear_generated();
+	void _on_map_bake_applying();
 	void _on_map_baked();
 	void _queued_populate();
 

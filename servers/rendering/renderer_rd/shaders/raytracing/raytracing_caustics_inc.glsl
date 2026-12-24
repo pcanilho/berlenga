@@ -41,7 +41,13 @@
 #define RT_CAUSTICS_LAMP_SLOT_UINTS (RT_CAUSTICS_LAMPS * RT_CAUSTICS_LAMP_MAP_UINTS)
 #define RT_CAUSTICS_LAMP_BASE (RT_CAUSTICS_HEADER + 12u)
 #define RT_CAUSTICS_LAMP_HEADER (RT_CAUSTICS_LAMP_BASE + 3u * RT_CAUSTICS_LAMP_SLOT_UINTS)
-#define RT_CAUSTICS_UINTS (RT_CAUSTICS_LAMP_HEADER + 3u * RT_CAUSTICS_LAMPS * 4u) // must match RT_CAUSTICS_UINTS (render_raytracing.h)
+// Where the sun's photons found water (rendering/pathtracing/caustics_by_need, below): a grid of tiles over each
+// cascade's square, three slots as the maps. A tile holds how many more frames it counts as wet.
+#define RT_CAUSTICS_TILES 16u // across a square, must match RT_CAUSTICS_TILES (render_raytracing.h)
+#define RT_CAUSTICS_TILE_SLOT_UINTS (RT_CAUSTICS_CASCADES * RT_CAUSTICS_TILES * RT_CAUSTICS_TILES)
+#define RT_CAUSTICS_TILE_BASE (RT_CAUSTICS_LAMP_HEADER + 3u * RT_CAUSTICS_LAMPS * 4u)
+#define RT_CAUSTICS_TILE_HOLD 16u // frames a tile stays wet after its last photon in water: one round of the probes
+#define RT_CAUSTICS_UINTS (RT_CAUSTICS_TILE_BASE + 3u * RT_CAUSTICS_TILE_SLOT_UINTS) // must match RT_CAUSTICS_UINTS (render_raytracing.h)
 #define RT_CAUSTICS_WEIGHT 64.0 // fixed-point steps of one photon
 #define RT_CAUSTICS_DEPTH_SCALE 100.0 // depth sum steps per metre
 #define RT_CAUSTICS_DEPTH_BIAS 50000.0 // depths are stored from -500 m to 500 m around the area's centre
@@ -84,7 +90,7 @@ layout(set = 0, binding = RT_CAUSTICS_BINDING, std430) RT_TABLE_COHERENT buffer 
 rt_caustics;
 
 // RT_PARAM_CAUSTICS_STATE: 0 off, else 1 + the slot written this frame + 4 when last frame's is valid
-// + 8 times (the cascades in use - 1) + 32 with the column map (light shafts).
+// + 8 times (the cascades in use - 1) + 32 with the column map (light shafts) + 64 with photons by need.
 bool rt_caustics_enabled() {
 	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA)) {
 		return false;
@@ -107,6 +113,15 @@ uint rt_caustics_cascades() {
 bool rt_caustics_volume_enabled() {
 	return rt_caustics_enabled() && ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 32u) != 0u &&
 			uint(rt_caustics.data.length()) >= RT_CAUSTICS_VOLUME_UINTS;
+}
+
+// Photons by need (rendering/pathtracing/caustics_by_need), as the feedback that steers emission in Yang and Ouyang
+// (Ray Tracing Gems II, ch. 30, 2021), on a grid: a tile of the square that met water in the last frames, or that
+// lies beside one that did, gets every photon. Any other sends one cell of pixels in sixteen, another each frame, as
+// probes: a probe only reports water and adds nothing to the maps, so a dry tile's texels stay empty and a point
+// under them keeps the plain sun, which is what the ratio of 1 from dry photons gave it.
+bool rt_caustics_by_need() {
+	return ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 64u) != 0u;
 }
 
 // Where slot p_slot of cascade p_cascade starts.
@@ -157,6 +172,33 @@ bool rt_caustics_frame(vec3 p_center, uint p_cascade, out CausticsFrame f) {
 vec3 rt_caustics_slot_center(uint p_slot) {
 	uint h = RT_CAUSTICS_HEADER + p_slot * 4u;
 	return vec3(uintBitsToFloat(rt_caustics.data[h + 1u]), uintBitsToFloat(rt_caustics.data[h + 2u]), uintBitsToFloat(rt_caustics.data[h + 3u]));
+}
+
+// The tile of p_q (metres along the frame's r and u), or -1 outside the square.
+ivec2 rt_caustics_tile(CausticsFrame f, vec2 p_q) {
+	ivec2 t = ivec2(floor((p_q - f.origin) / f.size * float(RT_CAUSTICS_TILES)));
+	return any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(RT_CAUSTICS_TILES))) ? ivec2(-1) : t;
+}
+
+uint rt_caustics_tile_index(uint p_cascade, uint p_slot, ivec2 p_tile) {
+	return RT_CAUSTICS_TILE_BASE + p_slot * RT_CAUSTICS_TILE_SLOT_UINTS +
+			(p_cascade * RT_CAUSTICS_TILES + uint(p_tile.y)) * RT_CAUSTICS_TILES + uint(p_tile.x);
+}
+
+// Whether water may lie under p_q: a tile round it was wet in slot p_last, or that frame's square did not cover it.
+bool rt_caustics_may_be_wet(CausticsFrame p_last_frame, uint p_last, vec2 p_q) {
+	ivec2 t = rt_caustics_tile(p_last_frame, p_q);
+	if (t.x < 0) {
+		return true;
+	}
+	for (int y = max(t.y - 1, 0); y <= min(t.y + 1, int(RT_CAUSTICS_TILES) - 1); y++) {
+		for (int x = max(t.x - 1, 0); x <= min(t.x + 1, int(RT_CAUSTICS_TILES) - 1); x++) {
+			if (rt_caustics.data[rt_caustics_tile_index(p_last_frame.cascade, p_last, ivec2(x, y))] > 0u) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 // The column map's frame: cascade 0's square at the column map's resolution, snapped to its own texels.

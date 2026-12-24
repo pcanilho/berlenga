@@ -225,5 +225,9 @@ public:
 		const int s = get_directional_light_shadow_size(p_light_instance);
 		return Size2i(s, s);
 	}
+	// How many views can keep a directional shadow atlas each (ShadowViewSlots), which one draws now, and one no longer used.
+	virtual int get_directional_shadow_view_count() const { return 1; }
+	virtual void set_directional_shadow_view(int p_view) {}
+	virtual void free_directional_shadow_view(int p_view) {}
 	virtual void set_directional_shadow_count(int p_count) = 0;
 };

@@ -148,6 +148,7 @@ public:
 		Type type = TYPE_NONE;
 		int32_t adjacent_command_list_index = -1;
 		RDD::MemoryAccessBarrier memory_barrier;
+		RDD::MemoryAccessBarrier pre_raster_memory_barrier; // Of what a draw list's vertex work reads, with pass overlap.
 		int32_t normalization_barrier_index = -1;
 		int normalization_barrier_count = 0;
 		int32_t transition_barrier_index = -1;
@@ -160,6 +161,8 @@ public:
 		int32_t acceleration_structure_barrier_count = 0;
 		int32_t label_index = -1;
 		BitField<RDD::PipelineStageBits> previous_stages = {};
+		BitField<RDD::PipelineStageBits> pre_raster_previous_stages = {}; // What a draw list's vertex work waits for, with pass overlap.
+		bool split_barriers = false; // Pass overlap: what a draw list's vertex work reads has a barrier of its own, as have a compute list's indirect sizes.
 		BitField<RDD::PipelineStageBits> next_stages = {};
 		BitField<RDD::PipelineStageBits> self_stages = {};
 	};
@@ -229,17 +232,33 @@ public:
 		int64_t command_frame = -1;
 		BitField<RDD::PipelineStageBits> previous_frame_stages = {};
 		BitField<RDD::PipelineStageBits> current_frame_stages = {};
+		BitField<RDD::PipelineStageBits> previous_frame_write_stages = {};
+		BitField<RDD::PipelineStageBits> current_frame_write_stages = {};
+		bool previous_frame_waited = false; // A read waits for them already (pass overlap: a write after it does too).
 		int32_t read_full_command_list_index = -1;
 		int32_t read_slice_command_list_index = -1;
 		int32_t write_command_or_list_index = -1;
 		int32_t draw_list_index = -1;
 		ResourceUsage draw_list_usage = RESOURCE_USAGE_NONE;
+		// Pass overlap, kept on a slice's parent for the whole texture. The draw list being recorded, and whether its vertex
+		// work reads the resource.
+		int32_t pre_raster_list_index = -1;
+		bool pre_raster = false;
+		// The last barrier, if there was one: what it waited for, the stages it made the resource visible to and its command
+		// (-1: of an earlier frame).
+		bool barrier_known = false;
+		bool barrier_in_many_commands = false; // Slices had theirs in other commands than barrier_command_index, or frames.
+		BitField<RDD::PipelineStageBits> barrier_previous_stages = {};
+		BitField<RDD::PipelineStageBits> barrier_visible_stages = {};
+		int32_t barrier_command_index = -1;
 		int32_t compute_list_index = -1;
 		int32_t raytracing_list_index = -1;
 		ResourceUsage compute_list_usage = RESOURCE_USAGE_NONE;
 		ResourceUsage raytracing_list_usage = RESOURCE_USAGE_NONE;
 		ResourceUsage usage = RESOURCE_USAGE_NONE;
 		BitField<RDD::BarrierAccessBits> usage_access = {};
+		BitField<RDD::BarrierAccessBits> written_access = {}; // A buffer's last write, whenever that was,
+		BitField<RDD::PipelineStageBits> written_stages = {}; // and the stages of its command.
 		RDD::BufferID buffer_driver_id;
 		RDD::TextureID texture_driver_id;
 		RDD::AccelerationStructureID acceleration_structure_driver_id;
@@ -260,6 +279,11 @@ public:
 				command_frame = new_command_frame;
 				previous_frame_stages = current_frame_stages;
 				current_frame_stages.clear();
+				previous_frame_write_stages = current_frame_write_stages;
+				current_frame_write_stages.clear();
+				previous_frame_waited = false;
+				barrier_command_index = -1;
+				pre_raster_list_index = -1;
 				read_full_command_list_index = -1;
 				read_slice_command_list_index = -1;
 				write_command_or_list_index = -1;
@@ -903,6 +927,12 @@ private:
 		uint32_t set_index = 0;
 	};
 
+	// A barrier a command waits behind, and whether a draw list's vertex work is what waits.
+	template <typename T>
+	struct RecordedBarrier : public T {
+		bool pre_raster = false;
+	};
+
 	struct BarrierGroup {
 		BitField<RDD::PipelineStageBits> src_stages = {};
 		BitField<RDD::PipelineStageBits> dst_stages = {};
@@ -948,10 +978,11 @@ private:
 	int64_t tracking_frame = 0;
 	LocalVector<uint8_t> command_data;
 	LocalVector<uint32_t> command_data_offsets;
-	LocalVector<RDD::TextureBarrier> command_normalization_barriers;
-	LocalVector<RDD::TextureBarrier> command_transition_barriers;
-	LocalVector<RDD::BufferBarrier> command_buffer_barriers;
-	LocalVector<RDD::AccelerationStructureBarrier> command_acceleration_structure_barriers;
+	bool pass_overlap = true;
+	LocalVector<RecordedBarrier<RDD::TextureBarrier>> command_normalization_barriers;
+	LocalVector<RecordedBarrier<RDD::TextureBarrier>> command_transition_barriers;
+	LocalVector<RecordedBarrier<RDD::BufferBarrier>> command_buffer_barriers;
+	LocalVector<RecordedBarrier<RDD::AccelerationStructureBarrier>> command_acceleration_structure_barriers;
 	LocalVector<char> command_label_chars;
 	LocalVector<Color> command_label_colors;
 	LocalVector<uint32_t> command_label_offsets;
@@ -1089,6 +1120,7 @@ private:
 	void _census_add_attachments();
 	void _census_print();
 	uint64_t stats_frames = 0;
+	uint32_t stats_interval = 120; // Frames between two reports (RD_GRAPH_STATS_EVERY).
 	uint64_t stats_planned_frames = 0;
 	uint64_t stats_segments = 0;
 	uint64_t stats_async_frames = 0;
@@ -1125,6 +1157,8 @@ private:
 	bool _check_command_partial_coverage(ResourceTracker *p_resource_tracker, int32_t p_command_index) const;
 	int32_t _add_to_command_list(int32_t p_command_index, int32_t p_list_index);
 	void _add_adjacent_command(int32_t p_previous_command_index, int32_t p_command_index, RecordedCommand *r_command);
+	void _add_adjacent_command(int32_t p_previous_command_index, int32_t p_command_index, BitField<RDD::PipelineStageBits> p_stages, BitField<RDD::PipelineStageBits> &r_previous_stages);
+	static BitField<RDD::PipelineStageBits> _stages_after_pre_raster(BitField<RDD::PipelineStageBits> p_stages);
 	int32_t _add_to_slice_read_list(int32_t p_command_index, Rect2i p_subresources, int32_t p_list_index);
 	int32_t _add_to_write_list(int32_t p_command_index, Rect2i p_subresources, int32_t p_list_index, bool p_partial_coverage);
 	RecordedCommand *_allocate_command(uint32_t p_command_size, int32_t &r_command_index);
@@ -1133,11 +1167,12 @@ private:
 	void _check_discardable_attachment_dependency(ResourceTracker *p_resource_tracker, int32_t p_previous_command_index, int32_t p_command_index);
 	RaytracingListInstruction *_allocate_raytracing_list_instruction(uint32_t p_instruction_size);
 	void _add_command_to_graph(ResourceTracker **p_resource_trackers, ResourceUsage *p_resource_usages, uint32_t p_resource_count, int32_t p_command_index, RecordedCommand *r_command);
-	void _add_texture_barrier_to_command(RDD::TextureID p_texture_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, ResourceUsage p_prev_usage, ResourceUsage p_next_usage, RDD::TextureSubresourceRange p_subresources, LocalVector<RDD::TextureBarrier> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count);
+	void _track_barrier_visibility(ResourceTracker *p_root_tracker, bool p_slice, bool p_has_barrier, BitField<RDD::PipelineStageBits> p_stages, BitField<RDD::PipelineStageBits> p_previous_stages, ResourceUsage p_usage, int32_t p_command_index, RecordedCommand *r_command, BitField<RDD::PipelineStageBits> &r_previous_stages, RDD::MemoryAccessBarrier &r_memory_barrier);
+	void _add_texture_barrier_to_command(RDD::TextureID p_texture_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, ResourceUsage p_prev_usage, ResourceUsage p_next_usage, RDD::TextureSubresourceRange p_subresources, bool p_pre_raster, LocalVector<RecordedBarrier<RDD::TextureBarrier>> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count);
 #if USE_BUFFER_BARRIERS
-	void _add_buffer_barrier_to_command(RDD::BufferID p_buffer_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, int32_t &r_barrier_index, int32_t &r_barrier_count);
+	void _add_buffer_barrier_to_command(RDD::BufferID p_buffer_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, bool p_pre_raster, int32_t &r_barrier_index, int32_t &r_barrier_count);
 #endif
-	void _add_acceleration_structure_barrier_to_command(RDD::AccelerationStructureID p_acceleration_structure_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, LocalVector<RDD::AccelerationStructureBarrier> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count);
+	void _add_acceleration_structure_barrier_to_command(RDD::AccelerationStructureID p_acceleration_structure_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, bool p_pre_raster, LocalVector<RecordedBarrier<RDD::AccelerationStructureBarrier>> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count);
 	void _run_compute_list_command(RDD::CommandBufferID p_command_buffer, const uint8_t *p_instruction_data, uint32_t p_instruction_data_size);
 	void _get_draw_list_render_pass_and_framebuffer(const RecordedDrawListCommand *p_draw_list_command, RDD::RenderPassID &r_render_pass, RDD::FramebufferID &r_framebuffer);
 	void _run_raytracing_list_command(RDD::CommandBufferID p_command_buffer, const uint8_t *p_instruction_data, uint32_t p_instruction_data_size);
@@ -1163,6 +1198,12 @@ private:
 	void _order_levels_by_engine(LocalVector<RecordedCommandSort> &r_sorted_commands, const LocalVector<uint32_t> &p_level_starts);
 	uint32_t _count_engine_switches(const LocalVector<RecordedCommandSort> &p_sorted_commands, const LocalVector<uint32_t> &p_level_starts) const;
 	void _group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group, bool p_async_queue = false);
+	enum BarrierPart {
+		BARRIER_PART_ALL,
+		BARRIER_PART_PRE_RASTER,
+		BARRIER_PART_REST,
+	};
+	void _record_barriers_part(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group, bool p_async_queue, BarrierPart p_part);
 	bool _record_planned_frame(LocalVector<RecordedCommandSort> &r_sorted_commands, LocalVector<uint32_t> &r_level_starts, bool p_full_barriers, RDD::CommandBufferID p_main_command_buffer, CommandBufferPool &r_command_buffer_pool);
 	void _record_parallel_segment(ParallelSegment &r_segment);
 	void _record_parallel_segment_task(uint32_t p_index, ParallelRecording *p_state);
@@ -1234,8 +1275,9 @@ public:
 	// of commands each waits for last (at each step the predecessor on the highest level), to find false waits.
 	void set_pass_census(uint32_t p_period) { census_period = p_period; }
 	void census_add_threads(uint64_t p_threads) { census_list.threads += p_threads; }
-	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false) {
+	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false, uint32_t p_interval = 120) {
 		stats_logging = p_enabled;
+		stats_interval = MAX(p_interval, 1u);
 		stats_overlap_details = p_enabled && p_overlap_details;
 		stats_critical_chains = stats_overlap_details && p_critical_chains;
 	}
@@ -1313,8 +1355,13 @@ public:
 	void add_draw_list_set_scissor(Rect2i p_rect);
 	void add_draw_list_set_viewport(Rect2i p_rect);
 	void add_draw_list_uniform_set_prepare_for_use(RDD::ShaderID p_shader, RDD::UniformSetID p_uniform_set, uint32_t set_index);
-	void add_draw_list_usage(ResourceTracker *p_tracker, ResourceUsage p_usage);
-	void add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages);
+	void add_draw_list_usage(ResourceTracker *p_tracker, ResourceUsage p_usage, bool p_pre_raster = true);
+	// A bit of p_pre_raster_bindings for each binding the vertex work reads (the last bit: 63 and up). Trackers past the end of
+	// p_bindings count as read by it.
+	void add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages, VectorView<uint32_t> p_bindings, uint64_t p_pre_raster_bindings);
+	// Pass overlap: a barrier in front of a draw list holds back its vertex work only for what that work reads. See
+	// docs/ideas/pass-overlap.md.
+	void set_pass_overlap(bool p_enabled) { pass_overlap = p_enabled; }
 	void add_draw_list_end();
 	void add_texture_clear_color(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, const Color &p_color, const RDD::TextureSubresourceRange &p_range);
 	void add_texture_clear_depth_stencil(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, float p_depth, uint8_t p_stencil, const RDD::TextureSubresourceRange &p_range);

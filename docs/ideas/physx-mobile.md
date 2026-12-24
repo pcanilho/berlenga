@@ -164,12 +164,12 @@ instead of loading the libraries. Flow's shaders are SPIR-V headers made by Flow
 the iOS build takes them from Linux (`--flow-generated`; in CI the `phone-sdk` job hands them over). Android
 template with Flow: 262 `NvFlow` strings in `libgodot_android.so`.
 
-What Flow's shaders need, read from their SPIR-V (all 97):
+What Flow's shaders need, read from their SPIR-V (all 97, with the patches applied):
 
 | Need | Shaders | Phones |
 | --- | --- | --- |
 | Storage images without a declared format (`StorageImageReadWithoutFormat` / `WriteWithoutFormat`) | 62 | Vulkan feature `shaderStorageImageReadWithoutFormat`; reported by recent Adreno and Mali drivers (e.g. Mali-G720 in a public readiness report, [peanuts-native #20](https://github.com/igawa6/peanuts-native/issues/20)), not by every older driver. Metal: read-write texture tier 2 (A13 and later) |
-| Workgroups of 1024 threads | `RadixSortPadCS`, `EmitterNanoVdbCS` | Adreno and Apple: 1024. Some Mali GPUs cap at 512 (Mali-G310) |
+| Workgroups of 512 threads | 7: `RadixSortPadCS`, three texture clears, two NanoVDB exports, `ShadowNullCS` | Adreno and Apple: 1024. Arm's Mali: 512 on the ones seen (Mali-G310, and a Galaxy A35's Mali-G68). `RadixSortPadCS` was the only one of 1024 and kept Flow off there; patch 0018 runs it as two groups of 512 |
 | 11 storage buffers in one shader | `EmitterPointScan1CS`, `EmitterPointScan2CS` | Vulkan promises 4; most phones allow 24 or more |
 | 16-bit floats and ints (`Float16`, `Int16`) | `EmitterTextureCS`, `CopyFP32toFP16CS`, `EmitterNanoVdbCS` | Common on current phones |
 | int64, subgroup operations | none | |
@@ -181,7 +181,7 @@ On a GPU without them one warning names what is missing and the smoke is drawn a
 ([flow-stand-in-smoke.md](flow-stand-in-smoke.md)).
 
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
-formats at run time, so each shader would need several), splitting the two 1024-thread shaders for 512-thread GPUs,
+formats at run time, so each shader would need several),
 and a run on a real phone.
 
 ### Phone sizes (23 Dec)

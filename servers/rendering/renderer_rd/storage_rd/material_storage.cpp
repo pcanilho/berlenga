@@ -2780,6 +2780,7 @@ void MaterialStorage::shader_set_default_texture_parameter(RID p_shader, const S
 		for (Material *E : shader->owners) {
 			Material *material = E;
 			_material_queue_update(material, false, true);
+			_material_rt_invalidate(material); // The path tracer reads the shader's default too.
 		}
 	}
 }
@@ -3053,6 +3054,11 @@ String MaterialStorage::material_get_shader_code_rt(RID p_material) const {
 	return String();
 }
 
+String MaterialStorage::material_get_shader_path_hint(RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	return material && material->shader ? material->shader->path_hint : String();
+}
+
 uint64_t MaterialStorage::material_get_shader_code_rt_hash(RID p_material) const {
 	const Material *material = material_owner.get_or_null(p_material);
 	return material && material->shader ? material->shader->code_rt_hash : 0;
@@ -3115,6 +3121,25 @@ Variant MaterialStorage::material_get_param(RID p_material, const StringName &p_
 	} else {
 		return Variant();
 	}
+}
+
+RID MaterialStorage::material_get_texture_param(RID p_material, const StringName &p_param) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	ERR_FAIL_NULL_V(material, RID());
+	if (const Variant *param = material->params.getptr(p_param)) {
+		if (param->get_type() == Variant::OBJECT || param->get_type() == Variant::RID) {
+			const RID texture = *param;
+			if (texture.is_valid()) {
+				return texture;
+			}
+		}
+	}
+	if (material->shader == nullptr) {
+		return RID();
+	}
+	const HashMap<int, RID> *defaults = material->shader->default_texture_parameter.getptr(p_param);
+	const RID *texture = defaults ? defaults->getptr(0) : nullptr;
+	return texture ? *texture : RID();
 }
 
 void MaterialStorage::material_set_next_pass(RID p_material, RID p_next_material) {
@@ -3253,6 +3278,7 @@ bool MaterialStorage::material_casts_shadows(RID p_material) {
 		} else if (material->next_pass.is_valid()) {
 			return material_casts_shadows(material->next_pass);
 		}
+		return false;
 	}
 	return true; //by default everything casts shadows
 }

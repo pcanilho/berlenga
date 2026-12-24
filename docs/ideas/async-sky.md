@@ -205,6 +205,40 @@ start again once, at the switch). The tasks count in `pipeline_hash_map_rd_compi
 for the tasks before freeing the shaders. Setting rendering/environment/sky/async_compute_pipelines (restart, on).
 Still open: why one variant costs tens of seconds in the driver (clouds owner: loop unrolling of the march?).
 
+## The screen passes' own scene buffer (24 Dec 2026)
+
+Every raster timing on the 4090 until this day ran with `--gpu-profile`, whose timestamps keep all async groups on the main
+queue (`async_beside=0` in PERF_FEATURES). So nothing showed that, without it, the screen's sky passes had also lost their queue
+in every second frame since hidden sky and alternate frames came in: those two write their values (whose turn it is, last frame's view)
+into the sky's scene buffer after the radiance map's band was recorded, and the band reads that buffer in a group of its own.
+A write after a read orders the two groups, and the graph takes a group that waits for another one back to the main queue.
+In the frames that draw a band these are the air pass and the resolve; in a turning view, which draws its clouds every frame,
+the clouds too. The same edge kept the whole sky out of the start beside the previous frame's tail
+(async-frame-overlap.md).
+
+The screen passes now have a scene buffer and set of their own, a pair per ring entry, written whole before them. The frame graph
+stays as it is: edges between groups would need semaphores between the async queues, for a dependency that is not real.
+
+A fault like this must show by itself, so:
+- PERF_FEATURES has `async_kept`: groups meant for an async queue that ran on the main one.
+- `RD_GRAPH_STATS=2` names the two commands whose order kept a group back, and prints its details for two frames in a row, since
+  passes that take turns by even and odd frames hid behind a report every 120 frames. `RD_GRAPH_STATS_EVERY=N` sets the interval.
+
+What is left: the half and quarter resolution passes sample last frame's volumetric fog, so the froxel fog, which writes it, waits
+for them and runs on the main queue while the sky is on its own. That is real, and costs about 0.1 ms of the meadow.
+
+Counted on lavapipe with `RD_ASYNC_COMPUTE=force`:
+- The bamboo meadow, raster, default settings: in an even and in the odd frame after it, the screen's sky runs beside the camera's depth
+  pre-pass, both plant culls and the sun's cascades, up to the fog's last pass before the opaque one (levels 11 to 115 of 132, 6 to 115
+  of 134). Before, the even frame had it on the main queue (levels 125 to 141 of 154 held it).
+- The async_sky bench (`--weather-sky --sky-dirty --taa`, 240 frames): kept on the main queue in 120 frames before, in 1 now (the first with
+  a filled reflection map). 108 frames start the sky beside the previous frame's tail, none did before. The last frame is
+  the same byte for byte.
+- The valley's sky (`PROCESS_MODE_INCREMENTAL`) has no time-sliced band, so its screen passes never met this fault. With the profiler on
+  its logs show no async group at all: the screen's group holds timestamps, and there is no band to count.
+
+No time on the 4090 yet: pc-jobs/next-batch-raster-async-as-played.md.
+
 ## Later
 
 - The radiance band in its own scope, joining at the end of the frame on non-compose frames.
