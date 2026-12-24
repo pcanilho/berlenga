@@ -958,6 +958,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)) + " " + itos(int64_t(content_change_trace)));
 
+		// A measuring aid: the frame's rays again with next to no shader work (render_raytracing_ray_cost.h).
+		if (RTRayCost::wanted() > 0) {
+			if (ray_cost == nullptr) {
+				ray_cost = memnew(RTRayCost);
+			}
+			ray_cost->dispatch(rt_state, p_render_data, Size2i((int)width, (int)height), raytracing->rt_get_texture(rb.ptr()));
+			RENDER_TIMESTAMP("Pathtracer After Ray Cost");
+		}
+
 		// The transparents' light grid (scene_raytracing_raygen.glsl plight_update()): how far each tile sees in the depth
 		// the trace just wrote, one sky and bounce ray for each block of cells, then the cells up to there. A list each, so each waits for the last.
 		if (rt_state->light_cache_active) {
@@ -2181,6 +2190,9 @@ RenderForwardClusteredPT::RenderForwardClusteredPT() {
 RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	if (rt_capture_framebuffer.is_valid()) {
 		RD::get_singleton()->free_rid(rt_capture_framebuffer);
+	}
+	if (ray_cost) {
+		memdelete(ray_cost);
 	}
 	if (fog_shadows) {
 		memdelete(fog_shadows);

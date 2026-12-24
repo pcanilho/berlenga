@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_dice.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_ray_cost.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_gi_denoise.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/transparency_composite.glsl.gen.h"
 
@@ -48,6 +49,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 
 	RenderRaytracing *raytracing = nullptr;
 	RTFogShadows *fog_shadows = nullptr;
+	RTRayCost *ray_cost = nullptr; // BERLENGA_PT_RAY_COST
 	bool rt_startup_precompile_checked = false;
 	// Tessellated displacement for raster and path tracing; null where meshes have no device addresses.
 	RTDisplacementDicer *dicer = nullptr;

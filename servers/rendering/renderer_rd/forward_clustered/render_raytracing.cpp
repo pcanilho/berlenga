@@ -17626,6 +17626,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_directional_count++;
 		}
 		const bool rt_positional_lights = rt_light_count > rt_directional_count;
+		if (p_state) {
+			const bool sun = rt_directional_count > 0;
+			p_state->first_sun_direction = sun ? -Vector3(rt_light_data[0].position[0], rt_light_data[0].position[1], rt_light_data[0].position[2]) : Vector3();
+			p_state->first_sun_radius = sun ? Math::half_to_float(rt_light_data[0].emission_b_radius.radius) : 0.0f;
+			p_state->first_sun_mask = sun ? rt_light_data[0].masks.shadow_ray_mask : 0;
+		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] = (p_state && p_state->light_visibility_buffer.is_valid() && rt_positional_lights && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_visibility_memory")) ? 1.0f : 0.0f;
 		perf_feature_set(PERF_RT_LIGHT_MEMORY, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f);
 		static const bool light_stats = OS::get_singleton()->get_environment("BERLENGA_RT_LIGHT_STATS") == "1";
