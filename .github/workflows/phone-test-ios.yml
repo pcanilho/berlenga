@@ -2,12 +2,22 @@
 # an Apple Silicon Mac's own graphics chip (tools/phone_test.sh). The simulator's engine has no Metal
 # (platform/ios/detect.py), so there the app falls back to the Compatibility renderer: it proves that the iOS build
 # installs, starts and draws. The engine's Intel build has no Metal either (platform/macos/detect.py).
+# The engine is NOT this commit's: building it for Apple takes over four hours, so the run takes the editor and template
+# of an earlier build-only release run (EDITOR, TEMPLATE below; artifact numbers, which expire). A green run says that the
+# scene, the script and that engine work. Name newer artifacts in the workflow's inputs to test a newer engine.
 name: Phone test (iPhone)
 on:
   push:
     branches: ["claude/phone-test-*"]
-    paths: [".github/workflows/phone-test-ios.yml", "docs/bench/mobile_smoke/**", "misc/dist/phone_test/**"]
+    paths: [".github/workflows/phone-test-ios.yml", "tools/phone_test.sh", "docs/bench/mobile_smoke/**", "misc/dist/phone_test/**"]
   workflow_dispatch:
+    inputs:
+      editor:
+        description: "Artifact number of a macOS editor"
+        default: "17671845649"
+      template:
+        description: "Artifact number of an iOS export template"
+        default: "17680408464"
 
 permissions:
   actions: read
@@ -35,8 +45,8 @@ jobs:
             run: metal
     env:
       # A build-only release run: its macOS editor and its iOS template, which holds the simulator's libraries.
-      EDITOR: 17671845649
-      TEMPLATE: 17680408464
+      EDITOR: ${{ inputs.editor || '17671845649' }}
+      TEMPLATE: ${{ inputs.template || '17680408464' }}
       SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
