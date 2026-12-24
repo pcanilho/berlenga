@@ -25,8 +25,8 @@ its work and the least (or most) they must reach in a scene:
 static fails for a speed-up without an entry, an entry whose setting is gone or off, and a counter the engine does not
 have. check and log fail for a counter past its limit, and for one the log does not print. A log of phone_test has a line
 for each shot, and every one is judged. A cloud run is started with BERLENGA_SKIP_GPU=1 (raster) or =2 (path traced) and
-RD_ASYNC_COMPUTE=force, without which a software driver has no async groups. Exit 1 on a failure, 2 when
-a log is missing or has no PERF_FEATURES line.
+RD_ASYNC_COMPUTE=force, without which a software driver has no async groups, and BERLENGA_COMPUTE_RASTER=2, without which it
+draws no plants in compute. Exit 1 on a failure, 2 when a log is missing or has no PERF_FEATURES line.
 """
 
 import argparse
@@ -42,6 +42,7 @@ SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test")
 # Where speed-ups live. A new group of settings belongs here.
 GROUPS = (
     "rendering/environment/sky/",
+    "rendering/forward_clustered/visibility_resolve",
     "rendering/gpu_driven/",
     "rendering/lights_and_shadows/",
     "rendering/mesh_lod/",
