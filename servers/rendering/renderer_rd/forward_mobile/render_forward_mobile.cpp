@@ -1348,7 +1348,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	// We can only use our full subpass approach if we're:
 	// - not reading from SCREEN_TEXTURE/DEPTH_TEXTURE
-	// - not using ssr/sss (currently not supported)
+	// - not blurring the light under skin (using_sss below)
 	// - not using glow or other post effects (can't do 4th subpass)
 	// - rendering to a half sized render buffer (can't do 4th subpass)
 	// We'll need to restrict how far we're going with subpasses based on this.

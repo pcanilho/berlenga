@@ -235,12 +235,6 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
 
-#ifdef DEBUG_ENABLED
-	if (uses_sss) {
-		WARN_PRINT_ONCE_ED("Subsurface scattering is only available when using the Forward+ renderer.");
-	}
-#endif
-
 #if 0
 	print_line("**compiling shader:");
 	print_line("**defines:\n");
