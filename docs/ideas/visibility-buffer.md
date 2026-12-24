@@ -218,7 +218,7 @@ CPU cull does (`MeshStorage::instance_get_declared_reach()`). Test: `tools/raste
 decision above round. A plant's wind already runs for every vertex of every triangle the colour pass draws, and most of its
 triangles show less than a pixel. In the meadow (1280x720) the colour pass draws 4.4 million triangles, about 7.7 million
 `vertex()` runs, for 603,000 covered pixels, 90% of them moving plants. Three corners for each triangle a pixel block
-shows come to 3.5 million runs, and to about 0.9 million once the block's pixels share corners (next step).
+shows come to 3.5 million runs, and to about 1.2 million with the corners shared over the block (below).
 
 - **What a pixel names.** The IDs stay 64 bits. The first word is as in phase 1: the element, and the triangle's low byte.
   In the second, bits 31-30 = `11` say a MultiMesh's record, and the other 30 bits hold the record (with its mesh part, or its
@@ -230,6 +230,10 @@ shows come to 3.5 million runs, and to about 0.9 million once the block's pixels
 - **Where.** A compute pass lists the 8x8 tiles each material shows in. Each material is one indirect draw of square points,
   one per tile, so no pixel block is shaded twice along a diagonal (tiled deferred texturing for foliage: Guerrilla,
   "Adventures with Deferred Texturing in Horizon Forbidden West", GDC 2022).
+- **Shared corners.** Each pixel of a 2x2 block runs `vertex()` for one corner of its triangle and reads the other two from
+  its neighbours (subgroup quad broadcast): one run a pixel in place of three. A block that shows several triangles takes
+  them in turn. The best a block could do is three runs for each triangle, 0.9 million; the fourth pixel's run is idle. The
+  terrain and plain meshes (phase 2) gain by it too.
 - **Culls.** Draws the resolve takes are left out of the colour pass's second cull.
 - **Compiles.** The material's shader and pipeline are made on worker threads. Until then its surfaces are drawn forward.
   The pipeline also follows the colour pass (targets, separate specular, fog, area lights), so an element is ready for the
