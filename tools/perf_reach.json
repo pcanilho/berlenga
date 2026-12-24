@@ -1,6 +1,6 @@
 {
 	"depth_pass_materials": {
-		"watch": "without SSAO, SSR or global illumination nothing reads normals, so the depth pass runs no surface's whole material",
+		"watch": "without SSAO, SSR or global illumination nothing reads normals, so the depth pass runs no surface's whole material. Counted by which pass runs, so all or none: if the pass that writes depth and triangle numbers came to run whole materials itself, this would still read 0. docs/bench/raster_switches with --costly-ground and --most-depth-time times that",
 		"valley_raster": {
 			"prepass_draws": 100,
 			"prepass_draws_material/prepass_draws": "<=0"
