@@ -783,7 +783,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | opacity_flags,
-			p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
+			p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	shadow_ps = path_unpack(payload);
@@ -812,7 +812,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 
 	traceRayEXT(tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | opacity_flags,
-			p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
+			p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	// Unpack the colored visibility written by the miss shader.
@@ -1019,6 +1019,9 @@ float rt_shadow_select_sky(vec3 p_sky, vec3 p_origin, vec3 p_direction, inout ui
 
 // gather_lights() packs every directional light before the positional ones.
 uint lights_directional_count(uint light_count) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS)) {
+		return light_count;
+	}
 	uint count = 0u;
 	while (count < light_count && lights_get_type(count) == RT_LIGHT_TYPE_DIRECTIONAL) {
 		count++;
@@ -1658,7 +1661,10 @@ vec3 lights_evaluate_direct_lighting(
 	// gets half the rays, less where the visibility memory has seen it blocked (under
 	// a roof): down to RT_LIGHT_VIS_FLOOR / (1 + RT_LIGHT_VIS_FLOOR).
 	uint directional_count = lights_directional_count(light_count);
-	bool has_positional = light_count > directional_count;
+	bool has_positional = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS) && light_count > directional_count;
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS) && directional_count == 0u) {
+		return vec3(0.0); // Here and not below, so that the positional lights' branch folds away.
+	}
 	// The memory only weighs positional lights (and the directional group against them): no region without them.
 	uint region = has_positional ? lights_vis_region(hit_pos, N) : 0u;
 	float p_directional = 1.0;
@@ -1668,7 +1674,7 @@ vec3 lights_evaluate_direct_lighting(
 	} else if (directional_count == 0u) {
 		p_directional = 0.0;
 	}
-	bool pick_directional = directional_count > 0u && (!has_positional || rand(rng_state) < p_directional);
+	bool pick_directional = RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS) || directional_count > 0u && (!has_positional || rand(rng_state) < p_directional);
 	bool reuse = light_reuse_here && !is_indirect_bounce && light_reuse_enabled();
 	float group_pdf = pick_directional ? p_directional : 1.0 - p_directional;
 
@@ -1725,7 +1731,8 @@ vec3 lights_evaluate_direct_lighting_per_group(
 		uint p_receiver_shadow_mask) {
 	vec3 result = vec3(0.0);
 	uint directional_count = lights_directional_count(light_count);
-	uint region = light_count > directional_count ? lights_vis_region(hit_pos, N) : 0u; // only positional lights use it
+	bool has_positional = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS) && light_count > directional_count;
+	uint region = has_positional ? lights_vis_region(hit_pos, N) : 0u; // only positional lights use it
 
 	uint idx;
 	float select_pdf;
@@ -1742,7 +1749,7 @@ vec3 lights_evaluate_direct_lighting_per_group(
 	}
 	bool reuse = light_reuse_here && !is_indirect_bounce && light_reuse_enabled();
 	float reuse_W = 0.0;
-	if (light_count > directional_count && (reuse ? lights_select_reused(hit_pos, N, instance_layers, region, rng_state, idx, reuse_W) : lights_select_positional(hit_pos, N, is_indirect_bounce, instance_layers, region, rng_state, idx, select_pdf))) {
+	if (has_positional && (reuse ? lights_select_reused(hit_pos, N, instance_layers, region, rng_state, idx, reuse_W) : lights_select_positional(hit_pos, N, is_indirect_bounce, instance_layers, region, rng_state, idx, select_pdf))) {
 		if (reuse) {
 			select_pdf = 1.0 / reuse_W;
 		}

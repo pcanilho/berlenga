@@ -690,7 +690,10 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# table nobody writes, once a tet cage was animated in the same frame (bare). The table is filled with garbage first.
 	# fall: copies that move every frame, as falling leaves, entered by the GPU record pass (on) against one by one (off).
 	# Picture and motion vectors must be the same to the bit, and none may be left to the CPU.
-	# A launch each, the scenes at once.
+	# A launch each, PMM_AT_ONCE at a time: each takes up to 2 GB. 24 Dec: with all of them at once GitHub shut the runner
+	# (16 GB) down here, after 100 minutes and without a word on why.
+	# So the lowest free memory is printed as it falls: a runner that dies can't print it at the end.
+	PMM_AT_ONCE=3
 	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
 	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
@@ -702,17 +705,24 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			*) echo "--scene=$1 --slots=$2" ;;
 		esac
 	}
+	( low=999999
+		while sleep 1; do
+			free_mb=$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)
+			[ "$free_mb" -lt $((low - 500)) ] && low=$free_mb && echo "memory left: $low MB"
+		done ) &
+	memory_pid=$!
+	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		pids=""
 		for scene in mixed cages bare parts moving fall rest walk cut views; do
+			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
-			pids="$pids $!"
 		done
-		wait $pids
+		wait
 	done
+	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
 	for scene in mixed cages bare parts moving fall rest walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
@@ -732,7 +742,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		if [ $scene = parts ] && ! grep -qE '^RT_PLANT_BLAS a frame: [1-9][0-9]* entries \([1-9]' "$OUT/smoke_persistent_parts_on.log"; then
 			p_fail="$p_fail parts:no plant as one BLAS"
 		fi
-		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
+		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS persistent=' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
 			p_fail="$p_fail fall:copies entered by the CPU"
 		fi
 		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then

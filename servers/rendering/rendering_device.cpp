@@ -319,7 +319,7 @@ Error RenderingDevice::_acceleration_structure_scratch_buffer_create(Acceleratio
 	}
 
 	if (!p_acceleration_structure->scratch_buffer) {
-		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_KEEP_RESIDENT_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 		ERR_FAIL_COND_V(!p_acceleration_structure->scratch_buffer, ERR_CANT_CREATE);
 
 		buffer_memory.add(scratch_size);
@@ -1417,7 +1417,7 @@ Error RenderingDevice::_acceleration_structure_scratch_reallocate(uint64_t p_siz
 		scratch.size = 0;
 	}
 
-	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_KEEP_RESIDENT_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!scratch.buffer, ERR_CANT_CREATE);
 	scratch.size = p_size;
 	scratch.used = 0;
@@ -10181,6 +10181,14 @@ void RenderingDevice::_log_memory_report() {
 			const int64_t free_bytes = int64_t(block_bytes) - int64_t(allocation_bytes);
 			print_line(vformat("  free inside blocks: %d ranges, largest %.1f MB, mean %.2f MB.", free_ranges, largest_free * mb,
 					free_bytes > 0 ? double(free_bytes) / free_ranges * mb : 0.0));
+		}
+		uint64_t shared_used = 0;
+		uint32_t shared_ranges = 0;
+		uint64_t shared_bytes = 0;
+		uint32_t shared_count = 0;
+		driver->get_shared_buffer_info(shared_used, shared_ranges, shared_bytes, shared_count);
+		if (shared_count > 0) {
+			print_line(vformat("  small buffers: %d, %.1f MB, in %d shared buffers of %.1f MB.", shared_ranges, shared_used * mb, shared_count, shared_bytes * mb));
 		}
 	}
 	const uint32_t shown = MIN(entries.size(), 32u);

@@ -1336,11 +1336,11 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
 #ifdef USE_SER
 	hitObjectEXT hitObject;
-	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
 	payload = saved_payload;
 #else
-	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	// The miss shader copies the shadow ray's throughput to its radiance; a hit leaves it 0.
 	vec3 visibility = path_unpack(payload).radiance;
 	payload = saved_payload;
@@ -1763,7 +1763,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		if (rand(ps.rng_state) < p_trans) {
 			vec3 trans_dir;
 			vec3 trans_weight;
-			bool volume = m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
+			bool volume = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
 			bool refracted = true;
 			if (volume) {
 				// Into the medium through a front face, out of it through a back face (raygen tracks it).
@@ -1854,7 +1854,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		}
 	}
 
-	if (brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
+	if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
 		return sample_subsurface_entry(h, m, material, N, ps);
 	}
 	// ReSTIR PT may shade this bounce from the reservoirs instead (raytracing_restir_pt_inc.glsl).

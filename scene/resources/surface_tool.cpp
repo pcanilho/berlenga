@@ -31,11 +31,14 @@
 #include "surface_tool.h"
 
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "core/templates/a_hash_map.h"
+#include "servers/rendering/storage/cluster_order.h"
 
 #define EQ_VERTEX_DIST 0.00001
 
 SurfaceTool::OptimizeVertexCacheFunc SurfaceTool::optimize_vertex_cache_func = nullptr;
+SurfaceTool::ClusterOrderFunc SurfaceTool::cluster_order_func = nullptr;
 SurfaceTool::OptimizeVertexFetchRemapFunc SurfaceTool::optimize_vertex_fetch_remap_func = nullptr;
 SurfaceTool::SimplifyFunc SurfaceTool::simplify_func = nullptr;
 SurfaceTool::SimplifyWithAttribFunc SurfaceTool::simplify_with_attrib_func = nullptr;
@@ -1282,6 +1285,44 @@ void SurfaceTool::optimize_indices_for_cache() {
 	LocalVector<int> old_index_array(index_array);
 	memset(index_array.ptr(), 0, index_array.size() * sizeof(int));
 	optimize_vertex_cache_func((unsigned int *)index_array.ptr(), (unsigned int *)old_index_array.ptr(), old_index_array.size(), vertex_array.size());
+}
+
+void SurfaceTool::order_arrays_for_clusters(Array &r_arrays, Dictionary &r_lods) {
+	if (!cluster_order_func || r_arrays.size() != Mesh::ARRAY_MAX) {
+		return;
+	}
+	if (OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
+		return; // Draws every mesh whole, which the vertex cache order suits better.
+	}
+	if (r_arrays[Mesh::ARRAY_WEIGHTS].get_type() != Variant::NIL) {
+		return; // A rigged surface is always drawn whole too.
+	}
+	const PackedVector3Array vertices = r_arrays[Mesh::ARRAY_VERTEX];
+	LocalVector<float> positions;
+	auto order = [&](const Variant &p_indices) -> Variant {
+		const PackedInt32Array indices = p_indices;
+		if (uint32_t(indices.size()) / 3 < ClusterOrder::MIN_TRIANGLES) {
+			return p_indices;
+		}
+		if (positions.is_empty()) {
+			positions.resize(vertices.size() * 3);
+			for (int64_t i = 0; i < vertices.size(); i++) {
+				positions[i * 3 + 0] = vertices[i].x;
+				positions[i * 3 + 1] = vertices[i].y;
+				positions[i * 3 + 2] = vertices[i].z;
+			}
+		}
+		PackedInt32Array ordered;
+		ordered.resize(indices.size());
+		if (!cluster_order_func((unsigned int *)ordered.ptrw(), (const unsigned int *)indices.ptr(), indices.size(), positions.ptr(), vertices.size(), sizeof(float) * 3)) {
+			return p_indices;
+		}
+		return ordered;
+	};
+	r_arrays[Mesh::ARRAY_INDEX] = order(r_arrays[Mesh::ARRAY_INDEX]);
+	for (const Variant &key : r_lods.get_key_list()) {
+		r_lods[key] = order(r_lods[key]);
+	}
 }
 
 AABB SurfaceTool::get_aabb() const {

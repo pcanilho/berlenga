@@ -378,8 +378,8 @@ void FlowPuffs::_update_radius(Puff &r_puff) const {
 	r_puff.stretch = CLAMP(length / r_puff.radius, 1.0f, MAX_STRETCH);
 }
 
-// Burning, cooling and lift: Flow's own rules (AdvectionCommon.hlsli), which burn, cool and lift nothing by its heat
-// with combustion off.
+// Burning, cooling and lift: Flow's own rules (AdvectionCommon.hlsli with patch 0017). Hot gas cools and rises whether
+// or not it burns.
 void FlowPuffs::_burn(Puff &r_puff, const FlowBackend::Settings &p_settings, float p_delta) const {
 	const Vector3 gravity(p_settings.gravity[0], p_settings.gravity[1], p_settings.gravity[2]);
 	if (p_settings.combustion) {
@@ -389,9 +389,9 @@ void FlowPuffs::_burn(Puff &r_puff, const FlowBackend::Settings &p_settings, flo
 			r_puff.temperature += TEMP_PER_BURN * burn;
 			r_puff.smoke += SMOKE_PER_BURN * burn;
 		}
-		r_puff.temperature *= Math::exp(-p_settings.cooling_rate * p_delta);
-		r_puff.velocity -= gravity * (p_settings.buoyancy * r_puff.temperature * p_delta);
 	}
+	r_puff.temperature = CLAMP(r_puff.temperature * (float)Math::exp(-p_settings.cooling_rate * p_delta), -1.0f, 1.0f);
+	r_puff.velocity -= gravity * (p_settings.buoyancy * r_puff.temperature * p_delta);
 	r_puff.velocity -= gravity * (p_settings.smoke_buoyancy * CLAMP(r_puff.smoke, 0.0f, 1.0f) * p_delta);
 }
 

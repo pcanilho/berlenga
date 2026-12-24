@@ -119,15 +119,9 @@ uint32_t pack_cone(const float *p_cone) {
 	return packed | ((uint32_t(cutoff) & 0xFF) << 24);
 }
 
-} // namespace
-
-Vector<uint8_t> ClusterPack::encode(const Vector<uint8_t> &p_table, uint32_t p_count, const Vector<uint8_t> &p_indices, bool p_index_16) {
-	ERR_FAIL_COND_V(uint64_t(p_table.size()) < uint64_t(p_count) * TABLE_ROW_WORDS * sizeof(uint32_t), Vector<uint8_t>());
-	const uint32_t *table = reinterpret_cast<const uint32_t *>(p_table.ptr());
-	const uint32_t index_count = p_indices.size() / (p_index_16 ? 2 : 4);
-
-	LocalVector<uint32_t> words;
-	words.resize_initialized(HEADER_WORDS + p_count * ROW_WORDS);
+// The header, the rows but for their triangles (words 5 and 6), and the groups.
+void put_rows(LocalVector<uint32_t> &r_words, const uint32_t *p_table, uint32_t p_count) {
+	r_words.resize_initialized(ClusterPack::HEADER_WORDS + p_count * ClusterPack::ROW_WORDS);
 	LocalVector<Group> groups;
 	HashMap<Group, uint32_t> group_of;
 	const auto add_group = [&](const uint32_t *p_sphere, uint32_t p_error) {
@@ -143,18 +137,63 @@ Vector<uint8_t> ClusterPack::encode(const Vector<uint8_t> &p_table, uint32_t p_c
 		return groups.size() - 1;
 	};
 	for (uint32_t c = 0; c < p_count; c++) {
-		const uint32_t *from = table + c * TABLE_ROW_WORDS;
-		uint32_t *row = words.ptr() + HEADER_WORDS + c * ROW_WORDS;
+		const uint32_t *from = p_table + c * TABLE_ROW_WORDS;
+		uint32_t *row = r_words.ptr() + ClusterPack::HEADER_WORDS + c * ClusterPack::ROW_WORDS;
 		memcpy(row, from, 4 * sizeof(uint32_t));
 		row[4] = pack_cone(reinterpret_cast<const float *>(from + 4));
 		row[7] = add_group(from + 16, from[24]);
-		row[8] = reinterpret_cast<const float *>(from)[25] < 0.0f ? NO_GROUP : add_group(from + 20, from[25]);
+		row[8] = reinterpret_cast<const float *>(from)[25] < 0.0f ? ClusterPack::NO_GROUP : add_group(from + 20, from[25]);
 	}
-	const uint32_t first_group = words.size();
-	words.resize(first_group + groups.size() * GROUP_WORDS);
+	const uint32_t first_group = r_words.size();
+	r_words.resize(first_group + groups.size() * ClusterPack::GROUP_WORDS);
 	if (groups.size()) {
-		memcpy(words.ptr() + first_group, groups.ptr(), groups.size() * sizeof(Group));
+		memcpy(r_words.ptr() + first_group, groups.ptr(), groups.size() * sizeof(Group));
 	}
+	r_words[0] = p_count;
+	r_words[1] = first_group;
+	r_words[2] = groups.size();
+	r_words[3] = r_words.size();
+}
+
+// A half float no smaller than p_value.
+uint32_t half_up(float p_value) {
+	uint32_t half = Math::make_half_float(p_value);
+	while (Math::half_to_float(half) < p_value && half < 0x7C00) {
+		half++;
+	}
+	return half;
+}
+
+Vector<uint8_t> to_bytes(const LocalVector<uint32_t> &p_words) {
+	Vector<uint8_t> bytes;
+	bytes.resize(uint64_t(p_words.size()) * sizeof(uint32_t));
+	memcpy(bytes.ptrw(), p_words.ptr(), bytes.size());
+	return bytes;
+}
+
+} // namespace
+
+Vector<uint8_t> ClusterPack::encode_rows(const Vector<uint8_t> &p_table, uint32_t p_count) {
+	ERR_FAIL_COND_V(uint64_t(p_table.size()) < uint64_t(p_count) * TABLE_ROW_WORDS * sizeof(uint32_t), Vector<uint8_t>());
+	const uint32_t *table = reinterpret_cast<const uint32_t *>(p_table.ptr());
+	LocalVector<uint32_t> words;
+	put_rows(words, table, p_count);
+	for (uint32_t c = 0; c < p_count; c++) {
+		const uint32_t *from = table + c * TABLE_ROW_WORDS;
+		uint32_t *row = words.ptr() + HEADER_WORDS + c * ROW_WORDS;
+		row[5] = from[12];
+		row[6] = (from[13] / 3 - 1) | (half_up(reinterpret_cast<const float *>(from)[14]) << 16);
+	}
+	return to_bytes(words);
+}
+
+Vector<uint8_t> ClusterPack::encode(const Vector<uint8_t> &p_table, uint32_t p_count, const Vector<uint8_t> &p_indices, bool p_index_16) {
+	ERR_FAIL_COND_V(uint64_t(p_table.size()) < uint64_t(p_count) * TABLE_ROW_WORDS * sizeof(uint32_t), Vector<uint8_t>());
+	const uint32_t *table = reinterpret_cast<const uint32_t *>(p_table.ptr());
+	const uint32_t index_count = p_indices.size() / (p_index_16 ? 2 : 4);
+
+	LocalVector<uint32_t> words;
+	put_rows(words, table, p_count);
 
 	for (uint32_t c = 0; c < p_count; c++) {
 		const uint32_t first = table[c * TABLE_ROW_WORDS + 12];
@@ -280,14 +319,8 @@ Vector<uint8_t> ClusterPack::encode(const Vector<uint8_t> &p_table, uint32_t p_c
 		row[5] = at;
 		row[6] = (corners / 3 - 1) | ((named_count - 1) << 7) | (offset_bits << 15) | (base_bits << 21) | (back_bits << 27);
 	}
-	words[0] = p_count;
-	words[1] = first_group;
-	words[2] = groups.size();
 	words[3] = words.size();
-	Vector<uint8_t> pack;
-	pack.resize(uint64_t(words.size()) * sizeof(uint32_t));
-	memcpy(pack.ptrw(), words.ptr(), pack.size());
-	return pack;
+	return to_bytes(words);
 }
 
 Vector<uint32_t> ClusterPack::decode(const Vector<uint8_t> &p_pack, uint32_t p_cluster) {

@@ -43,6 +43,7 @@ extends Node3D
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
 #   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
 #   --no-visible-record-filter  rendering/gpu_driven/visible_record_filter off: colour and motion passes draw every culled record the prepass drew, seen or not (A/B)
+#   --no-color-motion  rendering/gpu_driven/color_pass_motion_vectors off: the depth prepass writes the motion vectors of moving plants, for every record it draws (A/B)
 #   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
 #   --no-motion-previous-vertex  rendering/gpu_driven/motion_previous_vertex off: the motion pass runs vertex() twice (A/B)
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
@@ -307,6 +308,8 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
 	if args.has("no-visible-record-filter"):
 		ProjectSettings.set_setting("rendering/gpu_driven/visible_record_filter", false)
+	if args.has("no-color-motion"):
+		ProjectSettings.set_setting("rendering/gpu_driven/color_pass_motion_vectors", false)
 	if args.has("no-shadow-receiver-mask"):
 		ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
 	if args.has("no-motion-previous-vertex"):
@@ -5121,6 +5124,7 @@ func _tree_mesh(conifer: bool, h: float) -> Mesh:
 # Ground mist (VegetationMist3D: Flow gas pooled in hollows, its amount from the weather) and pollen puffs
 # (VegetationPollen3D: flowering grass shaken by movers in "grass_trample"). Both inert without a Flow build.
 # --mist=0 / --pollen=0 leave them out; --mist-amount=A overrides the weather's amount.
+# --mist-slow=S: the mist's PhysXFlow3D.slow_interval (default 0.1 s; 0 steps it every frame).
 func _build_mist_pollen() -> void:
 	if args.get("mist", "1") != "0":
 		var m := VegetationMist3D.new()
@@ -5133,6 +5137,8 @@ func _build_mist_pollen() -> void:
 		m.follow_target = m.get_path_to(cam)
 		if args.has("mist-amount"):
 			m.mist_amount = float(args["mist-amount"])
+		if args.has("mist-slow") and m.get_flow() != null:
+			m.get_flow().slow_interval = float(args["mist-slow"])
 	if args.get("pollen", "1") != "0" and veg != null:
 		var p := VegetationPollen3D.new()
 		p.name = "Pollen"
@@ -11540,6 +11546,10 @@ func _shot_setup() -> void:
 		await _forest_settle()
 	var sw := 0
 	get_viewport().disable_3d = true
+	# The camera has just jumped, and the cover notices in its own process step: until then it still calls itself idle,
+	# and the shot was drawn with the plants of the last view, or none.
+	for i in 4:
+		await get_tree().process_frame
 	var tw := Time.get_ticks_msec()
 	# A camera that jumped rebuilds the far shell and far trees under the stream's per-frame budget (only the first
 	# build after load ignores it): a still waits anyway, so let each frame place for longer.

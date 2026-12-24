@@ -122,9 +122,12 @@ bool rt_prev_inside(ivec2 p_pixel) {
 // rendering/pathtracing/path_core 1 and 2 (RT_PASS_PATH_*): each pixel's path between its dispatches, one 32-bit word a
 // field, field-major so a warp's loads and stores coalesce (rt_pq()). It holds a pool of whole rows (the path core runs
 // a pool through every pass, then the next; RenderRaytracing::path_pool_paths()), its planes' size in every path pass's
-// word 7 (rt_pq_capacity()). A 16-byte stand-in while the queue is unused. The closest hits read and write it only in
+// word 7 (rt_pq_capacity()). While the queue is unused the trace
+// keeps its radiance cache training records here (rt_rcr_store()). The closest hits read and write it only in
 // the wavefront passes (rt_wf_record(), the shade kernels).
-layout(set = 0, binding = 60, std430) restrict buffer PathQueueBuffer {
+// Coherent: a thread that reorderThreadNV() moved to another core sees what it wrote before the move only with this and
+// a barrier (HLSL proposal 0027, shader execution reordering).
+layout(set = 0, binding = 60, std430) restrict coherent buffer PathQueueBuffer {
 	uint data[];
 }
 rt_path_queue;
@@ -291,12 +294,14 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // Scene-feature elision (SceneShaderRaytracing::compute_scene_elision_flags()): set while no material holds the
 // BaseMaterial3D feature, so its accessor in raytracing_data_inc.glsl folds to off and its code leaves the hit shaders.
 #define RT_FLAG_SCENE_NO_SNOW (1u << 11)
-#define RT_FLAG_SCENE_NO_GLAZE (1u << 12)
+// No omni, spot or area light and no emissive surface sampled as one: the light buffer holds directional lights only and
+// the light grid no emissive section (RenderRaytracing::update_scene_ubo()), so choosing among them folds away.
+#define RT_FLAG_SCENE_NO_LOCAL_LIGHTS (1u << 12)
 #define RT_FLAG_SCENE_NO_GROUND (1u << 13)
 #define RT_FLAG_SCENE_NO_MUD (1u << 14)
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
-#define RT_FLAG_SCENE_NO_HAIR (1u << 17)
+#define RT_FLAG_SCENE_NO_HAIR (1u << 17) // Neither Hair nor subsurface scattering: rt_sss_walk() folds away as well.
 // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 #define RT_FLAG_SKY_NEE_ENABLED (1u << 18)
 // The reuse passes' own variant (render_forward_clustered_pt.cpp): the trace's variant (this bit clear) folds the passes
@@ -321,7 +326,9 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (3u << 26)))
 #define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
 #define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
-#define RT_FLAG_SCENE_NO_CAUSTICS (1u << 22) // Caustics off or no medium: rt_caustics_enabled() folds to false.
+// No material bounds a medium (or refraction is off): a path never travels in water, and caustics find nothing to refract
+// into. The medium segments, their light and rt_caustics_enabled() fold away.
+#define RT_FLAG_SCENE_NO_MEDIA (1u << 22)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Scene TLAS masks: bit 0 = opaque camera lane, bit 1 = bounce lane (opaque surfaces the camera sees or that cast
