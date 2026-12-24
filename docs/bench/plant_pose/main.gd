@@ -12,6 +12,8 @@ extends Node3D
 #   --out=dir        save the shots as PNGs
 #   --motion=how     only one shot of the motion vectors in the moving wind: raster, captured, resting or still_parts. At the
 #                    same --fixed-fps each launch shows the same moment
+#   --many=N         no comparison: N rows of 11 bamboos past the memory budget from the first frame on, then a walk through
+#                    them. Poses used before their capture's shader has compiled crash here, or take minutes a frame
 #   --frames=N       frames to settle in path tracing (default 24)
 # Prints POSE lines, then POSE PASS or POSE FAIL (exit code 1).
 
@@ -22,6 +24,7 @@ const WIND := Vector2(14.0, 0.0)
 var out := ""
 var pt_frames := 24
 var motion := ""
+var many := 0
 var env: Environment
 var grass: GrassField3D
 var camera := Camera3D.new()
@@ -32,6 +35,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--motion="): motion = a.substr(9)
+		elif a.begins_with("--many="): many = int(a.substr(7))
 		elif a.begins_with("--frames="): pt_frames = int(a.substr(9))
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	env = Environment.new()
@@ -69,6 +73,9 @@ func _ready() -> void:
 	cam.position = Vector3(0.0, box.end.y * 0.55, box.end.y * 1.6)
 	add_child(cam)
 	cam.make_current()
+	if many > 0:
+		await _many(mm)
+		return
 	await _shot("raster_still", false, Vector2.ZERO, 0)
 	grass.fallback_wind = WIND
 	for i in 60:
@@ -94,6 +101,30 @@ func _ready() -> void:
 		ok = false
 	print("POSE ", "PASS" if ok else "FAIL")
 	get_tree().quit(0 if ok else 1)
+
+
+func _many(p_first: MultiMesh) -> void:
+	for k in many:
+		var row := MultiMesh.new()
+		row.transform_format = MultiMesh.TRANSFORM_3D
+		row.use_custom_data = true
+		row.mesh = p_first.mesh
+		row.instance_count = 11
+		for i in 11:
+			row.set_instance_transform(i, Transform3D(Basis(Vector3.UP, 1.1 * i), Vector3(-30.0 + 6.0 * i, 0.0, -10.0 - 4.0 * k)))
+			row.set_instance_custom_data(i, Color(0.0, 0.0, 1.0, 0.0))
+		var node := MultiMeshInstance3D.new()
+		node.multimesh = row
+		add_child(node)
+	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1)
+	env.pathtracing_enabled = true
+	grass.fallback_wind = WIND
+	for i in 60:
+		if i >= 30:
+			camera.position.z -= 0.5
+		await get_tree().process_frame
+	print("POSE MANY done")
+	get_tree().quit()
 
 
 func _motion() -> void:
