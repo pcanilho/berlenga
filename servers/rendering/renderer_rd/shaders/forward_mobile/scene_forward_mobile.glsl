@@ -173,6 +173,30 @@ void cull_list_resolve() {
 	record_fade_interp = entry >> 24u;
 }
 
+// INSTANCE_STATE_VALID, INSTANCE_STATE_n: this frame's state of the MultiMesh record drawn (instance_state.glsl).
+#ifdef MODE_RENDER_MOTION_VECTORS
+bool instance_state_current = true; // The previous call works its values out itself.
+#else
+const bool instance_state_current = true;
+#endif
+
+bool instance_state_valid() {
+#ifdef INSTANCE_STATE_SUPPORTED
+	return sc_instance_state_per() != 0u && instance_state_current;
+#else
+	return false;
+#endif
+}
+
+vec4 instance_state_read(uint p_index) {
+#ifdef INSTANCE_STATE_SUPPORTED
+	if (p_index < sc_instance_state_per() && instance_state_current) {
+		return instance_states.data[1u + uint(INSTANCE_INDEX) * sc_instance_state_per() + p_index];
+	}
+#endif
+	return vec4(0.0);
+}
+
 #if defined(MODE_RENDER_MOTION_VECTORS)
 layout(location = 12) out highp vec4 screen_position;
 layout(location = 13) out highp vec4 prev_screen_position;
@@ -798,6 +822,7 @@ void main() {
 #endif
 			prev_vertex);
 
+	instance_state_current = false;
 	vertex_shader(prev_vertex,
 #ifdef NORMAL_USED
 			prev_normal,
@@ -832,6 +857,7 @@ void main() {
 			scene_data_block.prev_data.viewport_size,
 			scene_data_block.prev_data.directional_light_count,
 			prev_screen_position);
+	instance_state_current = true;
 #else
 	// Unused output.
 	vec4 screen_position;

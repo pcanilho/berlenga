@@ -1671,6 +1671,7 @@ public:
 	// The state of every record is written this frame, before anything draws them.
 	void multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame);
 	bool multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const;
+	uint32_t multimesh_get_instance_state_per(RID p_multimesh, uint64_t p_frame) const; // vec4s per record; 0: none written this frame
 	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
 	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 

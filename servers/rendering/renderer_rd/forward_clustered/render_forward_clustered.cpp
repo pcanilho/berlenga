@@ -3076,57 +3076,7 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 
 /* Instance state (docs/ideas/gpu-driven-plants.md) */
 
-void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame) {
-	GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_instance);
-	if (ginstance->instance_state_material.is_null() || ginstance->data->base_type != RSE::INSTANCE_MULTIMESH) {
-		return;
-	}
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(ginstance->instance_state_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
-	if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
-		return;
-	}
-	RendererRD::MeshStorage::MultiMeshStateLayout layout;
-	if (!mesh_storage->multimesh_get_instance_state_layout(ginstance->data->base, layout) || layout.count == 0 || layout.per < md->shader_data->instance_state.per) {
-		return;
-	}
-	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
-	if (!mesh_storage->multimesh_claim_instance_state(ginstance->data->base, p_frame)) {
-		return;
-	}
-
-	InstanceStateDispatch d;
-	InstanceStateParams &p = d.params;
-	memset(&p, 0, sizeof(p));
-	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->transform, p.model);
-	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->prev_transform, p.prev_model);
-	p.count = layout.count;
-	p.stride = layout.stride;
-	p.color_offset = layout.color_offset;
-	p.custom_offset = layout.custom_offset;
-	p.current_base = layout.current_base;
-	p.previous_base = layout.previous_base;
-	p.per = layout.per;
-	p.format_2d = layout.format_2d ? 1 : 0;
-
-	d.multimesh = ginstance->data->base;
-	d.material = ginstance->instance_state_material;
-	d.pipeline = md->shader_data->instance_state.pipeline;
-	d.records = layout.records;
-	d.states = layout.state;
-	d.count = layout.count;
-	d.order = instance_state_dispatches.size();
-	instance_state_dispatches.push_back(d);
-}
-
 void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data) {
-	if (p_render_data == nullptr || p_render_data->scene_data == nullptr) {
-		return;
-	}
-	// Off: no state is written, so every vertex() works the values out itself (the A/B baseline).
-	if (!GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state")) {
-		return;
-	}
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	if (unlikely(_mm_cull_stats_enabled()) && frame % 10 == 0) {
 		// Draws of shaders with an instance_state(), by whether their MultiMesh had one written. Without, every vertex works
@@ -3140,219 +3090,7 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 			instance_state_draws[i][1].set(0);
 		}
 	}
-	instance_state_dispatches.clear();
-	if (p_render_data->instances) {
-		for (uint32_t i = 0; i < p_render_data->instances->size(); i++) {
-			_gather_instance_state((*p_render_data->instances)[i], frame);
-		}
-	}
-	for (int s = 0; s < p_render_data->render_shadow_count; s++) {
-		const RendererSceneRender::RenderShadowData &sd = p_render_data->render_shadows[s];
-		for (uint32_t i = 0; i < sd.instances.size(); i++) {
-			_gather_instance_state(sd.instances[i], frame);
-		}
-		for (uint32_t i = 0; i < sd.dynamic_instances.size(); i++) {
-			_gather_instance_state(sd.dynamic_instances[i], frame);
-		}
-	}
-	if (p_render_data->rt_instances) {
-		// Traced but not drawn: the path tracer's capture runs vertex() on them too.
-		for (uint32_t i = 0; i < p_render_data->rt_instances->size(); i++) {
-			_gather_instance_state((*p_render_data->rt_instances)[i], frame);
-		}
-	}
-	if (instance_state_dispatches.is_empty()) {
-		return;
-	}
-
-	RD *rd = RD::get_singleton();
-	SceneShaderForwardClustered &ss = scene_shader;
-	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-
-	// Batched (Vulkanised 2026, "GPU driven rendering"): one dispatch per material over a job table instead of one per
-	// MultiMesh, which left the GPU idle between ~2 us dispatches of a few hundred records each. Every job starts on a
-	// workgroup of its own; a workgroup finds its job by a binary search over the jobs' first workgroups and reaches
-	// the MultiMesh's records and states by device address. Off: one dispatch per MultiMesh (the A/B baseline).
-	const bool batched = rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state_batched");
-	if (batched) {
-		for (InstanceStateDispatch &d : instance_state_dispatches) {
-			SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(d.material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
-			if (!md || !md->shader_data || !md->shader_data->instance_state.pipeline_batched.is_valid()) {
-				continue;
-			}
-			const uint64_t records = rd->buffer_get_device_address(d.records);
-			const uint64_t states = rd->buffer_get_device_address(d.states);
-			if (records == 0 || states == 0) {
-				continue;
-			}
-			d.params.records_address[0] = uint32_t(records);
-			d.params.records_address[1] = uint32_t(records >> 32);
-			d.params.states_address[0] = uint32_t(states);
-			d.params.states_address[1] = uint32_t(states >> 32);
-			d.batched = true;
-		}
-		struct Sort {
-			_FORCE_INLINE_ bool operator()(const InstanceStateDispatch &a, const InstanceStateDispatch &b) const {
-				if (a.batched != b.batched) {
-					return b.batched;
-				}
-				if (a.material != b.material) {
-					return a.material.get_id() < b.material.get_id();
-				}
-				return a.order < b.order;
-			}
-		};
-		instance_state_dispatches.sort_custom<Sort>();
-		uint32_t group = 0;
-		for (uint32_t i = 0; i < instance_state_dispatches.size(); i++) {
-			InstanceStateDispatch &d = instance_state_dispatches[i];
-			if (!d.batched) {
-				continue;
-			}
-			if (i == 0 || !instance_state_dispatches[i - 1].batched || instance_state_dispatches[i - 1].material != d.material) {
-				group = 0;
-			}
-			d.params.first_group = group;
-			group += (d.count + 63) / 64;
-		}
-	}
-
-	const uint32_t needed = instance_state_dispatches.size();
-	if (needed > instance_state_params_capacity) {
-		if (instance_state_params_buffer.is_valid()) {
-			rd->free_rid(instance_state_params_buffer); // Its uniform set goes with it.
-		}
-		instance_state_params_capacity = MAX(needed, instance_state_params_capacity * 2);
-		instance_state_params_buffer = rd->storage_buffer_create(instance_state_params_capacity * sizeof(InstanceStateParams));
-		instance_state_frame_set = RID();
-	}
-	if (instance_state_frame_buffer.is_null()) {
-		instance_state_frame_buffer = rd->uniform_buffer_create(sizeof(float) * 36);
-		instance_state_frame_set = RID();
-	}
-	instance_state_params.resize(needed * sizeof(InstanceStateParams));
-	for (uint32_t i = 0; i < needed; i++) {
-		memcpy(instance_state_params.ptr() + i * sizeof(InstanceStateParams), &instance_state_dispatches[i].params, sizeof(InstanceStateParams));
-	}
-	rd->buffer_update(instance_state_params_buffer, 0, instance_state_params.size(), instance_state_params.ptr());
-
-	// The times the scene's UBO holds (RenderSceneDataRD::update_ubo()), to the bit: vertex() compares them.
-	const RenderSceneDataRD *sd = p_render_data->scene_data;
-	float frame_data[36] = {};
-	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data);
-	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data + 16); // The scene's previous main camera is this one.
-	float frame_time = sd->time;
-	float prev_time = sd->time;
-	prev_time -= sd->time_step;
-	frame_data[32] = frame_time;
-	frame_data[33] = prev_time;
-	rd->buffer_update(instance_state_frame_buffer, 0, sizeof(frame_data), frame_data);
-
-	if (instance_state_frame_set.is_null() || !rd->uniform_set_is_valid(instance_state_frame_set)) {
-		Vector<RD::Uniform> uniforms;
-		RD::Uniform u;
-		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.binding = 0;
-		u.append_id(instance_state_params_buffer);
-		uniforms.push_back(u);
-		RD::Uniform uf;
-		uf.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-		uf.binding = 1;
-		uf.append_id(instance_state_frame_buffer);
-		uniforms.push_back(uf);
-		instance_state_frame_set = rd->uniform_set_create(uniforms, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
-	}
-	RID base_set = ss.get_instance_state_base_uniform_set();
-
-	RENDER_TIMESTAMP("Instance State"); // Ends at the next timestamp (Prepare 3D Scene): its GPU cost in --gpu-profile.
-	rd->draw_command_begin_label("Instance State");
-	RD::ComputeListID compute_list = rd->compute_list_begin();
-	RID bound_pipeline;
-	const auto bind_pipeline = [&](RID p_pipeline) {
-		if (p_pipeline != bound_pipeline) {
-			rd->compute_list_bind_compute_pipeline(compute_list, p_pipeline);
-			bound_pipeline = p_pipeline;
-			rd->compute_list_bind_uniform_set(compute_list, base_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_BASE);
-			rd->compute_list_bind_uniform_set(compute_list, instance_state_frame_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
-		}
-	};
-	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_STATS") == "1";
-	// For tests: every job is skipped as if its material's uniforms were not uploaded yet. The pictures must not change.
-	static const bool skip_all = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_SKIP") == "1";
-	uint32_t stat_dispatches = 0;
-	uint32_t stat_batched = 0;
-	uint32_t i = 0;
-	while (i < instance_state_dispatches.size()) {
-		const InstanceStateDispatch &d = instance_state_dispatches[i];
-		uint32_t end = i + 1;
-		if (d.batched) {
-			while (end < instance_state_dispatches.size() && instance_state_dispatches[end].batched && instance_state_dispatches[end].material == d.material) {
-				end++;
-			}
-		}
-		SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(d.material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
-		if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
-			i = end;
-			continue;
-		}
-		const bool has_material_set = md->shader_data->instance_state.ubo_size > 0 || !md->shader_data->instance_state.texture_uniforms.is_empty();
-		RID material_set = has_material_set ? md->get_instance_state_uniform_set() : RID();
-		if (skip_all || (has_material_set && material_set.is_null())) {
-			i = end; // Its uniforms are not uploaded yet: vertex() works the values out this frame.
-			continue;
-		}
-
-		if (d.batched) {
-			bind_pipeline(md->shader_data->instance_state.pipeline_batched);
-			if (material_set.is_valid()) {
-				rd->compute_list_bind_uniform_set(compute_list, material_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MATERIAL);
-			}
-			for (uint32_t k = i; k < end; k++) {
-				// Reached by address: declared so the frame graph orders the records' upload before and the passes'
-				// state reads after.
-				rd->compute_list_add_buffer_usage(compute_list, instance_state_dispatches[k].records, false);
-				rd->compute_list_add_buffer_usage(compute_list, instance_state_dispatches[k].states, true);
-			}
-			const InstanceStateDispatch &last = instance_state_dispatches[end - 1];
-			const uint32_t groups = last.params.first_group + (last.count + 63) / 64;
-			static constexpr uint32_t MAX_GROUPS = 65535; // The guaranteed maxComputeWorkGroupCount.
-			for (uint32_t base = 0; base < groups; base += MAX_GROUPS) {
-				uint32_t push[4] = { i, end - i, base, 0 };
-				rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
-				rd->compute_list_dispatch(compute_list, MIN(MAX_GROUPS, groups - base), 1, 1);
-				stat_dispatches++;
-			}
-			for (uint32_t k = i; k < end; k++) {
-				mesh_storage->multimesh_set_instance_state_written(instance_state_dispatches[k].multimesh, frame);
-			}
-			stat_batched += end - i;
-			i = end;
-			continue;
-		}
-
-		RID mm_set = mesh_storage->multimesh_get_instance_state_compute_set(d.multimesh, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
-		if (mm_set.is_null()) {
-			i = end;
-			continue;
-		}
-		bind_pipeline(d.pipeline);
-		rd->compute_list_bind_uniform_set(compute_list, mm_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
-		if (material_set.is_valid()) {
-			rd->compute_list_bind_uniform_set(compute_list, material_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MATERIAL);
-		}
-		uint32_t push[4] = { i, 0, 0, 0 };
-		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
-		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
-		mesh_storage->multimesh_set_instance_state_written(d.multimesh, frame);
-		stat_dispatches++;
-		i = end;
-	}
-	rd->compute_list_end();
-	if (stats) {
-		print_line(vformat("INSTANCE_STATE jobs=%d batched=%d dispatches=%d", instance_state_dispatches.size(), stat_batched, stat_dispatches));
-	}
-	rd->draw_command_end_label();
+	scene_shader.instance_state_pass.update<GeometryInstanceForwardClustered>(p_render_data, frame);
 }
 
 /* MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2) */
@@ -10706,28 +10444,19 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
 				ginstance->instance_state_material = RID();
-				uint32_t state_per = 0;
-				bool state_cull = false;
+				RendererRD::InstanceStateRD::Choice state;
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
 						// Instance state (docs/ideas/gpu-driven-plants.md): the first material with an instance_state() runs
 						// it for the whole MultiMesh; the buffer holds the most vec4s any of them reads.
-						RID m = ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j];
-						SceneShaderForwardClustered::MaterialData *md = m.is_valid() ? static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(m, RendererRD::MaterialStorage::SHADER_TYPE_3D)) : nullptr;
-						if (md && md->shader_data && md->shader_data->instance_state.valid) {
-							if (ginstance->instance_state_material.is_null()) {
-								ginstance->instance_state_material = m;
-							}
-							state_per = MAX(state_per, md->shader_data->instance_state.per);
-							state_cull = state_cull || md->shader_data->instance_state.cull;
-						}
+						scene_shader.instance_state_pass.choose(state, ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j]);
 					}
 				}
 				// The mesh's parts read their owner record's state. Where none of the mesh's own materials has one (a tree's
 				// wood under instanced shoots), the parts' material runs it for the record, if they all share one shader: a
 				// state means what its own shader wrote. Its CULL flags are about the part, not the record, and stay unused.
-				if (ginstance->instance_state_material.is_null()) {
+				if (state.material.is_null()) {
 					RID part_state_material;
 					const SceneShaderForwardClustered::ShaderData *part_state_shader = nullptr;
 					bool one_shader = true;
@@ -10748,11 +10477,12 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 						}
 					}
 					if (part_state_shader && one_shader) {
-						ginstance->instance_state_material = part_state_material;
-						state_per = part_state_shader->instance_state.per;
+						state.material = part_state_material;
+						state.per = part_state_shader->instance_state.per;
 					}
 				}
-				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per, state_cull);
+				ginstance->instance_state_material = state.material;
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
@@ -12088,12 +11818,6 @@ RenderForwardClustered::~RenderForwardClustered() {
 		if (mm_cull.counter_snapshot_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(mm_cull.counter_snapshot_buffer);
 		}
-	}
-	if (instance_state_params_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(instance_state_params_buffer);
-	}
-	if (instance_state_frame_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(instance_state_frame_buffer);
 	}
 
 	if (ss_effects != nullptr) {
