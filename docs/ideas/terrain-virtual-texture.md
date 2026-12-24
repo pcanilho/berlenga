@@ -964,6 +964,23 @@ On the 4090 (A33, floor view with plants, which hide much of the near ground) 17
 held by pages, 0.1% waited for a page and 0.3 to 1.8% found one that holds another face. No face is too steep: max_slope is
 90 degrees since the side pages.
 
+### The patch's two shaders in raster (24 Dec)
+
+Reading a page is not enough in raster: a pixel that takes that branch still runs in the full shader, 136,447 instructions
+and 252 registers with spills, against the page shader's 16,124 and 120. On foot this ground is much of the view, and
+grass in front cuts it into slivers, each shaded in whole 2 x 2 quads: the valley's opaque pass takes 20 to 22 ms at walking
+height on the 4090 (A33), and the meadow's, nine tenths plants, under 3.
+
+So the patch is split as the landscape's tiles are ("What the split's last pixels cost"): GroundSurface3D gives its instance a
+page material and a pick material of its own, made from the patch's copy of the ground's, with the patch's vertex code. The
+pick runs `tm_patch_touched()`, the page lookup and the relief check, depth only, and marks the pixels the page shader may
+draw. Marked ground, ledges the page lacks and missing pages keep the full shader. The page shader drops the print, mud
+and water code, which returns nothing on unmarked ground. The patch follows its Landscape3D (`TerrainMaterial3D.get_page_draw()`),
+so the split's switches and the pages-only and flat diagnostics reach it too.
+
+Setting: `rendering/terrain/virtual_texture/patch_page_shader` (on, read every frame). Test:
+`view.gd --patch --ab=terrain/virtual_texture/patch_page_shader`.
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test

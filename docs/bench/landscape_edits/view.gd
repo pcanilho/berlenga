@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--ab=shading/region_gates,...] [--vt-truth]
+#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--patch] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--ab=shading/region_gates,...] [--vt-truth]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -220,6 +220,31 @@ func _initialize() -> void:
 			world.add_child(grass)
 			grasses.push_back(grass)
 			await process_frame
+	# --patch: the ground a character stands on (GroundSurface3D, 32 m round the camera), a dozen footprints ahead of it.
+	# --patch=coarse: with a sixteenth of its triangles, for a software driver (one thread runs its vertices).
+	if args.has("patch"):
+		var walker := Node3D.new()
+		world.add_child(walker)
+		walker.position = Vector3(eye.x, land.get_height(eye), eye.z)
+		var prints := GroundSurface3D.new()
+		prints.light_budget = true
+		prints.keep_ruts = false
+		prints.ground_type = GroundSurface3D.GROUND_SOIL
+		prints.material = land.material
+		if args["patch"] == "coarse":
+			prints.near_field = false
+			prints.wind_ripples = false
+			prints.detail_spacing = 0.125
+			prints.outer_spacing = 0.5
+		world.add_child(prints)
+		prints.follow_target = prints.get_path_to(walker)
+		prints.height_source = prints.get_path_to(land)
+		for i in 8:
+			await physics_frame
+		for i in 12:
+			var step := eye + Vector3(0.12 if i % 2 == 0 else -0.12, 0, -2.0 - 0.7 * i)
+			prints.press(step, 0.13, land.get_height(step) - 0.06)
+			await physics_frame
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
 	var out: String = args.get("out", "/tmp")
 	var tag := "raster" if raster else "pt"
@@ -295,7 +320,8 @@ func _initialize() -> void:
 					times.append(RenderingServer.viewport_get_measured_render_time_gpu(rid))
 				times.sort()
 				var stats := land.get_stats()
-				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
+				var draws := get_root().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)
+				print("AB %s %s draws=%d page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", draws, stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
 				if turn < 2:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
 			ProjectSettings.set_setting(setting, true)
