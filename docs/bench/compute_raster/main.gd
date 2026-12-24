@@ -1,7 +1,7 @@
 extends Node3D
 # The sun's shadow maps drawn by the compute rasterizer (docs/ideas/software-raster.md, "Moving plants") against the
-# hardware: a field of what it takes (swaying tufts, five-triangle flowers, spheres on the shared shadow material, a
-# mirrored node) and of what it hands back (triangles over a hundred texels wide, a cut-out material).
+# hardware: a field of what it takes (swaying tufts, five-triangle flowers, sails over a hundred texels wide beside small
+# triangles, mirrored) and of what it hands back (large boards, a cut-out material, spheres drawn by clusters).
 #
 # BERLENGA_COMPUTE_RASTER=1 godot --path docs/bench/compute_raster --rendering-driver vulkan -- [options]
 #   --atlas           show the sun's shadow atlas in place of the picture
@@ -44,7 +44,8 @@ func _ready() -> void:
 	add_child(ground)
 	field(tuft_mesh(), sway_material(false), 14000, 1.0, Vector3.ONE)
 	field(tuft_mesh(), sway_material(true), 1500, 0.8, Vector3.ONE)
-	field(petal_mesh(), sway_material(false), 60000, 1.0, Vector3.ONE)
+	field(petal_mesh(0.0), sway_material(false), 60000, 1.0, Vector3.ONE)
+	field(petal_mesh(4.0), sway_material(false), 260, 1.0, Vector3(1, 1, -1))
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.12
 	sphere.height = 0.24
@@ -87,7 +88,7 @@ void vertex() {
 	float t = TIME + INSTANCE_CUSTOM.x * 6.28;
 	float h = max(VERTEX.y, 0.0);
 	float gust = textureLod(gusts, MODEL_MATRIX[3].xz * 0.05, 0.0).r;
-	VERTEX.xz += vec2(sin(t), cos(t * 0.7)) * reach * h * h * (0.5 + gust);
+	VERTEX.xz += vec2(sin(t), cos(t * 0.7)) * reach * min(h * h, 1.0) * (0.5 + gust);
 }
 void fragment() {
 	ALBEDO = vec3(0.2, 0.45, 0.12);
@@ -128,7 +129,8 @@ func tuft_mesh() -> ArrayMesh:
 
 var st_count := 0
 
-func petal_mesh() -> ArrayMesh:
+# Five petals, and with pole_height a sail that high beside them: a triangle past the small ones' span.
+func petal_mesh(pole_height: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for petal in 5:
@@ -136,6 +138,10 @@ func petal_mesh() -> ArrayMesh:
 		for p: Vector3 in [Vector3(0, 0.3, 0), Vector3(-0.02, 0.32, 0.05), Vector3(0.02, 0.32, 0.05)]:
 			st.set_uv(Vector2(p.x, p.y))
 			st.add_vertex(turn * p)
+	if pole_height > 0.0:
+		for p: Vector3 in [Vector3(0, 0.1, 0), Vector3(1.5, 0.3, 0), Vector3(0, pole_height, 0)]:
+			st.set_uv(Vector2(p.x, p.y))
+			st.add_vertex(p)
 	st.generate_normals()
 	st.index()
 	var mesh := st.commit()

@@ -185,7 +185,8 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 void RenderForwardClustered::_compute_raster_shadows() {
 	ComputeRaster &cr = compute_raster;
 	cr.pass_of.clear();
-	if (!RendererRD::MeshStorage::get_singleton()->compute_raster_is_enabled() || !_compute_raster_initialize()) {
+	// Off at run time: the hardware again, for comparisons in one launch (turning it on needs the meshlets built at load).
+	if (!RendererRD::MeshStorage::get_singleton()->compute_raster_is_enabled() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_compute_raster") || !_compute_raster_initialize()) {
 		return;
 	}
 	RD *rd = RD::get_singleton();

@@ -220,8 +220,17 @@ level, in texels of its map):
 - Left to the hardware: materials that discard, use alpha or write depth; clusters and streamed pages; levels whose
   triangles are over 64 texels on average; passes of few triangles; lamps' maps; and passes past 128 MB of depth words.
 
-Setting `rendering/gpu_driven/shadow_compute_raster`, environment `BERLENGA_COMPUTE_RASTER=0/1`.
+Setting `rendering/gpu_driven/shadow_compute_raster`, environment `BERLENGA_COMPUTE_RASTER=0/1` (CPU devices need the 1).
+Turning the setting off at run time gives the hardware's draws back, so one launch can compare the two.
 `BERLENGA_MM_CULL_STATS=1` prints a `COMPUTE_RASTER` line: passes, draws, memory, what was refused and why.
+
+### Checked
+
+`docs/bench/compute_raster` on lavapipe, 960x540, the pass on against off: swaying tufts, flowers and sails past the
+triangle limit, a mirrored node, boards, a cut-out material and clustered spheres. 35 to 55 of 518,400 pixels differ with
+four cascades and 195 with one, scattered single pixels in both directions (two runs with it off: 13). They are texels
+whose centre lies on an edge, or depths one rounding step apart. A first launch still compiles shaders and draws the
+plants at another time: compare warm ones.
 
 ### Sources
 
