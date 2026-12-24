@@ -2363,13 +2363,15 @@ void RenderForwardMobile::_render_shadow_end() {
 		}
 
 		// How many passes share this one's render pass: the longest run into the same framebuffer whose squares fill
-		// their common rectangle, so what is around them is neither loaded nor lost.
+		// their common rectangle, so what is around them is neither loaded nor lost. Two suns' cascades are the most that
+		// lie so; the end stops the search from growing with the cube of a scene's lamps.
+		constexpr uint32_t MAX_JOINED = 8;
 		uint32_t count = 1;
 		Rect2i region = first.rect;
 		if (first.rect.has_area() && (first.restore_in_pass || (first.clear_depth && first.copy_from.is_null()))) {
 			Rect2i whole = first.rect;
 			int64_t area = int64_t(first.rect.size.x) * first.rect.size.y;
-			for (uint32_t n = i + 1; n < order.size(); n++) {
+			for (uint32_t n = i + 1; n < MIN(order.size(), i + MAX_JOINED); n++) {
 				const SceneState::ShadowPass &next = *order[n];
 				bool apart = next.framebuffer == first.framebuffer && next.restore_in_pass == first.restore_in_pass && next.clear_depth == first.clear_depth && !next.copy_only && next.copy_from.is_valid() == first.copy_from.is_valid() && next.rect.has_area();
 				for (uint32_t k = i; apart && k < n; k++) {
