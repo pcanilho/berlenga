@@ -858,7 +858,8 @@ void GroundSurface3D::_update_cells_begin() {
 	cells_row = 0;
 }
 
-// The next rows of the sweep that _update_cells_begin() started. The GPU takes the cells once the last is done.
+// The next rows of the sweep that _update_cells_begin() started. The last one marks the cells for the GPU;
+// an upload before that holds each cell whole, refreshed or as it was.
 void GroundSurface3D::_update_cells_rows(int p_rows) {
 	const int n = ground_n;
 	if (cells_row < 0 || !ground_valid || (int)cells.size() != n * n || (int)cell_inputs.size() != n * n) {
@@ -7965,7 +7966,8 @@ void GroundSurface3D::_notification(int p_what) {
 				_update_cells_begin();
 			}
 			if (cells_row >= 0) {
-				_update_cells_rows(Math::division_round_up(ground_n, REFRESH_STEPS));
+				// Rows by time: a slow tick rate still ends the sweep before the next one starts.
+				_update_cells_rows(MAX(1, (int)Math::ceil(ground_n * delta / REFRESH_SECONDS - 1e-3)));
 			}
 			water_accum += delta;
 			_water_sample(MIN(float(water_accum) / 0.5f, 1.0f));
