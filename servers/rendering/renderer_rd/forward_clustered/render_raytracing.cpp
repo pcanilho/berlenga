@@ -4929,10 +4929,48 @@ bool RenderRaytracing::slot_parts_hold(const void *p_inst) const {
 	return true;
 }
 
+bool RenderRaytracing::mesh_captures_rest(const void *p_inst, uint64_t &r_stamps, bool p_keep) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	const RTVertexCapture::Mode mode = read_capture_mode();
+	r_stamps = 0;
+	for (uint32_t pass = 0; pass < (p_keep ? 2u : 1u); pass++) {
+		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			const CaptureBinding *binding = _capture_binding(surf);
+			if (!binding) {
+				if (is_capture_surface(surf, mode)) {
+					return false; // Its bare mesh stands in until its first capture.
+				}
+				continue;
+			}
+			if (binding->merged || binding->request != UINT32_MAX || binding->dice_surface || has_dice_records(surf)) {
+				return false;
+			}
+			RTDeformedCacheEntry *entry = deformed_pool.get_or_null(binding->entry);
+			// Its last positions caught up with the capture (process_deformed_surface()), so there is nothing left to copy. A
+			// cluster BLAS is built again every frame.
+			if (!entry || !entry->ptr || !entry->ptr->blas.is_valid() || entry->capture.stamp == 0 || entry->cached_change_stamp != entry->capture.stamp ||
+					!entry->prev_pos_seeded || !entry->prev_pos_current || entry->cluster_instance || entry->dice_cluster) {
+				return false;
+			}
+			if (pass == 0) {
+				r_stamps += entry->capture.stamp; // Stamps only rise: the sum is the same for the same captures alone.
+			} else {
+				entry->last_used_frame = RSG::rasterizer->get_frame_number();
+			}
+		}
+	}
+	return true;
+}
+
 bool RenderRaytracing::slot_captures_hold(const RTPersistentInstances &p_persistent, const void *p_inst, const LocalVector<RTCaptureRequest> &p_captures) {
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
 	const RTPersistentInstances::Slot &slot = p_persistent.slots[inst->rt_index];
+	if (inst->data->base_type == RSE::INSTANCE_MESH) {
+		uint64_t stamps = 0;
+		return mesh_captures_rest(inst, stamps, true) && stamps == slot.capture_stamps;
+	}
 	uint32_t captured = 0;
 	for (uint32_t i = slot.merged.begin; i < slot.merged.begin + slot.merged.count; i++) {
 		const RTPersistentInstances::MergedInfo &info = p_persistent.merged[i];
@@ -7619,6 +7657,9 @@ static bool rt_persistent_validate() {
 // RTTlasBuilder::MMRefusal. Kinds still on the per-frame path are named, so the gate's mm_not_kept can be read.
 static constexpr uint32_t RT_MM_REFUSALS = 17;
 static uint64_t rt_mm_refusals[RT_MM_REFUSALS] = {};
+// The same for the mesh instances written this frame (RT_TLAS_MESH_REFUSE line), by RTTlasBuilder::MeshRefusal.
+static constexpr uint32_t RT_MESH_REFUSALS = 9;
+static uint64_t rt_mesh_refusals[RT_MESH_REFUSALS] = {};
 // Persistent slots: why each listed instance kept its slot or not (keep_refusal(); 6 null, 7 no rt_index, 8 a rested stand-in woke, 9 a capture was
 // lost), and of
 // those, how many are MultiMeshes (RT_TLAS_KEEP line).
@@ -13318,7 +13359,20 @@ private:
 	// Persistent instance slots: the instance's entries move from the per-frame arrays into its slot.
 	RTPersistentInstances *persistent = nullptr;
 	RTPersistentInstances::Mark _persistent_mark() const;
-	bool _persistable(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const;
+	enum MeshRefusal {
+		MESH_STORED,
+		MESH_NO_SLOT,
+		MESH_SKINNED,
+		MESH_HIT_GROUP_PENDING,
+		MESH_CAPTURED,
+		MESH_BILLBOARD,
+		MESH_DEFORMED,
+		MESH_CAGE_ANIMATED,
+		MESH_LEVEL_LOADING,
+	};
+	// Planned with capture surfaces; a skinned instance, dynamic too, is refused before.
+	static bool _mesh_captured(const RTPlanInstance &p_record) { return (p_record.flags & RT_PLAN_INSTANCE_DYNAMIC) || p_record.capture_count > 0; }
+	MeshRefusal _mesh_refusal(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const;
 	void _persistent_commit(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record, const RTPersistentInstances::Mark &p_mark);
 	bool _persistent_listed_twice(const Instance &p_inst) const;
 	void _persistent_store(const Instance &p_inst, const RTPersistentInstances::Mark &p_mark, uint32_t p_rest_mask = 0, uint32_t p_cage_mask = 0, uint16_t p_slot_flags = 0);
@@ -13692,32 +13746,42 @@ RTPersistentInstances::Mark RTTlasBuilder::_persistent_mark() const {
 	return mark;
 }
 
-// Whether the instance's entries follow from its own state alone, so they stay valid while its rt_generation does.
-bool RTTlasBuilder::_persistable(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const {
-	if (p_inst.rt_index == UINT32_MAX || p_inst.mesh_instance.is_valid()) {
-		return false;
+// Whether the instance's entries follow from its own state alone, so they stay valid while its rt_generation does:
+// MESH_STORED, or why not.
+RTTlasBuilder::MeshRefusal RTTlasBuilder::_mesh_refusal(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const {
+	if (p_inst.rt_index == UINT32_MAX) {
+		return MESH_NO_SLOT;
+	}
+	if (p_inst.mesh_instance.is_valid()) {
+		return MESH_SKINNED;
 	}
 	const uint8_t needed = RT_PLAN_INSTANCE_VALID | RT_PLAN_INSTANCE_HIT_GROUPS_READY;
-	if ((p_record.flags & needed) != needed || (p_record.flags & RT_PLAN_INSTANCE_DYNAMIC) || p_record.pending_surfaces > 0 || p_record.capture_count > 0) {
-		return false;
+	if ((p_record.flags & needed) != needed || p_record.pending_surfaces > 0) {
+		return MESH_HIT_GROUP_PENDING;
+	}
+	// Captured, its entries stay valid while every surface keeps its capture (slot_captures_hold()).
+	uint64_t capture_stamps = 0;
+	if (_mesh_captured(p_record) && !rt.mesh_captures_rest(&p_inst, capture_stamps, false)) {
+		return MESH_CAPTURED;
 	}
 	for (uint32_t g = 0; g < p_record.group_count; g++) {
 		if (p_arena.groups[p_record.range_begin + g].key.billboard.is_camera_dependent()) {
-			return false;
+			return MESH_BILLBOARD;
 		}
 	}
 	for (uint32_t s = 0; s < p_record.surface_count; s++) {
 		const RTPlanSurface &surface = p_arena.surfaces[p_record.range_begin + s];
-		if (surface.deformed_kind != RT_PLAN_DEFORMED_NONE) {
-			return false;
+		if (surface.deformed_kind == RT_PLAN_DEFORMED_MESH_INSTANCE) {
+			return MESH_DEFORMED;
 		}
 		const SurfaceCache *surf = static_cast<const SurfaceCache *>(surface.surf);
 		// An animated cage moves every frame.
 		if (surf && rt.is_cage_animated_surface(surf, ctx.capture_mode)) {
-			return false;
+			return MESH_CAGE_ANIMATED;
 		}
 	}
-	return true;
+	// A cached cluster LOD level still loading: full detail or a coarser level stands in this frame only.
+	return rt.dag_level_pending ? MESH_LEVEL_LOADING : MESH_STORED;
 }
 
 // Moves what _apply_mesh_instance just appended past p_mark into the instance's slot, or frees the slot when the
@@ -13726,14 +13790,23 @@ void RTTlasBuilder::_persistent_commit(const Instance &p_inst, const RTPlanArena
 	if (_persistent_listed_twice(p_inst)) {
 		return; // The first copy holds the slot, this one stays per frame.
 	}
-	// A cached cluster LOD level still loading: full detail or a coarser level stands in this frame only.
-	if (rt.dag_level_pending || !_persistable(p_inst, p_arena, p_record)) {
+	const MeshRefusal refusal = _mesh_refusal(p_inst, p_arena, p_record);
+	if (rt_row_stats()) {
+		rt_mesh_refusals[refusal]++;
+	}
+	if (refusal != MESH_STORED) {
 		persistent->free_slot(p_inst.rt_index);
 		return;
 	}
 	bool plain = merged_infos.is_empty() && part_infos.is_empty() && slot_blocks.is_empty() && rt.mm_record_jobs.size() == p_mark.jobs && rt.cage_jobs.size() == p_mark.cage_jobs;
 	for (uint32_t i = p_mark.tlas; plain && i < rt.tlas_instances.transforms.size(); i++) {
 		plain = rt.tlas_instances.transforms[i] == p_inst.transform;
+	}
+	if (_mesh_captured(p_record)) {
+		// Not moved in place: a capture can follow the instance's place.
+		_persistent_store(p_inst, p_mark, 0, 0, RTPersistentInstances::SLOT_CAPTURED);
+		rt.mesh_captures_rest(&p_inst, persistent->slots[p_inst.rt_index].capture_stamps, false);
+		return;
 	}
 	_persistent_store(p_inst, p_mark, 0, 0, !plain ? 0 : RTPersistentInstances::SLOT_PLAIN | (p_inst.mirror ? RTPersistentInstances::SLOT_MIRROR : 0));
 }
@@ -17929,6 +18002,12 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				refusals += vformat("%s%d", r ? "," : "", int64_t(rt_mm_refusals[r] / frames));
 				rt_mm_refusals[r] = 0;
 			}
+			String mesh_refusals;
+			for (uint32_t r = 0; r < RT_MESH_REFUSALS; r++) {
+				mesh_refusals += vformat("%s%d", r ? "," : "", int64_t(rt_mesh_refusals[r] / frames));
+				rt_mesh_refusals[r] = 0;
+			}
+			print_line("RT_TLAS_MESH_REFUSE mesh instances written a frame by why their slot wasn't stored (stored, no slot, skinned, hit group pending, captured, billboard, deformed, animated cage, level loading): " + mesh_refusals);
 			print_line("RT_TLAS_MM_REFUSE MultiMeshes a frame by why their slot wasn't stored (stored, particles, hit group pending, captured, trails, waits capture, billboard, no instance data, merged, no slot, GPU job provisional, cage jobs, expansion incomplete, source, rest variants, cage pending, records moved): " + refusals);
 			print_line("RT_TLAS_KEEP instances a frame by slot outcome (kept, no slot, not live or motion, changed, LOD switch, material, null, no rt_index, rest woke, capture lost): " + keep);
 			// What the geometry rows hold this frame (docs/ideas/pt-light-ray-cost.md, "The megakernel's pt_state"): rows

@@ -63,3 +63,9 @@ from its instance to a level's switch, and is written again once the camera or t
 the usual hysteresis-free bound on a distance-based level (a moved point's distance changes by at most the move), so the
 level never differs from a fresh one. `persistent_mm --scene=lods` walks a camera past the switches with slots on and
 off: 0 px differ, and `BERLENGA_PERSISTENT_VALIDATE=1` finds a wrong bound at once (it did, with the bound removed).
+
+A log line naming why each mesh instance was written (`RT_TLAS_MESH_REFUSE`, `BERLENGA_TLAS_CPU_STATS`) then showed that
+the valley's 1,145 were not these: 1,104 of them are terrain and sward pieces whose vertex() makes their shape, traced
+from a capture. Those keep their slots too now, for as long as every surface keeps the capture it was written with
+(`RenderRaytracing::mesh_captures_rest()`): no new capture this frame, its last positions caught up, and a BLAS nothing
+rebuilds. `persistent_mm --scene=shaped`: 32 of 40 pieces kept, the 8 that sway written, 0 px differ.
