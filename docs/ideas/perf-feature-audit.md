@@ -38,6 +38,9 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_light_memory` | 1 with lamps | 0 in a lamp-lit scene |
 | `cull_records` against `cull_records_drawn` | drawn well below | equal, or 0 records with MultiMeshes on screen |
 | `cull_uncut` | few | most MultiMesh draws |
+| `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
+| `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
+| `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `shadow_views` against `shadow_cascades` | below: the rest of the sun's cascades are kept from earlier frames | equal in every frame with a still camera |
@@ -54,6 +57,13 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
+| `rt_moving_shaped`, `rt_moving_kept` of `rt_moving_copies` | nearly all: a hit does not pose the plant or the blade again | low |
+| `rt_moving_posed_again` | 0 with plants and grass from the engine's generators | above 0: a shader without `rt_vertex_hit_no_inputs` |
+| `rt_moving_caged` | plants past `vertex_capture_memory_budget_mb` whose shader keeps nothing | plants of the engine's generators |
+| `rt_moving_still` | few: far plants whose sway is under a pixel | stays high once the cages are built |
+| `rt_moving_off_view` | plants out of view: they stand still by design (`vertex_capture_rest_distance`) | |
+| `rt_moving_waiting` | 0 once the scene has settled | stays above 0: missing from the picture |
+| `rt_thin_caster_copies`, `rt_thin_share_percent` | the blades and leaves; 10 | 0 copies, or 100 |
 | `ground_searches_worker`, `ground_searches_kept`, `ground_searches_update` (over the timed frames) | the first two add up to `frames` (kept when the camera stands still), the last 0 | `ground_searches_update` near `frames`: the search is back on the main thread |
 | `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |

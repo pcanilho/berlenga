@@ -48,11 +48,28 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_LIGHT_MEMORY,
 	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
+	// Copies of what vertex() moves (plants, grass), by what a hit on them has to work out. Counted when the counters were
+	// last asked for.
+	PERF_RT_MOVING_COPIES,
+	PERF_RT_MOVING_SHAPED, // Captured in their pose: the hit doesn't pose them again.
+	PERF_RT_MOVING_KEPT, // The hit reads what vertex() kept once a copy (RT_KEEP_0 to 2).
+	PERF_RT_MOVING_CAGED, // They follow a cage, or their plant's, and the hit works out the rest of their sway itself.
+	PERF_RT_MOVING_POSED_AGAIN, // The hit runs all of vertex() again.
+	PERF_RT_MOVING_STILL, // In view, traced as the mesh at rest.
+	PERF_RT_MOVING_OFF_VIEW, // Out of view, traced as the mesh at rest.
+	PERF_RT_MOVING_WAITING, // Not traced yet: their capture or hit shader is on its way.
+	PERF_RT_THIN_CASTER_COPIES, // Copies whose light only a share of the shadow rays filters.
+	PERF_RT_THIN_SHARE_PERCENT, // That share for light seen directly; after a bounce it is less.
 	// Rasterizer.
 	PERF_CULL_RECORDS, // MultiMesh records tested on the GPU, all views.
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
 	PERF_CULL_JOBS,
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
+	PERF_MESH_PARTS, // Instanced parts (a plant's leaves) of the MultiMesh records tested on the GPU, all views.
+	PERF_MESH_PARTS_DRAWN, // Of those, drawn: their record shows, and its distance keeps them. Read back as above.
+	PERF_STATE_RECORDS, // MultiMesh records (blades, plants) whose instance_state() ran, once for all their vertices.
+	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
+	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
 	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
@@ -117,6 +134,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
 	PERF_READBACK_PLANTS = 8, // Counted on the processor, but over every part.
+	PERF_READBACK_RT_MOVING = 16,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -163,6 +181,19 @@ inline void perf_feature_add(RenderingPerfFeature p_feature, int64_t p_value) {
 	rendering_perf_features[p_feature].fetch_add(p_value, std::memory_order_relaxed);
 }
 
+// For what a frame does once, in whichever of its renders comes first (a MultiMesh's instance state): the frame's sum,
+// which the next frame's first render publishes. Render thread.
+inline void perf_feature_add_render(RenderingPerfFeature p_feature, int64_t p_value, uint64_t p_frame) {
+	static uint64_t frames[PERF_FEATURE_MAX] = {};
+	static int64_t sums[PERF_FEATURE_MAX] = {};
+	if (frames[p_feature] != p_frame) {
+		perf_feature_set(p_feature, sums[p_feature]);
+		frames[p_feature] = p_frame;
+		sums[p_feature] = 0;
+	}
+	sums[p_feature] += p_value;
+}
+
 inline Dictionary perf_features_get() {
 	static const char *names[] = {
 		"rt_slots_kept",
@@ -183,10 +214,25 @@ inline Dictionary perf_features_get() {
 		"rt_light_memory",
 		"rt_radiance_cells_percent",
 		"rt_radiance_ready_percent",
+		"rt_moving_copies",
+		"rt_moving_shaped",
+		"rt_moving_kept",
+		"rt_moving_caged",
+		"rt_moving_posed_again",
+		"rt_moving_still",
+		"rt_moving_off_view",
+		"rt_moving_waiting",
+		"rt_thin_caster_copies",
+		"rt_thin_share_percent",
 		"cull_records",
 		"cull_records_drawn",
 		"cull_jobs",
 		"cull_uncut",
+		"mesh_parts",
+		"mesh_parts_drawn",
+		"state_records",
+		"state_records_whole",
+		"state_records_left",
 		"cluster_jobs",
 		"parts_tested",
 		"parts_drawn",
@@ -244,6 +290,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING, std::memory_order_relaxed);
 	return counters;
 }
