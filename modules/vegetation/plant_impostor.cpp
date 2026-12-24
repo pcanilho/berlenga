@@ -240,6 +240,7 @@ struct BakeSurface {
 	Vector3 under = Vector3(1, 1, 1); // Its leaf_under: a measured lower face's albedo over the upper's (then no leaf_underside).
 	float underside = 0.0f; // The tree leaf shader's leaf_underside: a leaf's back is paler (the BACK of the card).
 	float tint = 0.0f; // The tree leaf shader's crown_tint_variation: how much of each tree's hashed crown tone this surface takes.
+	bool leaf = false; // The tree leaf shader's surface: what the seasons colour and drop (the rest is wood).
 };
 
 // The ray planes' and cards' back light (light through over the albedo) as their texture holds it: over this. A thin leaf
@@ -254,6 +255,8 @@ struct BakeSample {
 	float visibility = 1.0f; // Sky visibility (1 - crown occlusion): the material's AO.
 	float tint = 0.0f; // The share of the per-tree crown tone (BakeSurface::tint).
 	float depth = -1e30f; // Towards the viewer, from the centre.
+	bool leaf = false; // A leaf's (BakeSurface::leaf).
+	bool wood = false; // Wood stands here, whether or not a leaf hides it.
 };
 
 // A sample's dither in triangle p_t: the pixel's noise turned by the golden ratio per triangle, so that cards lying over
@@ -454,6 +457,7 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 					o *= occ_on;
 				}
 			}
+			s.leaf = shader_declares(mat, "leaf_underside");
 			const Variant under = mat->get_shader_parameter(SNAME("leaf_under"));
 			if (under.get_type() == Variant::VECTOR3) {
 				s.under = Vector3(under).maxf(1e-3f);
@@ -827,13 +831,13 @@ Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_fram
 	return make_impostor_filtered(p_mesh, p_frames, p_frame_size, false);
 }
 
-Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed) {
+Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed, bool p_seasons) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), Ref<ArrayMesh>());
 	if (Ref<ArrayMesh>(p_mesh).is_valid() && !Ref<ArrayMesh>(p_mesh)->get_parts().is_empty()) {
 		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
 		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
 		if (flat.is_valid() && flat != p_mesh) {
-			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light, p_compressed);
+			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light, p_compressed, p_seasons);
 			if (impostor.is_valid()) {
 				// The plant itself, not the flat copy it was baked from: the impostor kept every leaf of that copy in
 				// memory, drawn by no one but the path tracer, which draws the parts.
@@ -883,6 +887,15 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	// With filtered light, also the length of the texel's mean normal (1: one facing; near 0: leaves every way), so
 	// the light is that of the leaves' spread of normals, not of their mean.
 	has_shade = has_shade || p_filtered_light;
+	// For a crown whose leaves turn and fall (VegetationField3D's far trees): the leaves' share of each texel's colour and
+	// the cover its wood has alone, so that one picture is drawn in every season. The tone's share is the leaves' then.
+	float leaf_tone = 0.0f;
+	bool leaves = false;
+	for (const BakeSurface &s : surfaces) {
+		leaf_tone = s.leaf ? MAX(leaf_tone, s.tint) : leaf_tone;
+		leaves = leaves || s.leaf;
+	}
+	const bool seasons = p_seasons && has_shade && leaves;
 	Vector<uint8_t> shade_data;
 	if (has_shade) {
 		shade_data.resize(atlas * atlas * 4);
@@ -926,6 +939,10 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	LocalVector<Vector3> frame_reflected, frame_through;
 	frame_reflected.resize_initialized(frames * frames);
 	frame_through.resize_initialized(frames * frames);
+	LocalVector<Vector3> frame_wood; // Colour of the wood seen, and how much of it.
+	LocalVector<float> frame_wood_w;
+	frame_wood.resize_initialized(frames * frames);
+	frame_wood_w.resize_initialized(frames * frames);
 	// Each frame on its own worker: they write disjoint parts of the atlas.
 	auto bake_frame = [&](uint32_t p_index) {
 		const int fx = int(p_index) % frames;
@@ -989,6 +1006,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 						}
 						const float z = a.z * w0 + b.z * w1 + c.z * w2;
 						BakeSample &out = samples[y * hi + x];
+						out.wood = out.wood || !s.leaf;
 						if (z <= out.depth) {
 							continue;
 						}
@@ -1001,6 +1019,8 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 							continue; // cut out: what lies behind shows through
 						}
 						hit.depth = z;
+						hit.leaf = s.leaf;
+						hit.wood = out.wood;
 						out = hit;
 					}
 				}
@@ -1017,6 +1037,8 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				float vis = 0.0f;
 				float tint = 0.0f;
 				float lit[2][CrownLight::DIRS] = {};
+				float leaf_w = 0.0f;
+				int wood = 0;
 				int hits = 0;
 				for (int sy = 0; sy < SS; sy++) {
 					for (int sx = 0; sx < SS; sx++) {
@@ -1046,12 +1068,22 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 							depth += b.depth;
 							vis += b.visibility;
 							tint += b.tint * w;
+							if (b.leaf) {
+								leaf_w += w;
+							} else {
+								frame_wood[p_index] += b.albedo * w;
+								frame_wood_w[p_index] += w;
+							}
+							wood += b.wood ? 1 : 0;
 							hits++;
 						}
 					}
 				}
 				const int64_t o = (int64_t(fy * size + y) * atlas + fx * size + x) * 4;
 				if (hits == 0) {
+					if (seasons) {
+						sd_ptr[o + 3] = 0;
+					}
 					continue;
 				}
 				filled[o / 4] = 1;
@@ -1076,8 +1108,11 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				nd[3] = uint8_t(Math::round(CLAMP(back_r / (back_r + 1.0f), 0.0f, 1.0f) * 255.0f));
 				if (sd_ptr) {
 					sd_ptr[o] = uint8_t(Math::round(CLAMP(vis / float(hits), 0.0f, 1.0f) * 255.0f));
-					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP(tint / alb_w, 0.0f, 1.0f) * 255.0f));
+					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP((seasons ? leaf_w : tint) / alb_w, 0.0f, 1.0f) * 255.0f));
 					sd_ptr[o + 2] = uint8_t(Math::round((p_filtered_light ? spread : 1.0f) * 255.0f));
+					if (seasons) {
+						sd_ptr[o + 3] = uint8_t(Math::round(float(wood) / float(SS * SS) * 255.0f));
+					}
 				}
 				for (int c = 0; c < 8 && has_sun; c++) {
 					float v = 0.0f;
@@ -1241,8 +1276,8 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		mat->set_shader_parameter("instance_tint", tinted);
 	}
 	if (has_sun) {
-		mat->set_shader_parameter("impostor_sun", ImageTexture::create_from_image(sun_img[0]));
-		mat->set_shader_parameter("impostor_sun_facing", ImageTexture::create_from_image(sun_img[1]));
+		mat->set_shader_parameter("impostor_sun", atlas_texture(sun_img[0]));
+		mat->set_shader_parameter("impostor_sun_facing", atlas_texture(sun_img[1]));
 		mat->set_shader_parameter("has_sun", true);
 		mat->set_shader_parameter("half_size", box.size * 0.5f);
 	}
@@ -1254,6 +1289,17 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	if (let_through.dot(LUMA) > 1e-6f) {
 		const Vector3 ratio = let_through / reflected.maxf(1e-6f);
 		mat->set_shader_parameter("back_tint", ratio * (reflected.dot(LUMA) / let_through.dot(LUMA)));
+	}
+	if (seasons) {
+		Vector3 wood;
+		float wood_w = 0.0f;
+		for (int k = 0; k < frames * frames; k++) {
+			wood += frame_wood[k];
+			wood_w += frame_wood_w[k];
+		}
+		mat->set_shader_parameter("has_seasons", true);
+		mat->set_shader_parameter("wood_albedo", wood_w > 0.0f ? wood / wood_w : Vector3());
+		mat->set_shader_parameter("leaf_tone", leaf_tone);
 	}
 	mat->set_shader_parameter("frames", float(frames));
 	Ref<Image> rect_img = Image::create_empty(frames, frames, false, Image::FORMAT_RGBAF);
@@ -1423,6 +1469,12 @@ uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it 
 uniform vec3 back_tint = vec3(1.0); // the colour of the light let through, over the albedo (the atlas has its amount)
 uniform sampler2D impostor_shade : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool has_shade = false;
+// A crown in its season: impostor_shade's g is the leaves' share of the texel's colour, its a the cover of the wood alone.
+uniform bool has_seasons = false;
+uniform vec3 wood_albedo = vec3(0.0);
+uniform float leaf_tone = 0.0; // the share of the per-tree crown tone the leaves take
+uniform vec3 leaf_tint = vec3(1.0); // the leaves' colour over the one baked
+uniform float leaf_cover = 1.0; // from the wood alone (0) to the crown as baked (1)
 uniform bool instance_tint = false; // the instance colour tints the albedo, as it does the source's
 #ifdef FILTERED_LIGHT
 // The share of the texel's leaves in the sun (the rest are in the shade of other leaves), linear in the direction to it
@@ -1644,14 +1696,27 @@ void fragment() {
 	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv12.zw, dx, dy, edge);
 	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
 	float sky_vis = 1.0;
+	float leaves_left = 1.0;
 	vec3 spread = vec3(1.0);
 	if (has_shade) {
-		vec3 s0 = frame_tex(impostor_shade, v_f01.xy, v_quad_uv0.zw, dx, dy, edge).rgb;
-		vec3 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv12.xy, dx, dy, edge).rgb;
-		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv12.zw, dx, dy, edge).rgb;
+		vec4 s0 = frame_tex(impostor_shade, v_f01.xy, v_quad_uv0.zw, dx, dy, edge);
+		vec4 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv12.xy, dx, dy, edge);
+		vec4 s2 = frame_tex(impostor_shade, v_f2, v_uv12.zw, dx, dy, edge);
 		vec2 shade_s = s0.rg * wn.x + s1.rg * wn.y + s2.rg * wn.z;
 		sky_vis = shade_s.x;
-		albedo *= mix(vec3(1.0), v_tone, vec3(shade_s.y));
+		float tone = shade_s.y;
+		if (has_seasons) {
+			// The leaves left, turned, over the wood that those gone no longer hide.
+			float share = shade_s.y;
+			vec3 leaf = max(albedo - (1.0 - share) * wood_albedo, vec3(0.0));
+			float whole = cover;
+			cover = mix(min(v_w.x * s0.a + v_w.y * s1.a + v_w.z * s2.a, whole), whole, leaf_cover);
+			float left = clamp(leaf_cover * whole / max(cover, 1e-4), 0.0, 1.0); // of the share the leaves had
+			albedo = leaf * leaf_tint * left + wood_albedo * (1.0 - share * left);
+			leaves_left = left;
+			tone = share * left * leaf_tone;
+		}
+		albedo *= mix(vec3(1.0), v_tone, vec3(tone));
 		spread = vec3(s0.b, s1.b, s2.b);
 	}
 	albedo = vegetation_light_tint(albedo * v_tint, v_w.w);
@@ -1714,7 +1779,7 @@ void fragment() {
 	float specular = 0.35;
 	vec3 fire_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float burnt = fire_foliage_apply(fire_state_at(fire_w.xz), clamp(fire_w.y - v_root.y, 0.0, 2.0 * radius), fract(v_quad_uv0.z * 37.0 + v_quad_uv0.w * 11.0), albedo, rough);
-	back *= 1.0 - burnt;
+	back *= leaves_left * (1.0 - burnt);
 	weather_wetness_apply(max(weather_wetness_at(v_world), weather_canopy_wetness_at(v_world)), n_world.y, metallic, 0.15, albedo, rough);
 	weather_frost_apply(weather_frost_at(v_world), n_world.y, albedo, rough);
 	weather_rime_apply(weather_rime_at(v_world), n_world, v_world, albedo, rough);

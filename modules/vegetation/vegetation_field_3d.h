@@ -791,6 +791,11 @@ private:
 		LocalVector<Ref<Mesh>> traced;
 		LocalVector<Vector3> look_leaf; // Per look: the lobes' colour (linear), when recoloured
 		LocalVector<float> look_keep; // Per look: the share of lobes kept
+		// Per look, for the crown's picture: its leaves' colour over the mesh's, and the crown's cover from its wood alone
+		// (0) to the mesh's (1); under 0: leafier than the mesh, whose own leaves cannot say (the hull's lobes stand in).
+		LocalVector<Vector3> look_tint;
+		LocalVector<float> look_cover;
+		Ref<Mesh> crown; // The species' mesh, its crown pictured leaf by leaf (_far_picture()); null: the source alone
 		Ref<Mesh> source; // The crown hull (or the species' last mesh)
 		bool recolor = false; // looks are the hull recoloured (seasonal); else the source as it is
 		bool valid = false;
@@ -830,6 +835,21 @@ private:
 	int far_tree_count = 0;
 	int far_tree_skyline_count = 0; // Of far_tree_count: kept for the skyline
 	Ref<Mesh> _far_tree_look(int p_species, int p_look);
+	// The far trees' pictures, baked from the trees' own leaves (PlantGenerator::crown_picture) one at a time on a worker,
+	// each kept for the species' mesh; the crown hull's stand in until then.
+	struct FarPictureJob {
+		Ref<Mesh> crown;
+		Ref<Mesh> hull;
+		Ref<ArrayMesh> picture;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	FarPictureJob *far_picture_job = nullptr;
+	LocalVector<int> far_picture_queue; // far_tree_kinds waiting for theirs
+	HashMap<ObjectID, Ref<ArrayMesh>> far_pictures; // by the species' mesh; null: it cannot be baked
+	static void _far_picture_task(void *p_job);
+	const Ref<ArrayMesh> *_far_picture(int p_species);
+	bool _far_pictures_update();
+	void _far_picture_wait();
 	void _far_trees_publish();
 	bool far_trees_traced = false;
 	float _tree_end() const;

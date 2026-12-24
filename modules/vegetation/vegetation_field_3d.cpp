@@ -7327,13 +7327,92 @@ Ref<Mesh> VegetationField3D::_far_tree_look(int p_species, int p_look) {
 		return kind.traced[p_look];
 	}
 	if (kind.impostor[p_look].is_null()) {
-		Ref<ArrayMesh> imp = PlantGenerator::make_impostor(kind.traced[p_look], 8, 64);
+		const Ref<ArrayMesh> *picture = kind.crown.is_valid() && kind.look_cover[p_look] >= 0.0f ? _far_picture(p_species) : nullptr;
+		Ref<ArrayMesh> imp;
+		if (picture && picture->is_valid()) {
+			// One picture of the crown in leaf for every season: the look turns its leaves and lets them fall.
+			imp = (*picture)->duplicate();
+			const Ref<ShaderMaterial> baked = (*picture)->surface_get_material(0);
+			const Ref<ShaderMaterial> mat = baked->duplicate();
+			mat->set_shader_parameter(SNAME("leaf_tint"), kind.look_tint[p_look]);
+			mat->set_shader_parameter(SNAME("leaf_cover"), kind.look_cover[p_look]);
+			imp->surface_set_material(0, mat);
+		} else {
+			imp = PlantGenerator::make_impostor(kind.traced[p_look], 8, 64);
+			const Ref<ShaderMaterial> mat = imp.is_valid() ? Ref<ShaderMaterial>(imp->surface_get_material(0)) : Ref<ShaderMaterial>();
+			if (mat.is_valid()) {
+				mat->set_shader_parameter(SNAME("wind_bend"), 0.0f); // A tree is no grass stem: at rest, as its picture.
+			}
+		}
 		if (imp.is_valid()) {
 			imp->set_meta(SNAME("impostor_of"), kind.traced[p_look]);
 			kind.impostor[p_look] = imp;
 		}
 	}
 	return kind.impostor[p_look];
+}
+
+void VegetationField3D::_far_picture_task(void *p_job) {
+	FarPictureJob *job = static_cast<FarPictureJob *>(p_job);
+	job->picture = PlantGenerator::crown_picture(job->crown, job->hull);
+}
+
+// The picture of a species' crown, or null while it is baked: asked for here, given to the trees when it is done.
+const Ref<ArrayMesh> *VegetationField3D::_far_picture(int p_species) {
+	const FarTreeKind &kind = far_tree_kinds[p_species];
+	const Ref<ArrayMesh> *have = far_pictures.getptr(kind.crown->get_instance_id());
+	if (!have && !far_picture_queue.has(p_species)) {
+		far_picture_queue.push_back(p_species);
+	}
+	return have;
+}
+
+// Takes a finished picture and starts the next; true while there are any to come.
+bool VegetationField3D::_far_pictures_update() {
+	if (far_picture_job) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(far_picture_job->task)) {
+			return true;
+		}
+		_far_picture_wait();
+	}
+	while (!far_picture_queue.is_empty()) {
+		const int s = far_picture_queue[0];
+		far_picture_queue.remove_at(0);
+		if (s >= int(far_tree_kinds.size()) || far_tree_kinds[s].crown.is_null() || far_pictures.has(far_tree_kinds[s].crown->get_instance_id())) {
+			continue;
+		}
+		far_picture_job = memnew(FarPictureJob);
+		far_picture_job->crown = far_tree_kinds[s].crown;
+		far_picture_job->hull = far_tree_kinds[s].source;
+		far_picture_job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_far_picture_task, far_picture_job, false, SNAME("Far tree picture"));
+		return true;
+	}
+	return false;
+}
+
+// The picture being baked, waited for and taken: its species' looks are made again from it.
+void VegetationField3D::_far_picture_wait() {
+	if (!far_picture_job) {
+		return;
+	}
+	WorkerThreadPool *wtp = WorkerThreadPool::get_singleton();
+	while (!wtp->is_task_completed(far_picture_job->task)) {
+		RS::get_singleton()->sync(); // It may be waiting for a mesh read back (PlantGenerator::make_sets).
+		OS::get_singleton()->delay_usec(200);
+	}
+	wtp->wait_for_task_completion(far_picture_job->task);
+	const ObjectID id = far_picture_job->crown->get_instance_id();
+	far_pictures.insert(id, far_picture_job->picture);
+	for (FarTreeKind &kind : far_tree_kinds) {
+		if (far_picture_job->picture.is_valid() && kind.crown.is_valid() && kind.crown->get_instance_id() == id) {
+			for (Ref<Mesh> &m : kind.impostor) {
+				m.unref();
+			}
+			far_tree_dirty = true;
+		}
+	}
+	memdelete(far_picture_job);
+	far_picture_job = nullptr;
 }
 
 // The tiles' trees into one MultiMesh per species and look.
@@ -7356,6 +7435,7 @@ void VegetationField3D::_far_trees_publish() {
 			far_tree_mmi[i] = nullptr;
 		}
 	}
+	int pictured = 0; // Of the far trees: drawn from their own leaves (crown_picture)
 	far_tree_count = 0;
 	far_tree_skyline_count = 0;
 	for (const KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
@@ -7407,6 +7487,13 @@ void VegetationField3D::_far_trees_publish() {
 			}
 		}
 		far_tree_count += n;
+		const Ref<ShaderMaterial> mat = !far_trees_traced && mesh->get_surface_count() > 0 ? Ref<ShaderMaterial>(mesh->surface_get_material(0)) : Ref<ShaderMaterial>();
+		if (mat.is_valid() && bool(mat->get_shader_parameter(SNAME("has_seasons")))) {
+			pictured += n;
+		}
+	}
+	if (far_tree_count > 0 && !far_trees_traced && far_picture_queue.is_empty() && !far_picture_job) {
+		print_verbose(vformat("FAR_TREES %d of %d drawn as pictures of their own leaves, the rest as their crown hulls'.", pictured, far_tree_count));
 	}
 }
 
@@ -7510,6 +7597,7 @@ void VegetationField3D::_far_tree_kinds() {
 	far_tree_season_key = _far_tree_season_key();
 	far_tree_kinds.clear();
 	far_tree_kinds.resize(canopy_sp.size());
+	far_picture_queue.clear();
 	const int S = canopy_species.size();
 	const bool banded = canopy_bands > 0 && int(canopy_band_season.size()) == canopy_bands * S && int(canopy_autumn.size()) == S && S == int(canopy_sp.size());
 	for (uint32_t s = 0; s < canopy_sp.size(); s++) {
@@ -7534,6 +7622,8 @@ void VegetationField3D::_far_tree_kinds() {
 		// leaf apart); baked when a tree first uses one (_far_tree_look).
 		LocalVector<Vector3> look_leaf;
 		LocalVector<float> look_keep;
+		LocalVector<Vector3> look_tint;
+		LocalVector<float> look_cover;
 		const bool seasonal = banded && canopy_species[s].preset >= 0 && traced->has_meta(SNAME("tree_far_hull_lobe_vertices"));
 		if (seasonal) {
 			// As the hull colours itself for the generator's season (TreeGenerator's crown hull): the leaves in leaf,
@@ -7549,6 +7639,9 @@ void VegetationField3D::_far_tree_kinds() {
 			const Color leaf_gen = Color(0.16f, 0.3f, 0.08f).srgb_to_linear();
 			const float lum = full.dot(Vector3(0.2126f, 0.7152f, 0.0722f));
 			const Vector3 turned = canopy_autumn[s] * (lum / MAX(leaf_gen.get_luminance(), 1e-4f));
+			// The mesh's own crown cover (the generator's season), from its wood alone up.
+			const float bare_keep = _crown_cover_share(0.0f);
+			const float mesh_leaves = (float(traced->get_meta(SNAME("tree_far_hull_lobe_keep"), 1.0f)) - bare_keep) / (1.0f - bare_keep);
 			kind.band_look.resize(canopy_bands);
 			for (int b = 0; b < canopy_bands; b++) {
 				const Vector3 st = canopy_band_season[b * S + s]; // out, autumn, fallen
@@ -7568,6 +7661,10 @@ void VegetationField3D::_far_tree_kinds() {
 					best = look_leaf.size();
 					look_leaf.push_back(leaf);
 					look_keep.push_back(keep);
+					const Vector3 leaves = full.lerp(turned, blend);
+					look_tint.push_back(Vector3(leaves.x / MAX(full.x, 1e-4f), leaves.y / MAX(full.y, 1e-4f), leaves.z / MAX(full.z, 1e-4f)));
+					const float cover = (keep - bare_keep) / (1.0f - bare_keep);
+					look_cover.push_back(cover > mesh_leaves + 0.05f ? -1.0f : CLAMP(cover / MAX(mesh_leaves, 1e-3f), 0.0f, 1.0f));
 				}
 				kind.band_look[b] = uint8_t(best);
 			}
@@ -7576,6 +7673,13 @@ void VegetationField3D::_far_tree_kinds() {
 			kind.look_keep = look_keep;
 		} else {
 			look_leaf.push_back(Vector3());
+			look_tint.push_back(Vector3(1, 1, 1));
+			look_cover.push_back(1.0f);
+		}
+		kind.look_tint = look_tint;
+		kind.look_cover = look_cover;
+		if (first->has_meta(SNAME("tree_far_hull")) && PlantGenerator::can_make_impostor(first)) {
+			kind.crown = first;
 		}
 		kind.source = traced;
 		kind.impostor.resize(look_leaf.size());
@@ -7711,8 +7815,9 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 		far_tree_tiles.erase(k);
 		far_tree_dirty = true;
 	}
+	busy = _far_pictures_update() || busy;
 	_far_trees_publish();
-	return busy;
+	return busy || !far_picture_queue.is_empty();
 }
 
 // One tile of far trees. Each canopy cell whose centre lies in the tile holds, per species, its crowns' share of the
@@ -8265,6 +8370,8 @@ void VegetationField3D::_canopy_clear() {
 	canopy_sp.clear();
 	far_tree_kinds.clear();
 	far_tree_kinds_built = false;
+	_far_picture_wait();
+	far_pictures.clear();
 	canopy_species.clear();
 	canopy_k.clear();
 	canopy_ground.clear();
@@ -10820,6 +10927,7 @@ void VegetationField3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			_canopy_wait(); // it reads the data map, which may leave with us
+			_far_picture_wait();
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &VegetationField3D::_on_exclusions_changed);
 				if (wc->is_connected(SNAME("exclusions_changed"), cb)) {

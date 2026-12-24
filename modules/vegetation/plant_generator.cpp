@@ -13138,6 +13138,75 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 	return out;
 }
 
+// 128 texels a frame: past the streamed trees, 300 m and more off, a 27 m crown's texel is about a pixel of 1080 lines.
+Ref<ArrayMesh> PlantGenerator::crown_picture(const Ref<Mesh> &p_mesh, const Ref<Mesh> &p_hull) {
+	constexpr int FRAMES = 8;
+	constexpr int FRAME_SIZE = 128;
+	const char *stage = "far_crown_pictures_v1";
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const Ref<ArrayMesh> am = p_mesh;
+	ERR_FAIL_COND_V(am.is_null(), Ref<ArrayMesh>());
+	String name;
+	if (WorldCache::is_enabled() && p_hull.is_valid() && p_hull->get_surface_count() > 0) {
+		// The hull is worked out from every leaf (its lobes, their colour and shade), and is small enough to read.
+		WorldCacheKey key(stage);
+		key.value(int32_t(scan_texture_get_format()));
+		const Array hull = p_hull->surface_get_arrays(0);
+		const PackedVector3Array v = hull[Mesh::ARRAY_VERTEX];
+		const PackedColorArray c = hull[Mesh::ARRAY_COLOR];
+		const PackedInt32Array ix = hull[Mesh::ARRAY_INDEX];
+		key.array(v.ptr(), v.size());
+		key.array(c.ptr(), c.size());
+		key.array(ix.ptr(), ix.size());
+		const TypedArray<MultiMesh> parts = am->get_parts();
+		for (int i = -1; i < parts.size(); i++) {
+			const Ref<MultiMesh> mm = i < 0 ? Ref<MultiMesh>() : Ref<MultiMesh>(parts[i]);
+			const Ref<ArrayMesh> m = i < 0 ? am : (mm.is_valid() ? Ref<ArrayMesh>(mm->get_mesh()) : Ref<ArrayMesh>());
+			key.value(int32_t(mm.is_valid() ? mm->get_instance_count() : 0));
+			for (int s = 0; m.is_valid() && s < m->get_surface_count(); s++) {
+				key.value(int32_t(m->surface_get_array_len(s)));
+				key.value(int32_t(m->surface_get_array_index_len(s)));
+				const Ref<ShaderMaterial> mat = m->surface_get_material(s);
+				if (mat.is_valid() && mat->get_shader().is_valid()) {
+					key.value(mat->get_shader()->get_code().hash());
+					List<PropertyInfo> uniforms;
+					mat->get_shader()->get_shader_uniform_list(&uniforms);
+					for (const PropertyInfo &u : uniforms) {
+						const Variant val = mat->get_shader_parameter(u.name);
+						if (val.get_type() != Variant::OBJECT) {
+							key.value(val.hash());
+						}
+					}
+				}
+			}
+		}
+		name = key.finish();
+		Variant loaded;
+		if (set_load(name, loaded, stage)) {
+			const Ref<ArrayMesh> picture = loaded;
+			const Ref<ShaderMaterial> mat = picture.is_valid() && picture->get_surface_count() == 1 ? Ref<ShaderMaterial>(picture->surface_get_material(0)) : Ref<ShaderMaterial>();
+			if (mat.is_valid()) {
+				mat->set_shader(_impostor_shader(true));
+				print_verbose(vformat("FAR_PICTURE cached %.0f ms", double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0));
+				return picture;
+			}
+		}
+	}
+	const Ref<ArrayMesh> picture = make_impostor_filtered(p_mesh, FRAMES, FRAME_SIZE, true, true, true);
+	if (picture.is_null()) {
+		return picture;
+	}
+	picture->remove_meta(SNAME("impostor_of")); // The caller's: the tree is not stored with its picture.
+	const Ref<ShaderMaterial> mat = picture->surface_get_material(0);
+	mat->set_shader_parameter(SNAME("wind_bend"), 0.0f); // A tree this far off stands still (HLOD3D's do).
+	mat->set_shader_parameter(SNAME("instance_tint"), false); // Far trees carry no instance colour.
+	if (!name.is_empty()) {
+		set_store(name, picture, stage);
+	}
+	print_verbose(vformat("FAR_PICTURE baked %.0f ms", double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0));
+	return picture;
+}
+
 TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 	// The world cache (docs/ideas/scene-cache.md): the variants are a pure function of this generator's stored
 	// properties (generate() reads nothing else; the season's bloom values are derived from the stored season) and of
