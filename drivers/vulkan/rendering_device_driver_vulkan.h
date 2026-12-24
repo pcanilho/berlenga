@@ -322,8 +322,11 @@ public:
 	/*****************/
 	/**** BUFFERS ****/
 	/*****************/
+	struct SharedBuffer;
+
 	struct BufferInfo {
 		VkBuffer vk_buffer = VK_NULL_HANDLE;
+		uint64_t offset = 0; // Where the buffer starts in vk_buffer: not 0 only for a range of a shared buffer.
 		struct {
 			VmaAllocation handle = nullptr;
 			uint64_t size = UINT64_MAX;
@@ -334,6 +337,8 @@ public:
 		// If dynamic buffer, then its range is [0; RenderingDeviceDriverVulkan::frame_count)
 		// else it's UINT32_MAX.
 		uint32_t frame_idx = UINT32_MAX;
+		SharedBuffer *shared = nullptr; // The shared buffer this one is a range of (allocation.handle is null then).
+		VmaVirtualAllocation shared_range = VK_NULL_HANDLE;
 
 		bool is_dynamic() const { return frame_idx != UINT32_MAX; }
 	};
@@ -355,6 +360,45 @@ public:
 	uint64_t freed_buffer_count = 0;
 	uint64_t addressed_buffers_frame = 0;
 #endif
+
+	// Small device-local buffers are ranges of a few larger ones (docs/ideas/shared-small-buffers.md): tens of thousands
+	// of long-lived small allocations would otherwise keep every memory block of the allocator from emptying, and each
+	// would cost a VkBuffer and an allocation of its own. Nothing above the driver sees the difference.
+	static constexpr uint64_t SHARED_BUFFER_RANGE_MAX_SIZE = 64 * 1024;
+	static constexpr uint64_t SHARED_BUFFER_MIN_SIZE = 256 * 1024;
+	static constexpr uint64_t SHARED_BUFFER_MAX_SIZE = 4 * 1024 * 1024;
+
+	struct SharedBufferPool;
+
+	struct SharedBuffer {
+		SharedBufferPool *pool = nullptr;
+		BufferInfo *buffer = nullptr; // Holds the memory.
+		VmaVirtualBlock ranges = VK_NULL_HANDLE;
+		uint64_t used = 0;
+		uint64_t refused_size = UINT64_MAX; // The smallest request that found no room since a range was last freed.
+	};
+
+	struct SharedBufferPool {
+		LocalVector<SharedBuffer *> buffers; // First fit, so the later ones empty.
+		uint64_t size = 0;
+	};
+
+	BinaryMutex shared_buffers_mutex; // Buffers are created on loading threads too.
+	HashMap<uint32_t, SharedBufferPool *> shared_buffer_pools; // By usage flags.
+	uint64_t shared_buffers_size = 0;
+	uint64_t shared_buffers_used = 0;
+	uint32_t shared_buffers_count = 0;
+	uint32_t shared_buffers_range_count = 0;
+
+	// Barriers and clears of "the whole buffer" end where the range does, not where the shared buffer does.
+	static uint64_t _buffer_range_size(const BufferInfo *p_buf_info, uint64_t p_offset, uint64_t p_size) {
+		return p_buf_info->shared != nullptr && p_size == BUFFER_WHOLE_SIZE ? p_buf_info->size - p_offset : p_size;
+	}
+	static bool _buffer_can_share(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type);
+	BufferID _shared_buffer_range_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, uint64_t p_alignment);
+	void _shared_buffer_range_free(BufferInfo *p_buf_info);
+	void _shared_buffer_destroy(SharedBuffer *p_shared);
+	void _shared_buffer_pools_finalize();
 
 	struct BufferDynamicInfo : BufferInfo {
 		uint8_t *persistent_ptr = nullptr;
@@ -1096,6 +1140,7 @@ public:
 	virtual void get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) override final;
 	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) override final;
 	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) override final;
+	virtual void get_shared_buffer_info(uint64_t &r_used_bytes, uint32_t &r_range_count, uint64_t &r_shared_bytes, uint32_t &r_shared_count) override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;
 	static bool _ser_prefer_nv(bool p_ext_available);
