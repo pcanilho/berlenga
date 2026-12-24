@@ -36,7 +36,7 @@ name=${scene#phone_}
 [[ $scene != *+* ]] || name=${scene//phone_/}
 IFS=+ read -ra scenes <<< "$scene"
 IFS=+ read -ra names <<< "$name"
-end="MOBILE_SMOKE done|PHONE_SCENE ${names[-1]} (PASS|FAIL|UNSUPPORTED)"
+end="MOBILE_SMOKE done|PHONE_SCENE ${name##*+} (PASS|FAIL|UNSUPPORTED)"
 image=${IMAGE:-system-images;android-36;google_apis;x86_64}
 adb=${ANDROID_HOME:-}/platform-tools/adb
 
@@ -57,11 +57,14 @@ join_scenes() {
 		cp -r "$root/docs/bench/$s" "$1/$s"
 		[ "$i" = 0 ] && sed "s,res://main.tscn,res://$s/main.tscn," "$1/$s/project.godot" > "$1/project.godot"
 		# (Which physics engine: mobile_smoke, first in an app, names none.)
-		grep -q "^3d/physics_engine=" "$1/project.godot" || { grep "^3d/physics_engine=" "$1/$s/project.godot" || true; } | sed '1s/^/\n[physics]\n\n/' >> "$1/project.godot"
+		if ! grep -q "^3d/physics_engine=" "$1/project.godot" && grep -q "^3d/physics_engine=" "$1/$s/project.godot"; then
+			printf '\n[physics]\n\n%s\n' "$(grep "^3d/physics_engine=" "$1/$s/project.godot")" >> "$1/project.godot"
+		fi
 		rm "$1/$s/project.godot"
-		sed -i "s,\"res://,\"res://$s/," "$1/$s"/*.gd "$1/$s"/*.tscn
+		sed -i.bak "s,\"res://,\"res://$s/," "$1/$s"/*.gd "$1/$s"/*.tscn
 		next=${scenes[$((i + 1))]:-}
-		[ -z "$next" ] || sed -i -E "s,get_tree\(\)\.quit\(.*\)\$,get_tree().change_scene_to_file(\"res://$next/main.tscn\")," "$1/$s"/*.gd
+		[ -z "$next" ] || sed -i.bak -E "s,get_tree\(\)\.quit\(.*\)\$,get_tree().change_scene_to_file(\"res://$next/main.tscn\")," "$1/$s"/*.gd
+		rm -f "$1/$s"/*.bak # (A Mac's sed only edits in place with one.)
 	done
 }
 
@@ -81,7 +84,7 @@ do_project() {
 	fi
 	cp "$root/misc/dist/phone_test/export_presets.cfg" "$work"
 	cp "$root/main/app_icon.png" "$work/icon.png"
-	[ -z "${KEYSTORE:-}" ] || find "$work" -name '*.gd' -exec sed -i -E 's/get_tree\(\)\.quit\(.*\)$/get_tree().paused = true/' {} +
+	[ -z "${KEYSTORE:-}" ] || find "$work" -name '*.gd' -exec sed -i.bak -E 's/get_tree\(\)\.quit\(.*\)$/get_tree().paused = true/' {} +
 	python3 - "$work" "$platform" "$template" "$*" <<-'EOF'
 		import re, sys, zipfile
 		work, platform, template, arguments = sys.argv[1:]
