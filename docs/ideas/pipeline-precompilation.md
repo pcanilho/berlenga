@@ -526,3 +526,21 @@ Not known until measured on NVIDIA: whether its driver reused anything between t
 What the full cache cost on that PC (RTX 4090, path traced valley, 23 Dec): 54 hit group libraries took 82 s at the
 start of every launch and one more, for a material that first showed late, 4.6 s in a timed frame (the bench builds on the
 render thread, async_shader_compilation=false). A scene whose cache still fitted built 33 libraries in 18 ms.
+
+## What a CPU device compiles, and builds nobody uses (24 Dec)
+
+A path traced landscape did not finish on a 16 GB machine without a GPU: the kernel ended it at 13.2 GB, while the driver
+linked 14 materials' hit groups. The scene itself takes 10 to 11 GB of that.
+
+Why the link is so large: Mesa's lavapipe has no ray tracing hardware to hand hit shaders to. It lowers a ray tracing
+pipeline to one compute program with every shader of every group in it (src/gallium/frontends/lavapipe/
+lvp_ray_tracing_pipeline.c) and compiles that with LLVM at the first dispatch, not when the pipeline is created. So a
+pipeline that is traced once and then replaced costs a whole compile, and each new link compiles everything again.
+
+What changed:
+- On a CPU device with async compilation, nothing is traced until every material that has arrived is linked and none
+  has arrived for six frames (holds_first_trace()): one program is compiled, not one per link. The held frames show the
+  clear colour. They are not drawn raster meanwhile, or every material's raster pipelines were compiled as well.
+- On any device with async compilation off, only the variant the current frame uses is rebuilt. The last frame's variant
+  counted as in use for one frame more, so a scene start whose features had just changed rebuilt two variants, 141 to
+  157 s each on a PC with an RTX 4090, one of them never traced.
