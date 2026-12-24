@@ -86,4 +86,14 @@ TEST_CASE("[MultiMeshBandLevels] A level no record reaches goes first, and one l
 	CHECK(levels.pick(2) == (1u << 4));
 }
 
+TEST_CASE("[MultiMeshBandLevels] The first level that draws nothing is never left out, a second one goes first") {
+	MultiMeshBandLevels levels = halving_chain(12, 100.0f);
+	levels.triangles[11] = 0.0; // Hardly any ground, so nothing is saved by it: without the rule it would go.
+	levels.triangles[12] = 0.0;
+	const uint32_t picked = levels.pick(8);
+	CHECK(multimesh_band_count(picked) == 8);
+	CHECK((picked & (1u << 11)) != 0);
+	CHECK((picked & (1u << 12)) == 0);
+}
+
 } // namespace TestMultiMeshBandLevels

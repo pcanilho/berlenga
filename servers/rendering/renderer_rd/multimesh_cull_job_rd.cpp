@@ -71,7 +71,8 @@ uint32_t MultiMeshBandLevels::pick(uint32_t p_bands) {
 				continue;
 			}
 			const double cost = (triangles[before] - triangles[l]) * ground[l];
-			if (least == 0 || cost < least_cost) {
+			const bool first_empty = triangles[l] <= 0.0 && triangles[before] > 0.0;
+			if (!first_empty && (least == 0 || cost < least_cost)) {
 				least = l;
 				least_before = before;
 				least_cost = cost;
@@ -103,6 +104,18 @@ void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_
 	r_job.aabb_position[3] = p_room;
 }
 
+uint32_t multimesh_cull_job_skip_empty_levels(MultiMeshCullJobRD &r_job, void *p_lod_surface, uint32_t p_first_lod) {
+	const RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	uint32_t drawn = r_job.lod_bands;
+	while (drawn > 1 && mesh_storage->mesh_surface_lod_draws_nothing(p_lod_surface, multimesh_band_lod(p_first_lod, r_job.assembly[2], drawn - 1))) {
+		drawn--;
+	}
+	if (drawn < r_job.lod_bands) {
+		r_job.flags |= drawn << MULTIMESH_CULL_EMPTY_BAND_SHIFT;
+	}
+	return r_job.lod_bands - drawn;
+}
+
 // p_parts: the parts each kept record of a counter draws, 0 for a MultiMesh's own mesh.
 static void _multimesh_cull_counts_read(const Vector<uint8_t> &p_data, const PackedInt32Array &p_parts) {
 	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
@@ -117,7 +130,7 @@ static void _multimesh_cull_counts_read(const Vector<uint8_t> &p_data, const Pac
 	perf_feature_set(PERF_MESH_PARTS_DRAWN, parts);
 }
 
-void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws) {
+void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws, uint32_t p_empty_draws) {
 	typedef RendererRD::MeshStorage MeshStorage;
 	int64_t records = 0;
 	int64_t thinned = 0;
@@ -138,6 +151,7 @@ void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_
 	perf_feature_set(PERF_SHADOW_THINNED_RECORDS, thinned);
 	perf_feature_set(PERF_CULL_JOBS, p_job_count);
 	perf_feature_set(PERF_CULL_UNCUT, p_uncut_draws);
+	perf_feature_set(PERF_CULL_EMPTY, p_empty_draws);
 	perf_feature_set(PERF_MESH_PARTS, parts);
 	perf_feature_set(PERF_SHADOW_PARTS, shadow_parts);
 	perf_feature_set(PERF_SHADOW_PARTS_TESTED, shadow_parts_tested);

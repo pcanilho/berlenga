@@ -522,7 +522,8 @@ void RenderForwardClustered::_compute_raster_tally(const ComputeRaster::Work &p_
 		if (info.cull_command == 0) {
 			// Not culled, so it has no place in a list compute could read.
 			const uint8_t left = p_work.left[e] == ComputeRaster::LEFT_PAGES || info.page_job != 0 ? ComputeRaster::LEFT_PAGES : ComputeRaster::LEFT_UNCUT;
-			sums[left] += int64_t(mesh_storage->mesh_surface_get_index_count(surf->surface, info.lod_index) / 3) * MAX(surf->owner->instance_count, 1u) * MAX(info.repeat, 1u);
+			void *drawn = p_camera ? surf->surface : (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow); // Whose levels lod_index counts.
+			sums[left] += int64_t(mesh_storage->mesh_surface_get_index_count(drawn, info.lod_index) / 3) * MAX(surf->owner->instance_count, 1u) * MAX(info.repeat, 1u);
 			continue;
 		}
 		const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[info.cull_command - 1] / MM_CULL_MAX_BANDS];

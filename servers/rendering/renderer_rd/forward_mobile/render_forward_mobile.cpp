@@ -3662,6 +3662,12 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 				}
 			}
 
+			if (surf->sort.lod_index > 0 && mesh_storage->mesh_surface_lod_draws_nothing(lod_surface, surf->sort.lod_index)) {
+				mm_cull.empty_draws++;
+				surf = surf->next;
+				continue;
+			}
+
 			// ADD Element
 			if (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT || p_pass_mode == PASS_MODE_MOTION_VECTORS) {
 #ifdef DEBUG_ENABLED

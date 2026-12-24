@@ -130,13 +130,14 @@ void RenderForwardMobile::_mm_cull_begin() {
 		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d shadow_views=%s", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1], views));
 	}
 	if (c.perf_counted) {
-		multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
+		multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws, c.empty_draws);
 	}
 	c.perf_counted = perf_render_counted();
 	c.jobs.clear();
 	c.jobs_dispatched = 0;
 	c.commands_dispatched = 0;
 	c.uncut_draws = 0;
+	c.empty_draws = 0;
 	if (!_mm_cull_enabled()) {
 		return;
 	}
@@ -499,13 +500,14 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.assembly[3] = parts ? whole_levels : 0;
 		c.list_used += uint32_t(entries);
 		job_index = c.jobs.size();
+		c.empty_draws += multimesh_cull_job_skip_empty_levels(job, draw_surface, p_lod_index);
 		c.jobs.push_back(job);
 		c.job_multimesh.push_back(inst->data->base);
 		c.job_of.insert(key, job_index);
 	}
 
 	const MultiMeshCullJobRD &job = c.jobs[job_index];
-	bands = job.lod_bands;
+	bands = multimesh_cull_job_drawn_bands(job);
 	const uint32_t command = c.commands.size() / 5;
 	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(command) + c.command_spill + bands), uint64_t(UINT32_MAX)));
 	if (command + bands > c.command_capacity) {

@@ -119,7 +119,8 @@ struct Job {
 	uint plane_count;
 	uint list_offset; // first uint of this job's index list
 	uint counter;
-	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED; 32: a shadow view's
+	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED; 32: a shadow view's;
+	// bits 8-11: the first of the last bands whose levels draw nothing, 0: none
 	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
 	float state_time; // this frame's time, as the state's header holds it once written this frame
 	uint lod_bands; // LOD bands (step 3b): band b's list starts at list_offset + b * count, its counter at counter + b
@@ -875,14 +876,16 @@ void main() {
 			// Step 5j: after the prepass, a record none of whose triangles a prepass pixel kept draws nothing in the colour
 			// or motion pass, whose depth test against the prepass's depth rejects every fragment it would draw (Haar and
 			// Aaltonen 2015 and Horizon Forbidden West's foliage prepass: what the prepass shows is all that is shaded).
-			bool kept = true;
+			const uint empty_band = (j.flags >> 8u) & 0xFu;
+			bool kept = empty_band == 0u || band < empty_band;
 #ifndef MM_CULL_BASIC
 			if (params.visible_filter != 0u && j.visible_base != 0xFFFFFFFFu && ((j.flags & 1u) != 0u || params.run == RUN_RECULL)) {
 				uint key = j.visible_base + index;
-				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
-				if (!kept && params.run == RUN_RECULL && params.phase_two_commands != 0u) {
+				const bool marked = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
+				if (kept && !marked && params.run == RUN_RECULL && params.phase_two_commands != 0u) {
 					atomicAdd(counters.data[params.phase_two_commands], 1u);
 				}
+				kept = kept && marked;
 			}
 #endif
 			if (kept && (j.flags & MM_JOB_ORDERED) != 0u) {

@@ -886,6 +886,9 @@ protected:
 		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
 
 		void *surface_shadow = nullptr;
+		// What the camera's depth prepass draws with the shadow material: surface_shadow where its levels are this surface's,
+		// else the surface. The level is picked on the surface, and the colour pass must find the same triangles' depth.
+		void *surface_depth = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
 		// The mesh's shadow mesh surface when it has this surface's own vertex format: shadow passes (not the camera's
@@ -1078,6 +1081,7 @@ protected:
 	struct SurfacePipelineData {
 		void *mesh_surface = nullptr;
 		void *mesh_surface_shadow = nullptr;
+		void *mesh_surface_depth = nullptr; // GeometryInstanceSurfaceDataCache::surface_depth
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
 		bool instanced = false;
@@ -1457,6 +1461,7 @@ protected:
 		uint32_t cluster_jobs_batched = 0;
 		uint64_t cluster_pairs = 0;
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job (_mm_cull_worth_job()).
+		uint32_t empty_draws = 0; // Draws left out: their level draws nothing.
 		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
 		struct CullRun {
 			uint32_t first_entry = 0;
