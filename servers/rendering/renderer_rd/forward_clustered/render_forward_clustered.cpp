@@ -5347,8 +5347,8 @@ bool RenderForwardClustered::_mm_cluster_job(const GeometryInstanceSurfaceDataCa
 		moved_mesh = mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) ? layout.mesh : RID();
 	}
 	const RendererRD::MeshStorage::MotionBounds *declared = moved_mesh.is_valid() ? mesh_storage->mesh_get_motion_bounds(moved_mesh) : nullptr;
-	if (moves && declared) {
-		// What its shader does is known (job.displacement below): only the room its node asks for, and how far a whole copy
+	if (moves && declared && _part_poses_declared(inst)) {
+		// Its own shaders draw it, so what moves it is known (job.displacement below): only the room its node asks for, and how far a whole copy
 		// may sit above or below its place, as the records' boxes (multimesh_cull_job_boxes()).
 		job.eye[3] = mesh_storage->instance_get_declared_reach(inst->data->base, multimesh, inst->data->aabb, inst->transform) + MAX(declared->lift.x, declared->lift.y);
 	} else if (moves) {
