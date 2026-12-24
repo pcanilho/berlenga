@@ -25910,6 +25910,28 @@ static bool _engine_has_rt_opacity_albedo() {
 	return has;
 }
 
+// Whether this tree's leaves pass little enough light to be thin casters (render_mode rt_thin_caster,
+// docs/ideas/thin-shadow-casters.md): the path tracer then runs their shader for a share of the shadow rays instead of
+// all of them. The bound is a thin BaseMaterial3D's, a quarter of the light: dark and leathery leaves pass 0.05 to
+// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those keep filtering every ray. Cut-out leaves and
+// a backlight texture (which adds light) are left out, as there.
+bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const {
+	if (p_base->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED || p_base->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT).is_valid()) {
+		return false;
+	}
+	const LeafSeason ls = _tree_leaf_season();
+	const Color tone = p_base->get_albedo().srgb_to_linear();
+	const Color back = p_base->get_backlight().srgb_to_linear();
+	const float dead_back[3] = { 0.82f, 0.47f, 0.71f }; // leaf_dead_back, below.
+	float most = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		const float living = leaf_color[i] * (ls.out < 1.0f ? 1.6f : 1.0f); // Young leaves are paler (season_leaf).
+		const float turned = ls.autumn > 0.0f ? ls.color[i] * 1.15f * dead_back[i] : 0.0f;
+		most = MAX(most, MAX(living, turned) * tone[i] * back[i]);
+	}
+	return most <= 0.25f;
+}
+
 // The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
 // spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
 // 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
@@ -26240,6 +26262,9 @@ float tree_wind_speed(vec4 s, float h) {
 	const int rm = code.find("render_mode ");
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
+		if (_leaves_are_thin_casters(p_base)) {
+			code = code.insert(rm + String("render_mode ").length(), "rt_thin_caster, ");
+		}
 		// An alpha-cut leaf's cut-out is BaseMaterial3D's own (the albedo texture's alpha times the albedo's, at the UV1
 		// transform, against alpha_scissor_threshold): the path tracer may bake it into an opacity micromap, so rays
 		// skip the cut parts and accept the solid ones without the any-hit (cluster-opacity-micromaps.md). Only where
