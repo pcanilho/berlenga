@@ -1601,12 +1601,46 @@ ones further up.
   kept as the opt-out). `swell` 0..1 for the first two. The spectrum init evaluates them per mode, the
   swell product normalised by a 64-point quadrature; regenerated in place like a wind change.
 - `water_fft_rows.glsl`: rows then columns, all four transforms of a step along z: 2 dispatches a step
-  per cascade. Same butterflies as `water_fft.glsl`, so the field is the same: the height map and the
-  rendered frame are bit-identical to the per-stage passes. Up to N = 1024 (shared memory); larger grids,
+  per cascade, the same field as `water_fft.glsl`. Radix 8 since 24 Dec, see "The waves' transform on a phone". Up to N = 1024 (shared memory); larger grids,
   and the project setting `physics/physx_3d/water/shared_memory_fft` off, take the per-stage passes. On by default since
   the RTX 4090 A/B (22 Dec, build 656fb6e0, valley S1 path traced): dispatches 1054 -> 514 and command lists
   446 -> 326 a frame, GPU 46.22 vs 46.76 ms and frame median 57.89 vs 57.64 ms (separate launches, noise), stills
   52 dB apart (same field).
+
+### The waves' transform on a phone (24 Dec 2026)
+
+The first shared memory version did one butterfly level at a time: every point was read twice and written once a
+level, 24 trips through shared memory for N = 256. A desktop GPU has a small fast memory for that. On Mali it is
+ordinary cached memory behind the load/store unit, so the trips were most of the cost.
+
+- **Method:** radix 8 Stockham (Govindaraju et al., "High Performance Discrete Fourier Transforms on Graphics
+  Processors", SC 2008) in its two tier form: a thread holds eight points in registers, works three levels out at
+  once, and shared memory only carries points between stages. Newest measurements: Bergach, "Beating vDSP",
+  arXiv:2603.27569 (2026), on an Apple GPU at N = 4096: radix 8 is a fifth faster than radix 4, and radix 16 needs
+  more registers than a thread should hold.
+- **N = 256** is 8 x 8 x 4: two trips, one write and one read each. N = 128 ends on a radix 2 stage, 512 is 8 x 8 x 8,
+  1024 is 8 x 8 x 8 x 2.
+- **A group takes 1024 points**, so 4 lines of 256. Before, a group always had 256 threads, and a 128 line left half
+  of them idle. On columns, neighbouring threads load neighbouring lines, which share a cache line.
+- **Built once per size** (`WaterFFTRows`): N is a constant in the shader, so strides, groups and stages are too. The
+  sea, the surface waves and the wake each hold one.
+- **Written out, not looped:** a register array indexed by a loop variable can go through the stack.
+
+Arm's offline compiler, Mali-G68, cycles a point at N = 256, loops counted whole:
+
+| | arithmetic | load/store, at worst |
+|---|---|---|
+| one level at a time | 5.9 | 28 |
+| radix 8 | 1.1 | 5.5 |
+
+Both keep every thread of a core busy: the new one needs exactly 32 registers, the most a thread may take before a core
+runs half as many. Radix 16 would pass that. The angles stay below pi, where Vulkan bounds the error of sin and cos.
+
+A sea of one 256 and one 128 cascade with a boat's wake transforms 917,504 points a step: at most 7.7 ms before, 1.3 ms
+now on that GPU. "At worst" assumes no two threads share a cache line. These are counts, not timings on a phone.
+
+`docs/bench/water_fft` checks every size from 8 to 1024 against the exact sum of a few waves: the largest error is
+0.6 millionths of the waves' height, 1.4 with one level at a time.
 
 ### Results (lavapipe, `docs/bench/water_surface --view=sea_top --height-out`, 3 cascades, 14 m/s)
 
