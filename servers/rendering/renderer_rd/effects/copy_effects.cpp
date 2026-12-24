@@ -389,7 +389,9 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		for (int i = 0; i < 2; i++) {
 			const int mode = i == 0 ? SPECULAR_MERGE_ADDITIVE_ADD : SPECULAR_MERGE_ADDITIVE_ADD_MULTIVIEW;
 			if (specular_merge.shader.is_variant_enabled(mode)) {
-				specular_merge.add_pipelines[i].setup(specular_merge.shader.version_get_shader(specular_merge.shader_version, mode), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_add, 0);
+				RD::PipelineRasterizationState raster_state;
+				raster_state.full_rate_shading = true; // Drawn in the colour pass, under its shading rates: a copy, texel by pixel.
+				specular_merge.add_pipelines[i].setup(specular_merge.shader.version_get_shader(specular_merge.shader_version, mode), RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_add, 0);
 			}
 		}
 	}

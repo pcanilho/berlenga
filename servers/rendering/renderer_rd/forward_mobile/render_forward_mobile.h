@@ -232,6 +232,7 @@ private:
 	uint32_t fog_positional_light_count = 0; // This frame's omni + spot + area lights, for the fog's light loop.
 	void _sdfgi_prepare(RenderDataRD *p_render_data);
 	bool _volumetric_fog_wanted(const RenderDataRD *p_render_data) const;
+	void _update_vrs_before_opaque(const RenderDataRD *p_render_data, bool p_depth_prepass, const Size2i &p_written_size);
 	const char *_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override);
 	void _volumetric_fog_prepare(RenderDataRD *p_render_data);
 	void _volumetric_fog_update(RenderDataRD *p_render_data);

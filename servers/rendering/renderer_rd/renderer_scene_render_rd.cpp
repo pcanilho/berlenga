@@ -1004,22 +1004,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		RD::get_singleton()->draw_command_end_label();
 
-		// Berlenga: adaptive VRS analyses the frame as tonemapped (before SMAA, spatial upscaling and 2D), for next
-		// frame's shading rates (docs/ideas/adaptive-vrs.md). An HDR output or an MSAA 2D target is not analysed, so
-		// the next frame shades at full rate.
-		if (vrs && !using_hdr && !dest_is_msaa_2d && rb->get_view_count() == 1 && texture_storage->render_target_get_vrs_mode(render_target) == RSE::VIEWPORT_VRS_ADAPTIVE) {
-			if (using_scaling_pass || use_smaa) {
-				// Pixel for pixel the internal buffer, so the drawn part has its render size here too.
-				vrs->adaptive_analyse(rb, rb->get_texture(SNAME("Tonemapper"), SNAME("destination")), rb->get_render_size(), true);
-			} else {
-				Size2i shown = texture_storage->render_target_get_size(render_target);
-				if (!temporal_upscaler_ran && rb->get_render_size() != rb->get_internal_size()) {
-					// The whole internal buffer was stretched over the output: the drawn part is a corner of it.
-					shown = Size2i((Vector2(shown) * Vector2(rb->get_render_size()) / Vector2(rb->get_internal_size())).round());
-				}
-				vrs->adaptive_analyse(rb, texture_storage->render_target_get_rd_texture(render_target), shown, true);
-			}
-		}
+		_vrs_adaptive_analyse(rb, using_scaling_pass || use_smaa, temporal_upscaler_ran);
 	}
 
 	if (use_smaa) {
@@ -1101,6 +1086,29 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 
 	texture_storage->render_target_disable_clear_request(render_target);
+}
+
+// Berlenga: adaptive VRS analyses the frame as tonemapped (before SMAA, spatial upscaling and 2D), for next frame's
+// shading rates (docs/ideas/adaptive-vrs.md). p_internal: it lies in the tonemapper's own buffer, of the internal size,
+// not in the render target. An HDR output or an MSAA 2D target is not analysed: the next frame shades at full rate.
+void RendererSceneRenderRD::_vrs_adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, bool p_internal, bool p_temporal_upscale) {
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	RID render_target = p_render_buffers->get_render_target();
+	if (!vrs || p_render_buffers->get_view_count() != 1 || texture_storage->render_target_get_vrs_mode(render_target) != RSE::VIEWPORT_VRS_ADAPTIVE ||
+			texture_storage->render_target_is_using_hdr(render_target) || (!p_internal && texture_storage->render_target_get_msaa(render_target) != RSE::VIEWPORT_MSAA_DISABLED)) {
+		return;
+	}
+	if (p_internal) {
+		// Pixel for pixel the internal buffer, so the drawn part has its render size here too.
+		vrs->adaptive_analyse(p_render_buffers, p_render_buffers->get_texture(SNAME("Tonemapper"), SNAME("destination")), p_render_buffers->get_render_size(), true);
+		return;
+	}
+	Size2i shown = texture_storage->render_target_get_size(render_target);
+	if (!p_temporal_upscale && p_render_buffers->get_render_size() != p_render_buffers->get_internal_size()) {
+		// The whole internal buffer was stretched over the output: the drawn part is a corner of it.
+		shown = Size2i((Vector2(shown) * Vector2(p_render_buffers->get_render_size()) / Vector2(p_render_buffers->get_internal_size())).round());
+	}
+	vrs->adaptive_analyse(p_render_buffers, texture_storage->render_target_get_rd_texture(render_target), shown, true);
 }
 
 void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_framebuffer, const RenderDataRD *p_render_data) {
@@ -2313,8 +2321,8 @@ void RendererSceneRenderRD::init() {
 	tone_mapper = memnew(RendererRD::ToneMapper(!can_use_storage));
 	if (can_use_vrs) {
 		vrs = memnew(RendererRD::VRS);
-		// Berlenga: adaptive VRS needs compute on storage images (Forward+); the mobile renderer leaves it off.
-		vrs->set_adaptive_available(can_use_storage);
+		// Berlenga: adaptive VRS writes the rate image from compute, on every renderer.
+		vrs->set_adaptive_available(RD::get_singleton()->texture_is_format_supported_for_usage(RenderSceneBuffersRD::get_vrs_format(), RenderSceneBuffersRD::get_vrs_usage_bits()));
 	}
 	// FSR 1 reads the tonemapped frame through a sampler and writes its own image and the render target, both made
 	// with storage use, so it runs on the Mobile renderer too (docs/ideas/mobile-thermal-scaling.md).

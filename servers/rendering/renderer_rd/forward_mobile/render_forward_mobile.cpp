@@ -1281,8 +1281,8 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 	if (p_depth_override && !(rb->get_view_count() > 1 && rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_OFF)) {
 		return "a depth override";
 	}
-	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
-		return "variable rate shading";
+	if (rb->get_vrs_mode() == RSE::VIEWPORT_VRS_XR) {
+		return "the headset's shading rates"; // The runtime's image may be read as it is, laid out over the whole buffer.
 	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
@@ -1299,6 +1299,39 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 		return "a compositor effect without supports_dynamic_resolution";
 	}
 	return nullptr;
+}
+
+static bool _camera_moved(const RenderSceneDataRD *p_scene_data) {
+	return !p_scene_data->prev_cam_transform.origin.is_equal_approx(p_scene_data->cam_transform.origin);
+}
+
+// Adaptive shading rates keep a frame's depth for the next one, so with MSAA the colour pass resolves it. For every rate
+// image, so that the pipelines compiled ahead (_get_color_framebuffer_format_for_pipeline()) know the framebuffer.
+static bool _vrs_resolves_depth(const RendererRD::VRS *p_vrs) {
+	return p_vrs && p_vrs->is_adaptive_available() && RD::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
+}
+
+// The shading rates the colour pass reads: Adaptive's from last frame's analysis, or the texture's again when the drawn
+// size changed after _update_vrs().
+void RenderForwardMobile::_update_vrs_before_opaque(const RenderDataRD *p_render_data, bool p_depth_prepass, const Size2i &p_written_size) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!vrs || p_render_data->reflection_probe.is_valid() || !rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		return;
+	}
+	if (rb->get_vrs_mode() != RSE::VIEWPORT_VRS_ADAPTIVE) {
+		if (rb->get_render_size() != p_written_size) {
+			_update_vrs(rb); // A feature held the frame at the internal size.
+		}
+		return;
+	}
+	// Last frame's analysis, moved with the camera (docs/ideas/adaptive-vrs.md, "Phones"). Only a depth prepass (SSAO, contact shadows)
+	// gives this frame's depth before the colour pass. Otherwise a camera that only turned sees every point as if it were far, and
+	// one that moved carries the tiles forward by the depths kept from last frame (_render_scene(), after the passes).
+	Projection correction;
+	correction.set_depth_correction(true, true, false);
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	const Projection reprojection = (correction * sd->prev_cam_projection) * sd->prev_cam_transform.affine_inverse() * sd->cam_transform * (correction * sd->cam_projection).inverse();
+	vrs->adaptive_rate(rb, p_depth_prepass ? rb->get_depth_texture() : RID(), reprojection, false, !p_depth_prepass, !p_depth_prepass && _camera_moved(sd));
 }
 
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
@@ -1326,7 +1359,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		page_feedback->begin_scene(RD::get_singleton()->get_frames_drawn());
 	}
 
-	_update_vrs(rb);
+	if (rb->get_vrs_mode() != RSE::VIEWPORT_VRS_ADAPTIVE) { // Adaptive rates: _update_vrs_before_opaque().
+		_update_vrs(rb);
+	}
+	const Size2i vrs_render_size = rb->get_render_size(); // Dynamic resolution may be held at the internal size below.
 
 	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		global_pipeline_data_required.use_vrs = true;
@@ -1518,6 +1554,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		}
 
 		if (use_msaa && (global_surface_data.depth_texture_used || scene_state.used_depth_texture)) {
+			resolve_depth_buffer = true;
+		}
+
+		if (use_msaa && rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE) && _vrs_resolves_depth(vrs)) {
 			resolve_depth_buffer = true;
 		}
 
@@ -1842,6 +1882,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 		}
 
+		_update_vrs_before_opaque(p_render_data, using_ssao || using_screen_space_shadows, vrs_render_size);
+
 		// opaque pass
 		RD::get_singleton()->draw_command_begin_label("Render Opaque");
 
@@ -1956,6 +1998,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			RD::get_singleton()->draw_list_end();
 
+			if (rb_data.is_valid() && using_subpass_post_process) {
+				_vrs_adaptive_analyse(rb, false, false); // Tonemapped in the subpass above.
+			}
+
 			// note, if MSAA is used we should get an automatic resolve of the color buffer here.
 
 			if (use_msaa && has_depth_texture_override && !supports_depth_resolve) {
@@ -2054,6 +2100,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				RD::get_singleton()->draw_command_end_label(); // Render Transparent Pass
 			}
 		}
+	}
+
+	// A camera that moved in this frame will likely move in the next, which then needs this depth. A still or turning one
+	// leaves it in the tile memory, and its first moving frame shades at full rate.
+	if (rb_data.is_valid() && vrs && rb->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && rb->get_view_count() == 1 && !using_ssao && !using_screen_space_shadows && (!use_msaa || supports_depth_resolve) && _camera_moved(p_render_data->scene_data)) {
+		vrs->adaptive_keep_depth(rb);
 	}
 
 	if (rb_data.is_valid() && !using_subpass_post_process) {
@@ -3743,6 +3795,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			pipeline_specialization.area_lights = SceneShaderForwardMobile::shader_count_for(inst->area_light_count);
 			pipeline_specialization.reflection_probes = SceneShaderForwardMobile::shader_count_for(inst->reflection_probe_count);
 			pipeline_specialization.decals = inst->decals_count > 0;
+			pipeline_specialization.record_fade = element_info.cull_command != 0 && _mm_cull_record_ranges(inst);
 
 #ifdef DEBUG_ENABLED
 			if (unlikely(get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_LIGHTING)) {
@@ -4571,7 +4624,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 	ginstance->dirty_list_element.remove_from_list();
 }
 
-static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, RD::TextureSamples p_target_samples, bool p_vrs, bool p_post_pass, bool p_hdr, uint32_t p_view_count) {
+static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, RD::TextureSamples p_target_samples, bool p_vrs, bool p_resolve_depth, bool p_post_pass, bool p_hdr, uint32_t p_view_count) {
 	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
 	RD::AttachmentFormat attachment;
 
@@ -4608,6 +4661,13 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 		attachment.usage_flags = RenderSceneBuffersRD::get_color_usage_bits(true, false, p_can_be_storage);
 		attachments.push_back(attachment);
 	}
+	const int32_t resolve_attachment = attachments.size() - 1;
+	if (multisampling && p_resolve_depth) {
+		attachment.samples = RD::TEXTURE_SAMPLES_1;
+		attachment.format = RenderSceneBuffersRD::get_depth_format(true, false, p_can_be_storage);
+		attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(true, false, p_can_be_storage);
+		attachments.push_back(attachment);
+	}
 
 	RD::FramebufferPass pass;
 	thread_local Vector<RD::FramebufferPass> passes;
@@ -4617,7 +4677,10 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 	pass.depth_attachment = 1;
 
 	if (multisampling) {
-		pass.resolve_attachments.push_back(attachments.size() - 1);
+		pass.resolve_attachments.push_back(resolve_attachment);
+		if (p_resolve_depth) {
+			pass.depth_resolve_attachment = attachments.size() - 1;
+		}
 	}
 
 	passes.push_back(pass);
@@ -4636,7 +4699,7 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 		attachments.push_back(attachment);
 
 		RD::FramebufferPass blit_pass;
-		blit_pass.input_attachments.push_back(multisampling ? (attachments.size() - 2) : 0);
+		blit_pass.input_attachments.push_back(multisampling ? resolve_attachment : 0);
 		blit_pass.color_attachments.push_back(attachments.size() - 1);
 		passes.push_back(blit_pass);
 	}
@@ -4786,7 +4849,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 				const RD::DataFormat buffers_color_format = color_formats[i];
 				const bool use_hdr = buffers_color_format == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
-				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, 1);
+				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_vrs && _vrs_resolves_depth(vrs), use_post_pass, use_hdr, 1);
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 				if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -4798,7 +4861,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 					// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
 					const uint32_t view_count = 2;
 					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW;
-					pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, view_count);
+					pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_vrs && _vrs_resolves_depth(vrs), use_post_pass, use_hdr, view_count);
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 					if (p_global.use_lightmaps && p_surface.can_use_lightmap) {

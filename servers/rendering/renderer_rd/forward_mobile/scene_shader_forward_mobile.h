@@ -164,7 +164,8 @@ public:
 				uint32_t sss_specular_only : 1; // Skin's reflections, without the light its blur spreads (_process_sss()).
 				uint32_t sss_diffuse_only : 1; // Skin's light to blur, its strength in the alpha.
 				uint32_t instance_state_per : 3; // vec4s per record of the MultiMesh's instance state, written this frame; 0: none.
-				uint32_t padding_3 : 13;
+				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
+				uint32_t padding_3 : 12;
 			};
 		};
 	};
@@ -282,9 +283,12 @@ public:
 		bool uses_alpha_antialiasing = false;
 		bool uses_depth_prepass_alpha = false;
 		bool uses_discard = false;
+		bool writes_depth = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes.
 		bool discard_only_camera_cutout = false;
 		bool has_camera_cutout = false; // it calls camera_cutout_discard()
+		// Its discards only cut a side page's bake or the camera cut-out: with camera_cutout_off it takes coarse shading rates.
+		bool discard_only_bake_or_cutout = false;
 		bool uses_page_feedback = false;
 		// The shader's instance_state() (docs/ideas/mobile-instance-state.md), for instance_state_pass.
 		RendererRD::InstanceStateRD::Program instance_state;
