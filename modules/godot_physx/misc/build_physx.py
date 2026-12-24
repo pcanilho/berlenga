@@ -103,7 +103,8 @@ def main():
     ap.add_argument(
         "--src",
         metavar="DIR",
-        help="PhysX checkout to build in; cloned here if absent (default: a 'physx-sdk' directory beside the Godot repo)",
+        help="PhysX checkout to build in (default: a 'physx-sdk' directory beside the Godot repo). Without a .git in it "
+        "the sources are downloaded, over any that are there",
     )
     ap.add_argument("--ref", default=PHYSX_REF, help="git ref to check out when cloning (default: %(default)s)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4, help="parallel build jobs")
@@ -141,7 +142,7 @@ def main():
 
     # A download that broke off leaves .git without a commit: start over.
     if (
-        not os.path.isdir(os.path.join(src, ".git"))
+        not os.path.exists(os.path.join(src, ".git"))
         or subprocess.call(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=src, stdout=subprocess.DEVNULL) != 0
     ):
         # Not "git clone": the folder can already hold another platform's finished libraries (CI restores them from its
