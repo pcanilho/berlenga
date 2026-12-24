@@ -335,6 +335,9 @@ public:
 			r_heights[i] = contract_water_height_at(p_positions[i]);
 		}
 	}
+	// False only when contract_water_height_at answers nowhere in the box: a batch of reads then leaves this producer out
+	// (WorldWater::heights_at). True is always right, and what a producer without an outline says.
+	virtual bool contract_water_may_hold_in(const AABB &p_box) const { return true; }
 	// The last flood's high-water mark over the point: x the highest surface it reached (m, world), y the days since
 	// that peak, z and w the flow's direction at the peak (unit, x and z; zero if not known); (-INF, -1, 0, 0) where
 	// this producer kept none. Readers: wrack lines, silt lines, flood-scoured plants.

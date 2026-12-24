@@ -498,3 +498,18 @@ curve or the sections turn, and keeps one box for each stretch and one for the w
 Checked beside the full search at 500,000 places round 24 rivers from nearly flat to steeper than 45 degrees: none refused
 that the search accepts. `docs/bench/river/reach_test.gd` repeats the check against its own search and fails when the
 height term is left out.
+
+## Water asked by the patch (24 December 2026)
+
+The ground patch round the camera, the grass in a current and the rain's stop heights each read the water at hundreds or
+thousands of places at once. Each place was put to every water in the world. "Rivers say no at once" (above) made one such
+answer cheap, but a valley's 13 rivers still gave it for each place: clean call stacks of the walk have 1.8% of the main
+thread there, and 1.3% more in the rain's grid, which asked each river 4,096 times each time it moved.
+
+A batch now asks each water once whether it may hold water anywhere in the batch's box, the broad phase before the narrow
+one. `PhysXRiver3D` answers from the outline it has already (its reach grows with the height above or below the river, so
+the box's farthest height decides); a water without an outline says it may. What is left is read in runs, so what every read
+needs (the transform, the snapshot) is taken once for 64 places on the main thread too, as the workers' runs did already.
+
+Counters: `water_batch_producers` and `water_batch_asked` (the landscape bench's PERF_FEATURES). Test:
+`docs/bench/river/reach_test.gd` holds 9,600 boxes against 64 places read in each refused one.
