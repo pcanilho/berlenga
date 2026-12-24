@@ -1,0 +1,46 @@
+diff --git a/flow/source/nvflow/shaders/AdvectionCommon.hlsli b/flow/source/nvflow/shaders/AdvectionCommon.hlsli
+index fcef1ec..cae2f5c 100644
+--- a/flow/source/nvflow/shaders/AdvectionCommon.hlsli
++++ b/flow/source/nvflow/shaders/AdvectionCommon.hlsli
+@@ -93,16 +93,17 @@ float4 combustSimulate(AdvectionCombustionParams combustParams, float4 density4,
+             // update smoke based on burn
+             smoke += combustParams.smokePerBurn * burn;
+         }
++    }
+ 
+-        // approximate cooling with damping (instead of solving the heat equation)
+-        {
+-            temp -= combustParams.coolingRate * deltaTime * temp;
+-        }
++    // Hot gas cools whether or not it burns.
++    // approximate cooling with damping (instead of solving the heat equation)
++    {
++        temp -= combustParams.coolingRate * deltaTime * temp;
++    }
+ 
+-        // limit maximum temperature for stability
+-        {
+-            temp = clamp(temp, -1.f, 1.f);
+-        }
++    // limit maximum temperature for stability
++    {
++        temp = clamp(temp, -1.f, 1.f);
+     }
+ 
+     return float4(temp, fuel, burn, smoke);
+@@ -114,11 +115,12 @@ float4 combustVelocity(AdvectionCombustionParams combustParams, float4 velocity4
+     float burn = density4.z;
+     float smoke = density4.w;
+ 
++    // apply buoyancy: hot gas rises whether or not it burns
++    velocity4.xyz -= deltaTime * combustParams.buoyancyPerTemp * temp * combustParams.gravity;
++
++    // Only burning gas sets the divergence: without combustion the emitters' own stays in the w channel.
+     if (combustParams.combustionEnabled != 0u)
+     {
+-        // apply buoyancy
+-        velocity4.xyz -= deltaTime * combustParams.buoyancyPerTemp * temp * combustParams.gravity;
+-
+         // generate a divergence offset for the pressure solver, place on w velocity channel
+         velocity4.w = combustParams.divergencePerBurn * burn;
+     }

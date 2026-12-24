@@ -450,13 +450,8 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	} else {
 		sim.maxStepsPerSimulate = 8u;
 	}
-	// Flow's combustion switch also holds the lift of hot gas and its cooling (AdvectionCommon.hlsli, combustSimulate and
-	// combustVelocity), so it stays on: without combustion only the burning stops.
-	sim.advection.combustionEnabled = NV_FLOW_TRUE;
-	if (!p_settings.combustion) {
-		sim.advection.burnPerTemp = 0.0f;
-		sim.advection.divergencePerBurn = 0.0f;
-	}
+	// The heat's lift and cooling don't hang on this switch: patch 0017-flow-heat-without-combustion.
+	sim.advection.combustionEnabled = p_settings.combustion ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.advection.gravity = { p_settings.gravity[0] * s, p_settings.gravity[1] * s, p_settings.gravity[2] * s };
 	sim.advection.buoyancyPerTemp = p_settings.buoyancy;
 	sim.advection.buoyancyPerSmoke = p_settings.smoke_buoyancy;
