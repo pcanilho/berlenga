@@ -3636,6 +3636,14 @@
 				Reset the particles on the next update. Equivalent to [method GPUParticles3D.restart].
 			</description>
 		</method>
+		<method name="particles_set_active_amount">
+			<return type="void" />
+			<param index="0" name="particles" type="RID" />
+			<param index="1" name="amount" type="int" />
+			<description>
+				Sets how many of the particles are simulated, drawn and traced ([code]0[/code] for all). Equivalent to [member GPUParticles3D.active_amount].
+			</description>
+		</method>
 		<method name="particles_set_amount">
 			<return type="void" />
 			<param index="0" name="particles" type="RID" />

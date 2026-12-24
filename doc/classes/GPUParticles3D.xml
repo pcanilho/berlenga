@@ -74,6 +74,10 @@
 		</method>
 	</methods>
 	<members>
+		<member name="active_amount" type="int" setter="set_active_amount" getter="get_active_amount" default="0">
+			If greater than [code]0[/code], only this many of the [member amount] particles are simulated, drawn and traced; the others cost nothing. Unlike [member amount], changing it doesn't restart the system, so a particle shader that numbers its particles by [code]INDEX[/code] (rain or snow, say) can pay for only what shows. Particles that become active again start anew: at once if [member explosiveness] is [code]1[/code], otherwise at their turn in the emission cycle.
+			[b]Note:[/b] Has no effect with [member trail_enabled], or with [constant DRAW_ORDER_LIFETIME] or [constant DRAW_ORDER_REVERSE_LIFETIME] as the [member draw_order]. The Compatibility renderer ignores it.
+		</member>
 		<member name="amount" type="int" setter="set_amount" getter="get_amount" default="8">
 			The number of particles to emit in one emission cycle. The effective emission rate is [code](amount * amount_ratio) / lifetime[/code] particles per second. Higher values will increase GPU requirements, even if not all particles are visible at a given time or if [member amount_ratio] is decreased.
 			[b]Note:[/b] Changing this value will cause the particle system to restart. To avoid this, change [member amount_ratio] instead.
