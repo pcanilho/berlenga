@@ -15,8 +15,12 @@ Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. 
 - **Upscaling and dynamic resolution** (`Viewport.SCALING_3D_MODE_GSR`, `SCALING_3D_MODE_FSR`; `rendering/scaling_3d/dynamic_resolution`): GSR 1 and FSR 1 upscale the Mobile renderer, and its render size follows a frame-rate target, in VR too. More on [Quality and performance](../features/quality-and-performance/#dynamic-resolution-on-mobile).
 - **Contact shadows on Mobile** (`rendering/lights_and_shadows/mobile/screen_space_shadows`): screen-space sun shadows where a depth prepass is drawn. More on [Lighting](../features/lighting/#contact-shadows-on-mobile).
 - **Mesh clusters on Mobile** (`rendering/gpu_driven/cluster_culling_mobile`): heavy meshes draw only the clusters in view. More on [Large worlds](../features/open-worlds/#mesh-clusters-on-mobile).
+- **Mesh level streaming on Mobile** (`rendering/streaming/mesh_levels`): heavy meshes load their near levels of detail inside a memory budget. More on [Large worlds](../features/open-worlds/#mesh-level-streaming-on-mobile).
+- **Adaptive shading rate** (`rendering/vrs/mode` = Adaptive, off by default): flat parts of the image are shaded at a coarser rate, on Android GPUs with shading rate support. More on [Quality and performance](../features/quality-and-performance/#adaptive-shading-rate).
+- **Light under skin** (`BaseMaterial3D.subsurf_scatter_enabled`): light spreads under skin and wax, and shines through ears and leaves lit from behind. More on [Materials](../features/materials/#subsurface-scattering).
 - **Bright colours on Mobile** (`rendering/viewport/mobile_color_format`): glow and tonemapping see bright lights as on Forward+. More on [Exposure](../features/exposure/#bright-colours-on-mobile).
 - **Water on phones**: water surfaces, rivers, waterfalls and wakes build without PhysX and render with their reflections on the Mobile renderer. More on [Water](../features/water/#water-on-phones).
+- **Water in VR**: the sea and lakes draw for both eyes. More on [Water](../features/water/#water-in-vr).
 - **Caustics on phones** (`physics/physx_3d/water/caustics_map_size.mobile`): water draws its caustics from a smaller map on phones.
 - **Animated crowds** (`MultiMesh.baked_animation`): hundreds of animated figures draw as one MultiMesh. More on [Characters](../features/characters/#animated-crowds).
 
