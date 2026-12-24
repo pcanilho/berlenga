@@ -34,10 +34,11 @@
 // are built at rest scale and the far cards are left out here.
 
 #include "plant_generator.h"
-#include "scene/resources/multimesh.h"
+#include "vegetation_motion_bound.h"
 
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+#include "scene/resources/multimesh.h"
 #include "servers/rendering/rendering_server.h"
 
 Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed) {
@@ -83,6 +84,8 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 				sway_damping = dz;
 			}
 		}
+		wind_bend *= VegetationMotionBound::wind_response(); // as plant_lean()
+		wind_lin *= VegetationMotionBound::wind_response();
 		// The main bend's angle for a part of bend weight 1.
 		float angle = 1.3f;
 		if (!cap) {

@@ -543,6 +543,7 @@ private:
 		MeshInstance3D *mi = nullptr;
 		uint32_t generation = 0;
 		int cells = 0; // Columns a side.
+		int columns = 0; // Columns with sward.
 	};
 	HashMap<Vector2i, ShellTile> shell_tiles;
 	Ref<ShaderMaterial> shell_material;
@@ -559,9 +560,11 @@ private:
 	Ref<ShaderMaterial> ray_shell_material;
 	int ray_shell_triangles = 0;
 	struct RayShellArea {
-		MeshInstance3D *shell = nullptr; // A child of targets[0].
+		MeshInstance3D *shell = nullptr; // A child of one of targets; null while no sward stands there.
+		GrassField3D *builder = nullptr; // Whose map and rules it is built with; null once that field has left the tree.
 		LocalVector<MultiMeshInstance3D *> targets; // The layers' tiles linked to it.
-		int tris = 0;
+		int tris = 0; // Counted in the builder's ray_shell_triangles.
+		bool stale = false; // The sward under it changed (_ray_shells_changed()).
 		Transform3D world; // The building field's, whose space its vertices are in.
 	};
 	static HashMap<Vector2i, RayShellArea> ray_shell_areas;
@@ -578,6 +581,9 @@ private:
 	void _attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3D *p_map);
 	void _attach_ring_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map);
 	void _detach_ray_shell(MultiMeshInstance3D *p_mmi);
+	void _show_ray_shell(RayShellArea &r_area, const Ref<ArrayMesh> &p_mesh);
+	void _ray_shells_changed(const Rect2 &p_area);
+	void _update_stale_ray_shells(TerrainDataMap3D *p_map);
 	void _count_ray_shell_free(MultiMeshInstance3D *p_mmi);
 	void _free_shell_tile(ShellTile &p_tile);
 	void _free_shell();
@@ -731,6 +737,7 @@ private:
 	float motion_bound = -1.0f;
 	double motion_bound_clock = 0.0;
 	void _motion_bound_step(double p_delta);
+	void _publish_wind();
 	void _motion_bump_tiles() const;
 	void _motion_bump_rect(const Rect2 &p_rect);
 

@@ -424,6 +424,38 @@ TEST_CASE("[RTVertexCapture] Global uniforms recapture only when a global vertex
 	CHECK(globals_stamp(Vector<StringName>(), before) == globals_stamp(Vector<StringName>(), changed));
 }
 
+TEST_CASE("[RTVertexCapture] A global with a region recaptures only the surfaces it reaches") {
+	const AABB inside(Vector3(2, 500, 2), Vector3(4, 1, 4));
+	const AABB edge(Vector3(-5, -3, 0), Vector3(5, 1, 1));
+	const AABB outside(Vector3(40, 0, 40), Vector3(10, 10, 10));
+	LocalVector<RTVertexCapture::GlobalRegionStamp> before;
+	before.push_back({ Rect2(0, 0, 32, 32), 11 });
+	LocalVector<RTVertexCapture::GlobalRegionStamp> rewritten;
+	rewritten.push_back({ Rect2(0, 0, 32, 32), 12 });
+	LocalVector<RTVertexCapture::GlobalRegionStamp> moved;
+	moved.push_back({ Rect2(20, 20, 32, 32), 13 });
+	LocalVector<RTVertexCapture::GlobalRegionStamp> gone;
+	gone.push_back({ Rect2(), 14 });
+	const LocalVector<RTVertexCapture::GlobalRegionStamp> none;
+	const uint64_t base = 7;
+
+	CHECK(RTVertexCapture::global_region_stamp(base, before, inside) != RTVertexCapture::global_region_stamp(base, rewritten, inside));
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, before, edge) != RTVertexCapture::global_region_stamp(base, rewritten, edge), "Touching counts as reached.");
+	CHECK(RTVertexCapture::global_region_stamp(base, before, outside) == RTVertexCapture::global_region_stamp(base, rewritten, outside));
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, before, inside) != RTVertexCapture::global_region_stamp(base, moved, inside), "A surface the region leaves is captured once more,");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, moved, inside) == RTVertexCapture::global_region_stamp(base, none, inside), "then rests.");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, before, outside) != RTVertexCapture::global_region_stamp(base, moved, outside), "A surface the region comes to is captured.");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, gone, inside) == base, "A region of size zero reaches nothing.");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base + 1, before, outside) != RTVertexCapture::global_region_stamp(base, before, outside), "Globals without a region still reach everything.");
+
+	// Two fields: only the one that reaches the surface counts.
+	before.push_back({ Rect2(100, 100, 10, 10), 21 });
+	rewritten.clear();
+	rewritten.push_back({ Rect2(0, 0, 32, 32), 11 });
+	rewritten.push_back({ Rect2(100, 100, 10, 10), 22 });
+	CHECK(RTVertexCapture::global_region_stamp(base, before, inside) == RTVertexCapture::global_region_stamp(base, rewritten, inside));
+}
+
 TEST_CASE("[RTVertexCapture] Frames alone don't recapture global uniform dependencies") {
 	const RTVertexCapture::Stamps previous = make_stamps();
 	RTVertexCapture::Stamps current = previous;

@@ -430,6 +430,7 @@ public:
 		int processing_layer = 0;
 		Sky *dirty_list = nullptr;
 		float baked_exposure = 1.0;
+		float radiance_scale = 1.0; // What a texel is multiplied by for the sky's radiance: 2 on Mobile, whose map holds half.
 		// The layer the half-res reprojection follows (sky_set_reprojection_layer): how far what the sky draws has drifted
 		// in all (m, world; the reprojection takes its change between frames) and its height (m, world); height 0: none,
 		// the sky at infinity.
@@ -549,6 +550,7 @@ public:
 	// when the radiance is stored as a 2D array), for shaders that bind it as texture2D.
 	RID sky_get_radiance_2d_texture_rd(RID p_sky) const;
 	float sky_get_baked_exposure(RID p_sky) const;
+	float sky_get_radiance_scale(RID p_sky) const;
 
 	RID allocate_sky_rid();
 	void initialize_sky_rid(RID p_rid);

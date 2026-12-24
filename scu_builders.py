@@ -432,6 +432,7 @@ def generate_scu_files(max_includes_per_scu):
             "/core/templates",
             "/core/threads",
             "/core/variant",
+            "/drivers",
             "/scene",
             "/servers",
             "/servers/rendering",
