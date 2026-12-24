@@ -26,8 +26,8 @@
 #include "servers/rendering/rendering_perf_features.h"
 
 // MultiMesh culling, LOD and range fades per record on the Mobile renderer (docs/ideas/mobile-multimesh-culling.md):
-// Forward+'s cull (docs/ideas/gpu-driven-plants.md, steps 2a, 3b and 4) in the same shader, without the passes Mobile
-// does not have (depth prepass occlusion, clusters of MultiMeshes, multi-view jobs, the visible-record filter). Heavy lone
+// Forward+'s cull (docs/ideas/gpu-driven-plants.md, steps 2a, 3b and 4) in the same shader, its two-phase occlusion in
+// render_forward_mobile_occlusion.cpp, without the passes Mobile does not have (clusters of MultiMeshes, multi-view jobs, the visible-record filter). Heavy lone
 // meshes are drawn by clusters: docs/ideas/mobile-cluster-culling.md, ClusterCompactRD.
 // Haar and Aaltonen, "GPU-Driven Rendering Pipelines" (SIGGRAPH 2015); Wihlidal, "Optimizing the Graphics Pipeline
 // with Compute" (GDC 2016).
@@ -65,14 +65,23 @@ void RenderForwardMobile::_mm_cull_init() {
 	c.receiver_buffer = rd->storage_buffer_create(sizeof(MultiMeshCull::ReceiverMask) * MultiMeshCull::RECEIVER_MASK_MAX);
 	rd->set_resource_name(c.receiver_buffer, "MM cull shadow receivers");
 
-	// Set 2 (_mm_cull_dispatch()): no depth pyramid (Job.flags never asks for it), the UBO's enabled 0.
+	// Set 2 (_mm_cull_dispatch()) where nothing is tested against a depth pyramid: the UBO's footprint 0.
 	c.occlusion_buffer = rd->uniform_buffer_create(80, zero);
+
+	c.occlusion_test_buffer = rd->uniform_buffer_create(80, zero);
+	Vector<String> pyramid_modes;
+	pyramid_modes.push_back("\n#define MODE_FROM_DEPTH\n");
+	pyramid_modes.push_back("\n#define MODE_FROM_LEVEL\n");
+	c.pyramid_shader.initialize(pyramid_modes);
+	c.pyramid_shader_version = c.pyramid_shader.version_create();
+	c.pipeline_pyramid_from_depth = rd->compute_pipeline_create(c.pyramid_shader.version_get_shader(c.pyramid_shader_version, 0));
+	c.pipeline_pyramid_from_level = rd->compute_pipeline_create(c.pyramid_shader.version_get_shader(c.pyramid_shader_version, 1));
 }
 
 void RenderForwardMobile::_mm_cull_free() {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
-	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.receiver_buffer, c.occlusion_buffer, c.no_list_buffer };
+	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.receiver_buffer, c.occlusion_buffer, c.occlusion_test_buffer, c.no_list_buffer };
 	for (const RID &r : owned) {
 		if (r.is_valid()) {
 			rd->free_rid(r);
@@ -80,6 +89,9 @@ void RenderForwardMobile::_mm_cull_free() {
 	}
 	if (c.shader_version.is_valid()) {
 		c.shader.version_free(c.shader_version); // Frees its pipelines and the sets made from it.
+	}
+	if (c.pyramid_shader_version.is_valid()) {
+		c.pyramid_shader.version_free(c.pyramid_shader_version);
 	}
 }
 
@@ -128,6 +140,32 @@ void RenderForwardMobile::_mm_cull_begin() {
 			views += vformat("%s%s%s:%d", v ? "," : "", c.stat_views[v].x > 0.0 ? vformat("%.0fm", c.stat_views[v].x) : String("lamp"), c.stat_views[v].y > 0.0 ? "/kept" : "", view_triangles[v + 1]);
 		}
 		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d shadow_views=%s", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1], views));
+		if (c.two_phase_ran) {
+			const uint32_t part = c.job_capacity * MM_CULL_MAX_BANDS;
+			const Vector<uint8_t> all = RD::get_singleton()->buffer_get_data(c.counter_buffer);
+			const uint32_t *counters = reinterpret_cast<const uint32_t *>(all.ptr());
+			uint64_t records[4] = {}; // the camera's: kept, by phase one, hidden, rejected by phase one
+			for (uint32_t i = 0; i < c.two_phase_jobs * MM_CULL_MAX_BANDS; i++) {
+				for (uint32_t p = 0; p < 4; p++) {
+					records[p] += counters[p * part + i];
+				}
+			}
+			uint32_t taking_part = 0;
+			for (uint32_t i = 0; i < c.two_phase_jobs; i++) {
+				taking_part += c.jobs[i].reject_offset != 0xFFFFFFFF;
+			}
+			uint64_t hidden_triangles = 0;
+			uint64_t phase_two_triangles = 0;
+			for (uint32_t i = 0; i < c.two_phase_commands; i++) {
+				const uint32_t k = c.command_counters[i];
+				const uint64_t each = uint64_t(c.commands[i * 5] / 3) * c.command_parts[i];
+				hidden_triangles += each * counters[MM_CULL_HIDDEN_PART * part + k];
+				phase_two_triangles += each * (counters[k] - counters[part + k]);
+			}
+			print_line(vformat("OCCLUSION mobile tested=%d jobs=%d of %d phase_one=%d rejected=%d phase_two=%d hidden=%d phase_two_triangles=%d hidden_triangles=%d", int(c.two_phase_tested), taking_part, c.two_phase_jobs, records[1], records[3], records[0] - records[1], records[2], phase_two_triangles, hidden_triangles));
+		} else {
+			print_line("OCCLUSION mobile off");
+		}
 	}
 	if (c.perf_counted) {
 		multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
@@ -137,6 +175,12 @@ void RenderForwardMobile::_mm_cull_begin() {
 	c.jobs_dispatched = 0;
 	c.commands_dispatched = 0;
 	c.uncut_draws = 0;
+	c.two_phase = false;
+	c.two_phase_ran = false;
+	c.two_phase_tested = false;
+	c.occlusion_data = nullptr;
+	c.two_phase_jobs = 0;
+	c.two_phase_commands = 0;
 	if (!_mm_cull_enabled()) {
 		return;
 	}
@@ -150,7 +194,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 		}
 		c.job_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(MultiMeshCullJobRD));
 		rd->set_resource_name(c.job_buffer, "MM cull jobs");
-		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * MM_CULL_COUNTER_PARTS * sizeof(uint32_t));
 		rd->set_resource_name(c.counter_buffer, "MM cull counters");
 		remade = true;
 	}
@@ -168,7 +212,8 @@ void RenderForwardMobile::_mm_cull_begin() {
 			rd->free_rid(c.command_buffer);
 			rd->free_rid(c.command_counter_buffer);
 		}
-		c.command_buffer = rd->storage_buffer_create(c.command_capacity * 5 * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		// Twice: phase two's copies of the commands follow them.
+		c.command_buffer = rd->storage_buffer_create(c.command_capacity * 2 * 5 * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		rd->set_resource_name(c.command_buffer, "MM cull commands");
 		c.command_counter_buffer = rd->storage_buffer_create(c.command_capacity * sizeof(uint32_t));
 		rd->set_resource_name(c.command_counter_buffer, "MM cull command counters");
@@ -194,6 +239,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 	c.list_spill = 0;
 	c.command_spill = 0;
 	c.job_multimesh.clear();
+	c.job_occlusion_key.clear();
 	c.commands.clear();
 	c.command_counters.clear();
 	c.command_shadow.clear();
@@ -412,7 +458,11 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		if (parts && uint64_t(count) * MM_CULL_MAX_BANDS * parts >= (uint64_t(1) << 32)) {
 			return 0;
 		}
-		const uint64_t entries = uint64_t(count) * bands;
+		// Room past the bands' lists for the records phase one leaves to phase two. (Not a blended surface's: phase two
+		// appends past phase one's records, out of record order.)
+		const uint64_t occlusion_key = (uint64_t(uintptr_t(inst)) << 8) ^ (bands > 1 ? p_surface->surface_index + 1 : 0);
+		const bool rejects = c.two_phase && !c.view_shadow && !ordered && _occlusion_takes(occlusion_key, uint64_t(index_count / 3) * count * MAX(parts, 1u));
+		const uint64_t entries = uint64_t(count) * (bands + (rejects ? 1 : 0));
 		// What did not fit counts too: the next render has room for all of it, not for a quarter more each time.
 		c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), uint64_t(c.jobs.size()) + c.job_spill + 1), uint64_t(UINT32_MAX)));
 		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
@@ -454,7 +504,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.format_2d = layout.format_2d ? 1 : 0;
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
-		job.flags = (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (ordered ? 16 : 0);
+		job.flags = (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (rejects ? 8 : 0) | (ordered ? 16 : 0);
 		job.range[0] = inst->fade_near_begin;
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
@@ -471,7 +521,8 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			job.lod_edge[b] = band_edge[b];
 		}
 		job.lod_edge[MM_CULL_MAX_BANDS - 1] = c.view_lod_floor;
-		job.reject_offset = 0xFFFFFFFF;
+		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
+		c.two_phase_ran = c.two_phase_ran || rejects;
 		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF;
 		job.views = 0;
@@ -488,6 +539,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job_index = c.jobs.size();
 		c.jobs.push_back(job);
 		c.job_multimesh.push_back(inst->data->base);
+		c.job_occlusion_key.push_back(occlusion_key);
 		c.job_of.insert(key, job_index);
 	}
 
@@ -532,23 +584,22 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 		rd->buffer_update(c.job_buffer, j0 * sizeof(MultiMeshCullJobRD), (job_count - j0) * sizeof(MultiMeshCullJobRD), c.jobs.ptr() + j0);
 		rd->buffer_clear(c.counter_buffer, j0 * MM_CULL_MAX_BANDS * sizeof(uint32_t), (job_count - j0) * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 	}
+	const bool two_phase = c.two_phase_ran && !p_shadows;
+	const uint32_t counter_part = c.job_capacity * MM_CULL_MAX_BANDS;
+	if (two_phase) {
+		c.two_phase_jobs = job_count;
+		c.two_phase_commands = command_count;
+		for (uint32_t p = 1; p < MM_CULL_COUNTER_PARTS; p++) {
+			rd->buffer_clear(c.counter_buffer, p * counter_part * sizeof(uint32_t), job_count * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		}
+	}
+	const uint32_t run = two_phase ? 3 : 0; // RUN_PHASE_1 : RUN_FIRST (multimesh_cull.glsl)
 	if (command_count > c0) {
 		rd->buffer_update(c.command_buffer, c0 * 5 * sizeof(uint32_t), (command_count - c0) * 5 * sizeof(uint32_t), c.commands.ptr() + c0 * 5);
 		rd->buffer_update(c.command_counter_buffer, c0 * sizeof(uint32_t), (command_count - c0) * sizeof(uint32_t), c.command_counters.ptr() + c0);
 	}
-	if (c.occlusion_set.is_null() || !rd->uniform_set_is_valid(c.occlusion_set)) {
-		LocalVector<RD::Uniform> uniforms;
-		RD::Uniform t;
-		t.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		t.binding = 0;
-		t.append_id(RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
-		uniforms.push_back(t);
-		RD::Uniform u;
-		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-		u.binding = 1;
-		u.append_id(c.occlusion_buffer);
-		uniforms.push_back(u);
-		c.occlusion_set = UniformSetCacheRD::get_singleton()->get_cache_vec(c.shader.version_get_shader(c.shader_version, 0), 2, uniforms);
+	if (!two_phase || !c.two_phase_tested) { // (Else _occlusion_begin() made it.)
+		c.occlusion_set = _mm_cull_occlusion_set(RID(), c.occlusion_buffer);
 	}
 	if (p_shadows) {
 		rd->draw_command_begin_label("MultiMesh Cull (Shadows)");
@@ -567,7 +618,7 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 				continue; // Its counters stay 0: its draws draw nothing, as the MultiMesh has no records.
 			}
 			rd->compute_list_bind_uniform_set(list, set, 1);
-			uint32_t push[8] = { i, 0, 0, 0, 0, 0, 0, 0 }; // RUN_FIRST, no visible filter
+			uint32_t push[8] = { i, 0, run, 0, 0, counter_part, 0, 0 }; // no visible filter
 			rd->compute_list_set_push_constant(list, push, sizeof(push));
 			rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
 		}
@@ -594,7 +645,7 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 	if (command_count > c0) {
 		rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
 		rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
-		uint32_t push[8] = { c0, command_count, 0, 0, 0, 0, 0, 0 };
+		uint32_t push[8] = { c0, command_count, run, 0, 0, counter_part, 0, 0 };
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(list, command_count - c0, 1, 1);
 	}

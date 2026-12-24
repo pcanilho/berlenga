@@ -124,6 +124,9 @@
 	"rendering/gpu_driven/occlusion_culling": {
 		"uncounted": "the switch the other occlusion settings need"
 	},
+	"rendering/gpu_driven/occlusion_culling_mobile": {
+		"uncounted": "Mobile: mobile_occlusion and mobile_occlusion_hidden_ktris, but no sentinel launch runs on Mobile yet"
+	},
 	"rendering/gpu_driven/part_culling": {
 		"meadow_raster": {
 			"parts_tested": 300000

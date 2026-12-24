@@ -195,6 +195,9 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::free_data() {
 	if (render_buffers) {
 		render_buffers->clear_context(RB_SCOPE_MOBILE);
 	}
+	const uint32_t next_read = occlusion.next_read; // Counts on their way back find nothing of theirs.
+	occlusion = Occlusion(); // Its pyramid went with them.
+	occlusion.next_read = next_read;
 }
 
 RenderForwardMobile::RenderBufferDataForwardMobile::~RenderBufferDataForwardMobile() {
@@ -281,6 +284,16 @@ RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForw
 	}
 
 	return RID();
+}
+
+// The 2D buffer the tonemap's subpass draws into.
+static bool _render_target_drawn_msaa(RID p_render_target, uint32_t p_view_count) {
+	return p_view_count <= 1 && RendererRD::TextureStorage::get_singleton()->render_target_get_msaa(p_render_target) != RSE::VIEWPORT_MSAA_DISABLED;
+}
+
+static RID _render_target_drawn_texture(RID p_render_target, uint32_t p_view_count) {
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	return _render_target_drawn_msaa(p_render_target, p_view_count) ? texture_storage->render_target_get_rd_texture_msaa(p_render_target) : texture_storage->render_target_get_rd_texture(p_render_target);
 }
 
 RID RenderForwardMobile::RenderBufferDataForwardMobile::get_color_fbs(FramebufferConfigType p_config_type, bool p_resolve_depth) {
@@ -383,13 +396,10 @@ RID RenderForwardMobile::RenderBufferDataForwardMobile::get_color_fbs(Framebuffe
 			// Add blit to 2D pass.
 			RID render_target = render_buffers->get_render_target();
 			ERR_FAIL_COND_V(render_target.is_null(), RID());
-			RID target_buffer;
-			if (view_count > 1 || texture_storage->render_target_get_msaa(render_target) == RSE::VIEWPORT_MSAA_DISABLED) {
-				target_buffer = texture_storage->render_target_get_rd_texture(render_target);
-			} else {
-				target_buffer = texture_storage->render_target_get_rd_texture_msaa(render_target);
+			if (_render_target_drawn_msaa(render_target, view_count)) {
 				texture_storage->render_target_set_msaa_needs_resolve(render_target, true); // Make sure this gets resolved.
 			}
+			RID target_buffer = _render_target_drawn_texture(render_target, view_count);
 			ERR_FAIL_COND_V(target_buffer.is_null(), RID());
 
 			int target_buffer_id = textures.size();
@@ -1498,6 +1508,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	}
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
+	// Plants hidden behind others (docs/ideas/mobile-occlusion-culling.md): the opaque list in two phases where it pays.
+	_occlusion_begin(p_render_data, rb, rb_data);
 	_fill_instance_data(RENDER_LIST_OPAQUE);
 	_fill_instance_data(RENDER_LIST_ALPHA);
 	_mm_cull_clear_view();
@@ -1505,6 +1517,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		cluster_compact->clear_view();
 	}
 	_mm_cull_dispatch(false);
+	_occlusion_listed(rb_data);
 	if (cluster_compact) {
 		cluster_compact->dispatch();
 	}
@@ -1878,7 +1891,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers);
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_DEPTH, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
+			// Its two phases draw the whole depth, against which the opaque pass then draws both phases' records at once.
+			render_list_params.cull_phase = mm_cull.two_phase_ran ? MM_CULL_PHASE_ONE : MM_CULL_PHASE_ALL;
 			_render_list_with_draw_list(&render_list_params, rb_data->get_depth_prepass_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f, 0, p_render_data->render_region);
+			if (mm_cull.two_phase_ran) {
+				_occlusion_phase_two(p_render_data, rb, rb_data);
+				render_list_params.cull_phase = MM_CULL_PHASE_TWO;
+				_render_list_with_draw_list(&render_list_params, rb_data->get_depth_prepass_fb(), RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, p_render_data->render_region);
+			}
 
 			RD::get_singleton()->draw_command_end_label();
 
@@ -1945,6 +1965,19 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				opaque_clear.set_flag(use_msaa ? RD::DRAW_IGNORE_COLOR_2 : RD::DRAW_IGNORE_COLOR_1); // Our 2D buffer.
 			}
 		}
+		// Two-phase occlusion without a depth prepass: the pass ends after phase one, its colour and depth leave the tile
+		// memory, and a second one loads them back for what is left. Its framebuffer stays the same, so do its pipelines. The
+		// first writes nothing in the tonemap's subpass, so the 2D buffer needn't be stored after it.
+		const bool two_passes = mm_cull.two_phase_ran && !using_ssao && !using_screen_space_shadows;
+		RID unwritten_target;
+		if (two_passes && using_subpass_post_process) {
+			unwritten_target = _render_target_drawn_texture(rb->get_render_target(), rb->get_view_count());
+			if (RD::get_singleton()->texture_is_discardable(unwritten_target)) {
+				unwritten_target = RID();
+			} else {
+				RD::get_singleton()->texture_set_discardable(unwritten_target, true);
+			}
+		}
 		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, opaque_clear, c, 0.0f, 0, p_render_data->render_region, breadcrumb);
 		RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(framebuffer);
 
@@ -1964,6 +1997,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			render_list_params.framebuffer_format = fb_format;
 			render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
 			render_list_params.sss_split = using_sss;
+			render_list_params.cull_phase = two_passes ? MM_CULL_PHASE_ONE : MM_CULL_PHASE_ALL;
 
 			_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 		}
@@ -1978,6 +2012,27 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			sky.draw_sky(draw_list, rb, p_render_data->environment, framebuffer, time, inverse_luminance_multiplier, sky_brightness_multiplier, sky_luminance_multiplier);
 
 			RD::get_singleton()->draw_command_end_label(); // Draw Sky
+		}
+
+		if (two_passes) {
+			if (using_subpass_post_process) {
+				RD::get_singleton()->draw_list_switch_to_next_pass();
+			}
+			RD::get_singleton()->draw_list_end();
+			if (unwritten_target.is_valid()) {
+				RD::get_singleton()->texture_set_discardable(unwritten_target, false);
+			}
+
+			_occlusion_phase_two(p_render_data, rb, rb_data);
+
+			RD::get_singleton()->draw_command_begin_label("Render Opaque (Phase Two)");
+			draw_list = RD::get_singleton()->draw_list_begin(framebuffer, using_subpass_post_process ? RD::DRAW_IGNORE_COLOR_1 : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, p_render_data->render_region, breadcrumb);
+			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
+			render_list_params.framebuffer_format = fb_format;
+			render_list_params.sss_split = using_sss;
+			render_list_params.cull_phase = MM_CULL_PHASE_TWO;
+			_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
+			RD::get_singleton()->draw_command_end_label();
 		}
 
 		if (merge_transparent_pass) {
@@ -3800,6 +3855,10 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		if (p_params->sss_diffuse && !surf->has_split_lighting()) {
 			continue;
 		}
+		const bool two_phases = element_info.cull_command != 0 && mm_cull.jobs[mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS].reject_offset != 0xFFFFFFFF;
+		if (p_params->cull_phase == MM_CULL_PHASE_TWO && !two_phases) {
+			continue; // Phase one drew it whole.
+		}
 
 		SceneShaderForwardMobile::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
 		if (p_params->sss_diffuse) {
@@ -4098,7 +4157,12 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 						push_constant.assembly_band_parts = RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], band_skip, b), job.assembly[3]);
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
-					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
+					if (p_params->cull_phase != MM_CULL_PHASE_TWO) {
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
+					}
+					if (two_phases && p_params->cull_phase != MM_CULL_PHASE_ONE) {
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (mm_cull.command_capacity + first + b) * 5 * sizeof(uint32_t), 1, 0);
+					}
 				}
 			} else if (element_info.cluster_job != 0) {
 				cluster_compact->draw(draw_list, element_info.cluster_job - 1, index_array_rd);
