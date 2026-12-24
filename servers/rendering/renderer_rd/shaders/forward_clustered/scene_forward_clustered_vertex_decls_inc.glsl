@@ -40,7 +40,7 @@ mat4 assembly_part_rows() {
 }
 #undef INSTANCE_INDEX
 #define INSTANCE_INDEX vertex_instance_index
-#ifdef VS_IN_FRAGMENT
+#if defined(VS_IN_FRAGMENT) || defined(VS_IN_COMPUTE)
 #undef VERTEX_INDEX
 #define VERTEX_INDEX VS_VERTEX_INDEX
 #endif
@@ -256,7 +256,11 @@ VS_OUT_FLAT(10, uint, instance_index_interp)
 #ifdef SHADOW_VIEWS_USED
 // Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
 VS_OUT_FLAT(13, uint, shadow_view_interp) // 13 is vertex lighting's, never in depth; 15 on are varyings
+#ifdef VS_IN_COMPUTE
+float vs_clip_distance[4];
+#else
 out float gl_ClipDistance[4];
+#endif
 #endif
 
 #ifdef MODE_VISIBILITY_IDS
