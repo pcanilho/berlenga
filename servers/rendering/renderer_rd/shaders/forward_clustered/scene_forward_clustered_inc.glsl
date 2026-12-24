@@ -86,7 +86,7 @@ layout(push_constant, std430) uniform DrawCall {
 	uint meshlet_count;
 	uvec2 transforms_address; // The buffers of set 2.
 	uvec2 states_address;
-	uvec2 parts_address; // 0: not a part under records.
+	uvec2 parts_address; // Not a part under records: any that can be read.
 	uint raster_pack; // Copies per workgroup, over 1 only for a level of one small meshlet.
 	uint raster_pad;
 #endif

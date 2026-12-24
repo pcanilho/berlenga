@@ -127,7 +127,8 @@ MeshStorage::MeshStorage() {
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 	{
 		Vector<uint8_t> zero;
-		zero.resize_initialized(sizeof(float) * 4);
+		// Read by address too, where a driver may move the state's own reads above the check of its header.
+		zero.resize_initialized(sizeof(float) * 4 * 16);
 		BitField<RD::BufferCreationBits> flags = 0;
 		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 			flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);

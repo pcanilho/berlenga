@@ -166,8 +166,9 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 	const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[info.cull_command - 1] / MM_CULL_MAX_BANDS];
 	const uint64_t records_address = rd->buffer_get_device_address(records_buffer);
 	const uint64_t states_address = rd->buffer_get_device_address(states_buffer);
-	const uint64_t parts_address = parts_buffer.is_valid() ? rd->buffer_get_device_address(parts_buffer) : 0;
-	if (records_address == 0 || states_address == 0 || (parts_buffer.is_valid() && parts_address == 0)) {
+	// No part: its records, not 0, since a driver may move a guarded read above its guard and an address has no bounds.
+	const uint64_t parts_address = parts_buffer.is_valid() ? rd->buffer_get_device_address(parts_buffer) : records_address;
+	if (records_address == 0 || states_address == 0 || parts_address == 0) {
 		return false;
 	}
 	for (uint32_t b = 0; b < bands; b++) {
