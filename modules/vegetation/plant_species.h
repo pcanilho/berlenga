@@ -81,6 +81,12 @@ public:
 		DEADWOOD_BESIDE, // Only within deadwood_band of a log's side.
 		DEADWOOD_IGNORE,
 	};
+	// Whether the quality levels thin the species (rendering/vegetation/undergrowth_density).
+	enum DensityScaling {
+		DENSITY_SCALING_AUTO, // Ground plants; not what has a crown (canopy_radius), nor fallen wood.
+		DENSITY_SCALING_ON,
+		DENSITY_SCALING_OFF,
+	};
 
 private:
 	TypedArray<Mesh> meshes;
@@ -99,6 +105,7 @@ public:
 private:
 	Color litter_color = Color(0, 0, 0, 0); // Its own litter on the ground under its stands (rgb) and how much it covers (a).
 	float density = 1.0f;
+	DensityScaling density_scaling = DENSITY_SCALING_AUTO;
 	Vector2 scale_range = Vector2(0.8f, 1.2f);
 	float align_to_ground = 0.0f;
 	bool random_yaw = true;
@@ -332,6 +339,8 @@ public:
 	float get_spacing() const { return spacing; }
 	void set_footprint(float p_footprint);
 	float get_footprint() const { return footprint; }
+	void set_density_scaling(DensityScaling p_scaling);
+	DensityScaling get_density_scaling() const { return density_scaling; }
 	void set_sward_shade(float p_shade);
 	float get_sward_shade() const { return sward_shade; }
 	void set_trample_resistance(float p_passes) { trample_resistance = MAX(p_passes, 0.0f); }
@@ -462,6 +471,7 @@ public:
 
 VARIANT_ENUM_CAST(PlantSpecies::Rule);
 VARIANT_ENUM_CAST(PlantSpecies::DeadwoodRule);
+VARIANT_ENUM_CAST(PlantSpecies::DensityScaling);
 
 // Plant species in priority order: earlier species are placed first and later ones keep clear
 // of their footprints (trees, then bushes, then ground cover).

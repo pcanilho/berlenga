@@ -18,6 +18,7 @@
 
 #include "render_forward_mobile.h"
 
+#include "core/object/callable_mp.h"
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -208,7 +209,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 					listed[shadow] += uint64_t(c.commands[i * 5] / 3) * (r[0] == 0xFFFFFFFF ? r[1] : r[4]);
 				}
 			}
-			print_line(vformat("OCCLUSION mobile parts jobs=%d tested=%d kept=%d uncut=%d groups=%d of %d triangles=%d of %d hidden_triangles=%d shadow_triangles=%d of %d", c.part_jobs.size(), header[8], header[9], header[10], header[3], c.part_group_capacity, listed[0], whole[0], hidden_part_triangles, listed[1], whole[1]));
+			print_line(vformat("OCCLUSION mobile parts jobs=%d tested=%d kept=%d uncut=%d groups=%d of %d triangles=%d of %d hidden_triangles=%d shadow_triangles=%d of %d", c.part_jobs.size(), header[8], header[9], header[10], header[3], c.part_group_capacity + c.shadow_part_group_capacity, listed[0], whole[0], hidden_part_triangles, listed[1], whole[1]));
 		}
 	}
 	if (c.perf_counted) {
@@ -248,11 +249,16 @@ void RenderForwardMobile::_mm_cull_begin() {
 	if (parts_grew) {
 		c.part_group_capacity = MIN(part_groups + part_groups / 4, MULTIMESH_CULL_PART_GROUPS_MAX);
 	}
-	if (_mm_grow(c.list_needed, 1 << 16, c.list_capacity) || parts_grew) {
+	const bool shadow_parts_grew = c.shadow_part_groups_wanted > c.shadow_part_group_capacity && c.shadow_part_group_capacity < MULTIMESH_CULL_SHADOW_PART_GROUPS_MAX;
+	if (shadow_parts_grew) {
+		c.shadow_part_group_capacity = MIN(c.shadow_part_groups_wanted + c.shadow_part_groups_wanted / 4, MULTIMESH_CULL_SHADOW_PART_GROUPS_MAX);
+	}
+	const uint32_t all_part_groups = c.part_group_capacity + c.shadow_part_group_capacity;
+	if (_mm_grow(c.list_needed, 1 << 16, c.list_capacity) || parts_grew || shadow_parts_grew) {
 		if (c.list_buffer.is_valid()) {
 			rd->free_rid(c.list_buffer);
 		}
-		c.list_buffer = rd->storage_buffer_create((c.list_capacity + c.part_group_capacity * MULTIMESH_CULL_PART_GROUP_UINTS) * sizeof(uint32_t));
+		c.list_buffer = rd->storage_buffer_create((c.list_capacity + all_part_groups * MULTIMESH_CULL_PART_GROUP_UINTS) * sizeof(uint32_t));
 		rd->set_resource_name(c.list_buffer, "MM cull record lists");
 		remade = true;
 	}
@@ -656,9 +662,14 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 	}
 	const uint32_t p0 = c.part_jobs_dispatched;
 	const bool part_lists = c.part_jobs.size() > p0;
-	if (part_lists && p0 == 0) { // The shadow views' ranges carry on where the camera's end.
-		const uint32_t header[MULTIMESH_CULL_PART_HEADER_UINTS] = { 0, 1, 1, 0, 0, c.part_group_capacity, c.list_capacity, c.list_capacity + c.part_group_capacity, 0, 0, 0, 0 };
-		rd->buffer_update(c.part_range_buffer, 0, sizeof(header), header);
+	if (part_lists) { // The shadow views' ranges carry on where the camera's end, into room of their own.
+		const uint32_t all_part_groups = c.part_group_capacity + c.shadow_part_group_capacity;
+		const uint32_t header[MULTIMESH_CULL_PART_HEADER_UINTS] = { 0, 1, 1, 0, 0, p_shadows ? all_part_groups : c.part_group_capacity, c.list_capacity, c.list_capacity + all_part_groups, 0, 0, 0, 0 };
+		if (p0 == 0) {
+			rd->buffer_update(c.part_range_buffer, 0, sizeof(header), header);
+		} else if (p_shadows) {
+			rd->buffer_update(c.part_range_buffer, 5 * sizeof(uint32_t), sizeof(uint32_t), &header[5]);
+		}
 	}
 	if (part_lists) {
 		rd->buffer_update(c.part_job_buffer, p0 * sizeof(MultiMeshCullPartJobRD), (c.part_jobs.size() - p0) * sizeof(MultiMeshCullPartJobRD), c.part_jobs.ptr() + p0);
@@ -715,7 +726,7 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 	}
 	if (command_count > c0) {
 		if (part_lists) {
-			_mm_parts_dispatch(list, run, c0, command_count, c.occlusion_set);
+			_mm_parts_dispatch(list, run, c0, command_count, c.occlusion_set, p_shadows);
 		}
 		rd->compute_list_bind_compute_pipeline(list, part_lists ? c.pipeline_part_fill : c.pipeline_fill);
 		rd->compute_list_bind_uniform_set(list, part_lists ? c.parts_set : c.frame_set, 0);
@@ -725,6 +736,11 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 	}
 	rd->compute_list_end();
 	rd->draw_command_end_label();
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (p_shadows && part_lists && frame >= c.shadow_parts_read_frame) { // How much room they ask for, a few times a second.
+		c.shadow_parts_read_frame = frame + 16;
+		rd->buffer_get_data_async(c.part_range_buffer, callable_mp_static(&RenderForwardMobile::_mm_shadow_parts_read), 0, MULTIMESH_CULL_PART_HEADER_UINTS * sizeof(uint32_t));
+	}
 	c.jobs_dispatched = job_count;
 	c.commands_dispatched = command_count;
 }

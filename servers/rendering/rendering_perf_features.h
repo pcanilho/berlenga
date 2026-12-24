@@ -196,6 +196,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_HELD_PERCENT, // Of the ground pixels that asked for a page, those whose own page is held.
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
 	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
+	PERF_SHADOW_RESTORES_IN_PASS, // Kept shadow maps put back over the run (Mobile): drawn in the pass of what moves,
+	PERF_SHADOW_RESTORES_COPIED, // and copied before it (rendering/lights_and_shadows/mobile/cached_shadow_restore).
 	PERF_FEATURE_MAX,
 };
 
@@ -431,6 +433,8 @@ inline Dictionary perf_features_get() {
 		"ground_pages_held_percent",
 		"ground_pages_coarser_percent",
 		"shader_variants_compiled",
+		"shadow_restores_in_pass",
+		"shadow_restores_copied",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

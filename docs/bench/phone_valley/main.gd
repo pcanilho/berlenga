@@ -367,9 +367,25 @@ func _parts() -> void:
 		sky.sky_material = ProceduralSkyMaterial.new()
 		await _block("plain_sky", 0.0, seconds)
 		sky.sky_material = weather_sky
+	if not _quick:
+		await _restores()
 	get_viewport().scaling_3d_scale *= 0.5
 	await _block("quarter_pixels", 0.0, seconds)
 	get_viewport().scaling_3d_scale *= 2.0
+
+
+# The two ways to put a kept shadow map back under what moves, in the order that a warming phone favours neither.
+func _restores() -> void:
+	const SETTING := "rendering/lights_and_shadows/mobile/cached_shadow_restore"
+	var was: int = ProjectSettings.get_setting(SETTING, 0)
+	for lap: Array in [["restore_in_pass_1", 0], ["restore_copied_1", 1], ["restore_copied_2", 1], ["restore_in_pass_2", 0]]:
+		ProjectSettings.set_setting(SETTING, lap[1])
+		var before := RenderingServer.get_perf_feature_counters()
+		await _block(lap[0], 0.0, minf(_block_seconds, 10.0))
+		var after := RenderingServer.get_perf_feature_counters()
+		for way: String in ["shadow_restores_in_pass", "shadow_restores_copied"]:
+			number("%s_%s" % [lap[0], way.trim_prefix("shadow_restores_")], after.get(way, 0) - before.get(way, 0))
+	ProjectSettings.set_setting(SETTING, was)
 
 
 func _block(p_key: String, p_speed: float, p_seconds := _block_seconds) -> void:
@@ -411,12 +427,21 @@ func _enter(p_stage: String) -> void:
 
 
 static func _process_memory() -> Dictionary:
+	var text := ""
+	if OS.has_feature("android"):
+		# FileAccess goes through Android's storage there, which has no /proc; a command of the app's own may read it.
+		var output := []
+		OS.execute("/system/bin/cat", ["/proc/%d/status" % OS.get_process_id()], output)
+		text = "".join(output)
+	else:
+		var file := FileAccess.open("/proc/self/status", FileAccess.READ)
+		while file != null:
+			var line := file.get_line() # (Its length is given as 0, so it can't be read whole.)
+			if line.is_empty():
+				break
+			text += line + "\n"
 	var found := {}
-	var file := FileAccess.open("/proc/self/status", FileAccess.READ)
-	while file != null:
-		var line := file.get_line() # (Its length is given as 0, so it can't be read whole.)
-		if line.is_empty():
-			break
+	for line in text.split("\n", false):
 		var part := line.replace("\t", " ").split(" ", false)
 		if part.size() == 3 and part[0] in ["VmRSS:", "VmHWM:", "RssAnon:", "VmSwap:"]:
 			found[part[0].trim_suffix(":")] = part[1].to_int() / 1024
@@ -444,7 +469,7 @@ func _sample() -> void:
 		for key: String in now:
 			peak[key] = maxi(peak.get(key, 0), now[key])
 		_peaks_lock.unlock()
-		OS.delay_msec(100)
+		OS.delay_msec(500 if OS.has_feature("android") else 100) # (A command for each look there.)
 
 
 func _judge() -> void:

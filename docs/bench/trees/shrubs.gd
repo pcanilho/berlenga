@@ -29,7 +29,7 @@ func _low_foliage(m: Mesh, p_frac: float) -> float:
 	# Leaves instanced as shoots (mesh parts) are read back as plain surfaces.
 	if m is ArrayMesh and not (m as ArrayMesh).get_parts().is_empty():
 		m = PlantGenerator.flatten_parts(m)
-	var b := m.get_aabb()
+	var b := _aabb(m)
 	var cut := b.position.y + b.size.y * p_frac
 	var low := 0
 	var all := 0
@@ -42,8 +42,25 @@ func _low_foliage(m: Mesh, p_frac: float) -> float:
 				low += 1
 	return float(low) / maxf(all, 1.0)
 
+# The box of the vertices the full-detail triangles draw, shoots kept as mesh parts included: Mesh.get_aabb() also holds
+# the coarser levels', whose fewer, larger leaves reach past the crown.
 func _aabb(m: Mesh) -> AABB:
-	return m.get_aabb()
+	if m is ArrayMesh and not (m as ArrayMesh).get_parts().is_empty():
+		m = PlantGenerator.flatten_parts(m)
+	var lo := Vector3(INF, INF, INF)
+	var hi := -lo
+	for s in m.get_surface_count():
+		var arr := m.surface_get_arrays(s)
+		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		if arr[Mesh.ARRAY_INDEX] == null:
+			for q in v:
+				lo = lo.min(q)
+				hi = hi.max(q)
+			continue
+		for i: int in arr[Mesh.ARRAY_INDEX]:
+			lo = lo.min(v[i])
+			hi = hi.max(v[i])
+	return AABB(lo, hi - lo)
 
 func run(args: Dictionary) -> void:
 	var day := int(args.get("day", "100"))
@@ -90,7 +107,7 @@ func _place(sp: PlantSpecies, vi: int, x: float, z: float, args: Dictionary, t0:
 					m = nm
 				else:
 					print("no near mesh for ", sp.get_name())
-			var bb := m.get_aabb()
+			var bb := _aabb(m)
 			var tris := 0
 			for s in m.get_surface_count():
 				tris += m.surface_get_array_index_len(s) / 3
@@ -191,7 +208,7 @@ func _test() -> void:
 		for f in [0, 1, 2, 3, 4]:
 			var sp: PlantSpecies = TreeGenerator.make_shrub_species(p, f, 1, may)
 			var m: Mesh = sp.meshes[0]
-			var bb := m.get_aabb()
+			var bb := _aabb(m)
 			heights[[p, f]] = bb.end.y
 			_check(sp.footprint > 0.0 and sp.canopy_radius > 0.0, "%s form %d: footprint %.2f m, canopy %.2f m" % [sp.get_name(), f, sp.footprint, sp.canopy_radius])
 			# No climate or terrain rules: vegetation sets them.
@@ -253,12 +270,12 @@ func _test() -> void:
 	# Hedges (trees.md 5ad): a two-metre segment along x, 1.6-2.7 m tall, no random yaw.
 	for p in [6, 43, 5, 44, 45]:
 		var hs: PlantSpecies = TreeGenerator.make_shrub_species(p, TreeGenerator.SHRUB_HEDGE, 1, aug)
-		var hb := (hs.meshes[0] as Mesh).get_aabb()
+		var hb := _aabb(hs.meshes[0])
 		_check(hb.end.y > 1.6 and hb.end.y < 2.7 and hb.size.x > 1.8 and hb.size.x < 3.2 and float(hs.get_meta("hedge_segment_length", 0.0)) == 2.0 and not hs.random_yaw, "%s: %.2f m tall, %.2f m along the line, segment meta, no yaw" % [hs.get_name(), hb.end.y, hb.size.x])
 	# Laid hedges (trees.md, laid hedges): pleached stems lie along the line, stakes and binders on top.
 	for p in [6, 5]:
 		var ls: PlantSpecies = TreeGenerator.make_shrub_species(p, TreeGenerator.SHRUB_LAID_HEDGE, 1, aug)
-		var lb := (ls.meshes[0] as Mesh).get_aabb()
+		var lb := _aabb(ls.meshes[0])
 		_check(lb.end.y > 1.0 and lb.end.y < 2.6 and lb.size.x > 1.6 and lb.size.x < 3.0 and lb.size.z < 1.8 and float(ls.get_meta("hedge_segment_length", 0.0)) == 2.0 and not ls.random_yaw, "%s: %.2f m tall, %.2f m along, %.2f m deep, segment meta, no yaw" % [ls.get_name(), lb.end.y, lb.size.x, lb.size.z])
 	_check(TreeGenerator.get_bloom(43, 95) > 0.9 and TreeGenerator.get_bloom(6, 135) > 0.9 and TreeGenerator.get_bloom(45, 170) > 0.9 and TreeGenerator.get_bloom(6, 200) == 0.0, "blackthorn in flower in April, hawthorn in May, dog rose in June")
 	# Desert shrubs (trees.md 5ae): calligonum, white broom and saltbush, 1-2.5 m mature.
@@ -268,7 +285,7 @@ func _test() -> void:
 		for f in [0, 1, 3]:
 			var ds: PlantSpecies = TreeGenerator.make_shrub_species(p, f, 1, april)
 			_check(ds != null and ds.meshes.size() > 0 and ds.canopy_radius > 0.0, "%s form %d made" % [ds.get_name() if ds else str(p), f])
-			hs[f] = (ds.meshes[0] as Mesh).get_aabb().end.y
+			hs[f] = _aabb(ds.meshes[0]).end.y
 		_check(hs[0] < hs[1] and hs[1] > 0.9 and hs[1] < 2.6 and hs[3] < 2.6, "desert shrub %d: young %.2f < mature %.2f m in 1-2.5 m, thicket %.2f m" % [p, hs[0], hs[1], hs[3]])
 	_check(TreeGenerator.get_bloom(47, 50) > 0.9 and TreeGenerator.get_bloom(47, 150) == 0.0, "white broom in flower in February, not in June")
 	var rf: PlantSpecies = TreeGenerator.make_shrub_species(47, 1, 1, winter)

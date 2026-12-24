@@ -2730,6 +2730,9 @@ void RenderForwardMobile::_render_shadow_end() {
 		const SceneState::ShadowPass &first = *order[i];
 		if (first.copy_from.is_valid() && !first.restore_in_pass) {
 			rd->texture_copy(first.copy_from, first.copy_to, first.copy_from_pos, first.copy_to_pos, first.copy_size, 0, 0, first.copy_from_layer, first.copy_layer);
+			if (!first.copy_only) {
+				perf_feature_add(PERF_SHADOW_RESTORES_COPIED, 1);
+			}
 		}
 		if (first.copy_only || (first.copy_from.is_valid() && !first.restore_in_pass && first.element_count == 0)) {
 			i++; // a copy alone, or nothing moves: the copy is the whole square
@@ -2774,6 +2777,7 @@ void RenderForwardMobile::_render_shadow_end() {
 			}
 			if (shadow_pass.restore_in_pass) {
 				copy_effects->copy_depth_into_draw_list(shadow_pass.copy_from, draw_list, fb_format);
+				perf_feature_add(PERF_SHADOW_RESTORES_IN_PASS, 1);
 			}
 			if (shadow_pass.element_count > 0) {
 				RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, shadow_pass.rp_uniform_set, scene_shader.default_specialization, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);

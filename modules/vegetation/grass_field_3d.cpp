@@ -4020,6 +4020,23 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	p_material->set_shader_parameter("crop_lai", density * 4.0f * cs.leaf_length * leaf_scale * 2.0f * cs.leaf_width * 0.75f);
 }
 
+// The quality levels' grass (rendering/vegetation/grass_density): the share of the blades each tile keeps, the first ones
+// by the same blue-noise rank its distance levels thin by, each wider so the sward covers as much ground. Tiles built at
+// another share are replaced nearest first, a few a frame. Crops keep their stand: their ears are not widened up close.
+void GrassField3D::_follow_quality_density() {
+	const float share = crop == CROP_NONE ? CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/vegetation/grass_density")), 0.05f, 1.0f) : 1.0f;
+	if (share == quality_density) {
+		return;
+	}
+	print_verbose(vformat("GrassField3D \"%s\": quality density %.2f -> %.2f.", get_name(), quality_density, share));
+	_fill_drop();
+	quality_density = share;
+	generation++;
+	ring_mesh_near.unref(); // Their bounds hold the widest blade.
+	ring_mesh_far.unref();
+	_ray_shells_changed(Rect2(-1e7f, -1e7f, 2e7f, 2e7f));
+}
+
 void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
 	const float keep = 1.0f / float(1 << p_lod);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
@@ -4064,7 +4081,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 	// Worn paths: the walkers a year each blade gets, which thin the blades and shorten and lay over the ones left.
 	const bool trodden = !path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(Rect2(x0, z0, tile_size, tile_size).grow(path_grid.max_reach));
 	// Wider blades where fewer remain, so the field keeps its coverage at a distance.
-	const float width = blade_width / Math::sqrt(keep);
+	const float width = blade_width / Math::sqrt(keep * quality_density);
 	// Crops are CPU-built for now (farmland stage 1).
 	const bool tile_excluded = !exclusions.is_empty() && exclusions.any_in(Rect2(x0, z0, tile_size, tile_size));
 	LocalVector<Transform3D> xforms;
@@ -4148,7 +4165,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 				// The rank decides which blades a coarser level keeps: the same ones, so nothing
 				// pops. A blue-noise mask instead of a hash: every threshold keeps an even spread,
 				// so thinned grass has no clumps and gaps.
-				const float rank = blue_rank(ix, iz);
+				const float rank = blue_rank(ix, iz) / quality_density;
 				if (rank >= keep) {
 					continue;
 				}
@@ -4423,7 +4440,7 @@ GrassField3D::TileFill *GrassField3D::_begin_near(const Vector2i &p_tile, int p_
 	job->lod = p_lod;
 	const float keep = 1.0f / float(1 << p_lod);
 	// Wider blades where fewer remain, so the field keeps its coverage at a distance.
-	job->width = blade_width / Math::sqrt(keep);
+	job->width = blade_width / Math::sqrt(keep * quality_density);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
 	const float x0 = p_tile.x * tile_size;
 	const float z0 = p_tile.y * tile_size;
@@ -4511,7 +4528,7 @@ void GrassField3D::_fill_near(TileFill &r_job) const {
 				sym_block = ix >> 6;
 				sym = blue_block_sym(ix, iz);
 			}
-			const float rank = blue_rank_sym(ranks, ix, iz, sym);
+			const float rank = blue_rank_sym(ranks, ix, iz, sym) / quality_density;
 			if (rank >= keep) {
 				continue;
 			}
@@ -4784,7 +4801,7 @@ Ref<ArrayMesh> GrassField3D::_make_ring_mesh(int p_segments) const {
 	m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	// Bent and widened in the shader: bounds for the tallest blade at the widest.
 	const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
-	const float wd = blade_width * Math::sqrt(RING_BASE_SHARE) * RING_WIDEN_MAX * 1.5f + h;
+	const float wd = blade_width * Math::sqrt(RING_BASE_SHARE / quality_density) * RING_WIDEN_MAX * 1.5f + h;
 	m->set_custom_aabb(AABB(Vector3(-wd, -0.05f, -wd), Vector3(2.0f * wd, h + 0.1f, 2.0f * wd)));
 	m->surface_set_material(0, material);
 	return m;
@@ -5108,7 +5125,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	const float min_neg_log_rank = p_near > ring_start ? 2.0f * Math::log2(p_near / ring_start) : 0.0f;
 	const int level = p_key.z;
 	// The base density: the near tiles' coarsest level (a quarter, RING_BASE_SHARE), its cell fitted to the tile.
-	const float base_density = MAX(density, 0.01f) / RING_BASE_SHARE;
+	const float base_density = MAX(density, 0.01f) * quality_density / RING_BASE_SHARE;
 	const int n = MAX(int(Math::ceil(RING_TILE * Math::sqrt(base_density))), 1);
 	const float cell0 = RING_TILE / float(n);
 	const float width0 = blade_width * Math::sqrt(MAX(density, 0.01f) / base_density);
@@ -5293,7 +5310,7 @@ void GrassField3D::_fill_ring(TileFill &r_job) const {
 	const float ring_start = MAX(r_job.ring_start, 1.0f);
 	const float min_neg_log_rank = r_job.near_d > ring_start ? 2.0f * Math::log2(r_job.near_d / ring_start) : 0.0f;
 	// The base density: the near tiles' coarsest level (a quarter, RING_BASE_SHARE), its cell fitted to the tile.
-	const float base_density = MAX(density, 0.01f) / RING_BASE_SHARE;
+	const float base_density = MAX(density, 0.01f) * quality_density / RING_BASE_SHARE;
 	const int n = MAX(int(Math::ceil(RING_TILE * Math::sqrt(base_density))), 1);
 	const float cell0 = RING_TILE / float(n);
 	const float width0 = blade_width * Math::sqrt(MAX(density, 0.01f) / base_density);
@@ -5501,7 +5518,7 @@ void GrassField3D::_commit_ring(const TileFill &p_job, RingTile &r_tile) {
 	mm->set_instance_count(p_job.count);
 	// The records never reach the CPU before the first frame: give culling the tile's box, grown by the widest blade.
 	const float top = MAX(blade_height.x, blade_height.y) * 1.5f + 0.2f;
-	const float grow = blade_width * Math::sqrt(RING_BASE_SHARE) * RING_WIDEN_MAX * 1.5f + top + _hay_reach();
+	const float grow = blade_width * Math::sqrt(RING_BASE_SHARE / quality_density) * RING_WIDEN_MAX * 1.5f + top + _hay_reach();
 	const AABB world_box(Vector3(rect.position.x - grow, p_job.y_min - 0.2f, rect.position.y - grow), Vector3(size + 2.0f * grow, p_job.y_max - p_job.y_min + top + 0.2f, size + 2.0f * grow));
 	mm->set_custom_aabb(p_job.to_local.xform(world_box));
 	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), p_job.in, p_job.count));
@@ -10047,6 +10064,7 @@ void GrassField3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			_follow_blade_shadows();
+			_follow_quality_density();
 			if (Engine::get_singleton()->is_editor_hint()) {
 				// Editor preview: the blades round the editor's view, in the season's look; no trampling, lodging,
 				// floods or far bake.

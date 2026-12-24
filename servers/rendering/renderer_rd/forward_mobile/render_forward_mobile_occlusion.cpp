@@ -161,6 +161,17 @@ uint32_t RenderForwardMobile::_mm_cull_part_job(const GeometryInstanceForwardMob
 	return c.part_jobs.size();
 }
 
+// The shadow views' room grows to what they asked for once some of it did not fit.
+void RenderForwardMobile::_mm_shadow_parts_read(const Vector<uint8_t> &p_header) {
+	if (!singleton || p_header.size() < int64_t(MULTIMESH_CULL_PART_HEADER_UINTS * sizeof(uint32_t))) {
+		return;
+	}
+	const uint32_t *header = reinterpret_cast<const uint32_t *>(p_header.ptr()); // multimesh_cull.glsl's PartRanges
+	if (header[10] > 0) {
+		singleton->mm_cull.shadow_part_groups_wanted = MAX(singleton->mm_cull.shadow_part_groups_wanted, header[11]);
+	}
+}
+
 // Whether some of a box may be out of the view: parts are worth a test of their own there even if nothing hides them.
 bool RenderForwardMobile::_mm_cull_view_cuts(const AABB &p_box) const {
 	for (uint32_t i = 0; i < mm_cull.view_plane_count; i++) {
@@ -172,14 +183,15 @@ bool RenderForwardMobile::_mm_cull_view_cuts(const AABB &p_box) const {
 }
 
 // The parts of the records a view's jobs kept, each on its own, after a record cull of p_run and before its fill.
-// p_from, p_commands: the first of them and one past the last. Shadow views leave room for the camera's phase two.
-void RenderForwardMobile::_mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_from, uint32_t p_commands, RID p_occlusion_set) {
+// p_from, p_commands: the first of them and one past the last. Shadow views leave room for the camera's phase two in the
+// camera's share of the lists.
+void RenderForwardMobile::_mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_from, uint32_t p_commands, RID p_occlusion_set, bool p_shadows) {
 	const MultiMeshCull &c = mm_cull;
 	if (c.part_jobs.is_empty()) {
 		return;
 	}
 	RD *rd = RD::get_singleton();
-	const uint32_t push[8] = { p_from, p_commands, p_run, c.command_capacity, 0, c.job_capacity * MM_CULL_MAX_BANDS, 0, c.two_phase_ran && p_run == 0 ? 1u : 0u };
+	const uint32_t push[8] = { p_from, p_commands, p_run, c.command_capacity, 0, c.job_capacity * MM_CULL_MAX_BANDS, 0, !p_shadows ? 0u : (c.two_phase_ran ? c.part_group_capacity : 1u) };
 	const RID pipelines[3] = { c.pipeline_part_setup, c.pipeline_part_args, c.pipeline_part_cull };
 	for (int i = 0; i < 3; i++) {
 		rd->compute_list_add_barrier(p_list);
@@ -318,7 +330,7 @@ void RenderForwardMobile::_occlusion_phase_two(const RenderDataRD *p_render_data
 		rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
 	}
 	rd->compute_list_add_barrier(list);
-	_mm_parts_dispatch(list, run, 0, c.camera_commands, set);
+	_mm_parts_dispatch(list, run, 0, c.camera_commands, set, false);
 	const bool part_lists = !c.part_jobs.is_empty();
 	rd->compute_list_bind_compute_pipeline(list, part_lists ? c.pipeline_part_fill : c.pipeline_fill);
 	rd->compute_list_bind_uniform_set(list, part_lists ? c.parts_set : c.frame_set, 0);

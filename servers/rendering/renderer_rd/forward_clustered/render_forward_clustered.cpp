@@ -4559,6 +4559,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, b
 		// Per view: the triangles the cluster draws hold (each command: index count x surviving records).
 		HashMap<uint32_t, uint64_t> view_tris;
 		LocalVector<uint32_t> order;
+		LocalVector<Pair<uint64_t, uint32_t>> heavy;
 		for (uint32_t i = 0; i < c.cluster_jobs_dispatched && i < c.stat_cluster_view.size(); i++) {
 			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
 			uint64_t tris = 0;
@@ -4572,6 +4573,14 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, b
 				order.push_back(v);
 			}
 			view_tris[v] += tris;
+			heavy.push_back(Pair<uint64_t, uint32_t>(tris, i));
+		}
+		heavy.sort_custom<PairSort<uint64_t, uint32_t>>();
+		for (uint32_t h = 0; h < MIN(heavy.size(), 12u); h++) {
+			const Pair<uint64_t, uint32_t> &most = heavy[heavy.size() - 1 - h];
+			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[most.second];
+			const uint32_t v = c.stat_cluster_view[most.second];
+			print_line(vformat("MM_CLUSTERS_HEAVY %s ktris=%d mesh_clusters=%d records=%d band=%d", (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : ""), most.first / 1000, cj.cluster_count, cj.record_count, cj.band));
 		}
 		for (uint32_t v : order) {
 			print_line(vformat("MM_CLUSTERS_VIEW %s ktris=%d", (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : ""), view_tris[v] / 1000));
