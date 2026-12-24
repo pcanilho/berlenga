@@ -344,9 +344,10 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 					ground_drawn.need[report_need(v)] += r.cells;
 				} else {
 					const bool patch = report_patch(v);
+					const bool by_short = report_short(v);
 					const int need = report_need(v);
-					ground_hits[patch][l1 == 15 ? (need == 0 ? HIT_PAGE : HIT_MIXED) : (need == 0 ? HIT_LAYERED : (need == 2 ? HIT_NO_PAGE : HIT_COARSER))] += r.cells;
-					ground_reports.push_back({ patch ? v ^ (uint64_t(1) << 26) : v, r.cells });
+					ground_hits[patch][l1 == 15 ? (need == 0 ? HIT_PAGE : (by_short ? HIT_SHORT_COARSER : HIT_MIXED)) : (need == 0 ? HIT_LAYERED : (need == 2 ? HIT_NO_PAGE : HIT_COARSER))] += r.cells;
+					ground_reports.push_back({ v ^ (uint64_t(patch) << 26) ^ (uint64_t(by_short) << 54), r.cells });
 					continue;
 				}
 				ground_reports.push_back(r);
@@ -984,7 +985,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		if (hits[0] + hits[1] > 0) {
 			// What the camera's hits on the ground run: round a character vertex() works out the place alone, on the
 			// landscape all its varyings but the relief's fade. Bounces always read pages and are not counted.
-			print_line(vformat("GROUND_HITS sampled=%d patch=%d landscape=%d page=%d layered=%d coarser=%d no_page=%d mixed=%d%s (path traced camera hits; page: the short shader alone, the others a second one: their page with stones, ledges or prints on it, a coarser page, none, or the material mixed at the hit)", hits[0] + hits[1], hits[1], hits[0], by[HIT_PAGE], by[HIT_LAYERED], by[HIT_COARSER], by[HIT_NO_PAGE], by[HIT_MIXED], GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/always_pages") && by[HIT_MIXED] > 0 ? " WRONG: always_pages is on" : ""));
+			print_line(vformat("GROUND_HITS sampled=%d patch=%d landscape=%d page=%d short_coarser=%d layered=%d coarser=%d no_page=%d mixed=%d%s (path traced camera hits; page: the short shader alone, short_coarser: the same from a coarser page, the others a second one: their page with stones, ledges or prints on it, a coarser page, none, or the material mixed at the hit)", hits[0] + hits[1], hits[1], hits[0], by[HIT_PAGE], by[HIT_SHORT_COARSER], by[HIT_LAYERED], by[HIT_COARSER], by[HIT_NO_PAGE], by[HIT_MIXED], GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/always_pages") && by[HIT_MIXED] > 0 ? " WRONG: always_pages is on" : ""));
 		}
 		{
 			const GroundDrawn &gd = ground_drawn;

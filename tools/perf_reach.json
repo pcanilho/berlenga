@@ -791,6 +791,9 @@
 	"rendering/terrain/virtual_texture/patch_pages": {
 		"uncounted": "TERRAIN_VT_STATS=1, \"the patch\""
 	},
+	"rendering/terrain/virtual_texture/short_hit_coarser": {
+		"uncounted": "TERRAIN_VT_STATS=1, \"GROUND_HITS\", short_coarser against coarser"
+	},
 	"rendering/terrain/virtual_texture/short_hit_snow": {
 		"uncounted": "TERRAIN_VT_STATS=1, \"GROUND_HITS\", page against layered on snowy ground"
 	},

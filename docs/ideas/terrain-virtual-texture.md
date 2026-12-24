@@ -1085,6 +1085,13 @@ soil's shares. The rest are the normals, which would hold nine registers through
 On RADV the short hit goes from 64,608 to 70,546 instructions (188 to 192 registers before scheduling, 18,688 to 19,456 bytes of
 scratch); a snowy hit no longer runs the second, 90,914 more. Dry ground pays the few registers, so it is to be timed there too. Rime and salt still ask for the second.
 
+**A coarser page in the short hit.** A hit whose own page was not there asked for the second shader, which then read the next
+coarser page: 4% of the camera's hits on the valley's floor, 8% in the high view, 15% on the slope and 41% at a cliff just after
+the camera got there. The short hit has that lookup's loop already, so it now goes on to the coarser page itself
+(`rendering/terrain/virtual_texture/short_hit_coarser`, on): 216 instructions more of 70,546 on the landscape (RADV). Round a character
+it also turns a ledge's face to the relief's own normal instead of comparing the two and asking (72 of 81,332). On the landscape
+that takes 21 registers more, so a ledge there still asks when a page not its own answers.
+
 **The count.** Each ground pixel's report says which shader wrote it. `Landscape3D.get_stats()` sums them, and the landscape bench
 prints `GROUND_PIXELS` after its timed frames with the share on the full material and without any page: both must be 0, and the line says
 WRONG if not. `view.gd --raster --patch --pages-check` fails if a pixel takes the full material with the setting on, or if none does

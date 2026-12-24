@@ -3016,6 +3016,11 @@ uvec2 tm_vt_report_patch(uvec2 p_report, bool p_patch) {
 	return uvec2(p_report.x, p_patch ? p_report.y ^ (1u << 26u) : p_report.y);
 }
 
+// For the statistics too: a hit the path tracer's short shader drew itself, from a page that is not its own. The same bit of x.
+uvec2 tm_vt_report_short(uvec2 p_report, bool p_short) {
+	return uvec2(p_short ? p_report.x ^ (1u << 22u) : p_report.x, p_report.y);
+}
+
 const int TM_VT_TAPS = 5;
 // Pages whose texel (m) is finer than the stones of the scree need to be seen in parallax hold the scree without them: the
 // shader that reads such a page adds the stones to it, at the pixel (fragment(), "Rock joints and loose stones"). 1 there.
@@ -3542,7 +3547,7 @@ TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the b
 		vec4 vt0, vt1, vt2, vt3;
 		uvec2 vt_key;
 		int vt_read_side;
-		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, tm_pn.y > TM_VT_ABOVE_NY, TM_VT_COARSER, (TM_VT_ANY && !TM_VT_PAGE), TM_VT_PAGE, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key, vt_read_side, tm_stones_apart);
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, tm_pn.y > TM_VT_ABOVE_NY, TM_VT_COARSER, (TM_VT_ANY && !TM_VT_PAGE), TM_VT_RETRY, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key, vt_read_side, tm_stones_apart);
 		// The page this pixel wanted, for the GPU page feedback (params2.w + 2: on).
 		if (terrain_vt_params2.w > 1.5) {
 			PAGE_FEEDBACK = vt_key;
@@ -3551,6 +3556,7 @@ TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the b
 		if (vt_ok) {
 			bool vt_whole = true; // the page holds all there is to see here
 			TM_VT_SCREE_GATE
+TM_VT_FACE_GATE
 TM_PATCH_FACE			tm_vt_may = tm_vt_may && vt_whole;
 			tm_vt = vt_whole || TM_VT_ANY;
 			tm_cl_hz = vt3.b;
@@ -3589,6 +3595,7 @@ TM_SC_VT			}
 	if (!IN_BAKE_PASS && RAY_IS_PRIMARY && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > (IN_RAY_TRACING ? 3.5 : 1.5) && (tm_vt_column & 1u) == 1u) {
 		PAGE_FEEDBACK = tm_vt_report((!TM_VT_LAYERED && !tm_vt_may ? (terrain_vt_params2.w > 3.5 ? TM_VT_NEED : 2) : (TM_VT_LAYERED && !tm_vt ? 2 : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0)))) + (IN_RAY_TRACING ? 8 : 0), TM_VT_PAGE, wp);
 		TM_VT_PATCH_REPORT
+		TM_VT_SHORT_REPORT
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
 	// it folds away at compile time, and with it its registers. The pages-only diagnostic
@@ -5104,6 +5111,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// Path-traced diffuse bounces read coarser pages rather than the blend per pixel (tm_vt_sample).
 	String vt_any;
 	bool cheap_hit = false;
+	bool short_coarser = false; // the short camera hit reads a coarser page and turns the patch's faces itself
 	String pt_layered; // the camera's hits of the path tracer that a page does not serve whole, where they read pages alone
 	{
 		// Bounces fall back to coarser pages (the pages-only diagnostic: every path-traced hit, through TM_VT_ANY).
@@ -5139,6 +5147,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		if (!p_page_shader && vt_on && vt_driven && _always_pages()) {
 			pt_layered = cheap_hit ? "(IN_RAY_TRACING && RAY_IS_PRIMARY && !RAY_CHEAP_HIT)" : "(IN_RAY_TRACING && RAY_IS_PRIMARY)";
 		}
+		// The short hit reads a coarser page as the second one would, instead of asking for it. The patch round a character
+		// turns its faces to the relief's normal too, which it had to compare them to anyway; on the landscape that takes
+		// 21 registers more, so its ledges still ask where another page than their own answers.
+		short_coarser = cheap_hit && !pt_layered.is_empty() && bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/short_hit_coarser", true));
 		vt_any = !pt_layered.is_empty() ? (cheap_hit ? "(IN_RAY_TRACING && !RAY_CHEAP_HIT)" : "IN_RAY_TRACING") : !vt_on || !vt_driven ? "false" : (p_page_shader ? "(!IN_BAKE_PASS && (!IN_RAY_TRACING || !RAY_IS_PRIMARY))" : (pages_only ? "IN_RAY_TRACING" : (bounce_only ? "(!RAY_IS_PRIMARY)" : "false")));
 	}
 	// The material's feature switches compiled in (specialisation, not a uniform branch): a switch that is off takes
@@ -5194,12 +5206,14 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// The patch follows cliff relief every few cm, the landscape its pages were baked from every metre or so: a ledge's
 	// lip or a joint that turns away from the page's camera is a line there or missing. Where the relief's own normal is
 	// not the page's (37 degrees apart; the layers' bumps bend it less) the blend draws the face.
-	c = c.replace("TM_PATCH_FACE", ground_deform_enabled && patch_pages && !always_pages ? R"(			if (ground_deform_patch && RAY_IS_PRIMARY && vt_whole && tm_vt_relief) {
+	c = c.replace("TM_PATCH_FACE", ground_deform_enabled && patch_pages && !always_pages && !short_coarser ? R"(			if (ground_deform_patch && RAY_IS_PRIMARY && vt_whole && tm_vt_relief) {
 				vec3 pf_k = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj) * (1.0 - smoothstep(0.3, 0.6, tm_fp0)) * (1.0 - smoothstep(0.6, 1.2, tm_fp0));
 				vec3 pf_n = normalize(mat3(MODEL_MATRIX) * tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), pf_k, max(0.15, tm_fp0)));
 				vt_whole = dot(pf_n, tm_vt_normal(vt1.xy, vt_read_side)) > 0.8;
 			}
 )" : "");
+	c = c.replace("TM_VT_FACE_GATE\n", short_coarser && !ground_patch ? "\t\t\tif (RAY_CHEAP_HIT && tm_vt_relief && vt3.a != 0.0) {\n\t\t\t\tvt_whole = false;\n\t\t\t}\n" : "");
+	c = c.replace("\t\tTM_VT_SHORT_REPORT\n", short_coarser ? "\t\tif (RAY_CHEAP_HIT) {\n\t\t\tPAGE_FEEDBACK = tm_vt_report_short(PAGE_FEEDBACK, tm_vt && tm_vt_why != 0.0);\n\t\t}\n" : "");
 	// Drawn from pages alone, such a face takes their colour and the relief's own normal; the landscape's the same where the
 	// page read shows another face (a ledge in front of it, or the ground from above).
 	c = c.replace("TM_PAGE_FACE", layered != "false" ? vformat(R"(				if (%s && tm_vt_relief && RAY_IS_PRIMARY && (%s || vt3.a != 0.0)) {
@@ -5207,7 +5221,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 					vec3 pf_n = normalize(mat3(MODEL_MATRIX) * tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), pf_k, max(0.15, tm_fp0)));
 					sn = normalize(mix(pf_n, sn, smoothstep(0.7, 0.85, dot(pf_n, sn))));
 				}
-)", layered, ground_deform_enabled ? "ground_deform_patch" : "false") : String());
+)", short_coarser && ground_patch ? String("IN_RAY_TRACING") : layered, ground_deform_enabled ? "ground_deform_patch" : "false") : String());
 	// The ledges' shadow from the page's horizon. With the blend per pixel to fall back on, the patch marches all of its own.
 	// Drawn from pages alone it reads the horizon too, also where a page's depth is refused: there the page mostly holds the
 	// same face as the coarser mesh has it, and marching those pixels took them further from the blend's picture.
@@ -5226,6 +5240,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		const bool scan = l.is_valid() && l->get_albedo_texture().is_valid() && !l->is_detail_only();
 		c = c.replace("TM_MEAN_" + n.to_upper(), scan ? vformat("(tm_%s_color.rgb * textureLod(tm_%s_albedo_tex, vec2(0.5), 16.0).rgb)", n, n) : vformat("tm_%s_color.rgb", n));
 	}
+	c = c.replace("TM_VT_RETRY", short_coarser ? "(IN_RAY_TRACING && RAY_IS_PRIMARY)" : "TM_VT_PAGE");
 	c = c.replace("TM_VT_PAGE", p_page_shader ? String("!IN_RAY_TRACING") : (pt_layered.is_empty() ? String("false") : pt_layered));
 	_surface_class_code(c, sf_used);
 	_compatibility_tier_code(c);

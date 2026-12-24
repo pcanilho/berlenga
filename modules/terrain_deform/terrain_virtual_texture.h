@@ -353,6 +353,7 @@ private:
 	enum GroundHit { // What shades a path traced camera hit (tm_vt_report).
 		HIT_PAGE,
 		HIT_LAYERED,
+		HIT_SHORT_COARSER,
 		HIT_COARSER,
 		HIT_NO_PAGE,
 		HIT_MIXED,
@@ -502,6 +503,8 @@ public:
 	static bool report_path_traced(uint64_t p_report) { return (p_report >> 59) & 1; }
 	// tm_vt_report_patch(): the bit under the page's sign differs from it.
 	static bool report_patch(uint64_t p_report) { return ((p_report >> 27) ^ (p_report >> 26)) & 1; }
+	// tm_vt_report_short(), the same in x.
+	static bool report_short(uint64_t p_report) { return ((p_report >> 55) ^ (p_report >> 54)) & 1; }
 	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
 
 	int baked_last_frame = 0;
