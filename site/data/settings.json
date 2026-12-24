@@ -1283,7 +1283,7 @@
     "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; while the sun and camera hold nearly still, the far cascades take turns, each redrawn every other frame, so no frame draws them all.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1328,7 +1328,7 @@
     "rendering/mesh_lod/lod_change/shadow_texel_lod"
    ],
    "note": "",
-   "what": "lamps and suns draw each caster no finer than their shadow map can show.",
+   "what": "lamps and suns draw each caster no finer than their shadow map can show. Generated trees and shrubs carry simpler shadow-only levels for it, with every leaf keeping its place and area.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
