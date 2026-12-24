@@ -91,6 +91,7 @@
 #include "servers/rendering/rendering_quality.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/shader_project_list.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -655,6 +656,7 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("", "--quit-after can be used to specify the number of frames to write.\n");
 
 	print_help_option("--record-pathtracing-pipelines", "Add the path tracing pipelines and materials this launch traces to the project's list (rendering/pathtracing/precompile/project_list), which exports ship so that a first launch builds them at start-up.\n");
+	print_help_option("--record-shaders", "Add the shaders this launch uses, those written by code included, to the project's list (rendering/shader_compiler/shader_cache/project_list), which exports with the shader baker on compile. Includes --record-pathtracing-pipelines.\n");
 
 	print_help_title("Display options");
 	print_help_option("-f, --fullscreen", "Request fullscreen mode.\n");
@@ -2005,6 +2007,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				goto error;
 			}
 		} else if (arg == "--record-pathtracing-pipelines") {
+			Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
+		} else if (arg == "--record-shaders") {
+			ShaderProjectList::set_recording(true);
 			Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
 		} else if (arg == "--write-movie") {
 			if (N) {

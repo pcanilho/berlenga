@@ -4598,6 +4598,9 @@
 		<member name="rendering/shader_compiler/shader_cache/enabled" type="bool" setter="" getter="" default="true">
 			Enable the shader cache, which stores compiled shaders to disk to prevent stuttering from shader compilation the next time the shader is needed.
 		</member>
+		<member name="rendering/shader_compiler/shader_cache/project_list" type="String" setter="" getter="" default="&quot;res://shaders.bin&quot;">
+			The project's list of shaders for the export's shader baker (the [code]shader_baker/enabled[/code] option of an export preset). The baker finds the materials saved in the project, but not shaders written at run time, by nodes such as [TerrainMaterial3D] and [GrassField3D] or by a script, which a player's first launch would compile on the device. The file is made by playing through the project with the [code]--record-shaders[/code] command line option; each such launch adds to it, and deleting it starts over. The option also records path tracing pipelines. It holds shader code, so it serves every platform and stays valid across engine versions. It isn't exported itself. A missing or unreadable file changes nothing.
+		</member>
 		<member name="rendering/shader_compiler/shader_cache/strip_debug" type="bool" setter="" getter="" default="false">
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/strip_debug.release" type="bool" setter="" getter="" default="true">

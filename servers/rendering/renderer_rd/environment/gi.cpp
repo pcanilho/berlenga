@@ -3667,9 +3667,7 @@ void GI::init(SkyRD *p_sky) {
 		//calculate tables
 		String defines = "\n#define OCT_SIZE " + itos(SDFGI::LIGHTPROBE_OCT_SIZE) + "\n";
 		defines += "\n#define SH_SIZE " + itos(SDFGI::SH_SIZE) + "\n";
-		if (p_sky->sky_use_octmap_array) {
-			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY\n";
-		}
+		defines += RendererSceneRenderRD::get_radiance_array_define();
 
 		Vector<String> integrate_modes;
 		integrate_modes.push_back("\n#define MODE_PROCESS\n");
