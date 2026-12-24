@@ -360,7 +360,6 @@ public:
 		uint32_t since_reset = 0; // frames drawn since the history was last invalid
 		int block = 4; // rendering/environment/sky/reprojection_block's
 		uint32_t last_frame_number = 0; // the last frame it was resolved in (alternate_frames)
-		uint32_t draws = 0; // frames its pass drew in: all of them without alternate_frames
 		Vector3 prev_origin; // last frame's camera position (world), for the layer's parallax
 		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)

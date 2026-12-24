@@ -2653,25 +2653,23 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		jittered.columns[1][1] = unjittered.columns[1][1] / sy;
 	}
 
-	// rendering/environment/sky/skip_hidden: what last frame's opaque surfaces hid is drawn every 21st frame only. All
-	// of it together (counted in this view's own draws: one drawn every third frame must not miss its turns), not a share each frame: the pass lasts as long as its longest ray (docs/ideas/clouds.md, Nsight),
-	// so a few hidden rays would cost as much as all. 21 shares no factor with the block's 16 or 64 frames, so every
-	// pixel still gets its turn. 16x16 settled has turns of its own.
-	// While the view turns, the resolve reads the history between its pixels every frame, which softens it a little each
-	// time: every 5th frame then, so it is not read many times more often between two samples than where the sky shows.
-	// With the rays of two frames together, every 11th frame that draws, every 3rd in a turn: odd as well.
+	// rendering/environment/sky/skip_hidden: what last frame's opaque surfaces hid is drawn for 64 frames in a row, once each
+	// of the 8x8 block's pixels, then kept for 256. In a row, so that neighbouring pixels are always of one age: drawn in single
+	// frames far apart, they showed the clouds of moments up to 22 s apart, and an uncovered cloud had a jagged edge
+	// (docs/ideas/clouds.md, "Hidden sky"). All of it together, not a share each frame: the pass lasts as long as its longest
+	// ray, so a few hidden rays would cost as much as all. Counted in this view's own frames: one drawn every third frame must not
+	// miss its turns. 16x16 settled has turns of its own.
+	constexpr uint32_t HIDDEN_DRAWN = 64;
+	constexpr uint32_t HIDDEN_KEPT = 256;
+	const bool hidden_drawn = state->frame % (HIDDEN_DRAWN + HIDDEN_KEPT) < HIDDEN_DRAWN;
 	const bool turning = turned > 0.1;
-	const uint32_t hidden_every = alternate ? (turning ? 3 : 11) : (turning ? 5 : 21);
-	if (draws) {
-		state->draws++;
-	}
-	const bool hidden_drawn = draws && state->draws % hidden_every == 0;
 	const bool mask_on = !tiled && _skip_hidden_enabled() && sky_hidden_mask.pipeline.is_valid();
 	const bool skip_hidden = mask_on && !hidden_drawn && state->valid && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
 	const bool gaps = tiled || skip_hidden; // some of the pass's pixels are not drawn
-	// The quarter resolution pass has no history to rescale to this frame's pre-exposure: while auto exposure moves it (by
-	// 0.5%, under one 8 bit step), it is drawn whole, or a part just revealed would show the air at the old brightness.
-	const bool skip_hidden_quarter = skip_hidden && Math::abs(p_luminance_multiplier - state->quarter_luminance) <= 0.005f * state->quarter_luminance;
+	// The quarter resolution pass has no history to follow a turn or to rescale to this frame's pre-exposure. It is drawn whole
+	// every 21st frame, every 5th in a turn, and while auto exposure moves (by 0.5%, under one 8 bit step), or a part just
+	// revealed would show the air of an old view or brightness.
+	const bool skip_hidden_quarter = skip_hidden && state->frame % (turning ? 5 : 21) != 0 && Math::abs(p_luminance_multiplier - state->quarter_luminance) <= 0.005f * state->quarter_luminance;
 	if (!skip_hidden_quarter) {
 		state->quarter_luminance = p_luminance_multiplier;
 	}
@@ -2700,7 +2698,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	}
 
 	if (p_shader_data->uses_quarter_res) {
-		// It has no history: what it leaves out keeps the last full frame's colour, at most 21 frames old (5 in a turn).
+		// It has no history: what it leaves out keeps the last full frame's colour, at most 20 frames old (4 in a turn).
 		_draw_quarter_res(p_render_buffers, p_sky, p_shader_data, p_material, p_time, p_projection, p_orientation, p_luminance_multiplier, p_brightness_multiplier, p_mode, skip_hidden_quarter);
 	}
 	RENDER_TIMESTAMP("Sky Half Res (Reprojected)");

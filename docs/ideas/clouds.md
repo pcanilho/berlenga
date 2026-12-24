@@ -2357,13 +2357,13 @@ Built (rendering/environment/sky/skip_hidden, on; RD_SKY_SKIP_HIDDEN=0 off):
   of the depth, and each block reads its share of that part.
 - Next frame's half resolution pass looks its pixels up there through last frame's camera, and keeps the history where no
   sky is near and the direction has been on screen for 192 frames (all the samples a pixel's mean holds).
-- Every 21st frame draws the hidden part as well, so its history stays complete, only older: with 8x8 blocks each hidden
-  pixel has its turn every 21 x 64 = 1,344 frames (22 s at 60 fps), 320 while the camera turns. All of it in one frame:
-  the pass lasts as long as its longest ray (above, "what bounds the 4090 passes"), so a share of the hidden rays each
-  frame would cost as much as all of them. Every 5th frame while the camera turns, because each turned frame reads the
-  history between its pixels and softens it.
+- The hidden part is drawn as well for 64 frames in a row, one 8x8 block's worth, then kept for 256: a hidden pixel is at most
+  320 frames old (5 s at 60 fps), the same while the camera turns. In a row, so that neighbours are of one age, as where the sky
+  shows. First each 21st frame drew it, which left neighbouring pixels up to 1,344 frames apart. The clouds had moved and changed in
+  between, and an uncovered cloud had a jagged edge for a second. All of the part in a frame: the pass lasts as long as its longest
+  ray (above, "what bounds the 4090 passes"), so a share of the hidden rays each frame would cost as much as all of them.
 - The quarter resolution pass (0.5 ms, the air) leaves out the same parts. It has no history: they keep the last full
-  frame's colour.
+  frame's colour, at most 20 frames old, 4 in a turn. It is drawn whole while the exposure moves.
 
 Measured on lavapipe, on against off:
 - Sky that shows, with the ridge or board in front: 0 px differ in a compute pass with a frozen sky, at most 3 of 255 in the
