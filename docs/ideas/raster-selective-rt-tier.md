@@ -106,6 +106,11 @@ Not in main and not needed for step 1: screen-space trace, irradiance probe volu
 4. **Temporal accumulation** (compute, quarter res): reproject by world position to the previous frame, reject on
    plane distance and normal (built so only since 24 Dec, see Status), blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
    took 25-40% of the shade's light).
+   A history is shortened where the light changed (NRD's antilag, ReBLUR and ReLAX): each block also keeps the luma of its
+   last 6 frames, and the 5x5 blocks around tell the two apart by a paired t-test, so what sets the blocks apart cancels.
+   A lamp put out in a closed room (768x432) left 67% of its bounced light after 100 frames, now 26%; without the
+   radiance cache it is gone in 16. What stays is the cache's: a cell sees the change after some 10 samples, and in a closed
+   room each cell learns from others that still hold the old light, so it leaves in steps, faster with more pixels.
 5. **Anti-firefly, then spatial filter** (compute, quarter res): NRD ReLAX's RCRS clamp (a block's luma to the range
    of its eight same-surface neighbours, `Shaders/RELAX_AntiFirefly.cs.hlsl`) on the history's output, not fed back.
    Then the spatial filter (compute, quarter res): two separable bilateral passes (idTech8), weights on depth plane, normal
