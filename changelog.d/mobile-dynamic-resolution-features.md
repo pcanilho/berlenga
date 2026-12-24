@@ -1,6 +1,6 @@
 ### Changed
 
-- Dynamic resolution on Mobile now works with MSAA, FXAA, glow, SDFGI, and shaders that read the screen or depth texture (water, glass), so phone heat scaling lowers the resolution in those scenes too. Glow keeps its size on screen while the scale moves. SMAA, depth of field, compositor effects and VR still hold the full size.
+- Dynamic resolution on Mobile now works with MSAA, FXAA, glow, SDFGI, and shaders that read the screen or depth texture (water, glass), so phone heat scaling lowers the resolution in those scenes too. Glow keeps its size on screen while the scale moves.
 - Mobile in VR culls large MultiMeshes per instance, with per-instance detail levels and visibility ranges, as single views do.
 
 ### Fixed

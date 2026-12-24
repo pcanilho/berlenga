@@ -293,7 +293,7 @@ void main() {
 		return;
 	}
 	// What the landing pixel shows lies in front of the hot air (a post, a hand): keep this pixel as it is.
-	float depth2 = textureLod(depth_tex, uv2, 0.0).r;
+	float depth2 = texelFetch(depth_tex, min(ivec2(uv2 * size), p.info.yz - 1), 0).r;
 	if (scene_distance(uv2, depth2, cam_m) < tc) {
 		return;
 	}
@@ -350,6 +350,7 @@ RID FlowShimmerRD::get_source_copy(RenderingDevice *p_rd, const Size2i &p_size) 
 		tf.width = p_size.x;
 		tf.height = p_size.y;
 		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 		source_copy = p_rd->texture_create(tf, RD::TextureView());
 		source_size = p_size;
 	}

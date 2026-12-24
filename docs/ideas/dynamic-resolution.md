@@ -118,7 +118,8 @@ the render size moves; every pass gets the render size for its dispatch or draw 
    region (phase 1 did it for the traced path).
 6. **Holds lifted** as each lands: screen/depth texture readers (item 1), MSAA (resolve at the render size), DOF and
    depth reconstruction (UV scale), compositor effects last (they get `render_size` through `RenderSceneBuffersRD`
-   and a note in their docs; held while the effect does not declare support).
+   and a note in their docs; held while the effect does not declare support): built 24 Dec, as
+   `CompositorEffect.supports_dynamic_resolution` (docs/ideas/mobile-thermal-scaling.md).
 7. **Proof**, as phase 1: forced 0.8 inside the buffers against a native render of that size, per effect on and off
    (SSAO, SSIL, SSR, TAA, fog, screen texture refraction), byte-identical with the setting off.
 
@@ -165,8 +166,8 @@ under DLSS), 34eb839d (two-layer refraction).
 - **Screen reads**: `multiview_uv()` maps every screen, depth and normal-roughness lookup's view UV to the buffers'
   UV (clamped half a texel inside); the screen copy and the peeled copy copy and mip the part only.
 - **Still held** (log line `DYNRES held at the internal size: <reason>`): half-resolution SDFGI/VoxelGI, TAA or an
-  upscaler other than DLSS, a render target region, MSAA, several views, compositor effects, depth reconstruction,
-  DOF without an upscaler. The mobile renderer always holds.
+  upscaler other than DLSS, a render target region, MSAA, several views, compositor effects that don't declare support,
+  depth reconstruction, DOF without an upscaler. The Mobile renderer has its own list (mobile-thermal-scaling.md).
 - **Proof** (lavapipe, forced 0.8 at 400x225 against native 320x180, cold shader caches): async lighting bench (fog,
   SSAO, SSIL, SSR, Bend shadows) max diff 2/255, PSNR 62.6; with SSS on every material max 2; with a rough refracting
   slab max 6 (coarse screen mips); refraction_peel at mip 0 max 1. Off is byte-identical to e0672bab in each. Screen

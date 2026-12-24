@@ -72,6 +72,14 @@
 		<member name="needs_separate_specular" type="bool" setter="set_needs_separate_specular" getter="get_needs_separate_specular">
 			If [code]true[/code] this triggers specular data being rendered to a separate buffer and combined after effects have been applied, only applicable for the Forward+ renderer.
 		</member>
+		<member name="supports_dynamic_resolution" type="bool" setter="set_supports_dynamic_resolution" getter="get_supports_dynamic_resolution">
+			Set this to [code]true[/code] when the effect works with dynamic resolution ([member ProjectSettings.rendering/scaling_3d/dynamic_resolution]). While it is [code]false[/code], a viewport that runs the effect is always drawn at its full internal size.
+			Under dynamic resolution the render buffers keep their size ([method RenderSceneBuffersRD.get_internal_size]) and each frame is drawn in their top-left part, [method RenderSceneBuffersRD.get_render_size] pixels large. An effect that supports it does three things:
+			- It asks for the render size every frame, and dispatches or draws over that part only. For a draw list, pass the part as the [code]region[/code] of [method RenderingDevice.draw_list_begin].
+			- It reads the color, depth and other buffers of the frame by pixel, or by a UV multiplied by [code]render size / internal size[/code], and clamps lookups that can leave the part to half a pixel inside it.
+			- It scales sizes given in pixels, such as a blur's radius, by the same share, so the effect looks the same while the resolution moves.
+			Textures of the effect's own are best created at the internal size, so that they are not made again each time the render size changes.
+		</member>
 	</members>
 	<constants>
 		<constant name="EFFECT_CALLBACK_TYPE_PRE_OPAQUE" value="0" enum="EffectCallbackType">

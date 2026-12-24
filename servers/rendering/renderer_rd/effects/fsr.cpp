@@ -91,7 +91,7 @@ void FSR::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_rd_te
 	// Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): EASU's input viewport is the part drawn this frame
 	// (FsrEasuCon takes it apart from the texture's size), its taps clamped to the part.
 	const Size2i part = p_render_buffers->get_render_size();
-	if (p_render_buffers->get_view_count() == 1 && part.x > 0 && part.y > 0 && part.x <= internal_size.x && part.y <= internal_size.y && part != internal_size) {
+	if (part.x > 0 && part.y > 0 && part.x <= internal_size.x && part.y <= internal_size.y && part != internal_size) {
 		push_constant.part_width = part.x;
 		push_constant.part_height = part.y;
 	}
