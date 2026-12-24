@@ -3118,11 +3118,10 @@ func _sward_shade_check(c: Vector2, open_density: float) -> void:
 	brk.queue_free()
 
 # --crop --test: tillers placed, in rows along the drill direction, the crop shader in use; then the
-# stage set before emergence (the next check, 30 frames on).
+# stage set before emergence.
 func _crop_checks() -> void:
 	# Every tile in range built first (the fields' radius holds hundreds of small tiles).
-	for i in 600:
-		grass.update_at(cam.global_position)
+	await _grass_settle(grass)
 	var count := grass.get_blade_count()
 	var off_row := 0
 	var total := 0
@@ -3160,6 +3159,14 @@ func _crop_checks() -> void:
 		_field_checks()
 	if not crop_fields:
 		grass.crop_stage = 5.0
+	# Not yet emerged (below BBCH 10): no tillers at all.
+	await _grass_settle(grass)
+	print("GRASS_CROP stage 5 tillers=%d" % grass.get_blade_count())
+	if grass.get_blade_count() != 0 and not crop_fields:
+		fails += 1
+		print("GRASS_FAIL crop tillers before emergence")
+	print("GRASS_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
+	get_tree().quit(1 if fails > 0 else 0)
 
 # --crop --fields --test: no tillers outside the fields, none in the tramline wheel tracks, headland
 # tillers on rows parallel to their edge.
@@ -3271,6 +3278,7 @@ func _run_checks() -> void:
 func _checks() -> void:
 	_season_checks()
 	_hay_checks()
+	await _grass_settle(grass)
 	var count := grass.get_blade_count()
 	_check("blades placed", count > 10000, count)
 	print("GRASS_STATS blades=%d tiles=%d last_build_ms=%.1f" % [count, grass.get_tile_count(), grass.get_build_time_msec()])
@@ -4485,16 +4493,6 @@ func _process(dt: float) -> void:
 	if test and crop_name != "":
 		if n == frames:
 			_crop_checks()
-		elif n == frames + 30:
-			# Not yet emerged (below BBCH 10): no tillers at all.
-			for i in 600:
-				grass.update_at(cam.global_position)
-			print("GRASS_CROP stage 5 tillers=%d" % grass.get_blade_count())
-			if grass.get_blade_count() != 0 and not crop_fields:
-				fails += 1
-				print("GRASS_FAIL crop tillers before emergence")
-			print("GRASS_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
-			get_tree().quit(1 if fails > 0 else 0)
 		return
 	if test and n == frames:
 		_run_checks()
