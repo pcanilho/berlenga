@@ -1432,6 +1432,9 @@ protected:
 		LocalVector<BatchEntry> batch_entries;
 		uint32_t stat_cull_jobs = 0; // BERLENGA_MM_CULL_STATS=1: MM_CULL_DISPATCH line
 		uint32_t stat_cull_dispatches = 0;
+		uint32_t stat_cluster_dispatches = 0;
+		uint32_t cluster_jobs_alone = 0; // for the performance counters
+		uint64_t cluster_pairs = 0;
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job (_mm_cull_worth_job()).
 		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
 		struct CullRun {
@@ -1653,6 +1656,36 @@ protected:
 		static_assert(sizeof(ClusterJob) == 256);
 		RID pipeline_cluster;
 		RID pipeline_cluster_fill;
+		// A run's cluster jobs in one dispatch over the copies the instance cull kept (gpu_driven/cluster_culling_batched,
+		// multimesh_cull.glsl binding 11): a header the GPU fills with the indirect dispatch, then an entry per job.
+		struct ClusterBatchEntry {
+			uint32_t job;
+			uint32_t first_group; // and items: written by the GPU
+			uint32_t items;
+			uint32_t first_fill_group;
+			uint32_t records_address[2];
+			uint32_t clusters_address[2];
+			uint32_t records_size; // vec4s
+			uint32_t pad[3];
+		};
+		static_assert(sizeof(ClusterBatchEntry) == 48);
+		static constexpr uint32_t CLUSTER_BATCH_HEADER_BYTES = 16;
+		RID pipeline_cluster_setup; // these three invalid without buffer device addresses
+		RID pipeline_cluster_batched;
+		RID pipeline_cluster_fill_batched;
+		RID cluster_batch_buffer;
+		uint32_t cluster_batch_capacity = 0; // entries, over all runs of a render
+		uint32_t cluster_batch_needed = 0;
+		uint32_t cluster_batch_used = 0;
+		LocalVector<ClusterBatchEntry> cluster_batch_entries; // scratch
+		// One run's cluster jobs: those batched (entries first_entry onwards) and those dispatched alone.
+		struct ClusterRun {
+			uint32_t first_entry = 0;
+			uint32_t entry_count = 0;
+			uint32_t fill_groups = 0;
+			LocalVector<uint32_t> singles;
+			LocalVector<RID> buffers; // reached by address: the MultiMeshes' records and the clusters' tables
+		};
 		LocalVector<ClusterJob> cluster_jobs;
 		LocalVector<RID> cluster_job_multimesh; // null for a lone mesh
 		LocalVector<RID> cluster_job_table;
@@ -1699,6 +1732,7 @@ protected:
 	void _mm_cull_perf_features();
 	static void _mm_cull_counts_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
+	static void _mm_cull_cluster_batch_read(const Vector<uint8_t> &p_data);
 	// Tests each part of the kept records on its own after a record cull (MultiMeshCull::PartJob): the commands in
 	// [p_from, p_to) for p_run (multimesh_cull.glsl's RUN_*). _mm_parts_reset() starts a prepass's or a re-cull's lists.
 	void _mm_parts_reset();
@@ -1780,7 +1814,10 @@ protected:
 	bool _mm_cluster_job(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_instance_job, MultiMeshCull::ClusterJob &r_job) const;
 	uint32_t _mm_cluster_join(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, const MultiMeshCull::ClusterJob *const *p_jobs, uint32_t p_count, uint32_t p_stat_view);
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
-	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
+	// The cluster jobs of one run from p_from on: _mm_cluster_prepare() (before the compute list) picks them and uploads
+	// the batch's table; _mm_cluster_dispatch() records them in p_list.
+	void _mm_cluster_prepare(uint32_t p_from, bool p_occlusion, uint32_t p_run, MultiMeshCull::ClusterRun &r_run);
+	void _mm_cluster_dispatch(RD::ComputeListID p_list, const MultiMeshCull::ClusterRun &p_jobs, RID p_occlusion_set, uint32_t p_run);
 	static float _lod_drop_scale(const GeometryInstanceForwardClustered *p_instance);
 	static bool _mm_cull_worth_job(const GeometryInstanceForwardClustered *p_instance, uint32_t p_index_count);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;

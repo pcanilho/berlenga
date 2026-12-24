@@ -4068,6 +4068,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/instance_state_batched", true);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state_specialization", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_cull_batched", true);
+	GLOBAL_DEF("rendering/gpu_driven/cluster_culling_batched", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_thinning", true);
 	GLOBAL_DEF("rendering/gpu_driven/motion_previous_vertex", true);
 	GLOBAL_DEF("rendering/gpu_driven/motion_specialization", true);

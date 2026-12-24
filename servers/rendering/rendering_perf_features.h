@@ -50,6 +50,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CULL_JOBS,
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_ALONE, // Dispatches for one of them alone, over all runs: 0 with cluster_culling_batched.
+	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, in the last batched run (the colour pass's).
+	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
 	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
@@ -116,6 +119,9 @@ inline Dictionary perf_features_get() {
 		"cull_jobs",
 		"cull_uncut",
 		"cluster_jobs",
+		"cluster_jobs_alone",
+		"cluster_pairs",
+		"cluster_pairs_tested",
 		"parts_tested",
 		"parts_drawn",
 		"parts_uncut",

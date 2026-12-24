@@ -436,8 +436,8 @@ thirdparty/meshoptimizer/clusterlod.h at the same commit as meshoptimizer.
 - Both cluster builds (hierarchy and per-level sets) run on a WorkerThreadPool task from mesh_add_surface; the
   renderer attaches finished ones once per frame (MeshStorage::process_cluster_builds()), the surface drawing whole
   until then. A vertex region update drops the surface's clusters (moved vertices would leave their bounds behind).
-- Not yet: no BVH over the groups (every record x cluster is tested,
-  fine up to the 4M cap per job; vk_lod_clusters' traversal is the way past it).
+- Not yet: no BVH over the groups (every cluster of every record in view is tested,
+  see "Batched clusters" below; vk_lod_clusters' traversal is the way past it).
 
 ### Step 5e: two-phase occlusion for the depth prepass (built)
 
@@ -772,6 +772,29 @@ Loads through a device address have no robust access, and a compiler may run a l
 it: llvmpipe did, and read a MultiMesh without instance state at address 0 (a crash in the vegetation bench's first
 3D frame). So the cull never gets a null address (a small dummy buffer stands in), and every index it loads through
 an address is clamped to the buffer's size, which the job table carries.
+
+### Batched clusters: only the copies that are left (built, 24 Dec)
+
+On the 4090 the four plant tests ("MultiMesh Cull", its phase 2, its shadow and its occlusion run) took 4.3 ms of the raster
+valley at walking height, with half as many copies as the slope and the same time. Counted in the cloud with the bench's own
+flags and default settings: 449,000 copies a run, but 23.3 million pairs of a copy and a cluster, over 243 dispatches.
+Each cluster job started a thread for every copy of its MultiMesh times every cluster, and the thread left at once where the
+instance cull had dropped its copy: 22,782 of 22,933 copies (trees all round, few of them in view).
+
+Engines put a list between the two culls. Nanite's instance cull writes candidate clusters that the cluster cull is
+dispatched over (Karis 2021); Capcom's RE Engine replaced a fixed split of each instance by a ring of jobs, because
+"distant HLODs had many clusters, while foliage had only few" (REAC 2025, 0.945 to 0.4 ms on PS5). Here the instance jobs'
+own lists hold the copies that are left, so what was missing is the dispatch over them:
+
+- `MODE_CLUSTER_SETUP`, one workgroup: per cluster job the copies kept (its instance job's counter) times its clusters, a
+  running sum of the workgroups they take, and the indirect dispatch. `MODE_CLUSTER` then runs once for all jobs, a
+  workgroup finding its job by a binary search, records and cluster tables read by address (as the batched instance cull).
+  `MODE_CLUSTER_FILL` is one dispatch too.
+- Setting `rendering/gpu_driven/cluster_culling_batched` (every frame, on). Without buffer device addresses: as before.
+- Reach on the valley floor, default settings: all 275 cluster jobs in the batches, none alone; 23,345,249 pairs of the camera's
+  become 248,156, and the clusters kept (272,974) and drawn (137,661) are the same. `get_perf_feature_counters()` has
+  `cluster_jobs_alone`, `cluster_pairs` and `cluster_pairs_tested` for the colour pass's run.
+- Not timed on a graphics card yet. No tree over the groups of a hierarchy: with the dropped copies gone, a run tests 250,000 pairs.
 
 ### Draw blocks: per-tile slot ranges (built, 9 Dec)
 
