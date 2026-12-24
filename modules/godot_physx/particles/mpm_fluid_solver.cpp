@@ -55,8 +55,6 @@
 #include "mpm_render.glsl.gen.h"
 #include "mpm_surface.glsl.gen.h"
 
-#include "../godot_physx_compute_needs.h"
-
 #include "core/io/marshalls.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"

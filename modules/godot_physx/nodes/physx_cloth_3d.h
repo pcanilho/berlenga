@@ -139,9 +139,10 @@ private:
 		Vector3 gravity;
 		Vector3 wind;
 		int torn = 0;
+		bool collide = false; // as it was when the step began: a script may switch it while the solver runs
 	} task;
 	static void _solver_task(void *p_cloth);
-	void _await_solver(); // the solver is at rest after this; its result may still be waiting for _gather()
+	bool _await_solver(); // true: the solver is at rest; its result may still be waiting for _gather()
 	void _gather();
 	RID gpu_cloth; // GodotPhysXCloth3D RID when the GPU (PxDeformableSurface) path is in use
 	uint32_t gpu_mesh_version = 0;

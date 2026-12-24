@@ -485,7 +485,8 @@ void PhysXCloth3D::_step(double p_delta) {
 		solver.settings.water_drag = 0.0f;
 	}
 	_eddy_air(wind_now);
-	if (collision_enabled) {
+	task.collide = collision_enabled;
+	if (task.collide) {
 		pre_step_positions = solver.get_positions();
 	}
 	task.delta = (float)p_delta;
@@ -500,11 +501,14 @@ void PhysXCloth3D::_solver_task(void *p_cloth) {
 	cloth->task.torn = cloth->solver.step(cloth->task.delta, cloth->task.gravity, cloth->task.wind);
 }
 
-void PhysXCloth3D::_await_solver() {
+bool PhysXCloth3D::_await_solver() {
 	if (task.id != WorkerThreadPool::INVALID_TASK_ID) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(task.id);
+		// A pool thread may not wait for a task older than its own: the solver is still writing then.
+		const Error err = WorkerThreadPool::get_singleton()->wait_for_task_completion(task.id);
+		ERR_FAIL_COND_V_MSG(err != OK, false, "PhysXCloth3D can't be used from another thread while it simulates.");
 		task.id = WorkerThreadPool::INVALID_TASK_ID;
 	}
+	return true;
 }
 
 // The rest of a tick, once the solver is done: what needs the scene, on the main thread.
@@ -512,8 +516,10 @@ void PhysXCloth3D::_gather() {
 	if (task.id == WorkerThreadPool::INVALID_TASK_ID) {
 		return; // taken in already
 	}
-	_await_solver();
-	if (collision_enabled) {
+	if (!_await_solver()) {
+		return; // the deferred call takes it in
+	}
+	if (task.collide) {
 		_collide();
 	}
 #ifdef GODOT_PHYSX_FLOW
