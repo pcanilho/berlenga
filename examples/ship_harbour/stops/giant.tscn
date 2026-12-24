@@ -1,0 +1,180 @@
+[gd_scene format=4]
+
+[ext_resource type="Script" path="res://stops/giant.gd" id="1_wlmej"]
+[ext_resource type="Material" path="res://materials/carved_stone.tres" id="2_kwcre"]
+[ext_resource type="Material" path="res://materials/iron.tres" id="3_i4nat"]
+[ext_resource type="Material" path="res://materials/yellow_cloth.tres" id="4_8hijb"]
+[ext_resource type="Material" path="res://materials/red_cloth.tres" id="5_e2uvk"]
+
+[sub_resource type="SphereMesh" id="SphereMesh_3lv02"]
+material = ExtResource("2_kwcre")
+radius = 2.0
+height = 4.0
+radial_segments = 40
+rings = 20
+
+[sub_resource type="PrismMesh" id="PrismMesh_ew6nq"]
+material = ExtResource("2_kwcre")
+size = Vector3(0.75, 1.5, 0.9)
+
+[sub_resource type="BoxMesh" id="BoxMesh_rdi4s"]
+material = ExtResource("2_kwcre")
+size = Vector3(2.3, 0.35, 0.7)
+
+[sub_resource type="BoxMesh" id="BoxMesh_7tkvp"]
+material = ExtResource("3_i4nat")
+size = Vector3(1, 0.18, 0.4)
+
+[sub_resource type="SphereMesh" id="SphereMesh_fju3p"]
+material = ExtResource("4_8hijb")
+radius = 0.27
+height = 0.54
+radial_segments = 16
+rings = 8
+
+[sub_resource type="SphereMesh" id="SphereMesh_hnf12"]
+material = ExtResource("4_8hijb")
+radius = 0.27
+height = 0.54
+radial_segments = 16
+rings = 8
+
+[sub_resource type="SphereMesh" id="SphereMesh_iinw2"]
+material = ExtResource("2_kwcre")
+radius = 2.15
+height = 4.3
+radial_segments = 12
+rings = 6
+
+[sub_resource type="SphereMesh" id="SphereMesh_1cxb5"]
+material = ExtResource("2_kwcre")
+radius = 1.6
+height = 3.2
+radial_segments = 12
+rings = 6
+
+[sub_resource type="SphereMesh" id="SphereMesh_opdwy"]
+material = ExtResource("2_kwcre")
+radius = 1.1
+height = 2.2
+radial_segments = 12
+rings = 6
+
+[sub_resource type="SphereMesh" id="SphereMesh_27xgv"]
+material = ExtResource("2_kwcre")
+radius = 2.3
+height = 4.6
+radial_segments = 32
+rings = 16
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_juhyd"]
+radius = 2.2
+
+[sub_resource type="Skin" id="Skin_fuiol"]
+bind_count = 1
+bind/0/name = &"shoulders"
+bind/0/bone = -1
+bind/0/pose = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+
+[node name="Giant" type="Node3D" unique_id=2037993643]
+script = ExtResource("1_wlmej")
+
+[node name="Head" type="Node3D" parent="." unique_id=890844609]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6, 0)
+
+[node name="Skull" type="MeshInstance3D" parent="Head" unique_id=1999556771]
+transform = Transform3D(0.88, 0, 0, 0, 1.12, 0, 0, 0, 0.95, 0, 0, 0)
+mesh = SubResource("SphereMesh_3lv02")
+
+[node name="Nose" type="MeshInstance3D" parent="Head" unique_id=2065172444]
+transform = Transform3D(1, 0, 0, 0, 0.9781476, 0.2079117, 0, -0.2079117, 0.9781476, 0, -0.1, 1.95)
+mesh = SubResource("PrismMesh_ew6nq")
+
+[node name="Brow" type="MeshInstance3D" parent="Head" unique_id=678038674]
+transform = Transform3D(1, 0, 0, 0, 0.9781476, -0.2079117, 0, 0.2079117, 0.9781476, 0, 0.72, 1.6)
+mesh = SubResource("BoxMesh_rdi4s")
+
+[node name="Mouth" type="MeshInstance3D" parent="Head" unique_id=986068611]
+transform = Transform3D(1, 0, 0, 0, 0.9396926, -0.34202012, 0, 0.34202012, 0.9396926, 0, -1.18, 1.52)
+mesh = SubResource("BoxMesh_7tkvp")
+
+[node name="EyeRight" type="MeshInstance3D" parent="Head" unique_id=1215398285]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.62, 0.28, 1.62)
+mesh = SubResource("SphereMesh_fju3p")
+
+[node name="EyeLeft" type="MeshInstance3D" parent="Head" unique_id=1866464635]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.62, 0.28, 1.62)
+mesh = SubResource("SphereMesh_hnf12")
+
+[node name="Hair" type="PhysXHair3D" parent="Head" unique_id=1768530265]
+root_width = 0.025
+tip_width = 0.007
+melanin = 0.05
+grey_ratio = 0.5
+roughness = 0.35
+cast_hair_shadows = false
+deep_shadow_local_lights = 0
+lod_start_distance = 30.0
+lod_end_distance = 60.0
+guide_ratio = 0.05
+substeps = 3
+global_stiffness = 0.2
+global_range = 0.45
+max_speed = 20.0
+teleport_distance = 20.0
+wind = Vector3(3, 0, 1)
+weather_wind = false
+gust = 0.6
+turbulence_size = 1.2
+collision_spheres = PackedVector4Array(0, 0.35, 0, 1.88, 0, -0.35, 0, 1.85, 0, -3.9, -0.2, 2.3)
+strand_collision = false
+cards_enabled = false
+weather_wetting = false
+
+[node name="ShadowOfMane" type="MeshInstance3D" parent="Head" unique_id=786597314]
+transform = Transform3D(1, 0, 0, 0, 1.15, 0, 0, 0, 0.95, 0, -0.1, -0.35)
+cast_shadow = 3
+mesh = SubResource("SphereMesh_iinw2")
+
+[node name="ShadowOfBack" type="MeshInstance3D" parent="Head" unique_id=484919012]
+transform = Transform3D(1.05, 0, 0, 0, 1.6, 0, 0, 0, 0.6, 0, -2.2, -1.5)
+cast_shadow = 3
+mesh = SubResource("SphereMesh_1cxb5")
+
+[node name="ShadowOfBeard" type="MeshInstance3D" parent="Head" unique_id=1212739382]
+transform = Transform3D(1, 0, 0, 0, 1.5, 0, 0, 0, 0.5, 0, -2.6, 1.6)
+cast_shadow = 3
+mesh = SubResource("SphereMesh_opdwy")
+
+[node name="Bust" type="StaticBody3D" parent="." unique_id=18437407]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.2, -0.2)
+
+[node name="Mesh" type="MeshInstance3D" parent="Bust" unique_id=1632990267]
+transform = Transform3D(1.35, 0, 0, 0, 1, 0, 0, 0, 0.8, 0, 0, 0)
+mesh = SubResource("SphereMesh_27xgv")
+
+[node name="Shape" type="CollisionShape3D" parent="Bust" unique_id=1866719803]
+shape = SubResource("SphereShape3D_juhyd")
+
+[node name="Shoulders" type="Skeleton3D" parent="." unique_id=640357940]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0.1)
+bones/0/name = "shoulders"
+bones/0/parent = -1
+bones/0/rest = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+bones/0/enabled = true
+bones/0/position = Vector3(0, 0, 0)
+bones/0/rotation = Quaternion(0, 0, 0, 1)
+bones/0/scale = Vector3(1, 1, 1)
+
+[node name="Cloak" type="MeshInstance3D" parent="Shoulders" unique_id=452883086]
+material_override = ExtResource("5_e2uvk")
+skin = SubResource("Skin_fuiol")
+skeleton = NodePath("..")
+
+[node name="Cloth" type="PhysXSkinnedCloth3D" parent="Shoulders" unique_id=1600762714]
+mesh_instance_path = NodePath("../Cloak")
+pin_height = -0.25
+max_distance = 1.6
+collide_with_body = false
+extra_acceleration = Vector3(2.5, 0, 2)
+weather_wetting = false

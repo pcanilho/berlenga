@@ -647,6 +647,18 @@ private:
 	LocalVector<float> ahead_ground;
 	LocalVector<float> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
+	// The points of this step (_ahead_start()): read on a worker while the step goes on, all there when it ends.
+	enum : uint32_t { AHEAD_IDLE, AHEAD_WAITING, AHEAD_RUNNING };
+	LocalVector<int> ahead_batch;
+	std::atomic<uint32_t> ahead_batch_next = 0;
+	std::atomic<uint32_t> ahead_state = AHEAD_IDLE;
+	GroundHeightQuery ahead_query;
+	bool ahead_open = false;
+	WorkerThreadPool::TaskID ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+	void _ahead_start();
+	void _ahead_finish();
+	int _ahead_heights(const GroundHeightQuery &p_query);
+	static void _ahead_run(void *p_self);
 	GroundRipples ripple_ahead; // the ripple window's place there, and a copy of the template it is filled from
 	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint32_t ripple_tmpl_gen = 0;
@@ -781,6 +793,9 @@ private:
 	void _ruts_save_field(const GroundDeformField &p_field, GroundRutStore &r_store, const LocalVector<Vector2i> &p_pending);
 	void _publish_near();
 	PackedByteArray _gpu_cells() const;
+	PackedByteArray gpu_cells_bytes; // what _gpu_cells() packed in this submit, for both fields
+	uint32_t gpu_cells_hash = 0;
+	bool gpu_cells_packed = false;
 	// Hidden stones for the GPU's slumping and mud waves (round 16.1): after the cells, a header (count) and per stone
 	// two vec4s (a xyz radius, b xyz 0), the GPU_STONES nearest the followed point.
 	static constexpr int GPU_STONES = 64;
@@ -873,6 +888,8 @@ private:
 	static int _disc_texels(const GroundDeformField &p_field, const Vector3 &p_position, float p_radius);
 	LocalVector<float> water_table; // m from the surface down to the water table a sea or lake left (runoff_channels)
 	double water_accum = 0.0;
+	double water_from = 0.0; // water_accum when the patch last moved: its water is sampled over half a second from there
+	Vector2i water_sweep_origin;
 	// The half-second jobs start apart, so that they never all fall on one physics step.
 	double puddle_accum = -0.07;
 	float water_usec = 0.0f;
@@ -1048,7 +1065,10 @@ private:
 		int blocks = 0; // blocks a side
 		bool index_16 = false;
 		bool written = false; // the index buffer holds this struct's order
-		bool even_dirty = true;
+		bool ground_dirty = true; // the ground changed since even and ledges were found
+		bool even_found = false;
+		bool ledges_found = false;
+		bool ledges_merge = false; // ledge_free was found too
 		int count = 0; // indices drawn
 		int capacity = 0; // in the buffer: every tile fine and no block merged
 		Vector2 center;
@@ -1057,7 +1077,9 @@ private:
 		LocalVector<double> until; // per tile: fine until then (s)
 		LocalVector<uint8_t> merged; // per block: two triangles
 		LocalVector<uint8_t> even; // per block: even ground (_find_even_blocks())
-		Vector4 cliff; // the landscape's relief it was found for
+		LocalVector<uint8_t> ledges; // per tile: steep enough for the landscape's ledges
+		LocalVector<uint8_t> ledge_free; // per block: none reach it
+		Vector4 cliff; // the landscape's relief they were found for
 		Vector4 bank;
 	};
 	FineMesh fine_mesh;

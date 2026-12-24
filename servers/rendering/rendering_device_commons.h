@@ -1285,6 +1285,8 @@ public:
 		SUPPORTS_SHADER_16_BIT_TYPES,
 		// Storage buffers and images written by fragment shaders (Vulkan fragmentStoresAndAtomics).
 		SUPPORTS_FRAGMENT_PIPELINE_STORES,
+		// Copies of a part of a depth texture. Direct3D 12 has them only with programmable sample positions.
+		SUPPORTS_PARTIAL_DEPTH_COPIES,
 	};
 
 	enum SubgroupOperations {

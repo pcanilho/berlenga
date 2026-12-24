@@ -4299,6 +4299,15 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	}
 	RD::get_singleton()->set_resource_name(p_task->new_pipeline, String("RT Pipeline [flags=") + itos(p_task->rt_flags) + "]");
 	bundle.pipeline = p_task->new_pipeline;
+	uint32_t cheap = 0;
+	uint32_t diffuse = 0;
+	for (uint32_t i = 0; i < p_task->cheap_hg.size(); i++) {
+		cheap += p_task->cheap_hg[i] != UINT32_MAX;
+		diffuse += p_task->diffuse_hg[i] != p_task->bounce_hg[i];
+	}
+	perf_feature_set(PERF_RT_MATERIALS, p_task->cheap_hg.size());
+	perf_feature_set(PERF_RT_MATERIALS_CHEAP, cheap);
+	perf_feature_set(PERF_RT_MATERIALS_DIFFUSE, diffuse);
 	bundle.hit_sbt = new_sbt;
 	bundle.hit_sbt_range = sbt_range;
 	bundle.live_ready_mask = p_task->new_ready_mask;
@@ -4854,6 +4863,9 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["STREAMING_UV"] = "streaming_uv";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
+		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
+		actions.renames["GROUND_SUN"] = "ground_sun";
+		actions.renames["SKY_VISIBILITY"] = "sky_visibility";
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
 

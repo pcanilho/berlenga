@@ -1,0 +1,11 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://ship/ship_paint.gdshader" id="1_4njjc"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_4njjc")
+shader_parameter/side = null
+shader_parameter/wale = null
+shader_parameter/bottom = null
+shader_parameter/deck = null

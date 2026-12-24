@@ -41,28 +41,31 @@
 #include "blast/physx_blast_authoring.h"
 #include "blast/physx_destructible_3d.h"
 #endif
+#include "cloth/hair_strand_solver.h"
 #include "cloth/physx_hair_3d.h"
 #include "cloth/physx_skin_wetness_3d.h"
 #include "cloth/physx_skinned_cloth_3d.h"
+#include "cloth/skinned_cloth_solver.h"
 #ifdef GODOT_PHYSX_FLOW
+#include "flow/flow_context_rd.h"
 #include "flow/flow_puffs.h"
 #include "flow/physx_building_fire_3d.h"
 #include "flow/physx_burnable_3d.h"
 #include "flow/physx_cave_mist_3d.h"
+#include "flow/physx_dust_devils_3d.h"
 #include "flow/physx_fire_spread_3d.h"
 #include "flow/physx_flow_3d.h"
 #include "flow/physx_flow_emitter_3d.h"
 #include "flow/physx_flow_render_effect.h"
 #include "flow/physx_ground_dust_3d.h"
-#include "flow/physx_dust_devils_3d.h"
 #include "flow/physx_haboob_front_3d.h"
 #include "flow/physx_rock_dust_3d.h"
 #endif
 #include "nodes/physx_chunk_emitter_3d.h"
 #include "nodes/physx_cloth_3d.h"
+#include "nodes/physx_debris_surge_3d.h"
 #include "nodes/physx_fluid_render_effect.h"
 #include "nodes/physx_gi_effect.h"
-#include "nodes/physx_debris_surge_3d.h"
 #include "nodes/physx_granular_3d.h"
 #ifdef MODULE_GROUND_ENABLED
 #include "nodes/physx_ground_grains_3d.h"
@@ -76,6 +79,7 @@
 #include "nodes/physx_light_shafts_effect.h"
 #include "nodes/physx_particle_fluid_3d.h"
 #include "nodes/pxtgi_3d.h"
+#include "particles/mpm_fluid_solver.h"
 #include "vehicle/godot_physx_motorcycle_probe.h"
 #include "vehicle/godot_physx_tank_probe.h"
 #include "vehicle/godot_physx_vehicle_probe.h"
@@ -88,7 +92,9 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "scene/resources/packed_scene.h"
 #include "servers/physics_3d/physics_server_3d_wrap_mt.h"
+#include "servers/rendering/rendering_server.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/editor_node.h"
@@ -119,6 +125,23 @@ static void _physx_editor_init() {
 }
 #endif
 
+// The compute shaders a scene's nodes will need are compiled on worker threads from the moment it is loaded.
+static void _prepare_with_scenes() {
+	SceneState::add_type_callback("PhysXHair3D", &HairStrandSolverGPU::prepare);
+	SceneState::add_type_callback("PhysXSkinnedCloth3D", &SkinnedClothSolverGPU::prepare);
+	SceneState::add_type_callback("PhysXParticleFluid3D", []() {
+		if (!PhysX::is_gpu_available()) { // else PhysX's own particles run, unless the node's solver says otherwise
+			MPMFluidSolver::prepare(false);
+			PhysXFluidRenderEffect::prepare();
+		}
+	});
+	SceneState::add_type_callback("PhysXGranular3D", []() {
+		if (!PhysX::is_gpu_available()) {
+			MPMFluidSolver::prepare(true);
+		}
+	});
+}
+
 void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		GodotPhysXProjectSettings::register_settings();
@@ -126,6 +149,10 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 	}
 
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+#ifdef TOOLS_ENABLED
+		LocalVector<StringName> before;
+		ClassDB::get_class_list(before);
+#endif
 		GDREGISTER_ABSTRACT_CLASS(PhysX);
 		GDREGISTER_CLASS(PhysXParticleFluid3D);
 		GDREGISTER_INTERNAL_CLASS(PhysXFluidRenderEffect);
@@ -184,6 +211,10 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PhysXBurnable3D);
 		GDREGISTER_CLASS(PhysXBuildingFire3D);
 #endif
+#ifdef TOOLS_ENABLED
+		PhysXExportPlugin::set_module_classes(before);
+#endif
+		_prepare_with_scenes();
 	}
 
 #ifdef TOOLS_ENABLED
@@ -197,9 +228,13 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 
 void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+#ifdef TOOLS_ENABLED
+		PhysXExportPlugin::clear_module_classes();
+#endif
 		PhysXFluidRenderEffect::free_shared();
 		PhysXSkinnedCloth3D::free_shared();
 		PhysXHair3D::free_shared();
+		MPMFluidSolver::free_shared();
 		PhysXLightShaftsEffect::free_shared();
 		PhysXLensDirtEffect::free_shared();
 		PhysXLensFlareEffect::free_shared();
@@ -212,6 +247,10 @@ void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		PhysXFlowTracedEffect::free_shared();
 		PhysXBurnable3D::free_materials();
 		FlowPuffs::free_shared();
+		if (RenderingServer::get_singleton() != nullptr) {
+			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));
+			RenderingServer::get_singleton()->sync();
+		}
 	}
 #endif
 }

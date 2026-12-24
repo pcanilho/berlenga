@@ -30,6 +30,7 @@
 
 #include "core/io/image.h"
 #include "core/math/geometry_2d.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/hash_map.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
@@ -375,7 +376,6 @@ private:
 	bool _rings_active() const;
 	void _update_rings(const Vector2 &p_center, TerrainDataMap3D *p_map);
 	void _build_ring_tile(const Vector3i &p_key, float p_near, TerrainDataMap3D *p_map, RingTile &r_tile);
-	void _fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rect, TerrainDataMap3D *p_map, float p_cell, float p_width, float p_step, int p_n, const LocalVector<float> &p_suit, const LocalVector<float> &p_light, const LocalVector<float> &p_cand, RingTile &r_tile);
 	void _free_ring_tile(RingTile &p_tile);
 	void _free_rings();
 	Ref<ArrayMesh> _make_ring_mesh(int p_segments) const;
@@ -699,7 +699,61 @@ private:
 	void _build_material();
 	int _lod_for(float p_distance) const;
 	void _build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map);
-	void _build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map, const PlantSpecies *p_rules, const class VegetationField3D *p_canopy, const LocalVector<float> &p_light, const LocalVector<float> &p_sward, const LocalVector<float> &p_wear, int p_lg, float p_width);
+	// A tile of blades on its way to the GPU: read on the main thread, filled on a worker, made a MultiMesh a few
+	// updates later on the main thread (always as many, so a run repeats), its old tile drawn until then.
+	struct TileFill {
+		const GrassField3D *field = nullptr;
+		bool ring = false;
+		Vector2i tile; // A near tile, at lod.
+		int lod = 0;
+		Vector3i key; // A ring tile, for blades from near_d on.
+		float near_d = 0.0f;
+		float ring_start = 0.0f;
+		bool inside = false; // Over the data map.
+		uint32_t generation = 0;
+		TerrainDataMap3D *map = nullptr;
+		Ref<PlantSpecies> rules;
+		const class VegetationField3D *canopy = nullptr;
+		const class VegetationField3D *crowns = nullptr;
+		Ref<Image> heights;
+		float ground_y = 0.0f;
+		Transform3D to_local;
+		float width = 0.0f;
+		LocalVector<float> sward;
+		LocalVector<float> wear;
+		bool rocks = false;
+		VegetationObstaclePatch rock_patch;
+		// Read from this field's own lists, which the main thread changes: such a tile is filled at once.
+		bool holed = false;
+		bool fielded = false;
+		bool excluded = false;
+		// Out: the shader's input, its blades and the heights they stand between.
+		PackedFloat32Array in;
+		int count = 0;
+		float y_min = 0.0f;
+		float y_max = 0.0f;
+		uint64_t due = 0; // The update (fill_clock) that takes it.
+		uint64_t wanted = 0; // The last update that still wanted it.
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	LocalVector<TileFill *> fills;
+	uint64_t fill_clock = 0; // Counts updates.
+	TileFill *_fill_begin(TerrainDataMap3D *p_map);
+	TileFill *_begin_near(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map);
+	TileFill *_begin_ring(const Vector3i &p_key, float p_near, TerrainDataMap3D *p_map);
+	static void _fill_run(void *p_job);
+	void _fill_near(TileFill &r_job) const;
+	void _fill_ring(TileFill &r_job) const;
+	void _fill_outdate(const Rect2 &p_area);
+	TileFill *_fill_find_near(const Vector2i &p_tile, int p_lod);
+	TileFill *_fill_find_ring(const Vector3i &p_key);
+	bool _fill_start(TileFill *p_job, bool p_at_once);
+	bool _fill_ready(const TileFill *p_job) const;
+	void _fill_end(TileFill *p_job);
+	void _fill_sweep();
+	void _fill_drop();
+	void _commit_near(const TileFill &p_job);
+	void _commit_ring(const TileFill &p_job, RingTile &r_tile);
 	void _free_tile(Tile &p_tile);
 	// Rest variants (docs/ideas/grass.md, "Rest variants"): per blade mesh, one hidden MultiMeshInstance3D (layers 0) of
 	// one copy per canonical variant, at identity, which the path tracer captures once with IN_RT_REST; every meadow tile

@@ -257,3 +257,29 @@ The landscape bench prints after its timed frames what both did there: `GROUND_P
 (`shown=0`: hidden, none of them drawn)
 and what each square metre stays fine for (`get_patch_stats()`), and `GROUND_WATER steps=… of=…`, the puddle steps run of
 those that could have over the timed frames and what kept the water running (`get_gpu_water_stats()`).
+
+## Where the patch steps on (24 Dec 2026)
+
+On foot the patch moves on by a tile every few metres, and that physics step was the longest of a walk: about 15 ms on
+the cloud's four cores in the valley in rain. Clipmap terrain (Losasso and Hoppe 2004) and the paged ground of today's
+open worlds keep such a move small by the same three rules, now followed here:
+
+- **What is known stays.** The windows of heights, cells, wear, water and ripples move in place (`ground_shift.h`), a
+  `memmove` a row, instead of being copied into a new array.
+- **What comes in is read before it is needed.** The heights of the tile a walk comes to next were already read a few a
+  step. They are now read on a worker while the physics step goes on, and the step ends them. The main thread never
+  waits for a task that has not begun: points nobody has taken by then are read there and then, eight at a time. A
+  height source that is a script, that a `TerrainDeformer3D` edits in play or that needs a ray is always read on the main
+  thread.
+- **What can wait does.** The water over the new strip is asked over the half second after the move, a second at most
+  for a patch that moves all the time. The soil under both print fields is packed for the graphics card once, not once
+  for each.
+
+Valley in rain, 400 frames at 4 m/s on the cloud's four cores, median of the steps that move the patch, before and after:
+the move itself 9.2 to 5.6 ms (print field windows 2.3 to 0.9, cell windows 1.7 to 0.4), the water asked with it 2.0 to
+0.6. Reading ahead no longer shows as a part of its own (it was 0.9 ms in one frame of five). The second walk also had
+the stones on and slower frames in general. A step that fills the patch for the first time costs what it did.
+
+Counted by `ground_heights_ahead` and `ground_heights_on_workers`. `BERLENGA_SLOW_TICK_MS=6` prints the parts of every
+step longer than 6 ms. `docs/bench/ground/walk_cells_test.gd` checks that a walked patch holds what a fresh one would,
+with `-- --map` for heights read on workers.

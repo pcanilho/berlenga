@@ -1,0 +1,134 @@
+# Berlenga: a project of examples/ as an iOS app. It keeps an Xcode project that anyone can sign with their own free Apple
+# account, after checking that it builds for a phone and that it starts in the iPhone simulator. The simulator's engine has
+# no Metal, so there it draws with the Compatibility renderer and shows only that the app installs, starts and draws.
+# As in phone-test-ios.yml, the engine is NOT this commit's: the run takes the editor and template of an earlier release run
+# (artifact numbers, which expire).
+name: Examples (iPhone)
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [".github/workflows/examples-ios.yml"]
+  workflow_dispatch:
+    inputs:
+      example:
+        description: "Folder in examples/"
+        default: "ship_harbour"
+      editor:
+        description: "Artifact number of a macOS editor"
+        default: "17671845649"
+      template:
+        description: "Artifact number of an iOS export template"
+        default: "17680408464"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: examples-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      EXAMPLE: ${{ inputs.example || 'ship_harbour' }}
+      EDITOR: ${{ inputs.editor || '17671845649' }}
+      TEMPLATE: ${{ inputs.template || '17680408464' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            examples
+            main
+
+      - name: Editor and iOS template
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $EDITOR $TEMPLATE; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > a.zip
+            unzip -q -o a.zip -d "artifact_$id" && rm a.zip
+          done
+          zip=$(find "artifact_$EDITOR" -name "*.zip" | head -1)
+          [ -z "$zip" ] || unzip -q "$zip" -d editor
+          app=$(find editor "artifact_$EDITOR" -name "*.app" -maxdepth 4 2> /dev/null | head -1)
+          bin=$(find "$app/Contents/MacOS" -type f | head -1)
+          chmod +x "$bin" && xattr -cr "$app"
+          "$bin" --version || (codesign --force --deep -s - "$app" && "$bin" --version)
+          echo "GODOT=$PWD/$bin" >> "$GITHUB_ENV"
+          echo "IOS_TEMPLATE=$PWD/$(find "artifact_$TEMPLATE" -name ios.zip)" >> "$GITHUB_ENV"
+
+      - name: Export the Xcode project
+        run: |
+          mkdir -p out "xcode/$EXAMPLE"
+          cp -r "examples/$EXAMPLE" work
+          cp main/app_icon.png work/icon.png
+          python3 - <<'EOF'
+          import os
+          # The engine's icon, and frame times in a log that the Files app shows.
+          path = "work/project.godot"
+          text = open(path).read().replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
+          text += "\n[debug]\n\nsettings/stdout/print_fps=true\nfile_logging/enable_file_logging=true\nfile_logging/enable_file_logging.ios=true\n"
+          open(path, "w").write(text)
+          path = "work/export_presets.cfg"
+          text = open(path).read()
+          text = text.replace("[preset.0.options]\n", '[preset.0.options]\n\ncustom_template/debug="%s"\ncustom_template/release="%s"' % ((os.environ["IOS_TEMPLATE"],) * 2), 1)
+          open(path, "w").write(text)
+          EOF
+          "$GODOT" --headless --path work --import > out/import.log 2>&1 || true
+          "$GODOT" --headless --path work --export-debug iOS "$PWD/xcode/$EXAMPLE/$EXAMPLE.ipa" > out/export.log 2>&1 || true
+          grep -E "ERROR" out/export.log | sort | uniq -c | head -20 || true
+          ls -la "xcode/$EXAMPLE"
+          test -d "xcode/$EXAMPLE/$EXAMPLE.xcodeproj"
+          du -sh xcode
+
+      - name: Build it for a phone, unsigned
+        run: |
+          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Debug -sdk iphoneos \
+            -destination "generic/platform=iOS" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > out/phone_build.log 2>&1 || {
+            grep -E "error:|Undefined|ld:" out/phone_build.log | head -30
+            exit 1
+          }
+          du -sh build/Build/Products/Debug-iphoneos/*.app
+
+      - name: Keep the Xcode project
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.EXAMPLE }}-xcode
+          path: xcode
+          retention-days: 14
+
+      - name: Run it in the iPhone simulator
+        run: |
+          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Debug -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO \
+            > out/simulator_build.log 2>&1 || {
+            grep -E "error:|Undefined|ld:" out/simulator_build.log | head -30
+            exit 1
+          }
+          phone=$(xcrun simctl create example "iPhone 17 Pro Max")
+          xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone" > /dev/null
+          app=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app)
+          id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+          xcrun simctl install "$phone" "$app"
+          xcrun simctl launch --console-pty "$phone" "$id" > out/console.txt 2>&1 &
+          for i in 1 2 3 4 5 6; do
+            sleep 60
+            xcrun simctl io "$phone" screenshot "out/screen_$i.png" > /dev/null 2>&1 || true
+          done
+          xcrun simctl spawn "$phone" launchctl list | grep "$id" || { echo "the app has stopped"; stopped=1; }
+          cp "$(xcrun simctl get_app_container "$phone" "$id" data)"/Documents/logs/*.log out/ || true
+          tail -40 out/console.txt
+          xcrun simctl delete "$phone" || true
+          [ -z "${stopped:-}" ]
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: examples-ios-results
+          path: out
+          retention-days: 7
