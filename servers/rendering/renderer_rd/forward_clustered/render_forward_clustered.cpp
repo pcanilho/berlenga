@@ -5694,7 +5694,7 @@ uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForward
 		pj.states_size = states_size;
 		pj.state_per = state.per;
 		pj.state_base = 1; // This frame's half, after the header (instance_state.glsl).
-		pj.custom_offset = mesh_storage->multimesh_get_custom_data_offset(p_instance->assembly_part);
+		pj.custom_offset = mesh_storage->multimesh_get_custom_vec4(p_instance->assembly_part);
 		pj.lean[0] = declared->lean_max;
 		pj.lean[1] = declared->lean_card;
 		if (!c.part_buffers.has(states)) {

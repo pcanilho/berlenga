@@ -1758,7 +1758,7 @@ public:
 	// How far a part MultiMesh's records can move a vertex, in their owner's space, by what their mesh declares
 	// (mesh_get_part_motion_bounds()) and with the scale thinning may give them; negative: not declared.
 	float multimesh_get_part_displacement(RID p_multimesh) const;
-	uint32_t multimesh_get_custom_data_offset(RID p_multimesh) const; // vec4s into a record; 0xFFFFFFFF: none
+	uint32_t multimesh_get_custom_vec4(RID p_multimesh) const; // vec4s into a record; 0xFFFFFFFF: none
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device

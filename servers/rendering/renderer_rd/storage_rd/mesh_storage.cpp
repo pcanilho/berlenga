@@ -2669,7 +2669,7 @@ const MeshStorage::MotionBounds *MeshStorage::mesh_get_part_motion_bounds(RID p_
 	return mesh && mesh->motion_bounds.displacement >= 0.0f ? &mesh->motion_bounds : nullptr;
 }
 
-uint32_t MeshStorage::multimesh_get_custom_data_offset(RID p_multimesh) const {
+uint32_t MeshStorage::multimesh_get_custom_vec4(RID p_multimesh) const {
 	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	return multimesh && multimesh->uses_custom_data ? multimesh->custom_data_offset_cache / 4 : 0xFFFFFFFF;
 }
