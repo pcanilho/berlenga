@@ -3,7 +3,8 @@
 // See Bart Wronski, "Small float formats: R11G11B10F precision" (2017), and docs/ideas/mobile-color-format.md.
 // `p_noise` is one value in [0, 1) per channel. What comes out is stored exactly, however the GPU rounds.
 vec3 float_color_dither(vec3 p_color, vec3 p_noise) {
-	vec3 color = clamp(p_color, vec3(0.0), vec3(64000.0));
+	// In this order a NaN becomes 0. The 10-bit format couldn't hold one; here it would spread through the glow.
+	vec3 color = min(vec3(64000.0), max(vec3(0.0), p_color));
 	// The power of two at or below each channel. The smallest is that of the format's normal numbers.
 	vec3 power = uintBitsToFloat(floatBitsToUint(max(color, vec3(0.00006103515625))) & uvec3(0x7F800000u));
 	vec3 step_size = power * vec3(1.0 / 64.0, 1.0 / 64.0, 1.0 / 32.0);
