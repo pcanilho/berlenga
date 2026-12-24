@@ -6837,9 +6837,11 @@ void RendererSceneCull::render_probes() {
 // Whether a height field draws the caster anew on each update, over its kept layer: it goes places, or its material moves
 // its vertices by nobody knows how much. One that sways where it stands, by a declared vertex_motion_bound, is kept as it
 // stood when the layer was drawn: particles stop on it, nobody sees its pose there, and in a meadow under wind the kept
-// layer would hold nothing but the ground.
+// layer would hold nothing but the ground. A MultiMesh that was written is among the moving ones for a few frames only: the
+// layer takes tiles in again no more often than every HEIGHTFIELD_LAYER_FRAMES, and plants that arrive are written once.
 bool RendererSceneCull::_heightfield_caster_moving(const Instance *p_instance, uint64_t p_frame) const {
-	if (p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || _shadow_caster_goes_places(p_instance, p_frame)) {
+	const uint64_t moving_frames = p_instance->base_type == RSE::INSTANCE_MULTIMESH ? SHADOW_MOVER_FRAMES : SHADOW_MOVING_FRAMES;
+	if (p_frame - p_instance->shadow_moved_frame < moving_frames || _shadow_caster_goes_places(p_instance, p_frame)) {
 		return true;
 	}
 	return static_cast<const InstanceGeometryData *>(p_instance->base_data)->material_is_animated && p_instance->vertex_motion_bound < 0.0f;

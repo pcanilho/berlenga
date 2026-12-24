@@ -151,6 +151,24 @@ Counted in the valley, 80 m on foot in rain, 400 frames, on lavapipe with the dr
 from 17 to 29 ms a frame to about 0.5. No plant tiles had arrived in that cloud run, only the grass, so it says nothing about the triangles saved,
 and there is no 4090 time yet.
 
+Counted again at 60 fps steps (`--fixed-fps 60`), 4 m/s, 4 to 23 plant tiles there:
+
+| | frames | draws a frame | drawn whole |
+|---|---|---|---|
+| rain, standing | 300 | 1.0 | 2 |
+| rain, walking | 300, 500 | 1.1 | 32, 30 |
+| snow after rain, standing (drips and flakes, a field each) | 300 | 2.0 | 4 |
+| snow after rain, walking | 300, 500 | 2.1 | 43, 61 |
+
+Most draws are only what moves, about 1.1 million triangles, nearly all of them the ground patch. The 4090 drew the old
+field's 780 million in about 180 ms, so by that rate a patch is a quarter of a millisecond (an estimate).
+
+**Plants that arrive.** VegetationField3D keeps the plants of several tiles in one MultiMesh, written when a tile comes or
+goes, and what was written counted as moving for 90 frames, as a shadow's casters do: up to 50 of them were drawn on every
+frame over a layer that could have held them. A MultiMesh now counts as moving for 8 frames, then waits for the layer's next
+drawing like a new one. `docs/bench/rain/arrivals_test.gd`: one written once was drawn 91 times, now 31. The layer is
+still drawn again for tiles at most once in 30 frames.
+
 `docs/bench/rain/shelter_test.gd`: rain and snow each draw it 8 times in 30 m, and stop on the same roofs.
 `docs/bench/heightfield_cache` compares the field itself, texel for texel: kept against drawn whole (`--cache=0`), and copies
 culled against a node each (`--single`).
