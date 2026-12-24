@@ -20,15 +20,15 @@
 [ext_resource type="Script" path="res://ui/touch_helm.gd" id="18_ok6jj"]
 [ext_resource type="Script" path="res://ui/frame_pace.gd" id="19_facbu"]
 
-[node name="Main" type="Node3D" unique_id=1898134913 node_paths=PackedStringArray("ship", "autopilot", "tower_stop")]
+[node name="Main" type="Node3D" unique_id=1539284439 node_paths=PackedStringArray("ship", "autopilot", "tower_stop")]
 script = ExtResource("1_cegan")
 ship = NodePath("Ship")
 autopilot = NodePath("Autopilot")
 tower_stop = NodePath("Stops/Tower")
 
-[node name="Harbour" type="Node3D" parent="." unique_id=1723619019 instance=ExtResource("2_82xsv")]
+[node name="Harbour" type="Node3D" parent="." unique_id=882155558 instance=ExtResource("2_82xsv")]
 
-[node name="Ship" type="RigidBody3D" parent="." unique_id=665812811 groups=["ship"] instance=ExtResource("3_getpj")]
+[node name="Ship" type="RigidBody3D" parent="." unique_id=327186791 groups=["ship"] instance=ExtResource("3_getpj")]
 transform = Transform3D(0.1391731, 0, 0.99026805, 0, 1, 0, -0.99026805, 0, 0.1391731, -34, 0.35, 12.6)
 mass = 6000.0
 center_of_mass_mode = 1
@@ -38,9 +38,9 @@ can_sleep = false
 script = ExtResource("4_ryguw")
 ball_scene = ExtResource("5_d13ii")
 
-[node name="Stops" type="Node3D" parent="." unique_id=1721198827]
+[node name="Stops" type="Node3D" parent="." unique_id=245723027]
 
-[node name="Quay" type="Node3D" parent="Stops" unique_id=1542157107]
+[node name="Quay" type="Node3D" parent="Stops" unique_id=2058359362]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22, 0, 22)
 script = ExtResource("6_1u8w0")
 title = "Harbour"
@@ -50,7 +50,7 @@ view_swing = -60.0
 view_distance = 1.0
 view_height = -1.0
 
-[node name="Cargo" type="Node3D" parent="Stops" unique_id=1557505077]
+[node name="Cargo" type="Node3D" parent="Stops" unique_id=1057766031]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5, 0, 13)
 script = ExtResource("6_1u8w0")
 title = "Drifting cargo"
@@ -58,7 +58,7 @@ shows = "PhysXBuoyancy3D on RigidBody3D, a boom of buoys on PinJoint3D"
 scene = ExtResource("8_lswn8")
 view_swing = -62.0
 
-[node name="Fenders" type="Node3D" parent="Stops" unique_id=2063471343]
+[node name="Fenders" type="Node3D" parent="Stops" unique_id=1102877482]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 0, 13)
 script = ExtResource("6_1u8w0")
 title = "Rubber fenders"
@@ -68,17 +68,16 @@ view_swing = 10.0
 view_distance = -4.0
 view_height = -2.0
 
-[node name="Gate" type="Node3D" parent="Stops" unique_id=2131547699]
+[node name="Gate" type="Node3D" parent="Stops" unique_id=922029600]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 43, 0, 0)
 script = ExtResource("6_1u8w0")
 title = "Winched gate"
 shows = "PhysXVehicle3D with PhysXWinch3D, HingeJoint3D, PhysXTank3D, PhysXMotorcycle3D"
 scene = ExtResource("10_xuqvo")
-view_swing = -22.0
-view_distance = 3.0
-view_height = 2.0
+view_swing = -20.0
+view_distance = -2.0
 
-[node name="Tower" type="Node3D" parent="Stops" unique_id=1503976547]
+[node name="Tower" type="Node3D" parent="Stops" unique_id=1119975689]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 22, 0, -22)
 script = ExtResource("6_1u8w0")
 title = "Old tower"
@@ -88,7 +87,7 @@ view_swing = -32.0
 view_distance = 4.0
 view_height = 1.0
 
-[node name="Aqueduct" type="Node3D" parent="Stops" unique_id=674776045]
+[node name="Aqueduct" type="Node3D" parent="Stops" unique_id=1750933277]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0, -13)
 script = ExtResource("6_1u8w0")
 title = "Aqueduct and sand hopper"
@@ -97,7 +96,7 @@ scene = ExtResource("12_kq58d")
 view_swing = -22.0
 view_height = -1.0
 
-[node name="Cloths" type="Node3D" parent="Stops" unique_id=1644985923]
+[node name="Cloths" type="Node3D" parent="Stops" unique_id=2011049030]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 0, -13)
 script = ExtResource("6_1u8w0")
 title = "Drying cloths"
@@ -107,7 +106,7 @@ view_swing = -52.0
 view_distance = -1.0
 view_height = -3.4
 
-[node name="Giant" type="Node3D" parent="Stops" unique_id=1062305885]
+[node name="Giant" type="Node3D" parent="Stops" unique_id=227352977]
 transform = Transform3D(0.90630776, 0, 0.42261827, 0, 1, 0, -0.42261827, 0, 0.90630776, -32, 0, -23)
 script = ExtResource("6_1u8w0")
 title = "Sea giant"
@@ -117,7 +116,7 @@ view_swing = -62.0
 view_distance = -1.0
 view_height = -2.0
 
-[node name="Beacon" type="Node3D" parent="Stops" unique_id=1886249441]
+[node name="Beacon" type="Node3D" parent="Stops" unique_id=1146823676]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.5, 0, 0)
 script = ExtResource("6_1u8w0")
 title = "Fire beacon"
@@ -127,21 +126,21 @@ view_swing = -24.0
 view_distance = 4.0
 view_height = -2.0
 
-[node name="Autopilot" type="Node" parent="." unique_id=2108056685 node_paths=PackedStringArray("ship", "route")]
+[node name="Autopilot" type="Node" parent="." unique_id=897227110 node_paths=PackedStringArray("ship", "route")]
 script = ExtResource("16_4k2k6")
 ship = NodePath("../Ship")
 route = NodePath("../Harbour/Route")
 
-[node name="Camera" type="Camera3D" parent="." unique_id=616614051 node_paths=PackedStringArray("ship")]
+[node name="Camera" type="Camera3D" parent="." unique_id=1726903997 node_paths=PackedStringArray("ship")]
 current = true
 fov = 48.0
 far = 300.0
 script = ExtResource("17_0rl1p")
 ship = NodePath("../Ship")
 
-[node name="UI" type="CanvasLayer" parent="." unique_id=1226324861]
+[node name="UI" type="CanvasLayer" parent="." unique_id=348926627]
 
-[node name="Helm" type="Control" parent="UI" unique_id=1786907161 node_paths=PackedStringArray("ship", "autopilot")]
+[node name="Helm" type="Control" parent="UI" unique_id=1852741472 node_paths=PackedStringArray("ship", "autopilot")]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
@@ -151,7 +150,7 @@ script = ExtResource("18_ok6jj")
 ship = NodePath("../../Ship")
 autopilot = NodePath("../../Autopilot")
 
-[node name="Caption" type="VBoxContainer" parent="UI/Helm" unique_id=528945395]
+[node name="Caption" type="VBoxContainer" parent="UI/Helm" unique_id=645624618]
 layout_mode = 0
 anchor_top = 1.0
 anchor_bottom = 1.0
@@ -161,19 +160,19 @@ offset_right = 900.0
 offset_bottom = -36.0
 mouse_filter = 2
 
-[node name="Title" type="Label" parent="UI/Helm/Caption" unique_id=193927181]
+[node name="Title" type="Label" parent="UI/Helm/Caption" unique_id=348888920]
 layout_mode = 2
 theme_override_font_sizes/font_size = 30
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.55)
 theme_override_constants/shadow_offset_y = 1
 
-[node name="Shows" type="Label" parent="UI/Helm/Caption" unique_id=258362972]
+[node name="Shows" type="Label" parent="UI/Helm/Caption" unique_id=1900874138]
 layout_mode = 2
 theme_override_font_sizes/font_size = 18
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.55)
 theme_override_constants/shadow_offset_y = 1
 
-[node name="FramePace" type="Label" parent="UI/Helm" unique_id=1936856362]
+[node name="FramePace" type="Label" parent="UI/Helm" unique_id=1650699753]
 layout_mode = 0
 anchor_left = 1.0
 anchor_right = 1.0

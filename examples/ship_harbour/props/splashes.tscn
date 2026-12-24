@@ -153,10 +153,10 @@ height = 0.14
 radial_segments = 6
 rings = 3
 
-[node name="Splashes" type="Node3D" unique_id=468050267]
+[node name="Splashes" type="Node3D" unique_id=2038894694]
 script = ExtResource("1_2rxnn")
 
-[node name="Burst1" type="GPUParticles3D" parent="." unique_id=1408896959]
+[node name="Burst1" type="GPUParticles3D" parent="." unique_id=2059868995]
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -166,7 +166,7 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_jp0mj")
 draw_pass_1 = SubResource("SphereMesh_hwmb4")
 
-[node name="Burst2" type="GPUParticles3D" parent="." unique_id=1247116943]
+[node name="Burst2" type="GPUParticles3D" parent="." unique_id=1249042874]
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -176,7 +176,7 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_06vw2")
 draw_pass_1 = SubResource("SphereMesh_4b6fc")
 
-[node name="Burst3" type="GPUParticles3D" parent="." unique_id=1953282130]
+[node name="Burst3" type="GPUParticles3D" parent="." unique_id=190578218]
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -186,7 +186,7 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_b48pv")
 draw_pass_1 = SubResource("SphereMesh_b800h")
 
-[node name="Burst4" type="GPUParticles3D" parent="." unique_id=2084913872]
+[node name="Burst4" type="GPUParticles3D" parent="." unique_id=488814688]
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -196,7 +196,7 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_lik8v")
 draw_pass_1 = SubResource("SphereMesh_orp5k")
 
-[node name="Burst5" type="GPUParticles3D" parent="." unique_id=1994326914]
+[node name="Burst5" type="GPUParticles3D" parent="." unique_id=438411235]
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -206,7 +206,7 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_irvqc")
 draw_pass_1 = SubResource("SphereMesh_tk1et")
 
-[node name="Burst6" type="GPUParticles3D" parent="." unique_id=1924920552]
+[node name="Burst6" type="GPUParticles3D" parent="." unique_id=777602563]
 emitting = false
 amount = 48
 lifetime = 1.1

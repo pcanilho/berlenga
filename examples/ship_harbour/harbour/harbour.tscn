@@ -122,83 +122,83 @@ instance_count = 32
 mesh = SubResource("CylinderMesh_n7yo0")
 buffer = PackedFloat32Array(1, 0, 0, -45, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -45, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -35, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -35, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 35, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 35, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, 45, 0, 1, 0, 1.4, 0, 0, 1, 22.6, 1, 0, 0, 45, 0, 1, 0, 1.4, 0, 0, 1, -22.6, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, -25, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, -15, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, -5, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, 5, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, 15, 0, 1, 0, 1.4, 0, 0, 1, -2.9, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, 2.9, 1, 0, 0, 25, 0, 1, 0, 1.4, 0, 0, 1, -2.9)
 
-[node name="Harbour" type="Node3D" unique_id=1723619019]
+[node name="Harbour" type="Node3D" unique_id=882155558]
 
-[node name="Walls" type="Node3D" parent="." unique_id=1569031582]
+[node name="Walls" type="Node3D" parent="." unique_id=277512721]
 
-[node name="SouthQuay" type="StaticBody3D" parent="Walls" unique_id=1365846945]
+[node name="SouthQuay" type="StaticBody3D" parent="Walls" unique_id=1175042240]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.4, 29)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/SouthQuay" unique_id=248071237]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/SouthQuay" unique_id=343789830]
 mesh = SubResource("BoxMesh_3vqah")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/SouthQuay" unique_id=2109045247]
+[node name="Shape" type="CollisionShape3D" parent="Walls/SouthQuay" unique_id=807791306]
 shape = SubResource("BoxShape3D_iqi4m")
 
-[node name="NorthQuay" type="StaticBody3D" parent="Walls" unique_id=1993836691]
+[node name="NorthQuay" type="StaticBody3D" parent="Walls" unique_id=1568306506]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.4, -29)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/NorthQuay" unique_id=1499839403]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/NorthQuay" unique_id=229765415]
 mesh = SubResource("BoxMesh_olpuc")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/NorthQuay" unique_id=155960532]
+[node name="Shape" type="CollisionShape3D" parent="Walls/NorthQuay" unique_id=650284284]
 shape = SubResource("BoxShape3D_vfvj6")
 
-[node name="EastQuay" type="StaticBody3D" parent="Walls" unique_id=1641938031]
+[node name="EastQuay" type="StaticBody3D" parent="Walls" unique_id=259115630]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 58, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/EastQuay" unique_id=416815837]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/EastQuay" unique_id=822990138]
 mesh = SubResource("BoxMesh_7kggy")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/EastQuay" unique_id=1049098384]
+[node name="Shape" type="CollisionShape3D" parent="Walls/EastQuay" unique_id=1978275808]
 shape = SubResource("BoxShape3D_t0sry")
 
-[node name="WestQuay" type="StaticBody3D" parent="Walls" unique_id=486364302]
+[node name="WestQuay" type="StaticBody3D" parent="Walls" unique_id=525875987]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -58, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/WestQuay" unique_id=1224050115]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/WestQuay" unique_id=144722092]
 mesh = SubResource("BoxMesh_i4vc7")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/WestQuay" unique_id=945967727]
+[node name="Shape" type="CollisionShape3D" parent="Walls/WestQuay" unique_id=645871573]
 shape = SubResource("BoxShape3D_l6jjy")
 
-[node name="Bed" type="StaticBody3D" parent="Walls" unique_id=930955644]
+[node name="Bed" type="StaticBody3D" parent="Walls" unique_id=163313384]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -3.6, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/Bed" unique_id=152185267]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/Bed" unique_id=1719778728]
 mesh = SubResource("BoxMesh_k0nme")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/Bed" unique_id=1320922530]
+[node name="Shape" type="CollisionShape3D" parent="Walls/Bed" unique_id=1799821431]
 shape = SubResource("BoxShape3D_xm7sp")
 
-[node name="Pier" type="StaticBody3D" parent="Walls" unique_id=658292026]
+[node name="Pier" type="StaticBody3D" parent="Walls" unique_id=1434822771]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/Pier" unique_id=284712316]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/Pier" unique_id=1977736999]
 mesh = SubResource("BoxMesh_pnkpt")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/Pier" unique_id=1589919348]
+[node name="Shape" type="CollisionShape3D" parent="Walls/Pier" unique_id=625751551]
 shape = SubResource("BoxShape3D_wr74o")
 
-[node name="PierEndWest" type="StaticBody3D" parent="Walls" unique_id=144983456]
+[node name="PierEndWest" type="StaticBody3D" parent="Walls" unique_id=2127744538]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -30, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndWest" unique_id=1940069051]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndWest" unique_id=1931729862]
 mesh = SubResource("CylinderMesh_g57w3")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndWest" unique_id=1545817259]
+[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndWest" unique_id=997718635]
 shape = SubResource("CylinderShape3D_koyei")
 
-[node name="PierEndEast" type="StaticBody3D" parent="Walls" unique_id=1045202765]
+[node name="PierEndEast" type="StaticBody3D" parent="Walls" unique_id=1751515425]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 30, -1.4, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndEast" unique_id=506837029]
+[node name="Mesh" type="MeshInstance3D" parent="Walls/PierEndEast" unique_id=1441012237]
 mesh = SubResource("CylinderMesh_m0xj8")
 
-[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndEast" unique_id=688523105]
+[node name="Shape" type="CollisionShape3D" parent="Walls/PierEndEast" unique_id=983083109]
 shape = SubResource("CylinderShape3D_d51jo")
 
-[node name="Water" type="PhysXWaterSurface3D" parent="." unique_id=791379463 groups=["water"]]
+[node name="Water" type="PhysXWaterSurface3D" parent="." unique_id=2050675224 groups=["water"]]
 surface_mesh = SubResource("PlaneMesh_5ukkv")
 domain_size = Vector2(100, 44)
 grid_resolution = 160
@@ -220,13 +220,13 @@ live_flow = false
 underwater_enabled = false
 caustics_enabled = false
 
-[node name="Splashes" type="Node3D" parent="." unique_id=468050267 instance=ExtResource("3_rm183")]
+[node name="Splashes" type="Node3D" parent="." unique_id=2038894694 instance=ExtResource("3_rm183")]
 script = ExtResource("4_ir4xp")
 
-[node name="World" type="WorldEnvironment" parent="." unique_id=565810891]
+[node name="World" type="WorldEnvironment" parent="." unique_id=893561320]
 environment = SubResource("Environment_aex63")
 
-[node name="Sun" type="DirectionalLight3D" parent="." unique_id=362238058]
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=1780686210]
 transform = Transform3D(0.81915206, 0.38379756, -0.42625037, 0, 0.7431448, 0.6691306, 0.57357645, -0.5481197, 0.6087486, 0, 0, 0)
 light_color = Color(1, 0.9, 0.74, 1)
 light_energy = 2.0
@@ -234,8 +234,8 @@ shadow_enabled = true
 directional_shadow_mode = 1
 directional_shadow_max_distance = 55.0
 
-[node name="Route" type="Path3D" parent="." unique_id=1595602271]
+[node name="Route" type="Path3D" parent="." unique_id=1558662851]
 curve = SubResource("Curve3D_ujiux")
 
-[node name="Bollards" type="MultiMeshInstance3D" parent="." unique_id=1327452009]
+[node name="Bollards" type="MultiMeshInstance3D" parent="." unique_id=1974989395]
 multimesh = SubResource("MultiMesh_fpmam")

@@ -25,31 +25,31 @@ height = 0.8
 radial_segments = 16
 rings = 1
 
-[node name="Beacon" type="Node3D" unique_id=43176557]
+[node name="Beacon" type="Node3D" unique_id=1570438293]
 
-[node name="Base" type="StaticBody3D" parent="." unique_id=1962641545]
+[node name="Base" type="StaticBody3D" parent="." unique_id=1238453275]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.3, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Base" unique_id=788129679]
+[node name="Mesh" type="MeshInstance3D" parent="Base" unique_id=1529875506]
 mesh = SubResource("BoxMesh_4gccy")
 
-[node name="Shape" type="CollisionShape3D" parent="Base" unique_id=707364959]
+[node name="Shape" type="CollisionShape3D" parent="Base" unique_id=1406793789]
 shape = SubResource("BoxShape3D_carmh")
 
-[node name="Shaft" type="StaticBody3D" parent="." unique_id=1050668393]
+[node name="Shaft" type="StaticBody3D" parent="." unique_id=2022246767]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Shaft" unique_id=1809520639]
+[node name="Mesh" type="MeshInstance3D" parent="Shaft" unique_id=1175811739]
 mesh = SubResource("BoxMesh_o14kp")
 
-[node name="Shape" type="CollisionShape3D" parent="Shaft" unique_id=1242229512]
+[node name="Shape" type="CollisionShape3D" parent="Shaft" unique_id=1231756564]
 shape = SubResource("BoxShape3D_vwbmr")
 
-[node name="Brazier" type="MeshInstance3D" parent="." unique_id=773787246]
+[node name="Brazier" type="MeshInstance3D" parent="." unique_id=305606442]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6.9, 0)
 mesh = SubResource("CylinderMesh_2owsw")
 
-[node name="Fire" type="PhysXFlow3D" parent="." unique_id=1059162941]
+[node name="Fire" type="PhysXFlow3D" parent="." unique_id=1936120890]
 cell_size = 0.2
 max_blocks = 64
 collide_with_bodies = false
@@ -59,7 +59,7 @@ smoke_density = 2.0
 temperature_range = 0.8
 heat_shimmer = false
 
-[node name="Brazier" type="PhysXFlowEmitter3D" parent="Fire" unique_id=1105758087]
+[node name="Brazier" type="PhysXFlowEmitter3D" parent="Fire" unique_id=1148164015]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.6, 0)
 flow = NodePath("..")
 regional_smoke = false
