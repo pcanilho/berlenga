@@ -315,9 +315,10 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		// The mesh's box (custom AABB when set), grown by a third of its longest side for wind and other vertex motion,
 		// or by the material's declared vertex_motion_bound when larger.
 		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		const AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
+		AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
 		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
+		lod_box.grow_by(layout.motion_margin); // Where the pose is, not a worst case.
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
 		job.aabb_position[2] = aabb.position.z;
