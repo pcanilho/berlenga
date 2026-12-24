@@ -641,6 +641,7 @@ void GroundSurface3D::_ground_changed() {
 		ground_min = MIN(ground_min, h);
 		ground_max = MAX(ground_max, h);
 	}
+	_find_ground_boxes();
 	Vector<uint8_t> bytes;
 	bytes.resize(p_n * p_n * 4);
 	memcpy(bytes.ptrw(), ground.ptr(), p_n * p_n * 4);
@@ -5025,6 +5026,14 @@ void GroundSurface3D::_update_fine_tiles() {
 			merged[i] &= m.ledge_free[i];
 		}
 	}
+	// A tile whose grid triangles are two pixels wide or less needs no finer ones, whatever lies on it: the pixel's normal
+	// holds the rest. Two pixels is the size Unreal's Nanite tessellation dices to (r.Nanite.DicingRate).
+	for (int i = 0; i < count && !all; i++) {
+		if (want[i]) {
+			const float scale = _get_view_scale(Rect2(origin + Vector2(i % m.tiles, i / m.tiles) * size, Vector2(size, size)));
+			want[i] = scale < 0.0f || detail_spacing * scale > DICED;
+		}
+	}
 	if (center != m.center) {
 		m.center = center; // the tiles are other ground now
 		for (double &u : m.until) {
@@ -5400,29 +5409,64 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	}
 }
 
+void GroundSurface3D::_find_ground_boxes() {
+	ground_boxes_n = MAX((ground_n - 2) / GROUND_BOX + 1, 0);
+	ground_boxes.resize(ground_boxes_n * ground_boxes_n);
+	for (int bz = 0; bz < ground_boxes_n; bz++) {
+		for (int bx = 0; bx < ground_boxes_n; bx++) {
+			Vector2 span(1e20f, -1e20f);
+			for (int z = bz * GROUND_BOX; z <= MIN((bz + 1) * GROUND_BOX, ground_n - 1); z++) {
+				for (int x = bx * GROUND_BOX; x <= MIN((bx + 1) * GROUND_BOX, ground_n - 1); x++) {
+					const float h = ground[z * ground_n + x];
+					span.x = MIN(span.x, h);
+					span.y = MAX(span.y, h);
+				}
+			}
+			ground_boxes[bz * ground_boxes_n + bx] = span;
+		}
+	}
+}
+
+float GroundSurface3D::_get_view_scale(const Rect2 &p_rect) const {
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	// (A viewport under 16 pixels gives nothing to judge by.)
+	if (!cam || !ground_valid || ground_boxes.is_empty() || vp->get_visible_rect().size.y < 16.0) {
+		return -1.0f;
+	}
+	const real_t px = vp->get_visible_rect().size.y;
+	if (cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
+		return px / MAX(cam->get_size(), (real_t)1e-3);
+	}
+	const Vector3 p = cam->get_global_position();
+	const float side = GROUND_BOX * ground_spacing;
+	const Vector2 at = Vector2(ground_origin) * ground_spacing;
+	const int x0 = CLAMP((int)Math::floor((p_rect.position.x - at.x) / side), 0, ground_boxes_n - 1);
+	const int z0 = CLAMP((int)Math::floor((p_rect.position.y - at.y) / side), 0, ground_boxes_n - 1);
+	const int x1 = CLAMP((int)Math::floor((p_rect.get_end().x - at.x) / side), 0, ground_boxes_n - 1);
+	const int z1 = CLAMP((int)Math::floor((p_rect.get_end().y - at.y) / side), 0, ground_boxes_n - 1);
+	real_t nearest = 1e20;
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			const Vector2 span = ground_boxes[z * ground_boxes_n + x];
+			const Vector3 lo(at.x + x * side, span.x - 1.0f, at.y + z * side); // a metre for what lies on it
+			const Vector3 hi(at.x + (x + 1) * side, span.y + 1.0f, at.y + (z + 1) * side);
+			nearest = MIN(nearest, p.distance_squared_to(p.clamp(lo, hi)));
+		}
+	}
+	return px / (2.0 * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5) * MAX(Math::sqrt(nearest), (real_t)1e-3));
+}
+
 // The patch is drawn only where what it adds to the terrain can show: past the distance at which its finest grid
 // (detail_spacing) spans half a pixel of the drawing camera, nothing it draws over the terrain (prints, ripples, their
 // relief) is resolved, and its fine mesh (about a million triangles at the default spacing) cost a frame for nothing,
-// as from a camera high over the ground. Measured from the nearest point of the patch's ground. The field goes on.
+// as from a camera high over the ground. Measured from the patch's nearest ground, box by box: on a cliff one box round all
+// of it held the air beside the wall too, and a camera there drew every fine triangle from 130 m. The field goes on.
 void GroundSurface3D::_update_far() {
 	bool far = false;
-	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
-	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
-	// (A viewport under 16 pixels gives nothing to judge by: the patch stays.)
-	if (cam && field.valid && ground_valid && vp->get_visible_rect().size.y >= 16.0) {
-		const Rect2 r = field.rect();
-		const Vector3 p = cam->get_global_position();
-		const AABB box(Vector3(r.position.x, ground_min - 1.0f, r.position.y), Vector3(r.size.x, ground_max - ground_min + 2.0f, r.size.y));
-		const Vector3 q = p.clamp(box.position, box.position + box.size);
-		const real_t d = p.distance_to(q);
-		const real_t px = vp->get_visible_rect().size.y;
-		real_t ppm; // pixels per metre at d
-		if (cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
-			ppm = px / MAX(cam->get_size(), (real_t)1e-3);
-		} else {
-			ppm = px / (2.0 * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5) * MAX(d, (real_t)1e-3));
-		}
-		far = detail_spacing * ppm < 0.5;
+	if (field.valid) {
+		const float scale = _get_view_scale(field.rect());
+		far = scale >= 0.0f && detail_spacing * scale < RESOLVED;
 	}
 	if (far == patch_far) {
 		return;

@@ -264,6 +264,19 @@ func _initialize() -> void:
 	for i in 30:
 		await physics_frame
 	check(ground.get_patch_stats()["shown"] == 1, "near the camera: shown")
+	ground.press(walker.position + Vector3(0.5, 0, 0.5), 0.13, land.get_height(walker.position) - 0.06)
+	await create_timer(0.5).timeout
+	await frames(4)
+	check(ground.get_fine_tile_count() > 0, "near the camera: %d fine tiles round a print" % ground.get_fine_tile_count())
+	# Between the two its tiles draw the grid's triangles, whatever asks for finer ones: a grid quad is under two pixels.
+	ground.wind_ripples = false
+	ProjectSettings.set_setting("ground/patch/fine_triangles_where_marked", true)
+	var view := get_root().get_visible_rect().size.y
+	eye.position.y += view * ground.detail_spacing / (2.0 * tan(deg_to_rad(eye.fov) * 0.5)) # one pixel a quad
+	await create_timer(1.5).timeout # a tile stays fine for a second
+	await frames(4)
+	var halfway: Dictionary = ground.get_patch_stats()
+	check(halfway["shown"] == 1 and ground.get_fine_tile_count() == 0, "a pixel to a quad: shown, %d fine tiles" % ground.get_fine_tile_count())
 	eye.position.y += 1000.0
 	for i in 30:
 		await physics_frame

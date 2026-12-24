@@ -249,6 +249,14 @@ to 205,504 (counted without ripples); perfectly even ground would take about 20,
 Choosing the triangles again takes the main thread 1 to 2.5 ms on the cloud machine, when a print reaches a new square
 metre or the patch moves; a frame with no change about 0.04 ms.
 
+**By distance (24 Dec).** In the valley's usual high view the bench counted 1.08 million triangles for a patch the camera looks
+at from 130 m: all 64 tiles fine, for the ledges of a 74 degree slope. Two causes:
+- The patch hides once its spacing is under half a pixel, measured to one box round all its ground. On a cliff that box is tens
+  of metres tall and holds the air beside the wall, camera included. Now the distance goes to the nearest of boxes of 4 x 4 lattice cells.
+- What asks for fine tiles never asked how large they are on screen. A tile whose grid quads span two pixels or less
+  draws the grid's now; the pixel's normal holds what is finer. Two pixels is the default size Unreal's Nanite tessellation dices to
+  (`r.Nanite.DicingRate`). At the default spacing, 1440 lines and 60 degrees that is from 39 m on, so nothing changes on foot.
+
 Settings `ground/patch/fine_triangles_where_marked` and `ground/patch/large_triangles_where_even` (on, read every
 frame). `GroundSurface3D.get_patch_triangle_count()` and `get_fine_tile_count()` tell what is drawn. Test: `docs/bench/landscape_edits/patch_tiles_test.gd` (every inside edge
 has a triangle on both sides, bare, with prints in one tile, across four and at the rim, and on a crater's wall).
