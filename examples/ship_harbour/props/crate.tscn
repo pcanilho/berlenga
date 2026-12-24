@@ -61,66 +61,66 @@ size = Vector3(0.12, 0.12, 0.9)
 material = ExtResource("5_lnfno")
 size = Vector3(0.12, 0.12, 0.9)
 
-[node name="Crate" type="RigidBody3D" unique_id=1663737739 groups=["splashes"]]
+[node name="Crate" type="RigidBody3D" unique_id=1483625548 groups=["splashes"]]
 
-[node name="Shape" type="CollisionShape3D" parent="." unique_id=1189279876]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=1005251406]
 shape = SubResource("BoxShape3D_qs7lf")
 metadata/buoyancy_density = 180.0
 
-[node name="Mesh" type="MeshInstance3D" parent="." unique_id=418775428]
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=305558205]
 mesh = SubResource("BoxMesh_cc4rr")
 
-[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1938088609]
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=48042065]
 volume_mode = 1
 max_cells = 8
 mass_from_densities = true
 wave_damping = 0.3
 script = ExtResource("2_li8rx")
 
-[node name="Batten1" type="MeshInstance3D" parent="." unique_id=587362200]
+[node name="Batten1" type="MeshInstance3D" parent="." unique_id=683589945]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.39, -0.39)
 mesh = SubResource("BoxMesh_rp6hk")
 
-[node name="Batten2" type="MeshInstance3D" parent="." unique_id=59257453]
+[node name="Batten2" type="MeshInstance3D" parent="." unique_id=1308667557]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.39, -0.39)
 mesh = SubResource("BoxMesh_h6v43")
 
-[node name="Batten3" type="MeshInstance3D" parent="." unique_id=1679807007]
+[node name="Batten3" type="MeshInstance3D" parent="." unique_id=1700159087]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.39, 0.39)
 mesh = SubResource("BoxMesh_k2d0p")
 
-[node name="Batten4" type="MeshInstance3D" parent="." unique_id=905536672]
+[node name="Batten4" type="MeshInstance3D" parent="." unique_id=1604016775]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.39, 0.39)
 mesh = SubResource("BoxMesh_7ctlt")
 
-[node name="Batten5" type="MeshInstance3D" parent="." unique_id=1888538138]
+[node name="Batten5" type="MeshInstance3D" parent="." unique_id=1278136066]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, 0, -0.39)
 mesh = SubResource("BoxMesh_jctps")
 
-[node name="Batten6" type="MeshInstance3D" parent="." unique_id=74083222]
+[node name="Batten6" type="MeshInstance3D" parent="." unique_id=691311851]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, 0, 0.39)
 mesh = SubResource("BoxMesh_au6kl")
 
-[node name="Batten7" type="MeshInstance3D" parent="." unique_id=1728437427]
+[node name="Batten7" type="MeshInstance3D" parent="." unique_id=1770655221]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, 0, -0.39)
 mesh = SubResource("BoxMesh_0revv")
 
-[node name="Batten8" type="MeshInstance3D" parent="." unique_id=275236949]
+[node name="Batten8" type="MeshInstance3D" parent="." unique_id=663164543]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, 0, 0.39)
 mesh = SubResource("BoxMesh_od5hn")
 
-[node name="Batten9" type="MeshInstance3D" parent="." unique_id=41819143]
+[node name="Batten9" type="MeshInstance3D" parent="." unique_id=532882284]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, -0.39, 0)
 mesh = SubResource("BoxMesh_2clj4")
 
-[node name="Batten10" type="MeshInstance3D" parent="." unique_id=894084960]
+[node name="Batten10" type="MeshInstance3D" parent="." unique_id=831556841]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, -0.39, 0)
 mesh = SubResource("BoxMesh_5oqgo")
 
-[node name="Batten11" type="MeshInstance3D" parent="." unique_id=125396031]
+[node name="Batten11" type="MeshInstance3D" parent="." unique_id=1460419956]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, 0.39, 0)
 mesh = SubResource("BoxMesh_dwu4e")
 
-[node name="Batten12" type="MeshInstance3D" parent="." unique_id=1497957401]
+[node name="Batten12" type="MeshInstance3D" parent="." unique_id=769625422]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, 0.39, 0)
 mesh = SubResource("BoxMesh_qhimf")

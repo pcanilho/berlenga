@@ -77,58 +77,58 @@ height = 1.5
 radial_segments = 4
 rings = 1
 
-[node name="Aqueduct" type="Node3D" unique_id=1594636511]
+[node name="Aqueduct" type="Node3D" unique_id=1827967421]
 
-[node name="PillarNorth" type="StaticBody3D" parent="." unique_id=399557465]
+[node name="PillarNorth" type="StaticBody3D" parent="." unique_id=1493517092]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.6, -8.2)
 
-[node name="Mesh" type="MeshInstance3D" parent="PillarNorth" unique_id=1261352589]
+[node name="Mesh" type="MeshInstance3D" parent="PillarNorth" unique_id=607310988]
 mesh = SubResource("BoxMesh_gsoju")
 
-[node name="Shape" type="CollisionShape3D" parent="PillarNorth" unique_id=281581529]
+[node name="Shape" type="CollisionShape3D" parent="PillarNorth" unique_id=266815828]
 shape = SubResource("BoxShape3D_n66te")
 
-[node name="PillarSouth" type="StaticBody3D" parent="." unique_id=2018250846]
+[node name="PillarSouth" type="StaticBody3D" parent="." unique_id=383673455]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.6, 8.2)
 
-[node name="Mesh" type="MeshInstance3D" parent="PillarSouth" unique_id=801814371]
+[node name="Mesh" type="MeshInstance3D" parent="PillarSouth" unique_id=1067306376]
 mesh = SubResource("BoxMesh_ofpj1")
 
-[node name="Shape" type="CollisionShape3D" parent="PillarSouth" unique_id=1772486447]
+[node name="Shape" type="CollisionShape3D" parent="PillarSouth" unique_id=604126212]
 shape = SubResource("BoxShape3D_cq6p3")
 
-[node name="Trough" type="StaticBody3D" parent="." unique_id=191080764]
+[node name="Trough" type="StaticBody3D" parent="." unique_id=688368616]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 9.6, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Trough" unique_id=647070519]
+[node name="Mesh" type="MeshInstance3D" parent="Trough" unique_id=217339885]
 mesh = SubResource("BoxMesh_beyk3")
 
-[node name="Shape" type="CollisionShape3D" parent="Trough" unique_id=887187246]
+[node name="Shape" type="CollisionShape3D" parent="Trough" unique_id=418834586]
 shape = SubResource("BoxShape3D_olda8")
 
-[node name="SideWest" type="StaticBody3D" parent="." unique_id=504878205]
+[node name="SideWest" type="StaticBody3D" parent="." unique_id=1234296369]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.85, 10.2, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="SideWest" unique_id=902174670]
+[node name="Mesh" type="MeshInstance3D" parent="SideWest" unique_id=415216511]
 mesh = SubResource("BoxMesh_2el80")
 
-[node name="Shape" type="CollisionShape3D" parent="SideWest" unique_id=1646804457]
+[node name="Shape" type="CollisionShape3D" parent="SideWest" unique_id=1337339723]
 shape = SubResource("BoxShape3D_33v7t")
 
-[node name="SideEast" type="StaticBody3D" parent="." unique_id=1680791178]
+[node name="SideEast" type="StaticBody3D" parent="." unique_id=505479710]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.85, 10.2, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="SideEast" unique_id=1280704877]
+[node name="Mesh" type="MeshInstance3D" parent="SideEast" unique_id=514812998]
 mesh = SubResource("BoxMesh_lk3um")
 
-[node name="Shape" type="CollisionShape3D" parent="SideEast" unique_id=1980837849]
+[node name="Shape" type="CollisionShape3D" parent="SideEast" unique_id=1591789452]
 shape = SubResource("BoxShape3D_7lque")
 
-[node name="Spout" type="MeshInstance3D" parent="." unique_id=362224252]
+[node name="Spout" type="MeshInstance3D" parent="." unique_id=270703681]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.2, 9.7, 0)
 mesh = SubResource("BoxMesh_c8tfs")
 
-[node name="Water" type="PhysXParticleFluid3D" parent="." unique_id=1363924864]
+[node name="Water" type="PhysXParticleFluid3D" parent="." unique_id=464318935]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.7, 9.4, 0)
 solver = 2
 particle_count = 2600
@@ -142,40 +142,41 @@ emission_velocity = Vector3(-1, -5, 0)
 render_mode = 2
 screen_space_radius = 2.2
 screen_space_smoothing = 4.0
-screen_space_tint = Color(0.62, 0.84, 0.9, 1)
+screen_space_refraction = 0.015
+screen_space_tint = Color(0.87, 0.955, 0.975, 1)
 foam_enabled = false
 
-[node name="Barge" type="MeshInstance3D" parent="." unique_id=245793168]
+[node name="Barge" type="MeshInstance3D" parent="." unique_id=1577799397]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 0.1, 5.5)
 mesh = SubResource("BoxMesh_ew16r")
 
-[node name="BargeBody" type="StaticBody3D" parent="." unique_id=1126474924]
+[node name="BargeBody" type="StaticBody3D" parent="." unique_id=2073173759]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 0.1, 5.5)
 
-[node name="Shape" type="CollisionShape3D" parent="BargeBody" unique_id=1223631481]
+[node name="Shape" type="CollisionShape3D" parent="BargeBody" unique_id=1745750229]
 shape = SubResource("BoxShape3D_4e3wo")
 
-[node name="HopperPost1" type="MeshInstance3D" parent="." unique_id=1503620277]
+[node name="HopperPost1" type="MeshInstance3D" parent="." unique_id=2117535459]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12.5, 4, 9)
 mesh = SubResource("BoxMesh_kfc8u")
 
-[node name="HopperPost2" type="MeshInstance3D" parent="." unique_id=184771781]
+[node name="HopperPost2" type="MeshInstance3D" parent="." unique_id=97373006]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.5, 4, 9)
 mesh = SubResource("BoxMesh_x1hl7")
 
-[node name="HopperBeam" type="MeshInstance3D" parent="." unique_id=97758834]
+[node name="HopperBeam" type="MeshInstance3D" parent="." unique_id=2111560293]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 7.9, 9)
 mesh = SubResource("BoxMesh_iebg3")
 
-[node name="HopperArm" type="MeshInstance3D" parent="." unique_id=1087534181]
+[node name="HopperArm" type="MeshInstance3D" parent="." unique_id=1190216868]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 7.9, 7)
 mesh = SubResource("BoxMesh_gfm31")
 
-[node name="Hopper" type="MeshInstance3D" parent="." unique_id=1396384625]
+[node name="Hopper" type="MeshInstance3D" parent="." unique_id=1081084445]
 transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, -9.5, 7, 5.5)
 mesh = SubResource("CylinderMesh_oi3jx")
 
-[node name="Sand" type="PhysXGranular3D" parent="." unique_id=639106856]
+[node name="Sand" type="PhysXGranular3D" parent="." unique_id=1108975279]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 6.2, 5.5)
 material_override = ExtResource("6_ywg63")
 solver = 2

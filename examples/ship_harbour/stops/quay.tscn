@@ -63,41 +63,41 @@ height = 5.0
 radial_segments = 10
 rings = 1
 
-[node name="Quay" type="Node3D" unique_id=1466949823]
+[node name="Quay" type="Node3D" unique_id=759657773]
 
-[node name="CraneFoot" type="StaticBody3D" parent="." unique_id=895950097]
+[node name="CraneFoot" type="StaticBody3D" parent="." unique_id=1647191568]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.4, 2.6)
 
-[node name="Mesh" type="MeshInstance3D" parent="CraneFoot" unique_id=24099535]
+[node name="Mesh" type="MeshInstance3D" parent="CraneFoot" unique_id=1613054277]
 mesh = SubResource("BoxMesh_hljbo")
 
-[node name="Shape" type="CollisionShape3D" parent="CraneFoot" unique_id=2067969190]
+[node name="Shape" type="CollisionShape3D" parent="CraneFoot" unique_id=146192194]
 shape = SubResource("BoxShape3D_lmkvj")
 
-[node name="Post" type="MeshInstance3D" parent="." unique_id=1187265247]
+[node name="Post" type="MeshInstance3D" parent="." unique_id=366066592]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5.2, 2.6)
 mesh = SubResource("BoxMesh_pqhis")
 
-[node name="Boom" type="MeshInstance3D" parent="." unique_id=1558391578]
+[node name="Boom" type="MeshInstance3D" parent="." unique_id=1210961198]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8.6, -0.2)
 mesh = SubResource("BoxMesh_vckqa")
 
-[node name="Brace" type="MeshInstance3D" parent="." unique_id=297774876]
+[node name="Brace" type="MeshInstance3D" parent="." unique_id=1101464843]
 transform = Transform3D(1, 0, 0, 0, 0.7431448, 0.6691306, 0, -0.6691306, 0.7431448, 0, 7.2, 1.2)
 mesh = SubResource("BoxMesh_ynb8a")
 
-[node name="Hook" type="StaticBody3D" parent="." unique_id=1361595405]
+[node name="Hook" type="StaticBody3D" parent="." unique_id=196352450]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8.4, -3.8)
 
-[node name="Mesh" type="MeshInstance3D" parent="Hook" unique_id=52180029]
+[node name="Mesh" type="MeshInstance3D" parent="Hook" unique_id=788218294]
 mesh = SubResource("CylinderMesh_1jkkh")
 
-[node name="Load" type="RigidBody3D" parent="." unique_id=1663737739 groups=["splashes"] instance=ExtResource("5_26sja")]
+[node name="Load" type="RigidBody3D" parent="." unique_id=1483625548 groups=["splashes"] instance=ExtResource("5_26sja")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.17, -3.8)
 linear_velocity = Vector3(1.8, 0, 0)
 angular_damp = 0.6
 
-[node name="Chain" type="Node3D" parent="." unique_id=85000708]
+[node name="Chain" type="Node3D" parent="." unique_id=137206620]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8.4, -3.8)
 script = ExtResource("6_f8mrc")
 link = ExtResource("7_4yl5w")
@@ -106,11 +106,11 @@ spacing = 0.63
 start_body = NodePath("../Hook")
 end_body = NodePath("../Load")
 
-[node name="Pole1" type="MeshInstance3D" parent="." unique_id=5912409]
+[node name="Pole1" type="MeshInstance3D" parent="." unique_id=1469752232]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 3.6, 1.4)
 mesh = SubResource("CylinderMesh_e5wqi")
 
-[node name="Flag1" type="PhysXCloth3D" parent="." unique_id=1684757343]
+[node name="Flag1" type="PhysXCloth3D" parent="." unique_id=758418506]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.85, 5.4, 1.4)
 material_override = ExtResource("8_oiv31")
 grid_columns = 18
@@ -125,11 +125,11 @@ burnable = false
 pin_mode = 3
 collision_enabled = false
 
-[node name="Pole2" type="MeshInstance3D" parent="." unique_id=1910785897]
+[node name="Pole2" type="MeshInstance3D" parent="." unique_id=1621774428]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 3.6, 1.4)
 mesh = SubResource("CylinderMesh_h0ua5")
 
-[node name="Flag2" type="PhysXCloth3D" parent="." unique_id=2116971733]
+[node name="Flag2" type="PhysXCloth3D" parent="." unique_id=1526328838]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7.15, 5.4, 1.4)
 material_override = ExtResource("9_b5asu")
 grid_columns = 18
@@ -144,11 +144,11 @@ burnable = false
 pin_mode = 3
 collision_enabled = false
 
-[node name="Pole3" type="MeshInstance3D" parent="." unique_id=1080359164]
+[node name="Pole3" type="MeshInstance3D" parent="." unique_id=38648450]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12, 3.6, 1.4)
 mesh = SubResource("CylinderMesh_m8mhb")
 
-[node name="Flag3" type="PhysXCloth3D" parent="." unique_id=710162761]
+[node name="Flag3" type="PhysXCloth3D" parent="." unique_id=597367019]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13.15, 5.4, 1.4)
 material_override = ExtResource("10_a1e3u")
 grid_columns = 18
@@ -163,14 +163,14 @@ burnable = false
 pin_mode = 3
 collision_enabled = false
 
-[node name="Stack1" type="RigidBody3D" parent="." unique_id=1072447126 groups=["splashes"] instance=ExtResource("5_26sja")]
+[node name="Stack1" type="RigidBody3D" parent="." unique_id=1291169566 groups=["splashes"] instance=ExtResource("5_26sja")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, 1.6, 2.4)
 
-[node name="Stack2" type="RigidBody3D" parent="." unique_id=1933100867 groups=["splashes"] instance=ExtResource("5_26sja")]
+[node name="Stack2" type="RigidBody3D" parent="." unique_id=1589202961 groups=["splashes"] instance=ExtResource("5_26sja")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.6, 1.6, 2.5)
 
-[node name="Stack3" type="RigidBody3D" parent="." unique_id=427877336 groups=["splashes"] instance=ExtResource("11_xh56v")]
+[node name="Stack3" type="RigidBody3D" parent="." unique_id=891833740 groups=["splashes"] instance=ExtResource("11_xh56v")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.7, 1.6, 2.4)
 
-[node name="Stack4" type="RigidBody3D" parent="." unique_id=2105950646 groups=["splashes"] instance=ExtResource("5_26sja")]
+[node name="Stack4" type="RigidBody3D" parent="." unique_id=1808134608 groups=["splashes"] instance=ExtResource("5_26sja")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.05, 2.52, 2.4)

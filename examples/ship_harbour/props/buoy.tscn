@@ -31,24 +31,24 @@ height = 0.95
 radial_segments = 20
 rings = 1
 
-[node name="Buoy" type="RigidBody3D" unique_id=412643494 groups=["splashes"]]
+[node name="Buoy" type="RigidBody3D" unique_id=2136502309 groups=["splashes"]]
 
-[node name="Shape" type="CollisionShape3D" parent="." unique_id=574876844]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=129907730]
 shape = SubResource("SphereShape3D_5bja1")
 metadata/buoyancy_density = 220.0
 
-[node name="Mesh" type="MeshInstance3D" parent="." unique_id=1967431567]
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=87949270]
 mesh = SubResource("SphereMesh_fwl2g")
 
-[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=518552493]
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1051796326]
 volume_mode = 1
 max_cells = 1
 mass_from_densities = true
 wave_damping = 0.3
 script = ExtResource("2_het63")
 
-[node name="Band" type="MeshInstance3D" parent="." unique_id=1372436327]
+[node name="Band" type="MeshInstance3D" parent="." unique_id=1837136096]
 mesh = SubResource("CylinderMesh_7vstl")
 
-[node name="Rope" type="MeshInstance3D" parent="." unique_id=241240996]
+[node name="Rope" type="MeshInstance3D" parent="." unique_id=1960429395]
 mesh = SubResource("CylinderMesh_tb1al")
