@@ -547,10 +547,10 @@
 	},
 	"rendering/pathtracing/opaque_shadow_traversal": {
 		"meadow_pt": {
-			"rt_copies_opaque/rt_copies": 0.95
+			"rt_copies_opaque/rt_copies": 0.99
 		},
 		"valley_pt": {
-			"rt_copies_opaque/rt_copies": 0.95
+			"rt_copies_opaque/rt_copies": 0.97
 		}
 	},
 	"rendering/pathtracing/parallel_planning": {
