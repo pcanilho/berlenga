@@ -470,6 +470,37 @@ func _tris(m: Mesh) -> int:
 		t += m.surface_get_arrays(s)[Mesh.ARRAY_INDEX].size() / 3
 	return t
 
+# The box of what a plant draws close by: the triangles of its surfaces at full detail, its parts' too. get_aabb() also
+# holds the wider cards that stand in for several leaves at a distance.
+func _box(m: Mesh) -> AABB:
+	var b := AABB()
+	var none := true
+	var drawn: Array = [[m, [Transform3D()]]]
+	for mm: MultiMesh in (m as ArrayMesh).parts:
+		var at := []
+		for i in mm.instance_count:
+			at.append(mm.get_instance_transform(i))
+		drawn.append([mm.mesh, at])
+	for d in drawn:
+		var points := PackedVector3Array()
+		for s in (d[0] as Mesh).get_surface_count():
+			var a: Array = (d[0] as Mesh).surface_get_arrays(s)
+			var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+			var seen := PackedByteArray()
+			seen.resize(v.size())
+			for q: int in a[Mesh.ARRAY_INDEX]:
+				if seen[q] == 0:
+					seen[q] = 1
+					points.append(v[q])
+		if points.is_empty():
+			continue
+		for t: Transform3D in d[1]:
+			for q in points:
+				var w := t * q
+				b = AABB(w, Vector3()) if none else b.expand(w)
+				none = false
+	return b
+
 func _checks() -> void:
 	# Climber leaves for the trees' vines: single leaves in XZ, base at the origin, +Z, 1 m long.
 	var widths := {}
@@ -478,7 +509,7 @@ func _checks() -> void:
 		var ok := leaves.size() == 4
 		var box := AABB()
 		for lm in leaves:
-			var a: AABB = lm.get_aabb()
+			var a: AABB = _box(lm)
 			box = a if box.size == Vector3() else box.merge(a)
 			ok = ok and lm.surface_get_material(0) is ShaderMaterial
 		ok = ok and box.position.z > -0.02 and box.end.z > 0.85 and box.end.z < 1.1 and absf(box.position.y) < 0.3 and box.end.y < 0.3
@@ -497,7 +528,7 @@ func _checks() -> void:
 			sg.seed = sd
 			var sm := sg.generate()
 			tris = maxi(tris, _tris(sm))
-			ok = ok and sm.get_surface_count() > 0 and sm.get_aabb().size.y > 0.03 and sm.get_aabb().size.y < 1.0
+			ok = ok and sm.get_surface_count() > 0 and _box(sm).size.y > 0.03 and _box(sm).size.y < 1.0
 		_check("stand %d seedlings" % st, ok and tris < 6000, tris)
 	var gen := PlantGenerator.new()
 	if wear >= 0.0:
@@ -508,7 +539,7 @@ func _checks() -> void:
 		var t0 := Time.get_ticks_usec()
 		var m := gen.generate()
 		var ms := (Time.get_ticks_usec() - t0) / 1000.0
-		var aabb := m.get_aabb()
+		var aabb := _box(m)
 		var again := gen.generate()
 		gen.seed = 2
 		var other := gen.generate()
@@ -522,8 +553,8 @@ func _checks() -> void:
 		_check(NAMES[p] + " plausible size", (aabb.end.y > -0.5 if on_face else aabb.end.y > 0.005) and aabb.end.y < top_max and aabb.size.x < wide_max, aabb)
 		# A sod lip hangs over a drop: its cut face and roots go down past the edge it stands on.
 		_check(NAMES[p] + " grows from the ground", aabb.position.y > (-1.05 if on_face else (-0.75 if NAMES[p] == "turf_lip" else -0.08)), aabb.position.y)
-		_check(NAMES[p] + " same seed, same plant", _tris(again) == _tris(m) and again.get_aabb() == aabb, _tris(again))
-		_check(NAMES[p] + " other seed, other plant", other.get_aabb() != aabb, other.get_aabb())
+		_check(NAMES[p] + " same seed, same plant", _tris(again) == _tris(m) and _box(again) == aabb, _tris(again))
+		_check(NAMES[p] + " other seed, other plant", _box(other) != aabb, _box(other))
 	# Forest floor sets per stand type: species with meshes, placed by shade or by water.
 	for st in PlantGenerator.FLOOR_MAX:
 		var set := PlantGenerator.make_floor(st, 1, false)
@@ -640,7 +671,7 @@ func _flowering_grass_checks() -> void:
 			st["senescence"] = 0.0
 			g.season = st
 			var m := g.generate()
-			var bb := m.get_aabb()
+			var bb := _box(m)
 			sum += _surface_tris(m, "petal")
 			ok = ok and bb.end.y < 1.15 and _tris(m) < 40000
 			info.append([k, snappedf(bb.end.y, 0.01), _tris(m)])
@@ -672,7 +703,7 @@ func _flowering_grass_checks() -> void:
 			st["senescence"] = 0.0
 			tg.season = st
 			var m := tg.generate()
-			var top := m.get_aabb().end.y
+			var top := _box(m).end.y
 			heads += _surface_tris(m, "petal")
 			tok = tok and top > talls[p][0] * 0.8 and top < talls[p][1] / 1.2 and _tris(m) < 60000
 			tinfo.append([snappedf(top, 0.01), _tris(m)])
@@ -708,7 +739,7 @@ func _flowering_grass_checks() -> void:
 			st["senescence"] = 0.0
 			fg.season = st
 			var m := fg.generate()
-			var top := m.get_aabb().end.y
+			var top := _box(m).end.y
 			petals_in += _surface_tris(m, "petal")
 			fok = fok and top < forbs[p][1] / 1.2 and _tris(m) < 40000
 			finfo.append([snappedf(top, 0.01), _tris(m)])
@@ -734,7 +765,7 @@ func _flowering_grass_checks() -> void:
 			st["senescence"] = 0.0
 			dg.season = st
 			var m := dg.generate()
-			var ab := m.get_aabb()
+			var ab := _box(m)
 			var wide := maxf(ab.size.x, ab.size.z)
 			dheads += _surface_tris(m, "petal")
 			dok = dok and ab.end.y < drys[p][1] / 1.3 and wide > drys[p][2] and wide < drys[p][3] and _tris(m) < 60000
@@ -775,7 +806,7 @@ func _stone_checks() -> void:
 		for sd in 4:
 			g.seed = sd
 			var m := g.generate()
-			var bb := m.get_aabb()
+			var bb := _box(m)
 			ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 20000
 			info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.0f to %.0f cm tall, under %.0f cm across, under 20k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
@@ -806,14 +837,14 @@ func _bank_checks() -> void:
 		for sd in 4:
 			g.seed = sd
 			var m := g.generate()
-			var bb := m.get_aabb()
+			var bb := _box(m)
 			ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 30000
 			info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.1f to %.0f cm tall, under %.0f cm across, under 30k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
 	# River moss trails downstream: along +X far more than across.
 	var rm := PlantGenerator.new()
 	rm.preset = P.PRESET_RIVER_MOSS
-	var rb := rm.generate().get_aabb()
+	var rb := _box(rm.generate())
 	_check("river_moss: shoots trail along +X (downstream)", rb.end.x > 2.0 * absf(rb.position.x) and rb.size.x > rb.size.z * 0.9, [rb.position, rb.end])
 	# Butterbur in April: flower spikes, the leaves barely up; in July big leaves, no spikes.
 	var bg := PlantGenerator.new()
@@ -828,11 +859,11 @@ func _bank_checks() -> void:
 		bg.season = {"forcing": 180.0, "day_of_year": 105, "senescence": 0.0}
 		var m := bg.generate()
 		spring_petals += _surface_tris(m, "petal")
-		spring_w = maxf(spring_w, m.get_aabb().size.x)
+		spring_w = maxf(spring_w, _box(m).size.x)
 		bg.season = summer
 		m = bg.generate()
 		summer_petals += _surface_tris(m, "petal")
-		summer_w = maxf(summer_w, m.get_aabb().size.x)
+		summer_w = maxf(summer_w, _box(m).size.x)
 	_check("butterbur: spikes in April before the leaves, big leaves and no spikes in July", spring_petals > 500 and summer_petals == 0 and summer_w > 2.0 * spring_w, [spring_petals, summer_petals, spring_w, summer_w])
 	for st in P.BANKS_MAX:
 		var set := P.make_banks(st, 1, false)
@@ -864,7 +895,7 @@ func _bog_checks() -> void:
 		for sd in 4:
 			g.seed = sd
 			var m := g.generate()
-			var bb := m.get_aabb()
+			var bb := _box(m)
 			ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 30000
 			info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.1f to %.0f cm tall, under %.0f cm across, under 30k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
@@ -910,7 +941,7 @@ func _dune_checks() -> void:
 		for sd in 4:
 			g.seed = sd
 			var m := g.generate()
-			var bb := m.get_aabb()
+			var bb := _box(m)
 			ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 30000
 			info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.0f to %.0f cm tall, under %.0f cm across, under 30k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
@@ -956,7 +987,7 @@ func _saltmarsh_checks() -> void:
 			for sd in 3:
 				g.seed = sd
 				var m := g.generate()
-				var bb := m.get_aabb()
+				var bb := _box(m)
 				ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 40000 and bb.position.y > -0.05
 				info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.1f to %.0f cm tall, under %.0f cm across, under 40k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
@@ -998,7 +1029,7 @@ func _margin_checks() -> void:
 			for sd in 3:
 				g.seed = sd
 				var m := g.generate()
-				var bb := m.get_aabb()
+				var bb := _box(m)
 				ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 40000 and bb.position.y > -0.05
 				info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.1f to %.0f cm tall, under %.0f cm across, under 40k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
@@ -1034,7 +1065,7 @@ func _heath_checks() -> void:
 			for sd in 3:
 				g.seed = sd
 				var m := g.generate()
-				var bb := m.get_aabb()
+				var bb := _box(m)
 				ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 50000 and bb.position.y > -0.05 # Real needles: dense dwarf shrubs.
 				info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.1f to %.0f cm tall, under %.0f cm across, under 50k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
@@ -1078,7 +1109,7 @@ func _scrub_checks() -> void:
 			for sd in 3:
 				g.seed = sd
 				var m := g.generate()
-				var bb := m.get_aabb()
+				var bb := _box(m)
 				ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < sizes[p][3] and bb.position.y > -0.05
 				info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.0f to %.0f cm tall, under %.0f cm across, under %dk triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100, sizes[p][3] / 1000], ok, info)
@@ -1125,7 +1156,7 @@ func _alpine_checks() -> void:
 		for sd in 4:
 			g.seed = sd
 			var m := g.generate()
-			var bb := m.get_aabb()
+			var bb := _box(m)
 			ok = ok and bb.end.y > sizes[p][0] and bb.end.y < sizes[p][1] and maxf(bb.size.x, bb.size.z) < sizes[p][2] and _tris(m) < 30000
 			info.append([snappedf(bb.end.y, 0.001), snappedf(maxf(bb.size.x, bb.size.z), 0.001), _tris(m)])
 		_check("%s: %.1f to %.0f cm tall, under %.0f cm across, under 30k triangles" % [NAMES[p], sizes[p][0] * 100, sizes[p][1] * 100, sizes[p][2] * 100], ok, info)
@@ -1178,7 +1209,7 @@ func _mushroom_checks() -> void:
 				names.append(m.surface_get_name(si))
 				if m.surface_get_name(si) == "centre":
 					under = (m.surface_get_arrays(si)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
-			var h := m.get_aabb().end.y
+			var h := _box(m).end.y
 			ok = ok and names.has("petal") and names.has("stem") and under > 200 and h > tall[p][0] and h < tall[p][1]
 			info.append([snappedf(h, 0.001), under, _tris(m)])
 		_check("%s: cap, stalk and a real underside (gills or tubes), %.0f to %.0f cm tall" % [NAMES[p], tall[p][0] * 100, tall[p][1] * 100], ok, info)
@@ -1238,7 +1269,7 @@ func _bloom_checks() -> void:
 				g.seed = 3 + sd
 				var m := g.generate()
 				tot += _tris(m)
-				hmax = maxf(hmax, m.get_aabb().end.y)
+				hmax = maxf(hmax, _box(m).end.y)
 				ok = ok and _tris(m) > 20
 			g.seed = 3
 			heights.append(hmax)
@@ -1250,9 +1281,9 @@ func _bloom_checks() -> void:
 	k.preset = P.PRESET_KNAPWEED
 	k.seed = 5
 	k.season = {"forcing": 300.0, "day_of_year": 160}
-	var low := k.generate().get_aabb().end.y
+	var low := _box(k.generate()).end.y
 	k.season = {"forcing": 1000.0, "day_of_year": 200}
-	var high := k.generate().get_aabb().end.y
+	var high := _box(k.generate()).end.y
 	_check("knapweed: rosette in May, tall in July", low < 0.15 and high > 0.3, Vector2(low, high))
 	# Ferns and spring plants through the year (step 3), on a default WeatherMap3D's days.
 	var wm := WeatherMap3D.new()
@@ -1270,7 +1301,7 @@ func _bloom_checks() -> void:
 		var hs := {}
 		for d in seasons:
 			g.season = seasons[d]
-			hs[d] = g.generate().get_aabb().end.y
+			hs[d] = _box(g.generate()).end.y
 		var tall := 0.4 if p == P.PRESET_BRACKEN else (0.15 if p == P.PRESET_FERN else 0.08)
 		_check("%s: flat in winter, croziers in May, full in July, no taller in December" % NAMES[p], hs[45] < 0.25 and hs[125] < hs[200] and hs[200] > tall and hs[345] <= hs[200], hs)
 	var pres := [P.get_presence(P.PRESET_WOOD_ANEMONE, seasons[45]), P.get_presence(P.PRESET_WOOD_ANEMONE, {"forcing": 200.0}), P.get_presence(P.PRESET_WOOD_ANEMONE, seasons[200]), P.get_presence(P.PRESET_FERN, seasons[200])]

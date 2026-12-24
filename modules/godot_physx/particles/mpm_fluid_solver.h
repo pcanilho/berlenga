@@ -121,13 +121,13 @@ public:
 	RID buf_mverts;
 	RID buf_mnorms;
 	RID buf_mcount;
-	RID buf_bhash; // block-sparse: block keys (open addressing)
-	RID buf_bhash_val; // hash slot -> block-pool slot
-	RID buf_bkey; // block key per block-pool slot
-	RID buf_bcounts; // [0] active blocks
+	// Block-sparse, all in one buffer (phones bind few to a shader): BLOCK_HEAD words of counts ([0] active blocks),
+	// the block key of every pool slot, the hash's block keys (open addressing) and their pool slots.
+	RID buf_blocks;
+	static constexpr int BLOCK_HEAD = 16; // as in mpm_block_inc.glsl
 	// The per-block passes' indirect dispatch args, written by PASS_BS_BDISPATCH
 	// alone. A buffer of its own: Godot's render graph tracks one usage per
-	// buffer per compute list, so args a pass also binds as storage (bcounts)
+	// buffer per compute list, so args a pass also binds as storage (blocks)
 	// lose their indirect-read barrier and the dispatch reads stale counts.
 	RID buf_bargs;
 	RID buf_sdf; // every baked collider's grid

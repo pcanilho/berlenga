@@ -204,6 +204,11 @@ public:
 	int n = 0;
 	bool reset = true;
 	bool changed = true; // since the last read back
+	// Whether a print reaches the ground water (GroundSurface3D::_seep_reaches()), and what it was worked out from.
+	bool seep_reaches = true;
+	uint64_t seep_writes = UINT64_MAX;
+	uint32_t seep_cells = 0;
+	double moved = -1e9; // the time of the last tile move or reset: what came in is not read back yet
 
 	// Drops the GPU objects and everything that refers to them.
 	void release();
@@ -222,6 +227,12 @@ public:
 	// slot. Call before shift_to.
 	void seed_tile(Vector2i p_tile, const uint32_t *p_data, int p_stride, int p_max_cached_tiles);
 	bool has_cached(Vector2i p_tile) const { return cache.has(p_tile); }
+	// Whether field tile p_i (of p_nt a side) was stamped too lately for the read back to tell, or held water past 1 mm (a
+	// film follows the ground) at the last one: what GroundDeformField::tile_active leaves out.
+	bool tile_marked(int p_i, int p_nt) const {
+		const int count = p_nt * p_nt;
+		return (int(tile_stamped.size()) == count && time - tile_stamped[p_i] < 1.5) || (int(tile_deepest.size()) == count && tile_deepest[p_i] > 0.001f);
+	}
 	void forget_cached(Vector2i p_tile) {
 		if (Slot *c = cache.getptr(p_tile)) {
 			free_slots.push_back(c->slot);

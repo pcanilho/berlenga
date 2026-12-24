@@ -23,7 +23,6 @@ func _ready() -> void:
 	if not scaled.is_empty():
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR
 		get_viewport().scaling_3d_scale = 1.0 if _args.has("part") else scaled.to_float()
-		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", _args.has("part"))
 
 	var cam := Camera3D.new()
 	add_child(cam)
@@ -107,6 +106,8 @@ func _ready() -> void:
 	var settle := int(_arg("frames", "45"))
 	for i in settle:
 		await get_tree().process_frame
+		if i == 4: # While the scene runs, as a settings menu does: GSR 1 has to come on with it at 3D scale 1.
+			ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", _args.has("part"))
 	for shot in wanted:
 		for name: String in _nodes:
 			var node: Node = _nodes[name]

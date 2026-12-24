@@ -32,6 +32,7 @@
 
 #include "physx_license.gen.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/version.h"
@@ -50,6 +51,23 @@ struct ModuleLibrary {
 } //namespace
 
 void PhysXExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_debug, const String &p_path, int p_flags) {
+	// 32-bit Android templates hold no PhysX (config.py). Said here, or it would only show on such a phone.
+	for (const char *arch : { "arm32", "x86_32" }) {
+		if (!p_features.has("android") || !p_features.has(arch)) {
+			continue;
+		}
+		Vector<String> on_device; // what the setting reads there
+		on_device.push_back("android");
+		on_device.push_back("mobile");
+		on_device.push_back(arch);
+		const String engine = ProjectSettings::get_singleton()->get_setting_with_override_and_custom_features("physics/3d/physics_engine", on_device);
+		const Ref<EditorExportPlatform> android = get_export_platform();
+		if (engine == "PhysX" && android.is_valid()) {
+			android->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, "PhysX",
+					vformat("PhysX 5 has no 32-bit build: on %s devices this game runs the default 3D physics engine, and the PhysX nodes are missing. Untick that architecture, or choose its engine with physics/3d/physics_engine.%s.", arch, arch));
+		}
+	}
+
 	const bool windows = p_features.has("windows");
 	const bool linuxbsd = p_features.has("linux");
 	if (!windows && !linuxbsd) {

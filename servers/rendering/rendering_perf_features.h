@@ -50,6 +50,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CULL_JOBS,
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_ALONE, // Dispatches for one of them alone, over all runs: 0 with cluster_culling_batched.
+	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
+	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
 	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
@@ -57,6 +60,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_VISIBLE_RECORD_FILTER,
 	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
 	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
+	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
@@ -78,6 +82,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_CULL = 1,
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
+	PERF_READBACK_CLUSTERS = 8,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -115,6 +120,9 @@ inline Dictionary perf_features_get() {
 		"cull_jobs",
 		"cull_uncut",
 		"cluster_jobs",
+		"cluster_jobs_alone",
+		"cluster_pairs",
+		"cluster_pairs_tested",
 		"parts_tested",
 		"parts_drawn",
 		"parts_uncut",
@@ -122,6 +130,7 @@ inline Dictionary perf_features_get() {
 		"visible_record_filter",
 		"motion_in_prepass",
 		"motion_in_color",
+		"resolved_multimeshes",
 		"shadow_views",
 		"shadow_views_masked",
 		"sky_compute",
@@ -139,6 +148,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_CLUSTERS, std::memory_order_relaxed);
 	return counters;
 }

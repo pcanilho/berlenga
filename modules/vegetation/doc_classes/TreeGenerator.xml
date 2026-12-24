@@ -451,7 +451,7 @@
 			The species. Setting it resets every parameter to the species values.
 		</member>
 		<member name="ray_planes" type="bool" setter="set_ray_planes" getter="get_ray_planes" default="true">
-			Far meshes with instanced shoots also carry three crossed planes of their shoots ([method PlantGenerator.add_ray_planes]), which the path tracer traces in place of the shoots for far trees ([member ArrayMesh.ray_planes]).
+			Far meshes with instanced shoots also carry three crossed planes of their shoots ([method PlantGenerator.add_ray_planes]), which the path tracer traces in place of the shoots for far trees ([member ArrayMesh.ray_planes]). Left out where nothing can trace them: on the Mobile and Compatibility renderers, and on a device without ray tracing.
 		</member>
 		<member name="rigged" type="bool" setter="set_rigged" getter="is_rigged" default="false">
 			Builds a wind rig: bones from the grown branch graph, skin weights on every vertex, and each bone's stiffness, load and inertia as the mesh meta [code]tree_rig[/code] ([constant RIG_STRIDE] floats a bone, see [enum RigField]). The materials are then skinned from MultiMesh instance bones, so a rigged mesh is drawn through [method TreeWind3D.make_multimesh] (or a MultiMesh with [member MultiMesh.bones_per_instance] set to its bone count), and [TreeWind3D] moves it.

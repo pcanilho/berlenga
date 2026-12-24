@@ -324,6 +324,33 @@ Cloud, grass bench with TAA (motion vectors on), 14 frames at fixed fps:
 Lavapipe shades on the CPU, so its timing says nothing about a vertex-bound pass. The 4090's Render Motion Pass time
 and pipeline statistics (vs invocations) decide it.
 
+**Built, 3h (24 Dec): what the fragment needs of a blade, once per blade too.** After 3f each vertex still called
+`grass_blade_pose()` a second time for the fragment's values (grazing, hay, cut, fairy ring, melt, flood, snow), and
+then the colour field's noise twice, salt, the regrowth's flush, wetness, frost and the ground's slope, though
+all of it is the same for every vertex of the blade. A profile of the grass scene on Mobile (lavapipe, 64x36,
+so vertices only) put about half of the blades' cost there.
+
+Research (newest first): no 2025 or 2026 talk on grass was found that goes further than per-blade data from compute.
+Thrive: Heavy Lies the Crown (Unity, June 2025) makes and culls every plant's record in one compute dispatch and draws it
+indirectly; AMD's mesh shader grass (GPUOpen 2024) and Ghost of Tsushima (Wohllaib, GDC 2021) keep all of a blade but
+its curve parameter in per-blade data. That is what this step finishes.
+
+- `grass_blade_shade()` works those values out, for `instance_state()` and for a `vertex()` without a state (the path
+  tracer, its rest records, a phone without the storage buffer). Only the compute pass's current half runs it.
+- STATE_3 and the pose's flags and hay shift hold them, packed: 30 bits a float, with the exponent's top bits held so
+  that no word is a NaN, an infinity or a denormal. The drift of the colour field is kept (14 bits), not the tint, so the
+  tint is worked out in full precision and does not band; it also stays right for a second camera, as nothing in the state
+  depends on one. Snow depth has 16 bits (0.12 mm), a cut blade's shift 15 bits an axis (0.08 mm).
+- Left per vertex: snow by the vertex's own height, the blade's half width, the easing of normal and tint with distance.
+- Memory: 128 bytes a blade in place of 96 (both halves; the previous half does not use its fourth vec4).
+
+Cloud, lavapipe, Mobile, 64x36, grass of radius 12 and density 300 with one shadowed sun, GPU time of a frame, medians
+of two launches each: 494 and 478 ms before, 400 and 438 after; with no blades drawn 231 to 298. Not measured on a phone
+or the 4090. Pictures, before against after: without a state byte-identical; plain grass 75.6 dB, no pixel off by more
+than 16/255; every map at once (grazed, four meadows mown, flood, regrowth, snow, wet, frost, salt; wide view) 43.4 dB on
+Mobile and 43.3 dB on Forward+, about 200 of 518,400 pixels off, all single pixels on the edges of cut hay, whose shift is
+rounded; path traced, a settled frame is byte-identical.
+
 ### Step 4: far forms chosen on the GPU
 
 The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to
@@ -436,8 +463,8 @@ thirdparty/meshoptimizer/clusterlod.h at the same commit as meshoptimizer.
 - Both cluster builds (hierarchy and per-level sets) run on a WorkerThreadPool task from mesh_add_surface; the
   renderer attaches finished ones once per frame (MeshStorage::process_cluster_builds()), the surface drawing whole
   until then. A vertex region update drops the surface's clusters (moved vertices would leave their bounds behind).
-- Not yet: no BVH over the groups (every record x cluster is tested,
-  fine up to the 4M cap per job; vk_lod_clusters' traversal is the way past it).
+- Not yet: no BVH over the groups (every cluster of every record in view is tested,
+  see "Batched clusters" below; vk_lod_clusters' traversal is the way past it).
 
 ### Step 5e: two-phase occlusion for the depth prepass (built)
 
@@ -772,6 +799,31 @@ Loads through a device address have no robust access, and a compiler may run a l
 it: llvmpipe did, and read a MultiMesh without instance state at address 0 (a crash in the vegetation bench's first
 3D frame). So the cull never gets a null address (a small dummy buffer stands in), and every index it loads through
 an address is clamped to the buffer's size, which the job table carries.
+
+### Batched clusters: only the copies that are left (built, 24 Dec)
+
+On the 4090 the four plant tests ("MultiMesh Cull", its phase 2, its shadow and its occlusion run) took 4.3 ms of the raster
+valley at walking height, with half as many copies as the slope and the same time. Counted in the cloud with the bench's own
+flags and default settings: 449,000 copies a run, but 23.3 million pairs of a copy and a cluster, over 243 dispatches.
+Each cluster job started a thread for every copy of its MultiMesh times every cluster, and the thread left at once where the
+instance cull had dropped its copy: 22,782 of 22,933 copies (trees all round, few of them in view).
+
+Engines put a list between the two culls. Nanite's instance cull writes candidate clusters that the cluster cull is
+dispatched over (Karis 2021); Capcom's RE Engine replaced a fixed split of each instance by a ring of jobs, because
+"distant HLODs had many clusters, while foliage had only few" (REAC 2025, 0.945 to 0.4 ms on PS5). Here the instance jobs'
+own lists hold the copies that are left, so what was missing is the dispatch over them:
+
+- `MODE_CLUSTER_SETUP`, one workgroup: per cluster job the copies kept (its instance job's counter) times its clusters, a
+  running sum of the workgroups they take, and the indirect dispatch. `MODE_CLUSTER` then runs once for all jobs, a
+  workgroup finding its job by a binary search, records and cluster tables read by address (as the batched instance cull).
+  `MODE_CLUSTER_FILL` is one dispatch too.
+- Setting `rendering/gpu_driven/cluster_culling_batched` (every frame, on). Without buffer device addresses: as before.
+- Reach on the valley floor, default settings: all 275 cluster jobs in the batches, none alone; 23,345,249 pairs of the camera's
+  become 248,156, and the clusters kept (272,974) and drawn (137,661) are the same. With gorse in shared parts (changelog
+  "gorse"), which are no longer clusters, a whole frame has 7,316,075 pairs and tests 79,552 of them, in 3 dispatches for 569;
+  21,162 clusters kept on and off. `get_perf_feature_counters()` has `cluster_jobs_alone`, `cluster_pairs` and
+  `cluster_pairs_tested`, summed over the frame's runs.
+- Not timed on a graphics card yet. No tree over the groups of a hierarchy: with the dropped copies gone, few pairs are left.
 
 ### Draw blocks: per-tile slot ranges (built, 9 Dec)
 

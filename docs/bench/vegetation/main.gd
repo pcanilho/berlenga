@@ -2817,7 +2817,8 @@ func _leaf_places(quad: Mesh) -> Array:
 	var mm: MultiMesh = null
 	for c in lf.get_children(true):
 		if c is MultiMeshInstance3D:
-			mm = c.multimesh
+			mm = c.multimesh # the kind's leaves at their size, where all lying ones are; its small ones' comes after
+			break
 	var place := func(i: int) -> Vector3: return mm.get_instance_transform(i).origin
 	var before: Array = range(11).map(place)
 	lf.lie_time = 1.0 # past it: the first leaf only

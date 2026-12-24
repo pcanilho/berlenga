@@ -150,6 +150,59 @@ vortices, Raupach, Finnigan and Brunet 1996).
   - Falling leaves use the quasi-steady fluttering and tumbling plate model of Andersen, Pesavento and
     Wang (2005, JFM 541). Broad leaves flutter and needles drop almost straight.
   - Litter lifts when the near-ground wind passes a threshold.
+  - In the air a leaf is drawn at least a pixel of the 3D render wide as the camera sees it (`min_pixels`), and as many
+    fewer of them, so that together they cover as much. Without it, at half render size a 1 cm leaf is under a pixel from 9 m on, falls between the pixels' centres and
+    is lost by the upscaler. TressFX, HairWorks and Unreal treat hair so ([hair.md](hair.md)); the DLSS guide (310.5.0, December
+    2025) names small particles and very thin objects among what it loses.
+    Measured with `docs/bench/blown_leaves` in raster at scale 0.5, bamboo leaves 4 to 40 m away, the picture shifted by parts of
+    a pixel between frames as an upscaler's jitter does (about 60 leaves in view, so a few percent of chance in each number):
+
+    | `min_pixels` | Seen in a frame | Cover against 16 renders at full size | Still there in the next frame |
+    |---|---|---|---|
+    | 0 (at their size) | 70 | 1.00 | 36% |
+    | 0.75 | 72 | 1.13 | 75% |
+    | 1 (default) | 62 | 1.04 | 86% |
+    | 1.5 | 48 | 1.19 | 98% |
+    | 2 | 27 | 1.02 | 100% |
+
+    Widening alone gets the shine wrong, for two reasons: stretching a curled leaf's axes bends its normals, and a leaf seen
+    edge-on gains the most area, just where a grazing sun shines most. Hair in recent path traced games is widened the same way
+    without a correction (Indiana Jones, SIGGRAPH 2025). So a leaf under two pixels wide is drawn as one point of its own surface:
+    - The point is picked by how much of it the viewer sees, as Heitz et al. pick a visible normal ("The SGGX Microflake
+      Distribution", 2015), with the same draw every frame. The leaf is a flat mesh with that point's normal.
+    - It covers what the leaf's whole curled surface would, times the same factor however it lies: its length gives what its
+      width took (Cook et al., "Stochastic Simplification of Aggregate Detail", 2007).
+
+    - Raster dulls a surface whose normal turns from pixel to pixel (the screen-space roughness limiter, on by default: Tokuyoshi
+      and Kaplanyan 2019), as every curled leaf's does and a flat one's does not. So the small leaf's normal turns across its
+      chord as fast as the real one's would, up to what the limiter takes. In the path tracer, which has none, it stays flat.
+    - Needles stand along their mesh's y axis, so each kind is turned first: its longest side is the span. A bundle that laid
+      flat covers under 0.316 of its outline is one strip, as wide as what its needles show. Over 16 variants of every tree, the
+      closest pair is white pine's five needles (0.246 to 0.306) and a rowan's leaf (0.327 to 0.336); next is elder (0.375).
+
+    Light of all leaves against full size at scale 0.5 (`docs/bench/blown_leaves`, `light.tscn`; raster 5 seeds, path traced 2;
+    blue is nearly all shine):
+
+    | Bamboo, sun | Raster green, blue | Widened only | Without the limiter | Path traced |
+    |---|---|---|---|---|
+    | behind the camera | 1.00, 1.05 | 1.03, 1.16 | 1.02, 1.04 | 1.05, 1.10 |
+    | to the side | 1.00, 1.06 | 1.07, 1.44 | 1.00, 1.02 | 1.01, 1.03 |
+    | in front | 1.04, 1.24 | 1.07, 1.45 | 1.03, 1.14 | 1.02, 1.05 |
+
+    | Raster, sun behind and in front | Green | Widened only |
+    |---|---|---|
+    | Oak | 1.02, 1.02 | 1.02, 1.04 |
+    | Scots pine (8 seeds, each +- 0.2) | 0.92, 0.96 | 0.12, 0.01 |
+    | White pine | 0.95, 0.98 | not measured |
+
+    A kind's small mesh takes about 0.5 ms to make, once. The upload of 13,000 leaves took 0.7 ms with and without the small ones
+    drawn flat; not timed again since their normals turn.
+
+    Tried and left:
+    - Widening a leaf along its own axes: most are seen at a slant, and 45% stayed.
+    - The normal of the widened outline: it turns an edge-on leaf to the viewer, and its light fell by up to 27%.
+    - Leaving leaves out by how narrow each looks just now: exact cover, but a tumbling leaf crossed its limit about 3 times a
+      second. The share now comes from size and distance, averaged over every way a leaf can turn, so none blinks.
 
 ## The wind contract (for docs/ideas/world-contracts.md)
 

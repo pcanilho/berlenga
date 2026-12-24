@@ -2207,6 +2207,14 @@ float TreeGenerator::_crown_reach(float p_depth, float p_height, int p_year) con
 	return widest * Math::pow(CLAMP(p_depth / (0.95f * p_height * (1.0f - _crown_base_share(p_height, p_year))), 0.0f, 1.0f), shape);
 }
 
+// Half the surface of the spines on one leafy shoot of gorse, m2: three-faced prisms (_add_spine()) on its brushes, and the
+// one or two side spines on each third of them (0.375 of the length and 0.6 of the width on average).
+float TreeGenerator::_gorse_spine_area() const {
+	const float len = params[PARAM_LEAF_SIZE] * 1.25f;
+	const float side = Math::sqrt(3.0f) * 0.045f * len;
+	return MAX(12, int(params[PARAM_LEAVES_PER_INTERNODE] * (1.0f + 0.9f * krummholz))) * (1.0f + 1.5f * 0.375f * 0.6f / 3.0f) * 0.5f * 3.0f * 0.5f * side * len;
+}
+
 void TreeGenerator::_grow_year(int p_year) {
 	_build_shadow_grid(p_year);
 	const bool ground_shrub = preset == PRESET_GORSE || preset == PRESET_BROOM;
@@ -2316,6 +2324,58 @@ void TreeGenerator::_grow_year(int p_year) {
 			shrub_rim[k] = MAX(shrub_rim[k], 0.5f * shrub_rim[k - 1]);
 		}
 	}
+	// That light has the bush's own spines in its way: without them every bud at the rim had half the sky however dense
+	// the bush, the yearly vigour is the sum of the buds' light, and one wind-clipped cushion doubled its shoots each year
+	// to 28 times its sisters'. Beer's law along the clearest of the ways out (up, outward and between), over the spines'
+	// area in the shadow grid's cells: half their surface for the area, k = 0.5 for its random facing. Under a dense gorse
+	// stand less than 5% of the light is left (Valladares et al. 2003, Ann. Bot. 91, after Ojea et al. 1988), an area
+	// index of 6.
+	LocalVector<float> spine_area;
+	const float node_area = _gorse_spine_area() / (cell * cell); // Area index of one leafy shoot over a cell.
+	if (shrub_side && preset == PRESET_GORSE) {
+		spine_area.resize(grid_size.x * grid_size.y * grid_size.z);
+		memset(spine_area.ptr(), 0, spine_area.size() * sizeof(float));
+		for (const Node &n : nodes) {
+			if (!n.removed && !n.dead && n.leafy && n.length > 0.0f) {
+				const Vector3i c = _cell_of(n.end());
+				if (c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < grid_size.x && c.y < grid_size.y && c.z < grid_size.z) {
+					spine_area[_cell_index(c)] += node_area;
+				}
+			}
+		}
+	}
+	auto through_spines = [&](const Vector3 &p_p) -> float {
+		Vector3 side(p_p.x - nodes[0].start.x, 0.0f, p_p.z - nodes[0].start.z);
+		side = side.length_squared() > 1e-6f ? side.normalized() : Vector3(1, 0, 0);
+		const Vector3 ways[3] = { Vector3(0, 1, 0), side, (side + Vector3(0, 1, 0)).normalized() };
+		float least = 1e9f;
+		for (const Vector3 &way : ways) {
+			// The bud's own cell by the share of it on the way out, less one shoot (a bud is not in its own shade): a mat clipped
+			// by the wind is a cell or two deep, and all of its shoots crowd into the cells at its top.
+			float gone = 1e9f;
+			for (int ax = 0; ax < 3; ax++) {
+				if (Math::abs(way[ax]) > 1e-4f) {
+					const float in_cell = Math::fposmod(float((p_p[ax] - grid_origin[ax]) / cell), 1.0f);
+					gone = MIN(gone, (way[ax] > 0.0f ? 1.0f - in_cell : in_cell) / Math::abs(way[ax]));
+				}
+			}
+			const Vector3i own = _cell_of(p_p);
+			const bool inside = own.x >= 0 && own.y >= 0 && own.z >= 0 && own.x < grid_size.x && own.y < grid_size.y && own.z < grid_size.z;
+			float sum = inside ? MAX(0.0f, spine_area[_cell_index(own)] - node_area) * gone : 0.0f;
+			for (int k = 1; sum < least; k++) {
+				const Vector3i c = _cell_of(p_p + way * (cell * float(k)));
+				if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= grid_size.x || c.y >= grid_size.y || c.z >= grid_size.z) {
+					break;
+				}
+				if (c == own) {
+					continue; // A slanted step can end in the bud's own cell, counted above.
+				}
+				sum += spine_area[_cell_index(c)];
+			}
+			least = MIN(least, sum);
+		}
+		return Math::exp(-0.5f * least);
+	};
 	// Light reaching each bud; buds in deep shade die (Stava's light-dependent bud fate).
 	for (Bud &b : buds) {
 		if (!b.alive) {
@@ -2331,7 +2391,8 @@ void TreeGenerator::_grow_year(int p_year) {
 		if (shrub_side && shrub_top > 0.3f) {
 			const int band = CLAMP(int((p.y - nodes[0].start.y) / shrub_top * 8.0f), 0, 7);
 			const float out = Vector2(p.x - nodes[0].start.x, p.z - nodes[0].start.z).length() / MAX(shrub_rim[band], 0.1f);
-			b.light = MAX(b.light, 0.5f * Math::smoothstep(0.4f, 0.9f, out));
+			const float side_light = 0.5f * Math::smoothstep(0.4f, 0.9f, out);
+			b.light = MAX(b.light, side_light > b.light && !spine_area.is_empty() ? side_light * through_spines(p) : side_light);
 		}
 		if (browse_now && p.y - nodes[0].start.y < browse_height) {
 			// A hedged bush (trees.md 5aw) is smaller than the shadow grid's cells, its buds crowded on short stubs: the
@@ -11093,6 +11154,8 @@ float TreeGenerator::get_bloom(Preset p_preset, float p_day) {
 	}
 }
 
+static Dictionary gorse_shoot_levels(const PackedInt32Array &p_indices, bool p_far);
+
 int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_units) {
 	r_b = Builder();
 	if (r_units) {
@@ -11811,10 +11874,70 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 			// last year's switches. One internode stands for a few of the real nodes.
 			const int per_node = gorse ? 28 : (retama ? 8 : 5);
 			const int depth = gorse ? 2 : 3;
-			const float budget = (gorse ? 60000.0f : (retama ? 16000.0f : 8000.0f)) * fruit_cover;
+			// Gorse: fewer on a bush of many shoots, which hide each other's flowers. The curve keeps the flowers to a shoot, so the
+			// gold seen, that thickets and mature and old bushes had when they grew half as many shoots again (trees.md 5u).
+			const float budget = (gorse ? 60000.0f / (1.0f + tips.size() / 45000.0f) : (retama ? 16000.0f : 8000.0f)) * fruit_cover;
 			const float want = float(tips.size() * per_node * depth);
 			const float p_flower = want > 0.0f ? MIN(1.0f, budget / want) : 0.0f;
 			static const float valve_prof[5] = { 0.3f, 0.9f, 1.0f, 0.9f, 0.3f };
+			auto flower = [&](const Vector3 &at, const Vector3 &a, const Vector3 &u, float l, float fb) {
+				const Vector3 sd = a.cross(u).normalized();
+				// Each flower its own brightness, and its throat shaded: the base of each
+				// petal sits in the calyx and its neighbours' shadow, which a shadow map
+				// cannot resolve at a centimetre (the path tracer finds it anyway).
+				const Color pc = petal_c * fb, bc = banner_c * fb, kc = keel_c * fb;
+				const Vector3 c0 = at + a * (gorse ? 0.05f * l : 0.3f * l);
+				if (!gorse) {
+					stalk(at, c0, 0.0007f, stalk_c);
+				}
+				// Calyx: two lips, hairy and nearly the corolla's length in gorse, a short cup in
+				// broom; each lip a small folded blade.
+				const float cl = gorse ? 0.7f * l : 0.28f * l;
+				petal(c0, (a + u * 0.06f).normalized(), sd, cl, 0.24f * l, 0.7f, calyx_c * 0.85f, calyx_c);
+				petal(c0, (a - u * 0.06f).normalized(), sd, cl * 0.95f, 0.22f * l, -0.7f, calyx_c * 0.85f, calyx_c);
+				const Vector3 k0 = c0 + a * (gorse ? 0.25f * l : 0.1f * l);
+				// Wings and keel: a boat along the flower's axis, closed over the stamens.
+				for (int side = -1; side <= 1; side += 2) {
+					const Vector3 wd = (u * -0.75f + sd * (0.65f * side)).normalized();
+					petal(k0 + sd * (0.04f * l * side), (a - u * 0.08f).normalized(), wd, 0.85f * l, 0.4f * l, -0.6f * side, kc * 0.6f, pc, 0.1f * side);
+				}
+				// The banner: folded along its midline and its tip turned back.
+				petal(k0 + u * (0.08f * l), (u * 0.85f + a * 0.55f).normalized(), sd, 0.9f * l, 0.7f * l, 0.65f, bc * 0.6f, bc, -0.25f);
+			};
+			// A closed pod: a flattened lens, hairy, green then black.
+			auto pod = [&](const Vector3 &at, const Vector3 &a, const Vector3 &w, float jit) {
+				const float pl = (gorse ? 0.016f : (retama ? 0.013f : 0.04f)) * jit;
+				const float pw = gorse ? 0.0032f : 0.0045f, pt = gorse ? 0.0024f : (retama ? 0.0036f : 0.0014f);
+				const Color pc = pod_green.lerp(pod_black, ripe);
+				const Vector3 th = a.cross(w);
+				const int v0 = r_b.verts.size();
+				// White broom's small pods by the thousand: a coarser lens (30 triangles, not 60).
+				const int rings = retama ? 4 : 6, sides = retama ? 5 : 6;
+				for (int i = 0; i < rings; i++) {
+					const float tt = float(i) / (rings - 1);
+					const float pr = Math::pow(Math::sin(float(Math::PI) * (0.08f + 0.84f * tt)), 0.6f);
+					const Vector3 c = at + a * (pl * tt);
+					for (int k = 0; k < sides; k++) {
+						const float an = float(Math::TAU) * k / sides;
+						vert(c + w * (Math::cos(an) * pw * pr) + th * (Math::sin(an) * pt * pr), Vector2(float(k) / sides, tt), pc * Math::lerp(0.85f, 1.1f, float(k & 1)));
+					}
+				}
+				for (int i = 0; i + 1 < rings; i++) {
+					for (int k = 0; k < sides; k++) {
+						const int k1 = (k + 1) % sides;
+						tri(v0 + i * sides + k, v0 + i * sides + k1, v0 + (i + 1) * sides + k);
+						tri(v0 + i * sides + k1, v0 + (i + 1) * sides + k1, v0 + (i + 1) * sides + k);
+					}
+				}
+			};
+			// Gorse's as instanced parts, as its spines are (trees.md 9j): six flowers from dark to light and one pod, turned
+			// and scaled to their places. 25 000 of them each with its own vertices held 50 MB a bush.
+			constexpr int FLOWERS = 6;
+			const bool instanced = gorse && flowers_instanced;
+			LocalVector<Transform3D> placed[FLOWERS + 1];
+			auto facing = [](const Vector3 &p_at, const Vector3 &p_out, const Vector3 &p_up, float p_scale) {
+				return Transform3D(Basis(p_up.cross(p_out), p_up, p_out).scaled_local(Vector3(p_scale, p_scale, p_scale)), p_at);
+			};
 			// One part per flower or pod, sized negative: the coarser LODs keep a stochastic subset,
 			// each survivor grown about its base to keep the gold's area (as leaves, trees.md 5x.2).
 			// A mature gorse carries some 25 000 of them; drawn whole at every distance they were
@@ -11848,7 +11971,6 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 						const Vector3 radial = s0.rotated(d, roll);
 						const Vector3 at = n.start + d * (n.length * along) + radial * n.radius;
 						const float jit = Math::lerp(0.85f, 1.15f, float((h >> 4) & 255u) / 255.0f);
-						r_b.begin(part);
 						if (is_flower) {
 							// Out from the shoot and a little forward; the banner on its upper side.
 							// Each turned its own way (a cluster of flowers along a shoot, not a row of
@@ -11857,31 +11979,14 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 							const Vector3 a = (radial * 0.8f + d * (0.45f + 0.3f * tw) + Vector3(0, 0.15f, 0)).normalized();
 							Vector3 u = Vector3(0, 1, 0) - a * a.y;
 							u = u.length_squared() > 1e-4f ? u.normalized().rotated(a, tw * 1.4f) : perp(a);
-							const Vector3 sd = a.cross(u).normalized();
-							const float l = L * jit;
-							// Each flower its own brightness, and its throat shaded: the base of each
-							// petal sits in the calyx and its neighbours' shadow, which a shadow map
-							// cannot resolve at a centimetre (the path tracer finds it anyway).
-							const float fb = Math::lerp(0.82f, 1.08f, float((h >> 20) & 255u) / 255.0f);
-							const Color pc = petal_c * fb, bc = banner_c * fb, kc = keel_c * fb;
-							const Vector3 c0 = at + a * (gorse ? 0.05f * l : 0.3f * l);
-							if (!gorse) {
-								stalk(at, c0, 0.0007f, stalk_c);
+							if (instanced) {
+								placed[(h >> 20) % FLOWERS].push_back(facing(at, a, u, jit));
+								continue;
 							}
-							// Calyx: two lips, hairy and nearly the corolla's length in gorse, a short cup in
-							// broom; each lip a small folded blade.
-							const float cl = gorse ? 0.7f * l : 0.28f * l;
-							petal(c0, (a + u * 0.06f).normalized(), sd, cl, 0.24f * l, 0.7f, calyx_c * 0.85f, calyx_c);
-							petal(c0, (a - u * 0.06f).normalized(), sd, cl * 0.95f, 0.22f * l, -0.7f, calyx_c * 0.85f, calyx_c);
-							const Vector3 k0 = c0 + a * (gorse ? 0.25f * l : 0.1f * l);
-							// Wings and keel: a boat along the flower's axis, closed over the stamens.
-							for (int side = -1; side <= 1; side += 2) {
-								const Vector3 wd = (u * -0.75f + sd * (0.65f * side)).normalized();
-								petal(k0 + sd * (0.04f * l * side), (a - u * 0.08f).normalized(), wd, 0.85f * l, 0.4f * l, -0.6f * side, kc * 0.6f, pc, 0.1f * side);
-							}
-							// The banner: folded along its midline and its tip turned back.
-							petal(k0 + u * (0.08f * l), (u * 0.85f + a * 0.55f).normalized(), sd, 0.9f * l, 0.7f * l, 0.65f, bc * 0.6f, bc, -0.25f);
+							r_b.begin(part);
+							flower(at, a, u, L * jit, Math::lerp(0.82f, 1.08f, float((h >> 20) & 255u) / 255.0f));
 						} else if (split > 0.0f && float((h >> 8) & 255u) / 255.0f < split) {
+							r_b.begin(part);
 							// A burst broom pod: two black valves twisted into spirals.
 							const Vector3 a = (radial * 0.5f + d * 0.6f + Vector3(0, -0.2f, 0)).normalized();
 							const float pl = 0.04f * jit;
@@ -11889,36 +11994,55 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 							blade(at, a, w, pl, 0.009f, valve_prof, 3.5f, 0.15f, pod_black, pod_black * 1.3f);
 							blade(at, (a + w * 0.4f).normalized(), w.rotated(a, 1.2f), pl * 0.95f, 0.009f, valve_prof, -3.2f, 0.15f, pod_black, pod_black * 1.3f);
 						} else {
-							// A closed pod: a flattened lens, hairy, green then black.
 							const Vector3 a = gorse ? (radial * 0.7f + d * 0.6f).normalized() : (radial * 0.45f + d * 0.75f + Vector3(0, -0.15f, 0)).normalized();
-							const float pl = (gorse ? 0.016f : (retama ? 0.013f : 0.04f)) * jit;
-							const float pw = gorse ? 0.0032f : 0.0045f, pt = gorse ? 0.0024f : (retama ? 0.0036f : 0.0014f);
-							const Color pc = pod_green.lerp(pod_black, ripe);
-							const Vector3 w = perp(a);
-							const Vector3 th = a.cross(w);
-							const int v0 = r_b.verts.size();
-							// White broom's small pods by the thousand: a coarser lens (30 triangles, not 60).
-							const int rings = retama ? 4 : 6, sides = retama ? 5 : 6;
-							for (int i = 0; i < rings; i++) {
-								const float tt = float(i) / (rings - 1);
-								const float pr = Math::pow(Math::sin(float(Math::PI) * (0.08f + 0.84f * tt)), 0.6f);
-								const Vector3 c = at + a * (pl * tt);
-								for (int k = 0; k < sides; k++) {
-									const float an = float(Math::TAU) * k / sides;
-									vert(c + w * (Math::cos(an) * pw * pr) + th * (Math::sin(an) * pt * pr), Vector2(float(k) / sides, tt), pc * Math::lerp(0.85f, 1.1f, float(k & 1)));
-								}
+							if (instanced) {
+								placed[FLOWERS].push_back(facing(at, a, perp(a), jit));
+								continue;
 							}
-							for (int i = 0; i + 1 < rings; i++) {
-								for (int k = 0; k < sides; k++) {
-									const int k1 = (k + 1) % sides;
-									tri(v0 + i * sides + k, v0 + i * sides + k1, v0 + (i + 1) * sides + k);
-									tri(v0 + i * sides + k1, v0 + (i + 1) * sides + k1, v0 + (i + 1) * sides + k);
-								}
-							}
+							r_b.begin(part);
+							pod(at, a, perp(a), jit);
 						}
 						close_part(part, -0.02f);
 					}
 				}
+			}
+			for (int k = 0; k <= FLOWERS; k++) {
+				if (placed[k].is_empty()) {
+					continue;
+				}
+				const Builder grown = r_b;
+				r_b = Builder();
+				r_b.begin(part);
+				const Vector3 out(0, 0, 1), up(0, 1, 0);
+				if (k < FLOWERS) {
+					flower(Vector3(), out, up, L, Math::lerp(0.82f, 1.08f, (k + 0.5f) / FLOWERS));
+				} else {
+					pod(Vector3(), out, up, 1.0f);
+				}
+				close_part(part, -0.02f);
+				Array arrays;
+				arrays.resize(Mesh::ARRAY_MAX);
+				arrays[Mesh::ARRAY_VERTEX] = r_b.verts;
+				arrays[Mesh::ARRAY_NORMAL] = r_b.normals;
+				arrays[Mesh::ARRAY_TEX_UV] = r_b.uvs;
+				arrays[Mesh::ARRAY_COLOR] = r_b.colors;
+				arrays[Mesh::ARRAY_INDEX] = r_b.indices;
+				// Whole at every level: the records thin (mesh_set_parts_thinning), in random order.
+				const Dictionary lods = gorse_shoot_levels(r_b.indices, gorse_far);
+				r_b = grown;
+				Ref<ArrayMesh> proto;
+				proto.instantiate();
+				proto->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, 0);
+				proto->surface_set_name(0, "crown_parts");
+				RandomPCG shuffle(uint64_t(seed) * 7919u + uint64_t(k) * 104729u + 5u);
+				for (uint32_t j = placed[k].size(); j > 1; j--) {
+					SWAP(placed[k][j - 1], placed[k][shuffle.rand() % j]);
+				}
+				if (gorse_far) {
+					PlantParts::halve(placed[k]);
+				}
+				flower_parts.push_back(proto);
+				flower_parts.push_back(PlantParts::make_part(proto, placed[k]));
 			}
 		}
 		// Gum rockrose flowers and capsules (trees.md 5v), kept by the coarser LODs: white flowers
@@ -18555,6 +18679,29 @@ static const TreeLod GORSE_LODS[] = {
 	{ 0.4f, 0.078f, 0.05f },
 	{ 0.8f, 0.04f, 0.08f },
 };
+// Gorse's spine brushes as shoots (trees.md 9j) thin by record, half of them at each level, the kept ones grown to keep the
+// cover. A spine 2.75 cm long grown by 1/sqrt(keep) must move by no more than the level's error (Cook et al. 2007), which
+// puts the first half at 1.1 cm. The later errors are TREE_LODS'. Their side twigs, 1.6 mm across, leave with the first.
+static const TreeLod GORSE_SHOOT_LODS[] = {
+	{ 0.0108f, 0.5f, 0.0015f },
+	{ 0.05f, 0.25f, 0.01f },
+	{ 0.2f, 0.125f, 0.03f },
+	{ 0.4f, 0.0625f, 0.05f },
+	{ 0.8f, 0.03125f, 0.08f },
+};
+// A far mesh starts at the first level (its records halved as they are made), as its leaves would (trees.md 8d).
+static Span<TreeLod> gorse_shoot_lods(bool p_far) {
+	const int first = p_far ? 1 : 0;
+	return Span<TreeLod>(GORSE_SHOOT_LODS + first, sizeof(GORSE_SHOOT_LODS) / sizeof(TreeLod) - first);
+}
+// A part's levels at those errors, whole at each.
+static Dictionary gorse_shoot_levels(const PackedInt32Array &p_indices, bool p_far) {
+	Dictionary lods;
+	for (const TreeLod &level : gorse_shoot_lods(p_far)) {
+		lods[level.error] = p_indices;
+	}
+	return lods;
+}
 static Span<TreeLod> tree_lods(bool p_shrub, bool p_gorse = false) {
 	if (p_shrub && p_gorse) {
 		return Span<TreeLod>(GORSE_LODS, sizeof(GORSE_LODS) / sizeof(TreeLod));
@@ -23148,15 +23295,20 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	shoot_sites.clear();
 	shoot_occluders.clear();
 	shoot_parts = Array();
+	flower_parts = Array();
 	// Instanced shoots (trees.md 9j): a broadleaf's near mesh, grown upright in the open or in a stand. Trees turned,
 	// sheared or burnt as a whole, palms and rigged trees keep their leaves as geometry; clipped and grove shrubs' shoots
 	// lean out by clump (below).
 	// Far meshes (near split off, far_leaves) take shoots too (Paulo's pick 14 Dec, thinning bands): their part materials
 	// are made with the mesh's own (below), and their records thin with distance (ArrayMesh.parts_thinning).
-	const bool far_shoots = !near_build && far_leaves && far_lod1;
+	// Gorse's meshes, near or far (its cushions and young have one), all thin their spine brushes with distance.
+	const bool gorse_shoots = preset == PRESET_GORSE && !needle_sprays;
+	gorse_far = gorse_shoots && far_leaves && far_lod1 && !near_build;
+	const bool far_shoots = gorse_shoots || (!near_build && far_leaves && far_lod1);
 	shoots_on = shoot_instancing && (far_shoots || (near_build && material_source.is_valid() && material_source->has_meta(SNAME("tree_shoot_leaves")))) &&
-			!needles && !rigged && !skip_lods && !palm_preset(preset) && cliff_angle <= 0.0f &&
+			(!needles || gorse_shoots) && !rigged && !skip_lods && !palm_preset(preset) && cliff_angle <= 0.0f &&
 			fire_years < 0.0f && !fallen && !fallen_branch && stilt_height <= 0.0f && !stone.on && beaver_now != BEAVER_GNAWED;
+	flowers_instanced = gorse_shoots && shoots_on; // On a young bush too: its flowers outweigh its spines ten to one.
 	if (shoots_on) {
 		int leafy_nodes = 0;
 		for (int i = 1; i < int(nodes.size()); i++) {
@@ -23211,6 +23363,34 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 		return placed;
 	};
+	// A gorse shoot's spines for a prototype, as the crown loop grows them: a third branched, turned by the golden angle
+	// along the shoot, 45 to 70 degrees off it. p_on_leaf(size, colour share) for each.
+	auto spine_brush = [&](Builder &r_leaves, RandomPCG &r_rand, const Vector3 &p_dir, float p_len, float p_r, int p_spines, uint32_t &r_slot, auto &&p_on_leaf) {
+		int placed = 0;
+		const Vector3 ref = Math::abs(p_dir.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0);
+		const Vector3 perp = p_dir.cross(ref).normalized();
+		float turn = r_rand.randf() * Math::TAU;
+		for (int k = 0; k < p_spines; k++) {
+			turn += 2.39996f;
+			const Vector3 ar = perp.rotated(p_dir, turn);
+			const Vector3 base = p_dir * (p_len * (k + 0.5f) / p_spines) + ar * p_r;
+			const float jitter = 0.85f + 0.3f * r_rand.randf();
+			Color c = Color(leaf_color.r * jitter, leaf_color.g * jitter, leaf_color.b * (0.9f + 0.2f * r_rand.randf()));
+			float spine = size * (0.8f + 0.4f * r_rand.randf());
+			const uint32_t slot = r_slot++;
+			if (!season_leaf(slot, c, spine)) {
+				continue;
+			}
+			Vector4i part;
+			r_leaves.begin(part);
+			_add_spine(r_leaves, base, (ar * 0.85f + p_dir * 0.53f).normalized(), spine * 1.25f, c, hash_murmur3_one_32(slot * 7919u, uint32_t(seed)), (k % 3) == 0);
+			r_leaves.end(part, 0.0f);
+			leaf_count++;
+			placed++;
+			p_on_leaf(spine, jitter);
+		}
+		return placed;
+	};
 	const int leaf_v_start = int(leaves.verts.size());
 	// A pine's shoots that hang below its lowest limb's foot are in the crown's deep shade and
 	// die back (pines self-prune hard; docs, 18 Nov: a ragged tuft under the maritime pine's crown
@@ -23259,12 +23439,27 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					rad.push_back(br);
 					pts.push_back(b0 + bdir * blen);
 					rad.push_back(br * 0.6f);
-					{
+					if (!shoots_on) {
 						Vector4i part;
 						bark.begin(part);
 						_tube(bark, pts, rad, 3, 0.0f, twig_col);
 						bark.end(part, rad[0]);
 					}
+				}
+				if (shoots_on) {
+					// Gorse's spine brushes as instanced shoots (trees.md 9j), placed from prototypes after the crown loop.
+					ShootSite site;
+					site.base = b0;
+					site.dir = bdir;
+					site.len = blen;
+					site.r = br;
+					site.leaves = per_brush;
+					site.bare = sh == 0;
+					shoot_sites.push_back(site);
+					const float brush = (blen + size * 0.5f) * size * 1.6f;
+					node_drag[i] += brush * exposure;
+					node_mass[i] += brush * SHOOT_MASS;
+					continue;
 				}
 				if (needle_sprays) {
 					// One brush as two crossed alpha-cut sprays (the needle image is drawn from the
@@ -23293,6 +23488,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						leaves.begin(part);
 						_add_spray(leaves, b0, bdir, blen + size * 0.5f, half, cross, c);
 						leaves.end(part, 0.0f);
+					}
+					if (sh > 0) {
+						bark.part_role[bark.part_role.size() - 1] = Builder::ROLE_SPRAYED; // The side shoot's tube, just above.
 					}
 					leaf_count += per_brush;
 					// Snow lies on a brush that is near level (Schmidt and Gluns 1991: interception falls off
@@ -23500,7 +23698,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		site_outer.resize(ns);
 		site_len.resize(ns);
 		for (int k = 0; k < ns; k++) {
-			site_outer[k] = PlantParts::band_of(site_pitch[k], pitch_edges) * SHOOT_COUNTS + count_class(shoot_sites[k].leaves);
+			site_outer[k] = PlantParts::band_of(site_pitch[k], pitch_edges) * SHOOT_COUNTS + (gorse_shoots ? int(shoot_sites[k].bare) : count_class(shoot_sites[k].leaves));
 			site_len[k] = shoot_sites[k].len;
 		}
 		const LocalVector<int> site_proto = PlantParts::nest_bands(site_outer, SHOOT_PITCHES * SHOOT_COUNTS, site_len, SHOOT_LENGTHS);
@@ -23513,6 +23711,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			float area = 0.0f; // Leaf area.
 			int placed = 0;
 			float keep_scale = 1.0f;
+			bool bare = false;
 			Ref<ArrayMesh> mesh;
 		};
 		Proto protos[NP];
@@ -23522,6 +23721,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.len += shoot_sites[k].len;
 			p.leaves += shoot_sites[k].leaves;
 			p.r += shoot_sites[k].r;
+			p.bare = shoot_sites[k].bare;
 			p.count++;
 		}
 		// A far mesh's part materials are made with its own, after the geometry (shoot_parts: set there).
@@ -23538,6 +23738,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				twig_parts = shoot_sites[k].base.y - nodes[0].start.y > flood_height + 0.3f;
 			}
 		}
+		const Span<TreeLod> shoot_lods = gorse_shoots ? gorse_shoot_lods(gorse_far) : tree_lods(false);
 		// The prototypes' leaves are grown into builders of their own, with their own twins and flat copies.
 		Builder saved_twins = leaf_twins, saved_flats = leaf_flats;
 		HashMap<int, Vector4i> saved_twin_of, saved_flat_of;
@@ -23559,7 +23760,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.keep_scale = float(CLAMP(p.leaves / p.count / n_leaves, 0.0, 1.0));
 			const Vector3 dir(0.0f, Math::sin(float(p.pitch)), Math::cos(float(p.pitch)));
 			Vector3 tip_dir;
-			twig_curve(Vector3(), dir, float(p.len), p.mid, p.tip, tip_dir);
+			if (gorse_shoots) { // Stiff and straight.
+				p.mid = dir * float(p.len) * 0.5f;
+				p.tip = dir * float(p.len);
+				tip_dir = dir;
+			} else {
+				twig_curve(Vector3(), dir, float(p.len), p.mid, p.tip, tip_dir);
+			}
 			// One prototype stands for thousands of shoots, so its few random leaf sizes would set the
 			// whole band's leaf area (a first build came out 8% short). Of a few draws, the one whose mean
 			// leaf area is nearest the size law's mean (sizes uniform 0.75-1.25: mean square 1 + 1/48).
@@ -23581,6 +23788,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				area = 0.0f;
 				float up_y = 0.0f;
 				Vector3 light;
+				if (gorse_shoots) {
+					// Spines of the size law's mean square (0.8 to 1.2: 1 + 0.16 / 12), as light as the law's (jitter mean 1).
+					placed = spine_brush(tb, pr, dir, float(p.len), float(p.r / p.count), n_leaves, slot, [&](float p_size, float p_light) {
+						area += p_size * p_size;
+						light.x += p_light;
+					});
+					return placed > 0 ? Math::abs(area / placed / (size * size * (1.0f + 0.16f / 12.0f)) - 1.0f) + Math::abs(light.x / placed - 1.0f) : 1e29f;
+				}
 				placed = twig_leaves(tb, pr, Vector3(), dir, p.mid, p.tip, tip_dir, n_leaves, 1.0f, false, slot, Vector3(1, 0, 0), [&](float p_leaf_size, float p_up_y, const Vector3 &p_tint) {
 					area += 2.0f * params[PARAM_LEAF_WIDTH] * p_leaf_size * p_leaf_size * 0.656f;
 					up_y += p_up_y;
@@ -23635,7 +23850,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				// A far mesh's shoots thin by record (stochastic simplification, Cook et al. 2007; mesh_set_parts_thinning
 				// halves them per level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15, 0.08, 0.04 does a grown far mesh's), so
 				// each prototype keeps all its leaves at every level of the tree's ladder: the levels set where.
-				for (const TreeLod &level : tree_lods(false)) {
+				for (const TreeLod &level : shoot_lods) {
 					kept[level.error] = pb.indices;
 				}
 			} else {
@@ -23672,7 +23887,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			Array twig_shadow;
 			Dictionary twig_shadow_lods;
 			// A far mesh leaves out the twigs under its twig floor (FAR_TWIG_RADIUS, the bark below).
-			if (twig_parts && !(far_shoots && proto_r < (light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS))) {
+			if (twig_parts && !p.bare && !(far_shoots && (!gorse_shoots || gorse_far) && proto_r < (light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS))) {
 				const float tr = proto_r;
 				Builder tb;
 				tb.use_tangents = bark.use_tangents;
@@ -23715,7 +23930,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				if (far_shoots) {
 					// Every level of the leaves' ladder, so the twig's surface takes the leaves' level and thins with them.
 					bool dropped = false;
-					for (const TreeLod &level : tree_lods(false)) {
+					for (const TreeLod &level : shoot_lods) {
 						dropped = dropped || tr < level.min_radius;
 						tlods[level.error] = dropped ? PackedInt32Array({ 0, 0, 0 }) : tb.indices;
 					}
@@ -23731,7 +23946,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, ta, TypedArray<Array>(), tlods, 0);
 				p.mesh->surface_set_name(1, "bark");
 				p.mesh->surface_set_material(1, twig_material);
-				if (far_shoots || !skip_lods) {
+				if (!gorse_shoots && (far_shoots || !skip_lods)) {
 					// Its shadow levels: the bend in its middle left out where the level's error covers it.
 					// (One its camera drops before a shadow level's error, a shrub's thinnest, stays dropped.)
 					const bool gone = !far_shoots && !tlods.is_empty() && float(tlods.keys()[0]) < TREE_SHADOW_LODS[1].error;
@@ -23749,7 +23964,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					twig_shadow_lods = tlods;
 				}
 			}
-			if (far_shoots || !skip_lods) {
+			if (!gorse_shoots && (far_shoots || !skip_lods)) {
 				// Shadow passes draw a mesh of their own (Mesh.shadow_mesh): the leaves flat, then as diamonds, at every level the
 				// far mesh thins at, the camera's and the path tracer's leaves as they are. A near mesh's keep the leaves its
 				// own first levels drop, and take those levels again where they are the lighter.
@@ -23760,7 +23975,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				Dictionary leaf_lods;
 				leaf_lods[-TREE_SHADOW_LODS[0].error] = outline;
 				leaf_lods[-TREE_SHADOW_LODS[1].error] = diamond;
-				for (const TreeLod &level : tree_lods(false)) {
+				for (const TreeLod &level : shoot_lods) {
 					const PackedInt32Array own = far_shoots ? PackedInt32Array() : PackedInt32Array(kept.get(level.error, PackedInt32Array()));
 					leaf_lods[level.error] = !own.is_empty() && own.size() < diamond.size() ? own : diamond;
 				}
@@ -23807,7 +24022,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			const float yaw = Math::atan2(st.dir.x, st.dir.z);
 			const Basis rot = Basis(Vector3(0, 1, 0), yaw) * Basis(Vector3(1, 0, 0), -(site_pitch[k] - float(p.pitch)));
 			const Transform3D t(rot, st.base);
-			if (!twig_parts) {
+			if (!twig_parts && !st.bare) {
 				pts.clear();
 				rad.clear();
 				pts.push_back(st.base);
@@ -23896,6 +24111,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				const uint32_t o = shuffle.rand() % j;
 				SWAP(xf[k][j - 1], xf[k][o]);
 				SWAP(custom[j - 1], custom[o]);
+			}
+			if (gorse_far) {
+				PlantParts::halve(xf[k]);
+				custom.resize(xf[k].size());
 			}
 			// Traced as one merged structure that every tree of the variant shares, as the grown leaves were, not as a
 			// top-level entry per shoot of every tree (some 170,000 a glade beech).
@@ -24328,8 +24547,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		Builder &b = *builders[s];
 		// A far mesh whose leaves are all shoots (parts) still makes the leaf material, for the shoots and the near mesh
 		// (tree_shoot_leaves), with no leaf surface of its own.
-		const bool shoot_materials_only = s == 1 && b.indices.is_empty() && far_shoots && !shoot_parts.is_empty() && !needles && !rigged;
-		if (b.indices.is_empty() && !shoot_materials_only) {
+		const bool shoot_materials_only = s == 1 && b.indices.is_empty() && far_shoots && !shoot_parts.is_empty() && (!needles || gorse_shoots) && !rigged;
+		const bool flower_material_only = s == 8 && b.indices.is_empty() && !flower_parts.is_empty();
+		if (b.indices.is_empty() && !shoot_materials_only && !flower_material_only) {
 			continue;
 		}
 		bool crown_occ_surface = false;
@@ -24348,7 +24568,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			_peel_bark(b);
 			bark_custom = _bare_amount() > 0.0f || !b.wound.is_empty() || !b.wood_char.is_empty() || _cork_strip_age() >= 0.0f || flood_height > 0.0f;
 		}
-		if (!shoot_materials_only) {
+		if (!shoot_materials_only && !flower_material_only) {
 			Array arrays;
 			arrays.resize(Mesh::ARRAY_MAX);
 			arrays[Mesh::ARRAY_VERTEX] = b.verts;
@@ -24587,7 +24807,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				float twig_floor = light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS;
 				auto skip_part = [&](uint32_t i) {
 					if (far_twigs) {
-						return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] == Builder::ROLE_ALL && b.part_size[i] < twig_floor);
+						return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] != Builder::ROLE_PLAIN && b.part_size[i] < twig_floor);
 					}
 					return b.part_role[i] == Builder::ROLE_PLAIN;
 				};
@@ -24777,7 +24997,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				m->set_texture(BaseMaterial3D::TEXTURE_NORMAL, bs.normal);
 			}
 			mesh->surface_set_name(mesh->get_surface_count() - 1, "bark");
-			if (far_leaves && !rigged && shoot_instancing) {
+			if ((far_leaves || (gorse_shoots && !shoot_parts.is_empty())) && !rigged && shoot_instancing) {
 				// The near mesh's instanced shoots' twigs (trees.md 9j) take the bark as a part material.
 				const Ref<Material> pm = _lichen_material(m, true);
 				if (Ref<ShaderMaterial>(pm).is_valid()) {
@@ -24831,6 +25051,12 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			} else if (preset == PRESET_WHITE_BROOM) {
 				m->set_backlight(Color(0.28f, 0.28f, 0.26f));
 				m->set_specular(0.25f);
+			}
+			for (int k = 0; k < flower_parts.size(); k += 2) {
+				Ref<ArrayMesh>(flower_parts[k])->surface_set_material(0, m);
+			}
+			if (flower_material_only) {
+				continue;
 			}
 			mesh->surface_set_name(mesh->get_surface_count() - 1, "crown_parts");
 		} else if (s == 9) {
@@ -24987,7 +25213,23 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				}
 				return fm;
 			};
-			mesh->surface_set_material(mesh->get_surface_count() - 1, needle_material(m));
+			if (!shoot_materials_only) {
+				mesh->surface_set_material(mesh->get_surface_count() - 1, needle_material(m));
+			}
+			if (gorse_shoots && !shoot_parts.is_empty()) {
+				// The spine brushes, their crown's shade in their records as the leafy shoots have it.
+				const Ref<ShaderMaterial> sm = needle_material(m);
+				if (sm.is_valid()) {
+					sm->set_shader_parameter("shoot_parts", 1.0f);
+					sm->set_shader_parameter("crown_occlusion_on", crown_occlusion > 0.0f ? 1.0f : 0.0f);
+				}
+				for (int k = 0; k < shoot_parts.size(); k += 2) {
+					const Ref<ArrayMesh> proto = shoot_parts[k];
+					if (proto.is_valid() && proto->get_surface_count() > 0) {
+						proto->surface_set_material(0, sm);
+					}
+				}
+			}
 			if (rigged) {
 				static_materials.push_back(needle_material(twin(m)));
 			}
@@ -25005,6 +25247,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	if (rigged && static_materials.size() == mesh->get_surface_count()) {
 		mesh->set_meta(SNAME("tree_static_materials"), static_materials);
 	}
+	shoot_parts.append_array(flower_parts);
+	flower_parts = Array();
 	if (!shoot_parts.is_empty()) {
 		// Instanced shoots (trees.md 9j, plant-assemblies.md): the mesh's parts, MultiMeshes of each prototype's records
 		// in this mesh's space, drawn by every instance of the mesh (RenderingServer.mesh_set_parts).
@@ -25016,7 +25260,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// (TREE_LODS' keep), the kept ones grown to keep the leaf area (Cook et al. 2007).
 		mesh->set_parts_thinning(far_shoots ? 0.5f : 1.0f);
 		mesh->set_parts(parts);
-		if (far_shoots && ray_planes) {
+		if (far_shoots && ray_planes && PlantGenerator::wants_ray_proxies()) {
 			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
 			// Between them, cards (mega-geometry-forest.md step 5d): the shoots cut into an OBB tree whose leaves each bake
 			// onto three cards, at a quarter of the planes' error (so taken from four times as near).
@@ -25029,6 +25273,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	shoot_sites.clear();
 	shoot_occluders.clear();
 	shoots_on = false;
+	flowers_instanced = false;
+	gorse_far = false;
 	const PackedFloat32Array colliders = _collider_data();
 	mesh->set_meta(SNAME("tree_colliders"), colliders);
 	if (!bark_profile_verts.is_empty() && !colliders.is_empty()) {
@@ -25180,6 +25426,10 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		levels.insert(wood_at + 1, SHRUB_WOOD_LODS[1]);
 	}
 	float last_shadow_error = 0.0f;
+	int last_wood = 0; // What the camera draws close up, then its last kept wood level.
+	for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
+		last_wood += p_bark.part_role[i] == Builder::ROLE_PLAIN ? 0 : p_bark.parts[i].y;
+	}
 	for (uint32_t li = 0; li < levels.size(); li++) {
 		const TreeLod &level = levels[li];
 		const bool shadow_only = int(li) < shadow_count;
@@ -25189,9 +25439,16 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		const Builder::Role other_tube = tree_wood ? Builder::ROLE_PLAIN : Builder::ROLE_RELIEF;
 		const bool fine = shadow_only || shrub_wood || tree_wood || (near_shrub && level.error <= NEAR_WOOD_ERROR); // Simplified within a quarter of its error, thin shoots along their axis.
 		const float min_radius = shadow_only ? MAX(level.min_radius, shadow_floor) : level.min_radius;
+		// A needled side shoot under half the level's error across (half a pixel) is left to its sprays, whose image has the same
+		// twig up the middle. A spruce carries 200 thousand of them, a tube of six triangles each that cannot be
+		// simplified: two thirds of its wood.
+		const auto left_out = [&](uint32_t p_i) {
+			return p_bark.part_size[p_i] < min_radius || p_bark.part_role[p_i] == other_tube ||
+					(p_bark.part_role[p_i] == Builder::ROLE_SPRAYED && 4.0f * p_bark.part_size[p_i] <= level.error);
+		};
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-			if (p_bark.part_size[i] < min_radius || p_bark.part_role[i] == other_tube) {
+			if (left_out(i)) {
 				continue;
 			}
 			const Vector4i &pt = p_bark.parts[i];
@@ -25221,7 +25478,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 			PackedInt32Array simplified;
 			LocalVector<unsigned int> out;
 			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-				if (p_bark.part_size[i] < min_radius || p_bark.part_role[i] == other_tube) {
+				if (left_out(i)) {
 					continue;
 				}
 				const Vector4i &pt = p_bark.parts[i];
@@ -25265,8 +25522,13 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (shadow_only && last_shadow_error > 0.0f && idx.size() >= PackedInt32Array(lods[-last_shadow_error]).size() * 9 / 10) {
 			continue; // Under a tenth fewer than the finer shadow level: not worth its index buffer.
 		}
+		if (tree_wood && int64_t(idx.size()) * 4 >= int64_t(last_wood) * 3) {
+			continue; // Under a quarter fewer than the camera draws without it: 91% of a spruce's wood took 18 MB a tree.
+		}
 		if (shadow_only) {
 			last_shadow_error = level.error;
+		} else {
+			last_wood = idx.size();
 		}
 		lods[shadow_only ? -level.error : level.error] = idx;
 	}
@@ -25891,6 +26153,28 @@ static bool _engine_has_rt_opacity_albedo() {
 	return has;
 }
 
+// Whether this tree's leaves pass little enough light to be thin casters (render_mode rt_thin_caster,
+// docs/ideas/thin-shadow-casters.md): the path tracer then runs their shader for a share of the shadow rays instead of
+// all of them. The bound is a thin BaseMaterial3D's, a quarter of the light: dark and leathery leaves pass 0.05 to
+// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those keep filtering every ray. Cut-out leaves and
+// a backlight texture (which adds light) are left out, as there.
+bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const {
+	if (p_base->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED || p_base->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT).is_valid()) {
+		return false;
+	}
+	const LeafSeason ls = _tree_leaf_season();
+	const Color tone = p_base->get_albedo().srgb_to_linear();
+	const Color back = p_base->get_backlight().srgb_to_linear();
+	const float dead_back[3] = { 0.82f, 0.47f, 0.71f }; // leaf_dead_back, below.
+	float most = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		const float living = leaf_color[i] * (ls.out < 1.0f ? 1.6f : 1.0f); // Young leaves are paler (season_leaf).
+		const float turned = ls.autumn > 0.0f ? ls.color[i] * 1.15f * dead_back[i] : 0.0f;
+		most = MAX(most, MAX(living, turned) * tone[i] * back[i]);
+	}
+	return most <= 0.25f;
+}
+
 // The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
 // spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
 // 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
@@ -26002,8 +26286,9 @@ vec3 plant_wind(vec3 wp, float h) {
 		vec3 tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
 		crown_tone = mix(vec3(1.0), tone, crown_tint_variation);
 	}
-	{
-		// Leaf flutter (TreeGenerator::_flutter_material).
+	if (!IN_RAY_TRACING) {
+		// Leaf flutter (TreeGenerator::_flutter_material). Not at a hit: traced leaves keep their shape (below), and it
+		// put VERTEX off the triangle hit.
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fh = max(fw.y - tree_root.y, 1.0);
 		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot under
@@ -26221,6 +26506,9 @@ float tree_wind_speed(vec4 s, float h) {
 	const int rm = code.find("render_mode ");
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
+		if (_leaves_are_thin_casters(p_base)) {
+			code = code.insert(rm + String("render_mode ").length(), "rt_thin_caster, ");
+		}
 		// An alpha-cut leaf's cut-out is BaseMaterial3D's own (the albedo texture's alpha times the albedo's, at the UV1
 		// transform, against alpha_scissor_threshold): the path tracer may bake it into an opacity micromap, so rays
 		// skip the cut parts and accept the solid ones without the any-hit (cluster-opacity-micromaps.md). Only where
@@ -29392,7 +29680,7 @@ void TreeGenerator::_give_fire_code() {
 	MutexLock lock(shared_shader_mutex);
 	for (KeyValue<String, Ref<Shader>> &kv : shared_shaders) {
 		if (kv.key.contains("// fire{") && kv.value->get_code() != kv.key) {
-			kv.value->set_code(kv.key);
+			kv.value->set_code_when_ready(kv.key); // A fire starts during play: no frame waits for the compile.
 		}
 	}
 }

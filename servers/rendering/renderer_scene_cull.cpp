@@ -1303,6 +1303,9 @@ void RendererSceneCull::instance_geometry_set_transparency(RID p_instance, float
 		instance_geometry_set_transparency(part, p_transparency);
 	}
 
+	if (instance->transparency == p_transparency) {
+		return;
+	}
 	instance->transparency = p_transparency;
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -1368,6 +1371,7 @@ void RendererSceneCull::instance_set_surface_override_material(RID p_instance, i
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
+	const int surfaces = instance->materials.size();
 	if (instance->base_type == RSE::INSTANCE_MESH) {
 		//may not have been updated yet, may also have not been set yet. When updated will be correcte, worst case
 		instance->materials.resize(MAX(p_surface + 1, RSG::mesh_storage->mesh_get_surface_count(instance->base)));
@@ -1375,6 +1379,9 @@ void RendererSceneCull::instance_set_surface_override_material(RID p_instance, i
 
 	ERR_FAIL_INDEX(p_surface, instance->materials.size());
 
+	if (surfaces == instance->materials.size() && instance->materials[p_surface] == p_material) {
+		return;
+	}
 	instance->materials.write[p_surface] = p_material;
 
 	_instance_queue_update(instance, false, true);
@@ -1519,6 +1526,9 @@ void RendererSceneCull::instance_set_extra_visibility_margin(RID p_instance, rea
 		instance_set_extra_visibility_margin(part, p_margin);
 	}
 
+	if (instance->extra_margin == p_margin) {
+		return;
+	}
 	instance->extra_margin = p_margin;
 	_instance_queue_update(instance, true, false);
 }
@@ -1624,6 +1634,9 @@ void RendererSceneCull::instance_geometry_set_flag(RID p_instance, RSE::Instance
 
 	switch (p_flags) {
 		case RSE::INSTANCE_FLAG_USE_BAKED_LIGHT: {
+			if (p_enabled == instance->baked_light) {
+				return;
+			}
 			instance->baked_light = p_enabled;
 
 			if (instance->scenario && instance->array_index >= 0) {
@@ -1700,6 +1713,10 @@ void RendererSceneCull::instance_geometry_set_cast_shadows_setting(RID p_instanc
 		instance_geometry_set_cast_shadows_setting(part, p_shadow_casting_setting);
 	}
 
+	// The same again changes nothing: an update would redraw every shadow the instance is in (as below).
+	if (instance->cast_shadows == p_shadow_casting_setting) {
+		return;
+	}
 	instance->cast_shadows = p_shadow_casting_setting;
 	_instance_update_shadow_casting(instance);
 }
@@ -1711,7 +1728,11 @@ void RendererSceneCull::instance_geometry_set_shadow_renderers(RID p_instance, B
 		instance_geometry_set_shadow_renderers(part, p_renderers);
 	}
 
-	instance->shadow_renderers = uint32_t(p_renderers) & RSE::SHADOW_RENDERER_ALL;
+	const uint32_t renderers = uint32_t(p_renderers) & RSE::SHADOW_RENDERER_ALL;
+	if (instance->shadow_renderers == renderers) {
+		return;
+	}
+	instance->shadow_renderers = renderers;
 	_instance_update_shadow_casting(instance);
 }
 
@@ -1844,6 +1865,9 @@ void RendererSceneCull::instance_geometry_set_material_override(RID p_instance, 
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
+	if (instance->material_override == p_material) {
+		return;
+	}
 	instance->material_override = p_material;
 	_instance_queue_update(instance, false, true);
 
@@ -1876,6 +1900,9 @@ void RendererSceneCull::instance_geometry_set_material_overlay(RID p_instance, R
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
+	if (instance->material_overlay == p_material) {
+		return;
+	}
 	instance->material_overlay = p_material;
 	_instance_queue_update(instance, false, true);
 
@@ -2078,6 +2105,9 @@ void RendererSceneCull::instance_geometry_set_motion_bound(RID p_instance, float
 	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
 		instance_geometry_set_motion_bound(part, p_metres);
 	}
+	if (instance->vertex_motion_bound == p_metres) {
+		return;
+	}
 	instance->vertex_motion_bound = p_metres;
 	instance->version++;
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -2136,6 +2166,9 @@ void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_l
 		instance_geometry_set_lod_bias(part, p_lod_bias);
 	}
 
+	if (instance->lod_bias == p_lod_bias) {
+		return;
+	}
 	instance->lod_bias = p_lod_bias;
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -2152,6 +2185,9 @@ void RendererSceneCull::instance_geometry_set_lod_record_scale(RID p_instance, f
 		instance_geometry_set_lod_record_scale(part, p_scale);
 	}
 
+	if (instance->lod_record_scale == p_scale) {
+		return;
+	}
 	instance->lod_record_scale = p_scale;
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -2164,14 +2200,22 @@ void RendererSceneCull::instance_geometry_set_lod_record_scale(RID p_instance, f
 void RendererSceneCull::instance_geometry_set_shader_parameter(RID p_instance, const StringName &p_parameter, const Variant &p_value) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
+	const Variant *was = instance->part_shader_parameters.getptr(p_parameter);
+	const bool unchanged = was && was->get_type() == p_value.get_type() && *was == p_value;
 	instance->part_shader_parameters[p_parameter] = p_value;
 	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
 		instance_geometry_set_shader_parameter(part, p_parameter, p_value);
 	}
 
-	instance->instance_uniforms.set(instance->self, p_parameter, p_value);
-	// A parameter may shape the caster (vertex code reads it): its cached shadow pages redraw.
-	instance->version++;
+	// A parameter may shape the caster (vertex code reads it): its cached shadows redraw, the lamps' and the sun's pages.
+	// The same value again leaves them be. As a material's own parameter (DEPENDENCY_CHANGED_SHADOW_SHAPE).
+	const bool shapes_shadow = instance->instance_uniforms.set(instance->self, p_parameter, p_value);
+	if (!unchanged) {
+		instance->version++;
+	}
+	if (shapes_shadow && instance->vertex_motion_bound < 0.0f) {
+		_instance_queue_update(instance, false, false);
+	}
 }
 
 Variant RendererSceneCull::instance_geometry_get_shader_parameter(RID p_instance, const StringName &p_parameter) const {
@@ -2968,6 +3012,30 @@ void RendererSceneCull::_update_instance_lightmap_captures(Instance *p_instance)
 	geom->geometry_instance->set_lightmap_capture(p_instance->lightmap_sh.ptr());
 }
 
+bool RendererSceneCull::_shadow_turns_measured() const {
+	// A CPU device's times say nothing, and what it draws is compared between launches.
+	static const String env = OS::get_singleton()->get_environment("BERLENGA_SHADOW_TURNS");
+	static const bool cpu_device = RSG::utilities->get_video_adapter_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	return env.is_empty() ? !cpu_device && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns") : env.to_int() != 0;
+}
+
+bool RendererSceneCull::viewport_wants_gpu_time(RID p_viewport) const {
+	return measured_turns.on && measured_turns.viewport == p_viewport && RSG::rasterizer->get_frame_number() - measured_turns.frame <= 2;
+}
+
+void RendererSceneCull::viewport_set_gpu_time(RID p_viewport, uint64_t p_frame, float p_msec) {
+	if (!measured_turns.on || measured_turns.viewport != p_viewport) {
+		return;
+	}
+	const bool tried = measured_turns.turns.is_trying();
+	measured_turns.turns.frame_timed(p_frame, p_msec);
+	if (tried && !measured_turns.turns.is_trying() && measured_turns.turns.is_measured()) {
+		const ShadowTurns &t = measured_turns.turns;
+		print_verbose(vformat("Kept shadow cascades: %.2f %.2f %.2f ms, drawn from frame %d, %d and %d on; the rest of four frames in a row %.2f %.2f %.2f %.2f ms.",
+				t.get_cascade_msec(0), t.get_cascade_msec(1), t.get_cascade_msec(2), t.get_turn(0), t.get_turn(1), t.get_turn(2), t.get_slot_msec(0), t.get_slot_msec(1), t.get_slot_msec(2), t.get_slot_msec(3)));
+	}
+}
+
 // The window a cached cascade takes for these light axes: the same arithmetic as the cached path of
 // _light_instance_setup_directional_shadow, for a layer made ahead from a light that has turned.
 struct CachedCascadeWindow {
@@ -3090,7 +3158,8 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	// Where the renderer can draw what goes places (people, cars) into a kept cascade each frame, only what sways waits:
 	// the first kept cascade (from swaying_casters_kept_from) is drawn on even frames and those after it on odd ones,
 	// each on every second odd frame while four frames are short enough (far_cascades_kept_frames, KEPT_CASCADE_TIME).
-	// Elsewhere the first, third.. on even frames and the second, fourth.. on odd ones.
+	// Elsewhere the first, third.. on even frames and the second, fourth.. on odd ones. That is where they start: the
+	// turns then go by the GPU's times (far_cascades_measured_turns).
 	const uint64_t frame = Engine::get_singleton()->get_frames_drawn(); // As the casters' shadow_moved_frame.
 	// Whose turn it is goes by the renderer's own counter, as the sky's alternate_frames: the engine's stands still over an
 	// extra draw.
@@ -3486,11 +3555,31 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	}
 	light->atlas_draw = directional_atlas_draws;
 	light->atlas_viewport = p_viewport;
-	for (int i = kept_from; every_other && i < splits; i++) {
+	// Which turn each takes, counted in frames: by what it costs (ShadowTurns), or as said above.
+	int turn_frames[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	int turn_first[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	const int kept_count = every_other ? MAX(splits - kept_from, 0) : 0;
+	for (int turn = 0; turn < kept_count; turn++) {
+		turn_frames[turn] = draw_interval(kept_from + turn);
+		turn_first[turn] = !movers_apart ? (turn & 1) : (turn == 0 ? 0 : (turn_frames[turn] == 4 ? (turn * 2 - 1) & 3 : 1));
+	}
+	const bool measured = p_shadow_index == 0 && kept_count > 0 && kept_count <= ShadowTurns::MAX_CASCADES && p_viewport.is_valid() && !cull.rt_enabled && _shadow_turns_measured();
+	if (measured) {
+		if (measured_turns.viewport != p_viewport || measured_turns.light != light->instance) {
+			measured_turns = MeasuredTurns();
+			measured_turns.viewport = p_viewport;
+			measured_turns.light = light->instance;
+		}
+		measured_turns.on = true;
+		measured_turns.frame = drawn_frame;
+		measured_turns.turns.set_cascades(kept_count, turn_frames, turn_first);
+	} else if (p_shadow_index == 0 && measured_turns.viewport == p_viewport) {
+		measured_turns = MeasuredTurns();
+	}
+	for (int i = kept_from; i < kept_from + kept_count; i++) {
 		const int turn = i - kept_from;
-		const int frames = draw_interval(i);
-		const int phase = !movers_apart ? (turn & 1) : (turn == 0 ? 0 : (frames == 4 ? (turn * 2 - 1) & 3 : 1));
-		if (int(drawn_frame % frames) == phase) {
+		const int frames = turn_frames[turn];
+		if (measured ? measured_turns.turns.is_due(turn, drawn_frame) : int(drawn_frame % frames) == turn_first[turn]) {
 			continue;
 		}
 		const InstanceLightData::KeptCascade &k = light->kept_cascades[i];
@@ -3503,6 +3592,9 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		if (age >= 1 && age < uint64_t(frames) && !k.redraw && same_rect && k.camera.distance_to(p_cam_transform.origin) <= 2.0 && k.direction.dot(direction) >= 0.99999985 && !looks_past) { // 0.03 degrees
 			cull.shadows[p_shadow_index].drawn_cascades &= ~(1u << i);
 		}
+	}
+	if (measured) {
+		measured_turns.turns.frame_drawn(drawn_frame, cull.shadows[p_shadow_index].drawn_cascades >> kept_from);
 	}
 	// The cascades kept in two parts (docs/ideas/shadow-caching.md): their still casters drawn into a layer of their
 	// own only where those change or the window uncovers, what moves drawn over a copy of it each frame.
@@ -3616,7 +3708,7 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 	const bool moving = p_rigid ? _rigid_caster_moving(*p_rigid, p_instance, first_in_pass) : _shadow_caster_moving(p_instance, Engine::get_singleton()->get_frames_drawn());
 	if (moving) {
 		// a sum, so the order the culling meets them in (it changes as they move) does not count
-		r_moving_signature += hash_murmur3_one_64((uint64_t)p_instance);
+		r_moving_signature += hash_murmur3_one_64(p_instance->self.get_id());
 		if (!_small_moving_caster(p_instance)) {
 			p_shadow_data.dynamic_instances.push_back(geom->geometry_instance);
 		}
@@ -3628,7 +3720,7 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 		// Once per update: which of a cube's faces a still caster falls in can flicker with rounding where its box
 		// touches a face's edge (where it adds nothing to that face), so the set of still casters is the light's.
 		if (p_rigid && first_in_pass) {
-			p_rigid->still_signature += hash_murmur3_one_64((uint64_t)p_instance);
+			p_rigid->still_signature += hash_murmur3_one_64(p_instance->self.get_id());
 		}
 	}
 }
@@ -4678,7 +4770,7 @@ uint32_t RendererSceneCull::_lamp_record_signature(const InstanceLightData *p_li
 			const float d = shadow_record_eye.distance_to(vd.position);
 			state = (vd.range_begin > 0.0f && d < vd.range_begin) || (vd.range_end > 0.0f && d > vd.range_end) ? 1 : 2;
 		}
-		signature += hash_murmur3_one_32(state, hash_murmur3_one_64((uint64_t)E.key)); // A sum: in any order.
+		signature += hash_murmur3_one_32(state, hash_murmur3_one_64(E.key->self.get_id())); // A sum: in any order.
 	}
 	return signature;
 }
@@ -5366,7 +5458,8 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 								} else {
 									// The instance and its update version (it counts every change to it or its base),
 									// so a page redraws when a still caster over it comes, goes or changes.
-									const uint32_t id_hash = hash_murmur3_one_64((uint64_t)idata.instance);
+									// By its RID, not its address: one freed and another placed in the same frame can share that.
+									const uint32_t id_hash = hash_murmur3_one_64(idata.instance->self.get_id());
 									const uint32_t record_eye = idata.visibility_index == -1 ? 0 : _shadow_record_signature(cull_data.scenario->instance_visibility[idata.visibility_index]);
 									const AABB bounds = _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]);
 									const uint32_t camera = _shadow_camera_signature(idata.instance, bounds);
@@ -6669,7 +6762,7 @@ void RendererSceneCull::render_particle_colliders() {
 				} else {
 					scene_cull_result.geometry_instances.push_back(geom->geometry_instance);
 					// A sum: the order the culling meets them in does not count.
-					view.still_signature += hash_murmur3_one_64(instance->version, hash_murmur3_one_64((uint64_t)instance));
+					view.still_signature += hash_murmur3_one_64(instance->version, hash_murmur3_one_64(instance->self.get_id()));
 				}
 			}
 
@@ -6688,7 +6781,10 @@ void RendererSceneCull::render_particle_colliders() {
 				for (uint64_t i = 0; i < heightfield_moving_instances.size(); i++) {
 					scene_cull_result.geometry_instances.push_back(heightfield_moving_instances[i]);
 				}
-				scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances);
+				if (!scene_render->render_particle_collider_heightfield(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances)) {
+					// A mesh in it was still loading. A collider that updates only when it moves would keep the hole.
+					waiting.push_back(hfpc);
+				}
 			}
 		}
 		heightfield_particle_colliders_update_list.remove(heightfield_particle_colliders_update_list.begin());
@@ -7042,8 +7138,8 @@ void RendererSceneCull::_update_moved_instances(uint32_t p_chunk, void *) const 
 
 		instance->version++;
 		instance->transformed_aabb = instance->transform.xform(instance->aabb);
+		instance->shadow_moved_frame = frame; // Without a shadow too: a particle height field draws it.
 		if (geom->can_cast_shadows) {
-			instance->shadow_moved_frame = frame;
 			for (const Instance *E : geom->lights) {
 				InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
 				const InstanceLightData *&seen = seen_lights[hash_murmur3_one_64(uint64_t(light)) % SEEN_LIGHTS];

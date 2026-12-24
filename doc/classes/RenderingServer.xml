@@ -2975,6 +2975,15 @@
 				Removes the surface at the given index from the Mesh, shifting surfaces with higher index down by one.
 			</description>
 		</method>
+		<method name="mesh_surface_set_index_count">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="surface" type="int" />
+			<param index="2" name="count" type="int" />
+			<description>
+				Draws and traces only the first [param count] indices of the mesh surface, up to the number it was made with. With [method mesh_surface_update_index_region] this changes a surface's triangles without making its buffers again. Not for surfaces with levels of detail.
+			</description>
+		</method>
 		<method name="mesh_surface_set_material">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -4153,6 +4162,27 @@
 			<param index="1" name="name" type="StringName" />
 			<description>
 				Returns the default value for the specified shader uniform. This is usually the value written in the shader source code.
+			</description>
+		</method>
+		<method name="shader_prepare_for_mesh">
+			<return type="void" />
+			<param index="0" name="shader" type="RID" />
+			<param index="1" name="mesh" type="RID" />
+			<param index="2" name="traced" type="bool" />
+			<param index="3" name="callback" type="Callable" />
+			<description>
+				Compiles what is needed to draw [param mesh], as it is now, with [param shader], without blocking. Calls [param callback], without arguments and on the main thread, once an instance of it can be shown without waiting. Use this for something that comes into play for the first time, and show it in the callback. See [method shader_prepare_replacement] for something already on screen.
+				[param traced] tells whether a path traced view traces it. Set it to [code]false[/code] for a next pass or a full screen effect. Create the shader on a worker thread: with threaded rendering off, [method shader_set_code] itself takes a while for a long shader. With the Compatibility renderer, the callback is called right away.
+			</description>
+		</method>
+		<method name="shader_prepare_replacement">
+			<return type="void" />
+			<param index="0" name="shader" type="RID" />
+			<param index="1" name="replaced_shader" type="RID" />
+			<param index="2" name="callback" type="Callable" />
+			<description>
+				Compiles what is needed to draw everything now drawn with [param replaced_shader] with [param shader] instead, without blocking. Calls [param callback], without arguments and on the main thread, once the change can be made without waiting. Nothing is changed by itself: call [method material_set_shader] on the materials then.
+				Used by [method ShaderMaterial.set_shader_when_ready] and [method Shader.set_code_when_ready], which also compile the shader itself on a worker thread. With the Compatibility renderer, the callback is called right away.
 			</description>
 		</method>
 		<method name="shader_set_code">
