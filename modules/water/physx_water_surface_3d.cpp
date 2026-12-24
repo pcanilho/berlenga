@@ -180,6 +180,14 @@ render_mode blend_mix, cull_disabled;
 #else
 #define WF_SHORE_GROUND_ON false
 #endif
+// NORMAL_MODE_PER_VERTEX (and the editor's still sheet): vertex()'s own normal and foam. Left out where the pixel makes
+// them (the default): the path tracer runs vertex() in its hit shaders, the any-hit included, and compiled it there.
+#if defined(WATER_ALL_FEATURES) || defined(WATER_VERTEX_NORMALS)
+#define WATER_HAS_VERTEX_NORMALS
+#define WF_PER_PIXEL_NORMALS per_pixel_normals
+#else
+#define WF_PER_PIXEL_NORMALS true
+#endif
 
 uniform sampler2D ripple_height_tex : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D ocean_height_tex : hint_default_black, filter_linear, repeat_enable;
@@ -1413,9 +1421,15 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp) {
 	vec2 o_b;
 	float w = flow_phases(world_xz, o_a, o_b);
 	float footprint = 0.002 * view_dist + 0.002;
-	float f = foam_structure(world_xz - o_a, amount, footprint);
-	if (w < 1.0) {
-		f = f * w + foam_structure(world_xz - o_b, amount, footprint) * (1.0 - w);
+	// Through one call: compilers inline each, and the structure is most of this shader's code.
+	float f = 0.0;
+	for (int k = 0; k < 2; k++) {
+		float f_k = foam_structure(world_xz - (k == 0 ? o_a : o_b), amount, footprint);
+		if (w >= 1.0) {
+			f = f_k;
+			break;
+		}
+		f += f_k * (k == 0 ? w : 1.0 - w);
 	}
 	return f;
 }
@@ -2134,7 +2148,8 @@ void vertex() {
 	v_world_normal = vec3(0.0, 1.0, 0.0);
 	v_foam = 0.0;
 	// Per pixel, fragment() computes the normal and foam instead.
-	if (!per_pixel_normals) {
+#ifdef WATER_HAS_VERTEX_NORMALS
+	if (!WF_PER_PIXEL_NORMALS) {
 		// Per-vertex: normal from central differences of the displaced
 		// surface -- e is in world meters, small against the grids' cell
 		// size.
@@ -2163,6 +2178,7 @@ void vertex() {
 		v_world_normal = normalize(cross(tz, tx));
 		v_foam = foam_at(world_pos.xz);
 	}
+#endif
 	}
 #endif
 }
@@ -2277,9 +2293,10 @@ void fragment() {
 	// The pixel's size on the water where it is drawn (the path tracer has no derivatives: full detail there).
 	vec2 fw_drawn = fwidth(v_drawn_xz);
 	float contact_footprint = max(max(fw_drawn.x, fw_drawn.y), 1e-4);
-	float foam = max(v_foam, max(contact_foam_at(v_drawn_xz, contact_footprint), body_foam_at(v_drawn_xz, contact_footprint)));
+	float solid_foam = max(contact_foam_at(v_drawn_xz, contact_footprint), body_foam_at(v_drawn_xz, contact_footprint)); // against rock and bodies
+	float foam = max(v_foam, solid_foam);
 	float water_roughness = pathtraced_roughness;
-	if (per_pixel_normals && v_lip < 0.5) {
+	if (WF_PER_PIXEL_NORMALS && v_lip < 0.5) {
 		// The pixel's longer side (along the view at grazing angles), so no band aliases there.
 		float footprint_px = water_pixel_footprint(v_rest_xz, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, CAMERA_POSITION_WORLD, PROJECTION_MATRIX, VIEWPORT_SIZE);
 		vec4 der;
@@ -2287,7 +2304,7 @@ void fragment() {
 		// The normal takes the bands the pixel shows; the foam reads the whole surface (its crests break as they are).
 		vec4 der_n = ocean_deriv_filtered(v_rest_xz, footprint_px, der, hidden_var);
 		vec3 disp = ocean_disp_all(v_rest_xz).rgb;
-		foam = max(foam_at_with(v_rest_xz, der, disp), max(contact_foam_at(v_drawn_xz, contact_footprint), body_foam_at(v_drawn_xz, contact_footprint)));
+		foam = max(foam_at_with(v_rest_xz, der, disp), solid_foam);
 		der = der_n;
 		{
 			float a = pathtraced_roughness * pathtraced_roughness;
@@ -2878,9 +2895,9 @@ static String water_variant_defines(uint32_t p_features) {
 	if (!GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/shader_feature_variants")) {
 		return "#define WATER_ALL_FEATURES\n";
 	}
-	static const char *names[] = { "WATER_SHORE_WAVES", "WATER_DETAIL", "WATER_CONTACT_FOAM", "WATER_FLOW", "WATER_SHORE_GROUND" };
+	static const char *names[] = { "WATER_SHORE_WAVES", "WATER_DETAIL", "WATER_CONTACT_FOAM", "WATER_FLOW", "WATER_SHORE_GROUND", "WATER_VERTEX_NORMALS" };
 	String d;
-	for (int i = 0; i < 5; i++) {
+	for (int i = 0; i < 6; i++) {
 		if (p_features & (1u << i)) {
 			d += vformat("#define %s\n", names[i]);
 		}
@@ -8160,6 +8177,7 @@ bool PhysXWaterSurface3D::_per_pixel_normals_shown() const {
 void PhysXWaterSurface3D::set_normal_mode(NormalMode p_mode) {
 	normal_mode = p_mode;
 	if (water_material.is_valid()) {
+		_set_shader_feature(SHADER_FEATURE_VERTEX_NORMALS, !_per_pixel_normals_shown());
 		water_material->set_shader_parameter("per_pixel_normals", _per_pixel_normals_shown());
 	}
 }
@@ -8978,6 +8996,7 @@ void PhysXWaterSurface3D::_rebuild() {
 	water_material->set_shader_parameter("open_sea_beyond", open_sea_beyond);
 	water_material->set_shader_parameter("water_level", _level());
 	water_material->set_shader_parameter("choppiness", choppiness);
+	_set_shader_feature(SHADER_FEATURE_VERTEX_NORMALS, !_per_pixel_normals_shown());
 	water_material->set_shader_parameter("per_pixel_normals", _per_pixel_normals_shown());
 	flow_cells.clear(); // solved again for the new square once its seabed is known (_configure_solver())
 	cached_live_velocity.clear();
@@ -10587,7 +10606,7 @@ void PhysXWaterSurface3D::_seed_shader_features() {
 	features_cache_name = key.finish();
 	uint32_t f = 0;
 	if (WorldCache::load(FEATURES_STAGE, features_cache_name, reinterpret_cast<uint8_t *>(&f), sizeof(f))) {
-		const uint32_t known = SHADER_FEATURE_SHORE_WAVES | SHADER_FEATURE_DETAIL | SHADER_FEATURE_CONTACT_FOAM | SHADER_FEATURE_FLOW | SHADER_FEATURE_SHORE_GROUND;
+		const uint32_t known = SHADER_FEATURE_SHORE_WAVES | SHADER_FEATURE_DETAIL | SHADER_FEATURE_CONTACT_FOAM | SHADER_FEATURE_FLOW | SHADER_FEATURE_SHORE_GROUND | SHADER_FEATURE_VERTEX_NORMALS;
 		shader_features |= f & known;
 		seen_underwater = f & SEEN_UNDERWATER;
 		print_verbose(vformat("PhysXWaterSurface3D: %s starts with shader features %d from its last run.", String(get_path()), shader_features));

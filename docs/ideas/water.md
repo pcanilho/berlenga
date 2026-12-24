@@ -4508,6 +4508,12 @@ specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_H
 - The surface is held back (undrawn) until its first step has settled its features, at most four frames, so the
   first variant compiled is the one kept.
 - Off switch: physics/physx_3d/water/shader_feature_variants (on). Off compiles every feature, as before.
+- 24 Dec: the normal and foam per vertex (NORMAL_MODE_PER_VERTEX, and the editor's still sheet) are a feature too. The
+  path tracer runs vertex() in its hit shaders, so the any-hit held the whole foam for a branch the default never
+  takes. The rock and body foam is read once instead of twice, and both phases of the current go through one call of
+  the foam's pattern, which compilers inline at every call. Measured on a small sea, SPIR-V instructions after
+  spirv-opt with the variant's flags folded: the vertex part alone takes the any-hit from 86,190 to 39,464 and the
+  closest hit from 311,037 to 248,318, and that pipeline's build on lavapipe from 119 s to 88 s.
 - Measured (lavapipe, Mesa shader cache off, 320x180): a default sea's two pipelines 89 s and 92 s with every feature,
   29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
   waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
