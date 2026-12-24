@@ -285,6 +285,20 @@ always 1x1 (above) is not taken off, so a scene with much of it saves less.
 docs/bench/mobile_vrs shows what each pixel was really shaded at (the derivative of FRAGCOORD in a coarse fragment is its
 size) and fails if a surface of the 1x1 list was coarse. .github/workflows/vrs-warp.yml runs it on WARP, Microsoft's
 software Direct3D 12 device, the only one without a GPU that shades coarsely, and compares its stills with full rate ones.
+It draws without a depth test (`--no-depth-test`): WARP stops in every draw that has one under a rate image (#822). First right
+run, 24 Dec, 960x540 at the default sensitivity, on against off:
+
+| | pixels shaded | 128 pixel block, worst | worst allowed by the content |
+|---|---|---|---|
+| Mobile, still / turning | 47 / 46% | 39.6 / 40.5 dB | 37.8 / 39.4 dB |
+| Forward+, still / turning | 41 / 42% | 39.4 / 40.6 dB | 38.1 / 39.7 dB |
+
+No tile of the still pictures was coarser than its own full-rate picture asks, and no 1x1 surface was coarse. "Allowed" is the
+full-rate picture averaged over the fragments its own detail asks for: what the sensitivity costs when every rate is right.
+tools/vrs_compare.py fails 2 dB under it, which the build where coarse tiles stayed coarse did (down to 29.7 dB). It is under the
+45 dB of a change that must not show: the sand is softer in a 400% crop. By the same average 0.01 would hold 45 dB on this scene
+and shade 59%. The graphics card's stills decide the sensitivity.
+
 Whether a phone gets faster is for a phone to say.
 
 ## Other passes: path traced frame, motion, shadows, fog (8 Dec)
