@@ -12651,27 +12651,14 @@ RenderForwardClustered::RenderForwardClustered() {
 
 	{
 		String defines;
-		defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
-		if (is_using_radiance_octmap_array()) {
-			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
-		}
+		defines += get_setting_defines();
 		defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 		defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
-		bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
-		if (force_vertex_shading) {
-			defines += "\n#define USE_VERTEX_LIGHTING\n";
-		}
-
-		bool specular_occlusion = GLOBAL_GET("rendering/reflections/specular_occlusion/enabled");
-		if (!specular_occlusion) {
-			defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
-		}
-
-		if (GLOBAL_GET("rendering/driver/depth_prepass/enable")) {
-			// Opaque colour passes write no depth: a material that writes feedback may force early fragment tests.
-			defines += "\n#define OPAQUE_DEPTH_PREPASS\n";
-		}
+		// Opaque colour passes write no depth: a material that writes feedback may force early fragment tests.
+		defines += ShaderRD::setting_define("rendering/driver/depth_prepass/enable", [](const Variant &p_value) {
+			return bool(p_value) ? String("#define OPAQUE_DEPTH_PREPASS") : String();
+		});
 		if (OS::get_singleton()->has_environment("BERLENGA_LATE_DEPTH_TESTS")) {
 			// Diagnosis: leaves the materials that write feedback to the driver's late depth tests, to measure their cost.
 			defines += "\n#define FEEDBACK_LATE_DEPTH_TESTS\n";
@@ -12679,13 +12666,6 @@ RenderForwardClustered::RenderForwardClustered() {
 		if (peel_shades_twice()) {
 			defines += "\n#define PEEL_SHADES_TWICE\n";
 		}
-
-#ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		bool texture_streaming = GLOBAL_GET("rendering/textures/streaming/enabled");
-		if (texture_streaming) {
-			defines += "\n#define TEXTURE_STREAMING\n";
-		}
-#endif
 
 		{
 			//lightmaps
