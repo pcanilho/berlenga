@@ -84,7 +84,7 @@ TEST_CASE("[RenderRaytracing][TetCage] Pieces cover the mesh exactly, inside the
 		source_area[t] = 0.5 * tri_normal(positions[indices[t * 3]], positions[indices[t * 3 + 1]], positions[indices[t * 3 + 2]]).length();
 		piece_area[t] = 0.0;
 	}
-	bool inside = true, winding = true, barycentric = true, every_tet_has_pieces = true;
+	bool inside = true, winding = true, barycentric = true, shared = true, every_tet_has_pieces = true;
 	for (uint32_t tet = 0; tet < cage.tet_count(); tet++) {
 		if (cage.tet_first_triangle[tet] == cage.tet_first_triangle[tet + 1]) {
 			every_tet_has_pieces = false;
@@ -106,9 +106,16 @@ TEST_CASE("[RenderRaytracing][TetCage] Pieces cover the mesh exactly, inside the
 						inside = false;
 					}
 				}
-				CHECK(cage.vertex_source_triangle[vi] == s);
+				// A shared vertex names one of its triangles: another one, only for a point on a vertex or an edge both have.
+				const uint32_t own = cage.vertex_source_triangle[vi];
 				const Vector3 w = cage.vertex_barycentric[vi];
-				const Vector3 rebuilt = positions[indices[s * 3]] * w.x + positions[indices[s * 3 + 1]] * w.y + positions[indices[s * 3 + 2]] * w.z;
+				for (int j = 0; own != s && j < 3; j++) {
+					const uint32_t v = indices[own * 3 + j];
+					if (w[j] > 1e-6f && v != indices[s * 3] && v != indices[s * 3 + 1] && v != indices[s * 3 + 2]) {
+						shared = false;
+					}
+				}
+				const Vector3 rebuilt = positions[indices[own * 3]] * w.x + positions[indices[own * 3 + 1]] * w.y + positions[indices[own * 3 + 2]] * w.z;
 				if (rebuilt.distance_to(cage.positions[vi]) > 1e-4f) {
 					barycentric = false;
 				}
@@ -118,6 +125,23 @@ TEST_CASE("[RenderRaytracing][TetCage] Pieces cover the mesh exactly, inside the
 	CHECK(inside);
 	CHECK(winding);
 	CHECK(barycentric);
+	CHECK(shared);
+	// Each mesh vertex is one piece vertex.
+	LocalVector<uint32_t> uses;
+	uses.resize(positions.size());
+	for (uint32_t &u : uses) {
+		u = 0;
+	}
+	for (uint32_t vi = 0; vi < cage.positions.size(); vi++) {
+		for (int c = 0; c < 3; c++) {
+			uses[indices[cage.vertex_source_triangle[vi] * 3 + c]] += cage.vertex_barycentric[vi][c] == 1.0f ? 1 : 0;
+		}
+	}
+	bool once = true;
+	for (uint32_t u : uses) {
+		once = once && u <= 1;
+	}
+	CHECK(once);
 	CHECK(every_tet_has_pieces);
 	// Relative to the triangle, or to a mean one for the float-rounding slivers at the sphere's poles. Piece
 	// vertices are stored as floats, so a small piece's area is good to about 1e-4.

@@ -345,8 +345,9 @@ its curve parameter in per-blade data. That is what this step finishes.
 - Memory: 128 bytes a blade in place of 96 (both halves; the previous half does not use its fourth vec4).
 
 Cloud, lavapipe, Mobile, 64x36, grass of radius 12 and density 300 with one shadowed sun, GPU time of a frame, medians
-of two launches each: 494 and 478 ms before, 400 and 438 after; with no blades drawn 231 to 298. Not measured on a phone
-or the 4090. Pictures, before against after: without a state byte-identical; plain grass 75.6 dB, no pixel off by more
+of two launches each: 494 and 478 ms before, 400 and 438 after; with no blades drawn 231 to 298. Four more launches in the
+order before, after, after, before, on an idle machine: 551, 442, 416, 502 ms (213 to 232 without blades). One launch each
+at a phone's 1280x720: 631 ms before, 518 after (255 to 267 without blades). Not measured on a phone or the 4090. Pictures, before against after: without a state byte-identical; plain grass 75.6 dB, no pixel off by more
 than 16/255; every map at once (grazed, four meadows mown, flood, regrowth, snow, wet, frost, salt; wide view) 43.4 dB on
 Mobile and 43.3 dB on Forward+, about 200 of 518,400 pixels off, all single pixels on the edges of cut hay, whose shift is
 rounded; path traced, a settled frame is byte-identical.

@@ -152,17 +152,22 @@ before by 20 levels of 255 (RMS), about half a pixel, and the last by 2, where i
 eased in their shader. `--changeover=motion` changes the captured set and its size: the vectors show no movement, as with all captured.
 
 Counted in the bamboo meadow (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200`, default settings, lavapipe, surfaces shaded in
-part with `BERLENGA_PT_HIT_WORK=1` so it fits a 16 GB machine): 956 MultiMeshes of plants with cages. Until its cages are built a MultiMesh is
-captured whole, so the first 200 frames are the dear ones:
+part with `BERLENGA_PT_HIT_WORK=1` so it fits a 16 GB machine): 965 MultiMeshes of plants, with the wind running (the bench stops
+its clock at `--frames`; counts after that are of a still meadow). Until its cages are built a MultiMesh is captured whole:
 
-| Frame | Waiting for cages | On their cages | Split by copy | Vertices captured by copy | Captured whole | Captures held back |
+| Frame | Waiting for cages | On their cages | Split by copy | Thousand vertices by copy, drawn / held | Plants captured whole, drawn / held | Grass tiles, drawn / held |
 |---|---|---|---|---|---|---|
-| 10 | 868 | 88 | 7 | 39,000 | 2,683,000 | 430 of 526 |
-| 90 | 201 | 727 | 25 | 443,000 | 1,650,000 | 109 of 193 |
-| 215 | 201 | 751 | 8 | 293,000 | 0 | 0 of 12 |
+| 10 | 956 | 7 | 2 | 400 / 237 | 1,910 / 4,875 | 275 / 8,677 |
+| 50 | 352 | 568 | 33 | 472 / 308 | 969 / 3,148 | 604 / 942 |
+| 95 | 0 | 926 | 22 | 407 / 272 | 188 / 171 | 1,290 / 2,037 |
+| 105 | 0 | 932 | 16 | 429 / 190 | 135 / 224 | 1,328 / 1,998 |
 
-From then on only the nearest copies are captured, and all of them every frame. The 201 still waiting then had no capture
-either.
+(Counted before the cages came sooner, [tetrahedral-cages.md](tetrahedral-cages.md); they are all there by frame 40 since.) Then
+about 0.6 million plant vertices are captured a frame, and a third to a half of the plants' captures wait a frame or two: the
+grass tiles near the camera, 3.3 million vertices, take most of what `dynamic_blas_update_triangle_budget` lets a frame refit.
+Fewer rows a blade for the rays was looked at and left (24 Dec). The largest distance between a six segment blade and one of
+three, over every lean the wind gives it, is 2 to 3% of its height: for a 0.6 m blade under one pixel (1080 lines, NVIDIA's limit
+in their HPG 2026 foliage paper) only from 10 to 17 m on. The tiles captured lie within 6 m, where it is 2 to 4 pixels.
 `RT_MEM_STATS=N` prints these counts: `RT_COPY_SPLIT` (MultiMeshes by state) and `RT_CAPTURE_REACH` (captures drawn and held
 back, by why they are captured), with `cages_queued` beside the cages.
 
