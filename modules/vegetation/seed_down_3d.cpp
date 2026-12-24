@@ -191,12 +191,6 @@ void SeedDown3D::release_at(const Vector3 &p_position, int p_kind, int p_count) 
 	}
 }
 
-// Aloft the seed moves with the wind at its height and falls at its falling speed; the closing pappus of a damp
-// seed falls two to three times faster (Seale et al. 2022). Turbulence near the ground lifts and drops it: a
-// vertical gust w' as an Ornstein-Uhlenbeck process (Langevin model of dispersal; Nathan et al. 2002, Nature 418)
-// with sigma_w about 1.25 u* and u* about a tenth of the local wind (neutral surface layer), its Lagrangian time
-// about 0.5 z / sigma_w (Wilson and Sawford 1996), so the gusts near the grass are short. No drift correction for
-// the turbulence's change with height (Thomson 1987): a seed near the ground lingers a little too long.
 // The world's answers for one chunk of the seeds. On worker threads.
 void SeedDown3D::_step_ahead(uint32_t p_chunk, const WorldWeather *p_weather) {
 	const uint32_t end = MIN((p_chunk + 1) * STEP_AHEAD_CHUNK, seeds.size());
@@ -228,8 +222,9 @@ void SeedDown3D::_step_seeds(float p_delta, const WorldWeather *p_weather) {
 	}
 	step_ahead.resize(seeds.size());
 	const uint32_t chunks = Math::division_round_up(uint32_t(seeds.size()), STEP_AHEAD_CHUNK);
-	// A script's weather (a stub) answers on the main thread only.
-	if (p_weather->get_script_instance() == nullptr && alive >= STEP_AHEAD_CHUNK) {
+	// A script's weather (a stub) answers on the main thread only, and so does the node's own height, which stands in
+	// for the ground where there is no weather.
+	if (p_weather->has_provider() && p_weather->get_script_instance() == nullptr && alive >= STEP_AHEAD_CHUNK) {
 		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
 		pool->wait_for_group_task_completion(pool->add_template_group_task(this, &SeedDown3D::_step_ahead, p_weather, chunks, -1, true, SNAME("SeedDown3D seeds")));
 	} else {
@@ -278,6 +273,12 @@ void SeedDown3D::_step_seeds(float p_delta, const WorldWeather *p_weather) {
 	}
 }
 
+// Aloft the seed moves with the wind at its height and falls at its falling speed; the closing pappus of a damp
+// seed falls two to three times faster (Seale et al. 2022). Turbulence near the ground lifts and drops it: a
+// vertical gust w' as an Ornstein-Uhlenbeck process (Langevin model of dispersal; Nathan et al. 2002, Nature 418)
+// with sigma_w about 1.25 u* and u* about a tenth of the local wind (neutral surface layer), its Lagrangian time
+// about 0.5 z / sigma_w (Wilson and Sawford 1996), so the gusts near the grass are short. No drift correction for
+// the turbulence's change with height (Thomson 1987): a seed near the ground lingers a little too long.
 void SeedDown3D::_step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_weather, const StepAhead &p_ahead) {
 	if (p_seed.lying >= 0.0f) {
 		p_seed.lying += p_delta;
