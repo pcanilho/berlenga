@@ -822,6 +822,7 @@ public:
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
 	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
 	AABB mesh_get_rest_aabb(RID p_mesh) const;
+	AABB mesh_get_lod_aabb(RID p_mesh) const;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;

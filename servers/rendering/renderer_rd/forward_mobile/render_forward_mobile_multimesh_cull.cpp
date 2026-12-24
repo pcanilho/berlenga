@@ -334,6 +334,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		// or by what the instance declares its material moves a vertex when larger (its vertex_motion_bound, or the room
 		// its node leaves past the MultiMesh's box).
 		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		const AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
 		float reach = 0.0f;
 		for (const GeometryInstanceSurfaceDataCache *s = inst->surface_caches; s; s = s->next) {
 			if (s->shader && (s->shader->uses_vertex || s->shader->writes_modelview_or_projection)) {
@@ -350,6 +351,12 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.aabb_size[0] = aabb.size.x;
 		job.aabb_size[1] = aabb.size.y;
 		job.aabb_size[2] = aabb.size.z;
+		job.lod_position[0] = lod_box.position.x;
+		job.lod_position[1] = lod_box.position.y;
+		job.lod_position[2] = lod_box.position.z;
+		job.lod_size[0] = lod_box.size.x;
+		job.lod_size[1] = lod_box.size.y;
+		job.lod_size[2] = lod_box.size.z;
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;

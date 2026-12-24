@@ -2784,6 +2784,15 @@ AABB MeshStorage::mesh_get_rest_aabb(RID p_mesh) const {
 	return mesh->aabb;
 }
 
+// The box a record's level of detail is measured to: the vertices' own, not a custom AABB's. A level's error is of the
+// shape at rest, while a custom AABB holds the farthest any effect may move a vertex: measured to that, a grass within
+// some 25 m counted as at the camera and drew in full (docs/ideas/gpu-driven-plants.md).
+AABB MeshStorage::mesh_get_lod_aabb(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL_V(mesh, AABB());
+	return mesh->aabb.size == Vector3() ? mesh->custom_aabb : mesh->aabb; // No size: the shader places its vertices.
+}
+
 AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 	AABB box = _mesh_get_own_aabb(p_mesh, p_skeleton);
 	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);

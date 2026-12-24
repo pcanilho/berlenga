@@ -4849,6 +4849,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
 		AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		const AABB lod_box = parts ? aabb : mesh_storage->mesh_get_lod_aabb(layout.mesh);
 		// What the instance declares its material moves a vertex (as UE's MaxWorldPositionOffsetDisplacement grows the
 		// bounds its shadow and instance culling test) is never cut: _instance_motion_margin().
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), _instance_motion_margin(inst));
@@ -4860,6 +4861,12 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.aabb_size[0] = aabb.size.x;
 		job.aabb_size[1] = aabb.size.y;
 		job.aabb_size[2] = aabb.size.z;
+		job.lod_position[0] = lod_box.position.x;
+		job.lod_position[1] = lod_box.position.y;
+		job.lod_position[2] = lod_box.position.z;
+		job.lod_size[0] = lod_box.size.x;
+		job.lod_size[1] = lod_box.size.y;
+		job.lod_size[2] = lod_box.size.z;
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;
@@ -5118,6 +5125,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	MultiMeshCull::Job job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 	AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+	const AABB lod_box = mesh_storage->mesh_get_lod_aabb(layout.mesh);
 	const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), _instance_motion_margin(inst)); // as _mm_cull_element()
 	aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
 	job.aabb_position[0] = aabb.position.x;
@@ -5127,6 +5135,12 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	job.aabb_size[0] = aabb.size.x;
 	job.aabb_size[1] = aabb.size.y;
 	job.aabb_size[2] = aabb.size.z;
+	job.lod_position[0] = lod_box.position.x;
+	job.lod_position[1] = lod_box.position.y;
+	job.lod_position[2] = lod_box.position.z;
+	job.lod_size[0] = lod_box.size.x;
+	job.lod_size[1] = lod_box.size.y;
+	job.lod_size[2] = lod_box.size.z;
 	job.plane_count = 0; // the views' own
 	job.count = count;
 	job.stride = layout.stride;

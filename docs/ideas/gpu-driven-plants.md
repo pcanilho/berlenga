@@ -823,6 +823,22 @@ material of the mesh itself. It now comes from the parts' material when the mesh
 where they share a shader but not a material, the first part's uniforms drive all of them, as with a mesh's own surfaces;
 the meadow then has no draw without a state. The tree leaf shader is 3,551 instructions with the fallback, 622 without.
 
+### The box a level is chosen by (24 Dec)
+
+A record's level was chosen by the distance to its culling box. Plants in a field declare the farthest any effect may move
+a vertex (`PlantGenerator.get_displacement_bound()`: 12.3 m for a 2.4 m silver grass, 7.2 m for a raspberry), and the cull
+adds a third of the box's longest side. So a copy within some 25 m counted as at the camera and drew in full. The job now
+carries a second box, the mesh's own without its motion, for the level alone; culling keeps the grown one.
+
+Epic's Nanite Foliage page (Unreal Engine 5.7) names the same trap: an artist sets the largest offset for the worst case,
+the bounds become overly conservative, and foliage moves to skinning, whose bounds follow the pose.
+
+A field of 400 plants of four kinds at 3 to 60 m, 1080p: 1.37 to 0.16 million camera triangles, the sun's cascades 2.37 to
+1.49 and 3.04 to 2.14. Against every triangle drawn the mean colour is within 0.08 of 255 and the leaf cover within 1%.
+
+Open: the grown box still holds a plant in view long after it left. The two largest parts of the bound, far cards that grow
+2.8 times and the far scale of 1.6, only happen far away.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom

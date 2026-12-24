@@ -26,6 +26,8 @@ struct MultiMeshCullJobRD {
 	float node[12];
 	float aabb_position[4];
 	float aabb_size[4];
+	float lod_position[4]; // The box the records' level of detail is measured to: the mesh's own, without its motion.
+	float lod_size[4];
 	float planes[6][4];
 	uint32_t count;
 	uint32_t stride;
@@ -68,4 +70,4 @@ struct MultiMeshCullJobRD {
 	// LOD distance is at least its distance from here times w. w 0: none.
 	float lod_light[4];
 };
-static_assert(sizeof(MultiMeshCullJobRD) == 352); // multimesh_cull.glsl Job, std430
+static_assert(sizeof(MultiMeshCullJobRD) == 384); // multimesh_cull.glsl Job, std430
