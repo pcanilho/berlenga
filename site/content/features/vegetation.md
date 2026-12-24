@@ -169,7 +169,7 @@ share: "tall-meadow.jpg"
 - **Per-stem sway** (always on): each frond, cane and stem rocks about its own base at a frequency set by its height and stiffness.
 - **Near and far meshes** (`PlantSpecies.near_meshes`, `near_range`): heavier meshes near the camera, crossfaded with dithering a few plants at a time.
 - **Far thinning** (`PlantSpecies.far_color`; VegetationField3D `far_reach`, `far_shell`): plants thin out one by one in blue-noise order with distance, out to three times their range, and leave their colour on the ground beyond, with no tile pops; taller cover drapes on to the horizon as a shell.
-- **Far plants as volume** (`VegetationField3D.far_volume`): past their range, plants keep a porous voxel shell of their leaf cover out to 150 m.
+- **Far plants as volume** (`VegetationField3D.far_volume`): past their range, plants keep their leaf cover as fewer, larger leaves out to 150 m.
 - **Plant impostors** (`PlantGenerator.make_impostor()`, `add_impostors()`, `impostor_range`): large plants turn into octahedral impostors past a range in raster (brambles and bracken past 15 m), while path tracing keeps the meshes; an oak wood view drops from 3.91M to 2.98M triangles.
 - **Plant surveys** (`VegetationField3D.plant_survey`; `PlantSurvey`: `records`, `min_height`, `complete`): surveyed trees and shrubs stand at their measured position and height, as the closest variant by crown form; a complete survey replaces the generated plants in its area.
 
