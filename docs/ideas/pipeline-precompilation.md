@@ -462,9 +462,18 @@ Nodes that change a drawn shader during play, from a search of every `set_shader
 | `TreeGenerator` (all shared leaf shaders) | a fire first publishes its maps | prepared |
 | `TerrainMaterial3D`, `WeatherSkyMaterial` | only when a setting or a layer changes | at once, as before |
 
-Others make a shader the first time something appears (the sea's two underwater passes at the first dive, breakers'
-lips, hair snow, waterfall contact sheets, ground dust, fog curtains). Nothing older is on screen there to keep, so
-they need the other half of Unreal's rule, holding the new thing back until it is ready: not built yet.
+Others make a shader the first time something appears. Nothing older is on screen there to keep, so they take the other
+half of Unreal's rule: the new thing is held back until it is ready. `ShaderReplacement::add_for_mesh()` and
+`RenderingServer.shader_prepare_for_mesh()` compile a shader for a mesh that is not drawn yet; the owner shows it when
+told. Holding back is the last resort, so what can be foreseen is asked for earlier:
+
+| First use | Asked for | Shown |
+|---|---|---|
+| Water's two underwater passes | at load when an earlier run went under this water (kept beside the shader features in the world cache), else once the camera is within 15 m of the water | when ready; a dive before that has clear water |
+| Breakers' lips | when the first lips are built (on the GPU path: as soon as the node looks for them) | when ready |
+
+A walk past a lake in the valley froze for 1.9 s (cloud, GPU work skipped) as the camera first came within 2 m of its
+surface: 280 ms to read and translate the two shaders, 780 ms waiting for their compile.
 
 Test: docs/bench/shader_replacement (raster, and `--pt`).
 

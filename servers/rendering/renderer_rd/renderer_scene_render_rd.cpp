@@ -1900,7 +1900,11 @@ void RendererSceneRenderRD::update() {
 }
 
 void RendererSceneRenderRD::shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) {
-	shader_replacements.push_back({ p_shader, p_replaced_shader, p_callback });
+	shader_replacements.push_back({ p_shader, p_replaced_shader, RID(), true, p_callback });
+}
+
+void RendererSceneRenderRD::shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) {
+	shader_replacements.push_back({ p_shader, RID(), p_mesh, p_traced, p_callback });
 }
 
 void RendererSceneRenderRD::_update_shader_replacements() {
@@ -1908,7 +1912,7 @@ void RendererSceneRenderRD::_update_shader_replacements() {
 		const PendingReplacement &replacement = shader_replacements[i];
 		if (!replacement.callback.is_valid()) {
 			shader_replacements.remove_at_unordered(i); // Whoever asked is gone.
-		} else if (_shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
+		} else if (replacement.mesh.is_valid() ? _shader_ready_for_mesh(replacement.shader, replacement.mesh, replacement.traced) : _shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
 			MessageQueue::get_main_singleton()->push_callable(replacement.callback);
 			shader_replacements.remove_at_unordered(i);
 		} else {

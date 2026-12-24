@@ -741,8 +741,19 @@ private:
 	float breaker_stat_spray_rate = 0.0f;
 	float breaker_stat_ms = 0.0f;
 	RandomPCG breaker_rng;
+	// The passes drawn for the first time during play (the underwater ones, the breakers' lips) are held back until
+	// their shaders are compiled.
+	struct FirstUse {
+		Ref<ShaderReplacement> replacement;
+		uint32_t features = 0;
+		String defines;
+	};
 	Ref<ShaderMaterial> breaker_material;
 	LocalVector<StringName> breaker_params;
+	FirstUse breaker_first_use;
+	bool _breaker_ready();
+	void _breaker_prepared();
+	void _make_breaker_material(const Ref<Shader> &p_shader);
 	Ref<Material> _breaker_material();
 	void _update_breakers();
 	// The lips' build on its own thread (physics/physx_3d/water/breakers_thread, read every frame): see _update_breakers().
@@ -1065,10 +1076,14 @@ private:
 		SHADER_FEATURE_FLOW = 8,
 		SHADER_FEATURE_SHORE_GROUND = 16,
 	};
+	// Kept beside them in the world cache: the camera went under this water, so the next run compiles for it at load.
+	static constexpr uint32_t SEEN_UNDERWATER = 1 << 16;
+	bool seen_underwater = false;
 	uint32_t shader_features = 0;
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
 	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
 	void _seed_shader_features();
+	void _store_shader_features() const;
 	String _water_src() const { return _water_src(shader_features); }
 	String _water_src(uint32_t p_features) const;
 	// Whether water_material still draws with this node's own shader. Asked every frame: the sources (hundreds of
@@ -1090,6 +1105,7 @@ private:
 	uint32_t shader_features_pending = 0;
 	void _prepare_variant();
 	void _variant_ready();
+	void _first_use_add(FirstUse &r_use, const String &p_defines, const Ref<Mesh> &p_mesh, bool p_traced) const;
 	Vector2 current;
 	float flow_period = 2.0f;
 	// Solved flow per ripple cell (x, z m/s), empty = the uniform current.
@@ -1209,6 +1225,11 @@ private:
 	MeshInstance3D *underwater_fog_instance = nullptr;
 	Ref<ShaderMaterial> underwater_fog_material;
 	Ref<ShaderMaterial> underwater_surface_material;
+	Ref<Mesh> underwater_quad;
+	FirstUse underwater_first_use;
+	bool _underwater_ready();
+	void _underwater_prepared();
+	void _make_underwater_materials(const Ref<Shader> &p_fog, const Ref<Shader> &p_surface);
 	LocalVector<StringName> underwater_shared_params; // uniforms the passes copy from water_material
 	// Lamps under the water (docs/ideas/water.md "Lamp beams under water"): the nearest omni and spot lights
 	// below the surface, found every half second while the camera is under, scattered into beams.
