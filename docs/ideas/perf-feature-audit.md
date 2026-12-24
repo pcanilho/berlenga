@@ -40,6 +40,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `cull_uncut` | few | most MultiMesh draws |
 | `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
 | `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
+| `rt_captures_unposed` of `rt_captures` | 0 | above 0: captured plants work their wind out at every vertex. In a traced frame `state_records` is only what the captures read |
 | `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
