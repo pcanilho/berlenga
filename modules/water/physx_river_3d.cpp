@@ -21,6 +21,7 @@
 #include "flow_poisson.h"
 #include "physx_water_mist_3d.h"
 #include "physx_water_surface_3d.h"
+#include "water_drop_range.h"
 #include "water_fall_sound.h"
 #include "water_foam_shared.h"
 #include "water_sediment.h"
@@ -4914,6 +4915,9 @@ void PhysXRiver3D::_build_fall_effects() {
 			dm->set_roughness(0.25f);
 			drop->set_material(dm);
 			spray->set_draw_pass_mesh(0, drop);
+			const float range = WaterDropRange::end(spray->get_amount(), 0.12f); // The largest drops, by PARAM_SCALE.
+			spray->set_visibility_range_end(range);
+			spray->set_visibility_range_end_margin(0.05f * range);
 			add_child(spray, false, INTERNAL_MODE_BACK);
 			fall_effects.push_back(spray);
 		}
