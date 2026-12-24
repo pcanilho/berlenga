@@ -80,7 +80,9 @@ clusters of an assembly in each virtual shadow map page (Unreal 5.6 on; Horizon 
 receives them, after Bittner et al. 2011): against the view's box, and against the grid of what the camera sees
 (`shadow_receiver_mask`) that already takes whole plants. A kept cascade is drawn for later cameras as well, so a part's
 box has room there for its cards at any distance. The shadow views come between the camera's two phases and leave as much
-list room for the second as the first took; what does not fit is drawn with its plant.
+of the camera's list room for the second as the first took; what does not fit is drawn with its plant. In a wood the camera
+fills its room, so the shadow views have room of their own after it: none at first, then a quarter more than what they asked
+for, counted every 16 frames, up to the 65,535 workgroups one dispatch may hold (17 MB; the river valley's 36,000 take 11 MB).
 
 The compute reads no more storage buffers than before (8, which is all some phones allow): phase one's counts, the hidden
 ones and the lists' lengths are further parts of the counters buffer.
@@ -111,6 +113,10 @@ of `docs/bench/phone_meadow` (3 m apart, 640x360), where little is hidden: 12.1 
 The sun's shadows, by the same line's `shadow_triangles`: 19.0 M to 15.5 M in the meadow (its parts 10.3 M to 6.8 M, with
 1903 MultiMeshes and 1.58 M parts tested in all, 26,208 of 32,768 workgroups). Between bamboos 4 m apart 11.3 M to between
 5.3 M and 6.5 M, by the cascades drawn that frame.
+
+With the camera's room cut from 32,768 to 13,000 workgroups to fill it on purpose, the first frame that draws shadows finds no
+room (877,082 parts drawn untested, shadows 9.3 M of 9.3 M triangles), and the next has 18,402 of its own: nothing untested,
+6.8 M of 10.3 M, and the same picture to the last bit as with room to spare.
 
 The picture is the same to the last bit with plants tested whole, and with the leaves too but for two pixels, by at most 3 of
 255 (one of the two also changes between two runs). A hazel, a rowan and three bamboos (`docs/bench/mobile_parity

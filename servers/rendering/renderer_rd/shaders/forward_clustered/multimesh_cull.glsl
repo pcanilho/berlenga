@@ -397,6 +397,7 @@ layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
 	uint tested; // this frame's totals (RenderingServer.get_perf_feature_counters())
 	uint kept;
 	uint uncut;
+	uint shadow_groups; // workgroups the shadow views asked for (params.parts_shadow_after)
 	PartRange ranges[]; // per command, then per phase 2 copy
 }
 part_ranges;
@@ -673,7 +674,7 @@ layout(push_constant, std430) uniform Params {
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j); MODE_PART_SETUP: 1 to leave out shadow views' commands
 	uint group_base; // MM_CULL_BATCHED, and MODE_CLUSTER_FILL with MM_CLUSTER_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries); MM_CULL_BASIC: the counters in a part of the counters buffer
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
-	uint parts_keep_back; // MODE_PART_SETUP, MODE_PART_ARGS: 1 leaves as many workgroups as the pass before took to one still to come
+	uint parts_shadow_after; // MODE_PART_SETUP, MODE_PART_ARGS of shadow views: the camera's workgroups, of which as many as its first phase took stay free for its second (1: it has none; 0: the camera's pass)
 }
 params;
 
@@ -1221,7 +1222,8 @@ void main() {
 	}
 #elif defined(MODE_PART_SETUP) || defined(MODE_PART_ARGS)
 	// given holds the pass before until MODE_PART_ARGS writes this one's.
-	const uint capacity = part_ranges.capacity - (params.parts_keep_back != 0u ? min(part_ranges.given, part_ranges.capacity - part_ranges.first - part_ranges.given) : 0u);
+	const uint pass_first = part_ranges.first + part_ranges.given;
+	const uint capacity = part_ranges.capacity - min(part_ranges.given, params.parts_shadow_after - min(pass_first, params.parts_shadow_after));
 #ifdef MODE_PART_SETUP
 	// job: the first command of this dispatch; command_count: one past its last.
 	uint c = params.job + gl_GlobalInvocationID.x;
@@ -1250,6 +1252,9 @@ void main() {
 	r.items = r.fresh + hidden;
 	uint groups = (r.items + 63u) / 64u;
 	if (groups > 0u) {
+		if (params.parts_shadow_after != 0u) {
+			atomicAdd(part_ranges.shadow_groups, groups);
+		}
 		uint first = PART_UNCUT;
 		if (groups <= capacity && part_ranges.used < capacity) {
 			first = atomicAdd(part_ranges.used, groups);
@@ -1265,7 +1270,7 @@ void main() {
 	// One thread: the workgroups the setup before gave out.
 	if (gl_LocalInvocationID.x == 0u) {
 		// used is held at the capacity, where the passes of this frame's next phase carry on.
-		uint first = part_ranges.first + part_ranges.given;
+		uint first = pass_first;
 		uint used = min(part_ranges.used, capacity);
 		part_ranges.first = first;
 		part_ranges.used = used;
