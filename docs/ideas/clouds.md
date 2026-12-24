@@ -2446,3 +2446,17 @@ drift in fractions of a pixel a frame it showed as a darker patch behind the clo
 
 Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
 average. It did not cure the patch, and left the cloud's trailing edge ragged.
+
+## The air in blocks under the reprojection (24 Dec 2026)
+
+Reprojected, the half resolution pass draws one screen pixel of each 8x8 block. The projection turned its ray to that pixel, but
+the uv stayed at the block's center, and the clear sky behind the clouds (`QUARTER_RES_COLOR`) is read by uv. So all 64 pixels of a
+block got the same air: flat blocks that no number of frames settled, seen where the air changes fast, round the sun. `SCREEN_UV` and
+volumetric fog in that pass had the same fault. The uv now goes to the drawn pixel (`reproject_uv`, sky.glsl).
+
+Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column to the next, of 255:
+
+| | at a block's edge | elsewhere |
+|---|---|---|
+| before, frame 200 | 6.9 | 0.3 |
+| after, frame 200 | 0.9 | 0.8 |
