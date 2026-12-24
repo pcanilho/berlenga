@@ -138,6 +138,8 @@ func _ready() -> void:
 # grows by its rules, and the complete survey keeps it out too.
 const FOREST := 2000.0
 const FOREST_TREES := 4000
+const FOREST_RANGE := 300.0 # the trees' visibility range
+const NEAR_END := 1.53 # of the range: where a streamed surveyed tree has shrunk away (VegetationField3D::_far_known_end())
 const STAND := Rect2(300, 0, 160, 160) # a closed stand inside it: crowns of 4 m radius side by side, 8 m apart
 
 func _forest() -> void:
@@ -148,7 +150,7 @@ func _forest() -> void:
 	tree.density = 0.7
 	tree.canopy_radius = 2.2
 	tree.canopy_opacity = 0.9
-	tree.visibility_range = 300.0
+	tree.visibility_range = FOREST_RANGE
 	tree.far_color = Color(0.07, 0.16, 0.08, 0.8)
 	tree.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(60, 90)) # cliffs only
 	tree.set_rule_fade(PlantSpecies.RULE_SLOPE, 0.0)
@@ -284,6 +286,27 @@ func _forest_test(truth: Dictionary) -> void:
 		closure += float(field.get_canopy_at(Vector3(q.x, 0, q.y)).get("closure", 0.0)) / 25.0
 	check(absf(closure - PI / 4.0 * 0.9) < 0.05, "a closed stand closes %.2f of the canopy map (surveyed %.2f)" % [closure, PI / 4.0 * 0.9])
 	check(missing == 0, "every surveyed tree past 400 m has its far tree (%d missing)" % missing)
+	# Past stream_radius the streamed tiles still in the scene draw their trees whole, the far trees all others.
+	var streamed := {}
+	for s in 2:
+		for q in field.get_placements(s):
+			var at := Vector2(q.x, q.z).snapped(Vector2(0.01, 0.01))
+			if truth.has(at):
+				streamed[at] = true
+	var both := 0
+	var neither := 0
+	var past := 0
+	for at in truth:
+		var e: float = at.distance_to(eye)
+		if e < field.stream_radius:
+			continue
+		var gone: bool = e >= FOREST_RANGE * NEAR_END
+		past += 1 if streamed.has(at) and not gone else 0
+		both += 1 if streamed.has(at) and far.has(at) and not gone else 0
+		neither += 1 if (not streamed.has(at) or gone) and not far.has(at) else 0
+	check(past > 0, "streamed tiles reach past stream_radius (%d surveyed trees on them)" % past)
+	check(both == 0, "no surveyed tree stands both streamed and as a far tree (%d do)" % both)
+	check(neither == 0, "every surveyed tree past stream_radius is drawn (%d are not)" % neither)
 
 # A cone crown on a stem, its foot at the origin.
 func _cone(h: float, r: float) -> ArrayMesh:
