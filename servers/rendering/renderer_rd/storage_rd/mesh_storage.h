@@ -54,8 +54,7 @@ class MeshStorage : public RendererMeshStorage {
 public:
 	// Bumped when the cluster hierarchy build changes its output (page file names include it).
 	// 2: compressed meshes' pages also hold the mesh's own position stream (raster page reads), groups sized for it.
-	// 4: a mesh of thin open pieces (leaves) keeps its area in the resident hierarchy too.
-	static constexpr uint32_t CLUSTER_DAG_VERSION = 4;
+	static constexpr uint32_t CLUSTER_DAG_VERSION = 3;
 	// A run of a hierarchy's clusters (first_cluster .. + cluster_count, contiguous in the table and the index
 	// buffer) that clodBuild made as one group, or part of one split to fit a page. center/radius/error: the
 	// group's simplified bounds (the clusters' own error in the table rows); depth: the DAG level.

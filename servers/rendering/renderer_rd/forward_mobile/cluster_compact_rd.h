@@ -62,9 +62,10 @@ class ClusterCompactRD {
 	static constexpr uint32_t STATE_JOB_UINTS = 4;
 	static constexpr uint32_t VISIBLE_UINTS = 2;
 	// The gathered indices of a frame: a third of a million triangles at first, then what the frames before needed, up to
-	// eight million (32 MB). What does not fit is drawn whole.
+	// eight million (32 MB). What does not fit is drawn whole. Halved or less when a period of viewports needed that little.
 	static constexpr uint32_t INDICES_MIN = 1u << 20;
 	static constexpr uint32_t INDICES_MAX = 1u << 23;
+	static constexpr uint32_t SHRINK_PERIOD = 600;
 
 	static ClusterCompactRD *singleton;
 
@@ -85,7 +86,8 @@ class ClusterCompactRD {
 	uint32_t index_capacity = 0;
 	uint32_t job_needed = 0;
 	uint32_t visible_needed = 0;
-	uint32_t index_needed = 0; // the most any viewport took, as the GPU counted it some frames later
+	uint32_t index_needed = 0; // the most any viewport took in this period, as the GPU counted it some frames later
+	uint32_t index_period = 0; // viewports drawn in it
 
 	struct Source {
 		RID pack; // ClusterPack

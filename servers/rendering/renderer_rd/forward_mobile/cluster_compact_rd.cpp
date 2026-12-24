@@ -121,7 +121,18 @@ void ClusterCompactRD::begin() {
 		remake(visible_buffer, visible_capacity * VISIBLE_UINTS, 0, "Cluster compaction list");
 		remade = true;
 	}
-	if (job_needed > 0 && grow(MAX(index_needed, 1u), INDICES_MIN, INDICES_MAX, index_capacity)) {
+	// One heavy moment (a mesh drawn at full detail, a camera cut) does not keep its memory for good.
+	bool shrunk = false;
+	if (++index_period == SHRINK_PERIOD) {
+		const uint32_t enough = uint32_t(CLAMP(uint64_t(index_needed) * 5 / 4, uint64_t(INDICES_MIN), uint64_t(INDICES_MAX)));
+		if (enough <= index_capacity / 2) {
+			index_capacity = enough;
+			shrunk = true;
+		}
+		index_period = 0;
+		index_needed = 0;
+	}
+	if ((job_needed > 0 && grow(MAX(index_needed, 1u), INDICES_MIN, INDICES_MAX, index_capacity)) || shrunk) {
 		if (gathered_buffer.is_valid()) {
 			rd->free_rid(gathered_buffer);
 		}
