@@ -1,0 +1,175 @@
+# Berlenga: the physics scenes (docs/bench/phone_*) as Android apps on an emulator, with PhysX, Blast and Flow in the engine
+# (tools/phone_test.sh). Proves that they start, simulate and draw there. Not speed: the emulator draws on the processor.
+name: Phone physics (Android)
+on:
+  push:
+    branches: ["claude/phone-physx-emulator-*"]
+    paths: [".github/workflows/phone-physx-android.yml", "tools/phone_test.sh", "docs/bench/phone_*/**", "misc/dist/phone_test/**", "modules/**", "servers/**"]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: phone-physx-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # This commit's engine: the editor, and the library that replaces the release's in the Android template.
+  engine:
+    name: engine (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            cache: precheck-linux-editor-v2|
+            fallback: release-linux-x86_64-editor-single|
+            options: platform=linuxbsd target=editor accesskit=no
+            out: bin
+          - name: android
+            cache: phone-physx-android|
+            fallback: phone-test-android|
+            options: platform=android arch=x86_64 target=template_debug generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes
+            out: platform/android/java/lib/libs/debug/x86_64
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: ${{ matrix.cache }}${{ github.sha }}
+          restore-keys: |
+            ${{ matrix.cache }}
+            ${{ matrix.fallback }}
+
+      - uses: ./.github/actions/apt-update
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Libraries
+        if: matrix.name == 'linux'
+        run: sudo apt-get install -yq build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin > /dev/null
+
+      - name: Android NDK
+        if: matrix.name == 'android'
+        run: |
+          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+
+      - name: PhysX SDKs (Android arm64 + x86_64)
+        if: matrix.name == 'android'
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
+
+      - name: Build
+        run: scons ${{ matrix.options }} $PHYSX_SCONS_ARGS optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
+
+      - name: Save build cache
+        if: ${{ !cancelled() && matrix.name == 'android' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: ${{ matrix.cache }}${{ github.sha }}
+        continue-on-error: true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-${{ matrix.name }}
+          path: |
+            ${{ matrix.out }}/godot.linuxbsd.*
+            ${{ matrix.out }}/*.so*
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    name: Android emulator (${{ matrix.gpu }})
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: [swiftshader, lavapipe]
+    env:
+      # The app around the engine library: its Android template.
+      RELEASE: build-a7f97b69
+      SCENES: phone_physx phone_physics phone_cloth phone_flow phone_fluid phone_lens phone_water
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-*
+          path: engine
+
+      - name: Editor and Android template
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The app around the library comes from the release: Gradle's part changes rarely.
+          id=${RELEASE#build-}
+          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p "berlenga-export-templates-android-$id.tpz"
+          unzip -q "berlenga-export-templates-android-$id.tpz" templates/android_debug.apk
+          find engine -type f | xargs ls -la
+          mkdir -p lib/x86_64
+          cp "$(find engine/engine-android -name 'libgodot*.so' | head -1)" lib/x86_64/libgodot_android.so
+          zip -q -d templates/android_debug.apk 'lib/*/libgodot_android.so'
+          zip -q -0 templates/android_debug.apk lib/x86_64/libgodot_android.so
+          unzip -l templates/android_debug.apk 'lib/*'
+          editor=$(find "$PWD/engine/engine-linux" -name 'godot.linuxbsd.editor.*' | head -1)
+          chmod +x "$editor"
+          echo "GODOT=$editor" >> "$GITHUB_ENV"
+          echo "ANDROID_TEMPLATE=$PWD/templates/android_debug.apk" >> "$GITHUB_ENV"
+
+      - name: Emulator, Mesa
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers xvfb libpulse0 > /dev/null
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator "build-tools;36.1.0" "system-images;android-36;google_apis;x86_64" > /dev/null
+          "$ANDROID_HOME/emulator/emulator" -version | head -1
+          "$ANDROID_HOME/emulator/emulator" -help-gpu || true
+          ls "$ANDROID_HOME/emulator/lib64/vulkan" || true
+
+      - name: Export
+        run: |
+          for scene in $SCENES; do
+            args=(); [ $scene != phone_flow ] || args=(--out=user:/)
+            SCENE=$scene JAVA_HOME=$JAVA_HOME_21_X64 tools/phone_test.sh export out/$scene.apk "${args[@]}"
+          done
+
+      - name: Boot
+        run: EMULATOR_LOG=out/emulator.log tools/phone_test.sh emulator ${{ matrix.gpu }}
+
+      - name: Run
+        run: |
+          failed=
+          for scene in $SCENES; do
+            echo "::group::$scene"
+            SCENE=$scene tools/phone_test.sh run out/$scene.apk out/$scene 1500 || failed="$failed $scene"
+            echo "::endgroup::"
+            grep -hoE "PHONE_SCENE .*" out/$scene/log.txt | tail -1 || true
+          done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-physx-${{ matrix.gpu }}
+          path: |
+            out
+            !out/**/*.apk
+          retention-days: 7
