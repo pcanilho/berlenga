@@ -759,9 +759,9 @@ void call_frame(void *p_userdata, uint32_t p_index) {
 // from each (a shadow map, as bakers take ambient occlusion), a leaf lit along one where nothing of the parts lies above.
 struct CrownLight {
 	static constexpr int DIRS = 13;
-	// The texels of a direction's depth map, squared: 1024, 3 cm texels on a 30 m tree, for planes and cards (512 lit
-	// leaves 3-10% more). A fitted map's texels are the plant's outline's alone, not its bounding sphere's.
-	int sm = 1024;
+	// The texels of a direction's depth map, squared, fitted to the plant's outline: leaves and needles shade each other
+	// within a few centimetres (8 mm texels on a 30 m spruce; 3 cm ones lit an aspen's cards a tenth too much).
+	static constexpr int sm = 2048;
 	int sm_w[DIRS];
 	int sm_h[DIRS];
 	float sm_texel[DIRS];
@@ -773,7 +773,7 @@ struct CrownLight {
 	Vector3 centre;
 	LocalVector<float> sm_depth;
 
-	void build(const LocalVector<BakeSurface> &p_surfaces, const Vector3 &p_centre, const Vector3 &p_half, const StringName &p_task, int p_fitted_size = 0) {
+	void build(const LocalVector<BakeSurface> &p_surfaces, const Vector3 &p_centre, const Vector3 &p_half, const StringName &p_task) {
 		centre = p_centre;
 		int nd = 0;
 		dirs[nd] = Vector3(0, 1, 0);
@@ -795,25 +795,19 @@ struct CrownLight {
 		for (int d = 0; d < DIRS; d++) {
 			wts[d] /= wsum;
 		}
-		sm = p_fitted_size > 0 ? p_fitted_size : sm;
 		sm_depth.resize(DIRS * sm * sm);
 		for (int d = 0; d < DIRS; d++) {
 			sm_r[d] = Math::abs(dirs[d].y) > 0.999f ? Vector3(1, 0, 0) : Vector3(0, 1, 0).cross(dirs[d]).normalized();
 			sm_u[d] = dirs[d].cross(sm_r[d]);
-			sm_w[d] = sm;
-			sm_h[d] = sm;
-			sm_texel[d] = 2.0f * MAX(p_half.length(), 0.01f) / sm;
-			if (p_fitted_size > 0) {
-				// As many texels, spent on the box as seen along the direction: a spruce is ten times as high as wide.
-				const float half_r = MAX(sm_r[d].abs().dot(p_half), 0.01f);
-				const float half_u = MAX(sm_u[d].abs().dot(p_half), 0.01f);
-				sm_texel[d] = 2.0f * Math::sqrt(half_r * half_u) / sm;
-				do {
-					sm_texel[d] *= 1.01f;
-					sm_w[d] = int(Math::ceil(2.0f * half_r / sm_texel[d])) + 2;
-					sm_h[d] = int(Math::ceil(2.0f * half_u / sm_texel[d])) + 2;
-				} while (int64_t(sm_w[d]) * sm_h[d] > int64_t(sm) * sm);
-			}
+			// As many texels, spent on the box as seen along the direction: a spruce is ten times as high as wide.
+			const float half_r = MAX(sm_r[d].abs().dot(p_half), 0.01f);
+			const float half_u = MAX(sm_u[d].abs().dot(p_half), 0.01f);
+			sm_texel[d] = 2.0f * Math::sqrt(half_r * half_u) / sm;
+			do {
+				sm_texel[d] *= 1.01f;
+				sm_w[d] = int(Math::ceil(2.0f * half_r / sm_texel[d])) + 2;
+				sm_h[d] = int(Math::ceil(2.0f * half_u / sm_texel[d])) + 2;
+			} while (int64_t(sm_w[d]) * sm_h[d] > int64_t(sm) * sm);
 			sm_bias[d] = 2.0f * sm_texel[d];
 		}
 		auto draw_shadow = [&](uint32_t p_d) {
@@ -1089,14 +1083,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		leafy = leafy || s.occlusion.size() || s.cut >= 0.0f || s.hashed || s.tint > 0.0f;
 	}
 	const bool has_sun = p_filtered_light && leafy;
-	// The needles of a shoot shade each other within a centimetre or two: 8 mm texels on a 30 m spruce.
-	constexpr int SUN_MAP_SIZE = 2048;
 	CrownLight crown;
 	float lit_fit[4][CrownLight::DIRS] = {};
 	// The leaves in the sun, and those weighed by their cosine to it (what a Lambert leaf reflects).
 	Vector<uint8_t> sun_data[2];
 	if (has_sun) {
-		crown.build(surfaces, centre, box.size * 0.5f, SNAME("Bake plant impostor sun"), SUN_MAP_SIZE);
+		crown.build(surfaces, centre, box.size * 0.5f, SNAME("Bake plant impostor sun"));
 		crown.sun_fit(lit_fit);
 		for (Vector<uint8_t> &v : sun_data) {
 			v.resize(atlas * atlas * 4);

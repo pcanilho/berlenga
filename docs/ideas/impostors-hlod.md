@@ -138,6 +138,9 @@ colours mean other things) stay merged, which keeps their look exactly.
    sigma), their matrix measured on the plant's triangles (`leaf_facing`: the leaves' area seen from the side and from
    above) and widened by their roughness, with GGX's masking on the leaf, on the leaves in the sun.
    The sun's depth maps hold 2048 x 2048 texels fitted to the plant's outline (8 mm on a 35 m spruce, 7 cm before).
+   The path tracer's far cards and planes read the same maps: aspen cards 1.19 to 1.10 times the shoots' light, planes
+   1.17 to 1.05; birch cards 1.05 to 0.99.
+   A tree of instanced shoots is baked with each shoot posed at its records in turn, not from one laid out mesh.
    No newer method was found that a phone can draw: neural prefiltering (Bako et al., "Deep Appearance Prefiltering",
    ACM TOG 2022) runs a network per sample.
    Checked against the path traced tree under the sun alone, 12 suns (elevation 15, 35, 60 degrees; 0, 60, 120, 180
