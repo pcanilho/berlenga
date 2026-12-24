@@ -4365,6 +4365,10 @@ bool GrassField3D::_fill_start(TileFill *p_job, bool p_at_once) {
 			const_cast<Node *>(n)->connect(SceneStringName(tree_exiting), drop);
 		}
 	}
+	// Nor may the map's data be replaced under it.
+	if (p_job->map && !p_job->map->is_connected(SNAME("bake_applying"), drop)) {
+		p_job->map->connect(SNAME("bake_applying"), drop);
+	}
 	p_job->due = fill_clock + FILL_DUE;
 	p_job->wanted = fill_clock;
 	p_job->task = WorkerThreadPool::get_singleton()->add_native_task(&GrassField3D::_fill_run, p_job, true, "GrassField3D tile");

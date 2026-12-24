@@ -6,7 +6,7 @@ extends SceneTree
 # 2. A tile's old blades stay until its new ones are there: one shown at both ends of a move is shown all the way.
 # 3. Every stop settles within SETTLE_MOST updates: tiles the workers have not finished when due come when ready, the old
 #    ones shown until then, so two walks need not take the same number.
-# 4. A field, its map or its canopy freed with tiles on their way does no harm.
+# 4. A map baked again on the way leaves the same blades; a field, its map or its canopy freed with tiles on their way does no harm.
 # Prints PASS/FAIL lines and quits.
 
 const SETTLE_MOST := 120
@@ -89,7 +89,8 @@ func names(g: GrassField3D) -> Dictionary:
 
 
 # Walks the stops; at each the tiles once settled, the updates they took and those of the last stop that went missing on the way.
-func walk(g: GrassField3D) -> Array:
+# bakes: the map is baked again every third update of the first 30 at each stop, with tiles on their way.
+func walk(g: GrassField3D, bakes := false) -> Array:
 	var got := []
 	for at in STOPS:
 		cam.position = at
@@ -99,6 +100,8 @@ func walk(g: GrassField3D) -> Array:
 		var gone := {}
 		var builds := g.get_tile_builds()
 		while quiet < 40:
+			if bakes and updates < 30 and updates % 3 == 1:
+				map.queue_bake()
 			await process_frame
 			updates += 1
 			quiet += 1
@@ -163,6 +166,19 @@ func run() -> void:
 	for i in STOPS.size():
 		most = maxi(most, maxi(workers[i].updates, again[i].updates))
 	check("every stop settles within %d updates" % SETTLE_MOST, most <= SETTLE_MOST, most)
+
+	# The map baked again and again while tiles are on their way: a bake replaces the arrays the workers read.
+	var bakes := [0]
+	map.baked.connect(func() -> void: bakes[0] += 1)
+	c.free()
+	cam.position = STOPS[0]
+	c = make_field(false) # as the first two: what a field keeps of its last stops is part of its state
+	var rebaked: Array = await walk(c, true)
+	var wrong := 0
+	for i in STOPS.size():
+		for k in at_once[i].tiles:
+			wrong += int(not rebaked[i].tiles.has(k) or rebaked[i].tiles[k] != at_once[i].tiles[k])
+	check("the same blades with the map baked on the way", wrong == 0 and bakes[0] >= 10, [bakes[0], wrong])
 
 	# Freed while tiles are on their way.
 	cam.position = Vector3(-90, 30, -60)
