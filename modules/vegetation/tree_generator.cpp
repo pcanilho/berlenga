@@ -18725,6 +18725,28 @@ static bool is_shrub(TreeGenerator::Preset p_preset);
 static float leaf_keep(float p_error, float p_length) {
 	return 1.0f / Math::pow(1.0f + p_error / p_length, 2.0f);
 }
+// A far mesh's own triangles are a level under this key until _promote_lod1() makes them the surface's.
+static constexpr float FAR_BASE_ERROR = 0.001f;
+// The levels leaves (flowers, mistletoe) p_length long thin at, each with its share. A far mesh starts at a share of its own
+// (half, or 0.15 on a light one; trees.md 8d): it is drawn from the near range on, close up while the near mesh is still being
+// built, and path traced, all nearer than its first level's error is a pixel. The levels finer than that share fall away.
+static LocalVector<TreeLod> leaf_levels(float p_length, bool p_shrub, bool p_gorse, bool p_far, bool p_light) {
+	LocalVector<TreeLod> levels;
+	if (p_far) {
+		TreeLod base = TREE_LODS[p_light ? 2 : 0];
+		base.keep = MAX(base.keep, leaf_keep(base.error, p_length));
+		base.error = FAR_BASE_ERROR;
+		levels.push_back(base);
+	}
+	for (TreeLod level : tree_lods(p_shrub, p_gorse)) {
+		level.keep = leaf_keep(level.error, p_length);
+		if (p_far && level.keep > 0.75f * levels[0].keep) {
+			continue; // Under a quarter fewer than it starts with.
+		}
+		levels.push_back(level);
+	}
+	return levels;
+}
 // How far a leaf's or flower's vertices reach from its base, its first.
 static float part_reach(const PackedVector3Array &p_verts, int p_first, int p_count) {
 	float reach = 0.0f;
@@ -24634,10 +24656,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							}
 						}
 						length = lengths > 0 ? MAX(length / lengths, 1e-4f) : 1.0f;
-						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
-							const float bound = leaf_keep(level.error, length);
-							const float keep = light_far_meshes && far_leaves && level.error <= TREE_LODS[2].error ? MAX(level.keep, bound) : bound;
-							const float grow = 1.0f / Math::sqrt(keep);
+						for (const TreeLod &level : leaf_levels(length, is_shrub(preset) && !far_leaves, preset == PRESET_GORSE, far_leaves && far_lod1, light_far_meshes)) {
+							const float grow = 1.0f / Math::sqrt(level.keep);
 							PackedInt32Array idx;
 							for (uint32_t i = 0; i < b.parts.size(); i++) {
 								const Vector4i pt = b.parts[i];
@@ -24651,7 +24671,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 									continue;
 								}
 								const float u = float((uint32_t(i) * 2654435761u) >> 8) / 16777216.0f;
-								if (u >= keep) {
+								if (u >= level.keep) {
 									continue;
 								}
 								const int v0 = b.verts.size();
@@ -24704,10 +24724,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							}
 						}
 						length = lengths > 0 ? MAX(length / lengths, 1e-4f) : 1.0f;
-						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
-							const float bound = leaf_keep(level.error, length);
-							const float keep = light_far_meshes && far_leaves && level.error <= TREE_LODS[2].error ? MAX(level.keep, bound) : bound;
-							const float grow = 1.0f / Math::sqrt(keep);
+						for (const TreeLod &level : leaf_levels(length, is_shrub(preset) && !far_leaves, preset == PRESET_GORSE, far_leaves && far_lod1, light_far_meshes)) {
+							const float grow = 1.0f / Math::sqrt(level.keep);
 							PackedInt32Array idx;
 							int pos = 0;
 							auto whole = [&](int p_to) {
@@ -24733,7 +24751,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								}
 								// A fixed hash per leaf, so each level's survivors are a subset of the level before.
 								const float h = float((ui * 2654435761u) >> 8) / 16777216.0f;
-								if (h >= keep) {
+								if (h >= level.keep) {
 									continue;
 								}
 								const int nv = b.verts.size();
@@ -27279,17 +27297,12 @@ void TreeGenerator::_fire_crown(const Builder &p_leaves) {
 // levels stay, and vertices only LOD 0 used are dropped. Beyond the near range raster already
 // drew LOD 1 or coarser; the path tracer, which draws LOD 0, now sees LOD 1 there too.
 void TreeGenerator::_promote_lod1(Builder &r_b, Dictionary &r_lods) const {
-	const Variant first = TREE_LODS[0].error;
+	const Variant first = FAR_BASE_ERROR;
 	if (!r_lods.has(first)) {
 		return;
 	}
 	r_b.indices = r_lods[first];
 	r_lods.erase(first);
-	const Variant second = TREE_LODS[2].error; // The 0.2 level (0.1 sits between it and the first).
-	if (light_far_meshes && r_lods.has(second)) {
-		r_b.indices = r_lods[second];
-		r_lods.erase(second);
-	}
 	_compact_vertices(r_b, r_lods, nullptr);
 }
 
@@ -27588,9 +27601,6 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		flat.flat_only = true;
 		levels.push_back(flat);
 	}
-	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
-		levels.push_back(level);
-	}
 	// A conifer's needle brush is two crossed sprays, consecutive parts: they are kept or pruned together and grow
 	// about their shared base, so a survivor stays a brush. Pruned one by one, nearly every brush left at the 0.2
 	// level was a single flat spray grown 2.6 times, and from above a pine stand read as flat plates on bare stems
@@ -27614,14 +27624,26 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		}
 		elem_len = n > 0 ? elem_len / n : 0.0f;
 	}
-	for (TreeLod &level : levels) {
-		if (elem_len > 0.0f && !level.flat_only) {
-			// A light far mesh draws its 0.2 level from the near range on, nearer than that error is a pixel (_promote_lod1()):
-			// the levels it starts from keep at least the ladder's share.
-			const float keep = leaf_keep(level.error, elem_len);
-			level.keep = light_far_meshes && far_leaves && level.error <= TREE_LODS[2].error ? MAX(level.keep, keep) : keep;
-		}
+	const bool far = far_leaves && far_lod1;
+	const LocalVector<TreeLod> ladder = leaf_levels(elem_len > 0.0f ? elem_len : 1.0f, is_shrub(preset) && !far_leaves, preset == PRESET_GORSE, far, light_far_meshes);
+	// Small leaves fall under a pixel well before the ladder's 5 cm level: halfway levels before it, down to where half the leaves
+	// would stay. A cliff yew (leaves of 4 cm) drew all its 575 thousand triangles to 62 m at 1440p.
+	const float finest = MAX(levels.is_empty() ? 0.0f : 1.5f * levels[0].error, ladder[0].error < TREE_LODS[0].error ? 1.5f * ladder[0].error : 0.0f);
+	LocalVector<TreeLod> small;
+	for (float error = 0.5f * TREE_LODS[0].error; !far && elem_len > 0.0f && error > finest && leaf_keep(error, elem_len) <= 0.5f; error *= 0.5f) {
+		TreeLod level = TREE_LODS[0];
+		level.error = error;
+		level.keep = leaf_keep(error, elem_len);
+		small.insert(0, level);
 	}
+	for (const TreeLod &level : ladder) {
+		while (!small.is_empty() && small[0].error < level.error) {
+			levels.push_back(small[0]);
+			small.remove_at(0);
+		}
+		levels.push_back(level);
+	}
+	const uint32_t thinned_levels = levels.size() - (levels[0].flat_only ? 1 : 0);
 	// The near mesh's leaves drawn with fewer triangles, all of them in place: the leaf itself (its flat copy) or its simple
 	// twin, whole, without midribs, or as diamonds, each where its outline has moved by no more than the level's error
 	// (measured on a sample of the leaves). Before the first level that drops leaves these are levels of their own: an
@@ -27690,7 +27712,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 			}
 			drawn = drawing.triangles;
 		}
-		const uint32_t thinned_from = levels.size() - tree_lods(is_shrub(preset), preset == PRESET_GORSE).size();
+		const uint32_t thinned_from = levels.size() - thinned_levels;
 		LocalVector<TreeLod> with;
 		for (uint32_t li = 0; li < levels.size(); li++) {
 			for (int d : own_levels) {
