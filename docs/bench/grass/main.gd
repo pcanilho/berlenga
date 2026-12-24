@@ -3300,8 +3300,9 @@ func _checks() -> void:
 	# Rocks (GrassField3D.obstacles): no blade roots inside a boulder, blades right up to its foot.
 	var rock := Vector4(c.x + 2.0, 0.0, c.y + 1.0, 0.7)
 	grass.obstacles = PackedVector4Array([rock])
-	for i in 3:
+	for i in 40: # The new tiles are filled on workers: the old ones stay until then.
 		grass.update_at(cam.global_position)
+		await get_tree().process_frame
 	var r_in := 0
 	var r_by := 0
 	for ch in grass.get_children(true):
