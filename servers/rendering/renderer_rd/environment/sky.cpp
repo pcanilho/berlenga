@@ -55,18 +55,18 @@ using namespace RendererRD;
 #define RB_HALF_TEXTURE SNAME("half_texture")
 #define RB_HALF_DEPTH SNAME("half_reprojection_depth")
 #define RB_QUARTER_TEXTURE SNAME("quarter_texture")
-// render_mode half_res_reprojection: the pass drawn at a quarter of each axis, the full
-// resolution resolve that HALF_RES_COLOR then reads, and last frame's resolve.
+// render_mode half_res_reprojection: the pass drawn at a quarter of each axis, and the full resolution resolve that
+// HALF_RES_COLOR then reads: two take turns, this frame's written from last frame's (SkyReprojectState::resolved).
 #define RB_REPROJECT_NEW SNAME("reproject_new")
 #define RB_REPROJECT_NEW_PAIR SNAME("reproject_new_pair")
 #define RB_REPROJECT_OUT SNAME("reproject_out")
-#define RB_REPROJECT_HISTORY SNAME("reproject_history")
-#define RB_REPROJECT_ACC SNAME("reproject_acc")
+#define RB_REPROJECT_RESOLVE_0 SNAME("reproject_resolve_0")
+#define RB_REPROJECT_RESOLVE_1 SNAME("reproject_resolve_1")
 #define RB_REPROJECT_STATE SNAME("sky_reproject")
 #define RB_REPROJECT_NEW_DEPTH SNAME("reproject_new_depth")
 #define RB_REPROJECT_NEW_DEPTH_PAIR SNAME("reproject_new_depth_pair")
-#define RB_REPROJECT_DEPTH_ACC SNAME("reproject_depth_acc")
-#define RB_REPROJECT_DEPTH_HISTORY SNAME("reproject_depth_history")
+#define RB_REPROJECT_DEPTH_0 SNAME("reproject_depth_0")
+#define RB_REPROJECT_DEPTH_1 SNAME("reproject_depth_1")
 #define RB_HIDDEN_FIND SNAME("hidden_find")
 #define RB_HIDDEN_MASK_0 SNAME("hidden_mask_0")
 #define RB_HIDDEN_MASK_1 SNAME("hidden_mask_1")
@@ -687,7 +687,7 @@ static _FORCE_INLINE_ void store_transform_3x3(const Basis &p_basis, float *p_ar
 	p_array[11] = 0;
 }
 
-void SkyRD::_render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, float p_border_size, float p_res_luminance_multiplier, bool p_float_color_dither) {
+void SkyRD::_render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, float p_border_size, float p_res_luminance_multiplier, bool p_float_color_dither, const Vector2 &p_half_res_jitter) {
 	SkyPushConstant sky_push_constant;
 
 	memset(&sky_push_constant, 0, sizeof(SkyPushConstant));
@@ -708,6 +708,8 @@ void SkyRD::_render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineC
 	sky_push_constant.brightness_multiplier = p_brightness_multiplier;
 	sky_push_constant.res_luminance_multiplier = p_res_luminance_multiplier > 0.0f ? p_res_luminance_multiplier : p_luminance_multiplier;
 	sky_push_constant.float_color_dither = p_float_color_dither;
+	sky_push_constant.half_res_jitter[0] = p_half_res_jitter.x;
+	sky_push_constant.half_res_jitter[1] = p_half_res_jitter.y;
 	store_transform_3x3(p_orientation, sky_push_constant.orientation);
 
 	RenderingDevice::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(p_fb);
@@ -1079,7 +1081,12 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 				u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 			}
 		} else {
-			RID half_texture = p_render_buffers->has_texture(RB_SCOPE_SKY, RB_REPROJECT_OUT) ? p_render_buffers->get_texture(RB_SCOPE_SKY, RB_REPROJECT_OUT) : (p_render_buffers->has_texture(RB_SCOPE_SKY, RB_HALF_TEXTURE) ? p_render_buffers->get_texture(RB_SCOPE_SKY, RB_HALF_TEXTURE) : RID());
+			StringName half_name = RB_HALF_TEXTURE;
+			if (p_render_buffers->has_texture(RB_SCOPE_SKY, RB_REPROJECT_RESOLVE_0) && p_render_buffers->has_custom_data(RB_REPROJECT_STATE)) {
+				const Ref<SkyReprojectState> state = p_render_buffers->get_custom_data(RB_REPROJECT_STATE);
+				half_name = state->resampled ? RB_REPROJECT_OUT : (state->resolved ? RB_REPROJECT_RESOLVE_1 : RB_REPROJECT_RESOLVE_0);
+			}
+			RID half_texture = p_render_buffers->has_texture(RB_SCOPE_SKY, half_name) ? p_render_buffers->get_texture(RB_SCOPE_SKY, half_name) : RID();
 			if (half_texture.is_valid() && p_version != SKY_TEXTURE_SET_HALF_RES) {
 				u.append_id(half_texture);
 			} else {
@@ -2588,14 +2595,24 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 
 	// The pass's targets: drawn into, or stored into by the compute variant.
 	const uint32_t pass_target_usage = RD::TEXTURE_USAGE_SAMPLING_BIT | (p_mode == SKY_RES_RASTER ? RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT : RD::TEXTURE_USAGE_STORAGE_BIT);
-	RID out_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_OUT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
-	RID acc_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_ACC, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, size);
-	RID history_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_HISTORY, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
+	// This frame's resolve and last frame's, which change places every frame.
+	const uint32_t resolve_usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+	const RID resolve_tex[2] = {
+		p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_RESOLVE_0, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, resolve_usage, RD::TEXTURE_SAMPLES_1, size),
+		p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_RESOLVE_1, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, resolve_usage, RD::TEXTURE_SAMPLES_1, size)
+	};
 	// Each pixel's distance to what it shows (REPROJECTION_DEPTH), drawn beside the colour, carried with
 	// the history, and used to reproject the pixel itself (Unreal's volumetric render target keeps its tracing depth
 	// for the same reason): one plane for the layer was right only for clouds lying on it.
-	RID depth_acc_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_ACC, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, size);
-	RID depth_history_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_HISTORY, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
+	const RID resolve_depth_tex[2] = {
+		p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_0, RD::DATA_FORMAT_R32_SFLOAT, resolve_usage, RD::TEXTURE_SAMPLES_1, size),
+		p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_1, RD::DATA_FORMAT_R32_SFLOAT, resolve_usage, RD::TEXTURE_SAMPLES_1, size)
+	};
+	const RID history_tex = resolve_tex[state->resolved];
+	const RID depth_history_tex = resolve_depth_tex[state->resolved];
+	state->resolved ^= 1;
+	const RID acc_tex = resolve_tex[state->resolved];
+	const RID depth_acc_tex = resolve_depth_tex[state->resolved];
 
 	// The frame number the sky shader reads as REPROJECTION_FRAME, so a shader knows which of its pixels it draws
 	// (the low four bits) and how many times it has drawn it (the rest): its samples per pixel can be stratified.
@@ -2856,9 +2873,6 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	RD::get_singleton()->compute_list_dispatch_threads(compute_list, size.x, size.y, 1);
 	RD::get_singleton()->compute_list_end();
 
-	RD::get_singleton()->texture_copy(acc_tex, history_tex, Vector3(), Vector3(), Vector3(size.x, size.y, 1), 0, 0, 0, 0);
-	RD::get_singleton()->texture_copy(depth_acc_tex, depth_history_tex, Vector3(), Vector3(), Vector3(size.x, size.y, 1), 0, 0, 0, 0);
-
 	// The output. A temporal upscaler (FSR2, MetalFX temporal, DLSS) is told the jitter and takes its input as
 	// jittered, so for it the accumulation is read at this frame's jitter: the jittered view sees at NDC x what the
 	// unjittered one sees at x - jitter.x (sky.glsl: view.x = (ndc.x + P[2][0]) / P[0][0]), half that in uv; y
@@ -2867,13 +2881,17 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	// into a blur of its own).
 	const RSE::ViewportScaling3DMode scaling = p_render_buffers->get_scaling_3d_mode();
 	const bool upscaler = scaling == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scaling == RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
-	if (jitter == Vector2() || !upscaler) {
-		RD::get_singleton()->texture_copy(acc_tex, out_tex, Vector3(), Vector3(), Vector3(size.x, size.y, 1), 0, 0, 0, 0);
-	} else {
+	// The sky draw reads it so itself, where the sky shows (sky.glsl, half_res_jitter): a pass over the whole screen would
+	// filter the hidden sky too. Kept at half the screen's resolution, it is filtered at its own size here first.
+	state->output_jitter = upscaler ? Vector2(-0.5f * jitter.x, -0.5f * jitter.y) : Vector2();
+	state->resampled = divisor > 1 && state->output_jitter != Vector2();
+	if (state->resampled) {
 		pc.resample = 1.0f;
-		pc.jitter_uv[0] = -0.5f * jitter.x;
-		pc.jitter_uv[1] = -0.5f * jitter.y;
-		RD::Uniform u_acc(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, history_tex }));
+		pc.jitter_uv[0] = state->output_jitter.x;
+		pc.jitter_uv[1] = state->output_jitter.y;
+		state->output_jitter = Vector2();
+		RID out_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_OUT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, resolve_usage, RD::TEXTURE_SAMPLES_1, size);
+		RD::Uniform u_acc(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, acc_tex }));
 		RD::Uniform u_out(RD::UNIFORM_TYPE_IMAGE, 2, out_tex);
 		RID resample_set = UniformSetCacheRD::get_singleton()->get_cache(sky_reproject.shader_rd, 0, u_new, u_acc, u_out, u_layer, u_new_depth, u_depth_history, u_depth_dest);
 		RD::ComputeListID resample_list = RD::get_singleton()->compute_list_begin();
@@ -3017,7 +3035,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	material->set_as_used();
 
 	const bool reproject = shader_data->uses_half_res && shader_data->uses_half_res_reprojection && sky_scene_state.view_count == 1 && sky_reproject.pipeline.is_valid();
-	if (p_render_buffers->has_texture(RB_SCOPE_SKY, RB_REPROJECT_OUT) != reproject && (reproject || shader_data->uses_half_res)) {
+	if (p_render_buffers->has_texture(RB_SCOPE_SKY, RB_REPROJECT_RESOLVE_0) != reproject && (reproject || shader_data->uses_half_res)) {
 		// Switching between plain and reprojected half resolution: HALF_RES_COLOR reads a
 		// different texture in each, so the sky's textures start again.
 		p_render_buffers->clear_context(RB_SCOPE_SKY);
@@ -3162,7 +3180,14 @@ void SkyRD::draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_ren
 		texture_uniform_set = sky_scene_state.fog_only_texture_uniform_set;
 	}
 
-	_render_sky(p_draw_list, p_time, p_fb, pipeline, material->uniform_set, texture_uniform_set, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, border_size, p_res_luminance_multiplier, p_render_buffers->get_base_data_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32);
+	// Under a temporal upscaler the reprojected clouds are read at this frame's jitter (_reproject_half_res()).
+	Vector2 half_res_jitter;
+	if (p_render_buffers->has_texture(RB_SCOPE_SKY, RB_REPROJECT_RESOLVE_0) && p_render_buffers->has_custom_data(RB_REPROJECT_STATE)) {
+		const Ref<SkyReprojectState> state = p_render_buffers->get_custom_data(RB_REPROJECT_STATE);
+		half_res_jitter = state->output_jitter;
+	}
+
+	_render_sky(p_draw_list, p_time, p_fb, pipeline, material->uniform_set, texture_uniform_set, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, border_size, p_res_luminance_multiplier, p_render_buffers->get_base_data_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32, half_res_jitter);
 }
 
 void SkyRD::invalidate_sky(Sky *p_sky) {
