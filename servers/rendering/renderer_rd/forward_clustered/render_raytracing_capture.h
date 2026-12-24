@@ -90,7 +90,8 @@ public:
 		bool hit_no_inputs = false;
 		// vertex() writes RT_KEEP_0 (to RT_KEEP_2): what a hit needs of it that is one value over the whole copy, stored
 		// once a copy with each capture and rest record, so that a hit reads it instead of working it out again
-		// (docs/ideas/grass.md, "A hit reads what its blade kept").
+		// (docs/ideas/grass.md, "A hit reads what its blade kept"). With far_rest only the captures of cages store them: a
+		// captured plant has its shape and its normals, so its hits need none (docs/ideas/tetrahedral-cages.md).
 		bool keeps_values = false;
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
@@ -260,7 +261,7 @@ public:
 	};
 
 	static constexpr RestBlock needed_rest_block(const ShaderTraits &p_traits) {
-		return p_traits.keeps_values ? REST_KEPT : (p_traits.keeps_vertex_outputs ? REST_INPUTS : REST_NONE);
+		return p_traits.keeps_values && !p_traits.far_rest ? REST_KEPT : (p_traits.keeps_vertex_outputs ? REST_INPUTS : REST_NONE);
 	}
 
 	struct Instances {

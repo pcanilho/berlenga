@@ -6793,6 +6793,7 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 			RTVertexCapture::Layout layout;
 			layout.vertex_count = mesh_storage->mesh_surface_get_vertex_count(corners);
 			layout.instance_count = merged ? _rt_drawn_instances(source, false).count : 1;
+			layout.rest_block = surf->shader->rt_capture.keeps_values ? RTVertexCapture::REST_KEPT : RTVertexCapture::REST_NONE;
 			if (layout.point_count() == 0 || r_arena_size + layout.total_bytes() > UINT32_MAX) {
 				continue;
 			}
@@ -6811,6 +6812,7 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 			pose.assembly_group = inst->assembly_group;
 			pose.point_word = capture.arena_word + (*cage)->pose_first * 3;
 			pose.point_stride = capture.corner_stride * 3;
+			pose.keep_word = layout.rest_block == RTVertexCapture::REST_KEPT ? uint32_t((r_arena_size + layout.block_bytes()) / 4) : UINT32_MAX;
 			pose.count = layout.instance_count;
 			pose.pose_inverse = (*cage)->pose_inverse;
 			pose.capture_to_world = capture_to_world;
@@ -7658,8 +7660,12 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 			}
 			if (is_rest_surface(surf, true) || (is_part && inst->rt_motion_rest_frame == capture_budget.frame && _rests_far(surf))) {
 				const CageCapture *cage = cage_captures.getptr(surf);
-				const bool follows = is_part ? p_state->plant_poses.by_assembly.has(inst->assembly_group) : cage != nullptr;
-				(follows ? caged : still) += copies;
+				const bool follows = is_part ? p_state->plant_poses.by_assembly.has(inst->assembly_group) : cage && cage->pose != UINT32_MAX;
+				if (follows && traits.keeps_values) {
+					kept += copies;
+				} else {
+					(follows ? caged : still) += copies;
+				}
 				continue;
 			}
 			const RecordSplit *split = merged && ((is_part && _rests_far(surf)) || (!is_part && trails)) ? record_split(inst->data->base) : nullptr;
@@ -11709,6 +11715,7 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state, const LocalVe
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(capture.pose_inverse, group.rest_inverse);
 		group.point_word = capture.point_word;
 		group.point_stride = capture.point_stride;
+		group.keep_word = capture.keep_word;
 		group.first_pose = range->first;
 		group.first = poses.count;
 		group.count = capture.count;
@@ -11848,6 +11855,45 @@ void RenderRaytracing::_gather_plant_poses(RTViewportState *p_state, RTPersisten
 	}
 	const uint32_t capacity = p_persistent ? p_persistent->tlas.size() : tlas_instance_scratch.size();
 	_ensure_tlas(p_state->tlas, p_state->tlas_max_instances, capacity + cage_record_count + poses.entries.size(), "RT TLAS");
+	static const int stats_every = OS::get_singleton()->get_environment("RT_CAGE_LOD_STATS").to_int();
+	if (stats_every > 0 && RSG::rasterizer->get_frame_number() % uint32_t(stats_every) == 0) {
+		_print_plant_pose_stats(poses, p_persistent);
+	}
+}
+
+// RT_CAGE_LOD_STATS: how many of the frame's caged copies and resting parts have a pose, and read values their plant kept.
+void RenderRaytracing::_print_plant_pose_stats(const RTPlantPoses &p_poses, const RTPersistentInstances *p_persistent) const {
+	LocalVector<bool> keeps;
+	keeps.resize(p_poses.end);
+	for (bool &keep : keeps) {
+		keep = false;
+	}
+	for (const RTPlantPoses::Group &group : p_poses.groups) {
+		for (uint32_t i = 0; i < group.count; i++) {
+			keeps[group.first_pose + i] = group.keep_word != UINT32_MAX;
+		}
+	}
+	uint32_t copies[3] = {}; // Without a pose, with one, with one that holds kept values.
+	for (const CageJob &job : cage_jobs) {
+		copies[job.pose == 0 ? 0 : (keeps[job.pose - 1] ? 2 : 1)]++;
+	}
+	uint32_t parts[3] = {};
+	for (const RTPlantPoses::Entry &entry : p_poses.entries) {
+		parts[keeps[entry.pose] ? 2 : 1]++;
+	}
+	uint32_t listed = posed_parts.size();
+	if (p_persistent) {
+		for (const RTPersistentInstances::MergedPlant &plant : p_persistent->plants) {
+			listed += plant.parts.is_empty() ? 0 : 1;
+		}
+		for (uint32_t i = 0; i < p_persistent->parts_end; i++) {
+			const RTPersistentInstances::PartEntry &part = p_persistent->parts[i];
+			listed += part.merge != UINT32_MAX && part.plant == UINT32_MAX ? 1 : 0;
+		}
+	}
+	parts[0] = listed - MIN(listed, parts[1] + parts[2]);
+	print_line(vformat("RT_PLANT_POSES frame %d caged copies: %d read kept values, %d have a pose alone, %d none; parts not captured: %d read kept values, %d have a pose alone, %d stand still", RSG::rasterizer->get_frame_number(),
+			copies[2], copies[1], copies[0], parts[2], parts[1], parts[0]));
 }
 
 // Runs the passes of plant_poses.glsl in p_modes over this view's plants.
@@ -11860,7 +11906,7 @@ bool RenderRaytracing::_write_plant_poses(RTViewportState *p_state, Span<PlantPo
 		if (poses.end > poses.pose_capacity) {
 			_free_rid_if_valid(poses.pose_buffer);
 			poses.pose_capacity = poses.end + poses.end / 2;
-			poses.pose_buffer = rd->storage_buffer_create(poses.pose_capacity * 2 * 48);
+			poses.pose_buffer = rd->storage_buffer_create(poses.pose_capacity * 3 * 48); // Two frames of poses, and what the plants kept.
 			rd->set_resource_name(poses.pose_buffer, "RT plant poses");
 			poses.lost = true;
 		}
@@ -11913,10 +11959,11 @@ bool RenderRaytracing::_write_plant_poses(RTViewportState *p_state, Span<PlantPo
 			uint32_t record_words;
 			uint32_t key_base;
 			uint32_t motion_count;
-			uint32_t pad[3];
+			uint32_t kept_row;
+			uint32_t pad[2];
 			float origin_moved[4];
 		} push = { p_modes[m], count, poses.groups.size(), half * poses.pose_capacity * 3, (1 - half) * poses.pose_capacity * 3, p_record_first, rd->acceleration_structure_get_instance_size() / 4, p_key_base,
-			p_state->motion_transform_buffer_capacity / uint32_t(sizeof(RT_InstanceMotionData)), {}, { float(moved.x), float(moved.y), float(moved.z), 0.0f } };
+			p_state->motion_transform_buffer_capacity / uint32_t(sizeof(RT_InstanceMotionData)), poses.pose_capacity * 6, {}, { float(moved.x), float(moved.y), float(moved.z), 0.0f } };
 		if (m > 0) {
 			rd->compute_list_add_barrier(list);
 		}
@@ -12219,8 +12266,8 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 	}
 	material_table.upload();
 	_upload_coverage(p_state);
-	// The plants' poses take entries from the end of the motion transforms.
-	const uint64_t motion_bytes = uint64_t(motion_transforms.size() + p_state->plant_poses.end) * sizeof(RT_InstanceMotionData);
+	// The plants' poses take entries from the end of the motion transforms, two each.
+	const uint64_t motion_bytes = uint64_t(motion_transforms.size() + uint64_t(p_state->plant_poses.end) * 2) * sizeof(RT_InstanceMotionData);
 	if (p_state->plant_poses.count > 0 && motion_bytes > p_state->motion_transform_buffer_capacity) {
 		_free_rid_if_valid(p_state->motion_transform_buffer);
 		p_state->motion_transform_buffer_capacity = uint32_t((motion_bytes + motion_bytes / 2) / sizeof(RT_InstanceMotionData) * sizeof(RT_InstanceMotionData));

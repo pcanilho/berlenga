@@ -280,6 +280,9 @@ TEST_CASE("[RTVertexCapture] Rest block mirrors the captured block") {
 	CHECK_MESSAGE(RTVertexCapture::needed_rest_block(traits) == RTVertexCapture::REST_INPUTS, "Varyings, UV, UV2 or COLOR written by vertex() need the rest pose at a hit.");
 	traits.keeps_values = true;
 	CHECK_MESSAGE(RTVertexCapture::needed_rest_block(traits) == RTVertexCapture::REST_KEPT, "Values kept once a copy replace the rest pose.");
+	traits.keeps_vertex_outputs = false;
+	traits.far_rest = true;
+	CHECK_MESSAGE(RTVertexCapture::needed_rest_block(traits) == RTVertexCapture::REST_NONE, "A plant that can follow a cage keeps values with the cage's corners only.");
 
 	RTVertexCapture::Layout layout;
 	layout.vertex_count = 5;
