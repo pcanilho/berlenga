@@ -9009,9 +9009,10 @@ uint32_t RenderRaytracing::scene_elision_flags() {
 	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
 	// Once seen it stays compiled in for a while (RTVolumes::ELISION_WINDOW_USEC, as gas does): water that leaves and
 	// comes back would otherwise build its variant each time.
-	const bool bounds_media = used.transmission_volume || _materials_bound_media();
+	const bool media_named = used.transmission_volume || (RendererRD::MaterialStorage::get_singleton()->material_get_rt_named_features_in_use() & RendererRD::MaterialStorage::RT_NAMED_MEDIUM) != 0;
+	const bool bounds_media = media_named || _materials_bound_media();
 	const uint64_t now = OS::get_singleton()->get_ticks_usec();
-	if (used.transmission_volume || (bounds_media && !media_scan_unknown)) {
+	if (media_named || (bounds_media && !media_scan_unknown)) {
 		media_seen_usec = MAX(now, uint64_t(1));
 	}
 	const bool media_lately = media_seen_usec != 0 && now - MIN(media_seen_usec, now) <= RTVolumes::ELISION_WINDOW_USEC;
@@ -9039,7 +9040,7 @@ bool RenderRaytracing::_materials_bound_media() {
 // SSS_STRENGTH. Errs towards true the same way.
 bool RenderRaytracing::_materials_scatter_below_surface() {
 	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
-	if (used.subsurface_scattering) {
+	if (used.subsurface_scattering || (RendererRD::MaterialStorage::get_singleton()->material_get_rt_named_features_in_use() & RendererRD::MaterialStorage::RT_NAMED_SUBSURFACE) != 0) {
 		return true;
 	}
 	_scan_material_media();

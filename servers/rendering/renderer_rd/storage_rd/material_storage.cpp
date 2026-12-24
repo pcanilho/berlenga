@@ -2380,6 +2380,11 @@ void MaterialStorage::shader_free(RID p_rid) {
 		embedded_set.erase(p_rid);
 	}
 
+	{
+		MutexLock lock(rt_named_shaders_mutex);
+		rt_named_shaders.erase(shader);
+	}
+
 	memdelete(shader->mutex);
 
 	shader_owner.free(p_rid);
@@ -2387,6 +2392,7 @@ void MaterialStorage::shader_free(RID p_rid) {
 
 void MaterialStorage::Shader::update_rt_hashes() {
 	const String &source = code_rt.is_empty() ? code : code_rt;
+	rt_named_features = (source.contains("TRANSMISSION") && source.contains("IOR") ? RT_NAMED_MEDIUM : 0u) | (source.contains("SSS_STRENGTH") ? RT_NAMED_SUBSURFACE : 0u);
 	if (source.is_empty()) {
 		code_rt_hash = 0;
 		code_rt_hash_b = 0;
@@ -2399,6 +2405,27 @@ void MaterialStorage::Shader::update_rt_hashes() {
 	code_rt_hash_b = digest[1];
 }
 
+void MaterialStorage::_shader_update_rt_named(Shader *p_shader) {
+	MutexLock lock(rt_named_shaders_mutex);
+	p_shader->owner_count = p_shader->owners.size();
+	if (p_shader->rt_named_features != 0) {
+		rt_named_shaders.insert(p_shader);
+	} else {
+		rt_named_shaders.erase(p_shader);
+	}
+}
+
+uint32_t MaterialStorage::material_get_rt_named_features_in_use() const {
+	MutexLock lock(rt_named_shaders_mutex);
+	uint32_t features = 0;
+	for (const Shader *shader : rt_named_shaders) {
+		if (!shader->builtin_standard_3d && shader->owner_count > 0) {
+			features |= shader->rt_named_features;
+		}
+	}
+	return features;
+}
+
 void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 	Shader *shader = shader_owner.get_or_null(p_shader);
 	ERR_FAIL_NULL(shader);
@@ -2407,6 +2434,7 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 
 	shader->code = p_code;
 	shader->update_rt_hashes();
+	_shader_update_rt_named(shader);
 	String mode_string = ShaderLanguage::get_shader_type(p_code);
 
 	ShaderType new_type;
@@ -2498,6 +2526,7 @@ void MaterialStorage::shader_set_code_rt(RID p_shader, const String &p_code_rt) 
 	const bool changed = shader->code_rt != p_code_rt;
 	shader->code_rt = p_code_rt;
 	shader->update_rt_hashes();
+	_shader_update_rt_named(shader);
 
 	// Always forward: the preceding `shader_set_code()` reset rt_* to raster
 	// mirrors, so we must re-establish the RT classification even when the
@@ -2860,6 +2889,7 @@ void MaterialStorage::material_set_shader(RID p_material, RID p_shader) {
 		{
 			MutexLock lock(*material->shader->mutex);
 			material->shader->owners.erase(material);
+			_shader_update_rt_named(material->shader);
 		}
 
 		material->shader = nullptr;
@@ -2881,6 +2911,7 @@ void MaterialStorage::material_set_shader(RID p_material, RID p_shader) {
 	material->shader_type = shader->type;
 	material->shader_id = p_shader.get_local_index();
 	shader->owners.insert(material);
+	_shader_update_rt_named(shader);
 
 	if (shader->type == SHADER_TYPE_MAX) {
 		return;
