@@ -70,6 +70,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `ground_served_percent` | above 90 | low: ground pixels find no baked page |
 | `cloud_bakes_drawn` of `cloud_bakes` | equal | below: the sun is very low, or the clouds are drawn again at every sample |
 | `cloud_bake_us` | the workers' time on the clouds' shadow maps and light grid over the timed frames; falls with the frame rate, as rounds go by the clock | |
+| `screen_readers_drawn` of `screen_readers` | those in view | `screen_readers` 0 with water in the frustum: the hidden ones are drawn too |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |

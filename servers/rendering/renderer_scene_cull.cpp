@@ -852,6 +852,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_lod_bias(instance->lod_bias);
 				geom->geometry_instance->set_lod_record_scale(instance->lod_record_scale);
 				geom->geometry_instance->set_motion_bound(instance->vertex_motion_bound);
+				geom->geometry_instance->set_ignore_culling(instance->ignore_all_culling);
 				geom->geometry_instance->set_transparency(instance->transparency);
 				geom->geometry_instance->set_use_baked_light(instance->baked_light);
 				geom->geometry_instance->set_use_dynamic_gi(instance->dynamic_gi);
@@ -1553,6 +1554,9 @@ void RendererSceneCull::instance_set_ignore_culling(RID p_instance, bool p_enabl
 		instance_set_ignore_culling(part, p_enabled);
 	}
 	instance->ignore_all_culling = p_enabled;
+	if (((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_ignore_culling(p_enabled);
+	}
 
 	if (instance->scenario && instance->array_index >= 0) {
 		InstanceData &idata = instance->scenario->instance_data[instance->array_index];

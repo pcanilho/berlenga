@@ -198,6 +198,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
 	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest have nothing to capture, or rest anyway.
 	PERF_RT_BUDGET_WHOLE, // Frames that had to look again, into every one, over the run.
+	PERF_SCREEN_READERS, // Surfaces that read the screen (water, glass) tested against the camera's depth.
+	PERF_SCREEN_READERS_DRAWN, // Of those, some pixel sees and so drawn.
 	PERF_FEATURE_MAX,
 };
 
@@ -213,6 +215,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_COMPUTE_RASTER = 64,
 	PERF_READBACK_LEAVES = 128, // Counted on the CPU, but only when asked for.
 	PERF_READBACK_PREPASS = 256,
+	PERF_READBACK_SCREEN_READERS = 512,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -435,12 +438,14 @@ inline Dictionary perf_features_get() {
 		"rt_budget_instances",
 		"rt_budget_weighed",
 		"rt_budget_whole",
+		"screen_readers",
+		"screen_readers_drawn",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS, std::memory_order_relaxed);
 	return counters;
 }

@@ -2669,6 +2669,27 @@ Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame ste
 - Known limits: in the first frame back foam and wet sand can be seven frames old, and so can the water's own
   shadow map, which is drawn before the test.
 
+**Water no pixel sees is not drawn (24 Dec 2026).** The refraction's two layers and the transparent pass draw every
+surface that reads the screen up to five times a view. In depth the water's pixel shader is short (251 instructions on
+RADV) and its `vertex()` long: 25,000 instructions, 66,000 in colour. So a sea or a lake behind a hill, every pixel of it
+hidden, still paid for all its vertices five times: on a 4090 the valley's slope, where the view shows no water, spent
+about 1 ms in those passes. What others do:
+- Unreal's water mesh is a quadtree of tiles, tested one by one with occlusion queries (`r.Water.WaterMesh.OcclusionCulling`).
+  Epic's own warning is that the answers come late, so tiles can pop in when the camera turns.
+- A published 4070 measurement of a displaced ocean mesh (rtryan98.github.io, "Ocean rendering, part 2", March 2026): most of the
+  time is vertices. Levels of detail took the depth pass from 1.47 to 0.16 ms. No occlusion test there.
+
+Here (`rendering/transparency/cull_hidden_refraction`, on, Forward+): `VisibleDraws`, which already tests the water's
+textures against the frame's own depth, also takes the view's screen-reading surfaces, with their bounds, and writes the
+arguments of their indirect draws. Bounds that no pixel's segment from the near plane to the opaque depth meets get an
+empty draw in all five passes of that frame. Nothing is late, and the picture cannot change: every pixel of such a
+surface fails the depth test. The test first leaves out, for each group of 8 x 8 pixels, the boxes its frustum
+cannot meet, so more boxes cost little.
+- Always drawn: MultiMeshes, particles, materials without a depth test or that write their own depth, instances that
+  ignore culling, stereo views, probes and a multisampled depth that nothing resolved.
+- `BERLENGA_HIDDEN_DRAWS_STATS=N` logs every N frames how many draws and triangles were left out.
+- Check: `docs/bench/water_visible`, with the setting on against off.
+
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 
 Paulo's ask: water that flows, fills and floods over the ground as FluidNinja LIVE 2 and Fluid Flux

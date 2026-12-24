@@ -49,6 +49,7 @@ GROUPS = (
     "rendering/terrain/",
     "rendering/textures/stochastic_filtering",
     "rendering/textures/streaming/",
+    "rendering/transparency/cull_hidden_refraction",
 )
 # Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU). A ground tile
 # takes the pages' shader once its drawn pixels have reported (Landscape3D::_update_page_shader()).
