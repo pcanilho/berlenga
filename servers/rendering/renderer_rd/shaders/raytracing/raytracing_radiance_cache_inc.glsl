@@ -39,6 +39,12 @@
 // non-primary rough hit, not only the first bounce, once the path's footprint there (the ray cone, or the segment
 // after a diffuse scatter: Muller et al. 2021's area spread) covers half a cell (SHaRC: the voxel size).
 //
+// Among leaves and blades many bounces reach the next surface before that. Their cells are smaller instead: the cell
+// halves up to radiance_cache_fine_levels times until the footprint covers half of it, as ORCA picks its smallest voxel
+// that holds light (Greenberg 2026) and Binder et al. 2018 size theirs by the path (rt_rc_cell_size_for()). A training
+// path records in the cell a reader that came as far would look up, so a vertex still trains one cell and the larger
+// cells hold what longer segments see, not the light deep between the blades.
+//
 // Old light has to leave a cell when a lamp goes off, a door shuts or a train moves on, also where few paths train.
 // The resolve therefore ages every cell each frame, three ways:
 //  - The mean's sample count decays (RT_RC_AGE_FRAMES), so the mean spans a bounded number of frames, as SHaRC's
@@ -139,8 +145,21 @@ float rt_rc_cell_size(vec3 p) {
 	return RT_RC_CELL * exp2(level);
 }
 
-uint rt_rc_key(vec3 p, vec3 N) {
+// Levels of smaller cells for segments too short for the cells above (rendering/pathtracing/radiance_cache_fine_levels),
+// 0 without every bounce.
+uint rt_rc_fine_levels() {
+	return uint(max(get_rt_param(RT_PARAM_RADIANCE_CACHE) - 2.0, 0.0));
+}
+
+// The cell a path of footprint p_reach at p trains and reads: rt_rc_cell_size(), halved until the footprint covers half
+// of it or the levels end. The reader still tests that it does.
+float rt_rc_cell_size_for(vec3 p, float p_reach) {
 	float cell = rt_rc_cell_size(p);
+	float halvings = ceil(log2(cell / max(2.0 * p_reach, 1e-6)));
+	return cell * exp2(-clamp(halvings, 0.0, float(rt_rc_fine_levels())));
+}
+
+uint rt_rc_key_cell(vec3 p, vec3 N, float cell) {
 	ivec3 c = rt_world_cell(p, cell);
 	vec3 a = abs(N);
 	uint axis = a.x > a.y ? (a.x > a.z ? 0u : 2u) : (a.y > a.z ? 1u : 2u);
@@ -149,6 +168,10 @@ uint rt_rc_key(vec3 p, vec3 N) {
 	h = rt_rc_hash(h ^ uint(c.y));
 	h = rt_rc_hash(h ^ uint(c.z));
 	return max(rt_rc_hash(h ^ (floatBitsToUint(cell) | (axis << 1u) | side)), 1u);
+}
+
+uint rt_rc_key(vec3 p, vec3 N) {
+	return rt_rc_key_cell(p, N, rt_rc_cell_size(p));
 }
 
 // The mean's sample count (half), the frames left of the shiny mark (7 bits, RT_RC_SHINY_HOLD at most) and 9 bits of the
@@ -168,12 +191,12 @@ uint rt_rc_home(uint p_key) {
 	return rt_rc_hash(p_key ^ 0x27d4eb2fu) % RT_RC_ENTRIES;
 }
 
-// The cell's mean radiance, w = 0 when it has too few samples. r_base: the cell's entry (its first word), ~0u when it
+// The mean radiance of the cell of size p_cell, w = 0 when it has too few samples. r_base: the cell's entry (its first word), ~0u when it
 // has none; r_shiny: a path met a surface too shiny to cache in it within the last RT_RC_SHINY_HOLD frames.
-vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
+vec4 rt_rc_lookup(vec3 p, vec3 N, float p_cell, out uint r_base, out bool r_shiny) {
 	r_base = 0xffffffffu;
 	r_shiny = false;
-	uint key = rt_rc_key(p, N);
+	uint key = rt_rc_key_cell(p, N, p_cell);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;

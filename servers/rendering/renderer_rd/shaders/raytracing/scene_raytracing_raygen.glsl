@@ -279,7 +279,7 @@ bool rt_ser_hit_ends_early(uint p_flags, vec3 p_hit, float p_t) {
 		return false;
 	}
 	float reach = every ? max(p_t, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * p_t) : p_t;
-	return reach >= 0.5 * rt_rc_cell_size(p_hit) && !rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
+	return reach >= 0.5 * rt_rc_cell_size_for(p_hit, reach) && !rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
 }
 #endif
 
@@ -1860,9 +1860,9 @@ void rt_hgi_fold_last_frame(uint p_thread, uint p_threads) {
 	lights_vis_fold(p_thread, p_threads);
 }
 
-// The tier's one radiance cache write, keyed as the path tracer's (rt_rc_key of position and normal).
-void rt_hgi_rc_write(vec3 p_pos, vec3 p_normal, vec3 p_radiance, inout uint r_rng) {
-	rt_rc_write_key(rt_rc_key(p_pos, p_normal), p_radiance, r_rng);
+// The tier's one radiance cache write, keyed as the path tracer's (position, normal and the footprint the path came with).
+void rt_hgi_rc_write(vec3 p_pos, vec3 p_normal, float p_reach, vec3 p_radiance, inout uint r_rng) {
+	rt_rc_write_key(rt_rc_key_cell(p_pos, p_normal, rt_rc_cell_size_for(p_pos, p_reach)), p_radiance, r_rng);
 }
 
 // One gather ray through the path loop from bounce 1 (the start's own shading is the raster frame's): the light it
@@ -1887,6 +1887,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 	vec3 rc_normal = vec3(0.0, 1.0, 0.0);
 	vec3 rc_radiance = vec3(0.0);
 	vec3 rc_throughput = vec3(1.0);
+	float rc_reach = 0.0;
 	r_first_hit_t = -1.0;
 	[[dont_unroll]] for (uint bounce = 1u; bounce <= max_bounces; bounce++) {
 		vec3 throughput_entry = ps.throughput;
@@ -1906,6 +1907,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 			if (!rc_has && ps.hit_t > 0.0) {
 				rc_has = true;
 				rc_pos = ray_origin + ray_dir * ps.hit_t;
+				rc_reach = max(ps.hit_t, cone_width + rt_cone_spread_angle() * ps.hit_t);
 				rc_normal = ps.offset_normal;
 				rc_radiance = radiance_pre;
 				rc_throughput = throughput_entry;
@@ -1930,7 +1932,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 		vec3 past = ps.radiance - rc_radiance;
 		vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 		uint rc_rng = init_rng(p_pixel, p_frame, 7919u);
-		rt_hgi_rc_write(rc_pos, rc_normal, l, rc_rng);
+		rt_hgi_rc_write(rc_pos, rc_normal, rc_reach, l, rc_rng);
 	}
 	r_rng = ps.rng_state;
 	vec3 radiance = clamp(ps.radiance, vec3(0.0), vec3(60000.0));
@@ -2813,7 +2815,8 @@ void main() {
 				ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
 				if (rc_count < rc_records && ps.hit_t > 0.0) {
 					vec3 rc_p = ray_origin + ray_dir * ps.hit_t;
-					uint rc_key = rt_rc_key(rc_p, ps.offset_normal);
+					// The cone was widened to this hit above, so this is the footprint the hit looked the cache up with.
+					uint rc_key = rt_rc_key_cell(rc_p, ps.offset_normal, rt_rc_cell_size_for(rc_p, max(ps.hit_t, cone_width)));
 					vec3 rc_radiance = radiance_pre;
 					// The light it sent back reached the path through the medium, so it is read before that.
 					vec3 rc_t = throughput_entry * medium_transmittance;
