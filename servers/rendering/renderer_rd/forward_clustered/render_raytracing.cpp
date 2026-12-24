@@ -890,6 +890,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		guide_flatten_shader.pipeline = RD::get_singleton()->compute_pipeline_create(guide_flatten_shader.version_shader);
 	}
 
+	// The simulated gas's majorants.
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		volume_majorants_shader.shader.initialize(modes);
+		volume_majorants_shader.version = volume_majorants_shader.shader.version_create();
+		volume_majorants_shader.version_shader = volume_majorants_shader.shader.version_get_shader(volume_majorants_shader.version, 0);
+		volume_majorants_shader.pipeline = RD::get_singleton()->compute_pipeline_create(volume_majorants_shader.version_shader);
+	}
+
 	// TLAS records of instanced MultiMesh copies.
 	{
 		Vector<String> modes;
@@ -1015,6 +1025,9 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	if (sky_composite_shader.version.is_valid()) {
 		sky_composite_shader.shader.version_free(sky_composite_shader.version);
+	}
+	if (volume_majorants_shader.version.is_valid()) {
+		volume_majorants_shader.shader.version_free(volume_majorants_shader.version);
 	}
 	if (guide_flatten_shader.version.is_valid()) {
 		guide_flatten_shader.shader.version_free(guide_flatten_shader.version);
@@ -19100,6 +19113,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				vp.level[i * 8 + 5] = uint32_t(b.size.y);
 				vp.level[i * 8 + 6] = uint32_t(b.size.z);
 				vp.level[i * 8 + 7] = uint32_t(b.atlas_z);
+				vp.heat_ramp[i][0] = b.max_density; // the box's own majorant: these boxes never glow
 				lo = lo.min(b.origin);
 				hi = hi.max(b.origin + Vector3(b.size) * b.cell);
 			}
@@ -19111,9 +19125,6 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			vp.world_max[1] = hi.y;
 			vp.world_max[2] = hi.z;
 			vp.world_max[3] = 1.0f;
-			vp.block_size[0] = 1.0f; // empty space is skipped a metre at a time
-			vp.block_size[1] = 1.0f;
-			vp.block_size[2] = 1.0f;
 			vp.medium[0] = dense.extinction;
 			vp.medium[1] = dense.albedo;
 			vp.medium[2] = dense.anisotropy;
@@ -19125,11 +19136,35 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		} else if (!has_volume) {
 			vp.world_min[3] = 1.0f;
 		}
+		// The blocks' densest texels follow the struct.
+		const uint32_t blocks = has_volume ? vol.level[7] : 0; // numLocations
+		if (p_state->volume_params_buffer.is_valid() && p_state->volume_params_blocks < blocks) {
+			RD::get_singleton()->free_rid(p_state->volume_params_buffer);
+			p_state->volume_params_buffer = RID();
+		}
 		if (!p_state->volume_params_buffer.is_valid()) {
-			p_state->volume_params_buffer = RD::get_singleton()->storage_buffer_create(sizeof(VolumeParams));
+			p_state->volume_params_blocks = MAX(Math::next_power_of_2(blocks), 4u);
+			p_state->volume_majorants_version = 0;
+			p_state->volume_params_buffer = RD::get_singleton()->storage_buffer_create(sizeof(VolumeParams) + p_state->volume_params_blocks * sizeof(float));
 			RD::get_singleton()->set_resource_name(p_state->volume_params_buffer, "RT Volume Params");
 		}
 		RD::get_singleton()->buffer_update(p_state->volume_params_buffer, 0, sizeof(VolumeParams), &vp);
+		if (blocks > 0 && (vol.version == 0 || vol.version != p_state->volume_majorants_version)) {
+			p_state->volume_majorants_version = vol.version;
+			RD *rd = RD::get_singleton();
+			LocalVector<RD::Uniform> majorant_uniforms;
+			majorant_uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 0, vol.density));
+			majorant_uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, vol.table));
+			majorant_uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, p_state->volume_params_buffer));
+			const RID set = UniformSetCacheRD::get_singleton()->get_cache_vec(volume_majorants_shader.version_shader, 0, majorant_uniforms);
+			RENDER_TIMESTAMP("PT Gas Majorants");
+			RD::ComputeListID list = rd->compute_list_begin();
+			rd->compute_list_bind_compute_pipeline(list, volume_majorants_shader.pipeline);
+			rd->compute_list_bind_uniform_set(list, set, 0);
+			rd->compute_list_dispatch(list, blocks, 1, 1);
+			rd->compute_list_end();
+			RENDER_TIMESTAMP("< PT Gas Majorants");
+		}
 		p_state->volume_active = vp.world_max[3] > 0.5f; // rt_volume_enabled()
 
 		RD::Uniform u;

@@ -400,6 +400,10 @@ bool PhysXFlow3D::prepare_traced() {
 	}
 	v.albedo = scattering_albedo;
 	v.density_majorant = 2.0f;
+	{
+		MutexLock lock(step_mutex);
+		v.version = hash_murmur3_one_64(stat_steps, uint32_t(uint64_t(get_instance_id()))) | (stat_steps << 32); // a step changes the gas, nothing else does
+	}
 	RTVolumes::set_volume(v);
 	return true;
 }
