@@ -64,16 +64,32 @@ Left as it was:
   inputs (positions, offsets, most varyings) and differ only inside a triangle for strongly
   curved functions of the position. Unreal's three-corner evaluation would remove that at
   three times the cost per hit; not worth it until a shader shows the difference.
-- For a MultiMesh, `vertex()` at a hit sees its input in the node's space (instance
-  transform applied) and `MODEL_MATRIX` without the instance transform, so world positions
-  agree with raster but a displacement along a mesh axis of a rotated instance doesn't. This
-  predates the fix and is separate from it.
+- `MODEL_MATRIX` in `fragment()`, and `INSTANCE_ID`, of a MultiMesh traced as one entry per copy: the first is the
+  copy's (raster: the node's), the second 0. Merged MultiMeshes have both as raster does. None of the engine's own
+  materials reads either on a MultiMesh; one that wants the copy's axes in `fragment()` hands them on from `vertex()`.
 
 A shader whose varyings do not come from the vertex inputs needs neither the block nor its displacement at a hit
 (24 Dec 2026). `render_mode rt_vertex_hit_no_inputs` leaves the block out, `IN_SHAPED_HIT` is true where the surface went
 through `vertex()` already, and `IN_RAY_TRACING` at any hit at all. The generated plants use all three:
 [plant-generator.md](plant-generator.md), "A hit does not pose the plant again". What is the same all over a MultiMesh copy can be kept with its capture instead:
 `RT_KEEP_0` to `RT_KEEP_2`, [grass.md](grass.md), "A hit reads what its blade kept".
+
+## The copies of a MultiMesh
+
+A merged MultiMesh (every one with a displaced material, and the small ones) is one mesh in the node's space, so a hit
+takes the copy's own transform back out before it runs `vertex()` again (`RT_GEOM_FLAG_INSTANCE_XFORM`). Until 24 Dec
+2026 it did so only for records with colours or custom data after the transform. Without them `VERTEX` was the place in
+the whole MultiMesh and `MODEL_MATRIX` the node's: world positions agreed with raster, anything read in the copy's own
+space or from the copy's origin did not. Now every 3D record gives its transform, also for the copies a capture holds
+a part of, and for the parts of a plant without custom data (a tree's flowers).
+
+Three built-ins were off beside it, with custom data too, and follow raster now: `ASSEMBLY_MATRIX` of a copy that is no
+part is the copy's (`RT_GEOM_FLAG_SINGLE_OWNER` tells the parts of one mesh instance apart, whose owner is the node), so
+trees of a MultiMesh have their own crown tone, `INSTANCE_ID` is the copy's number, and `fragment()` gets the node's
+`MODEL_MATRIX`.
+
+`docs/bench/displaced_varyings/copies_test.gd` draws 19 cases of these path traced and in raster and compares them: 7
+differed over half of their pixels, now none in any pixel worth counting (0.0%). In the Precheck.
 
 ## Check
 

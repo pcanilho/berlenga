@@ -70,6 +70,8 @@
 #                       docs/bench/snow/recess_test.gd headless (snow keeps up with the cliff kit),
 #                       docs/bench/weather/storm_base.gd headless (clouds round a new storm do not jump to its base, 20 s),
 #                       docs/bench/weather/held_textures.gd (the sky's cloud textures live as long as it reads them, 1 min),
+#                       docs/bench/displaced_varyings/copies_test.gd (what a MultiMesh's copies hand to fragment(), path
+#                       traced against raster, 3 min),
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       docs/bench/cloth_touch/touch_test.gd headless (cloth stops on what a few of its points reach),
 #                       docs/bench/cloth_touch/stop_test.gd headless (cloth stopped between two steps is drawn there),
@@ -1506,6 +1508,9 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite snow_recess SNOW_RECESS docs/bench/snow 0 recess_test.gd
 	# A cloud born over a ridge: the base of the clouds round it follows its growth, and does not jump to its own.
 	run_suite storm_base STORM_BASE docs/bench/weather 0 storm_base.gd
+	# A MultiMesh's copies hand fragment() the same things path traced as in raster, whatever their records hold: without
+	# colours or custom data every copy ran vertex() in the node's space (24 Dec).
+	run_suite copies_varyings COPIES docs/bench/displaced_varyings 1 copies_test.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
 	# The sky reads its cloud textures until the next ones come: one freed before that is white, clouds all over (24 Dec).
 	# The same run's cover maps go up from their worker: on the main thread each landed one was a step of 1.5 to 5 ms.

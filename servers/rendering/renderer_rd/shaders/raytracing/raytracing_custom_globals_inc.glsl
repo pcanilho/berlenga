@@ -51,9 +51,9 @@ vec2 alpha_texture_coordinate = vec2(0.0);
 // Vertex-stage built-ins with no RT equivalent; writes are discarded.
 vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
-// ASSEMBLY_MATRIX: the hit instance's object-to-world, without a merged record's transform (RenderingServer.mesh_set_parts).
+// ASSEMBLY_MATRIX: a part's owner's object-to-world (RenderingServer.mesh_set_parts); of anything else its MODEL_MATRIX.
 mat4 assembly_matrix = mat4(1.0);
-// ASSEMBLY_PART_MATRIX: the merged record's own transform in that space (a part's in its owner's).
+// ASSEMBLY_PART_MATRIX: a part's own transform in its owner's space; the identity for anything else.
 mat4 assembly_part_matrix = mat4(1.0);
 // ASSEMBLY_CUSTOM: the owner record's custom data (FLAG_ASSEMBLY), else the MultiMesh record's; filled by hit setup
 // only when the material uses INSTANCE_CUSTOM or ASSEMBLY_CUSTOM.
