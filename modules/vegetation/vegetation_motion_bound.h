@@ -119,9 +119,24 @@ inline float settle(float p_current, float p_wanted) {
 	return p_current;
 }
 
+// One bend's step back upright. Under a thousandth it stands, so a field that is left alone comes to rest instead of
+// changing by ever less for good. Returns its squared length.
+inline float bend_relax(Vector2 &r_bend, float p_keep) {
+	r_bend *= p_keep;
+	const float l2 = r_bend.length_squared();
+	if (l2 >= 1e-6f) {
+		return l2;
+	}
+	r_bend = Vector2();
+	return 0.0f;
+}
+
 // The world rect (x, z) of the texels of a bend map (trample) that differ from the copy last sent, then the copy
 // updated. A moved map changes the whole of its old and new rects. False when nothing changed.
 inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origin, int p_res, float p_texel, LocalVector<Vector2> &r_sent, Vector2i &r_sent_origin, Rect2 &r_rect) {
+	if (r_sent.size() == p_now.size() && r_sent_origin == p_origin && memcmp(r_sent.ptr(), p_now.ptr(), p_now.size() * sizeof(Vector2)) == 0) {
+		return false; // The common case: nothing pressed or rising.
+	}
 	const float size = p_res * p_texel;
 	bool any = false;
 	if ((int)r_sent.size() != p_res * p_res || r_sent_origin != p_origin) {
