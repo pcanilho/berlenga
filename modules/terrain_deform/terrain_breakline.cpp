@@ -265,7 +265,33 @@ static void _cut(const Piece &p_in, const Segment *p_segs, const int *p_ids, int
 }
 
 void cut(const Piece &p_poly, const Segment *p_segs, const int *p_ids, int p_count, LocalVector<Piece> &r_out) {
-	_cut(p_poly, p_segs, p_ids, p_count, 0, r_out, 0);
+	// A segment's end on a side of the polygon is one of its vertices: a line that runs along the side (a wall on a
+	// cell's diagonal) cuts nothing there, and its bend would be left out of the ground and of the wall.
+	Piece poly(p_poly);
+	for (int k = 0; k < p_count; k++) {
+		const Segment &s = p_segs[p_ids[k]];
+		for (int e = 0; e < 2; e++) {
+			const Vector2 ep = e == 0 ? s.a : s.b;
+			if (_on_boundary(poly, ep)) {
+				continue; // a vertex already
+			}
+			for (uint32_t i = 0; i < poly.size(); i++) {
+				const Vector2 u = poly[i].p, d = poly[(i + 1) % poly.size()].p - u;
+				const real_t l2 = d.length_squared();
+				const real_t t = l2 > 0.0 ? (ep - u).dot(d) / l2 : real_t(0.0);
+				if (t <= 0.0 || t >= 1.0 || ep.distance_to(u + d * t) >= EPS) {
+					continue;
+				}
+				Vertex v;
+				v.p = ep;
+				v.seg = p_ids[k];
+				v.t = float(e);
+				poly.insert(i + 1, v);
+				break;
+			}
+		}
+	}
+	_cut(poly, p_segs, p_ids, p_count, 0, r_out, 0);
 }
 
 void snap(Piece &r_piece, const Segment *p_segs, const int *p_ids, int p_count) {
@@ -284,27 +310,39 @@ void snap(Piece &r_piece, const Segment *p_segs, const int *p_ids, int p_count) 
 	}
 }
 
-int side_of(const Piece &p_piece, const Segment *p_segs, bool &r_top) {
+int nearest(const Segment *p_segs, int p_count, const Vector2 &p, int p_line, float &r_d, float &r_t) {
+	int best = -1;
+	float best_off = 0.0f;
+	r_d = 1e30f;
+	r_t = 0.0f;
+	for (int k = 0; k < p_count; k++) {
+		const Segment &s = p_segs[k];
+		if (p_line >= 0 && s.line != p_line) {
+			continue;
+		}
+		float t;
+		const float d = distance(s, p, t);
+		if (d > r_d + EPS) {
+			continue;
+		}
+		// How far p stands off the segment's straight line: of the two at a bend, the larger has the right side.
+		const float off = Math::abs(s.side(p)) / MAX(float((s.b - s.a).length()), 1e-6f);
+		if (d < r_d - EPS || off > best_off) {
+			best = k;
+			best_off = off;
+			r_d = d;
+			r_t = t;
+		}
+	}
+	return best;
+}
+
+Vector2 centre(const Piece &p_piece) {
 	Vector2 c;
 	for (const Vertex &v : p_piece) {
 		c += v.p;
 	}
-	c /= float(MAX(1u, p_piece.size()));
-	int best = -1;
-	float best_d = 1e30f;
-	for (const Vertex &v : p_piece) {
-		if (v.seg < 0 || v.seg == best) {
-			continue;
-		}
-		float t;
-		const float dd = distance(p_segs[v.seg], c, t);
-		if (dd < best_d) {
-			best_d = dd;
-			best = v.seg;
-		}
-	}
-	r_top = best >= 0 && p_segs[best].side(c) > 0.0f;
-	return best;
+	return c / float(MAX(1u, p_piece.size()));
 }
 
 } // namespace TerrainBreaklineMesh

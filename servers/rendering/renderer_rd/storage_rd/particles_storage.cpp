@@ -357,6 +357,20 @@ void ParticlesStorage::particles_set_amount_ratio(RID p_particles, float p_amoun
 	particles->amount_ratio = p_amount_ratio;
 }
 
+void ParticlesStorage::particles_set_active_amount(RID p_particles, int p_amount) {
+	Particles *particles = particles_owner.get_or_null(p_particles);
+	ERR_FAIL_NULL(particles);
+	ERR_FAIL_COND(p_amount < 0);
+
+	particles->active_amount = p_amount;
+}
+
+int ParticlesStorage::_particles_get_active_amount(const Particles *p_particles) {
+	// Trails store several records per slot, and the lifetime orders wrap round all of the slots: both keep them all.
+	const bool prefix = !(p_particles->trails_enabled && p_particles->trail_bind_poses.size() > 1) && (p_particles->draw_order == RSE::PARTICLES_DRAW_ORDER_INDEX || p_particles->draw_order == RSE::PARTICLES_DRAW_ORDER_VIEW_DEPTH);
+	return prefix && p_particles->active_amount > 0 ? MIN(p_particles->active_amount, p_particles->amount) : p_particles->amount;
+}
+
 void ParticlesStorage::particles_set_lifetime(RID p_particles, double p_lifetime) {
 	Particles *particles = particles_owner.get_or_null(p_particles);
 	ERR_FAIL_NULL(particles);
@@ -566,6 +580,7 @@ void ParticlesStorage::_particles_allocate_emission_buffer(Particles *particles)
 	particles->emission_buffer->particle_max = particles->amount;
 
 	particles->emission_storage_buffer = RD::get_singleton()->storage_buffer_create(particles->emission_buffer_data.size(), particles->emission_buffer_data);
+	RD::get_singleton()->set_resource_name(particles->emission_storage_buffer, "Particles emission");
 
 	if (RD::get_singleton()->uniform_set_is_valid(particles->particles_material_uniform_set)) {
 		//will need to be re-created
@@ -837,6 +852,12 @@ void ParticlesStorage::_particles_process(Particles *p_particles, double p_delta
 		p_particles->particles_material_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, particles_shader.default_shader_rd, 1);
 	}
 
+	const int active_amount = _particles_get_active_amount(p_particles);
+	const bool woken = !p_particles->clear && active_amount > p_particles->processed_amount;
+	if (woken) {
+		p_particles->woken_from = MIN(p_particles->woken_from, uint32_t(p_particles->processed_amount));
+	}
+
 	double new_phase = Math::fmod((double)(p_particles->phase + (p_delta / p_particles->lifetime)), 1.0);
 
 	//move back history (if there is any)
@@ -876,7 +897,7 @@ void ParticlesStorage::_particles_process(Particles *p_particles, double p_delta
 	frame_params.cycle = p_particles->cycle_number;
 	frame_params.frame = p_particles->frame_counter++;
 	frame_params.amount_ratio = p_particles->amount_ratio;
-	frame_params.pad1 = 0;
+	frame_params.woken_from = woken ? uint32_t(p_particles->processed_amount) : UINT32_MAX;
 	frame_params.pad2 = 0;
 	frame_params.emitter_velocity[0] = p_particles->emitter_velocity.x;
 	frame_params.emitter_velocity[1] = p_particles->emitter_velocity.y;
@@ -1134,7 +1155,7 @@ void ParticlesStorage::_particles_process(Particles *p_particles, double p_delta
 
 	ParticlesShader::PushConstant push_constant;
 
-	int process_amount = p_particles->amount;
+	int process_amount = active_amount;
 
 	if (p_particles->trails_enabled && p_particles->trail_bind_poses.size() > 1) {
 		process_amount *= p_particles->trail_bind_poses.size();
@@ -1231,6 +1252,11 @@ void ParticlesStorage::_particles_process(Particles *p_particles, double p_delta
 	}
 
 	RD::get_singleton()->compute_list_end();
+
+	if (active_amount != p_particles->processed_amount) {
+		p_particles->processed_amount = active_amount;
+		p_particles->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_PARTICLES); // The instances to draw.
+	}
 }
 
 void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis) {
@@ -1255,6 +1281,7 @@ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p
 		}
 		size *= sizeof(float) * 2;
 		particles->particles_sort_buffer = RD::get_singleton()->storage_buffer_create(size);
+		RD::get_singleton()->set_resource_name(particles->particles_sort_buffer, "Particles sort");
 
 		{
 			Vector<RD::Uniform> uniforms;
@@ -1294,7 +1321,10 @@ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p
 	copy_push_constant.motion_vectors_current_offset = particles->instance_motion_vectors_current_offset;
 
 	copy_push_constant.frame_remainder = particles->interpolate ? particles->frame_remainder : 0.0;
-	copy_push_constant.total_particles = particles->amount;
+	const int drawn_amount = MIN(particles->amount, particles->processed_amount);
+	copy_push_constant.total_particles = drawn_amount;
+	copy_push_constant.woken_from = particles->woken_from;
+	copy_push_constant.motion_vectors_previous_offset = particles->instance_motion_vectors_previous_offset;
 	copy_push_constant.copy_mode_2d = false;
 
 	Vector3 axis = -p_axis; // cameras look to z negative
@@ -1314,7 +1344,6 @@ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p
 	copy_push_constant.align_mode = particles->transform_align;
 	copy_push_constant.align_src = particles->transform_align_src;
 	copy_push_constant.align_axis = uint32_t(particles->transform_align_axis);
-	copy_push_constant.pad2 = uint32_t(0);
 
 	if (do_sort) {
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
@@ -1325,10 +1354,10 @@ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, particles->trail_bind_pose_uniform_set, 2);
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &copy_push_constant, sizeof(ParticlesShader::CopyPushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, particles->amount, 1, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, drawn_amount, 1, 1);
 
 		RD::get_singleton()->compute_list_end();
-		sort_effects->sort_buffer(particles->particles_sort_uniform_set, particles->amount);
+		sort_effects->sort_buffer(particles->particles_sort_uniform_set, drawn_amount);
 	}
 
 	if (particles->trails_enabled && particles->trail_bind_poses.size() > 1) {
@@ -1393,6 +1422,7 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 		uint32_t xform_size = particles->mode == RSE::PARTICLES_MODE_2D ? 2 : 3;
 		if (particles->particle_buffer.is_null()) {
 			particles->particle_buffer = RD::get_singleton()->storage_buffer_create((sizeof(ParticleData) + userdata_count * sizeof(float) * 4) * total_amount);
+			RD::get_singleton()->set_resource_name(particles->particle_buffer, "Particles state");
 			particles->userdata_count = userdata_count;
 			particles->restart_request = true;
 		}
@@ -1412,6 +1442,7 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 			instance_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		}
 		particles->particle_instance_buffer = RD::get_singleton()->storage_buffer_create(particle_instance_buffer_size, data, 0, instance_flags);
+		RD::get_singleton()->set_resource_name(particles->particle_instance_buffer, "Particles instances");
 
 		{
 			Vector<RD::Uniform> uniforms;
@@ -1459,6 +1490,7 @@ void ParticlesStorage::update_particles() {
 
 		particles->update_list.remove_from_list();
 		particles->dirty = false;
+		particles->woken_from = UINT32_MAX;
 
 		_particles_update_buffers(particles);
 
@@ -1527,10 +1559,12 @@ void ParticlesStorage::update_particles() {
 					RD::get_singleton()->free_rid(particles->frame_params_buffer);
 				}
 				particles->frame_params_buffer = RD::get_singleton()->storage_buffer_create(sizeof(ParticlesFrameParams) * trail_steps);
+				RD::get_singleton()->set_resource_name(particles->frame_params_buffer, "Particles frame params");
 			}
 
 			if (particles->trail_bind_poses.size() > 1 && particles->trail_bind_pose_buffer.is_null()) {
 				particles->trail_bind_pose_buffer = RD::get_singleton()->storage_buffer_create(sizeof(float) * 16 * particles->trail_bind_poses.size());
+				RD::get_singleton()->set_resource_name(particles->trail_bind_pose_buffer, "Particles trail bind poses");
 				particles->trail_bind_poses_dirty = true;
 			}
 
@@ -1688,7 +1722,13 @@ void ParticlesStorage::update_particles() {
 				copy_push_constant.inv_emission_transform[11] = inv.origin.z;
 			}
 
-			copy_push_constant.total_particles = total_amount;
+			int drawn_amount = MIN(particles->amount, particles->processed_amount);
+			if (particles->trails_enabled && particles->trail_bind_poses.size() > 1) {
+				drawn_amount *= particles->trail_bind_poses.size();
+			}
+			copy_push_constant.total_particles = drawn_amount;
+			copy_push_constant.woken_from = particles->woken_from;
+			copy_push_constant.motion_vectors_previous_offset = particles->instance_motion_vectors_previous_offset;
 			copy_push_constant.frame_remainder = particles->interpolate ? particles->frame_remainder : 0.0;
 			copy_push_constant.align_mode = particles->transform_align;
 			copy_push_constant.align_up[0] = 0;
@@ -1719,7 +1759,7 @@ void ParticlesStorage::update_particles() {
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, particles->trail_bind_pose_uniform_set, 2);
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &copy_push_constant, sizeof(ParticlesShader::CopyPushConstant));
 
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, total_amount, 1, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, drawn_amount, 1, 1);
 
 			RD::get_singleton()->compute_list_end();
 		}

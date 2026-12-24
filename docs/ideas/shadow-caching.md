@@ -245,7 +245,7 @@ What the newest sources do about non-cacheable casters:
   copy their layers in first, then draw what moves in one render pass over their atlas region.
 - The cascades' scene data sit in a ShadowViews storage buffer (set 1 binding 49, std140: four clip rectangles,
   then one SceneData per cascade). Instance flags bits 0-1 carry the cascade; bit 16 says a culled MultiMesh
-  record takes it from CullListViews (binding 48, the plants' cull layout). Spec constant bit 16 of packed_1.
+  record takes it from its entry in the cull's list (bits 22-23). Spec constant bit 16 of packed_1.
 - Depth bias, normal bias and pancaking come from each cascade's own scene data, LOD from each cascade's list, so
   nothing per cascade is lost.
 - Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw; MultiMesh
@@ -256,7 +256,7 @@ What the newest sources do about non-cacheable casters:
   on the 4090.
 - Multi-view MultiMesh jobs (on the plants' cull layout, PR 441): a culled MultiMesh in several cascades of a
   merged pass is one cull job whose JobViews are the cascades (one a MultiMesh is not in rejects every record), one
-  indirect draw per LOD band for all of them; each record's cascade is read from CullListViews. Each view keeps the
+  indirect draw per LOD band for all of them; each record's cascade is in its list entry. Each view keeps the
   bands its own job would have (JobView pads clamp the band), so LODs are unchanged. Cluster draws are skipped for
   such jobs (their lists interleave views). A/B env BERLENGA_SHADOW_VIEW_JOBS=0.
 - Grass bench (meadow, cached, 150 frames, lavapipe): jobs on and off are byte-identical to each other; against

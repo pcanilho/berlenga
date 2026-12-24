@@ -275,8 +275,14 @@ RTSurfaceData *RenderRaytracing::_omm_surface(const void *p_surf, uint32_t p_sur
 	if (entry->surface && entry->surface->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->surface->blas)) {
 		return entry->surface;
 	}
+	if (!_admit_surface(p_surf, 0)) {
+		return p_plain; // Traces the same, with more any-hit work, until its turn.
+	}
 	void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
 	if (!_omm_build_surface_blas(entry, mesh_surface, r_dirty_blas_list)) {
+		if (build_budget.is_exhausted()) {
+			return p_plain; // No memory left this frame: asked for again.
+		}
 		_omm_free_surface_blas(entry);
 		entry->state = RTOmmEntry::STATE_FAILED; // Its geometry no longer matches the bake.
 		omm_stats.failed++;

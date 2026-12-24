@@ -5233,6 +5233,65 @@ Dictionary TreeGenerator::get_leaf_form(Preset p_preset) {
 	return d;
 }
 
+// Whether a shader may place a vertex elsewhere: it writes VERTEX or POSITION, or has includes this can't see.
+static bool _moves_vertices(const String &p_code) {
+	if (p_code.contains("#include") || p_code.contains("POSITION") || p_code.contains("MODELVIEW_MATRIX =")) {
+		return true;
+	}
+	for (int at = p_code.find("VERTEX"); at >= 0; at = p_code.find("VERTEX", at + 6)) {
+		if (at > 0 && is_ascii_identifier_char(p_code[at - 1])) {
+			continue;
+		}
+		int i = at + 6;
+		if (i < p_code.length() && is_ascii_identifier_char(p_code[i])) {
+			continue;
+		}
+		while (i < p_code.length() && (p_code[i] == '.' || is_ascii_identifier_char(p_code[i]))) {
+			i++; // .xz
+		}
+		while (i < p_code.length() && is_whitespace(p_code[i])) {
+			i++;
+		}
+		if (i + 1 < p_code.length() && ((p_code[i] == '=' && p_code[i + 1] != '=') || (String("+-*/").contains_char(p_code[i]) && p_code[i + 1] == '='))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+float TreeGenerator::get_shoot_displacement(const Ref<Mesh> &p_mesh) {
+	if (p_mesh.is_null() || p_mesh->get_surface_count() == 0) {
+		return -1.0f;
+	}
+	float most = 0.0f;
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const Ref<Material> material = p_mesh->surface_get_material(i);
+		const Ref<BaseMaterial3D> plain = material;
+		if (plain.is_valid() && !plain->get_flag(BaseMaterial3D::FLAG_FIXED_SIZE) && !plain->is_grow_enabled() && plain->get_billboard_mode() == BaseMaterial3D::BILLBOARD_DISABLED && plain->get_next_pass().is_null()) {
+			continue;
+		}
+		const Ref<ShaderMaterial> sm = material;
+		if (sm.is_null() || sm->get_shader().is_null() || sm->get_next_pass().is_valid()) {
+			return -1.0f;
+		}
+		const String code = sm->get_shader()->get_code();
+		if (!code.contains("flutter_amount")) {
+			if (_moves_vertices(code)) {
+				return -1.0f;
+			}
+			continue; // Bark: its vertex() works out colours, not places.
+		}
+		const Variant amount = sm->get_shader_parameter(SNAME("flutter_amount"));
+		const Variant size = sm->get_shader_parameter(SNAME("flutter_size"));
+		const float a = amount.get_type() == Variant::NIL ? 1.0f : float(amount);
+		const float z = size.get_type() == Variant::NIL ? 0.1f : float(size);
+		// flutter_size x flutter_amount x (0.07 + 0.5 x 0.53) in _flutter_material(): the tip's twist and the blade's
+		// edge, across an atlas column (its gutter puts the edge at 0.53 of a column) at full wind.
+		most = MAX(most, 0.34f * Math::abs(a * z));
+	}
+	return most;
+}
+
 // Falling and blown leaves (wind thread; trees.md 2c): one leaf off the tree at true size, in the
 // canopy's own material and the date's colour. Variants: 0 as on the tree; odd variants curled
 // and a little smaller, every third one dead brown (litter lifted from the ground). Needles come
@@ -23424,6 +23483,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						_add_spray(leaves, b0, bdir, blen + size * 0.5f, half, cross, c);
 						leaves.end(part, 0.0f);
 					}
+					if (sh > 0) {
+						bark.part_role[bark.part_role.size() - 1] = Builder::ROLE_SPRAYED; // The side shoot's tube, just above.
+					}
 					leaf_count += per_brush;
 					// Snow lies on a brush that is near level (Schmidt and Gluns 1991: interception falls off
 					// steeply as branches tilt past some 40 degrees); upright leaders shed it.
@@ -23811,6 +23873,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 			p.mesh.instantiate();
 			// Not compressed: the path tracer bakes a variant's shoots into one structure (below), from float positions.
+			SurfaceTool::order_arrays_for_clusters(arrays, kept);
 			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, 0);
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
@@ -23873,6 +23936,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						}
 					}
 				}
+				SurfaceTool::order_arrays_for_clusters(ta, tlods);
 				p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, ta, TypedArray<Array>(), tlods, 0);
 				p.mesh->surface_set_name(1, "bark");
 				p.mesh->surface_set_material(1, twig_material);
@@ -24737,7 +24801,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				float twig_floor = light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS;
 				auto skip_part = [&](uint32_t i) {
 					if (far_twigs) {
-						return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] == Builder::ROLE_ALL && b.part_size[i] < twig_floor);
+						return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] != Builder::ROLE_PLAIN && b.part_size[i] < twig_floor);
 					}
 					return b.part_role[i] == Builder::ROLE_PLAIN;
 				};
@@ -24865,6 +24929,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (s == 1 && far_thinning && !near_build) {
 				hull_foliage.measure(b.verts, b.indices, b.colors);
 			}
+			SurfaceTool::order_arrays_for_clusters(arrays, lods);
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
 			if (s == 0 && glaze_mm > 0.0f) {
 				_glaze_build(b, glaze_ice);
@@ -25355,6 +25420,10 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		levels.insert(wood_at + 1, SHRUB_WOOD_LODS[1]);
 	}
 	float last_shadow_error = 0.0f;
+	int last_wood = 0; // What the camera draws close up, then its last kept wood level.
+	for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
+		last_wood += p_bark.part_role[i] == Builder::ROLE_PLAIN ? 0 : p_bark.parts[i].y;
+	}
 	for (uint32_t li = 0; li < levels.size(); li++) {
 		const TreeLod &level = levels[li];
 		const bool shadow_only = int(li) < shadow_count;
@@ -25364,9 +25433,16 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		const Builder::Role other_tube = tree_wood ? Builder::ROLE_PLAIN : Builder::ROLE_RELIEF;
 		const bool fine = shadow_only || shrub_wood || tree_wood || (near_shrub && level.error <= NEAR_WOOD_ERROR); // Simplified within a quarter of its error, thin shoots along their axis.
 		const float min_radius = shadow_only ? MAX(level.min_radius, shadow_floor) : level.min_radius;
+		// A needled side shoot under half the level's error across (half a pixel) is left to its sprays, whose image has the same
+		// twig up the middle. A spruce carries 200 thousand of them, a tube of six triangles each that cannot be
+		// simplified: two thirds of its wood.
+		const auto left_out = [&](uint32_t p_i) {
+			return p_bark.part_size[p_i] < min_radius || p_bark.part_role[p_i] == other_tube ||
+					(p_bark.part_role[p_i] == Builder::ROLE_SPRAYED && 4.0f * p_bark.part_size[p_i] <= level.error);
+		};
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-			if (p_bark.part_size[i] < min_radius || p_bark.part_role[i] == other_tube) {
+			if (left_out(i)) {
 				continue;
 			}
 			const Vector4i &pt = p_bark.parts[i];
@@ -25396,7 +25472,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 			PackedInt32Array simplified;
 			LocalVector<unsigned int> out;
 			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-				if (p_bark.part_size[i] < min_radius || p_bark.part_role[i] == other_tube) {
+				if (left_out(i)) {
 					continue;
 				}
 				const Vector4i &pt = p_bark.parts[i];
@@ -25440,8 +25516,13 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (shadow_only && last_shadow_error > 0.0f && idx.size() >= PackedInt32Array(lods[-last_shadow_error]).size() * 9 / 10) {
 			continue; // Under a tenth fewer than the finer shadow level: not worth its index buffer.
 		}
+		if (tree_wood && int64_t(idx.size()) * 4 >= int64_t(last_wood) * 3) {
+			continue; // Under a quarter fewer than the camera draws without it: 91% of a spruce's wood took 18 MB a tree.
+		}
 		if (shadow_only) {
 			last_shadow_error = level.error;
+		} else {
+			last_wood = idx.size();
 		}
 		lods[shadow_only ? -level.error : level.error] = idx;
 	}
@@ -28935,6 +29016,7 @@ void TreeGenerator::_glaze_surface(const Ref<ArrayMesh> &p_mesh, const Builder &
 			}
 		}
 	}
+	SurfaceTool::order_arrays_for_clusters(arrays, lods);
 	p_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, compress_vertices ? Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES : 0);
 	const int at = p_mesh->get_surface_count() - 1;
 	p_mesh->surface_set_name(at, "ice");
