@@ -531,6 +531,11 @@ Vector<RenderingServerTypes::BlitToScreen> MobileVRInterface::post_draw_viewport
 	// and add our blits
 	RenderingServerTypes::BlitToScreen blit;
 	blit.render_target = p_render_target;
+	if (drawn_region != Rect2i()) {
+		// Dynamic resolution: the views fill only this part of their images.
+		const Size2 target_size = get_render_target_size();
+		blit.src_rect = Rect2(Vector2(drawn_region.position) / target_size, Vector2(drawn_region.size) / target_size);
+	}
 	blit.multi_view.use_layer = true;
 	blit.lens_distortion.apply = true;
 	blit.lens_distortion.k1 = k1;

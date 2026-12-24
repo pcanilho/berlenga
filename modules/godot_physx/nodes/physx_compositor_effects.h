@@ -58,6 +58,16 @@ public:
 		ORDER_GI = 5, // before the opaque pass: its place among the others is moot
 	};
 
+	// GLSL shared by the effects. Under dynamic resolution a frame is drawn in the top-left part of its buffers: takes a
+	// uv over that part (part_size texels of the texture) to the texture's own, kept inside what was drawn. The uv
+	// itself where the frame fills the texture.
+	static constexpr const char *PART_UV_GLSL = R"(
+vec2 part_uv(sampler2D tex, vec2 uv, vec2 part_size) {
+	vec2 size = vec2(textureSize(tex, 0));
+	return part_size == size ? uv : clamp(uv * part_size, vec2(0.5), part_size - 0.5) / size;
+}
+)";
+
 	// Every frame (cheap when nothing changed): the world's compositor, and the
 	// camera's own if it has one (it replaces the world's for that camera).
 	static void install(World3D *p_world, Camera3D *p_camera, const Ref<CompositorEffect> &p_effect, int p_order);

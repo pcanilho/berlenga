@@ -64,6 +64,8 @@ private:
 
 	Rect2 offset_rect = Rect2(0, 0, 1, 1); // Full screen rect.
 
+	Rect2i drawn_region; // The part of each view's image drawn this frame, or an empty one (rendering thread).
+
 	double k1 = 0.215;
 	double k2 = 0.215;
 	double aspect = 1.0;
@@ -170,6 +172,9 @@ public:
 	virtual void process() override;
 
 	virtual RID get_vrs_texture() override;
+
+	virtual bool supports_drawn_region() const override { return true; }
+	virtual void set_drawn_region(const Rect2i &p_region) override { drawn_region = p_region; }
 
 	MobileVRInterface();
 	~MobileVRInterface();

@@ -108,6 +108,12 @@
 				Returns the applied 3D MSAA mode for this viewport.
 			</description>
 		</method>
+		<method name="get_render_size" qualifiers="const">
+			<return type="Vector2i" />
+			<description>
+				Returns the size of the part of the render buffers this frame is drawn in, from their top-left corner. It is smaller than [method get_internal_size] while dynamic resolution lowers the resolution, and the same otherwise. See [member CompositorEffect.supports_dynamic_resolution].
+			</description>
+		</method>
 		<method name="get_render_target" qualifiers="const">
 			<return type="RID" />
 			<description>

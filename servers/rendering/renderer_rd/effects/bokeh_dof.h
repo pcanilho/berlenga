@@ -104,6 +104,7 @@ public:
 		RID half_texture[2];
 
 		// raster only
+		Size2i part_size; // dynamic resolution: the part of the buffers drawn this frame, or none for all of it
 		RID base_fb;
 		RID secondary_fb; // with weights
 		RID half_fb[2]; // with weights

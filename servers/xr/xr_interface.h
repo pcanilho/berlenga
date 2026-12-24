@@ -148,6 +148,8 @@ public:
 	virtual RID get_velocity_depth_texture();
 	virtual Size2i get_velocity_target_size();
 	virtual Rect2i get_render_region();
+	virtual bool supports_drawn_region() const { return false; } /* can show only a part of each view's image, stretched over the view, so the renderer may draw less (dynamic resolution) */
+	virtual void set_drawn_region(const Rect2i &p_region) {} /* the part of each view's image drawn this frame, or an empty one for all of it; set after the viewport is drawn, before post_draw_viewport() */
 	virtual void pre_render() {}
 	virtual bool pre_draw_viewport(RID p_render_target) { return true; } /* inform XR interface we are about to start our viewport draw process */
 	virtual Vector<RenderingServerTypes::BlitToScreen> post_draw_viewport(RID p_render_target, const Rect2 &p_screen_rect) = 0; /* inform XR interface we finished our viewport draw process */

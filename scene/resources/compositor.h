@@ -59,6 +59,7 @@ private:
 	bool needs_motion_vectors = false;
 	bool needs_normal_roughness = false;
 	bool needs_separate_specular = false;
+	bool supports_dynamic_resolution = false;
 
 protected:
 	static void _bind_methods();
@@ -91,6 +92,9 @@ public:
 
 	void set_needs_separate_specular(bool p_enabled);
 	bool get_needs_separate_specular() const;
+
+	void set_supports_dynamic_resolution(bool p_enabled);
+	bool get_supports_dynamic_resolution() const;
 
 	CompositorEffect();
 	~CompositorEffect();
