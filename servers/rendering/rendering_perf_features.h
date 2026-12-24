@@ -50,7 +50,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
 	// Copies of what vertex() moves (plants, grass), by what a hit on them has to work out. Counted when the counters were
 	// last asked for.
-	// Copies times surfaces: a plant of a stem and a leaf surface counts twice.
+	// Copies times surfaces (a plant of a stem and a leaf surface counts twice), not hits.
 	PERF_RT_MOVING_COPIES,
 	PERF_RT_MOVING_SHAPED, // Captured in their pose: the hit doesn't pose them again.
 	PERF_RT_MOVING_KEPT, // The hit reads what vertex() kept once a copy (RT_KEEP_0 to 2).
