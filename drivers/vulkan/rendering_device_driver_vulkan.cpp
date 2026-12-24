@@ -2094,11 +2094,15 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	return OK;
 }
 
+// VMA's own is 256 MB. For what no pool of _find_or_create_memory_pool() takes.
+static const uint64_t DEFAULT_BLOCK_SIZE = 32 * 1024 * 1024;
+
 Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 	VmaAllocatorCreateInfo allocator_info = {};
 	allocator_info.physicalDevice = physical_device;
 	allocator_info.device = vk_device;
 	allocator_info.instance = context_driver->instance_get();
+	allocator_info.preferredLargeHeapBlockSize = DEFAULT_BLOCK_SIZE;
 	const bool use_1_3_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_3;
 	if (use_1_3_features) {
 		allocator_info.flags |= VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
@@ -2481,33 +2485,47 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 /**** MEMORY ****/
 /****************/
 
-static const uint32_t SMALL_ALLOCATION_MAX_SIZE = 4096;
+// Where a device-local resource's memory comes from, by its size (docs/ideas/gpu-memory-holes.md). In a streamed world
+// resources of every size and lifetime come and go. Mixed in 256 MB blocks, one small resource that stays keeps a whole
+// block, so the holes left by the large ones only grow. Hence segregated fits, as in jemalloc and Unreal's buffer pools:
+// - over OWN_MEMORY_MIN_SIZE: memory of its own, given back when the resource goes. Few resources hold most of the memory.
+// - the rest in small blocks, the smallest apart, so that a block empties soon.
+static const uint64_t SMALL_ALLOCATION_MAX_SIZE = 64 * 1024;
+static const uint64_t OWN_MEMORY_MIN_SIZE = 2 * 1024 * 1024;
+static const uint64_t POOL_BLOCK_SIZE = 16 * 1024 * 1024;
 
-VmaPool RenderingDeviceDriverVulkan::_find_or_create_small_allocs_pool(uint32_t p_mem_type_index) {
+VmaPool RenderingDeviceDriverVulkan::_find_or_create_memory_pool(MemoryPool p_pool, uint32_t p_mem_type_index) {
 	static BinaryMutex pools_mutex; // Buffers are created on loading threads too.
 	MutexLock lock(pools_mutex);
 
-	if (small_allocs_pools.has(p_mem_type_index)) {
-		return small_allocs_pools[p_mem_type_index];
+	HashMap<uint32_t, VmaPool> &pools = memory_pools[p_pool];
+	if (pools.has(p_mem_type_index)) {
+		return pools[p_mem_type_index];
 	}
-
-	print_verbose("Creating VMA small objects pool for memory type index " + itos(p_mem_type_index));
 
 	VmaPoolCreateInfo pci = {};
 	pci.memoryTypeIndex = p_mem_type_index;
-	pci.flags = 0;
-	pci.blockSize = 0;
-	pci.minBlockCount = 0;
+	pci.blockSize = p_pool == MEMORY_POOL_AS_BUILD ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small.
 	pci.maxBlockCount = SIZE_MAX;
 	pci.priority = 0.5f;
-	pci.minAllocationAlignment = 0;
-	pci.pMemoryAllocateNext = nullptr;
 	VmaPool pool = VK_NULL_HANDLE;
 	VkResult res = vmaCreatePool(allocator, &pci, &pool);
-	small_allocs_pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
+	pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
 	ERR_FAIL_COND_V_MSG(res, pool, vformat("Couldn't create Vulkan memory allocator pool (VkResult error %d)", res));
-
 	return pool;
+}
+
+bool RenderingDeviceDriverVulkan::_can_have_own_memory() {
+	// NVIDIA's drivers allow 4,096 memory objects. Half is for resources; blocks, imports and other libraries have the rest.
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS];
+	vmaGetHeapBudgets(allocator, budgets);
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		count += budgets[i].statistics.blockCount;
+	}
+	return count < MIN(physical_device_properties.limits.maxMemoryAllocationCount, 4096u) / 2;
 }
 
 /*****************/
@@ -2548,23 +2566,6 @@ void RenderingDeviceDriverVulkan::texture_set_sharing_queue_families(VectorView<
 			texture_sharing_queue_family_indices.push_back(index);
 		}
 	}
-}
-
-VmaPool RenderingDeviceDriverVulkan::_find_or_create_as_build_pool(uint32_t p_mem_type_index) {
-	if (as_build_pools.has(p_mem_type_index)) {
-		return as_build_pools[p_mem_type_index];
-	}
-	VmaPoolCreateInfo pci = {};
-	pci.memoryTypeIndex = p_mem_type_index;
-	pci.blockSize = 0; // VMA's default (256 MB on large heaps); empty blocks are released.
-	pci.minBlockCount = 0;
-	pci.maxBlockCount = SIZE_MAX;
-	pci.priority = 0.5f;
-	VmaPool pool = VK_NULL_HANDLE;
-	VkResult res = vmaCreatePool(allocator, &pci, &pool);
-	as_build_pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
-	ERR_FAIL_COND_V_MSG(res, pool, vformat("Couldn't create Vulkan memory allocator pool (VkResult error %d)", res));
-	return pool;
 }
 
 bool RenderingDeviceDriverVulkan::_buffer_can_share(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type) {
@@ -2776,14 +2777,14 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 				alloc_create_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
 			}
 			alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-			if (p_size <= SMALL_ALLOCATION_MAX_SIZE) {
+			const bool own_memory = !p_as_build_pool && p_size > OWN_MEMORY_MIN_SIZE && _can_have_own_memory();
+			if (own_memory) {
+				alloc_create_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+			} else if (p_as_build_pool || p_size <= OWN_MEMORY_MIN_SIZE) {
 				uint32_t mem_type_index = 0;
 				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
-				alloc_create_info.pool = _find_or_create_small_allocs_pool(mem_type_index);
-			} else if (p_as_build_pool) {
-				uint32_t mem_type_index = 0;
-				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
-				alloc_create_info.pool = _find_or_create_as_build_pool(mem_type_index);
+				const MemoryPool pool = p_as_build_pool ? MEMORY_POOL_AS_BUILD : (p_size <= SMALL_ALLOCATION_MAX_SIZE ? MEMORY_POOL_SMALL : MEMORY_POOL_MEDIUM);
+				alloc_create_info.pool = _find_or_create_memory_pool(pool, mem_type_index);
 			}
 		} break;
 	}
@@ -3157,10 +3158,15 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 		alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	}
 
-	if (image_size <= SMALL_ALLOCATION_MAX_SIZE) {
+	const uint64_t memory_size = uint64_t(image_size) * create_info.arrayLayers * create_info.samples;
+	if (p_format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT) {
+		// Often no memory at all: left to the allocator.
+	} else if (memory_size <= OWN_MEMORY_MIN_SIZE) {
 		uint32_t mem_type_index = 0;
 		vmaFindMemoryTypeIndexForImageInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
-		alloc_create_info.pool = _find_or_create_small_allocs_pool(mem_type_index);
+		alloc_create_info.pool = _find_or_create_memory_pool(memory_size <= SMALL_ALLOCATION_MAX_SIZE ? MEMORY_POOL_SMALL : MEMORY_POOL_MEDIUM, mem_type_index);
+	} else if (_can_have_own_memory()) {
+		alloc_create_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 	}
 
 	// Create.
@@ -7946,7 +7952,7 @@ bool RenderingDeviceDriverVulkan::_acceleration_structure_create(VkAccelerationS
 }
 
 // Creates the buffer and the structure in it, and points the build at them.
-// p_to_compact: the full-size storage of a structure built to be compacted, in the build pool (as_build_pools).
+// p_to_compact: the full-size storage of a structure built to be compacted, in the build pool (MEMORY_POOL_AS_BUILD).
 bool RenderingDeviceDriverVulkan::_acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact) {
 #if VULKAN_RAYTRACING_ENABLED
 	RDD::BufferID buffer = _buffer_create(p_size, RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX, p_to_compact);
@@ -10775,15 +10781,11 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 	}
 
 	_shared_buffer_pools_finalize();
-	while (as_build_pools.size()) {
-		HashMap<uint32_t, VmaPool>::Iterator E = as_build_pools.begin();
-		vmaDestroyPool(allocator, E->value);
-		as_build_pools.remove(E);
-	}
-	while (small_allocs_pools.size()) {
-		HashMap<uint32_t, VmaPool>::Iterator E = small_allocs_pools.begin();
-		vmaDestroyPool(allocator, E->value);
-		small_allocs_pools.remove(E);
+	for (HashMap<uint32_t, VmaPool> &pools : memory_pools) {
+		for (const KeyValue<uint32_t, VmaPool> &E : pools) {
+			vmaDestroyPool(allocator, E.value);
+		}
+		pools.clear();
 	}
 	vmaDestroyAllocator(allocator);
 
