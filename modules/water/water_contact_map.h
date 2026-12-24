@@ -71,6 +71,8 @@ public:
 	// The last map's lee again, for other waves (on the worker; step() has it ready).
 	void rebuild_lee(const Waves &p_waves);
 	bool is_busy() const { return phase != PHASE_IDLE; }
+	bool is_casting() const { return phase == PHASE_COARSE || phase == PHASE_FINE; }
+	Vector2 get_measured_center() const { return center; } // of the measure under way
 	// Drops what is being measured (a worker still at it finishes for nothing).
 	void cancel();
 

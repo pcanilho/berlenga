@@ -25,9 +25,10 @@ func check(label: String, ok: bool, value) -> void:
 		fails += 1
 
 
-func water(at: Vector3) -> PhysXWaterSurface3D:
+func water(at: Vector3, drawn: float) -> PhysXWaterSurface3D:
 	var w := PhysXWaterSurface3D.new()
 	w.domain_size = Vector2(96.0, 96.0)
+	w.ocean_domain_size = Vector2(drawn, drawn)
 	w.follow_weather = false
 	w.wind_direction = Vector2(1.0, 0.0)
 	w.contact_foam_extent = EXTENT
@@ -71,8 +72,8 @@ func _initialize() -> void:
 	cam.position = A
 	cam.rotation = Vector3(-PI / 2.0, 0.0, 0.0) # straight down: the map lies round the camera itself
 	root.add_child(cam)
-	pool = water(Vector3.ZERO)
-	lake = water(LAKE)
+	pool = water(Vector3.ZERO, 96.0)
+	lake = water(LAKE, 400.0)
 	for at: Vector3 in [Vector3.ZERO, LAKE]:
 		rock(at + Vector3(4.0, 0.0, 3.0), Vector3(3.0, 6.0, 5.0), 0.4)
 		rock(at + Vector3(-9.0, 0.0, -6.0), Vector3(6.0, 4.0, 2.0), 1.1)
@@ -132,9 +133,8 @@ func run() -> void:
 	check("over several steps", steps_lake > 8, steps_lake)
 
 	# Past the lake's ripple grid (48 m) and still over its drawn plane: measured like any other place.
-	lake.ocean_domain_size = Vector2(400.0, 400.0)
-	cam.position = LAKE + Vector3(120.0, 12.0, 0.0)
+	cam.position = LAKE + Vector3(-120.0, 12.0, 0.0)
 	await settle(lake)
-	check("the drawn plane past the ripple grid has its map", shown(lake)[1] == Vector2(LAKE.x + 120.0, 0.0), shown(lake)[1])
+	check("the drawn plane past the ripple grid has its map", shown(lake)[1] == Vector2(LAKE.x - 120.0, 0.0), shown(lake)[1])
 	print("RESULT %s" % ("PASS" if fails == 0 else "FAIL %d" % fails))
 	quit(1 if fails > 0 else 0)

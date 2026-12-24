@@ -7993,9 +7993,19 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 		contact_map.begin(c, contact_foam_extent, res, level, contact_foam_depth, contact_foam_mask);
 	}
 	PhysicsDirectSpaceState3D *space = get_world_3d().is_valid() ? get_world_3d()->get_direct_space_state() : nullptr;
-	// A few thousand short rays a tick, then a worker: a move never stalls a frame (the old map holds meanwhile). Only
-	// water the scene starts at has its first map at once.
-	if (!contact_map.step(space, 4096, waves, !contact_shown && !contact_spread)) {
+	// Some short rays a tick, then a worker: a move never stalls a frame (the old map holds meanwhile). One water casts
+	// at a time, as all of them move their square at the same places. A camera that has left the square being measured
+	// again already is fast: more rays then. Only water the scene starts at has its first map at once.
+	const bool now = !contact_shown && !contact_spread;
+	if (contact_map.is_casting() && !now) {
+		static uint64_t cast_tick = UINT64_MAX;
+		const uint64_t tick = Engine::get_singleton()->get_physics_frames();
+		if (cast_tick == tick) {
+			return;
+		}
+		cast_tick = tick;
+	}
+	if (!contact_map.step(space, c == contact_map.get_measured_center() ? 1024 : 4096, waves, now)) {
 		return;
 	}
 	const WaterContactMap::Map &map = contact_map.get_map();
