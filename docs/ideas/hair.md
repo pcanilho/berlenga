@@ -518,8 +518,8 @@ path traced, while ray traced GI is on, and under a shader of the user's own. It
 a photo mode that turns path tracing on gets the crossed ribbons. With one ribbon a change of level rebuilds no ray
 tracing structure, so the levels halve instead of quartering and fewer empty slots run.
 
-Hair of 6,400 strands of 13 points, its passes over the shadow maps counted, Mobile: 2.17 M triangles a frame to
-1.10 M up close, 241 k to 125 k five times farther. The pictures are the same bit for bit.
+Hair of 6,400 strands of 13 points and its shadows under a sun, Mobile: 1.25 M triangles a frame to 635 k up close, 164 k
+to 87 k five times farther. The pictures are the same bit for bit.
 
 ## Stage 2g: body collision (signed distance field)
 
