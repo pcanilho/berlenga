@@ -257,14 +257,19 @@ public:
 	// slot after its TLAS instance's (rt_sbt_record()): the first RT_SBT_DEFAULT_RUN are all slot 0, for the usual mesh of
 	// several surfaces; then each other slot once, for a BLAS of one geometry; then the runs of get_sbt_run(), for the
 	// rest. Must match raytracing_inc.glsl.
-	static constexpr uint32_t RT_SBT_RAY_TYPES = 4;
+	// Eight with rendering/pathtracing/shared_hit_lighting, set once by init(): the same four again, whose closest hit is
+	// the material step alone (RT_HIT_STEP), and one last slot, RT_SBT_LIGHT_SLOT, that holds the one lighting step.
+	static constexpr uint32_t RT_SBT_RAY_TYPES_WHOLE = 4;
+	static inline uint32_t rt_sbt_ray_types = RT_SBT_RAY_TYPES_WHOLE;
 	static constexpr uint32_t RT_SBT_DEFAULT_RUN = 64;
 	static constexpr uint32_t RT_SBT_SLOTS = 4096;
 	static constexpr uint32_t RT_SBT_RUN_SLOTS = 4096;
-	static constexpr uint32_t RT_SBT_RECORDS = (RT_SBT_DEFAULT_RUN - 1 + RT_SBT_SLOTS + RT_SBT_RUN_SLOTS) * RT_SBT_RAY_TYPES;
+	static constexpr uint32_t RT_SBT_LIGHT_SLOT = RT_SBT_DEFAULT_RUN - 1 + RT_SBT_SLOTS + RT_SBT_RUN_SLOTS; // In table order, not a hit group slot.
+	static bool rt_shared_hit_lighting() { return rt_sbt_ray_types > RT_SBT_RAY_TYPES_WHOLE; }
+	static uint32_t rt_sbt_records() { return (RT_SBT_LIGHT_SLOT + (rt_shared_hit_lighting() ? 1 : 0)) * rt_sbt_ray_types; }
 	// The first record of a slot, or of what get_sbt_run() returned, and back.
-	static constexpr uint32_t rt_sbt_record(uint32_t p_slot) { return (p_slot == 0 ? 0 : p_slot + RT_SBT_DEFAULT_RUN - 1) * RT_SBT_RAY_TYPES; }
-	static constexpr uint32_t rt_sbt_slot(uint32_t p_record) { return p_record < RT_SBT_DEFAULT_RUN * RT_SBT_RAY_TYPES ? 0 : p_record / RT_SBT_RAY_TYPES - RT_SBT_DEFAULT_RUN + 1; }
+	static uint32_t rt_sbt_record(uint32_t p_slot) { return (p_slot == 0 ? 0 : p_slot + RT_SBT_DEFAULT_RUN - 1) * rt_sbt_ray_types; }
+	static uint32_t rt_sbt_slot(uint32_t p_record) { return p_record < RT_SBT_DEFAULT_RUN * rt_sbt_ray_types ? 0 : p_record / rt_sbt_ray_types - RT_SBT_DEFAULT_RUN + 1; }
 	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
 	static constexpr uint32_t RT_SBT_RAY_TYPE_CHEAP = 2;
 	static constexpr uint32_t RT_SBT_RAY_TYPE_DIFFUSE = 3;
@@ -274,6 +279,8 @@ public:
 	static constexpr uint32_t RT_CHEAP_HIT_GROUP_CONSTANT_ID = 2;
 	// RT_DIFFUSE_HIT_GROUP (raytracing_inc.glsl): true in the diffuse hit groups, with RT_BOUNCE_HIT_GROUP.
 	static constexpr uint32_t RT_DIFFUSE_HIT_GROUP_CONSTANT_ID = 3;
+	// RT_HIT_STEP (raytracing_inc.glsl, rendering/pathtracing/shared_hit_lighting): 0 the whole hit, 1 its material, 2 its lighting.
+	static constexpr uint32_t RT_HIT_STEP_CONSTANT_ID = 4;
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
@@ -806,7 +813,8 @@ public:
 		RID pipeline; // RD::free_rid on swap (deferred internally).
 		RID hit_sbt; // RD::free_rid on swap.
 		RD::HitShaderBindingTableRange hit_sbt_range;
-		LocalVector<uint32_t> slot_hit_groups; // RT_SBT_RAY_TYPES a live slot: the pipeline's hit group of each ray type.
+		LocalVector<uint32_t> slot_hit_groups; // rt_sbt_ray_types a live slot: the pipeline's hit group of each ray type.
+		LocalVector<uint32_t> light_hit_groups; // As many, for the records of RT_SBT_LIGHT_SLOT (shared_hit_lighting).
 		RID base_shader; // Immutable for variant lifetime; uniform_set is bound to this.
 
 		// Parallel to hit_group_slots.
