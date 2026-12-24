@@ -10608,6 +10608,12 @@ void VegetationField3D::_notification(int p_what) {
 			// Always: the contact trample field steps here (and streaming, when on).
 			set_process_internal(true);
 		} break;
+		case NOTIFICATION_DISABLED: {
+			if (contact_trample_owner == this) { // Another field may step it.
+				contact_trample.release();
+				contact_trample_owner = nullptr;
+			}
+		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			_canopy_wait(); // it reads the data map, which may leave with us
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
