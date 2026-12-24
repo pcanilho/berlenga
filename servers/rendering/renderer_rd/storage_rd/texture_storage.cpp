@@ -4210,6 +4210,7 @@ void TextureStorage::set_max_decals(const uint32_t p_max_decals) {
 	uint32_t decal_buffer_size = max_decals * sizeof(DecalData);
 	decals = memnew_arr(DecalData, max_decals);
 	decal_buffer = RD::get_singleton()->storage_buffer_create(decal_buffer_size);
+	RD::get_singleton()->set_resource_name(decal_buffer, "Decals");
 }
 
 // Maps the decal's uv_local box (x/z in [0, 1], y in [-1, 1]) to world space.

@@ -465,6 +465,8 @@ private:
 		bool region_is_all = false;
 		LocalVector<AttachmentLayout> attachment_layouts;
 
+		bool full_rate_shading = false; // Berlenga: the shading rate combiners set now leave the image out.
+
 		const VertexFormatInfo *vf_info = nullptr;
 		D3D12_VERTEX_BUFFER_VIEW vertex_buffer_views[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};
 		uint32_t vertex_buffer_count = 0;
@@ -721,6 +723,7 @@ public:
 	struct RenderPipelineInfo {
 		const VertexFormatInfo *vf_info = nullptr;
 		DynParams dyn_params;
+		bool full_rate_shading = false; // Berlenga: shades at 1x1 whatever the shading rate image says.
 	};
 
 	struct PipelineInfo {

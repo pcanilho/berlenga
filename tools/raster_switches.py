@@ -38,6 +38,7 @@ SWITCHES = {
     "record_filter": [(GPU + "visible_record_filter", "false")],
     "instance_state": [(GPU + "instance_state", "false")],
     "prepass_motion": [(GPU + "prepass_motion_vectors", "false")],
+    "color_motion": [(GPU + "color_pass_motion_vectors", "false")],
     "receiver_mask": [(GPU + "shadow_receiver_mask", "false")],
     "shadow_thinning": [(GPU + "shadow_thinning", "false")],
     "sun_cache": [(SUN + "near_cascades_cached", "false"), (SUN + "far_cascades_cached", "false")],

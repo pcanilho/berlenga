@@ -36,6 +36,9 @@ OK_BUILTINS = {
     "__builtin_unreachable",
     "__builtin_trap",
     "__builtin_offsetof",
+    # MSVC has these two itself since Visual Studio 2019 16.6; its <source_location> is made of them.
+    "__builtin_FILE",
+    "__builtin_LINE",
 }  # wrapped or MSVC-safe via macros
 
 

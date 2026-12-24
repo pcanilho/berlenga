@@ -472,7 +472,8 @@ that one hit shader, and it reads a material's switches from its record at run t
 material still pays the registers of the snow block on every hit (Laine, Karras and Aila 2013, above). This is
 step 3 of "path tracer cost that no setting removes", for the three blocks the bisect points at.
 
-- Three `RT_FLAGS` bits (`RT_FLAG_SCENE_NO_SNOW`, `_NO_GLAZE`, `_NO_GROUND`, bits 11 to 13). The accessors in
+- Three `RT_FLAGS` bits (`RT_FLAG_SCENE_NO_SNOW`, `_NO_GLAZE`, `_NO_GROUND`, bits 11 to 13). (Since 24 Dec glaze
+  shares snow's bit and bit 12 is `_NO_LOCAL_LIGHTS`, docs/ideas/pt-raygen-scene-elision.md.) The accessors in
   `raytracing_data_inc.glsl` return "off" while their bit is set, so the driver folds the specialization
   constant and drops the block. The SPIR-V does not change (the compile-context key leaves these bits out), only
   the pipeline.

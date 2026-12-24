@@ -67,7 +67,7 @@ layout(set = 1, binding = 0, std430) restrict readonly buffer Pack {
 }
 pack;
 
-#define PACK_ROW(m_cluster) (4u + (m_cluster) * 9u)
+#define PACK_ROW(m_cluster) (4u + (m_cluster) * 10u)
 #define PACK_NO_GROUP 0xFFFFFFFFu
 #define PACK_CORNERS(m_counts) (((m_counts) & 0x7Fu) * 3u + 3u)
 
