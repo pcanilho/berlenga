@@ -960,7 +960,17 @@ Counted in `docs/bench/landscape_edits` (`view.gd --raster --only-after --uplift
 | Sun, its largest draw | 42 | 28 |
 | Sun, the five others | 115 | 117 |
 
-The picture is the same to the bit. A view that covers its blocks whole gains nothing, and two grew by one or two thousand:
+The valley's floor looking up a slope at default settings (`docs/bench/landscape`, 640 x 360), the last frames of each:
+
+| | A third of the block | Declared |
+| --- | --- | --- |
+| Clusters kept, all views, a frame that draws one far cascade | 10,169 of 1.98 M | 6,937 of 1.92 M |
+| Camera, thousand triangles | 374 to 377 | 293 |
+| Sun, the far cascade whose turn it is | 484 | 185 |
+
+No cluster job there guesses its margin (0 of 184), and `tools/perf_reach.json` fails the valley past 5%.
+
+In the cliff scene the picture is the same to the bit. A view that covers its blocks whole gains nothing, and two grew by one or two thousand:
 the blocks' boxes now hold the eased relief, so a few more blocks pass the coarse test.
 
 `cluster_jobs_guessed` in the performance feature counters says how many cluster jobs still have the guessed margin.
