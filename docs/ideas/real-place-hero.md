@@ -144,6 +144,9 @@ a plain gradient for a sky. `_light()` in the bench now takes both from the plac
   the lifting condensation level, 125 m per degree between temperature and dew point (Lawrence 2005, Bull. Am.
   Meteorol. Soc. 86:225): 975 m over the lake for 17 C at 60% humidity. Those two and the cover are chosen for a fair
   morning, not measured.
+- Clouds: every pixel drawn each frame (`cloud_reprojection` off). With it on, near cumulus smeared and kept a dotted
+  fringe after 160 frames, at 1/60 s a frame too, and were nearly clean with the weather frozen: the 4x4 mode reprojects
+  the sky as if at infinity and does not follow the clouds' drift (`sky.cpp`, the layer is used by 8x8 and 16x16 only).
 
 Open:
 
