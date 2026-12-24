@@ -319,6 +319,7 @@ void PipelineCacheStore::save(uint64_t p_min_growth, bool p_closing) {
 		uint64_t key = 0;
 		Part *part = nullptr;
 		uint64_t object = 0;
+		uint64_t last_used = 0;
 		uint64_t saved_size = 0;
 		uint64_t size = 0;
 	};
@@ -329,7 +330,7 @@ void PipelineCacheStore::save(uint64_t p_min_growth, bool p_closing) {
 			// A part whose pipeline is still being made would keep us waiting. Its turn comes at the next save.
 			if (E.value->object != 0 && (E.value->users == 0 || p_closing)) {
 				E.value->users++; // Held by this save.
-				loaded.push_back({ E.key, E.value, E.value->object, E.value->object_size, 0 });
+				loaded.push_back({ E.key, E.value, E.value->object, E.value->last_used, E.value->object_size, 0 });
 			}
 		}
 	}
@@ -377,7 +378,8 @@ void PipelineCacheStore::save(uint64_t p_min_growth, bool p_closing) {
 		{
 			MutexLock lock(mutex);
 			l.part->users--;
-			if (l.part->users == 0 && !keep) {
+			// Used meanwhile: a pipeline made since its bytes were read would be lost.
+			if (l.part->users == 0 && !keep && l.part->last_used == l.last_used) {
 				object_to_free = l.part->object;
 				l.part->object = 0;
 				statistics.in_memory--;

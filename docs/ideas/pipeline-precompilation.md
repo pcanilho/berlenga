@@ -417,7 +417,7 @@ Practice elsewhere:
   this, "an LRU pipeline cache with certain on-disk/memory bounds" kept by the application, one key per pipeline.
   Needs VK_KHR_maintenance5 and a driver that has it, so phones and older drivers would still need another way.
 - **Mesa's disk cache** (src/util/disk_cache.c): one file per entry (or a database of many), evicts by last access.
-- **Fortnite on Vulkan** (Epic and Samsung, https://developer.samsung.com/galaxy-gamedev/blog/en-us/2019/07/18/pipeline-cache-in-fortnite):
+- **Fortnite on Vulkan** (Epic and Samsung, https://developer.samsung.com/galaxy-gamedev/gamedev-blog/fortnite.html):
   keeps pipelines in an LRU, the least recently used go first.
 - **Robust serialization** (https://zeux.io/2019/07/17/serializing-pipeline-cache/): own header with size, hash and driver,
   written to a temporary file and renamed.
@@ -433,3 +433,7 @@ SPIR-V (a ray tracing library: of its shaders; a linked pipeline: of its own sta
 
 Not known until measured on NVIDIA: whether its driver reused anything between two shaders' entries of the one cache
 (two links that share most libraries, say). Compare the RT_LINK link times of a cold launch before and after.
+
+What the full cache cost on that PC (RTX 4090, path traced valley, 23 Dec): 54 hit group libraries took 82 s at the
+start of every launch and one more, for a material that first showed late, 4.6 s in a timed frame (the bench builds on the
+render thread, async_shader_compilation=false). A scene whose cache still fitted built 33 libraries in 18 ms.

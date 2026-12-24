@@ -121,7 +121,7 @@ static String _empty_directory(const String &p_name) {
 	return directory;
 }
 
-static constexpr uint64_t PART_SIZE = 32 + 32 + 1000; // A part's file with one pipeline: our header, the driver's, the pipeline.
+static constexpr uint64_t PART_SIZE = 28 + 32 + 1000; // A part's file with one pipeline: our header, the driver's, the pipeline.
 
 TEST_CASE("[PipelineCacheStore] The next launch finds what the last one made") {
 	const String directory = _empty_directory("next_launch");
