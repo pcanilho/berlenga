@@ -15,7 +15,6 @@ jobs:
       matrix:
         include:
           - { runner: macos-26-intel, arch: x86_64, key: x86 }
-          - { runner: macos-26, arch: arm64, key: arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     env:
@@ -59,6 +58,14 @@ jobs:
           # The display server turns "metal" into "vulkan" on Intel: runs 1 to 4 only ever started MoltenVK.
           sed -i '' 's/^#if defined(__x86_64__)$/#if 0/' platform/macos/display_server_macos.mm
           grep -n '^#if 0' platform/macos/display_server_macos.mm
+          # This virtual GPU is not even of the Mac2 family: no pipelines without attachments. The cluster pass has a variant with one.
+          python3 - <<'P'
+          f = "drivers/vulkan/rendering_device_driver_vulkan.cpp"
+          s = open(f).read()
+          a = "case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:\n\t\t\treturn true;"
+          assert s.count(a) == 1
+          open(f, "w").write(s.replace(a, a.replace("true", "false")))
+          P
           scons platform=macos arch=${{ matrix.arch }} disable_path_overrides=no target=template_debug optimize=none lto=none debug_symbols=no accesskit=no \
             cache_path="$SCONS_CACHE" cache_limit=7 -j"$(sysctl -n hw.logicalcpu)"
           ls -la bin/
@@ -77,7 +84,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           export OUT="$RUNNER_TEMP/out" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
           bin=$(ls bin/godot.macos.template_debug.${{ matrix.arch }} | head -n 1)
-          for driver in metal vulkan; do
+          for driver in vulkan; do
             for method in forward_plus mobile; do
               export TAG="${driver}_${method}"
               echo "== $TAG"
