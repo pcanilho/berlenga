@@ -461,7 +461,8 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   });
 })();
 
-// Home hero: crossfade through the shots every 7 s; bars jump, hover pauses.
+// Home hero: crossfade through the shots every 7 s; bars and arrow keys
+// jump, hover pauses.
 // A shot with data-ms stays that long, and its clip plays from the start.
 // Reduced motion: no timer, the first shot holds and the bars still switch.
 document.querySelectorAll('[data-fade]').forEach(fig => {
@@ -492,6 +493,16 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
   }
   fig.addEventListener('mouseenter', () => { hover = true; fig.classList.add('paused'); clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); });
   fig.addEventListener('mouseleave', () => { hover = false; fig.classList.remove('paused'); next(left); });
+  // Left and right arrow keys step through the shots while the hero is in view,
+  // unless a field, a slider, a clip or an open dialog has the keys.
+  document.addEventListener('keydown', (e) => {
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (document.querySelector('dialog[open]') || e.target.closest?.('input,textarea,select,video,[contenteditable],[role="slider"]')) return;
+    const r = fig.getBoundingClientRect();
+    if (r.bottom <= 0 || r.top >= innerHeight) return;
+    e.preventDefault();
+    show((cur + (e.key === 'ArrowRight' ? 1 : shots.length - 1)) % shots.length);
+  });
   show(0);
 });
 
