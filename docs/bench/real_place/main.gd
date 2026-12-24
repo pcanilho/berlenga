@@ -8,7 +8,7 @@ extends Node3D
 #   --out=a.png    raster and path-traced shots (a_raster.png, a_pt.png)
 #   --res=WxH      window size (default 960x540)
 #   --pt-spp=N     path-traced samples per pixel (default 64)
-#   --modes=raster,pt   which shots to take (default both); --settle=N raster frames before the shot (default 160)
+#   --modes=raster,pt   which shots to take (default both); --settle=N raster frames before the shot (default 24)
 #   --cam=E,N,H    camera position in LV95 metres and metres above the lake, or +H above the ground (default: on the
 #                  lakeside promenade at eye height)
 #   --look=E,N,H   the point it looks at
@@ -23,7 +23,7 @@ extends Node3D
 #   --backdrop=0   leave out the far ground (swisstopo_backdrop.py); --far-trees=0 its trees
 #   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
 
-const SETTLE := "160" # raster frames before a shot
+const SETTLE := "24" # raster frames before a shot
 
 var kv := {}
 var fails := 0
@@ -102,8 +102,9 @@ func _light() -> void:
 	weather.sky_clock = weather.get_path_to(clock)
 	weather.sun_light = weather.get_path_to(sun)
 	var mat_sky := WeatherSkyMaterial.new()
-	# The clouds fill in over 160 frames (a sixteenth of the pixels each, ten times over); a shorter still draws them whole.
-	mat_sky.cloud_reprojection = int(kv.get("settle", SETTLE)) >= int(SETTLE)
+	# Every cloud pixel drawn each frame. Drawn a sixteenth at a time, the history is reprojected as if the sky were at
+	# infinity, so near cumulus drifting on the wind smear and keep a dotted fringe however long the shot settles.
+	mat_sky.cloud_reprojection = false
 	sky.sky_material = mat_sky
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
