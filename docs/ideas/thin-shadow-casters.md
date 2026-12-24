@@ -333,10 +333,11 @@ Reach, counted in the bamboo meadow at default settings (160x90, `--bamboo-shot 
 |---|---|---|
 | first form | 3 of 179 thin casters (grass only) | 0.038 |
 | copied materials keep the value, plants by vertex colour | 176 of 176 | 0.021, all from the ray generation shader's own rays |
-| those rays (haze) take the same way | 159 of 159 | 0 of 564,106 rays |
+| those rays (haze) take the same way | 159 of 159 | 0 of 564,151 rays |
 
-(The number of materials traced differs from launch to launch as the scene fills in.) Two materials still ask their
-shaders, 266 times in those rays: hit group 14, not marked thin casters (which
+(The first two rows with `bounce_hit_groups`, `diffuse_hit_groups` and `cheap_camera_hits` off, for a faster start; the last with
+nothing changed. The number of materials traced differs from launch to launch as the scene fills in.) Two materials still ask their
+shaders, 264 times in those rays: hit group 14, not marked thin casters (which
 surface they are on is still open). `PERF_FEATURES` prints
 `rt_leaf_materials`, `rt_thin_casters` and `rt_thin_light_known`, and `tools/perf_reach.json` holds the least they must show.
 
