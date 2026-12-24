@@ -1454,13 +1454,19 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	// the stream, which the stream also refracts), or the opaque scene.
 	const uint32_t color_flags = (p_color_pass_flags | uint32_t(COLOR_PASS_FLAG_TRANSPARENT)) & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS);
 	const RID color_fb = p_rb_data->get_color_pass_fb(color_flags);
-	// The front layer's shading on its own, for the transparent pass to reuse: its blend over a cleared target leaves colour
-	// times alpha and alpha, which only blend_mix surfaces can be put over the scene from.
+	// The front layer's shading on its own, for the transparent pass to reuse. Only what blend_mix draws over a cleared target
+	// can be put over the scene from there, and not a surface drawn twice at one depth (a next pass) or at a depth of its own.
 	static const bool shade_twice = OS::get_singleton()->get_environment("BERLENGA_PEEL_SHADE_TWICE").to_int() != 0;
 	bool reuse = !shade_twice && p_rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	for (uint32_t i = 0; reuse && i < alpha.elements.size(); i++) {
 		const GeometryInstanceSurfaceDataCache *surf = alpha.elements[i];
-		reuse = !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) || surf->shader->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_MIX;
+		if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
+			continue;
+		}
+		reuse = surf->shader->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_MIX && !surf->shader->writes_depth;
+		for (const GeometryInstanceSurfaceDataCache *other = surf->owner->surface_caches; reuse && other; other = other->next) {
+			reuse = other == surf || other->surface_index != surf->surface_index || !(other->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE);
+		}
 	}
 	RID front_shade;
 	if (reuse) {

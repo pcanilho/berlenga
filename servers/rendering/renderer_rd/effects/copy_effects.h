@@ -180,7 +180,7 @@ private:
 		COPY_TO_FB_SET_COLOR,
 		COPY_TO_FB_COPY_DEPTH, // R32F -> gl_FragDepth (depth-only framebuffer)
 		COPY_TO_FB_TIMING_HEATMAP,
-		COPY_TO_FB_LAYER_OVER, // colour times alpha, blended over the target
+		COPY_TO_FB_LAYER_OVER, // a kept refraction front layer, blended over the target
 
 		// These variants are disabled unless XR shaders are enabled.
 		// They should be listed last.
@@ -391,7 +391,7 @@ public:
 	// p_scaled: to another size, the depth between the source's texels taken on the surface they show; p_jitter_uv: the
 	// source's jitter, taken out then.
 	void copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section = Rect2(), bool p_scaled = false, const Vector2 &p_jitter_uv = Vector2());
-	// Blends a layer (colour times alpha, alpha; both negated where the renderer marked the texel) over the target, texel by texel.
+	// Blends a kept refraction front layer (scene_forward_clustered.glsl, main()) over the target, texel by texel.
 	void blend_layer_over(RID p_layer, RID p_dest_framebuffer, const Rect2i &p_region = Rect2i());
 	// A depth texture written as it is over the whole viewport of an open draw list (depth test always, depth write),
 	// so what is drawn next in that list lands on it: a cached shadow put back inside the render pass that draws over it
