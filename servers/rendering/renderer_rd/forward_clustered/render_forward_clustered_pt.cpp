@@ -168,6 +168,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 
 	bool use_rt = !is_reflection_probe && pathtracing_is_used(p_render_data->environment, p_render_data->viewport) && _setup_rt();
+	if (!is_reflection_probe && rb.is_valid() && !rt_gi_history.is_empty() && (use_rt || !_rt_gi_wanted(p_render_data))) {
+		_rt_gi_forget(rb->get_render_target());
+	}
 
 	// RT pipeline flags (packed with sample count / max bounces). Computed once
 	// here and reused at TLAS build and trace dispatch so the uniform set and the
@@ -1911,6 +1914,16 @@ bool RenderForwardClusteredPT::_rt_gi_wanted(const RenderDataRD *p_render_data) 
 	return p_render_data->rt_instances != nullptr && p_render_data->reflection_probe.is_null() && raytraced_gi_is_used(p_render_data->environment, p_render_data->viewport) && raytraced_gi_fits(p_render_data->render_buffers);
 }
 
+// A frame without the gather ends the target's history: the light may change before the next one, and motion vectors reach
+// back one frame.
+void RenderForwardClusteredPT::_rt_gi_forget(RID p_render_target) {
+	if (rt_gi_history.erase(p_render_target) && rt_gi_history.is_empty()) {
+		for (RenderingPerfFeature counter : { PERF_RT_GI_BLOCKS, PERF_RT_GI_MISSING, PERF_RT_GI_FULL_PERCENT, PERF_RT_GI_REFLECTION_BLOCKS }) {
+			perf_feature_set(counter, 0);
+		}
+	}
+}
+
 // The gather's pipeline flags: the path tracer's, less what only a camera path uses (Ray Reconstruction guides,
 // reservoir reuse, fog on the camera segments, the co-tenant composite, debug views), one sample, the tier's bounces.
 uint32_t RenderForwardClusteredPT::_rt_gi_flags(RID p_environment) const {
@@ -1929,6 +1942,9 @@ uint32_t RenderForwardClusteredPT::_rt_gi_flags(RID p_environment) const {
 // alpha 0 keeps the raster reflections; ambient alpha 0 (p_clear_ambient) keeps the raster ambient for a frame the
 // gather could not run.
 void RenderForwardClusteredPT::_rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient) {
+	if (p_clear_ambient) {
+		_rt_gi_forget(p_render_buffers->get_render_target());
+	}
 	const Size2i full = p_render_buffers->get_internal_size();
 	bool created = false;
 	// Buffers SDFGI or VoxelGI made (half size, no clear usage) are made again; a marker says these are the tier's.
@@ -2296,8 +2312,12 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	const Size2i extent(p_blocks.x, p_blocks.y * (p_reflections ? 2 : 1));
 	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, extent);
 	if (perf_feature_take_readback(PERF_READBACK_RT_GI)) {
-		const int64_t stride = rb->get_texture_slice_size(RB_SCOPE_RT_GI, RB_TEX_RT_GI_RAW_RADIANCE, 0).x;
-		rd->texture_get_data_async(cur0, 0, callable_mp_static(&RenderForwardClusteredPT::_rt_gi_history_read).bind(stride, p_blocks, p_spec_rows, int32_t(params.max_frames)));
+		// Not where the copy could fill the download buffer, which the frame would then wait for (only blocks of one pixel at 4K).
+		const Size2i images = rb->get_texture_slice_size(RB_SCOPE_RT_GI, RB_TEX_RT_GI_RAW_RADIANCE, 0);
+		const int64_t stride = images.x;
+		if (stride * images.y * 4 * int64_t(sizeof(uint16_t)) <= int64_t(GLOBAL_GET_CACHED(int, "rendering/rendering_device/staging_buffer/max_size_mb")) * 1024 * 1024 / 2) {
+			rd->texture_get_data_async(cur0, 0, callable_mp_static(&RenderForwardClusteredPT::_rt_gi_history_read).bind(stride, p_blocks, p_spec_rows, int32_t(params.max_frames)));
+		}
 	}
 	RENDER_TIMESTAMP_MEASURED("RTGI Temporal");
 	// Anti-firefly into the raw images (read already), then spatial: horizontal into temp, vertical back into the raw

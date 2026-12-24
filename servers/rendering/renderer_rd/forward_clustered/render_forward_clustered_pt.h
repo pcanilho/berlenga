@@ -157,6 +157,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	HashMap<RID, RTGIHistory> rt_gi_history;
 
 	uint32_t _rt_gi_flags(RID p_environment) const;
+	void _rt_gi_forget(RID p_render_target);
 	void _rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient);
 	static void _rt_gi_history_read(const PackedByteArray &p_data, int64_t p_stride, const Size2i &p_blocks, int32_t p_spec_rows, int32_t p_max_frames);
 	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size, int32_t p_diffuse_rows);
