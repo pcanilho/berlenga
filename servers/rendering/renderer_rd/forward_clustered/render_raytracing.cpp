@@ -9391,6 +9391,15 @@ bool RenderRaytracing::_materials_scatter_below_surface() {
 	return subsurface_scan_found;
 }
 
+// Whether any live material can be a thin caster (RT_MAT_BLEND_CLASS_THIN). Errs towards true the same way.
+bool RenderRaytracing::_materials_cast_thin_shadows() {
+	if ((RendererRD::MaterialStorage::get_singleton()->material_get_rt_named_features_in_use() & RendererRD::MaterialStorage::RT_NAMED_THIN_CASTER) != 0) {
+		return true;
+	}
+	_scan_material_media();
+	return thin_caster_scan_found;
+}
+
 void RenderRaytracing::_scan_material_media() {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	const uint64_t version = material_storage->material_get_rt_version();
@@ -9402,9 +9411,10 @@ void RenderRaytracing::_scan_material_media() {
 	media_scan_found = false;
 	media_scan_unknown = false;
 	subsurface_scan_found = false;
+	thin_caster_scan_found = false;
 	bool media_known = false;
 	const uint32_t slot_count = uint32_t(material_chunks.size()) * RT_CACHE_CHUNK_SIZE;
-	for (uint32_t slot = 0; slot < slot_count && !(media_known && subsurface_scan_found); slot++) {
+	for (uint32_t slot = 0; slot < slot_count && !(media_known && subsurface_scan_found && thin_caster_scan_found); slot++) {
 		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
 		if (!entry || !entry->ptr) {
 			continue;
@@ -9414,6 +9424,7 @@ void RenderRaytracing::_scan_material_media() {
 			continue;
 		}
 		const RTMaterialData *mat = entry->ptr;
+		thin_caster_scan_found = thin_caster_scan_found || mat->thin_caster;
 		if (mat->data.flags & RT_MAT_FLAG_VOLUME) {
 			media_known = true;
 		} else if (mat->is_custom_shader && mat->rt_sbt_offset > 0) { // Slot 0 (no code of its own): traced as a plain material.
@@ -18088,7 +18099,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
 		}
 		const bool scene_media = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media();
+		const bool thin_shadow_hint = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
+				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/back_lighting") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BACK_LIGHTING : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transmission") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_TRANSMISSION : 0u) |

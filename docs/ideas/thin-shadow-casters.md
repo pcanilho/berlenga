@@ -67,3 +67,47 @@ Its cards let 25 to 60 % of the light through, far more than grass, so the noise
 
 Open until the 4090: the time in the meadow, and the picture after Ray Reconstruction with the share at 0.25 and at 0
 (pc-jobs/next-batch-traced-plants.md).
+
+## Filtering rays in groups of their own (24 Dec 2026)
+
+The choice above was drawn for each ray. A GPU runs 32 threads together, and a group goes on when its slowest thread is
+done. At a share of 0.25 a group of 32 hits holds no filtering ray with a chance of 0.75^32, one in ten thousand: nearly
+every group waits for a ray that runs a shader at each blade it crosses, and three in four rays get nothing for having
+none to run.
+
+On the RTX 4090 (meadow, build 9325ef9d, 24 Dec) all the frame's rays traced alone, with every surface solid, take 4.5
+to 5.2 ms, about 1.3 of them the sun's. The sun's share of the 22 to 26 ms trace was about 9 ms at the last split
+(build A30, less what thin casters saved since). How much of the difference is this waiting is not measured yet
+(pc-jobs/next-batch-ray-split.md: the trace at a share of 0.05, 0.25 and 1).
+
+**Technique: a coherence hint for shader execution reordering.** The random choice is made before the reorder and goes
+into the hint, so that hits whose shadow rays filter share groups:
+
+- **Khronos, VK_EXT_ray_tracing_invocation_reorder** (Nov 2025) and **HLSL proposal 0027** (Shader Model 6.9, 2026): the
+  hint is for what the shader is about to do that its identity does not say; it ranks below the hit's shader, and should
+  use few bits.
+- **Werness, NVIDIA, Vulkanised 2025** and **NVIDIA's SER whitepaper**: a roulette decision belongs in the hint. A wrong
+  hint costs time only, never the picture.
+- **Indiana Jones and the Great Circle** (NVIDIA, 2025) passes whether the path ends in the same way.
+
+Choosing by blocks of pixels would also make groups alike, but neighbours would then share their noise, which a denoiser
+takes for detail. With the hint each pixel still draws alone.
+
+Design (`rendering/pathtracing/ser_thin_shadow_hint`, on, read every frame):
+
+- One draw for all the shadow rays of a hit, `rt_thin_shadow_vertex_filters()`: a hash of the random state in the
+  payload, which it does not advance. The ray generation shader reads the same payload after the trace and before
+  `reorderThreadEXT()`, so both decide alike. The mean stays exact: each ray still filters with the same chance.
+- The hint's bits, least first: light through the surface, hair, filters, ends in the radiance cache. A path that will
+  end traces no shadow ray and leaves the third bit at 0.
+- The bit exists only while a material that is a thin caster does, so that other scenes sort by the bits they had.
+- Switching the setting changes the order of the threads and nothing else: the picture is the same.
+- Rays that the ray generation shader casts itself (haze, ReSTIR's reconnections) draw for themselves as before.
+
+Checked on lavapipe, which does not reorder, so this proves the picture and not the time: the forest bench above at a
+share of 0.25, one draw a hit against one a ray.
+- 64 samples, against 128 with every ray filtering: mean brightness +0.36 % and +0.37 %, RMS error 5.21 and 5.26 of 255,
+  8x8 pixel blocks 0.86 and 0.87.
+- 1 sample: the same mean and the same error to 0.02 %.
+
+Open: the 4090's time with the setting on and off.

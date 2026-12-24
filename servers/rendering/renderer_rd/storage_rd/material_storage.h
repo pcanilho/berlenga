@@ -673,6 +673,7 @@ public:
 	enum RTNamedFeature : uint32_t {
 		RT_NAMED_MEDIUM = 1, // TRANSMISSION and IOR: can bound a medium.
 		RT_NAMED_SUBSURFACE = 2, // SSS_STRENGTH.
+		RT_NAMED_THIN_CASTER = 4, // render_mode rt_thin_caster.
 	};
 	// The features named by the custom shaders at least one material uses.
 	uint32_t material_get_rt_named_features_in_use() const;

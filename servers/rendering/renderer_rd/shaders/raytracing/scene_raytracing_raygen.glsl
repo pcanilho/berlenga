@@ -2438,13 +2438,24 @@ void main() {
 						uint hint_flags = rt_entry_material_flags(hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject));
 						ser_hint = ((hint_flags & (RT_MAT_FLAG_TRANSMISSIVE | RT_MAT_FLAG_VOLUME)) != 0u ? 1u : 0u) | ((hint_flags & RT_MAT_FLAG_HAIR) != 0u ? 2u : 0u);
 					}
-					// Third and most significant bit: the hit will likely end the path in the radiance cache (above).
+					uint ser_hint_bits = 2u;
+					// Next bit: the hit's shadow rays will filter through thin casters (rt_thin_shadow_vertex_filters()).
+					// Those rays run a shader at every blade they cross, and a group of threads waits for its slowest.
+					// The payload's random state is the one the hit draws from.
+					if (rt_material_feature(RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT)) {
+						ser_hint |= hitObjectIsHitEXT(hitObject) && rt_thin_shadow_vertex_filters(payload.rng_state) ? 4u : 0u;
+						ser_hint_bits = 3u;
+					}
+					// The most significant bit: the hit will likely end the path in the radiance cache (above), without
+					// a shadow ray.
 					const bool end_hint = rt_material_feature(RT_MATERIAL_FEATURE_SER_TERMINATION_HINT);
 					if (end_hint && !camera_segment && hitObjectIsHitEXT(hitObject)) {
 						float hit_t = hitObjectGetRayTMaxEXT(hitObject);
-						ser_hint |= rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t) ? 4u : 0u;
+						if (rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t)) {
+							ser_hint = (ser_hint & 3u) | (1u << ser_hint_bits);
+						}
 					}
-					reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
+					reorderThreadEXT(hitObject, ser_hint, end_hint ? ser_hint_bits + 1u : ser_hint_bits);
 					hitObjectExecuteShaderEXT(hitObject, 0);
 #else
 					traceRayEXT(tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
