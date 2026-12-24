@@ -4325,6 +4325,28 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 				print_line(vformat("MM_CULL_PREPASS_HEAVY ktris=%d tris_per=%d drawn=%d colour=%d of %d band=%d lod_first=%d margin=%.2f", most[most.size() - 1 - h].first / 1000, c.stat_command_tris[i], drew[counter], kept[counter], job.count, counter % MM_CULL_MAX_BANDS, job.lod_first, job.aabb_position[3]));
 			}
 		}
+		if (c.part_jobs_uploaded > 0) {
+			// The shadow views' parts: their ranges stand as they were drawn (MODE_PART_SETUP leaves them after the prepass).
+			const Vector<uint8_t> bytes = RD::get_singleton()->buffer_get_data(c.part_range_buffer);
+			const uint32_t *ranges = reinterpret_cast<const uint32_t *>(bytes.ptr());
+			uint64_t whole = 0, part = 0, uncut = 0;
+			for (uint32_t i = 0; i < stat_n; i++) {
+				const uint32_t counter = c.command_counters[i];
+				const MultiMeshCull::Job &job = c.jobs[counter / MM_CULL_MAX_BANDS];
+				if (!(job.assembly[3] >> 8) || !(job.flags & 32)) {
+					continue;
+				}
+				const uint32_t per = MAX(assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], counter % MM_CULL_MAX_BANDS), job.assembly[3] & 0xFF), 1u);
+				const uint32_t *r = ranges + MultiMeshCull::PART_HEADER_UINTS + i * MultiMeshCull::PART_RANGE_UINTS;
+				const uint64_t all = uint64_t(kept[counter]) * c.stat_command_tris[i];
+				const uint64_t shown = r[0] == 0xFFFFFFFF ? all : uint64_t(r[4]) * (c.stat_command_tris[i] / per);
+				uncut += r[0] == 0xFFFFFFFF ? all : 0;
+				whole += all;
+				part += shown;
+				per_view[c.stat_command_view[i]].tris -= all - MIN(shown, all);
+			}
+			print_line(vformat("MM_CULL_PARTS_SHADOW ktris=%d whole_ktris=%d uncut_ktris=%d", part / 1000, whole / 1000, uncut / 1000));
+		}
 		c.stat_prepass_jobs = 0;
 		// The heaviest draws: triangles per instance, kept instances, band, the job's first LOD and instance count.
 		LocalVector<Pair<uint64_t, uint32_t>> heavy;
@@ -4976,7 +4998,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.format_2d = layout.format_2d ? 1 : 0;
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
-		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion && !p_paged ? 8 : 0) | (ordered ? 16 : 0);
+		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion && !p_paged ? 8 : 0) | (ordered ? 16 : 0) | (c.view_shadow ? 32 : 0);
 		job.range[0] = inst->fade_near_begin;
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
@@ -5005,7 +5027,8 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = bands > 1 ? band_skip : 0;
 		job.assembly[3] = parts ? mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface) : 0;
-		if (parts && !p_paged && !ordered && (occlusion || c.view_recull)) {
+		const bool shadow_parts = c.view_shadow && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/part_culling_shadows");
+		if (parts && !p_paged && !ordered && (occlusion || c.view_recull || shadow_parts)) {
 			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin) << 8;
 		}
 		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
@@ -5599,7 +5622,7 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 	if (parts) {
 		rd->buffer_update(c.part_job_buffer, c.part_jobs_uploaded * sizeof(MultiMeshCull::PartJob), (c.part_jobs.size() - c.part_jobs_uploaded) * sizeof(MultiMeshCull::PartJob), c.part_jobs.ptr() + c.part_jobs_uploaded);
 		c.part_jobs_uploaded = c.part_jobs.size();
-		_mm_parts_reset();
+		_mm_parts_reset(p_shadows); // The prepass has drawn from its lists before any shadow view's take their place.
 	}
 	RD::ComputeListID list = rd->compute_list_begin();
 	if (job_count > j0) {
@@ -5610,7 +5633,7 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 		_mm_cluster_dispatch(list, k0, false, first_set, run);
 	}
 	if (parts) {
-		_mm_parts_dispatch(list, c0, command_count, run, first_set);
+		_mm_parts_dispatch(list, c0, command_count, run, false, first_set);
 	}
 	if (command_count > c0) {
 		rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
@@ -5686,20 +5709,20 @@ uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForward
 	return c.part_jobs.size();
 }
 
-void RenderForwardClustered::_mm_parts_reset() {
+void RenderForwardClustered::_mm_parts_reset(bool p_keep_totals) {
 	const MultiMeshCull &c = mm_cull;
 	const uint32_t table_base = c.list_capacity;
 	const uint32_t header[MultiMeshCull::PART_HEADER_UINTS] = { 0, 1, 1, 0, 0, c.part_group_capacity, table_base, table_base + c.part_group_capacity, 0, 0, 0, 0 };
-	RD::get_singleton()->buffer_update(c.part_range_buffer, 0, sizeof(header), header);
+	RD::get_singleton()->buffer_update(c.part_range_buffer, 0, p_keep_totals ? 8 * sizeof(uint32_t) : sizeof(header), header);
 }
 
-void RenderForwardClustered::_mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_from, uint32_t p_to, uint32_t p_run, RID p_occlusion_set) {
+void RenderForwardClustered::_mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_from, uint32_t p_to, uint32_t p_run, bool p_camera_only, RID p_occlusion_set) {
 	const MultiMeshCull &c = mm_cull;
 	if (c.part_jobs.is_empty() || p_to <= p_from) {
 		return;
 	}
 	RD *rd = RD::get_singleton();
-	const uint32_t push[8] = { p_from, p_to, p_run, c.command_capacity, 0, 0, 0, 0 };
+	const uint32_t push[8] = { p_from, p_to, p_run, c.command_capacity, p_camera_only, 0, 0, 0 };
 	rd->compute_list_add_barrier(p_list); // The kept records' counts.
 	rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_part_setup);
 	rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
@@ -6150,7 +6173,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	_mm_cull_run_dispatch(list, cull_run, recull ? 1u : 0u, c.marks_written ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
 	rd->compute_list_add_barrier(list);
 	_mm_cluster_dispatch(list, 0, true, _mm_cull_occlusion_set(pyramid), recull ? 1u : 0u);
-	_mm_parts_dispatch(list, 0, c.commands_dispatched, recull ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
+	_mm_parts_dispatch(list, 0, c.commands_dispatched, recull ? 1u : 0u, true, _mm_cull_occlusion_set(pyramid));
 	// Every command again: those of the occlusion jobs now have their counts.
 	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
 	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
@@ -6198,7 +6221,7 @@ void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_r
 	_mm_cull_run_dispatch(list, cull_run, 2, 0, set2); // RUN_PHASE_2: the records phase 1 listed
 	rd->compute_list_add_barrier(list);
 	_mm_cluster_dispatch(list, 0, true, set2, 2);
-	_mm_parts_dispatch(list, 0, c.commands_dispatched, 2, set2);
+	_mm_parts_dispatch(list, 0, c.commands_dispatched, 2, true, set2);
 	rd->compute_list_add_barrier(list);
 	// Phase 2's copies of the commands: the records appended after phase 1's.
 	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);

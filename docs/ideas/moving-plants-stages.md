@@ -87,6 +87,18 @@ index from the list. A command that finds no room draws every part, as before.
 - Bamboo twigs bend with their culm. They wait for A's per-plant lean, which bounds where a twig can be.
 - Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
 
+### The same test in the shadow maps
+
+Setting `rendering/gpu_driven/part_culling_shadows` (on). A shadow view's records were already tested against its planes
+and, in the sun's masked cascades, against where the camera sees anything their shadow can fall on (Bittner et al. 2011,
+[Shadow Caster Culling for Efficient Shadow Mapping](https://www.cg.tuwien.ac.at/research/publications/2011/bittner-2011-scc/);
+Unreal's Virtual Shadow Maps do the same per cluster with a receiver mask, on by default since 5.7). Each part of the
+records kept now takes the same two tests. Parts have one job per cascade, so a part is tested against one view.
+
+- The shadow views' lists take the place of the prepass's, which has drawn by then, so the memory is the same.
+- After the shadow maps the colour pass tests the camera's parts again and leaves the shadow views' commands alone.
+- A cached layer has no mask (it serves later views): there only the planes cut.
+
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and
 [Dynamic Wind for Nanite Foliage](https://dev.epicgames.com/documentation/unreal-engine/dynamic-wind-for-nanite-foliage-in-unreal-engine)
 (5.9); Karis, [Nanite](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)
