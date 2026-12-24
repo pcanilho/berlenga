@@ -451,11 +451,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# (gas is run by hand: lavapipe's 16-bit floats are off here, see docs/bench/dynres_effects/main.gd)
 	bench_snapshot docs/bench/dynres_effects
 	e_fail=""
-	for run in part native; do
+	for run in part native full; do
 		log="$OUT/smoke_dynres_effects_$run.log"
+		case $run in
+			part) e_args="--part=0.75 --shots=none,dirt,flare,shafts,fluid" ;;
+			native) e_args="--native=0.75 --shots=none,dirt,flare,shafts,fluid" ;;
+			full) e_args="--native=1.0 --shots=none,dirt,flare" ;;
+		esac
 		launch_watched 900 300 "$log" "$BAD_XR|DYNRES (held|off)" "" env VK_ICD_FILENAMES=$ICD $([ $run = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
 			--path docs/bench/dynres_effects --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
-			--shots=none,dirt,flare,shafts,fluid --frames=20 --$run=0.75 --out="$OUT/smoke_dynres_effects_$run"
+			$e_args --frames=20 --out="$OUT/smoke_dynres_effects_$run"
 		rc=$?
 		if grep -q "PhysX.*not declared\|Identifier \"PhysX" "$log"; then
 			e_fail=skip; break
@@ -468,16 +473,17 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ "$e_fail" = skip ]; then
 		result SKIP "smoke dynamic resolution with compositor effects (this build has no PhysX module)"
 	else
-		# The flare and the dirt blur in textures of the full size's quarter, so they stay nearer the full picture than a
-		# frame of the smaller size does; the fluid's particles land a little differently each run.
+		# The flare blurs in quarters of the full size, so it must match the full picture: the smaller buffers' own flare is
+		# wider (27.9 dB from it). The fluid's particles land a little differently each run.
 		cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" none shafts dirt --min-psnr 42)
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" flare fluid --min-psnr 30)"
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" fluid --min-psnr 30)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_full" flare --min-psnr 32)"
 		echo "$cmp_out"
 		echo "$cmp_out" | grep -q ' FAIL' && e_fail="$e_fail stills"
 		if [ -n "$e_fail" ]; then
 			result FAIL "smoke dynamic resolution with compositor effects:$e_fail (see $OUT/smoke_dynres_effects_*.log)"
 		else
-			result PASS "smoke dynamic resolution with compositor effects (5 stills against buffers of that size)"
+			result PASS "smoke dynamic resolution with compositor effects (4 stills against buffers of that size, the flare against the full size)"
 		fi
 	fi
 fi
