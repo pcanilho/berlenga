@@ -6,7 +6,8 @@
     python3 docs/bench/plant_poses/poses.py /tmp/poses
 
 Replays plant_pose() (modules/vegetation/plant_generator.cpp) on every plant's own vertices with random winds, presses, snow,
-distances and sizes. Change it with the shader. Fails when a vertex is outside.
+distances and sizes. Change it with the shader. Fails when a vertex is outside. The ground a
+plant follows is not in these boxes: the shader clamps it and the cull adds the same metres (PlantGenerator::GROUND_SINK).
 """
 
 import glob
@@ -33,7 +34,7 @@ def unit(v):
 def pose(rng, rest, uv2, card, rigid, rigid_weight, reduction, stiffness, near):
     n = len(rest)
     one = np.ones(n)
-    size = rng.uniform(0.5, 1.6)
+    size = rng.uniform(0.25, 1.6)
     distance = rng.uniform(0.5, NEAR) if near else 10 ** rng.uniform(0, 3)
     # Leaf cards: shrunk out by rank, the others grown, swung about their pivot.
     is_card = card[:, 3] >= 1
@@ -77,8 +78,6 @@ def pose(rng, rest, uv2, card, rigid, rigid_weight, reduction, stiffness, near):
     p = np.where((w > 0)[:, None], p, v)
     if not near:
         p = p * rng.uniform(0, 1.6)  # The far scale.
-    if rng.uniform() < 0.3:
-        p[:, 1] -= rng.uniform(0, 0.6)  # Dented ground.
     return p
 
 

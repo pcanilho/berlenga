@@ -8716,6 +8716,7 @@ Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_p
 	}
 	code += shader_common_code();
 	code += GrassField3D::get_ground_opened_shader_code();
+	code += vformat("#define PLANT_LIFT %.3f\n#define PLANT_SINK %.3f\n", GROUND_LIFT, GROUND_SINK);
 	code += R"(
 global uniform sampler2D grass_trample_map;
 global uniform vec4 grass_trample_rect;
@@ -9088,7 +9089,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 	}
 	// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
 	v *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
-	v -= to_local * vec3(0.0, go.z, 0.0);
+	v -= to_local * vec3(0.0, clamp(go.z, -PLANT_LIFT, PLANT_SINK), 0.0); // As far as the culling box allows for.
 	return v;
 }
 

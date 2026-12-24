@@ -58,6 +58,10 @@ public:
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
 	static AABB get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance = -1.0f);
+	// How far the plant shader follows heaved and dented ground, in metres (plant_pose()): GroundSurface3D's deepest mud,
+	// and a higher rim than a wheel or a dig throws up. The culling boxes allow for the same.
+	static constexpr float GROUND_LIFT = 0.5f;
+	static constexpr float GROUND_SINK = 3.0f;
 	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
 	// the simplification and dropped by the card reduction's own rule while the material runs it.
 	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);

@@ -8,12 +8,13 @@ func _ready() -> void:
 		var m: ArrayMesh = pg.generate()
 		if m == null or m.get_surface_count() == 0: continue
 		var far := PlantGenerator.get_pose_aabb(m); var near := PlantGenerator.get_pose_aabb(m, 40.0)
-		var f := FileAccess.open(dir.path_join(n + ".bin"), FileAccess.WRITE); f.store_32(m.get_surface_count())
+		var f := FileAccess.open(dir.path_join(n + ".bin"), FileAccess.WRITE); var sh: ArrayMesh = m.shadow_mesh; f.store_32(m.get_surface_count() + (sh.get_surface_count() if sh else 0))
 		for b in [far, near, m.get_aabb()]:
 			for v in [b.position, b.end]: for a in 3: f.store_float(v[a])
 		f.store_float(PlantGenerator.get_displacement_bound(m))
-		for s in m.get_surface_count():
-			var a := m.surface_get_arrays(s); var mat = m.surface_get_material(s); var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		for i in m.get_surface_count() + (sh.get_surface_count() if sh else 0): # The shadow mesh's after the plant's own.
+			var s: int = i % m.get_surface_count()
+			var a := (m if i < m.get_surface_count() else sh).surface_get_arrays(s); var mat = m.surface_get_material(s); var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
 			var rig = mat.get_shader_parameter("rigid_sway") if mat is ShaderMaterial else null; var rw = mat.get_shader_parameter("rigid_weight") if mat is ShaderMaterial else null
 			var cr = mat.get_shader_parameter("card_reduction") if mat is ShaderMaterial else null; var st = mat.get_shader_parameter("stiffness") if mat is ShaderMaterial else null
 			f.store_32(v.size()); f.store_float(1.0 if rig else 0.0); f.store_float(rw if rw != null else 0.6); f.store_float(0.0 if cr == false else 1.0); f.store_float(st if st != null else 1.0)

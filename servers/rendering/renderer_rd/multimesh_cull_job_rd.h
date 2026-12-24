@@ -27,11 +27,11 @@
 struct MultiMeshCullJobRD {
 	float node[12];
 	float aabb_position[4];
-	float aabb_size[4];
+	float aabb_size[4]; // w: how far above its place a copy may sit, in world units.
 	float lod_position[4]; // The box the records' level of detail is measured to: the mesh's own, without its motion.
 	float lod_size[4];
 	float near_position[4]; // The box a record nearer to lod_eye than w is culled by, 0: always aabb_position's.
-	float near_size[4];
+	float near_size[4]; // w: how far below it.
 	float planes[6][4];
 	uint32_t count;
 	uint32_t stride;

@@ -268,20 +268,27 @@ float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 // organ about its foot, so a tall grass laid down reaches as far out as it was tall and no higher than it can stand; grown
 // by that move on every side its box was ten times the plant, and no hill or hedge hid it from the occlusion test.
 // p_distance: only the poses nearer to the main camera than that, before the far scale starts (its caller's to know), with
-// the leaf cards as grown there as a copy at half size has them. Negative: any distance, the far scale included.
+// the leaf cards as grown there as a copy at a quarter of its size has them. Negative: any distance, the far scale included.
+// The ground the plant follows is not in it: a copy sinks by metres, whatever its scale (GROUND_SINK).
 AABB PlantGenerator::get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), AABB());
 	static constexpr float PRESS_ANGLE = 1.3f; // The cap on the main bend.
 	static constexpr float SPRAY_MOVE = 0.42f; // 2 sin(a / 2) of the spray's swing at its cap, 0.25 x 1.3 + 0.1 rad.
 	static constexpr float FAR_SCALE = 1.6f; // vegetation_far_scale() at most.
-	static constexpr float SINK = 0.6f; // The dented ground a plant stands on; deeper, it is torn out.
+	static constexpr float MIN_SIZE = 0.25f; // A copy's scale: from 0.8 by default, down to 0.45 of that where trodden.
 	Vector3 lo, hi; // The root too: the fire, the far fade and a torn-out plant shrink towards it.
-	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+	const Ref<ArrayMesh> array_mesh = p_mesh;
+	const Ref<Mesh> shadow = array_mesh.is_valid() ? Ref<Mesh>(array_mesh->get_shadow_mesh()) : Ref<Mesh>();
+	const int surfaces = p_mesh->get_surface_count();
+	for (int si = 0; si < surfaces + (shadow.is_valid() ? shadow->get_surface_count() : 0); si++) {
+		// The shadow mesh's too: strips widened for the coarse cascades.
+		const Ref<Mesh> &mesh = si < surfaces ? p_mesh : shadow;
+		const int s = si < surfaces ? si : si - surfaces;
 		bool rigid = false;
 		float rigid_weight = 0.6f;
 		bool card_reduction = true;
 		float stiffness = 1.0f;
-		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
+		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(MIN(s, surfaces - 1));
 		if (mat.is_valid()) {
 			rigid = bool(mat->get_shader_parameter(SNAME("rigid_sway")));
 			const Variant cr = mat->get_shader_parameter(SNAME("card_reduction")); // Unset reads nil: the default (on).
@@ -292,7 +299,7 @@ AABB PlantGenerator::get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance) {
 			stiffness = st.is_num() ? float(st) : stiffness;
 		}
 		const float swing_cap = 0.6f * 1.2f / MAX(Math::sqrt(MAX(stiffness, 0.0f)), 0.3f); // Of a spread part's sideways swing.
-		const Array arrays = p_mesh->surface_get_arrays(s);
+		const Array arrays = mesh->surface_get_arrays(s);
 		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
 		const PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
 		const PackedFloat32Array custom0 = arrays[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(arrays[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
@@ -312,7 +319,7 @@ AABB PlantGenerator::get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance) {
 			float grown = 1.0f;
 			if (card && card_reduction) {
 				const float len = Math::floor(custom0[i * 4 + 3]) * 0.001f;
-				const float keep = p_distance < 0.0f ? 0.125f : CLAMP(len / MAX(p_distance * 2.0f, 0.01f) * 935.0f / 4.0f, 0.125f, 1.0f);
+				const float keep = p_distance < 0.0f ? 0.125f : CLAMP(len / MAX(p_distance / MIN_SIZE, 0.01f) * 935.0f / 4.0f, 0.125f, 1.0f);
 				grown = 1.0f / Math::sqrt(keep);
 			}
 			// The card shrunk to its pivot, at rest and grown.
@@ -350,6 +357,5 @@ AABB PlantGenerator::get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance) {
 	const float scale = p_distance < 0.0f ? FAR_SCALE : 1.0f;
 	lo = lo * scale;
 	hi = hi * scale;
-	lo.y -= SINK;
 	return AABB(lo, hi - lo);
 }

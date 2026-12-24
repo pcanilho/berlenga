@@ -43,6 +43,8 @@ void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB 
 		r_job.near_size[i] = near_box.size[i];
 	}
 	r_job.aabb_position[3] = margin;
+	r_job.aabb_size[3] = declared ? declared->lift.x : 0.0f;
+	r_job.near_size[3] = declared ? declared->lift.y : 0.0f;
 	// A view that keeps its records whatever the camera does (a lamp's kept shadow layer) can't go by a distance to it.
 	r_job.near_position[3] = declared && !p_camera_free ? declared->near_distance : 0.0f;
 }

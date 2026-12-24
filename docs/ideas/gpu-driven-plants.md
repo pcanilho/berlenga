@@ -821,6 +821,10 @@ that grow up to 2.8 times and the far scale of up to 1.6, so a copy nearer than 
 culled by a second box without them (`RenderingServer.mesh_set_motion_bounds()`), and a mesh that declares its boxes gets
 no margin on top. The clusters of a mesh still grow by the longest move, which is now passed on its own.
 
+A plant also follows the ground it stands on, and does so in metres whatever its own size, so that is no part of the
+mesh's boxes: the cull adds it in world space (the bounds' `lift`: 3 m down, `GroundSurface3D.mud_max_depth`'s limit, 0.5 m
+up), and the shader follows the ground no further than that. A cell's or a block's own box reaches as far.
+
 | Width (m) | At rest | Before | Any distance | Near |
 | --- | --- | --- | --- | --- |
 | Silver grass | 1.9 | 44.8 | 9.7 | 4.7 |
