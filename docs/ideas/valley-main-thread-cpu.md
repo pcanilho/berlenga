@@ -424,7 +424,19 @@ Built:
    water read at every metre twice a second (_water_update(), 6 ms, up to 16) go over their rows a share a step, half a second
    a sweep, as the far lattice's phases already did (time slicing; Intel's "Decoupling non-critical workloads" for data
    a period old). The GPU takes the cells when the sweep is done. A cell is refreshed up to half a second later than
-   before, a water point is read up to half a second before it is used. A move of the patch still reads all of it at once.
+   before, a water point is read up to half a second before it is used.
+
+Walking (the same day). A walk of 400 m down the valley at 4 m/s, on a cloud machine with the GPU's work skipped, showed
+what a camera standing still never does: one step of about 95 ms for every 4 m tile the patch moved onto. A move worked
+out the soil of all 17 thousand cells, the ground heights of the new rows (the landscape's relief read twice a point) and
+the whole 4 m window of wind ripples, 102 thousand cells. A clipmap's levels take only the strips they come onto (Losasso and
+Hoppe, "Geometry Clipmaps", 2004), and terrain engines read what the viewer moves towards ahead of time. So:
+1. The soil of the kept cells moves with the lattice and only the new cells are worked out (_shift_cells).
+2. The next tile is foretold from the followed point's velocity (_look_ahead). Its heights are taken a few a step, done
+   by half the way to the tile's edge, and its ripple window is filled on a worker. What is not ready is worked out at
+   the move, as before; a jump foretells nothing. An edit of the ground drops what was read ahead.
+Frames over 150 ms in which the ground was a third or more: 58 of 940 before, 1 after. The strip was ready on 49 of 50
+moves. docs/bench/ground/walk_cells_test.gd compares soil, heights and ripples with those worked out whole.
 
 The sweeps of item 7 in the valley's slope view, headless on a cloud core, physics steps over 8 ms in all: the ground was
 over 5 ms in 216 of 14,600 steps before and 53 of 18,300 after, over 10 ms in 90 and 5, the longest 28.1 and 17.2 ms.
