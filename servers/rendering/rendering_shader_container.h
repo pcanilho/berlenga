@@ -173,6 +173,7 @@ protected:
 		uint32_t length = 0; // Size of arrays (in total elements), or ubos (in bytes * total elements). 0 if unbounded.
 		bool writable = false;
 		bool unbounded = false; // True for runtime-sized arrays (e.g., sampler2D textures[])
+		bool pre_raster = true; // See ShaderUniform.
 		RDC::TextureType texture_type = RDC::TEXTURE_TYPE_MAX;
 		RDC::DataFormat texture_format = RDC::DATA_FORMAT_MAX;
 

@@ -162,7 +162,7 @@ public:
 		int32_t label_index = -1;
 		BitField<RDD::PipelineStageBits> previous_stages = {};
 		BitField<RDD::PipelineStageBits> pre_raster_previous_stages = {}; // What a draw list's vertex work waits for, with pass overlap.
-		bool split_barriers = false; // A draw list with pass overlap: what its vertex work reads has a barrier of its own.
+		bool split_barriers = false; // Pass overlap: what a draw list's vertex work reads has a barrier of its own, as have a compute list's indirect sizes.
 		BitField<RDD::PipelineStageBits> next_stages = {};
 		BitField<RDD::PipelineStageBits> self_stages = {};
 	};
@@ -244,8 +244,9 @@ public:
 		// work reads the resource.
 		int32_t pre_raster_list_index = -1;
 		bool pre_raster = false;
-		// The last barrier: what it waited for, the stages it made the resource visible to (none: there was no barrier) and
-		// its command (-1: of an earlier frame).
+		// The last barrier, if there was one: what it waited for, the stages it made the resource visible to and its command
+		// (-1: of an earlier frame).
+		bool barrier_known = false;
 		BitField<RDD::PipelineStageBits> barrier_previous_stages = {};
 		BitField<RDD::PipelineStageBits> barrier_visible_stages = {};
 		int32_t barrier_command_index = -1;
@@ -255,6 +256,8 @@ public:
 		ResourceUsage raytracing_list_usage = RESOURCE_USAGE_NONE;
 		ResourceUsage usage = RESOURCE_USAGE_NONE;
 		BitField<RDD::BarrierAccessBits> usage_access = {};
+		BitField<RDD::BarrierAccessBits> written_access = {}; // A buffer's last write, whenever that was,
+		BitField<RDD::PipelineStageBits> written_stages = {}; // and the stages of its command.
 		RDD::BufferID buffer_driver_id;
 		RDD::TextureID texture_driver_id;
 		RDD::AccelerationStructureID acceleration_structure_driver_id;

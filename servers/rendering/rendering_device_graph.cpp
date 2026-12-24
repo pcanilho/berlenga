@@ -432,9 +432,12 @@ void RenderingDeviceGraph::_add_scope_command(int32_t p_command_index) {
 void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_trackers, ResourceUsage *p_resource_usages, uint32_t p_resource_count, int32_t p_command_index, RecordedCommand *r_command) {
 	// Pass overlap (docs/ideas/pass-overlap.md): a tile GPU works on a pass's geometry while it still shades the pass before,
 	// unless a barrier makes the vertex work wait too. So a draw list has two: one for what its vertex work reads, as before,
-	// and one for the rest (attachments, what the fragments sample) that only the stages after it wait behind.
+	// and one for the rest (attachments, what the fragments sample) that only the stages after it wait behind. The same goes for
+	// a compute list with an indirect dispatch: that stage comes before all vertex work, so waiting there holds it back too.
 	const BitField<RDD::PipelineStageBits> late_stages = _stages_after_pre_raster(r_command->self_stages);
-	r_command->split_barriers = pass_overlap && r_command->type == RecordedCommand::TYPE_DRAW_LIST && !late_stages.is_empty() && int64_t(late_stages) != int64_t(r_command->self_stages);
+	const bool draw_list = r_command->type == RecordedCommand::TYPE_DRAW_LIST;
+	const bool compute_list = r_command->type == RecordedCommand::TYPE_COMPUTE_LIST && compute_instruction_list.second_access.is_empty();
+	r_command->split_barriers = pass_overlap && (draw_list || compute_list) && !late_stages.is_empty() && int64_t(late_stages) != int64_t(r_command->self_stages);
 	const bool split = r_command->split_barriers;
 
 	// Assign the next stages derived from the stages the command requires first.
@@ -613,10 +616,14 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		ResourceUsage new_resource_usage = p_resource_usages[i];
 		bool write_usage = _is_write_usage(new_resource_usage);
 		BitField<RDD::BarrierAccessBits> new_usage_access = _usage_to_access_bits(new_resource_usage);
+		if (new_resource_usage == RESOURCE_USAGE_ATTACHMENT_DEPTH_STENCIL_READ_WRITE && (resource_tracker->texture_usage & RDD::TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT)) {
+			// A render pass resolves depth where it writes color (Vulkan 1.3, 8.4 "Render Pass Load, Store and Resolve").
+			new_usage_access = new_usage_access | RDD::BARRIER_ACCESS_COLOR_ATTACHMENT_READ_BIT | RDD::BARRIER_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		}
 		bool is_resource_a_slice = resource_tracker->parent != nullptr;
 
 		ResourceTracker *root_tracker = is_resource_a_slice ? resource_tracker->parent : resource_tracker;
-		const bool pre_raster = split && root_tracker->pre_raster;
+		const bool pre_raster = split && (draw_list ? root_tracker->pre_raster : new_resource_usage == RESOURCE_USAGE_INDIRECT_BUFFER_READ);
 		BitField<RDD::PipelineStageBits> &previous_stages = pre_raster ? r_command->pre_raster_previous_stages : r_command->previous_stages;
 		RDD::MemoryAccessBarrier &memory_barrier = pre_raster ? r_command->pre_raster_memory_barrier : r_command->memory_barrier;
 		const BitField<RDD::PipelineStageBits> waiting_stages = split && !pre_raster ? late_stages : r_command->self_stages;
@@ -699,7 +706,10 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 							} else {
 								// Delete the slice from the dirty list and revert it to the usage of the parent.
 								if (current_tracker->texture_driver_id.id != 0) {
-									_add_texture_barrier_to_command(current_tracker->texture_driver_id, current_tracker->usage_access, new_usage_access, current_tracker->usage, resource_tracker->parent->usage, current_tracker->texture_subresources, pre_raster, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
+									// This command doesn't read what it hands back, and may not even have the stages that do: a later
+									// command does, without a barrier of its own.
+									const BitField<RDD::BarrierAccessBits> handed_back_access = new_usage_access | RDD::BARRIER_ACCESS_MEMORY_READ_BIT;
+									_add_texture_barrier_to_command(current_tracker->texture_driver_id, current_tracker->usage_access, handed_back_access, current_tracker->usage, resource_tracker->parent->usage, current_tracker->texture_subresources, pre_raster, command_normalization_barriers, r_command->normalization_barrier_index, r_command->normalization_barrier_count);
 
 									// Merge the area of the slice with the current tracking area of the command and indicate it's a write usage as well.
 									search_tracker_rect = search_tracker_rect.merge(current_tracker->texture_slice_or_dirty_rect);
@@ -785,6 +795,12 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 
 				_add_texture_barrier_to_command(resource_tracker->texture_driver_id, resource_tracker->usage_access, new_usage_access, resource_tracker->usage, new_resource_usage, resource_tracker->texture_subresources, pre_raster, command_transition_barriers, r_command->transition_barrier_index, r_command->transition_barrier_count);
 			} else if (resource_tracker->buffer_driver_id.id != 0) {
+				if (!_is_write_usage(resource_tracker->usage)) {
+					// From one way of reading to another (a storage buffer, then vertices). The barrier of the first showed the
+					// write to its own stages alone, and nothing waits for a read: this one starts at the write as well.
+					resource_tracker->usage_access = resource_tracker->usage_access | resource_tracker->written_access;
+					previous_stages = previous_stages | resource_tracker->written_stages;
+				}
 #if USE_BUFFER_BARRIERS
 				_add_buffer_barrier_to_command(resource_tracker->buffer_driver_id, resource_tracker->usage_access, new_usage_access, pre_raster, r_command->buffer_barrier_index, r_command->buffer_barrier_count);
 #endif
@@ -803,6 +819,10 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 
 		// Always update the access of the tracker according to the latest usage.
 		resource_tracker->usage_access = new_usage_access;
+		if (_is_write_usage(new_resource_usage)) {
+			resource_tracker->written_access = new_usage_access;
+			resource_tracker->written_stages = r_command->self_stages;
+		}
 
 		// Always accumulate the stages of the tracker with the commands that use it.
 		search_tracker->current_frame_stages = search_tracker->current_frame_stages | r_command->self_stages;
@@ -983,15 +1003,21 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tracker, bool p_slice, bool p_has_barrier, BitField<RDD::PipelineStageBits> p_stages, BitField<RDD::PipelineStageBits> p_previous_stages, ResourceUsage p_usage, int32_t p_command_index, RecordedCommand *r_command, BitField<RDD::PipelineStageBits> &r_previous_stages, RDD::MemoryAccessBarrier &r_memory_barrier) {
 	if (p_has_barrier) {
 		// A slice's barrier leaves the rest of its texture as it was: only what both reached counts for the whole.
-		const bool joined = p_slice && !p_root_tracker->barrier_visible_stages.is_empty();
-		p_root_tracker->barrier_visible_stages = joined ? BitField<RDD::PipelineStageBits>(int64_t(p_root_tracker->barrier_visible_stages) & int64_t(p_stages)) : p_stages;
-		// A layout transition is over for the stages that waited behind it, so they are what comes before a next barrier.
-		const BitField<RDD::PipelineStageBits> previous_stages = p_root_tracker->texture_driver_id.id != 0 ? p_previous_stages | p_stages : p_previous_stages;
-		p_root_tracker->barrier_previous_stages = joined ? p_root_tracker->barrier_previous_stages | previous_stages : previous_stages;
+		if (!p_slice || !p_root_tracker->barrier_known) {
+			p_root_tracker->barrier_visible_stages = p_stages;
+			p_root_tracker->barrier_previous_stages.clear();
+		}
+		p_root_tracker->barrier_visible_stages = BitField<RDD::PipelineStageBits>(int64_t(p_root_tracker->barrier_visible_stages) & int64_t(p_stages));
+		p_root_tracker->barrier_previous_stages = p_root_tracker->barrier_previous_stages | p_previous_stages;
+		if (p_root_tracker->texture_driver_id.id != 0) {
+			// A layout transition is over for the stages that waited behind it, so they are what comes before a next barrier.
+			p_root_tracker->barrier_previous_stages = p_root_tracker->barrier_previous_stages | p_stages;
+		}
+		p_root_tracker->barrier_known = true;
 		p_root_tracker->barrier_command_index = p_command_index;
 		return;
 	}
-	if (!r_command->split_barriers || p_root_tracker->barrier_visible_stages.is_empty()) {
+	if (!r_command->split_barriers || !p_root_tracker->barrier_known) {
 		return;
 	}
 
