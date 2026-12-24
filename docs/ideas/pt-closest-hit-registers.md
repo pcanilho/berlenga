@@ -138,6 +138,26 @@ Guides compared on lavapipe with flat, curved and moving mirrors, a wet floor, g
 `path_core`: albedos, normals and roughness bit-identical, motion within 0.002 pixels (it is rebuilt from the camera
 ray), final picture bit-identical. Not timed on hardware yet.
 
+On batch 6, with the flags of two real scenes (RADV compiles the traversal and every hit group into raygen at each trace,
+so raygen's own code is measured without hit groups):
+
+| Instructions / VGPRs / memory reads | Before | After |
+|---|---|---|
+| Valley (`0x2007f18a`), closest hit | 48999 / 225 / 6784 | 44104 / 213 / 5338 |
+| Valley, raygen's own code | 23051 / 150 / 669 | 24982 / 153 / 770 |
+| Valley, raygen with the hit groups in it | 191122 / 238 / 13020 | 212226 / 248 / 14310 |
+| Bamboo meadow (`0x2067f102`), closest hit | 42196 / 220 / 5252 | 37385 / 208 / 3933 |
+| Bamboo meadow, raygen's own code | 9326 / 130 / 264 | 11057 / 133 / 363 |
+| Bamboo meadow, raygen with the hit groups in it | 30012 / 188 / 1662 | 35532 / 195 / 1978 |
+
+So where a driver compiles raygen like RADV, the valley's largest program grows by 10 registers; where it calls the hit
+shaders, the largest one shrinks by 12. Only a run on the card tells which it is.
+
+What the guides hold between the hit and raygen, on a pixel whose `DLSS_RR_SHARP_FLAG` is set (written by the camera ray's
+hit, or by the first layer in front of it, in `dlss_rr_hand_over_specular_motion()`): the specular motion's xy and the
+diffuse albedo's alpha are the surface's motion in trace space, the specular albedo's alpha is its curvature; on a metal the
+velocity holds its largest curvature and the marker 4096. Raygen puts both alphas back to 1. Every other pixel's alphas are 1.
+
 The parked values steer the result, so the guide images and the velocity are `coherent` and the hit ends its writes with
 a barrier: a reorder may continue the path on another shader core. A faint premultiplied layer that takes the motion
 over from a metal behind it writes its own velocity; left out, the marker (4096) reached the denoiser.
