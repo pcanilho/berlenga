@@ -3950,7 +3950,7 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 		// for its own material (plants' levels to the shadow's texel, GrassField3D's blades), as in Forward+.
 		static const bool shadow_only_meshes = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
 		const RID shadow_mesh = shadow_only_meshes ? mesh_storage->mesh_get_shadow_mesh(p_mesh) : RID();
-		if (shadow_mesh.is_valid() && p_surface < mesh_storage->mesh_get_surface_count(shadow_mesh)) {
+		if (shadow_mesh.is_valid() && p_surface < uint32_t(mesh_storage->mesh_get_surface_count(shadow_mesh))) {
 			void *candidate = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
 			void *own = mesh_storage->mesh_get_surface(p_mesh, p_surface);
 			if (candidate && own && mesh_storage->mesh_surface_get_format(candidate) == mesh_storage->mesh_surface_get_format(own) && mesh_storage->mesh_surface_get_primitive(candidate) == mesh_storage->mesh_surface_get_primitive(own)) {
