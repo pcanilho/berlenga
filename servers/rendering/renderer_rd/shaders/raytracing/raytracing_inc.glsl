@@ -619,6 +619,10 @@ const uint GUIDE_MIRROR_FLAG = (1u << 12); //!< Hit output: replaceable mirror, 
 // Set by a replaceable primary mirror; the path's next singular hit writes the replacement and clears it.
 // Still set after that bounce, raygen falls back to a guide ray walk.
 const uint DLSS_RR_REPLACE_PENDING_FLAG = (1u << 13);
+// Output of the camera ray's hit and of its first layer's, cleared by raygen: the surface is sharp, and raygen owes the
+// pixel its specular motion (dlss_rr_hand_over_specular_motion()); the layer's guides took the pixel's motion over.
+const uint DLSS_RR_SHARP_FLAG = (1u << 10);
+const uint DLSS_RR_LAYER_MOTION_FLAG = (1u << 11);
 
 // Sample 0 flag (bit 24) - only write DLSS RR outputs on first sample
 const uint SAMPLE_ZERO_FLAG = (1u << 24);

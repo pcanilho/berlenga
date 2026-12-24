@@ -109,3 +109,31 @@ path calls it once. The per-group path (no bounces) keeps two calls: a two-step 
 | Hair, #457 / cut 2 | 64199 / 59364 (-8%) | 4178 / 3683 (-12%) |
 
 Image: bit-identical to #457 on all six materials bench scenes.
+
+## Cut 4: a sharp surface's specular motion in raygen (24 Dec 2026)
+
+Ray Reconstruction takes the motion of what a sharp surface reflects (`nvidia-pt-dev-nov.md`). Finding it takes a ray
+query with the alpha test and the hit triangle's previous pose, and every closest hit carried that code, though only
+the camera's hit on a surface below 0.25 roughness runs it: leaves, grass and ground never do. NVIDIA's advice behind
+the choice of place: a query object holds state for the whole traversal, and values kept across a trace are live state
+to be kept small ([RTX best practices](https://developer.nvidia.com/blog/best-practices-using-nvidia-rtx-ray-tracing/)).
+
+The hit now writes what the lookup needs into the pixel's own guide images (the surface's motion, its curvature) and
+sets a flag; `dlss_rr_finish_specular_motion()` in raygen does the lookup.
+
+Where raygen does it decides the outcome, because a pipeline runs at its largest program's registers. Right after the
+camera's trace, inside the path loop, the whole path's state is live across the query. After the last sample almost
+nothing is. The mirror replacement walk moved there too.
+
+| RADV, base material, Ray Reconstruction on | Instructions | VGPRs | Scratch (bytes) | Memory reads |
+|---|---|---|---|---|
+| Closest hit, before / after | 37947 / 33491 (-12%) | 216 / 204 | 22016 / 18944 | 4356 / 3281 (-25%) |
+| Raygen, before | 28709 | 192 | 17408 | 1696 |
+| Raygen, lookup right after the trace | 33655 | 253 | 37632 | |
+| Raygen, lookup after the samples | 34090 | 201 | 19712 | 2022 |
+| Grass blade's closest hit, before / after | 33482 / 29414 (-12%) | 225 / 213 | 24832 / 21760 | 6127 / 5347 (-13%) |
+| Same, bounces | 27664 / 25398 (-8%) | 225 / 213 | 24576 / 21504 | 4872 / 4336 (-11%) |
+
+Guides compared on lavapipe with flat, curved and moving mirrors, a wet floor, glass and a moving camera, for each
+`path_core`: albedos, normals and roughness bit-identical, motion within 0.002 pixels (it is rebuilt from the camera
+ray), final picture bit-identical. Not timed on hardware yet.

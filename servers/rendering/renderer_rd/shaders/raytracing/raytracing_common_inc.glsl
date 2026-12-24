@@ -641,16 +641,23 @@ void dlss_rr_write_specular_motion_vector(vec2 p_mv) {
 // DLSS-RR handles near-black albedo; unlike NRD's 0.04 floor, a metal's diffuse must stay ~0 or RR
 // filters part of its reflection as diffuse. Only both guides at zero is invalid (RTXPT floor).
 #define DLSS_RR_MIN_ALBEDO 0.0001
-void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
+void dlss_rr_write_albedo_guides_alpha(vec3 p_diffuse, vec3 p_specular, float p_diffuse_alpha, float p_specular_alpha) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	vec3 diffuse = clamp(p_diffuse, vec3(0.0), vec3(1.0));
 	vec3 specular = clamp(p_specular, vec3(0.0), vec3(1.0));
 	if (dot(diffuse + specular, vec3(1.0 / 3.0)) < DLSS_RR_MIN_ALBEDO) {
 		diffuse += DLSS_RR_MIN_ALBEDO;
 	}
-	imageStore(dlss_rr_diffuse_albedo, pixel, vec4(diffuse, 1.0));
-	imageStore(dlss_rr_specular_albedo, pixel, vec4(specular, 1.0));
+	imageStore(dlss_rr_diffuse_albedo, pixel, vec4(diffuse, p_diffuse_alpha));
+	imageStore(dlss_rr_specular_albedo, pixel, vec4(specular, p_specular_alpha));
 }
+void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
+	dlss_rr_write_albedo_guides_alpha(p_diffuse, p_specular, 1.0, 1.0);
+}
+
+// The velocity of a sharp metal waits for its reflection's motion with this in y, far past any motion, and the surface's
+// largest curvature in x (dlss_rr_hand_over_specular_motion()).
+#define DLSS_RR_VELOCITY_OWED 4096.0
 #endif
 
 // Binding 14 is reserved for GlobalShaderUniformData (declared above).
