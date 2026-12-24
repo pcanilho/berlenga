@@ -42,6 +42,23 @@
 
 class RenderingDevice;
 
+// The ocean layer as the CPU reads it: the two buffers the GPU's evolve pass wrote (water_spectrum_evolve.glsl), as they were
+// read back, two floats a cell. Shared, never written: taking apart 256 x 256 cells into four arrays of their own, for each
+// cascade and frame, took a twentieth of the main thread in a walk through a valley with three lakes and a sea.
+struct WaterOceanGrid {
+	static constexpr int STRIDE = 2; // floats from one cell to the next, of every array below
+	Vector<uint8_t> height_dx; // the height, then the x displacement
+	Vector<uint8_t> dz_slope; // the z displacement, then dh/dx
+
+	int cells() const { return int(height_dx.size() / (STRIDE * sizeof(float))); }
+	bool is_empty() const { return height_dx.is_empty(); }
+	bool has_displacement() const { return !height_dx.is_empty() && dz_slope.size() == height_dx.size(); }
+	const float *height() const { return (const float *)height_dx.ptr(); }
+	const float *dx() const { return (const float *)height_dx.ptr() + 1; }
+	const float *dz() const { return (const float *)dz_slope.ptr(); }
+	const float *slope_x() const { return (const float *)dz_slope.ptr() + 1; }
+};
+
 /* ===================================================================== */
 /*  WaterSolverGPU -- everything that touches the RenderingDevice. Every   */
 /*  method here runs on the render thread (posted via                      */
@@ -236,10 +253,7 @@ public:
 	Mutex cache_mtx;
 	Vector<float> ripple_height_cache;
 	Vector<float> ripple_velocity_cache; // live face velocities (u' on +x, w' on +z) per cell, while a current runs
-	Vector<float> ocean_height_cache;
-	Vector<float> ocean_imag_cache; // x displacement (see water_spectrum_evolve.glsl)
-	Vector<float> ocean_dz_cache; // z displacement
-	Vector<float> ocean_slope_x_cache; // dh/dx (for tests)
+	WaterOceanGrid ocean_cache;
 	double ripple_cache_time = 0.0; // the simulation clock at the step each cache was read from
 	double ocean_cache_time = 0.0;
 	SafeFlag height_ready;
@@ -344,6 +358,7 @@ public:
 	// cache immediately.
 	void rt_on_ripple_height(const PackedByteArray &p_data, double p_time, Ref<WaterSolverGPU> p_self, int64_t p_serial);
 	void rt_on_ocean_height(const PackedByteArray &p_data, double p_time, Ref<WaterSolverGPU> p_self);
+	void _rt_store_ocean(const PackedByteArray &p_data, Vector<uint8_t> &r_cache);
 	void rt_on_ocean_dz(const PackedByteArray &p_data, Ref<WaterSolverGPU> p_self);
 	void rt_on_foam_cover(const PackedByteArray &p_data, Ref<WaterSolverGPU> p_self);
 	void _rt_store_foam_cover(const PackedByteArray &p_data);
@@ -680,6 +695,8 @@ public:
 	// water_spectrum_evolve.glsl); get_ocean_dz_grid() the z displacement.
 	void get_ocean_height_grid(Vector<float> &r_height, Vector<float> &r_imag, int &r_n, Vector2 &r_domain_size, double *r_time = nullptr) const;
 	void get_ocean_dz_grid(Vector<float> &r_dz) const;
+	// The same without a copy: the readback's own memory, shared. What a caller of every tick uses.
+	void get_ocean_grid(WaterOceanGrid &r_grid, int &r_n, Vector2 &r_domain_size, double *r_time = nullptr) const;
 	// Mean whitecap foam (0..1) over the ocean grid at the last readback,
 	// -1 before the first one or with foam off.
 	float get_foam_cover() const;

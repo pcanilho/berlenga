@@ -4349,8 +4349,8 @@ static _FORCE_INLINE_ _BilinearCell _bilinear_cell(int p_n, Vector2 p_domain, fl
 	return { z0 * p_n + x0, z0 * p_n + x1, z1 * p_n + x0, z1 * p_n + x1, fx, fz };
 }
 
-static _FORCE_INLINE_ float _bilinear_read(const float *p_grid, const _BilinearCell &p_c) {
-	return Math::lerp(Math::lerp(p_grid[p_c.i00], p_grid[p_c.i10], p_c.fx), Math::lerp(p_grid[p_c.i01], p_grid[p_c.i11], p_c.fx), p_c.fz);
+static _FORCE_INLINE_ float _bilinear_read(const float *p_grid, const _BilinearCell &p_c, int p_stride = 1) {
+	return Math::lerp(Math::lerp(p_grid[p_c.i00 * p_stride], p_grid[p_c.i10 * p_stride], p_c.fx), Math::lerp(p_grid[p_c.i01 * p_stride], p_grid[p_c.i11 * p_stride], p_c.fx), p_c.fz);
 }
 
 float PhysXWaterSurface3D::_shore_wave_set(float p_theta, int p_train) const {
@@ -5703,7 +5703,7 @@ void PhysXWaterSurface3D::_update_crest_sheets(float p_dt) {
 	const float wind_f = Math::smoothstep(12.0f, 20.0f, wind_speed);
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!crest_sheets || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!crest_sheets || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean.is_empty()) {
 		if (sheet_instance != nullptr) {
 			sheet_instance->set_visible(false);
 		}
@@ -5917,20 +5917,18 @@ void PhysXWaterSurface3D::set_crest_spray_amount(int p_amount) {
 
 float PhysXWaterSurface3D::_ocean_jacobian_at(float p_x, float p_z, float p_fade, Vector3 &r_point) const {
 	struct Layer {
-		const Vector<float> *height;
-		const Vector<float> *dx;
-		const Vector<float> *dz;
+		const WaterOceanGrid *grid;
 		int n;
 		Vector2 domain;
 	};
 	Layer layers[MAX_WAVE_CASCADES];
 	int count = 0;
-	layers[count++] = { &cached_ocean_height, &cached_ocean_dx, &cached_ocean_dz, cached_ocean_n, cached_ocean_domain };
+	layers[count++] = { &cached_ocean, cached_ocean_n, cached_ocean_domain };
 	for (const WaveCascade *c : extra_cascades) {
 		if (count >= MAX_WAVE_CASCADES) {
 			break;
 		}
-		layers[count++] = { &c->height, &c->dx, &c->dz, c->n, c->cached_domain };
+		layers[count++] = { &c->grid, c->n, c->cached_domain };
 	}
 	Vector2 oa, ob;
 	const float w = _flow_phases(p_x, p_z, oa, ob);
@@ -5939,17 +5937,18 @@ float PhysXWaterSurface3D::_ocean_jacobian_at(float p_x, float p_z, float p_fade
 	Vector2 d;
 	for (int l = 0; l < count; l++) {
 		const Layer &L = layers[l];
-		if (L.height->is_empty() || L.dx->size() != L.height->size() || L.dz->size() != L.height->size() || L.n <= 0) {
+		if (!L.grid->has_displacement() || L.n <= 0) {
 			continue;
 		}
 		// One cell either side: each layer's own resolution sets its slopes.
 		const float e = MAX(L.domain.x, L.domain.y) / L.n;
-		auto at = [&](const Vector<float> &g, float x, float z) { return _ocean_flow_sample(g, x, z, w, oa, ob, L.n, L.domain); };
-		h += at(*L.height, p_x, p_z);
-		d += Vector2(at(*L.dx, p_x, p_z), at(*L.dz, p_x, p_z));
-		dxx += (at(*L.dx, p_x + e, p_z) - at(*L.dx, p_x - e, p_z)) / (2.0f * e);
-		dzz += (at(*L.dz, p_x, p_z + e) - at(*L.dz, p_x, p_z - e)) / (2.0f * e);
-		dxz += (at(*L.dx, p_x, p_z + e) - at(*L.dx, p_x, p_z - e)) / (2.0f * e);
+		const float *height = L.grid->height(), *dx = L.grid->dx(), *dz = L.grid->dz();
+		auto at = [&](const float *g, float x, float z) { return _ocean_flow_sample(g, x, z, w, oa, ob, L.n, L.domain); };
+		h += at(height, p_x, p_z);
+		d += Vector2(at(dx, p_x, p_z), at(dz, p_x, p_z));
+		dxx += (at(dx, p_x + e, p_z) - at(dx, p_x - e, p_z)) / (2.0f * e);
+		dzz += (at(dz, p_x, p_z + e) - at(dz, p_x, p_z - e)) / (2.0f * e);
+		dxz += (at(dx, p_x, p_z + e) - at(dx, p_x, p_z - e)) / (2.0f * e);
 	}
 	r_point = Vector3(p_x + grid_center.x + s * d.x, _level() + h * p_fade, p_z + grid_center.y + s * d.y);
 	return (1.0f + s * dxx) * (1.0f + s * dzz) - s * s * dxz * dxz;
@@ -5978,7 +5977,7 @@ void PhysXWaterSurface3D::_impact_spray_off() {
 void PhysXWaterSurface3D::_update_impact_spray() {
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!impact_spray || !contact_foam || !contact_shown || contact_map.get_map().sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!impact_spray || !contact_foam || !contact_shown || contact_map.get_map().sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean.is_empty()) {
 		_impact_spray_off();
 		return;
 	}
@@ -6175,7 +6174,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 	const float wind_f = Math::smoothstep(9.0f, 20.0f, wind_speed);
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!crest_spray || wind_f <= 0.0f || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!crest_spray || wind_f <= 0.0f || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean.is_empty()) {
 		crest_spray_rate = 0.0f;
 		if (crest_spray_node != nullptr) {
 			crest_spray_node->set_emitting(false);
@@ -7584,10 +7583,10 @@ static Vector2 _tb_offset(int p_x, int p_y) {
 	return Vector2((float)(h & 65535u), (float)(h >> 16u)) * (1.0f / 65536.0f);
 }
 
-float PhysXWaterSurface3D::_tile_blend_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
+float PhysXWaterSurface3D::_tile_blend_sample(const float *p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
 	// The finest cascade only, as the shader (the swell cascades are not blended).
 	if (!wave_tile_breakup || p_domain.x > cached_ocean_domain.x * 1.01f) {
-		return _bilinear_sample(p_grid, p_n, p_domain, p_world_x, p_world_z, true);
+		return _bilinear_read(p_grid, _bilinear_cell(p_n, p_domain, p_world_x, p_world_z, true), WaterOceanGrid::STRIDE);
 	}
 	// uv as the shader has it (world / domain + 0.5), on the lattice of TB_LATTICE = 2 rows per tile.
 	const float px = (p_world_x / p_domain.x + 0.5f) * 2.0f;
@@ -7611,26 +7610,24 @@ float PhysXWaterSurface3D::_tile_blend_sample(const Vector<float> &p_grid, int p
 	float sum = 0.0f;
 	for (int i = 0; i < 3; i++) {
 		const Vector2 o = _tb_offset(vx[i], vy[i]) * p_domain;
-		sum += w[i] * _bilinear_sample(p_grid, p_n, p_domain, p_world_x + o.x, p_world_z + o.y, true);
+		sum += w[i] * _bilinear_read(p_grid, _bilinear_cell(p_n, p_domain, p_world_x + o.x, p_world_z + o.y, true), WaterOceanGrid::STRIDE);
 	}
 	return sum / Math::sqrt(MAX(w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 1e-6f));
 }
 
-float PhysXWaterSurface3D::_ocean_flow_sample(const Vector<float> &p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const {
-	const int n = p_n < 0 ? cached_ocean_n : p_n;
-	const Vector2 domain = p_n < 0 ? cached_ocean_domain : p_domain;
+float PhysXWaterSurface3D::_ocean_flow_sample(const float *p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const {
 	const float wx = p_x + grid_center.x, wz = p_z + grid_center.y;
-	const float a = _tile_blend_sample(p_grid, n, domain, wx - p_offset_a.x, wz - p_offset_a.y);
+	const float a = _tile_blend_sample(p_grid, p_n, p_domain, wx - p_offset_a.x, wz - p_offset_a.y);
 	if (p_weight >= 1.0f) {
 		return a;
 	}
-	return a * p_weight + _tile_blend_sample(p_grid, n, domain, wx - p_offset_b.x, wz - p_offset_b.y) * (1.0f - p_weight);
+	return a * p_weight + _tile_blend_sample(p_grid, p_n, p_domain, wx - p_offset_b.x, wz - p_offset_b.y) * (1.0f - p_weight);
 }
 
 Vector2 PhysXWaterSurface3D::_tile_blend_sample2(const float *p_a, const float *p_b, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
 	if (!wave_tile_breakup || p_domain.x > cached_ocean_domain.x * 1.01f) {
 		const _BilinearCell c = _bilinear_cell(p_n, p_domain, p_world_x, p_world_z, true);
-		return Vector2(_bilinear_read(p_a, c), _bilinear_read(p_b, c));
+		return Vector2(_bilinear_read(p_a, c, WaterOceanGrid::STRIDE), _bilinear_read(p_b, c, WaterOceanGrid::STRIDE));
 	}
 	// As _tile_blend_sample(), term by term.
 	const float px = (p_world_x / p_domain.x + 0.5f) * 2.0f;
@@ -7656,8 +7653,8 @@ Vector2 PhysXWaterSurface3D::_tile_blend_sample2(const float *p_a, const float *
 	for (int i = 0; i < 3; i++) {
 		const Vector2 o = _tb_offset(vx[i], vy[i]) * p_domain;
 		const _BilinearCell c = _bilinear_cell(p_n, p_domain, p_world_x + o.x, p_world_z + o.y, true);
-		sum_a += w[i] * _bilinear_read(p_a, c);
-		sum_b += w[i] * _bilinear_read(p_b, c);
+		sum_a += w[i] * _bilinear_read(p_a, c, WaterOceanGrid::STRIDE);
+		sum_b += w[i] * _bilinear_read(p_b, c, WaterOceanGrid::STRIDE);
 	}
 	const float norm = Math::sqrt(MAX(w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 1e-6f));
 	return Vector2(sum_a / norm, sum_b / norm);
@@ -9234,7 +9231,7 @@ void PhysXWaterSurface3D::_configure_solver() {
 	}
 
 	previous_ripple_height.clear();
-	previous_ocean_height.clear();
+	previous_ocean = WaterOceanGrid();
 	frames_since_refresh = REFRESH_EVERY_FRAMES; // force an immediate CPU cache refresh on the next _update()
 	_bake_flow();
 }
@@ -9836,59 +9833,50 @@ void PhysXWaterSurface3D::_refresh_cpu_cache() {
 	if (live_flow) {
 		solver.get_velocity_grid(cached_live_velocity);
 	}
-	Vector<float> ocean;
-	Vector<float> ocean_dx;
+	WaterOceanGrid ocean;
 	double ocean_time = cached_ocean_time;
-	solver.get_ocean_height_grid(ocean, ocean_dx, cached_ocean_n, cached_ocean_domain, &ocean_time);
+	solver.get_ocean_grid(ocean, cached_ocean_n, cached_ocean_domain, &ocean_time);
 	if (ocean_time != cached_ocean_time) {
-		previous_ocean_height = cached_ocean_height;
-		previous_ocean_dx = cached_ocean_dx;
-		previous_ocean_dz = cached_ocean_dz;
+		previous_ocean = cached_ocean;
 		previous_ocean_time = cached_ocean_time;
 		cached_ocean_time = ocean_time;
 	}
-	cached_ocean_height = ocean;
-	cached_ocean_dx = ocean_dx;
-	solver.get_ocean_dz_grid(cached_ocean_dz);
+	cached_ocean = ocean;
 	for (WaveCascade *c : extra_cascades) {
-		Vector<float> h;
-		Vector<float> dx;
+		WaterOceanGrid grid;
 		double t = c->time;
-		c->solver.get_ocean_height_grid(h, dx, c->n, c->cached_domain, &t);
+		c->solver.get_ocean_grid(grid, c->n, c->cached_domain, &t);
 		if (t != c->time) {
-			c->previous_height = c->height;
-			c->previous_dx = c->dx;
-			c->previous_dz = c->dz;
+			c->previous = c->grid;
 			c->previous_time = c->time;
 			c->time = t;
 		}
-		c->height = h;
-		c->dx = dx;
-		c->solver.get_ocean_dz_grid(c->dz);
+		c->grid = grid;
 	}
 	// The chop's rms height as simulated (the two shortest cascades, as v_crest; separate bands, so their
 	// variances add), for the crest glow. Measured, not taken from the spectrum's formula: the grids hold what the swell, spreading and the
 	// resolved bands actually made. A few times a second is plenty for a sea that changes over minutes.
-	if (--sigma_countdown <= 0 && !cached_ocean_height.is_empty()) {
+	if (--sigma_countdown <= 0 && !cached_ocean.is_empty()) {
 		sigma_countdown = 32;
 		double var = 0.0;
-		auto add = [&var](const Vector<float> &p_h) {
-			const int count = p_h.size();
+		auto add = [&var](const WaterOceanGrid &p_grid) {
+			const int count = p_grid.cells();
 			if (count == 0) {
 				return;
 			}
-			const float *r = p_h.ptr();
+			const float *r = p_grid.height();
 			double sum = 0.0, sum2 = 0.0;
 			for (int i = 0; i < count; i++) {
-				sum += r[i];
-				sum2 += (double)r[i] * r[i];
+				const float h = r[i * WaterOceanGrid::STRIDE];
+				sum += h;
+				sum2 += (double)h * h;
 			}
 			const double mean = sum / count;
 			var += MAX(sum2 / count - mean * mean, 0.0);
 		};
-		add(cached_ocean_height);
+		add(cached_ocean);
 		if (!extra_cascades.is_empty()) {
-			add(extra_cascades[0]->height);
+			add(extra_cascades[0]->grid);
 		}
 		const float sigma = Math::sqrt((float)var);
 		if (sigma > 0.0f && water_material.is_valid() && Math::abs(sigma - measured_sigma) > 0.02f * MAX(measured_sigma, 0.01f)) {
@@ -9933,26 +9921,24 @@ float PhysXWaterSurface3D::_ocean_fade_at(float p_x, float p_z) const {
 // ripple grid never slides the waves a boat rides.)
 float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_z, float p_fade) const {
 	struct Layer {
-		const Vector<float> *height;
-		const Vector<float> *dx;
-		const Vector<float> *dz;
+		const WaterOceanGrid *grid;
 		int n;
 		Vector2 domain;
 	};
 	Layer layers[MAX_WAVE_CASCADES];
 	int count = 0;
 	if (p_previous) {
-		layers[count++] = { &previous_ocean_height, &previous_ocean_dx, &previous_ocean_dz, cached_ocean_n, cached_ocean_domain };
+		layers[count++] = { &previous_ocean, cached_ocean_n, cached_ocean_domain };
 	} else {
-		layers[count++] = { &cached_ocean_height, &cached_ocean_dx, &cached_ocean_dz, cached_ocean_n, cached_ocean_domain };
+		layers[count++] = { &cached_ocean, cached_ocean_n, cached_ocean_domain };
 	}
 	for (const WaveCascade *c : extra_cascades) {
 		if (count >= MAX_WAVE_CASCADES) {
 			break;
 		}
 		// A cascade without a previous readback yet stands still (adds no speed).
-		const bool prev = p_previous && c->previous_height.size() == c->height.size();
-		layers[count++] = prev ? Layer{ &c->previous_height, &c->previous_dx, &c->previous_dz, c->n, c->cached_domain } : Layer{ &c->height, &c->dx, &c->dz, c->n, c->cached_domain };
+		const bool prev = p_previous && c->previous.cells() == c->grid.cells();
+		layers[count++] = prev ? Layer{ &c->previous, c->n, c->cached_domain } : Layer{ &c->grid, c->n, c->cached_domain };
 	}
 	Vector2 p0(p_x, p_z);
 	const float s = -choppiness * p_fade;
@@ -9965,8 +9951,8 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 			Vector2 d;
 			for (int l = 0; l < count; l++) {
 				const Layer &L = layers[l];
-				if (L.dx->size() == L.height->size() && L.dz->size() == L.height->size() && !L.height->is_empty()) {
-					d += _ocean_flow_sample2(L.dx->ptr(), L.dz->ptr(), p0.x, p0.y, w, oa, ob, L.n, L.domain);
+				if (L.grid->has_displacement()) {
+					d += _ocean_flow_sample2(L.grid->dx(), L.grid->dz(), p0.x, p0.y, w, oa, ob, L.n, L.domain);
 				}
 			}
 			p0 = Vector2(p_x, p_z) - d * s;
@@ -9975,7 +9961,9 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 	float h = 0.0f;
 	for (int l = 0; l < count; l++) {
 		const Layer &L = layers[l];
-		h += _ocean_flow_sample(*L.height, p0.x, p0.y, w, oa, ob, L.n, L.domain);
+		if (!L.grid->is_empty()) {
+			h += _ocean_flow_sample(L.grid->height(), p0.x, p0.y, w, oa, ob, L.n, L.domain);
+		}
 	}
 	return h * p_fade;
 }
@@ -10005,7 +9993,7 @@ float PhysXWaterSurface3D::_own_vertical_speed(const Vector3 &p_world_pos) const
 		speed += rate;
 	}
 	const double ocean_dt = cached_ocean_time - previous_ocean_time;
-	if (ocean_dt > 0.0 && !cached_ocean_height.is_empty() && previous_ocean_height.size() == cached_ocean_height.size()) {
+	if (ocean_dt > 0.0 && !cached_ocean.is_empty() && previous_ocean.cells() == cached_ocean.cells()) {
 		const float fade = _ocean_fade_at(x, z);
 		speed += (_ocean_height_at(false, x, z, fade) - _ocean_height_at(true, x, z, fade)) / (float)ocean_dt;
 	}
