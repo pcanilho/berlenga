@@ -1,6 +1,6 @@
 extends "res://phone_scene.gd"
 # What a generated river valley takes on a phone: main memory and video memory through its set-up and the first minutes,
-# then GPU time and frame rate standing, walking, and standing without one part at a time. The scene is docs/templates/river_valley with stones, all of it the
+# then GPU time and frame rate standing, walking, and standing without one part at a time (plain_sky: a plain sky for the weather's with its clouds). The scene is docs/templates/river_valley with stones, all of it the
 # engine's own content. The first start works the whole valley out on the phone. A later one finds it in the world cache, so
 # compare first starts only: report "world_cache" says which it was.
 #   --size=M     metres across (2048)
@@ -361,6 +361,12 @@ func _parts() -> void:
 	sun.shadow_enabled = false
 	await _block("no_shadows", 0.0, seconds)
 	sun.shadow_enabled = true
+	if not _quick:
+		var sky: Sky = (find_children("*", "WorldEnvironment", true, false)[0] as WorldEnvironment).environment.sky
+		var weather_sky := sky.sky_material
+		sky.sky_material = ProceduralSkyMaterial.new()
+		await _block("plain_sky", 0.0, seconds)
+		sky.sky_material = weather_sky
 	get_viewport().scaling_3d_scale *= 0.5
 	await _block("quarter_pixels", 0.0, seconds)
 	get_viewport().scaling_3d_scale *= 2.0
