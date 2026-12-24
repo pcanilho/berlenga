@@ -118,5 +118,11 @@ One tree against the same tree at full detail (lavapipe, 1280x720, 40 degree fie
 | 30 m | 2.57, 1.37 | 35.1, 34.3 | 2.12, 1.09 | 34.5, 35.0 |
 | 45 m | 2.57, 1.37 | 34.8, 34.3 | 2.12, 1.09 | 34.8, 35.0 |
 
-Frame means move by at most 0.3 of 255. The first cut left the shoots out below a whole pixel: at 9 m dark twigs were
+Yew and larch, in the same scene: closer to full detail than before up to 9 m (yew 44.3 dB against 42.3, larch 40.7 against
+38.1) and within 1.8 dB beyond, at 20 m with 1.69 M triangles instead of 3.11 M (yew) and 1.13 M instead of 2.02 M (larch).
+
+The lake shore scene at the same frame, with the changes batched beside this one: 3.0 GB of video memory instead of 4.0.
+A tree's detail levels are also held once in main memory until its clusters are built, so they shrink there as well.
+
+Frame means move by at most 0.4 of 255. The first cut left the shoots out below a whole pixel: at 9 m dark twigs were
 missed between the needles (35.5 dB against 40.8), so half a pixel stands.
