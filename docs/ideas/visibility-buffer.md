@@ -211,3 +211,35 @@ The resolve shades each material inside the screen rectangle of its surfaces' bo
 draw outside it, and those pixels kept no colour. Such a material (not `mesh_cull_safe`) now takes the whole screen. The
 GPU culls also grow a box by what the node declares (`extra_cull_margin`, `custom_aabb`, `vertex_motion_bound`), as the
 CPU cull does (`MeshStorage::instance_get_declared_reach()`). Test: `tools/raster_switches.py -- --cases` and `--lifted`.
+
+## Phase 3: MultiMeshes and moving plants (24 Dec 2026)
+
+`rendering/forward_clustered/visibility_resolve_multimesh`, off until the 4090 has timed it. It turns the "worst case" of the
+decision above round. A plant's wind already runs for every vertex of every triangle the colour pass draws, and most of its
+triangles show less than a pixel. In the meadow (1280x720) the colour pass draws 4.4 million triangles, about 7.7 million
+`vertex()` runs, for 603,000 covered pixels, 90% of them moving plants. Three corners for each triangle a pixel block
+shows come to 3.5 million runs, and to about 0.9 million once the block's pixels share corners (next step).
+
+- **What a pixel names.** The IDs stay 64 bits. The first word is as in phase 1: the element, and the triangle's low byte.
+  In the second, bits 31-30 = `11` say a MultiMesh's record, and the other 30 bits hold the record (with its mesh part, or its
+  cluster), the LOD band and the rest of the triangle. It names the record and not its place in the cull's list, because the
+  second phase of the occlusion test writes the lists again. `10` is a record drawn forward: its key marks it as seen.
+  A MultiMesh with too many records and triangles for 30 bits is drawn forward.
+- **What its draw had bound.** Transforms, instance state, parts and index buffers are read by address, from a block per
+  MultiMesh. So one draw shades every MultiMesh of a material (Wihlidal, "Nanite GPU Driven Materials", GDC 2024).
+- **Where.** A compute pass lists the 8x8 tiles each material shows in. Each material is one indirect draw of square points,
+  one per tile, so no pixel block is shaded twice along a diagonal (tiled deferred texturing for foliage: Guerrilla,
+  "Adventures with Deferred Texturing in Horizon Forbidden West", GDC 2022).
+- **Culls.** Draws the resolve takes are left out of the colour pass's second cull.
+- **Compiles.** The material's shader and pipeline are made on worker threads. Until then its surfaces are drawn forward.
+  A view of another format or other quality settings can still wait for a pipeline.
+- **One pose in two shaders.** The flutter's phases came from `fract(sin(dot(position)) * 43758)`. One rounded bit in the
+  position is another phase there, and the fragment stage rounds differently from the vertex stage, so some leaves stood in
+  another pose than the one the prepass drew. The phases now come from an integer hash (PCG, Jarzynski and Olano 2020) of
+  the bits the plant and its mesh store. Any second shader that poses plants, a compute rasterizer too, needs this.
+
+Counted in the cloud, no GPU time yet. Meadow: 1,849 of 2,000 opaque elements resolve, in 215 draws. Three stills at
+1280x720 against the setting off: 21, 191 and 277 pixels of 921,600 differ by more than 4 levels of 255. Filling the table takes
+about 2 ms of processor time a frame on the cloud machine, whose cores all draw meanwhile; some 1,800 draws are no longer
+recorded for it. Looking each mesh up once a frame instead of once per MultiMesh changed nothing. `BERLENGA_VIS_STATS=1` prints a
+`VIS_RESOLVE` line; the performance counter is `resolved_multimeshes`. The ceiling is the opaque pass, 2.9 ms on the 4090 (1920x1080).

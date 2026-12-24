@@ -472,8 +472,24 @@ public:
 			bool tried = false;
 			RID version;
 			HashMap<uint64_t, RID> pipelines; // framebuffer format, separate specular and specialization -> pipeline
+			struct Request { // A pipeline a worker thread makes.
+				ShaderData *shader = nullptr;
+				RD::FramebufferFormatID framebuffer_format = 0;
+				bool separate_specular = false;
+				bool motion_vectors = false;
+				ShaderSpecialization specialization = {};
+				WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+				RID pipeline;
+			};
+			HashMap<uint64_t, Request *> requests;
+			HashSet<uint64_t> ready; // RenderForwardClustered::_visibility_resolve_bits() of the elements whose pipelines are made
 		} visibility_resolve;
-		bool visibility_resolve_compile();
+		// p_wait false: no wait for its compile, which the first call starts on the worker threads; false until it is done.
+		bool visibility_resolve_compile(bool p_wait = true);
+		static void _visibility_resolve_request_task(void *p_request);
+		RID _visibility_resolve_pipeline_create(RD::FramebufferFormatID p_framebuffer_format, int p_variant, const ShaderSpecialization &p_specialization) const;
+		// An element of these bits was drawn forward: has a worker make the pipeline its resolve needs, then lets it in (ready).
+		void visibility_resolve_request(uint64_t p_bits, RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
 		void _free_visibility_resolve();
 		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
 		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.

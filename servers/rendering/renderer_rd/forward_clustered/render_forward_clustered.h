@@ -57,6 +57,7 @@
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster_emit.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_resolve_tiles.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 
 #ifdef METAL_ENABLED
@@ -735,6 +736,8 @@ protected:
 				uint32_t cull_bands : 4; // LOD bands of a culled MultiMesh draw: one indirect draw per LOD from lod_index
 				uint32_t cluster_bands : 4; // of those (or of a lone mesh's 1), how many from the first draw by clusters
 				uint32_t cull_band_skip : 4; // shadow-only levels band 1 jumps over in a camera view (_mm_band_lod())
+				uint32_t resolve_bits : 5; // a MultiMesh the visibility resolve shades: the bits its IDs give the triangle, 0: drawn
+				uint32_t resolve_request : 1; // it could, once a worker has made its pipeline: drawn, and its draw asks for that
 			};
 			uint32_t value;
 		};
@@ -1578,6 +1581,7 @@ protected:
 		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
 		LocalVector<uint8_t> job_visible_ok;
+		LocalVector<uint8_t> job_resolved; // The camera's opaque jobs: 1, the visibility resolve shades a surface it draws, 2: one is drawn again.
 		LocalVector<uint32_t> job_visible_source; // 0xFFFFFFFF: none yet, 0xFFFFFFFE: conflicting
 		HashMap<const void *, uint32_t> prepass_job_of_surface; // camera's opaque list: surface -> its job
 		RID mark_buffer; // a bit per list entry
@@ -1650,6 +1654,7 @@ protected:
 			// Flag 16: its small clusters go to the software rasterizer (docs/ideas/software-raster.md), sized by these.
 			float sw_pixel_scale; // pixels a world unit covers at view depth 1
 			float sw_max_edge; // rendering/gpu_driven/software_raster_max_edge_px
+			// Flag 128: the visibility resolve shades it, so it is not culled again for the colour pass.
 			// Flag 64: a lone mesh of a joined draw, whose jobs follow each other and share count_slot and command_offset.
 			float lod_light[4]; // MultiMeshCullJobRD::lod_light
 		};
@@ -1805,7 +1810,8 @@ protected:
 	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
 	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
 	// Visibility resolve, phase 2 (docs/ideas/visibility-buffer.md, rendering/forward_clustered/visibility_resolve): the
-	// colour pass of static opaque meshes from the prepass's triangle IDs, one full-screen triangle per material.
+	// colour pass of static opaque meshes from the prepass's triangle IDs, one draw per material over the tiles it covers.
+	// Phase 3 (visibility_resolve_multimesh): of MultiMeshes too, moving ones included.
 	struct VisibilityResolve {
 		struct Batch {
 			SceneShaderForwardClustered::ShaderData *shader = nullptr;
@@ -1813,24 +1819,50 @@ protected:
 			SceneShaderForwardClustered::ShaderSpecialization specialization = {};
 			uint32_t first_element = 0; // its specialization is the batch's (the key holds every element bit that sets one)
 			uint32_t elements = 0;
+			bool multimesh = false;
+			bool color_motion = false; // Writes motion vectors in the colour pass's second part (step 3i).
 			bool full = false; // an element reaches behind the camera: the whole target
 			Rect2i rect; // union of the elements' projected bounds, in pixels, on even coordinates (whole quads)
 		};
+		bool meshes = false; // the settings, where the view can: plain meshes, MultiMeshes
+		bool multimeshes = false;
+		bool list_records = false; // the camera's opaque list is being filled: its MultiMeshes are offered to the resolve
 		bool active = false; // this frame's camera render resolves
 		LocalVector<uint32_t> keys; // per opaque element: its batch + 1, 0: drawn forward
 		LocalVector<SceneShaderForwardClustered::ShaderSpecialization> element_specialization; // set by the colour pass
 		// Set by the camera's normal-roughness prepass for the software rasterizer's normal-roughness resolve.
 		LocalVector<SceneShaderForwardClustered::ShaderSpecialization> prepass_specialization;
+		uint64_t fill_usec = 0; // BERLENGA_VIS_STATS=1: processor time in _visibility_resolve_records()
 		bool prepared = false; // _visibility_resolve_prepare() ran for this render (the software rasterizer's)
 		LocalVector<Batch> batches;
 		LocalVector<uint32_t> table; // VisibilityResolveElement per opaque element (visibility_resolve_inc.glsl)
+		LocalVector<uint32_t> record_words; // VisibilityResolveMultiMesh per MultiMesh, after the elements in table_buffer
 		RID table_buffer;
 		uint32_t table_capacity = 0;
 		uint32_t resolved_elements = 0;
+		uint32_t resolved_multimeshes = 0;
+		VisibilityResolveTilesShaderRD tiles_shader;
+		RID tiles_version;
+		RID tiles_pipelines[3]; // Count, args, scatter (visibility_resolve_tiles.glsl).
+		RID tile_buffer; // Every batch's tiles, one after another.
+		uint32_t tile_capacity = 0; // uints
+		Size2i tiles_size; // The drawn part of the view, in pixels.
+		RID tile_draw_buffer; // Per batch, its indirect draw.
+		RID tile_cursor_buffer;
+		uint32_t tile_batch_capacity = 0;
 	} visibility_resolve;
 	static constexpr uint32_t VISIBILITY_RESOLVE_ELEMENT_UINTS = 48; // 192 bytes
+	static constexpr uint32_t VISIBILITY_RESOLVE_MULTIMESH_UINTS = 12; // VisibilityResolveMultiMesh before its bands
+	static constexpr uint32_t VISIBILITY_RESOLVE_BAND_UINTS = 8; // VisibilityResolveBand
 	bool _visibility_resolve_wanted(const RenderDataRD *p_render_data, bool p_reflection_probe, bool p_voxelgi, Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_resolve_prepare(const RenderDataRD *p_render_data);
+	void _visibility_resolve_begin(bool p_wanted);
+	void _visibility_resolve_tiles(const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	uint32_t _visibility_resolve_records(const GeometryInstanceSurfaceDataCache *p_surface, RenderElementInfo &r_info, uint32_t p_element);
+	uint64_t _visibility_resolve_bits(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_info, bool p_multimesh) const;
+	bool _visibility_resolve_one_call(const GeometryInstanceSurfaceDataCache *p_surface, const SceneShaderForwardClustered::ShaderData *p_shader) const;
+	// DrawCall::uv_offset of a prepass draw the resolve shades.
+	static uint32_t _visibility_resolve_push(uint32_t p_bits, uint32_t p_band) { return 0x80000000u | (p_band << 5) | p_bits; }
 	static bool _region_is_rendered_part(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers);
 	void _dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason, bool p_screen_reads_scaled = false);
 	void _visibility_resolve_draw(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params);

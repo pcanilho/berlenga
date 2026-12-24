@@ -1163,6 +1163,13 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 }
 
 void SceneShaderForwardClustered::ShaderData::_free_visibility_resolve() {
+	for (const KeyValue<uint64_t, VisibilityResolve::Request *> &E : visibility_resolve.requests) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(E.value->task);
+		if (E.value->pipeline.is_valid()) {
+			RD::get_singleton()->free_rid(E.value->pipeline);
+		}
+		memdelete(E.value);
+	}
 	for (const KeyValue<uint64_t, RID> &E : visibility_resolve.pipelines) {
 		if (E.value.is_valid()) {
 			RD::get_singleton()->free_rid(E.value);
@@ -1178,9 +1185,9 @@ void SceneShaderForwardClustered::ShaderData::_free_visibility_resolve() {
 // visibility_resolve_inc.glsl, the varyings as globals the resolve interpolates (suppress_varying_io, as the path
 // tracer's hit shaders compile vertex()). Uniforms keep the raster compile's order and offsets, so the material's
 // uniform set is shared.
-bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
+bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile(bool p_wait) {
 	if (visibility_resolve.tried) {
-		return visibility_resolve.version.is_valid();
+		return visibility_resolve.version.is_valid() && (p_wait || SceneShaderForwardClustered::singleton->visibility_resolve_shader.version_is_group_compiled(visibility_resolve.version, VISIBILITY_RESOLVE_VARIANT_COLOR));
 	}
 	visibility_resolve.tried = true;
 	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
@@ -1220,6 +1227,9 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 	visibility_resolve.version = ss->visibility_resolve_shader.version_create(false);
 	_add_displacement_defines(gen.defines);
 	ss->visibility_resolve_shader.version_set_code(visibility_resolve.version, gen.code, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_VERTEX], gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
+	if (!p_wait) {
+		return ss->visibility_resolve_shader.version_is_group_compiled(visibility_resolve.version, VISIBILITY_RESOLVE_VARIANT_COLOR); // Starts it.
+	}
 	if (!ss->visibility_resolve_shader.version_is_valid(visibility_resolve.version)) {
 		ss->visibility_resolve_shader.version_free(visibility_resolve.version);
 		visibility_resolve.version = RID();
@@ -1228,23 +1238,10 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 	return true;
 }
 
-// One full-screen triangle, no vertex input, no depth test (the resolve reads the prepass's IDs), blending off.
-RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
-	if (!visibility_resolve_compile()) {
-		return RID();
-	}
-	const uint64_t key = (uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33) ^ (p_separate_specular ? 1u : 0u) ^ (p_motion_vectors ? 0x8000000000000000ull : 0u);
-	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
-		return *pipeline;
-	}
-	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
-	const int variant = (p_separate_specular ? VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR : VISIBILITY_RESOLVE_VARIANT_COLOR) + (p_motion_vectors ? VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS : 0);
-	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
-		ss->visibility_resolve_shader.enable_group(variant); // group = variant
-	}
-	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, variant);
+// A square point per screen tile, no vertex input, no depth test (the resolve reads the prepass's IDs), blending off.
+RID SceneShaderForwardClustered::ShaderData::_visibility_resolve_pipeline_create(RD::FramebufferFormatID p_framebuffer_format, int p_variant, const ShaderSpecialization &p_specialization) const {
+	RID shader_rid = SceneShaderForwardClustered::singleton->visibility_resolve_shader.version_get_shader(visibility_resolve.version, p_variant);
 	if (shader_rid.is_null()) {
-		visibility_resolve.pipelines[key] = RID();
 		return RID();
 	}
 	Vector<RD::PipelineSpecializationConstant> specialization_constants;
@@ -1266,9 +1263,81 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD:
 	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
 	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
 	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(3); // as the opaque colour pipelines (_create_pipeline)
-	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	return RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_POINTS, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+}
+
+static uint64_t _visibility_resolve_pipeline_key(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const SceneShaderForwardClustered::ShaderSpecialization &p_specialization) {
+	return (uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33) ^ (p_separate_specular ? 1u : 0u) ^ (p_motion_vectors ? 0x8000000000000000ull : 0u);
+}
+
+static int _visibility_resolve_variant(bool p_separate_specular, bool p_motion_vectors) {
+	return (p_separate_specular ? SceneShaderForwardClustered::VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR : SceneShaderForwardClustered::VISIBILITY_RESOLVE_VARIANT_COLOR) + (p_motion_vectors ? SceneShaderForwardClustered::VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS : 0);
+}
+
+RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
+	if (!visibility_resolve_compile()) {
+		return RID();
+	}
+	const uint64_t key = _visibility_resolve_pipeline_key(p_framebuffer_format, p_separate_specular, p_motion_vectors, p_specialization);
+	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
+		return *pipeline;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	const int variant = _visibility_resolve_variant(p_separate_specular, p_motion_vectors);
+	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
+		ss->visibility_resolve_shader.enable_group(variant); // group = variant
+	}
+	const RID pipeline = _visibility_resolve_pipeline_create(p_framebuffer_format, variant, p_specialization);
 	visibility_resolve.pipelines[key] = pipeline;
 	return pipeline;
+}
+
+void SceneShaderForwardClustered::ShaderData::_visibility_resolve_request_task(void *p_request) {
+	VisibilityResolve::Request *request = static_cast<VisibilityResolve::Request *>(p_request);
+	request->pipeline = request->shader->_visibility_resolve_pipeline_create(request->framebuffer_format, _visibility_resolve_variant(request->separate_specular, request->motion_vectors), request->specialization);
+	pipeline_hash_map_rd_compilations_in_flight.decrement();
+}
+
+void SceneShaderForwardClustered::ShaderData::visibility_resolve_request(uint64_t p_bits, RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
+	static Mutex request_mutex; // Draw lists are recorded on several threads.
+	MutexLock lock(request_mutex);
+	if (visibility_resolve.ready.has(p_bits)) {
+		return;
+	}
+	const uint64_t key = _visibility_resolve_pipeline_key(p_framebuffer_format, p_separate_specular, p_motion_vectors, p_specialization);
+	if (const RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
+		if (pipeline->is_valid()) {
+			visibility_resolve.ready.insert(p_bits);
+		}
+		return;
+	}
+	if (VisibilityResolve::Request **found = visibility_resolve.requests.getptr(key)) {
+		VisibilityResolve::Request *request = *found;
+		if (WorkerThreadPool::get_singleton()->is_task_completed(request->task)) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(request->task);
+			visibility_resolve.pipelines[key] = request->pipeline;
+			if (request->pipeline.is_valid()) {
+				visibility_resolve.ready.insert(p_bits);
+			}
+			visibility_resolve.requests.erase(key);
+			memdelete(request);
+		}
+		return;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	const int variant = _visibility_resolve_variant(p_separate_specular, p_motion_vectors);
+	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
+		ss->visibility_resolve_shader.enable_group(variant);
+	}
+	VisibilityResolve::Request *request = memnew(VisibilityResolve::Request);
+	request->shader = this;
+	request->framebuffer_format = p_framebuffer_format;
+	request->separate_specular = p_separate_specular;
+	request->motion_vectors = p_motion_vectors;
+	request->specialization = p_specialization;
+	pipeline_hash_map_rd_compilations_in_flight.increment();
+	request->task = WorkerThreadPool::get_singleton()->add_native_task(&ShaderData::_visibility_resolve_request_task, request, false, SNAME("VisibilityResolvePipeline"));
+	visibility_resolve.requests.insert(key, request);
 }
 
 RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization) {

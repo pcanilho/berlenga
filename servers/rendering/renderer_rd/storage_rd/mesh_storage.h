@@ -1784,6 +1784,9 @@ public:
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device
 	// addresses have no robust access); r_states invalid when it has none.
+	// The buffers of the transforms uniform set, for shaders that reach them by address; r_states holds none written where
+	// the MultiMesh has no state.
+	bool multimesh_get_draw_buffers(RID p_multimesh, RID &r_records, RID &r_states) const;
 	bool multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const;
 
 	_FORCE_INLINE_ RID multimesh_get_3d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {

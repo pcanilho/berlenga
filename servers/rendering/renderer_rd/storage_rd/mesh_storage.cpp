@@ -121,8 +121,13 @@ MeshStorage::MeshStorage() {
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 	{
 		Vector<uint8_t> zero;
-		zero.resize_initialized(sizeof(float) * 4);
-		instance_state_dummy_buffer = RD::get_singleton()->storage_buffer_create(zero.size(), zero);
+		// Read by address too, where a driver may move the state's own reads above the check of its header.
+		zero.resize_initialized(sizeof(float) * 4 * 16);
+		BitField<RD::BufferCreationBits> flags = 0;
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+		}
+		instance_state_dummy_buffer = RD::get_singleton()->storage_buffer_create(zero.size(), zero, 0, flags);
 	}
 
 	//default rd buffers
@@ -1637,7 +1642,11 @@ void MeshStorage::process_cluster_builds() {
 				}
 				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false, index_bits);
 				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
-				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
+				BitField<RD::BufferCreationBits> table_bits = 0;
+				if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+					table_bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The visibility resolve reads each cluster's first triangle.
+				}
+				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table, 0, table_bits);
 				if (!level.local.is_empty() && cluster_index_flags.has_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
 					cl.local_buffer = RD::get_singleton()->storage_buffer_create(level.local.size(), level.local, 0, cluster_index_flags);
 					cl.local_triangles = index_count / 3;
@@ -4539,6 +4548,16 @@ uint32_t MeshStorage::multimesh_get_assembly_word(RID p_part) const {
 		return 0;
 	}
 	return records | (stride << 24) | (part->uses_colors ? (1u << 27) : 0) | (part->uses_custom_data ? (1u << 28) : 0);
+}
+
+bool MeshStorage::multimesh_get_draw_buffers(RID p_multimesh, RID &r_records, RID &r_states) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid()) {
+		return false;
+	}
+	r_records = multimesh->buffer;
+	r_states = multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer;
+	return true;
 }
 
 bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const {
