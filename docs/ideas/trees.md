@@ -1588,9 +1588,16 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
 | Thicket | 16.8 to 22.0 M | 279 to 324 k | 89 to 105 k |
 | Old | 21.4 to 24.7 M | 469 to 511 k | 102 to 131 k |
 
-  - **Looks.** At 20 and 60 m the bushes keep their size and density. In flower they are yellower: a bush opens a fixed number of
-    flowers (60,000 at most over the year), and fewer spines now stand in front of them. Path traced at 16 m the
-    bush's mean moves from (95, 87, 47) to (99, 88, 45) of 255, the whole frame's by under 1.
+  - **Flowers keep the look they had.** A bush opened a fixed 60,000 a year, so with fewer spines in front of them it turned
+    yellower (at 60 m, 56% of an old bush's pixels against 41%). A bush of many shoots now opens fewer, 60,000 / (1 + shoots / 45,000),
+    which keeps the old flowers to a shoot: @@F@@
+  - **What is counted on real gorse** does not settle how gold a bush should be. On the last 30 cm of a shoot, 2.31 pods a
+    centimetre (106 plants; Hornoy et al. 2011, PLOS ONE 6, e26275), and 1.08 open flowers at the April peak to a pod (24 plants, two
+    years; Atlan et al. 2015, PLOS ONE 10, e0137500, data S1): 2.5 flowers a centimetre, three times ours on a mature bush, which would
+    make 165,000 of them. But seeds caught round lone 1.3 m bushes, 677 a square metre a year out to 2.5 m (Dispersal of
+    seeds under isolated gorse plants, N.Z. Plant Protection Conference), come to 13,300 a bush: some 4,000 pods at 3.1 seeds each,
+    far fewer than ours. Our bushes probably have more, finer shoots than real ones. Under 65% shade a plant bears a
+    twentieth of the flowers in the second year, under 30% as many as in the open (Atlan et al.): ours do not know that yet.
 
 ### 5v. Gum rockrose, kermes oak and lentisk (17 Nov; Mediterranean scrub with vegetation)
 
