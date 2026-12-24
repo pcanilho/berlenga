@@ -20,6 +20,7 @@
 
 #include "scene/resources/mesh.h"
 #include "scene/resources/multimesh.h"
+#include "servers/rendering/rendering_server.h"
 #include "tests/test_macros.h"
 
 #include "modules/vegetation/tree_generator.h"
