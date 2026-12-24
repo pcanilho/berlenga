@@ -5925,11 +5925,19 @@ void VegetationField3D::prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArr
 	if (p_mesh.is_null()) {
 		return;
 	}
-	const TypedArray<Array> *arrays = p_surface_arrays.size() >= p_mesh->get_surface_count() ? &p_surface_arrays : nullptr;
+	const bool given = p_surface_arrays.size() >= p_mesh->get_surface_count();
+	TypedArray<Array> read; // Once for the three, not once each. (A tree with instanced parts is laid out flat for two.)
+	const Ref<ArrayMesh> array_mesh = p_mesh;
+	if (!given && !p_mesh->has_meta(SNAME("_vegetation_foot_radius")) && (array_mesh.is_null() || array_mesh->get_parts().is_empty())) {
+		for (int si = 0; si < p_mesh->get_surface_count(); si++) {
+			read.push_back(_surface_arrays(p_mesh, si, nullptr));
+		}
+	}
+	const TypedArray<Array> *arrays = given ? &p_surface_arrays : (read.is_empty() ? nullptr : &read);
 	_mesh_albedo(p_mesh, arrays);
 	_crown_base(p_mesh, arrays);
 	_foot_radius(p_mesh, 1e9f, arrays);
-	if (arrays && !p_mesh->has_meta(SNAME("plant_sway_front"))) {
+	if (given && !p_mesh->has_meta(SNAME("plant_sway_front"))) {
 		PlantGenerator::prime_sway(p_mesh, arrays);
 	}
 }
