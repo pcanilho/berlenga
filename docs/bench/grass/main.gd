@@ -4647,10 +4647,10 @@ func _process(dt: float) -> void:
 			print(_perf_features_report(RenderingServer.get_perf_feature_counters(), 1))
 	# Shadow pass primitives and draws (all cascades), beside the camera's: the fullest of the last four frames, since the
 	# far cascades are drawn every other frame and one frame alone reads high or low by chance.
-	var prims := Vector3i()
+	var shadow_prims := Vector3i()
 	for counted in _prims_last:
-		prims = prims.max(counted)
-	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [prims.x, prims.y, prims.z])
+		shadow_prims = shadow_prims.max(counted)
+	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [shadow_prims.x, shadow_prims.y, shadow_prims.z])
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
