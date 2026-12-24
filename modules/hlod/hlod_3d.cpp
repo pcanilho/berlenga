@@ -725,7 +725,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(scan_texture_have_bc7() ? 26 : 25, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(scan_texture_have_bc7() ? 28 : 27, h); // the impostor baker's version here: bump when its output changes
 	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
@@ -1083,7 +1083,9 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 		}
 		made_kinds++;
 		const int atlas = kind.frame_size * impostor_frames;
-		texels += int64_t(atlas) * atlas * 3; // three RGBA8 atlases (albedo, normal, shade)
+		const Ref<ShaderMaterial> impostor_material = kind.impostor->surface_get_material(0);
+		const bool has_sun = impostor_material.is_valid() && Object::cast_to<Texture2D>(impostor_material->get_shader_parameter("impostor_sun")) != nullptr;
+		texels += int64_t(atlas) * atlas * (has_sun ? 5 : 3); // RGBA8 atlases: albedo, normal, shade and, for leaves, the sun's two
 		Dictionary d;
 		d["triangles"] = _triangle_count(kind.mesh);
 		d["radius"] = kind.radius * kind.scale_max;
