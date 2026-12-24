@@ -2148,6 +2148,7 @@ void WeatherMap3D::_notification(int p_what) {
 			WEATHER_TIMED("step_cover_map", _step_cover_map());
 			WEATHER_TIMED("apply_near_ground", _apply_near_ground(float(dt)));
 			sky_vis_timer += dt;
+			haze_due += float(dt);
 			if (drawn_next) {
 				WEATHER_TIMED("apply_haze", _apply_haze());
 				// Before the others: it moves the sky's clouds to this step, and they copy them from the sky.
