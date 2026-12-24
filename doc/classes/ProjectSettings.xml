@@ -3661,6 +3661,9 @@
 		<member name="rendering/particles/cache_heightfield_colliders" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [GPUParticlesCollisionHeightField3D] that updates every frame keeps what stands still in a depth texture of its own and draws only what moves over a copy of it. The still part is drawn again when the collider or something in it changes. This costs as much video memory again as the height field; colliders above 2048 texels are always drawn whole. The collision is unchanged. Followed at run time. Forward+ and Mobile only.
 		</member>
+		<member name="rendering/pathtracing/albedo_opacity_any_hit" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a custom shader with [code]render_mode rt_opacity_albedo[/code] that nothing else cuts (no other [code]discard[/code]) has its alpha test read the albedo texture's alpha alone, instead of running the whole [code]fragment()[/code] for every ray that meets a cut-out leaf. The picture is the same. Takes effect on restart.
+		</member>
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>
@@ -4068,6 +4071,9 @@
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_2state_indirect" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromaps] is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there. Camera and shadow rays keep the exact alpha test. Takes effect on restart.
+		</member>
+		<member name="rendering/pathtracing/opacity_micromap_2state_shadow_footprint" type="float" setter="" getter="" default="0.0">
+			Where a pixel covers at least this many metres of the shaded surface, the shadow rays of the sun, lamps and emissive surfaces read opacity micromaps in their two-state form, so alpha-tested leaves run no any-hit shader for them. The two-state cut-out differs from the exact one by less than a micro-triangle (see [member rendering/pathtracing/opacity_micromap_scale]), under a millimetre on a leaf, so a value about that size keeps the change below a pixel. Shadow rays from diffuse bounces always use the two-state form then; nearer surfaces and mirror images of them keep the exact alpha test. [code]0.0[/code] turns it off. Only where [member rendering/pathtracing/opacity_micromap_2state_indirect] is in effect.
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_2state_sky_visibility" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromap_2state_indirect] is in effect, the sky's visibility ray (the shadow ray of the sky light's sample at each hit) reads opacity micromaps in their two-state form, as the bounce ray it stands in for does: the sky's sample and a bounce that finds the sky then see the same leaves, and alpha-tested foliage runs no any-hit shader for that ray. If [code]false[/code], that ray keeps the exact alpha test. Sun and light shadow rays are not affected.

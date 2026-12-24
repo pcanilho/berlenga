@@ -380,6 +380,24 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_SKY_VISIBILITY_RAY_FLAGS RT_RAY_FLAGS
 #endif
 
+// Light shadow rays (sun, lamps, emitters) read the micromaps in their two-state form where nobody can tell: the
+// two-state cut-out strays from the exact one by less than a micro-triangle (its state is the texture's at its centre),
+// so where the pixel's footprint at the shaded point is at least rendering/pathtracing/opacity_micromap_2state_shadow_footprint
+// (RT_PARAM_OMM_SHADOW_FOOTPRINT, m; 0 = off) the shadow's edge moves by less than a pixel, and what a diffuse bounce
+// finds is spread over far more than one. Nearer, the four-state form and the exact alpha test. The closest hit sets
+// rt_omm_shadow_footprint; a stage that does not keeps the exact form. docs/ideas/leaf-shadow-rays.md.
+#if defined(RT_OMM_2STATE_INDIRECT) || defined(RT_OMM_2STATE_EMULATE)
+float rt_omm_shadow_footprint = 0.0;
+#ifdef RT_OMM_2STATE_EMULATE
+#define RT_RAY_FLAG_OMM_2STATE 0x400u // gl_RayFlagsForceOpacityMicromap2StateEXT, where the extension is missing.
+#else
+#define RT_RAY_FLAG_OMM_2STATE gl_RayFlagsForceOpacityMicromap2StateEXT
+#endif
+#define rt_shadow_omm_flags() ((get_rt_param(RT_PARAM_OMM_SHADOW_FOOTPRINT) > 0.0 && rt_omm_shadow_footprint >= get_rt_param(RT_PARAM_OMM_SHADOW_FOOTPRINT)) ? RT_RAY_FLAG_OMM_2STATE : 0u)
+#else
+#define rt_shadow_omm_flags() 0u
+#endif
+
 layout(set = 0, binding = 2, std140) uniform SceneDataBlock {
 	SceneData data;
 	SceneData prev_data;

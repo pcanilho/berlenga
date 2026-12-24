@@ -762,7 +762,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	return vec3(0.0);
 #elif defined(USE_SER)
 	const bool thin_filters = rt_thin_shadow_filters(origin, direction, rng_state);
-	const uint opacity_flags = thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS;
+	const uint opacity_flags = (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -790,7 +790,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	// If an opaque hit occurs, miss is never called and radiance stays vec3(0.0).
 	// Save full payload, set up shadow ray, then restore after trace.
 	const bool thin_filters = rt_thin_shadow_filters(origin, direction, rng_state);
-	const uint opacity_flags = thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS;
+	const uint opacity_flags = (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
 	PathPayload saved_payload = payload;
 
 	PathState shadow_ps;

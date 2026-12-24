@@ -355,6 +355,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_CUTOUT_FLOOR 96
 #define RT_PARAM_RAIN_FALLBACK 87 // with no weather map, the rain RainFall3D falls (mm/h liquid)
 #define RT_PARAM_WATER_IMPACTS 88 // footsteps in standing water: (bindless index + 1) * 32 + live count; 0 none
+#define RT_PARAM_OMM_SHADOW_FOOTPRINT 90 // opacity_micromap_2state_shadow_footprint: pixel footprint (m) from which light shadow rays read micromaps two-state (0 = off)
 #define RT_PARAM_WIND_MAP 89 // WeatherMap3D's 10 m wind (weather_wind_map, m/s in rg) over the wetness rect; 0 none
 #define RT_PARAM_CLOUD_SKY_MAP 97 // WeatherMap3D's cloud sky map (weather_cloud_sky_map); 0 none
 #define RT_PARAM_CLOUD_SKY_X 98 // its corner (world x, z); it spans RT_CLOUD_SKY_EXTENT

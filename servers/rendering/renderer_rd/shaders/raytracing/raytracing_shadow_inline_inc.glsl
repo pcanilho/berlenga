@@ -86,7 +86,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	// shadow traversal (RT_SHADOW_OPACITY_RAY_FLAGS); every other candidate comes back here. Without it all do, and
 	// an opaque one ends the query on its first return (TerminateOnFirstHit).
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | (p_thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS), p_mask, p_origin, p_t_min, p_direction, p_t_max);
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | (p_thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags(), p_mask, p_origin, p_t_min, p_direction, p_t_max);
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
 	uint gathered = 0u; // Custom hit group candidates waiting in rt_shadow_call.candidates.
 	rt_shadow_call.ray_origin = p_origin;
