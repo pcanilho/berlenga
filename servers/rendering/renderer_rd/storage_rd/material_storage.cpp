@@ -2410,6 +2410,8 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 	MutexLock lock(*shader->mutex);
 
 	shader->code = p_code;
+	const int cutout = p_code.find("camera_cutout_discard(");
+	shader->calls_camera_cutout = cutout >= 0 && p_code.find("camera_cutout_discard(", cutout + 1) >= 0;
 	shader->update_rt_hashes();
 	String mode_string = ShaderLanguage::get_shader_type(p_code);
 
