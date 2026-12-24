@@ -164,9 +164,9 @@ jobs:
 
       - uses: ./.github/actions/apt-update
         if: inputs.bake
-      - name: A Vulkan driver, which baking needs
+      - name: A Vulkan driver and a screen, which baking needs
         if: inputs.bake
-        run: sudo apt-get install -yq mesa-vulkan-drivers xvfb > /dev/null
+        run: sudo apt-get install -yq mesa-vulkan-drivers xvfb libxcursor1 libxi6 libxrender1 libxrandr2 libxinerama1 libxkbcommon0 libgl1 > /dev/null
 
       - name: Export
         env:
