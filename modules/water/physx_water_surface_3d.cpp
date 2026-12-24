@@ -1172,13 +1172,16 @@ vec3 shore_wave(vec2 world_xz, out vec2 r_slope, out float r_white) {
 		float drop_x = (pc - 0.35) / 0.35;
 		off.y -= 1.6 * amp * drop_w * exp(-drop_x * drop_x);
 		// White water: the breaking crest, and the bore's foam trailing behind it.
-		float behind = fract(-th / 6.28318530718);
+		// Counted back from the crest, which a steep front puts well ahead of the phase's zero: counted from there, the
+		// foam began in a hard line half a wave behind the bore, with clear water between.
+		float crest_u = 3.14159265359 * (1.0 - 2.0 * front);
+		float behind = fract((crest_u - (th - skew * cos(th))) / 6.28318530718);
 		// A breaker spills in sections along its crest (each a few metres to tens of metres, from where the crest
 		// first peaks), not as one even white line down the beach; the bore's foam behind thins in patches, so it
 		// opens into lace rather than trailing as a smooth band.
 		float sect = flow_value_noise(world_xz * 0.09 + vec2(float(i) * 7.3, 0.0)) * 0.65 + flow_value_noise(world_xz * 0.31 - vec2(0.0, float(i) * 3.1)) * 0.35;
 		float spill = mix(0.3, 1.0, smoothstep(0.3, 0.62, sect));
-		float trail = 0.7 * exp(-behind * 5.0) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
+		float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
 		// The roller on the crest is torn too: its turbulence leaves dark streaks of clear water running with the
 		// wave (a metre or so across, several long), so even fresh white water opens in places rather than
 		// reading as an even white band from a few tens of metres.

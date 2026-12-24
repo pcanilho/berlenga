@@ -1142,7 +1142,8 @@ amplitudes a frame.
 
 `_shore_diffract()` gives the phase one implicit diffusion step along each axis (a fifth of the local wavelength) before
 its gradient is taken. On an open beach the crests move by 1 to 4% of a wavelength, as waves shorten coming in (slopes
-of 3 to 12%, 5 to 8 s waves).
+of 3 to 12%, 5 to 8 s waves). Beside land the step isn't taken. It is part of the bake: nothing more is done a
+frame.
 
 Not modelled: the lower waves right in the lee of a wide obstacle, and the crossing pattern where two fronts of equal
 height pass through each other.
@@ -4643,6 +4644,9 @@ mixed straight to white, its normal had no detail, and it stopped dead on the li
 - Drawn out along the throw, with bubble relief and ridges across the crest, as a jet runs out in streaks.
 - The edge ends in tongues a few decimetres wide, of torn foam only (raster: the sheet's alpha; the path tracer, whose
   lip writes no alpha, keeps the even edge apart from the mesh's own tongues before it lands).
+- The foam trailing behind the bore is counted back from the crest. It was counted from the phase's zero, but a steep
+  front puts the crest up to 0.4 of a wave ahead of that: clear water behind the bore, then foam from a hard line. Its
+  fall-off is gentler behind steep fronts (3 a wave, not 5), so it reaches as far as it did.
 - The end tapers where fronts meet. Along one front |grad phase| = k(h) (the eikonal equation); where two meet it is
   less, so the throw scales by smoothstep(0.6, 0.9, |grad phase| / k), k from Eckart's explicit dispersion relation.
 
