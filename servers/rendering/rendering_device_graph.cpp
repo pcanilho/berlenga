@@ -621,6 +621,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 
 		ResourceUsage new_resource_usage = p_resource_usages[i];
 		bool write_usage = _is_write_usage(new_resource_usage);
+		resource_tracker->written |= write_usage;
 		BitField<RDD::BarrierAccessBits> new_usage_access = _usage_to_access_bits(new_resource_usage);
 		if (new_resource_usage == RESOURCE_USAGE_ATTACHMENT_DEPTH_STENCIL_READ_WRITE && (resource_tracker->texture_usage & RDD::TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT)) {
 			// A render pass resolves depth where it writes color (Vulkan 1.3, 8.4 "Render Pass Load, Store and Resolve").
