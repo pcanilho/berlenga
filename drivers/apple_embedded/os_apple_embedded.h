@@ -132,6 +132,10 @@ public:
 	virtual String get_unique_id() const override;
 	virtual String get_processor_name() const override;
 
+#ifdef IOS_ENABLED
+	virtual void add_frame_delay(bool p_can_draw, bool p_wake_for_events) override;
+#endif
+
 	virtual void vibrate_handheld(int p_duration_ms = 500, float p_amplitude = -1.0) override;
 
 	virtual uint32_t get_haptics_capabilities() const override;
