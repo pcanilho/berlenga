@@ -2518,3 +2518,29 @@ Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column 
 |---|---|---|
 | before, frame 200 | 6.9 | 0.3 |
 | after, frame 200 | 0.9 | 0.8 |
+
+## The fog over the sky, once (24 Dec 2026)
+
+The same weather gave Forward+ a sky up to half again as bright toward the sun as Mobile's. By design the two split the
+haze differently: on Forward+ the froxels draw its first 1.5 km and the sky's air the rest, on Mobile, without froxels, the sky
+draws all of it. The sum should agree.
+
+Measured on a clear sky (sun 45 degrees up, 32 km visibility, the green channel in linear light, 27 directions), against the
+haze's own arithmetic: the sky's part fits on both. A bare fog box of the same density in front of a white wall dims it as
+exp(-density x distance) says, to 2.5%. The sky behind the froxels was dimmed by three times that: `sky_finish()` laid the
+environment's fog over the output of every sky pass, and WeatherSkyMaterial's air goes through three (quarter resolution, half
+resolution, the screen). Godot's shader does the same.
+
+The fog is now added in the screen's pass only, which holds the whole sky. A sky shader's own `FOG` still applies in the
+passes that write it. The environment's exponential fog at a `fog_sky_affect` between 0 and 1 had the same fault, on Mobile too.
+
+| | before | now |
+|---|---|---|
+| the sky behind the froxels, share left at 40 degrees up (0.893 by the arithmetic) | 0.722 | 0.897 |
+| Forward+ sky over Mobile sky, 27 directions | 1.08 to 1.52 | 0.92 to 1.07 |
+
+What is left has two known causes: the froxels scatter with Henyey-Greenstein and the sky with Cornette-Shanks (at g 0.6, 27%
+apart straight at the sun), and the froxels take the sun's light as the scene sets it, not dimmed by the haze above.
+
+`docs/bench/sky_fog` draws one even sky in one pass and in three behind each fog; the Precheck runs it on both renderers. The
+engine before fails it: 0.35 of the sky left for 0.61 behind the froxels, 0.24 for 0.50 behind the exponential fog.

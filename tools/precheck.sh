@@ -733,6 +733,30 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_fog/project.godot ]; then
+	echo "== smoke: fog over a sky drawn in several passes (Forward+, Mobile)"
+	# 24 Dec: each of the sky's passes laid the fog over its part, so a sky with a half and a quarter resolution pass (the
+	# weather's) lay behind three times the haze. The bench holds one pass, three passes and the fog's own arithmetic together.
+	bench_snapshot docs/bench/sky_fog
+	g_fail=""
+	for method in forward_plus mobile; do
+		log="$OUT/smoke_sky_fog_$method.log"
+		launch_watched 300 120 "$log" "SCRIPT ERROR|Error compiling|Program crashed" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/sky_fog \
+			--rendering-driver vulkan --rendering-method $method --resolution 160x90 --fixed-fps 30 --quit-after 1000
+		rc=$?
+		grep '^SKY_FOG' "$log"
+		if [ $rc -ne 0 ] || ! grep -q '^SKY_FOG PASS' "$log"; then
+			g_fail="$g_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/sky_fog
+	if [ -n "$g_fail" ]; then
+		result FAIL "smoke fog over the sky:$g_fail (see $OUT/smoke_sky_fog_*.log)"
+	else
+		result PASS "smoke fog over the sky (once, in one pass and in three)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_parity/project.godot ]; then
 	echo "== smoke: every material feature and light option (Mobile against Forward+)"
 	BAD_M='SCRIPT ERROR|Error compiling|undeclared identifier|compilation error|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'
