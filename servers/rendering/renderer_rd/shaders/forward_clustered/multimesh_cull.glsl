@@ -169,7 +169,7 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer CommandCounters {
 }
 command_counters;
 
-// The Mobile renderer runs none of the passes below (MM_CULL_BASIC): without their buffers its passes read at most 7
+// The Mobile renderer runs none of the passes below (MM_CULL_BASIC): without their buffers its passes read at most 8
 // storage buffers a stage, where some phones allow 8 or 16 (docs/ideas/mobile-multimesh-culling.md).
 #ifndef MM_CULL_BASIC
 
@@ -329,32 +329,57 @@ uint receiver_orderable(float p_value) {
 	return (b & 0x80000000u) != 0u ? ~b : (b | 0x80000000u);
 }
 
+#define RECEIVER_MASK(m_mask) receiver_masks.data[m_mask]
+#define RECEIVER_AT(m_mask, m_cell) receiver_grids.data[(m_mask) * RECEIVER_GRID * RECEIVER_GRID + (m_cell)]
+#define RECEIVER_DEPTH(m_depth) receiver_orderable(m_depth)
+#define RECEIVER_TYPE uint
+
+#else // MM_CULL_BASIC
+
+// The Mobile renderer's grids come from the culling, in one buffer with their cascades, as plain depths.
+#define RECEIVER_GRID 64u
+struct ReceiverMask {
+	vec4 to_light[3];
+	vec4 extent; // half_x, half_y, grow_x, grow_y
+	float grid[RECEIVER_GRID * RECEIVER_GRID];
+};
+
+layout(set = 0, binding = 8, std430) restrict readonly buffer ReceiverMasks {
+	ReceiverMask data[];
+}
+receiver_masks;
+
+#define RECEIVER_MASK(m_mask) receiver_masks.data[m_mask]
+#define RECEIVER_AT(m_mask, m_cell) receiver_masks.data[m_mask].grid[m_cell]
+#define RECEIVER_DEPTH(m_depth) (m_depth)
+#define RECEIVER_TYPE float
+
+#endif // MM_CULL_BASIC
+
 // True when the box's shadow can fall on a point the camera sees (Bittner et al. 2011): some cell under its footprint,
 // grown by the filter and the soft shadows' search, holds a seen point at least as far from the light as the box's
 // nearest point.
 bool shadow_received(uint p_mask, vec3 p_centre, vec3 p_extent) {
-	ReceiverMask m = receiver_masks.data[p_mask];
-	vec3 lc = p_centre * mat3(m.to_light[0].xyz, m.to_light[1].xyz, m.to_light[2].xyz) + vec3(m.to_light[0].w, m.to_light[1].w, m.to_light[2].w);
-	vec3 le = p_extent * mat3(abs(m.to_light[0].xyz), abs(m.to_light[1].xyz), abs(m.to_light[2].xyz));
-	vec2 texel = m.extent.xy * 2.0 / float(RECEIVER_GRID);
-	ivec2 c0 = clamp(ivec2(floor((lc.xy - le.xy - m.extent.zw + m.extent.xy) / texel)), ivec2(0), ivec2(RECEIVER_GRID - 1u));
-	ivec2 c1 = clamp(ivec2(floor((lc.xy + le.xy + m.extent.zw + m.extent.xy) / texel)), ivec2(0), ivec2(RECEIVER_GRID - 1u));
+	vec4 to_light[3] = RECEIVER_MASK(p_mask).to_light;
+	vec4 window = RECEIVER_MASK(p_mask).extent;
+	vec3 lc = p_centre * mat3(to_light[0].xyz, to_light[1].xyz, to_light[2].xyz) + vec3(to_light[0].w, to_light[1].w, to_light[2].w);
+	vec3 le = p_extent * mat3(abs(to_light[0].xyz), abs(to_light[1].xyz), abs(to_light[2].xyz));
+	vec2 texel = window.xy * 2.0 / float(RECEIVER_GRID);
+	ivec2 c0 = clamp(ivec2(floor((lc.xy - le.xy - window.zw + window.xy) / texel)), ivec2(0), ivec2(RECEIVER_GRID - 1u));
+	ivec2 c1 = clamp(ivec2(floor((lc.xy + le.xy + window.zw + window.xy) / texel)), ivec2(0), ivec2(RECEIVER_GRID - 1u));
 	if ((c1.x - c0.x + 1) * (c1.y - c0.y + 1) > 1024) {
 		return true; // A footprint that large: kept (the CPU's box test already passed it).
 	}
-	uint nearest = receiver_orderable(-(lc.z + le.z));
-	uint base = p_mask * RECEIVER_GRID * RECEIVER_GRID;
+	RECEIVER_TYPE nearest = RECEIVER_DEPTH(-(lc.z + le.z));
 	for (int y = c0.y; y <= c1.y; y++) {
 		for (int x = c0.x; x <= c1.x; x++) {
-			if (receiver_grids.data[base + uint(y) * RECEIVER_GRID + uint(x)] >= nearest) {
+			if (RECEIVER_AT(p_mask, uint(y) * RECEIVER_GRID + uint(x)) >= nearest) {
 				return true;
 			}
 		}
 	}
 	return false;
 }
-
-#endif // MM_CULL_BASIC
 
 // Step 5: cluster culling. One job per culled draw of a mesh with clusters: the drawing instance, the view, and for a
 // MultiMesh the instance job whose band 0 list it reads (each surviving record x each cluster).
@@ -698,12 +723,10 @@ void main() {
 				visible = false;
 			}
 		}
-#ifndef MM_CULL_BASIC
 		// Step 5f: in a masked directional cascade, a record whose shadow lands on nothing the camera sees.
 		if (visible && j.receiver_mask != 0xFFFFFFFFu && !shadow_received(j.receiver_mask, centre, extent)) {
 			visible = false;
 		}
-#endif
 		// Step 4: the instance's visibility range, per record. Measured to the record's origin, which every form of a
 		// plant (near, far, hull cells) shares, so a record fading out of one form fades into the next by the same amount.
 		// The fade rides in the list entry's top byte for the fragment's dither (scene_forward_clustered.glsl): bit 7 set

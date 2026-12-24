@@ -900,6 +900,7 @@ public:
 			Basis camera_basis;
 			Projection camera_projection;
 			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
+			real_t move = 0; // The same for its moves, in metres.
 			bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
 			Vector3 direction;
 			// What its rectangle in the atlas follows from: another size, place among the lights or number of splits loses it.
@@ -917,6 +918,7 @@ public:
 		// The camera of the last frame that set up the cascades, whichever it drew.
 		uint64_t kept_view_frame = 0;
 		Basis kept_view_basis;
+		Vector3 kept_view_origin;
 		// A cascade kept in two parts (near_cascades_cached, far_cascades_cached; docs/ideas/shadow-caching.md): its
 		// still casters' layer as last drawn. The window moves by whole texels, so the layer scrolls with it and only
 		// the pages newly exposed or whose still casters changed are drawn again.
@@ -1156,6 +1158,7 @@ public:
 		PagedArray<RenderGeometryInstance *> geometry_instances;
 		// The bounds of what the camera sees, the receivers for the directional shadows' caster culling.
 		LocalVector<AABB> shadow_receivers;
+		LocalVector<AABB> kept_shadow_receivers; // The same for cascades kept for later frames (Cull::kept_receiver_grow).
 		PagedArray<Instance *> lights;
 		PagedArray<RID> light_instances;
 		PagedArray<RID> lightmaps;
@@ -1202,6 +1205,7 @@ public:
 			rt_light_instances.clear();
 			rt_decal_instances.clear();
 			shadow_receivers.clear();
+			kept_shadow_receivers.clear();
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_candidates[j].clear();
@@ -1236,6 +1240,7 @@ public:
 			rt_light_instances.reset();
 			rt_decal_instances.reset();
 			shadow_receivers.reset();
+			kept_shadow_receivers.reset();
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_candidates[j].reset();
@@ -1268,6 +1273,9 @@ public:
 			rt_geometry_instances.merge_unordered(p_cull_result.rt_geometry_instances);
 			rt_light_instances.merge_unordered(p_cull_result.rt_light_instances);
 			rt_decal_instances.merge_unordered(p_cull_result.rt_decal_instances);
+			for (const AABB &aabb : p_cull_result.kept_shadow_receivers) {
+				kept_shadow_receivers.push_back(aabb);
+			}
 			for (const AABB &aabb : p_cull_result.shadow_receivers) {
 				shadow_receivers.push_back(aabb);
 			}
@@ -1351,8 +1359,10 @@ public:
 	static constexpr double KEPT_CASCADE_TIME = 0.07;
 	// How far (metres) and how much (radians) the camera may move and turn between the frame a cascade culled to its
 	// receivers is drawn for and the next, for which it is kept (far_cascades_every_other_frame). The turn is one degree,
-	// or while the camera turns KEPT_CASCADE_TURN_AHEAD times what it turned in the last frame, up to eight degrees.
+	// or while the camera turns KEPT_CASCADE_TURN_AHEAD times what it turned in the last frame, up to eight degrees. The move
+	// grows in the same way with masks from the culling (Cull::receiver_mask_boxes). No kept cascade outlasts the longest one.
 	static constexpr real_t KEPT_CASCADE_MOVE = 0.25;
+	static constexpr real_t KEPT_CASCADE_MOVE_MAX = 2.0;
 	static constexpr real_t KEPT_CASCADE_TURN = 0.0174533;
 	static constexpr real_t KEPT_CASCADE_TURN_MAX = 0.139626;
 	static constexpr real_t KEPT_CASCADE_TURN_AHEAD = 1.5;
@@ -1607,6 +1617,12 @@ public:
 		bool receiver_mask = false;
 		// The GPU masks (per MultiMesh record, from the depth): also under volumetric fog, whose froxels mark them.
 		bool receiver_mask_gpu = false;
+		// The GPU masks are the CPU's own grids (shadow_receiver_masks_from_culling()), for the cascades kept for later
+		// frames too. Those take their receivers from the camera's frustum grown by this much (0: none is drawn), where the
+		// camera may look until they are drawn again.
+		bool receiver_mask_boxes = false;
+		real_t kept_receiver_grow = 0.0;
+		Frustum kept_receiver_frustum;
 		// With volumetric fog, the CPU's mask also counts the camera's air up to the fog's length as receivers
 		// (0: no fog).
 		real_t receiver_fog_length = 0.0;
@@ -1687,6 +1703,7 @@ public:
 
 	void _scene_cull_threaded(uint32_t p_thread, CullData *cull_data);
 	void _scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to);
+	LocalVector<float> shadow_receiver_grids; // A grid per directional light and cascade (RenderShadowData::receiver_grid).
 	void _cull_hidden_shadow_casters(const Transform3D &p_cam_transform, const Projection &p_cam_projection);
 	static _FORCE_INLINE_ AABB _instance_bounds_aabb(const InstanceBounds &p_bounds) {
 		return AABB(Vector3(p_bounds.bounds[0], p_bounds.bounds[1], p_bounds.bounds[2]), Vector3(p_bounds.bounds[3] - p_bounds.bounds[0], p_bounds.bounds[4] - p_bounds.bounds[1], p_bounds.bounds[5] - p_bounds.bounds[2]));
