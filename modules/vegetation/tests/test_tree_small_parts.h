@@ -50,14 +50,15 @@ static double small_parts_area(const Ref<ArrayMesh> &p_mesh, int p_surface, int 
 
 // The first level draws every part in a third of the faces or fewer. One flat face shows on average half its area and a closed
 // body a quarter of its own, so the faces' area falls to between half and two thirds; a flower's petals keep theirs.
-static float check_small_parts(const Ref<ArrayMesh> &p_mesh, int p_surface, bool p_flat) {
+static float check_small_parts(const Ref<ArrayMesh> &p_mesh, int p_surface) {
 	int whole_triangles = 0, triangles = 0;
 	float error = 0.0f;
 	const double whole = small_parts_area(p_mesh, p_surface, -1, whole_triangles, error);
 	const double first = small_parts_area(p_mesh, p_surface, 0, triangles, error);
 	CHECK(triangles * 3 <= whole_triangles + 3);
-	CHECK(first > (p_flat ? 0.85 : 0.45) * whole);
-	CHECK(first < (p_flat ? 1.05 : 0.75) * whole);
+	const bool closed = p_mesh->surface_get_name(p_surface) != "crown_parts" || whole_triangles == 60; // A spine or a pod.
+	CHECK(first > (closed ? 0.45 : 0.85) * whole);
+	CHECK(first < (closed ? 0.75 : 1.05) * whole);
 	return error;
 }
 
@@ -76,8 +77,7 @@ TEST_CASE("[SceneTree][TreeGenerator] A gorse's shared spines, pods and flowers 
 		for (int i = 0; i < parts.size(); i++) {
 			const Ref<MultiMesh> part = parts[i];
 			const Ref<ArrayMesh> shape = part->get_mesh();
-			const bool crown = shape->surface_get_name(0) == "crown_parts";
-			const float error = check_small_parts(shape, 0, crown && i < parts.size() - 1);
+			const float error = check_small_parts(shape, 0);
 			// The records thin from the level after it.
 			CHECK(error < shape->get_part_thinning_error());
 			CHECK(shape->get_part_thinning_error() < 0.02f);
@@ -94,14 +94,21 @@ TEST_CASE("[SceneTree][TreeGenerator] A broom's pods take fewer faces with dista
 	broom->set_seed(1);
 	const Ref<ArrayMesh> mesh = broom->generate();
 	REQUIRE(mesh.is_valid());
-	int pods = 0;
+	int surfaces = 0;
 	for (int s = 0; s < mesh->get_surface_count(); s++) {
 		if (mesh->surface_get_name(s) == "crown_parts") {
-			CHECK(check_small_parts(mesh, s, false) < 0.0055f);
-			pods++;
+			int whole = 0, first = 0;
+			float error = 0.0f;
+			const double before = small_parts_area(mesh, s, -1, whole, error);
+			const double after = small_parts_area(mesh, s, 0, first, error);
+			CHECK(first * 3 <= whole);
+			CHECK(after > 0.45 * before);
+			CHECK(after < 0.75 * before);
+			CHECK(error < 0.0055f);
+			surfaces++;
 		}
 	}
-	CHECK(pods == 1);
+	CHECK(surfaces == 1);
 }
 
 } // namespace TestTreeSmallParts
