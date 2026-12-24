@@ -529,7 +529,9 @@ private:
 		Vector2 corner_u; // m, the drifting frame (the cluster channel)
 		float texel = 1.0f;
 		Vector<float> data; // RG per texel, x fastest
+		Vector<uint8_t> bytes; // the same, for the texture
 		float *data_w = nullptr;
+		uint8_t *bytes_w = nullptr;
 		void row(uint32_t p_row, void *);
 	};
 	struct CoverMap {
@@ -546,14 +548,17 @@ private:
 	static constexpr float kCoverMapLead = 3.0f; // s of evolution between bakes
 	CoverMapBake *cover_map_bake = nullptr;
 	WorkerThreadPool::GroupID cover_map_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t cover_map_begun = 0; // ticks (us)
+	int cover_map_workers = 1; // for a bake ahead of the sky, more only where one takes over half the lead
 	CoverMap cover_map_baking; // the bake running
 	CoverMap cover_map_pending; // a finished bake ahead of the sky's evolve
 	CoverMap cover_maps[2]; // the older bake, then the newer
 	// A texture the pair has let go of, kept until the sky has been given the new pair (_push_sky), so the material
-	// never holds a freed one.
+	// never holds a freed one. Then one is kept for the next bake to be written into.
 	Ref<ImageTexture> cover_map_retired[2];
+	Ref<ImageTexture> cover_map_spare;
 	void _step_cover_map();
-	void _start_cover_map_bake(float p_evolve);
+	void _start_cover_map_bake(float p_evolve, bool p_ahead);
 	void _finish_cover_map_bake(bool p_discard);
 	void _apply_cover_map(const Ref<WeatherSkyMaterial> &p_sky);
 	// The ground's albedo round the camera (WorldGround.albedo_at) into the sky's lower hemisphere, once a second,

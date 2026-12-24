@@ -2446,3 +2446,17 @@ drift in fractions of a pixel a frame it showed as a darker patch behind the clo
 
 Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
 average. It did not cure the patch, and left the cloud's trailing edge ragged.
+
+## The cover map ahead of time on one worker (24 Dec 2026)
+
+The cover map is baked for three seconds ahead while the sky blends the two it has, so nothing waits for it. Yet it was a high priority task
+for every worker at once, and the frame's own tasks queued behind it: on an RTX 4090 at 30 steps a second the meadow had a frame about 8 ms
+longer every 90 frames (five shots, 13 of 13 such frames; none with the clock stopped).
+
+- A bake ahead of the sky takes one worker (0.2 to 0.3 s of one core here). Where that is more than half the lead, the next one takes twice as
+  many. The first bake and those after a jump of the camera's or the clock's still take all of them: the sky has no map until then.
+- High priority stays. As a low priority task it waited for minutes behind the long jobs.
+- The bake writes the texture's bytes on the worker and hands them over; the main thread copied 8 MB twice.
+- The texture a pair lets go of takes the next map, where each bake made a new one.
+
+The values are the same. `--verbose` prints each bake's time, its workers and whether the texture was kept.
