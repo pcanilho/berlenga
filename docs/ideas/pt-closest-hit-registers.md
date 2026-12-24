@@ -155,7 +155,9 @@ shaders, the largest one shrinks by 12. Only a run on the card tells which it is
 
 `rendering/pathtracing/reflection_motion_after_paths` (restart, on) turns it off: the hit then does the lookup itself, as on
 batch 6. The environment variable `BERLENGA_PT_REFLECTION_MOTION_LATE=0/1` overrides it, and the log says at start-up
-where the lookup runs. The replacement walk of mirrors stays after the paths in both.
+where the lookup runs. The replacement walk of
+mirrors stays after the paths in both, so off is close to batch 6 but not equal: with the valley's flags the hit takes
+49681 / 225 / 6866, raygen with the hit groups in it 186324 / 244 / 12441.
 
 What the guides hold between the hit and raygen, on a pixel whose `DLSS_RR_SHARP_FLAG` is set (written by the camera ray's
 hit, or by the first layer in front of it, in `dlss_rr_hand_over_specular_motion()`): the specular motion's xy and the
