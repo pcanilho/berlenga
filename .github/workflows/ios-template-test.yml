@@ -1,0 +1,62 @@
+name: iOS template test (temporary)
+on:
+  push:
+    branches: [claude/project-thread-ue8044]
+    paths: [".github/workflows/ios-template-test.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ios:
+    name: iOS templates with the simulator archive fix
+    runs-on: macos-26-intel
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 2598355881e4a3e07526a028afff102799dc10ec
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-ios-templates|da001eafcaf742caa450a33d27876b2dbd68b10e
+          restore-keys: release-ios-templates|
+      - uses: ./.github/actions/godot-deps
+      - run: sh misc/scripts/install_vulkan_sdk_macos.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+          run-id: 51548373207
+          github-token: ${{ github.token }}
+      - uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios
+          flow-generated: ${{ runner.temp }}/flow-generated
+      - uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios-simulator
+          flow-generated: ${{ runner.temp }}/flow-generated
+      - name: Build
+        run: |
+          engine="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=14 astcenc_export_templates=yes etcpak_export_templates=yes"
+          for t in template_release template_debug; do
+            scons platform=ios arch=arm64 target=$t $engine $PHYSX_SCONS_ARGS
+            for a in arm64 x86_64; do
+              scons platform=ios arch=$a ios_simulator=yes target=$t $engine $PHYSX_SIMULATOR_SCONS_ARGS
+            done
+          done
+          for f in bin/libgodot.ios.*.a; do lipo -info "$f"; done
+          scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $engine $PHYSX_SCONS_ARGS
+          for f in bin/libgodot.ios.*.a; do lipo -info "$f"; done
+          test -s bin/libgodot.ios.template_release.fat.simulator.a
+          test -s bin/libgodot.ios.template_debug.fat.simulator.a
+          mkdir -p tpl/templates && cp bin/godot_ios.zip tpl/templates/ios.zip
+          unzip -l tpl/templates/ios.zip | grep -E "libgodot|MoltenVK.*\.a"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-ios
+          path: tpl/
+          retention-days: 14
