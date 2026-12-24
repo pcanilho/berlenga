@@ -8519,6 +8519,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 	int64_t past_capture = 0;
 	int64_t waiting = 0;
 	int64_t thin = 0;
+	HashSet<const void *> shaders;
 	for (uint32_t i = 0; i < uint32_t(instances.size()); i++) {
 		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
@@ -8551,6 +8552,9 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 				continue;
 			}
 			moving += copies;
+			if (copies > 0) {
+				shaders.insert(surf->shader);
+			}
 			if (tile) {
 				(tile->keeps ? kept : posed_again) += copies;
 				continue;
@@ -8598,6 +8602,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 	perf_feature_set(PERF_RT_MOVING_OFF_VIEW, off_view);
 	perf_feature_set(PERF_RT_MOVING_FAR, past_capture);
 	perf_feature_set(PERF_RT_MOVING_WAITING, waiting);
+	perf_feature_set(PERF_RT_MOVING_SHADERS, shaders.size());
 	perf_feature_set(PERF_RT_THIN_CASTER_COPIES, thin);
 	perf_feature_set(PERF_RT_THIN_SHARE_PERCENT, SceneShaderRaytracing::thin_casters_opaque() ? int64_t(Math::round(100.0 * double(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share")))) : 100);
 }

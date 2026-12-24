@@ -8843,7 +8843,7 @@ vec3 plant_wind(vec3 wp, float h) {
 	return code;
 }
 
-Ref<Shader> PlantGenerator::shaders[5];
+Ref<Shader> PlantGenerator::shaders[3];
 
 bool PlantGenerator::parallel_sets = true;
 
@@ -9162,7 +9162,7 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 } // namespace
 
 // The live plant shaders for a set loaded from the cache (one compile per shader code), as make_sets shares them.
-static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
+static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[3], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
 	HashMap<String, Ref<Shader>> by_code;
 	for (const Ref<Shader> &sh : p_shaders) {
 		if (sh.is_valid()) {
@@ -9184,9 +9184,8 @@ Variant PlantGenerator::_set_cached(const char *p_method, const Array &p_args, V
 	const String name = set_cache_name(StringName(p_method), p_args);
 	Variant out;
 	if (!name.is_empty() && set_load(name, out)) {
-		_plant_shader(false);
+		_plant_shader();
 		_plant_shader(true);
-		_plant_shader(false, true);
 		_impostor_shader();
 		share_live_shaders(out, shaders, impostor_shader, _ray_planes_shader());
 		return out;
@@ -9275,9 +9274,8 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 		job.cache_name = set_cache_name(job.method, job.args);
 	}
 	// The shared shaders are made lazily, once: here, before any worker asks for them.
-	_plant_shader(false);
+	_plant_shader();
 	_plant_shader(true);
-	_plant_shader(false, true);
 	_impostor_shader();
 	WorkerThreadPool *wtp = WorkerThreadPool::get_singleton();
 	if (!parallel_sets || jobs.size() < 2 || wtp->get_thread_count() < 2 || !Thread::is_main_thread()) {
@@ -9357,8 +9355,8 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 	return out;
 }
 
-Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_parts) {
-	const int key = p_silk ? 2 : (p_parts ? 3 : 0) + (p_textured ? 1 : 0);
+Ref<Shader> PlantGenerator::_plant_shader(bool p_silk, bool p_parts) {
+	const int key = p_silk ? 1 : (p_parts ? 2 : 0);
 	static Mutex mutex; // Asked for on the workers that make plant sets.
 	MutexLock lock(mutex);
 	Ref<Shader> &sh = shaders[key];
@@ -9367,9 +9365,6 @@ Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_p
 	}
 	// rt_vertex_far_rest: vertex() sways a real plant mesh, so off-screen plants far away may be path traced from it.
 	String code = "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_far_rest, rt_vertex_hit_no_inputs, rt_thin_caster;\n\n";
-	if (p_textured) {
-		code += "#define PLANT_TEXTURED\n";
-	}
 	if (p_silk) {
 		code += "#define PLANT_SILK\n";
 	}
@@ -9422,7 +9417,10 @@ uniform float rigid_weight = 0.6;
 #define PLANT_C INSTANCE_CUSTOM
 #define PLANT_CUSTOM0 CUSTOM0
 #endif
-#ifdef PLANT_TEXTURED
+#ifndef PLANT_SILK
+// Leaves with textures and plain ones share the shader: a path tracer sorts its hits by shader first, and a plant has
+// both kinds beside each other (docs/ideas/plant-generator.md, "One shader for textured and plain leaves").
+uniform bool textured = false;
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic;
 uniform sampler2D backlight_tex : hint_default_black, filter_linear_mipmap_anisotropic; // Linear, as BaseMaterial3D reads it.
@@ -9966,11 +9964,17 @@ void fragment() {
 	vec3 leaf_w = IN_RAY_TRACING ? (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz : v_world;
 	vec3 albedo = base_color * COLOR.rgb;
 	vec3 back = backlight_color;
-#ifdef PLANT_TEXTURED
-	albedo *= texture(albedo_tex, UV).rgb;
-	back = texture(backlight_tex, UV).rgb;
+#ifndef PLANT_SILK
+	vec3 normal_map = vec3(0.5, 0.5, 1.0);
+	if (textured) {
+		albedo *= texture(albedo_tex, UV).rgb;
+		back = texture(backlight_tex, UV).rgb;
+		if (!IN_ANY_HIT) {
+			normal_map = texture(normal_tex, UV).rgb;
+		}
+	}
 	if (!IN_ANY_HIT) {
-		NORMAL_MAP = texture(normal_tex, UV).rgb;
+		NORMAL_MAP = normal_map;
 	}
 #endif
 	// Wear (vertex alpha): the blade yellows, then browns; dead tissue keeps the veins' pattern
@@ -10084,7 +10088,7 @@ void fragment() {
 )";
 	sh.instantiate();
 	sh->set_code(GrassField3D::add_camera_cutout(code));
-	if (key >= 3) {
+	if (key == 2) {
 		sh->set_meta(SNAME("_plant_shader_key"), key); // A loaded set's parts take the live one (set_share_shaders).
 	}
 	return sh;
@@ -10095,10 +10099,10 @@ Ref<Shader> PlantGenerator::shared_parts_shader(const Ref<Shader> &p_loaded) {
 		return Ref<Shader>();
 	}
 	const int key = p_loaded->get_meta(SNAME("_plant_shader_key"));
-	if (key != 3 && key != 4) {
+	if (key != 2) {
 		return Ref<Shader>();
 	}
-	const Ref<Shader> live = _plant_shader(key == 4, false, true);
+	const Ref<Shader> live = _plant_shader(false, true);
 	return live->get_code() == p_loaded->get_code() ? live : Ref<Shader>();
 }
 
@@ -10106,8 +10110,6 @@ void PlantGenerator::free_shaders() {
 	shaders[0].unref();
 	shaders[1].unref();
 	shaders[2].unref();
-	shaders[3].unref();
-	shaders[4].unref();
 	impostor_shader.unref();
 	impostor_shader_filtered.unref();
 	ray_planes_shader.unref();
@@ -10273,7 +10275,8 @@ static const Color LEAF_BACKLIGHT = Color(0.55f, 0.85f, 0.35f);
 Ref<ShaderMaterial> PlantGenerator::_textured_material(const TextureSet &p_set, float p_roughness) const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(true));
+	m->set_shader(_plant_shader());
+	m->set_shader_parameter("textured", true);
 	m->set_shader_parameter("albedo_tex", p_set.albedo);
 	m->set_shader_parameter("normal_tex", p_set.normal);
 	m->set_shader_parameter("backlight_tex", p_set.backlight);
@@ -10308,7 +10311,7 @@ void PlantGenerator::_set_thin_light(const Ref<ShaderMaterial> &p_material, cons
 Ref<ShaderMaterial> PlantGenerator::_silk_material() const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(false, true));
+	m->set_shader(_plant_shader(true));
 	m->set_shader_parameter("roughness", 0.12f);
 	if (preset == PRESET_ORB_WEB) {
 		m->set_shader_parameter("silk_orb", Vector4(silk_orb[0], silk_orb[1], silk_orb[2], silk_orb[3]));
@@ -10327,13 +10330,13 @@ bool PlantGenerator::is_plant_mesh(const Ref<Mesh> &p_mesh) {
 	if (m.is_null() || m->get_shader().is_null()) {
 		return false;
 	}
-	return m->get_shader().is_valid() && (m->get_shader() == shaders[0] || m->get_shader() == shaders[1] || m->get_shader() == shaders[3] || m->get_shader() == shaders[4]);
+	return m->get_shader() == shaders[0] || m->get_shader() == shaders[2];
 }
 
 Ref<ShaderMaterial> PlantGenerator::_material(const Color &p_color, float p_roughness, bool p_backlight) const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(false));
+	m->set_shader(_plant_shader());
 	m->set_shader_parameter("base_color", p_color);
 	m->set_shader_parameter("roughness", p_roughness);
 	// Thin leaves and petals pass light through (the engine's back lighting, raster and traced).
@@ -13072,7 +13075,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 		const Ref<ShaderMaterial> own = pm->surface_get_material(0);
 		Ref<ShaderMaterial> pmat = leaf_mat.is_valid() ? Ref<ShaderMaterial>(leaf_mat->duplicate()) : (own.is_valid() ? Ref<ShaderMaterial>(own->duplicate()) : Ref<ShaderMaterial>());
 		if (pmat.is_valid()) {
-			pmat->set_shader(_plant_shader(pmat->get_shader() == shaders[1], false, true));
+			pmat->set_shader(_plant_shader(false, true));
 			pm->surface_set_material(0, pmat);
 		}
 		const Array a = pa[0];
@@ -13369,9 +13372,8 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 		Variant loaded;
 		if (set_load(cache_name, loaded, VARIANTS_STAGE) && loaded.get_type() == Variant::ARRAY && Array(loaded).size() == p_count) {
 			// Its materials take the live plant shaders (one compile per shader code), as cached sets do.
-			_plant_shader(false);
+			_plant_shader();
 			_plant_shader(true);
-			_plant_shader(false, true);
 			_impostor_shader();
 			share_live_shaders(loaded, shaders, impostor_shader, _ray_planes_shader());
 			TypedArray<ArrayMesh> out;
