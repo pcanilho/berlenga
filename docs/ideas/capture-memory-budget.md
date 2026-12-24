@@ -165,5 +165,8 @@ its clock at `--frames`; counts after that are of a still meadow). Until its cag
 (Counted before the cages came sooner, [tetrahedral-cages.md](tetrahedral-cages.md); they are all there by frame 40 since.) Then
 about 0.6 million plant vertices are captured a frame, and a third to a half of the plants' captures wait a frame or two: the
 grass tiles near the camera, 3.3 million vertices, take most of what `dynamic_blas_update_triangle_budget` lets a frame refit.
+Fewer rows a blade for the rays was looked at and left (24 Dec). The largest distance between a six segment blade and one of
+three, over every lean the wind gives it, is 2 to 3% of its height: for a 0.6 m blade under one pixel (1080 lines, NVIDIA's limit
+in their HPG 2026 foliage paper) only from 10 to 17 m on. The tiles captured lie within 6 m, where it is 2 to 4 pixels.
 `RT_MEM_STATS=N` prints these counts: `RT_COPY_SPLIT` (MultiMeshes by state) and `RT_CAPTURE_REACH` (captures drawn and held
 back, by why they are captured), with `cages_queued` beside the cages.
