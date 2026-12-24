@@ -294,6 +294,9 @@ static void _release_merged_mm_entry(RTMergedMMEntry &r_entry) {
 		r_entry.blas = RID();
 		RTClusters::release_static(r_entry.cluster_instance);
 	}
+	if (r_entry.blas.is_valid() && !RD::get_singleton()->acceleration_structure_is_valid(r_entry.blas)) {
+		r_entry.blas = RID(); // Freed with the opacity micromap it carried.
+	}
 	// The BLAS first: freeing a build input frees the BLASes built from it, and the shared indices outlive this entry.
 	for (RID *resource : { &r_entry.blas, &r_entry.merged_vtx_buffer, &r_entry.prev_pos_buffer }) {
 		_free_rid_if_valid(*resource);
