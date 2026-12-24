@@ -779,6 +779,7 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 #define RT_THIN_WALK_SHADERS 3u // Every caster's own shader.
 
 vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, uint p_shadow_mask, inout uint r_rng) {
+	rt_leaf_count(RT_LEAF_COUNT_RAYS);
 	const PathPayload saved_payload = payload;
 	const uvec3 o = floatBitsToUint(p_origin);
 	const uvec3 d = floatBitsToUint(p_direction);
@@ -856,6 +857,14 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 			break;
 		}
 		const vec4 through = rt_entry_thin_light(entry);
+#ifdef RT_LEAF_COUNT
+		if (leg == 0u) {
+			rt_leaf_count(RT_LEAF_COUNT_THIN_RAYS);
+		}
+		if (through.w >= 0.5) {
+			rt_leaf_count(RT_LEAF_COUNT_BY_MATERIAL);
+		}
+#endif
 		float chance;
 		if (through.w < 0.5) {
 			chance = share;
@@ -906,6 +915,11 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 #ifdef USE_SER
 	const bool to_sky = (p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u;
 	const bool thin_filters = !to_sky && rt_thin_shadow_filters(origin, direction, rng_state);
+#if defined(RT_LEAF_COUNT) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+	if (!to_sky) {
+		rt_leaf_count(RT_LEAF_COUNT_RAYS);
+	}
+#endif
 	const uint opacity_flags = to_sky ? RT_SKY_VISIBILITY_RAY_FLAGS : (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
@@ -935,6 +949,11 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	// Save full payload, set up shadow ray, then restore after trace.
 	const bool to_sky = (p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u;
 	const bool thin_filters = !to_sky && rt_thin_shadow_filters(origin, direction, rng_state);
+#if defined(RT_LEAF_COUNT) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+	if (!to_sky) {
+		rt_leaf_count(RT_LEAF_COUNT_RAYS);
+	}
+#endif
 	const uint opacity_flags = to_sky ? RT_SKY_VISIBILITY_RAY_FLAGS : (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags();
 	PathPayload saved_payload = payload;
 

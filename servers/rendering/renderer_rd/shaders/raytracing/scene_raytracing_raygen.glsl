@@ -3575,6 +3575,7 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 #endif
 #endif
 #endif
+#include "raytracing_leaf_count_inc.glsl"
 #include "raytracing_lights_inc.glsl"
 // clang-format on
 
@@ -6770,6 +6771,7 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // clang-format on
 
 #include "raytracing_entry_material_inc.glsl"
+#include "raytracing_leaf_count_inc.glsl"
 #ifdef RT_REST_VARIANTS
 #include "raytracing_rest_patch_inc.glsl"
 #endif
