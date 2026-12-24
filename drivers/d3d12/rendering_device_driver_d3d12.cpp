@@ -1412,7 +1412,7 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create(const TextureFormat &p
 	// Usage.
 	if ((p_format.usage_bits & TEXTURE_USAGE_COLOR_ATTACHMENT_BIT)) {
 		resource_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-	} else {
+	} else if (!(p_format.usage_bits & TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) { // Depth-stencil and unordered access exclude each other.
 		if ((p_format.usage_bits & TEXTURE_USAGE_CAN_COPY_TO_BIT) && _unordered_access_supported_by_format(p_format.format)) {
 			resource_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS; // For clearing via UAV.
 		}
@@ -1428,6 +1428,8 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create(const TextureFormat &p
 		ERR_FAIL_V_MSG(TextureID(), "CPU readable textures are unsupported on D3D12.");
 	}
 	if ((p_format.usage_bits & TEXTURE_USAGE_VRS_ATTACHMENT_BIT) && (p_format.usage_bits & TEXTURE_USAGE_VRS_FRAGMENT_SHADING_RATE_BIT)) {
+		// A shading rate image can't be a render target (DirectX-Specs, Variable Rate Shading, "Screen Space Image").
+		ERR_FAIL_COND_V_MSG(p_format.usage_bits & TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, TextureID(), "A shading rate image can't be a color attachment on Direct3D 12.");
 		// For VRS images we can't use the typeless format.
 		resource_desc.Format = DXGI_FORMAT_R8_UINT;
 	}
@@ -4489,6 +4491,7 @@ void RenderingDeviceDriverD3D12::command_begin_render_pass(CommandBufferID p_cmd
 			D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
 			D3D12_SHADING_RATE_COMBINER_OVERRIDE,
 		};
+		cmd_buf_info->cmd_list_5->RSSetShadingRateImage(((const TextureInfo *)fb_info->vrs_attachment.id)->resource);
 		cmd_buf_info->cmd_list_5->RSSetShadingRate(D3D12_SHADING_RATE_1X1, COMBINERS);
 	}
 
@@ -6044,6 +6047,8 @@ bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 			return true;
 		case SUPPORTS_BUFFER_DEVICE_ADDRESS:
 			return true;
+		case SUPPORTS_PARTIAL_DEPTH_COPIES:
+			return misc_features_support.partial_depth_copies_supported;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 			return true;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
@@ -6347,6 +6352,7 @@ Error RenderingDeviceDriverD3D12::_check_capabilities() {
 	res = device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options2, sizeof(options2));
 	if (SUCCEEDED(res)) {
 		misc_features_support.depth_bounds_supported = options2.DepthBoundsTestSupported;
+		misc_features_support.partial_depth_copies_supported = options2.ProgrammableSamplePositionsTier != D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
 	}
 
 	D3D12_FEATURE_DATA_D3D12_OPTIONS3 options3 = {};
@@ -6378,7 +6384,9 @@ Error RenderingDeviceDriverD3D12::_check_capabilities() {
 				fsr_capabilities.primitive_supported = true;
 				fsr_capabilities.attachment_supported = true;
 				fsr_capabilities.min_texel_size = Size2i(options6.ShadingRateImageTileSize, options6.ShadingRateImageTileSize);
-				fsr_capabilities.max_texel_size = Size2i(8, 8);
+				fsr_capabilities.max_texel_size = fsr_capabilities.min_texel_size; // The device has one tile size.
+				fsr_capabilities.max_fragment_size = options6.AdditionalShadingRatesSupported ? Size2i(4, 4) : Size2i(2, 2);
+				fsr_capabilities.attachment_drawable = false;
 			}
 		}
 	}

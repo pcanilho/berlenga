@@ -1265,6 +1265,8 @@ public:
 		// shaderStorageImageWriteWithoutFormat, Metal read-write texture tier 2): shaders written for desktop GPUs, such as
 		// PhysX Flow's, need it on phones.
 		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
+		// Copies of a part of a depth texture. Direct3D 12 has them only with programmable sample positions.
+		SUPPORTS_PARTIAL_DEPTH_COPIES,
 	};
 
 	enum SubgroupOperations {

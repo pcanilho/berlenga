@@ -45,6 +45,7 @@
 #define RB_SCOPE_VRS SNAME("VRS")
 
 #define RB_TEXTURE SNAME("texture")
+#define RB_VRS_DRAWN SNAME("drawn") // Berlenga: the rates drawn, where the rate image itself can't be drawn to.
 #define RB_TEX_COLOR SNAME("color")
 #define RB_TEX_COLOR_MSAA SNAME("color_msaa")
 #define RB_TEX_COLOR_UPSCALED SNAME("color_upscaled")
