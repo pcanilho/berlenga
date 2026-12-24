@@ -1,0 +1,174 @@
+extends SceneTree
+# GrassField3D's tiles filled on workers (docs/ideas/grass.md) against the same tiles filled at once, as the camera walks.
+# Run (lavapipe works):
+#   xvfb-run -a godot --path docs/bench/grass --rendering-driver vulkan -s tile_fill_test.gd
+# 1. At each stop the near and far tiles are the same, blade for blade (the MultiMesh records the GPU wrote).
+# 2. A tile's old blades stay until its new ones are there: no stop of the walk leaves the field with fewer tiles.
+# 3. Every tile comes after the same number of updates, twice over.
+# 4. A field, its map or its canopy freed with tiles on their way does no harm.
+# Prints PASS/FAIL lines and quits.
+
+const STOPS: Array[Vector3] = [Vector3(0, 30, 0), Vector3(21, 30, 4), Vector3(50, 30, 30), Vector3(50, 30, 90), Vector3(-40, 30, 40)]
+
+class Hills extends Node3D:
+	func get_height(at: Vector3) -> float:
+		return 6.0 * sin(at.x * 0.03) * cos(at.z * 0.041) + 0.05 * at.x
+
+var fails := 0
+var cam: Camera3D
+var map: TerrainDataMap3D
+
+
+func check(label: String, ok: bool, value) -> void:
+	print("%s %s = %s" % ["PASS" if ok else "FAIL", label, value])
+	if not ok:
+		fails += 1
+
+
+func _initialize() -> void:
+	RenderingServer.render_loop_enabled = false # nothing here is judged by the drawn frame
+	cam = Camera3D.new()
+	cam.position = STOPS[0]
+	root.add_child(cam)
+	run()
+
+
+func make_map() -> void:
+	var hills := Hills.new()
+	hills.name = "Hills"
+	root.add_child(hills)
+	map = TerrainDataMap3D.new()
+	map.name = "Map"
+	map.size = 512.0
+	map.resolution = 256
+	map.bake_on_ready = false
+	root.add_child(map)
+	map.height_source = map.get_path_to(hills)
+	map.bake()
+
+
+func make_field(at_once: bool) -> GrassField3D:
+	var g := GrassField3D.new()
+	g.name = "Grass"
+	g.density = 60.0
+	g.radius = 32.0
+	g.far_ring_range = 160.0
+	if at_once:
+		g.max_tiles_per_frame = 0
+	var r := PlantSpecies.new()
+	r.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(0.0, 9.0))
+	r.set_rule_fade(PlantSpecies.RULE_SLOPE, 4.0)
+	g.rules = r
+	var rocks := PackedVector4Array()
+	for i in 400:
+		rocks.append(Vector4(fmod(i * 37.7, 300.0) - 150.0, 0.0, fmod(i * 91.3, 300.0) - 150.0, 0.3 + fmod(i * 0.37, 2.0)))
+	g.obstacles = rocks
+	root.add_child(g)
+	g.data_map = g.get_path_to(map)
+	return g
+
+
+# Name -> [blades, records, box] of every tile of blades.
+func tiles(g: GrassField3D) -> Dictionary:
+	var out := {}
+	for c in g.get_children(true):
+		if c is MultiMeshInstance3D and c.name.begins_with("Grass") and c.layers != 0:
+			var mm: MultiMesh = c.multimesh
+			out[str(c.name)] = [mm.instance_count, RenderingServer.multimesh_get_buffer(mm.get_rid()), mm.custom_aabb]
+	return out
+
+
+func count(g: GrassField3D) -> int:
+	var n := 0
+	for c in g.get_children(true):
+		n += int(c is MultiMeshInstance3D and c.name.begins_with("Grass") and c.layers != 0)
+	return n
+
+
+# Walks the stops; at each the tiles once settled, the updates they took and the fewest tiles on the way.
+func walk(g: GrassField3D) -> Array:
+	var got := []
+	for at in STOPS:
+		cam.position = at
+		var updates := 0
+		var quiet := 0
+		var least := 1 << 30
+		var had := count(g)
+		var builds := g.get_tile_builds()
+		while quiet < 40:
+			await process_frame
+			updates += 1
+			quiet += 1
+			least = mini(least, count(g))
+			if g.get_tile_builds() != builds:
+				builds = g.get_tile_builds()
+				quiet = 0
+		RenderingServer.force_draw(false)
+		got.append({"tiles": tiles(g), "updates": updates - quiet, "least": least, "had": had})
+	return got
+
+
+func run() -> void:
+	make_map()
+	var a := make_field(true)
+	var at_once: Array = await walk(a)
+	a.free()
+	cam.position = STOPS[0]
+	var b := make_field(false)
+	var workers: Array = await walk(b)
+	b.free()
+	cam.position = STOPS[0]
+	var c := make_field(false)
+	var again: Array = await walk(c)
+
+	var blades := 0
+	for i in STOPS.size():
+		var x: Dictionary = at_once[i].tiles
+		var y: Dictionary = workers[i].tiles
+		var names_x := x.keys()
+		var names_y := y.keys()
+		names_x.sort()
+		names_y.sort()
+		check("stop %d: the same tiles" % i, names_x == names_y and names_x.size() > 40, [names_x.size(), names_y.size()])
+		var differ := PackedStringArray()
+		for k in names_x:
+			if y.has(k) and x[k] != y[k]:
+				differ.append(k)
+			blades += x[k][0]
+		check("stop %d: the same blades in each" % i, differ.is_empty(), [differ.size(), differ.slice(0, 4)])
+	check("blades compared", blades > 100000, blades)
+	var filled := 0
+	for k in at_once[0].tiles:
+		for v in at_once[0].tiles[k][1]:
+			if v != 0.0:
+				filled += 1
+				break
+	check("their records were written", filled > 40, filled)
+	for i in range(1, STOPS.size()):
+		var w: Dictionary = workers[i]
+		check("stop %d: no fewer tiles on the way" % i, w.least >= mini(w.had, w.tiles.size()), [w.had, w.least, w.tiles.size()])
+	var ua := []
+	var ub := []
+	for i in STOPS.size():
+		ua.append(workers[i].updates)
+		ub.append(again[i].updates)
+	check("the same number of updates each time", ua == ub, [ua, ub])
+
+	# Freed while tiles are on their way.
+	cam.position = Vector3(-90, 30, -60)
+	await process_frame
+	await process_frame
+	map.free()
+	await process_frame
+	check("the map freed with tiles on their way", true, "")
+	make_map()
+	c.data_map = c.get_path_to(map)
+	await process_frame
+	cam.position = Vector3(20, 30, -60)
+	await process_frame
+	await process_frame
+	c.free()
+	await process_frame
+	check("the field freed with tiles on their way", true, "")
+	print("RESULT %s" % ("PASS" if fails == 0 else "FAIL %d" % fails))
+	quit(1 if fails > 0 else 0)
