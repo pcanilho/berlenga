@@ -1,3 +1,7 @@
+### Fixed
+
+- `VegetationField3D` streaming its tiles sent its far colour and forest floor maps as new textures twice a second, which rebuilt the materials of the whole ground and marked every piece of it as changed (30 ms frames in a large valley). It also read its canopy map back from the GPU each time.
+
 ### Changed
 
 - `WeatherMap3D` keeps the season it works out for a height, a metre at a time, until the climate moves. Trees near the camera, falling seeds and leaves walked the same year again on every read.

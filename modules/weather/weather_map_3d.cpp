@@ -4318,8 +4318,12 @@ void WeatherMap3D::set_shelter_resolution(int p_resolution) {
 }
 
 void WeatherMap3D::set_canopy_map(const Ref<Texture2D> &p_map) {
+	set_canopy_map_image(p_map, p_map.is_valid() ? p_map->get_image() : Ref<Image>());
+}
+
+void WeatherMap3D::set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image) {
 	canopy_map = p_map;
-	shelter.canopy_image = p_map.is_valid() ? p_map->get_image() : Ref<Image>();
+	shelter.canopy_image = p_image;
 	if (shelter.canopy_image.is_valid() && shelter.canopy_image->is_compressed()) {
 		shelter.canopy_image = shelter.canopy_image->duplicate();
 		shelter.canopy_image->decompress();

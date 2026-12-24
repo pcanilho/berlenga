@@ -6750,6 +6750,18 @@ void VegetationField3D::_maps_wants(Maps &r_maps) const {
 	}
 }
 
+// A map (without mipmaps) published again keeps its texture while its size holds. A new texture under a global name makes the uniform sets
+// of every material that reads it again and marks everything drawn with them as changed: with the ground's 6,000
+// pieces a 30 ms frame, twice a second while tiles stream in.
+static void _publish_image(Ref<Texture2D> &r_texture, const Ref<Image> &p_image) {
+	Ref<ImageTexture> held = r_texture;
+	if (held.is_valid() && held->get_width() == p_image->get_width() && held->get_height() == p_image->get_height() && held->get_format() == p_image->get_format()) {
+		held->update(p_image);
+	} else {
+		r_texture = ImageTexture::create_from_image(p_image);
+	}
+}
+
 void VegetationField3D::_apply_maps(Maps &p_maps) {
 	{
 		RWLockWrite guard(crown_lock);
@@ -6770,19 +6782,19 @@ void VegetationField3D::_apply_maps(Maps &p_maps) {
 		ERR_FAIL_NULL_MSG(wm, "VegetationField3D: weather_map must point to a WeatherMap3D.");
 		if (p_maps.canopy.is_valid()) {
 			wm->set_canopy_map_rect(p_maps.maps_rect);
-			wm->set_canopy_map(ImageTexture::create_from_image(p_maps.canopy));
+			wm->set_canopy_map_image(ImageTexture::create_from_image(p_maps.canopy), p_maps.canopy);
 		} else {
 			wm->set_canopy_map(Ref<Texture2D>());
 		}
 	}
 	if (forest_floor_enabled && p_maps.floor.is_valid()) {
 		// An empty field leaves the floor map alone: another field with crowns may own it.
-		floor_texture = ImageTexture::create_from_image(p_maps.floor);
+		_publish_image(floor_texture, p_maps.floor);
 		rs->global_shader_parameter_set("forest_floor_map", floor_texture->get_rid());
 		rs->global_shader_parameter_set("forest_floor_rect", Vector4(p_maps.maps_rect.position.x, p_maps.maps_rect.position.y, p_maps.maps_rect.size.x, p_maps.maps_rect.size.y));
 	}
 	if (p_maps.far.is_valid()) {
-		far_texture = ImageTexture::create_from_image(p_maps.far);
+		_publish_image(far_texture, p_maps.far);
 		rs->global_shader_parameter_set("vegetation_far_map", far_texture->get_rid());
 		rs->global_shader_parameter_set("vegetation_far_rect", Vector4(p_maps.far_rect.position.x, p_maps.far_rect.position.y, p_maps.far_rect.size.x, p_maps.far_rect.size.y));
 		rs->global_shader_parameter_set("vegetation_far_range", p_maps.far_range);
