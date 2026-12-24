@@ -194,6 +194,7 @@ private:
 		MeshLevelFile file;
 		bool ready = false; // The file is there.
 		bool failed = false; // The file could not be read back: the surface stays at what it has.
+		bool frozen = false; // The file went (_levels_freeze()): reported once, and not looked for again.
 		uint32_t residency = NONE; // In level_residency, once ready.
 		bool loading = false;
 		uint32_t reads = 0; // Whole surfaces read back from the file.

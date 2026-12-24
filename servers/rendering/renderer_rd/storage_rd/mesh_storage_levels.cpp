@@ -318,11 +318,15 @@ void MeshStorage::_levels_freeze(Mesh::Surface *p_surface) {
 	levels->ready = false;
 	levels->loading = false;
 	levels->failed = true;
+	levels->frozen = true;
 }
 
 bool MeshStorage::_levels_keep_whole(Mesh *p_mesh, uint32_t p_surface) {
 	ERR_FAIL_UNSIGNED_INDEX_V(p_surface, p_mesh->surface_count, false);
 	Mesh::Surface *s = p_mesh->surfaces[p_surface];
+	if (s->levels->frozen) {
+		return false;
+	}
 	RenderingServerTypes::SurfaceData data;
 	if (!_levels_source(s, data)) {
 		_levels_freeze(s);
