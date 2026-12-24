@@ -490,10 +490,10 @@
 			How far the [member far_trees] reach, in metres from the stream centre.
 		</member>
 		<member name="far_volume" type="bool" setter="set_far_volume" getter="is_far_volume" default="true">
-			If [code]true[/code], plants past their [member PlantSpecies.visibility_range] are drawn as real volume out to [member far_volume_range] instead of leaving only the ground's far colour: per tile and species, a voxel shell of the placed plants' leaf cover, porous where the stand is thin, lumpy rather than boxy, in the species' [member PlantSpecies.far_color], crossfading in as the plants thin out. Plain geometry, so path tracing sees the same shell. Plants lower than half a [member far_volume_cell] are left to the far colour. Takes effect at the next [method populate] or streamed tile.
+			If [code]true[/code], plants past their [member PlantSpecies.visibility_range] are drawn as real volume out to [member far_volume_range] instead of leaving only the ground's far colour: the placed plants' leaf cover as leaf-like triangles about four pixels wide on a 1080 line screen, fewer and larger with distance, in the species' [member PlantSpecies.far_color], crossfading in as the plants thin out. Plain geometry, so path tracing sees the same leaves. While [member streaming], [member far_reach] and [member far_shell] carry the plants past their range instead. Plants lower than half a [member far_volume_cell], or narrower than one, are left to the far colour. Takes effect at the next [method populate] or streamed tile.
 		</member>
 		<member name="far_volume_cell" type="float" setter="set_far_volume_cell" getter="get_far_volume_cell" default="0.3">
-			The far volume's voxel size in metres. Smaller is finer and costs more triangles.
+			The smallest plant the far volume draws, in metres across, and the largest triangle it starts with. Smaller draws more plants and costs more triangles.
 		</member>
 		<member name="far_volume_range" type="float" setter="set_far_volume_range" getter="get_far_volume_range" default="150.0">
 			How far the far volume is drawn, in metres; past it only the ground's far colour remains.

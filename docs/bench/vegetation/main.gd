@@ -5717,7 +5717,7 @@ func _far_volume_stats() -> void:
 	for ch in field.get_children(true):
 		if ch is MultiMeshInstance3D and String(ch.name).begins_with("FarVolume"):
 			cells += 1
-			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+			tris += (ch.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3 * ch.multimesh.instance_count
 	print("VEG_FAR_VOLUME cells=%d triangles=%d" % [cells, tris])
 
 func _render_later() -> void:

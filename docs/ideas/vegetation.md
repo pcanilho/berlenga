@@ -304,6 +304,22 @@ Neyret (1998) volumetric textures; Bako et al. (2023), "Deep Appearance Prefilte
   single far colour); shells in the cover map's far band. PC: GPU cost against the far colour
   alone, and a denoised PT pair, before it can default on.
 
+### Leaves instead of boxes (24 Dec)
+
+Solid 0.3 m voxels stood in the valley's walking slope as dark flat cards: the shell begins at 85% of a species' own
+range, 10 to 20 m for meadow herbs, where a voxel's side is 20 to 40 pixels at 1440 lines. Nanite Foliage only takes
+voxels where one is about a pixel (Epic, "Nanite Foliage", UE 5.7), which 0.3 m reaches past 300 m.
+
+A streaming field drew them on top of the plants themselves: its plants go on, thinned, to three times their range
+(`far_reach`, later than this shell), and the far shell takes over there. It no longer builds any.
+
+In a populated field each plant past its range is now a few leaf-like triangles of the same leaf cover: the stochastic
+simplification of aggregate detail (Cook, Halstead, Planck and Ryu, "Stochastic Simplification of Aggregate Detail",
+SIGGRAPH 2007), fewer and larger elements of the same area. An element is 4 pixels wide at 1080 lines where it begins
+(6 cm at 17 m), a quarter of them stay at twice the size for each doubling of the distance, and their density over the
+plant's ellipsoid gives the extinction the voxels had (1.5 per metre at a full plant's middle; leaves that face every
+way hide half their area). One mesh a species, an instance a plant.
+
 ## Dune grass that traps sand (built 16 Nov)
 
 Picked by Paulo on 16 Nov (third of the round). Sources: Maun (1998), "Adaptations of plants to
