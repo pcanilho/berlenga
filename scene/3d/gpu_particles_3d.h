@@ -68,6 +68,7 @@ private:
 	bool one_shot = false;
 	int amount = 0;
 	float amount_ratio = 1.0;
+	int active_amount = 0;
 	double lifetime = 0.0;
 	double pre_process_time = 0.0;
 	real_t explosiveness_ratio = 0.0;
@@ -158,6 +159,8 @@ public:
 
 	void set_amount_ratio(float p_ratio);
 	float get_amount_ratio() const;
+	void set_active_amount(int p_amount);
+	int get_active_amount() const;
 
 	void set_fixed_fps(int p_count);
 	int get_fixed_fps() const;

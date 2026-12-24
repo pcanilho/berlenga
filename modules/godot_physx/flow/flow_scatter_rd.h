@@ -112,6 +112,9 @@ public:
 		// beam: background is the frame before Flow drew the gas (get_background_copy()).
 		bool diffuse_transmission = true;
 		RID background;
+		// Which gas this is and how many steps it has taken: its sun and sky shadow maps are kept until it steps again.
+		uint64_t gas = 0; // 0: made every time
+		uint64_t gas_steps = 0;
 	};
 
 	// The gas's volumetric shadow map from the sun (it shadows the scene, and the scattering pass lights the
@@ -148,6 +151,13 @@ private:
 		int res = 0;
 		int slices = 0;
 		float box_data[20] = {}; // the ShadowBox block: origin, axes, then (res, steps, slices)
+		// What the texture was made from (Params::gas, gas_steps, sigma), and its place.
+		uint64_t gas = 0;
+		uint64_t gas_steps = 0;
+		float sigma = 0.0f;
+		Vector3 to_light;
+		Transform3D world_to_shadow;
+		bool kept = false; // this frame's texture is the last one
 	};
 	MapSlot sun_slot;
 	MapSlot sky_slot;
@@ -187,7 +197,7 @@ private:
 	bool sky_array = false; // the shader reads the sky as a 2D array (Godot's radiance octmap array)
 
 	bool _ensure(RenderingDevice *p_rd);
-	bool _fit_shadow(const FlowBackend::ScatterSource &p_source, ShadowMap &r_shadow, MapSlot &r_slot);
+	bool _fit_shadow(const FlowBackend::ScatterSource &p_source, const Params &p_params, ShadowMap &r_shadow, MapSlot &r_slot);
 	void _run_shadow(RenderingDevice *p_rd, const LocalVector<RD::Uniform> &p_uniforms, ShadowMap &r_shadow, MapSlot &r_slot);
 	void _run_glow(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const LocalVector<RD::Uniform> &p_uniforms, GlowMap &r_glow);
 
