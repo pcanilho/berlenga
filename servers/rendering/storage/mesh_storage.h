@@ -233,6 +233,7 @@ public:
 
 	virtual void multimesh_set_visible_instances(RID p_multimesh, int p_visible);
 	virtual int multimesh_get_visible_instances(RID p_multimesh) const;
+	virtual bool multimesh_is_animation_playing(RID p_multimesh) const { return false; } // Baked bone animation (crowds).
 
 	virtual AABB multimesh_get_aabb(RID p_multimesh);
 

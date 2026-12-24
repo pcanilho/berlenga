@@ -1570,7 +1570,7 @@ public:
 	}
 
 	// Baked bone animation whose clock runs: every frame differs, as with a shader that uses TIME.
-	_FORCE_INLINE_ bool multimesh_is_animation_playing(RID p_multimesh) const {
+	virtual bool multimesh_is_animation_playing(RID p_multimesh) const override {
 		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm && mm->animation && mm->animation->speed != 0.0f && mm->animation->instance_count > 0;
 	}

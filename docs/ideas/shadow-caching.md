@@ -380,3 +380,41 @@ old shadow standing until the sun moved, and count now:
 Not seen: a texture rewritten in place under a still material (`bump_motion_version` is for that).
 Test: `tools/raster_switches.py --only sun_cache -- --changes --shots=116,124,132,140,148,156,164,172,180,188`,
 and `--cutout --shots=100,130`, which fails when a kept shadow is drawn again while only the cut-out moves.
+
+## Swaying casters kept, movers drawn every frame (24 Dec 2026)
+
+In the bamboo meadow nearly every caster sways by more than a texel, so the still layers hold little and each cascade
+drawn is drawn almost whole. Counted by mesh (grass bench, `--bamboo-shot --weather --wind=7,0 --day=200 --raster`,
+lavapipe, million triangles after the GPU cull): 15.8, 11.8, 7.2 and 2.0 in the four cascades. Shrubs and bamboo lead;
+grass blades and tufts are about 5%, so leaving grass out of the maps, as Fortnite does, would save little here.
+
+What others do:
+
+- **Indiana Jones and the Great Circle** ([REAC 2025](https://www.enginearchitecture.org/downloads/REAC_2025_Indy.pdf),
+  slides 43 and 44): "Closest cascade redraws dynamics every frame, and further cascades alternates to render every
+  third frame"; far away, dynamic vegetation is drawn as static.
+- **Unreal 5.7** (Nanite Foliage and Virtual Shadow Maps documentation): turn the wind off by distance, so that pages
+  stay cached.
+- **Fortnite Chapter 4** ([tech blog](https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4)):
+  no grass in the maps, wind in the shadow pass stopped by distance.
+
+Stopping the wind far away parts a plant from its shadow for good, and drawing everything less often makes the shadows of people and
+cars step. So a kept cascade tells the two apart:
+
+- **What goes places** (moved within the last 8 frames, skinned, particles, a crowd whose animation plays) is drawn on
+  every frame, over a copy of the cascade without it. The copy is made after the cascade is drawn, and only while
+  something moves in it: the meadow has none.
+- **What sways where it stands** waits for the cascade's turn. The second cascade is drawn on even frames, the third and
+  fourth on every second odd one. A tip at 1 m/s moves 3.3 cm in two frames at 60 fps, against a texel of 2.9 cm in the
+  second cascade, and 6.7 cm in four, against 7.4 and 14.7 cm. Below 57 fps four frames are too long: the far two are
+  then drawn on every odd frame.
+- Something that starts to move after a cascade was drawn is still in it where it stood. That cascade is drawn again on the
+  next frame.
+
+Two faults of kept cascades came up and are fixed for all renderers: another view drawing into the shared atlas between two
+frames did not redraw them, and a layer made ahead for a turning sun was spread over frames in which its cascade was not
+drawn, so it came too late. A layer that leads the sun no longer starts the next one at once.
+
+Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). Forward+ only: the
+Mobile renderer keeps its far cascades as before.
+

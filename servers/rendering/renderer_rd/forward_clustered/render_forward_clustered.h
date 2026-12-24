@@ -131,6 +131,7 @@ protected:
 
 public:
 	virtual bool supports_cached_shadows() const override { return true; }
+	virtual bool supports_kept_cascade_movers() const override { return true; }
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const override;
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
@@ -667,6 +668,7 @@ protected:
 			// and a pass drawn over such copies (single-pass cascades) after them.
 			bool copy_to_atlas = false;
 			bool after_copies = false;
+			bool movers = false; // What goes places over a kept cascade, and the copies it needs: after everything else, in order.
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
@@ -1232,6 +1234,15 @@ protected:
 		Transform3D main_cam_transform;
 	};
 	LocalVector<ShadowViewPending> shadow_view_pending;
+	// The cascades kept for some frames whose movers are drawn apart, once the cascades drawn this frame are.
+	struct ShadowMoversPending {
+		ShadowViewPending view;
+		int cascade = 0;
+		bool save = false;
+		bool restore = false;
+	};
+	LocalVector<ShadowMoversPending> shadow_movers_pending;
+	void _render_shadow_flush_movers();
 	uint32_t fill_instance_flags_or = 0; // OR'd into every instance's flags by _fill_instance_data()
 	RID shadow_views_bind; // the ShadowViews buffer for the render pass uniform set being made
 	// Single-pass cascades: _fill_instance_data() also keeps a copy of each instance's data from this element on.
