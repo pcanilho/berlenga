@@ -2731,10 +2731,12 @@ void RenderForwardMobile::_update_render_base_uniform_set() {
 	const RID volume_shadow_texture = light_storage->directional_volume_shadow_get_texture();
 	const RID smoke_shadow_a = light_storage->directional_smoke_shadow_get_texture(0);
 	const RID smoke_shadow_b = light_storage->directional_smoke_shadow_get_texture(1);
-	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture != volume_shadow_texture_bound || smoke_shadow_a != smoke_shadow_bound[0] || smoke_shadow_b != smoke_shadow_bound[1]) {
+	const RID sky_texture = _update_cloud_sky();
+	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture != volume_shadow_texture_bound || smoke_shadow_a != smoke_shadow_bound[0] || smoke_shadow_b != smoke_shadow_bound[1] || sky_texture != cloud_sky_texture_bound) {
 		volume_shadow_texture_bound = volume_shadow_texture;
 		smoke_shadow_bound[0] = smoke_shadow_a;
 		smoke_shadow_bound[1] = smoke_shadow_b;
+		cloud_sky_texture_bound = sky_texture;
 		if (render_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set)) {
 			RD::get_singleton()->free_rid(render_base_uniform_set);
 		}
@@ -2913,6 +2915,9 @@ void RenderForwardMobile::_update_render_base_uniform_set() {
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 19, volume_shadow_texture));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 20, smoke_shadow_a));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 21, smoke_shadow_b));
+		// The clouds' sky map and its rect (cloud_sky_inc.glsl), as Forward+.
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 22, cloud_sky_texture_bound));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 23, cloud_sky_buffer));
 
 		render_base_uniform_set = UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, SCENE_UNIFORM_SET, uniforms);
 	}

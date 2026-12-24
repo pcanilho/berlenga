@@ -382,7 +382,7 @@ layout(set = 0, binding = 24, std140) uniform GasGlowDataBlock {
 gas_glow_data;
 // The clouds' sky visibility (WeatherMap3D's cloud sky map): red the clear sky's share reaching the ground through
 // the clouds, green the column's optical depth, blue its height, alpha its transmission straight up (mipmapped);
-// see cloud_sky_light and cloud_far_sun in scene_forward_clustered.glsl.
+// see cloud_sky_light and cloud_far_sun in cloud_sky_inc.glsl.
 layout(set = 0, binding = 25) uniform texture2D cloud_sky_texture;
 layout(set = 0, binding = 26, std140) uniform CloudSkyDataBlock {
 	vec4 rect; // corner x, z, 1 / size, the followed point's height
