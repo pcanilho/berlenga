@@ -608,7 +608,7 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 		static const bool compile_log = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
 		const uint64_t log_t0 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
 		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
-		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers);
+		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers, raster_set_layouts);
 		const uint64_t log_t1 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
 		if (!variant_stages.is_empty()) {
 			shader_data = RD::get_singleton()->shader_compile_binary_from_spirv(variant_stages, name + ":" + itos(variant));
@@ -1373,6 +1373,9 @@ void ShaderRD::_initialize_cache() {
 			hash_build.append("[dynamic_buffer]");
 			hash_build.append(uitos(dyn_buffer));
 		}
+		if (raster_set_layouts) {
+			hash_build.append("[raster_set_layouts]");
+		}
 
 		group_sha256[E.key] = hash_build.as_string().sha256_text();
 
@@ -1528,6 +1531,7 @@ int ShaderRD::check_all_variants(const String &p_dump_dir) {
 					const bool enabled = shader->variants_enabled[i] && shader->group_enabled[shader->variant_defines[i].group];
 					job.sources = shader->_build_variant_stage_sources(i, data, true);
 					job.dynamic_buffers = shader->dynamic_buffers;
+					job.raster_set_layouts = shader->raster_set_layouts;
 					String defines = String::utf8(shader->variant_defines[i].text.get_data()).strip_edges().replace("\n", " ").replace("#define ", "");
 					job.label = vformat("%s variant %d group %d%s [%s]", shader->name, i, shader->variant_defines[i].group, enabled ? "" : " (off on this device)", defines.left(160));
 					jobs.push_back(job);
@@ -1627,6 +1631,7 @@ int ShaderRD::check_all_variants(const String &p_dump_dir) {
 				data.shader_stage = ss.stage;
 				data.spirv = ss.spirv;
 				data.dynamic_buffers = (*jobs)[j].dynamic_buffers;
+				data.raster_set_layouts = (*jobs)[j].raster_set_layouts;
 				spirv.push_back(data);
 			}
 			if (RD::get_singleton()->shader_compile_binary_from_spirv(spirv, "shader_check").is_empty()) {
@@ -1721,7 +1726,7 @@ void ShaderRD::set_shader_cache_save_debug(bool p_enable) {
 	shader_cache_save_debug = p_enable;
 }
 
-Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers) {
+Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts) {
 	RD::ShaderStageSPIRVData stage;
 	Vector<RD::ShaderStageSPIRVData> stages;
 	String error;
@@ -1734,6 +1739,7 @@ Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &
 
 		stage.spirv = RD::get_singleton()->shader_compile_spirv_from_source(RD::ShaderStage(i), p_stage_sources[i], RD::SHADER_LANGUAGE_GLSL, &error);
 		stage.dynamic_buffers = p_dynamic_buffers;
+		stage.raster_set_layouts = p_raster_set_layouts;
 		stage.shader_stage = RD::ShaderStage(i);
 		if (!stage.spirv.is_empty()) {
 			stages.push_back(stage);

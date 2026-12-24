@@ -4596,6 +4596,32 @@ void GroundSurface3D::_update_patch_material() {
 	if (mesh_instance) {
 		mesh_instance->set_material_override(patch_material);
 	}
+	_update_patch_page_shader();
+}
+
+// In raster the patch's unmarked pixels are drawn with the terrain material's page shader, an eighth of the full one's size, as
+// the landscape round it is (Landscape3D::_update_page_shader): a depth-only pick finds the pixels no print, rut or water has
+// marked and whose page holds them, and the full shader draws the rest. Grass in front makes this count for more: it cuts
+// the ground into slivers, each shaded in whole 2 x 2 quads.
+void GroundSurface3D::_update_patch_page_shader() {
+	RID page;
+	RID pick;
+	if (mesh_instance && patch_material.is_valid() && material.is_valid() && material->has_method(SNAME("get_page_draw")) && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/patch_page_shader")) {
+		const int mode = material->call(SNAME("get_page_draw")); // TerrainMaterial3D::PageDraw
+		if (mode == 1) {
+			pick = patch_material->call(SNAME("get_page_pick_material"));
+		}
+		if (mode > 1 || pick.is_valid()) {
+			page = patch_material->call(SNAME("get_page_material"), mode == 3);
+		}
+	}
+	if (page != patch_page || pick != patch_pick) {
+		patch_page = page;
+		patch_pick = pick;
+		if (mesh_instance) {
+			RenderingServer::get_singleton()->instance_geometry_set_color_material(mesh_instance->get_instance(), page, pick);
+		}
+	}
 }
 
 void GroundSurface3D::_ensure_children() {
@@ -8028,6 +8054,10 @@ void GroundSurface3D::_notification(int p_what) {
 				if (!g->is_connected(SNAME("ground_edited"), cb)) {
 					g->connect(SNAME("ground_edited"), cb);
 				}
+				const Callable relief_cb = callable_mp(this, &GroundSurface3D::_on_relief_changed);
+				if (!g->is_connected(SNAME("relief_changed"), relief_cb)) {
+					g->connect(SNAME("relief_changed"), relief_cb);
+				}
 			}
 		} break;
 		case NOTIFICATION_READY: {
@@ -8040,6 +8070,10 @@ void GroundSurface3D::_notification(int p_what) {
 				const Callable cb = callable_mp(this, &GroundSurface3D::_on_ground_edited);
 				if (g->is_connected(SNAME("ground_edited"), cb)) {
 					g->disconnect(SNAME("ground_edited"), cb);
+				}
+				const Callable relief_cb = callable_mp(this, &GroundSurface3D::_on_relief_changed);
+				if (g->is_connected(SNAME("relief_changed"), relief_cb)) {
+					g->disconnect(SNAME("relief_changed"), relief_cb);
 				}
 			}
 			WorldContracts::unregister_water(this);
@@ -8086,6 +8120,7 @@ void GroundSurface3D::_notification(int p_what) {
 			if (ripple_dirty || ripple_heights_dirty) {
 				_ripples_upload();
 			}
+			_update_patch_page_shader();
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
@@ -11164,6 +11199,15 @@ void GroundSurface3D::clear_deformation() {
 	rut_near_pending.clear();
 	if (is_inside_tree()) {
 		_upload();
+	}
+}
+
+// An area's heights came at their full resolution (Landscape3D streams them coarse first): the ones worked out ahead of
+// a walk there may be the coarse ones, and a height once kept is not asked for again.
+void GroundSurface3D::_on_relief_changed(const Rect2 &p_area) {
+	const Rect2 ahead(Vector2(ahead_origin) * ground_spacing, Vector2(ground_n, ground_n) * ground_spacing);
+	if (!p_area.has_area() || p_area.intersects(ahead)) {
+		ahead_valid = false;
 	}
 }
 

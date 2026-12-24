@@ -27,6 +27,8 @@ extends Node3D
 #                   moving: mesh instances of every kind that slide, turn, grow, stop, jump, mirror themselves and change
 #                   material on the way, with lights among them: what only moved is moved in place in its slot. MultiMeshes
 #                   (merged ones and expanded ones) do the same, and one has a record edited on the way
+#                   lods: mesh instances with levels of detail, near to far. The camera walks past their switches in small steps and
+#                   jumps back, one instance walks away by itself, some change their lod_bias: seven stills side by side.
 #   --patches=on|off  rest, walk, cut, views: rendering/pathtracing/grass_patches
 #   --plants=on|off|switch  parts: rendering/pathtracing/merge_plant_parts; switch: off and on again every 3 frames
 #   --dolly         parts: the camera walks from far to near and back, a step a frame, instead of jumping
@@ -59,6 +61,7 @@ const CAGES_EDIT := 190 # The first plant's mesh takes a blend shape, so it has 
 const CAGES_NEXT := 200 # A third plant's cage lands where the second's stood.
 const CAGES_STILL := 220
 const REST_SHOTS := [20, 48, 72, 84, 104]
+const LODS_SHOTS := [15, 25, 35, 44, 49, 54, 64]
 const REST_BLADES := 1200
 const WALK_SHOTS := [20, 150]
 const WALK_FROM := 21
@@ -139,7 +142,9 @@ func _init() -> void:
 	# Its draw hashes the TLAS instance index, which slots change: another noise pattern, not another picture.
 	ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", 0.0)
 	if scene == "moving":
-		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", false) # Its levels follow the camera: no slot.
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", false) # The lods scene has them.
+	if scene == "lods":
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if scene == "parts" and lod:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
@@ -219,6 +224,12 @@ func _ready() -> void:
 			eye.fov = camera.fov
 			second.add_child(eye)
 			eye.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
+		return
+	if scene == "lods":
+		sun.rotation_degrees = Vector3(-40, 30, 0)
+		camera.fov = 40.0
+		camera.position = Vector3(0, 1.8, 14)
+		_add_lods()
 		return
 	if scene == "moving":
 		sun.rotation_degrees = Vector3(-40, 30, 0)
@@ -319,17 +330,54 @@ func _add_late_grove(p_height: float) -> void:
 	_add(post, list, mats[0])
 
 
+func _with_lods(p_sphere: SphereMesh, p_radius: float, p_segments: int) -> ArrayMesh:
+	p_sphere.radius = p_radius
+	p_sphere.radial_segments = p_segments
+	p_sphere.rings = p_segments / 2
+	var im := ImporterMesh.new()
+	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, p_sphere.get_mesh_arrays())
+	im.generate_lods(60.0, 0.0, [])
+	return im.get_mesh()
+
+
 # A round leaf with levels of detail, so that a plant's records pick theirs one by one.
 func _leaf() -> ArrayMesh:
 	var sphere := SphereMesh.new()
-	sphere.radius = 0.16
 	sphere.height = 0.2
-	sphere.radial_segments = 8
-	sphere.rings = 4
-	var im := ImporterMesh.new()
-	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, sphere.get_mesh_arrays())
-	im.generate_lods(60.0, 0.0, [])
-	return im.get_mesh()
+	return _with_lods(sphere, 0.16, 8)
+
+
+# Mesh instances with levels of detail, near to far, so that a walk takes each past its switches at another time.
+func _add_lods() -> void:
+	var sphere := SphereMesh.new()
+	sphere.height = 0.8
+	var mesh := _with_lods(sphere, 0.4, 32)
+	for i in 3:
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color.from_hsv(i * 0.3, 0.7, 0.8)
+		m.roughness = 0.4
+		mats.push_back(m)
+	for i in 60:
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		mi.material_override = mats[i % 3]
+		mi.scale = Vector3.ONE * (0.6 + 0.15 * (i % 5))
+		mi.position = Vector3((i % 6 - 2.5) * (1.25 + 0.12 * (i / 6)), 0.32 * (i / 6), -1.3 * (i / 6))
+		add_child(mi)
+		movers.push_back(mi)
+
+
+func _lods_step() -> void:
+	if n >= 5 and n < 45:
+		camera.position.z -= 0.2 # Small steps: most copies keep their level, a few switch.
+	elif n == 50:
+		camera.position.z = 16.0 # And a jump back.
+	if n >= 20 and n < 40:
+		movers[7].position.y += 0.05
+		movers[7].position.z -= 0.4 # Away from the camera, through levels of its own.
+	elif n == 55:
+		for i in range(1, movers.size(), 7):
+			movers[i].lod_bias = 0.25
 
 
 func _add_parts() -> void:
@@ -721,6 +769,12 @@ func _process(_delta: float) -> void:
 			add_child(late)
 		elif n == 50:
 			_edit_mesh()
+	if scene == "lods":
+		if n in LODS_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		_lods_step()
 	if scene == "rest":
 		if n in REST_SHOTS:
 			await RenderingServer.frame_post_draw

@@ -95,4 +95,5 @@ Ground that takes prints and changes with the weather. The ground material itsel
 ## Street marks
 
 - **Street decals** (`GroundDecalScatter3D`, `GroundDecalSet`): oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.
+- **Worn roads** (`RoadRelief3D`: `traffic`, `roughness_class`, `background_build`): a street surface with crown, gutters, wheel ruts, sags and roughness as geometry, so tyres, water, raster and path tracing meet the same bed; it can build on a worker thread while the game runs.
 - **Street water** (`StreetWater3D`: `follow_path`, `soak_rate`, `shift_frame()`): rain runs off the road into ruts, hollows and gutters and stands as puddles; tyres and feet throw it aside and leave wakes, and damp marks stay where it dried.

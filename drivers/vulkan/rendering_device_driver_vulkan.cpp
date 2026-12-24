@@ -5488,7 +5488,8 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	shader_info.name = p_shader_container->shader_name.get_data();
 
 	// Raster visibility is reflected as vertex + fragment for every raster stage (rendering_shader_container.cpp), so
-	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh.
+	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh, and in
+	// uniform sets compute too (SUPPORTS_RASTER_SETS_IN_COMPUTE).
 	VkShaderStageFlags vertex_visibility = VK_SHADER_STAGE_VERTEX_BIT;
 	if (mesh_shader_capabilities.supported) {
 		vertex_visibility |= VK_SHADER_STAGE_MESH_BIT_EXT;
@@ -5515,7 +5516,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			layout_binding.descriptorCount = 1;
 			for (uint32_t k = 0; k < SHADER_STAGE_MAX; k++) {
 				if ((uniform.stages.has_flag(ShaderStage(1U << k)))) {
-					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
+					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? (vertex_visibility | VK_SHADER_STAGE_COMPUTE_BIT) : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
 				}
 			}
 
@@ -7806,6 +7807,17 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 			vk_pipeline_stages[i].module = shader_module;
 			respv_shader_modules.push_back(shader_module);
 		}
+	}
+
+	if (p_rasterization_state.discard_primitives) {
+		// Nothing is rasterized: a pipeline without fragment state may not have a fragment stage (VUID 06894).
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < pipeline_create_info.stageCount; i++) {
+			if (vk_pipeline_stages[i].stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+				vk_pipeline_stages[kept++] = vk_pipeline_stages[i];
+			}
+		}
+		pipeline_create_info.stageCount = kept;
 	}
 
 	const RenderPassInfo *render_pass = (const RenderPassInfo *)(p_render_pass.id);
@@ -11021,6 +11033,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return draw_indirect_count_support;
 		case SUPPORTS_BUFFER_INT64_ATOMICS:
 			return buffer_int64_atomics_support;
+		case SUPPORTS_RASTER_SETS_IN_COMPUTE:
+			return true;
 		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
 			return physical_device_features.drawIndirectFirstInstance;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:

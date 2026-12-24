@@ -1213,6 +1213,7 @@ public:
 	Vector4 contract_recess_vector_at(const Vector3 &p_position) const override;
 	Vector2 _recess_query(const Vector3 &p_position, Vector3 *r_out) const;
 	void contract_recess_points(const Vector3 *p_points, int p_count, Vector2 *r_recess) const override;
+	bool contract_recess_ready() const override;
 	const Object *contract_recess_object() const override { return this; }
 	void contract_recess_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const override;
 	void contract_stones_near(const Rect2 &p_rect, LocalVector<float> &r_out) const override;

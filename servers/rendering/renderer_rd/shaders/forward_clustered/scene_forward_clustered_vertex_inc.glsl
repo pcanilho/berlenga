@@ -1000,17 +1000,17 @@ void vertex_stage_main() {
 				screen_position);
 		// rect: x min, x max, y min, y max of the cascade's rectangle in clip space (over w).
 		vec4 r = shadow_views.rect[view];
-		gl_ClipDistance[0] = VS_POSITION.x - r.x * VS_POSITION.w;
-		gl_ClipDistance[1] = r.y * VS_POSITION.w - VS_POSITION.x;
-		gl_ClipDistance[2] = VS_POSITION.y - r.z * VS_POSITION.w;
-		gl_ClipDistance[3] = r.w * VS_POSITION.w - VS_POSITION.y;
+		VS_CLIP_DISTANCE[0] = VS_POSITION.x - r.x * VS_POSITION.w;
+		VS_CLIP_DISTANCE[1] = r.y * VS_POSITION.w - VS_POSITION.x;
+		VS_CLIP_DISTANCE[2] = VS_POSITION.y - r.z * VS_POSITION.w;
+		VS_CLIP_DISTANCE[3] = r.w * VS_POSITION.w - VS_POSITION.y;
 		return;
 	}
 	shadow_view_interp = 0u;
-	gl_ClipDistance[0] = 1.0;
-	gl_ClipDistance[1] = 1.0;
-	gl_ClipDistance[2] = 1.0;
-	gl_ClipDistance[3] = 1.0;
+	VS_CLIP_DISTANCE[0] = 1.0;
+	VS_CLIP_DISTANCE[1] = 1.0;
+	VS_CLIP_DISTANCE[2] = 1.0;
+	VS_CLIP_DISTANCE[3] = 1.0;
 #endif
 	vertex_shader(vertex,
 #ifdef NORMAL_USED

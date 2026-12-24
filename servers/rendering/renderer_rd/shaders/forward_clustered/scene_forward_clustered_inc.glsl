@@ -41,7 +41,12 @@
 #define in_cluster_pages false
 #endif
 
+#ifdef USE_COMPUTE_RASTER
+// scene_compute_raster.glsl: a dispatch holds many draws, so a workgroup finds its own and loads it here.
+struct DrawCall {
+#else
 layout(push_constant, std430) uniform DrawCall {
+#endif
 	uint instance_index;
 	uint uv_offset;
 	uint multimesh_motion_vectors_current_offset;
@@ -74,8 +79,24 @@ layout(push_constant, std430) uniform DrawCall {
 	uint mesh_pad_1;
 	uint mesh_pad_2;
 #endif
+#ifdef USE_COMPUTE_RASTER
+	uint raster_flags; // RASTER_FLAG_* (scene_compute_raster.glsl)
+	uvec2 meshlet_address; // The surface's meshlet buffer.
+	uint meshlet_first;
+	uint meshlet_count;
+	uvec2 transforms_address; // The buffers of set 2.
+	uvec2 states_address;
+	uvec2 parts_address; // Not a part under records: any that can be read.
+	uint raster_pack; // Copies per workgroup, over 1 only for a level of one small meshlet.
+	uint raster_pad;
+#endif
 }
+#ifdef USE_COMPUTE_RASTER
+;
+DrawCall draw_call;
+#else
 draw_call;
+#endif
 
 /* Specialization Constants */
 
@@ -681,6 +702,19 @@ page_feedback_buffer;
 
 /* Set 2 Skeleton & Instancing (can change per item) */
 
+#ifdef USE_COMPUTE_RASTER
+
+// clang-format off
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RasterVectors {
+	vec4 data[];
+};
+// clang-format on
+RasterVectors transforms;
+RasterVectors instance_states;
+RasterVectors assembly_parts;
+
+#else
+
 layout(set = 2, binding = 0, std430) restrict readonly buffer Transforms {
 	vec4 data[];
 }
@@ -700,6 +734,8 @@ layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
 	vec4 data[];
 }
 assembly_parts;
+
+#endif // USE_COMPUTE_RASTER
 
 #define ASSEMBLY_PART_COUNT (draw_call.assembly & 0xFFFFFFu)
 #define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)
