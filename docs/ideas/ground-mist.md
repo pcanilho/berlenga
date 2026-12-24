@@ -189,3 +189,26 @@ raster profile on the 4090, and 1.7 to 4.7 ms a frame on the main thread. Now th
 cell over 0.002 (0.6% of the light across the whole patch), which couples a dense layer down to it at 0.5 a second,
 and then the emitters go off: Flow frees the blocks and the grid idles. Check: mist bench `--test`. The GPU time after
 the change is not measured yet.
+
+## The pool, measured (24 Dec)
+
+In the valley's 12 views on the 4090 the mist's grid went from 1,168 to 4,096 blocks (0.8 GB more) under a cliff, and
+kept them in every view after it: the budget above took the mean number of block rows under a cell times the whole patch,
+three times over, and the pool never shrank.
+
+Mist bench, `--pool` (three grounds, the camera jumping between them, the node's own 24 m range, 240 frames, lavapipe),
+blocks used at most:
+
+| Ground | Calm | Wind 3 m/s | Old pool | Pool now |
+|---|---|---|---|---|
+| Flat | 234 | 413 | 547 | 547 |
+| 45 degree slope | 284 | 628 | 1,064 | 805 |
+| Cliff, 60 m | 490 | | 1,064 | |
+| Cliff, 200 m | | 676 | 2,700 or so | 1,560 |
+
+- **Three times is for the flat layer's drift**, and wind needs it. The rows along a face are filled once: the rise adds
+  one and a half times its own rows, no multiple of the patch.
+- **A pool goes back at a jump.** A new size restarts the grid, which would blink the mist a walker stands in, so there it
+  still only grows. Where the camera jumps a whole patch, or there was no mist to see, none of the gas in the grid is in
+  view: the pool takes the new ground's size, larger or smaller.
+- Should the gas need more than this, Flow's cells grow coarser until it fits (`auto_cell_size`); none is cut off.
