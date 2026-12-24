@@ -197,7 +197,9 @@ public:
 				const Vector2 c = coarse[(z0 + 1) * res + x0].lerp(coarse[(z0 + 1) * res + x0 + 1], tx);
 				const Vector2 t = a.lerp(c, tz);
 				Vector2 &b = p_bend[z * p_res + x];
-				if (t.length_squared() > b.length_squared() + 1e-6f) {
+				// Whatever bends less, by however little: a blade the current holds gets the same value every step,
+				// so a steady current leaves the field unchanged (bend_map_changed()).
+				if (t.length_squared() > b.length_squared()) {
 					b = t;
 					set = true;
 				}

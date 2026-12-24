@@ -56,6 +56,14 @@ void RenderGeometryInstanceBase::set_material_overlay(RID p_overlay) {
 	data->dirty_dependencies = true;
 }
 
+void RenderGeometryInstanceBase::set_color_material(RID p_material, RID p_pick_material) {
+	data->color_material = p_material;
+	data->pick_material = p_pick_material;
+
+	_mark_dirty();
+	data->dirty_dependencies = true;
+}
+
 void RenderGeometryInstanceBase::set_surface_materials(const Vector<RID> &p_materials) {
 	bump_rt_generation();
 	data->surface_materials = p_materials;
@@ -72,7 +80,7 @@ void RenderGeometryInstanceBase::set_mesh_instance(RID p_mesh_instance) {
 }
 
 void RenderGeometryInstanceBase::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
-	bump_rt_generation();
+	bump_rt_transform_generation();
 	transform = p_transform;
 	mirror = p_transform.basis.determinant() < 0;
 	data->aabb = p_aabb;
@@ -131,6 +139,11 @@ void RenderGeometryInstanceBase::set_rt_rest_variant_set(uint64_t p_set) {
 void RenderGeometryInstanceBase::set_rt_rest_variant_source(bool p_source) {
 	bump_rt_generation();
 	rt_rest_variant_source = p_source;
+}
+
+// Only read when the instance's captures are scheduled, each frame: nothing cached depends on it.
+void RenderGeometryInstanceBase::set_rt_travel(double p_metres) {
+	rt_travel = p_metres;
 }
 
 void RenderGeometryInstanceBase::set_rt_blas_update(RSE::RTBlasUpdate p_update) {

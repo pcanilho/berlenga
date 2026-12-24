@@ -76,6 +76,7 @@ protected:
 	/// cycling through values from 0 to frame_count - 1
 	uint32_t _frame_index = 0;
 	uint32_t _frames_drawn = 0;
+	MDTimestampPool *active_timestamp_pool = nullptr; // While the frame's passes are sampled.
 
 	MetalDeviceProperties *device_properties = nullptr;
 	MetalDeviceProfile device_profile;
@@ -387,10 +388,9 @@ private:
 	String _pipeline_get_cache_path() const;
 
 public:
-	virtual bool pipeline_cache_create(const Vector<uint8_t> &p_data) override final;
+	virtual bool pipeline_cache_create(const String &p_directory, uint64_t p_max_size) override final;
+	virtual void pipeline_cache_save(uint64_t p_min_growth, bool p_closing) override final;
 	virtual void pipeline_cache_free() override final;
-	virtual size_t pipeline_cache_query_size() override final;
-	virtual Vector<uint8_t> pipeline_cache_serialize() override final;
 
 #pragma mark Rendering
 
@@ -548,6 +548,7 @@ public:
 	_FORCE_INLINE_ uint32_t frame_count() const { return _frame_count; }
 	_FORCE_INLINE_ uint32_t frame_index() const { return _frame_index; }
 	_FORCE_INLINE_ uint32_t frames_drawn() const { return _frames_drawn; }
+	_FORCE_INLINE_ MDTimestampPool *get_active_timestamp_pool() const { return active_timestamp_pool; }
 
 	/******************/
 	RenderingDeviceDriverMetal(RenderingContextDriverMetal *p_context_driver);

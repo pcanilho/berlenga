@@ -92,3 +92,46 @@ Lavapipe meadow, same recipe, warm plant cache:
   Main's shadow-only plant levels already took most of the 10 Dec counts.
 - Pitfall: the launch that computes the plant cache still differs from one that loads it, by 49 px (at most 67/255,
   one patch). Compare warm launches only.
+
+## The cascades kept for a second frame (23 Dec)
+
+`far_cascades_every_other_frame` (on by default since 22 Dec) draws the third and fourth cascades every other frame, and
+the masks left them out: what the camera sees next frame is not known when they are drawn. In the meadow that drew the
+third cascade at twice its triangles. Unreal 5.7 turned its directional receiver mask on by default
+(`r.Shadow.Virtual.UseReceiverMaskDirectional`).
+
+`cull_hidden_casters_kept_cascades` (on) masks them for both frames. The camera may move 0.25 m and turn 1 degree until
+the next frame; while it turns, 1.5 times what it turned in the last frame, up to 8 degrees, so looking around at a low
+frame rate keeps them too. Past either, or when it zooms, the cascades are drawn again instead of kept. Where no mask is
+made (MSAA, XR, other renderers, the masks' settings off) there is no limit but the 2 m of before. Within the limits:
+
+1. **Seen ground goes on.** The cells grow by the move, and by the turn at the cascade's far end; the view depths too.
+2. **Ground uncovered behind something near.** A growth in metres does not bound it: a step past a post 1 m away uncovers
+   tens of metres of far ground. So each near pixel (one in 16) looks up to the parallax of the allowed move at its own
+   depth, eight ways, and marks its own ray at the farther depths found there.
+3. **Ground that enters past the frame's edge behind something near.** Nothing is seen beside it. The edge's rays mark
+   everything hidden along them, down to the farthest depth seen on those rows of the frame.
+
+Before, a kept cascade was tested for the camera's move only, though the light's culler had already cut its casters to
+the view of the frame it was drawn in. The turn test covers that too.
+
+Bench: `docs/bench/kept_cascade_cull`, a camera sliding past posts 1 to 2.4 m away, trees 25 to 200 m off. Each step is
+drawn with the kept cascades' cull on and off. Pixels that differ over 24 frames:
+
+| Camera, per frame (at 60 fps) | Growth in metres only | With 2 | With 2 and 3 |
+|---|---|---|---|
+| 0.2 m (12 m/s) and 0.8 degrees (48 a second) | 108 (16 frames) | 11 (16 frames) | 2, at most 9/255 |
+
+Casters drawn there: 2,970 unmasked, 1,650 masked.
+
+At 3 and 5 degrees a frame (a look around at 30 fps or less) no shadow is missing: 5 and 8 pixels differ by 1/255, on the one
+frame where the turn starts and the cascades are drawn again. Shadow triangles sent at 3 degrees a frame, before the GPU's
+culling: 19.0 M with a fixed limit of 1 degree, which drew both far cascades every frame, 14.3 M with the limit that follows
+the turn, the same as with the cull off.
+
+Both of those pictures keep the cascades, whose casters are cut to the view they were drawn for, mask or not. So `--kept`
+compares with far cascades drawn every frame. At 5 degrees a frame, either way round, 4 to 15 pixels a frame differ and none by
+more than 1/255: nothing is missing at the edge the camera turns towards.
+
+A cascade drawn for one view and kept for another (a reflection probe with shadows beside the camera, a second viewport
+without masks) holds to the limits by how it was drawn, not by whether the second view has masks.

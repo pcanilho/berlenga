@@ -125,6 +125,14 @@ layout(set = 0, binding = 6, std430) restrict buffer DstIndices {
 }
 dst_indices;
 
+#if defined(MODE_SPLIT) || defined(MODE_EMIT)
+// Each dice mesh triangle's base triangle: a hit on it finds the base triangle's corners (3t, 3t + 1, 3t + 2) there.
+layout(set = 0, binding = 11, std430) restrict writeonly buffer BaseTriangles {
+	uint v[];
+}
+base_triangles;
+#endif
+
 // Template indices: the table config's two windings first (2 * config, + 1 mirrored), then these.
 #define TEMPLATE_SINGLE (2u * CONFIG_COUNT)
 #define TEMPLATE_COMBINED (2u * CONFIG_COUNT + 1u)
@@ -921,6 +929,7 @@ void main() {
 	}
 	if (!split) {
 		write_triangle(t, uvec3(t * 3u, t * 3u + 1u, t * 3u + 2u));
+		base_triangles.v[t] = t;
 		// Record slots taken but not filled are marked, so MODE_EMIT skips them.
 		for (uint k = record_base; reserved && k < min(record_base + subs, job.extra_triangles); k++) {
 			records.records[k] = uvec4(0xFFFFFFFFu);
@@ -1036,6 +1045,7 @@ void main() {
 		uint packed = table.words[job.table_triangle_base + first_triangle + i];
 		uvec3 tri = uvec3(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu) + vertex_base;
 		write_triangle(triangle_base + i, mirrored ? tri.xzy : tri);
+		base_triangles.v[triangle_base + i] = record.x;
 	}
 	if (job.cluster_capacity > 0u) {
 		add_cluster(config * 2u + (mirrored ? 1u : 0u), vertex_base, triangle_base);

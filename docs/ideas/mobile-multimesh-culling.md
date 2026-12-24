@@ -30,9 +30,11 @@ renderers cull, band and fade a record identically:
   data's spare float as on Forward+.
 - Visibility ranges per record with the dithered opaque crossfade (flat varying, fade in the entry's top byte), so
   RendererSceneCull's per-record range widening applies on Mobile too.
-- Not on Mobile: depth-pyramid occlusion, the two-phase prepass, cluster culling, mesh parts, multi-view jobs, the
-  visible-record filter (they need a depth prepass Mobile does not run, or features phones lack).
-- Reflection probes and multiview keep drawing every record.
+- Not on Mobile: depth-pyramid occlusion, the two-phase prepass, clusters of MultiMeshes, multi-view jobs, the
+  visible-record filter (they need a depth prepass Mobile does not run, or features phones lack). Heavy lone meshes are
+  drawn by clusters: docs/ideas/mobile-cluster-culling.md.
+- Reflection probes keep drawing every record. Multiview (VR) culls against the frustum around both eyes and measures
+  LODs and ranges from its origin (23 Dec); both eyes' pictures are identical with the cull on and off.
 - Settings shared with Forward+ (`rendering/gpu_driven/multimesh_culling`, `multimesh_visibility_range`).
 
 ## Built (22 Dec)
@@ -40,7 +42,22 @@ renderers cull, band and fade a record identically:
 - `multimesh_cull_job_rd.h`: the Job struct both renderers upload (moved out of Forward+).
 - `render_forward_mobile_multimesh_cull.cpp`: jobs, buffers (grown from the last render's needs), one dispatch per
   job then MODE_FILL, for the camera after its lists are filled and for the shadow views in `_render_shadow_process()`.
-  Set 0's other bindings and set 2 get stand-ins; Job.flags never asks for occlusion.
+  Set 2 gets stand-ins; Job.flags never asks for occlusion.
+- **Storage buffers** (23 Dec): the shader declared Forward+'s 18, where Vulkan guarantees 4 a stage. The Mobile
+  variants (`MM_CULL_BASIC`) leave out the 11 buffers of the passes Mobile has not, so they read 7. The Vulkan Hardware
+  Database's Android reports (all ages, 23 Dec 2026,
+  https://vulkan.gpuinfo.org/displaydevicelimit.php?name=maxPerStageDescriptorStorageBuffers&platform=android&age=all):
+  406 of 9,165 (4.4%) allow fewer than 18. Of those 369 allow 4 (Adreno 4xx and 5xx, Mali-T7xx and T8xx, first drivers
+  of Mali-G71 and G72: 363 of them Vulkan 1.0, most on Android 7 and 8), 5 allow 8 (Raspberry Pi) and 32 allow 16 (Tegra
+  X1 and K1, SwiftShader). Every other report allows 24 or more. Below 7 the pass is not made: every record is drawn, as with the setting
+  off, and the verbose log says so.
+- **Lamps** (23 Dec, both renderers): a lamp's shadow map outlives the camera it was drawn for, but its records were cut
+  by the visibility ranges from that camera, so plants out of range then cast no lamp shadow once the camera came to
+  them. A lamp's map is now measured
+  from an eye held until the camera has gone 2 m, as the sun's kept layers are, and drawn again when a MultiMesh of its
+  comes into range, leaves it or has the range's edge among its records: of a plant's near, far and hull forms only the
+  one in range casts. Its moving casters, drawn again each frame, go by the camera. A dual paraboloid
+  omni light and an area light make no cull view, so they draw every record of every form, as they always have.
 - Bands need `drawIndirectFirstInstance` (new `RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE`: Vulkan feature, Metal
   always, D3D12 off): without it every record takes the instance's LOD. WebGPU's survey of Android browsers: 100% on
   Arm, Apple, Imagination, Samsung and Adreno 6xx and later, 0% on Adreno 5xx.
@@ -56,4 +73,4 @@ Lavapipe, 2 x 3,000 LOD spheres over 200 m, sun (4 splits) and an omni light:
 - Two forms of the same 3,000 records swapping at 32 to 40 m: the same near spheres, dithered ring and far boxes as
   Forward+; before, Mobile drew boxes everywhere (each MultiMesh by its centre).
 
-Phone timing waits for devices (target: 25,000 to 30,000 trees, #604).
+Phone timing waits for devices (target: 25,000 to 30,000 trees, #604): [mobile-phone-checks.md](mobile-phone-checks.md).

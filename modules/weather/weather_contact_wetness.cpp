@@ -19,6 +19,7 @@
 #include "weather_contact_wetness.h"
 
 #include "core/math/math_funcs.h"
+#include "core/templates/local_vector.h"
 
 void WeatherContactWetness::configure(int p_resolution, float p_size) {
 	p_resolution = CLAMP(p_resolution, 16, 4096);
@@ -149,8 +150,26 @@ void WeatherContactWetness::add_grid(const float *p_values, int p_width, int p_h
 	if (x0 > x1 || z0 > z1) {
 		return;
 	}
+	// A shore wets a thin band of a grid that is mostly dry: each grid row's first and last wet cell, so only the
+	// texels that can take water from one are walked.
+	LocalVector<Vector2i> span;
+	span.resize(p_height);
+	for (int z = 0; z < p_height; z++) {
+		const float *row = p_values + z * p_width;
+		int lo = 0;
+		int hi = p_width - 1;
+		while (lo < p_width && !(row[lo] > 0.0f)) {
+			lo++;
+		}
+		while (hi > lo && !(row[hi] > 0.0f)) {
+			hi--;
+		}
+		span[z] = lo < p_width ? Vector2i(lo, hi) : Vector2i(p_width, -1);
+	}
+	const float texels_per_cell = p_rect.size.x / p_width / t;
+	const float first_texel = p_rect.position.x / t - origin.x - 0.5f; // Where the grid's left edge falls.
 	float *w = wet.ptrw();
-	bool changed = false;
+	Box touched;
 	for (int z = z0; z <= z1; z++) {
 		const float wz = (origin.y + z + 0.5f) * t;
 		const float gz = (wz - p_rect.position.y) / p_rect.size.y * p_height - 0.5f;
@@ -159,7 +178,19 @@ void WeatherContactWetness::add_grid(const float *p_values, int p_width, int p_h
 		}
 		const int iz = int(Math::floor(gz));
 		const float fz = gz - iz;
-		for (int x = x0; x <= x1; x++) {
+		const Vector2i &above = span[CLAMP(iz, 0, p_height - 1)];
+		const Vector2i &below = span[CLAMP(iz + 1, 0, p_height - 1)];
+		const int lo = MIN(above.x, below.x);
+		const int hi = MAX(above.y, below.y);
+		if (lo > hi) {
+			continue;
+		}
+		// The texels between the centres of the dry cells either side, and one more for the rounding.
+		const int from = MAX(x0, int(Math::floor(first_texel + (lo - 0.5f) * texels_per_cell)) - 1);
+		const int to = MIN(x1, int(Math::ceil(first_texel + (hi + 1.5f) * texels_per_cell)) + 1);
+		int row_from = resolution;
+		int row_to = -1;
+		for (int x = from; x <= to; x++) {
 			const float wx = (origin.x + x + 0.5f) * t;
 			const float gx = (wx - p_rect.position.x) / p_rect.size.x * p_width - 0.5f;
 			if (gx < -0.5f || gx > p_width - 0.5f) {
@@ -171,15 +202,19 @@ void WeatherContactWetness::add_grid(const float *p_values, int p_width, int p_h
 			float &cell = w[z * resolution + x];
 			if (v > cell) {
 				cell = v;
-				changed = true;
+				row_from = MIN(row_from, x);
+				row_to = x;
 			}
 		}
+		if (row_to >= 0) {
+			touched.add(row_from, z, row_to, z);
+		}
 	}
-	if (changed) {
+	if (!touched.empty()) {
 		dirty = true;
 		any_wet = true;
-		wet_box.add(x0, z0, x1, z1);
-		dirty_box.add(x0, z0, x1, z1);
+		wet_box.add(touched.x0, touched.z0, touched.x1, touched.z1);
+		dirty_box.add(touched.x0, touched.z0, touched.x1, touched.z1);
 	}
 }
 

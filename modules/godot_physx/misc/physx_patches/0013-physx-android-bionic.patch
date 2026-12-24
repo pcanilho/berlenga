@@ -63,3 +63,16 @@ index e540c3e..c3e4e95 100644
  	getThread(this)->state = ePxThreadStopped;
  }
  
+diff --git a/physx/include/foundation/PxMath.h b/physx/include/foundation/PxMath.h
+index b16a97b..f19152f 100644
+--- a/physx/include/foundation/PxMath.h
++++ b/physx/include/foundation/PxMath.h
+@@ -42,7 +42,7 @@
+ #pragma warning(pop)
+ #endif
+ 
+-#if (PX_LINUX_FAMILY && !PX_ARM_FAMILY)
++#if (PX_LINUX_FAMILY && !PX_ARM_FAMILY && !defined(__ANDROID__)) // bionic has no versioned glibc symbols (x86_64 emulator)
+ // Force linking against nothing newer than glibc v2.17 to remain compatible with platforms with older glibc versions
+ __asm__(".symver expf,expf@GLIBC_2.2.5");
+ __asm__(".symver powf,powf@GLIBC_2.2.5");

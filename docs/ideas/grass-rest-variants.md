@@ -68,3 +68,12 @@ of first builds at 500k triangles a frame (~8 tiles a frame).
 - Cages bench `--mode=rigid --budget=1 --face-grove`: 0 cages, columns past the budget distance rigid.
 - Grass bench: budget_over, pending drain, PT still vs captured at 100% crop (only lean binning differs), bamboo sway
   radius back.
+
+## Settled variants are kept (24 Dec)
+A meadow lists 2,048 variants, each captured once and then held; gathering, resolving and merging them again found the
+same geometry every frame. `RenderRaytracing::_keep_rest_variant()` now keeps an entry of `rest_variant_geometry` while
+what it was filled from holds: the instance's generation and only surface, the capture binding's entry with no capture
+asked for this frame, that entry's bake, copy count and BLAS, and the mesh's version. A variant is kept from the second
+build after its capture (the first may still hold the previous positions for motion vectors), and never with a micromap,
+which must be asked for in every frame it is used. A variant no build lists goes in the same build, as before.
+`BERLENGA_PERSISTENT_VALIDATE=1` gathers all of them and prints a mismatch where a kept one would have differed.

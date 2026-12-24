@@ -359,6 +359,7 @@ private:
 		double render_target_size_multiplier = 1.0;
 		uint64_t frame = 0;
 		Rect2i render_region;
+		Rect2i drawn_region; // The part drawn this frame (dynamic resolution), when no render region is set.
 
 		LocalVector<XrView> views;
 		LocalVector<XrCompositionLayerProjectionView> projection_views;
@@ -515,6 +516,10 @@ public:
 
 	Rect2i get_render_region() const;
 	void set_render_region(const Rect2i &p_render_region);
+
+	// Only accessible on the rendering thread.
+	Rect2i get_drawn_region() const;
+	void set_drawn_region(const Rect2i &p_drawn_region);
 
 	// Foveation settings
 	bool is_foveation_supported() const;

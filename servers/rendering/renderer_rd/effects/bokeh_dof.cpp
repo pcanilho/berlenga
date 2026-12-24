@@ -314,6 +314,17 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 	float dof_near_size = RSG::camera_attributes->camera_attributes_get_dof_near_transition(p_camera_attributes);
 	float bokeh_size = RSG::camera_attributes->camera_attributes_get_dof_blur_amount(p_camera_attributes) * 64; // Base 64 pixel radius.
 
+	// Dynamic resolution: the buffers' part drawn this frame. The passes keep the whole target's viewport, so their UVs
+	// stay the buffers', and draw and read only the part. The blur is a size in pixels, so it shrinks with the part to
+	// keep its size on screen while the resolution moves.
+	const Size2i base_size = p_buffers.base_texture_size;
+	const Size2i half_size = Size2i(base_size.x >> 1, base_size.y >> 1);
+	const bool part = p_buffers.part_size != Size2i() && p_buffers.part_size != base_size;
+	const Size2i half_part = Size2i(MIN((p_buffers.part_size.x + 1) >> 1, half_size.x), MIN((p_buffers.part_size.y + 1) >> 1, half_size.y));
+	if (part) {
+		bokeh_size *= float(p_buffers.part_size.y) / float(base_size.y);
+	}
+
 	RSE::DOFBokehShape bokeh_shape = RSG::camera_attributes->camera_attributes_get_dof_blur_bokeh_shape();
 	RSE::DOFBlurQuality blur_quality = RSG::camera_attributes->camera_attributes_get_dof_blur_quality();
 
@@ -328,7 +339,12 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 
 	bokeh.push_constant.second_pass = false;
 	bokeh.push_constant.half_size = false;
-	bokeh.push_constant.blur_size = bokeh_size;
+	// As in the compute version: with physically-based blur the sizes below apply, and this only caps the search.
+	bokeh.push_constant.blur_size = (dof_near_size < 0.0 && dof_far_size < 0.0) ? 32 : bokeh_size;
+	bokeh.push_constant.use_physical_far = dof_far_size < 0.0;
+	bokeh.push_constant.blur_size_far = bokeh_size;
+	bokeh.push_constant.use_physical_near = dof_near_size < 0.0;
+	bokeh.push_constant.blur_size_near = bokeh_size;
 
 	// setup our uniforms
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -342,6 +358,21 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 	RD::Uniform u_weight_texture1(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_buffers.weight_texture[1] }));
 	RD::Uniform u_weight_texture2(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_buffers.weight_texture[2] }));
 	RD::Uniform u_weight_texture3(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_buffers.weight_texture[3] }));
+
+	// Begins a pass on a whole-size or half-size target, reading a whole-size or half-size source.
+	auto begin_pass = [&](RID p_framebuffer, BitField<RD::DrawFlags> p_flags, bool p_half_target, bool p_half_source) {
+		if (!part) {
+			bokeh.push_constant.depth_uv_scale[0] = 2.0;
+			bokeh.push_constant.depth_uv_scale[1] = 2.0;
+			return RD::get_singleton()->draw_list_begin(p_framebuffer, p_flags);
+		}
+		const Vector2 uv_max = p_half_source ? (Vector2(half_part) - Vector2(0.5, 0.5)) / Vector2(half_size) : (Vector2(p_buffers.part_size) - Vector2(0.5, 0.5)) / Vector2(base_size);
+		bokeh.push_constant.depth_uv_scale[0] = uv_max.x;
+		bokeh.push_constant.depth_uv_scale[1] = uv_max.y;
+		RD::DrawListID pass_list = RD::get_singleton()->draw_list_begin(p_framebuffer, p_flags, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), p_half_target ? half_part : p_buffers.part_size));
+		RD::get_singleton()->draw_list_set_viewport(pass_list, Rect2(Vector2(), Vector2(p_half_target ? half_size : base_size)));
+		return pass_list;
+	};
 
 	if (dof_far || dof_near) {
 		if (dof_far) {
@@ -362,7 +393,7 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 			ERR_FAIL_COND(shader.is_null());
 
 			RID framebuffer = p_buffers.base_weight_fb;
-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+			RD::DrawListID draw_list = begin_pass(framebuffer, RD::DRAW_IGNORE_COLOR_ALL, false, false);
 			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, bokeh.raster_pipelines[BOKEH_GEN_BLUR_SIZE].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(framebuffer)));
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_depth_texture), 0);
 
@@ -394,7 +425,7 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 			RID framebuffer = bokeh.push_constant.half_size ? p_buffers.half_fb[0] : p_buffers.secondary_fb;
 
 			// Pass 1
-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+			RD::DrawListID draw_list = begin_pass(framebuffer, RD::DRAW_IGNORE_COLOR_ALL, bokeh.push_constant.half_size, false);
 			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, bokeh.raster_pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(framebuffer)));
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_base_texture), 0);
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, u_weight_texture0), 1);
@@ -418,7 +449,7 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 			RD::Uniform texture = bokeh.push_constant.half_size ? u_half_texture0 : u_secondary_texture;
 			RD::Uniform weight = bokeh.push_constant.half_size ? u_weight_texture2 : u_weight_texture1;
 
-			draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+			draw_list = begin_pass(framebuffer, RD::DRAW_IGNORE_COLOR_ALL, bokeh.push_constant.half_size, bokeh.push_constant.half_size);
 			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, bokeh.raster_pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(framebuffer)));
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, texture), 0);
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, weight), 1);
@@ -436,7 +467,7 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 
 				framebuffer = p_buffers.base_fb;
 
-				draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+				draw_list = begin_pass(framebuffer, RD::DRAW_DEFAULT_ALL, false, true);
 				RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, bokeh.raster_pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(framebuffer)));
 				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_half_texture1), 0);
 				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, u_weight_texture3), 1);
@@ -469,7 +500,7 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 
 			RID framebuffer = bokeh.push_constant.half_size ? p_buffers.half_fb[0] : p_buffers.secondary_fb;
 
-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+			RD::DrawListID draw_list = begin_pass(framebuffer, RD::DRAW_IGNORE_COLOR_ALL, bokeh.push_constant.half_size, false);
 			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, bokeh.raster_pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(framebuffer)));
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_base_texture), 0);
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, u_weight_texture0), 1);
@@ -487,7 +518,7 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 
 				framebuffer = p_buffers.base_fb;
 
-				draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+				draw_list = begin_pass(framebuffer, RD::DRAW_DEFAULT_ALL, false, true);
 				RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, bokeh.raster_pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(framebuffer)));
 				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_half_texture0), 0);
 				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, u_weight_texture2), 1);

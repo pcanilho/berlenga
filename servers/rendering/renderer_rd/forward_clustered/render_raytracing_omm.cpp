@@ -31,6 +31,7 @@
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererSceneRenderImplementation;
@@ -191,6 +192,12 @@ void RenderRaytracing::_omm_finalize() {
 		_rt_omm_owner = nullptr;
 	}
 	omm_enabled = false;
+}
+
+// Whether the surface still is what the counter was read from; moved vertices leave a micromap as it is.
+static bool _omm_surface_holds(void *p_mesh_surface, uint32_t p_counter) {
+	const RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	return mesh_storage->mesh_surface_get_rt_invalidation_counter(p_mesh_surface) == p_counter || mesh_storage->mesh_surface_get_rt_content_counter(p_mesh_surface) == p_counter;
 }
 
 RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy) {
@@ -386,7 +393,7 @@ void RenderRaytracing::_omm_process() {
 		}
 		const RID mesh = RID::from_uint64(kv.key.mesh_id);
 		void *mesh_surface = mesh_storage->owns_mesh(mesh) ? mesh_storage->mesh_get_surface(mesh, kv.key.surface_index) : nullptr;
-		const bool gone = mesh_surface == nullptr || mesh_storage->mesh_surface_get_rt_invalidation_counter(mesh_surface) != kv.key.surface_counter;
+		const bool gone = mesh_surface == nullptr || !_omm_surface_holds(mesh_surface, kv.key.surface_counter);
 		if (gone || (frame - kv.value->last_used_frame > ttl && !_omm_referenced(kv.value))) {
 			expired.push_back(kv.value);
 		}
@@ -413,6 +420,8 @@ void RenderRaytracing::_omm_process() {
 		omm_pyramids.erase(texture);
 	}
 
+	perf_feature_set(PERF_RT_OMM_SURFACES, omm_entries.size());
+	perf_feature_set(PERF_RT_OMM_KNOWN_PERCENT, omm_stats.known + omm_stats.unknown > 0 ? int64_t(100 * uint64_t(omm_stats.known) / (uint64_t(omm_stats.known) + uint64_t(omm_stats.unknown))) : 0);
 	if (OS::get_singleton()->is_stdout_verbose() && frames_drawn % 300 == 0 && !omm_entries.is_empty()) {
 		const double coverage = omm_stats.known + omm_stats.unknown > 0 ? double(omm_stats.known) / double(omm_stats.known + omm_stats.unknown) : 0.0;
 		print_line(vformat("RT: opacity micromaps: %d live, %d baked and %d failed over the run, %d queued, %d in flight; %d KB of micromaps (%d KB live, %d over budget), %d descriptors for %d primitives (%d special); %d BLASes made; micro-triangles %d known and %d unknown (coverage %.4f).", omm_entries.size(), omm_stats.baked, omm_stats.failed, omm_queue.size(), omm_pending.size(), omm_stats.micromap_bytes / 1024, omm_live_bytes / 1024, omm_stats.over_budget, omm_stats.descriptors, omm_stats.primitives, omm_stats.special_primitives, omm_stats.blases, omm_stats.known, omm_stats.unknown, coverage));
@@ -501,7 +510,7 @@ void RenderRaytracing::_omm_setup(RTOmmEntry *p_entry) {
 	// The surface as it was asked for: the same mesh, surface and contents.
 	const RID mesh = RID::from_uint64(p_entry->key.mesh_id);
 	void *mesh_surface = mesh_storage->owns_mesh(mesh) ? mesh_storage->mesh_get_surface(mesh, p_entry->key.surface_index) : nullptr;
-	if (mesh_surface == nullptr || mesh_storage->mesh_surface_get_rt_invalidation_counter(mesh_surface) != p_entry->key.surface_counter) {
+	if (mesh_surface == nullptr || !_omm_surface_holds(mesh_surface, p_entry->key.surface_counter)) {
 		fail("its surface changed or went away");
 		return;
 	}

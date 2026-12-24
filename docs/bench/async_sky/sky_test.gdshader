@@ -13,10 +13,12 @@ void sky() {
 	} else if (AT_HALF_RES_PASS) {
 		float h = max(EYEDIR.y, 0.04);
 		vec2 uv = EYEDIR.xz / h * 0.15 + vec2(TIME * time_scale * 0.01, 0.0);
-		float n = texture(noise_tex, uv).r;
+		// The detail of one screen pixel, not of the pass's spacing.
+		vec2 screen_pixel = 1.0 / vec2(float(REPROJECTION_BLOCK), float(REPROJECTION_BLOCK_HEIGHT));
+		float n = textureGrad(noise_tex, uv, dFdx(uv) * screen_pixel.x, dFdy(uv) * screen_pixel.y).r;
 		float cover = smoothstep(0.45, 0.75, n);
 		// A derivative term, so a wrong quad layout shows.
-		float edge = clamp(length(vec2(dFdx(EYEDIR.x), dFdy(EYEDIR.y))) * 200.0, 0.0, 1.0);
+		float edge = clamp(length(vec2(dFdx(EYEDIR.x), dFdy(EYEDIR.y)) * screen_pixel) * 1600.0, 0.0, 1.0);
 		COLOR = vec3(0.9, 0.88, 0.85) * cover + vec3(edge * 0.05) + vec3(fract(FRAGCOORD.x * 0.5) * 0.01);
 		ALPHA = cover;
 		REPROJECTION_DEPTH = 2000.0 / h;

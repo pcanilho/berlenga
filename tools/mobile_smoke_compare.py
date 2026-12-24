@@ -7,7 +7,8 @@
 Each shot passes when the Mobile still is not mostly black (a pass that drew nothing) and its PSNR against the Forward+
 still is at least --min-psnr. The two renderers do not match exactly (Mobile has no clustered lights, a lower precision
 colour buffer and its own fog volume), so the threshold catches a missing pass, a black frame or a wrong colour space,
-not small shading differences. No reference images are stored: Forward+ on the same build is the reference.
+not small shading differences. No reference images are stored: Forward+ on the same build is the reference. A SHOT may be
+A=B, still A of the first prefix against still B of the second.
 """
 import argparse
 import math
@@ -73,9 +74,10 @@ def main():
     a = ap.parse_args()
     failed = 0
     for shot in a.shots:
+        first, _, second = shot.partition("=")
         try:
-            wm, hm, m = load_png(f"{a.mobile}_{shot}.png")
-            wf, hf, f = load_png(f"{a.forward}_{shot}.png")
+            wm, hm, m = load_png(f"{a.mobile}_{first}.png")
+            wf, hf, f = load_png(f"{a.forward}_{second or first}.png")
         except (OSError, ValueError) as e:
             print(f"MOBILE_SMOKE_COMPARE {shot} FAIL ({e})")
             failed += 1

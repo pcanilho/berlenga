@@ -57,7 +57,8 @@ public:
 
 		SHADER_VERSION_DEPTH_PASS_WITH_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 
-		// The camera's depth prepass, drawn only when screen-space ambient occlusion is on (Environment.ssao_enabled).
+		// The camera's depth prepass, drawn only for screen-space ambient occlusion (Environment.ssao_enabled) and
+		// screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows).
 		SHADER_VERSION_DEPTH_PASS,
 		SHADER_VERSION_DEPTH_PASS_MULTIVIEW,
 
@@ -154,7 +155,9 @@ public:
 			struct {
 				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
 				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
-				uint32_t padding_3 : 30;
+				uint32_t use_screen_space_shadows : 1; // Contact shadows of the first directional light (mobile/screen_space_shadows).
+				uint32_t float_color_dither : 1; // The color buffer is B10G11R11: rounds with noise, against bands.
+				uint32_t padding_3 : 28;
 			};
 		};
 	};
@@ -285,6 +288,7 @@ public:
 
 		bool unshaded = false;
 		bool uses_vertex = false;
+		bool uses_position = false;
 		bool uses_sss = false;
 		bool uses_transmittance = false;
 		bool uses_screen_texture = false;
@@ -382,6 +386,7 @@ public:
 	RID debug_shadow_splits_material_shader;
 	RID debug_shadow_splits_material;
 	RID default_shader_rd;
+	RID default_multiview_shader_rd; // Made on first use: get_default_shader_rd(true).
 	RID default_shader_sdfgi_rd; // The default material's SDF variant, once the SDF group is enabled.
 
 	RID default_vec4_xform_buffer;
@@ -415,6 +420,8 @@ public:
 	void enable_sdf_shader_group();
 	void enable_depth_shader_group();
 	bool is_multiview_shader_group_enabled() const;
+	// The shader a render pass set is made for: under multiview its screen textures are arrays.
+	RID get_default_shader_rd(bool p_is_multiview = false);
 };
 
 } // namespace RendererSceneRenderImplementation

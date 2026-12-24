@@ -59,8 +59,8 @@
 
 using namespace MTL3;
 
-MDCommandBuffer::MDCommandBuffer(MTL::CommandQueue *p_queue, ::RenderingDeviceDriverMetal *p_device_driver) :
-		_scratch(p_queue->device()), queue(p_queue) {
+MDCommandBuffer::MDCommandBuffer(MTL::CommandQueue *p_queue, bool p_transfer, ::RenderingDeviceDriverMetal *p_device_driver) :
+		_scratch(p_queue->device()), queue(p_queue), transfer(p_transfer) {
 	device_driver = p_device_driver;
 	type = MDCommandBufferStateType::None;
 	use_barriers = device_driver->use_barriers;
@@ -88,6 +88,7 @@ void MDCommandBuffer::end_label() {
 void MDCommandBuffer::begin() {
 	DEV_ASSERT(commandBuffer.get() == nullptr && !state_begin);
 	state_begin = true;
+	timestamps.begin(transfer ? nullptr : device_driver->get_active_timestamp_pool());
 	bzero(pending_after_stages, sizeof(pending_after_stages));
 	bzero(pending_before_queue_stages, sizeof(pending_before_queue_stages));
 	binding_cache.clear();
@@ -122,6 +123,7 @@ void MDCommandBuffer::commit() {
 			_frame_state.rs->commit();
 		}
 	}
+	timestamps.commit(commandBuffer.get(), device_driver->frames_drawn());
 	commandBuffer->commit();
 	commandBuffer.reset();
 	state_begin = false;
@@ -136,6 +138,60 @@ MTL::CommandBuffer *MDCommandBuffer::command_buffer() {
 		}
 	}
 	return commandBuffer.get();
+}
+
+void MDCommandBuffer::begin_timestamps(MDTimestampPool *p_pool) {
+	end();
+	timestamps.begin(p_pool);
+}
+
+void MDCommandBuffer::write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) {
+	// Compute and blit encoders stay open for the next command, which belongs after the timestamp.
+	end();
+	command_buffer(); // Even one without passes is committed.
+	timestamps.write(p_pool, p_index);
+}
+
+MTL::RenderCommandEncoder *MDCommandBuffer::_make_render_encoder(MTL::RenderPassDescriptor *p_desc) {
+	NS::UInteger first = 0;
+	if (MTL::CounterSampleBuffer *samples = timestamps.add_pass(first)) {
+		MTL::RenderPassSampleBufferAttachmentDescriptor *attachment = p_desc->sampleBufferAttachments()->object(0);
+		attachment->setSampleBuffer(samples);
+		attachment->setStartOfVertexSampleIndex(first);
+		attachment->setEndOfVertexSampleIndex(first + 1);
+		attachment->setStartOfFragmentSampleIndex(first + 2);
+		attachment->setEndOfFragmentSampleIndex(first + 3);
+	}
+	return command_buffer()->renderCommandEncoder(p_desc);
+}
+
+MTL::ComputeCommandEncoder *MDCommandBuffer::_make_compute_encoder() {
+	NS::UInteger first = 0;
+	MTL::CounterSampleBuffer *samples = timestamps.add_pass(first);
+	if (!samples) {
+		return command_buffer()->computeCommandEncoder(MTL::DispatchTypeConcurrent);
+	}
+	NS::SharedPtr<MTL::ComputePassDescriptor> desc = NS::TransferPtr(MTL::ComputePassDescriptor::alloc()->init());
+	desc->setDispatchType(MTL::DispatchTypeConcurrent);
+	MTL::ComputePassSampleBufferAttachmentDescriptor *attachment = desc->sampleBufferAttachments()->object(0);
+	attachment->setSampleBuffer(samples);
+	attachment->setStartOfEncoderSampleIndex(first);
+	attachment->setEndOfEncoderSampleIndex(first + 3);
+	return command_buffer()->computeCommandEncoder(desc.get());
+}
+
+MTL::BlitCommandEncoder *MDCommandBuffer::_make_blit_encoder() {
+	NS::UInteger first = 0;
+	MTL::CounterSampleBuffer *samples = timestamps.add_pass(first);
+	if (!samples) {
+		return command_buffer()->blitCommandEncoder();
+	}
+	NS::SharedPtr<MTL::BlitPassDescriptor> desc = NS::TransferPtr(MTL::BlitPassDescriptor::alloc()->init());
+	MTL::BlitPassSampleBufferAttachmentDescriptor *attachment = desc->sampleBufferAttachments()->object(0);
+	attachment->setSampleBuffer(samples);
+	attachment->setStartOfEncoderSampleIndex(first);
+	attachment->setEndOfEncoderSampleIndex(first + 3);
+	return command_buffer()->blitCommandEncoder(desc.get());
 }
 
 void MDCommandBuffer::_encode_barrier(MTL::CommandEncoder *p_enc) {
@@ -236,7 +292,7 @@ void MDCommandBuffer::bind_pipeline(RDD::PipelineID p_pipeline) {
 			// and is due to the SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS flag.
 			render.desc->setDefaultRasterSampleCount(static_cast<NS::UInteger>(rp->sample_count));
 
-			render.encoder = NS::RetainPtr(command_buffer()->renderCommandEncoder(render.desc.get()));
+			render.encoder = NS::RetainPtr(_make_render_encoder(render.desc.get()));
 			_encode_barrier(render.encoder.get());
 		}
 
@@ -312,7 +368,7 @@ MTL::BlitCommandEncoder *MDCommandBuffer::_ensure_blit_encoder() {
 	}
 
 	type = MDCommandBufferStateType::Blit;
-	blit.encoder = NS::RetainPtr(command_buffer()->blitCommandEncoder());
+	blit.encoder = NS::RetainPtr(_make_blit_encoder());
 	_encode_barrier(blit.encoder.get());
 
 	return blit.encoder.get();
@@ -722,7 +778,7 @@ MTL::RenderCommandEncoder *MDCommandBuffer::get_new_render_encoder_with_descript
 			break;
 	}
 
-	MTL::RenderCommandEncoder *enc = command_buffer()->renderCommandEncoder(p_desc);
+	MTL::RenderCommandEncoder *enc = _make_render_encoder(p_desc);
 	_encode_barrier(enc);
 	return enc;
 }
@@ -1178,7 +1234,7 @@ void MDCommandBuffer::render_next_subpass() {
 		// the defaultRasterSampleCount from the pipeline's sample count.
 		render.desc = desc;
 	} else {
-		render.encoder = NS::RetainPtr(command_buffer()->renderCommandEncoder(desc.get()));
+		render.encoder = NS::RetainPtr(_make_render_encoder(desc.get()));
 		_encode_barrier(render.encoder.get());
 
 		if (!render.is_rendering_entire_area) {
@@ -1389,7 +1445,7 @@ void MDCommandBuffer::ComputeState::end_encoding() {
 
 void MDCommandBuffer::_compute_set_dirty_state() {
 	if (compute.dirty.has_flag(ComputeState::DIRTY_PIPELINE)) {
-		compute.encoder = NS::RetainPtr(command_buffer()->computeCommandEncoder(MTL::DispatchTypeConcurrent));
+		compute.encoder = NS::RetainPtr(_make_compute_encoder());
 		_encode_barrier(compute.encoder.get());
 		compute.encoder->setComputePipelineState(compute.pipeline->state.get());
 	}
