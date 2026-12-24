@@ -75,9 +75,12 @@ Those two rows were about half of all the time spent building pipelines.
 | Second launch, caches full: processor time | 285 and 262 s | 133 and 148 s |
 | Second launch: world's first frame, from launch | 47 and 44 s | 35 and 43 s |
 
-So it is a third to a half less work, but on a first launch here the wait is no shorter: the frame waits for something
-that runs alone, not for the number of pipelines. The longest single step is the world's first frame (121 to 134 s of a
-first launch, 29 to 39 s of a second). Empty means the driver's own cache too (`MESA_SHADER_CACHE_DIR` set to a new
+So it is a third to a half less work, but on a first launch here the wait is no shorter. The main thread's stack,
+sampled every 10 s of such a launch, says why: about 30 s are the engine waiting for pipelines, and then over 100 s are
+one `vkQueueSubmit()`: the software driver generates most of its machine code when a pipeline first draws. A phone's
+driver does that when the pipeline is made, so this time can't stand for a phone's; the count of pipelines can. The
+longest single step is the world's first frame (121 to 134 s of a first launch, 29 to 39 s of a second).
+Empty means the driver's own cache too (`MESA_SHADER_CACHE_DIR` set to a new
 folder), which outlives the project's user folder.
 
 `docs/bench/pipeline_formats` checks it, and that a view, probe or material that comes in later makes no draw wait.
