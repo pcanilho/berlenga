@@ -30,6 +30,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_method.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -660,6 +661,7 @@ void TerrainVirtualTexture::_walk_pages(const WalkView &p_view) {
 
 void TerrainVirtualTexture::_walk_run(void *p_userdata) {
 	if (!requests_raw.is_empty()) {
+		perf_feature_set(PERF_GROUND_REQUESTS, requests_raw.size());
 		requests_seen.clear();
 		for (uint64_t v : requests_raw) {
 			if (int *n = requests_seen.getptr(v)) {
@@ -686,6 +688,7 @@ void TerrainVirtualTexture::_walk_launch(const WalkView &p_view) {
 	}
 	walk_due = !walk.valid || !(p_view == walk.view);
 	walk_view = p_view;
+	perf_feature_add(walk_due ? PERF_GROUND_SEARCHES_WORKER : PERF_GROUND_SEARCHES_KEPT, 1);
 	if (walk_due || !requests_raw.is_empty()) {
 		walk_task = WorkerThreadPool::get_singleton()->add_template_task(this, &TerrainVirtualTexture::_walk_run, (void *)nullptr, true, SNAME("TerrainVirtualTextureWalk"));
 	}
@@ -788,6 +791,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	view.serial = range_serial;
 	if (!walk.valid || !ready || view.is_cut_from(walk.view)) {
 		_walk_pages(view);
+		perf_feature_add(PERF_GROUND_SEARCHES_UPDATE, 1);
 	}
 
 	// What a page's bake takes in: from above the page's square over its height range; a side page its lateral by its
@@ -903,6 +907,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	for (const KeyValue<uint64_t, Ask> &kv : asked) {
 		wanted_last_frame += walk.priorities.has(kv.key) ? 0 : 1;
 	}
+	perf_feature_set(PERF_GROUND_PAGES_WANTED, wanted_last_frame);
 	if ((frame % 60) == 0 && OS::get_singleton()->has_environment("TERRAIN_VT_STATS")) {
 		int top[MAX_LEVELS] = {}, sidec[MAX_LEVELS] = {}, out_view = 0;
 		int asked_count = 0;

@@ -3063,6 +3063,8 @@ private:
 	RTCpuVisibilityEstimator cpu_visibility_estimator;
 	uint64_t dynamic_scheduler_frame = UINT64_MAX;
 	LocalVector<RTSchedulerItem> dynamic_items; // Per-viewport scratch.
+	uint32_t captures_listed = 0; // This view, for the PERF_RT_CAPTURES counters.
+	uint32_t captures_settled = 0;
 	LocalVector<RTSchedulerAction> dynamic_actions; // Per-viewport scratch.
 	void _begin_dynamic_scheduler_frame();
 	void _schedule_dynamic_items(const RenderDataRD *p_render_data, const RTViewportState *p_state);

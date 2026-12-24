@@ -17,6 +17,8 @@ The grass and landscape benches print one line after their timed frames, from `R
 |---|---|---|
 | `rt_slots_kept` / `rt_slots_written` | most entries kept | kept is 0 |
 | `rt_slot_resets` (over the timed frames) | 0 or a few | near `frames` |
+| `rt_plans_on_workers` against `rt_plans` (over the timed frames) | nearly all | far below: materials aren't checked before the workers start, and each instance of them is planned again on the render thread |
+| `rt_captures_settled` against `rt_captures` | nearly all in a still scene | far below: the render thread decides them one by one (RT_CAPTURE_PLAN says why) |
 | `rt_gpu_records` against `rt_tiny_tested` | tested covers both | records far above tested: the cull does not see them |
 | `rt_tiny_culled` | above 0 in open views | 0 |
 | `rt_inline_shadows` | 1 where no material needs a hit shader | |
@@ -30,6 +32,8 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
+| `ground_searches_worker`, `ground_searches_kept`, `ground_searches_update` (over the timed frames) | the first two add up to `frames` (kept when the camera stands still), the last 0 | `ground_searches_update` near `frames`: the search is back on the main thread |
+| `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 

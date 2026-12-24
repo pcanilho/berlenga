@@ -7691,6 +7691,19 @@ static uint64_t rt_mm_refusals[RT_MM_REFUSALS] = {};
 // The same for the mesh instances written this frame (RT_TLAS_MESH_REFUSE line), by RTTlasBuilder::MeshRefusal.
 static constexpr uint32_t RT_MESH_REFUSALS = 9;
 static uint64_t rt_mesh_refusals[RT_MESH_REFUSALS] = {};
+// How many captures a frame listed, by what was left to decide on the render thread (RT_CAPTURE_PLAN line).
+enum RTCapturePlanKind {
+	RT_CAPTURE_PLAN_SETTLED, // Decided on a worker, only bound.
+	RT_CAPTURE_PLAN_MERGED, // A MultiMesh's merged capture.
+	RT_CAPTURE_PLAN_NO_ENTRY, // No live entry found while planning: new, or not in last frame's plan.
+	RT_CAPTURE_PLAN_AGAIN, // Its inputs changed.
+	RT_CAPTURE_PLAN_DICED, // Diced, or its relief's fade moved.
+	RT_CAPTURE_PLAN_TAKEN, // Taken earlier this frame, by another view.
+	RT_CAPTURE_PLAN_KINDS,
+};
+static uint64_t rt_capture_plan[RT_CAPTURE_PLAN_KINDS] = {};
+static uint64_t rt_materials_refreshed = 0; // Changed custom materials rebuilt before planning.
+static uint64_t rt_capture_plan_us[5] = {}; // Set up, open the plan, plan on workers, bind, schedule.
 // Persistent slots: why each listed instance kept its slot or not (keep_refusal(); 6 null, 7 no rt_index, 8 a rested stand-in woke, 9 a capture was
 // lost), and of
 // those, how many are MultiMeshes (RT_TLAS_KEEP line).
@@ -7891,11 +7904,15 @@ static void _rt_plan_instances(const RTPlanContext &p_ctx, uint32_t p_count, RTP
 		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
 		pool->wait_for_group_task_completion(pool->add_native_group_task(run_chunk, &job, int(chunks), -1, true));
 	}
+	uint32_t handed_back = 0;
 	for (uint32_t i = 0; i < p_count; i++) {
+		handed_back += parallel && r_workspace.deferred[i] ? 1 : 0;
 		if (!parallel || r_workspace.deferred[i]) {
 			ERR_CONTINUE_MSG(!p_plan(p_ctx, r_workspace.serial, i), "Serial planning can't be deferred.");
 		}
 	}
+	perf_feature_add(PERF_RT_PLANS, p_count);
+	perf_feature_add(PERF_RT_PLANS_ON_WORKERS, parallel ? p_count - handed_back : 0);
 }
 
 static const RTPlanArena &_rt_prev_plan_arena(const RTViewportState &p_state) {
@@ -8108,6 +8125,18 @@ void RenderRaytracing::_evaluate_captures(const RTPlanContext &p_ctx, RTPlanScra
 				? RTVertexCapture::RECAPTURE_NONE
 				: RTVertexCapture::needs_recapture(kept->stamp != 0, kept->inputs, eval.inputs, capture.dependencies);
 		capture.flags |= RT_PLAN_CAPTURE_EVALUATED;
+		// A mesh surface that keeps its capture, isn't diced and whose relief fades as it did: nothing is left for
+		// _apply_capture_instance() to decide (a valley has thousands of terrain chunks like that).
+		if (!(capture.flags & RT_PLAN_CAPTURE_MERGED) && eval.recapture == RTVertexCapture::RECAPTURE_NONE && kept->frame != p_ctx.view_stamps.frame) {
+			if (dicer) {
+				eval.inputs.diced = false;
+				eval.inputs.displacement_fade = dicer->get_fade_stamp(capture.surf, inst->transform.basis, r_arena.capture_aabbs[index]);
+				if (kept->inputs.diced || kept->inputs.displacement_fade != eval.inputs.displacement_fade || dicer->_dice_takes(capture.surf, inst->transform)) {
+					continue;
+				}
+			}
+			capture.flags |= RT_PLAN_CAPTURE_SETTLED;
+		}
 	}
 }
 
@@ -8261,6 +8290,36 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 
 	for (uint32_t index = record.range_begin; index < record.range_begin + record.capture_count; index++) {
 		RTPlanCapture &capture = r_arena.captures[index];
+		// Marks the material as used, for a kept slot too: _refresh_custom_shader_slots() checks last frame's, and a
+		// worker hands an instance whose material wasn't checked back to this thread.
+		const RID material = _surface_material_rid(capture.surf);
+		touch_material(material.is_valid() ? get_rid_index(material) : UINT32_MAX);
+		captures_listed++;
+		captures_settled += (capture.flags & RT_PLAN_CAPTURE_SETTLED) ? 1 : 0;
+		if (rt_row_stats()) {
+			const RTPlanCaptureEval &eval = r_arena.capture_evals[index];
+			RTCapturePlanKind kind = RT_CAPTURE_PLAN_DICED;
+			if (capture.flags & RT_PLAN_CAPTURE_SETTLED) {
+				kind = RT_CAPTURE_PLAN_SETTLED;
+			} else if (capture.flags & RT_PLAN_CAPTURE_MERGED) {
+				kind = RT_CAPTURE_PLAN_MERGED;
+			} else if (!(capture.flags & RT_PLAN_CAPTURE_EVALUATED)) {
+				kind = RT_CAPTURE_PLAN_NO_ENTRY;
+			} else if (eval.recapture != RTVertexCapture::RECAPTURE_NONE) {
+				kind = RT_CAPTURE_PLAN_AGAIN;
+			} else if (_peek_live_capture_state(capture.entry, false, uint32_t(p_ctx.view_stamps.frame))->frame == p_ctx.view_stamps.frame) {
+				kind = RT_CAPTURE_PLAN_TAKEN;
+			}
+			rt_capture_plan[kind]++;
+		}
+		if (capture.flags & RT_PLAN_CAPTURE_SETTLED) {
+			CaptureBinding binding;
+			binding.entry = capture.entry;
+			binding.inputs = r_arena.capture_evals[index].inputs;
+			binding.rebuilds_only = rt_resolve_blas_update(inst->rt_blas_update, static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update) == RSE::RT_BLAS_UPDATE_REBUILD;
+			_bind_capture(capture.surf, binding);
+			continue;
+		}
 		const bool merged = capture.flags & RT_PLAN_CAPTURE_MERGED;
 		const RTMMSurfaceKey key{ inst->data->base.get_id(), uint64_t(uintptr_t(inst)), capture.surface_key };
 		const RID evaluated_entry = capture.entry;
@@ -8456,6 +8515,14 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			!RD::get_singleton()->has_feature(RD::SUPPORTS_VERTEX_PIPELINE_STORES)) {
 		return;
 	}
+	uint64_t plan_mark = rt_row_stats() ? OS::get_singleton()->get_ticks_usec() : 0;
+	const auto plan_step = [&](int p_step) {
+		if (rt_row_stats()) {
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			rt_capture_plan_us[p_step] += now - plan_mark;
+			plan_mark = now;
+		}
+	};
 	RTViewportState *state = _get_or_create_viewport_state(p_render_data);
 	if (!state) {
 		return;
@@ -8483,7 +8550,9 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			state->dice_record_sets.erase(surf);
 		}
 	}
+	plan_step(0);
 	RTPlanArena &arena = _open_plan_arena(state, p_render_data, ctx);
+	plan_step(1);
 	const PagedArray<RenderGeometryInstance *> &rt_instances = *p_render_data->rt_instances;
 	// Instances that kept their persistent slot have no plan range, unless it holds captured surfaces (CLEAN_KEPT_PLANNED).
 	const RTPersistentInstances *persistent = state->persistent && state->persistent->active ? state->persistent : nullptr;
@@ -8496,14 +8565,20 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 
 	static const int recapture_interval = OS::get_singleton()->get_environment("BERLENGA_PT_RECAPTURE_STATS").to_int();
 	recapture_stats.interval = recapture_interval;
+	plan_step(2);
 	// Bind surfaces whose capture is current; queue the others for the scheduler.
 	dynamic_items.clear();
+	captures_listed = 0;
+	captures_settled = 0;
 	for (uint32_t i = 0; i < arena.instances.size(); i++) {
 		if (persistent && RTPersistentInstances::is_unplanned(persistent->clean[i])) {
 			continue;
 		}
 		_apply_capture_instance(ctx, state, rt_instances[i], arena, i);
 	}
+	perf_feature_set(PERF_RT_CAPTURES, captures_listed);
+	perf_feature_set(PERF_RT_CAPTURES_SETTLED, captures_settled);
+	plan_step(3);
 
 	if (recapture_interval > 0) {
 		_print_recapture_stats();
@@ -8587,6 +8662,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		}
 		arena_size += candidate.layout.total_bytes();
 	}
+	plan_step(4);
 	// Merged captures collapse the records recorded on their own this view (_apply_dice_records), listed in the
 	// capture record words as the owner record lists are.
 	for (KeyValue<const void *, DiceSkip> &kv : dice_skips) {
@@ -9644,9 +9720,19 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		if (!entry->ptr || !entry->ptr->is_custom_shader || entry->slot_checked_frame == frame) {
 			continue;
 		}
-		// Stale entries are rebuilt on use, which registers the shader again.
 		const RID material = RID::from_uint64((uint64_t(entry->cached_rid_version) << 32) | slot);
-		if (!material_storage->owns_material(material) || material_storage->material_get_rt_invalidation_counter(material) != entry->cached_counter) {
+		if (!material_storage->owns_material(material)) {
+			continue; // Rebuilt on use, which registers the shader again.
+		}
+		const uint16_t counter = material_storage->material_get_rt_invalidation_counter(material);
+		if (counter != entry->cached_counter) {
+			// Rebuilt here, once: planning on workers can't, and would hand every instance of it back to this thread. Not
+			// yet a use of it: that is marked where it is traced, and one no longer traced leaves the list.
+			rt_materials_refreshed++;
+			const uint32_t last_used = entry->last_used_frame;
+			entry->last_used_frame = frame;
+			process_material(material, counter);
+			entry->last_used_frame = last_used;
 			continue;
 		}
 		// A changed slot stays unchecked, so the next use rebuilds the entry like process_material always did.
@@ -13616,6 +13702,13 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 					kept_merged.push_back(inst);
 				}
 				continue;
+			}
+			if ((persistent->flags[inst->rt_index] & RTPersistentInstances::SLOT_CAPTURED) && inst->data->base_type == RSE::INSTANCE_MESH) {
+				// Next frame finds its captures' entries through this record, whose traced part stays unplanned.
+				RTPlanInstance &record = r_arena.instances[i];
+				record.key.surfaces_version = inst->rt_surfaces_version;
+				record.flags |= RT_PLAN_INSTANCE_VALID | RT_PLAN_INSTANCE_DYNAMIC;
+				rt_plan_set_lookup(state->plan_lookup, inst->rt_index, i);
 			}
 			if (persistent->flags[inst->rt_index] & RTPersistentInstances::SLOT_MERGED) {
 				kept_merged.push_back(inst);
@@ -18038,6 +18131,19 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				mesh_refusals += vformat("%s%d", r ? "," : "", int64_t(rt_mesh_refusals[r] / frames));
 				rt_mesh_refusals[r] = 0;
 			}
+			String capture_plan;
+			for (uint32_t k = 0; k < RT_CAPTURE_PLAN_KINDS; k++) {
+				capture_plan += vformat("%s%d", k ? "," : "", int64_t(rt_capture_plan[k] / frames));
+				rt_capture_plan[k] = 0;
+			}
+			String plan_us;
+			for (uint64_t &us : rt_capture_plan_us) {
+				plan_us += vformat("%s%d", plan_us.is_empty() ? "" : ",", int64_t(us / frames));
+				us = 0;
+			}
+			print_line("RT_CAPTURE_PLAN_USEC a frame (set up, open the plan, plan on workers, bind, schedule): " + plan_us + vformat("; materials refreshed before it %.1f", double(rt_materials_refreshed) / n));
+			rt_materials_refreshed = 0;
+			print_line("RT_CAPTURE_PLAN captures listed a frame by what the render thread had left to decide (nothing, merged MultiMesh, no entry yet, inputs changed, diced or fading, taken by another view): " + capture_plan);
 			print_line("RT_TLAS_MESH_REFUSE mesh instances written a frame by why their slot wasn't stored (stored, no slot, skinned, hit group pending, captured, billboard, deformed, animated cage, level loading): " + mesh_refusals);
 			print_line("RT_TLAS_MM_REFUSE MultiMeshes a frame by why their slot wasn't stored (stored, particles, hit group pending, captured, trails, waits capture, billboard, no instance data, merged, no slot, GPU job provisional, cage jobs, expansion incomplete, source, rest variants, cage pending, records moved): " + refusals);
 			print_line("RT_TLAS_KEEP instances a frame by slot outcome (kept, no slot, not live or motion, changed, LOD switch, material, null, no rt_index, rest woke, capture lost): " + keep);
