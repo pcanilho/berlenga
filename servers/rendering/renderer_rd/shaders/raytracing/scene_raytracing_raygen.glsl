@@ -138,7 +138,28 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 // (RenderRaytracing::path_wavefront_ok()): shadow rays through the pipeline, no simulated gas (so
 // rt_volume_transmittance() is 1 without a random number), no indirect light reuse.
 vec3 rt_wf_sky_visibility(vec3 p_origin, vec3 p_dir, uint p_rng) {
-	return lights_trace_shadow_ray_pipeline(p_origin, p_dir, 10000.0, RT_SKY_VISIBILITY_MASK | RT_SHADOW_REQ_SKY, p_rng);
+	PathPayload saved_payload = payload;
+	PathState shadow_ps;
+	shadow_ps.bsdf_pdf = 0.0;
+	shadow_ps.radiance = vec3(0.0);
+	shadow_ps.throughput = vec3(1.0);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(0u) | SKY_SHADOW_FLAG;
+	shadow_ps.rng_state = p_rng;
+	shadow_ps.hit_t = 0.0;
+	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+	path_pack(payload, shadow_ps);
+	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
+#ifdef USE_SER
+	hitObjectEXT hitObject;
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
+#else
+	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = path_unpack(payload).radiance;
+#endif
+	payload = saved_payload;
+	return visibility;
 }
 
 void rt_wf_resume_hit(uint p_local) {

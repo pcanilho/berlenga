@@ -325,15 +325,3 @@ Proposed fix:
   the arena shrinks there: not shown yet.
 - The meadow check is `pc-jobs/next-batch-meadow-memory.md`: rt_geometry against its 1 GB bar on the 4090, and the
   meadow's own row census.
-
-## The sky's ray and a lost device (24 Dec)
-
-A path traced landscape lost an RTX 4090 in every launch with shader execution reordering on, two traced frames after the
-whole landscape was in. Without reordering it ran, and so it did with reordering and without `sky_light_sampling` (two runs).
-NVIDIA's ray tracing validation reported no error. Ruled out one launch at a time: the ray's micromap form, its place in the
-hit, blended surfaces, particles, resting plants, both spellings of the reorder extension.
-
-What was new in that ray: `rt_sky_visibility()` traced a hit object of its own and read the light the any-hits had let through
-back from the payload. The lights' rays do the same in `lights_trace_shadow_ray_pipeline()` and never lost a device. The sky's
-ray now goes through that function (`RT_SHADOW_REQ_SKY`), in the closest hit and in the wavefront's resume pass, so there is one
-such trace to keep right. The exact cause inside the old form is not known.
