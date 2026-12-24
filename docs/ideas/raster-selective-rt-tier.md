@@ -104,7 +104,7 @@ Not in main and not needed for step 1: screen-space trace, irradiance probe volu
    emissive surfaces, bounced sun and lamps). Output: the irradiance at the gather normal (RGB) and the luma L1 SH of
    the incoming light (two RGBA16F images), and the hit distance (see Status: L0 + L1 alone was biased).
 4. **Temporal accumulation** (compute, quarter res): reproject by world position to the previous frame, reject on
-   plane distance and normal, blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
+   plane distance and normal (built so only since 24 Dec, see Status), blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
    took 25-40% of the shade's light).
 5. **Anti-firefly, then spatial filter** (compute, quarter res): NRD ReLAX's RCRS clamp (a block's luma to the range
    of its eight same-surface neighbours, `Shaders/RELAX_AntiFirefly.cs.hlsl`) on the history's output, not fed back.
@@ -260,3 +260,33 @@ later captures, MultiMesh merges and BLAS builds rewrite what the trace reads th
 of render_forward_clustered_pt.cpp); the gather had none, so the graph could run that work beside it. The gather now
 records the same barrier. Lavapipe runs work serially and never showed it (the meadow tier ran to the end there); the
 bench room is bit-identical with the barrier.
+
+**Light round edges (24 Dec, cloud, lavapipe).** Undersides of blocks came out up to a quarter brighter than path
+traced. Two faults, both at rough and dark surfaces:
+- The history was rejected by the distance from the camera alone (8% + 5 cm), not by plane distance and normal as
+  step 4 above says. The gathered pixel changes every frame, so even a still camera reads the history between blocks:
+  a recurrent blur (Zhdan, "ReBLUR", Ray Tracing Gems II, 2021) that over 32 frames reaches a few blocks, and here ran
+  round edges. Skipped frames (variable rate) blur as well and made it worse. At full resolution the reads fall on
+  the texel and the light was right, which gave it away. Now a tap must lie on the surface's plane (1% of the distance
+  + 1 cm, as the spatial filter) and face within 45 degrees (SVGF, Schied et al., HPG 2017; NRD's current ReBLUR and
+  ReLAX test plane distance and normal too), with SVGF's 3x3 search where all four fail (a block that spans an edge).
+  The history keeps its surface's normal (one RG16F image a frame, two in all) and plane offset.
+- Tried and dropped: reading the history at the block's own centre. It ends the blur, but still pictures turned blotchy.
+- The raster frame dims indirect specular by how dark the ambient light is (its stand-in for occlusion). The tier's
+  reflected light already is what reaches the surface, so it was dimmed twice. For the tier's share only the
+  material's AO counts now (Lagarde and de Rousiers 2014).
+- A pixel with no gathered neighbour on its surface no longer turns their light's direction to its own normal, which
+  could give black.
+
+| linear light, edges left out | before | after | tier, full res | path traced |
+|---|---|---|---|---|
+| blocks on a plane, undersides, no specular (x1000) | 5.4 | 4.2 | 4.1 | 4.4 |
+| blocks on terrain, undersides (x1000) | 13.5 | 12.5 | | 11.8 |
+| blocks on terrain, all shaded faces (x1000) | 17.6 | 17.3 | | 16.8 |
+| bench room, PSNR | 35.17 dB | 35.18 dB | | |
+
+What is left on a plain material is the diffuse model: the raster ambient is Lambert's, the path tracer's Burley's. With
+Lambert in both, undersides agree (3.9 and 3.9). The rough reflection taken from the L1 SH is still low under blocks
+(1.8 against 3.0 with a 0.5 specular).
+Seen, not changed: when the scene needs another pipeline variant (inline shadow rays switching on), the tier falls back
+to the raster ambient until that is built.

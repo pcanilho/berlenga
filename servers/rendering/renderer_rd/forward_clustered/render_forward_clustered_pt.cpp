@@ -1882,7 +1882,7 @@ void RenderForwardClusteredPT::_rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_
 	}
 }
 
-void RenderForwardClusteredPT::_rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size) {
+void RenderForwardClusteredPT::_rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size, int32_t p_diffuse_rows) {
 	static const StringName names[] = {
 		RB_TEX_RT_GI_RAW_RADIANCE, RB_TEX_RT_GI_RAW_DIRECTION,
 		RB_TEX_RT_GI_HISTORY_0A, RB_TEX_RT_GI_HISTORY_1A, RB_TEX_RT_GI_HISTORY_0B, RB_TEX_RT_GI_HISTORY_1B,
@@ -1897,6 +1897,11 @@ void RenderForwardClusteredPT::_rt_gi_ensure_images(RenderSceneBuffersRD *p_rend
 	const uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 	for (const StringName &name : names) {
 		RID t = p_render_buffers->create_texture(RB_SCOPE_RT_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, p_block_size);
+		RD::get_singleton()->texture_clear(t, Color(0, 0, 0, 0), 0, 1, 0, 1);
+	}
+	// The reflection half gathers from the diffuse half's pixels and shares its normals.
+	for (const StringName &name : { RB_TEX_RT_GI_NORMAL_A, RB_TEX_RT_GI_NORMAL_B }) {
+		RID t = p_render_buffers->create_texture(RB_SCOPE_RT_GI, name, RD::DATA_FORMAT_R16G16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, Size2i(p_block_size.x, p_diffuse_rows));
 		RD::get_singleton()->texture_clear(t, Color(0, 0, 0, 0), 0, 1, 0, 1);
 	}
 }
@@ -1953,7 +1958,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// The launch: the part's diffuse rows, then (reflections) the reflection half from the buffers' rows; the rows
 	// between, only with a smaller render size, return at once.
 	const Size2i extent(blocks.x, reflections ? capacity.y + blocks.y : blocks.y);
-	_rt_gi_ensure_images(rb.ptr(), Size2i(capacity.x, capacity.y * (reflections ? 2 : 1)));
+	_rt_gi_ensure_images(rb.ptr(), Size2i(capacity.x, capacity.y * (reflections ? 2 : 1)), capacity.y);
 	_rt_gi_ensure_gi_buffers(rb.ptr(), false);
 
 	RD::get_singleton()->draw_command_begin_label("Ray-Traced GI");
@@ -2132,6 +2137,8 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	const RID cur1 = tex(h.parity ? RB_TEX_RT_GI_HISTORY_1A : RB_TEX_RT_GI_HISTORY_1B);
 	const RID prev0 = tex(h.parity ? RB_TEX_RT_GI_HISTORY_0B : RB_TEX_RT_GI_HISTORY_0A);
 	const RID prev1 = tex(h.parity ? RB_TEX_RT_GI_HISTORY_1B : RB_TEX_RT_GI_HISTORY_1A);
+	RD::Uniform u_prev_surface(RD::UNIFORM_TYPE_IMAGE, 9, tex(h.parity ? RB_TEX_RT_GI_NORMAL_B : RB_TEX_RT_GI_NORMAL_A));
+	RD::Uniform u_cur_surface(RD::UNIFORM_TYPE_IMAGE, 10, tex(h.parity ? RB_TEX_RT_GI_NORMAL_A : RB_TEX_RT_GI_NORMAL_B));
 	const RID temp0 = tex(RB_TEX_RT_GI_TEMP_0);
 	const RID temp1 = tex(RB_TEX_RT_GI_TEMP_1);
 	const RID ambient = rb->get_texture(RB_SCOPE_GI, RB_TEX_AMBIENT);
@@ -2147,7 +2154,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		RID set = cache->get_cache(shader, 0, u_depth, u_normal,
 				RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, p_s0), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, p_s1),
 				RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, p_s2), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, p_s3),
-				RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, p_d0), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, p_d1), u_params);
+				RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, p_d0), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, p_d1), u_params, u_prev_surface, u_cur_surface);
 		RD::ComputeListID list = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(list, rt_gi.pipeline);
 		rd->compute_list_bind_uniform_set(list, set, 0);

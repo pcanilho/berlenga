@@ -1704,6 +1704,7 @@ void fragment_shader(in SceneData scene_data) {
 		}
 	}
 #endif // USE_LIGHTMAP
+	bool traced_reflection = false; // the ray traced GI tier gathered the reflected light (a bool: no vector register held)
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif
@@ -2011,6 +2012,7 @@ void fragment_shader(in SceneData scene_data) {
 		indirect_specular_light *= mix(1.0, sky_visibility, buffer_ambient.a);
 #endif
 		indirect_specular_light = mix(indirect_specular_light, buffer_reflection.rgb, buffer_reflection.a);
+		traced_reflection = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_RAYTRACED_GI) && buffer_reflection.a > 0.5;
 	}
 #endif // !USE_LIGHTMAP
 
@@ -2189,6 +2191,13 @@ void fragment_shader(in SceneData scene_data) {
 		// 10.0 is a magic number, it gives the intended effect in most scenarios.
 		// Low enough for occlusion, high enough for reaction to lights and shadows.
 		specular_occlusion = max(min(reflective_f * specular_occlusion * 10.0, 1.0), specular_occlusion);
+		if (traced_reflection) {
+			// Light the gather's rays brought is what reaches the surface: dimming it again by how dark the surface is
+			// halved the reflections under blocks. The material's own occlusion, finer than any ray, still hides it
+			// (Lagarde and de Rousiers, "Moving Frostbite to Physically Based Rendering 3.0", 2014, listing 26).
+			float n_dot_v = clamp(dot(normal, view), 0.0, 1.0);
+			specular_occlusion = clamp(pow(n_dot_v + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+		}
 		indirect_specular_light *= specular_occlusion;
 #endif // BENT_NORMAL_MAP_USED
 #endif // SPECULAR_OCCLUSION_DISABLED
