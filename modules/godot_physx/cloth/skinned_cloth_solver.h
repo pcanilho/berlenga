@@ -57,9 +57,8 @@ public:
 	// three half-axes, each scaled to its half extent), then this frame's.
 	static constexpr int MAX_BOXES = 32;
 
-	// The compute shader is made once, not per solver (= per cloth build): glslang's compile and the driver's shader
-	// creation took ~25 ms a build. The SPIR-V is shared; on the main device so are the shader and pipeline, freed by
-	// free_shared(). A solver on a local device makes its own from the shared SPIR-V (owns_shader).
+	// On the main device these are made once for every solver (= every cloth build), and free_shared() frees them. A
+	// solver on a local device makes its own (owns_shader).
 	RID shader, pipeline;
 	bool owns_shader = false;
 	RID buf_params;
@@ -89,6 +88,7 @@ public:
 	void rt_free_buffers();
 	void rt_free(Ref<SkinnedClothSolverGPU> p_self);
 
+	static void prepare(); // starts compiling its shader, on a worker thread
 	static void free_shared();
 
 	~SkinnedClothSolverGPU();
