@@ -277,6 +277,29 @@ def crown_radii(chm, tops, h):
     return np.sqrt(np.maximum(np.bincount(i[ok], minlength=len(tops)), 1) * SP * SP / math.pi)
 
 
+def is_wall(line, dtm, b):
+    # Whether a chain of steep samples is a wall. As walls are mapped from lidar in terraced land (edges on a terrain
+    # model with the ground's own slope taken out, then sorted by shape: Iglseder et al. 2026, Landscape Ecology 41),
+    # read across the line at its points, uphill to downhill:
+    #   the step left once the slope of the ground 1 to 3 m off is taken out is at least 0.6 m (an even slope has none);
+    #   the drop over 1 m is over 0.62 of the drop over 2 m (an even bank has 0.5, a face in one sample 1.0);
+    #   the top runs smooth, within 0.3 m of a cubic along the line (a rock band's edge is ragged).
+    # The three limits are set on Lac de Joux against the 1:10,000 national map, which draws its cliffs.
+    e, n = np.array([q["x"] for q in line]), np.array([q["y"] for q in line])
+    up = np.array([q["up"] for q in line])
+
+    def at(off):
+        rows, cols = (b[3] - (n + up[:, 1] * off)) / SP - 0.5, ((e + up[:, 0] * off) - b[0]) / SP - 0.5
+        return ndi.map_coordinates(dtm, [rows, cols], order=1, mode="nearest")
+    top, foot = at(1.0), at(-1.0)
+    own_slope = (at(3.0) - top) / 2.0 + (foot - at(-3.0)) / 2.0
+    step = np.median(top - foot - own_slope)
+    sharp = np.median((at(0.5) - at(-0.5)) / np.maximum(top - foot, 0.01))
+    i = np.arange(len(line))
+    ragged = np.std(top - np.polyval(np.polyfit(i, top, min(3, len(line) - 1)), i))
+    return step > 0.6 and sharp > 0.62 and ragged < 0.3
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bbox", required=True)
@@ -598,8 +621,8 @@ def main():
         tr["species"] = names[int(np.searchsorted(np.cumsum(shares) / sum(shares), u, side="right"))]
     log("species", {k: sum(t["species"] == k for t in trees) for k in sorted({t["species"] for t in trees})})
 
-    # Breaklines: where the ground steps by more than 0.8 m within one sample (walls, quay edges), traced as chains
-    # of step pixels; top and foot heights read a metre either side.
+    # Breaklines: walls and quay edges. Candidates are chains of samples steeper than 0.8 (39 degrees), with top and
+    # foot heights read a metre either side; is_wall() then keeps the walls and drops slopes, banks and cliffs.
     gy, gx = np.gradient(dtm, SP)
     # Not at buildings (swissALTI3D cuts them out, leaving steps at their footprints) and not on the lake bed.
     land = (dtm - a.lake) > water_level + 0.3
@@ -609,6 +632,7 @@ def main():
     sk = skeletonize(step)
     lab = label(sk, connectivity=2)
     lines = []
+    natural = 0
     for rp in regionprops(lab):
         if rp.area * SP < 10.0:
             continue
@@ -630,12 +654,11 @@ def main():
                 return float(dtm[min(max(py, 0), H - 1), min(max(px, 0), W - 1)] - a.lake)
             out.append({"x": e_, "y": n_, "top": hat(e_ + nx, n_ + ny), "bottom": hat(e_ - nx, n_ - ny),
                         "up": [float(nx), float(ny)]})
-        # A wall: at least 0.6 m between top and foot on average, and the top on one side all along.
-        drop = np.mean([q["top"] - q["bottom"] for q in out])
-        if drop < 0.6 or len(out) < 3:
-            continue
-        lines.append(out)
-    log("breaklines", len(lines))
+        if len(out) >= 3 and is_wall(out, dtm, b):
+            lines.append(out)
+        else:
+            natural += 1
+    log("breaklines", len(lines), "steep but no wall", natural)
 
     # Road paint: white and yellow components on and beside the carriageway in the 10 cm photo. Each component is
     # thinned to its centre line (the longest path of its skeleton, so zigzags and bends keep their shape) and its

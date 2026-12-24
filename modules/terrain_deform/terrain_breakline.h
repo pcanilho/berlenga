@@ -88,9 +88,13 @@ void cut(const Piece &p_poly, const Segment *p_segs, const int *p_ids, int p_cou
 // the line's height for the piece's side.
 void snap(Piece &r_piece, const Segment *p_segs, const int *p_ids, int p_count);
 
-// The segment a piece lies beside (the nearest of those its vertices are on, to its centroid), and on which side
-// (true: top). -1 when the piece touches none.
-int side_of(const Piece &p_piece, const Segment *p_segs, bool &r_top);
+// The segment nearest to p (of line p_line only, unless -1), its distance and p's parameter along it; -1 when there is
+// none. Where two segments of a bend are equally near (at their common point) it is the one p lies more squarely off,
+// whose side() is then the line's: the other's straight extension can have p on the wrong side.
+int nearest(const Segment *p_segs, int p_count, const Vector2 &p, int p_line, float &r_d, float &r_t);
+
+// The mean of a piece's vertices, which lies inside it.
+Vector2 centre(const Piece &p_piece);
 
 // Whether segment p_seg crosses or touches the triangle (bounding box test, then the separating axes).
 bool touches(const Segment &p_seg, const Vector2 &p_a, const Vector2 &p_b, const Vector2 &p_c);

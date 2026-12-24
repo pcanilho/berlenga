@@ -526,6 +526,7 @@ func _lines() -> void:
 		await get_tree().process_frame
 	if kv.has("test"):
 		await _lines_test(land)
+		await _bends_test()
 		print("SURVEY_TERRAIN_LINES %s (%d failed)" % ["PASS" if fails == 0 else "FAIL", fails])
 	elif kv.has("out"):
 		await _shots(String(kv["out"]))
@@ -566,6 +567,63 @@ func _lines_test(land: Landscape3D) -> void:
 	var q := PhysicsRayQueryParameters3D.create(Vector3(10.37, 1.0, 5.0), Vector3(10.37, 1.0, -5.0))
 	var r_wall := get_world_3d().direct_space_state.intersect_ray(q)
 	check(not r_wall.is_empty() and absf(r_wall.position.z - QUAY_Z) < 0.01, "collision wall at the line: %s" % [r_wall.get("position", "none")])
+
+# A wall with sharp bends (a retaining wall round terraces, a natural rock step): every metre of it is there, right up
+# to each corner, and the ground beside each corner is on its own side.
+func _bends_test() -> void:
+	const N := 65
+	const AT := Vector2(200.0, 0.0) # clear of the other ground
+	var pts := PackedVector2Array([Vector2(-22.3, 1.2), Vector2(-15.1, 1.4), Vector2(-13.2, 7.6), Vector2(-9.7, -5.3), Vector2(-6.4, 6.2),
+			Vector2(-1.3, 6.4), Vector2(-1.1, -3.7), Vector2(4.6, -3.9), Vector2(5.3, -1.8), Vector2(6.9, -3.6), Vector2(8.2, -1.9),
+			Vector2(9.7, -4.4), Vector2(14.2, 3.3), Vector2(22.7, 1.9)])
+	var bl := TerrainBreakline.new()
+	for p in pts:
+		bl.add_point(p, 2.0, 0.0)
+	# The ground as a 1 m survey has it: high on the line's top side.
+	var above := PackedVector2Array([Vector2(60, 1.9), Vector2(60, 60), Vector2(-60, 60), Vector2(-60, 1.2)])
+	above = pts + above
+	var img := Image.create(N, N, false, Image.FORMAT_RF)
+	for j in N:
+		for i in N:
+			img.set_pixel(i, j, Color(2.0 if Geometry2D.is_point_in_polygon(Vector2(i - 32, j - 32), above) else 0.0, 0, 0))
+	var land := Landscape3D.new()
+	land.height_image = img
+	land.origin = Vector2(-32, -32)
+	land.spacing = 1.0
+	land.chunk_quads = 32
+	land.auto_rebuild = false
+	land.breaklines = [bl]
+	land.position = Vector3(AT.x, 0, AT.y)
+	add_child(land)
+	cam.position = Vector3(AT.x, 12.0, AT.y + 1.0) # the collision is built round the camera
+	land.camera = land.get_path_to(cam)
+	land.rebuild()
+	for f in 60:
+		await get_tree().physics_frame
+	var space := get_world_3d().direct_space_state
+	var holes := 0
+	var wrong := 0
+	var rays := 0
+	for k in range(1, pts.size() - 2): # the first and last segments taper to nothing at the line's ends
+		var a := pts[k]
+		var b := pts[k + 1]
+		var d := (b - a).normalized()
+		var up := Vector2(-d.y, d.x) # the top side
+		var s := 0.06
+		while s < a.distance_to(b) - 0.05:
+			var p := AT + a + d * s
+			var lo := p - up * 0.02
+			var hi := p + up * 0.02
+			rays += 1
+			var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(lo.x, 1.0, lo.y), Vector3(hi.x, 1.0, hi.y)))
+			if hit.is_empty():
+				holes += 1
+			if absf(land.get_height(Vector3(hi.x, 0, hi.y)) - 2.0) > 0.01 or absf(land.get_height(Vector3(lo.x, 0, lo.y))) > 0.01:
+				wrong += 1
+			s += 0.1
+	check(rays > 500 and holes == 0, "bends: %d of %d rays go through the wall" % [holes, rays])
+	check(wrong == 0, "bends: ground on the wrong side at %d of %d places" % [wrong, rays])
+	land.queue_free()
 
 # The site frame: items 1, 3 and 4 on one Landscape3D (item 2 has no real plant meshes in this bench, so none in frame).
 # Across x: an asphalt road (x -10..0) with 10 cm edge lines and a dashed centre line (3 m dashes, 9 m gaps), a 15 cm

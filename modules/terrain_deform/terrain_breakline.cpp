@@ -284,27 +284,39 @@ void snap(Piece &r_piece, const Segment *p_segs, const int *p_ids, int p_count) 
 	}
 }
 
-int side_of(const Piece &p_piece, const Segment *p_segs, bool &r_top) {
+int nearest(const Segment *p_segs, int p_count, const Vector2 &p, int p_line, float &r_d, float &r_t) {
+	int best = -1;
+	float best_off = 0.0f;
+	r_d = 1e30f;
+	r_t = 0.0f;
+	for (int k = 0; k < p_count; k++) {
+		const Segment &s = p_segs[k];
+		if (p_line >= 0 && s.line != p_line) {
+			continue;
+		}
+		float t;
+		const float d = distance(s, p, t);
+		if (d > r_d + EPS) {
+			continue;
+		}
+		// How far p stands off the segment's straight line: of the two at a bend, the larger has the right side.
+		const float off = Math::abs(s.side(p)) / MAX(float((s.b - s.a).length()), 1e-6f);
+		if (d < r_d - EPS || off > best_off) {
+			best = k;
+			best_off = off;
+			r_d = d;
+			r_t = t;
+		}
+	}
+	return best;
+}
+
+Vector2 centre(const Piece &p_piece) {
 	Vector2 c;
 	for (const Vertex &v : p_piece) {
 		c += v.p;
 	}
-	c /= float(MAX(1u, p_piece.size()));
-	int best = -1;
-	float best_d = 1e30f;
-	for (const Vertex &v : p_piece) {
-		if (v.seg < 0 || v.seg == best) {
-			continue;
-		}
-		float t;
-		const float dd = distance(p_segs[v.seg], c, t);
-		if (dd < best_d) {
-			best_d = dd;
-			best = v.seg;
-		}
-	}
-	r_top = best >= 0 && p_segs[best].side(c) > 0.0f;
-	return best;
+	return c / float(MAX(1u, p_piece.size()));
 }
 
 } // namespace TerrainBreaklineMesh
