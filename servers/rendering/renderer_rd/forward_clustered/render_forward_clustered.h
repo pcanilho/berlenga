@@ -153,6 +153,7 @@ public:
 
 	public:
 		ClusterBuilderRD *cluster_builder = nullptr;
+		uint32_t visibility_resolve_pass_key = 0; // _visibility_resolve_pass_key() of the last frame's colour pass
 
 		struct SSEffectsData {
 			Projection ssil_last_frame_projections[RendererSceneRender::MAX_RENDER_VIEWS];
@@ -1828,6 +1829,7 @@ protected:
 		bool multimeshes = false;
 		bool list_records = false; // the camera's opaque list is being filled: its MultiMeshes are offered to the resolve
 		bool active = false; // this frame's camera render resolves
+		uint32_t pass_key = 0; // _visibility_resolve_pass_key(): the view's last colour pass until this frame's is known
 		LocalVector<uint32_t> keys; // per opaque element: its batch + 1, 0: drawn forward
 		LocalVector<SceneShaderForwardClustered::ShaderSpecialization> element_specialization; // set by the colour pass
 		// Set by the camera's normal-roughness prepass for the software rasterizer's normal-roughness resolve.
@@ -1860,6 +1862,10 @@ protected:
 	void _visibility_resolve_tiles(const Ref<RenderSceneBuffersRD> &p_render_buffers);
 	uint32_t _visibility_resolve_records(const GeometryInstanceSurfaceDataCache *p_surface, RenderElementInfo &r_info, uint32_t p_element);
 	uint64_t _visibility_resolve_bits(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_info, bool p_multimesh) const;
+	uint32_t _visibility_resolve_pass_key(RD::FramebufferFormatID p_framebuffer_format, uint32_t p_color_pass_flags, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_directional_soft_shadows) const;
+	// What ShaderData::visibility_resolve.ready holds: an element's bits in this view's colour pass.
+	uint64_t _visibility_resolve_ready_key(uint64_t p_bits) const { return (uint64_t(visibility_resolve.pass_key) << 32) | hash_murmur3_one_64(p_bits); }
+	void _visibility_resolve_records_forward();
 	bool _visibility_resolve_one_call(const GeometryInstanceSurfaceDataCache *p_surface, const SceneShaderForwardClustered::ShaderData *p_shader) const;
 	// DrawCall::uv_offset of a prepass draw the resolve shades.
 	static uint32_t _visibility_resolve_push(uint32_t p_bits, uint32_t p_band) { return 0x80000000u | (p_band << 5) | p_bits; }

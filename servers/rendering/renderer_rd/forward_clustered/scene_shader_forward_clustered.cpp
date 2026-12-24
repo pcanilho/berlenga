@@ -1298,16 +1298,16 @@ void SceneShaderForwardClustered::ShaderData::_visibility_resolve_request_task(v
 	pipeline_hash_map_rd_compilations_in_flight.decrement();
 }
 
-void SceneShaderForwardClustered::ShaderData::visibility_resolve_request(uint64_t p_bits, RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
+void SceneShaderForwardClustered::ShaderData::visibility_resolve_request(uint64_t p_ready_key, RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization) {
 	static Mutex request_mutex; // Draw lists are recorded on several threads.
 	MutexLock lock(request_mutex);
-	if (visibility_resolve.ready.has(p_bits)) {
+	if (visibility_resolve.ready.has(p_ready_key)) {
 		return;
 	}
 	const uint64_t key = _visibility_resolve_pipeline_key(p_framebuffer_format, p_separate_specular, p_motion_vectors, p_specialization);
 	if (const RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
 		if (pipeline->is_valid()) {
-			visibility_resolve.ready.insert(p_bits);
+			visibility_resolve.ready.insert(p_ready_key);
 		}
 		return;
 	}
@@ -1317,7 +1317,7 @@ void SceneShaderForwardClustered::ShaderData::visibility_resolve_request(uint64_
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(request->task);
 			visibility_resolve.pipelines[key] = request->pipeline;
 			if (request->pipeline.is_valid()) {
-				visibility_resolve.ready.insert(p_bits);
+				visibility_resolve.ready.insert(p_ready_key);
 			}
 			visibility_resolve.requests.erase(key);
 			memdelete(request);

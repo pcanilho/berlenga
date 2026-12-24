@@ -864,7 +864,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				if (motion_vectors) {
 					specialization.motion_one_call = _visibility_resolve_one_call(surf, shader);
 				}
-				shader->visibility_resolve_request(_visibility_resolve_bits(surf, element_info, true), framebuffer_format, pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR, motion_vectors, specialization);
+				shader->visibility_resolve_request(_visibility_resolve_ready_key(_visibility_resolve_bits(surf, element_info, true)), framebuffer_format, pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR, motion_vectors, specialization);
 			}
 		}
 
@@ -1249,6 +1249,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						if (resolve_bits) {
 							push_constant.uv_offset = _visibility_resolve_push(resolve_bits, b);
 							push_constant.assembly_band_base = cj.cluster_list - mm_cull.jobs[cj.instance_job].list_offset;
+							push_constant.assembly_band_parts = cj.record_count;
 							RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 						}
 						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count * mm_cull.cluster_job_group[k], 5 * sizeof(uint32_t), mm_cull.cluster_count_buffer);
@@ -3658,8 +3659,8 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 			if (index_buffer.is_null() || clusters_address == 0) {
 				return 0;
 			}
-			band[3] = records;
-			names = MAX(names, uint64_t(records) * cj.cluster_count);
+			band[3] = cj.record_count;
+			names = MAX(names, uint64_t(cj.record_count) * cj.cluster_count);
 			triangles = MAX(triangles, 256u); // A cluster's at most (_mesh_build_clusters()).
 		} else {
 			index_buffer = mesh_storage->mesh_surface_get_index_buffer(p_surface->surface, lod);
@@ -3684,7 +3685,7 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 	if (triangle_bits > 31 || ((names * 8) << (triangle_bits - 8)) > (uint64_t(1) << 30)) {
 		return 0;
 	}
-	if (!shader->visibility_resolve.ready.has(_visibility_resolve_bits(p_surface, r_info, true))) {
+	if (!shader->visibility_resolve.ready.has(_visibility_resolve_ready_key(_visibility_resolve_bits(p_surface, r_info, true)))) {
 		r_info.resolve_request = 1;
 		return 0;
 	}
@@ -3721,7 +3722,56 @@ uint64_t RenderForwardClustered::_visibility_resolve_bits(const GeometryInstance
 		bits <<= 40;
 	}
 	const bool camera_cutout_off = shader->has_camera_cutout && !inst->in_camera_cutout;
-	return bits | uint64_t(p_info.uses_softshadow) | (uint64_t(p_info.uses_projector) << 1) | (uint64_t(p_info.uses_forward_gi) << 2) | (uint64_t(camera_cutout_off) << 3) | (uint64_t(p_surface->color_region_off) << 4);
+	const bool material_feedback = p_surface->get_color_material() && p_surface->get_color_material()->material_feedback_rid.is_valid();
+	return bits | uint64_t(p_info.uses_softshadow) | (uint64_t(p_info.uses_projector) << 1) | (uint64_t(p_info.uses_forward_gi) << 2) | (uint64_t(camera_cutout_off) << 3) | (uint64_t(p_surface->color_region_off) << 4) | (uint64_t(material_feedback) << 12);
+}
+
+// Everything a resolve pipeline takes from the view's colour pass, which its elements share: its targets and base
+// specialization.
+uint32_t RenderForwardClustered::_visibility_resolve_pass_key(RD::FramebufferFormatID p_framebuffer_format, uint32_t p_color_pass_flags, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_directional_soft_shadows) const {
+	uint32_t h = hash_murmur3_one_64(p_framebuffer_format);
+	h = hash_murmur3_one_32(p_color_pass_flags, h);
+	h = hash_murmur3_one_32(p_base_specialization.packed_0, h);
+	h = hash_murmur3_one_32(p_base_specialization.packed_1, h);
+	h = hash_murmur3_one_32(uint32_t(p_directional_soft_shadows) | (uint32_t(scene_state.color_after_prepass) << 1), h);
+	return MAX(hash_fmix32(h), 1u); // 0: no colour pass yet
+}
+
+// The colour pass turned out another than the view's last, whose pipelines the prepass's records went by (subsurface
+// scattering came into view, a first area light, another output format): this frame draws them forward, and asks for the
+// pipelines. Before the cull's second run, which leaves out what the resolve shades.
+void RenderForwardClustered::_visibility_resolve_records_forward() {
+	VisibilityResolve &vr = visibility_resolve;
+	RenderList &opaque = render_list[RENDER_LIST_OPAQUE];
+	bool any = false;
+	for (uint32_t i = 0; i < opaque.element_info.size(); i++) {
+		RenderElementInfo &info = opaque.element_info[i];
+		if (!info.resolve_bits) {
+			continue;
+		}
+		any = true;
+		info.resolve_bits = 0;
+		info.resolve_request = 1;
+		for (uint32_t b = 0; b < info.cluster_bands; b++) {
+			mm_cull.cluster_jobs[info.cluster_job - 1 + b].flags &= ~128u;
+		}
+		if (vr.prepared) {
+			vr.keys[i] = 0;
+		}
+	}
+	if (!any) {
+		return;
+	}
+	if (vr.prepared) {
+		for (VisibilityResolve::Batch &batch : vr.batches) {
+			batch.elements = batch.multimesh ? 0 : batch.elements;
+		}
+		vr.resolved_elements -= vr.resolved_multimeshes;
+		vr.resolved_multimeshes = 0;
+		perf_feature_set(PERF_RESOLVED_MULTIMESHES, 0);
+	}
+	mm_cull.job_resolved.clear();
+	mm_cull.marks_written = false; // The resolve's pixels mark no record (multimesh_cull.glsl).
 }
 
 // As _render_list_template() finds it for a hardware draw (ShaderSpecialization::motion_one_call).
@@ -7169,6 +7219,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Software rasterizer (docs/ideas/software-raster.md): decided before the opaque list's cluster jobs are made.
 	const bool resolve_wanted = !is_reflection_probe && rb_data.is_valid() && _visibility_resolve_wanted(p_render_data, is_reflection_probe, using_voxelgi, rb);
 	_software_raster_begin(p_render_data, resolve_wanted && visibility_resolve.meshes, reverse_cull);
+	visibility_resolve.pass_key = rb_data.is_valid() ? rb_data->visibility_resolve_pass_key : 0; // the last frame's
 	_visibility_resolve_begin(resolve_wanted && !reverse_cull);
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
 	software_raster.view = false;
@@ -7633,6 +7684,24 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
 	}
 
+	// Colour after the prepass: opaque pipelines test depth EQUAL there (scene_shader.depth_prepass_enabled), so a pixel
+	// the prepass cut out fails the test without the alpha test or crossfade dither running again (UE 5.8 "masked
+	// materials only in early Z"; docs/ideas/gpu-driven-plants.md, step 5l).
+	scene_state.color_after_prepass = depth_pre_pass && scene_shader.depth_prepass_enabled && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_skip_cutout");
+
+	const uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
+	const RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
+	// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): a colour pass of one view.
+	const bool resolve_opaque = visibility_resolve.active && depth_pre_pass && (opaque_color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS)) == 0 && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED;
+	if (visibility_resolve.multimeshes) {
+		const uint32_t pass_key = _visibility_resolve_pass_key(RD::get_singleton()->framebuffer_get_format(opaque_framebuffer), opaque_color_pass_flags, base_specialization, p_render_data->directional_light_soft_shadows);
+		if (!resolve_opaque || pass_key != visibility_resolve.pass_key) {
+			_visibility_resolve_records_forward();
+		}
+		visibility_resolve.pass_key = pass_key;
+		rb_data->visibility_resolve_pass_key = pass_key;
+	}
+
 	// The motion pass's MultiMeshes against the prepass's depth (docs/ideas/gpu-driven-plants.md, step 2b). Always
 	// called: without a usable depth the jobs cull by the view alone, and their draws still get their instances.
 	_mm_cull_dispatch_occlusion(p_render_data, rb, depth_pre_pass && !use_msaa && !is_reflection_probe);
@@ -7663,11 +7732,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
-	// Colour after the prepass: opaque pipelines test depth EQUAL there (scene_shader.depth_prepass_enabled), so a pixel
-	// the prepass cut out fails the test without the alpha test or crossfade dither running again (UE 5.8 "masked
-	// materials only in early Z"; docs/ideas/gpu-driven-plants.md, step 5l).
-	scene_state.color_after_prepass = depth_pre_pass && scene_shader.depth_prepass_enabled && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_skip_cutout");
-
 	{
 		bool render_motion_pass = !render_list[RENDER_LIST_MOTION].elements.is_empty();
 
@@ -7686,12 +7750,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				}
 			}
 
-			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
-			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
 			render_list_params.own_depth = probe_own_depth;
-			// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): a colour pass without motion vectors or views.
-			if (visibility_resolve.active && depth_pre_pass && (opaque_color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS)) == 0 && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
+			if (resolve_opaque) {
 				const uint64_t prepare_from = OS::get_singleton()->get_ticks_usec();
 				if (!visibility_resolve.prepared) {
 					_visibility_resolve_prepare(p_render_data); // else the software rasterizer's, this render

@@ -232,7 +232,8 @@ shows come to 3.5 million runs, and to about 0.9 million once the block's pixels
   "Adventures with Deferred Texturing in Horizon Forbidden West", GDC 2022).
 - **Culls.** Draws the resolve takes are left out of the colour pass's second cull.
 - **Compiles.** The material's shader and pipeline are made on worker threads. Until then its surfaces are drawn forward.
-  A view of another format or other quality settings can still wait for a pipeline.
+  The pipeline also follows the colour pass (targets, separate specular, fog, area lights), so an element is ready for the
+  view's last colour pass; a frame whose pass turns out another draws its MultiMeshes forward and asks again.
 - **One pose in two shaders.** The flutter's phases came from `fract(sin(dot(position)) * 43758)`. One rounded bit in the
   position is another phase there, and the fragment stage rounds differently from the vertex stage, so some leaves stood in
   another pose than the one the prepass drew. The phases now come from an integer hash (PCG, Jarzynski and Olano 2020) of
