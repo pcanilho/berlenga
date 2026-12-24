@@ -43,8 +43,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SENTINELS = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
 # With what no sentinel launch draws: the raster scenes on the Mobile renderer, and docs/bench/mobile_smoke with --measure.
-# valley_floor and valley_jump: shots of docs/bench/landscape/reach_shots.txt, on foot, settled and right after a jump.
-SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test", "valley_floor", "valley_jump")
+# valley_floor, valley_jump and valley_ssao: shots of docs/bench/landscape/reach_shots.txt, on foot, settled, right after a jump,
+# and with ambient occlusion, which has the depth pass write normals.
+SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test", "valley_floor", "valley_jump", "valley_ssao")
 # Where speed-ups live. A new group of settings belongs here.
 GROUPS = (
     "rendering/environment/sky/",
