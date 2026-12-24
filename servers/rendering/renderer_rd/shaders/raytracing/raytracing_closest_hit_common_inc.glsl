@@ -511,8 +511,9 @@ vec3 rt_prev_world_pos(uint p_geometry_idx, uint p_instance_id, vec3 p_prev_obj_
 	return (prev_model * vec4(p_prev_obj_pos, 1.0)).xyz;
 }
 
-// Previous-frame world position of the current closest-hit point.
-vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
+// Previous-frame world position of the current closest-hit point: through rt_hit_prev_world_pos() only.
+vec3 rt_find_hit_prev_world_pos(vec3 hit_pos) {
+	rt_leaf_count(RT_LEAF_COUNT_MOTION_LOOKUPS);
 	uint geom_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geom_idx];
 	// A still, undeformed instance was where it is now: exact, and no world-to-object round trip
@@ -543,6 +544,32 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	return rt_prev_world_pos(geom_idx, uint(RT_INSTANCE_ID), prev_obj_pos, mat4(gl_ObjectToWorldEXT));
 }
 
+// The motion vector, the lights' reuse, the reflection's motion and the guides all ask where the hit point was. Finding it
+// reads the instance's motion and, on a deformed mesh, the triangle's last pose, and drivers inline every call, so the
+// lighting finds it in one place, before all of them (shade_and_bounce()), for the hits that will ask
+// (rt_hit_asks_prev_world_pos()); this hands it out. With rendering/pathtracing/hit_motion_once off each one finds it.
+vec3 rt_hit_prev_pos = vec3(0.0);
+vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
+#ifdef RT_HIT_MOTION_ONCE
+	return rt_hit_prev_pos;
+#else
+	return rt_find_hit_prev_world_pos(hit_pos);
+#endif
+}
+
+// The hits whose lighting reads rt_hit_prev_world_pos(): the camera's first sample, its transparent layers and, with
+// indirect reuse, its other samples; guide rays; and the bounce that may stand in for the camera's mirror.
+bool rt_hit_asks_prev_world_pos(uint p_flags) {
+	if (rt_hit_bounces(p_flags) == 0u) {
+		return is_sample_zero(p_flags) || (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u;
+	}
+#ifdef DLSS_RR_ENABLED
+	return (p_flags & (GUIDE_RAY_FLAG | DLSS_RR_REPLACE_PENDING_FLAG)) != 0u;
+#else
+	return false;
+#endif
+}
+
 void rt_store_velocity(vec3 hit_pos) {
 	imageStore(rt_velocity_image, ivec2(RT_LAUNCH_ID.xy), vec4(rt_motion_vector(hit_pos, rt_hit_prev_world_pos(hit_pos)), 0.0, 0.0));
 }
@@ -555,6 +582,17 @@ void write_primary_hit_velocity(vec3 hit_pos) {
 		return;
 	}
 	rt_store_velocity(hit_pos);
+}
+
+// Finds where the hit point was, for the hits that ask, and writes the camera's motion vector.
+void rt_hit_motion(vec3 hit_pos) {
+	if (rt_hit_asks_prev_world_pos(payload.packed_bounces_flags)) {
+#ifdef RT_HIT_MOTION_ONCE
+		rt_hit_prev_pos = rt_find_hit_prev_world_pos(hit_pos);
+#endif
+		rt_leaf_count(RT_LEAF_COUNT_MOTION_HITS);
+		write_primary_hit_velocity(hit_pos);
+	}
 }
 
 // ============================================================================
@@ -2348,6 +2386,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	m = default_material_result(h.geometry_normal);
 	m.albedo = vec3(0.4);
 #endif
+	rt_hit_motion(h.hit_pos);
 	// Any-hit already rejected alpha-scissored texels.
 	m.alpha = rt_entry_alpha(rt_entry_material(h.geometry_idx), m.alpha, 0.0);
 #ifdef RT_DEBUG_ENABLED
@@ -2447,31 +2486,31 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	// A transparency peel layer and an opaque hit run the same two heavy steps, surface light and the next ray, so
 	// each is called once below for both: drivers inline every call, and a second call site would be a second copy
 	// of the whole lighting code in the compiled hit shader (docs/ideas/optimisation.md, "One call site").
-	bool peel = (ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u;
+	bool peel = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_BLENDED_LAYERS) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u;
 	bool shade = true;
 	bool shade_indirect = false;
 	// Peel layer: shade like an opaque hit, apply its blend operation, no bounce.
 	// Raygen pre-scales throughput by the running transmittance and owns
 	// path continuation; this only reports (t, alpha) and its own light.
-	uint mat_flags = 0u;
+	uint mat_flags = rt_entry_material_flags(h.geometry_idx);
 	uint bclass = 0u;
 	bool depth_barrier = false;
 	float material_alpha = 0.0;
 	float peel_alpha = 0.0;
 	float continuation_alpha = 0.0;
-	vec3 branch_fog = vec3(0.0);
+	// Environment fog for this ray segment, before the surface's own light: one call for the layer and the opaque hit.
+	vec3 segment_fog = vec3(0.0);
+	vec3 fogged_throughput = ps.throughput;
+	apply_segment_fog(gl_HitTEXT, mat_flags, rt_hit_bounces(ps.packed_bounces_flags) == 0u, segment_fog, fogged_throughput);
 	// Opaque hit.
 	uint total_bounces = 0u;
 	uint diffuse_bounces = 0u;
 	bool rc_training = false;
 	bool ir_x2 = false;
 	if (peel) {
-		mat_flags = rt_entry_material_flags(h.geometry_idx);
 		bclass = (mat_flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
 		depth_barrier = (mat_flags & RT_MAT_FLAG_DEPTH_DRAW_ALWAYS) != 0u;
 		material_alpha = clamp(m.alpha, 0.0, 1.0);
-		vec3 fogged_throughput = ps.throughput;
-		apply_segment_fog(gl_HitTEXT, mat_flags, rt_hit_bounces(ps.packed_bounces_flags) == 0u, branch_fog, fogged_throughput);
 		if (bclass == RT_BLEND_CLASS_MUL) {
 			// Mul contributes no light; its color folds into the scalar T.
 			peel_alpha = clamp(1.0 - luminance(m.albedo), 0.0, 1.0);
@@ -2505,8 +2544,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			}
 		}
 
-		// Environment fog for this ray segment (before surface contribution).
-		apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), total_bounces == 0u, ps.radiance, ps.throughput);
+		ps.radiance += segment_fog;
+		ps.throughput = fogged_throughput;
 
 		// Radiance cache: a rough surface a bounce reaches reads all it sends back, its own light
 		// included, from the cell around it, and the path ends. Training pixels shade and trace
@@ -2597,9 +2636,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// direct light scaled by its factor alone, so its bounce takes the same.
 			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? rt_premul_factor : material_alpha;
 			if (bclass != RT_BLEND_CLASS_ADD && bclass != RT_BLEND_CLASS_SUB) {
-				ps.radiance += branch_fog * material_alpha;
+				ps.radiance += segment_fog * material_alpha;
 #ifdef RT_STAGE_SHADE
-				rt_sh_radiance_open += branch_fog * material_alpha;
+				rt_sh_radiance_open += segment_fog * material_alpha;
 #endif
 			}
 
