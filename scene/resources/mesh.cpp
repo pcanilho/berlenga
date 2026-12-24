@@ -2333,6 +2333,16 @@ float ArrayMesh::get_parts_thinning() const {
 	return parts_thinning;
 }
 
+void ArrayMesh::set_part_thinning_error(float p_error) {
+	_create_if_empty();
+	part_thinning_error = MAX(p_error, 0.0f);
+	RS::get_singleton()->mesh_set_part_thinning_error(mesh, part_thinning_error);
+}
+
+float ArrayMesh::get_part_thinning_error() const {
+	return part_thinning_error;
+}
+
 void ArrayMesh::_update_ray_planes() {
 	_create_if_empty();
 	if (ray_planes.is_null() || ray_planes_error <= 0.0f) {
@@ -2454,6 +2464,8 @@ void ArrayMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_cluster_lod_enabled"), &ArrayMesh::is_cluster_lod_enabled);
 	ClassDB::bind_method(D_METHOD("set_parts_thinning", "keep_per_level"), &ArrayMesh::set_parts_thinning);
 	ClassDB::bind_method(D_METHOD("get_parts_thinning"), &ArrayMesh::get_parts_thinning);
+	ClassDB::bind_method(D_METHOD("set_part_thinning_error", "error"), &ArrayMesh::set_part_thinning_error);
+	ClassDB::bind_method(D_METHOD("get_part_thinning_error"), &ArrayMesh::get_part_thinning_error);
 	ClassDB::bind_method(D_METHOD("set_ray_planes", "planes"), &ArrayMesh::set_ray_planes);
 	ClassDB::bind_method(D_METHOD("get_ray_planes"), &ArrayMesh::get_ray_planes);
 	ClassDB::bind_method(D_METHOD("set_ray_planes_error", "error"), &ArrayMesh::set_ray_planes_error);
@@ -2478,6 +2490,7 @@ void ArrayMesh::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "shadow_mesh", PROPERTY_HINT_RESOURCE_TYPE, ArrayMesh::get_class_static()), "set_shadow_mesh", "get_shadow_mesh");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "parts", PROPERTY_HINT_ARRAY_TYPE, "MultiMesh"), "set_parts", "get_parts");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "parts_thinning", PROPERTY_HINT_RANGE, "0.375,1,0.125"), "set_parts_thinning", "get_parts_thinning");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "part_thinning_error", PROPERTY_HINT_RANGE, "0,1,0.0001,or_greater,suffix:m"), "set_part_thinning_error", "get_part_thinning_error");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ray_planes", PROPERTY_HINT_RESOURCE_TYPE, Mesh::get_class_static()), "set_ray_planes", "get_ray_planes");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_planes_error", PROPERTY_HINT_RANGE, "0,100,0.001,or_greater,suffix:m"), "set_ray_planes_error", "get_ray_planes_error");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ray_cards", PROPERTY_HINT_RESOURCE_TYPE, Mesh::get_class_static()), "set_ray_cards", "get_ray_cards");

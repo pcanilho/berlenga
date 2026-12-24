@@ -188,9 +188,9 @@ void PollenCloud3D::update_sources() {
 	// covered nearest first; each sheds by the wind half a metre up (the panicles).
 	if (max_grass_sources > 0 && grass_share > 0.0f) {
 		LocalVector<Cand> sward;
-		const TypedArray<Node> found = get_tree()->get_root()->find_children("*", "GrassField3D", true, false);
+		const Vector<Node *> found = get_tree()->get_nodes_in_group(SNAME("_grass_fields"));
 		for (int f = 0; f < found.size(); f++) {
-			const GrassField3D *gf = Object::cast_to<GrassField3D>(found[f].operator Object *());
+			const GrassField3D *gf = Object::cast_to<GrassField3D>(found[f]);
 			if (!gf || !gf->is_visible_in_tree()) {
 				continue;
 			}

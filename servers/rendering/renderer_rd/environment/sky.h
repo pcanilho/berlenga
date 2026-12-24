@@ -253,6 +253,7 @@ public:
 			float hidden_mask_scale[2]; // 8 - 472: the screen's size over the hidden mask's block
 			uint32_t reprojection_block_height; // 4 - 476: as reprojection_block, between the pass's rows (alternate_frames: half)
 			float pad_hidden_mask; // 4 - 480
+			float reproject_uv[4]; // 16 - 496: the half resolution pass's uv to the screen's: scale, offset
 		};
 
 		UBO ubo;

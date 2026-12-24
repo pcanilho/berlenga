@@ -524,9 +524,38 @@ MeshInstance3D *body_mesh(Node *p_body) {
 	return mesh;
 }
 
+// Calls p_function(owner, part, shape) for each shape p_body holds itself, with no CollisionShape3D behind it: shapes
+// added to it with create_shape_owner(null), as RockField3D adds its stones'.
+template <typename F>
+void for_own_shapes(CollisionObject3D *p_body, F p_function) {
+	List<uint32_t> owners;
+	p_body->get_shape_owners(&owners);
+	for (const uint32_t owner : owners) {
+		if (p_body->shape_owner_get_owner(owner) != nullptr) {
+			continue;
+		}
+		const int count = p_body->shape_owner_get_shape_count(owner);
+		for (int part = 0; part < count; part++) {
+			p_function(owner, part, p_body->shape_owner_get_shape(owner, part));
+		}
+	}
+}
+
+// Which shapes p_body holds itself: 0 with none, another number when one comes, goes or is replaced.
+uint32_t own_shapes_signature(CollisionObject3D *p_body) {
+	uint32_t signature = 0;
+	for_own_shapes(p_body, [&](uint32_t p_owner, int p_part, const Ref<Shape3D> &p_shape) {
+		signature = hash_murmur3_one_32(p_owner, signature);
+		signature = hash_murmur3_one_32(p_part, signature);
+		signature = MAX(1u, hash_murmur3_one_64(p_shape->get_instance_id(), signature));
+	});
+	return signature;
+}
+
 // Whether body p_node has a collision shape that is traced (not a trigger volume, not hidden or disabled).
-bool body_has_traced_shape(const Node *p_node) {
-	if (!Object::cast_to<CollisionObject3D>(p_node) || Object::cast_to<Area3D>(p_node)) {
+bool body_has_traced_shape(Node *p_node) {
+	CollisionObject3D *body = Object::cast_to<CollisionObject3D>(p_node);
+	if (body == nullptr || Object::cast_to<Area3D>(p_node)) {
 		return false;
 	}
 	for (int i = 0; i < p_node->get_child_count(); i++) {
@@ -535,7 +564,13 @@ bool body_has_traced_shape(const Node *p_node) {
 			return true;
 		}
 	}
-	return false;
+	bool own = false;
+	if (body->is_visible_in_tree()) {
+		for_own_shapes(body, [&](uint32_t p_owner, int p_part, const Ref<Shape3D> &p_shape) {
+			own = own || !body->is_shape_owner_disabled(p_owner);
+		});
+	}
+	return own;
 }
 
 // Whether a mesh has its own collision: a body under it, or one beside it that takes it as its mesh (body_mesh). Its
@@ -578,7 +613,7 @@ void body_look(Node *p_body, Color &r_albedo, Color &r_emission) {
 
 // Whether the GI keeps track of a node: a light (which ones it uses is chosen each frame, as lights are often hidden
 // and shown rather than added and removed), a reflection probe, a collision shape of a body (an Area3D's are trigger
-// volumes, not surfaces: they neither block nor bounce light) or a mesh outside any body (which gives off light as its
+// volumes, not surfaces: they neither block nor bounce light), a body (for the shapes it holds itself) or a mesh outside any body (which gives off light as its
 // bounding box when it's emissive).
 bool is_tracked(const Node *p_node) {
 	if (Object::cast_to<Light3D>(p_node) || Object::cast_to<ReflectionProbe>(p_node)) {
@@ -586,6 +621,9 @@ bool is_tracked(const Node *p_node) {
 	}
 	if (Object::cast_to<CollisionShape3D>(p_node)) {
 		return Object::cast_to<CollisionObject3D>(p_node->get_parent()) && !Object::cast_to<Area3D>(p_node->get_parent());
+	}
+	if (Object::cast_to<CollisionObject3D>(p_node)) {
+		return !Object::cast_to<Area3D>(p_node);
 	}
 	return Object::cast_to<MeshInstance3D>(p_node) && !Object::cast_to<CollisionObject3D>(p_node->get_parent());
 }
@@ -980,6 +1018,8 @@ Pair<Color, Color> PXTGI3D::_look_of(Node *p_node) const {
 	Pair<Color, Color> look;
 	if (MeshInstance3D *mesh = Object::cast_to<MeshInstance3D>(p_node)) {
 		mesh_look(mesh, look.first, look.second);
+	} else if (Object::cast_to<CollisionObject3D>(p_node)) {
+		body_look(p_node, look.first, look.second);
 	} else {
 		body_look(p_node->get_parent(), look.first, look.second);
 	}
@@ -995,8 +1035,13 @@ void PXTGI3D::_restyle_slice(LocalVector<int> &r_changed) {
 		const ObjectID id = look_order[look_cursor++ % count];
 		Node *node = ObjectDB::get_instance<Node>(id);
 		Pair<Color, Color> *known = looks.getptr(id);
+		CollisionObject3D *body = Object::cast_to<CollisionObject3D>(node);
+		if (body) {
+			const uint32_t *own = own_shapes.getptr(id);
+			tracked_changed = tracked_changed || own_shapes_signature(body) != (own ? *own : 0);
+		}
 		if (node == nullptr || known == nullptr) {
-			continue;
+			continue; // gone, or a body with no shapes of its own, whose look nothing takes
 		}
 		const Pair<Color, Color> look = _look_of(node);
 		const int *index = entry_of.getptr(id);
@@ -1017,6 +1062,16 @@ void PXTGI3D::_restyle_slice(LocalVector<int> &r_changed) {
 			shapes[*index].albedo = look.first;
 			shapes[*index].emission = look.second;
 			r_changed.push_back(*index);
+		}
+		const LocalVector<int> *entries = body ? body_entries.getptr(id) : nullptr;
+		if (entries) {
+			for (const int i : *entries) {
+				if (shapes[i].shape_node == id) {
+					shapes[i].albedo = look.first;
+					shapes[i].emission = look.second;
+					r_changed.push_back(i);
+				}
+			}
 		}
 	}
 }
@@ -1142,6 +1197,15 @@ Vector3 PXTGI3D::_emissive_facing(int p_index) {
 	return mesh->get_global_basis().inverse().transposed().xform(mean).normalized();
 }
 
+// Which Shape3D p_entry is, with its hull or mesh built.
+void PXTGI3D::_set_entry_shape(ShapeEntry &r_entry, const Ref<Shape3D> &p_shape) {
+	r_entry.shape_resource = p_shape->get_instance_id();
+	if (const GeometryBlock *block = _geometry_for(p_shape)) {
+		r_entry.geometry_type = block->type;
+		r_entry.local_bounds = block->bounds;
+	}
+}
+
 void PXTGI3D::_rescan() {
 	Node *root = _scan_root();
 	if (root->get_instance_id() != tracked_root) {
@@ -1159,6 +1223,7 @@ void PXTGI3D::_rescan() {
 	probes.clear();
 	look_order.clear();
 	entry_of.clear();
+	own_shapes.clear();
 	for (const ObjectID &id : tracked) {
 		Node *n = ObjectDB::get_instance<Node>(id);
 		if (n == nullptr) {
@@ -1179,6 +1244,16 @@ void PXTGI3D::_rescan() {
 		} else if (Object::cast_to<Light3D>(n)) {
 			continue;
 		}
+		CollisionObject3D *body = Object::cast_to<CollisionObject3D>(n);
+		if (body) {
+			const uint32_t signature = own_shapes_signature(body);
+			if (signature == 0) {
+				looks.erase(id);
+				look_order.push_back(id); // looked at again: it may be given some
+				continue;
+			}
+			own_shapes.insert(id, signature);
+		}
 		const Pair<Color, Color> *look = looks.getptr(id);
 		if (look == nullptr) {
 			look = &looks.insert(id, _look_of(n))->value;
@@ -1195,15 +1270,21 @@ void PXTGI3D::_rescan() {
 				continue;
 			}
 			entry.mesh_proxy = true;
+		} else if (body) {
+			entry.fixed = Object::cast_to<StaticBody3D>(body) && !Object::cast_to<AnimatableBody3D>(body);
+			for_own_shapes(body, [&](uint32_t p_owner, int p_part, const Ref<Shape3D> &p_shape) {
+				ShapeEntry own = entry;
+				own.owner = p_owner;
+				own.part = p_part;
+				_set_entry_shape(own, p_shape);
+				shapes.push_back(own);
+			});
+			continue;
 		} else {
 			CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(n);
 			entry.fixed = Object::cast_to<StaticBody3D>(cs->get_parent()) && !Object::cast_to<AnimatableBody3D>(cs->get_parent());
 			if (cs->get_shape().is_valid()) {
-				entry.shape_resource = cs->get_shape()->get_instance_id();
-				if (const GeometryBlock *block = _geometry_for(cs->get_shape())) {
-					entry.geometry_type = block->type;
-					entry.local_bounds = block->bounds;
-				}
+				_set_entry_shape(entry, cs->get_shape());
 			}
 		}
 		entry_of.insert(id, shapes.size());
@@ -1226,6 +1307,11 @@ void PXTGI3D::_rescan() {
 		} else if (CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(node)) {
 			body_entries[cs->get_parent()->get_instance_id()].push_back(i);
 			shape_signature = hash_murmur3_one_64(cs->get_shape().is_valid() ? uint64_t(cs->get_shape()->get_instance_id()) : 0, shape_signature);
+		} else {
+			body_entries[shapes[i].shape_node].push_back(i);
+			shape_signature = hash_murmur3_one_32(shapes[i].owner, shape_signature);
+			shape_signature = hash_murmur3_one_32(shapes[i].part, shape_signature);
+			shape_signature = hash_murmur3_one_64(shapes[i].shape_resource, shape_signature);
 		}
 	}
 	mesh_shapes = false;
@@ -1237,8 +1323,7 @@ void PXTGI3D::_rescan() {
 	uint32_t signature = 0;
 	for (const ShapeEntry &entry : shapes) {
 		if (entry.geometry_type) {
-			CollisionShape3D *cs = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node);
-			signature = hash_murmur3_one_64(cs ? uint64_t(cs->get_shape()->get_instance_id()) : 0, signature);
+			signature = hash_murmur3_one_64(entry.shape_resource, signature);
 		}
 	}
 	const bool rebuild = signature != geometry_signature;
@@ -1252,8 +1337,7 @@ void PXTGI3D::_rescan() {
 		if (!entry.geometry_type) {
 			continue;
 		}
-		CollisionShape3D *cs = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node);
-		const ObjectID shape_id = cs->get_shape()->get_instance_id();
+		const ObjectID shape_id = entry.shape_resource;
 		if (const Vector2i *at = placed.getptr(shape_id)) {
 			entry.geometry_a = at->x;
 			entry.geometry_b = at->y;
@@ -1327,12 +1411,23 @@ bool PXTGI3D::_shape_frame(int p_index, Transform3D &r_to_world, float &r_type, 
 		extents = bounds.size * 0.5f;
 		to_world = mesh->get_global_transform() * Transform3D(Basis(), bounds.get_center());
 	} else {
-		CollisionShape3D *cs = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node);
-		if (cs == nullptr || cs->is_disabled() || !cs->is_inside_tree() || !cs->is_visible_in_tree() || cs->get_shape().is_null()) {
-			return false;
+		Ref<Shape3D> shape;
+		if (entry.owner != ShapeEntry::HAS_NODE) {
+			// A body's own shape. Its owner or its part may have gone since the shapes were found.
+			CollisionObject3D *body = ObjectDB::get_instance<CollisionObject3D>(entry.shape_node);
+			if (body == nullptr || !body->is_inside_tree() || !body->is_visible_in_tree() || !body->has_shape_owner(entry.owner) || body->is_shape_owner_disabled(entry.owner) || entry.part >= body->shape_owner_get_shape_count(entry.owner)) {
+				return false;
+			}
+			to_world = body->get_global_transform() * body->shape_owner_get_transform(entry.owner);
+			shape = body->shape_owner_get_shape(entry.owner, entry.part);
+		} else {
+			CollisionShape3D *cs = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node);
+			if (cs == nullptr || cs->is_disabled() || !cs->is_inside_tree() || !cs->is_visible_in_tree() || cs->get_shape().is_null()) {
+				return false;
+			}
+			to_world = cs->get_global_transform();
+			shape = cs->get_shape();
 		}
-		to_world = cs->get_global_transform();
-		Ref<Shape3D> shape = cs->get_shape();
 		if (entry.geometry_type) {
 			type = float(entry.geometry_type);
 		} else if (Ref<BoxShape3D> box = shape; box.is_valid()) {
@@ -1411,7 +1506,10 @@ bool PXTGI3D::_refresh_entry(int p_index, float *r_out, AABB &r_bounds) {
 	const Transform3D to_world = entry.in_body;
 	_pack_entry(p_index, to_world, entry.type, entry.extents, r_out, r_bounds);
 	if (!entry.mesh_proxy) {
-		const Node3D *body = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node)->get_parent_node_3d();
+		const Node3D *body = ObjectDB::get_instance<Node3D>(entry.shape_node);
+		if (entry.owner == ShapeEntry::HAS_NODE) {
+			body = body->get_parent_node_3d();
+		}
 		if (body) {
 			entry.in_body = body->get_global_transform().affine_inverse() * to_world;
 			entry.posed = true;
@@ -1912,6 +2010,7 @@ void PXTGI3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_reflection_mode"), &PXTGI3D::get_reflection_mode);
 	ClassDB::bind_method(D_METHOD("set_reflection_roughness_cutoff", "roughness"), &PXTGI3D::set_reflection_roughness_cutoff);
 	ClassDB::bind_method(D_METHOD("get_reflection_roughness_cutoff"), &PXTGI3D::get_reflection_roughness_cutoff);
+	ClassDB::bind_method(D_METHOD("get_traced_shape_count"), &PXTGI3D::get_traced_shape_count);
 	ClassDB::bind_method(D_METHOD("set_debug", "mode"), &PXTGI3D::set_debug);
 	ClassDB::bind_method(D_METHOD("get_debug"), &PXTGI3D::get_debug);
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "intensity", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_intensity", "get_intensity");

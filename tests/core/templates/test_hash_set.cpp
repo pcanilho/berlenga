@@ -255,4 +255,29 @@ TEST_CASE("[HashSet] Equality") {
 	CHECK(HashSet<int>{ 1, 2, 3 } != HashSet<int>{ 1, 2, 8 });
 }
 
+TEST_CASE("[HashSet] Small sets have a small table, and keep their elements and order as it grows") {
+	HashSet<int> set;
+	const uint32_t first = set.get_capacity();
+	CHECK(first < 23);
+	for (int i = 0; i < 100; i++) {
+		set.insert(i * 7);
+		CHECK(set.size() == uint32_t(i + 1));
+		if (i < 3) {
+			CHECK(set.get_capacity() == first);
+		}
+		int expected = 0;
+		for (const int &E : set) {
+			CHECK(E == expected * 7);
+			expected++;
+		}
+		CHECK(expected == i + 1);
+	}
+	for (int i = 0; i < 100; i += 2) {
+		CHECK(set.erase(i * 7));
+	}
+	CHECK(set.size() == 50);
+	CHECK(set.has(7));
+	CHECK_FALSE(set.has(14));
+}
+
 } // namespace TestHashSet

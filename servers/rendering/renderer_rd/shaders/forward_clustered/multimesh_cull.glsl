@@ -119,7 +119,8 @@ struct Job {
 	uint plane_count;
 	uint list_offset; // first uint of this job's index list
 	uint counter;
-	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED
+	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED; 32: a shadow view's;
+	// bits 8-11: the first of the last bands whose levels draw nothing, 0: none
 	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
 	float state_time; // this frame's time, as the state's header holds it once written this frame
 	uint lod_bands; // LOD bands (step 3b): band b's list starts at list_offset + b * count, its counter at counter + b
@@ -190,7 +191,21 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer CommandCounters {
 command_counters;
 
 // The Mobile renderer runs none of the passes below (MM_CULL_BASIC): without their buffers its passes read at most 8
-// storage buffers a stage, where some phones allow 8 or 16 (docs/ideas/mobile-multimesh-culling.md).
+// storage buffers a stage, where some phones allow 8 or 16 (docs/ideas/mobile-multimesh-culling.md). Its two-phase
+// occlusion (docs/ideas/mobile-occlusion-culling.md) keeps its counts in the counters buffer, in parts of
+// params.group_base counters each: the records kept, those phase 1 kept, those phase 2 left hidden, and per job, in its
+// first counter's place, how long its list of rejected records is.
+#ifdef MM_CULL_BASIC
+#define PHASE_ONE_COUNT(m_counter) counters.data[params.group_base + (m_counter)]
+#define HIDDEN_COUNT(m_counter) counters.data[params.group_base * 2u + (m_counter)]
+#define REJECT_COUNT(m_job) counters.data[params.group_base * 3u + (m_job).counter]
+#define REJECT_RECORDS(m_job) ((m_job).reject_offset)
+#else
+#define PHASE_ONE_COUNT(m_counter) phase_one_counters.data[m_counter]
+#define REJECT_COUNT(m_job) lists.data[(m_job).reject_offset]
+#define REJECT_RECORDS(m_job) ((m_job).reject_offset + 1u)
+#endif
+
 #ifndef MM_CULL_BASIC
 
 // Two-phase prepass occlusion: the counters as phase 1 left them (copied before phase 2 appends after them).
@@ -286,6 +301,7 @@ cluster_batch;
 // command whose range did not fit draws every part of its kept records, as with the setting off.
 #define PART_LIST_FLAG 0x80000000u
 #define PART_UNCUT 0xFFFFFFFFu
+#define PART_GROUP_ROW 1024u // workgroups along x (MODE_PART_ARGS)
 #define MM_BANDS 8u // MM_CULL_MAX_BANDS
 
 struct PartJob {
@@ -364,13 +380,13 @@ layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
 	uint args[3]; // the indirect dispatch of MODE_PART_CULL
 	uint used; // workgroups given out
 	uint first; // the pass's first workgroup
+	uint given; // and how many it has
 	uint capacity;
 	uint table_base; // in the list buffer: the range of each workgroup
 	uint region_base; // in the list buffer: 64 slots per workgroup
 	uint tested; // this frame's totals (RenderingServer.get_perf_feature_counters())
 	uint kept;
 	uint uncut;
-	uint pad;
 	PartRange ranges[]; // per command, then per phase 2 copy
 }
 part_ranges;
@@ -639,9 +655,9 @@ layout(push_constant, std430) uniform Params {
 	uint job;
 	uint command_count;
 	uint run;
-	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
-	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
-	uint group_base; // MM_CULL_BATCHED, and MODE_CLUSTER_FILL with MM_CLUSTER_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries)
+	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start. MODE_CULL in RUN_RECULL: 1 + where in counters to count what the depth hides, and next to it what has no mark (0: not counted)
+	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j); MODE_PART_SETUP: 1 to leave out shadow views' commands
+	uint group_base; // MM_CULL_BATCHED, and MODE_CLUSTER_FILL with MM_CLUSTER_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries); MM_CULL_BASIC: the counters in a part of the counters buffer
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
 	uint pad3;
 }
@@ -680,9 +696,16 @@ uint assembly_thin_parts(uint word, uint level) {
 // The part records a command's band keeps of each record. Levels count past the surface's shadow-only ones: those thin
 // nothing (MeshStorage::parts_thin_level()).
 uint assembly_band_parts(uvec4 assembly, uint band) {
-	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
-	uint shadow_only = assembly.w & 0xFFu;
-	return max(assembly_thin_parts(assembly.x, lod > shadow_only ? lod - shadow_only : 0u), 1u);
+	uint lod = assembly.y;
+	if (band > 0u) { // The band-th level of assembly.z (multimesh_band_lod()).
+		uint levels = assembly.z;
+		for (uint b = 1u; b < band; b++) {
+			levels &= levels - 1u;
+		}
+		lod = uint(findLSB(levels));
+	}
+	uint whole = assembly.w & 0xFFu; // MeshStorage::mesh_surface_get_whole_lod_count()
+	return max(assembly_thin_parts(assembly.x, lod > whole ? lod - whole : 0u), 1u);
 }
 
 // Where a band's list starts, from the job's list_offset (RenderForwardClustered::_mm_job_band_start()). A record is in
@@ -726,10 +749,10 @@ void main() {
 #endif
 	if (params.run == RUN_PHASE_2) {
 		// The records phase 1 hid behind last frame's pyramid, tested again against this frame's.
-		if (j.reject_offset == 0xFFFFFFFFu || index >= lists.data[j.reject_offset]) {
+		if (j.reject_offset == 0xFFFFFFFFu || index >= REJECT_COUNT(j)) {
 			return;
 		}
-		index = lists.data[j.reject_offset + 1u + index];
+		index = lists.data[REJECT_RECORDS(j) + index];
 	}
 	if (index >= j.count) {
 		return;
@@ -778,6 +801,7 @@ void main() {
 		}
 #endif
 		bool visible = true;
+		bool hidden = false; // behind this frame's depth too: only counted, by the level it would have drawn
 		uint ordered_band = 0xFFFFFFFFu; // an ordered job's band for this record in this view, none when culled
 		uint ordered_entry = 0u;
 		// The material's instance_state() said it draws nothing this frame (CULL).
@@ -830,12 +854,18 @@ void main() {
 		bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || j.reject_offset != 0xFFFFFFFFu);
 		if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
 			visible = false;
-			if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
-				uint r = atomicAdd(lists.data[j.reject_offset], 1u);
-				lists.data[j.reject_offset + 1u + r] = index;
+			if (params.run == RUN_RECULL && params.phase_two_commands != 0u) {
+				atomicAdd(counters.data[params.phase_two_commands - 1u], 1u);
 			}
+			if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
+				uint r = atomicAdd(REJECT_COUNT(j), 1u);
+				lists.data[REJECT_RECORDS(j) + r] = index;
+			}
+#ifdef MM_CULL_BASIC
+			hidden = params.run == RUN_PHASE_2;
+#endif
 		}
-		if (visible) {
+		if (visible || hidden) {
 			// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
 			// distance to the nearest point of its box, times the multiplier, at least the floor), with the record's own
 			// scale on the mesh's error as the instance's scale is. The mesh's own box, not the culling one: that holds
@@ -864,11 +894,23 @@ void main() {
 			// Step 5j: after the prepass, a record none of whose triangles a prepass pixel kept draws nothing in the colour
 			// or motion pass, whose depth test against the prepass's depth rejects every fragment it would draw (Haar and
 			// Aaltonen 2015 and Horizon Forbidden West's foliage prepass: what the prepass shows is all that is shaded).
-			bool kept = true;
-#ifndef MM_CULL_BASIC
+			const uint empty_band = (j.flags >> 8u) & 0xFu;
+			bool kept = empty_band == 0u || band < empty_band;
+#ifdef MM_CULL_BASIC
+			if (hidden) {
+				if (kept) {
+					atomicAdd(HIDDEN_COUNT(j.counter + band), 1u);
+				}
+				kept = false;
+			}
+#else
 			if (params.visible_filter != 0u && j.visible_base != 0xFFFFFFFFu && ((j.flags & 1u) != 0u || params.run == RUN_RECULL)) {
 				uint key = j.visible_base + index;
-				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
+				const bool marked = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
+				if (kept && !marked && params.run == RUN_RECULL && params.phase_two_commands != 0u) {
+					atomicAdd(counters.data[params.phase_two_commands], 1u);
+				}
+				kept = kept && marked;
 			}
 #endif
 			if (kept && (j.flags & MM_JOB_ORDERED) != 0u) {
@@ -1174,6 +1216,9 @@ void main() {
 	if ((assembly.w >> 8u) == 0u) {
 		return;
 	}
+	if (params.visible_filter != 0u && (jobs.data[k / MM_BANDS].flags & 32u) != 0u) {
+		return; // Drawn already, and what each drew stays for MODE_FILL.
+	}
 	PartRange r = PartRange(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 	uint at = c;
 	uint records_kept = counters.data[k];
@@ -1204,11 +1249,14 @@ void main() {
 	// One thread: the workgroups the setup before gave out.
 	if (gl_LocalInvocationID.x == 0u) {
 		// used is held at the capacity, where the passes of this frame's next phase carry on.
-		uint first = part_ranges.first + part_ranges.args[0];
+		uint first = part_ranges.first + part_ranges.given;
 		uint used = min(part_ranges.used, part_ranges.capacity);
 		part_ranges.first = first;
 		part_ranges.used = used;
-		part_ranges.args[0] = used - first;
+		part_ranges.given = used - first;
+		// In rows: a device may take no more than 65,535 workgroups along one axis.
+		part_ranges.args[0] = min(used - first, PART_GROUP_ROW);
+		part_ranges.args[1] = (used - first + PART_GROUP_ROW - 1u) / PART_GROUP_ROW;
 	}
 #elif defined(MODE_PART_CULL)
 	if (gl_LocalInvocationID.x == 0u) {
@@ -1216,8 +1264,8 @@ void main() {
 		part_hidden = 0u;
 	}
 	barrier();
-	const uint group = part_ranges.first + gl_WorkGroupID.x;
-	const uint at = lists.data[part_ranges.table_base + group];
+	const uint group = part_ranges.first + gl_WorkGroupID.y * PART_GROUP_ROW + gl_WorkGroupID.x;
+	const uint at = group < part_ranges.used ? lists.data[part_ranges.table_base + group] : PART_UNCUT;
 	// Every thread goes on to the barriers below; one with nothing to test keeps nothing.
 	const bool used = at != PART_UNCUT;
 	const PartRange r = part_ranges.ranges[used ? at : 0u];
@@ -1298,6 +1346,11 @@ void main() {
 			vec4 pl = jobs.data[job].planes[p];
 			visible = dot(pl.xyz, centre) - pl.w <= dot(abs(pl.xyz), extent);
 		}
+		// A shadow view's part whose shadow lands on nothing the camera sees.
+		const uint mask = jobs.data[job].receiver_mask;
+		if (visible && known && mask != 0xFFFFFFFFu && !shadow_received(mask, centre, extent)) {
+			visible = false;
+		}
 		// As the records are (MODE_CULL).
 		const uint flags = jobs.data[job].flags;
 		const bool two_phase = (flags & 8u) != 0u && jobs.data[job].reject_offset != 0xFFFFFFFFu;
@@ -1359,10 +1412,9 @@ void main() {
 		return;
 	}
 #endif
-#ifndef MM_CULL_BASIC
 	if (params.run == RUN_PHASE_2) {
-		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.
-		uint first = phase_one_counters.data[k];
+		// Phase 2 draws the records appended after phase 1's, by a copy of the command.
+		uint first = PHASE_ONE_COUNT(k);
 		uint at = (params.phase_two_commands + c) * 5u;
 		commands.data[at + 0u] = commands.data[c * 5u + 0u];
 		commands.data[at + 1u] = (counters.data[k] - first) * per;
@@ -1370,6 +1422,10 @@ void main() {
 		commands.data[at + 3u] = commands.data[c * 5u + 3u];
 		commands.data[at + 4u] = commands.data[c * 5u + 4u] + first * per;
 		return;
+	}
+#ifdef MM_CULL_BASIC
+	if (params.run == RUN_PHASE_1) {
+		PHASE_ONE_COUNT(k) = counters.data[k]; // Phase 2 appends after these.
 	}
 #endif
 	commands.data[c * 5u + 1u] = counters.data[k] * per;

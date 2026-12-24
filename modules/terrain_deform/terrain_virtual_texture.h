@@ -228,7 +228,15 @@ private:
 	};
 
 	int atlas_pages = 24; // per side
-	int bake_budget = 16;
+	int bake_budget = 16; // pages a frame at most
+	int steady_budget = 16; // while most pixels have their page or the next coarser one (_bursts())
+	static constexpr float BURST_SHARE = 0.25f;
+	static constexpr uint64_t BURST_FRAMES = 30;
+	uint64_t burst_until = 0;
+	bool _bursts();
+	Vector3 motion_cam;
+	Vector3 motion; // the camera's, metres a frame
+	float _page_speed(uint64_t p_key, const Vector3 &p_cam, double p_pix);
 	bool compress = true; // BC3 / BC5 pages (6 bytes a texel) instead of 4 x RGBA8 (16)
 	float anisotropy = 4.0f; // what the pages' 4-texel borders allow: at most 8
 	float max_slope_cos = 0.6428f; // faces steeper than this (50 degrees) keep the blend per pixel
@@ -437,7 +445,7 @@ protected:
 public:
 	void set_atlas_pages(int p_pages);
 	int get_atlas_pages() const { return atlas_pages; }
-	void set_bake_budget(int p_pages);
+	void set_bake_budget(int p_pages, int p_steady = 0); // p_steady: 0 the same
 	void set_compress(bool p_compress);
 	bool get_compress() const { return compress; }
 	int get_bake_budget() const { return bake_budget; }

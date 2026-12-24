@@ -63,9 +63,9 @@ bool GroundHeightQuery::is_thread_safe() const {
 	return !deformer && !getter && (data_map || generator) && !(wg && wg->get_script_instance());
 }
 
-float GroundHeightQuery::height(Vector3 p_position, float *r_relief) const {
+float GroundHeightQuery::height(Vector3 p_position, Vector2 *r_relief) const {
 	if (r_relief) {
-		*r_relief = 0.0f;
+		*r_relief = Vector2();
 	}
 	const Vector3 p(p_position.x, y0, p_position.z);
 	float h = Math::NaN;
@@ -94,10 +94,10 @@ float GroundHeightQuery::height(Vector3 p_position, float *r_relief) const {
 		if (const WorldGround *wg = WorldContracts::ground()) {
 			// relief_at's x carries the run-time edits (Landscape3D.edit_heights) over the generated heightfield.
 			if (relief) {
-				const float rl = (float)wg->relief_at(p).x;
-				h += rl - (edited ? wg->edit_at(p) : 0.0f);
+				const Vector2 rl = wg->relief_at(p);
+				h += (float)rl.x - (edited ? wg->edit_at(p) : 0.0f);
 				if (r_relief) {
-					*r_relief = rl;
+					*r_relief = Vector2(rl.x, rl.y > 0.0 ? wg->cliff_share_at(p) : 0.0f);
 				}
 			} else if (!edited) {
 				h += wg->edit_at(p);

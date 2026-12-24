@@ -2702,6 +2702,7 @@ bool MaterialStorage::material_casts_shadows(RID p_material) {
 		} else if (material->next_pass.is_valid()) {
 			return material_casts_shadows(material->next_pass);
 		}
+		return false;
 	}
 	return true; //by default everything casts shadows
 }
@@ -3349,7 +3350,9 @@ bool SceneShaderData::casts_shadows() const {
 	bool has_base_alpha = (uses_alpha && !uses_alpha_clip) || has_read_screen_alpha;
 	bool has_alpha = has_base_alpha || uses_blend_alpha;
 
-	return !has_alpha || (uses_depth_prepass_alpha && !(depth_draw == DEPTH_DRAW_DISABLED || depth_test != DEPTH_TEST_ENABLED));
+	// What the shadow passes draw: the surfaces _geometry_instance_add_surface_with_material() gives FLAG_PASS_SHADOW.
+	const bool no_depth = depth_draw == DEPTH_DRAW_DISABLED || depth_test != DEPTH_TEST_ENABLED;
+	return !no_depth && (!has_alpha || uses_depth_prepass_alpha);
 }
 
 RenderingServerTypes::ShaderNativeSourceCode SceneShaderData::get_native_source_code() const {

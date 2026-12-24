@@ -10,6 +10,7 @@
 #   --sun            the sun turns
 #   --taa, --fsr2    with temporal antialiasing, or FSR 2 at 0.67
 #   --night          lamps only
+#   --no-ao          no ambient occlusion: nothing reads the depth prepass's normals, so it does not write them
 #   --changes        still boxes whose shadow changes through their material, mesh or a global parameter, one every 8
 #                    frames from frame 110 on (kept shadow layers hold them by then), beside some TIME animates
 #                    (two shrink as the camera nears, and the camera steps forward last)
@@ -26,6 +27,8 @@
 #                    (never culled) in front, one large patch behind (--blades=small: without it)
 #   --lifted         balls behind a wall that their shader lifts above it, with the room declared by their node
 #   --cases          a wall of dense balls instead, each with a material or a mesh a speed-up could get wrong
+#   --costly-ground  the ground's fragment() works for long wherever IN_DEPTH_ONLY_PASS is false, as layered terrain does: a
+#                    depth prepass that costs like the colour pass ran it for nothing (--gpu-profile shows both)
 #   --displaced      tiles raised by a texture with mipmaps read in vertex(), single meshes and a MultiMesh
 extends Node3D
 
@@ -51,7 +54,7 @@ func _ready() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.4
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.ssao_enabled = true
+	env.ssao_enabled = not _args.has("no-ao")
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
@@ -186,7 +189,20 @@ func _scatter(mesh: Mesh, m: Material, count: int, radius: float, seed_value: in
 func _scene() -> void:
 	var ground := _material(Color.WHITE)
 	ground.vertex_color_use_as_albedo = true
-	_add(_ground(), ground, Vector3.ZERO)
+	var costly := _shader("""
+void fragment() {
+	ALBEDO = COLOR.rgb;
+	if (!IN_DEPTH_ONLY_PASS) {
+		vec3 n = NORMAL;
+		for (int i = 0; i < 4000; i++) {
+			n = normalize(n + 0.01 * sin(n.yzx * 9.0 + UV.xyx));
+		}
+		ALBEDO *= 0.9 + 0.1 * n.x;
+		NORMAL = normalize(mix(NORMAL, n, 0.05));
+	}
+}
+""") if _args.has("costly-ground") else null
+	_add(_ground(), costly if costly else ground, Vector3.ZERO)
 
 	var rock := SphereMesh.new()
 	rock.radial_segments = 64
