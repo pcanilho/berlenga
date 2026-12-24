@@ -295,6 +295,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		HashMap<uint64_t, int> hits;
 		int cells = 0;
 		int cells_held = 0;
+		int cells_next = 0;
 		for (uint64_t v : raw) {
 			const int l1 = int(v >> 60);
 			if (l1 == 15) {
@@ -323,7 +324,14 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			cells++;
 			hits[k]++;
 			const int *slot = resident.getptr(k);
-			cells_held += slot && slots[*slot].baked ? 1 : 0;
+			if (slot && slots[*slot].baked) {
+				cells_held++;
+			} else if (next_coarser()) {
+				// The coarsest level holds the whole world from above.
+				const uint64_t coarser = _next_coarser_key(k, p_base);
+				const int *next = resident.getptr(coarser);
+				cells_next += coarser == UINT64_MAX ? side < 0 : next && slots[*next].baked;
+			}
 		}
 		// A frame of ground reports alone (every other one) asked for no page: it neither fades the counts nor empties
 		// the share.
@@ -364,6 +372,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		if (cells > 0) {
 			feedback_cells = cells;
 			feedback_cells_held = cells_held;
+			feedback_cells_next = cells_next;
 			feedback_data_frame = frame;
 		}
 	}
@@ -642,8 +651,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 				// In view first, then by the pixels a page serves: within its band a page holds (256 t / (d pix))^2
 				// pixels at most whatever its level, so the nearer within its band (d pix / t smaller) the more.
-				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): the shader never reads a
-				// coarser page (the blend per pixel instead), so a full atlas keeps the pages worth the most pixels.
+				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): this order is for views
+				// without page feedback, and a full atlas keeps the pages worth the most pixels. With feedback the
+				// coarser page of one that is missing is asked for by itself (next_asks, above).
 				want(_key(l, Vector2i(x, z)), float((in_view ? in_view_base : 5e5) + dn * pix / t));
 				// Off view the relief is diced up to 5 times wider (dice_off_view), about 1.3 octaves over these pages'
 				// density: the two pages over each come with it, a quarter and a sixteenth as many.
@@ -779,7 +789,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 					pages[at++] = int(i) + 1;
 				}
 			}
-			print_line(vformat("VT feedback: %d%% of %d asking cells read a held page; pages for 50/75/90/95/99%% of them: %d/%d/%d/%d/%d of %d asked, %d slots", int(100.0 * feedback_cells_held / MAX(feedback_cells, 1)), feedback_cells, pages[0], pages[1], pages[2], pages[3], pages[4], worth.size(), slots.size()));
+			print_line(vformat("VT feedback: %d%% of %d asking cells read a held page, %.1f%% the next coarser one; pages for 50/75/90/95/99%% of them: %d/%d/%d/%d/%d of %d asked, %d slots", int(100.0 * feedback_cells_held / MAX(feedback_cells, 1)), feedback_cells, 100.0 * feedback_cells_next / MAX(feedback_cells, 1), pages[0], pages[1], pages[2], pages[3], pages[4], worth.size(), slots.size()));
 		}
 		stats_baked_mark = baked_total;
 		stats_stale_mark = stale_total;
