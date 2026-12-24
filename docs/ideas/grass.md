@@ -905,6 +905,8 @@ once a copy, the capture or the rest record, so that is where its values are wor
   writes them; vertex 0's values are kept once a copy, 48 bytes, instead of the capture's copy of vertex()'s inputs, or
   after a rested tile's records. At a hit (`IN_RAY_TRACING`) they hold what was kept. In other passes they are
   throwaway locals. Such a shader has no vertex() inputs at a hit: `VERTEX` is the hit itself, on the shaped blade.
+  A copy traced with neither a capture nor a record reads zeros, so only shaders whose copies always have one
+  (`rt_vertex_rest_variants`, or a displacement that is captured at any distance) may use them.
 - `grass_keep()` packs the blade's pose, bites, snow, melt, salt, regrowth, tint and ground normal; `grass_kept()`
   unpacks them. The place along the blade is its UV. What changes along the blade (snow height, width, normal) is still
   worked out at the hit, and so are wetness, frost and wet contact, which weather changes on a blade that rests.
