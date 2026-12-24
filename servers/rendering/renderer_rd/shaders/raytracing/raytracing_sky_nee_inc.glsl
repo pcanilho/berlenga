@@ -52,6 +52,9 @@ bool rt_sky_is_even() {
 
 // The bounce ray's density (PathState::bsdf_pdf) with, in its lowest bit, whether the hit it left took no sky sample.
 float rt_sky_mark_pdf(float p_pdf, bool p_left_to_bounce) {
+	if (!(p_pdf > 0.0)) {
+		return p_pdf; // 0 stays 0: what the ray finds counts whole, emission included.
+	}
 	return uintBitsToFloat(p_left_to_bounce ? floatBitsToUint(p_pdf) | 1u : floatBitsToUint(p_pdf) & ~1u);
 }
 
