@@ -4308,8 +4308,10 @@ void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) 
 	perf_feature_set(PERF_PARTS_UNCUT, header[10]);
 }
 
-void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
-	page_raster = _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
+// p_scene: a scene's render follows. A height field's (_render_particle_collider_heightfield()) comes before the scenes of
+// its frame, takes no page jobs and is left out of the counts of what the scenes draw.
+void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, bool p_scene) {
+	page_raster = p_scene && _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
 	if (page_raster) {
 		page_raster->begin_frame(RendererRD::MeshStorage::get_singleton()->get_geometry_streaming());
 	}
@@ -4323,7 +4325,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	if (c.perf_counted) {
 		_mm_cull_perf_features();
 	}
-	c.perf_counted = perf_render_counted();
+	c.perf_counted = p_scene && perf_render_counted();
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
@@ -9567,7 +9569,10 @@ bool RenderForwardClustered::_render_particle_collider_heightfield(RID p_fb, con
 	scene_data.opaque_prepass_threshold = 0.0;
 	scene_data.time = time;
 	scene_data.time_step = time_step;
+	// What shows by its distance (visibility ranges, the vertex shaders' fades) goes by the middle of the field, where the
+	// camera it follows is, not by the eye above it: of a plant's near and far forms the one that is seen there.
 	scene_data.main_cam_transform = p_cam_transform;
+	scene_data.main_cam_transform.origin -= p_cam_transform.basis.get_column(Vector3::AXIS_Z).normalized() * (p_cam_projection.get_z_far() * 0.5f);
 	scene_data.shadow_pass = true; // Not a shadow pass, but should be treated like one.
 
 	RenderDataRD render_data;
@@ -9585,7 +9590,15 @@ bool RenderForwardClustered::_render_particle_collider_heightfield(RID p_fb, con
 
 	PassMode pass_mode = PASS_MODE_SHADOW;
 
+	// As a sun shadow's kept layer (_render_shadow_append()): meshes at the level whose error fits the field's own texel,
+	// and a MultiMesh's copies culled one by one. Without a view of its own every copy of every tile the field touches was
+	// drawn, whole (docs/ideas/rain.md, "The shelter while it rains").
+	_shadow_texel_lod(scene_data, p_cam_projection, p_cam_transform, false, screen_size.x, screen_size.x, 0.0f);
+	_mm_cull_begin(&render_data, false);
+	_mm_cull_set_view(p_cam_projection, p_cam_transform, true, &scene_data);
 	const uint32_t list_from = _fill_secondary_list(render_data, pass_mode);
+	_mm_cull_clear_view();
+	_mm_cull_dispatch(true);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), uniform_buffer_index);
 
@@ -9598,6 +9611,7 @@ bool RenderForwardClustered::_render_particle_collider_heightfield(RID p_fb, con
 		_render_list_with_draw_list(&render_list_params, p_fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL);
 	}
 	perf_feature_add(PERF_HEIGHT_FIELD_DRAWS, 1);
+	perf_feature_add(PERF_HEIGHT_FIELD_WHOLE, p_clear);
 	perf_feature_add(PERF_HEIGHT_FIELD_KTRIS, info.info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] / 1000);
 	RD::get_singleton()->draw_command_end_label();
 	return mesh_stat_released_skips.get() == skipped;
