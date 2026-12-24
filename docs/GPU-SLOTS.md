@@ -15,7 +15,8 @@ The dated plan is in [GPU-SLOT-NEXT.md](GPU-SLOT-NEXT.md).
    ```
 
    It must print `SLOT_CHECK PASS`. It finds arguments, settings and variables the build does not know, missing files, pictures written twice, and proof lines that neither the bench nor the engine prints. When a bench script comes from another commit, name that commit for every bench in the list, not only the first.
-4. **Queue more than fits:** at least 40 minutes of rows that can wait, so that the end of the slot is not idle.
+4. **Compare each row with what ships.** See "Measure what ships" below.
+5. **Queue more than fits:** at least 40 minutes of rows that can wait, so that the end of the slot is not idle.
 
 ## During the slot
 
@@ -30,11 +31,33 @@ python tools/run_slot.py slot.json --until 15:30Z --wait --exe main=<editor> --r
 
 ## Proof
 
+- **Every switch prints its state,** the default included: `shadow rays walk through gas in form 0`, not only a line when somebody changes it. The row names that line in its `needs`. A switch without a line gets one before the slot.
 - A log that does not show its switch was on is void, whatever it measured. The same goes for a wrong render size, an `ERROR` line, or a clock that stood still.
 - A speed-up shows three numbers: how many of what it should reach, the milliseconds expected, the milliseconds measured.
 - Reaches its share but gains nothing: off, with the reason. Reaches too little: not done.
 - Judge the distance to a frame-time target without `--gpu-profile`. Its timestamps keep async work from running beside the rest. Use it for the shares of the passes.
 - Compare only pictures and times of the same render size, weather and shot length.
+
+## Measure what ships
+
+A bench has settings and habits of its own. Each of these gave a wrong picture on 24 December 2026:
+
+| The bench | A player gets | What to do |
+| --- | --- | --- |
+| Stopped the wind and held the weather before the timed frames | Both run | `--go`, and a proof line that the clock ran (`GRASS_CLOCK`, `REALTIME_CLOCK`) |
+| Stood still in every timed shot | Walks. The valley took 33 ms standing and 326 ms walking, and nobody knew | At least one walk a scene, dry and in rain |
+| Walked in the mode for stills, which fills every plant tile at once | Tiles arrive over many frames | Walk with streaming as in play; keep one shot in the old mode to compare with older figures |
+| Draws on the main thread, the engine's default | A game may ship with `rendering/driver/threads/thread_model` on separate | A pair with `--render-thread separate`. Standing views showed no difference (18.5 and 18.5 ms, 31.8 and 31.8 ms, 20.2 and 19.7 ms), so only rows where the processor waits for the card need it |
+| Set the physics to at most 3 steps a frame | The engine's default is 8, unless the project sets it | Compare the project settings of bench and game before the slot |
+
+Before a list is final, compare the bench's `project.godot` and its command line with the game's `project.godot`, setting by setting. Judge by the game's value, or print both.
+
+## Reading a slow frame
+
+1. Compare the frame with the card's total. If the frame is much longer, the time is on the processor or in work outside the measured view.
+2. For the processor: `BERLENGA_FRAME_CPU_STATS=60`, then `FRAME_CPU` (physics, process, drawing) and `FRAME_CPU_NODES` (which node, how many steps). The valley's slope took 61 to 122 ms while the card needed about 30: one node's physics steps were the rest.
+3. For the card: `--gpu-profile`, and read the whole list, not only the passes one expects. The walk's 278 ms were two height maps for rain and snow shelter, drawn again at every step in dry weather.
+4. When two shots with the same settings differ by more than the effect, there is no result. Look for what grows over the launch.
 
 ## Where a slot's time goes
 
@@ -50,7 +73,12 @@ Measured on 24 December 2026 (RTX 4090, 176 minutes): the card was busy in 35% o
 
 ## Crash tests
 
-- One question a launch. A control without the cure must still crash, or the test proves nothing. A cure has to live twice.
+- One question a launch.
+- **Run a control beside every cure:** the unchanged build with nothing set, launched between two launches of the cure. The control must crash and the cure must live twice. Otherwise nothing is shown.
+- The control is the old build, not the new one with a switch back to the old code. A switch often brings back only half of it.
+- When several switches together cure the crash, split them: each alone, then the control. On 24 December seven changes came down to one in five launches.
+- Build the fallback into the same editor as a switch, and put its rows in the list with `"if"`, so that a cure that fails does not end the slot.
+- Try a cure at default settings before the rest of the list, as every later row depends on it.
 - Stop after 60 traced frames: the crash comes within the first few.
 - Look at the driver version and its known issues before bisecting the engine.
 - Find out first whether the crash depends on what a cold start compiles.
