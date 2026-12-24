@@ -1929,8 +1929,12 @@ void light() {
 		float flakes = 1.0 / (PI * s2.x * sqrt(s2.y) * q * q);
 		float seen = sqrt(mix(s2.x, s2.y, vu * vu));
 		float leaf_f0 = 0.16 * leaf_specular * leaf_specular;
-		float fresnel = leaf_f0 + (1.0 - leaf_f0) * pow(1.0 - clamp(dot(LIGHT, half_way), 0.0, 1.0), 5.0);
-		SPECULAR_LIGHT += lc * (lit * SPECULAR_AMOUNT * fresnel * flakes / (4.0 * seen));
+		float lh = clamp(dot(LIGHT, half_way), 0.0, 1.0);
+		float fresnel = leaf_f0 + (1.0 - leaf_f0) * pow(1.0 - lh, 5.0);
+		// A rough leaf hides its own glint at a grazing angle (Smith's masking and shadowing, GGX), here on the leaves that
+		// turn it to the camera, struck and seen at the same angle.
+		float kept = lh / sqrt(mix(alpha2, 1.0, lh * lh));
+		SPECULAR_LIGHT += lc * (lit * SPECULAR_AMOUNT * fresnel * flakes * kept / (4.0 * seen));
 	} else {
 		DIFFUSE_LIGHT += lc * (nl / PI);
 		DIFFUSE_LIGHT += lc * ((1.0 - nl) / PI) * BACKLIGHT;
