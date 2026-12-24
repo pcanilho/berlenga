@@ -297,8 +297,9 @@ Design (`rendering/pathtracing/thin_shadow_light_by_material`, on, read every fr
 
 1. Every ray traces with thin casters opaque and ends at the first thing found, as most do now. Nothing: lit. Solid: dark.
 2. A thin caster whose material tells its light T: the ray goes on with chance T, or `thin_shadow_ray_share`
-   (0.1) if that is more, else dark. This ends nearly all of them. A ray that goes on is worth T over its chance. With
-   chance T alone the close grass (T about 0.04) was 9% noisier than before; the extra rays cost traces, not shaders.
+   (0.1) if that is more, else dark. This ends nearly all of them. A ray that goes on is worth T over its chance.
+   A higher chance makes such rays more even and costs traces, not shaders. Whether one in ten is worth it over T alone
+   (half a percent for grass) is a question for the 4090.
 3. Those left walk from the origin through the opaque casters, nearest first: solid ends them, a leaf multiplies its T in,
    and the ray stays with the chance that keeps its worth.
 4. Past the last leaf, one trace with only the non-opaque casters (glass, cut-outs, blended surfaces) finds their part.
@@ -306,12 +307,12 @@ Design (`rendering/pathtracing/thin_shadow_light_by_material`, on, read every fr
 The mean is the product of the T, whichever leaf step 1 found, because step 3 starts over and divides by step 2's chance.
 Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace again with the shaders.
 
-- T lives in `RT_MaterialData::thin_light` (10 bits a colour, square roots so that a dark blade keeps its half a percent; a spare word), so no blend class is needed for brighter
-  leaves; class 7, the last one, stays free.
+- T lives in `RT_MaterialData::thin_light` (a spare word, 10 bits a colour, square roots so that a dark blade keeps its
+  half a percent), so no blend class is needed for brighter leaves; class 7, the last one, stays free.
 - A BaseMaterial3D without an albedo texture tells T by its colours. A shader does by the material parameter
-  `rt_thin_caster_light`: GrassField3D averages the squared colour over a blade and over its fresh, dry and dead blades, TreeGenerator the leaf's colour with
-  the season's share turned, times the back light. PlantGenerator's herbs and crops do not: petals, stems and leaves share
-  one material.
+  `rt_thin_caster_light`: GrassField3D averages the squared colour over a blade and over its fresh, dry and dead
+  blades, TreeGenerator the leaf's colour with the season's share turned, times the back light. PlantGenerator's herbs and
+  crops do not: petals, stems and leaves share one material.
 - The rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing then.
 - What is lost: differences inside a material, in the passed light only. The leaf's own look is untouched.
 
@@ -323,4 +324,8 @@ Checked on lavapipe (no 4090 times yet):
   0.030 against 0.048 with the shaders, and behind glass 0.010 against 0.029.
 - An oak's crown against a sun 30 degrees up, 96 samples: means within 0.5% in each colour channel. At 4 samples the
   error against the long picture is 3.5% lower than at a share of 0.1.
+- Grass at arm's length, the sun 20 degrees up, 8 frames of 8 samples, each launch with the same random numbers so that
+  only the light through blades differs: on against off 0.9999, 0.9993 and 1.0005 (red, green, blue, each +-0.0004). All the light
+  through blades is 0.1 to 0.2% of that picture. Two states in one launch draw different random numbers and read up to
+  4.5% apart on the same scene: compare launch against launch.
 - Every shader stage compiles, the ones with thread reordering included.
