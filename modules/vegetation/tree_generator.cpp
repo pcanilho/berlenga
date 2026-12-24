@@ -2207,11 +2207,12 @@ float TreeGenerator::_crown_reach(float p_depth, float p_height, int p_year) con
 	return widest * Math::pow(CLAMP(p_depth / (0.95f * p_height * (1.0f - _crown_base_share(p_height, p_year))), 0.0f, 1.0f), shape);
 }
 
-// Half the surface of the spines on one leafy shoot of gorse, m2: three-faced prisms (_add_spine()) on its brushes.
+// Half the surface of the spines on one leafy shoot of gorse, m2: three-faced prisms (_add_spine()) on its brushes, and the
+// one or two side spines on each third of them (0.375 of the length and 0.6 of the width on average).
 float TreeGenerator::_gorse_spine_area() const {
 	const float len = params[PARAM_LEAF_SIZE] * 1.25f;
 	const float side = Math::sqrt(3.0f) * 0.045f * len;
-	return MAX(12, int(params[PARAM_LEAVES_PER_INTERNODE] * (1.0f + 0.9f * krummholz))) * 0.5f * 3.0f * 0.5f * side * len;
+	return MAX(12, int(params[PARAM_LEAVES_PER_INTERNODE] * (1.0f + 0.9f * krummholz))) * (1.0f + 1.5f * 0.375f * 0.6f / 3.0f) * 0.5f * 3.0f * 0.5f * side * len;
 }
 
 void TreeGenerator::_grow_year(int p_year) {
@@ -2365,6 +2366,9 @@ void TreeGenerator::_grow_year(int p_year) {
 				const Vector3i c = _cell_of(p_p + way * (cell * float(k)));
 				if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= grid_size.x || c.y >= grid_size.y || c.z >= grid_size.z) {
 					break;
+				}
+				if (c == own) {
+					continue; // A slanted step can end in the bud's own cell, counted above.
 				}
 				sum += spine_area[_cell_index(c)];
 			}
