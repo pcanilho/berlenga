@@ -217,6 +217,55 @@ void rt_wf_resume_hit(uint p_local) {
 	}
 }
 
+#ifdef RT_LIGHT_RAYS_IN_RAYGEN
+// rendering/pathtracing/light_rays_in_raygen: the light rays the closest hit left in the payload, traced from here, so
+// that no hit shader waits, its state put away, for a ray of its own. As the end of shade_and_bounce(): the lights' ray,
+// then the sky's, which may go by its share of the light found so far; the light goes into the payload's radiance.
+// p_origin and p_direction are the ray's that met the surface.
+void rt_light_rays_resolve(vec3 p_origin, vec3 p_direction) {
+	const uint flags = payload.light_flags;
+	if ((flags & (RT_LIGHT_RAY_LIGHT | RT_LIGHT_RAY_SKY)) == 0u) {
+		return;
+	}
+	const vec3 base = p_origin + p_direction * payload.hit_t;
+	const uint sky_ray[4] = payload.sky_ray;
+	vec3 radiance = path_unpack(payload).radiance;
+	uint rng = payload.rng_state;
+	vec3 origin;
+	vec3 direction;
+	vec3 light;
+	if ((flags & RT_LIGHT_RAY_LIGHT) != 0u) {
+		rt_light_ray_unpack(payload.light_ray, base, direction, origin, light);
+		payload.light_flags = 0u;
+		rt_thin_shadow_choice = (flags >> RT_LIGHT_RAY_THIN_SHIFT) & 3u;
+		vec3 t = lights_trace_shadow_ray_pipeline(origin, direction, RT_LIGHT_RAY_LENGTH, flags & RT_LIGHT_RAY_MASK, rng);
+		rt_thin_shadow_choice = 0u;
+		if (max(t.r, max(t.g, t.b)) > 0.0) {
+			t *= rt_volume_transmittance(origin, direction, RT_LIGHT_RAY_LENGTH, rng);
+			radiance += light * t;
+		}
+	}
+	if ((flags & RT_LIGHT_RAY_SKY) != 0u) {
+		rt_light_ray_unpack(sky_ray, base, direction, origin, light);
+		payload.light_flags = 0u;
+		float trace_chance = 1.0;
+		if ((flags & RT_LIGHT_RAY_SKY_BY_SHARE) != 0u && rt_material_feature(RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE)) {
+			trace_chance = rt_sky_ray_chance(light, radiance);
+		}
+		if (trace_chance >= 1.0 || rand(rng) < trace_chance) {
+			vec3 visibility = vec3(0.0);
+			if (!rt_wf_sky_blocked(origin, direction, rng)) {
+				visibility = vec3(rt_volume_transmittance(origin, direction, RT_LIGHT_RAY_LENGTH, rng));
+			}
+			light *= trace_chance >= 1.0 ? visibility : vec3(1.0) - (vec3(1.0) - visibility) / trace_chance;
+		}
+		radiance += light;
+	}
+	payload_set_radiance(payload, radiance);
+	payload.rng_state = rng;
+}
+#endif
+
 struct ContinuationReservoir {
 	PathState selected;
 	float selected_weight;
@@ -2400,6 +2449,10 @@ void main() {
 #endif
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
+#ifdef RT_LIGHT_RAYS_IN_RAYGEN
+			// ReSTIR PT needs the lamp's answer in the hit, a shade kernel keeps its own queue.
+			payload.light_flags = rt_wf_pass != RT_PASS_PATH_EXTEND && rt_wf_pass != RT_PASS_PATH_RESUME && (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) == 0u ? RT_LIGHT_RAY_ASKED : 0u;
+#endif
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
 			// hit_t alone (closest hit), so a further layer reuses the payload as it is, and no copy of the state stays
 			// live across the trace (it was spilled to the ray tracing stack at every bounce).
@@ -2496,6 +2549,9 @@ void main() {
 				}
 			}
 
+#ifdef RT_LIGHT_RAYS_IN_RAYGEN
+			rt_light_rays_resolve(ray_origin, ray_dir);
+#endif
 			ps = path_unpack(payload);
 			// The miss left the screen sky out (sky after the trace): the path's throughput there is the pixel's sky weight.
 			if (sky_after_trace && get_total_bounces(flags_entry) == 0u && !is_primary_miss(flags_entry) && is_primary_miss(ps.packed_bounces_flags)) {

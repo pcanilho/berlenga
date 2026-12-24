@@ -412,7 +412,42 @@ struct PathPayload {
 	uint oct_offset_nrm; //  4 bytes - packUnorm2x16(vec3_to_oct(offset normal))
 	uint oct_next_dir; //  4 bytes - packUnorm2x16(vec3_to_oct(next direction)); peel-ray input: SCENE_DEPTH, see path_pack_peel()
 	float bsdf_pdf; //  4 bytes - solid-angle density the ray's direction was drawn with at a vertex that also sampled emissive surfaces; 0: none (emission counts in full). Lowest bit: rt_sky_mark_pdf()
+#ifdef RT_LIGHT_RAYS_IN_RAYGEN
+	// The light rays a closest hit leaves to the ray generation shader (rt_light_rays_resolve()): 36 bytes more.
+	uint light_flags; // RT_LIGHT_RAY_*
+	uint light_ray[4]; // The lights' queued shadow ray: direction, origin and light, see rt_light_ray_pack().
+	uint sky_ray[4]; // The sky sample's visibility ray, the same.
+#endif
 };
+
+#ifdef RT_LIGHT_RAYS_IN_RAYGEN
+#define RT_LIGHT_RAY_LENGTH 10000.0 // a directional light's and the sky's
+#define RT_LIGHT_RAY_MASK 0x1FFu // the shadow ray's caster groups and RT_SHADOW_REQ_SKY
+#define RT_LIGHT_RAY_ASKED 0x200u // set by raygen: it traces what the hit leaves it
+#define RT_LIGHT_RAY_LIGHT 0x400u // light_ray holds one
+#define RT_LIGHT_RAY_SKY 0x800u // sky_ray holds one
+#define RT_LIGHT_RAY_SKY_BY_SHARE 0x1000u // the sky's goes by its share of the light (rt_sky_ray_chance())
+#define RT_LIGHT_RAY_THIN_SHIFT 13u // two bits: rt_thin_shadow_choice
+
+// The origin goes relative to where the hit's ray met the surface (p_base), which raygen has too: half floats keep an
+// offset of millimetres to a few micrometres, wherever the camera is. The light is what the ray lets through at most,
+// path throughput included, in the payload's own precision.
+void rt_light_ray_pack(out uint r_ray[4], vec3 p_direction, vec3 p_origin, vec3 p_base, vec3 p_light) {
+	const vec3 o = p_origin - p_base;
+	const vec3 l = clamp(p_light, vec3(-65504.0), vec3(65504.0)); // below 0: a subtractive layer's
+	r_ray[0] = packUnorm2x16(vec3_to_oct(p_direction));
+	r_ray[1] = packHalf2x16(o.xy);
+	r_ray[2] = packHalf2x16(vec2(o.z, l.r));
+	r_ray[3] = packHalf2x16(l.gb);
+}
+
+void rt_light_ray_unpack(uint p_ray[4], vec3 p_base, out vec3 r_direction, out vec3 r_origin, out vec3 r_light) {
+	const vec2 zr = unpackHalf2x16(p_ray[2]);
+	r_direction = oct_to_vec3(unpackUnorm2x16(p_ray[0]) * 2.0 - 1.0);
+	r_origin = p_base + vec3(unpackHalf2x16(p_ray[1]), zr.x);
+	r_light = vec3(zr.y, unpackHalf2x16(p_ray[3]));
+}
+#endif
 
 // Set by payload_set_cone_width(), cleared by path_pack(): oct_next_dir holds the ray cone's width
 // at the ray's origin (texture level of detail), not a direction. Bit 14.
@@ -480,6 +515,9 @@ void path_pack(inout PathPayload p, PathState s) {
 	p.oct_offset_nrm = packUnorm2x16(vec3_to_oct(s.offset_normal));
 	p.oct_next_dir = packUnorm2x16(vec3_to_oct(s.next_ray_dir));
 	p.bsdf_pdf = s.bsdf_pdf;
+#ifdef RT_LIGHT_RAYS_IN_RAYGEN
+	p.light_flags = 0u;
+#endif
 }
 
 // Replaces the radiance path_pack() stored, with the same clamp and rounding, and keeps the throughput beside it.

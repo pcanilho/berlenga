@@ -686,6 +686,9 @@ public:
 	// Thin casters keep the opaque geometry flag and only a share of the light shadow rays filters through them
 	// (rendering/pathtracing/thin_shadow_ray_share above 0 at start-up, with opaque shadow traversal).
 	static bool thin_casters_opaque();
+	// rendering/pathtracing/light_rays_in_raygen, with the settings that put a hit's light rays at its end: the payload
+	// carries them to the ray generation shader, and is larger (_rt_library_max_payload_size() in the Vulkan driver).
+	static bool light_rays_in_raygen();
 	static bool raster_only_discards_ignored();
 	static bool _discards_only_raster_passes(const String &p_code);
 

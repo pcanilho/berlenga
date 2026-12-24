@@ -950,6 +950,13 @@ void rt_shadow_push(vec3 p_origin, vec3 p_direction, float p_max_dist, uint p_ma
 	rt_shadow_req_count++;
 }
 
+#ifdef RT_LIGHT_RAYS_IN_RAYGEN
+// Whether the payload can carry the request to the ray generation shader: a ray to infinity with no cell to report to.
+bool rt_light_ray_simple(RTShadowRequest p_request) {
+	return p_request.vis_slot == 0xFFFFFFFFu && p_request.opacity >= 0.0 && p_request.max_dist > RT_LIGHT_RAY_LENGTH - 1.0;
+}
+#endif
+
 // After a light evaluation that queued its ray (p_visible == RT_VISIBLE_PENDING): scales its weight (1 / pdf) and
 // names the visibility memory cell its result goes to. True when queued: the caller adds nothing now.
 bool rt_shadow_deferred(float p_visible, float p_scale, uint p_region, uint p_slot) {
@@ -1816,6 +1823,19 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 	return sum;
 }
 #endif
+
+// Chance of the sky's ray per share of the light: 1 is the least that keeps the sum positive, more trades rays for noise.
+#define RT_SKY_RAY_SHARE_SCALE 2.0
+
+// rendering/pathtracing/sky_ray_by_share: the chance that the sky's visibility ray is traced at the camera's hit, from
+// the share of the point's light the ray decides on. The visibility's control variate is 1, open sky (Clarberg and
+// Akenine-Moller, "Exploiting Visibility Correlation in Direct Illumination", 2008): without the ray the sky's light
+// counts in full, with it what is blocked comes off, divided by the chance, so the mean is exact. A chance no smaller
+// than the share of every channel keeps the sum from going below 0.
+float rt_sky_ray_chance(vec3 p_sky_light, vec3 p_other_light) {
+	vec3 share = p_sky_light / max(p_sky_light + max(p_other_light, vec3(0.0)), vec3(1e-20));
+	return min(RT_SKY_RAY_SHARE_SCALE * max(share.r, max(share.g, share.b)), 1.0);
+}
 
 #include "raytracing_radiance_cache_inc.glsl"
 #include "raytracing_indirect_reuse_inc.glsl"

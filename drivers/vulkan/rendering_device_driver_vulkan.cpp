@@ -8711,11 +8711,15 @@ void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffe
 
 // --- PIPELINE ---
 
-// Upper bound for PathPayload (36 bytes: packed_rt[3] + 6 more uint/float fields) / HitAttribs
+// Upper bound for PathPayload (36 bytes: packed_rt[3] + 6 more uint/float fields; as much again with
+// rendering/pathtracing/light_rays_in_raygen, for the rays a hit hands back) / HitAttribs
 // (<=20 bytes); required by VkRayTracingPipelineInterfaceCreateInfoKHR whenever pipeline
 // libraries are used. Keep in sync with raytracing_inc.glsl / raytracing_common_inc.glsl.
 #if VULKAN_RAYTRACING_ENABLED
-static const uint32_t RT_LIBRARY_MAX_PAYLOAD_SIZE = 36;
+static uint32_t _rt_library_max_payload_size() {
+	static const uint32_t size = GLOBAL_GET("rendering/pathtracing/light_rays_in_raygen") ? 72 : 36;
+	return size;
+}
 static const uint32_t RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE = 24;
 #endif
 
@@ -9272,7 +9276,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 
 	VkRayTracingPipelineInterfaceCreateInfoKHR library_interface = {};
 	library_interface.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR;
-	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE;
+	library_interface.maxPipelineRayPayloadSize = _rt_library_max_payload_size();
 	library_interface.maxPipelineRayHitAttributeSize = RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE;
 
 	VkRayTracingPipelineCreateInfoKHR pipeline_create_info = {};
@@ -9413,7 +9417,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 
 	VkRayTracingPipelineInterfaceCreateInfoKHR library_interface = {};
 	library_interface.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR;
-	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE;
+	library_interface.maxPipelineRayPayloadSize = _rt_library_max_payload_size();
 	library_interface.maxPipelineRayHitAttributeSize = RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE;
 
 	VkRayTracingPipelineCreateInfoKHR pipeline_create_info = {};

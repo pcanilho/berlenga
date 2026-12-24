@@ -299,6 +299,12 @@ bool SceneShaderRaytracing::opaque_shadow_traversal() {
 	return enabled;
 }
 
+bool SceneShaderRaytracing::light_rays_in_raygen() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/light_rays_in_raygen")) && bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site")) &&
+			bool(GLOBAL_GET("rendering/pathtracing/shadow_resolve_at_end")) && bool(GLOBAL_GET("rendering/pathtracing/sky_ray_at_end"));
+	return enabled;
+}
+
 bool SceneShaderRaytracing::thin_casters_opaque() {
 	static const bool enabled = opaque_shadow_traversal() && float(GLOBAL_GET("rendering/pathtracing/thin_shadow_ray_share")) > 0.0f;
 	return enabled;
@@ -2776,6 +2782,9 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool sky_ray_at_end = bool(GLOBAL_GET("rendering/pathtracing/sky_ray_at_end"));
 	if (sky_ray_at_end) {
 		inject_define(sources, "#define RT_SKY_RESOLVE_LATE\n");
+	}
+	if (light_rays_in_raygen()) {
+		inject_define(sources, "#define RT_LIGHT_RAYS_IN_RAYGEN\n");
 	}
 	// rendering/pathtracing/shadow_call_compact: the shadow callable's data without the inverse transform (112 B).
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
