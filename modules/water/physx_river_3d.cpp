@@ -1120,6 +1120,7 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_edit_builds"), &PhysXRiver3D::get_ground_edit_builds);
 	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXRiver3D::sample_height);
 	ClassDB::bind_static_method("PhysXRiver3D", D_METHOD("get_lookup_counts"), &PhysXRiver3D::get_lookup_counts);
+	ClassDB::bind_method(D_METHOD("may_hold_water_in", "box"), &PhysXRiver3D::contract_water_may_hold_in);
 	ClassDB::bind_method(D_METHOD("has_lookup_outline"), &PhysXRiver3D::has_lookup_outline);
 	ClassDB::bind_method(D_METHOD("sample_flow", "world_pos"), &PhysXRiver3D::sample_flow);
 	ClassDB::bind_method(D_METHOD("sample_depth", "world_pos"), &PhysXRiver3D::sample_depth);
@@ -5584,6 +5585,25 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 
 float PhysXRiver3D::contract_water_height_at(const Vector3 &p_position) const {
 	return sample_height(p_position);
+}
+
+// As _may_hold() for every place of a box (world): the outline of the whole river, then of its stretches.
+bool PhysXRiver3D::contract_water_may_hold_in(const AABB &p_box) const {
+	LocateFrame frame;
+	if (!_locate_frame(frame)) {
+		return false; // not built: no place has its water
+	}
+	const ReadBuild &rb = *frame.build;
+	const AABB local = frame.inv.xform(p_box).grow(0.01f); // rounding
+	if (!rb.reach.holds_in(local)) {
+		return false;
+	}
+	for (const Reach &r : rb.reaches) {
+		if (r.holds_in(local)) {
+			return true;
+		}
+	}
+	return rb.reaches.is_empty();
 }
 
 void PhysXRiver3D::contract_water_heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const {

@@ -149,6 +149,13 @@
 				Whether the live window is simulating (its compute solver has started).
 			</description>
 		</method>
+		<method name="may_hold_water_in" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="box" type="AABB" />
+			<description>
+				Whether [method sample_height] may find this river's water somewhere in [param box] (world space). [code]false[/code] is certain; [code]true[/code] is not. Ask it once before reading many places near each other.
+			</description>
+		</method>
 		<method name="rebuild">
 			<return type="void" />
 			<description>

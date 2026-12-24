@@ -327,6 +327,12 @@ private:
 			const float g = base + rise * off_level(p_y);
 			return !(p_x < x0 - g || p_x > x1 + g || p_z < z0 - g || p_z > z1 + g); // an endless g holds everything
 		}
+		// holds() somewhere in the box (local): the farthest height in it reaches the farthest.
+		bool holds_in(const AABB &p_box) const {
+			const Vector3 to = p_box.get_end();
+			const float g = base + rise * MAX(off_level(p_box.position.y), off_level(to.y));
+			return !(to.x < x0 - g || p_box.position.x > x1 + g || to.z < z0 - g || p_box.position.z > z1 + g);
+		}
 		// No point of the stretch's curve lies nearer than this (squared).
 		float distance_squared(float p_x, float p_y, float p_z) const {
 			const float dx = MAX(MAX(x0 - p_x, p_x - x1), 0.0f), dy = MAX(MAX(y0 - p_y, p_y - y1), 0.0f), dz = MAX(MAX(z0 - p_z, p_z - z1), 0.0f);
@@ -584,6 +590,7 @@ public:
 	bool has_lookup_outline() const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
+	bool contract_water_may_hold_in(const AABB &p_box) const override;
 	// Height reads touch only the sections, the live grid (both changed on the main thread only), the transform and
 	// the curve (baked here first) and the sharded locate memo, so they may run on workers while the main thread waits.
 	bool contract_water_parallel_height_reads() const override;

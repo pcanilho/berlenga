@@ -7,7 +7,9 @@ extends SceneTree
 # it. The full search is done again here (the nearest point of the curve, then across the section): a place in the middle
 # of the stream must have water, one past the banks none. Eight more double back on themselves in two places, where the
 # nearest point's section runs along the river: a place far along it must have no water either. Every river must have an
-# outline that turns most far places away. Prints REACH_RESULT PASS or FAIL.
+# outline that turns most far places away.
+# Then whole boxes (may_hold_water_in, what a batch of reads asks first): none that is refused may hold a place with water,
+# and most of those off the stream must be refused. Prints REACH_RESULT PASS or FAIL.
 
 func _initialize() -> void:
 	_run()
@@ -21,6 +23,9 @@ func _run() -> void:
 	var wet := 0
 	var far_wet := 0
 	var bare := 0
+	var boxes := 0
+	var boxes_refused := 0
+	var boxes_wrong := 0
 	for r in 24:
 		var doubles := r >= 16
 		var steep: float = [0.02, 0.2, 0.8, 2.0][r % 4]
@@ -90,9 +95,23 @@ func _run() -> void:
 				missed += 0 if has else 1
 			elif across > HALF + river.bank_margin + 0.01:
 				stray += 1 if has else 0
+		for k in 400:
+			var size := Vector3(randf_range(1.0, 60.0), randf_range(0.0, 12.0), randf_range(1.0, 60.0))
+			var spread: float = [5.0, 30.0, 120.0, 400.0][k % 4]
+			var middle := river.global_transform * (curve.sample_baked(randf() * length) + Vector3(randfn(0.0, spread), randfn(0.0, 0.2 * spread), randfn(0.0, spread)))
+			var box := AABB(middle - 0.5 * size, size)
+			boxes += 1
+			if river.may_hold_water_in(box):
+				continue
+			boxes_refused += 1
+			for i in 64:
+				if is_finite(river.sample_height(box.position + Vector3(randf(), randf(), randf()) * size)):
+					boxes_wrong += 1
+					break
 		river.free()
 	var counts: Dictionary = PhysXRiver3D.get_lookup_counts()
+	print("REACH boxes=%d refused=%d refused_with_water=%d" % [boxes, boxes_refused, boxes_wrong])
 	print("REACH rivers=24 wet=%d missed=%d stray=%d far_wet=%d without_outline=%d asked=%d refused=%d found=%d" % [wet, missed, stray, far_wet, bare, counts.asked, counts.refused, counts.found])
-	var good := wet > 5000 and missed == 0 and stray == 0 and far_wet == 0 and bare == 0
+	var good := wet > 5000 and missed == 0 and stray == 0 and far_wet == 0 and bare == 0 and boxes_wrong == 0 and boxes_refused > boxes / 3
 	print("REACH_RESULT %s" % ("PASS" if good else "FAIL"))
 	quit(0 if good else 1)
