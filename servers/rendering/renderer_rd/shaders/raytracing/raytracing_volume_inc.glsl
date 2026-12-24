@@ -10,7 +10,10 @@
 // - transmittance on shadow rays: ratio tracking (Novak, Selle, Jarosz, "Residual Ratio Tracking for
 //   Estimating Attenuation in Participating Media", 2014), Russian roulette below 0.1;
 // - scattering: Henyey-Greenstein phase function.
-// Empty space is skipped a block at a time through the sparse table, and in one step between dense boxes.
+// The majorants are local: each block of the sparse atlas has its own (its densest texel, raytracing_volume_majorants.glsl),
+// and so has each dense box, so thin and empty gas is crossed a block at a time (Yue et al., "Unbiased, Adaptive
+// Stochastic Sampling for Rendering Inhomogeneous Participating Media", 2010; pbr-book 4ed 11.4, "Majorant Grids";
+// docs/ideas/pt-gas-steps.md).
 //
 // Units: the shader works in meters; the atlas and table are in the simulation's units
 // (units_per_meter).
@@ -36,6 +39,7 @@ layout(set = 0, binding = 48, std430) restrict readonly buffer RTVolumeTable {
 };
 layout(set = 0, binding = 49, std430) restrict readonly buffer RTVolumeParamsBuffer {
 	RTVolumeParams rt_volume;
+	float rt_volume_block_max[]; // the densest smoke texel of each block, by its location's index (sparse atlas only)
 };
 
 #define RTV_BLOCK_DIM_BITS (rt_volume.level[1].xyz)
@@ -90,19 +94,21 @@ RTVolumeAccessor rt_volume_accessor() {
 	return a;
 }
 
+// Block p_block at p_loc: whether it holds gas, and its virtual cells' offset to atlas texels.
+bool rt_volume_block_offset(uint p_block, ivec3 p_loc, out ivec3 r_offset) {
+	uint v = rt_volume_table[p_block + RTV_BLOCK_LEVEL_OFFSET_GLOBAL];
+	ivec3 base = ivec3(int((v << 1u) | 1u) & 0xFFF, int((v >> 10u) | 1u) & 0x7FF, int((v >> 20u) | 1u) & 0x7FF);
+	r_offset = base - (p_loc << ivec3(RTV_BLOCK_DIM_BITS));
+	return (v >> 31u) != 0u;
+}
+
 void rt_volume_accessor_update(inout RTVolumeAccessor a, ivec4 p_loc) {
 	if (p_loc == a.location) {
 		return;
 	}
 	a.location = p_loc;
 	uint b = rt_volume_location_to_block(p_loc);
-	a.valid = false;
-	if (b != RTV_NO_BLOCK) {
-		uint v = rt_volume_table[b + RTV_BLOCK_LEVEL_OFFSET_GLOBAL];
-		a.valid = (v >> 31u) != 0u;
-		ivec3 base = ivec3(int((v << 1u) | 1u) & 0xFFF, int((v >> 10u) | 1u) & 0x7FF, int((v >> 20u) | 1u) & 0x7FF);
-		a.offset = base - (p_loc.xyz << ivec3(RTV_BLOCK_DIM_BITS));
-	}
+	a.valid = b != RTV_NO_BLOCK && rt_volume_block_offset(b, p_loc.xyz, a.offset);
 }
 
 // Dense boxes (RTDenseVolumes: waterfall mist), instead of the sparse atlas when emission.w holds a
@@ -167,14 +173,16 @@ bool rt_volume_fetch(vec3 p_pos_sim, inout RTVolumeAccessor a, out vec2 r_temp_s
 	return true;
 }
 
-// The distance to the far side of the current block along the ray (meters), for skipping empty blocks.
+// The distance to just past the far side of the current block along the ray (meters). The step past it grows with the
+// coordinates, whose rounding would leave a ray far out on the same side.
 float rt_volume_block_exit(vec3 p_pos_sim, vec3 p_dir, float p_upm) {
 	vec3 bs = rt_volume.block_size.xyz;
 	vec3 lo = floor(p_pos_sim / bs) * bs;
 	vec3 hi = lo + bs;
 	vec3 inv = 1.0 / p_dir;
 	vec3 t = max((lo - p_pos_sim) * inv, (hi - p_pos_sim) * inv);
-	return max(min(min(t.x, t.y), t.z), 0.0) / p_upm + 1e-4;
+	vec3 a = abs(p_pos_sim);
+	return (max(min(min(t.x, t.y), t.z), 0.0) + max(max(a.x, a.y), a.z) * 5e-7) / p_upm + 1e-4;
 }
 
 // The ray's span inside the volume's bounds (meters); false when it misses them.
@@ -209,74 +217,46 @@ vec3 rt_volume_emitted(float p_temperature) {
 	return c * rt_volume.emission.x;
 }
 
-// Delta tracking through the dense boxes: the distance of the first real collision, negative without one. The
-// exponential steps are memoryless, so a step that passes a piece's end starts again there with the next one's
-// majorant.
-float rt_volume_dense_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint rng_state) {
-	vec3 origin = p_origin + rt_origin.xyz;
-	vec3 inv = 1.0 / p_dir;
-	float t = 0.0;
-	float t_end = 0.0;
-	int box = -1;
-	float majorant = 0.0;
-	for (uint i = 0u; i < 1024u; i++) {
-		if (t >= t_end) {
-			box = rt_volume_dense_piece(origin, inv, t, t_end);
-			majorant = box < 0 ? 0.0 : rt_volume_sigma_t(rt_volume.heat_ramp[box].x);
+// The piece of a ray that starts at p_t (p_origin in meters, absolute; p_inv_dir 1 / p_dir): one block of the sparse
+// atlas or its empty place, or a stretch of one dense box or of the air between them. Returns the piece's majorant
+// (extinction per meter, 0: nothing in it), where it ends, and what rt_volume_piece_fetch() reads it by.
+float rt_volume_piece(vec3 p_origin, vec3 p_dir, vec3 p_inv_dir, float p_t, out float r_t_end, out ivec3 r_cell) {
+	float smoke = 0.0;
+	r_cell = ivec3(0);
+	if (rt_volume_is_dense()) {
+		r_cell.x = rt_volume_dense_piece(p_origin, p_inv_dir, p_t, r_t_end);
+		if (r_cell.x >= 0) {
+			smoke = rt_volume.heat_ramp[r_cell.x].x;
 		}
-		t = majorant > 0.0 ? t - log(max(1.0 - rand(rng_state), 1e-7)) / majorant : t_end;
-		if (min(t, t_end) >= p_t_max) {
-			return -1.0;
-		}
-		if (t >= t_end) {
-			t = t_end;
-			continue;
-		}
-		if (rand(rng_state) * majorant < rt_volume_sigma_t(rt_volume_dense_fetch(box, origin + p_dir * t))) {
-			return t;
+	} else {
+		float upm = rt_volume.world_min.w;
+		vec3 p = (p_origin + p_dir * p_t) * upm;
+		ivec4 loc = ivec4(ivec3(floor(p / rt_volume.block_size.xyz)), int(rt_volume.block_size.w));
+		r_t_end = p_t + rt_volume_block_exit(p, p_dir, upm);
+		uint b = rt_volume_location_to_block(loc);
+		if (b != RTV_NO_BLOCK && rt_volume_block_offset(b, loc.xyz, r_cell)) {
+			smoke = rt_volume_block_max[b];
 		}
 	}
-	return -1.0;
+	return rt_volume_sigma_t(smoke);
 }
 
-// Ratio tracking transmittance through the dense boxes.
-float rt_volume_dense_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint rng_state) {
-	vec3 origin = p_origin + rt_origin.xyz;
-	vec3 inv = 1.0 / p_dir;
-	float tr = 1.0;
-	float t = 0.0;
-	float t_end = 0.0;
-	int box = -1;
-	float majorant = 0.0;
-	for (uint i = 0u; i < 256u; i++) {
-		if (t >= t_end) {
-			box = rt_volume_dense_piece(origin, inv, t, t_end);
-			majorant = box < 0 ? 0.0 : rt_volume_sigma_t(rt_volume.heat_ramp[box].x);
-		}
-		t = majorant > 0.0 ? t - log(max(1.0 - rand(rng_state), 1e-7)) / majorant : t_end;
-		if (min(t, t_end) >= p_t_max) {
-			break;
-		}
-		if (t >= t_end) {
-			t = t_end;
-			continue;
-		}
-		tr *= 1.0 - rt_volume_sigma_t(rt_volume_dense_fetch(box, origin + p_dir * t)) / majorant;
-		if (tr < 0.1) {
-			// Russian roulette, as rt_volume_transmittance().
-			if (rand(rng_state) > tr) {
-				return 0.0;
-			}
-			tr = 1.0;
-		}
+// Temperature (x) and smoke (y) at a point (meters, absolute) of the piece rt_volume_piece() found. A point past the
+// piece's end by rounding reads the block's border texels, so nothing read is denser than the piece's majorant.
+vec2 rt_volume_piece_fetch(vec3 p_pos, ivec3 p_cell) {
+	if (rt_volume_is_dense()) {
+		return vec2(0.0, rt_volume_dense_fetch(p_cell.x, p_pos));
 	}
-	return tr;
+	vec3 vidxf = p_pos * rt_volume.world_min.w * vec3(rt_volume.level[0].xyz + 1u) / rt_volume.block_size.xyz;
+	return textureLod(sampler3D(rt_volume_density, SAMPLER_LINEAR_CLAMP), (vidxf + vec3(p_cell)) * RTV_DIM_INV, 0.0).ra;
 }
 
 // Delta tracking from p_origin along p_dir up to p_t_max (meters). Returns the distance of the
 // first real collision, or a negative value when the ray leaves the volume (or reaches p_t_max)
 // without one. Emission met on the way is added to r_emitted (already weighted; multiply by the
 // path throughput).
+// The exponential steps are memoryless, so a step that passes a piece's end starts again there with the next one's
+// majorant.
 float rt_volume_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint rng_state, out vec3 r_emitted) {
 	r_emitted = vec3(0.0);
 	float t0;
@@ -284,55 +264,51 @@ float rt_volume_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint
 	if (!rt_volume_enabled() || !rt_volume_span(p_origin, p_dir, p_t_max, t0, t1)) {
 		return -1.0;
 	}
-	if (rt_volume_is_dense()) {
-		return rt_volume_dense_free_flight(p_origin, p_dir, p_t_max, rng_state);
-	}
-	float upm = rt_volume.world_min.w;
-	float majorant = rt_volume.medium.x * rt_volume.medium.w;
-	if (majorant <= 0.0) {
-		return -1.0;
-	}
-	// Glowing gas: track against a larger majorant (more null collisions, still unbiased; Novak et al.
-	// 2018, "Monte Carlo Methods for Volumetric Light Transport Simulation"), about one every 6 cm, so
-	// the emission integral is gathered along a flame instead of from the one or two collisions its thin
-	// smoke gives, which left a fire as scattered bright fireflies at a few samples a pixel.
-	if (rt_volume.emission.z > 0.5) {
-		majorant = max(majorant, 16.0);
-	}
-	RTVolumeAccessor acc = rt_volume_accessor();
+	vec3 origin = p_origin + rt_origin.xyz;
+	vec3 inv = 1.0 / p_dir;
 	float t = t0;
+	float t_end = t0;
+	float majorant = 0.0;
+	ivec3 cell = ivec3(0);
 	// Glowing gas: the emission integral along the whole segment by ratio tracking (each collision weighted
 	// by the transmittance so far), while delta tracking still picks where the path scatters. Stopping the
 	// emission at the scattering point instead made every sample all or nothing where smoke hangs in front
 	// of a flame (speckle); both estimate the same integral (Novak et al. 2018).
 	bool emissive = rt_volume.emission.z > 0.5;
-	float base_majorant = rt_volume.medium.x * rt_volume.medium.w;
 	float tr = 1.0;
 	float hit = -1.0;
 	for (uint i = 0u; i < 1024u; i++) {
-		// The emission integral's budget spent (512 collisions at the glow majorant cover only 32 m of allocated
-		// blocks), or the gas behind too dark to add to it: drop the emission and its dense majorant, and let delta
+		// The emission integral's budget spent (512 collisions at the glow majorant cover only 32 m of gas), or the
+		// gas behind too dark to add to it: drop the emission and its dense majorant, and let delta
 		// tracking finish the segment alone at the gas's own majorant (any bound above the extinction stays
-		// unbiased; the exponential steps are memoryless). Before, the path left the gas without a collision here,
+		// unbiased). Before, the path left the gas without a collision here,
 		// and the camera saw glow-enabled smoke about three times thinner than its shadow rays and raster did.
 		if (emissive && (i >= 512u || tr < 0.002)) {
 			emissive = false;
-			majorant = base_majorant;
+			t_end = t;
 		}
 		if (!emissive && hit >= 0.0) {
 			return hit;
 		}
-		t -= log(max(1.0 - rand(rng_state), 1e-7)) / majorant;
-		if (t >= t1) {
+		if (t >= t_end) {
+			majorant = rt_volume_piece(origin, p_dir, inv, t, t_end, cell);
+			// Glowing gas: track against a larger majorant (more null collisions, still unbiased; Novak et al.
+			// 2018, "Monte Carlo Methods for Volumetric Light Transport Simulation"), about one every 6 cm, so
+			// the emission integral is gathered along a flame instead of from the one or two collisions its thin
+			// smoke gives, which left a fire as scattered bright fireflies at a few samples a pixel.
+			if (emissive && majorant > 0.0) {
+				majorant = max(majorant, 16.0);
+			}
+		}
+		t = majorant > 0.0 ? t - log(max(1.0 - rand(rng_state), 1e-7)) / majorant : t_end;
+		if (min(t, t_end) >= t1) {
 			return hit;
 		}
-		vec3 p = (p_origin + rt_origin.xyz + p_dir * t) * upm;
-		vec2 ts;
-		if (!rt_volume_fetch(p, acc, ts)) {
-			// Unallocated block: no gas, jump to its far side.
-			t += rt_volume_block_exit(p, p_dir, upm);
+		if (t >= t_end) {
+			t = t_end;
 			continue;
 		}
+		vec2 ts = rt_volume_piece_fetch(origin + p_dir * t, cell);
 		float sigma_t = rt_volume_sigma_t(ts.y);
 		// Emission at every collision, real or null: the emission coefficient / majorant estimates its
 		// integral along the ray. The gas emits as much as it absorbs (Kirchhoff): the heat ramp's radiance
@@ -347,7 +323,7 @@ float rt_volume_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint
 			}
 		}
 		if (emissive) {
-			tr *= 1.0 - sigma_t / majorant;
+			tr *= max(1.0 - sigma_t / majorant, 0.0);
 		}
 	}
 	return hit;
@@ -360,29 +336,26 @@ float rt_volume_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout ui
 	if (!rt_volume_enabled() || !rt_volume_span(p_origin, p_dir, p_t_max, t0, t1)) {
 		return 1.0;
 	}
-	if (rt_volume_is_dense()) {
-		return rt_volume_dense_transmittance(p_origin, p_dir, p_t_max, rng_state);
-	}
-	float upm = rt_volume.world_min.w;
-	float majorant = rt_volume.medium.x * rt_volume.medium.w;
-	if (majorant <= 0.0) {
-		return 1.0;
-	}
-	RTVolumeAccessor acc = rt_volume_accessor();
+	vec3 origin = p_origin + rt_origin.xyz;
+	vec3 inv = 1.0 / p_dir;
 	float tr = 1.0;
 	float t = t0;
+	float t_end = t0;
+	float majorant = 0.0;
+	ivec3 cell = ivec3(0);
 	for (uint i = 0u; i < 256u; i++) {
-		t -= log(max(1.0 - rand(rng_state), 1e-7)) / majorant;
-		if (t >= t1) {
+		if (t >= t_end) {
+			majorant = rt_volume_piece(origin, p_dir, inv, t, t_end, cell);
+		}
+		t = majorant > 0.0 ? t - log(max(1.0 - rand(rng_state), 1e-7)) / majorant : t_end;
+		if (min(t, t_end) >= t1) {
 			break;
 		}
-		vec3 p = (p_origin + rt_origin.xyz + p_dir * t) * upm;
-		vec2 ts;
-		if (!rt_volume_fetch(p, acc, ts)) {
-			t += rt_volume_block_exit(p, p_dir, upm);
+		if (t >= t_end) {
+			t = t_end;
 			continue;
 		}
-		tr *= 1.0 - rt_volume_sigma_t(ts.y) / majorant;
+		tr *= max(1.0 - rt_volume_sigma_t(rt_volume_piece_fetch(origin + p_dir * t, cell).y) / majorant, 0.0);
 		if (tr < 0.1) {
 			// Russian roulette: keep the estimate unbiased while cutting long dark tails.
 			if (rand(rng_state) > tr) {
