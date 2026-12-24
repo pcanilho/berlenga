@@ -624,8 +624,8 @@ void fragment() {
 	// more of it, on the pole less.
 	ivec2 there = ivec2(ruv * VIEWPORT_SIZE);
 	vec4 seen = texelFetch(surf_b, there, 0);
-	float seen_T = seen.y > 0.5 ? texelFetch(surf_a, there, 0).w : T;
-	float through_T = seen.a > b.a * 1.01 ? max(T, seen_T) : (seen.a < b.a * 0.99 ? min(T, seen_T) : T);
+	float past = smoothstep(0.02, 0.1, abs(seen.a - b.a) / b.a); // little changes along one thing that leans into the water
+	float through_T = mix(T, texelFetch(surf_a, there, 0).w, past * seen.y);
 	vec3 through = textureLod(screen, ruv, 0.0).rgb * exp(-absorption * through_T);
 	ALBEDO = mix(body.rgb * own, foam_color.rgb, foam);
 	// (Godot's own specular adds the reflection on top; it doesn't take the
