@@ -72,7 +72,7 @@ layout(location = 0) rayPayloadEXT PathPayload payload;
 struct RTHitAttribs {
 	vec2 bary;
 };
-layout(location = 1) hitObjectAttributeNV RTHitAttribs rt_light_attribs; // the triangle's barycentrics, for the hit recorded again
+layout(location = 2) hitObjectAttributeNV RTHitAttribs rt_light_attribs; // the triangle's barycentrics, for the hit recorded again
 #endif
 
 // Materials, for the medium a path travels in (water scattering).
@@ -2531,10 +2531,10 @@ void main() {
 #ifdef RT_CLUSTERS
 						light_primitive += max(hitObjectGetClusterIdNV(hitObject), 0);
 #endif
-						hitObjectGetAttributesNV(hitObject, 1);
+						hitObjectGetAttributesNV(hitObject, 2);
 						hitObjectNV light_hit;
 						hitObjectRecordHitWithIndexNV(light_hit, tlas, hitObjectGetInstanceIdNV(hitObject), light_primitive, hitObjectGetGeometryIndexEXT(hitObject), hitObjectGetHitKindNV(hitObject), light_record,
-								ray_origin, t_min, ray_dir, hitObjectGetRayTMaxEXT(hitObject), 1);
+								ray_origin, t_min, ray_dir, hitObjectGetRayTMaxEXT(hitObject), 2);
 						hitObjectExecuteShaderEXT(light_hit, 0);
 #elif defined(USE_SER)
 						hitObjectSetShaderBindingTableRecordIndexEXT(hitObject, light_record);

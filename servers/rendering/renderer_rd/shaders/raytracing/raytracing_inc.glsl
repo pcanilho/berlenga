@@ -411,7 +411,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 // Use PathState + path_pack/path_unpack for fp32 working copies.
 
 #ifdef RT_SHARED_HIT_LIGHTING
-#define RT_SURFACE_WORDS 12 // must match RT_LIBRARY_MAX_PAYLOAD_SIZE (rendering_device_driver_vulkan.cpp)
+#define RT_SURFACE_WORDS 12 // RT_LIBRARY_SURFACE_PAYLOAD_SIZE must hold them (rendering_device_driver_vulkan.cpp)
 #define RT_SURFACE_FLAGS 8 // the word that says what the others hold; the raygen clears it before each trace
 #define RT_SURFACE_READY 1u // a material step left a surface to light
 #endif
@@ -428,6 +428,35 @@ struct PathPayload {
 	uint surface[RT_SURFACE_WORDS]; // the surface a material step hands to the lighting step (raytracing_hit_surface_inc.glsl)
 #endif
 };
+
+// What a hit keeps of its payload across a ray of its own. The surface words are none of it: only the lighting step has read
+// them by then (rt_surface_load()), and 48 bytes a thread need not live across every shadow ray.
+#ifdef RT_SHARED_HIT_LIGHTING
+struct PathPayloadKept {
+	uvec4 a;
+	uvec4 b;
+	float bsdf_pdf;
+};
+PathPayloadKept rt_payload_keep(PathPayload p) {
+	return PathPayloadKept(uvec4(p.packed_rt[0], p.packed_rt[1], p.packed_rt[2], p.packed_bounces_flags),
+			uvec4(p.rng_state, floatBitsToUint(p.hit_t), p.oct_offset_nrm, p.oct_next_dir), p.bsdf_pdf);
+}
+void rt_payload_restore(inout PathPayload p, PathPayloadKept k) {
+	p.packed_rt[0] = k.a.x;
+	p.packed_rt[1] = k.a.y;
+	p.packed_rt[2] = k.a.z;
+	p.packed_bounces_flags = k.a.w;
+	p.rng_state = k.b.x;
+	p.hit_t = uintBitsToFloat(k.b.y);
+	p.oct_offset_nrm = k.b.z;
+	p.oct_next_dir = k.b.w;
+	p.bsdf_pdf = k.bsdf_pdf;
+}
+#else
+#define PathPayloadKept PathPayload
+#define rt_payload_keep(m_payload) m_payload
+#define rt_payload_restore(m_payload, m_kept) m_payload = m_kept
+#endif
 
 // Set by payload_set_cone_width(), cleared by path_pack(): oct_next_dir holds the ray cone's width
 // at the ray's origin (texture level of detail), not a direction. Bit 14.
