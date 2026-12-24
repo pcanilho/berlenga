@@ -55,12 +55,14 @@
 #include "mpm_render.glsl.gen.h"
 #include "mpm_surface.glsl.gen.h"
 
+#include "core/config/engine.h"
 #include "core/io/marshalls.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "scene/resources/texture.h"
 #include "servers/display/display_server.h"
+#include "servers/rendering/renderer_rd/compute_kit_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
@@ -233,6 +235,43 @@ bool _fill_enclosed_voxels(float *r_voxels, const Vector3i &p_size, float p_voxe
 	return enclosed;
 }
 
+// Every solver's pipelines on the main device: made once, on worker threads. Compiling them where the solver was made
+// held the frame for 0.7 s on a cloud machine, once for each fluid.
+const ComputeKitRD::Source kit_sources[] = {
+	{ "mpm_clear", mpm_clear_shader_glsl },
+	{ "mpm_p2g_mass", mpm_p2g_mass_shader_glsl },
+	{ "mpm_p2g_mom", mpm_p2g_mom_shader_glsl },
+	{ "mpm_grid", mpm_grid_shader_glsl },
+	{ "mpm_couple", mpm_couple_shader_glsl },
+	{ "mpm_g2p", mpm_g2p_shader_glsl },
+	{ "mpm_surface", mpm_surface_shader_glsl },
+	{ "mpm_march", mpm_march_shader_glsl },
+	{ "mpm_render", mpm_render_shader_glsl },
+	{ "mpm_bs_clear", mpm_bs_clear_shader_glsl },
+	{ "mpm_bs_binsert", mpm_bs_binsert_shader_glsl },
+	{ "mpm_bs_bdispatch", mpm_bs_bdispatch_shader_glsl },
+	{ "mpm_bs_clearnodes", mpm_bs_clearnodes_shader_glsl },
+	{ "mpm_bs_p2g_mass", mpm_bs_p2g_mass_shader_glsl },
+	{ "mpm_bs_p2g_mom", mpm_bs_p2g_mom_shader_glsl },
+	{ "mpm_bs_grid", mpm_bs_grid_shader_glsl },
+	{ "mpm_bs_couple", mpm_bs_couple_shader_glsl },
+	{ "mpm_bs_g2p", mpm_bs_g2p_shader_glsl },
+	{ "mpm_bs_surface", mpm_bs_surface_shader_glsl },
+	{ "mpm_bs_march", mpm_bs_march_shader_glsl },
+	{ "mpm_bs_render", mpm_bs_render_shader_glsl },
+	{ "mpm_bs_diffuse_advect", mpm_bs_diffuse_advect_shader_glsl },
+	{ "mpm_bs_diffuse_spawn", mpm_bs_diffuse_spawn_shader_glsl },
+};
+ComputeKitRD kit("MPMFluidSolver", kit_sources);
+
+constexpr uint64_t pass_bits(int p_from, int p_to) {
+	return (uint64_t(1) << p_to) - (uint64_t(1) << p_from);
+}
+constexpr uint64_t MARCH_BIT = pass_bits(MPMFluidSolverGPU::PASS_BS_MARCH, MPMFluidSolverGPU::PASS_BS_MARCH + 1);
+constexpr uint64_t DENSE_BITS = pass_bits(MPMFluidSolverGPU::PASS_CLEAR, MPMFluidSolverGPU::PASS_BS_CLEAR);
+// PASS_BS_MARCH waits for a node that asks for the surface: no other needs it.
+constexpr uint64_t SPARSE_BITS = pass_bits(MPMFluidSolverGPU::PASS_BS_CLEAR, MPMFluidSolverGPU::PASS_COUNT) & ~MARCH_BIT;
+
 RID _rt_create_sdf_buffer(RenderingDevice *p_rd, const PackedByteArray &p_voxels) {
 	if (p_voxels.is_empty()) {
 		PackedByteArray none; // a shader's binding always needs a buffer
@@ -251,77 +290,77 @@ RID _rt_create_sdf_buffer(RenderingDevice *p_rd, const PackedByteArray &p_voxels
 /*  runs wherever the last Ref is dropped.                                 */
 /* ===================================================================== */
 
+void MPMFluidSolver::prepare(bool p_granular) {
+	RenderingDevice *rd = RD::get_singleton();
+	if (rd != nullptr && godot_physx_missing_for_compute(rd, String(mpm_bs_diffuse_spawn_shader_glsl)).is_empty()) {
+		kit.start(p_granular ? DENSE_BITS : SPARSE_BITS);
+	}
+}
+
+void MPMFluidSolver::free_shared() {
+	kit.free_passes();
+}
+
+// A device of our own (headless) compiles its passes here, on this thread. The main device's come from the kit.
 void MPMFluidSolverGPU::rt_compile(Ref<MPMFluidSolverGPU> p_self) {
 	if (rd == nullptr) {
 		return;
 	}
-	const char *src[PASS_COUNT] = {
-		mpm_clear_shader_glsl,
-		mpm_p2g_mass_shader_glsl,
-		mpm_p2g_mom_shader_glsl,
-		mpm_grid_shader_glsl,
-		mpm_couple_shader_glsl,
-		mpm_g2p_shader_glsl,
-		mpm_surface_shader_glsl,
-		mpm_march_shader_glsl,
-		mpm_render_shader_glsl,
-		mpm_bs_clear_shader_glsl,
-		mpm_bs_binsert_shader_glsl,
-		mpm_bs_bdispatch_shader_glsl,
-		mpm_bs_clearnodes_shader_glsl,
-		mpm_bs_p2g_mass_shader_glsl,
-		mpm_bs_p2g_mom_shader_glsl,
-		mpm_bs_grid_shader_glsl,
-		mpm_bs_couple_shader_glsl,
-		mpm_bs_g2p_shader_glsl,
-		mpm_bs_surface_shader_glsl,
-		mpm_bs_march_shader_glsl,
-		mpm_bs_render_shader_glsl,
-		mpm_bs_diffuse_advect_shader_glsl,
-		mpm_bs_diffuse_spawn_shader_glsl,
-	};
 	for (int i = 0; i < PASS_COUNT; i++) {
-		// PASS_BS_MARCH is compiled lazily (see _ensure_bs_march_pipeline()), not
-		// here -- a defense-in-depth precaution left in place after root-causing
-		// and fixing a real hang in this shader's own source (see the big comment
-		// at the top of mpm_bs_march.glsl for the full story: on a confirmed RTX
-		// 5070/Blackwell + driver combination, compute_pipeline_create() hung
-		// outright compiling the shader's old normal-computation approach). Even
-		// with that fixed, there's no reason to pay this pipeline's compile cost
-		// for every granular/non-surface MPM instance, which never dispatch it.
-		if (i == PASS_BS_MARCH) {
-			continue;
-		}
-		Ref<RDShaderFile> sf;
-		sf.instantiate();
-		if (sf->parse_versions_from_text(src[i]) != OK) {
-			ERR_PRINT(vformat("MPMFluidSolver: compute shader %d failed to compile.", i));
+		if (i != PASS_BS_MARCH && !_compile_local(i)) {
 			return;
 		}
-		shader[i] = rd->shader_create_from_spirv(sf->get_spirv_stages());
-		ERR_FAIL_COND(shader[i].is_null());
-		pipeline[i] = rd->compute_pipeline_create(shader[i]);
-		ERR_FAIL_COND(pipeline[i].is_null());
 	}
 	_shaders_ok = true;
 }
 
-bool MPMFluidSolverGPU::_ensure_bs_march_pipeline() {
-	if (pipeline[PASS_BS_MARCH].is_valid()) {
-		return true;
-	}
+bool MPMFluidSolverGPU::_compile_local(int p_pass) {
 	Ref<RDShaderFile> sf;
 	sf.instantiate();
-	if (sf->parse_versions_from_text(mpm_bs_march_shader_glsl) != OK) {
-		ERR_PRINT("MPMFluidSolver: block-sparse march (isosurface) shader failed to compile.");
+	if (sf->parse_versions_from_text(kit_sources[p_pass].code) != OK) {
+		ERR_PRINT(vformat("MPMFluidSolver: the compute pass \"%s\" failed to compile.", kit_sources[p_pass].name));
 		return false;
 	}
-	shader[PASS_BS_MARCH] = rd->shader_create_from_spirv(sf->get_spirv_stages());
-	if (shader[PASS_BS_MARCH].is_null()) {
-		return false;
+	shader[p_pass] = rd->shader_create_from_spirv(sf->get_spirv_stages());
+	ERR_FAIL_COND_V(shader[p_pass].is_null(), false);
+	pipeline[p_pass] = rd->compute_pipeline_create(shader[p_pass]);
+	return pipeline[p_pass].is_valid();
+}
+
+// The passes of p_bits, taken from the kit. False while they compile: p_then is called on the render thread once they
+// are done. A run with a fixed frame rate (a recording, a test) waits instead, so it is the same every time.
+bool MPMFluidSolverGPU::_take_passes(uint64_t p_bits, const Callable &p_then) {
+	if (!kit.is_ready(p_bits)) {
+		if (!Engine::get_singleton()->is_frame_rate_fixed()) {
+			if (p_then.is_valid()) {
+				kit.when_ready(p_bits, callable_mp_static(&MPMFluidSolverGPU::_on_render_thread).bind(p_then));
+			} else {
+				kit.start(p_bits);
+			}
+			return false;
+		}
+		kit.wait(p_bits);
 	}
-	pipeline[PASS_BS_MARCH] = rd->compute_pipeline_create(shader[PASS_BS_MARCH]);
-	return pipeline[PASS_BS_MARCH].is_valid();
+	bool ok = true;
+	for (int i = 0; i < PASS_COUNT; i++) {
+		if (p_bits & (uint64_t(1) << i)) {
+			shader[i] = kit.get_shader(i);
+			pipeline[i] = kit.get_pipeline(i);
+			ok = ok && pipeline[i].is_valid();
+		}
+	}
+	return ok;
+}
+
+void MPMFluidSolverGPU::_on_render_thread(const Callable &p_call) {
+	if (RenderingServer *rs = RenderingServer::get_singleton()) {
+		rs->call_on_render_thread(p_call);
+	}
+}
+
+// PASS_BS_MARCH, on the first step that wants the surface.
+bool MPMFluidSolverGPU::_ensure_bs_march_pipeline() {
+	return pipeline[PASS_BS_MARCH].is_valid() || (local ? _compile_local(PASS_BS_MARCH) : _take_passes(MARCH_BIT, Callable()));
 }
 
 void MPMFluidSolverGPU::_rt_free_buffers() {
@@ -420,10 +459,31 @@ void MPMFluidSolverGPU::_rt_rebuild_uniform_sets() {
 	}
 }
 
-void MPMFluidSolverGPU::rt_build(Ref<MPMFluidSolverGPU> p_self, PackedByteArray p_params, PackedByteArray p_particles, int p_capacity, int p_node_count, int p_tri_budget, bool p_block_sparse, int p_max_blocks, int p_hash_slots, PackedByteArray p_sdf, int p_diffuse_capacity) {
-	if (rd == nullptr || !_shaders_ok) {
+void MPMFluidSolverGPU::rt_build_last(Ref<MPMFluidSolverGPU> p_self) {
+	if (!_build_when_compiled) {
 		return;
 	}
+	_build_when_compiled = false;
+	const Array b = _last_build;
+	rt_build(p_self, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9]);
+}
+
+void MPMFluidSolverGPU::rt_build(Ref<MPMFluidSolverGPU> p_self, PackedByteArray p_params, PackedByteArray p_particles, int p_capacity, int p_node_count, int p_tri_budget, bool p_block_sparse, int p_max_blocks, int p_hash_slots, PackedByteArray p_sdf, int p_diffuse_capacity) {
+	if (rd == nullptr) {
+		return; // freed since
+	}
+	if (local) {
+		if (!_shaders_ok) {
+			return;
+		}
+	} else if (!_take_passes(p_block_sparse ? SPARSE_BITS : DENSE_BITS, _build_when_compiled ? Callable() : callable_mp(this, &MPMFluidSolverGPU::rt_build_last).bind(p_self))) {
+		// Only the last build asked for is made.
+		_build_when_compiled = true;
+		_last_build = { p_params, p_particles, p_capacity, p_node_count, p_tri_budget, p_block_sparse, p_max_blocks, p_hash_slots, p_sdf, p_diffuse_capacity };
+		return;
+	}
+	_build_when_compiled = false;
+	_last_build = Array();
 	if (local && _submitted) {
 		rd->sync(); // don't free buffers with GPU work still in flight
 		_submitted = false;
@@ -938,16 +998,21 @@ void MPMFluidSolverGPU::rt_free(Ref<MPMFluidSolverGPU> p_self) {
 	built.set_to(false);
 	_rt_free_buffers();
 	for (int i = 0; i < PASS_COUNT; i++) {
-		if (pipeline[i].is_valid()) {
+		if (local && pipeline[i].is_valid()) {
 			rd->free_rid(pipeline[i]);
-			pipeline[i] = RID();
 		}
-		if (shader[i].is_valid()) {
+		if (local && shader[i].is_valid()) {
 			rd->free_rid(shader[i]);
-			shader[i] = RID();
 		}
+		pipeline[i] = RID(); // the kit's, on the main device
+		shader[i] = RID();
 	}
 	_shaders_ok = false;
+	_build_when_compiled = false;
+	_last_build = Array();
+	if (!local) {
+		rd = nullptr; // a build still waiting for its passes finds nothing to do
+	}
 }
 
 MPMFluidSolverGPU::~MPMFluidSolverGPU() {
@@ -997,7 +1062,9 @@ MPMFluidSolver::MPMFluidSolver() {
 		gpu.unref();
 		return;
 	}
-	_dispatch(callable_mp(gpu.ptr(), &MPMFluidSolverGPU::rt_compile).bind(gpu));
+	if (gpu->local) {
+		gpu->rt_compile(gpu);
+	}
 }
 
 MPMFluidSolver::~MPMFluidSolver() {

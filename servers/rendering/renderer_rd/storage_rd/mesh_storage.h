@@ -92,7 +92,7 @@ public:
 		float near_distance = 0.0f;
 		float displacement = -1.0f; // The most one vertex moves, in the mesh's units. Negative: not declared.
 		Vector2 lift; // How far a whole copy may sit above and below where it is placed, in world units along Y.
-			float lean_max = 0.0f; // mesh_set_part_lean(): the most a part turns about its plant's foot; 0: it does not.
+		float lean_max = 0.0f; // mesh_set_part_lean(): the most a part turns about its plant's foot; 0: it does not.
 		float lean_card = 0.0f; // and its longest leaf card, which turns about its own base
 	};
 
@@ -424,6 +424,26 @@ private:
 	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
 
 	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
+	// The arrays of surfaces made in the last few frames, as they were given (shared, not copied). Reading a mesh back
+	// waits for the graphics card, and code that makes a mesh and then hands it on (a soft body, a cloth) reads it at once.
+	struct RecentSurface {
+		const Mesh::Surface *surface = nullptr;
+		RenderingServerTypes::SurfaceData data;
+		uint64_t bytes = 0;
+		uint64_t frame = 0;
+	};
+	static constexpr uint64_t RECENT_FRAMES = 4;
+	static constexpr uint64_t RECENT_BYTES = 4 * 1024 * 1024; // all of them; a larger surface is not kept
+	LocalVector<RecentSurface> recent_surfaces; // oldest first
+	uint64_t recent_bytes = 0;
+	Mutex recent_mutex; // Loading threads add surfaces too (mesh_create_from_surfaces()).
+	mutable SafeNumeric<int> read_stats_recent; // surfaces read from the list above
+	mutable SafeNumeric<int> read_stats_waited; // surfaces read back from the graphics card
+	void _recent_add(const Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	void _recent_drop(const Mesh::Surface *p_surface);
+	void _recent_expire();
+	bool _recent_get(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const;
+	void _recent_expire_locked();
 	uint64_t buffer_frame = 0; // update_buffer_residency()'s frame.
 	LocalVector<Mesh::Surface *> buffer_surfaces; // Surfaces with a host copy.
 	// The GPU buffers of those surfaces, by RID, and holds taken by RID (mesh_buffer_hold()): a holder that keeps only a

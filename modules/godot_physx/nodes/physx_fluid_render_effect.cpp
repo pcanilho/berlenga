@@ -41,6 +41,7 @@
 #include "scene/resources/material.h"
 #include "scene/resources/shader.h"
 #include "scene/resources/texture_rd.h"
+#include "servers/rendering/renderer_rd/compute_kit_rd.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
@@ -79,7 +80,7 @@ enum Pass {
 };
 
 // Shared by every pass (binding 0), spliced in at @PARAMS@.
-const char *PARAMS = R"(
+constexpr const char *PARAMS = R"(
 layout(set = 0, binding = 0, std140) uniform Params {
 	mat4 view; // world -> view
 	mat4 proj; // view -> clip, as the scene's depth was drawn
@@ -107,7 +108,7 @@ vec3 view_pos(vec2 px, float z) {
 }
 )";
 
-const char *SHADERS[PASS_COUNT] = {
+constexpr const char *SHADERS[PASS_COUNT] = {
 	// PASS_CLEAR
 	R"(
 #[compute]
@@ -483,7 +484,15 @@ void main() {
 )",
 };
 
-const char *PASS_NAMES[PASS_COUNT] = { "clear", "splat", "foam", "resolve", "filter", "composite" };
+const ComputeKitRD::Source KIT_SOURCES[PASS_COUNT] = {
+	{ "fluid_screen_clear", SHADERS[0], PARAMS },
+	{ "fluid_screen_splat", SHADERS[1], PARAMS },
+	{ "fluid_screen_foam", SHADERS[2], PARAMS },
+	{ "fluid_screen_resolve", SHADERS[3], PARAMS },
+	{ "fluid_screen_filter", SHADERS[4], PARAMS },
+	{ "fluid_screen_composite", SHADERS[5], PARAMS },
+};
+ComputeKitRD kit("PhysXFluidRenderEffect", KIT_SOURCES);
 
 // Writes the liquid's depth into the frame's own depth target (the
 // multisampled one with MSAA) before the transparent pass, where it's solid:
@@ -761,6 +770,13 @@ void PhysXFluidRenderEffect::free_shared() {
 	proxies_shown = false;
 	ready_since = UINT64_MAX;
 	shared_effect.unref();
+	kit.free_passes();
+}
+
+void PhysXFluidRenderEffect::prepare() {
+	if (is_supported()) {
+		kit.start();
+	}
 }
 
 bool PhysXFluidRenderEffect::is_supported() {
@@ -789,14 +805,6 @@ PhysXFluidRenderEffect::~PhysXFluidRenderEffect() {
 		for (const Retired &r : retired) {
 			rd->free_rid(r.rid);
 		}
-		for (int i = 0; i < PASS_COUNT; i++) {
-			if (pipelines[i].is_valid()) {
-				rd->free_rid(pipelines[i]);
-			}
-			if (shaders[i].is_valid()) {
-				rd->free_rid(shaders[i]);
-			}
-		}
 		for (const KeyValue<int64_t, RID> &kv : write_pipelines) {
 			rd->free_rid(kv.value);
 		}
@@ -815,20 +823,15 @@ bool PhysXFluidRenderEffect::_ensure(RenderingDevice *p_rd) {
 	if (failed) {
 		return false;
 	}
+	// Made on worker threads (prepare()). Until they are, the liquid isn't drawn; a run with a fixed frame rate (a
+	// recording, a test) waits.
+	kit.start();
+	if (!kit.is_ready() && !Engine::get_singleton()->is_frame_rate_fixed()) {
+		return false;
+	}
 	failed = true;
-	for (int i = 0; i < PASS_COUNT; i++) {
-		Ref<RDShaderFile> file;
-		file.instantiate();
-		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);
-		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXParticleFluid3D: screen-space %s shader failed to compile.", PASS_NAMES[i]));
-		Ref<RDShaderSPIRV> spirv = file->get_spirv();
-		ERR_FAIL_COND_V(spirv.is_null(), false);
-		const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
-		ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXParticleFluid3D: screen-space %s shader: %s", PASS_NAMES[i], err));
-		shaders[i] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
-		ERR_FAIL_COND_V(!shaders[i].is_valid(), false);
-		pipelines[i] = p_rd->compute_pipeline_create(shaders[i]);
-		ERR_FAIL_COND_V(!pipelines[i].is_valid(), false);
+	if (!kit.wait()) {
+		return false;
 	}
 	{
 		Ref<RDShaderFile> file;
@@ -852,6 +855,10 @@ bool PhysXFluidRenderEffect::_ensure(RenderingDevice *p_rd) {
 	RD::SamplerState point;
 	point_sampler = p_rd->sampler_create(point);
 	params_buffer = p_rd->uniform_buffer_create(PARAMS_FLOATS * 4);
+	for (int i = 0; i < PASS_COUNT; i++) {
+		shaders[i] = kit.get_shader(i);
+		pipelines[i] = kit.get_pipeline(i);
+	}
 	failed = false;
 	return true;
 }

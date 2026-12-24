@@ -2217,6 +2217,9 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
 	mesh->surfaces[mesh->surface_count] = s;
 	mesh->surface_count++;
+	if (!s->levels && !requested_storage_buffer) { // Else others may write to its buffers.
+		_recent_add(s, new_surface);
+	}
 	_mesh_name_buffers(mesh, mesh->surface_count - 1);
 
 	// The background builds of the surface (clusters, meshlets, the host copy that streaming releases to) go through
@@ -2301,6 +2304,7 @@ void MeshStorage::_surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p
 
 void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
+	_recent_drop(&s);
 	_buffers_free_host(&s);
 	_levels_free(&s);
 	if (s.build_request) {
@@ -2379,6 +2383,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_recent_drop(mesh->surfaces[p_surface]);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
 	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
 	mesh->surfaces[p_surface]->meshlets_off = true;
@@ -2407,6 +2412,7 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_recent_drop(mesh->surfaces[p_surface]);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->attribute_buffer, p_offset, data_size, r);
 
 	// Invalidate RT cache for this surface (attributes include UVs).
@@ -2427,6 +2433,7 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_recent_drop(mesh->surfaces[p_surface]);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->skin_buffer, p_offset, data_size, r);
 
 	// Invalidate RT cache for this surface (skinned meshes need BLAS rebuild).
@@ -2447,6 +2454,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_recent_drop(mesh->surfaces[p_surface]);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
 	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
 	_surface_free_clusters(*mesh->surfaces[p_surface]); // Nor do the clusters: the surface draws whole from now on.
@@ -2539,6 +2547,74 @@ static void _trim_vertex_padding(RenderingServerTypes::SurfaceData &r_data) {
 	}
 }
 
+void MeshStorage::_recent_add(const Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data) {
+	uint64_t bytes = p_data.vertex_data.size() + p_data.attribute_data.size() + p_data.skin_data.size() + p_data.index_data.size() + p_data.blend_shape_data.size();
+	for (const RenderingServerTypes::SurfaceData::LOD &lod : p_data.lods) {
+		bytes += lod.index_data.size();
+	}
+	if (bytes > RECENT_BYTES) {
+		return;
+	}
+	MutexLock lock(recent_mutex);
+	_recent_expire_locked(); // Here too: with no 3D view nothing calls it each frame.
+	while (recent_bytes + bytes > RECENT_BYTES) {
+		recent_bytes -= recent_surfaces[0].bytes;
+		recent_surfaces.remove_at(0);
+	}
+	RecentSurface r;
+	r.surface = p_surface;
+	r.data = p_data;
+	r.bytes = bytes;
+	r.frame = RSG::rasterizer->get_frame_number();
+	recent_surfaces.push_back(r);
+	recent_bytes += bytes;
+}
+
+bool MeshStorage::_recent_get(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const {
+	MutexLock lock(recent_mutex);
+	for (const RecentSurface &r : recent_surfaces) {
+		if (r.surface == p_surface) {
+			r_data = r.data;
+			return true;
+		}
+	}
+	return false;
+}
+
+void MeshStorage::_recent_drop(const Mesh::Surface *p_surface) {
+	MutexLock lock(recent_mutex);
+	for (uint32_t i = 0; i < recent_surfaces.size(); i++) {
+		if (recent_surfaces[i].surface == p_surface) {
+			recent_bytes -= recent_surfaces[i].bytes;
+			recent_surfaces.remove_at(i);
+			return;
+		}
+	}
+}
+
+void MeshStorage::_recent_expire_locked() {
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	while (!recent_surfaces.is_empty() && recent_surfaces[0].frame + RECENT_FRAMES < frame) {
+		recent_bytes -= recent_surfaces[0].bytes;
+		recent_surfaces.remove_at(0);
+	}
+}
+
+void MeshStorage::_recent_expire() {
+	{
+		MutexLock lock(recent_mutex);
+		_recent_expire_locked();
+	}
+	static const bool print_stats = OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS");
+	const int recent = read_stats_recent.get();
+	const int waited = read_stats_waited.get();
+	if (print_stats && (recent > 0 || waited > 0)) {
+		print_line(vformat("MESH_READS frame=%d from_recent=%d waited=%d", RSG::rasterizer->get_frame_number(), recent, waited));
+		read_stats_recent.sub(recent);
+		read_stats_waited.sub(waited);
+	}
+}
+
 RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RenderingServerTypes::SurfaceData());
@@ -2558,20 +2634,24 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	// Every buffer for one wait: a plant generator or a cut mesh reads hundreds of surfaces in a row.
 	LocalVector<RID> buffers;
 	LocalVector<Vector<uint8_t> *> targets;
-	const auto read = [&](const RID &p_buffer, Vector<uint8_t> &r_target) {
-		if (p_buffer.is_valid()) {
+	RenderingServerTypes::SurfaceData recent_data; // its arrays are shared with the list's
+	const RenderingServerTypes::SurfaceData *recent = _recent_get(&s, recent_data) ? &recent_data : nullptr;
+	const auto read = [&](const RID &p_buffer, Vector<uint8_t> &r_target, const Vector<uint8_t> *p_recent) {
+		if (p_recent != nullptr) {
+			r_target = *p_recent;
+		} else if (p_buffer.is_valid()) {
 			buffers.push_back(p_buffer);
 			targets.push_back(&r_target);
 		}
 	};
-	read(s.vertex_buffer, sd.vertex_data);
-	read(s.attribute_buffer, sd.attribute_data);
-	read(s.skin_buffer, sd.skin_data);
+	read(s.vertex_buffer, sd.vertex_data, recent != nullptr ? &recent->vertex_data : nullptr);
+	read(s.attribute_buffer, sd.attribute_data, recent != nullptr ? &recent->attribute_data : nullptr);
+	read(s.skin_buffer, sd.skin_data, recent != nullptr ? &recent->skin_data : nullptr);
 	sd.vertex_count = s.vertex_count;
 	sd.index_count = s.index_count;
 	sd.primitive = s.primitive;
 	if (sd.index_count) {
-		read(s.index_buffer, sd.index_data);
+		read(s.index_buffer, sd.index_data, recent != nullptr ? &recent->index_data : nullptr);
 	}
 	sd.aabb = s.aabb;
 	sd.uv_scale = s.uv_scale;
@@ -2579,11 +2659,17 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	for (uint32_t i = 0; i < s.lod_count; i++) {
 		RenderingServerTypes::SurfaceData::LOD &lod = sd.lods.write[i];
 		lod.edge_length = s.lods[i].edge_length;
-		read(s.lods[i].index_buffer, lod.index_data);
+		read(s.lods[i].index_buffer, lod.index_data, recent != nullptr ? &recent->lods[i].index_data : nullptr);
 	}
 	sd.bone_aabbs = s.bone_aabbs;
 	sd.mesh_to_skeleton_xform = s.mesh_to_skeleton_xform;
-	read(s.blend_shape_buffer, sd.blend_shape_data);
+	read(s.blend_shape_buffer, sd.blend_shape_data, recent != nullptr ? &recent->blend_shape_data : nullptr);
+
+	if (recent != nullptr) {
+		read_stats_recent.increment();
+		return sd;
+	}
+	read_stats_waited.increment();
 
 	LocalVector<Vector<uint8_t>> data;
 	RD::get_singleton()->buffers_get_data(buffers, data);
@@ -3650,6 +3736,7 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
 }
 
 void MeshStorage::update_mesh_instances() {
+	_recent_expire();
 	while (dirty_mesh_instance_weights.first()) {
 		MeshInstance *mi = dirty_mesh_instance_weights.first()->self();
 

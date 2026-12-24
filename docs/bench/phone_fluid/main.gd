@@ -28,6 +28,10 @@ func _ready() -> void:
 		if f:
 			add_child(f)
 
+	# The compute programs compile on other threads, and a liquid stands still until its own are there.
+	await get_tree().physics_frame
+	while PhysX.get_compute_kit_counts().pending > 0:
+		await get_tree().process_frame
 	await run("pour", 6)
 	await shot("start")
 	await run("settle", 84)

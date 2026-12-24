@@ -3830,6 +3830,9 @@ void PhysXWaterSurface3D::contract_water_impulse(const Vector3 &p_position, floa
 }
 
 PhysXWaterSurface3D::~PhysXWaterSurface3D() {
+	if (features_store_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(features_store_task);
+	}
 	_breakers_stop_thread();
 	_clear_body_foam();
 	_clear_cascades();
@@ -10595,11 +10598,21 @@ void PhysXWaterSurface3D::_seed_shader_features() {
 #endif
 }
 
-void PhysXWaterSurface3D::_store_shader_features() const {
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+static void store_features(const String &p_name, uint32_t p_features) {
+	WorldCache::store(FEATURES_STAGE, p_name, reinterpret_cast<const uint8_t *>(&p_features), sizeof(p_features));
+}
+#endif
+
+// Writing a file, and keeping the cache within its budget, is a worker's: a frame would show it.
+void PhysXWaterSurface3D::_store_shader_features() {
 #ifdef MODULE_TERRAIN_DEFORM_ENABLED
 	if (!features_cache_name.is_empty()) {
 		const uint32_t f = shader_features | shader_features_pending | (seen_underwater ? SEEN_UNDERWATER : 0);
-		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
+		if (features_store_task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(features_store_task); // The later write wins.
+		}
+		features_store_task = WorkerThreadPool::get_singleton()->add_task(callable_mp_static(&store_features).bind(features_cache_name, f), false, "WaterFeatures");
 	}
 #endif
 }
