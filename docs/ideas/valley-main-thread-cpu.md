@@ -376,3 +376,16 @@ Left: the FIRST bake runs its levels at high priority on every worker for about 
 then takes 35-115 ms a tick. Leaving one worker free (oneTBB task_arena reserved slots) changed nothing on 4 cloud
 cores (cell steps 35-115 vs 27-98 ms), so it was not kept: there the main thread competes for the cores themselves.
 PR 483 (the waiter runs its group's items) and PR 484's SLOW GROUP WAIT trace cover the rest.
+
+## Snow and the cliff kit's recess (24 December 2026)
+
+With rocks on, SnowCover3D asked the rock field for the recess behind the cliff pillars at a sixteenth of its cells
+(4,096 points) on every update, twice a second, in July too. Each point looks up nine squares of the kit and tests
+their boxes: 3 to 10 ms on a cloud core, on the main thread. The answer depends on the point and the kit alone, and
+WorldGround already says when the kit changes (recess_changed, which the drawn landscape listens to).
+
+So each cell keeps the height its recess was read at, and is read again when that height differs (edited ground, water
+over the bed), when recess_changed covers it, or when it enters the square. A producer still waiting for its ground
+(contract_recess_ready) and a scripted one are swept as before (WorldGround.is_recess_settled).
+
+Checked in the valley against a full read of each swept row: 1,920 rows, no cell different, 0.01 ms an update.
