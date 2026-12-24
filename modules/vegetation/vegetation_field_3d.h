@@ -1231,7 +1231,10 @@ public:
 	float get_far_shade() const { return far_shade; }
 	Dictionary get_far_match_stats() const;
 	bool is_far_volume() const { return far_volume; }
-	void set_far_volume_range(float p_range) { far_volume_range = MAX(p_range, 0.0f); }
+	void set_far_volume_range(float p_range) {
+		far_volume_range = MAX(p_range, 0.0f);
+		far_leaf_meshes.clear(); // The drawn ones are held by their tiles.
+	}
 	float get_far_volume_range() const { return far_volume_range; }
 	void set_detail_reach(bool p_enabled) { detail_reach = p_enabled; }
 	bool get_detail_reach() const { return detail_reach; }
@@ -1255,7 +1258,10 @@ public:
 	float get_far_reach() const { return far_reach; }
 	// The share of a species' plants (by rank) kept p_distance from the camera (the plant shader's thinning).
 	static float _far_keep(float p_range, float p_reach, float p_distance);
-	void set_far_volume_cell(float p_cell) { far_volume_cell = CLAMP(p_cell, 0.05f, 4.0f); }
+	void set_far_volume_cell(float p_cell) {
+		far_volume_cell = CLAMP(p_cell, 0.05f, 4.0f);
+		far_leaf_meshes.clear();
+	}
 	float get_far_volume_cell() const { return far_volume_cell; }
 	float get_cover_cell() const { return cover_cell; }
 	Ref<Texture2D> get_cover_texture() const { return cover_texture; }

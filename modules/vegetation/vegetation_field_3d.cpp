@@ -5460,8 +5460,8 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 		}
 	}
 	// Past the range: the plants' leaf cover as larger, fewer leaves, so tall cover keeps its volume and silhouette
-	// instead of dropping to the ground's colour (far_volume). A streaming field needs none: its plants go on, thinned,
-	// to their reach, and the far shell from there.
+	// instead of dropping to the ground's colour (far_volume). A streaming field has none: its plants go on, thinned,
+	// to their reach, where its tiles let a species go; the ground's far colour and the far shell are what is past it.
 	if (far_volume && !streaming && range > 0.0f && far_volume_range > range) {
 		MultiMeshInstance3D *mmi = _far_volume_node(p_setup, p_tile, p_species);
 		if (mmi) {
@@ -5474,7 +5474,7 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 // Far plants as volume (docs/ideas/vegetation.md, "Far plants as volume"): a plant past its range as a few leaf-like
 // triangles that hold its leaf cover, plain geometry so raster and path tracing see the same thing. The stochastic
 // simplification of aggregate detail (Cook, Halstead, Planck and Ryu 2007): fewer, larger elements of the same area,
-// none wider than FAR_LEAF_PIXELS where they begin. The leaf cover is a density over an ellipsoid on the plant's foot,
+// about FAR_LEAF_PIXELS wide where they begin (wider in shrubs of over MAX_LEAVES). The leaf cover is a density over an ellipsoid on the plant's foot,
 // thickest at its middle; the elements' places, tilts and turns are hashed. A level of detail for each doubling of the
 // distance keeps a quarter of them at twice the size. Colour: the species' far colour, darker down inside the plant.
 // One mesh a plant mesh, p_half and p_height its ellipsoid's radius and height in metres.

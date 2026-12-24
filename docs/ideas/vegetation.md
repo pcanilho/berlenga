@@ -311,7 +311,14 @@ range, 10 to 20 m for meadow herbs, where a voxel's side is 20 to 40 pixels at 1
 voxels where one is about a pixel (Epic, "Nanite Foliage", UE 5.7), which 0.3 m reaches past 300 m.
 
 A streaming field drew them on top of the plants themselves: its plants go on, thinned, to three times their range
-(`far_reach`, later than this shell), and the far shell takes over there. It no longer builds any.
+(`far_reach`), and a tile lets a species go there, so the boxes ended there too (tiles counted: a 20 m species' to 71 m,
+a 25 m one's to 81 m, never the 150 m of `far_volume_range`). It no longer builds any. Past the reach nothing changes:
+the ground's far colour, and the far shell for the species it takes (0.5 m and taller, none bound to shade, coast, dunes
+or water).
+
+Open: inside the reach the thinned plants, grown up to 1.6 times, hold their cover to about 0.8 of the range and lose it
+from there (16% at twice the range, none at the reach); the ground's far colour carries the rest, flat. These leaves for the plants the
+tail has dropped, and only those, would hold the height too.
 
 In a populated field each plant past its range is now a few leaf-like triangles of the same leaf cover: the stochastic
 simplification of aggregate detail (Cook, Halstead, Planck and Ryu, "Stochastic Simplification of Aggregate Detail",
