@@ -70,7 +70,7 @@ uint32_t MultiMeshBandLevels::pick(uint32_t p_bands) {
 			if (!(levels & (1u << l))) {
 				continue;
 			}
-			const double cost = (double(triangles[before]) - double(triangles[l])) * ground[l];
+			const double cost = (triangles[before] - triangles[l]) * ground[l];
 			if (least == 0 || cost < least_cost) {
 				least = l;
 				least_before = before;
@@ -85,17 +85,17 @@ uint32_t MultiMeshBandLevels::pick(uint32_t p_bands) {
 	return levels;
 }
 
-void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_shadow_only_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free) {
+void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_whole_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free) {
 	typedef RendererRD::MeshStorage MeshStorage;
 	MeshStorage *mesh_storage = MeshStorage::get_singleton();
-	const AABB box = mesh_storage->multimesh_get_thinned_aabb(p_part, p_assembly >> MeshStorage::ASSEMBLY_THIN_SHIFT, MeshStorage::parts_thin_level(p_deepest_lod, p_shadow_only_levels));
+	const AABB box = mesh_storage->multimesh_get_thinned_aabb(p_part, p_assembly >> MeshStorage::ASSEMBLY_THIN_SHIFT, MeshStorage::parts_thin_level(p_deepest_lod, p_whole_levels));
 	multimesh_cull_job_boxes(r_job, p_mesh, &box, p_motion_bound, p_room, p_motion_margin, p_camera_free);
 	const float displacement = p_poses_declared ? mesh_storage->multimesh_get_part_displacement(p_part) : -1.0f;
 	if (displacement < 0.0f) {
 		return;
 	}
 	const uint32_t parts = p_assembly & MeshStorage::ASSEMBLY_PART_COUNT_MASK;
-	const float grown = displacement * Math::sqrt(float(parts) / float(MAX(MeshStorage::assembly_thin_parts(p_assembly, p_deepest_lod, p_shadow_only_levels), 1u)));
+	const float grown = displacement * Math::sqrt(float(parts) / float(MAX(MeshStorage::assembly_thin_parts(p_assembly, p_deepest_lod, p_whole_levels), 1u)));
 	for (int i = 0; i < 3; i++) {
 		r_job.aabb_position[i] -= grown;
 		r_job.aabb_size[i] += 2.0f * grown;

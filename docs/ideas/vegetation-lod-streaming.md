@@ -547,7 +547,9 @@ grass has 13 to 16 levels, so its records past the eighth all drew that one: Yor
 to 90 m where 100 to 149 would do. `MultiMeshBandLevels` picks the seven levels after the first that save the most: a level is worth the triangles it
 saves over the one before, times the ground its records lie on, and the least worth is left out until eight bands remain. A
 record whose level is left out draws the next finer one, so no error grows. The same choice serves Forward+, Mobile and the
-sun's cascades in one job, which before fell back to a job a cascade past eight levels.
+sun's cascades in one job, which before fell back to a job a cascade past eight levels. For a mesh drawn as shared parts (a
+tree's shoots, a gorse's spines) a level's triangles are its mesh's times the parts it keeps, as many of its levels only leave
+parts out.
 
 Counted on the valley's slope with its nearest 14 tiles (1920x1080, 120,000 copies in view, cluster culling off so that every
 plant is counted): 5.17 M triangles before, 4.02 M after, 22% fewer; without the 0.49 M of the lawn's patches, 4.68 M to 3.53 M.

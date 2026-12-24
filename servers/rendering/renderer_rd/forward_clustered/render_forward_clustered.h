@@ -94,8 +94,8 @@ protected:
 	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
 	static constexpr uint32_t MM_CULL_MAX_JOB_VIEWS = 4;
 
-	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
-		return RendererRD::MeshStorage::assembly_thin_parts(p_assembly, p_lod, p_shadow_only_levels);
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_whole_levels) {
+		return RendererRD::MeshStorage::assembly_thin_parts(p_assembly, p_lod, p_whole_levels);
 	}
 
 	enum {

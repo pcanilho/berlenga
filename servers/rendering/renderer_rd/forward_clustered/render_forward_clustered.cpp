@@ -619,7 +619,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
 			// The level was picked on the shadow pass's own surface (_fill_render_list()), the camera's elsewhere.
 			void *lod_surface = shadow_pass ? (surf->surface_shadow_only ? surf->surface_shadow_only : (surf->surface_shadow ? surf->surface_shadow : surf->surface)) : surf->surface;
-			push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface));
+			push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_whole_lod_count(lod_surface));
 		} else {
 			push_constant.assembly_band_parts = 0;
 		}
@@ -3433,7 +3433,7 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 			index_buffer = mesh_storage->mesh_surface_get_index_buffer(p_surface->surface, lod);
 			const uint32_t indices = index_buffer.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_surface->surface, lod) : mesh_storage->mesh_surface_get_vertex_count(p_surface->surface);
 			if (parts) {
-				band[3] = job ? assembly_thin_parts(job->assembly[0], _mm_band_lod(job->assembly[1], job->assembly[2], b), job->assembly[3] & 0xFF) : assembly_thin_parts(inst->assembly, r_info.lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(p_surface->surface));
+				band[3] = job ? assembly_thin_parts(job->assembly[0], _mm_band_lod(job->assembly[1], job->assembly[2], b), job->assembly[3] & 0xFF) : assembly_thin_parts(inst->assembly, r_info.lod_index, mesh_storage->mesh_surface_get_whole_lod_count(p_surface->surface));
 			}
 			names = MAX(names, uint64_t(records) * MAX(band[3], 1u));
 			triangles = MAX(triangles, indices / 3);
@@ -4994,7 +4994,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	if (!p_paged && !forced && !_mm_cull_worth_job(inst, index_count)) {
 		c.uncut_draws++;
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
-			const uint32_t part_records = (inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? assembly_thin_parts(inst->assembly, p_lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface)) : 1;
+			const uint32_t part_records = (inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? assembly_thin_parts(inst->assembly, p_lod_index, mesh_storage->mesh_surface_get_whole_lod_count(lod_surface)) : 1;
 			Pair<uint64_t, uint64_t> &uncut = c.stat_uncut[c.stat_views.size() - 1];
 			uncut.first++;
 			uncut.second += uint64_t(index_count / 3) * inst->instance_count * part_records;
@@ -5067,10 +5067,10 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			MultiMeshBandLevels levels;
 			levels.first = p_lod_index;
 			levels.last = far_lod;
-			levels.triangles[p_lod_index] = index_count;
+			levels.triangles[p_lod_index] = mesh_storage->mesh_surface_get_drawn_index_count(lod_surface, p_lod_index, inst->assembly);
 			for (uint32_t l = p_lod_index + band_skip + 1; l <= levels.last; l++) {
 				levels.usable[l] = true;
-				levels.triangles[l] = mesh_storage->mesh_surface_get_index_count(lod_surface, l);
+				levels.triangles[l] = mesh_storage->mesh_surface_get_drawn_index_count(lod_surface, l, inst->assembly);
 			}
 			// LOD l is taken when |edge_length| x scale / distance <= threshold.
 			// Or where the shader draws none of what the level drops, if that is nearer.
@@ -5133,7 +5133,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 		const float room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
 		if (parts) {
-			multimesh_cull_job_part_boxes(job, layout.mesh, inst->assembly_part, inst->assembly, _mm_band_lod(p_lod_index, band_levels, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface), _part_poses_declared(inst), _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
+			multimesh_cull_job_part_boxes(job, layout.mesh, inst->assembly_part, inst->assembly, _mm_band_lod(p_lod_index, band_levels, bands - 1), mesh_storage->mesh_surface_get_whole_lod_count(lod_surface), _part_poses_declared(inst), _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
 		} else {
 			multimesh_cull_job_boxes(job, layout.mesh, nullptr, _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
 		}
@@ -5178,7 +5178,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.assembly[0] = parts ? inst->assembly : 0;
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = band_levels;
-		job.assembly[3] = parts ? mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface) : 0;
+		job.assembly[3] = parts ? mesh_storage->mesh_surface_get_whole_lod_count(lod_surface) : 0;
 		const bool shadow_parts = c.view_shadow && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/part_culling_shadows");
 		if (parts && !p_paged && !ordered && (occlusion || c.view_recull || shadow_parts)) {
 			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin, room) << 8;
@@ -5349,7 +5349,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	};
 	for (uint32_t l = first_lod; l <= levels.last; l++) {
 		levels.usable[l] = true;
-		levels.triangles[l] = mesh_storage->mesh_surface_get_index_count(lod_surface, l);
+		levels.triangles[l] = mesh_storage->mesh_surface_get_drawn_index_count(lod_surface, l, inst->assembly);
 	}
 	for (uint32_t v = 0; v < view_count; v++) {
 		if (p_mask & (1u << v)) {

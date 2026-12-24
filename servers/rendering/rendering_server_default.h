@@ -1137,6 +1137,7 @@ public:
 	FUNC2(mesh_set_parts, RID, const TypedArray<RID> &)
 	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
 	FUNC2(mesh_set_parts_thinning, RID, float)
+	FUNC2(mesh_set_part_thinning_error, RID, float)
 	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
 	FUNC3(mesh_set_parts_ray_cards, RID, RID, float)
 

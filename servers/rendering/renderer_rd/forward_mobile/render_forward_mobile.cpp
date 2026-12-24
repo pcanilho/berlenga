@@ -3847,7 +3847,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 		push_constant.assembly = inst->assembly;
 		push_constant.assembly_band_base = 0;
-		push_constant.assembly_band_parts = inst->get_part_count() ? RendererRD::MeshStorage::assembly_thin_parts(inst->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(mesh_surface)) : 0;
+		push_constant.assembly_band_parts = inst->get_part_count() ? RendererRD::MeshStorage::assembly_thin_parts(inst->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_whole_lod_count(mesh_surface)) : 0;
 		pipeline_specialization.assembly = inst->assembly != 0;
 
 		// Out of the camera cut-out's reach its discard compiles out and the hardware's hidden surface removal stays. Shadow

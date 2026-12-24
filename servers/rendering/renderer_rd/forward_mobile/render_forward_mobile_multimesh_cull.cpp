@@ -328,10 +328,10 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			MultiMeshBandLevels levels;
 			levels.first = p_lod_index;
 			levels.last = far_lod;
-			levels.triangles[p_lod_index] = index_count;
+			levels.triangles[p_lod_index] = mesh_storage->mesh_surface_get_drawn_index_count(draw_surface, p_lod_index, inst->assembly);
 			for (uint32_t l = p_lod_index + band_skip + 1; l <= levels.last; l++) {
 				levels.usable[l] = true;
-				levels.triangles[l] = mesh_storage->mesh_surface_get_index_count(draw_surface, l);
+				levels.triangles[l] = mesh_storage->mesh_surface_get_drawn_index_count(draw_surface, l, inst->assembly);
 			}
 			// LOD l is taken when |edge_length| x scale / distance <= threshold.
 			// Or where the shader draws none of what the level drops, if that is nearer.
@@ -393,10 +393,10 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 				break;
 			}
 		}
-		const uint32_t shadow_only_levels = mesh_storage->mesh_surface_get_shadow_only_lod_count(draw_surface);
+		const uint32_t whole_levels = mesh_storage->mesh_surface_get_whole_lod_count(draw_surface);
 		if (parts) {
 			const bool poses_declared = inst->data->material_override.is_null() && inst->data->material_overlay.is_null();
-			multimesh_cull_job_part_boxes(job, layout.mesh, inst->assembly_part, inst->assembly, _mm_band_lod(p_lod_index, band_levels, bands - 1), shadow_only_levels, poses_declared, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
+			multimesh_cull_job_part_boxes(job, layout.mesh, inst->assembly_part, inst->assembly, _mm_band_lod(p_lod_index, band_levels, bands - 1), whole_levels, poses_declared, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
 		} else {
 			multimesh_cull_job_boxes(job, layout.mesh, nullptr, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
 		}
@@ -442,7 +442,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.assembly[0] = parts ? inst->assembly : 0;
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = band_levels;
-		job.assembly[3] = parts ? shadow_only_levels : 0;
+		job.assembly[3] = parts ? whole_levels : 0;
 		c.list_used += uint32_t(entries);
 		job_index = c.jobs.size();
 		c.jobs.push_back(job);
