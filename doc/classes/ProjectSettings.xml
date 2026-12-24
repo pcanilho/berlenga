@@ -997,7 +997,7 @@
 			If [code]true[/code], keeps the screen on (even in case of inactivity), so the screensaver does not take over. Works on desktop and mobile platforms.
 		</member>
 		<member name="display/window/frame_pacing/android/enable_frame_pacing" type="bool" setter="" getter="" default="true">
-			Enable Swappy for stable frame pacing on Android. Highly recommended.
+			Enable Swappy for stable frame pacing on Android. Highly recommended. Swappy also asks the screen for its fastest refresh rate (or the one that fits [member Engine.max_fps]), and for a lower one when the project can't hold it.
 			[b]Note:[/b] This option will be forced off when using OpenXR.
 		</member>
 		<member name="display/window/frame_pacing/android/swappy_mode" type="int" setter="" getter="" default="2" keywords="pipeline">
