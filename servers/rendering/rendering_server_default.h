@@ -1021,6 +1021,7 @@ public:
 	FUNC4R(Ref<Image>, sky_bake_panorama, RID, float, bool, const Size2i &)
 	FUNC5(sky_bake_panorama_async, RID, float, bool, const Size2i &, const Callable &)
 	FUNC3(shader_prepare_replacement, RID, RID, const Callable &)
+	FUNC4(shader_prepare_for_mesh, RID, RID, bool, const Callable &)
 
 	/* ENVIRONMENT */
 

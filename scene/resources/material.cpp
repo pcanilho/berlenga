@@ -1148,8 +1148,6 @@ float weather_glaze_apply(float p_mm, float p_porosity, float p_metallic, inout 
 
 String BaseMaterial3D::get_snow_functions_code(bool p_from_weather) {
 	String code;
-	// Read by snow_glint_apply_specular() under the path tracer, with or without a snowpack.
-	code += "global uniform bool snow_exact_glints;\n";
 	if (p_from_weather) {
 		code += R"(global uniform sampler2D snow_map;
 global uniform sampler2D snow_catch_map;
@@ -1574,10 +1572,11 @@ vec3 snow_grain_facet(vec3 p_pos, vec3 p_n, float p_hoar) {
 }
 
 // snow_glint_apply that also owns the snow's specular (call it in place of snow_glint_apply): under the path
-// tracer (with snow_exact_glints) the base specular lies on the facet of the grain hit (SPECULAR_NORMAL, view
-// space; the diffuse keeps NORMAL) at the facet's own roughness; elsewhere as above.
+// tracer the base specular lies on the facet of the grain hit (SPECULAR_NORMAL, view space; the diffuse keeps
+// NORMAL) at the facet's own roughness; elsewhere as above. No setting picks between the two: with the grid still
+// reachable, every hit shader would carry the coat lobe it needs, snow or not (docs/ideas/snow.md).
 void snow_glint_apply_specular(vec3 p_world_pos, vec3 p_geo_normal, float p_footprint, float p_snow, float p_wet, mat4 p_view, vec3 p_tangent, vec3 p_binormal, inout vec3 r_normal, inout vec3 r_normal_map, inout float r_normal_map_depth, inout float r_clearcoat, inout float r_clearcoat_roughness, inout float r_roughness, inout vec3 r_specular_normal) {
-	if (!(IN_PATH_TRACER && snow_exact_glints)) {
+	if (!IN_PATH_TRACER) {
 		snow_glint_apply(p_world_pos, p_geo_normal, p_footprint, p_snow, p_wet, p_view, p_tangent, p_binormal, r_normal, r_normal_map, r_normal_map_depth, r_clearcoat, r_clearcoat_roughness);
 		return;
 	}
@@ -4228,7 +4227,7 @@ void fragment() {)";
 		}
 		code += R"(		float snow_pix = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
 		float snow_fp = PROJECTION_MATRIX[3][3] != 0.0 ? snow_pix : length(VERTEX) * snow_pix;
-		snow_glint_apply((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, snow_n_geo, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS);
+		snow_glint_apply_specular((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, snow_n_geo, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS, ROUGHNESS, SPECULAR_NORMAL);
 	}
 )";
 	}

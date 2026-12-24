@@ -37,6 +37,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/3d/physics/area_3d.h"
+#include "scene/main/scene_tree.h"
 #include "scene/resources/3d/world_3d.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
@@ -184,6 +185,7 @@ bool PhysXCloth3D::_try_build_gpu() {
 void PhysXCloth3D::_destroy() {
 	_await_solver(); // its last step is dropped
 	built = false;
+	draw_due = false;
 	if (gpu_cloth.is_valid()) {
 		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
 		if (server) {
@@ -738,6 +740,7 @@ void PhysXCloth3D::_couple_flow(double p_delta) {
 }
 
 void PhysXCloth3D::_clear_mesh() {
+	draw_due = false;
 	drawn = RenderingServerTypes::SurfaceData();
 	RenderingServer::get_singleton()->mesh_clear(mesh);
 }
@@ -967,7 +970,7 @@ bool PhysXCloth3D::_fill_uvs(int p_count) {
 }
 
 // The cloth's points and normals in local space, and the drawn mesh from them. Only a frame's last physics step is seen:
-// the ones before it keep their points for the rain's catch and get_aabb(), and leave the mesh (p_draw off).
+// the ones before it keep their points for the rain's catch and get_aabb(), and leave the mesh due (p_draw off).
 void PhysXCloth3D::_update_mesh(bool p_draw) {
 	if (mesh.is_null()) {
 		return;
@@ -1007,15 +1010,37 @@ void PhysXCloth3D::_update_mesh(bool p_draw) {
 	for (int i = 0; i < n; i++) {
 		nw[i] = nw[i].normalized();
 	}
-	if (!p_draw) {
+	if (p_draw) {
+		_draw_points();
 		return;
 	}
+	draw_due = true;
+	// The last step may never come: the cloth stops simulating, the tree pauses, the node is disabled. The tree's own
+	// signal comes every frame all the same, before the frame is drawn.
+	const Callable draw = callable_mp(this, &PhysXCloth3D::_draw_if_due);
+	if (is_inside_tree() && !get_tree()->is_connected(SNAME("process_frame"), draw)) {
+		get_tree()->connect(SNAME("process_frame"), draw, CONNECT_ONE_SHOT);
+	}
+}
 
+void PhysXCloth3D::_draw_if_due() {
+	if (draw_due) {
+		_draw_points();
+	}
+}
+
+// The drawn mesh from the points _update_mesh() left.
+void PhysXCloth3D::_draw_points() {
+	draw_due = false;
+	const int n = render_verts.size();
+	if (mesh.is_null() || n < 3) {
+		return;
+	}
 	Array arrays;
 	arrays.resize(RSE::ARRAY_MAX);
 	arrays[RSE::ARRAY_VERTEX] = render_verts;
 	arrays[RSE::ARRAY_NORMAL] = render_normals;
-	if (_fill_uvs(render_verts.size())) {
+	if (_fill_uvs(n)) {
 		arrays[RSE::ARRAY_TEX_UV] = render_uvs;
 	}
 	arrays[RSE::ARRAY_INDEX] = render_indices;

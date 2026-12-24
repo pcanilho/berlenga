@@ -3215,7 +3215,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_RESOLVE
 #include "visibility_resolve_inc.glsl"
 #else
-#if defined(SCREEN_TEXTURE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_SDF) && !defined(MODE_SEPARATE_SPECULAR) && !defined(MODE_OIT) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW) && !defined(DEPTH_USED)
+#if defined(SCREEN_TEXTURE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_SDF) && !defined(MODE_SEPARATE_SPECULAR) && !defined(MODE_OIT) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW) && !defined(DEPTH_USED) && !defined(PEEL_SHADES_TWICE)
 #define PEEL_REUSES_SHADING
 #endif
 void main() {
