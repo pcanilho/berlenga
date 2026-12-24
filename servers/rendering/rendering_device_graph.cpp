@@ -569,15 +569,20 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | RDD::BARRIER_ACCESS_SHADER_READ_BIT;
 	}
 
-	// Whole resources come before slices, whatever order the list bound them in. When one list reads a texture and a slice
-	// of it, the texture's own transition then covers the slice. The other way round, the slice's transition would look
-	// like a write that the same command has to wait for.
-	for (uint32_t n = 0; n < p_resource_count * 2; n++) {
-		const bool slices = n >= p_resource_count;
-		const uint32_t i = slices ? n - p_resource_count : n;
+	// Whole resources first, then slices: a command may use a texture and slices of it (a draw list that samples the sky's
+	// radiance and its first layer). The whole texture's barrier then covers the slices. The other way round the slice moves
+	// the texture's layout, and the texture finds its own command as the last one that wrote to it.
+	uint32_t slice_count = 0;
+	for (uint32_t i = 0; i < p_resource_count; i++) {
+		DEV_ASSERT(p_resource_trackers[i] != nullptr);
+		slice_count += p_resource_trackers[i]->parent != nullptr;
+	}
+	const bool mixed = slice_count > 0 && slice_count < p_resource_count;
+
+	for (uint32_t n = 0; n < (mixed ? p_resource_count * 2 : p_resource_count); n++) {
+		const uint32_t i = n % p_resource_count;
 		ResourceTracker *resource_tracker = p_resource_trackers[i];
-		DEV_ASSERT(resource_tracker != nullptr);
-		if ((resource_tracker->parent != nullptr) != slices) {
+		if (mixed && (resource_tracker->parent != nullptr) != (n >= p_resource_count)) {
 			continue;
 		}
 
