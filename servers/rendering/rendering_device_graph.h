@@ -322,6 +322,9 @@ public:
 		// semaphores. async_order lists the groups used this frame in the order they go to the async queue.
 		RDD::CommandPoolID async_pool;
 		RDD::CommandBufferID async_buffers[ASYNC_GROUP_MAX];
+		// The later pieces of the acceleration structure batch's group, each its own submission after async_buffers'.
+		LocalVector<RDD::CommandBufferID> async_batch_buffers;
+		uint32_t async_batch_buffers_used = 0;
 		RDD::SemaphoreID async_fork_semaphores[ASYNC_GROUP_MAX];
 		RDD::SemaphoreID async_join_semaphores[ASYNC_GROUP_MAX];
 		uint8_t async_order[ASYNC_GROUP_MAX] = {};
@@ -455,6 +458,7 @@ private:
 	struct RecordedAccelerationStructureBuildBatchCommand : RecordedCommand {
 		uint32_t build_count = 0;
 		bool async_compute = false; // May run on the async compute queue (see set_async_compute).
+		bool new_submission = false; // The next piece of the batch before it: it begins a queue submission of its own.
 
 		_FORCE_INLINE_ RecordedAccelerationStructureBuild *builds() {
 			return reinterpret_cast<RecordedAccelerationStructureBuild *>(&this[1]);
@@ -999,6 +1003,7 @@ private:
 	// group's commands.
 	bool frame_overlap = false;
 	int32_t frame_tail_command_index = -1;
+	uint32_t batch_pieces = 0; // Commands of this frame with RecordedAccelerationStructureBuildBatchCommand::new_submission.
 	uint32_t tracker_set_current = 0;
 	HashSet<ResourceTracker *> tail_trackers[2];
 	HashSet<ResourceTracker *> group_trackers[2][ASYNC_GROUP_MAX];
@@ -1239,7 +1244,9 @@ public:
 	void add_blas_build(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_blas_update(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_tlas_build(RDD::AccelerationStructureID p_tlas, RDD::BufferID p_scratch_buffer, RDD::BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
-	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute = false);
+	// p_piece_starts: where to divide the builds, in order. Each piece goes to its queue as a submission of its own, so that
+	// an operating system that limits how long one may run (2 s on Windows) counts each by itself.
+	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute = false, VectorView<uint32_t> p_piece_starts = VectorView<uint32_t>());
 	void add_full_barrier();
 	// The inputs are read and the micromap's storage written; the driver adds the barriers the micromap stage needs.
 	void add_micromap_build(const RDD::MicromapBuild &p_build, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
