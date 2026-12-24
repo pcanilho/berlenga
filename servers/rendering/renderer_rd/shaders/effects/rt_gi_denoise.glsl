@@ -10,7 +10,7 @@
 // Conte, SIGGRAPH 2025 Advances) run them:
 //  0 temporal: the sample becomes the irradiance at its gather normal (RGB) and the luma L1 spherical harmonics of the
 //    incoming light (AC Shadows' SH keeps direction in luma too), weighed by 1 / pdf of its cosine draw, and blends into the
-//    history reprojected by position (rejected where the reprojected depth disagrees).
+//    history reprojected by position (rejected where it lies off the surface's plane or faces another way).
 //  1 spatial: one axis of a separable bilateral blur on depth plane and normal (idTech8), wider while history is short.
 //    Its output is never fed back into the history (Call of Duty MW4's variable rate tracing, SIGGRAPH 2026 Advances).
 //  3 anti-firefly (between them): NRD ReLAX's RCRS clamp of a block's luma to its neighbours', not fed back.
@@ -28,6 +28,10 @@ layout(rgba16f, set = 0, binding = 4) uniform restrict readonly image2D src2;
 layout(rgba16f, set = 0, binding = 5) uniform restrict readonly image2D src3;
 layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D dst0;
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D dst1;
+// The normal of each block's surface when its history was written, in that frame's view space (octahedral). The
+// reflection half gathers from the same pixels, so it reads the diffuse half's. Written by the temporal pass alone.
+layout(rg16f, set = 0, binding = 9) uniform restrict readonly image2D src_normal;
+layout(rg16f, set = 0, binding = 10) uniform restrict writeonly image2D dst_normal;
 
 layout(set = 0, binding = 8, std140) uniform Params {
 	mat4 inv_projection; // this frame's, as the raster drew the depth
@@ -132,6 +136,24 @@ vec2 reproject_uv(vec3 p_view, out float r_dist_prev) {
 	return clip.w > 0.0 ? clip.xy / clip.w * 0.5 + 0.5 : vec2(-1.0);
 }
 
+vec2 oct_encode(vec3 n) {
+	n /= abs(n.x) + abs(n.y) + abs(n.z);
+	return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(n.xy, vec2(0.0)));
+}
+
+vec3 oct_decode(vec2 e) {
+	vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+	float t = max(-n.z, 0.0);
+	n.xy -= mix(vec2(-t), vec2(t), greaterThanEqual(n.xy, vec2(0.0)));
+	return normalize(n);
+}
+
+// The angle past which a history's surface is another one: 45 degrees (Schied et al., "Spatiotemporal Variance-Guided
+// Filtering", HPG 2017). The pixel a block gathers from changes every frame, so even a still camera reads the history
+// between blocks and spreads light a few blocks along a surface, a recurrent blur (Zhdan, "ReBLUR", Ray Tracing Gems II,
+// 2021) that hides noise well. Without this test and the plane's it also ran round edges: sky light under blocks.
+#define HISTORY_MIN_COS 0.7071
+
 void temporal_spec(ivec2 b) {
 	const ivec2 org = half_origin(b);
 	ivec2 p = gather_pixel(b - org);
@@ -144,6 +166,7 @@ void temporal_spec(ivec2 b) {
 		return;
 	}
 	vec3 pv = view_position(p, z);
+	vec3 n_prev = mat3(params.cur_to_prev_view) * view_normal(p);
 	float r = pixel_roughness(p);
 	float hit = raw1.w > 0.0 ? raw1.w : 1000.0; // a miss reflects the sky, far away
 	vec3 s0 = raw0.rgb;
@@ -176,7 +199,8 @@ void temporal_spec(ivec2 b) {
 				// history's means the virtual motion missed (another object in the reflection, NRD ReBLUR's hit
 				// distance confidence); rough lobes mix many distances and skip the test.
 				bool image_moved = r < 0.2 && abs(t1.x - hit) > 0.2 * hit + 0.1;
-				if (t0.a <= 0.0 || abs(t1.w - dist_prev) > 0.08 * dist_prev + 0.05 || abs(t1.y - r) > 0.1 || image_moved) {
+				if (t0.a <= 0.0 || abs(t1.w - dist_prev) > 0.08 * dist_prev + 0.05 || abs(t1.y - r) > 0.1 || image_moved ||
+						dot(n_prev, oct_decode(imageLoad(src_normal, bt - org).xy)) < HISTORY_MIN_COS) {
 					continue;
 				}
 				float bw = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
@@ -201,6 +225,26 @@ void temporal_spec(ivec2 b) {
 	imageStore(dst1, b, vec4(ohit, r, 0.0, length(pv)));
 }
 
+// One block of the last frame's history, if its surface is the one the point p_pos (last view space) lies on: within
+// p_pos's distance of its plane that the filters below allow (geometry_weight()), and facing the same way.
+void add_history(ivec2 bt, vec3 p_pos, vec3 p_n, float p_weight, inout vec4 r_h0, inout vec4 r_h1, inout float r_weight) {
+	if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.prev_block_size))) {
+		return;
+	}
+	vec4 t0 = imageLoad(src2, bt);
+	if (t0.a <= 0.0) {
+		return;
+	}
+	vec4 t1 = imageLoad(src3, bt); // w: its plane's offset from that camera
+	vec3 nt = oct_decode(imageLoad(src_normal, bt).xy);
+	if (dot(p_n, nt) < HISTORY_MIN_COS || abs(dot(nt, p_pos) - t1.w) > 0.01 * length(p_pos) + 0.01) {
+		return;
+	}
+	r_h0 += t0 * p_weight;
+	r_h1 += t1 * p_weight;
+	r_weight += p_weight;
+}
+
 void temporal(ivec2 b) {
 	if (is_spec(b)) {
 		temporal_spec(b);
@@ -219,7 +263,10 @@ void temporal(ivec2 b) {
 		return;
 	}
 	vec3 pv = view_position(p, z);
-	vec3 nw = normalize(mat3(params.inv_view) * view_normal(p));
+	vec3 nv = view_normal(p);
+	vec3 nw = normalize(mat3(params.inv_view) * nv);
+	float plane = dot(nv, pv);
+	imageStore(dst_normal, b, vec4(oct_encode(nv), 0.0, 0.0));
 
 	// The first image keeps the irradiance at the gather normal itself, E = pi L for a cosine draw (unbiased, no 1/cos
 	// weight); the second the luma L1 SH, L_1m = L Y_1m(w) / pdf(w), pdf = cos / pi, a grazing draw capped at cos 0.1.
@@ -237,30 +284,28 @@ void temporal(ivec2 b) {
 	float hw = 0.0;
 	if (params.history_valid != 0u) {
 		vec3 pp = (params.cur_to_prev_view * vec4(pv, 1.0)).xyz;
+		vec3 n_prev = mat3(params.cur_to_prev_view) * nv;
 		vec4 clip = params.prev_projection * vec4(pp, 1.0);
-		float dist_prev = length(pp);
 		if (clip.w > 0.0) {
-			vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
-			vec2 bq = uv * vec2(params.prev_full_size) / float(params.block) - 0.5;
+			vec2 bq = (clip.xy / clip.w * 0.5 + 0.5) * vec2(params.prev_full_size) / float(params.block) - 0.5;
 			ivec2 b0 = ivec2(floor(bq));
 			vec2 f = bq - vec2(b0);
 			for (int i = 0; i < 4; i++) {
 				ivec2 o = ivec2(i & 1, i >> 1);
-				ivec2 bt = b0 + o;
-				if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.prev_block_size))) {
-					continue;
+				add_history(b0 + o, pp, n_prev, (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y), h0, h1, hw);
+			}
+			// None of the four on this surface, as where a block spans an edge and its pixels take turns: the nine
+			// nearest (Schied et al. 2017).
+			if (hw <= 1e-3) {
+				h0 = vec4(0.0);
+				h1 = vec4(0.0);
+				hw = 0.0;
+				b0 = ivec2(round(bq));
+				for (int i = 0; i < 9; i++) {
+					ivec2 bt = b0 + ivec2(i % 3 - 1, i / 3 - 1);
+					vec2 d = vec2(bt) - bq;
+					add_history(bt, pp, n_prev, exp(-dot(d, d)), h0, h1, hw);
 				}
-				vec4 t0 = imageLoad(src2, bt);
-				vec4 t1 = imageLoad(src3, bt);
-				// History holds where its block's surface stood from the last camera (w): a disocclusion or another
-				// surface fails the test.
-				if (t0.a <= 0.0 || abs(t1.w - dist_prev) > 0.08 * dist_prev + 0.05) {
-					continue;
-				}
-				float bw = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
-				h0 += t0 * bw;
-				h1 += t1 * bw;
-				hw += bw;
 			}
 		}
 	}
@@ -272,7 +317,7 @@ void temporal(ivec2 b) {
 	}
 	if (skipped) {
 		imageStore(dst0, b, hw > 1e-3 ? vec4(h0.rgb, len) : vec4(0.0));
-		imageStore(dst1, b, hw > 1e-3 ? vec4(h1.xyz, length(pv)) : vec4(0.0));
+		imageStore(dst1, b, hw > 1e-3 ? vec4(h1.xyz, plane) : vec4(0.0));
 		return;
 	}
 	float n = min(len + 1.0, float(max(params.max_frames, 1u)));
@@ -280,7 +325,7 @@ void temporal(ivec2 b) {
 	vec3 o0 = hw > 1e-3 ? mix(h0.rgb, s0, a) : s0;
 	vec3 o1 = hw > 1e-3 ? mix(h1.xyz, s1, a) : s1;
 	imageStore(dst0, b, vec4(clamp(o0, vec3(0.0), vec3(HALF_MAX)), n));
-	imageStore(dst1, b, vec4(clamp(o1, vec3(-HALF_MAX), vec3(HALF_MAX)), length(pv)));
+	imageStore(dst1, b, vec4(clamp(o1, vec3(-HALF_MAX), vec3(HALF_MAX)), plane));
 }
 
 // Fireflies, after the history and never fed back into it (so the history keeps the sample's whole energy): NRD
@@ -403,10 +448,8 @@ void resolve(ivec2 p) {
 	vec3 l1 = vec3(0.0);
 	float wsum = 0.0;
 	vec3 l0_any = vec3(0.0);
-	vec3 l1_any = vec3(0.0);
 	float wany = 0.0;
 	vec3 ng_sum = vec3(0.0); // the gathered normals (view space), weighed as their irradiance
-	vec3 ng_any = vec3(0.0);
 	for (int i = 0; i < 4; i++) {
 		ivec2 o = ivec2(i & 1, i >> 1);
 		ivec2 bt = clamp(b0 + o, ivec2(0), params.block_size - 1);
@@ -421,12 +464,10 @@ void resolve(ivec2 p) {
 		vec3 nt = view_normal(pt);
 		float g = zt > 0.0 ? geometry_weight(pv, nv, view_position(pt, zt), nt) : 0.0;
 		ng_sum += nt * (bw * g);
-		ng_any += nt * bw;
 		l0 += t0.rgb * (bw * g);
 		l1 += t1 * (bw * g);
 		wsum += bw * g;
 		l0_any += t0.rgb * bw;
-		l1_any += t1 * bw;
 		wany += bw;
 	}
 	if (wany <= 0.0) {
@@ -440,8 +481,7 @@ void resolve(ivec2 p) {
 		l1 /= wsum;
 	} else {
 		l0 = l0_any / wany;
-		l1 = l1_any / wany;
-		ng_sum = ng_any;
+		l1 = vec3(0.0); // their light's direction says nothing about this surface: moved to its normal it could turn black
 	}
 	// The irradiance gathered at the blocks' normals, moved to the pixel's own normal by the L1 SH's change between the
 	// two (Ramamoorthi and Hanrahan 2001: A1 = 2 pi / 3); the colour stays the gathered one. Exact on a flat surface.

@@ -1693,6 +1693,7 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 				}
 			}
 		}
+		ss_flags |= p_opaque_render_buffers && _rt_gi_wanted(p_render_data) ? (1 << 4) : 0;
 		scene_state.ubo.ss_effects_flags = ss_flags;
 	} else {
 		scene_state.ubo.ss_effects_flags = 0;

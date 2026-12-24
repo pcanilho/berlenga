@@ -90,9 +90,11 @@
 #define RB_TEX_RT_GI_RAW_RADIANCE SNAME("raw_radiance")
 #define RB_TEX_RT_GI_RAW_DIRECTION SNAME("raw_direction")
 #define RB_TEX_RT_GI_HISTORY_0A SNAME("history_0a") // L0 radiance SH (rgb), history length
-#define RB_TEX_RT_GI_HISTORY_1A SNAME("history_1a") // luma L1 SH (xyz), mean hit distance
+#define RB_TEX_RT_GI_HISTORY_1A SNAME("history_1a") // luma L1 SH (xyz), the surface plane's offset from the camera
 #define RB_TEX_RT_GI_HISTORY_0B SNAME("history_0b")
 #define RB_TEX_RT_GI_HISTORY_1B SNAME("history_1b")
+#define RB_TEX_RT_GI_NORMAL_A SNAME("normal_a") // the history's surface normal, octahedral, view space
+#define RB_TEX_RT_GI_NORMAL_B SNAME("normal_b")
 #define RB_TEX_RT_GI_TEMP_0 SNAME("temp_0")
 #define RB_TEX_RT_GI_TEMP_1 SNAME("temp_1")
 
