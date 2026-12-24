@@ -209,6 +209,12 @@ class PhysXHair3D : public Node3D {
 		Ref<Skin> skin;
 		LocalVector<Transform3D> bones; // bone pose * bind pose, in the skeleton's space
 		bool live = false; // taken from skeleton_updated
+		// The skin's binds by name, looked up once: a skeleton of hundreds of bones is captured each frame. Good while the
+		// skeleton keeps its bones (their version) and a bind its name.
+		mutable ObjectID found_on;
+		mutable uint64_t found_version = 0;
+		mutable LocalVector<StringName> found_names;
+		mutable LocalVector<int> found_bones;
 	} pose_captures[POSED_MAX];
 	void _watch_pose(int p_which, const NodePath &p_mesh);
 	void _unwatch_pose(int p_which);

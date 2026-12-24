@@ -6078,6 +6078,8 @@ bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 			return true; // Device creation requires TypedUAVLoadAdditionalFormats.
 		case SUPPORTS_VULKAN_MEMORY_MODEL:
 			return false;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return true;
 		case SUPPORTS_POINT_SIZE:
 			return false;
 		case SUPPORTS_HDR_OUTPUT:

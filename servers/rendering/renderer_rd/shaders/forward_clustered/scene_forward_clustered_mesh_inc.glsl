@@ -16,9 +16,6 @@
 //   records (8 words): center.xyz, radius, cone (4 x snorm8), first vertex word, first triangle word,
 //                      vertex_count | triangle_count << 8
 
-#extension GL_EXT_buffer_reference : require
-#extension GL_EXT_buffer_reference_uvec2 : require
-
 #define MESH_TASK_GROUP 32
 #ifdef MESH_PAGES
 // Streamed pages (docs/ideas/geometry-streaming-pool.md, step 4): the draw is one job's record of the raster
@@ -34,8 +31,6 @@
 #define MESH_MAX_VERTICES 64
 #define MESH_MAX_TRIANGLES 124
 #endif
-#define MESH_HEADER_WORDS 16
-#define MESH_RECORD_WORDS 8
 
 #define MESH_FLAG_CULL 1 // Frustum culling: the material moves no vertex.
 #define MESH_FLAG_CULL_BACK 2 // Normal cone culling too: back faces are culled and the winding is not flipped.
@@ -44,11 +39,7 @@
 #define MESH_FLAG_HIZ_PREV 16 // Prepass phase 1: occlusion against last frame's pyramid, hidden meshlets listed.
 #define MESH_FLAG_RECHECK 32 // Prepass phase 2: draws the listed meshlets that this frame's pyramid leaves in view.
 
-// clang-format off
-layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MeshWords {
-	uint w[];
-};
-// clang-format on
+#include "scene_forward_clustered_mesh_words_inc.glsl"
 
 struct MeshTaskPayload {
 	uint first; // The workgroup's first (copy, meshlet) pair, or its first phase 2 list entry.
@@ -56,11 +47,6 @@ struct MeshTaskPayload {
 };
 
 taskPayloadSharedEXT MeshTaskPayload mesh_payload;
-
-uvec2 mesh_address_add(uvec2 p_address, uint p_bytes) {
-	uint lo = p_address.x + p_bytes;
-	return uvec2(lo, p_address.y + (lo < p_address.x ? 1u : 0u));
-}
 
 #ifdef MESH_SHADING_TASK
 

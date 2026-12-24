@@ -47,6 +47,8 @@ struct Job {
 	uint level; // Picked on the CPU from earlier frames' errors.
 	uint ptlas_partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
 	uint mm_source; // Its MultiMesh's slot in the record sources, for entries shared across MultiMeshes.
+	uint cpu_only;
+	uint pose; // Its plant's pose (plant_poses.glsl) plus one, 0 without: its tets' motion.
 };
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer Jobs {
@@ -64,7 +66,7 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer BlasAddresses {
 blas;
 
 layout(set = 0, binding = 6, std430) restrict writeonly buffer RecordTable {
-	uint mm_records[]; // Per record, its job's MultiMesh record; from params.sources_word on, per record its job's mm_source.
+	uint mm_records[]; // Per record, its job's MultiMesh record; from params.sources_word on, per record its job's mm_source; from params.pose_word on, its pose.
 }
 record_table;
 
@@ -91,7 +93,7 @@ layout(push_constant, std430) uniform Params {
 	uint key_base; // Partitioned records: instance index of record 0.
 	uint record_words; // 16, or 26 for partitioned write records.
 	uint sources_word; // Where the per-record sources start in RecordTable.
-	uint pad;
+	uint pose_word; // Where the per-record poses start in RecordTable.
 }
 params;
 
@@ -193,5 +195,6 @@ void main() {
 		}
 		record_table.mm_records[record] = job.mm_record;
 		record_table.mm_records[params.sources_word + record] = job.mm_source;
+		record_table.mm_records[params.pose_word + record] = job.pose;
 	}
 }

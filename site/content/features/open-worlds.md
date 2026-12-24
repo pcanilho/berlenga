@@ -33,9 +33,11 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Shadow caster culling** (`rendering/lights_and_shadows/directional_shadow/cull_hidden_casters`, `cull_hidden_casters_kept_cascades`): casters whose shadows fall only where nothing is seen are skipped.
 - **Plant culling on Mobile** (`rendering/gpu_driven/multimesh_culling_mobile`): the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, in VR too, as Forward+ does.
 - **Mesh clusters on Mobile** (`rendering/gpu_driven/cluster_culling_mobile`): the Mobile renderer draws heavy meshes by clusters, only those in view, and solid meshes only as fine as their distance needs.
+- **Shared cluster geometry** (`SurfaceTool.order_arrays_for_clusters()`): plants and trees drawn by clusters keep one copy of their triangles, and Forward+ and Mobile share one compact cluster table.
 - **Heavy groups culled per instance** (`rendering/gpu_driven/multimesh_culling_min_triangles`): on Forward+, small MultiMeshes of heavy plants are culled, hidden and given their level of detail one instance at a time, as large ones are.
 - **Finer occlusion tests** (`rendering/gpu_driven/occlusion_footprint_texels`): on Forward+, hidden plants and mesh clusters are tested against a finer level of the depth pyramid, so fewer slip through.
 - **Plants culled by their poses** (`PlantGenerator.get_pose_aabb()`, `RenderingServer.mesh_set_motion_bounds()`): plants are culled by boxes that hold the poses the wind gives them, far narrower than a box for any bend.
+- **Plant parts culled one by one** (`rendering/gpu_driven/part_culling`; `RenderingServer.mesh_set_part_lean()`): on Forward+, a shrub's leafy shoots and a bamboo's twigs are each tested against the view and what hides them.
 - **Leaves dropped with distance** (`rendering/mesh_lod/lod_change/shader_dropped_triangles`): on Forward+, leaves the plant shader has shrunk to nothing leave the draw.
 - **Effects only where they reach** (`rendering/shading/region_gates`; `RenderingServer.shader_set_region_gate()`, `REGION_REACH0` to `REGION_REACH7` in shaders): on Forward+, effects such as snow, prints and crops are compiled out of the ground draws none of them reaches.
 - **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
@@ -61,6 +63,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Plants as one structure** (`rendering/pathtracing/merge_plant_parts`): the parts of a plant trace as one structure, resting or swaying, instead of one a part whose boxes all overlap.
 - **Hidden plants rest** (`rendering/pathtracing/coverage_rest`): plants almost wholly hidden behind others stop swaying until they show again.
 - **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.
+- **Structure memory by frame** (`rendering/pathtracing/blas_build_memory_budget_mb`): after a camera jump, new ray tracing geometry is built nearest first within a memory limit, and what is far appears over the next frames.
 - **Cluster ray tracing** (`rendering/pathtracing/cluster_acceleration_structures`, off by default; `cluster_lod`, `cluster_lod_pixel_error`, `cluster_lod_budget_mb`): RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.
 - **Partitioned ray tracing structures** (`rendering/pathtracing/partitioned_tlas`, off by default; `partitioned_tlas_partition_instances`, `partitioned_tlas_zone_size`): the scene's top-level structure is split by ground area, and each frame rebuilds only the parts whose instances changed.
 - **Path traced culling** (`rendering/pathtracing/pt_only_culling`): path traced frames skip the raster-only culling work.

@@ -364,7 +364,7 @@ private:
 		SpecularMergeShaderRD shader;
 		RID shader_version;
 		PipelineCacheRD pipelines[SPECULAR_MERGE_MAX];
-
+		PipelineCacheRD add_pipelines[2]; // add_to_drawlist(): one view, multiview; the target keeps its alpha
 	} specular_merge;
 
 	static CopyEffects *singleton;
@@ -425,6 +425,9 @@ public:
 	void octmap_roughness(RID p_source_rd_texture, RID p_dest_texture, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 	void octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_framebuffer, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 
+	// Adds a texture's color, within p_rect, to what the draw list holds. p_size: the whole target. The viewport and the
+	// scissor are left at p_draw_region, the part of the target that the list draws (empty: all).
+	void add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_source, uint32_t p_view_count, const Size2i &p_size, const Rect2i &p_rect, const Rect2i &p_draw_region = Rect2i());
 	void merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count, const Rect2i &p_region = Rect2i());
 };
 

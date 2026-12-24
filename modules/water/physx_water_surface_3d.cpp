@@ -77,6 +77,7 @@
 #include "scene/resources/mesh.h"
 #include "scene/resources/particle_process_material.h"
 #include "scene/resources/shader.h"
+#include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture_rd.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
@@ -4480,20 +4481,47 @@ String PhysXWaterSurface3D::_breaker_defines() const {
 	return breaker_gpu_on ? String("#define BREAKER_LIP\n#define BREAKER_LIP_GPU\n") : String("#define BREAKER_LIP\n");
 }
 
+void PhysXWaterSurface3D::_make_breaker_material(const Ref<Shader> &p_shader) {
+	breaker_material.instantiate();
+	breaker_material->set_shader(p_shader);
+	List<PropertyInfo> uniforms;
+	water_material->get_shader()->get_shader_uniform_list(&uniforms);
+	breaker_params.clear();
+	for (const PropertyInfo &pi : uniforms) {
+		breaker_params.push_back(pi.name);
+	}
+}
+
+// Whether the lips' mesh, which must hold its surface by now, can be drawn without waiting for a compile.
+bool PhysXWaterSurface3D::_breaker_ready() {
+	if (breaker_material.is_valid() || !_water_shader_is_own() || !ShaderReplacement::is_wanted()) {
+		return true;
+	}
+	if (breaker_first_use.replacement.is_null()) {
+		breaker_first_use.replacement.instantiate();
+		breaker_first_use.features = shader_features | shader_features_pending;
+		breaker_first_use.defines = _breaker_defines();
+		_first_use_add(breaker_first_use, breaker_first_use.defines, breaker_mesh, true);
+		breaker_first_use.replacement->start(callable_mp(this, &PhysXWaterSurface3D::_breaker_prepared));
+	}
+	return false;
+}
+
+void PhysXWaterSurface3D::_breaker_prepared() {
+	const Ref<Shader> shader = water_shared_shader_add(breaker_first_use.replacement->get_shader(0));
+	breaker_first_use.replacement.unref();
+	// Made for less than the water draws by now: asked for again by the next lips.
+	if (breaker_material.is_null() && _water_shader_is_own() && (shader_features & ~breaker_first_use.features) == 0 && breaker_first_use.defines == _breaker_defines()) {
+		_make_breaker_material(shader);
+	}
+}
+
 Ref<Material> PhysXWaterSurface3D::_breaker_material() {
 	if (!_water_shader_is_own()) {
 		return water_material;
 	}
 	if (breaker_material.is_null()) {
-		Ref<Shader> shader = water_shared_shader(_breaker_defines() + _water_src());
-		breaker_material.instantiate();
-		breaker_material->set_shader(shader);
-		List<PropertyInfo> uniforms;
-		water_material->get_shader()->get_shader_uniform_list(&uniforms);
-		breaker_params.clear();
-		for (const PropertyInfo &pi : uniforms) {
-			breaker_params.push_back(pi.name);
-		}
+		_make_breaker_material(water_shared_shader(_breaker_defines() + _water_src()));
 	}
 	for (const StringName &name : breaker_params) {
 		const Variant v = water_material->get_shader_parameter(name);
@@ -5266,8 +5294,11 @@ void PhysXWaterSurface3D::_breakers_apply() {
 		if (j.has_mesh) {
 			const RenderingServerTypes::SurfaceData &sd = j.surface;
 			breaker_mesh->add_surface(sd.format, Mesh::PrimitiveType(sd.primitive), sd.vertex_data, sd.attribute_data, sd.skin_data, sd.vertex_count, sd.index_data, sd.index_count, sd.aabb, sd.blend_shape_data, sd.bone_aabbs, sd.lods, sd.uv_scale);
-			breaker_instance->set_material_override(_breaker_material());
-			breaker_instance->set_visible(true);
+			const bool ready = _breaker_ready();
+			if (ready) {
+				breaker_instance->set_material_override(_breaker_material());
+			}
+			breaker_instance->set_visible(ready);
 		} else {
 			breaker_instance->set_visible(false);
 		}
@@ -5351,7 +5382,7 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		const Vector2 half = active_domain_size * 0.5f;
 		breaker_instance->set_custom_aabb(AABB(Vector3(-half.x, -20.0f, -half.y), Vector3(half.x * 2.0f, 40.0f, half.y * 2.0f)));
 	}
-	if (!p_visible && breaker_rings_tex.is_valid()) {
+	if (!_breaker_ready() || (!p_visible && breaker_rings_tex.is_valid())) {
 		breaker_instance->set_visible(false); // Nothing breaks: no records to send, no material to keep in step.
 		return;
 	}
@@ -8417,37 +8448,75 @@ void PhysXWaterSurface3D::set_underwater_caustic_shafts(bool p_enabled) {
 	underwater_caustic_shafts = p_enabled;
 }
 
+// The same source as the surface, built twice more (see WATER_SHADER_SRC's head).
+static constexpr const char *UNDERWATER_FOG_DEFINES = "#define UNDERWATER_FOG\n";
+static constexpr const char *UNDERWATER_SURFACE_DEFINES = "#define UNDERWATER_SURFACE\n";
+
+void PhysXWaterSurface3D::_make_underwater_materials(const Ref<Shader> &p_fog, const Ref<Shader> &p_surface) {
+	underwater_fog_material.instantiate();
+	underwater_fog_material->set_shader(p_fog);
+	// Before the surface's underside among the transparent draws, which then covers it.
+	underwater_fog_material->set_render_priority(-1);
+	underwater_surface_material.instantiate();
+	underwater_surface_material->set_shader(p_surface);
+	List<PropertyInfo> uniforms;
+	p_fog->get_shader_uniform_list(&uniforms);
+	underwater_shared_params.clear();
+	for (const PropertyInfo &pi : uniforms) {
+		if (!pi.name.begins_with("underwater_")) {
+			underwater_shared_params.push_back(pi.name);
+		}
+	}
+}
+
+// Whether the underwater passes can be drawn without waiting for a compile; starts the compiles when not.
+bool PhysXWaterSurface3D::_underwater_ready() {
+	if (underwater_quad.is_null()) {
+		Ref<QuadMesh> quad;
+		quad.instantiate();
+		// 2 mm across: the vertex shader stretches it over the screen (POSITION); the path tracer sees a speck.
+		quad->set_size(Vector2(0.002, 0.002));
+		underwater_quad = quad;
+	}
+	if (underwater_fog_material.is_valid() || !ShaderReplacement::is_wanted()) {
+		return true;
+	}
+	if (underwater_first_use.replacement.is_null()) {
+		underwater_first_use.replacement.instantiate();
+		underwater_first_use.features = shader_features | shader_features_pending;
+		// Neither is traced: the path tracer has the real surface, and the fog is drawn over its frame.
+		_first_use_add(underwater_first_use, UNDERWATER_FOG_DEFINES, underwater_quad, false);
+		_first_use_add(underwater_first_use, UNDERWATER_SURFACE_DEFINES, water_mesh, false);
+		underwater_first_use.replacement->start(callable_mp(this, &PhysXWaterSurface3D::_underwater_prepared));
+	}
+	return false;
+}
+
+void PhysXWaterSurface3D::_underwater_prepared() {
+	const Ref<Shader> fog = water_shared_shader_add(underwater_first_use.replacement->get_shader(0));
+	const Ref<Shader> surface = water_shared_shader_add(underwater_first_use.replacement->get_shader(1));
+	underwater_first_use.replacement.unref();
+	// Made for less than the water draws by now: asked for again next frame.
+	if (underwater_fog_material.is_null() && (shader_features & ~underwater_first_use.features) == 0) {
+		_make_underwater_materials(fog, surface);
+	}
+}
+
 void PhysXWaterSurface3D::_set_underwater_shown(bool p_shown) {
 	if (p_shown == underwater_shown) {
 		return;
 	}
 	underwater_shown = p_shown;
 	if (p_shown && underwater_fog_material.is_null()) {
-		// The same source as the surface, built twice more (see WATER_SHADER_SRC's head).
-		Ref<Shader> fog_shader = water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src());
-		underwater_fog_material.instantiate();
-		underwater_fog_material->set_shader(fog_shader);
-		// Before the surface's underside among the transparent draws, which then covers it.
-		underwater_fog_material->set_render_priority(-1);
-		Ref<Shader> surface_shader = water_shared_shader(String("#define UNDERWATER_SURFACE\n") + _water_src());
-		underwater_surface_material.instantiate();
-		underwater_surface_material->set_shader(surface_shader);
-		List<PropertyInfo> uniforms;
-		fog_shader->get_shader_uniform_list(&uniforms);
-		underwater_shared_params.clear();
-		for (const PropertyInfo &pi : uniforms) {
-			if (!pi.name.begins_with("underwater_")) {
-				underwater_shared_params.push_back(pi.name);
-			}
-		}
+		_make_underwater_materials(water_shared_shader(UNDERWATER_FOG_DEFINES + _water_src()), water_shared_shader(UNDERWATER_SURFACE_DEFINES + _water_src()));
+	}
+	if (p_shown && !seen_underwater) {
+		seen_underwater = true;
+		_store_shader_features();
 	}
 	if (p_shown && underwater_fog_instance == nullptr) {
 		underwater_fog_instance = memnew(MeshInstance3D);
-		Ref<QuadMesh> quad;
-		quad.instantiate();
-		// 2 mm across: the vertex shader stretches it over the screen (POSITION); the path tracer sees a speck.
-		quad->set_size(Vector2(0.002, 0.002));
-		underwater_fog_instance->set_mesh(quad);
+		underwater_fog_instance->set_mesh(underwater_quad);
 		underwater_fog_instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 		underwater_fog_instance->set_extra_cull_margin(16384.0);
 		underwater_fog_instance->set_material_override(underwater_fog_material);
@@ -8503,8 +8572,19 @@ void PhysXWaterSurface3D::_update_underwater() {
 	const float level = get_global_position().y + _level();
 	// The waves reach a few amplitudes up; the near plane a little further.
 	const float reach = MAX(wave_amplitude * 4.0f, 2.0f) + (float)cam->get_near() * 2.0f;
+	// Compiled before the camera gets there: from the start where an earlier run went under, else once it comes close.
 	const bool wet_here = is_wet(cp);
-	if (!wet_here || cp.y > level + reach) {
+	bool ready = underwater_fog_material.is_valid();
+	if (!ready && features_settling == 0 && water_mesh.is_valid()) {
+		constexpr float CLOSE = 15.0f; // m: a few seconds' walk
+		const Vector2 drawn = _open_beyond() ? Vector2(render_extent, render_extent) : active_domain_size;
+		const Vector2 from_edge = (Vector2(cp.x, cp.z) - grid_center).abs() - drawn * 0.5f;
+		const bool close = cp.y < level + reach + CLOSE && MAX(from_edge.x, from_edge.y) < CLOSE;
+		if (seen_underwater || close || (wet_here && cp.y <= level + reach)) {
+			ready = _underwater_ready();
+		}
+	}
+	if (!ready || !wet_here || cp.y > level + reach) {
 		_set_underwater_shown(false);
 		return;
 	}
@@ -10612,13 +10692,23 @@ void PhysXWaterSurface3D::_seed_shader_features() {
 	if (WorldCache::load(FEATURES_STAGE, features_cache_name, reinterpret_cast<uint8_t *>(&f), sizeof(f))) {
 		const uint32_t known = SHADER_FEATURE_SHORE_WAVES | SHADER_FEATURE_DETAIL | SHADER_FEATURE_CONTACT_FOAM | SHADER_FEATURE_FLOW | SHADER_FEATURE_SHORE_GROUND;
 		shader_features |= f & known;
+		seen_underwater = f & SEEN_UNDERWATER;
 		print_verbose(vformat("PhysXWaterSurface3D: %s starts with shader features %d from its last run.", String(get_path()), shader_features));
 	}
 #endif
 }
 
-String PhysXWaterSurface3D::_water_src() const {
-	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
+void PhysXWaterSurface3D::_store_shader_features() const {
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (!features_cache_name.is_empty()) {
+		const uint32_t f = shader_features | shader_features_pending | (seen_underwater ? SEEN_UNDERWATER : 0);
+		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
+	}
+#endif
+}
+
+String PhysXWaterSurface3D::_water_src(uint32_t p_features) const {
+	return _water_rt_debug_defines() + water_variant_defines(p_features) + water_shader_src();
 }
 
 bool PhysXWaterSurface3D::_water_shader_is_own() const {
@@ -10637,29 +10727,101 @@ bool PhysXWaterSurface3D::_water_shader_is_own() const {
 // A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It
 // stays in once in, so a feature switched on and off again costs one compile, not one each time.
 void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
-	if (!p_on || (shader_features & p_feature) || water_material.is_null()) {
+	if (!p_on || ((shader_features | shader_features_pending) & p_feature) || water_material.is_null()) {
 		return;
 	}
-	const bool ours = _water_shader_is_own();
-	shader_features |= p_feature;
 	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
-#ifdef MODULE_TERRAIN_DEFORM_ENABLED
-	if (!features_cache_name.is_empty()) {
-		const uint32_t f = shader_features;
-		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
+	const bool own = _water_shader_is_own();
+	if (own && features_settling == 0 && ShaderReplacement::is_wanted()) {
+		shader_features_pending |= p_feature;
+		_store_shader_features();
+		_prepare_variant();
+		return;
 	}
-#endif
-	if (!ours) {
+	shader_features |= p_feature;
+	_store_shader_features();
+	if (!own) {
 		return; // a shader of the user's own
 	}
-	water_material->set_shader(water_shared_shader(_water_src()));
+	// Not drawn yet, or every frame counts: at once.
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	for (VariantMaterial &m : materials) {
+		m.material->set_shader(water_shared_shader(m.defines + _water_src()));
+	}
+}
+
+// The materials built from the water shader: the surface, the breakers' lips and the two underwater passes.
+void PhysXWaterSurface3D::_variant_materials(LocalVector<VariantMaterial> &r_materials) const {
+	r_materials.push_back({ water_material, String() });
 	if (breaker_material.is_valid()) {
-		breaker_material->set_shader(water_shared_shader(_breaker_defines() + _water_src()));
+		r_materials.push_back({ breaker_material, _breaker_defines() });
 	}
 	if (underwater_fog_material.is_valid()) {
-		underwater_fog_material->set_shader(water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src()));
+		r_materials.push_back({ underwater_fog_material, UNDERWATER_FOG_DEFINES });
 	}
 	if (underwater_surface_material.is_valid()) {
-		underwater_surface_material->set_shader(water_shared_shader(String("#define UNDERWATER_SURFACE\n") + _water_src()));
+		r_materials.push_back({ underwater_surface_material, UNDERWATER_SURFACE_DEFINES });
+	}
+}
+
+void PhysXWaterSurface3D::_first_use_add(FirstUse &r_use, const String &p_defines, const Ref<Mesh> &p_mesh, bool p_traced) const {
+	const String code = p_defines + _water_src(r_use.features);
+	Ref<Shader> shader = water_shared_shader_find(code);
+	const bool compiled = shader.is_valid();
+	if (!compiled) {
+		shader.instantiate();
+	}
+	r_use.replacement->add_for_mesh(shader, p_mesh, p_traced, compiled ? String() : code);
+}
+
+void PhysXWaterSurface3D::_prepare_variant() {
+	if (variant_replacement.is_valid()) {
+		variant_replacement->cancel();
+	}
+	variant_replacement.instantiate();
+	variant_replacement_defines.clear();
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	const String src = _water_src(shader_features | shader_features_pending);
+	for (const VariantMaterial &m : materials) {
+		const String code = m.defines + src;
+		Ref<Shader> shader = water_shared_shader_find(code);
+		const bool compiled = shader.is_valid();
+		if (!compiled) {
+			shader.instantiate();
+		}
+		variant_replacement->add(shader, m.material->get_shader()->get_rid(), compiled ? String() : code);
+		variant_replacement_defines.push_back(m.defines);
+	}
+	variant_replacement->start(callable_mp(this, &PhysXWaterSurface3D::_variant_ready));
+}
+
+void PhysXWaterSurface3D::_variant_ready() {
+	const Ref<ShaderReplacement> prepared = variant_replacement;
+	variant_replacement.unref();
+	if (!_water_shader_is_own()) {
+		shader_features |= shader_features_pending;
+		shader_features_pending = 0;
+		return; // The user gave it a shader of their own meanwhile.
+	}
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	bool same = materials.size() == variant_replacement_defines.size();
+	for (uint32_t i = 0; same && i < materials.size(); i++) {
+		same = materials[i].defines == variant_replacement_defines[i];
+	}
+	if (!same) {
+		// A breaker or a dive added a material. Those compiled so far are shared, so they are found again.
+		for (uint32_t i = 0; i < variant_replacement_defines.size(); i++) {
+			water_shared_shader_add(prepared->get_shader(i));
+		}
+		_prepare_variant();
+		return;
+	}
+	shader_features |= shader_features_pending;
+	shader_features_pending = 0;
+	for (uint32_t i = 0; i < materials.size(); i++) {
+		materials[i].material->set_shader(water_shared_shader_add(prepared->get_shader(i)));
 	}
 }

@@ -92,9 +92,13 @@ public:
 	virtual ~Material();
 };
 
+class ShaderReplacement;
+
 class ShaderMaterial : public Material {
 	GDCLASS(ShaderMaterial, Material);
 	Ref<Shader> shader;
+	Ref<ShaderReplacement> shader_replacement; // set_shader_when_ready()'s, while it compiles
+	void _shader_replacement_ready();
 
 	mutable HashMap<StringName, StringName> remap_cache;
 	mutable HashMap<StringName, Variant> param_cache;
@@ -125,6 +129,7 @@ protected:
 
 public:
 	void set_shader(const Ref<Shader> &p_shader);
+	void set_shader_when_ready(const Ref<Shader> &p_shader);
 	Ref<Shader> get_shader() const;
 
 	void set_shader_parameter(const StringName &p_param, const Variant &p_value);
