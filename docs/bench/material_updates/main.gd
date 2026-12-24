@@ -3,9 +3,10 @@ extends Node3D
 # Draws a grid of quads, each with a material of its own that reads one global texture, one array and one colour, and
 # checks what is on screen after every kind of change (docs/ideas/frame-setup-material-updates.md).
 #
-#   godot --path docs/bench/material_updates --rendering-driver vulkan -- [--test] [--pt] [--materials=N]
+#   godot --path docs/bench/material_updates --rendering-driver vulkan -- [--test] [--pt] [--wide] [--materials=N]
 #     --test         check and quit: MATERIALS_RESULT PASS|FAIL
 #     --pt           path traced
+#     --wide         materials of more than 512 bytes, which the path tracer keeps in buffers of their own
 #     --materials=N  quads and materials (400)
 #
 # It ends with STEADY_FRAMES frames in which three publishers set the global texture, an instance is freed after each
@@ -19,8 +20,9 @@ render_mode unshaded;
 global uniform sampler2D bench_shared_map : source_color, filter_nearest;
 uniform vec4 tint = vec4(1.0);
 uniform float gains[2];
+WIDE
 void fragment() {
-	ALBEDO = texture(bench_shared_map, vec2(0.5)).rgb * tint.rgb * gains[0];
+	ALBEDO = texture(bench_shared_map, vec2(0.5)).rgb * tint.rgb * gains[0]EXTRA;
 }
 """
 
@@ -49,7 +51,11 @@ func _ready() -> void:
 	var red := _texture(Color.RED)
 	RenderingServer.global_shader_parameter_add(GLOBAL, RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D, red.get_rid())
 	var shader := Shader.new()
-	shader.code = SHADER
+	# Its last element is read, so that a block cut short or left behind shows.
+	shader.code = SHADER.replace("WIDE", "uniform vec4 wide[48];" if args.has("wide") else "").replace("EXTRA", " * wide[47].rgb" if args.has("wide") else "")
+	var wide := PackedColorArray()
+	wide.resize(48)
+	wide.fill(Color.WHITE)
 	var count := int(args.get("materials", "400"))
 	var columns := ceili(sqrt(count * 16.0 / 9.0))
 	var rows := ceili(float(count) / columns)
@@ -60,6 +66,8 @@ func _ready() -> void:
 		material.shader = shader
 		material.set_shader_parameter("tint", Color.WHITE)
 		material.set_shader_parameter("gains", PackedFloat32Array([1.0, 1.0]))
+		if args.has("wide"):
+			material.set_shader_parameter("wide", wide)
 		materials.push_back(material)
 		var tile := MeshInstance3D.new()
 		tile.mesh = quad
@@ -176,6 +184,16 @@ func _run(red: ImageTexture) -> void:
 	RenderingServer.free_rid(skeleton)
 	cover = null
 	await _check("instances freed with changes waiting", Color.WHITE)
+
+	# A new value every frame, for longer than frames are in flight: every frame shows its own.
+	var settled := settle
+	settle = 1
+	for i in 12:
+		var color: Color = [Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW, Color.MAGENTA][i % 5]
+		for material in materials:
+			material.set_shader_parameter("tint", color)
+		await _check("a new value every frame, frame %d" % i, color)
+	settle = settled
 
 	print("MATERIALS_STEADY")
 	for material in materials:

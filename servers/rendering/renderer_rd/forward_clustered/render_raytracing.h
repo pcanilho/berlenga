@@ -1094,6 +1094,14 @@ struct RTMaterialData {
 	bool thin_caster = false; // A BaseMaterial3D whose back light passes at most RT_THIN_CASTER_MAX of the light.
 	float alpha_scissor_threshold = 0.5f; // A custom shader's alpha_scissor_threshold uniform (opacity micromaps).
 	RID uniform_buffer; // Buffer pointer for mats > 512 bytes.
+	uint32_t uniform_buffer_size = 0;
+	// Those it had in earlier frames, oldest first, with the frame they were replaced in: written again once no frame in
+	// flight reads them, so a material that changes every frame (water_time) makes and frees no buffer a frame.
+	struct SpareUniformBuffer {
+		RID buffer;
+		uint64_t frame = 0;
+	};
+	LocalVector<SpareUniformBuffer> spare_uniform_buffers;
 	uint32_t uniform_pool_slot = UINT32_MAX; // Index into the material UBO pool, or UINT32_MAX (unused)
 	RID albedo_texture_rd;
 	RID normal_texture_rd;

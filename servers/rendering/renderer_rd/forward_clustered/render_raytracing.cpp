@@ -1743,6 +1743,11 @@ void RenderRaytracing::mat_ubo_pool_release(uint32_t p_slot) {
 
 void RenderRaytracing::_mat_free_dedicated_buffer(RTMaterialData *p_mat_data) {
 	_free_rid_if_valid(p_mat_data->uniform_buffer);
+	for (RTMaterialData::SpareUniformBuffer &spare : p_mat_data->spare_uniform_buffers) {
+		_free_rid_if_valid(spare.buffer);
+	}
+	p_mat_data->spare_uniform_buffers.clear();
+	p_mat_data->uniform_buffer_size = 0;
 }
 
 void RenderRaytracing::mat_ubo_pool_update(uint32_t p_slot, const void *p_data, uint32_t p_size) {
@@ -9929,8 +9934,8 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 
 			if (!used_pool) {
 				// Oversized or pool exhausted: dedicated per-material buffer.
-				// This is the slow path: a per-material storage_buffer_create on
-				// every rebuild. Warn once so it's visible in the log; the fix is
+				// This is the slow path: a buffer per material, and one for each
+				// frame in flight when it changes every frame. Warn once so it's visible in the log; the fix is
 				// either to shrink the material's uniform footprint below
 				// MAT_UBO_POOL_SLOT_SIZE or to grow the pool slot/capacity.
 				const char *reason = (cse->uniform_total_size > MAT_UBO_POOL_SLOT_SIZE)
@@ -9946,9 +9951,25 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 					mat_ubo_pool_release(mat_data->uniform_pool_slot);
 					mat_data->uniform_pool_slot = UINT32_MAX;
 				}
-				_mat_free_dedicated_buffer(mat_data);
-				mat_data->uniform_buffer = RD::get_singleton()->storage_buffer_create(cse->uniform_total_size, ubo_data, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-				RD::get_singleton()->set_resource_name(mat_data->uniform_buffer, String("RT Material UBO [sbt=") + itos(mat_data->rt_sbt_offset) + "]");
+				if (mat_data->uniform_buffer_size != cse->uniform_total_size) {
+					_mat_free_dedicated_buffer(mat_data);
+				}
+				RD *rd = RD::get_singleton();
+				const uint64_t frame = rd->get_frames_drawn();
+				LocalVector<RTMaterialData::SpareUniformBuffer> &spares = mat_data->spare_uniform_buffers;
+				if (mat_data->uniform_buffer.is_valid()) {
+					spares.push_back({ mat_data->uniform_buffer, frame });
+					mat_data->uniform_buffer = RID();
+				}
+				if (!spares.is_empty() && spares[0].frame + rd->get_frame_delay() < frame) {
+					mat_data->uniform_buffer = spares[0].buffer;
+					spares.remove_at(0);
+					rd->buffer_update(mat_data->uniform_buffer, 0, cse->uniform_total_size, ubo_data.ptr());
+				} else {
+					mat_data->uniform_buffer = rd->storage_buffer_create(cse->uniform_total_size, ubo_data, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+					rd->set_resource_name(mat_data->uniform_buffer, String("RT Material UBO [sbt=") + itos(mat_data->rt_sbt_offset) + "]");
+				}
+				mat_data->uniform_buffer_size = cse->uniform_total_size;
 				mat.uniform_address = RD::get_singleton()->buffer_get_device_address(mat_data->uniform_buffer);
 			}
 		}

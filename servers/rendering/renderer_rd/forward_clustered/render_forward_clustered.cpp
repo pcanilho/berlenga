@@ -5597,10 +5597,9 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 	}
 	if (job_count > j0) {
 		rd->buffer_update(c.job_buffer, j0 * sizeof(MultiMeshCull::Job), (job_count - j0) * sizeof(MultiMeshCull::Job), c.jobs.ptr() + j0);
-		LocalVector<uint32_t> zeros;
-		zeros.resize((job_count - j0) * MM_CULL_MAX_BANDS);
-		memset(zeros.ptr(), 0, zeros.size() * sizeof(uint32_t));
-		rd->buffer_update(c.counter_buffer, j0 * MM_CULL_MAX_BANDS * sizeof(uint32_t), zeros.size() * sizeof(uint32_t), zeros.ptr());
+		c.zeros.resize((job_count - j0) * MM_CULL_MAX_BANDS);
+		memset(c.zeros.ptr(), 0, c.zeros.size() * sizeof(uint32_t));
+		rd->buffer_update(c.counter_buffer, j0 * MM_CULL_MAX_BANDS * sizeof(uint32_t), c.zeros.size() * sizeof(uint32_t), c.zeros.ptr());
 	}
 	if (command_count > c0) {
 		rd->buffer_update(c.command_buffer, c0 * 5 * sizeof(uint32_t), (command_count - c0) * 5 * sizeof(uint32_t), c.commands.ptr() + c0 * 5);
@@ -5609,10 +5608,9 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 	const uint32_t k0 = c.cluster_jobs_dispatched;
 	if (cluster_job_count > k0) {
 		rd->buffer_update(c.cluster_job_buffer, k0 * sizeof(MultiMeshCull::ClusterJob), (cluster_job_count - k0) * sizeof(MultiMeshCull::ClusterJob), c.cluster_jobs.ptr() + k0);
-		LocalVector<uint32_t> zeros;
-		zeros.resize(cluster_job_count - k0);
-		memset(zeros.ptr(), 0, zeros.size() * sizeof(uint32_t));
-		rd->buffer_update(c.cluster_count_buffer, k0 * sizeof(uint32_t), zeros.size() * sizeof(uint32_t), zeros.ptr()); // Their count slots.
+		c.zeros.resize(cluster_job_count - k0);
+		memset(c.zeros.ptr(), 0, c.zeros.size() * sizeof(uint32_t));
+		rd->buffer_update(c.cluster_count_buffer, k0 * sizeof(uint32_t), c.zeros.size() * sizeof(uint32_t), c.zeros.ptr()); // Their count slots.
 		// Their per cluster counts, laid out one job after another (a command past a job's count is never read).
 		const uint32_t from = c.cluster_jobs[k0].counters;
 		const uint32_t to = c.cluster_job_capacity + c.cluster_counts_used;
@@ -5647,13 +5645,13 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 	}
 	MultiMeshCull::CullRun cull_run;
 	if (job_count > j0) {
-		LocalVector<uint32_t> run_jobs;
+		c.run_jobs.clear();
 		for (uint32_t i = j0; i < job_count; i++) {
 			if (!(c.jobs[i].flags & 1)) {
-				run_jobs.push_back(i); // Flag 1: after the depth prepass (_mm_cull_dispatch_occlusion()).
+				c.run_jobs.push_back(i); // Flag 1: after the depth prepass (_mm_cull_dispatch_occlusion()).
 			}
 		}
-		_mm_cull_run_prepare(run_jobs, cull_run);
+		_mm_cull_run_prepare(c.run_jobs, cull_run);
 	}
 	const bool parts = c.part_jobs.size() > c.part_jobs_uploaded;
 	if (parts) {
@@ -5825,7 +5823,7 @@ void RenderForwardClustered::_mm_cull_run_prepare(const LocalVector<uint32_t> &p
 		return;
 	}
 	c.batch_entries.clear();
-	HashSet<RID> declared;
+	c.declared_buffers.clear();
 	uint32_t group = 0;
 	for (uint32_t i : p_jobs) {
 		RID records;
@@ -5866,8 +5864,8 @@ void RenderForwardClustered::_mm_cull_run_prepare(const LocalVector<uint32_t> &p
 		c.batch_entries.push_back(e);
 		group += MAX((c.jobs[i].count + 63) / 64, 1u);
 		for (const RID &b : { records, states }) {
-			if (b.is_valid() && !declared.has(b)) {
-				declared.insert(b);
+			if (b.is_valid() && !c.declared_buffers.has(b)) {
+				c.declared_buffers.insert(b, true);
 				r_run.buffers.push_back(b);
 			}
 		}
