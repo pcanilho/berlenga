@@ -3086,6 +3086,10 @@ void SnowCover3D::_build_upload() {
 		w[i * 4 + 2] = Math::make_half_float(wet);
 		w[i * 4 + 3] = Math::make_half_float(cell_density[i] / 1000.0f);
 	}
+	upload_lies = false;
+	for (int i = 0; i < n * n && !upload_lies; i++) {
+		upload_lies = cell_swe[i] > SWE_MIN || (cell_canopy_load.size() == n * n && cell_canopy_load[i] > SWE_MIN);
+	}
 	upload_snow = Image::create_from_data(n, n, false, Image::FORMAT_RGBAH, bytes);
 	upload_cups.unref();
 	upload_sastrugi.unref();
@@ -3173,6 +3177,7 @@ void SnowCover3D::_apply_upload() {
 		return;
 	}
 	snow_image = upload_snow;
+	drawn_lies = upload_lies;
 	upload_snow.unref();
 	if (upload_cups.is_valid()) {
 		cups_image = upload_cups;
@@ -3242,6 +3247,7 @@ void SnowCover3D::_publish_globals() {
 	}
 	const Rect2 r = get_map_rect();
 	_set_global("snow_map_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	_set_global("snow_lies", drawn_lies, RSE::GLOBAL_VAR_TYPE_BOOL); // the path tracer: herbs under snow let less light through
 }
 
 void SnowCover3D::advance(float p_seconds) {

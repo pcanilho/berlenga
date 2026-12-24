@@ -44,12 +44,13 @@ renderers cull, band and fade a record identically:
   job then MODE_FILL, for the camera after its lists are filled and for the shadow views in `_render_shadow_process()`.
   Set 2 gets stand-ins; Job.flags never asks for occlusion.
 - **Storage buffers** (23 Dec): the shader declared Forward+'s 18, where Vulkan guarantees 4 a stage. The Mobile
-  variants (`MM_CULL_BASIC`) leave out the 11 buffers of the passes Mobile has not, so they read 7. The Vulkan Hardware
+  variants (`MM_CULL_BASIC`) leave out the 11 buffers of the passes Mobile has not, so they read 7 (8 since the shadow
+  receivers, docs/ideas/mobile-shadow-receivers.md). The Vulkan Hardware
   Database's Android reports (all ages, 23 Dec 2026,
   https://vulkan.gpuinfo.org/displaydevicelimit.php?name=maxPerStageDescriptorStorageBuffers&platform=android&age=all):
   406 of 9,165 (4.4%) allow fewer than 18. Of those 369 allow 4 (Adreno 4xx and 5xx, Mali-T7xx and T8xx, first drivers
   of Mali-G71 and G72: 363 of them Vulkan 1.0, most on Android 7 and 8), 5 allow 8 (Raspberry Pi) and 32 allow 16 (Tegra
-  X1 and K1, SwiftShader). Every other report allows 24 or more. Below 7 the pass is not made: every record is drawn, as with the setting
+  X1 and K1, SwiftShader). Every other report allows 24 or more. Below 8 the pass is not made: every record is drawn, as with the setting
   off, and the verbose log says so.
 - **Lamps** (23 Dec, both renderers): a lamp's shadow map outlives the camera it was drawn for, but its records were cut
   by the visibility ranges from that camera, so plants out of range then cast no lamp shadow once the camera came to
@@ -103,7 +104,8 @@ Lavapipe, `docs/bench/mobile_parity --subject=planted` (a hazel, a rowan and thr
 Forward+): 17 dB without the parts (640x360, no wind), 34.4 dB with them; 43.8 dB from 40 m further away; 34.2 dB where the shrub changes
 from its near to its far form. Instance state on against off: 36.2 dB, as on Forward+ (36.3): leaves a pixel wide.
 Forward+ itself, plants, grass, hair, the planted slope and the far trees are the same to the byte as before. Headsets
-(`xr_smoke`): the posts' arms are drawn in both views.
+(`xr_smoke`): the posts' arms are drawn in both views. Known cost: a headset's two views don't cull per
+plant, so every plant of a MultiMesh in view draws all its leaves, thinned only by the nearest plant's level.
 
 **What it reaches in the bamboo meadow** (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200 --raster`, default
 settings, lavapipe at 160x90; `PERF_FEATURES`, summed over a frame's renders; since then the parts and

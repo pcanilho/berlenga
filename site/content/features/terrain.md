@@ -179,7 +179,7 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
 - **Far sun shadows** (`TerrainMaterial3D.far_shadow_start`, `TerrainGenerator3D.sun_shadow_window`): past the shadow maps' reach, ridges cast the low sun's shadow across distant terrain in raster, kept sharp in a window round the camera on large worlds.
 
-- **Sky occlusion** (`TerrainGenerator3D.sky_occlusion`, `TerrainMaterial3D.sky_occlusion`): raster ground is lit only by the sky its hills leave open, from a horizon bake and the live sky, matching path tracing at dusk.
+- **Sky occlusion** (`TerrainGenerator3D.sky_occlusion`, `TerrainMaterial3D.sky_occlusion`): raster ground is lit only by the sky its hills leave open, from a horizon bake and the live sky, matching path tracing at dusk. Faces turned to the ground take the light the ground reflects, sky and sun, by its own colour or its snow.
 
 - **Rock detail** (`rock_detail_enabled`): steep rock shows bedding planes and breaks into irregular jointed blocks, and scree and till show loose stones that stand out of the gravel in parallax with their own shadows, also path traced; no textures and no stretching on any face.
 

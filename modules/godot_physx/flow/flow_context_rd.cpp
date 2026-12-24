@@ -45,6 +45,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_shader_container.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 
@@ -788,8 +789,8 @@ RID shader_from_spirv_cached(Context *c, const Vector<uint8_t> &p_spirv) {
 }
 
 // SHARED PIPELINES: every grid's context asks for the same ~120 pipelines. Built once a process (on the render
-// thread, by SPIR-V hash) and kept while any Flow node holds the library (FlowBackend::release_library frees them),
-// so a second grid, or a grid made again after PhysXFlow3D.idle_release, starts without building them: on the
+// thread, by SPIR-V hash) and kept until the engine closes, so a second grid, a grid made again after
+// PhysXFlow3D.idle_release, or a scene with fire that is freed and loaded again starts without building them: on the
 // cloud's software Vulkan that first step took over a second.
 struct SharedPipeline {
 	RID shader;
@@ -797,6 +798,8 @@ struct SharedPipeline {
 };
 HashMap<uint64_t, SharedPipeline> shared_pipelines;
 RenderingDevice *shared_rd = nullptr;
+std::atomic<int> shared_built = 0;
+std::atomic<int> shared_reused = 0;
 
 NvFlowComputePipeline *NV_FLOW_ABI createComputePipeline(NvFlowContext *p_context, const NvFlowComputePipelineDesc *p_desc) {
 	Context *c = ctx(p_context);
@@ -845,6 +848,7 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 			p->shader = found->shader;
 			p->pipeline = found->pipeline;
 			p->shared = true;
+			shared_reused++;
 		} else {
 			p->shader = shader_from_spirv_cached(c, p->spirv);
 			if (p->shader.is_valid()) {
@@ -853,6 +857,7 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 			if (share && p->pipeline.is_valid()) {
 				shared_rd = c->rd;
 				shared_pipelines.insert(key, { p->shader, p->pipeline });
+				shared_built++;
 				p->shared = true;
 			}
 		}
@@ -1037,11 +1042,11 @@ void NV_FLOW_ABI executeTasks(NvFlowContext *p_context, NvFlowUint p_count, NvFl
 
 bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
 	// From Flow's SPIR-V (all 97 shaders): StorageImageReadWithoutFormat and
-	// StorageImageWriteWithoutFormat in 62, LocalSize 1024 in RadixSortPadCS and
-	// EmitterNanoVdbCS, Float16 + Int16 in EmitterTextureCS, CopyFP32toFP16CS and
+	// StorageImageWriteWithoutFormat in 62, LocalSize up to 512 in 7 (one of 1024 before
+	// our patch 0018), Float16 + Int16 in EmitterTextureCS, CopyFP32toFP16CS and
 	// EmitterNanoVdbCS, 11 storage buffers in EmitterPointScan1CS and EmitterPointScan2CS (Vulkan promises 4).
 	// No int64, no subgroup operations.
-	constexpr uint64_t FLOW_MAX_WORKGROUP_THREADS = 1024;
+	constexpr uint64_t FLOW_MAX_WORKGROUP_THREADS = 512;
 	constexpr uint64_t FLOW_MAX_STORAGE_BUFFERS = 11;
 	ERR_FAIL_NULL_V(p_rd, false);
 	const char *reason = nullptr;
@@ -1049,7 +1054,7 @@ bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
 		reason = "storage images without a format (Vulkan shaderStorageImageReadWithoutFormat/WriteWithoutFormat, Metal read-write texture tier 2)";
 	} else if (p_rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_INVOCATIONS) < FLOW_MAX_WORKGROUP_THREADS ||
 			p_rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X) < FLOW_MAX_WORKGROUP_THREADS) {
-		reason = "compute workgroups of 1024 threads";
+		reason = "compute workgroups of 512 threads";
 	} else if (!p_rd->has_feature(RD::SUPPORTS_SHADER_16_BIT_TYPES)) {
 		reason = "16-bit floats and ints in shaders";
 	} else if (p_rd->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE) < FLOW_MAX_STORAGE_BUFFERS) {
@@ -1295,6 +1300,11 @@ void free_shared_pipelines() {
 	}
 	shared_pipelines.clear();
 	shared_rd = nullptr;
+}
+
+void get_shared_counts(int &r_built, int &r_reused) {
+	r_built = shared_built;
+	r_reused = shared_reused;
 }
 
 Stats get_stats(Context *p_context) {

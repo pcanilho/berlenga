@@ -19,9 +19,11 @@
 #pragma once
 
 #include "core/math/vector2.h"
+#include "core/math/vector2i.h"
 #include "core/math/vector3.h"
 #include "core/math/vector4.h"
 #include "core/string/ustring.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/vector.h"
 #include "scene/resources/texture.h"
 
@@ -44,6 +46,50 @@ constexpr int MAX_TOWNS = 8; // towns whose upward light reaches the clouds and 
 constexpr int MAX_CLOUD_EFFECTORS = 8;
 constexpr int SHAPE_SIZE = 128; // texels across the base shape noise (tiles)
 constexpr int DETAIL_SIZE = 128; // texels across the detail noise (tiles; RGBA: wisps low, high, billows low, high)
+
+// A cumulus cell's cloud (cells_at()), drawn from the cell's hashes: what a sample would work out again for each of the nine
+// cells round it. Lengths across in cells.
+struct CellCloud {
+	Vector2 centre;
+	Vector2 bubble_dir[3];
+	float bubble_off[3] = {};
+	float bubble_width[3] = {};
+	float bubble_height[3] = {};
+	int sx = 0; // the cell its draws are hashed from
+	int sz = 0;
+	float age = 0.5f;
+	float draw = 0.0f;
+	float present = 0.0f; // the share of cells with a cloud by the cover at the cell's middle
+	float width = 0.0f;
+	float width_grown = 1.0f;
+	float height_grown = 2.0f;
+	float height_draw = 1.0f;
+	float sag = 1.0f;
+	float born = 1.0f;
+	float gone = 0.0f;
+	float type = 0.0f; // type, top and base at the cell's middle, where they vary (storms, lake-effect bands)
+	float top = 0.0f;
+	float base = 0.0f;
+};
+
+struct State;
+
+// The cells under a bake, drawn once for one State (WeatherMap3D's cloud shadows and light grid); the sky has the same
+// table on the GPU (wc_cell_table_at). Values as cells_at() would draw them, so a bake is the same with and without.
+struct CellTable {
+	static constexpr int MAX_CELLS = 1 << 16;
+	Vector2i corner;
+	Vector2i size;
+	LocalVector<CellCloud> cells;
+
+	// The cells round the box of p_points (world x, z, already sheared as the samples are).
+	void build(const State &p_state, const Vector2 *p_points, int p_count);
+	_FORCE_INLINE_ const CellCloud *find(int p_cx, int p_cz) const {
+		const uint32_t x = uint32_t(p_cx - corner.x);
+		const uint32_t z = uint32_t(p_cz - corner.y);
+		return x < uint32_t(size.x) && z < uint32_t(size.y) ? &cells[z * uint32_t(size.x) + x] : nullptr;
+	}
+};
 
 // Everything the density needs, as WeatherMap3D last eased it.
 struct State {
@@ -178,6 +224,9 @@ struct State {
 	float cover_map_size = 0.0f;
 	float cover_map_blend = 0.0f;
 	int cover_map_n = 0;
+
+	// The cells drawn for this State, by a bake that owns them; null: every sample draws its own.
+	const CellTable *cell_table = nullptr;
 
 	void update_top_max();
 };
