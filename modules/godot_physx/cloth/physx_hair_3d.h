@@ -61,8 +61,8 @@ class PhysXHair3D : public Node3D {
 	float lod_strands_per_pixel = 16.0f;
 	float screen_width_scale = 1.0f; // last set on the material
 	int lod_strands_drawn = 0;
-	// The render mesh for all the slots, then for a quarter of them, a sixteenth, and so on: the strands
-	// drawn fill the first slots, so far hair runs no vertices, and rebuilds no ray tracing structure,
+	// The render mesh for all the slots, then for half of them (a quarter where rays meet it), and so on: the
+	// strands drawn fill the first slots, so far hair runs no vertices, and rebuilds no ray tracing structure,
 	// for slots that draw nothing.
 	struct StrandMesh {
 		Ref<ArrayMesh> mesh;
@@ -72,6 +72,16 @@ class PhysXHair3D : public Node3D {
 	uint32_t strand_mesh_level = 0;
 	bool strand_mesh_picked = false;
 	bool strand_mesh_shrink_waits = false;
+	int strand_mesh_strips = 0; // ribbons a strand: 1, or 2 crossed where rays meet them
+	PackedVector3Array mesh_points; // what the meshes are made from
+	PackedInt32Array mesh_counts;
+	int mesh_slot_points = 0;
+	int mesh_drawn_points = 0;
+	int mesh_slots_min = 0;
+	void _make_strand_meshes(int p_strips);
+	bool _traced() const;
+	void _update_strips();
+	void _set_strand_mesh();
 	void _pick_strand_mesh(int p_slots, bool p_in_turn = false);
 	int deep_shadow_cells = HairStrandSolverGPU::DOM_CELLS; // the deep opacity maps' cells a side
 	int strand_total = 0; // the solver's strands
