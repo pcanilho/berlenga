@@ -15,6 +15,13 @@ Every TLAS entry now carries the bounds of its whole BLAS (`RTInstanceBounds`), 
 Checked on lavapipe: that grass view has the same brightness on and off in every band (nearest rows 23.4 against 23.6; 44.5 before the
 fix), and the open world bench moves 9,259 of 11,761 entries to the lane with 79 of 129,600 pixels more than 2/255 apart (58 dB).
 
+## Fixed 24 Dec: copies entered by the GPU were never tiny
+
+The size test reads the entries the CPU writes. Copies of a MultiMesh that `gpu_tlas_records` enters kept their own
+mask, so far leaves stayed in every shadow and bounce ray. `multimesh_tlas_records.glsl` now runs the same test per copy
+(`tiny_mask_word`, `tiny_eye`), without the hysteresis of kept entries. Rest variants of grass tiles are not tested.
+Found by persistent_mm `--scene=moving --fall --gpu-records=on|off`: 16 of 14,400 pixels differed, now none.
+
 ## Why
 
 Far small instances (stones, shrubs, debris records) cost every shadow and bounce ray a BVH
