@@ -71,6 +71,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
 	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_ALONE, // Dispatches for one of them alone, over all runs: 0 with cluster_culling_batched.
+	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
+	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
 	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
@@ -134,6 +137,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_PARTS = 4,
 	PERF_READBACK_PLANTS = 8, // Counted on the processor, but over every part.
 	PERF_READBACK_RT_MOVING = 16,
+	PERF_READBACK_CLUSTERS = 32,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -233,6 +237,9 @@ inline Dictionary perf_features_get() {
 		"state_records_whole",
 		"state_records_left",
 		"cluster_jobs",
+		"cluster_jobs_alone",
+		"cluster_pairs",
+		"cluster_pairs_tested",
 		"parts_tested",
 		"parts_drawn",
 		"parts_uncut",
@@ -288,6 +295,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS, std::memory_order_relaxed);
 	return counters;
 }

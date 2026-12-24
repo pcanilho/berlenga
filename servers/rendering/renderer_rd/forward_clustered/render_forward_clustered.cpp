@@ -4294,8 +4294,21 @@ void RenderForwardClustered::_mm_cull_perf_features() {
 	const MultiMeshCull &c = mm_cull;
 	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
 	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
+	perf_feature_set(PERF_CLUSTER_JOBS_ALONE, c.cluster_jobs_alone);
+	perf_feature_set(PERF_CLUSTER_PAIRS, c.cluster_pairs);
 	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
 	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
+	if (c.cluster_pairs == 0) {
+		perf_feature_set(PERF_CLUSTER_PAIRS_TESTED, 0);
+	} else if (perf_feature_take_readback(PERF_READBACK_CLUSTERS)) { // Not with the instance jobs': lone meshes have none.
+		RD::get_singleton()->buffer_get_data_async(c.cluster_batch_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_cluster_batch_read), 0, MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES);
+	}
+}
+
+void RenderForwardClustered::_mm_cull_cluster_batch_read(const Vector<uint8_t> &p_data) {
+	if (p_data.size() >= int64_t(MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES)) {
+		perf_feature_set(PERF_CLUSTER_PAIRS_TESTED, int64_t(reinterpret_cast<const uint32_t *>(p_data.ptr())[4]) * 64); // multimesh_cull.glsl's ClusterBatch.frame_groups
+	}
 }
 
 void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) {
@@ -4505,11 +4518,15 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		}
 	}
 	if (_mm_cull_stats_enabled() && c.stat_cull_jobs > 0) {
-		print_line(vformat("MM_CULL_DISPATCH jobs=%d dispatches=%d batch_entries=%d", c.stat_cull_jobs, c.stat_cull_dispatches, c.batch_used));
+		print_line(vformat("MM_CULL_DISPATCH jobs=%d dispatches=%d batch_entries=%d cluster_dispatches=%d", c.stat_cull_jobs, c.stat_cull_dispatches, c.batch_used, c.stat_cluster_dispatches));
 	}
 	c.stat_cull_jobs = 0;
 	c.stat_cull_dispatches = 0;
 	c.batch_used = 0;
+	c.cluster_batch_used = 0;
+	c.stat_cluster_dispatches = 0;
+	c.cluster_jobs_alone = 0;
+	c.cluster_pairs = 0;
 	c.jobs.clear();
 	c.job_views.clear();
 	c.job_views_uploaded = 0;
@@ -4700,6 +4717,14 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		rd->set_resource_name(c.batch_buffer, "MM cull batches");
 		remade = true;
 	}
+	if (grow(c.cluster_batch_needed, 256, c.cluster_batch_capacity, sizeof(MultiMeshCull::ClusterBatchEntry), "cluster batch entries")) {
+		if (c.cluster_batch_buffer.is_valid()) {
+			rd->free_rid(c.cluster_batch_buffer);
+		}
+		c.cluster_batch_buffer = rd->storage_buffer_create(MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES + c.cluster_batch_capacity * sizeof(MultiMeshCull::ClusterBatchEntry), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		rd->set_resource_name(c.cluster_batch_buffer, "MM cull cluster batches");
+		remade = true;
+	}
 	if (grow(c.part_job_needed, 64, c.part_job_capacity, sizeof(MultiMeshCull::PartJob), "part jobs")) {
 		if (c.part_job_buffer.is_valid()) {
 			rd->free_rid(c.part_job_buffer);
@@ -4721,11 +4746,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	}
 	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
 		Vector<RD::Uniform> uniforms;
-		const RID buffers[18] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer, c.mark_buffer, RID(), c.job_view_buffer, c.batch_buffer, c.cluster_count_buffer, c.sw_list_buffer, c.part_job_buffer, c.part_range_buffer };
+		const RID buffers[18] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer, c.mark_buffer, c.cluster_batch_buffer, c.job_view_buffer, c.batch_buffer, c.cluster_count_buffer, c.sw_list_buffer, c.part_job_buffer, c.part_range_buffer };
 		for (int i = 0; i < 18; i++) {
-			if (i == 11) {
-				continue; // Free.
-			}
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 			u.binding = i;
@@ -4737,6 +4759,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.job_needed = 0;
 	c.job_view_needed = 0;
 	c.batch_needed = 0;
+	c.cluster_batch_needed = 0;
 	c.list_needed = 0;
 	c.command_needed = 0;
 	c.cluster_job_needed = 0;
@@ -5740,6 +5763,10 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 		}
 		_mm_cull_run_prepare(c.run_jobs, cull_run);
 	}
+	MultiMeshCull::ClusterRun cluster_run;
+	if (cluster_job_count > k0) {
+		_mm_cluster_prepare(k0, false, run, cluster_run);
+	}
 	const bool parts = c.part_jobs.size() > c.part_jobs_uploaded;
 	if (parts) {
 		rd->buffer_update(c.part_job_buffer, c.part_jobs_uploaded * sizeof(MultiMeshCull::PartJob), (c.part_jobs.size() - c.part_jobs_uploaded) * sizeof(MultiMeshCull::PartJob), c.part_jobs.ptr() + c.part_jobs_uploaded);
@@ -5752,7 +5779,7 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 		rd->compute_list_add_barrier(list);
 	}
 	if (cluster_job_count > k0) {
-		_mm_cluster_dispatch(list, k0, false, first_set, run);
+		_mm_cluster_dispatch(list, cluster_run, first_set, run);
 	}
 	if (parts) {
 		_mm_parts_dispatch(list, c0, command_count, run, first_set);
@@ -6019,12 +6046,9 @@ void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, con
 	}
 }
 
-void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run) {
+void RenderForwardClustered::_mm_cluster_prepare(uint32_t p_from, bool p_occlusion, uint32_t p_run, MultiMeshCull::ClusterRun &r_run) {
 	MultiMeshCull &c = mm_cull;
-	RD *rd = RD::get_singleton();
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const RID shader = c.shader.version_get_shader(c.shader_version, 2);
-	const RID fill_shader = c.shader.version_get_shader(c.shader_version, 3);
+	r_run = MultiMeshCull::ClusterRun();
 	// Which jobs this run takes: the first cull takes all but those after the prepass (flag 2); after the prepass the
 	// motion jobs (2) and, re-culled, the opaque ones (4); phase 2 of the two-phase prepass the opaque ones alone.
 	auto wanted = [&](uint32_t p_flags) -> bool {
@@ -6033,14 +6057,106 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 		}
 		return p_occlusion ? ((p_flags & 2) || (p_run == 1 && (p_flags & 4) && !(p_flags & 128))) : !(p_flags & 2);
 	};
-	// Each record x cluster against the view: survivors counted and listed per cluster.
-	bool bound = false;
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const bool batched = c.pipeline_cluster_batched.is_valid() && c.cluster_batch_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling_batched");
+	c.cluster_batch_entries.clear();
+	c.declared_buffers.clear();
+	uint32_t fill_groups = 0;
+	uint64_t pairs = 0;
 	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
-		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
 		const uint32_t group = c.cluster_job_group[i];
-		if (group == 0 || !wanted(cj.flags)) { // 0: in the dispatch of its group's first.
+		if (group == 0 || !wanted(c.cluster_jobs[i].flags)) { // 0: with its group's first.
 			continue;
 		}
+		RID records = c.dummy_buffer;
+		uint32_t records_size = 0;
+		if (c.cluster_job_multimesh[i].is_valid()) {
+			RID states;
+			uint32_t states_size = 0;
+			if (!mesh_storage->multimesh_get_cull_buffers(c.cluster_job_multimesh[i], records, states, records_size, states_size)) {
+				continue; // No records: its counts stay 0.
+			}
+		}
+		const RID table = c.cluster_job_table[i];
+		c.cluster_batch_needed += group;
+		uint64_t records_address = 0;
+		uint64_t clusters_address = 0;
+		if (batched && c.cluster_batch_used + c.cluster_batch_entries.size() + group <= c.cluster_batch_capacity) {
+			records_address = rd->buffer_get_device_address(records);
+			clusters_address = rd->buffer_get_device_address(table);
+		}
+		if (records_address == 0 || clusters_address == 0) {
+			r_run.singles.push_back(i);
+			c.cluster_jobs_alone += group;
+			continue;
+		}
+		MultiMeshCull::ClusterBatchEntry e = {};
+		e.records_address[0] = uint32_t(records_address);
+		e.records_address[1] = uint32_t(records_address >> 32);
+		e.clusters_address[0] = uint32_t(clusters_address);
+		e.clusters_address[1] = uint32_t(clusters_address >> 32);
+		e.records_size = records_size;
+		for (uint32_t k = 0; k < group; k++) {
+			e.job = i + k;
+			e.first_fill_group = fill_groups;
+			fill_groups += (c.cluster_jobs[i + k].cluster_count + 63) / 64;
+			pairs += uint64_t(c.cluster_jobs[i + k].record_count) * c.cluster_jobs[i + k].cluster_count;
+			c.cluster_batch_entries.push_back(e);
+		}
+		for (const RID &b : { records, table }) {
+			if (!c.declared_buffers.has(b)) {
+				c.declared_buffers.insert(b, true);
+				r_run.buffers.push_back(b);
+			}
+		}
+	}
+	if (c.cluster_batch_entries.is_empty()) {
+		return;
+	}
+	r_run.first_entry = c.cluster_batch_used;
+	r_run.entry_count = c.cluster_batch_entries.size();
+	r_run.fill_groups = fill_groups;
+	c.cluster_pairs += pairs;
+	rd->buffer_update(c.cluster_batch_buffer, MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES + c.cluster_batch_used * sizeof(MultiMeshCull::ClusterBatchEntry), c.cluster_batch_entries.size() * sizeof(MultiMeshCull::ClusterBatchEntry), c.cluster_batch_entries.ptr());
+	c.cluster_batch_used += c.cluster_batch_entries.size();
+}
+
+void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, const MultiMeshCull::ClusterRun &p_jobs, RID p_occlusion_set, uint32_t p_run) {
+	MultiMeshCull &c = mm_cull;
+	if (p_jobs.singles.is_empty() && p_jobs.entry_count == 0) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID shader = c.shader.version_get_shader(c.shader_version, 2);
+	const RID fill_shader = c.shader.version_get_shader(c.shader_version, 3);
+	const uint32_t batch_push[8] = { p_jobs.first_entry, p_jobs.entry_count, p_run, 0, 0, 0, 0, 0 };
+	// Each record x cluster against the view: survivors counted and listed per cluster.
+	if (p_jobs.entry_count > 0) {
+		rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster_setup);
+		rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+		rd->compute_list_set_push_constant(p_list, batch_push, sizeof(batch_push));
+		rd->compute_list_dispatch(p_list, 1, 1, 1);
+		rd->compute_list_add_barrier(p_list);
+		rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster_batched);
+		rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+		rd->compute_list_bind_uniform_set(p_list, p_occlusion_set, 2);
+		for (const RID &b : p_jobs.buffers) {
+			rd->compute_list_add_buffer_usage(p_list, b, false); // Reached by address (_mm_cull_run_dispatch()).
+		}
+		rd->compute_list_set_push_constant(p_list, batch_push, sizeof(batch_push));
+		rd->compute_list_dispatch_indirect(p_list, c.cluster_batch_buffer, 0);
+		c.stat_cluster_dispatches++;
+	}
+	if (!p_jobs.singles.is_empty()) {
+		rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster);
+		rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+		rd->compute_list_bind_uniform_set(p_list, p_occlusion_set, 2);
+	}
+	for (uint32_t i : p_jobs.singles) {
+		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
+		const uint32_t group = c.cluster_job_group[i];
 		RID set1 = c.dummy_set;
 		if (c.cluster_job_multimesh[i].is_valid()) {
 			set1 = mesh_storage->multimesh_get_cull_compute_set(c.cluster_job_multimesh[i], c.shader.version_get_shader(c.shader_version, 0), 1);
@@ -6048,32 +6164,33 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 				continue; // No records: its counts stay 0.
 			}
 		}
-		if (!bound) {
-			rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster);
-			rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
-			rd->compute_list_bind_uniform_set(p_list, p_occlusion_set, 2);
-			bound = true;
-		}
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
 		rd->compute_list_bind_uniform_set(p_list, set1, 1);
 		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 3, u), 3);
 		uint32_t push[8] = { i, group, p_run, 0, 0, 0, group > 1 ? cj.cluster_count : 0, 0 };
 		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(p_list, group * cj.record_count * cj.cluster_count, 1, 1);
-	}
-	if (!bound) {
-		return;
+		c.stat_cluster_dispatches++;
 	}
 	rd->compute_list_add_barrier(p_list);
 	// Each cluster that survived anywhere becomes one instanced draw over its list (Wihlidal 2016's compaction).
-	rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster_fill);
-	rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
-	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
+	if (p_jobs.entry_count > 0) {
+		rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster_fill_batched);
+		rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+		static constexpr uint32_t MAX_GROUPS = 65535; // The guaranteed maxComputeWorkGroupCount.
+		for (uint32_t base = 0; base < p_jobs.fill_groups; base += MAX_GROUPS) {
+			uint32_t push[8] = { p_jobs.first_entry, p_jobs.entry_count, p_run, 0, 0, base, 0, 0 };
+			rd->compute_list_set_push_constant(p_list, push, sizeof(push));
+			rd->compute_list_dispatch(p_list, MIN(MAX_GROUPS, p_jobs.fill_groups - base), 1, 1);
+		}
+	}
+	if (!p_jobs.singles.is_empty()) {
+		rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster_fill);
+		rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+	}
+	for (uint32_t i : p_jobs.singles) {
 		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
 		const uint32_t group = c.cluster_job_group[i];
-		if (group == 0 || !wanted(cj.flags)) { // 0: in the dispatch of its group's first.
-			continue;
-		}
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
 		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(fill_shader, 3, u), 3);
 		uint32_t push[8] = { i, group, 0, 0, 0, 0, group > 1 ? cj.cluster_count : 0, 0 };
@@ -6296,6 +6413,8 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 		}
 		_mm_cull_run_prepare(run_jobs, cull_run);
 	}
+	MultiMeshCull::ClusterRun cluster_run;
+	_mm_cluster_prepare(0, true, recull ? 1 : 0, cluster_run);
 	if (!c.part_jobs.is_empty()) {
 		if (_mm_cull_stats_enabled()) {
 			const uint32_t bytes = (MultiMeshCull::PART_HEADER_UINTS + 2 * c.part_range_commands * MultiMeshCull::PART_RANGE_UINTS) * sizeof(uint32_t);
@@ -6319,7 +6438,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	RD::ComputeListID list = rd->compute_list_begin();
 	_mm_cull_run_dispatch(list, cull_run, recull ? 1u : 0u, c.marks_written ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
 	rd->compute_list_add_barrier(list);
-	_mm_cluster_dispatch(list, 0, true, _mm_cull_occlusion_set(pyramid), recull ? 1u : 0u);
+	_mm_cluster_dispatch(list, cluster_run, _mm_cull_occlusion_set(pyramid), recull ? 1u : 0u);
 	_mm_parts_dispatch(list, 0, c.commands_dispatched, recull ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
 	// Every command again: those of the occlusion jobs now have their counts.
 	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
@@ -6361,13 +6480,15 @@ void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_r
 		}
 		_mm_cull_run_prepare(run_jobs, cull_run);
 	}
+	MultiMeshCull::ClusterRun cluster_run;
+	_mm_cluster_prepare(0, true, 2, cluster_run);
 	RENDER_TIMESTAMP("MultiMesh Cull (Prepass Phase 2)");
 	rd->draw_command_begin_label("MultiMesh Cull (Prepass Phase 2)");
 	const RID set2 = _mm_cull_occlusion_set(pyramid);
 	RD::ComputeListID list = rd->compute_list_begin();
 	_mm_cull_run_dispatch(list, cull_run, 2, 0, set2); // RUN_PHASE_2: the records phase 1 listed
 	rd->compute_list_add_barrier(list);
-	_mm_cluster_dispatch(list, 0, true, set2, 2);
+	_mm_cluster_dispatch(list, cluster_run, set2, 2);
 	_mm_parts_dispatch(list, 0, c.commands_dispatched, 2, set2);
 	rd->compute_list_add_barrier(list);
 	// Phase 2's copies of the commands: the records appended after phase 1's.
@@ -12557,11 +12678,17 @@ RenderForwardClustered::RenderForwardClustered() {
 		modes.push_back("\n#define MODE_PART_SETUP\n");
 		modes.push_back("\n#define MODE_PART_ARGS\n");
 		modes.push_back("\n#define MODE_PART_CULL\n"); // The owners' and the parts' records by address.
+		modes.push_back("\n#define MODE_CLUSTER_SETUP\n");
+		modes.push_back("\n#define MODE_CLUSTER\n#define MM_CLUSTER_BATCHED\n"); // One dispatch per run, over the copies the cull kept.
+		modes.push_back("\n#define MODE_CLUSTER_FILL\n#define MM_CLUSTER_BATCHED\n");
 		mm_cull.shader.initialize(modes);
 		const bool batched_cull = RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
 		if (!batched_cull) {
 			mm_cull.shader.set_variant_enabled(5, false);
 			mm_cull.shader.set_variant_enabled(9, false);
+			mm_cull.shader.set_variant_enabled(10, false);
+			mm_cull.shader.set_variant_enabled(11, false);
+			mm_cull.shader.set_variant_enabled(12, false);
 		}
 		mm_cull.shader_version = mm_cull.shader.version_create();
 		if (batched_cull) {
@@ -12569,6 +12696,9 @@ RenderForwardClustered::RenderForwardClustered() {
 			mm_cull.pipeline_part_setup = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 7));
 			mm_cull.pipeline_part_args = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 8));
 			mm_cull.pipeline_part_cull = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 9));
+			mm_cull.pipeline_cluster_setup = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 10));
+			mm_cull.pipeline_cluster_batched = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 11));
+			mm_cull.pipeline_cluster_fill_batched = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 12));
 		}
 		mm_cull.pipeline_cull = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 0));
 		mm_cull.pipeline_fill = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 1));
@@ -12758,7 +12888,7 @@ RenderForwardClustered::~RenderForwardClustered() {
 		RD::get_singleton()->free_rid(b);
 	}
 	{
-		const RID buffers[15] = { mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer, mm_cull.cluster_job_buffer, mm_cull.cluster_command_buffer, mm_cull.cluster_count_buffer, mm_cull.dummy_buffer, mm_cull.mark_buffer, mm_cull.job_view_buffer, mm_cull.batch_buffer, mm_cull.part_job_buffer, mm_cull.part_range_buffer, mm_cull.stat_part_ranges };
+		const RID buffers[16] = { mm_cull.cluster_batch_buffer, mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer, mm_cull.cluster_job_buffer, mm_cull.cluster_command_buffer, mm_cull.cluster_count_buffer, mm_cull.dummy_buffer, mm_cull.mark_buffer, mm_cull.job_view_buffer, mm_cull.batch_buffer, mm_cull.part_job_buffer, mm_cull.part_range_buffer, mm_cull.stat_part_ranges };
 		for (const RID &b : buffers) {
 			if (b.is_valid()) {
 				RD::get_singleton()->free_rid(b); // The frame set goes with them.
