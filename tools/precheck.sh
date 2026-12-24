@@ -407,11 +407,14 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
 	BAD_XR='SCRIPT ERROR|XR_SMOKE FAIL|Error compiling|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|needs to have the same|never supplied|ERROR: .*(pipeline|shader|uniform|binding|texture)'
 	# 23 Dec: Mobile's lit shader hadn't compiled under multiview since its volumetric fog; only Forward+ ran here.
-	for method in forward_plus mobile; do
+	# 24 Dec: Compatibility too, whose materials read a black screen in VR.
+	for method in forward_plus mobile gl_compatibility; do
+		driver=vulkan
+		[ $method = gl_compatibility ] && driver=opengl3
 		log="$OUT/smoke_xr_$method.log"
 		bench_snapshot docs/bench/xr_smoke
 		launch_watched 900 300 "$log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke \
-			--rendering-driver vulkan --rendering-method $method --resolution 320x180 -- --frames=6 --out="$OUT/smoke_xr_$method"
+			--rendering-driver $driver --rendering-method $method --resolution 320x180 -- --frames=6 --out="$OUT/smoke_xr_$method"
 		rc=$?
 		bench_restore docs/bench/xr_smoke
 		hits=$(grep -E "$BAD_XR" "$log" | sort | uniq -c | sort -rn | head -12)

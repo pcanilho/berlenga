@@ -9,6 +9,8 @@
 # set; --native=S is what it must agree with (tools/mobile_smoke_compare.py). Without an upscaler the part is what the
 # headset shows, and the still is cut to it: run --native=S in a window S times the size, whose views are that size. With
 # --gsr both go through GSR 1, in windows of one size. Take 320x176 for S = 0.75, so that no size is rounded.
+#   --only=SHOT    just that shot: glass, or water (not in a full run: its shader takes a CPU device minutes)
+#   --window=PATH  the last shot's window too, both eyes side by side (X11 with ImageMagick)
 extends Node3D
 
 var _args := {}
@@ -104,17 +106,26 @@ func _shot(name: String) -> void:
 		image = image.get_region(Rect2i(Vector2i.ZERO, Vector2i(Vector2(image.get_size()) * _args["part"].to_float())))
 	image.save_png(path)
 	print("XR_SMOKE still %s" % path)
+	if name == "glass":
+		# The card at the view's middle shows what is behind it, tinted green. It was black on Compatibility.
+		var seen := image.get_pixelv(image.get_size() * Vector2i(50, 72) / 100)
+		if seen.g < 0.2 or seen.g < seen.r * 1.1:
+			print("XR_SMOKE FAIL the glass card doesn't show the screen: %s" % seen)
 
-# A transparent card that reads the screen and the depth behind it, which are texture arrays in a multiview frame.
+# A transparent card that reads the screen and the depth behind it, which are texture arrays in a multiview frame, in a
+# function of its own.
 func _add_glass() -> void:
 	var shader := Shader.new()
 	shader.code = """shader_type spatial;
 render_mode unshaded;
 uniform sampler2D screen : hint_screen_texture, filter_linear;
 uniform sampler2D depth : hint_depth_texture, filter_nearest;
+vec3 tint(sampler2D from, highp sampler2D at, vec2 uv) {
+	float z = texture(at, uv).r;
+	return texture(from, uv).rgb * vec3(0.5, 1.0, 0.6) + vec3(z * 0.5, 0.0, 0.0);
+}
 void fragment() {
-	float z = texture(depth, SCREEN_UV).r;
-	ALBEDO = texture(screen, SCREEN_UV).rgb * vec3(0.5, 1.0, 0.6) + vec3(z * 0.5, 0.0, 0.0);
+	ALBEDO = tint(screen, depth, SCREEN_UV);
 	ALPHA = 1.0;
 }
 """
@@ -128,7 +139,37 @@ void fragment() {
 	card.position = Vector3(0, 1.2, 1.5)
 	add_child(card)
 
+# A pool over the ground, between the boxes.
+func _add_water() -> bool:
+	if not ClassDB.class_exists("PhysXWaterSurface3D"):
+		return false
+	var water: Node3D = ClassDB.instantiate("PhysXWaterSurface3D")
+	water.set("domain_size", Vector2(20, 20))
+	water.set("grid_resolution", 64)
+	water.set("ocean_grid_resolution", 64)
+	water.set("wind_speed", 4.0)
+	water.position.y = 0.4
+	add_child(water)
+	return true
+
+func _save_window() -> void:
+	if _args.has("window"):
+		OS.execute("import", ["-window", "root", _args["window"]])
+
 func _run() -> void:
+	if _args.has("only"):
+		var known := true
+		match _args["only"]:
+			"water":
+				known = _add_water()
+			"glass":
+				_add_glass()
+		if known:
+			await _shot(_args["only"])
+			_save_window()
+		print("XR_SMOKE done")
+		get_tree().quit()
+		return
 	await _shot("noglow")
 	_env.glow_enabled = true
 	await _shot("glow")
@@ -148,5 +189,6 @@ func _run() -> void:
 	_attributes.dof_blur_far_enabled = true
 	_eye.attributes = _attributes
 	await _shot("dof")
+	_save_window()
 	print("XR_SMOKE done")
 	get_tree().quit()

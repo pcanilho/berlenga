@@ -3027,7 +3027,53 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 		GLuint backbuffer = rb->get_backbuffer();
 		GLuint backbuffer_depth = rb->get_backbuffer_depth();
 
-		if (backbuffer_fbo != 0) {
+		const uint32_t view_count = rb->get_view_count();
+		if (backbuffer_fbo != 0 && view_count > 1 && config->multiview_supported) {
+			// A framebuffer with several views can't be blitted from, and blitting to one fills its first view only
+			// (OVR_multiview), so each view is copied through framebuffers of its own layer.
+			GLuint source_color = 0;
+			GLuint source_depth = 0;
+			if (rb->get_msaa_needs_resolve()) {
+				source_color = rb->get_msaa3d_color();
+				source_depth = rb->get_msaa3d_depth();
+			} else if (rb->get_internal_fbo() != 0) {
+				source_color = rb->get_internal_color();
+				source_depth = rb->get_internal_depth();
+			} else {
+				GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
+				source_color = texture_storage->render_target_get_color(rb->get_render_target());
+				source_depth = texture_storage->render_target_get_depth(rb->get_render_target());
+			}
+
+			GLuint fbos[2]; // Read and write.
+			glGenFramebuffers(2, fbos);
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
+			for (uint32_t v = 0; v < view_count; v++) {
+				GLbitfield mask = 0;
+				if (scene_state.used_screen_texture) {
+					glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, source_color, 0, v);
+					glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, backbuffer, 0, v);
+					mask |= GL_COLOR_BUFFER_BIT;
+				}
+				if (scene_state.used_depth_texture) {
+					glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, source_depth, 0, v);
+					glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, backbuffer_depth, 0, v);
+					mask |= GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+				}
+				glBlitFramebuffer(0, 0, size.x, size.y, 0, 0, size.x, size.y, mask, GL_NEAREST);
+			}
+			glDeleteFramebuffers(2, fbos);
+
+			if (scene_state.used_screen_texture) {
+				glActiveTexture(GL_TEXTURE0 + config->max_texture_image_units - 6);
+				glBindTexture(GL_TEXTURE_2D_ARRAY, backbuffer);
+			}
+			if (scene_state.used_depth_texture) {
+				glActiveTexture(GL_TEXTURE0 + config->max_texture_image_units - 7);
+				glBindTexture(GL_TEXTURE_2D_ARRAY, backbuffer_depth);
+			}
+		} else if (backbuffer_fbo != 0) {
 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
 			glReadBuffer(GL_COLOR_ATTACHMENT0);
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, backbuffer_fbo);

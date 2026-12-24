@@ -4,3 +4,4 @@
 - XR: water compiles for both eyes on every renderer (#898).
 - Path tracing: materials that read the normal-roughness texture compile.
 - Compatibility: a screen texture read inside a shader's own function gets the same brightness as one read in `fragment()`.
+- Compatibility: materials that read the screen or depth texture show the scene in VR instead of black.
