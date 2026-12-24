@@ -63,7 +63,7 @@ layout(push_constant, std430) uniform Params {
 	vec4 sun; // xy: the sun on screen (uv, may be off it), z: fade, w: width / height
 	vec4 bloom; // rgb: tint * scale (black: no bloom), a: threshold
 	vec4 misc; // x: occlusion strength, y: the blur: this pass's reach (uv); prepare / composite: the frame's luminance multiplier, z: max brightness, w: occlusion depth range (m)
-	ivec4 size; // xy: the half-resolution buffers, zw: the frame
+	ivec4 size; // xy: half the frame, zw: the frame (the part of the buffers it is drawn in)
 } p;
 
 // How near the sun a point on screen is, 1 at it to 0 three quarters of a
@@ -119,14 +119,14 @@ void main() {
 	// the frame's brightness with the gas over without, at most 1 (smoke
 	// darkens; fire brightens, so it blocks nothing). The Mobile renderer
 	// stores color halved.
-	vec3 c = texture(backdrop_tex, uv).rgb * p.misc.y;
+	vec3 c = texture(backdrop_tex, part_uv(backdrop_tex, uv, vec2(p.size.zw))).rgb * p.misc.y;
 	float lum = max(luma(c), 1e-5);
-	float through = clamp(luma(texture(color_tex, uv).rgb * p.misc.y) / lum, 0.0, 1.0);
+	float through = clamp(luma(texture(color_tex, part_uv(color_tex, uv, vec2(p.size.zw))).rgb * p.misc.y) / lum, 0.0, 1.0);
 	open *= through;
 	// Gas wherever it visibly changes the frame (by color, not just darkening:
 	// grey smoke over a grey wall barely darkens it, and where it doesn't
 	// change the frame at all it can't be seen either way).
-	vec3 with_gas = texture(color_tex, uv).rgb * p.misc.y;
+	vec3 with_gas = texture(color_tex, part_uv(color_tex, uv, vec2(p.size.zw))).rgb * p.misc.y;
 	vec3 diff = abs(with_gas - c);
 	float change = max(diff.r, max(diff.g, diff.b)) / max(lum, 0.05);
 	imageStore(gas_dst, px, vec4(smoothstep(0.03, 0.25, change)));
@@ -157,7 +157,7 @@ void main() {
 	vec2 step_uv = dist > 1e-5 ? to_sun / dist * min(p.misc.y, dist) / float(@SAMPLES@) : vec2(0.0);
 	vec4 sum = vec4(0.0);
 	for (int i = 0; i < @SAMPLES@; i++) {
-		sum += texture(src, uv + step_uv * float(i));
+		sum += texture(src, part_uv(src, uv + step_uv * float(i), vec2(p.size.xy)));
 	}
 	imageStore(dst, px, sum / float(@SAMPLES@));
 }
@@ -181,7 +181,7 @@ layout(set = 0, binding = 2) uniform sampler2D gas_tex;
 layout(location = 0) out vec4 frag;
 void main() {
 	vec2 uv = gl_FragCoord.xy / vec2(p.size.zw);
-	vec4 s = texture(shafts, uv);
+	vec4 s = texture(shafts, part_uv(shafts, uv, vec2(p.size.xy)));
 	// How much open air this pixel itself shows, as the prepare pass measures it
 	// (the sky: all of it; geometry: by its distance, out to the depth range).
 	// The sky's own sun glow doesn't know the sun is blocked, so open air on the
@@ -195,7 +195,7 @@ void main() {
 	float air = z <= 0.0 ? 1.0 : clamp(length(v.xyz / v.w) / max(p.misc.w, 1e-3), 0.0, 1.0);
 	// Gas (PhysXFlow3D smoke) is open air too, wherever it hangs: its depth is
 	// what's behind it.
-	air = max(air, texture(gas_tex, uv).r);
+	air = max(air, texture(gas_tex, part_uv(gas_tex, uv, vec2(p.size.xy))).r);
 	// Darkened by how blocked the way to the sun is, near the sun only (further
 	// out the rays have spread too thin to show).
 	float shade = 1.0 - p.misc.x * air * (1.0 - s.a) * near_sun(uv) * p.sun.z;
@@ -234,6 +234,7 @@ RID PhysXLightShaftsEffect::gas_backdrop(RenderingDevice *p_rd, const Size2i &p_
 		tf.height = p_size.y;
 		tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 		effect->backdrop = p_rd->texture_create(tf, RD::TextureView());
 		effect->backdrop_size = p_size;
 	}
@@ -285,6 +286,7 @@ void PhysXLightShaftsEffect::free_shared() {
 PhysXLightShaftsEffect::PhysXLightShaftsEffect() {
 	set_effect_callback_type(EFFECT_CALLBACK_TYPE_POST_TRANSPARENT);
 	set_access_resolved_color(true);
+	set_supports_dynamic_resolution(true);
 	set_access_resolved_depth(true);
 	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, callable_mp(this, &PhysXLightShaftsEffect::_render));
 }
@@ -328,7 +330,7 @@ bool PhysXLightShaftsEffect::_ensure(RenderingDevice *p_rd) {
 	for (int i = 0; i < PASS_COUNT; i++) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS).replace("@SAMPLES@", itos(SAMPLES));
+		const String source = String(SHADERS[i]).replace("@PARAMS@", String(PARAMS) + PhysXCompositorEffects::PART_UV_GLSL).replace("@SAMPLES@", itos(SAMPLES));
 		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXLightShafts3D: %s shader failed to compile.", PASS_NAMES[i]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
@@ -375,6 +377,7 @@ void PhysXLightShaftsEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i
 	tf.height = p_size.y;
 	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+	tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 	half_a = p_rd->texture_create(tf, RD::TextureView());
 	half_b = p_rd->texture_create(tf, RD::TextureView());
 	tf.format = RD::DATA_FORMAT_R16_SFLOAT;
@@ -415,7 +418,8 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 	if (buffers == nullptr || scene == nullptr || rd == nullptr || !_ensure(rd)) {
 		return;
 	}
-	const Size2i frame = buffers->get_internal_size();
+	// The part of the buffers this frame is drawn in: smaller than them under dynamic resolution.
+	const Size2i frame = buffers->get_render_size();
 	const RID color = buffers->get_internal_texture();
 	const RID depth = buffers->get_depth_texture();
 	if (frame.x <= 0 || frame.y <= 0 || !color.is_valid() || !depth.is_valid()) {
@@ -441,7 +445,8 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 	}
 
 	const Size2i half((frame.x + 1) / 2, (frame.y + 1) / 2);
-	_ensure_targets(rd, half);
+	const Size2i whole = buffers->get_internal_size();
+	_ensure_targets(rd, Size2i((whole.x + 1) / 2, (whole.y + 1) / 2));
 
 	Push push = {};
 	const Projection inv_proj = proj.inverse();
@@ -473,7 +478,7 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 	push.size[2] = frame.x;
 	push.size[3] = frame.y;
 
-	_dispatch(rd, PASS_PREPARE, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, half_a), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ linear_sampler, gas && backdrop_size == frame ? backdrop : color })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, gas_cover) }, half, &push, sizeof(push));
+	_dispatch(rd, PASS_PREPARE, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, half_a), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ linear_sampler, gas && backdrop_size == whole ? backdrop : color })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, gas_cover) }, half, &push, sizeof(push));
 	// Three passes, each reaching SAMPLES times further: the last reaches the
 	// full ray length.
 	RID src = half_a;
@@ -484,10 +489,10 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 		SWAP(src, dst);
 	}
 	push.misc[1] = luminance;
-	_composite(rd, color, src, depth, &push, sizeof(push));
+	_composite(rd, color, src, depth, frame, &push, sizeof(push));
 }
 
-void PhysXLightShaftsEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_shafts, const RID &p_depth, const void *p_push, uint32_t p_push_size) {
+void PhysXLightShaftsEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_shafts, const RID &p_depth, const Size2i &p_frame, const void *p_push, uint32_t p_push_size) {
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_color);
 	ERR_FAIL_COND(!framebuffer.is_valid());
 	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
@@ -513,7 +518,7 @@ void PhysXLightShaftsEffect::_composite(RenderingDevice *p_rd, const RID &p_colo
 	}
 	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, p_shafts })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, p_depth })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ linear_sampler, gas_cover })) }), shaders[PASS_COMPOSITE], 0);
 	ERR_FAIL_COND(!set.is_valid());
-	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), p_frame));
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
 	p_rd->draw_list_bind_uniform_set(list, set, 0);
 	p_rd->draw_list_set_push_constant(list, p_push, p_push_size);

@@ -186,6 +186,8 @@ public:
 	virtual Projection get_projection_for_view(uint32_t p_view, double p_aspect, double p_z_near, double p_z_far) override;
 
 	virtual Rect2i get_render_region() override;
+	virtual bool supports_drawn_region() const override { return true; }
+	virtual void set_drawn_region(const Rect2i &p_region) override;
 
 	virtual RID get_color_texture() override;
 	virtual RID get_depth_texture() override;

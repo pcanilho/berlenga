@@ -1277,6 +1277,12 @@ bool OpenXRInterface::pre_draw_viewport(RID p_render_target) {
 	}
 }
 
+void OpenXRInterface::set_drawn_region(const Rect2i &p_region) {
+	if (openxr_api) {
+		openxr_api->set_drawn_region(p_region);
+	}
+}
+
 Vector<RenderingServerTypes::BlitToScreen> OpenXRInterface::post_draw_viewport(RID p_render_target, const Rect2 &p_screen_rect) {
 	Vector<RenderingServerTypes::BlitToScreen> blit_to_screen;
 
@@ -1291,6 +1297,11 @@ Vector<RenderingServerTypes::BlitToScreen> OpenXRInterface::post_draw_viewport(R
 		blit.lens_distortion.apply = false;
 
 		Size2 render_size = get_render_target_size();
+		if (openxr_api && openxr_api->get_drawn_region() != Rect2i()) {
+			// Dynamic resolution: show what the headset is shown.
+			const Rect2 drawn_region = Rect2(openxr_api->get_drawn_region());
+			blit.src_rect = Rect2(drawn_region.position / render_size, drawn_region.size / render_size);
+		}
 		Rect2 dst_rect = p_screen_rect;
 		float new_height = dst_rect.size.x * (render_size.y / render_size.x);
 		if (new_height > dst_rect.size.y) {

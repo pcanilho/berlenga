@@ -4,11 +4,17 @@
 # two MultiMeshes culled and faded per record (Mobile), and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
 # error in the log fails the smoke. Arguments (after --):
 #   --frames=N     frames per shot (default 8)
-#   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass (default user://xr_smoke)
+#   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass smaa dof (default user://xr_smoke)
+# Dynamic resolution (Mobile): --part=S draws the render size's part of each view, S of it, with BERLENGA_DYNRES_FORCE=S
+# set; --native=S is what it must agree with (tools/mobile_smoke_compare.py). Without an upscaler the part is what the
+# headset shows, and the still is cut to it: run --native=S in a window S times the size, whose views are that size. With
+# --gsr both go through GSR 1, in windows of one size. Take 320x176 for S = 0.75, so that no size is rounded.
 extends Node3D
 
 var _args := {}
 var _env: Environment
+var _eye: XRCamera3D
+var _attributes: CameraAttributesPractical
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -22,11 +28,22 @@ func _ready() -> void:
 		print("XR_SMOKE FAIL no Native mobile interface")
 		get_tree().quit(1)
 		return
+	if _args.has("gsr"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR
+	if _args.has("part"):
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", true)
+	elif _args.has("native") and _args.has("gsr"):
+		get_viewport().scaling_3d_scale = _args["native"].to_float()
 	get_viewport().use_xr = true
 
 	var origin := XROrigin3D.new()
 	origin.position = Vector3(0, 1.6, 4)
 	var eye := XRCamera3D.new()
+	_attributes = CameraAttributesPractical.new()
+	_attributes.dof_blur_amount = 0.15 * _arg("native", "1").to_float() # Its reach is in pixels of the buffers.
+	_attributes.dof_blur_far_distance = 4.0
+	_attributes.dof_blur_far_transition = 2.0
+	_eye = eye
 	origin.add_child(eye)
 	add_child(origin)
 
@@ -82,7 +99,10 @@ func _shot(name: String) -> void:
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	var path := _arg("out", "user://xr_smoke") + "_" + name + ".png"
-	get_viewport().get_texture().get_image().save_png(path)
+	var image := get_viewport().get_texture().get_image()
+	if _args.has("part") and not _args.has("gsr"):
+		image = image.get_region(Rect2i(Vector2i.ZERO, Vector2i(Vector2(image.get_size()) * _args["part"].to_float())))
+	image.save_png(path)
 	print("XR_SMOKE still %s" % path)
 
 # A transparent card that reads the screen and the depth behind it, which are texture arrays in a multiview frame.
@@ -122,5 +142,11 @@ func _run() -> void:
 	_env.ssao_enabled = false
 	_add_glass()
 	await _shot("glass")
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
+	await _shot("smaa")
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	_attributes.dof_blur_far_enabled = true
+	_eye.attributes = _attributes
+	await _shot("dof")
 	print("XR_SMOKE done")
 	get_tree().quit()

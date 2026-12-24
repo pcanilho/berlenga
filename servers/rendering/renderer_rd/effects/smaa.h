@@ -57,6 +57,9 @@ private:
 		float inv_size[2];
 		float threshold;
 		float pad;
+
+		float part_uv_max[2];
+		float pad2[2];
 	};
 
 	struct SMAAWeightPushConstant {
@@ -64,12 +67,18 @@ private:
 		uint32_t size[2];
 
 		float subsample_indices[4];
+
+		float part_uv_max[2];
+		float pad[2];
 	};
 
 	struct SMAABlendPushConstant {
 		float inv_size[2];
 		uint32_t use_debanding;
 		float pad;
+
+		float part_uv_max[2];
+		float pad2[2];
 	};
 
 	enum SMAABlendFlags {
@@ -105,7 +114,8 @@ public:
 	~SMAA();
 
 	void allocate_render_targets(Ref<RenderSceneBuffersRD> p_render_buffers);
-	void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding);
+	// p_part: the part of the buffers drawn this frame, from their origin (dynamic resolution), or none for all of it.
+	void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, const Rect2i &p_part = Rect2i());
 };
 
 } // namespace RendererRD

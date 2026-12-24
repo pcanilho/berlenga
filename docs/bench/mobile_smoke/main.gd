@@ -11,6 +11,10 @@
 #          copy of the screen read in vertex()
 #   glow   a bright ball, whose glow keeps its size on screen with dynamic resolution
 #   fxaa   FXAA
+#   smaa   SMAA
+#   dof    near and far blur
+#   effect a compositor effect that draws over the picture and reads the depth (part_effect.gd), and says it supports
+#          dynamic resolution; with --undeclared it doesn't say so, and the frame must be held at the full size
 #   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
 #          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
 #          disc drawn over everything shows where the stencil is written)
@@ -22,6 +26,8 @@
 #          while a second camera at the other place draws the same lamps.
 #          near and farform are the pictures to match: the one form, without a range
 #   skyfog, skygi  volumetric fog, and SDFGI, lit by the sky alone
+#   lens   a wide physical lens' falloff toward the corners (natural_vignetting), night the eye's loss of colour in dim
+#          light (night_vision), through FXAA, whose edges read the picture a second time
 #   smoke  the smoke shadow of particles in world coordinates, away from the origin; smokelocal the same particles in
 #          the emitter's, which must cast the same shadow
 # The log says how many pipelines were compiled at draw time in the ssao shot, where a new material arrives half way,
@@ -52,6 +58,7 @@ var _glass: MeshInstance3D
 var _lens: MeshInstance3D
 var _lamp: StandardMaterial3D
 var _cam: Camera3D
+var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
 var _near_form: MultiMeshInstance3D
@@ -63,6 +70,8 @@ var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
 var _heat_from := 0
+var _attributes: CameraAttributesPractical
+var _compositor: Compositor
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -93,6 +102,17 @@ func _ready() -> void:
 		RenderingServer.set_debug_generate_wireframes(true) # Before any mesh is made.
 	_cam = Camera3D.new()
 	add_child(_cam)
+	# (The blur's reach is in pixels of the buffers, which --native makes smaller, where a part keeps it on screen.)
+	_attributes = CameraAttributesPractical.new()
+	_attributes.dof_blur_amount = 0.15 * (scaled.to_float() if _args.has("native") else 1.0)
+	_attributes.dof_blur_near_distance = 4.0
+	_attributes.dof_blur_near_transition = 1.0
+	_attributes.dof_blur_far_distance = 7.0
+	_attributes.dof_blur_far_transition = 2.0
+	var effect: CompositorEffect = load("res://part_effect.gd").new()
+	effect.supports_dynamic_resolution = not _args.has("undeclared")
+	_compositor = Compositor.new()
+	_compositor.compositor_effects = [effect]
 	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
 		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
@@ -421,7 +441,13 @@ func _next_shot() -> void:
 	_env.glow_intensity = 2.5 if s == "glow" else 0.3
 	_env.background_energy_multiplier = 0.1 if s == "glow" else 1.0
 	_sun.visible = not (s in ["glow", "formsnear", "formsfar", "near", "farform", "skyfog", "skygi"]) # The lamps' shadows alone.
-	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s == "fxaa" else Viewport.SCREEN_SPACE_AA_DISABLED
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s in ["fxaa", "night"] else (Viewport.SCREEN_SPACE_AA_SMAA if s == "smaa" else Viewport.SCREEN_SPACE_AA_DISABLED)
+	_attributes.dof_blur_near_enabled = s == "dof"
+	_attributes.dof_blur_far_enabled = s == "dof"
+	_cam.attributes = _attributes if s == "dof" else (_eye if s in ["lens", "night"] else null)
+	_cam.compositor = _compositor if s == "effect" else null
+	_eye.natural_vignetting = s == "lens"
+	_eye.luminance_per_energy = 0.1 if s == "night" else 0.0
 	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire", "heat"]
 	_env.sdfgi_enabled = s in ["sdfgi", "skygi"]
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass", "heat"] else Viewport.MSAA_DISABLED

@@ -3102,6 +3102,11 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 
 	// Create.
 
+	const bool clear_on_first_use = format.clear_on_first_use && data.is_empty() && !(format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT);
+	if (clear_on_first_use && !(format.usage_bits & TEXTURE_USAGE_CAN_COPY_TO_BIT)) {
+		forced_usage_bits |= TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	}
+
 	Texture texture;
 	format.usage_bits |= forced_usage_bits;
 	texture.driver_id = driver->texture_create(format, tv);
@@ -3127,6 +3132,7 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 		// Check if a clear for this texture must be performed the first time it's used if the driver requires explicit clears after initialization.
 		texture.pending_clear = !texture.has_initial_data && (format.usage_bits & (TEXTURE_USAGE_STORAGE_BIT | TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
 	}
+	texture.pending_clear = texture.pending_clear || clear_on_first_use;
 
 	if ((format.usage_bits & (TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT))) {
 		texture.read_aspect_flags.set_flag(RDD::TEXTURE_ASPECT_DEPTH_BIT);
@@ -4015,7 +4021,7 @@ void RenderingDevice::_texture_check_pending_clear(RID p_texture_rid, Texture *p
 	}
 
 	if (p_texture != nullptr && clear) {
-		if (p_texture->usage_flags & TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+		if (p_texture->usage_flags & (TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT)) {
 			_texture_clear_depth_stencil(p_texture_rid, p_texture, 0.0f, 0, 0, p_texture->mipmaps, 0, p_texture->layers);
 		} else {
 			_texture_clear_color(p_texture_rid, p_texture, Color(), 0, p_texture->mipmaps, 0, p_texture->layers);
@@ -5148,6 +5154,10 @@ RID RenderingDevice::framebuffer_create_multipass(const Vector<RID> &p_texture_a
 	framebuffer_cache->height = size.height;
 	framebuffer_cache->textures = textures;
 	framebuffer_cache->trackers = trackers;
+	for (const AttachmentFormat &af : attachments) {
+		const bool used = af.usage_flags != AttachmentFormat::UNUSED_ATTACHMENT;
+		framebuffer_cache->texel_bytes.push_back(used ? get_image_format_pixel_size(af.format) * TEXTURE_SAMPLES_COUNT[af.samples] * p_view_count : 0);
+	}
 	framebuffer.framebuffer_cache = framebuffer_cache;
 
 	RID id = framebuffer_owner.make_rid(framebuffer);
@@ -8600,6 +8610,7 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 		draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
 	}
 	draw_graph.add_compute_list_dispatch(p_x_groups, p_y_groups, p_z_groups);
+	draw_graph.census_add_threads(uint64_t(p_x_groups) * p_y_groups * p_z_groups * compute_list.state.local_group_size[0] * compute_list.state.local_group_size[1] * compute_list.state.local_group_size[2]);
 	compute_list.state.dispatch_count++;
 }
 
@@ -10418,7 +10429,7 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
 }
 
-void RenderingDevice::_end_frame() {
+void RenderingDevice::_end_frame(bool p_frame_goes_on) {
 	if (draw_list.active) {
 		ERR_PRINT("Found open draw list at the end of the frame, this should never happen (further drawing will likely not work).");
 	}
@@ -10439,6 +10450,11 @@ void RenderingDevice::_end_frame() {
 	_submit_transfer_barriers(command_buffer);
 
 	GodotProfileZoneGrouped(_profile_zone, "draw_graph.end");
+	if (p_frame_goes_on) {
+		draw_graph.carry_discardable_attachments();
+	} else {
+		draw_graph.clear_carried_attachments();
+	}
 	// RD_FULL_BARRIERS=1: every level waits for all earlier work (a test for a missing dependency: frames that change
 	// with it point at one).
 	static const bool full_barriers_env = OS::get_singleton()->get_environment("RD_FULL_BARRIERS").to_int() != 0;
@@ -10711,7 +10727,7 @@ void RenderingDevice::_stall_for_previous_frames() {
 
 void RenderingDevice::_flush_and_stall_for_all_frames(bool p_begin_frame) {
 	_stall_for_previous_frames();
-	_end_frame();
+	_end_frame(p_begin_frame);
 	_execute_frame(false);
 
 	if (p_begin_frame) {

@@ -23,6 +23,11 @@ The same script runs a phone on a cable: `export`, then `run`, with no other dev
 of each feature between two plain shots, `--heat=1800` the half hour. No `--verbose`: it names the Vulkan objects, and the
 Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues/199).
 
+Memory traffic is counted without a phone: `RD_PASS_CENSUS=8` with `--gpu-markers` prints, for each pass, the bytes of
+the attachments it loads and stores (what a tile based GPU moves to and from main memory), its draws and its compute
+threads. Texture and geometry reads come on top. Shipped mobile games stay near 100 MB read and 1,000 draws a frame (Arm,
+Moving Mobile Graphics 2026).
+
 ## Cost: on against off, same scene
 
 | Question | Scene | Setting | Pass when |
@@ -37,6 +42,10 @@ Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues
 | Animated crowds | `docs/bench/crowds --grid=32 --frames=600` | `--mode=crowd`, `--mode=static` | 1,024 figures at 60 fps |
 | Water reflections | `docs/bench/water_surface --view=beach --raster`, then `--view=sea_level` | `--water=screen_reflections:true`, `:false` | 1 to 1.5 ms with water on a third of the screen |
 | Which upscaler is cheaper | `docs/bench/mobile_smoke --native=0.75 --shots=lit --frames=600` | GSR 1 as is, FSR 1 with `Viewport.scaling_3d_mode` | the cheaper one becomes the phone rows' choice |
+| What does a lower render size save with each post effect? | the same, `--shots=lit,smaa,dof,effect --frames=600` | `--part=1`, `--part=0.75` with `BERLENGA_DYNRES_FORCE=0.75` | the frame is shorter at 0.75 in every shot |
+
+Culling per instance is the one to doubt: that talk measured a GPU frame 9.5% longer (18.28 ms against 16.69) once draws
+became indirect, in their own games. Ours has to win back at least that much by dropping instances.
 
 The first and last runs of each pair must be on a cool phone, and in the order off, on, off, so heat does not count as
 cost.
@@ -53,7 +62,7 @@ hunting up and down.
 
 | Question | Scene | Look for |
 |---|---|---|
-| Does each phone's driver draw what software Vulkan draws? | `docs/bench/mobile_smoke --shots=lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,smoke,smokelocal,sdfgi,glow,screen,fxaa` | its stills against a desktop run's (`tools/mobile_smoke_compare.py`), no errors in the log |
+| Does each phone's driver draw what software Vulkan draws? | `docs/bench/mobile_smoke --shots=lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,smoke,smokelocal,sdfgi,glow,screen,fxaa,smaa,dof,effect` | its stills against a desktop run's (`tools/mobile_smoke_compare.py`), no errors in the log |
 | Does the sun's shadow in SDFGI scenes keep its strength? | the same, `--shots=sdfgi` | llvmpipe's optimiser darkens it, so the cloud runs with it off |
 | Does the depth prepass cost tile memory twice? | `--shots=msaa,glass` in the GPU capture | no store and load of the MSAA depth between the prepass and the opaque pass beyond the resolve SSAO reads |
 | Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD |
@@ -65,6 +74,11 @@ hunting up and down.
 `docs/bench/xr_smoke` proves two views draw through Godot's own test interface. A headset is needed for the runtime's
 swapchain, foveation and frame timing: a standalone Android headset with OpenXR on, the same scene, then with SSAO,
 volumetric fog and MSAA 4x in turn.
+
+Dynamic resolution on the headset: the same scene with `--part=0.75` and `BERLENGA_DYNRES_FORCE=0.75`. Both eyes must
+show the whole view at the usual size and only softer, with no edge or black border, and stay steady while the head
+turns (the runtime reprojects with the depth's part too). Then with foveation on: the log must say `DYNRES held ...
+variable rate shading`.
 
 ## Held back until then
 
