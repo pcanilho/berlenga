@@ -4714,6 +4714,10 @@
 			If [code]true[/code], a tile of which only some pixels find their page is drawn with both shaders, each on its own pixels: the one of [member rendering/terrain/virtual_texture/page_shader] and the full material. If [code]false[/code], one pixel without a page sends the whole tile to the full material.
 			[b]Note:[/b] Only in the Forward+ renderer. It needs the depth prepass, and gives way in views where a material uses the stencil.
 		</member>
+		<member name="rendering/terrain/virtual_texture/patch_page_shader" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the ground a [GroundSurface3D] draws round its target is drawn with two shaders in raster, as the tiles of [member rendering/terrain/virtual_texture/page_shader_split] are: the small one that only reads pages where nothing has marked the ground, the full material on prints, ruts and water. The picture is the same. If [code]false[/code], the full material draws all of it. Needs [member rendering/terrain/virtual_texture/patch_pages]. Read every frame.
+			[b]Note:[/b] Only in the Forward+ renderer.
+		</member>
 		<member name="rendering/terrain/virtual_texture/patch_pages" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the ground a [GroundSurface3D] draws round its target reads the pages wherever nothing has pressed, dug or wetted it and the page holds the same face; the rest is blended from the material's layers. If [code]false[/code], all of it is blended. Read when the ground's shader is built.
 		</member>
