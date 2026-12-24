@@ -69,8 +69,9 @@ whole 500k budget, so before this its bounds rebuild could never run.
 Swaying plants are measured too: a stem built upright and refitted while bent is rebuilt once its bent bounds pass
 the ratio, then refits again (a rebuild resets the reference, and shrinking never rebuilds), so each plant settles
 after a few rebuilds near its widest sway. The 4090 A/B counts these on the meadow and times the trace. Not covered, as no published test exists for
-it: a tangle under fixed root bounds (strands crossing over in wind). UE's update-count rebuild is the answer if the
-4090 shows it.
+it: a tangle under fixed root bounds (strands crossing over in wind). The 4090 did show it, on simulated hair (225 ms of
+GPU time a frame refitted, 41 ms rebuilt), so long strands are rebuild-only now: hair.md, "Rebuilt BLAS". The other
+refitted surfaces of the same scene (skinned bodies, cloth, stubble, brows and lashes) showed no such rise.
 
 ## Cloud proof (lavapipe)
 

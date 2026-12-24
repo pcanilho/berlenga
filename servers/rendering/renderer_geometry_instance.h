@@ -47,6 +47,7 @@ public:
 	virtual void set_skeleton(RID p_skeleton) = 0;
 	virtual void set_material_override(RID p_override) = 0;
 	virtual void set_material_overlay(RID p_overlay) = 0;
+	virtual void set_color_material(RID p_material, RID p_pick_material) = 0;
 	virtual void set_surface_materials(const Vector<RID> &p_materials) = 0;
 	virtual void set_mesh_instance(RID p_mesh_instance) = 0;
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) = 0;
@@ -85,6 +86,7 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) {}
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) {}
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
+	virtual void set_rt_travel(double p_metres) {}
 	virtual void set_rt_rest_variant_set(uint64_t p_set) {}
 	virtual void set_rt_rest_variant_source(bool p_source) {}
 	// Draw this part MultiMesh's mesh under each record of the base MultiMesh (RenderingServer.mesh_set_parts), each
@@ -134,6 +136,7 @@ public:
 	bool rt_shadow_caster = true; // RendererSceneCull::is_shadow_cast_by(..., SHADOW_RENDERER_PATH_TRACER).
 	bool rt_shadows_only = false; // cast_shadows == SHADOW_CASTING_SETTING_SHADOWS_ONLY.
 	bool rt_self_shadowing = false; // cast_shadows == SHADOW_CASTING_SETTING_SELF_SHADOWING.
+	double rt_travel = -1.0; // RenderingServer::instance_geometry_set_rt_travel().
 	RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO; // AUTO follows the shader's rt_blas render mode.
 	// instance_set_rt_rest_variants(): its variant set's key (RendererSceneRender::RTCullData::rest_variant_sets), 0 for none.
 	uint64_t rt_rest_variant_set = 0;
@@ -166,6 +169,8 @@ public:
 		Vector<RID> surface_materials;
 		RID material_override;
 		RID material_overlay;
+		RID color_material; // the camera's opaque colour pass only (Forward+)
+		RID pick_material; // picks the pixels color_material draws, by what it does not discard; null: all of them
 		AABB aabb;
 
 		bool use_baked_light = false;
@@ -181,6 +186,7 @@ public:
 	virtual void set_skeleton(RID p_skeleton) override;
 	virtual void set_material_override(RID p_override) override;
 	virtual void set_material_overlay(RID p_overlay) override;
+	virtual void set_color_material(RID p_material, RID p_pick_material) override;
 	virtual void set_surface_materials(const Vector<RID> &p_materials) override;
 	virtual void set_mesh_instance(RID p_mesh_instance) override;
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
@@ -200,6 +206,7 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) override;
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) override;
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) override;
+	virtual void set_rt_travel(double p_metres) override;
 	virtual void set_rt_rest_variant_set(uint64_t p_set) override;
 	virtual void set_rt_rest_variant_source(bool p_source) override;
 

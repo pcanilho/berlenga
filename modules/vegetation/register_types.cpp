@@ -100,6 +100,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 		{ "grass_mow_rect", "vec4" },
 		{ "grass_trample_map", "sampler2D" },
 		{ "grass_trample_rect", "vec4" },
+		{ "grass_trample_live", "vec4" }, // The part of it that holds any press, x, z and size; size 0: none.
 		// PhysXFireSpread3D's plant state (vegetation_fire.h); set only while a fire burns.
 		{ "fire_state_map", "sampler2D" },
 		{ "fire_char_map", "sampler2D" },

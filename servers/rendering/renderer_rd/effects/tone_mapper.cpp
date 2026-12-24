@@ -258,6 +258,9 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	tonemap_mobile.push_constant.white = p_settings.white;
 	tonemap_mobile.push_constant.luminance_multiplier = p_settings.luminance_multiplier;
 	tonemap_mobile.push_constant.output_max_value = MAX(p_settings.max_value, 1.0f);
+	const bool part = p_settings.dest_region != Rect2i();
+	tonemap_mobile.push_constant.part_uv_scale[0] = part ? float(p_settings.dest_texture_size.x) / float(p_settings.dest_region.size.x) : 1.0f;
+	tonemap_mobile.push_constant.part_uv_scale[1] = part ? float(p_settings.dest_texture_size.y) / float(p_settings.dest_region.size.y) : 1.0f;
 
 	tonemap_mobile.push_constant.tonemapper_params[0] = p_settings.tonemapper_params[0];
 	tonemap_mobile.push_constant.tonemapper_params[1] = p_settings.tonemapper_params[1];
@@ -353,6 +356,9 @@ void ToneMapper::tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_so
 	tonemap_mobile.push_constant.white = p_settings.white;
 	tonemap_mobile.push_constant.luminance_multiplier = p_settings.luminance_multiplier;
 	tonemap_mobile.push_constant.output_max_value = MAX(p_settings.max_value, 1.0f);
+	const bool part = p_settings.dest_region != Rect2i();
+	tonemap_mobile.push_constant.part_uv_scale[0] = part ? float(p_settings.dest_texture_size.x) / float(p_settings.dest_region.size.x) : 1.0f;
+	tonemap_mobile.push_constant.part_uv_scale[1] = part ? float(p_settings.dest_texture_size.y) / float(p_settings.dest_region.size.y) : 1.0f;
 
 	tonemap_mobile.push_constant.tonemapper_params[0] = p_settings.tonemapper_params[0];
 	tonemap_mobile.push_constant.tonemapper_params[1] = p_settings.tonemapper_params[1];

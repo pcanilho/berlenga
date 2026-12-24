@@ -63,6 +63,8 @@ public:
 		DEPENDENCY_CHANGED_REFLECTION_PROBE,
 		DEPENDENCY_CHANGED_CULL_MASK,
 		DEPENDENCY_CHANGED_MULTIMESH_DATA, // Instance transforms, colors or custom data written.
+		DEPENDENCY_CHANGED_SHADOW_SHAPE, // What shapes the caster changed in place: a material's or global parameter its shape reads.
+		DEPENDENCY_CHANGED_MESH_VERTICES, // A mesh's vertices written in place.
 	};
 
 	void changed_notify(DependencyChangedNotification p_notification);
@@ -159,6 +161,8 @@ public:
 	/* TIMING */
 
 	bool capturing_timestamps = false;
+	// Set once a viewport's render time is asked for (viewport_set_measure_render_time()).
+	bool viewport_measured = false;
 
 #define TIMESTAMP_BEGIN() \
 	{ \
@@ -174,8 +178,29 @@ public:
 			RSG::utilities->capture_timestamp(m_text); \
 	}
 
+// One timestamp for consecutive calls with the same name: many small objects or pages in a row, which one each would run
+// one after the other and could take the frame's whole timestamp pool. The next pass's timestamp ends it.
+#define RENDER_TIMESTAMP_SHARED(m_text) \
+	{ \
+		if (unlikely(FrameCpuStats::enabled())) \
+			FrameCpuStats::pass(m_text); \
+		if (RSG::utilities->capturing_timestamps) \
+			RSG::utilities->capture_shared_timestamp(m_text); \
+	}
+
+// For passes a bench times on its own, without the profiler: also taken once a viewport is being measured. A timestamp
+// orders the frame's work, so a frame nobody times takes none.
+#define RENDER_TIMESTAMP_MEASURED(m_text) \
+	{ \
+		if (unlikely(FrameCpuStats::enabled())) \
+			FrameCpuStats::pass(m_text); \
+		if (RSG::utilities->capturing_timestamps || RSG::utilities->viewport_measured) \
+			RSG::utilities->capture_timestamp(m_text); \
+	}
+
 	virtual void capture_timestamps_begin() = 0;
 	virtual void capture_timestamp(const String &p_name) = 0;
+	virtual void capture_shared_timestamp(const String &p_name) { capture_timestamp(p_name); }
 	virtual uint32_t get_captured_timestamps_count() const = 0;
 	virtual uint64_t get_captured_timestamps_frame() const = 0;
 	virtual uint64_t get_captured_timestamp_gpu_time(uint32_t p_index) const = 0;

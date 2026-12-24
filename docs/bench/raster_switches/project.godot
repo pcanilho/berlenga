@@ -1,0 +1,9 @@
+; Every raster speed-up switched one at a time over the same moving view: the picture must not change.
+config_version=5
+
+[application]
+
+config/name="raster_switches"
+run/main_scene="res://main.tscn"
+; No loading ring: it draws a varying number of frames, which would shift TIME from launch to launch.
+boot_splash/show_progress=false
