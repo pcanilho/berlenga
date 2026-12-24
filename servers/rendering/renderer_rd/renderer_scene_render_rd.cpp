@@ -1783,23 +1783,50 @@ void RendererSceneRenderRD::render_material(const Transform3D &p_cam_transform, 
 	material_bake_pass = false;
 }
 
-void RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
-	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
-
-	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
-	Vector3 extents = particles_storage->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
-	Projection cm;
-	cm.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
+static void _particle_collider_heightfield_view(RID p_collider, const Transform3D &p_transform, Transform3D &r_cam_transform, Projection &r_cam_projection) {
+	const Vector3 extents = RendererRD::ParticlesStorage::get_singleton()->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
+	r_cam_projection.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
 
 	Vector3 cam_pos = p_transform.origin;
 	cam_pos.y += extents.y;
+	r_cam_transform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+}
 
+void RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
+
+	Projection cm;
 	Transform3D cam_xform;
-	cam_xform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	_render_particle_collider_heightfield(particles_storage->particles_collision_get_heightfield_framebuffer(p_collider), cam_xform, cm, p_instances, true);
+}
 
-	RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+bool RendererSceneRenderRD::render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND_V(!particles_storage->particles_collision_is_heightfield(p_collider), false);
 
-	_render_particle_collider_heightfield(fb, cam_xform, cm, p_instances);
+	const RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+	bool created = false;
+	const RID still_fb = particles_storage->particles_collision_get_heightfield_still_framebuffer(p_collider, created);
+	if (still_fb.is_null()) {
+		return false;
+	}
+	const bool draw_still = p_draw_still || created;
+	if (!draw_still && !p_had_moving && p_moving.size() == 0) {
+		return true;
+	}
+	Projection cm;
+	Transform3D cam_xform;
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	if (draw_still) {
+		_render_particle_collider_heightfield(still_fb, cam_xform, cm, p_still, true);
+	}
+	particles_storage->particles_collision_copy_heightfield_still(p_collider);
+	if (p_moving.size() > 0) {
+		_render_particle_collider_heightfield(fb, cam_xform, cm, p_moving, false);
+	}
+	return true;
 }
 
 bool RendererSceneRenderRD::free(RID p_rid) {

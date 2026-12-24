@@ -485,10 +485,18 @@ half sample_omni_pcf_shadow(texture2D shadow, float blur_scale, vec2 coord, vec4
 	return half(avg * (1.0 / float(sc_soft_shadow_samples())));
 }
 
-half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_scale, float taa_frame_count) {
+// Percentage-closer soft shadows (Fernando 2005) for a sun: its rays are parallel, so a blocker's shadow blurs by the
+// distance between the blocker and the receiver times the tangent of the sun's angular radius, wherever both stand.
+// p_tex_scale: that tangent across the map over its whole depth range; p_reach: the share of the range blockers are
+// looked for over (the window's border was made for that much); p_tan: the tangent itself.
+half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 p_tex_scale, float p_reach, float p_tan, float taa_frame_count) {
+	float range = clamp(1.0 - pssm_coord.z, 0.0, p_reach);
+	vec2 search = p_tex_scale * range;
+
 	//find blocker
 	float blocker_count = 0.0;
 	float blocker_average = 0.0;
+	bool gap_seen = false;
 
 	mat2 disk_rotation;
 	{
@@ -498,28 +506,56 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
 	}
 
+	// Straight up first, then a spiral (the golden angle apart) with its radii in even ratios from one texel out, so near
+	// blockers, whose cone is narrow there, are found as surely as far ones.
+	float samples = float(sc_directional_penumbra_shadow_samples());
+	float search_texels = clamp(float(textureSize(sampler2D(shadow, SAMPLER_LINEAR_CLAMP), 0).x) * search.x, 1.0, 65536.0);
+	float grow = pow(search_texels, 1.0 / max(samples - 1.0, 1.0));
+	const mat2 golden = mat2(vec2(-0.737369, 0.675490), vec2(-0.675490, -0.737369));
+	vec2 spin = disk_rotation[0];
+	float reach = 0.0;
+
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_directional_penumbra_shadow_samples(); i++) {
-		vec2 suv = pssm_coord.xy + (disk_rotation * scene_data_block.data.directional_penumbra_shadow_kernel[i].xy) * tex_scale;
-		float d = textureLod(sampler2D(shadow, SAMPLER_LINEAR_CLAMP), suv, 0.0).r;
-		if (d > pssm_coord.z) {
+		float d = textureLod(sampler2D(shadow, SAMPLER_LINEAR_CLAMP), pssm_coord.xy + spin * reach * search, 0.0).r;
+		// Only what lies inside the sun's cone from the receiver can hide the sun from it: the ground in front of a
+		// wall, or the surface itself, is nearer to the light but outside.
+		if (d - pssm_coord.z > reach * range) {
 			blocker_average += d;
 			blocker_count += 1.0;
+		} else if (!gap_seen && d * blocker_count <= 0.5 * (blocker_average + pssm_coord.z * blocker_count)) {
+			// The map holds only what is nearest to the light, so a high blocker hides a low one under it (a table under
+			// slats). As Unreal's shadow map ray tracing fills such gaps: the first surface seen past the blockers, under
+			// half their height, goes on behind them, so one well above the receiver (steeper than 2 to 1, two texels off)
+			// covers it. Above half their height it may be the blocker itself, and the filter below counts it.
+			gap_seen = true;
+			float cover = 2.0 * p_tan * range * (reach + 2.0 / search_texels);
+			if (blocker_count > 0.0 && d - pssm_coord.z > cover) {
+				// The texel itself: between a blocker's edge and the ground the filtered depth is a height nothing has.
+				d = textureLod(sampler2D(shadow, SAMPLER_NEAREST_CLAMP), pssm_coord.xy + spin * reach * search, 0.0).r - pssm_coord.z;
+				gap_seen = d <= reach * range;
+				if (gap_seen && d > cover) {
+					return half(0.0);
+				}
+			}
 		}
+		spin = golden * spin;
+		reach = pow(grow, float(i + 1) + 1.0 - samples);
 	}
 
 	if (blocker_count > 0.0) {
 		//blockers found, do soft shadow
 		blocker_average /= blocker_count;
-		float penumbra = (-pssm_coord.z + blocker_average) / (1.0 - blocker_average);
-		tex_scale *= penumbra;
+		float blocker_distance = min(blocker_average - pssm_coord.z, p_reach);
+		vec2 penumbra = p_tex_scale * blocker_distance;
 
 		float s = 0.0;
 
 		SPEC_CONSTANT_LOOP_ANNOTATION
 		for (uint i = 0; i < sc_directional_penumbra_shadow_samples(); i++) {
-			vec2 suv = pssm_coord.xy + (disk_rotation * scene_data_block.data.directional_penumbra_shadow_kernel[i].xy) * tex_scale;
-			s += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(suv, pssm_coord.z, 1.0));
+			vec2 k = scene_data_block.data.directional_penumbra_shadow_kernel[i].xy;
+			// Halfway up the cone, so blockers a little nearer than the mean still count.
+			s += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pssm_coord.xy + (disk_rotation * k) * penumbra, pssm_coord.z + length(k) * 0.5 * blocker_distance, 1.0));
 		}
 
 		return half(s / float(sc_directional_penumbra_shadow_samples()));

@@ -30,9 +30,11 @@
 
 #pragma once
 
+#include "core/math/rect2.h"
 #include "core/math/transform_3d.h"
 #include "core/string/string_name.h"
 #include "core/templates/hashfuncs.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/span.h"
 #include "core/templates/vector.h"
 
@@ -177,6 +179,30 @@ public:
 		return (uint64_t(lanes[1]) << 32) | lanes[0];
 	}
 
+	// The globals of one region (RenderingServer.global_shader_parameter_set_region) and their global_uniforms_stamp().
+	struct GlobalRegionStamp {
+		Rect2 region; // World x and z.
+		uint64_t stamp = 0;
+	};
+
+	// p_stamp, of the globals that reach everywhere, with those of the regions p_bounds touches. A surface a region
+	// comes to or leaves changes stamp once, one outside it never does.
+	static uint64_t global_region_stamp(uint64_t p_stamp, const LocalVector<GlobalRegionStamp> &p_regions, const AABB &p_bounds) {
+		uint64_t stamp = p_stamp;
+		for (const GlobalRegionStamp &entry : p_regions) {
+			if (!entry.region.has_area()) {
+				continue;
+			}
+			const Vector2 end = entry.region.get_end();
+			if (p_bounds.position.x <= end.x && p_bounds.position.x + p_bounds.size.x >= entry.region.position.x &&
+					p_bounds.position.z <= end.y && p_bounds.position.z + p_bounds.size.z >= entry.region.position.y) {
+				stamp = (stamp ^ entry.stamp) * 0x9E3779B97F4A7C15ull;
+				stamp ^= stamp >> 32;
+			}
+		}
+		return stamp;
+	}
+
 	static constexpr bool needs_capture(const ShaderTraits &p_traits, Mode p_mode) {
 		if (p_mode == MODE_DISABLED || p_traits.override_mode == OVERRIDE_STATIC) {
 			return false;
@@ -263,7 +289,8 @@ public:
 		float fade_bias = 0.0f;
 		float pixel_per_metre = 0.0f;
 		float pixel = 0.0f;
-		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides.
+		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides. The rest
+		// record pass is never diced: there view_sides holds the main camera's position vertex() reads.
 		float off_view_scale = 0.0f;
 		float view_sides[4] = {};
 	};

@@ -114,6 +114,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		uint32_t shader_group_base_alignment = 0;
 		bool validation = false;
 		bool invocation_reorder_support = false; // VK_EXT_ray_tracing_invocation_reorder (shader execution reordering).
+		bool invocation_reorder_nv_support = false; // VK_NV_ray_tracing_invocation_reorder (the same, NVIDIA's spelling).
 		bool linear_swept_spheres_support = false; // VK_NV_ray_tracing_linear_swept_spheres with VK_KHR_maintenance5.
 	};
 
@@ -1066,6 +1067,7 @@ public:
 	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;
+	static bool _ser_prefer_nv(bool p_ext_available);
 	virtual bool has_feature(Features p_feature) override final;
 	virtual const MultiviewCapabilities &get_multiview_capabilities() override final;
 	virtual const FragmentShadingRateCapabilities &get_fragment_shading_rate_capabilities() override final;

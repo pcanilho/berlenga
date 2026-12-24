@@ -49,6 +49,20 @@ class CallableCustomMethodPointerBase : public CallableCustom {
 protected:
 	void _setup(uint32_t *p_base_ptr, uint32_t p_ptr_size);
 
+	// The bytes at the end of a method pointer that hold no value. MSVC's 64-bit pointers to methods of classes with
+	// several bases (16 bytes) or of an unknown kind (24) are an address and 32-bit offsets, whose last 4 bytes are
+	// padding: copying one leaves garbage there, so two pointers to one method differed by bytes, is_connected() missed
+	// a connection and connect() then failed as already connected. (With a virtual base the 16 bytes are all in use: the
+	// last offset is left out of the comparison there, the address and the first offset still tell methods apart.)
+	template <typename M>
+	static constexpr uint32_t _method_padding() {
+#if defined(_MSC_VER)
+		return sizeof(void *) == 8 && sizeof(M) > sizeof(void *) ? 4 : 0;
+#else
+		return 0;
+#endif
+	}
+
 public:
 	virtual StringName get_method() const {
 #ifdef DEBUG_ENABLED
@@ -111,7 +125,7 @@ public:
 		data.instance = p_instance;
 		data.object_id = p_instance->get_instance_id();
 		data.method = p_method;
-		_setup((uint32_t *)&data, sizeof(Data));
+		_setup((uint32_t *)&data, sizeof(Data) - _method_padding<decltype(data.method)>()); // The method is the last member.
 	}
 };
 
@@ -180,7 +194,7 @@ public:
 		data.instance = p_instance;
 		data.object_id = p_instance->get_instance_id();
 		data.method = p_method;
-		_setup((uint32_t *)&data, sizeof(Data));
+		_setup((uint32_t *)&data, sizeof(Data) - _method_padding<decltype(data.method)>()); // The method is the last member.
 	}
 };
 

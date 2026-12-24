@@ -40,7 +40,9 @@
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
 #                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
 #                       failing on any shader error; then docs/bench/grass headless with --render-thread separate:
-#                       tools/server_sync_check.py fails when a settled frame waits for the rendering server
+#                       tools/server_sync_check.py fails when a settled frame waits for the rendering server; then
+#                       docs/bench/color_split: two materials sharing an instance's pixels and region gates each draw
+#                       the pixels they should
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -51,6 +53,7 @@
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
 #                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
+#                       docs/bench/mist --test headless (when the ground mist forms and clears),
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
 #                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
@@ -544,6 +547,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# the kept shadow of all it cuts; no lamp reached the last pixel row of some picture heights; leaves lit from behind
 	# got a contact shadow from themselves. Each scene is drawn with its switches off and on.
 	r_fail=""
+	# A runner's own Python has neither (the pictures are compared with them).
+	python3 -c "import numpy, PIL" 2>/dev/null || python3 -m pip install --quiet numpy==2.5.5 pillow==13.0.0
 	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" "edges|clusters|60|--edges --shots=20" \
 		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" "backlit|contact_shadows|60|--backlit --shots=20" \
 		"cases|visibility_resolve,resolve_and_software|60|--cases --shots=20" "blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
@@ -568,7 +573,13 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 23 Dec (4090): kept GPU record jobs lost their BLAS addresses when compaction moved a BLAS, with an error a job.
 	# Lavapipe moves none by itself (no BLAS gets smaller): RD_BLAS_COMPACTION_MOVE_ALL forces it. Any error fails.
 	# 23 Dec: mesh parts under MultiMesh records keep slots (parts), and a mesh edited in place (mixed) or a cage that lands
-	# (cages) writes only its own slots again.
+	# (cages) writes only its own slots again. A pause in path tracing (cages) freed the cages of slots just kept, and
+	# a cage that went left the other kept slots reading its place in the shared tables: crashes.
+	# rest: grass tiles at rest, each as one BLAS against an instance a blade (grass_patches). A blade edge may round to the
+	# other side of a ray; more than that is a fault, and so is a run that made no patch.
+	# walk: the same tiles with blades that turn to the camera, which walks past them. 23 Dec: every step replaced every
+	# tile's records, so a grass field went back to an instance a blade whenever the player moved. From "walking" to
+	# "walked" no tile may, and patches must be baked anew.
 	# A launch each, the scenes at once.
 	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
@@ -576,25 +587,40 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	p_fail=""
 	for slots in off on; do
 		pids=""
-		for scene in mixed cages parts; do
+		for scene in mixed cages parts rest walk cut views; do
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
-			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
-				--scene=$scene --slots=$slots --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
+			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
+				--scene=$scene $([[ $scene =~ ^(rest|walk|cut|views)$ ]] && echo --patches=$slots || echo --slots=$slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 			pids="$pids $!"
 		done
 		wait $pids
 	done
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages parts; do
+	for scene in mixed cages parts rest walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
+		if [ $scene = walk ]; then
+			walked=$(sed -n '/^PERSISTENT_MM walking/,/^PERSISTENT_MM walked/p' "$OUT/smoke_persistent_walk_on.log" | grep '^RT_GRASS_PATCHES')
+			if ! echo "$walked" | grep -qE 'baked [1-9]' || echo "$walked" | grep -qvE 'tiles [1-9][0-9]* with [0-9]+ blades as one instance each, tiles 0 with 0 blades'; then
+				echo "$walked" | head -3; p_fail="$p_fail walk:blade by blade"
+			fi
+		fi
+		if [ $scene = views ]; then
+			# At most two bakes a tile: one that compacts it once the views have stood still, never one for the other view.
+			baked=$(sed -n '/^PERSISTENT_MM watching/,/^PERSISTENT_MM watched/p' "$OUT/smoke_persistent_views_on.log" | grep -oE 'patches baked [1-9]' | wc -l)
+			[ "$baked" -le 2 ] || p_fail="$p_fail views:baked for each view in turn"
+		fi
+		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
+			px=$(echo "$line" | grep -oE '[0-9]+$')
+			[ -n "$px" ] && [ "$px" -le 16 ] && grep -qE '^RT_GRASS_PATCHES a frame: tiles [1-9]' "$OUT/smoke_persistent_${scene}_on.log" && continue
+		fi
 		echo "$line" | grep -q 'differing_pixels=0$' || p_fail="$p_fail $scene:$(echo "${line:-no still}" | grep -oE 'differing_pixels=[0-9]+|no still')"
 	done
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, mesh parts, moved BLASes: slots on = off, 0 px, no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, mesh parts, moved BLASes: slots on = off, 0 px; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
 	fi
 fi
 
@@ -603,13 +629,32 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 21 Dec: tm_ov_snow's call missed the scans' new relief argument; any terrain with a snow scan failed to compile, and
 	# only the 4090 prep found it. Every overlay's function is now generated and called here.
 	BAD_TM='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
-	launch_watched 600 300 "$OUT/smoke_terrain_shader.log" "$BAD_TM" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/terrain_shader_smoke --rendering-driver vulkan --resolution 64x64 -- --frames=5
+	launch_watched 600 300 "$OUT/smoke_terrain_shader.log" "$BAD_TM" "" env GALLIVM_PERF=nopt VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/terrain_shader_smoke --rendering-driver vulkan --resolution 64x64 -- --frames=5
 	rc=$?
 	hits=$(grep -E "$BAD_TM" "$OUT/smoke_terrain_shader.log" | sort | uniq -c | sort -rn | head -8)
 	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^TERRAIN_SHADER_SMOKE done' "$OUT/smoke_terrain_shader.log"; then
 		echo "$hits"; result FAIL "smoke terrain shader overlays (rc=$rc; see $OUT/smoke_terrain_shader.log)"
 	else
 		result PASS "smoke terrain shader overlays (every overlay scan compiles)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/color_split/project.godot ]; then
+	echo "== smoke: two materials sharing an instance's pixels, and region gates (lavapipe)"
+	BAD_CS='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
+	cs_fail=""
+	for extra in "" "--stencil" "--diced"; do
+		log="$OUT/smoke_color_split$extra.log"
+		launch_watched 300 200 "$log" "$BAD_CS" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/color_split --rendering-driver vulkan --resolution 160x80 -- $extra
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_CS" "$log" || ! grep -q '^COLOR_SPLIT done wrong=0' "$log"; then
+			grep -E "$BAD_CS|WRONG" "$log" | head -8; cs_fail="$cs_fail color_split$extra(rc=$rc)"
+		fi
+	done
+	if [ -n "$cs_fail" ]; then
+		result FAIL "smoke color split and region gates:$cs_fail (see $OUT/smoke_color_split*.log)"
+	else
+		result PASS "smoke color split and region gates (each pixel drawn by its own material)"
 	fi
 fi
 
@@ -676,12 +721,20 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		if [ $rc -ne 0 ] || ! python3 tools/dice_fade_gate.py "$OUT/dice_fade_$d" "$log" $([ $d = pt ] && echo --noisy); then
 			f_fail="$f_fail $d(rc=$rc)"
 		fi
+		# An eye nearer to the ground than the relief is high, once inside the raised surface (23 Dec).
+		log="$OUT/smoke_dice_over_$d.log"
+		launch_watched 600 300 "$log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/dice \
+			--rendering-driver vulkan --audio-driver Dummy --fixed-fps 30 --resolution 480x270 -- --coarse --bound --over=0.15 --frames=24 $([ $d = pt ] && echo --pt) --out="$OUT/dice_over_$d.png"
+		rc=$?
+		if [ $rc -ne 0 ] || ! grep -q OVER_CHECK "$log"; then
+			f_fail="$f_fail over_$d(rc=$rc)"
+		fi
 	done
 	bench_restore docs/bench/dice
 	if [ -n "$f_fail" ]; then
-		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_fade_*.log, $OUT/dice_fade_*.png)"
+		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_{fade,over}_*.log, $OUT/dice_{fade,over}_*.png)"
 	else
-		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged)"
+		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged, the eye stays out of it)"
 	fi
 fi
 
@@ -833,8 +886,12 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	if [ -f "$OUT/test_material_updates.log" ]; then
 		if gate=$(python3 tools/material_updates_gate.py "$OUT/test_material_updates.log"); then result PASS "$gate"; else result FAIL "$gate"; fi
 	fi
+	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
+	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
+	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
+	run_suite mist MIST docs/bench/mist 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd

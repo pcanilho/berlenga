@@ -80,3 +80,32 @@ segments, a torus, a cone, a box and a ball resting on a sphere: unchanged again
 
 Cost: no extra rays or fetches, some arithmetic per shaded hit and one more vec4 kept across the light loop. Not timed on
 a GPU yet.
+
+### Under tessellated displacement (23 Dec)
+
+A dice mesh (docs/ideas/tessellated-displacement.md) cuts a base triangle into small flat pieces. Both lifts read the hit
+triangle, and a piece's size and the bend over it are each about N times smaller for N segments a side, so the lift
+falls with N squared, or under the half degree test, while the surface is still as faceted as its base mesh. No engine
+or paper with an answer turned up: NVIDIA's vk_tessellated_clusters shades by facet when it tessellates, and the
+published offsets (Hanika 2021, Cycles, Redshift's bias by triangle size and normal deviation) all take the hit triangle.
+
+- The dicing writes each piece's base triangle, and the trace keeps that list where a deformed mesh keeps its previous
+  positions, which a dice mesh does not have (`RT_GEOM_FLAG_DICED`): 4 bytes a triangle in place of 12 a point.
+- `rt_terminator_shadow_point()` then takes the base triangle's corners (vertices 3t to 3t + 2 of the dice mesh) at the
+  hit's place on it.
+- Those corners stand displaced, each by its own relief. Measured against their normals, flat ground would count as bent
+  and the lift would erase its relief's own small shadows. So the bend of a base edge is half the difference of its two
+  corners' normals along it, which the relief's tilt does not enter (along an arc each end rises over the other's
+  tangent plane by just that).
+
+Check: docs/bench/dice `--pt --top --bowl --sub=9 --sun=32 --height=0.004` against the same with
+`rendering/pathtracing/tessellated_displacement` off. Pixels over 20 of 255 apart in
+270x270: 598 before, 3 now.
+
+And the relief's own shadows: `--pt --top --sub=3 --sun=6 --height=0.06` against the shadow of that sine field computed
+exactly. 15.2% of pixels were wrong before, all lit where they lie in shadow (each tilted piece was lifted as if the
+ground bent under it); 1.4% now, along the shadows' edges.
+
+Limit, diced or not: where a hollow turns about 20 degrees a triangle (that bowl) the lift also lights a strip, one
+triangle wide, of the shadow the bowl really casts. With `--sub=19` 30 pixels on
+the shadow's edge differ from the 32768-triangle bowl.

@@ -64,5 +64,8 @@ struct MultiMeshCullJobRD {
 	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
 	// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
 	uint32_t assembly[4];
+	// A lamp's shadow view: xyz the lamp, w its texel LOD multiplier (RenderSceneDataRD::shadow_lod_multiplier). A record's
+	// LOD distance is at least its distance from here times w. w 0: none.
+	float lod_light[4];
 };
-static_assert(sizeof(MultiMeshCullJobRD) == 336); // multimesh_cull.glsl Job, std430
+static_assert(sizeof(MultiMeshCullJobRD) == 352); // multimesh_cull.glsl Job, std430
