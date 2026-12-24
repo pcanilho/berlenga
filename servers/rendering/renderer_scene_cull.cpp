@@ -991,12 +991,13 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	// (a placed tree under HLOD3D, say). Cards come under records only.
 	Vector<RID> drawn = *parts;
 	const int drawn_parts = drawn.size();
-	const RID *cards = under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
+	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
+	const bool ray_parts = scene_render->geometry_instance_supports_ray_only();
+	const RID *cards = ray_parts && under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
 	if (cards) {
 		drawn.push_back(*cards);
 	}
-	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
-	const RID *planes = scene_render->geometry_instance_supports_assembly_parts() ? mesh_ray_planes.getptr(mesh) : nullptr;
+	const RID *planes = ray_parts ? mesh_ray_planes.getptr(mesh) : nullptr;
 	if (planes) {
 		drawn.push_back(*planes);
 	}

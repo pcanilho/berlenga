@@ -680,7 +680,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# plants, grass: 24 Dec, their wind from the instance state pass; the same picture with it off, where every vertex works
 	# it out itself, and the pass has to have run. grass also holds --fixed-fps to one start: a launch that began a frame
 	# later drew the wind 1/30 s on, 36 dB from the others (docs/ideas/boot-splash-progress.md, Fixed rate).
-	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34; do
+	# planted: 24 Dec, the leaves of trees, shrubs and bamboo planted by a field are their mesh's parts under a MultiMesh,
+	# which Mobile left out: bare branches.
+	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34 planted:30; do
 		name=${subject%%:*}
 		for method in mobile forward_plus; do
 			log="$OUT/smoke_parity_${method}_$name.log"
@@ -695,7 +697,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$cmp_out"
 		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail still_$name"
 	done
-	for run in plants:45 grass:45; do
+	for run in plants:45 grass:45 planted:45; do
 		name=${run%%:*}
 		log="$OUT/smoke_parity_nostate_$name.log"
 		launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
@@ -709,7 +711,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke Mobile parity:$p_fail (see $OUT/smoke_parity_*.log)"
 	else
-		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants and grass as on Forward+)"
+		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants, planted trees and grass as on Forward+)"
 	fi
 fi
 

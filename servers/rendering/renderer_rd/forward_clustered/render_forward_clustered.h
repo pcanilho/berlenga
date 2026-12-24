@@ -86,20 +86,16 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 
 protected:
 	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
-	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = RendererRD::MeshStorage::ASSEMBLY_PART_COUNT_MASK;
 	// PushConstant::assembly_band_base of a MultiMesh copy's dice mesh draw (as in scene_forward_clustered_inc.glsl).
 	static constexpr uint32_t ASSEMBLY_BAND_BASE_DICED = 0xFFFFFFFF;
-	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
-	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
+	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = RendererRD::MeshStorage::ASSEMBLY_SINGLE_OWNER;
+	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = RendererRD::MeshStorage::ASSEMBLY_THIN_SHIFT;
 	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
 	static constexpr uint32_t MM_CULL_MAX_JOB_VIEWS = 4;
 
-	// The part records kept at level of detail p_level (RendererRD::MeshStorage::parts_thinned(), from the assembly
-	// word's part count and thinning step; multimesh_cull.glsl and the scene shaders copy it bit for bit).
-	// p_lod is a level of the part mesh surface whose first p_shadow_only_levels levels are shadow-only
-	// (MeshStorage::mesh_surface_get_shadow_only_lod_count()): they don't thin, as camera views skip them.
 	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
-		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(p_lod, p_shadow_only_levels));
+		return RendererRD::MeshStorage::assembly_thin_parts(p_assembly, p_lod, p_shadow_only_levels);
 	}
 
 	enum {
@@ -2129,6 +2125,7 @@ public:
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
 	virtual bool geometry_instance_supports_assembly_parts() const override { return true; }
+	virtual bool geometry_instance_supports_ray_only() const override { return true; }
 
 	/* PIPELINES */
 

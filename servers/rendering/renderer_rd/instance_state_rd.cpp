@@ -235,6 +235,36 @@ void InstanceStateRD::choose(Choice &r_choice, RID p_material) const {
 	r_choice.cull = r_choice.cull || md.program->cull;
 }
 
+void InstanceStateRD::choose_from_parts(Choice &r_choice, RID p_mesh) const {
+	if (!is_initialized() || r_choice.material.is_valid()) {
+		return;
+	}
+	MeshStorage *mesh_storage = MeshStorage::get_singleton();
+	const Program *program = nullptr;
+	RID material;
+	for (const RID &part : mesh_storage->mesh_get_parts(p_mesh)) {
+		const RID part_mesh = mesh_storage->multimesh_get_mesh(part);
+		uint32_t surface_count = 0;
+		const RID *materials = part_mesh.is_valid() ? mesh_storage->mesh_get_surface_count_and_materials(part_mesh, surface_count) : nullptr;
+		for (uint32_t i = 0; materials && i < surface_count; i++) {
+			const Program *found = materials[i].is_valid() ? material_function(materials[i]).program : nullptr;
+			if (found == nullptr) {
+				continue;
+			}
+			if (program == nullptr) {
+				program = found;
+				material = materials[i];
+			} else if (program != found) {
+				return;
+			}
+		}
+	}
+	if (program) {
+		r_choice.material = material;
+		r_choice.per = program->per;
+	}
+}
+
 bool InstanceStateRD::_begin(const RenderDataRD *p_render_data) {
 	dispatches.clear();
 	candidates.clear();

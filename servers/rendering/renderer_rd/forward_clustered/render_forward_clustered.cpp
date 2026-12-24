@@ -5108,20 +5108,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 		MultiMeshCull::Job job = {};
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-		// A mesh part's box: its part records' box in the record's space, grown by the scale its thinning gives the kept
-		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
-		const AABB parts_box = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : AABB();
 		const float room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
-		multimesh_cull_job_boxes(job, layout.mesh, parts ? &parts_box : nullptr, _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
-		const float part_displacement = parts && _part_poses_declared(inst) ? mesh_storage->multimesh_get_part_displacement(inst->assembly_part) : -1.0f;
-		if (part_displacement >= 0.0f) {
-			// Its parts declare how far they move: that, and the node's room, instead of a margin that fits any shader.
-			const float grown = part_displacement * Math::sqrt(float(parts) / float(MAX(assembly_thin_parts(inst->assembly, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface)), 1u)));
-			for (int i = 0; i < 3; i++) {
-				job.aabb_position[i] -= grown;
-				job.aabb_size[i] += 2.0f * grown;
-			}
-			job.aabb_position[3] = room;
+		if (parts) {
+			multimesh_cull_job_part_boxes(job, layout.mesh, inst->assembly_part, inst->assembly, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface), _part_poses_declared(inst), _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
+		} else {
+			multimesh_cull_job_boxes(job, layout.mesh, nullptr, _instance_motion_margin(inst), room, layout.motion_margin, c.view_camera_free);
 		}
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
@@ -11382,34 +11373,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 						scene_shader.instance_state_pass.choose(state, ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j]);
 					}
 				}
-				// The mesh's parts read their owner record's state. Where none of the mesh's own materials has one (a tree's
-				// wood under instanced shoots), the parts' material runs it for the record, if they all share one shader: a
-				// state means what its own shader wrote. Its CULL flags are about the part, not the record, and stay unused.
-				if (state.material.is_null()) {
-					RID part_state_material;
-					const SceneShaderForwardClustered::ShaderData *part_state_shader = nullptr;
-					bool one_shader = true;
-					for (const RID &part_multimesh : mesh_storage->mesh_get_parts(mesh)) {
-						const RID part_mesh = mesh_storage->multimesh_get_mesh(part_multimesh);
-						uint32_t part_surfaces = 0;
-						const RID *part_materials = part_mesh.is_valid() ? mesh_storage->mesh_get_surface_count_and_materials(part_mesh, part_surfaces) : nullptr;
-						for (uint32_t j = 0; part_materials && j < part_surfaces; j++) {
-							SceneShaderForwardClustered::MaterialData *md = part_materials[j].is_valid() ? static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(part_materials[j], RendererRD::MaterialStorage::SHADER_TYPE_3D)) : nullptr;
-							if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
-								continue;
-							}
-							if (part_state_shader == nullptr) {
-								part_state_shader = md->shader_data;
-								part_state_material = part_materials[j];
-							}
-							one_shader = one_shader && md->shader_data == part_state_shader;
-						}
-					}
-					if (part_state_shader && one_shader) {
-						state.material = part_state_material;
-						state.per = part_state_shader->instance_state.per;
-					}
-				}
+				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
 				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
 

@@ -154,6 +154,10 @@ public:
 	static void free_material_set(RID &r_uniform_set);
 
 	void choose(Choice &r_choice, RID p_material) const;
+	// For a mesh none of whose own materials has a state (a tree's wood under instanced shoots): its parts' material runs
+	// it for the record, if they all share one shader, as a state means what its own shader wrote. Its CULL flags are about
+	// the part, not the record, and stay unused.
+	void choose_from_parts(Choice &r_choice, RID p_mesh) const;
 
 	// Runs instance_state() for every MultiMesh this frame's passes draw that has one, once a frame each. Called before
 	// the first pass of each view's render.
