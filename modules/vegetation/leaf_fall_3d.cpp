@@ -35,6 +35,7 @@
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/weather/weather_map_3d.h"
+#include "modules/world/wide_float.h"
 #include "modules/world/world_contracts.h"
 
 // Ground leaves under the wind 10 cm up (docs/ideas/vegetation.md, "Blowing leaves"): the leaf drift (round 4) is
@@ -59,63 +60,82 @@ constexpr float DAMP_LINEAR = 0.05f;
 constexpr float DAMP_QUADRATIC = 0.2f * float(Math::PI);
 constexpr float GRAVITY = 9.81f;
 
-struct PlateState {
-	Vector3 p;
-	Vector3 v;
-	Basis b;
-	Vector3 w;
+// Four plates at once, a lane each. Numbers and directions only: the places move by what a flight adds to them.
+struct WidePlates {
+	WideVector3 moved; // since the flight began
+	WideVector3 v;
+	WideVector3 b[3]; // the basis, by rows
+	WideVector3 w;
+	WideFloat length, area, mass, flutter;
 };
 
-// One step of a thin plate (chord p_l, area p_s, mass p_m) in air moving at p_air.
-void plate_step(PlateState &r_s, const Vector3 &p_air, float p_l, float p_s, float p_m, float p_flutter, float p_rho, float p_dt) {
-	const Vector3 n = r_s.b.get_column(1).normalized();
-	const Vector3 vrel = r_s.v - p_air;
-	const float s = vrel.length();
+// One step of thin plates (chord length, area, mass) in air moving at p_air.
+_FORCE_INLINE_ void plate_step(WidePlates &r_s, const WideVector3 &p_air, float p_rho, const WideFloat &p_dt) {
+	typedef WideFloat F;
+	const F &l = r_s.length;
+	const F &area = r_s.area;
+	const F &m = r_s.mass;
+	const WideVector3 n = WideVector3{ r_s.b[0].y, r_s.b[1].y, r_s.b[2].y }.normalized();
+	const WideVector3 vrel = r_s.v - p_air;
+	const F s = vrel.length();
+	const F zero = F::all(0.0f);
+	const F one = F::all(1.0f);
 	// Added mass of a plate moving along its normal (a disc of the chord's width per span): rho pi l S / 4.
-	const float ma = p_rho * float(Math::PI) * p_l * p_s * 0.25f;
-	Vector3 f(0, -p_m * GRAVITY, 0);
-	Vector3 torque;
-	if (s > 1e-4f) {
-		const Vector3 vh = vrel / s;
-		const float vn = vrel.dot(n);
-		const float sina = MIN(Math::abs(vn) / s, 1.0f);
-		const float cosa = Math::sqrt(MAX(1.0f - sina * sina, 0.0f));
-		const float cos2a = 1.0f - 2.0f * sina * sina;
-		const float q = 0.5f * p_rho * p_s;
-		// Drag along the relative velocity.
-		f += -q * (PLATE_A - PLATE_B * cos2a) * s * vrel;
-		// Circulation lift, across the relative velocity toward the plate's low edge: the glide.
-		Vector3 nperp = n - vh * vh.dot(n);
-		const float np = nperp.length();
-		if (np > 1e-5f) {
-			f += -SIGN(vn) * (nperp / np) * (q * PLATE_CT * s * s * 2.0f * sina * cosa * p_flutter);
-		}
-		// Rotational lift: a tumbling plate carries a circulation of its own (the Magnus-like term).
-		const Vector3 w_tumble = r_s.w - n * r_s.w.dot(n);
-		f += 0.5f * p_rho * PLATE_CR * p_l * p_s * w_tumble.cross(vrel) * p_flutter;
-		// Munk's moment from the added masses turns the plate broadside to the flow.
-		const Vector3 vt = vrel - n * vn;
-		torque += ma * vn * n.cross(vt);
-	}
+	const F ma = p_rho * float(Math::PI) * l * area * 0.25f;
+	const WideMask moving = s > 1e-4f;
+	const WideVector3 vh = vrel / s;
+	const F vn = vrel.dot(n);
+	const F sina = F::min(vn.abs() / s, one);
+	const F cosa = F::max(1.0f - sina * sina, zero).sqrt();
+	const F cos2a = 1.0f - 2.0f * sina * sina;
+	const F q = 0.5f * p_rho * area;
+	// Drag along the relative velocity.
+	WideVector3 f = vrel * ((zero - q) * (PLATE_A - PLATE_B * cos2a) * s);
+	// Circulation lift, across the relative velocity toward the plate's low edge: the glide.
+	const WideVector3 nperp = n - vh * vh.dot(n);
+	const F np = nperp.length();
+	const F lift = q * PLATE_CT * s * s * 2.0f * sina * cosa * r_s.flutter;
+	const F toward = F::select(vn > 0.0f, zero - lift, F::where(vn < 0.0f, lift));
+	f = f + WideVector3::where(np > 1e-5f, nperp / np * toward);
+	// Rotational lift: a tumbling plate carries a circulation of its own (the Magnus-like term).
+	const WideVector3 w_tumble = r_s.w - n * r_s.w.dot(n);
+	f = f + (w_tumble * (0.5f * p_rho * PLATE_CR * l * area)).cross(vrel) * r_s.flutter;
+	// Munk's moment from the added masses turns the plate broadside to the flow.
+	const WideVector3 vt = vrel - n * vn;
+	const WideVector3 torque = WideVector3::where(moving, n.cross(vt) * (ma * vn));
+	f = WideVector3::where(moving, f);
+	f.y = f.y - m * GRAVITY;
 	// Translation: the normal part moves the added mass too.
-	const float fn = f.dot(n);
-	const Vector3 acc = (f - n * fn) / p_m + n * (fn / (p_m + ma));
-	r_s.v += acc * p_dt;
-	r_s.p += r_s.v * p_dt;
+	const F fn = f.dot(n);
+	const WideVector3 acc = (f - n * fn) / m + n * (fn / (m + ma));
+	r_s.v = r_s.v + acc * p_dt;
+	r_s.moved = r_s.moved + r_s.v * p_dt;
 	// Rotation: a thin plate's moment of inertia about a chord-wise axis, with its added inertia.
-	const float inertia = MAX(p_m * p_l * p_l / 12.0f + ma * p_l * p_l / 32.0f, 1e-12f);
-	r_s.w += torque / inertia * p_dt;
+	const F inertia = F::max(m * l * l / 12.0f + ma * l * l / 32.0f, F::all(1e-12f));
+	r_s.w = r_s.w + torque / inertia * p_dt;
 	// The rotational damping, implicitly: a light leaf's damping rate is far beyond the step's.
-	const float damp = (DAMP_LINEAR * s + DAMP_QUADRATIC * p_l * r_s.w.length()) * p_rho * p_s * p_l * p_l / inertia;
-	r_s.w /= 1.0f + damp * p_dt;
-	if (!r_s.w.is_finite() || !r_s.v.is_finite()) {
-		r_s.w = Vector3();
-		r_s.v = Vector3();
-	}
-	const float wl = r_s.w.length();
-	if (wl > 1e-6f) {
-		r_s.b = Basis(r_s.w / wl, wl * p_dt) * r_s.b;
-	}
+	const F damp = (DAMP_LINEAR * s + DAMP_QUADRATIC * l * r_s.w.length()) * p_rho * area * l * l / inertia;
+	r_s.w = r_s.w / (1.0f + damp * p_dt);
+	const WideMask sane = r_s.w.is_finite() & r_s.v.is_finite();
+	r_s.w = WideVector3::where(sane, r_s.w);
+	r_s.v = WideVector3::where(sane, r_s.v);
+	// Turned about w by |w| dt, as Basis(axis, angle) turns.
+	const F wl = r_s.w.length();
+	const WideMask turning = wl > 1e-6f;
+	const WideVector3 a = WideVector3::where(turning, r_s.w / wl);
+	F sine, cosine;
+	(wl * p_dt).sincos(sine, cosine);
+	const F t = 1.0f - cosine;
+	const F xy = a.x * a.y * t, xz = a.x * a.z * t, yz = a.y * a.z * t;
+	const F xs = a.x * sine, ys = a.y * sine, zs = a.z * sine;
+	const F xx = a.x * a.x, yy = a.y * a.y, zz = a.z * a.z;
+	const WideVector3 r0 = { xx + cosine * (1.0f - xx), xy - zs, xz + ys };
+	const WideVector3 r1 = { xy + zs, yy + cosine * (1.0f - yy), yz - xs };
+	const WideVector3 r2 = { xz - ys, yz + xs, zz + cosine * (1.0f - zz) };
+	const WideVector3 b0 = r_s.b[0], b1 = r_s.b[1], b2 = r_s.b[2];
+	r_s.b[0] = WideVector3::select(turning, b0 * r0.x + b1 * r0.y + b2 * r0.z, b0);
+	r_s.b[1] = WideVector3::select(turning, b0 * r1.x + b1 * r1.y + b2 * r1.z, b1);
+	r_s.b[2] = WideVector3::select(turning, b0 * r2.x + b1 * r2.y + b2 * r2.z, b2);
 }
 
 // Steps for one frame: at most 1/240 s, and a fifth of the period of the leaf's swing under Munk's moment, whose
@@ -128,24 +148,114 @@ int plate_substeps(float p_dt, float p_speed, float p_l, float p_s, float p_m, f
 	return CLAMP(int(Math::ceil(p_dt / h)), 1, 64);
 }
 
+// One leaf's flight for a frame: what it is and where it is, then where it ends.
+struct Flight {
+	float length, area, mass, flutter;
+	Vector3 air;
+	Vector3 *p, *v, *w;
+	Basis *b;
+	int steps;
+
+	bool operator<(const Flight &p_other) const { return steps < p_other.steps; }
+};
+
+// A leaf of p_scale times its kind's size: its mass goes with its area.
+Flight flight_of(float p_length, float p_area, float p_mass, float p_flutter, float p_scale, const Vector3 &p_air, float p_rho, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) {
+	Flight f{ p_length * p_scale, p_area * p_scale * p_scale, p_mass * p_scale * p_scale, p_flutter, p_air, &r_p, &r_v, &r_w, &r_b, 1 };
+	f.steps = plate_substeps(p_delta, (r_v - p_air).length(), f.length, f.area, f.mass, p_rho);
+	return f;
+}
+
+float lane(const Vector3 &p_v, int p_axis) {
+	return float(p_v[p_axis]);
+}
+
+// Up to four flights together, each in its own number of steps: one that is done keeps its state while the others go
+// on, so a leaf flies the same in any company.
+void fly_plates(const Flight *p_flights, int p_count, float p_delta, float p_rho) {
+	float in[23][4];
+	int most = 0;
+	for (int i = 0; i < 4; i++) {
+		const Flight &f = p_flights[MIN(i, p_count - 1)];
+		most = MAX(most, f.steps);
+		for (int k = 0; k < 3; k++) {
+			in[k][i] = lane(*f.v, k);
+			in[3 + k][i] = lane(*f.w, k);
+			in[6 + k][i] = lane(f.air, k);
+			for (int j = 0; j < 3; j++) {
+				in[9 + k * 3 + j][i] = float(f.b->rows[k][j]);
+			}
+		}
+		in[18][i] = f.length;
+		in[19][i] = f.area;
+		in[20][i] = f.mass;
+		in[21][i] = f.flutter;
+		in[22][i] = float(f.steps);
+	}
+	typedef WideFloat F;
+	auto vector_at = [&](int p_first) { return WideVector3{ F::load(in[p_first]), F::load(in[p_first + 1]), F::load(in[p_first + 2]) }; };
+	WidePlates s;
+	s.moved = { F::all(0.0f), F::all(0.0f), F::all(0.0f) };
+	s.v = vector_at(0);
+	s.w = vector_at(3);
+	const WideVector3 air = vector_at(6);
+	for (int k = 0; k < 3; k++) {
+		s.b[k] = vector_at(9 + k * 3);
+	}
+	s.length = F::load(in[18]);
+	s.area = F::load(in[19]);
+	s.mass = F::load(in[20]);
+	s.flutter = F::load(in[21]);
+	const F steps = F::load(in[22]);
+	const F dt = F::all(p_delta) / steps;
+	for (int i = 0; i < most; i++) {
+		WidePlates next = s;
+		plate_step(next, air, p_rho, dt);
+		const WideMask going = steps > float(i);
+		s.moved = WideVector3::select(going, next.moved, s.moved);
+		s.v = WideVector3::select(going, next.v, s.v);
+		s.w = WideVector3::select(going, next.w, s.w);
+		for (int k = 0; k < 3; k++) {
+			s.b[k] = WideVector3::select(going, next.b[k], s.b[k]);
+		}
+	}
+	// Gram and Schmidt over the columns, as Basis::orthonormalize().
+	const WideVector3 x = WideVector3{ s.b[0].x, s.b[1].x, s.b[2].x }.normalized();
+	WideVector3 y = { s.b[0].y, s.b[1].y, s.b[2].y };
+	y = (y - x * x.dot(y)).normalized();
+	WideVector3 z = { s.b[0].z, s.b[1].z, s.b[2].z };
+	z = (z - x * x.dot(z) - y * y.dot(z)).normalized();
+	float out[18][4];
+	const WideVector3 all[6] = { s.moved, s.v, s.w, x, y, z };
+	for (int k = 0; k < 6; k++) {
+		all[k].x.store(out[k * 3]);
+		all[k].y.store(out[k * 3 + 1]);
+		all[k].z.store(out[k * 3 + 2]);
+	}
+	for (int i = 0; i < p_count; i++) {
+		const Flight &f = p_flights[i];
+		auto vector_of = [&](int p_k) { return Vector3(out[p_k * 3][i], out[p_k * 3 + 1][i], out[p_k * 3 + 2][i]); };
+		*f.p += vector_of(0);
+		*f.v = vector_of(1);
+		*f.w = vector_of(2);
+		f.b->set_columns(vector_of(3), vector_of(4), vector_of(5));
+	}
+}
+
 } // namespace
 
 PackedVector4Array LeafFall3D::simulate_plate(float p_length, float p_area, float p_mass, float p_flutter, const Vector3 &p_wind, float p_tilt_degrees, float p_seconds, float p_air_density) {
 	PackedVector4Array out;
-	PlateState s;
-	s.p = Vector3();
-	s.v = Vector3();
-	s.b = Basis(Vector3(0, 0, 1), Math::deg_to_rad(p_tilt_degrees));
+	Vector3 p, v, w;
+	Basis b(Vector3(0, 0, 1), Math::deg_to_rad(p_tilt_degrees));
+	const Flight flight{ p_length, p_area, p_mass, p_flutter, p_wind, &p, &v, &w, &b, 1 };
 	const float dt = 1.0f / 240.0f;
 	const int steps = int(p_seconds / dt);
 	for (int i = 0; i < steps; i++) {
-		plate_step(s, p_wind, p_length, p_area, p_mass, p_flutter, p_air_density, dt);
+		fly_plates(&flight, 1, dt, p_air_density);
 		if (i % 6 == 0) {
-			const Vector3 n = s.b.get_column(1).normalized();
-			out.push_back(Vector4(s.p.x, s.p.y, s.p.z, Math::rad_to_deg(Math::acos(CLAMP(Math::abs(n.y), 0.0f, 1.0f)))));
-		}
-		if ((i & 255) == 0) {
-			s.b.orthonormalize();
+			const Vector3 n = b.get_column(1).normalized();
+			out.push_back(Vector4(p.x, p.y, p.z, Math::rad_to_deg(Math::acos(CLAMP(Math::abs(n.y), 0.0f, 1.0f)))));
 		}
 	}
 	return out;
@@ -366,6 +476,8 @@ void LeafFall3D::_surfaces_ahead() {
 // stepping them one by one.
 void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
 	const uint32_t end = MIN((p_chunk + 1) * STEP_AHEAD_CHUNK, leaves.size());
+	Flight flights[STEP_AHEAD_CHUNK];
+	uint32_t flying = 0;
 	for (uint32_t i = p_chunk * STEP_AHEAD_CHUNK; i < end; i++) {
 		const Leaf &l = leaves[i];
 		StepAhead &a = step_ahead[i];
@@ -386,26 +498,20 @@ void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
 			a.v = l.v;
 			a.b = l.b;
 			a.w = l.w;
-			_fly(kinds[l.kind], l.scale, a.air, p_pass->delta, a.p, a.v, a.b, a.w);
+			const Kind &k = kinds[l.kind];
+			flights[flying++] = flight_of(k.length, k.area, k.mass, k.flutter, l.scale, a.air, air_density, p_pass->delta, a.p, a.v, a.b, a.w);
 		}
+	}
+	// Flown four at a time, those of as many steps together.
+	SortArray<Flight>().sort(flights, flying);
+	for (uint32_t i = 0; i < flying; i += 4) {
+		fly_plates(flights + i, MIN(flying - i, 4u), p_pass->delta, air_density);
 	}
 }
 
 void LeafFall3D::_fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const {
-	PlateState s{ r_p, r_v, r_b, r_w };
-	const float length = p_kind.length * p_scale;
-	const float area = p_kind.area * p_scale * p_scale;
-	const float mass = p_kind.mass * p_scale * p_scale;
-	const int n = plate_substeps(p_delta, (r_v - p_air).length(), length, area, mass, air_density);
-	const float dt = p_delta / n;
-	for (int i = 0; i < n; i++) {
-		plate_step(s, p_air, length, area, mass, p_kind.flutter, air_density, dt);
-	}
-	s.b.orthonormalize();
-	r_p = s.p;
-	r_v = s.v;
-	r_b = s.b;
-	r_w = s.w;
+	const Flight flight = flight_of(p_kind.length, p_kind.area, p_kind.mass, p_kind.flutter, p_scale, p_air, air_density, p_delta, r_p, r_v, r_b, r_w);
+	fly_plates(&flight, 1, p_delta, air_density);
 }
 
 void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_weather, const StepAhead *p_ahead) {

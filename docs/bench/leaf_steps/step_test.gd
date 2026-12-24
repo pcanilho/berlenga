@@ -2,8 +2,9 @@ extends SceneTree
 # Falling leaves (LeafFall3D) in a gale over hills and a lake: the same leaves whichever build steps them.
 #
 # godot --headless --fixed-fps 60 --path docs/bench/leaf_steps --script res://step_test.gd -- [--steps=600] [--leaves=12000]
-# Prints LEAF_STEPS with the time a step takes and a checksum of every leaf (place, speed, way up) and of the buffers drawn:
-# compare it between two builds. Fails when no leaf floats or none flies, since then half the step went untested.
+# Prints LEAVES_RESULT PASS or FAIL, and LEAF_STEPS with the time a step takes and a checksum of every leaf (place, speed,
+# way up) and of the buffers drawn: compare it between two builds. Fails when no leaf floats or none flies, since then half the step went
+# untested, and when single leaves no longer fall as the plate model did (_plates_fall).
 
 class Lake extends Node3D:
 	func get_water_level() -> float:
@@ -92,5 +93,30 @@ func _run() -> void:
 	late.sort()
 	print("LEAF_STEPS steps=%d leaves=%d floating=%d flying=%d step_ms=%.3f checksum=%08x" % [steps, fall.get_leaf_count(), floating, flying, late[late.size() / 2], hash_all])
 	if floating == 0 or flying == 0:
-		printerr("LEAF_STEPS FAIL: no leaf %s" % ("floats" if floating == 0 else "flies"))
-	quit(0 if floating > 0 and flying > 0 else 1)
+		printerr("LEAF_STEPS: no leaf %s" % ("floats" if floating == 0 else "flies"))
+	var fell := _plates_fall()
+	var good := floating > 0 and flying > 0 and fell
+	print("LEAVES_RESULT %s" % ("PASS" if good else "FAIL"))
+	quit(0 if good else 1)
+
+
+# Sixty leaves of all sizes and weights let go at all tilts: how fast they fall, how far they lean and how far they
+# glide, on average, against what the plate model gave when it was checked (one leaf at a time, before the lanes).
+func _plates_fall() -> bool:
+	const FALL := 0.7797 # m/s
+	const LEAN := 15.771 # degrees
+	const GLIDE := 23.626 # m in 8 s
+	var fall := 0.0
+	var lean := 0.0
+	var glide := 0.0
+	for k in 60:
+		var l := 0.02 + 0.06 * fmod(k * 0.618, 1.0)
+		var mass := l * l * 0.6 * (0.05 + 0.1 * fmod(k * 0.377, 1.0))
+		var way := LeafFall3D.simulate_plate(l, l * l * 0.6, mass, 1.0, Vector3(fmod(k * 0.271, 1.0) * 6.0, 0, 0), 1.0 + fmod(k * 0.13, 1.0) * 80.0, 8.0)
+		var last := way[way.size() - 1]
+		fall += (way[40].y - last.y) / (0.025 * (way.size() - 41)) / 60.0
+		glide += Vector2(last.x, last.z).length() / 60.0
+		for at in way:
+			lean += at.w / way.size() / 60.0
+	print("LEAF_PLATES fall=%.4f lean=%.3f glide=%.3f" % [fall, lean, glide])
+	return absf(fall - FALL) < 0.01 * FALL and absf(lean - LEAN) < 0.02 * LEAN and absf(glide - GLIDE) < 0.01 * GLIDE
